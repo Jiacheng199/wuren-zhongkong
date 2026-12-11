@@ -66,9 +66,9 @@ describe.skipIf(!enabled)('联调：评论助手', () => {
     await viewerSays('测试观众丁', '鞋子偏码吗')
     await viewerSays('测试观众戊', '这双偏码不')
     const hot = await until('偏码问题成为高频', async () => (await comments()).hot.find((h) => h.reply?.answerId === 'size-shoe'), 10_000)
-    // 假页面自带的评论里也有人问过偏码，所以不止 3 个人；刷屏的那个人只算 1 个
+    // 刷屏的那个人只算 1 个：上面已经验证过他一个人刷 4 条成不了高频。
+    // 假页面自带的评论流里也会有人问偏码，机器越慢攒得越多，所以这里只要求至少 3 个人，不设上限
     expect(hot.askers).toBeGreaterThanOrEqual(3)
-    expect(hot.askers).toBeLessThanOrEqual(4)
     await until('提词屏显示偏码的答案', async () => (await questionsText()).includes('鞋子是标准码，脚宽的拍大一码'))
   })
 
