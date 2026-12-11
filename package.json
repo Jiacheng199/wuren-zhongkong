@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "抖音商家自播的免中控桌面客户端：内置浏览器打开巨量百应中控台，在页面上自动操作",
+  "author": "无人中控台",
   "main": "./out/main/index.js",
   "scripts": {
     "dev": "electron-vite dev",
@@ -11,7 +12,9 @@
     "build": "electron-vite build",
     "start": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
-    "test": "vitest run"
+    "test": "vitest run",
+    "pack:win": "npm run build && electron-builder --win --x64 --publish never",
+    "pack:check": "node build/check-package.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
@@ -20,11 +23,15 @@
     "@vitejs/plugin-react": "^6.3.1",
     "cross-env": "^10.1.0",
     "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "typescript": "^7.0.2",
     "vite": "^8.4.2",
     "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
   }
 }

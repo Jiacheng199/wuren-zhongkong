@@ -1,0 +1,54 @@
+# 打 Windows 安装包（只做 Windows 版；开发机是 Mac，所以在 windows-latest 上打）
+# 触发：推送到 main 或打包分支、推送 v 开头的标签、在 Actions 页面手动点“Run workflow”
+# 产物：Actions 运行页面底部的 Artifacts 里，名字是 wuren-zhongkong-windows-<版本>-<提交>
+name: Windows 安装包
+
+on:
+  push:
+    branches:
+      - main
+      - 'claude/m-windows-pack-*'
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+concurrency:
+  group: pack-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pack:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      # 没有代码签名证书：不去找证书，安装包不签名
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - name: 打包
+        run: npm run pack:win
+      - name: 检查包内容
+        run: npm run pack:check
+      - name: 取版本号
+        id: meta
+        shell: bash
+        run: |
+          echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+          echo "sha=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+      - name: 上传安装包
+        uses: actions/upload-artifact@v4
+        with:
+          name: wuren-zhongkong-windows-${{ steps.meta.outputs.version }}-${{ steps.meta.outputs.sha }}
+          # exe 是安装包；latest.yml 和 blockmap 是在线升级要用的
+          path: |
+            dist/*.exe
+            dist/*.exe.blockmap
+            dist/latest.yml
+          if-no-files-found: error
+          retention-days: 30
