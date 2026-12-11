@@ -51,4 +51,5 @@ jobs:
             dist/*.exe.blockmap
             dist/latest.yml
           if-no-files-found: error
-          retention-days: 30
+          # 私有仓库的产物存储额度只有几百 MB，安装包一个就上百 MB，所以只留 7 天
+          retention-days: 7
