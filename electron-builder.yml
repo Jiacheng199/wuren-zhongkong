@@ -1,0 +1,62 @@
+# Windows 安装包配置（只做 Windows 版）。在 GitHub Actions 的 windows-latest 上打：.github/workflows/windows-pack.yml
+# 本地（Windows 机器）打包：npm run pack:win
+appId: com.wuren.zhongkong
+productName: 无人中控台
+copyright: 无人中控台
+
+directories:
+  buildResources: build
+  output: dist
+
+# 只打包构建产物：out/main（主进程）、out/preload（两个预加载脚本）、out/renderer（三个界面）。
+# mock/、src/、docs/、测试文件都不进正式包。运行时依赖（electron-updater）由 electron-builder 按 dependencies 自动带上。
+files:
+  - out/**/*
+  - package.json
+  - "!**/*.map"
+
+asar: true
+npmRebuild: false
+# 只留中文和英文的界面语言包，安装包小一些
+electronLanguages:
+  - zh-CN
+  - en-US
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: build/icon.png
+  # 文件名用英文，避免下载链接里出现中文被转码
+  artifactName: wuren-zhongkong-Setup-${version}.${ext}
+  # 没有代码签名证书：不签名。安装时 Windows 会提示“未知发布者”，见 docs/安装说明.md
+  signAndEditExecutable: true
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowElevation: true
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: always
+  createStartMenuShortcut: true
+  shortcutName: 无人中控台
+  uninstallDisplayName: 无人中控台
+  installerLanguages:
+    - zh_CN
+  language: "2052"
+  # 卸载时保留用户数据（登录状态、配置、操作日志），重装后不用重新扫码
+  deleteAppDataOnUninstall: false
+
+# 在线升级：只为了生成 latest.yml（升级信息）。这里的地址是占位的，
+# 真正的升级地址在运行时从配置读取（见 src/main/updater），没配就完全不检查升级。
+publish:
+  provider: generic
+  url: https://update.invalid/wuren-zhongkong/
+
+# 正式包关掉 Electron 的调试和“当 Node 用”的开关：别人不能用 --inspect、NODE_OPTIONS、ELECTRON_RUN_AS_NODE 往程序里塞代码
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  onlyLoadAppFromAsar: true

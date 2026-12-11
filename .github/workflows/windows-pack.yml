@@ -1,0 +1,89 @@
+# 打 Windows 安装包（只做 Windows 版；开发机是 Mac，所以在 windows-latest 上打）
+# 触发：推送到 main 或打包分支、推送 v 开头的标签、在 Actions 页面手动点“Run workflow”
+# 产物：本仓库 Releases 页面里的草稿“测试版安装包”（每次打包都更新这同一个草稿，替换掉旧的安装包）；
+# 另外也传一份到 Actions 运行页面底部的 Artifacts（存储额度满了会失败，不影响 Release）
+name: Windows 安装包
+
+on:
+  push:
+    branches:
+      - main
+      - 'claude/m-windows-pack-*'
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+# 只给一项权限：往本仓库的草稿 Release 上传安装包
+permissions:
+  contents: write
+
+concurrency:
+  group: pack-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pack:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      # 没有代码签名证书：不去找证书，安装包不签名
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - name: 打包
+        run: npm run pack:win
+      - name: 检查包内容
+        run: npm run pack:check
+      - name: 取版本号
+        id: meta
+        shell: bash
+        run: |
+          echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+          echo "sha=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+      - name: 上传构建产物
+        # 产物存储额度满了也不算失败：安装包以下面的草稿 Release 为准
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: wuren-zhongkong-windows-${{ steps.meta.outputs.version }}-${{ steps.meta.outputs.sha }}
+          # exe 是安装包；latest.yml 和 blockmap 是在线升级要用的
+          path: |
+            dist/*.exe
+            dist/*.exe.blockmap
+            dist/latest.yml
+          if-no-files-found: error
+          # 私有仓库的产物存储额度只有几百 MB，安装包一个就上百 MB，所以只留 7 天
+          retention-days: 7
+      - name: 更新草稿 Release“测试版安装包”
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: test-build
+          TITLE: 测试版安装包
+        run: |
+          set -euo pipefail
+          files=(dist/*.exe dist/*.exe.blockmap dist/latest.yml)
+          notes="提交 ${GITHUB_SHA::7}（分支或标签 ${GITHUB_REF_NAME}），$(date -u +'%Y-%m-%d %H:%M') UTC 打包。草稿只有仓库成员能看到。安装说明见 docs/安装说明.md。"
+          # 草稿没有真正的标签，按标签名或标题在草稿里找（更新时一定要带上 tag_name，否则 GitHub 会把它清掉）
+          id=$(gh api "repos/${GITHUB_REPOSITORY}/releases" --paginate --jq ".[] | select(.draft and (.tag_name==\"${TAG}\" or .name==\"${TITLE}\")) | .id" | head -n1)
+          if [ -z "$id" ]; then
+            gh release create "$TAG" --draft --title "$TITLE" --notes "$notes" --target "$GITHUB_SHA" "${files[@]}"
+          else
+            # 先删掉旧文件（版本号变了文件名也变），再传新的
+            for asset_id in $(gh api "repos/${GITHUB_REPOSITORY}/releases/${id}/assets" --paginate --jq '.[].id'); do
+              gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/${asset_id}"
+            done
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${id}" -f tag_name="$TAG" -f name="$TITLE" -f body="$notes" -f target_commitish="$GITHUB_SHA" >/dev/null
+            upload_url="https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases/${id}/assets"
+            for f in "${files[@]}"; do
+              name=$(basename "$f")
+              gh api -X POST "${upload_url}?name=${name}" -H "Content-Type: application/octet-stream" --input "$f" >/dev/null
+            done
+          fi
+          gh api "repos/${GITHUB_REPOSITORY}/releases" --paginate --jq ".[] | select(.draft and (.tag_name==\"${TAG}\" or .name==\"${TITLE}\")) | .html_url, (.assets[].name)"
