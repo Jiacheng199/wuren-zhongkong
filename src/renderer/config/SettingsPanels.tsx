@@ -1,0 +1,111 @@
+/** 号码口令模板、档位、各项限制 */
+import type { SessionConfig, VoiceCommandTemplate } from '@shared/types'
+import { LIMIT_RULES } from '../../main/config/sanitize'
+import { NumberInput, Section, WordList } from './fields'
+
+export function VoicePanel(props: { voice: VoiceCommandTemplate; onChange: (v: VoiceCommandTemplate) => void }) {
+  const { voice } = props
+  const example = voice.explainVerbs[0] ?? '讲解'
+  return (
+    <Section
+      title="号码口令"
+      hint={
+        <>
+          第一版只认“动作词 + N 号链接”，例如主播说“{example} 3 号链接”就讲解 3 号商品。不按商品名识别。
+        </>
+      }
+    >
+      <div className="field">
+        <label>动作词</label>
+        <WordList words={voice.explainVerbs} minCount={1} placeholder="输入后回车添加" onChange={(explainVerbs) => props.onChange({ ...voice, explainVerbs })} />
+      </div>
+      <div className="field">
+        <label>停止口令</label>
+        <div>
+          <WordList words={voice.stopWords} minCount={1} placeholder="输入后回车添加" onChange={(stopWords) => props.onChange({ ...voice, stopWords })} />
+          <p className="hint">说出停止口令等同按“一键接管”：立刻停下全部自动操作。至少要留一个。</p>
+        </div>
+      </div>
+    </Section>
+  )
+}
+
+const FEATURES: { key: 'F1' | 'F2' | 'F3'; name: string; desc: string }[] = [
+  { key: 'F2', name: '讲解', desc: '听到号码口令后讲解对应商品' },
+  { key: 'F1', name: '改价和秒杀', desc: '按脚本开始、结束秒杀' },
+  { key: 'F3', name: '福袋和优惠券', desc: '按脚本发放已建好的福袋和券' }
+]
+
+export function LevelsPanel(props: { levels: SessionConfig['levels']; onChange: (l: SessionConfig['levels']) => void }) {
+  return (
+    <Section title="各功能档位" hint="提示档：软件只提醒，由人在中控台里点。确认档：软件准备好，由人一键确认后执行。">
+      <table className="grid levels">
+        <tbody>
+          {FEATURES.map((f) => {
+            const cur = props.levels[f.key]
+            return (
+              <tr key={f.key}>
+                <td className="feature">
+                  <b>{f.name}</b>
+                  <div className="muted">{f.desc}</div>
+                </td>
+                <td>
+                  <div className="radios">
+                    {(
+                      [
+                        ['hint', '提示'],
+                        ['confirm', '确认']
+                      ] as const
+                    ).map(([v, label]) => (
+                      <label key={v} className={cur === v ? 'radio on' : 'radio'}>
+                        <input type="radio" name={f.key} checked={cur === v} onChange={() => props.onChange({ ...props.levels, [f.key]: v })} />
+                        {label}
+                      </label>
+                    ))}
+                    <label className="radio disabled" title="上线版不开">
+                      <input type="radio" disabled checked={cur === 'auto'} readOnly />
+                      自动 <span className="muted">（上线版不开）</span>
+                    </label>
+                    {cur === 'off' && <span className="warn">开播自检把这个功能关了</span>}
+                  </div>
+                </td>
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
+    </Section>
+  )
+}
+
+type LimitKey = keyof SessionConfig['limits']
+const LIMIT_ORDER: LimitKey[] = ['grantMinIntervalMin', 'grantMaxPerSession', 'explainDedupeSec', 'priceChangeConfirmRatio', 'manualPrioritySec', 'confirmExpireSec', 'minClickIntervalMs']
+
+export function LimitsPanel(props: { limits: SessionConfig['limits']; onChange: (l: SessionConfig['limits']) => void }) {
+  return (
+    <Section title="各项限制" hint="超出范围的数会在保存时自动改到范围内。">
+      <table className="grid limits">
+        <tbody>
+          {LIMIT_ORDER.map((key) => {
+            const rule = LIMIT_RULES[key]
+            const v = props.limits[key]
+            const out = v < rule.min || v > rule.max || (rule.integer && !Number.isInteger(v))
+            return (
+              <tr key={key}>
+                <td>{rule.label}</td>
+                <td className="nowrap">
+                  <NumberInput value={v} width={90} invalid={out} onCommit={(n) => n !== undefined && props.onChange({ ...props.limits, [key]: n })} /> <span className="muted">{rule.unit}</span>
+                </td>
+                <td className="muted">
+                  范围 {rule.min}–{rule.max}
+                  {key === 'priceChangeConfirmRatio' ? `（${Math.round(v * 100)}%）` : ''}
+                  {rule.note ? `。${rule.note}` : ''}
+                </td>
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
+    </Section>
+  )
+}
