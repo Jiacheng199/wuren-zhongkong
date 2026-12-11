@@ -1,0 +1,152 @@
+/* 提词屏“观众在问什么”（评论助手）。沿用 prompter.css 的颜色变量和 vmin 字号。 */
+
+.pc {
+  display: flex;
+  flex-direction: column;
+}
+
+.pc-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: clamp(8px, 1.6vmin, 22px);
+  min-height: 0;
+  overflow: hidden;
+}
+
+.pc-q {
+  padding-left: clamp(8px, 1.2vmin, 16px);
+  border-left: clamp(3px, 0.5vmin, 6px) solid var(--line);
+  font-size: clamp(14px, 2.8vmin, 40px);
+}
+
+.pc-q-top {
+  border-left-color: var(--accent);
+  font-size: clamp(16px, 3.4vmin, 50px);
+}
+
+.pc-q-fresh {
+  animation: pc-fresh 1.2s ease-out 1;
+}
+
+@keyframes pc-fresh {
+  from {
+    background: rgba(76, 194, 255, 0.18);
+  }
+  to {
+    background: transparent;
+  }
+}
+
+.pc-q-head {
+  display: flex;
+  align-items: center;
+  gap: 0.6em;
+  font-size: 0.62em;
+}
+
+.pc-tag {
+  padding: 0.08em 0.5em;
+  border-radius: 0.4em;
+  background: rgba(76, 194, 255, 0.16);
+  color: var(--accent);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.pc-count {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.pc-q-text {
+  font-weight: 700;
+  line-height: 1.25;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.pc-reply {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5em;
+  margin-top: 0.15em;
+  font-size: 0.78em;
+  line-height: 1.3;
+  color: var(--green);
+}
+
+.pc-reply-text {
+  min-width: 0;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.pc-badge {
+  flex: none;
+  font-size: 0.7em;
+  padding: 0.05em 0.45em;
+  border-radius: 0.35em;
+  border: 1px solid currentColor;
+  white-space: nowrap;
+}
+
+/* 大模型给的：琥珀色、虚线框，提醒“要人看过再说” */
+.pc-reply-review {
+  color: var(--amber);
+}
+
+.pc-reply-review .pc-badge {
+  border-style: dashed;
+}
+
+.pc-noreply {
+  margin-top: 0.15em;
+  font-size: 0.6em;
+  color: var(--muted);
+}
+
+/* 标红评论：只提示，不做任何动作 */
+.pc-flags {
+  margin-top: auto;
+  padding-top: clamp(8px, 1.4vmin, 18px);
+  display: grid;
+  gap: 0.3em;
+  font-size: clamp(13px, 2.4vmin, 34px);
+}
+
+.pc-flag {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5em;
+  padding: 0.3em 0.6em;
+  border-radius: 0.4em;
+  background: rgba(255, 107, 107, 0.12);
+  border: 1px solid rgba(255, 107, 107, 0.55);
+  color: var(--red);
+}
+
+.pc-flag-mark {
+  flex: none;
+  font-weight: 800;
+}
+
+.pc-flag-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+.pc-flag-reason {
+  flex: none;
+  font-size: 0.8em;
+}
