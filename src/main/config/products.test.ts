@@ -54,6 +54,12 @@ describe('rowsToProducts', () => {
     expect(r.warnings).toEqual([{ row: 2, column: '备注', message: '认不出这一列，已忽略' }])
   })
 
+  it('认“库存”列（恢复原价时一并恢复库存）', () => {
+    const r = rowsToProducts([['序号', '商品ID', '标题', '库存'], ['1', 'a', '鞋', '300'], ['2', 'b', '袜', '-1']])
+    expect(r.errors.map(formatIssue)).toEqual(['第 3 行 「库存」：库存不能小于 0，现在是 -1'])
+    expect(rowsToProducts([['序号', '商品ID', '标题', '原库存'], ['1', 'a', '鞋', '300']]).products[0]!.stock).toBe(300)
+  })
+
   it('缺必填列整张表报错', () => {
     const r = rowsToProducts([['序号', '标题'], ['1', '鞋']])
     expect(r.products).toEqual([])

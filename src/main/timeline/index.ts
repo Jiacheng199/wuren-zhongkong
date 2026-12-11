@@ -4,13 +4,13 @@
  * 时间轴只“提交”，档位、倒数、确认、去重、限频、暂停全由引擎管。
  */
 import type { Engine } from '@shared/engine'
-import type { SessionConfig, TimelineRule, UpcomingItem } from '@shared/types'
-import { buildRequest, currentExplainProductId, isTimed, MINUTE, timedDueTimes, type Phase } from './schedule'
+import type { ActionRecord, ActionStatus, EngineState, SessionConfig, TimelineRule, UpcomingItem } from '@shared/types'
+import { buildRequest, currentExplainProductId, isTimed, MINUTE, timedOccurrences, type Phase } from './schedule'
 
-export { buildRequest, timedDueTimes, triggerText } from './schedule'
+export { buildRequest, timedDueTimes, timedOccurrences, triggerText } from './schedule'
 
 export interface TimelineOptions {
-  engine: Pick<Engine, 'getState' | 'submit' | 'setUpcoming' | 'raiseAlert'>
+  engine: Pick<Engine, 'getState' | 'submit' | 'setUpcoming' | 'raiseAlert'> & Partial<Pick<Engine, 'subscribe'>>
   getConfig: () => SessionConfig
   now?: () => number
   /** 多久看一次，默认 1 秒 */
@@ -23,6 +23,10 @@ export interface TimelineOptions {
   onlineHoldMs?: number
   /** 触发过以后，在线人数要先跌到阈值的这个比例以下，才能再次触发，默认 0.9 */
   onlineRearmRatio?: number
+  /** 开播时间变动在这个范围内算同一场（页面计时卡顿、估算偏差），默认 2 分钟 */
+  liveDriftMs?: number
+  /** 秒杀开始提交后，最多等多久看它有没有执行成功，默认 10 分钟 */
+  flashStartWaitMs?: number
 }
 
 export interface Timeline {
@@ -37,8 +41,21 @@ interface PendingEnd {
   dueAt: number
 }
 
-/** 一次到点的编号。秒杀结束用的是“开始那一次”的时间，这样开始前就能在“即将执行”里跳过结束。 */
-const occId = (ruleId: string, startAt: number, phase: Phase): string => `${ruleId}@${startAt}${phase === 'end' ? '#end' : ''}`
+/** 提交了的秒杀开始，等引擎告诉我们它执行成功了没有 */
+interface AwaitingStart {
+  rule: TimelineRule
+  endId: string
+  submittedAt: number
+}
+
+/**
+ * 一次到点的编号：规则 + 第几次（不是绝对时间），开播时间小幅漂移时编号不变，不会重复触发。
+ * 秒杀结束用“开始那一次”的编号加 #end，这样开始前就能在“即将执行”里跳过结束。
+ */
+const occId = (ruleId: string, occ: string, phase: Phase): string => `${ruleId}@${occ}${phase === 'end' ? '#end' : ''}`
+
+/** 这些状态说明秒杀开始没有生效，不需要恢复原价 */
+const START_DEAD: ActionStatus[] = ['blocked', 'failed', 'cancelled', 'expired']
 
 export function createTimeline(options: TimelineOptions): Timeline {
   const { engine, getConfig } = options
@@ -48,14 +65,22 @@ export function createTimeline(options: TimelineOptions): Timeline {
   const graceMs = options.graceMs ?? MINUTE
   const holdMs = options.onlineHoldMs ?? 30_000
   const rearmRatio = options.onlineRearmRatio ?? 0.9
+  const driftMs = options.liveDriftMs ?? 2 * MINUTE
+  const startWaitMs = options.flashStartWaitMs ?? 10 * MINUTE
 
   let timer: ReturnType<typeof setInterval> | undefined
+  let unsubscribe: (() => void) | undefined
+  /** 当前这一场的开播时间（跟着小幅漂移更新）；undefined = 没开播 */
   let liveKey: number | undefined
-  /** 已经处理过（提交、跳过或配错告警）的到点 */
+  /** 已经处理过（提交、跳过或配错告警）的到点，按“规则 + 第几次”记 */
   const handled = new Set<string>()
-  /** 已开始的秒杀，到时间要恢复原价。下播也照样恢复，所以不随开播时间清空。 */
+  /** 运营在“即将执行”里跳过的编号。自己也记一份，免得这一条暂时不在列表里时引擎把标记丢了。 */
+  const skipped = new Set<string>()
+  /** 已经执行成功的秒杀，到时间要恢复原价。下播也照样恢复，所以不随开播时间清空。 */
   const pendingEnds = new Map<string, PendingEnd>()
-  const online = new Map<string, { aboveSince?: number; armed: boolean }>()
+  const awaiting = new Map<string, AwaitingStart>()
+  const online = new Map<string, { aboveSince?: number; armed: boolean; count: number }>()
+  const eventCount = new Map<string, number>()
   let lastExplain: string | undefined
   let explainSeen = false
   let lastUpcomingKey = ''
@@ -64,25 +89,62 @@ export function createTimeline(options: TimelineOptions): Timeline {
     liveKey = liveStartedAt
     handled.clear()
     online.clear()
+    eventCount.clear()
     explainSeen = false
+    // 新的一场编号从头数，上一场的跳过标记不能带过来（还没恢复的秒杀除外）
+    for (const id of [...skipped]) if (!pendingEnds.has(id)) skipped.delete(id)
   }
 
-  function isSkipped(id: string): boolean {
-    return engine.getState().upcoming.some((u) => u.id === id && u.skipped)
+  /** 开播时间变了：没开播 → 开播、开播 → 没开播、或者差了 driftMs 以上，才算新的一场 */
+  function followLive(live: number | undefined): void {
+    if (live === liveKey) return
+    if (live !== undefined && liveKey !== undefined && Math.abs(live - liveKey) <= driftMs) {
+      liveKey = live // 同一场，只是估得更准了
+      return
+    }
+    resetForLive(live)
   }
 
-  function fire(rule: TimelineRule, phase: Phase, id: string, at: number, config: SessionConfig): void {
+  function rememberSkips(state: EngineState): void {
+    for (const u of state.upcoming) if (u.skipped) skipped.add(u.id)
+  }
+
+  /** 看提交过的秒杀开始：成功了才安排恢复原价；被拦下、失败、取消、过期就不管了 */
+  function checkStarts(state: EngineState): void {
+    if (!awaiting.size) return
+    const byId = new Map<string, ActionRecord>()
+    for (const r of [...state.pending, ...state.recent]) byId.set(r.id, r)
+    const t = now()
+    for (const [recordId, a] of [...awaiting]) {
+      const r = byId.get(recordId)
+      if (r && r.status === 'succeeded') {
+        awaiting.delete(recordId)
+        // 从真正改成秒杀价的那一刻算持续时间
+        pendingEnds.set(a.endId, { rule: a.rule, dueAt: r.statusAt + (a.rule.action.durationMinutes ?? 0) * MINUTE })
+      } else if (r && r.status === 'hinted') {
+        // 提示档：软件只提醒，人自己去改价；到时间同样只提醒恢复原价
+        awaiting.delete(recordId)
+        pendingEnds.set(a.endId, { rule: a.rule, dueAt: r.statusAt + (a.rule.action.durationMinutes ?? 0) * MINUTE })
+      } else if ((r && START_DEAD.includes(r.status)) || t - a.submittedAt > startWaitMs) {
+        awaiting.delete(recordId)
+      }
+    }
+  }
+
+  function fire(rule: TimelineRule, phase: Phase, id: string, config: SessionConfig): void {
     handled.add(id)
-    if (isSkipped(id)) return
+    if (skipped.has(id)) return
     const built = buildRequest(rule, phase, config, engine.getState().levels)
     if (!built.ok) {
       if (!built.skip) engine.raiseAlert({ code: 'other', feature: 'F0', message: `直播脚本「${rule.name}」没执行：${built.why}` })
       return
     }
-    engine.submit(built.request)
+    const record = engine.submit(built.request)
     if (phase === 'main' && rule.action.kind === 'flashStart' && rule.action.durationMinutes) {
-      const dueAt = at + rule.action.durationMinutes * MINUTE
-      pendingEnds.set(occId(rule.id, at, 'end'), { rule, dueAt })
+      awaiting.set(record.id, { rule, endId: `${id}#end`, submittedAt: now() })
+      checkStarts(engine.getState())
+      // 引擎可能当场就给了结果（比如被护栏拦下），记录里拿得到
+      if (awaiting.has(record.id) && START_DEAD.includes(record.status)) awaiting.delete(record.id)
     }
   }
 
@@ -92,27 +154,35 @@ export function createTimeline(options: TimelineOptions): Timeline {
     return built.skip ? `「${rule.name}」（${built.why}，不会执行）` : `「${rule.name}」配置有问题：${built.why}`
   }
 
+  function nextEventId(rule: TimelineRule): string {
+    const n = eventCount.get(rule.id) ?? 0
+    eventCount.set(rule.id, n + 1)
+    return occId(rule.id, `e${n}`, 'main')
+  }
+
   function tick(): void {
     const t = now()
     const config = getConfig()
     const state = engine.getState()
-    const live = state.liveStartedAt
-    if (live !== liveKey) resetForLive(live)
+    rememberSkips(state)
+    checkStarts(state)
+    followLive(state.liveStartedAt)
+    const live = liveKey
     const rules = config.timeline.filter((r) => r.enabled)
 
     // 1. 秒杀到时间恢复原价（不管有没有在播）
     for (const [id, end] of [...pendingEnds]) {
       if (end.dueAt > t) continue
       pendingEnds.delete(id)
-      fire(end.rule, 'end', id, end.dueAt, config)
+      fire(end.rule, 'end', id, config)
     }
 
     if (live !== undefined) {
       // 2. 按时间的规则：只做 graceMs 以内到点的，更早错过的不补
       for (const rule of rules.filter((r) => isTimed(r.trigger))) {
-        for (const due of timedDueTimes(rule.trigger, live, t - graceMs + 1, t)) {
-          const id = occId(rule.id, due, 'main')
-          if (!handled.has(id)) fire(rule, 'main', id, due, config)
+        for (const o of timedOccurrences(rule.trigger, live, t - graceMs + 1, t)) {
+          const id = occId(rule.id, String(o.k), 'main')
+          if (!handled.has(id)) fire(rule, 'main', id, config)
         }
       }
 
@@ -121,7 +191,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
       for (const rule of rules) {
         if (rule.trigger.type !== 'onlineAbove') continue
         const threshold = rule.trigger.count
-        const s = online.get(rule.id) ?? { armed: true }
+        const s = online.get(rule.id) ?? { armed: true, count: 0 }
         online.set(rule.id, s)
         if (count === undefined) {
           s.aboveSince = undefined
@@ -131,7 +201,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
             if (t - s.aboveSince >= holdMs) {
               s.armed = false
               s.aboveSince = undefined
-              fire(rule, 'main', occId(rule.id, t, 'main'), t, config)
+              fire(rule, 'main', nextEventId(rule), config)
             }
           } else s.aboveSince = undefined
         } else if (count < threshold * rearmRatio) {
@@ -143,33 +213,35 @@ export function createTimeline(options: TimelineOptions): Timeline {
       const cur = currentExplainProductId(state, config.products)
       if (explainSeen && cur !== lastExplain && cur !== undefined) {
         for (const rule of rules) {
-          if (rule.trigger.type === 'onProduct' && rule.trigger.productId === cur) fire(rule, 'main', occId(rule.id, t, 'main'), t, config)
+          if (rule.trigger.type === 'onProduct' && rule.trigger.productId === cur) fire(rule, 'main', nextEventId(rule), config)
         }
       }
       lastExplain = cur
       explainSeen = true
     }
 
-    // 5. 未来 horizonMs 内要做的事
+    // 5. 未来 horizonMs 内要做的事。秒杀的“恢复原价”只在开始真的成功后（或者开始还没到点时）才显示。
     const items: UpcomingItem[] = []
     const seen = new Set<string>()
     const add = (id: string, rule: TimelineRule, phase: Phase, dueAt: number): void => {
       if (seen.has(id) || handled.has(id)) return
       seen.add(id)
-      items.push({ id, ruleId: rule.id, dueAt, summary: upcomingSummary(rule, phase, config), skipped: false })
+      items.push({ id, ruleId: rule.id, dueAt, summary: upcomingSummary(rule, phase, config), skipped: skipped.has(id) })
     }
     for (const [id, end] of pendingEnds) if (end.dueAt <= t + horizonMs) add(id, end.rule, 'end', end.dueAt)
     if (live !== undefined) {
       for (const rule of rules.filter((r) => isTimed(r.trigger))) {
-        for (const due of timedDueTimes(rule.trigger, live, t + 1, t + horizonMs)) {
-          add(occId(rule.id, due, 'main'), rule, 'main', due)
+        for (const o of timedOccurrences(rule.trigger, live, t + 1, t + horizonMs)) {
+          const id = occId(rule.id, String(o.k), 'main')
+          if (handled.has(id)) continue
+          add(id, rule, 'main', o.due)
           const d = rule.action.kind === 'flashStart' ? rule.action.durationMinutes : undefined
-          if (d && due + d * MINUTE <= t + horizonMs) add(occId(rule.id, due, 'end'), rule, 'end', due + d * MINUTE)
+          if (d && o.due + d * MINUTE <= t + horizonMs) add(`${id}#end`, rule, 'end', o.due + d * MINUTE)
         }
       }
     }
     items.sort((a, b) => a.dueAt - b.dueAt)
-    const key = JSON.stringify(items.map((i) => [i.id, i.summary]))
+    const key = JSON.stringify(items.map((i) => [i.id, i.dueAt, i.summary]))
     if (key !== lastUpcomingKey) {
       lastUpcomingKey = key
       engine.setUpcoming(items)
@@ -181,10 +253,17 @@ export function createTimeline(options: TimelineOptions): Timeline {
       if (timer) return
       tick()
       timer = setInterval(tick, tickMs)
+      // 秒杀开始的结果一出来就记下（recent 只留 20 条，光靠每秒看可能错过）
+      unsubscribe = engine.subscribe?.((state) => {
+        rememberSkips(state)
+        checkStarts(state)
+      })
     },
     stop() {
       if (timer) clearInterval(timer)
       timer = undefined
+      unsubscribe?.()
+      unsubscribe = undefined
       lastUpcomingKey = ''
       engine.setUpcoming([])
     },

@@ -15,12 +15,18 @@ export const FEATURE_OF: Record<ActionKind, FeatureId> = {
   prompterNotice: 'F4'
 }
 
-/** 按时间触发的规则，在 [from, to] 里的所有到点时刻（毫秒时间戳） */
-export function timedDueTimes(trigger: TimelineTrigger, liveStartedAt: number, from: number, to: number): number[] {
+/** 按时间触发的规则的一次到点：k 是“第几次”（从 0 数），due 是毫秒时间戳 */
+export interface TimedOccurrence {
+  k: number
+  due: number
+}
+
+/** 按时间触发的规则，在 [from, to] 里的所有到点 */
+export function timedOccurrences(trigger: TimelineTrigger, liveStartedAt: number, from: number, to: number): TimedOccurrence[] {
   if (to < from) return []
   if (trigger.type === 'atMinute') {
     const due = liveStartedAt + trigger.minute * MINUTE
-    return due >= from && due <= to ? [due] : []
+    return due >= from && due <= to ? [{ k: 0, due }] : []
   }
   if (trigger.type === 'everyMinutes') {
     const step = trigger.minutes * MINUTE
@@ -28,15 +34,20 @@ export function timedDueTimes(trigger: TimelineTrigger, liveStartedAt: number, f
     // 不写起始分钟时，第一次在开播后 N 分钟（而不是一开播就发）
     const base = liveStartedAt + (trigger.startMinute ?? trigger.minutes) * MINUTE
     const first = Math.max(0, Math.ceil((from - base) / step))
-    const out: number[] = []
+    const out: TimedOccurrence[] = []
     for (let k = first; ; k++) {
       const due = base + k * step
       if (due > to) break
-      out.push(due)
+      out.push({ k, due })
     }
     return out
   }
   return []
+}
+
+/** 只要时刻 */
+export function timedDueTimes(trigger: TimelineTrigger, liveStartedAt: number, from: number, to: number): number[] {
+  return timedOccurrences(trigger, liveStartedAt, from, to).map((o) => o.due)
 }
 
 export const isTimed = (t: TimelineTrigger): boolean => t.type === 'atMinute' || t.type === 'everyMinutes'
@@ -114,7 +125,9 @@ export function buildRequest(rule: TimelineRule, phase: Phase, config: SessionCo
       const flash = (phase === 'end' ? rule.action.toPrice : undefined) ?? p.flashPrice
       const req: ActionRequest = { ...base, productId: p.id, cartIndex: p.cartIndex, toPrice: p.price, summary: '' }
       if (flash !== undefined) req.fromPrice = flash
-      req.summary = `${productLabel(p)} 结束秒杀：恢复原价 ${yuan(flash)} → ${p.price} 元（${when}）`
+      // 秒杀时改过库存，恢复原价时把库存也改回去（商品表里有库存时）
+      if (p.stock !== undefined) req.toStock = p.stock
+      req.summary = `${productLabel(p)} 结束秒杀：恢复原价 ${yuan(flash)} → ${p.price} 元${p.stock !== undefined ? `，库存恢复 ${p.stock}` : ''}（${when}）`
       return { ok: true, request: req }
     }
     case 'grantLuckyBag':
