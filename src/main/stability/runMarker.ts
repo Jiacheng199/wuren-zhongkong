@@ -73,8 +73,14 @@ function write(dir: string, file: string, data: RunMarkerData): void {
   mkdirSync(dir, { recursive: true })
   // 先写临时文件再改名，避免留下写了一半的文件
   const tmp = `${file}.tmp`
-  writeFileSync(tmp, JSON.stringify(data), 'utf8')
-  renameSync(tmp, file)
+  const text = JSON.stringify(data)
+  try {
+    writeFileSync(tmp, text, 'utf8')
+    renameSync(tmp, file)
+  } catch {
+    // Windows 上目标文件正被别的程序（杀毒软件等）打开时改名会失败：退一步直接写
+    writeFileSync(file, text, 'utf8')
+  }
 }
 
 /** 启动时调用一次：读出上次的标记，再写上这次的 */

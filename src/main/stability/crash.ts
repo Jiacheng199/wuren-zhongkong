@@ -7,7 +7,7 @@
  * 任何一步出错都不能挡住后面的步骤。
  */
 import type { Engine, LogStore } from '@shared/engine'
-import { renderGoneAlert } from './alerts'
+import { internalErrorAlert, renderGoneAlert } from './alerts'
 
 /** 崩溃的那个页面（webContents 的最小形状） */
 export interface CrashedPage {
@@ -119,7 +119,7 @@ export function createCrashGuard(deps: CrashGuardDeps): CrashGuard {
       const text = describeError(reason)
       attempt(() => deps.engine.takeover('crashRecovery'))
       // raiseAlert 会顺带写一条日志；这里再单独记一条带完整错误信息的
-      attempt(() => deps.engine.raiseAlert({ code: 'other', feature: 'F5', message: '软件内部出错，自动操作已暂停。请检查页面后再点“恢复”；反复出现请重启软件' }))
+      attempt(() => deps.engine.raiseAlert(internalErrorAlert()))
       log('主进程有未处理的错误（Promise），已暂停自动操作', text)
     },
 

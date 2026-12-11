@@ -1,9 +1,8 @@
 /**
- * 稳定性这一路会发的告警。集中放在这里，方便集成会话以后换成专用的告警码。
+ * 稳定性这一路会发的告警，集中放在这里。
  *
- * 现在 @shared/types 的 AlertCode 里只有 'offline' 是专用的，其余只能用 'other'。
- * 引擎按“告警码 + 功能”去重（同码同功能的新告警会顶掉旧的），所以这里给三种 'other' 配了不同的 feature，免得互相顶掉。
- * 希望 AlertCode 增加 'crashRecovery' | 'renderGone' | 'flashNotRestored'（见汇报）。
+ * 引擎按“告警码 + 功能”去重（同码同功能的新告警会顶掉旧的）；清告警只能按码整类清。
+ * 所以本路的告警都用专用的码，运营点“恢复”后按 CLEAR_ON_RESUME 里的码清掉，不会碰到别的模块的告警。
  */
 import type { Alert } from '@shared/types'
 
@@ -15,17 +14,34 @@ export const offlineAlert = (): AlertInput => ({
   message: '网络已断开，自动操作已暂停。网络恢复后请先检查页面，再手动点“恢复”'
 })
 
+/** 运营点“恢复”后收掉的告警码（断网告警不在里面：它跟着网络状态走） */
+export const CLEAR_ON_RESUME: readonly Alert['code'][] = ['crashRecovery', 'renderGone', 'flashNotRestored']
+
 export const crashRecoveryAlert = (): AlertInput => ({
-  code: 'other',
+  code: 'crashRecovery',
   message: '上次异常退出，请检查后再恢复（先看中控台页面上的价格、福袋和讲解状态是否正常）'
 })
 
 export const renderGoneAlert = (label: string, reason: string, reloading: boolean): AlertInput => ({
-  code: 'other',
+  code: 'renderGone',
   feature: 'F5',
   message: reloading
     ? `${label}崩溃了（${reason}），自动操作已暂停，正在重新加载。请检查后再点“恢复”`
     : `${label}反复崩溃（${reason}），已停止自动重新加载，自动操作保持暂停。请关掉软件重新打开`
 })
 
-export const flashNotRestoredAlert = (message: string): AlertInput => ({ code: 'other', feature: 'F1', message })
+export const flashNotRestoredAlert = (message: string): AlertInput => ({ code: 'flashNotRestored', feature: 'F1', message })
+
+/** 主进程里没人接的 Promise 错误。带上 feature，免得和“上次异常退出”那条互相顶掉 */
+export const internalErrorAlert = (): AlertInput => ({
+  code: 'crashRecovery',
+  feature: 'F5',
+  message: '软件内部出错，自动操作已暂停。请检查页面后再点“恢复”；反复出现请重启软件'
+})
+
+/** 操作日志读不了，没法做“改价未恢复”的检查 */
+export const flashCheckFailedAlert = (error: unknown): AlertInput => ({
+  code: 'flashNotRestored',
+  feature: 'F1',
+  message: `读不了操作日志，没法检查上次的秒杀改价有没有恢复原价，请到中控台核对价格（${String(error)}）`
+})
