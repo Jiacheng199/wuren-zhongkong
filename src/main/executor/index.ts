@@ -10,7 +10,7 @@ export { createExecutor, type ExecStep, type ExecutorBridge, type ExecutorOption
 export { priceText, titlesMatch, type FlashBridge } from './flash'
 export { connectPageToEngine, createLiveClock, installPageAdapter, type ConnectOptions, type EnginePort, type InstallOptions } from './wire'
 export { exportPageInventory, type ExportOptions, type InventoryFile } from './probe'
-export { BAIYING_RULES_DRAFT, MOCK_RULES } from '../../preload/page/defaultRules'
+export { BAIYING_RULES, BAIYING_RULES_DRAFT, MOCK_RULES } from '../../preload/page/defaultRules'
 export type { FormState, LocateTargetEx, ManualActionPayload, PageSnapshotEx, SetRulesResult } from '../../preload/page/protocol'
 export type { PageInventory } from '../../preload/page/probe'
 export type { ElementRule, FieldRule, FlagCondition, FlagRule, FormFieldRule, FormRule, ListRule, RegionQuery, Rule, RuleSet, TextMatch, ValueRule } from '../../preload/page/rules'

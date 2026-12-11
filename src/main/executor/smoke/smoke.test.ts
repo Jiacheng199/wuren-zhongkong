@@ -198,6 +198,16 @@ describe.skipIf(!enabled)('冒烟测试：Electron + 假中控台页面，真点
     expect(productOf(c)).toEqual({ price: 59, stock: 99, editing: 0, saves })
   })
 
+  it('真实中控台的规则 + 贴近真实结构的假页面（没开播）：读得出 11 行商品，讲解和改价都如实失败，一次都不点', () => {
+    const c = get('真实结构（没开播）：讲解 3 号、改价 4 号')
+    expect(c.snapshot).toMatchObject({ page: 'liveConsole', loggedIn: true, cartCount: 11, missing: [] })
+    expect(c.extra).toMatchObject({ live: false, indexes: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], third: { cartIndex: 3, price: 129, stock: 106 } })
+    expect(c.result).toMatchObject({ ok: false })
+    expect((c.extra as { flash: { ok: boolean } }).flash.ok).toBe(false)
+    expect(c.pageClicks).toBe(0)
+    expect(c.manualActions).toEqual([])
+  })
+
   it('登录失效：读出 login，不点', () => {
     const c = get('登录失效：讲解 1 号')
     expect(c.snapshot).toMatchObject({ page: 'login', loggedIn: false })

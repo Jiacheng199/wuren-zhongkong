@@ -11,7 +11,7 @@ import { BaseWindow, WebContentsView, app, screen } from 'electron'
 import type { PageComment } from '@shared/adapter'
 import type { ExecResult } from '@shared/engine'
 import type { ActionKind, ActionRecord } from '@shared/types'
-import { MOCK_RULES, createExecutor, createPageBridge, type ManualActionPayload, type PageSnapshotEx } from '..'
+import { BAIYING_RULES, MOCK_RULES, createExecutor, createPageBridge, type ManualActionPayload, type PageSnapshotEx } from '..'
 
 const MOCK = process.env['WZK_SMOKE_MOCK'] ?? ''
 const OUT = process.env['WZK_SMOKE_OUT'] ?? ''
@@ -198,6 +198,16 @@ async function main(): Promise<SmokeCase[]> {
     const s = await bridge.getSnapshot()
     const result = await executor.execute(record('explain', { cartIndex: 1 }), signal())
     cases.push({ name: '登录失效：讲解 1 号', result, pageClicks: 0, manualActions: [...manual], snapshot: { page: s.page, loggedIn: s.loggedIn, currentExplainCartIndex: undefined, onlineCount: s.onlineCount, missing: s.missing, cartCount: s.cart.length, grants: s.grants } })
+  }
+
+  // 真实中控台的规则，对着“贴近真实结构（没开播）”的假页面：读得出商品，但没有讲解按钮和改价入口，所以什么都不点
+  await bridge.setRules({ ...BAIYING_RULES, urlPatterns: MOCK_RULES.urlPatterns })
+  await open('variant=real')
+  {
+    const explain = await executor.execute(record('explain', { cartIndex: 3 }), signal())
+    const change = await executor.execute(flash(4, 19.9, 8), signal())
+    const s = await bridge.getSnapshot()
+    cases.push(await finish('真实结构（没开播）：讲解 3 号、改价 4 号', explain, { flash: change, live: s.live, indexes: s.cart.map((c) => c.cartIndex), third: s.cart[2] }))
   }
 
   bridge.dispose()

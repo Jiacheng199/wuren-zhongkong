@@ -151,11 +151,28 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
 
     let anchors: (Element | undefined)[]
     let rowEls: Element[]
-    if (rule.anchor) {
-      // 行里的锚点必须“看起来能点”：状态文字可能和按钮文字一样（“已发放”），不能把它当按钮
-      const found = findByText(inRegion, rule.anchor.text, rule.anchor.selector).filter((el) => geometry.looksClickable(el))
-      anchors = found
-      rowEls = rowsOf(found, root, r.heading)
+    // 行里的锚点必须“看起来能点”：状态文字可能和按钮文字一样（“已发放”），不能把它当按钮
+    const anchorDef = rule.anchor
+    const clickableAnchors = anchorDef ? findByText(inRegion, anchorDef.text, anchorDef.selector).filter((el) => geometry.looksClickable(el)) : []
+    if (rule.row) {
+      // 按行标记切行；锚点是行里“可能有”的按钮，一行里有不止一个时不知道该认哪个，当作没有
+      let markers: Element[] = []
+      if (rule.row.text) markers = findByText(inRegion, rule.row.text, rule.row.selector)
+      else if (rule.row.selector) {
+        try {
+          markers = Array.from(root.querySelectorAll(rule.row.selector)).filter((el) => geometry.rendered(el))
+        } catch {
+          markers = []
+        }
+      }
+      rowEls = rowsOf(markers, root, r.heading)
+      anchors = rowEls.map((rowEl) => {
+        const inside = clickableAnchors.filter((a) => rowEl.contains(a))
+        return inside.length === 1 ? inside[0] : undefined
+      })
+    } else if (anchorDef) {
+      anchors = clickableAnchors
+      rowEls = rowsOf(clickableAnchors, root, r.heading)
     } else {
       rowEls = repeatedRows(root, r.heading)
       anchors = rowEls.map(() => undefined)

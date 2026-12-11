@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import type { PageRules } from '@shared/adapter'
-import { BAIYING_RULES_DRAFT, MOCK_RULES } from './defaultRules'
+import { BAIYING_RULES, MOCK_RULES } from './defaultRules'
 import { createPageReader, matchUrl, type PageReader } from './reader'
+import { parseRuleSet, type ListRule } from './rules'
 import { loadMock, userClick, type MockPage } from './testkit'
 
 let page: MockPage | undefined
@@ -252,8 +253,8 @@ describe.each([
 })
 
 describe('读页面：边界情况', () => {
-  it('规则里没写改价（真实页面的草稿规则）：找不到改价入口，窗口读出来是没开', () => {
-    const { reader } = open('', { ...MOCK_RULES, rules: { ...MOCK_RULES.rules, cart: BAIYING_RULES_DRAFT.rules['cart'], priceForm: undefined } })
+  it('规则里没写改价：找不到改价入口，窗口读出来是没开', () => {
+    const { reader } = open('', { ...MOCK_RULES, rules: { ...MOCK_RULES.rules, cart: { ...(MOCK_RULES.rules['cart'] as ListRule), buttons: undefined }, priceForm: undefined } })
     expect(reader.locate({ type: 'cartButton', cartIndex: 3, button: 'editPrice' })).toEqual({ found: false })
     expect(reader.readForm('priceForm').open).toBe(false)
     expect(reader.snapshot().cart).toHaveLength(12)
@@ -358,5 +359,93 @@ describe('读页面：边界情况', () => {
     const { page } = open()
     userClick(page, page.buttons('讲解')[0]!)
     expect(page.mock.state.explaining).toBe(1)
+  })
+})
+
+/** 真实中控台的规则，对着“贴近真实结构（没开播）”的假页面测。网址换成假页面的，其余原样 */
+const REAL_ON_MOCK: PageRules = { ...BAIYING_RULES, urlPatterns: MOCK_RULES.urlPatterns }
+
+describe('真实中控台的规则（没开播时的结构）', () => {
+  it('规则本身没有写错；认真实中控台的网址', () => {
+    expect(parseRuleSet(BAIYING_RULES).errors).toEqual([])
+    expect(matchUrl('https://buyin.jinritemai.com/dashboard/live/control?x=1', BAIYING_RULES.urlPatterns.liveConsole)).toBe(true)
+    expect(matchUrl('https://buyin.jinritemai.com/dashboard/live/list', BAIYING_RULES.urlPatterns.liveConsole)).toBe(false)
+  })
+
+  it('读出 11 行商品：序号、标题、到手价、库存；没开播，没有缺失', () => {
+    const { reader } = open('variant=real', REAL_ON_MOCK)
+    const snap = reader.snapshot()
+    expect(snap).toMatchObject({ page: 'liveConsole', loggedIn: true, live: false, grants: [], missing: [] })
+    expect(snap.onlineCount).toBeUndefined()
+    expect(snap.currentExplainCartIndex).toBeUndefined()
+    expect(snap.cart.map((c) => c.cartIndex)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
+    expect(snap.cart[0]).toEqual({ cartIndex: 1, title: '透气百搭小白鞋 女款 2026 春季新款', price: 99, stock: 120, explaining: false })
+    // 第 10 行：售出 27、库存 57，到手价 29.9（成交金额那个 ¥ 不能被当成价格）
+    expect(snap.cart[9]).toEqual({ cartIndex: 10, title: '运动休闲短袜 十双装', price: 29.9, stock: 57, explaining: false })
+  })
+
+  it('没开播时行里没有讲解按钮：找不到讲解按钮和改价入口，评论读出来是空的', () => {
+    const { reader } = open('variant=real', REAL_ON_MOCK)
+    expect(reader.locate({ type: 'explainButton', cartIndex: 3 })).toEqual({ found: false })
+    expect(reader.locate({ type: 'cartButton', cartIndex: 3, button: 'editPrice' })).toEqual({ found: false })
+    expect(reader.readForm('priceForm').open).toBe(false)
+    expect(reader.readComments()).toEqual([])
+  })
+
+  it('运营点行里的“下架”“预热”：不会被当成讲解、改价或发放', () => {
+    const { page, reader } = open('variant=real', REAL_ON_MOCK)
+    for (const label of ['下架', '预热', '营销活动', '添加商品']) expect(reader.classify(page.buttons(label)[0]!)).toBeNull()
+  })
+
+  it('运营改了序号框里的数字：读到的序号跟着变；填的不是数字，那一行不读，missing 里写 cart.index', () => {
+    const { page, reader } = open('variant=real', REAL_ON_MOCK)
+    const boxes = Array.from(page.document.querySelectorAll('[role="button"] input[type="text"]')) as HTMLInputElement[]
+    boxes[1]!.value = '15'
+    expect(reader.snapshot().cart[1]).toMatchObject({ cartIndex: 15, title: '法式碎花连衣裙 收腰显瘦' })
+    boxes[1]!.value = ''
+    const snap = reader.snapshot()
+    expect(snap.cart).toHaveLength(10)
+    expect(snap.missing).toEqual(['cart.index'])
+  })
+
+  it('一行都读不到（不知道空列表长什么样）：报找不到购物车，不悄悄当成空', () => {
+    const { page, reader } = open('variant=real', REAL_ON_MOCK)
+    page.document.querySelectorAll('.rl-list [role="button"]').forEach((el) => el.remove())
+    expect(reader.snapshot()).toMatchObject({ cart: [], missing: ['cart'] })
+  })
+
+  it('行标记“ID”被平台改掉：报找不到购物车', () => {
+    const { page, reader } = open('variant=real', REAL_ON_MOCK)
+    page.document.querySelectorAll('.rl-list [role="button"] span').forEach((el) => {
+      if (el.textContent === 'ID') el.textContent = '编号'
+    })
+    expect(reader.snapshot()).toMatchObject({ cart: [], missing: ['cart'] })
+  })
+
+  it('（规则引擎的能力，不是真实页面的验证）行里出现一个“讲解”按钮时：找得到它，也认得出讲解中', () => {
+    const { page, reader } = open('variant=real', REAL_ON_MOCK)
+    const row = page.document.querySelectorAll('.rl-list [role="button"]')[2]!
+    const button = page.document.createElement('button')
+    button.textContent = '讲解'
+    row.querySelector('.rl-ops')!.appendChild(button)
+    expect(reader.locate({ type: 'explainButton', cartIndex: 3 })).toMatchObject({ found: true, text: '讲解' })
+    expect(reader.locate({ type: 'explainButton', cartIndex: 4 })).toEqual({ found: false })
+    expect(reader.classify(button)).toMatchObject({ kind: 'explain', cartIndex: 3 })
+    button.textContent = '取消讲解'
+    const snap = reader.snapshot()
+    expect(snap.cart).toHaveLength(11)
+    expect(snap.currentExplainCartIndex).toBe(3)
+    // 同一行里有两个讲解按钮：不知道该点哪个，当作没有
+    row.querySelector('.rl-ops')!.appendChild(button.cloneNode(true))
+    expect(reader.locate({ type: 'explainButton', cartIndex: 3 })).toEqual({ found: false })
+  })
+
+  it('行标记的规则写错会报出来', () => {
+    const base = BAIYING_RULES.rules['cart'] as ListRule
+    expect(parseRuleSet({ ...BAIYING_RULES, rules: { cart: { ...base, row: {} } } }).errors).toEqual([expect.stringContaining('cart.row')])
+    expect(parseRuleSet({ ...BAIYING_RULES, rules: { cart: { ...base, repeat: true } } }).errors).toEqual([expect.stringContaining('row 和 repeat')])
+    // 只写选择器也可以
+    const { reader } = open('variant=real', { ...REAL_ON_MOCK, rules: { cart: { ...base, row: { selector: '.rl-list [role="button"]' } } } })
+    expect(reader.snapshot().cart).toHaveLength(11)
   })
 })
