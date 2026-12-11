@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ActionRequest, Alert, EngineState, SessionConfig, TimelineRule, UpcomingItem } from '@shared/types'
+import type { ActionRecord, ActionRequest, ActionStatus, Alert, EngineState, SessionConfig, TimelineRule, UpcomingItem } from '@shared/types'
 import { defaultConfig } from '../config/sanitize'
 import { createTimeline } from './index'
 import { buildRequest, MINUTE, timedDueTimes } from './schedule'
@@ -18,17 +18,43 @@ function fakeEngine(patch: Partial<EngineState> = {}) {
     ...patch
   }
   const submitted: ActionRequest[] = []
+  const records: ActionRecord[] = []
   const alerts: Omit<Alert, 'id' | 'at'>[] = []
   const upcomingCalls: UpcomingItem[][] = []
-  return {
+  const listeners = new Set<(s: EngineState) => void>()
+  const waiting = (st: ActionStatus): boolean => st === 'pendingConfirm' || st === 'countdown'
+  const sync = (): void => {
+    state.pending = records.filter((r) => waiting(r.status))
+    state.recent = records.filter((r) => !waiting(r.status)).slice(-20).reverse()
+    listeners.forEach((l) => l(state))
+  }
+  const engine = {
     state,
     submitted,
+    records,
     alerts,
     upcomingCalls,
+    /** 下一次 submit 给的状态；默认按档位：提示档 hinted，确认档 pendingConfirm */
+    nextStatus: undefined as ActionStatus | undefined,
     getState: () => state,
-    submit(req: ActionRequest) {
+    subscribe(l: (s: EngineState) => void) {
+      listeners.add(l)
+      return () => listeners.delete(l)
+    },
+    submit(req: ActionRequest): ActionRecord {
       submitted.push(req)
-      return { ...req, id: `a${submitted.length}`, createdAt: Date.now(), status: 'hinted' as const, statusAt: Date.now() }
+      const status = engine.nextStatus ?? (req.level === 'hint' ? 'hinted' : 'pendingConfirm')
+      const rec: ActionRecord = { ...req, id: `a${submitted.length}`, createdAt: Date.now(), status, statusAt: Date.now() }
+      records.push(rec)
+      sync()
+      return rec
+    },
+    /** 模拟引擎把某条记录改成新状态（确认后执行成功、被取消……） */
+    setStatus(id: string, status: ActionStatus) {
+      const r = records.find((x) => x.id === id)!
+      r.status = status
+      r.statusAt = Date.now()
+      sync()
     },
     setUpcoming(items: UpcomingItem[]) {
       // 和真引擎一样：保留已跳过的标记
@@ -43,6 +69,7 @@ function fakeEngine(patch: Partial<EngineState> = {}) {
       state.upcoming = state.upcoming.map((u) => (u.id === id ? { ...u, skipped: true } : u))
     }
   }
+  return engine
 }
 
 const rule = (id: string, trigger: TimelineRule['trigger'], action: TimelineRule['action'], name = id): TimelineRule => ({ id, name, enabled: true, trigger, action })
@@ -51,7 +78,7 @@ function makeConfig(timeline: TimelineRule[]): SessionConfig {
   return {
     ...defaultConfig(),
     products: [
-      { id: 'p1', cartIndex: 1, title: '冬季小白鞋', shortName: '小白鞋', aliases: [], price: 199, priceMin: 89, priceMax: 259, flashPrice: 99, flashStock: 50 },
+      { id: 'p1', cartIndex: 1, title: '冬季小白鞋', shortName: '小白鞋', aliases: [], price: 199, stock: 300, priceMin: 89, priceMax: 259, flashPrice: 99, flashStock: 50 },
       { id: 'p3', cartIndex: 3, title: '保温杯', aliases: [], price: 89 }
     ],
     timeline
@@ -101,7 +128,7 @@ describe('buildRequest', () => {
       }
     })
     const end = buildRequest(rule('r', { type: 'atMinute', minute: 10 }, { kind: 'flashStart', productId: 'p1' }, '十分钟秒杀'), 'end', cfg, levels)
-    expect(end.ok && end.request).toMatchObject({ kind: 'flashEnd', toPrice: 199, fromPrice: 99, summary: '1 号小白鞋 结束秒杀：恢复原价 99 → 199 元（「十分钟秒杀」到时间）' })
+    expect(end.ok && end.request).toMatchObject({ kind: 'flashEnd', toPrice: 199, fromPrice: 99, toStock: 300, summary: '1 号小白鞋 结束秒杀：恢复原价 99 → 199 元，库存恢复 300（「十分钟秒杀」到时间）' })
   })
   it('功能关掉时安静跳过；配错时说明原因', () => {
     expect(buildRequest(rule('r', { type: 'atMinute', minute: 1 }, { kind: 'grantLuckyBag', targetName: '福袋' }), 'main', cfg, levels)).toMatchObject({ ok: false, skip: true })
@@ -177,32 +204,6 @@ describe('createTimeline', () => {
     tl.stop()
   })
 
-  it('秒杀带持续时间：到时间自动恢复原价，结束也出现在“即将执行”里', () => {
-    const { engine, tl } = setup([rule('f', { type: 'atMinute', minute: 2 }, { kind: 'flashStart', productId: 'p1', durationMinutes: 2 })], { liveStartedAt: T0 })
-    tl.start()
-    expect(engine.state.upcoming.map((u) => [u.id, u.dueAt - T0])).toEqual([
-      [`f@${T0 + 2 * MINUTE}`, 2 * MINUTE],
-      [`f@${T0 + 2 * MINUTE}#end`, 4 * MINUTE]
-    ])
-    vi.advanceTimersByTime(2 * MINUTE)
-    expect(engine.submitted.map((r) => [r.kind, r.toPrice])).toEqual([['flashStart', 99]])
-    vi.advanceTimersByTime(2 * MINUTE)
-    expect(engine.submitted.map((r) => [r.kind, r.toPrice])).toEqual([
-      ['flashStart', 99],
-      ['flashEnd', 199]
-    ])
-    tl.stop()
-  })
-
-  it('秒杀开始被跳过，结束也不做', () => {
-    const { engine, tl } = setup([rule('f', { type: 'atMinute', minute: 2 }, { kind: 'flashStart', productId: 'p1', durationMinutes: 2 })], { liveStartedAt: T0 })
-    tl.start()
-    engine.skip(`f@${T0 + 2 * MINUTE}`)
-    vi.advanceTimersByTime(10 * MINUTE)
-    expect(engine.submitted).toEqual([])
-    tl.stop()
-  })
-
   it('在线人数超过 N：要连续 30 秒才触发，阈值附近来回跳不重复触发', () => {
     const { engine, tl } = setup([rule('o', { type: 'onlineAbove', count: 500 }, { kind: 'grantLuckyBag', targetName: '人气福袋' })], { liveStartedAt: T0, onlineCount: 100 })
     tl.start()
@@ -265,19 +266,153 @@ describe('createTimeline', () => {
     tl.stop()
   })
 
-  it('重新开播（开播时间变了）重新算；stop 后清空“即将执行”、不再提交', () => {
+  it('秒杀：确认并执行成功后，从成功那一刻算持续时间，到时间恢复原价和库存', () => {
+    const { engine, tl } = setup([rule('f', { type: 'atMinute', minute: 2 }, { kind: 'flashStart', productId: 'p1', durationMinutes: 2 })], { liveStartedAt: T0 })
+    tl.start()
+    // 开始还没到点时，“即将执行”里能看到开始和预计的结束
+    expect(engine.state.upcoming.map((u) => [u.id, u.dueAt - T0])).toEqual([
+      ['f@0', 2 * MINUTE],
+      ['f@0#end', 4 * MINUTE]
+    ])
+    vi.advanceTimersByTime(2 * MINUTE)
+    expect(engine.submitted.map((r) => [r.kind, r.toPrice, r.toStock])).toEqual([['flashStart', 99, 50]])
+    // 等确认期间不显示恢复，也不安排恢复
+    vi.advanceTimersByTime(1000)
+    expect(engine.state.upcoming).toEqual([])
+    vi.advanceTimersByTime(29_000)
+    engine.setStatus('a1', 'succeeded') // 开始后 30 秒才确认执行成功
+    vi.advanceTimersByTime(1000)
+    expect(engine.state.upcoming.map((u) => [u.id, u.dueAt - T0])).toEqual([['f@0#end', 4 * MINUTE + 30_000]])
+    vi.advanceTimersByTime(2 * MINUTE - 2000)
+    expect(engine.submitted).toHaveLength(1)
+    vi.advanceTimersByTime(2000)
+    expect(engine.submitted.map((r) => [r.kind, r.toPrice, r.toStock])).toEqual([
+      ['flashStart', 99, 50],
+      ['flashEnd', 199, 300]
+    ])
+    tl.stop()
+  })
+
+  it('秒杀开始被拦下、被取消、过期没人确认、执行失败：都不恢复原价，“即将执行”里也不显示', () => {
+    for (const how of ['blocked-now', 'cancelled', 'expired', 'failed'] as const) {
+      const { engine, tl } = setup([rule('f', { type: 'atMinute', minute: 1 }, { kind: 'flashStart', productId: 'p1', durationMinutes: 2 })], { liveStartedAt: Date.now() })
+      tl.start()
+      if (how === 'blocked-now') engine.nextStatus = 'blocked'
+      vi.advanceTimersByTime(MINUTE)
+      expect(engine.submitted).toHaveLength(1)
+      if (how !== 'blocked-now') {
+        vi.advanceTimersByTime(5000)
+        engine.setStatus('a1', how)
+      }
+      for (let i = 0; i < 10 * 60; i++) {
+        vi.advanceTimersByTime(1000)
+        expect(engine.state.upcoming.filter((u) => u.id.endsWith('#end'))).toEqual([])
+      }
+      expect(engine.submitted.map((r) => r.kind)).toEqual(['flashStart'])
+      tl.stop()
+    }
+  })
+
+  it('秒杀开始一直没有结果（引擎没回音）：等 10 分钟后放弃，不恢复', () => {
+    const { engine, tl } = setup([rule('f', { type: 'atMinute', minute: 1 }, { kind: 'flashStart', productId: 'p1', durationMinutes: 2 })], { liveStartedAt: T0 })
+    tl.start()
+    vi.advanceTimersByTime(MINUTE)
+    vi.advanceTimersByTime(11 * MINUTE)
+    engine.setStatus('a1', 'succeeded') // 太晚了，不认
+    vi.advanceTimersByTime(5 * MINUTE)
+    expect(engine.submitted.map((r) => r.kind)).toEqual(['flashStart'])
+    tl.stop()
+  })
+
+  it('提示档的秒杀：开始只提醒，到时间同样提醒恢复原价', () => {
+    const { engine, tl } = setup([rule('f', { type: 'atMinute', minute: 1 }, { kind: 'flashStart', productId: 'p1', durationMinutes: 2 })], {
+      liveStartedAt: T0,
+      levels: { F1: 'hint', F2: 'hint', F3: 'hint' }
+    })
+    tl.start()
+    vi.advanceTimersByTime(3 * MINUTE)
+    expect(engine.submitted.map((r) => [r.kind, r.level])).toEqual([
+      ['flashStart', 'hint'],
+      ['flashEnd', 'hint']
+    ])
+    tl.stop()
+  })
+
+  it('秒杀开始被跳过，结束也不做', () => {
+    const { engine, tl } = setup([rule('f', { type: 'atMinute', minute: 2 }, { kind: 'flashStart', productId: 'p1', durationMinutes: 2 })], { liveStartedAt: T0 })
+    tl.start()
+    engine.skip('f@0')
+    vi.advanceTimersByTime(10 * MINUTE)
+    expect(engine.submitted).toEqual([])
+    tl.stop()
+  })
+
+  it('秒杀成功后跳过“恢复原价”：不提交恢复', () => {
+    const { engine, tl } = setup([rule('f', { type: 'atMinute', minute: 1 }, { kind: 'flashStart', productId: 'p1', durationMinutes: 2 })], { liveStartedAt: T0 })
+    tl.start()
+    vi.advanceTimersByTime(MINUTE)
+    engine.setStatus('a1', 'succeeded')
+    vi.advanceTimersByTime(1000)
+    engine.skip('f@0#end')
+    vi.advanceTimersByTime(5 * MINUTE)
+    expect(engine.submitted.map((r) => r.kind)).toEqual(['flashStart'])
+    tl.stop()
+  })
+
+  it('开播时间来回跳几秒到几十秒：没有任何规则重复触发，秒杀恢复后不会再被改成秒杀价', () => {
+    const { engine, tl } = setup(
+      [
+        rule('bag', { type: 'atMinute', minute: 1 }, { kind: 'grantLuckyBag', targetName: '开场福袋' }),
+        rule('coupon', { type: 'everyMinutes', minutes: 5 }, { kind: 'grantCoupon', targetName: '满199减20' }),
+        rule('flash', { type: 'atMinute', minute: 3 }, { kind: 'flashStart', productId: 'p1', durationMinutes: 1 }),
+        rule('tip', { type: 'atMinute', minute: 4 }, { kind: 'prompterNotice', notice: '提醒关注' })
+      ],
+      { liveStartedAt: T0 }
+    )
+    tl.start()
+    // 每 3 秒开播时间随机漂移 -50 ~ +50 秒（页面计时卡顿、估算偏差），跑 31 分钟
+    let seed = 7
+    const rand = (): number => ((seed = (seed * 16807) % 2147483647) / 2147483647)
+    for (let i = 0; i < (31 * 60) / 3; i++) {
+      engine.state.liveStartedAt = T0 + Math.round((rand() * 2 - 1) * 50_000)
+      vi.advanceTimersByTime(3000)
+      const start = engine.records.find((r) => r.kind === 'flashStart' && r.status === 'pendingConfirm')
+      if (start) engine.setStatus(start.id, 'succeeded')
+    }
+    const count = (ruleId: string, kind?: string): number =>
+      engine.submitted.filter((r) => r.reason.type === 'timeline' && r.reason.ruleId === ruleId && (!kind || r.kind === kind)).length
+    expect(count('bag')).toBe(1)
+    expect(count('tip')).toBe(1)
+    expect(count('flash', 'flashStart')).toBe(1)
+    expect(count('flash', 'flashEnd')).toBe(1)
+    // 每 5 分钟：第 5、10、15、20、25、30 分钟，每次一张，不多不少
+    expect(count('coupon')).toBe(6)
+    tl.stop()
+  })
+
+  it('新的一场才重算：先变成没开播再开播，或开播时间差了 2 分钟以上', () => {
     const { engine, tl } = setup([rule('a', { type: 'atMinute', minute: 1 }, { kind: 'grantLuckyBag', targetName: 'A' })], { liveStartedAt: T0 })
     tl.start()
     vi.advanceTimersByTime(2 * MINUTE)
+    expect(engine.submitted).toHaveLength(1)
+    // 差 90 秒：还算同一场，不重发
+    engine.state.liveStartedAt = T0 + 90_000
+    vi.advanceTimersByTime(MINUTE)
+    expect(engine.submitted).toHaveLength(1)
+    // 下播再开播：新的一场
+    engine.state.liveStartedAt = undefined
+    vi.advanceTimersByTime(1000)
     engine.state.liveStartedAt = Date.now()
-    vi.advanceTimersByTime(2 * MINUTE)
+    vi.advanceTimersByTime(MINUTE)
     expect(engine.submitted).toHaveLength(2)
-    engine.state.liveStartedAt = Date.now()
-    vi.advanceTimersByTime(30_000)
+    // 一下子差了 10 分钟：新的一场
+    engine.state.liveStartedAt = Date.now() + 10 * MINUTE - 30_000
+    vi.advanceTimersByTime(11 * MINUTE)
+    expect(engine.submitted).toHaveLength(3)
     tl.stop()
     expect(engine.state.upcoming).toEqual([])
     vi.advanceTimersByTime(5 * MINUTE)
-    expect(engine.submitted).toHaveLength(2)
+    expect(engine.submitted).toHaveLength(3)
   })
 
   it('运行中改配置，下一秒就按新配置算', () => {

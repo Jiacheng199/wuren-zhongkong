@@ -7,7 +7,7 @@ import type { Product } from '@shared/types'
 export type CellValue = string | number | boolean | Date | null | undefined
 export type SheetRows = CellValue[][]
 
-type ProductField = 'cartIndex' | 'id' | 'title' | 'shortName' | 'aliases' | 'price' | 'priceMin' | 'priceMax' | 'flashPrice' | 'flashStock'
+type ProductField = 'cartIndex' | 'id' | 'title' | 'shortName' | 'aliases' | 'price' | 'stock' | 'priceMin' | 'priceMax' | 'flashPrice' | 'flashStock'
 
 interface ColumnDef {
   field: ProductField
@@ -25,6 +25,7 @@ export const PRODUCT_COLUMNS: ColumnDef[] = [
   { field: 'shortName', label: '短名', required: false, aliases: ['简称', '商品简称'] },
   { field: 'aliases', label: '别名', required: false, aliases: ['商品别名'] },
   { field: 'price', label: '价格', required: false, aliases: ['售价', '原价', '日常价'] },
+  { field: 'stock', label: '库存', required: false, aliases: ['原库存', '日常库存', '现有库存'] },
   { field: 'priceMin', label: '价格下限', required: false, aliases: ['最低价', '下限'] },
   { field: 'priceMax', label: '价格上限', required: false, aliases: ['最高价', '上限'] },
   { field: 'flashPrice', label: '秒杀价', required: false, aliases: [] },
@@ -210,6 +211,7 @@ export function checkProduct(p: Product): FieldIssue[] {
     else if (flashPrice < priceMin) issues.push({ field: 'flashPrice', message: `秒杀价 ${flashPrice} 低于价格下限 ${priceMin}` })
     else if (flashPrice > priceMax) issues.push({ field: 'flashPrice', message: `秒杀价 ${flashPrice} 高于价格上限 ${priceMax}` })
   }
+  if (p.stock !== undefined && (!Number.isInteger(p.stock) || p.stock < 0)) issues.push({ field: 'stock', message: '库存必须是 0 以上的整数' })
   if (p.flashStock !== undefined && (!Number.isInteger(p.flashStock) || p.flashStock < 0))
     issues.push({ field: 'flashStock', message: '秒杀库存必须是 0 以上的整数' })
   if (p.flashStock !== undefined && flashPrice === undefined) issues.push({ field: 'flashStock', message: '填了秒杀库存，但没填秒杀价' })
@@ -289,11 +291,13 @@ export function rowsToProducts(rows: SheetRows): ImportResult {
     }
     if (shortName) p.shortName = shortName
     const price = take('price', parsePrice(get('price')))
+    const stock = take('stock', parseInteger(get('stock'), 0, '库存'))
     const priceMin = take('priceMin', parsePrice(get('priceMin')))
     const priceMax = take('priceMax', parsePrice(get('priceMax')))
     const flashPrice = take('flashPrice', parsePrice(get('flashPrice')))
     const flashStock = take('flashStock', parseInteger(get('flashStock'), 0, '秒杀库存'))
     if (price !== undefined) p.price = price
+    if (stock !== undefined) p.stock = stock
     if (priceMin !== undefined) p.priceMin = priceMin
     if (priceMax !== undefined) p.priceMax = priceMax
     if (flashPrice !== undefined) p.flashPrice = flashPrice
