@@ -60,6 +60,7 @@ export interface App {
 let seq = 0
 
 export async function launchApp(options: LaunchOptions = {}): Promise<App> {
+  const launchNo = seq++
   const dir = options.dataRoot ?? mkdtempSync(join(tmpdir(), 'wzk-e2e-'))
   // 安全：只认我们自己建的临时目录
   if (!/wzk-e2e-/.test(dir)) throw new Error(`dataRoot 必须是联调测试自己建的临时目录：${dir}`)
@@ -145,6 +146,18 @@ export async function launchApp(options: LaunchOptions = {}): Promise<App> {
     await sleep(100)
   }
 
+  /** CI 上把这次启动的软件输出留下来（WZK_E2E_LOG_DIR），失败时好查 */
+  const saveOutput = (): void => {
+    const logDir = process.env['WZK_E2E_LOG_DIR']
+    if (!logDir) return
+    try {
+      mkdirSync(logDir, { recursive: true })
+      writeFileSync(join(logDir, `app-${process.pid}-${launchNo}.log`), out, 'utf8')
+    } catch {
+      /* 写不了不影响测试 */
+    }
+  }
+
   const app: App = {
     userData,
     dataRoot: dir,
@@ -180,6 +193,7 @@ export async function launchApp(options: LaunchOptions = {}): Promise<App> {
         })
       }
       socket.destroy()
+      saveOutput()
       if (!closeOptions.keepData) rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
     },
     async kill(killOptions = {}) {
@@ -190,6 +204,7 @@ export async function launchApp(options: LaunchOptions = {}): Promise<App> {
         })
       }
       socket.destroy()
+      saveOutput()
       if (!killOptions.keepData) rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
     }
   }
