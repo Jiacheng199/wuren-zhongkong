@@ -1,12 +1,13 @@
 /**
  * 冒烟测试的主进程：启动 Electron，用和正式版一样的方式（WebContentsView + 沙箱 + 预加载脚本）
  * 打开假中控台页面，真的按坐标点“讲解”“发放”，再回读页面。
- * 只打开 mock/zhongkong/ 的假页面，不会访问任何真实网站。
+ * 只打开 mock/zhongkong/ 的假页面：网络请求和跳转一律拦掉，不会访问任何真实网站；
+ * 用单独的临时用户数据目录，不碰正式应用里的登录状态。
  * 结果写到 WZK_SMOKE_OUT 指定的 JSON 文件，由 smoke.test.ts 检查。
  */
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { BaseWindow, WebContentsView, app } from 'electron'
+import { BaseWindow, WebContentsView, app, screen } from 'electron'
 import type { PageComment } from '@shared/adapter'
 import type { ExecResult } from '@shared/engine'
 import type { ActionKind, ActionRecord } from '@shared/types'
@@ -15,6 +16,20 @@ import { MOCK_RULES, createExecutor, createPageBridge, type ManualActionPayload,
 const MOCK = process.env['WZK_SMOKE_MOCK'] ?? ''
 const OUT = process.env['WZK_SMOKE_OUT'] ?? ''
 const SHOW = process.env['WZK_SMOKE_SHOW'] === '1'
+const USER_DATA = process.env['WZK_SMOKE_USERDATA'] ?? ''
+/** 试着强制显示缩放（125% 传 1.25）。Windows / Linux 上有效；macOS 会忽略它，用的是屏幕自己的缩放 */
+const SCALE = process.env['WZK_SMOKE_SCALE']
+if (SCALE) app.commandLine.appendSwitch('force-device-scale-factor', SCALE)
+
+// 安全：冒烟测试必须用单独的临时用户数据目录（不碰正式应用的登录状态），并且只能打开假页面
+const mockOk = /[\\/]mock[\\/]zhongkong[\\/]index\.html$/.test(MOCK)
+if (!USER_DATA || !OUT || !mockOk) {
+  console.error('冒烟测试缺少 WZK_SMOKE_USERDATA / WZK_SMOKE_OUT，或 WZK_SMOKE_MOCK 不是假页面，拒绝启动')
+  app.exit(3)
+} else {
+  app.setPath('userData', USER_DATA)
+  app.setPath('sessionData', USER_DATA)
+}
 
 export interface SmokeCase {
   name: string
@@ -43,6 +58,13 @@ async function main(): Promise<SmokeCase[]> {
   // 和正式布局一样：页面在左边，右边留给控制台
   view.setBounds({ x: 0, y: 0, width: 780, height: 800 })
   const wc = view.webContents
+  // 只允许本地的假页面：任何网络请求、任何跳到别处的导航都拦掉
+  const isMock = (url: string): boolean => url.startsWith('file:') && decodeURI(url).includes('/mock/zhongkong/')
+  wc.session.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !isMock(details.url) && !details.url.startsWith('devtools:') }))
+  wc.on('will-navigate', (event, url) => {
+    if (!isMock(url)) event.preventDefault()
+  })
+  wc.setWindowOpenHandler(() => ({ action: 'deny' }))
 
   const bridge = createPageBridge(wc, { rules: MOCK_RULES })
   const executor = createExecutor({ bridge })
@@ -108,6 +130,17 @@ async function main(): Promise<SmokeCase[]> {
     cases.push(await finish('正常：评论上报和页面探查', undefined, { comments: comments.length, buttons: inventory.buttons.map((b) => `${b.text}×${b.count}`), headings: inventory.headings }))
   }
 
+  // 页面缩放（Ctrl + 滚轮 / Ctrl + 加减号）：页面里量到的坐标要乘缩放比例才是 sendInputEvent 的坐标
+  for (const zoom of [1.25, 1.5, 0.8]) {
+    await open('')
+    wc.setZoomFactor(zoom)
+    await wait(300)
+    const cartIndex = zoom === 1.5 ? 9 : 6
+    const result = await executor.execute(record('explain', { cartIndex }), signal())
+    cases.push(await finish(`页面缩放 ${zoom}：讲解 ${cartIndex} 号`, result, { zoom: wc.getZoomFactor(), displayScale: screen.getPrimaryDisplay().scaleFactor }))
+  }
+  wc.setZoomFactor(1)
+
   await open('variant=v2')
   cases.push(await finish('改版：讲解 5 号', await executor.execute(record('explain', { cartIndex: 5 }), signal())))
   cases.push(await finish('改版：发券', await executor.execute(record('grantCoupon', { targetName: '满 99 减 10 券' }), signal())))
@@ -139,11 +172,12 @@ async function main(): Promise<SmokeCase[]> {
 }
 
 const killer = setTimeout(() => {
-  writeFileSync(OUT, JSON.stringify({ error: '冒烟测试 90 秒没跑完' }))
+  if (OUT) writeFileSync(OUT, JSON.stringify({ error: '冒烟测试 90 秒没跑完' }))
   app.exit(2)
 }, 90_000)
 
 void app.whenReady().then(async () => {
+  if (!USER_DATA || !OUT || !mockOk) return
   try {
     const cases = await main()
     writeFileSync(OUT, JSON.stringify({ cases }, null, 2))

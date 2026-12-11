@@ -5,6 +5,11 @@
  *   WZK_SMOKE=1 npx vitest run src/main/executor/smoke
  *
  * 加 WZK_SMOKE_SHOW=1 可以把窗口显示出来看着它点。只打开 mock/zhongkong/ 的假页面。
+ * 用临时的用户数据目录，网络请求全部拦掉，不碰正式应用的登录状态。
+ *
+ * 显示缩放：sendInputEvent 的坐标和页面里量到的位置都是“逻辑像素”，和系统显示缩放无关，只和页面缩放有关
+ * （这里测了页面缩放 0.8 / 1.25 / 1.5）。在 Windows 上实测时，把系统显示缩放调到 100%、125%、150% 各跑一遍；
+ * 也可以加 WZK_SMOKE_SCALE=1.25 强制缩放（macOS 会忽略这个参数）。结果里会打印实际的显示缩放。
  */
 import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
@@ -29,7 +34,7 @@ describe.skipIf(!enabled)('冒烟测试：Electron + 假中控台页面，真点
     try {
       const run = spawnSync(electron, [join(root, 'out/smoke/main/index.js')], {
         cwd: root,
-        env: { ...process.env, WZK_SMOKE_MOCK: join(root, 'mock/zhongkong/index.html'), WZK_SMOKE_OUT: out, ELECTRON_RUN_AS_NODE: '' },
+        env: { ...process.env, WZK_SMOKE_MOCK: join(root, 'mock/zhongkong/index.html'), WZK_SMOKE_OUT: out, WZK_SMOKE_USERDATA: join(dir, 'user-data'), ELECTRON_RUN_AS_NODE: '' },
         timeout: 120_000,
         encoding: 'utf8'
       })
@@ -90,6 +95,16 @@ describe.skipIf(!enabled)('冒烟测试：Electron + 假中控台页面，真点
     expect(c.extra?.['comments']).toBeGreaterThanOrEqual(5)
     expect(c.extra?.['buttons']).toEqual(expect.arrayContaining(['讲解×11', '取消讲解×1']))
     expect(c.extra?.['headings']).toEqual(expect.arrayContaining(['直播商品', '福袋', '优惠券', '实时评论']))
+  })
+
+  it.each([[1.25, 6], [1.5, 9], [0.8, 6]])('页面缩放 %s：点击坐标仍然落在按钮上，也不会被当成手动点击', (zoom, cartIndex) => {
+    const c = get(`页面缩放 ${zoom}：讲解 ${cartIndex} 号`)
+    expect(c.extra?.['zoom']).toBeCloseTo(zoom, 2)
+    expect(c.result).toMatchObject({ ok: true, verified: true })
+    expect(c.pageClicks).toBe(1)
+    expect(c.snapshot.currentExplainCartIndex).toBe(cartIndex)
+    expect(c.manualActions).toEqual([])
+    console.log(`页面缩放 ${zoom}，本机显示缩放 ${String(c.extra?.['displayScale'])}：通过`)
   })
 
   it('改版（样式名和层级都换了）：同一套规则照样能点、能回读', () => {
