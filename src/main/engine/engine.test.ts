@@ -711,6 +711,83 @@ describe('其他接口', () => {
   })
 })
 
+describe('后续小改', () => {
+  it('initialPausedBy：启动时的暂停原因可以指定，默认 startup', () => {
+    expect(createEngine().getState().pausedBy).toBe('startup')
+    const engine = createEngine({ initialPausedBy: 'crashRecovery' })
+    expect(engine.getState()).toMatchObject({ mode: 'paused', pausedBy: 'crashRecovery' })
+  })
+
+  it('已暂停且原因是 startup 时，takeover(crashRecovery) 把原因改成 crashRecovery 并记日志', () => {
+    const { engine, logs } = setup({ resume: false })
+    const pausedAt = engine.getState().pausedAt
+    engine.takeover('crashRecovery')
+    expect(engine.getState()).toMatchObject({ mode: 'paused', pausedBy: 'crashRecovery', pausedAt })
+    expect(logs().filter((l) => l.kind === 'takeover')).toHaveLength(1)
+    // 再来一次不重复记
+    engine.takeover('crashRecovery')
+    expect(logs().filter((l) => l.kind === 'takeover')).toHaveLength(1)
+  })
+
+  it('已暂停时别的来源不覆盖暂停原因；原因不是 startup 时 crashRecovery 也不覆盖', () => {
+    const { engine } = setup({ resume: false })
+    engine.takeover('offline')
+    expect(engine.getState().pausedBy).toBe('startup')
+
+    const other = setup()
+    other.engine.takeover('hotkey')
+    other.engine.takeover('crashRecovery')
+    expect(other.engine.getState().pausedBy).toBe('hotkey')
+  })
+
+  it('日志带上 productId、cartIndex、toPrice、fromPrice；没有的不写', async () => {
+    const { engine, logs } = setup()
+    const r = engine.submit(flash('p2', 99))
+    engine.confirm(r.id)
+    await tick(1000)
+    const mine = logs().filter((l) => l.actionId === r.id)
+    expect(mine.map((l) => l.status)).toEqual(['pendingConfirm', 'executing', 'succeeded'])
+    for (const entry of mine) expect(entry).toMatchObject({ kind: 'flashStart', productId: 'p2', cartIndex: 2, toPrice: 99, fromPrice: 199 })
+
+    const bag = engine.submit(luckyBag())
+    const bagLog = logs().find((l) => l.actionId === bag.id)!
+    for (const key of ['productId', 'cartIndex', 'toPrice', 'fromPrice']) expect(bagLog).not.toHaveProperty(key)
+  })
+
+  it('价格越界的告警码是 priceOutOfRange', () => {
+    const { engine } = setup()
+    engine.submit(flash('p2', 1))
+    expect(engine.getState().alerts.map((a) => a.code)).toEqual(['priceOutOfRange'])
+  })
+
+  it('提词提醒不记去重时间：同一条可以反复提醒，条数再多也不占内存', () => {
+    const { engine } = setup()
+    const notice = (text: string): ActionRequest => ({ kind: 'prompterNotice', feature: 'F4', level: 'hint', summary: text, reason: timeline() })
+    expect(engine.submit(notice('提醒大家点关注')).status).toBe('hinted')
+    expect(engine.submit(notice('提醒大家点关注')).status).toBe('hinted')
+    // 一万条文字各不相同的提醒之后，讲解去重照常
+    for (let i = 0; i < 10_000; i++) engine.submit(notice(`第 ${i} 条提醒`))
+    expect(engine.submit(explain(3)).status).toBe('pendingConfirm')
+  })
+
+  it('运营跳过“即将执行”的条目会写一条日志；重复跳过、跳过不存在的不写', () => {
+    const { engine, logs } = setup()
+    engine.setUpcoming([{ id: 'u1', ruleId: 'r9', dueAt: Date.now() + 60_000, summary: '发福袋A', skipped: false }])
+    engine.skipUpcoming('u1')
+    engine.skipUpcoming('u1')
+    engine.skipUpcoming('nope')
+    const skips = logs().filter((l) => (l.kind as string) === 'skipUpcoming')
+    expect(skips).toHaveLength(1)
+    expect(skips[0]).toMatchObject({
+      feature: 'F5',
+      at: Date.now(),
+      summary: '跳过：发福袋A',
+      status: 'cancelled',
+      reason: { type: 'timeline', ruleId: 'r9' }
+    })
+  })
+})
+
 describe('操作日志', () => {
   it('一次动作能查到：时间、触发原因、动作、每一步的结果', async () => {
     const { engine, logs } = setup()
@@ -748,7 +825,7 @@ describe('操作日志', () => {
     expect(all.find((l) => l.status === 'blocked')).toMatchObject({ kind: 'flashStart', detail: expect.stringContaining('超出上下限'), reason: { type: 'timeline', ruleId: 'flash' } })
     expect(all.find((l) => l.actionId === expired.id && l.status === 'expired')).toBeTruthy()
     expect(all.find((l) => l.actionId === failed.id && l.status === 'failed')).toMatchObject({ detail: expect.stringContaining('按钮点不了') })
-    expect(all.filter((l) => l.kind === 'alert').map((l) => l.detail)).toEqual(['other', 'pageActionFailed'])
+    expect(all.filter((l) => l.kind === 'alert').map((l) => l.detail)).toEqual(['priceOutOfRange', 'pageActionFailed'])
   })
 
   it('日志写不进去：告警，但动作照常处理', () => {

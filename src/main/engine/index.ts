@@ -53,6 +53,8 @@ export interface EngineOptions {
   allowAuto?: boolean
   /** 执行器多久不返回算超时（叫停、告警、停掉后续自动执行）。默认 15 秒 */
   execTimeoutMs?: number
+  /** 启动时“已暂停”的原因。默认 startup；上次异常退出后重启传 crashRecovery */
+  initialPausedBy?: TakeoverSource
 }
 
 /** 接口约定之外多给的两个方法（集成时想不想进 @shared/engine 由集成会话定） */
@@ -71,7 +73,9 @@ interface Run {
   timeout?: unknown
 }
 
-type LogInput = Parameters<LogStore['append']>[0] & { actionId?: string }
+type StoreInput = Parameters<LogStore['append']>[0]
+/** skipUpcoming 还不在 @shared 的 LogEntry.kind 里，先在这里顶上 */
+type LogInput = Omit<StoreInput, 'kind'> & { kind: StoreInput['kind'] | 'skipUpcoming' }
 
 const TAKEOVER_LABEL: Record<TakeoverSource, string> = {
   hotkey: '快捷键',
@@ -133,7 +137,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
   // 启动时一律是“已暂停”，必须由运营点“恢复”
   let state: EngineState = {
     mode: 'paused',
-    pausedBy: 'startup',
+    pausedBy: options.initialPausedBy ?? 'startup',
     pausedAt: now(),
     levels: { F1: 'hint', F2: 'hint', F3: 'hint' },
     upcoming: [],
@@ -201,7 +205,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
   const writeLog = (entry: LogInput): void => {
     if (!logStore) return
     try {
-      logStore.append(entry)
+      logStore.append(entry as StoreInput)
       logBroken = false
     } catch (error) {
       if (logBroken) return
@@ -219,7 +223,12 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       summary: record.summary,
       status: record.status,
       detail: record.detail,
-      actionId: record.id
+      actionId: record.id,
+      // 有就写：稳定性那一路靠这几项配对“改价了还没恢复”
+      ...(record.productId !== undefined && { productId: record.productId }),
+      ...(record.cartIndex !== undefined && { cartIndex: record.cartIndex }),
+      ...(record.toPrice !== undefined && { toPrice: record.toPrice }),
+      ...(record.fromPrice !== undefined && { fromPrice: record.fromPrice })
     })
 
   // ───────── 告警 ─────────
@@ -299,7 +308,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       const to = r.toPrice as number
       if (to < product.priceMin || to > product.priceMax) {
         const message = `${product.cartIndex} 号目标价 ${to} 元超出上下限（${product.priceMin}–${product.priceMax} 元），已拦下`
-        return { block: message, alert: { code: 'other', feature: 'F1', message: `改价被拦下：${message}` } }
+        return { block: message, alert: { code: 'priceOutOfRange', feature: 'F1', message: `改价被拦下：${message}` } }
       }
     }
     if (r.kind === 'explain' && state.currentExplain !== undefined && state.currentExplain.cartIndex === r.cartIndex) {
@@ -401,7 +410,8 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     const id = record.id
     if (verdict.level === 'hint') {
       record.status = 'hinted'
-      lastDone.set(actionKey(record), at)
+      // 提词提醒不参与去重，不记：每条文字都不一样，记了整场只增不减
+      if (record.kind !== 'prompterNotice') lastDone.set(actionKey(record), at)
     } else if (verdict.level === 'confirm') {
       record.status = 'pendingConfirm'
       record.deadlineAt = at + limits.confirmExpireSec * 1000
@@ -600,8 +610,17 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       touch({ upcoming: items.map((u) => (skipped.has(u.id) ? { ...u, skipped: true } : u)) })
     },
     skipUpcoming(id) {
-      if (!state.upcoming.some((u) => u.id === id && !u.skipped)) return
+      const item = state.upcoming.find((u) => u.id === id && !u.skipped)
+      if (!item) return
       touch({ upcoming: state.upcoming.map((u) => (u.id === id ? { ...u, skipped: true } : u)) })
+      writeLog({
+        feature: 'F5',
+        kind: 'skipUpcoming',
+        reason: { type: 'timeline', ruleId: item.ruleId },
+        summary: `跳过：${item.summary}`,
+        status: 'cancelled',
+        detail: '运营在控制台跳过了这条即将执行的动作'
+      })
     },
 
     takeover(source) {
@@ -617,6 +636,11 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
         queue = []
         const unfinished = [...live.values()]
         for (const record of unfinished) transition(record, 'cancelled', '一键接管，已取消')
+        // 启动后才发现上次是异常退出：只把暂停原因改对，别的来源不覆盖已有的原因
+        if (!wasRunning && source === 'crashRecovery' && state.pausedBy === 'startup') {
+          touch({ pausedBy: 'crashRecovery' })
+          writeLog({ feature: 'F5', kind: 'takeover', summary: `保持暂停（${TAKEOVER_LABEL.crashRecovery}）：上次异常退出，等运营点“恢复”` })
+        }
         if (wasRunning) {
           writeLog({
             feature: 'F5',
