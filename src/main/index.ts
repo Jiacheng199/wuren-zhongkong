@@ -9,6 +9,7 @@ import type { SessionConfig } from '@shared/types'
 import { createConfigStore } from './config'
 import { createEngine } from './engine'
 import { createLogStore } from './store'
+import { createTimeline } from './timeline'
 import { allUiWebContents, createMainWindow, openWindow, type MainWindow } from './windows'
 
 const TAKEOVER_HOTKEY = 'F12'
@@ -24,6 +25,8 @@ const logStore = createLogStore({ dir: join(app.getPath('userData'), 'logs') })
 // 上线版只有“提示”和“确认”两档：allowAuto 保持默认的 false
 const engine = createEngine({ logStore })
 const config = createConfigStore()
+// 直播脚本：到点把动作交给引擎，并告诉引擎未来 5 分钟要做什么
+const timeline = createTimeline({ engine, getConfig: () => config.get() })
 let main: MainWindow | undefined
 
 function broadcast(channel: string, payload: unknown): void {
@@ -58,6 +61,7 @@ void app.whenReady().then(() => {
   })
 
   main = createMainWindow()
+  timeline.start()
   main.window.on('closed', () => app.quit())
 
   // 一键接管：全局快捷键，软件不在前台也生效
@@ -66,5 +70,8 @@ void app.whenReady().then(() => {
   }
 })
 
-app.on('will-quit', () => globalShortcut.unregisterAll())
+app.on('will-quit', () => {
+  timeline.stop()
+  globalShortcut.unregisterAll()
+})
 app.on('window-all-closed', () => app.quit())
