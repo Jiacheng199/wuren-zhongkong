@@ -1,0 +1,186 @@
+/**
+ * 配置的默认值和校验。读盘、界面保存都要过这一道：坏数据不能让软件起不来，也不能绕过护栏。
+ * 纯函数，不依赖 electron；配置界面也用这里的 LIMIT_RULES 显示范围。
+ */
+import { DEFAULT_LIMITS, DEFAULT_VOICE, type AutomationLevel, type Product, type SessionConfig, type TimelineRule } from '@shared/types'
+
+export function defaultConfig(): SessionConfig {
+  return {
+    products: [],
+    voice: { explainVerbs: [...DEFAULT_VOICE.explainVerbs], stopWords: [...DEFAULT_VOICE.stopWords] },
+    timeline: [],
+    levels: { F1: 'hint', F2: 'hint', F3: 'hint' },
+    limits: { ...DEFAULT_LIMITS }
+  }
+}
+
+type LimitKey = keyof SessionConfig['limits']
+
+export interface LimitRule {
+  label: string
+  unit: string
+  min: number
+  max: number
+  integer: boolean
+  /** 为什么有这个下限 / 上限，界面上显示 */
+  note?: string
+}
+
+export const LIMIT_RULES: Record<LimitKey, LimitRule> = {
+  minClickIntervalMs: { label: '两次页面点击最小间隔', unit: '毫秒', min: 1000, max: 10000, integer: true, note: '护栏：不得低于 1000 毫秒' },
+  explainDedupeSec: { label: '同一商品重复讲解间隔', unit: '秒', min: 0, max: 600, integer: true },
+  grantMinIntervalMin: { label: '同一福袋或券发放间隔', unit: '分钟', min: 1, max: 120, integer: true },
+  grantMaxPerSession: { label: '福袋和券单场发放上限', unit: '次', min: 1, max: 100, integer: true },
+  manualPrioritySec: { label: '人工点过后不自动执行', unit: '秒', min: 10, max: 300, integer: true, note: '护栏：不得低于 10 秒' },
+  confirmExpireSec: { label: '确认请求过期时间', unit: '秒', min: 5, max: 60, integer: true },
+  priceChangeConfirmRatio: { label: '改价幅度超过多少必须人工确认', unit: '比例', min: 0.05, max: 0.5, integer: false, note: '护栏：不得高于 0.5（50%）' }
+}
+
+export function clampLimit(key: LimitKey, value: unknown): number {
+  const rule = LIMIT_RULES[key]
+  let n = typeof value === 'number' && Number.isFinite(value) ? value : DEFAULT_LIMITS[key]
+  if (rule.integer) n = Math.round(n)
+  return Math.min(rule.max, Math.max(rule.min, n))
+}
+
+export interface SanitizeOptions {
+  /** 自动档：上线版不开。为 false 时把 auto 降成 confirm。 */
+  allowAuto?: boolean
+}
+
+export interface SanitizeResult {
+  config: SessionConfig
+  /** 读进来时修正或丢掉了什么，给人看 */
+  problems: string[]
+}
+
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+const optNum = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
+const optStr = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
+
+function words(v: unknown): string[] {
+  if (!Array.isArray(v)) return []
+  const out: string[] = []
+  for (const w of v) if (typeof w === 'string' && w.trim() && !out.includes(w.trim())) out.push(w.trim())
+  return out
+}
+
+function sanitizeProduct(v: unknown): Product | null {
+  if (!isObj(v)) return null
+  const id = typeof v.id === 'string' ? v.id.trim() : typeof v.id === 'number' ? String(v.id) : ''
+  const cartIndex = optNum(v.cartIndex)
+  const title = optStr(v.title)
+  if (!id || cartIndex === undefined || !title) return null
+  const p: Product = { id, cartIndex, title, aliases: words(v.aliases) }
+  const shortName = optStr(v.shortName)
+  if (shortName) p.shortName = shortName
+  for (const k of ['skuId'] as const) {
+    const s = optStr(v[k])
+    if (s) p[k] = s
+  }
+  for (const k of ['price', 'stock', 'priceMin', 'priceMax', 'flashPrice', 'flashStock'] as const) {
+    const n = optNum(v[k])
+    if (n !== undefined) p[k] = n
+  }
+  return p
+}
+
+const ACTION_KINDS = new Set(['explain', 'flashStart', 'flashEnd', 'grantLuckyBag', 'grantCoupon', 'prompterNotice'])
+
+function sanitizeRule(v: unknown): TimelineRule | null {
+  if (!isObj(v) || !isObj(v.trigger) || !isObj(v.action)) return null
+  const id = optStr(v.id)
+  if (!id) return null
+  const t = v.trigger
+  let trigger: TimelineRule['trigger']
+  const pos = (x: unknown): number | undefined => {
+    const n = optNum(x)
+    return n !== undefined && n >= 0 ? n : undefined
+  }
+  if (t.type === 'atMinute' && pos(t.minute) !== undefined) trigger = { type: 'atMinute', minute: pos(t.minute)! }
+  else if (t.type === 'everyMinutes' && (pos(t.minutes) ?? 0) >= 1) {
+    trigger = { type: 'everyMinutes', minutes: pos(t.minutes)! }
+    if (pos(t.startMinute) !== undefined) trigger.startMinute = pos(t.startMinute)!
+  } else if (t.type === 'onlineAbove' && (pos(t.count) ?? 0) >= 1) trigger = { type: 'onlineAbove', count: Math.round(pos(t.count)!) }
+  else if (t.type === 'onProduct' && optStr(t.productId)) trigger = { type: 'onProduct', productId: optStr(t.productId)! }
+  else return null
+
+  const a = v.action
+  if (typeof a.kind !== 'string' || !ACTION_KINDS.has(a.kind)) return null
+  const action: TimelineRule['action'] = { kind: a.kind as TimelineRule['action']['kind'] }
+  const productId = optStr(a.productId)
+  const targetName = optStr(a.targetName)
+  const notice = optStr(a.notice)
+  if (productId) action.productId = productId
+  if (targetName) action.targetName = targetName
+  if (notice) action.notice = notice
+  for (const k of ['toPrice', 'toStock', 'durationMinutes'] as const) {
+    const n = pos(a[k])
+    if (n !== undefined) action[k] = n
+  }
+  return { id, name: optStr(v.name) ?? '未命名规则', enabled: v.enabled !== false, trigger, action }
+}
+
+function sanitizeLevel(v: unknown, allowAuto: boolean): AutomationLevel | 'off' {
+  if (v === 'hint' || v === 'confirm' || v === 'off') return v
+  if (v === 'auto') return allowAuto ? 'auto' : 'confirm'
+  return 'hint'
+}
+
+export function sanitizeConfig(raw: unknown, options: SanitizeOptions = {}): SanitizeResult {
+  const problems: string[] = []
+  const config = defaultConfig()
+  if (!isObj(raw)) {
+    problems.push('配置不是有效的对象，已用默认配置')
+    return { config, problems }
+  }
+
+  if (Array.isArray(raw.products)) {
+    raw.products.forEach((p, i) => {
+      const ok = sanitizeProduct(p)
+      if (ok) config.products.push(ok)
+      else problems.push(`第 ${i + 1} 个商品缺少商品 ID、序号或标题，已丢掉`)
+    })
+  }
+
+  if (isObj(raw.voice)) {
+    const verbs = words(raw.voice.explainVerbs)
+    const stops = words(raw.voice.stopWords)
+    if (verbs.length) config.voice.explainVerbs = verbs
+    else problems.push('号码口令里没有动作词，已恢复默认动作词')
+    // 停止口令等同一键接管，不允许清空
+    if (stops.length) config.voice.stopWords = stops
+    else problems.push('停止口令不能为空，已恢复默认的“停一下”')
+  }
+
+  if (Array.isArray(raw.timeline)) {
+    const seen = new Set<string>()
+    raw.timeline.forEach((r, i) => {
+      const ok = sanitizeRule(r)
+      if (!ok) problems.push(`直播脚本第 ${i + 1} 条规则格式不对，已丢掉`)
+      else if (seen.has(ok.id)) problems.push(`直播脚本第 ${i + 1} 条规则编号重复，已丢掉`)
+      else {
+        seen.add(ok.id)
+        config.timeline.push(ok)
+      }
+    })
+  }
+
+  if (isObj(raw.levels)) {
+    for (const f of ['F1', 'F2', 'F3'] as const) {
+      config.levels[f] = sanitizeLevel(raw.levels[f], options.allowAuto ?? false)
+      if (raw.levels[f] === 'auto' && config.levels[f] !== 'auto') problems.push(`${f} 的自动档上线版不开，已改成确认档`)
+    }
+  }
+
+  if (isObj(raw.limits)) {
+    for (const key of Object.keys(LIMIT_RULES) as LimitKey[]) {
+      if (raw.limits[key] === undefined) continue
+      const fixed = clampLimit(key, raw.limits[key])
+      if (fixed !== raw.limits[key]) problems.push(`「${LIMIT_RULES[key].label}」${String(raw.limits[key])} 超出允许范围，已改成 ${fixed}`)
+      config.limits[key] = fixed
+    }
+  }
+
+  return { config, problems }
+}

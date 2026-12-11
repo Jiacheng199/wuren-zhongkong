@@ -1,42 +1,47 @@
 /**
- * 本场配置（F0）的占位实现：只放在内存里。
- * C 路会换成：存盘、表格导入商品、脚本模板。
+ * 本场配置（F0）：存盘、商品表导入。
+ * 不传参数时存在 electron 的 userData 目录；文件选择框和导入结果提示用 electron 的 dialog。
  */
-import { DEFAULT_LIMITS, DEFAULT_VOICE, type SessionConfig } from '@shared/types'
+import { app, BrowserWindow, dialog } from 'electron'
+import { formatIssue } from './products'
+import { createFileConfigStore, PRODUCT_FILE_EXTENSIONS, type ConfigStore, type ImportReport } from './store'
 
-export function defaultConfig(): SessionConfig {
-  return {
-    products: [],
-    voice: DEFAULT_VOICE,
-    timeline: [],
-    levels: { F1: 'hint', F2: 'hint', F3: 'hint' },
-    limits: DEFAULT_LIMITS
+export type { ConfigStore, ImportReport } from './store'
+export { defaultConfig } from './sanitize'
+
+const MAX_LISTED = 40
+
+async function pickProductFile(): Promise<string | null> {
+  const parent = BrowserWindow.getFocusedWindow()
+  const opts: Electron.OpenDialogOptions = {
+    title: '选择商品表',
+    buttonLabel: '导入',
+    properties: ['openFile'],
+    filters: [{ name: '商品表（CSV / Excel）', extensions: PRODUCT_FILE_EXTENSIONS }]
   }
+  const r = parent ? await dialog.showOpenDialog(parent, opts) : await dialog.showOpenDialog(opts)
+  return r.canceled ? null : (r.filePaths[0] ?? null)
 }
 
-export interface ConfigStore {
-  get(): SessionConfig
-  set(config: SessionConfig): void
-  subscribe(listener: (config: SessionConfig) => void): () => void
-  /** 弹文件选择框导入商品表；取消返回 null */
-  importProducts(): Promise<SessionConfig | null>
+async function reportImport(report: ImportReport): Promise<void> {
+  if (report.ok && !report.warnings.length) return
+  const issues = report.ok ? report.warnings : report.errors
+  const lines = issues.slice(0, MAX_LISTED).map(formatIssue)
+  if (issues.length > MAX_LISTED) lines.push(`……还有 ${issues.length - MAX_LISTED} 处`)
+  const opts: Electron.MessageBoxOptions = report.ok
+    ? { type: 'info', title: '商品表已导入', message: `已导入 ${report.count} 个商品，有几处提醒：`, detail: lines.join('\n') }
+    : { type: 'error', title: '商品表没有导入', message: `商品表有 ${report.errors.length} 处错误，改好后重新导入（这次一个都没导入）`, detail: lines.join('\n') }
+  const parent = BrowserWindow.getFocusedWindow()
+  if (parent) await dialog.showMessageBox(parent, opts)
+  else await dialog.showMessageBox(opts)
 }
 
-export function createConfigStore(): ConfigStore {
-  let config = defaultConfig()
-  const listeners = new Set<(c: SessionConfig) => void>()
-  return {
-    get: () => config,
-    set(next) {
-      config = next
-      listeners.forEach((l) => l(config))
-    },
-    subscribe(listener) {
-      listeners.add(listener)
-      return () => listeners.delete(listener)
-    },
-    async importProducts() {
-      return null
-    }
-  }
+/** dir：存盘目录，默认 electron 的 userData */
+export function createConfigStore(dir?: string): ConfigStore {
+  return createFileConfigStore({
+    dir: dir ?? (() => app.getPath('userData')),
+    pickProductFile,
+    reportImport,
+    onLoadProblems: (problems) => console.warn('[config] 读配置时修正了：\n' + problems.join('\n'))
+  })
 }
