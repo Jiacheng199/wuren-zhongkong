@@ -5,3 +5,5 @@ dist/
 *.log
 .env
 .env.*
+.claude/worktrees/
+docs/早期材料/
