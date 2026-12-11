@@ -202,6 +202,11 @@ export interface SessionConfig {
   voice: VoiceCommandTemplate
   timeline: TimelineRule[]
   levels: EngineState['levels']
+  /** 评论助手（F4）：标准答案库和归类规则。结构见 src/main/comments/types.ts 的 StandardAnswer / CommentRules */
+  comments?: {
+    answers: Array<{ id: string; answer: string; category?: 'size' | 'shipping' | 'price' | 'discount' | 'afterSale' | 'other'; keywords?: string[]; cartIndex?: number; enabled?: boolean }>
+    rules?: Record<string, unknown>
+  }
   limits: {
     /** 两次页面点击的最小间隔，毫秒，不得低于 1000 */
     minClickIntervalMs: number

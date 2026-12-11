@@ -2,6 +2,8 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import { IPC, type WzkApi } from '@shared/ipc'
 import type { EngineState, SessionConfig } from '@shared/types'
+import type { CommentAssistantState } from '../main/comments/types'
+import type { SelfCheckReport } from '../main/selfcheck/types'
 
 function on<T>(channel: string, listener: (payload: T) => void): () => void {
   const handler = (_e: IpcRendererEvent, payload: T): void => listener(payload)
@@ -22,7 +24,12 @@ const api: WzkApi = {
   onConfig: (listener) => on<SessionConfig>(IPC.configChanged, listener),
   importProducts: () => ipcRenderer.invoke(IPC.importProducts),
   recentLogs: (limit) => ipcRenderer.invoke(IPC.recentLogs, limit),
-  openWindow: (name) => ipcRenderer.invoke(IPC.openWindow, name)
+  openWindow: (name) => ipcRenderer.invoke(IPC.openWindow, name),
+  runSelfCheck: () => ipcRenderer.invoke(IPC.selfCheckRun),
+  lastSelfCheck: () => ipcRenderer.invoke(IPC.selfCheckLast),
+  onSelfCheck: (listener) => on<SelfCheckReport>(IPC.selfCheckChanged, listener),
+  getComments: () => ipcRenderer.invoke(IPC.commentsGetState),
+  onComments: (listener) => on<CommentAssistantState>(IPC.commentsChanged, listener)
 }
 
 contextBridge.exposeInMainWorld('wzk', api)

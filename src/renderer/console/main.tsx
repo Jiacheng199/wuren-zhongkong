@@ -3,14 +3,15 @@ import { createRoot } from 'react-dom/client'
 import '../shared.css'
 import './console.css'
 import { ConsoleApp } from './App'
+import { useDemoSelfCheck, useLiveSelfCheck } from './selfcheck/source'
 import { isDemoMode, useDemoSource, useLiveSource } from './source'
 
 function LiveConsole() {
-  return <ConsoleApp source={useLiveSource()} demo={false} />
+  return <ConsoleApp source={useLiveSource()} selfCheck={useLiveSelfCheck()} demo={false} />
 }
 
 function DemoConsole() {
-  return <ConsoleApp source={useDemoSource()} demo />
+  return <ConsoleApp source={useDemoSource()} selfCheck={useDemoSelfCheck()} demo />
 }
 
 createRoot(document.getElementById('root')!).render(isDemoMode() ? <DemoConsole /> : <LiveConsole />)

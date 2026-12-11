@@ -25,7 +25,7 @@ describe.skipIf(!enabled)('联调：确认档讲解、人工优先', () => {
   })
 
   it('在配置窗口把 F2 调到确认档并保存：引擎和控制台马上跟着变', async () => {
-    await k.clickConsole('footer button:nth-of-type(1)')
+    await k.clickFooter('开播配置')
     await sleep(1200)
     // 和点“保存”走的是同一条线：配置窗口 → config:set → 存盘 → 引擎
     await app.js('config', 'window.wzk.getConfig().then((c) => window.wzk.setConfig({ ...c, levels: { ...c.levels, F2: "confirm" } }))')

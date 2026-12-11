@@ -39,8 +39,8 @@ describe.skipIf(!enabled)('联调：内存和 CPU 占用（粗量）', () => {
     k = kit(app)
     await k.resume()
     // 三个界面都开着
-    await k.clickConsole('footer button:nth-of-type(1)')
-    await k.clickConsole('footer button:nth-of-type(2)')
+    await k.clickFooter('开播配置')
+    await k.clickFooter('提词屏')
   })
   afterAll(async () => {
     await app?.close()

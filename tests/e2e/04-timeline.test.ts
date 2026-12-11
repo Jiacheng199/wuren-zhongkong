@@ -50,7 +50,7 @@ describe.skipIf(!enabled)('联调：直播脚本、福袋、秒杀改价', () =>
     })
     expect(upcoming.map((u) => u.ruleId)).toEqual(expect.arrayContaining(['bag-13', 'bag-14', 'flash-3', 'flash-4']))
     await until('控制台显示即将执行', async () => (await k.consoleText()).includes('发放福袋「开场福袋」'))
-    await k.clickConsole('footer button:nth-of-type(2)')
+    await k.clickFooter('提词屏')
     await until('提词屏显示下一个脚本动作', async () => /福袋|秒杀/.test(await k.prompterText().catch(() => '')))
     expect((await k.page()).clicks).toBe(0)
   })

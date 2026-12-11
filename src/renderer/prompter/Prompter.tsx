@@ -1,6 +1,8 @@
 /** 提词屏的界面：只负责显示，数据由 main.tsx 传进来（真实状态或演示状态）。 */
 import { useRef } from 'react'
 import type { EngineState, SessionConfig } from '@shared/types'
+import { AudienceQuestions } from './comments/AudienceQuestions'
+import type { CommentAssistantState } from './comments/types'
 import {
   activeNotices,
   currentProduct,
@@ -15,21 +17,16 @@ import {
   type OnlineSample
 } from './logic'
 
-/** 观众高频问题。评论助手（L 路）接入后填；约定还没进 src/shared，先在这里定义 */
-export interface AudienceQuestion {
-  text: string
-  count: number
-}
-
 export interface PrompterProps {
   state: EngineState | null
   config: SessionConfig | null
-  questions: AudienceQuestion[]
+  /** 评论助手的状态（高频问题、建议回复、标红评论）；还没拿到为 null */
+  comments: CommentAssistantState | null
   now: number
   demo?: boolean
 }
 
-export function Prompter({ state, config, questions, now, demo }: PrompterProps) {
+export function Prompter({ state, config, comments, now, demo }: PrompterProps) {
   const samples = useRef<OnlineSample[]>([])
   if (!state) {
     return (
@@ -141,21 +138,7 @@ export function Prompter({ state, config, questions, now, demo }: PrompterProps)
           )}
         </section>
 
-        <section className="pp-card pp-questions" aria-label="观众在问什么">
-          <div className="pp-label">观众在问什么</div>
-          {questions.length > 0 ? (
-            <ol className="pp-q-list">
-              {questions.slice(0, 4).map((q) => (
-                <li key={q.text}>
-                  <span className="pp-q-text">{q.text}</span>
-                  <span className="pp-q-count pp-num">×{q.count}</span>
-                </li>
-              ))}
-            </ol>
-          ) : (
-            <div className="pp-muted">暂时没有集中的问题</div>
-          )}
-        </section>
+        <AudienceQuestions state={comments} now={now} />
       </aside>
     </main>
   )

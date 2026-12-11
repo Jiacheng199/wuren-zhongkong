@@ -21,13 +21,23 @@ import {
   sortPending,
   upcomingWithin
 } from './format'
+import { SelfCheckPanel } from './selfcheck/SelfCheckPanel'
+import type { SelfCheckSource } from './selfcheck/source'
 import { useNow, type ConsoleActions, type ConsoleSource } from './source'
 
 const RESUME_WINDOW_MS = 3000
 
-export function ConsoleApp({ source, demo }: { source: ConsoleSource; demo: boolean }) {
+export function ConsoleApp({ source, selfCheck, demo }: { source: ConsoleSource; selfCheck: SelfCheckSource; demo: boolean }) {
   const now = useNow(200)
   const { state, actions } = source
+  const [showSelfCheck, setShowSelfCheck] = useState(false)
+  // 上一次自检有不通过的项：入口按钮上挂一个提醒
+  const selfCheckFailed = selfCheck.report ? !selfCheck.report.ok : false
+  const openSelfCheck = (): void => {
+    setShowSelfCheck(true)
+    // 打开就跑一次：开播前点一下就出结果
+    selfCheck.run()
+  }
   if (!state) return <div className="wzk-loading">正在连接引擎…</div>
   return (
     <div className={`wzk ${state.mode === 'paused' ? 'is-paused' : ''}`}>
@@ -38,10 +48,14 @@ export function ConsoleApp({ source, demo }: { source: ConsoleSource; demo: bool
         <AlertsPanel alerts={state.alerts} now={now} />
       </div>
       <div className="wzk-scroll">
+        {showSelfCheck && <SelfCheckPanel source={selfCheck} onClose={() => setShowSelfCheck(false)} />}
         <UpcomingPanel items={state.upcoming} actions={actions} now={now} />
         <RecentPanel records={state.recent} now={now} />
       </div>
       <footer className="wzk-footer">
+        <button className={`btn btn-ghost btn-selfcheck${selfCheckFailed ? ' has-problem' : ''}`} onClick={openSelfCheck} title={selfCheckFailed ? '上一次自检有没通过的项' : '开播前检查登录、页面元素、排品、麦克风、快捷键'}>
+          开播自检{selfCheckFailed ? ' ●' : ''}
+        </button>
         <button className="btn btn-ghost" onClick={() => actions.openWindow('config')}>
           开播配置
         </button>

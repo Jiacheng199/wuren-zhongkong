@@ -85,6 +85,7 @@ function sanitizeProduct(v: unknown): Product | null {
   return p
 }
 
+const COMMENT_CATEGORIES = new Set(['size', 'shipping', 'price', 'discount', 'afterSale', 'other'])
 const ACTION_KINDS = new Set(['explain', 'flashStart', 'flashEnd', 'grantLuckyBag', 'grantCoupon', 'prompterNotice'])
 
 function sanitizeRule(v: unknown): TimelineRule | null {
@@ -171,6 +172,29 @@ export function sanitizeConfig(raw: unknown, options: SanitizeOptions = {}): San
       config.levels[f] = sanitizeLevel(raw.levels[f], options.allowAuto ?? false)
       if (raw.levels[f] === 'auto' && config.levels[f] !== 'auto') problems.push(`${f} 的自动档上线版不开，已改成确认档`)
     }
+  }
+
+  // 评论助手的标准答案库（L 路）：只留格式对的；归类规则原样带上（评论助手自己会和默认规则合并）
+  if (isObj(raw.comments)) {
+    const answers: NonNullable<SessionConfig['comments']>['answers'] = []
+    const list = Array.isArray(raw.comments.answers) ? raw.comments.answers : []
+    list.forEach((a, i) => {
+      const id = isObj(a) ? optStr(a.id) : undefined
+      const answer = isObj(a) ? optStr(a.answer) : undefined
+      if (!isObj(a) || !id || !answer) {
+        problems.push(`评论助手第 ${i + 1} 条标准答案缺少编号或答案，已丢掉`)
+        return
+      }
+      const item: (typeof answers)[number] = { id, answer }
+      if (typeof a.category === 'string' && COMMENT_CATEGORIES.has(a.category)) item.category = a.category as NonNullable<(typeof item)['category']>
+      const keywords = words(a.keywords)
+      if (keywords.length) item.keywords = keywords
+      const cartIndex = optNum(a.cartIndex)
+      if (cartIndex !== undefined) item.cartIndex = cartIndex
+      if (a.enabled === false) item.enabled = false
+      answers.push(item)
+    })
+    config.comments = { answers, ...(isObj(raw.comments.rules) ? { rules: raw.comments.rules } : {}) }
   }
 
   if (isObj(raw.limits)) {

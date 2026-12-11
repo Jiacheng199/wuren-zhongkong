@@ -7,8 +7,11 @@ import { createRoot } from 'react-dom/client'
 import type { SessionConfig } from '@shared/types'
 import '../shared.css'
 import './prompter.css'
+import './comments/comments.css'
 import { useEngineState } from '../useEngineState'
-import { DEMO_CONFIG, demoQuestions, demoState } from './demo'
+import { demoCommentState } from './comments/demo'
+import { useCommentState } from './comments/useCommentState'
+import { DEMO_CONFIG, demoState } from './demo'
 import { Prompter } from './Prompter'
 
 /** 倒数、淡出都靠这个时钟刷新 */
@@ -35,14 +38,15 @@ function useSessionConfig(): SessionConfig | null {
 function LiveApp() {
   const state = useEngineState()
   const config = useSessionConfig()
+  const comments = useCommentState()
   const now = useNow()
-  return <Prompter state={state} config={config} questions={[]} now={now} />
+  return <Prompter state={state} config={config} comments={comments} now={now} />
 }
 
 function DemoApp() {
   const [startedAt] = useState(() => Date.now())
   const now = useNow()
-  return <Prompter state={demoState(startedAt, now)} config={DEMO_CONFIG} questions={demoQuestions(startedAt, now)} now={now} demo />
+  return <Prompter state={demoState(startedAt, now)} config={DEMO_CONFIG} comments={demoCommentState(startedAt, now)} now={now} demo />
 }
 
 const demo = new URLSearchParams(window.location.search).get('demo') === '1'

@@ -73,6 +73,10 @@ export function kit(app: App) {
   const clickConsole = (selector: string): Promise<boolean> =>
     app.js<boolean>('console', `(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return false; el.click(); return true })()`)
 
+  /** 点控制台底部的入口按钮（按按钮上的文字找）：开播自检、开播配置、提词屏 */
+  const clickFooter = (label: string): Promise<boolean> =>
+    app.js<boolean>('console', `(() => { const el = [...document.querySelectorAll('footer.wzk-footer button')].find((b) => b.textContent.includes(${JSON.stringify(label)})); if (!el) return false; el.click(); return true })()`)
+
   /** 运营点“恢复”：要点两下（第二下和第一下隔 0.3 秒以上、3 秒以内） */
   async function resume(): Promise<void> {
     await until('控制台出现“恢复”按钮', () => clickConsole('button.resume'))
@@ -144,5 +148,5 @@ export function kit(app: App) {
   /** 软件有没有往外发请求、主进程和界面有没有报错 */
   const problems = (): Promise<{ blocked: string[]; mainErrors: string[]; uiErrors: string[] }> => app.run('return { blocked: h.blocked, mainErrors: h.mainErrors, uiErrors: h.uiErrors }')
 
-  return { state, page, consoleText, prompterText, uptime, untilUptime, clickConsole, resume, waitPending, waitRecent, confirm, takeover, operatorClicksExplain, switchPage, problems, recordInput, inputs }
+  return { state, page, consoleText, prompterText, uptime, untilUptime, clickConsole, clickFooter, resume, waitPending, waitRecent, confirm, takeover, operatorClicksExplain, switchPage, problems, recordInput, inputs }
 }
