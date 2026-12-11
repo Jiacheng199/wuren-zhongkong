@@ -9,7 +9,7 @@ import type { SessionConfig } from '@shared/types'
 import { createCommentAssistant, wireCommentIpc, type CommentAssistant } from './comments'
 import { createConfigStore } from './config'
 import { createEngine } from './engine'
-import { BAIYING_RULES_DRAFT, MOCK_RULES, connectPageToEngine, createPageBridge, installPageAdapter, type PageBridgeEx } from './executor'
+import { BAIYING_RULES_DRAFT, MOCK_RULES, connectPageToEngine, createPageBridge, exportPageInventory, installPageAdapter, type PageBridgeEx } from './executor'
 import { asrStatusFromEnv, createSelfCheck, registerSelfCheckIpc } from './selfcheck'
 import { bootStability, installStability } from './stability'
 import { createLogStore } from './store'
@@ -41,6 +41,26 @@ if (windowMode !== 'normal') app.dock?.hide()
 if (app.isPackaged && app.commandLine.hasSwitch('remote-debugging-port')) app.exit(1)
 
 let main: MainWindow | undefined
+
+/**
+ * 页面探查（只在开发版、设了 WZK_PROBE=1 时）：页面每次跳转后、以及每隔 30 秒，
+ * 把“按钮和结构清单”存到用户数据目录的 page-probe 里，用来给真实中控台写规则。
+ * 对页面只读，不点任何东西；清单里没有 cookie、账号、商品名、评论内容。
+ */
+const probeEnabled = !app.isPackaged && process.env['WZK_PROBE'] === '1'
+function startProbe(bridge: PageBridgeEx, webContents: Electron.WebContents): void {
+  let count = 0
+  const run = (): void => {
+    if (count++ >= 60 || webContents.isDestroyed()) return
+    void exportPageInventory(bridge, { dir: app.getPath('userData'), isPackaged: app.isPackaged })
+      .then((file) => console.log('[probe] 已导出:', file, '|', webContents.getURL().split('?')[0]))
+      .catch((error: unknown) => console.warn('[probe] 导出失败:', error instanceof Error ? error.message : error))
+  }
+  const soon = (): void => void setTimeout(run, 4000)
+  webContents.on('did-finish-load', soon)
+  webContents.on('did-navigate-in-page', soon)
+  setInterval(run, 30_000)
+}
 
 // 稳定性：单实例（安装版）和“上次是不是异常退出”的判断，要在建日志和引擎之前
 const boot = bootStability({ getMainWindow: () => main })
@@ -140,6 +160,7 @@ function start(): void {
       // Windows 关机 / 注销时不会走 will-quit，这次也算正常退出
       main.window.on('session-end', () => stability.markCleanExit())
       installPage(main)
+      if (probeEnabled && bridge) startProbe(bridge, main.page.webContents)
       timeline.start()
       voice = startVoiceForApp({ engine, getConfig: () => config.get() })
       // 在线升级：只在安装版里、配了升级地址才启动；直播中绝不提示、不重启
