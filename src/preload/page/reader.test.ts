@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import type { PageRules } from '@shared/adapter'
-import { MOCK_RULES } from './defaultRules'
+import { BAIYING_RULES_DRAFT, MOCK_RULES } from './defaultRules'
 import { createPageReader, matchUrl, type PageReader } from './reader'
 import { loadMock, userClick, type MockPage } from './testkit'
 
@@ -144,7 +144,127 @@ describe.each([
   })
 })
 
+describe.each([
+  ['原版（居中弹窗）', ''],
+  ['改版（右侧抽屉，输入框没有标签）', 'variant=v2']
+])('改价入口和改价窗口：%s', (_name, search) => {
+  const join = (extra: string): string => [search, extra].filter(Boolean).join('&')
+
+  it('每一行的“改价”按钮都找得到；窗口没开时读出来是“没开”', () => {
+    const { page, reader } = open(search)
+    expect(reader.snapshot().missing).toEqual([])
+    const found = reader.locate({ type: 'cartButton', cartIndex: 3, button: 'editPrice' })
+    expect(found).toMatchObject({ found: true, text: '改价', visible: true })
+    expect(found.rect).toEqual(page.geometry.rect(page.buttons('改价')[2]!))
+    expect(reader.locate({ type: 'cartButton', cartIndex: 99, button: 'editPrice' })).toEqual({ found: false })
+    expect(reader.locate({ type: 'cartButton', cartIndex: 3, button: 'nope' })).toEqual({ found: false })
+    expect(reader.readForm('priceForm')).toEqual({ open: false, info: {}, fields: {}, buttons: {} })
+    expect(reader.locate({ type: 'formField', form: 'priceForm', field: 'price' })).toEqual({ found: false })
+    // 讲解按钮照旧
+    expect(reader.locate({ type: 'explainButton', cartIndex: 3 })).toMatchObject({ found: true, text: '讲解' })
+  })
+
+  it('窗口开着：读出是哪个商品、两个输入框的值、保存和取消按钮', () => {
+    const { page, reader } = open(search)
+    page.mock.openEdit(3)
+    const form = reader.readForm('priceForm')
+    expect(form.open).toBe(true)
+    expect(form.info).toEqual({ index: '3', title: '冰丝防晒衣 UPF50+ 轻薄透气' })
+    expect(form.fields).toEqual({
+      price: { found: true, value: '129.00', focused: false, editable: true },
+      stock: { found: true, value: '106', focused: false, editable: true }
+    })
+    expect(form.buttons).toEqual({ save: { found: true, enabled: true }, cancel: { found: true, enabled: true } })
+
+    const inputs = Array.from(page.document.querySelectorAll('input')).filter((el) => el.value === '129.00' || el.value === '106')
+    expect(reader.locate({ type: 'formField', form: 'priceForm', field: 'price' })).toMatchObject({ found: true, text: '129.00', visible: true, rect: page.geometry.rect(inputs[0]!) })
+    expect(reader.locate({ type: 'formField', form: 'priceForm', field: 'stock' })).toMatchObject({ found: true, text: '106', visible: true, rect: page.geometry.rect(inputs[1]!) })
+    expect(reader.locate({ type: 'formButton', form: 'priceForm', button: 'save' })).toMatchObject({ found: true, text: '保存', visible: true })
+    expect(reader.locate({ type: 'formButton', form: 'priceForm', button: 'cancel' })).toMatchObject({ found: true, text: '取消', visible: true })
+    expect(reader.locate({ type: 'formButton', form: 'nope', button: 'save' })).toEqual({ found: false })
+  })
+
+  it('窗口开着时：后面的按钮被挡住；购物车照样读得对', () => {
+    const { page, reader } = open(search)
+    page.mock.openEdit(3)
+    expect(reader.locate({ type: 'cartButton', cartIndex: 4, button: 'editPrice' })).toMatchObject({ found: true, visible: false })
+    expect(reader.locate({ type: 'explainButton', cartIndex: 4 })).toMatchObject({ found: true, visible: false })
+    const snap = reader.snapshot()
+    expect(snap.cart).toHaveLength(12)
+    expect(snap.cart[2]).toMatchObject({ cartIndex: 3, title: '冰丝防晒衣 UPF50+ 轻薄透气', price: 129, stock: 106 })
+    expect(snap.grants).toHaveLength(6)
+    expect(snap.missing).toEqual([])
+    page.mock.closeEdit()
+    expect(reader.readForm('priceForm').open).toBe(false)
+  })
+
+  it('输入框有焦点时读得出来；输入框被锁住时 editable 为 false', () => {
+    const { page, reader } = open(join('fault=inputlocked'))
+    page.mock.openEdit(2)
+    const stockInput = Array.from(page.document.querySelectorAll('input')).find((el) => el.value === '113')!
+    stockInput.focus()
+    const form = reader.readForm('priceForm')
+    expect(form.fields['price']).toMatchObject({ found: true, focused: false, editable: false })
+    expect(form.fields['stock']).toMatchObject({ found: true, focused: true, editable: false })
+  })
+
+  it('保存后列表里的价格和库存会更新（假页面自己的行为）', () => {
+    const { page, reader } = open(search)
+    page.mock.openEdit(3)
+    const inputs = Array.from(page.document.querySelectorAll('input')).filter((el) => el.value === '129.00' || el.value === '106')
+    inputs[0]!.value = '59.9'
+    inputs[1]!.value = '20'
+    userClick(page, page.buttons('保存')[0]!)
+    expect(reader.readForm('priceForm').open).toBe(false)
+    expect(reader.snapshot().cart[2]).toMatchObject({ price: 59.9, stock: 20 })
+  })
+
+  it.each([
+    ['保存没反应', 'fault=savenoop', true, 129],
+    ['保存后价格没变', 'fault=savestale', false, 129]
+  ])('开关：%s', (_n, fault, stillOpen, price) => {
+    const { page, reader } = open(join(fault))
+    page.mock.openEdit(3)
+    const input = Array.from(page.document.querySelectorAll('input')).find((el) => el.value === '129.00')!
+    input.value = '59.9'
+    userClick(page, page.buttons('保存')[0]!)
+    expect(page.mock.state.saves).toBe(1)
+    expect(reader.readForm('priceForm').open).toBe(stillOpen)
+    expect(reader.snapshot().cart[2]!.price).toBe(price)
+  })
+
+  it('运营自己点“改价”、点窗口里的“保存”“取消”：都算手动改价', () => {
+    const { page, reader } = open(search)
+    const edit = page.buttons('改价')[4]!
+    expect(reader.classify(edit.firstElementChild ?? edit)).toEqual({ kind: 'flashStart', text: '改价', cartIndex: 5 })
+    page.mock.openEdit(5)
+    expect(reader.classify(page.buttons('保存')[0]!)).toEqual({ kind: 'flashStart', text: '保存' })
+    expect(reader.classify(page.buttons('取消')[0]!)).toEqual({ kind: 'flashStart', text: '取消' })
+  })
+
+  it('有一行没有“改价”按钮：missing 里写 cart.editPrice，那一行找不到改价入口', () => {
+    const { page, reader } = open(search)
+    page.buttons('改价')[1]!.remove()
+    expect(reader.snapshot().missing).toEqual(['cart.editPrice'])
+    expect(reader.locate({ type: 'cartButton', cartIndex: 2, button: 'editPrice' })).toEqual({ found: false })
+    expect(reader.locate({ type: 'cartButton', cartIndex: 3, button: 'editPrice' }).found).toBe(true)
+  })
+})
+
 describe('读页面：边界情况', () => {
+  it('规则里没写改价（真实页面的草稿规则）：找不到改价入口，窗口读出来是没开', () => {
+    const { reader } = open('', { ...MOCK_RULES, rules: { ...MOCK_RULES.rules, cart: BAIYING_RULES_DRAFT.rules['cart'], priceForm: undefined } })
+    expect(reader.locate({ type: 'cartButton', cartIndex: 3, button: 'editPrice' })).toEqual({ found: false })
+    expect(reader.readForm('priceForm').open).toBe(false)
+    expect(reader.snapshot().cart).toHaveLength(12)
+  })
+
+  it('表单规则写错会报出来', () => {
+    const { reader } = open('', null)
+    const result = reader.setRules({ ...MOCK_RULES, rules: { priceForm: { kind: 'form', within: { heading: { equals: ['改价'] } }, fields: { price: {} }, buttons: { save: { text: {} } } } } })
+    expect(result.errors).toEqual([expect.stringContaining('priceForm.fields.price'), expect.stringContaining('priceForm.buttons.save.text')])
+  })
+
   it('还没收到规则：missing 里写 rules，什么都找不到', () => {
     const { reader } = open('', null)
     expect(reader.hasRules()).toBe(false)
@@ -203,6 +323,28 @@ describe('读页面：边界情况', () => {
     const rows = page.buttons('讲解').map((b) => b.parentElement!)
     rows.slice(1).forEach((r) => r.remove())
     expect(reader.snapshot().cart).toEqual([expect.objectContaining({ cartIndex: 1, title: '透气百搭小白鞋 女款 2026 春季新款', price: 99 })])
+  })
+
+  it('按钮卡在滚动区域边上（只有上半截点得到）：先滚到中间再给位置', () => {
+    const { page, reader } = open()
+    const button = page.buttons('讲解')[2]!
+    const real = page.geometry.topElementAt.bind(page.geometry)
+    let scrolled = 0
+    const realScroll = page.geometry.scrollIntoView.bind(page.geometry)
+    page.geometry.scrollIntoView = (el) => {
+      scrolled++
+      realScroll(el)
+    }
+    // 没滚动之前，按钮下半截被滚动区域裁掉了
+    page.geometry.topElementAt = (x, y) => {
+      const r = page.geometry.rect(button)
+      if (scrolled === 0 && y > r.y + r.height / 2) return page.document.body
+      return real(x, y)
+    }
+    const found = reader.locate({ type: 'explainButton', cartIndex: 3 })
+    expect(scrolled).toBe(1)
+    expect(found).toMatchObject({ found: true, visible: true })
+    expect(found.rect).toEqual(page.geometry.rect(button))
   })
 
   it('网址模式：默认按前缀，* 开头按包含', () => {

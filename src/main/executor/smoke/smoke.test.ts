@@ -149,6 +149,55 @@ describe.skipIf(!enabled)('冒烟测试：Electron + 假中控台页面，真点
     expect(c.pageClicks).toBe(0)
   })
 
+  type Product = { price: number; stock: number; editing: number; saves: number }
+  const productOf = (c: SmokeCase, key = 'product'): Product => c.extra?.[key] as Product
+
+  it('改价：真实键盘填价格和库存，保存后回读一致；不会被当成运营手动改价', () => {
+    const c = get('改价：3 号改成 59.9 元、库存 20')
+    expect(c.result).toEqual({ ok: true, verified: true, detail: '3 号已改成 59.9 元、库存 20（原来 129 元），页面回读一致' })
+    expect(productOf(c)).toEqual({ price: 59.9, stock: 20, editing: 0, saves: 1 })
+    expect(c.manualActions).toEqual([])
+    expect(c.snapshot.missing).toEqual([])
+  })
+
+  it('恢复原价；只改价格不改库存', () => {
+    const back = get('改价：3 号恢复原价 129 元、库存 106')
+    expect(back.result).toMatchObject({ ok: true, verified: true })
+    expect(productOf(back)).toMatchObject({ price: 129, stock: 106, editing: 0 })
+    const priceOnly = get('改价：12 号只改价格（要滚动才看得到）')
+    expect(priceOnly.result).toMatchObject({ ok: true, verified: true })
+    expect(productOf(priceOnly)).toMatchObject({ price: 88, stock: 43, editing: 0 })
+  })
+
+  it('改到一半一键接管：立刻停，不保存，之后也不再有任何操作', () => {
+    const c = get('改价：改到一半被中止')
+    expect(c.result).toMatchObject({ ok: false, verified: false })
+    expect(c.result?.detail).toContain('已中止（一键接管）')
+    expect(productOf(c, 'atAbort')).toMatchObject({ price: 199, stock: 113 })
+    // 中止 2.5 秒后和中止当时一模一样：没有保存，窗口状态也没再变
+    expect(productOf(c, 'later')).toEqual(productOf(c, 'atAbort'))
+  })
+
+  it('改版 + 页面缩放 1.25：同一套规则照样能改', () => {
+    const c = get('改价：改版 + 页面缩放 1.25，5 号改成 9.9 元、库存 3')
+    expect(c.result).toMatchObject({ ok: true, verified: true })
+    expect(productOf(c)).toMatchObject({ price: 9.9, stock: 3, editing: 0 })
+    expect(c.manualActions).toEqual([])
+  })
+
+  it.each([
+    ['保存没反应', 1, '点了“保存”'],
+    ['保存后价格没变', 1, '改价没有生效'],
+    ['输入框填不进去', 0, '输入框'],
+    ['改版 + 输入框填不进去', 0, '输入框'],
+    ['点击没反应', 0, '改价窗口没有出现']
+  ])('改价故障：%s → 报失败，价格库存没动，改价窗口已关', (name, saves, text) => {
+    const c = get(`改价故障：${name}`)
+    expect(c.result).toMatchObject({ ok: false, verified: false })
+    expect(c.result?.detail).toContain(text)
+    expect(productOf(c)).toEqual({ price: 59, stock: 99, editing: 0, saves })
+  })
+
   it('登录失效：读出 login，不点', () => {
     const c = get('登录失效：讲解 1 号')
     expect(c.snapshot).toMatchObject({ page: 'login', loggedIn: false })

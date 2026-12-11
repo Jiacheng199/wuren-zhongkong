@@ -11,7 +11,10 @@ import type { Geometry } from './geometry'
 
 const MOCK_HTML = readFileSync(resolve(__dirname, '../../../mock/zhongkong/index.html'), 'utf8')
 const BUTTONS = 'button, [role="button"]'
-const OVERLAY = '.mask_J7'
+/** 有位置的元素：按钮和输入框 */
+const PLACED = 'button, [role="button"], input'
+/** 盖在页面上面的层：遮挡弹窗、改价弹窗（原版）、改价抽屉（改版）。后出现的在上面 */
+const OVERLAY = '.mask_J7, .mask_E1, .drawer-Zz1'
 const VIEWPORT = { width: 1000, height: 700 }
 const ROW_HEIGHT = 60
 
@@ -20,13 +23,17 @@ export interface MockApi {
     online: number
     explaining: number
     clicks: number
+    saves: number
+    editing: number
     overlay: boolean
-    cart: { index: number; title: string }[]
+    cart: { index: number; title: string; price: number; stock: number }[]
     comments: { user: string; text: string }[]
   }
   addComment(user: string, text: string): void
   setOnline(n: number): void
   closeOverlay(): void
+  openEdit(index: number): void
+  closeEdit(): void
 }
 
 export interface MockPage {
@@ -51,8 +58,8 @@ export function loadMock(search = ''): MockPage {
   let scrollY = 0
 
   const absoluteTop = (el: Element): number | undefined => {
-    const all = Array.from(document.querySelectorAll(BUTTONS))
-    const owner = el.closest(BUTTONS)
+    const all = Array.from(document.querySelectorAll(PLACED))
+    const owner = el.closest(PLACED)
     const i = owner ? all.indexOf(owner) : -1
     return i < 0 ? undefined : 40 + i * ROW_HEIGHT
   }
@@ -65,13 +72,17 @@ export function loadMock(search = ''): MockPage {
     },
     viewport: () => VIEWPORT,
     topElementAt(x, y) {
-      const overlay = document.querySelector(OVERLAY)
-      if (overlay) return overlay
-      for (const el of Array.from(document.querySelectorAll(BUTTONS))) {
+      const overlays = Array.from(document.querySelectorAll(OVERLAY))
+      const overlay = overlays[overlays.length - 1]
+      for (const el of Array.from(document.querySelectorAll(PLACED))) {
         const r = geometry.rect(el)
-        if (x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height) return el.firstElementChild ?? el
+        if (x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height) {
+          // 有遮挡层时，只有层里面的元素点得到
+          if (overlay && !overlay.contains(el)) return overlay
+          return el.firstElementChild ?? el
+        }
       }
-      return document.body
+      return overlay ?? document.body
     },
     rendered(el) {
       for (let node: Element | null = el; node; node = node.parentElement) {

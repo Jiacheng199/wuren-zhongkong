@@ -3,10 +3,10 @@
  * 运营手动点了按钮时主动上报。不依赖 electron，收发消息的方式由外面传进来，方便测试。
  * 全程不调用 element.click()，不改页面内容。
  */
-import { PAGE_CHANNELS, PAGE_EVENTS, type LocateTarget, type PageComment, type PageRules } from '@shared/adapter'
+import { PAGE_CHANNELS, PAGE_EVENTS, type PageComment, type PageRules } from '@shared/adapter'
 import type { Geometry } from './geometry'
 import { probePage } from './probe'
-import { PAGE_CHANNELS_EX, type ExpectClick, type ManualActionPayload, type PageReadyPayload } from './protocol'
+import { PAGE_CHANNELS_EX, type ExpectClick, type LocateTargetEx, type ManualActionPayload, type PageReadyPayload } from './protocol'
 import { createPageReader, type PageReader, type RawComment } from './reader'
 
 export interface AgentTimers {
@@ -166,12 +166,14 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
         case PAGE_CHANNELS.snapshot:
           return reader.snapshot()
         case PAGE_CHANNELS.locate:
-          return reader.locate(payload as LocateTarget)
+          return reader.locate(payload as LocateTargetEx)
         case PAGE_CHANNELS_EX.expectClick: {
           const p = payload as ExpectClick
           expected.push({ x: p.x, y: p.y, until: timers.now() + EXPECT_WINDOW_MS })
           return true
         }
+        case PAGE_CHANNELS_EX.readForm:
+          return reader.readForm(String(payload))
         case PAGE_CHANNELS_EX.probe:
           return probePage(doc, win.location, deps.geometry)
         default:

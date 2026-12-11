@@ -25,6 +25,7 @@ const MISSING_NAMES: Record<string, string> = {
   rules: '页面规则',
   cart: '购物车列表',
   'cart.index': '购物车里的商品序号',
+  'cart.editPrice': '商品的改价入口',
   luckyBag: '福袋列表',
   'luckyBag.name': '福袋名称',
   coupon: '优惠券列表',

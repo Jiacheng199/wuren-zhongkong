@@ -5,7 +5,7 @@
  *   等用户在测试号上登录、用页面探查工具导出清单后再改。
  */
 import type { PageRules } from '@shared/adapter'
-import type { ListRule, RuleSet } from './rules'
+import type { FormRule, ListRule, RuleSet } from './rules'
 
 const cartRule: ListRule = {
     kind: 'list',
@@ -27,12 +27,29 @@ const cartRule: ListRule = {
     }
 }
 
+/** 假页面的改价：每一行有“改价”按钮，点开是一个标题为“修改价格和库存”的窗口 */
+const mockCartRule: ListRule = { ...cartRule, buttons: { editPrice: { text: { equals: ['改价'] }, required: true } } }
+const mockPriceForm: FormRule = {
+  kind: 'form',
+  within: { heading: { equals: ['修改价格和库存'] } },
+  fields: {
+    price: { label: { equals: ['价格'] }, placeholder: { contains: ['价格'] } },
+    stock: { label: { equals: ['库存'] }, placeholder: { contains: ['库存'] } }
+  },
+  buttons: { save: { text: { equals: ['保存'] } }, cancel: { text: { equals: ['取消'] } } },
+  info: {
+    index: [{ regex: '序号\\s*(\\d+)' }, { regex: '(\\d+)\\s*号' }],
+    title: { pick: 'longest' }
+  }
+}
+
 const mockRuleSet: RuleSet = {
   login: { kind: 'flag', text: { contains: ['扫码登录', '登录已失效', '请重新登录'] } },
   live: { kind: 'flag', text: { equals: ['直播中'] } },
   onlineCount: { kind: 'value', required: true, label: { equals: ['在线人数'] }, regex: '(\\d[\\d,.]*\\s*万?)' },
   liveElapsed: { kind: 'value', label: { startsWith: ['已开播'] }, regex: '(\\d{1,3}:\\d{2}:\\d{2})' },
-  cart: cartRule,
+  cart: mockCartRule,
+  priceForm: mockPriceForm,
   luckyBag: {
     kind: 'list',
     required: true,
@@ -66,7 +83,7 @@ const mockRuleSet: RuleSet = {
 }
 
 export const MOCK_RULES: PageRules = {
-  version: 'mock-1',
+  version: 'mock-2',
   // 以 * 开头表示“网址里包含后面这一段”（假页面是本地文件，路径前缀每台电脑不一样）
   urlPatterns: { liveConsole: ['*/mock/zhongkong/'], shopAdmin: [], login: [] },
   rules: mockRuleSet
@@ -75,7 +92,8 @@ export const MOCK_RULES: PageRules = {
 /**
  * 真实百应中控台的规则草稿（未验证）。
  * 只按“按钮上应该写着 讲解 / 取消讲解 / 讲解中”这些大概率不变的文字写了购物车；
- * 福袋、券、在线人数、评论的入口和文字要等看到真实页面再补，所以这里没有写。
+ * 福袋、券、在线人数、评论、改价入口（cart.buttons.editPrice 和 priceForm）的位置和文字
+ * 要等看到真实页面再补，所以这里没有写。没有改价规则时，执行器会直接返回“找不到改价入口”，不会点任何东西。
  */
 export const BAIYING_RULES_DRAFT: PageRules = {
   version: 'baiying-draft-0',
