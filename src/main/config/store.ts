@@ -1,7 +1,7 @@
 /**
  * 存盘的配置：一个 JSON 文件。不依赖 electron（文件选择框、提示框由调用方传进来），方便测试。
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { extname, join } from 'node:path'
 import { readSheet } from 'read-excel-file/node'
@@ -91,8 +91,19 @@ export function createFileConfigStore(options: FileConfigStoreOptions): ConfigSt
     mkdirSync(dir(), { recursive: true })
     // 先写临时文件再改名，写到一半断电也不会留下半个文件
     const tmp = `${file}.tmp`
-    writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf8')
-    renameSync(tmp, file)
+    const text = JSON.stringify(next, null, 2)
+    writeFileSync(tmp, text, 'utf8')
+    try {
+      renameSync(tmp, file)
+    } catch {
+      // Windows 上杀毒软件或同步盘偶尔锁住目标文件，改名会报 EPERM：退回直接覆盖写
+      writeFileSync(file, text, 'utf8')
+      try {
+        unlinkSync(tmp)
+      } catch {
+        /* 临时文件删不掉不影响 */
+      }
+    }
   }
 
   const current = (): SessionConfig => (config ??= load())

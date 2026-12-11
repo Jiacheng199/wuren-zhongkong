@@ -129,6 +129,14 @@ describe('模板和文件', () => {
     expect(csv.products[0]).toMatchObject({ id: '3701234567890123401', cartIndex: 1, shortName: '小白鞋', aliases: ['白鞋', '板鞋'], flashPrice: 99 })
   })
 
+  it('读 Windows Excel 另存的“Unicode 文本”（UTF-16、Tab 分隔、CRLF）', () => {
+    const text = '序号\t商品ID\t标题\r\n1\t3701\t小白鞋\r\n'
+    const bytes = new Uint8Array([0xff, 0xfe, ...new Uint8Array(new Uint16Array([...text].map((c) => c.charCodeAt(0))).buffer)])
+    const r = rowsToProducts(parseCsv(decodeText(bytes)))
+    expect(r.errors).toEqual([])
+    expect(r.products).toEqual([{ id: '3701', cartIndex: 1, title: '小白鞋', aliases: [] }])
+  })
+
   it('读 GBK 编码的 CSV', async () => {
     const r = await readProductFile(join(fixtures, 'gbk.csv'))
     expect(r.errors).toEqual([])

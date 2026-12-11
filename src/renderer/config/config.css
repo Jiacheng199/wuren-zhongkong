@@ -1,4 +1,4 @@
-.app { display: flex; flex-direction: column; height: 100vh; }
+.app { font-family: 'Microsoft YaHei', '微软雅黑', 'PingFang SC', sans-serif; display: flex; flex-direction: column; height: 100vh; }
 .topbar { display: flex; align-items: center; gap: 16px; padding: 10px 16px; border-bottom: 1px solid #2a2e35; background: #181b20; flex-wrap: wrap; }
 .topbar h1 { font-size: 16px; margin: 0; }
 .tabs { display: flex; gap: 4px; }
@@ -16,6 +16,7 @@ button.primary { background: #2563eb; border-color: #2563eb; }
 button.primary:hover:not(:disabled) { background: #1d4ed8; }
 button.danger { color: #f3a49c; }
 button.icon { padding: 2px 7px; min-width: 26px; }
+input, select, button { font-family: inherit; }
 input, select { font: inherit; background: #101215; color: #e8eaed; border: 1px solid #343a43; border-radius: 5px; padding: 4px 6px; }
 input:focus, select:focus { outline: none; border-color: #2563eb; }
 input.invalid, select.invalid { border-color: #e5534b; background: #2a1717; }
