@@ -89,9 +89,12 @@ describe('运行标记', () => {
   it('目录写不了也不抛错', () => {
     const file = join(root, 'not-a-dir')
     writeFileSync(file, 'x', 'utf8')
-    const run = beginRun({ dir: file, now, pid: 100, isAlive: dead })
-    expect(run.crashed).toBe(true)
-    expect(() => run.recordCrash('boom')).not.toThrow()
-    expect(() => run.end()).not.toThrow()
+    // “目录其实是个文件”时读标记：Mac 上报“不是目录”，Windows 上报“文件不存在”，
+    // 所以 crashed 在两边不一样，这里只要求不抛错
+    let run: ReturnType<typeof beginRun> | undefined
+    expect(() => (run = beginRun({ dir: file, now, pid: 100, isAlive: dead }))).not.toThrow()
+    if (!run) return
+    expect(() => run!.recordCrash('boom')).not.toThrow()
+    expect(() => run!.end()).not.toThrow()
   })
 })
