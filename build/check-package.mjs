@@ -39,7 +39,7 @@ for (const rel of ['../preload/console.js', '../preload/page.js', '../renderer/c
 
 // 界面用 loadFile 打开（file://），HTML 里引用资源必须是相对路径，不能以 / 开头
 for (const name of ['console', 'config', 'prompter']) {
-  const html = asar.extractFile(asarPath, `out/renderer/${name}/index.html`).toString('utf8')
+  const html = asar.extractFile(asarPath, join('out', 'renderer', name, 'index.html')).toString('utf8')
   if (/(src|href)="\/(?!\/)/.test(html)) problems.push(`out/renderer/${name}/index.html 里有以 / 开头的资源路径，打包后加载不到`)
 }
 
