@@ -61,7 +61,15 @@ export function createReplayAsr(options: ReplayOptions): StreamingAsr {
   let running = false
   let listeners: AsrListeners | null = null
 
-  const setState = (s: AsrState): void => listeners?.onState(s)
+  /** 定时器回调里的错误就地接住：主进程里没人接的异常会触发一键接管 */
+  const safe = (fn: () => void) => (): void => {
+    try {
+      fn()
+    } catch {
+      // 上层回调出错不影响回放
+    }
+  }
+  const setState = (s: AsrState): void => safe(() => listeners?.onState(s))()
 
   return {
     name: 'replay',
@@ -78,10 +86,10 @@ export function createReplayAsr(options: ReplayOptions): StreamingAsr {
         let t = line.at
         for (let n = step; n < chars.length; n += step) {
           const partial = chars.slice(0, n).join('')
-          handles.push(timers.setTimeout(() => listeners?.onResult({ sentenceId, text: partial, isFinal: false, at: timers.now() }), t))
+          handles.push(timers.setTimeout(safe(() => listeners?.onResult({ sentenceId, text: partial, isFinal: false, at: timers.now() })), t))
           t += interval
         }
-        handles.push(timers.setTimeout(() => listeners?.onResult({ sentenceId, text: line.text, isFinal: true, at: timers.now() }), t))
+        handles.push(timers.setTimeout(safe(() => listeners?.onResult({ sentenceId, text: line.text, isFinal: true, at: timers.now() })), t))
         lastDone = Math.max(lastDone, t)
       })
       if (options.closeWhenDone ?? true) {

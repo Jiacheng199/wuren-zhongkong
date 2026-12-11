@@ -7,6 +7,10 @@
  * - 麦克风电平、在不在说话 → engine.reportMic；持续没信号 → micSilent 告警。
  * - 识别服务出错 / 断线太久 → 告警。
  * 这里不直接点页面，只提交请求；档位、去重、限频、人工优先都由引擎管。
+ *
+ * 错误处理：主进程里没人接的异常会触发一键接管（K 路稳定性模块），所以这里
+ * 识别回调、麦克风回调、定时器回调里的错误全部就地接住，只发 internalError 事件；
+ * stop() 永远不抛错；start() 失败时先收拾干净再抛给调用方（startVoiceForApp 接住并告警）。
  */
 import type { Engine } from '@shared/engine'
 import type { AutomationLevel, SessionConfig, VoiceCommand } from '@shared/types'
@@ -31,6 +35,8 @@ export type VoiceEvent =
   | { type: 'asrState'; state: AsrState }
   | { type: 'asrError'; error: AsrError }
   | { type: 'micError'; message: string }
+  /** 回调里抛出的错误：已经接住，不会变成没人接的异常 */
+  | { type: 'internalError'; where: string; message: string }
 
 export interface VoiceOptions {
   engine: Engine
@@ -64,13 +70,43 @@ export function createVoice(options: VoiceOptions): Voice {
   const { engine, getConfig, provider, mic } = options
   const timers = options.timers ?? realTimers
   const asrOfflineAlertMs = options.asrOfflineAlertMs ?? 10_000
-  const emit = (e: VoiceEvent): void => options.onEvent?.(e)
+  const emit = (e: VoiceEvent): void => {
+    try {
+      options.onEvent?.(e)
+    } catch {
+      // 日志回调出错不能影响识别
+    }
+  }
+  const errText = (err: unknown): string => (err instanceof Error ? err.message : String(err))
+  /** 同步回调外面包一层：出错只记事件，不往外抛 */
+  const guard =
+    <A extends unknown[]>(where: string, fn: (...args: A) => void) =>
+    (...args: A): void => {
+      try {
+        fn(...args)
+      } catch (err) {
+        emit({ type: 'internalError', where, message: errText(err) })
+      }
+    }
+  /** 引擎调用也包一层：告警本身出错不能再引发异常 */
+  const safeEngine = (where: string, fn: () => void): void => guard(where, fn)()
 
   let running = false
   let device = options.device
   let unsubs: Array<() => void> = []
   let offlineTimer: unknown = null
   let offlineAlerted = false
+  /** 这次运行里有没有报过 asrError；连上或停止时按码清掉 */
+  let asrAlertRaised = false
+  const raiseAsrAlert = (message: string): void => {
+    asrAlertRaised = true
+    safeEngine('raiseAlert', () => engine.raiseAlert({ code: 'asrError', feature: 'F2', message }))
+  }
+  const clearAsrAlert = (): void => {
+    if (!asrAlertRaised) return
+    asrAlertRaised = false
+    safeEngine('clearAlert', () => engine.clearAlert('asrError'))
+  }
 
   const stream = createCommandStream({
     getTemplate: () => getConfig().voice,
@@ -85,6 +121,7 @@ export function createVoice(options: VoiceOptions): Voice {
   const handleCommand = (fired: FiredCommand): void => {
     const cmd = fired.command
     if (cmd.type === 'stop') {
+      // 接管最要紧：哪怕后面的事件回调出错，接管也已经先发出去了
       engine.takeover('voice')
       emit({ type: 'command', fired, submitted: true })
       return
@@ -122,26 +159,57 @@ export function createVoice(options: VoiceOptions): Voice {
     if (state === 'open') {
       clearOfflineTimer()
       offlineAlerted = false
+      clearAsrAlert()
     } else if ((state === 'reconnecting' || state === 'connecting') && !offlineTimer && !offlineAlerted) {
-      offlineTimer = timers.setTimeout(() => {
-        offlineTimer = null
-        offlineAlerted = true
-        engine.raiseAlert({ code: 'other', feature: 'F2', message: `语音识别断线 ${Math.round(asrOfflineAlertMs / 1000)} 秒还没连上，口令暂时听不到，正在重连` })
-      }, asrOfflineAlertMs)
+      offlineTimer = timers.setTimeout(
+        guard('offlineTimer', () => {
+          offlineTimer = null
+          if (!running) return
+          offlineAlerted = true
+          raiseAsrAlert(`语音识别断线 ${Math.round(asrOfflineAlertMs / 1000)} 秒还没连上，口令暂时听不到，正在重连`)
+        }),
+        asrOfflineAlertMs
+      )
     }
   }
 
   const onAsrError = (error: AsrError): void => {
     emit({ type: 'asrError', error })
-    if (error.fatal) {
-      engine.raiseAlert({ code: 'other', feature: 'F2', message: `语音识别停了：${error.message}（${error.code}），请检查密钥和账户余额` })
-    }
+    if (error.fatal) raiseAsrAlert(`语音识别停了：${error.message}（${error.code}），请检查密钥和账户余额`)
   }
 
+  /** 麦克风打不开不抛错：告警（micSilent 码，恢复有信号时由电平监测清掉），识别照常连着 */
   const startMic = async (): Promise<void> => {
     if (!mic || !provider.needsAudio) return
     monitor?.start()
-    await mic.start(device)
+    try {
+      await mic.start(device)
+    } catch (err) {
+      onMicError(`打开麦克风失败：${errText(err)}`)
+    }
+  }
+  const onMicError = (message: string): void => {
+    emit({ type: 'micError', message })
+    safeEngine('raiseAlert', () => engine.raiseAlert({ code: 'micSilent', feature: 'F2', message }))
+  }
+  const cleanup = async (): Promise<void> => {
+    clearOfflineTimer()
+    offlineAlerted = false
+    unsubs.forEach((u) => u())
+    unsubs = []
+    // 每一步单独接住：前一步出错也要把后面的停掉
+    try {
+      await mic?.stop()
+    } catch (err) {
+      emit({ type: 'internalError', where: 'mic.stop', message: errText(err) })
+    }
+    guard('monitor.stop', () => monitor?.stop())()
+    try {
+      await provider.stop()
+    } catch (err) {
+      emit({ type: 'internalError', where: 'provider.stop', message: errText(err) })
+    }
+    clearAsrAlert()
   }
 
   return {
@@ -151,44 +219,58 @@ export function createVoice(options: VoiceOptions): Voice {
       stream.reset()
       if (mic && provider.needsAudio) {
         unsubs.push(
-          mic.onFrame((pcm) => {
-            provider.sendAudio(pcm)
-            monitor?.frame(pcm)
-          }),
-          mic.onError((message) => emit({ type: 'micError', message }))
+          mic.onFrame(
+            guard('micFrame', (pcm: Int16Array) => {
+              if (!running) return
+              provider.sendAudio(pcm)
+              monitor?.frame(pcm)
+            })
+          ),
+          mic.onError(guard('micError', onMicError))
         )
       }
-      await provider.start({
-        onResult: (result) => {
-          emit({ type: 'result', result })
-          const fired = stream.push(result)
-          if (fired) handleCommand(fired)
-        },
-        onError: onAsrError,
-        onState: onAsrState
-      })
+      try {
+        await provider.start({
+          onResult: guard('onResult', (result) => {
+            if (!running) return
+            emit({ type: 'result', result })
+            const fired = stream.push(result)
+            if (fired) handleCommand(fired)
+          }),
+          onError: guard('onError', onAsrError),
+          onState: guard('onState', onAsrState)
+        })
+      } catch (err) {
+        running = false
+        await cleanup()
+        throw err
+      }
       await startMic()
     },
     async stop() {
       if (!running) return
       running = false
-      clearOfflineTimer()
-      offlineAlerted = false
-      unsubs.forEach((u) => u())
-      unsubs = []
-      await mic?.stop()
-      monitor?.stop()
-      await provider.stop()
+      await cleanup()
     },
     async setDevice(next) {
       device = next
       if (running && mic && provider.needsAudio) {
-        await mic.stop()
-        await mic.start(device)
+        try {
+          await mic.stop()
+        } catch (err) {
+          emit({ type: 'internalError', where: 'mic.stop', message: errText(err) })
+        }
+        await startMic()
       }
     },
     async listDevices() {
-      return mic ? mic.listDevices() : []
+      if (!mic) return []
+      try {
+        return await mic.listDevices()
+      } catch (err) {
+        emit({ type: 'internalError', where: 'listDevices', message: errText(err) })
+        return []
+      }
     },
     isRunning: () => running
   }
