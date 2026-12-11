@@ -1,12 +1,50 @@
-/** 提词屏（F4）的占位界面。F 路会换成：当前讲解商品、下一个脚本动作和倒数。 */
+/**
+ * 提词屏（F4）：给主播看的独立窗口，会拖到主播面前的显示器上。
+ * 数据只来自 window.wzk（引擎状态 + 本场配置）。网址带 ?demo=1 时用会自己变化的假状态。
+ */
+import { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import type { SessionConfig } from '@shared/types'
 import '../shared.css'
+import './prompter.css'
 import { useEngineState } from '../useEngineState'
+import { DEMO_CONFIG, demoQuestions, demoState } from './demo'
+import { Prompter } from './Prompter'
 
-function App() {
-  const state = useEngineState()
-  const current = state?.currentExplain
-  return <p style={{ padding: 24, fontSize: 40 }}>{current ? `正在讲 ${current.cartIndex} 号` : '暂无讲解商品'}</p>
+/** 倒数、淡出都靠这个时钟刷新 */
+const TICK_MS = 250
+
+function useNow(): number {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), TICK_MS)
+    return () => clearInterval(timer)
+  }, [])
+  return now
 }
 
-createRoot(document.getElementById('root')!).render(<App />)
+function useSessionConfig(): SessionConfig | null {
+  const [config, setConfig] = useState<SessionConfig | null>(null)
+  useEffect(() => {
+    void window.wzk.getConfig().then(setConfig)
+    return window.wzk.onConfig(setConfig)
+  }, [])
+  return config
+}
+
+function LiveApp() {
+  const state = useEngineState()
+  const config = useSessionConfig()
+  const now = useNow()
+  return <Prompter state={state} config={config} questions={[]} now={now} />
+}
+
+function DemoApp() {
+  const [startedAt] = useState(() => Date.now())
+  const now = useNow()
+  return <Prompter state={demoState(startedAt, now)} config={DEMO_CONFIG} questions={demoQuestions(startedAt, now)} now={now} demo />
+}
+
+const demo = new URLSearchParams(window.location.search).get('demo') === '1'
+document.title = demo ? '提词屏（演示）' : '提词屏'
+createRoot(document.getElementById('root')!).render(demo ? <DemoApp /> : <LiveApp />)

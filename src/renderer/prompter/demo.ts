@@ -1,0 +1,177 @@
+/**
+ * 演示模式（网址带 ?demo=1）用的假状态：只由“演示开始时间”和“现在”决定，会自己变化。
+ * 不经过 window.wzk，普通浏览器里也能打开看效果。
+ */
+import { DEFAULT_LIMITS, DEFAULT_VOICE, type ActionRecord, type EngineState, type SessionConfig, type UpcomingItem } from '@shared/types'
+
+export const DEMO_CONFIG: SessionConfig = {
+  products: [
+    { id: 'p1', cartIndex: 1, title: '纯棉圆领短袖T恤 男女同款 宽松百搭', shortName: '纯棉T恤', aliases: [], price: 59 },
+    { id: 'p2', cartIndex: 2, title: '冰丝阔腿裤 夏季薄款垂感', shortName: '冰丝阔腿裤', aliases: [], price: 89 },
+    { id: 'p3', cartIndex: 3, title: '经典款百搭小白鞋 透气板鞋', shortName: '小白鞋', aliases: [], price: 199 },
+    { id: 'p4', cartIndex: 4, title: '防晒冰袖 两双装', aliases: [], price: 19.9 },
+    { id: 'p5', cartIndex: 5, title: '真皮通勤托特包 大容量', shortName: '托特包', aliases: [], price: 299 }
+  ],
+  voice: DEFAULT_VOICE,
+  timeline: [],
+  levels: { F1: 'confirm', F2: 'hint', F3: 'confirm' },
+  limits: DEFAULT_LIMITS
+}
+
+const SEC = 1000
+const MIN = 60 * SEC
+
+/** 演示开始时已经开播多久 */
+const LIVE_OFFSET = 37 * MIN + 12 * SEC
+/** 每 40 秒换一个讲解商品，最后 6 秒“没有讲解” */
+const EXPLAIN_PERIOD = 40 * SEC
+const EXPLAIN_GAP = 6 * SEC
+/** 每 90 秒里有 12 秒是“已暂停” */
+const PAUSE_PERIOD = 90 * SEC
+const PAUSE_FROM = 70 * SEC
+const PAUSE_LEN = 12 * SEC
+
+const mod = (a: number, b: number): number => ((a % b) + b) % b
+
+function record(partial: Partial<ActionRecord> & Pick<ActionRecord, 'id' | 'kind' | 'summary' | 'status' | 'createdAt'>): ActionRecord {
+  return {
+    feature: 'F3',
+    level: 'confirm',
+    reason: { type: 'timeline', ruleId: 'demo' },
+    statusAt: partial.createdAt,
+    ...partial
+  }
+}
+
+/** 下一个“每 period 一次、从 offset 开始”的时刻（严格晚于 t） */
+function nextTick(t: number, period: number, offset: number): number {
+  return t + (period - mod(t - offset, period))
+}
+
+export function demoState(startedAt: number, now: number): EngineState {
+  const t = Math.max(0, now - startedAt)
+  const liveStartedAt = startedAt - LIVE_OFFSET
+
+  // 1. 当前讲解：1 → 5 号轮换
+  const explainSlot = Math.floor(t / EXPLAIN_PERIOD)
+  const inGap = mod(t, EXPLAIN_PERIOD) >= EXPLAIN_PERIOD - EXPLAIN_GAP
+  const cartIndex = (explainSlot % 5) + 1
+  const product = DEMO_CONFIG.products.find((p) => p.cartIndex === cartIndex)
+  const currentExplain = inGap ? undefined : { cartIndex, productId: product?.id, title: product?.title }
+
+  // 2. 暂停
+  const paused = mod(t, PAUSE_PERIOD) >= PAUSE_FROM && mod(t, PAUSE_PERIOD) < PAUSE_FROM + PAUSE_LEN
+
+  // 3. 在线人数：缓慢起伏
+  const onlineCount = Math.round(1200 + 380 * Math.sin(t / (47 * SEC)) + 120 * Math.sin(t / (9 * SEC)))
+
+  // 4. 脚本：每 3 分钟发福袋，每 2 分钟提醒关注，每 4 分钟发券（其中一次被跳过）
+  const lucky = nextTick(now, 3 * MIN, startedAt + 50 * SEC)
+  const follow = nextTick(now, 2 * MIN, startedAt + 25 * SEC)
+  const coupon = nextTick(now, 4 * MIN, startedAt + 100 * SEC)
+  const upcoming: UpcomingItem[] = [
+    { id: `lucky-${lucky}`, ruleId: 'lucky', dueAt: lucky, summary: '发福袋：粉丝专属福袋', skipped: false },
+    { id: `follow-${follow}`, ruleId: 'follow', dueAt: follow, summary: '提醒点关注', skipped: false },
+    { id: `coupon-${coupon}`, ruleId: 'coupon', dueAt: coupon, summary: '发券：满 199 减 30', skipped: Math.floor(coupon / (4 * MIN)) % 2 === 0 }
+  ].filter((u) => u.dueAt - now <= 5 * MIN)
+
+  // 5. 倒数 / 等确认：每 30 秒一轮，前 8 秒倒数改价，15–25 秒等确认讲解
+  const pending: ActionRecord[] = []
+  if (!paused) {
+    const round = Math.floor(t / (30 * SEC))
+    const inRound = mod(t, 30 * SEC)
+    const roundStart = startedAt + round * 30 * SEC
+    if (inRound < 8 * SEC) {
+      pending.push(
+        record({
+          id: `flash-${round}`,
+          kind: 'flashStart',
+          feature: 'F1',
+          level: 'auto',
+          cartIndex: 3,
+          fromPrice: 199,
+          toPrice: 99,
+          summary: '3 号小白鞋 即将改价 199 → 99',
+          status: 'countdown',
+          createdAt: roundStart,
+          deadlineAt: roundStart + 8 * SEC
+        })
+      )
+    } else if (inRound >= 15 * SEC && inRound < 25 * SEC) {
+      pending.push(
+        record({
+          id: `grant-${round}`,
+          kind: 'grantLuckyBag',
+          targetName: '粉丝专属福袋',
+          summary: '发福袋：粉丝专属福袋',
+          status: 'pendingConfirm',
+          createdAt: roundStart + 15 * SEC,
+          deadlineAt: roundStart + 25 * SEC
+        })
+      )
+    }
+  }
+
+  // 6. 给主播的提醒：每 45 秒一条脚本提醒；每 50 秒一条提示档“该切到 N 号了”
+  const recent: ActionRecord[] = []
+  const notices = ['福袋已发，提醒大家参与', '提醒大家点关注，关注后再领券', '介绍一下尺码，鞋码偏大半码', '回答一下发货时间：48 小时内发']
+  const noticeSlot = Math.floor(t / (45 * SEC))
+  recent.push(
+    record({
+      id: `notice-${noticeSlot}`,
+      kind: 'prompterNotice',
+      feature: 'F3',
+      level: 'auto',
+      summary: notices[noticeSlot % notices.length]!,
+      status: 'succeeded',
+      createdAt: startedAt + noticeSlot * 45 * SEC
+    })
+  )
+  const hintSlot = Math.floor(t / (50 * SEC))
+  const hintAt = startedAt + hintSlot * 50 * SEC + 20 * SEC
+  if (hintAt <= now) {
+    const target = ((hintSlot + 2) % 5) + 1
+    recent.push(
+      record({
+        id: `hint-${hintSlot}`,
+        kind: 'explain',
+        feature: 'F2',
+        level: 'hint',
+        reason: { type: 'voice', text: `${target} 号链接`, verb: '讲解', cartIndex: target },
+        cartIndex: target,
+        summary: `讲解 ${target} 号`,
+        status: 'hinted',
+        createdAt: hintAt
+      })
+    )
+  }
+  recent.sort((a, b) => b.createdAt - a.createdAt)
+
+  return {
+    mode: paused ? 'paused' : 'running',
+    pausedBy: paused ? 'button' : undefined,
+    pausedAt: paused ? startedAt + Math.floor(t / PAUSE_PERIOD) * PAUSE_PERIOD + PAUSE_FROM : undefined,
+    liveStartedAt,
+    levels: DEMO_CONFIG.levels,
+    currentExplain,
+    onlineCount,
+    upcoming,
+    pending,
+    recent,
+    alerts: [],
+    mic: { ok: true, level: 0.4, speaking: true }
+  }
+}
+
+/** 演示用的“观众在问什么”：前 20 秒为空（看空状态），之后有几条 */
+export function demoQuestions(startedAt: number, now: number): { text: string; count: number }[] {
+  if (now - startedAt < 20 * SEC) return []
+  const all = [
+    { text: '小白鞋偏码吗？', count: 23 },
+    { text: '什么时候发货？', count: 15 },
+    { text: '福袋怎么参与？', count: 9 },
+    { text: '阔腿裤有没有加长款？', count: 4 }
+  ]
+  const n = 2 + (Math.floor((now - startedAt) / (15 * SEC)) % 3)
+  return all.slice(0, n)
+}
