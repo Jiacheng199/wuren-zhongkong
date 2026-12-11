@@ -21,6 +21,18 @@ const packaged = app?.isPackaged ?? false
 const devRendererUrl = packaged ? undefined : process.env['ELECTRON_RENDERER_URL']
 const isDev = !!devRendererUrl
 const useMock = !packaged && process.env['WZK_MOCK'] === '1'
+/**
+ * 只在开发版里认的开关：窗口不抢到前面（自动化测试、联调时用，用户可能正在同一台电脑上直播）。
+ * WZK_WINDOW=hidden   窗口完全不显示（页面照常加载、照常能按坐标点击）
+ * WZK_WINDOW=inactive 窗口显示出来，但不激活、不抢键盘焦点
+ * 安装版里不认，窗口照常显示。
+ */
+const windowModeEnv = packaged ? undefined : process.env['WZK_WINDOW']
+export const windowMode: 'normal' | 'hidden' | 'inactive' = windowModeEnv === 'hidden' || windowModeEnv === 'inactive' ? windowModeEnv : 'normal'
+/** 不抢前台的模式下，窗口都先不显示；inactive 再用 showInactive 显示出来 */
+const quietShow = (win: { showInactive(): void }): void => {
+  if (windowMode === 'inactive') win.showInactive()
+}
 
 export function isAllowedUrl(raw: string): boolean {
   try {
@@ -52,7 +64,8 @@ export interface MainWindow {
 }
 
 export function createMainWindow(shopId = 'default'): MainWindow {
-  const window = new BaseWindow({ width: 1560, height: 940, minWidth: 1100, minHeight: 640, title: '无人中控台' })
+  const window = new BaseWindow({ width: 1560, height: 940, minWidth: 1100, minHeight: 640, title: '无人中控台', show: windowMode === 'normal' })
+  quietShow(window)
 
   const page = new WebContentsView({
     webPreferences: {
@@ -60,7 +73,11 @@ export function createMainWindow(shopId = 'default'): MainWindow {
       partition: `persist:shop-${shopId}`,
       preload: join(__dirname, '../preload/page.js'),
       contextIsolation: true,
-      sandbox: true
+      sandbox: true,
+      // 窗口被直播伴侣挡住或最小化时，浏览器内核会把页面当成“后台页面”，定时器降到一分钟才跑一次：
+      // 页面上的开播时长、在线人数不再刷新，软件读到的就是旧数据（开播时间会被算错，直播脚本会重复触发）。
+      // 中控台页面必须一直按前台的节奏跑。
+      backgroundThrottling: false
     }
   })
   const consoleView = new WebContentsView({ webPreferences: uiPrefs })
@@ -116,15 +133,17 @@ const extraWindows = new Map<WindowName, BrowserWindow>()
 export function openWindow(name: WindowName): BrowserWindow {
   const existing = extraWindows.get(name)
   if (existing && !existing.isDestroyed()) {
-    existing.focus()
+    if (windowMode === 'normal') existing.focus()
     return existing
   }
   const win = new BrowserWindow({
     width: name === 'prompter' ? 720 : 1100,
     height: name === 'prompter' ? 900 : 800,
     title: name === 'prompter' ? '提词屏' : '开播配置',
+    show: windowMode === 'normal',
     webPreferences: uiPrefs
   })
+  quietShow(win)
   loadRenderer(win, name)
   extraWindows.set(name, win)
   win.on('closed', () => extraWindows.delete(name))
