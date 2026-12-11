@@ -3,7 +3,7 @@
  *
  *   import { startVoiceForApp } from './voice/app'
  *   const voice = startVoiceForApp({ engine, getConfig: () => config.get() })
- *   app.on('will-quit', () => void voice?.stop())
+ *   app.on('will-quit', () => void voice?.stop())   // stop() 不会抛错
  *
  * 选哪个识别：
  * - 环境变量 WZK_VOICE_REPLAY=<回放脚本路径>：用回放识别（不开麦克风），联调和录播回放用。
@@ -36,17 +36,29 @@ export function startVoiceForApp(options: AppVoiceOptions): Voice | null {
   const replayPath = env['WZK_VOICE_REPLAY']
   let voice: Voice
   if (replayPath) {
-    voice = createVoice({ ...options, onEvent, provider: createReplayAsr({ script: readFileSync(replayPath, 'utf8') }) })
+    let script: string
+    try {
+      script = readFileSync(replayPath, 'utf8')
+    } catch (err) {
+      options.engine.raiseAlert({ code: 'asrError', feature: 'F2', message: `回放脚本读不了：${replayPath}（${err instanceof Error ? err.message : String(err)}）` })
+      return null
+    }
+    voice = createVoice({ ...options, onEvent, provider: createReplayAsr({ script }) })
   } else {
     const provider = createParaformerFromEnv(env)
     if (!provider) {
-      options.engine.raiseAlert({ code: 'other', feature: 'F2', message: '没有配置语音识别密钥（DASHSCOPE_API_KEY），语音口令不可用' })
+      // 没有密钥：到这里为止没建麦克风来源、没开采集窗口、没建任何网络连接
+      options.engine.raiseAlert({ code: 'asrError', feature: 'F2', message: '没有配置语音识别密钥（DASHSCOPE_API_KEY），语音口令不可用' })
       return null
     }
     voice = createVoice({ ...options, onEvent, provider, mic: createElectronMicSource(), device: { deviceId: env['WZK_MIC_DEVICE'] || undefined, label: env['WZK_MIC_LABEL'] || undefined } })
   }
-  void voice.start().catch((err) => {
-    options.engine.raiseAlert({ code: 'other', feature: 'F2', message: `语音启动失败：${String(err)}` })
+  voice.start().catch((err: unknown) => {
+    try {
+      options.engine.raiseAlert({ code: 'asrError', feature: 'F2', message: `语音启动失败：${err instanceof Error ? err.message : String(err)}` })
+    } catch {
+      // 告警本身出错也不能变成没人接的异常
+    }
   })
   return voice
 }

@@ -9,6 +9,9 @@
  * - macOS 的授权弹窗只在开发机上走（askForMediaAccess 只在 darwin 上调用）。
  * - 选设备：先按 deviceId、再按设备名找（devices.ts）；找不到用系统默认设备并提醒。
  * - 采集只读麦克风，不改任何系统音频设置（默认设备、音量、独占模式都不碰）。
+ * - 错误处理：主进程里没人接的异常会触发一键接管。IPC 回调里调监听者都接住错误；
+ *   采集页加载失败或 10 秒没准备好，start / listDevices 返回的 Promise 被拒绝（由 createVoice 接住并告警），
+ *   不会留下没人接的 Promise。
  */
 import { join } from 'node:path'
 import { BrowserWindow, ipcMain, session, systemPreferences, type IpcMainEvent } from 'electron'
@@ -16,6 +19,18 @@ import { VOICE_CHANNELS, type MicDevice, type MicSource } from './channels'
 import { micErrorMessage, normalizeDevices, pickDevice } from './devices'
 
 const PARTITION = 'voice-capture'
+const READY_TIMEOUT_MS = 10_000
+
+/** 挨个调监听者，谁出错都不影响别人，也不往外抛 */
+function callAll<A extends unknown[]>(listeners: Iterable<(...args: A) => void>, ...args: A): void {
+  for (const l of listeners) {
+    try {
+      l(...args)
+    } catch (err) {
+      console.error('[voice] 麦克风回调出错:', err)
+    }
+  }
+}
 
 export function createElectronMicSource(): MicSource {
   let win: BrowserWindow | null = null
@@ -34,9 +49,9 @@ export function createElectronMicSource(): MicSource {
     const copy = new Uint8Array(bytes.byteLength - (bytes.byteLength % 2))
     copy.set(bytes.subarray(0, copy.byteLength))
     const pcm = new Int16Array(copy.buffer)
-    frameListeners.forEach((l) => l(pcm))
+    callAll(frameListeners, pcm)
   }
-  const emitError = (message: string): void => errorListeners.forEach((l) => l(message))
+  const emitError = (message: string): void => callAll(errorListeners, message)
   const onError = (e: IpcMainEvent, err: { name?: string; message?: string } | string): void => {
     if (!fromWin(e)) return
     const { name = '', message = '' } = typeof err === 'string' ? { message: err } : err
@@ -73,25 +88,40 @@ export function createElectronMicSource(): MicSource {
     ipcMain.on(VOICE_CHANNELS.error, onError)
     ipcMain.on(VOICE_CHANNELS.devices, onDevices)
     const thisWin = win
-    ready = new Promise<void>((resolve) => {
-      const onReady = (e: IpcMainEvent): void => {
-        if (e.sender !== thisWin.webContents) return
+    let fail: (err: Error) => void = () => undefined
+    const thisReady = new Promise<void>((resolve, reject) => {
+      const done = (err?: Error): void => {
+        clearTimeout(timer)
         ipcMain.removeListener(VOICE_CHANNELS.ready, onReady)
-        resolve()
+        if (!err) return resolve()
+        reject(err)
+        // 没准备好的窗口直接关掉，下次 start 重新开
+        if (!thisWin.isDestroyed()) thisWin.destroy()
       }
+      const onReady = (e: IpcMainEvent): void => {
+        if (e.sender === thisWin.webContents) done()
+      }
+      const timer = setTimeout(() => done(new Error(`麦克风采集页 ${READY_TIMEOUT_MS / 1000} 秒没准备好`)), READY_TIMEOUT_MS)
+      fail = done
       ipcMain.on(VOICE_CHANNELS.ready, onReady)
     })
+    // 存起来的这份 Promise 挂一个空的 catch：拒绝由 await 它的调用方处理，这里不再算“没人接”
+    thisReady.catch(() => undefined)
+    ready = thisReady
     win.on('closed', () => {
       ipcMain.removeListener(VOICE_CHANNELS.frame, onFrame)
       ipcMain.removeListener(VOICE_CHANNELS.error, onError)
       ipcMain.removeListener(VOICE_CHANNELS.devices, onDevices)
-      win = null
-      ready = null
+      fail(new Error('麦克风采集窗口被关掉了'))
+      if (win === thisWin) {
+        win = null
+        ready = null
+      }
     })
     const devUrl = process.env['ELECTRON_RENDERER_URL']
-    if (devUrl) void win.loadURL(`${devUrl}/voice/index.html`)
-    else void win.loadFile(join(__dirname, '../renderer/voice/index.html'))
-    return ready
+    const load = devUrl ? win.loadURL(`${devUrl}/voice/index.html`) : win.loadFile(join(__dirname, '../renderer/voice/index.html'))
+    load.catch((err: unknown) => fail(new Error(`麦克风采集页打不开：${err instanceof Error ? err.message : String(err)}`)))
+    return thisReady
   }
 
   const rawDevices = async (): Promise<MicDevice[]> => {

@@ -253,3 +253,76 @@ describe('createParaformerFromEnv', () => {
     expect(createParaformerFromEnv({ DASHSCOPE_API_KEY: 'x' })?.name).toBe('paraformer')
   })
 })
+
+describe('createParaformerAsr 错误都被接住', () => {
+  it('重连时建连接抛错：报错并排下一次重连，不留没人接的 Promise', async () => {
+    let n = 0
+    const sockets: FakeSocket[] = []
+    const asr = createParaformerAsr({
+      apiKey: 'k',
+      timers: fakeTimers,
+      socketFactory: (url, headers) => {
+        n++
+        if (n === 2) throw new Error('DNS 失败')
+        const s = new FakeSocket(url, headers)
+        sockets.push(s)
+        return s
+      }
+    })
+    const l = collect()
+    await asr.start(l)
+    sockets[0]!.close()
+    await vi.advanceTimersByTimeAsync(1000) // 第 2 次：抛错
+    expect(l.errors.at(-1)).toMatchObject({ code: 'ConnectFailed', fatal: false })
+    expect(l.states.at(-1)).toBe('reconnecting')
+    await vi.advanceTimersByTimeAsync(2000) // 第 3 次：成功
+    expect(sockets).toHaveLength(2)
+    await asr.stop()
+  })
+
+  it('上层回调抛错：WebSocket 事件回调不往外抛', async () => {
+    const { asr, sockets } = makeParaformer()
+    await asr.start({
+      onResult: () => {
+        throw new Error('上层坏了')
+      },
+      onError: () => {
+        throw new Error('上层坏了')
+      },
+      onState: () => {
+        throw new Error('上层坏了')
+      }
+    })
+    const s = sockets[0]!
+    expect(() => {
+      s.emit('open')
+      s.server('task-started')
+      s.sentence('讲解3号链接', true)
+      s.emit('error', new Error('boom'))
+      s.server('task-failed', { header: { error_code: 'X' } })
+    }).not.toThrow()
+  })
+
+  it('send 抛错（连接正在关）：报错，不往外抛', async () => {
+    const { asr, sockets } = makeParaformer()
+    const l = collect()
+    await asr.start(l)
+    const s = sockets[0]!
+    s.emit('open')
+    s.server('task-started')
+    s.send = () => {
+      throw new Error('WebSocket is not open')
+    }
+    expect(() => asr.sendAudio(new Int16Array(160))).not.toThrow()
+    expect(l.errors.at(-1)).toMatchObject({ code: 'SendFailed' })
+  })
+
+  it('建连接的时候被 stop：不再连', async () => {
+    const { asr, sockets } = makeParaformer()
+    await asr.start(collect())
+    sockets[0]!.close()
+    await asr.stop()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(sockets).toHaveLength(1)
+  })
+})

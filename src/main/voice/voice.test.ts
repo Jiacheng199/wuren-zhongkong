@@ -172,7 +172,13 @@ describe('createVoice + 麦克风 + 真实识别接口', () => {
     const voice = createVoice({ engine, getConfig: () => config, provider: p.provider, timers })
     await voice.start()
     p.l.onError({ code: 'InvalidApiKey', message: 'key 不对', fatal: true })
-    expect(engine.raiseAlert).toHaveBeenCalledWith(expect.objectContaining({ code: 'other', feature: 'F2' }))
+    expect(engine.raiseAlert).toHaveBeenCalledWith(expect.objectContaining({ code: 'asrError', feature: 'F2' }))
+    // 不是 fatal 的错误不告警（会自己重连）
+    p.l.onError({ code: 'ResponseTimeout', message: '超时', fatal: false })
+    expect(engine.raiseAlert).toHaveBeenCalledTimes(1)
+    // 停止时按码清掉
+    await voice.stop()
+    expect(engine.clearAlert).toHaveBeenCalledWith('asrError')
   })
 
   it('识别断线 10 秒没连上告警一次，连上后再断重新计时', async () => {
@@ -185,10 +191,14 @@ describe('createVoice + 麦克风 + 真实识别接口', () => {
     expect(engine.raiseAlert).not.toHaveBeenCalled()
     vi.advanceTimersByTime(1)
     expect(engine.raiseAlert).toHaveBeenCalledTimes(1)
+    expect(engine.raiseAlert).toHaveBeenLastCalledWith(expect.objectContaining({ code: 'asrError' }))
+    expect(engine.clearAlert).not.toHaveBeenCalled()
     p.l.onState('reconnecting')
     vi.advanceTimersByTime(20_000)
     expect(engine.raiseAlert).toHaveBeenCalledTimes(1)
     p.l.onState('open')
+    // 连上了：按码清掉
+    expect(engine.clearAlert).toHaveBeenCalledWith('asrError')
     p.l.onState('reconnecting')
     vi.advanceTimersByTime(3_000)
     p.l.onState('open')
@@ -317,5 +327,134 @@ describe('麦克风设备（以 Windows 为准）', () => {
     expect(micErrorMessage('NotReadableError', 'Could not start audio source', 'win32')).toContain('独占')
     expect(micErrorMessage('NotFoundError', '', 'win32')).toContain('找不到')
     expect(micErrorMessage('Weird', 'x', 'win32')).toBe('打开麦克风失败：Weird x')
+  })
+})
+
+describe('错误都被接住（主进程里没人接的异常会触发一键接管）', () => {
+  it('引擎调用抛错：识别回调不往外抛，记 internalError', async () => {
+    const engine = fakeEngine()
+    engine.submit.mockImplementation(() => {
+      throw new Error('引擎坏了')
+    })
+    const p = manualProvider()
+    const events: Array<{ type: string }> = []
+    const voice = createVoice({ engine, getConfig: () => config, provider: p.provider, timers, onEvent: (e) => events.push(e) })
+    await voice.start()
+    expect(() => p.l.onResult({ sentenceId: 's', text: '讲解3号链接', isFinal: true, at: 0 })).not.toThrow()
+    expect(events).toContainEqual(expect.objectContaining({ type: 'internalError', where: 'onResult' }))
+  })
+
+  it('告警本身抛错也接住', async () => {
+    const engine = fakeEngine()
+    engine.raiseAlert.mockImplementation(() => {
+      throw new Error('告警坏了')
+    })
+    const p = manualProvider()
+    const voice = createVoice({ engine, getConfig: () => config, provider: p.provider, timers })
+    await voice.start()
+    expect(() => p.l.onError({ code: 'InvalidApiKey', message: 'x', fatal: true })).not.toThrow()
+    p.l.onState('reconnecting')
+    expect(() => vi.advanceTimersByTime(10_000)).not.toThrow()
+  })
+
+  it('onEvent 回调抛错不影响提交', async () => {
+    const engine = fakeEngine()
+    const p = manualProvider()
+    const voice = createVoice({
+      engine,
+      getConfig: () => config,
+      provider: p.provider,
+      timers,
+      onEvent: () => {
+        throw new Error('日志坏了')
+      }
+    })
+    await voice.start()
+    p.l.onResult({ sentenceId: 's', text: '讲解3号链接', isFinal: true, at: 0 })
+    expect(engine.submit).toHaveBeenCalledTimes(1)
+  })
+
+  it('麦克风打不开：start 不抛错，告警 micSilent，识别照常', async () => {
+    const engine = fakeEngine()
+    const p = manualProvider()
+    const mic = fakeMic()
+    mic.start = async () => {
+      throw new Error('采集页打不开')
+    }
+    const voice = createVoice({ engine, getConfig: () => config, provider: p.provider, mic, timers })
+    await expect(voice.start()).resolves.toBeUndefined()
+    expect(engine.raiseAlert).toHaveBeenCalledWith(expect.objectContaining({ code: 'micSilent', message: expect.stringContaining('采集页打不开') }))
+    expect(voice.isRunning()).toBe(true)
+    await voice.stop()
+  })
+
+  it('麦克风报错（独占、没权限）转成告警', async () => {
+    const engine = fakeEngine()
+    const p = manualProvider()
+    let micErr: ((m: string) => void) | undefined
+    const mic = fakeMic()
+    mic.onError = (l) => {
+      micErr = l
+      return () => undefined
+    }
+    const voice = createVoice({ engine, getConfig: () => config, provider: p.provider, mic, timers })
+    await voice.start()
+    micErr!('麦克风被其他程序独占了')
+    expect(engine.raiseAlert).toHaveBeenCalledWith(expect.objectContaining({ code: 'micSilent', message: '麦克风被其他程序独占了' }))
+  })
+
+  it('识别启动失败：start 抛给调用方，并且已经收拾干净（麦克风没开）', async () => {
+    const engine = fakeEngine()
+    const mic = fakeMic()
+    const provider: StreamingAsr = {
+      name: 'bad',
+      needsAudio: true,
+      start: async () => {
+        throw new Error('连不上')
+      },
+      sendAudio: () => undefined,
+      stop: async () => undefined
+    }
+    const voice = createVoice({ engine, getConfig: () => config, provider, mic, timers })
+    await expect(voice.start()).rejects.toThrow('连不上')
+    expect(voice.isRunning()).toBe(false)
+    expect(mic.started).toEqual([])
+  })
+
+  it('stop 里每一步出错都接住，stop 不抛错', async () => {
+    const engine = fakeEngine()
+    const p = manualProvider()
+    const mic = fakeMic()
+    mic.stop = async () => {
+      throw new Error('mic 停不下')
+    }
+    p.provider.stop = async () => {
+      throw new Error('识别停不下')
+    }
+    const voice = createVoice({ engine, getConfig: () => config, provider: p.provider, mic, timers })
+    await voice.start()
+    await expect(voice.stop()).resolves.toBeUndefined()
+    expect(voice.isRunning()).toBe(false)
+  })
+
+  it('listDevices 出错返回空列表', async () => {
+    const mic = fakeMic()
+    mic.listDevices = async () => {
+      throw new Error('列不出')
+    }
+    const voice = createVoice({ engine: fakeEngine(), getConfig: () => config, provider: manualProvider().provider, mic, timers })
+    await expect(voice.listDevices()).resolves.toEqual([])
+  })
+
+  it('回放的定时器回调里出错不往外抛', async () => {
+    const asr = createReplayAsr({ script: '1 讲解3号链接', timers })
+    await asr.start({
+      onResult: () => {
+        throw new Error('坏了')
+      },
+      onError: () => undefined,
+      onState: () => undefined
+    })
+    expect(() => vi.advanceTimersByTime(10_000)).not.toThrow()
   })
 })

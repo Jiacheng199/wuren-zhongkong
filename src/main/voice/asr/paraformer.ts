@@ -12,6 +12,9 @@
  * 断线重连：非主动关闭一律按退避重连（1s、2s、4s…最多 15s），重连期间音频丢弃。
  * 密钥错误、欠费这类错误不重连，报 fatal 错误。
  * 音频只发给识别服务，不落盘、不缓存。
+ *
+ * 错误处理：主进程里没人接的异常会触发一键接管，所以 WebSocket 事件回调、重连定时器、send 全部就地接住；
+ * 重连失败只会再排下一次重连，不会抛出去。
  */
 import { randomUUID } from 'node:crypto'
 import { realTimers, type AsrError, type AsrListeners, type AsrState, type StreamingAsr, type Timers } from './types'
@@ -82,9 +85,37 @@ export function createParaformerAsr(options: ParaformerOptions): StreamingAsr {
   const setState = (s: AsrState): void => {
     if (state === s) return
     state = s
-    listeners?.onState(s)
+    try {
+      listeners?.onState(s)
+    } catch {
+      // 上层回调出错不影响连接状态
+    }
   }
-  const emitError = (e: AsrError): void => listeners?.onError(e)
+  const emitError = (e: AsrError): void => {
+    try {
+      listeners?.onError(e)
+    } catch {
+      // 上层回调出错不影响识别
+    }
+  }
+  const safeSend = (ws: MiniSocket, data: string | Uint8Array): void => {
+    try {
+      ws.send(data)
+    } catch (err) {
+      // 连接正在关：这一帧丢掉，close 事件会触发重连
+      emitError({ code: 'SendFailed', message: err instanceof Error ? err.message : String(err), fatal: false })
+    }
+  }
+  /** WebSocket 事件回调外面包一层 */
+  const guarded =
+    <A extends unknown[]>(fn: (...args: A) => void) =>
+    (...args: A): void => {
+      try {
+        fn(...args)
+      } catch (err) {
+        emitError({ code: 'InternalError', message: err instanceof Error ? err.message : String(err), fatal: false })
+      }
+    }
 
   const runTask = (): string =>
     JSON.stringify({
@@ -119,7 +150,10 @@ export function createParaformerAsr(options: ParaformerOptions): StreamingAsr {
     attempt++
     reconnectTimer = timers.setTimeout(() => {
       reconnectTimer = null
-      void connect()
+      connect().catch((err: unknown) => {
+        emitError({ code: 'ConnectFailed', message: err instanceof Error ? err.message : String(err), fatal: false })
+        scheduleReconnect()
+      })
     }, delay)
   }
 
@@ -159,6 +193,7 @@ export function createParaformerAsr(options: ParaformerOptions): StreamingAsr {
     }
   }
 
+
   const connect = async (): Promise<void> => {
     if (stopping) return
     setState(attempt === 0 ? 'connecting' : 'reconnecting')
@@ -174,22 +209,32 @@ export function createParaformerAsr(options: ParaformerOptions): StreamingAsr {
       scheduleReconnect()
       return
     }
+    if (stopping) {
+      // 建连接的时候被 stop 了
+      try {
+        ws.close()
+      } catch {
+        // 忽略
+      }
+      return
+    }
     socket = ws
-    ws.on('open', () => ws.send(runTask()))
-    ws.on('message', (data, isBinary) => handleMessage(data, isBinary))
-    ws.on('error', (err) => {
+    ws.on('open', guarded(() => safeSend(ws, runTask())))
+    ws.on('message', guarded((data: unknown, isBinary: boolean) => handleMessage(data, isBinary)))
+    // ws 库要求一定有 error 监听，否则错误会变成没人接的异常
+    ws.on('error', guarded((err: Error) => {
       const message = err?.message ?? String(err)
       const fatal = /\b(401|403)\b/.test(message)
       emitError({ code: fatal ? 'Unauthorized' : 'SocketError', message, fatal })
       if (fatal) stopping = true
-    })
-    ws.on('close', () => {
+    }))
+    ws.on('close', guarded(() => {
       if (socket !== ws) return
       socket = null
       started = false
       if (stopping) setState('closed')
       else scheduleReconnect()
-    })
+    }))
   }
 
   return {
@@ -203,7 +248,7 @@ export function createParaformerAsr(options: ParaformerOptions): StreamingAsr {
     },
     sendAudio(pcm) {
       if (!socket || !started) return
-      socket.send(new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength))
+      safeSend(socket, new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength))
     },
     async stop() {
       stopping = true
@@ -213,11 +258,15 @@ export function createParaformerAsr(options: ParaformerOptions): StreamingAsr {
       }
       const ws = socket
       if (ws && started) {
-        ws.send(finishTask())
+        safeSend(ws, finishTask())
         // 等 task-finished 关连接；最多等 2 秒
         await new Promise<void>((resolve) => {
           const h = timers.setTimeout(() => {
-            ws.close()
+            try {
+              ws.close()
+            } catch {
+              // 忽略
+            }
             resolve()
           }, 2000)
           ws.on('close', () => {
@@ -226,7 +275,11 @@ export function createParaformerAsr(options: ParaformerOptions): StreamingAsr {
           })
         })
       } else {
-        ws?.close()
+        try {
+          ws?.close()
+        } catch {
+          // 忽略
+        }
       }
       socket = null
       started = false
