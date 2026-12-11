@@ -1,0 +1,108 @@
+import { describe, expect, it, vi } from 'vitest'
+import { DEFAULT_VOICE } from '@shared/types'
+import { createCommandStream, type AsrResult } from './stream'
+
+const r = (sentenceId: string, text: string, isFinal: boolean, at = 0): AsrResult => ({ sentenceId, text, isFinal, at })
+
+function make(opts: Partial<Parameters<typeof createCommandStream>[0]> = {}) {
+  return createCommandStream({ getTemplate: () => DEFAULT_VOICE, ...opts })
+}
+
+describe('createCommandStream', () => {
+  it('只有最终结果时，最终结果触发一次', () => {
+    const s = make()
+    expect(s.push(r('a', '讲解3号链接', true))).toMatchObject({ command: { cartIndex: 3 }, early: false })
+  })
+
+  it('中间结果连续两次一致就提前触发，之后同一句不再触发', () => {
+    const s = make()
+    expect(s.push(r('a', '讲解', false))).toBeNull()
+    expect(s.push(r('a', '讲解3号', false))).toBeNull()
+    const fired = s.push(r('a', '讲解3号链', false))
+    expect(fired).toMatchObject({ command: { cartIndex: 3 }, early: true })
+    expect(s.push(r('a', '讲解3号链接', false))).toBeNull()
+    expect(s.push(r('a', '讲解3号链接。', true))).toBeNull()
+  })
+
+  it('中间结果号码变了要重新计数', () => {
+    const s = make()
+    expect(s.push(r('a', '讲解1号', false))).toBeNull()
+    expect(s.push(r('a', '讲解12号', false))).toBeNull()
+    expect(s.push(r('a', '讲解12号链接', false))).toMatchObject({ command: { cartIndex: 12 } })
+  })
+
+  it('stableInterims=0 时只认最终结果', () => {
+    const s = make({ stableInterims: 0 })
+    expect(s.push(r('a', '讲解3号链接', false))).toBeNull()
+    expect(s.push(r('a', '讲解3号链接', false))).toBeNull()
+    expect(s.push(r('a', '讲解3号链接', true))).not.toBeNull()
+  })
+
+  it('提前触发后最终结果对不上：不触发第二次，回调 onMismatch', () => {
+    const onMismatch = vi.fn()
+    const s = make({ onMismatch })
+    s.push(r('a', '讲解3号', false))
+    expect(s.push(r('a', '讲解3号', false))).not.toBeNull()
+    expect(s.push(r('a', '讲解13号链接', true))).toBeNull()
+    expect(onMismatch).toHaveBeenCalledTimes(1)
+    expect(onMismatch.mock.calls[0]![1]).toMatchObject({ cartIndex: 13 })
+  })
+
+  it('最终结果一致时不回调 onMismatch', () => {
+    const onMismatch = vi.fn()
+    const s = make({ onMismatch })
+    s.push(r('a', '讲解3号链接', false))
+    s.push(r('a', '讲解3号链接', false))
+    s.push(r('a', '讲解3号链接', true))
+    expect(onMismatch).not.toHaveBeenCalled()
+  })
+
+  it('不同的句子各自触发', () => {
+    const s = make()
+    expect(s.push(r('a', '讲解3号链接', true, 0))).not.toBeNull()
+    expect(s.push(r('b', '讲解5号链接', true, 1000))).toMatchObject({ command: { cartIndex: 5 } })
+  })
+
+  it('跨句去重：同一号码 5 秒内只触发一次，过了 5 秒可以再触发', () => {
+    const s = make()
+    expect(s.push(r('a', '讲解3号链接', true, 0))).not.toBeNull()
+    expect(s.push(r('b', '讲解3号链接', true, 3000))).toBeNull()
+    expect(s.push(r('c', '讲解3号链接', true, 6000))).not.toBeNull()
+  })
+
+  it('停止口令不去重', () => {
+    const s = make()
+    expect(s.push(r('a', '停一下', true, 0))).toMatchObject({ command: { type: 'stop' } })
+    expect(s.push(r('b', '停一下', true, 100))).toMatchObject({ command: { type: 'stop' } })
+  })
+
+  it('把握分不够不触发', () => {
+    const s = make({ minConfidence: 0.99 })
+    expect(s.push(r('a', '讲解3号', true))).toBeNull()
+  })
+
+  it('没有口令的句子不触发', () => {
+    const s = make()
+    expect(s.push(r('a', '这款有三个颜色', false))).toBeNull()
+    expect(s.push(r('a', '这款有三个颜色', true))).toBeNull()
+  })
+
+  it('中间出现一次认不出会打断计数', () => {
+    const s = make()
+    expect(s.push(r('a', '讲解3号', false))).toBeNull()
+    expect(s.push(r('a', '讲解3号楼', false))).toBeNull()
+    expect(s.push(r('a', '讲解3号', false))).toBeNull()
+  })
+
+  it('一句里两个号码取后一个', () => {
+    const s = make()
+    expect(s.push(r('a', '讲解3号，不对，5号链接', true))).toMatchObject({ command: { cartIndex: 5 } })
+  })
+
+  it('reset 清掉状态', () => {
+    const s = make()
+    s.push(r('a', '讲解3号链接', true, 0))
+    s.reset()
+    expect(s.push(r('a', '讲解3号链接', true, 10))).not.toBeNull()
+  })
+})
