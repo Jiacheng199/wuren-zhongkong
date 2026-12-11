@@ -94,6 +94,11 @@ export type AlertCode =
   | 'micSilent'
   | 'offline'
   | 'duplicateConsole'
+  | 'crashRecovery' // 上次异常退出
+  | 'renderGone' // 页面或界面进程崩溃
+  | 'flashNotRestored' // 有改价还没恢复原价
+  | 'priceOutOfRange' // 改价目标价超出上下限
+  | 'asrError' // 语音识别出错或断线
   | 'other'
 
 export interface Alert {
@@ -146,6 +151,12 @@ export interface LogEntry {
   summary: string
   status?: ActionStatus
   detail?: string
+  /** 同一个动作的几条日志是同一个 actionId */
+  actionId?: string
+  productId?: string
+  cartIndex?: number
+  toPrice?: number
+  fromPrice?: number
 }
 
 /** 直播脚本（时间轴）的一条规则 = 触发条件 + 动作 */

@@ -147,6 +147,11 @@ export const ALERT_CODE_LABEL: Record<AlertCode, string> = {
   micSilent: '麦克风无信号',
   offline: '断网',
   duplicateConsole: '中控台开了多个',
+  crashRecovery: '上次异常退出',
+  renderGone: '页面崩溃',
+  flashNotRestored: '改价未恢复',
+  priceOutOfRange: '价格超出上下限',
+  asrError: '语音识别出错',
   other: '其他'
 }
 

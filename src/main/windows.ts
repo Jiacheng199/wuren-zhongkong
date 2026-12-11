@@ -32,8 +32,10 @@ export function isAllowedUrl(raw: string): boolean {
 
 function loadRenderer(target: { loadURL(url: string): Promise<void>; loadFile(path: string): Promise<void> }, name: 'console' | WindowName): void {
   const devUrl = process.env['ELECTRON_RENDERER_URL']
-  if (devUrl) void target.loadURL(`${devUrl}/${name}/index.html`)
-  else void target.loadFile(join(__dirname, `../renderer/${name}/index.html`))
+  // 主进程里漏掉的 Promise 错误会触发接管（稳定性模块），所以加载失败在这里接住
+  const failed = (error: unknown): void => console.warn(`[ui] ${name} 加载失败:`, error)
+  if (devUrl) void target.loadURL(`${devUrl}/${name}/index.html`).catch(failed)
+  else void target.loadFile(join(__dirname, `../renderer/${name}/index.html`)).catch(failed)
 }
 
 const uiPrefs = { preload: join(__dirname, '../preload/console.js'), contextIsolation: true, sandbox: true }
@@ -76,14 +78,14 @@ export function createMainWindow(shopId = 'default'): MainWindow {
     if (isAllowedUrl(url)) return
     event.preventDefault()
     console.log('[page] 拦下并交给系统浏览器:', url)
-    void shell.openExternal(url)
+    void shell.openExternal(url).catch(() => undefined)
   }
   wc.on('will-navigate', guard)
   wc.on('will-redirect', guard)
   wc.setWindowOpenHandler(({ url }) => {
     // 中控台里“新标签页打开”的链接：允许的就在本页打开，其余交给系统浏览器
-    if (isAllowedUrl(url)) void wc.loadURL(url)
-    else void shell.openExternal(url)
+    if (isAllowedUrl(url)) void wc.loadURL(url).catch(() => undefined)
+    else void shell.openExternal(url).catch(() => undefined)
     return { action: 'deny' }
   })
   if (isDev) {
@@ -95,8 +97,10 @@ export function createMainWindow(shopId = 'default'): MainWindow {
   }
 
   const pageUrl = process.env['WZK_PAGE_URL'] ?? DEFAULT_PAGE_URL
-  if (useMock) void wc.loadFile(join(__dirname, '../../mock/zhongkong/index.html'))
-  else void wc.loadURL(pageUrl)
+  // 加载被中途跳转打断时 loadURL 会报错（没登录时百应会跳到登录页），属于正常情况
+  const pageFailed = (error: unknown): void => console.warn('[page] 加载被打断或失败:', error instanceof Error ? error.message : error)
+  if (useMock) void wc.loadFile(join(__dirname, '../../mock/zhongkong/index.html')).catch(pageFailed)
+  else void wc.loadURL(pageUrl).catch(pageFailed)
 
   loadRenderer(consoleView.webContents, 'console')
   return { window, page, console: consoleView }
