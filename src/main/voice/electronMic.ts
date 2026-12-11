@@ -2,13 +2,18 @@
  * Electron 里的麦克风来源：开一个不显示的窗口（src/renderer/voice），在里面 getUserMedia 采集，
  * 每 100 毫秒把 16k 单声道 PCM 通过 IPC 交给主进程。音频不落盘。
  *
- * 权限：
+ * 以 Windows 10 及以上为准（开发机是 Mac，所以 Mac 上也能跑）：
  * - 采集窗口用单独的会话分区（voice-capture），只给它开“麦克风”权限，不影响百应页面和我们自己的界面。
- * - macOS 第一次会弹系统的麦克风授权；打包时 Info.plist 要有 NSMicrophoneUsageDescription（交给打包那一路）。
+ * - Windows 没有授权弹窗，但“设置 → 隐私和安全性 → 麦克风”可以整体关掉桌面应用的麦克风：
+ *   开始前用 systemPreferences.getMediaAccessStatus 查一下，被关了就直接告诉运营去哪里打开。
+ * - macOS 的授权弹窗只在开发机上走（askForMediaAccess 只在 darwin 上调用）。
+ * - 选设备：先按 deviceId、再按设备名找（devices.ts）；找不到用系统默认设备并提醒。
+ * - 采集只读麦克风，不改任何系统音频设置（默认设备、音量、独占模式都不碰）。
  */
 import { join } from 'node:path'
 import { BrowserWindow, ipcMain, session, systemPreferences, type IpcMainEvent } from 'electron'
 import { VOICE_CHANNELS, type MicDevice, type MicSource } from './channels'
+import { micErrorMessage, normalizeDevices, pickDevice } from './devices'
 
 const PARTITION = 'voice-capture'
 
@@ -31,8 +36,11 @@ export function createElectronMicSource(): MicSource {
     const pcm = new Int16Array(copy.buffer)
     frameListeners.forEach((l) => l(pcm))
   }
-  const onError = (e: IpcMainEvent, message: string): void => {
-    if (fromWin(e)) errorListeners.forEach((l) => l(message))
+  const emitError = (message: string): void => errorListeners.forEach((l) => l(message))
+  const onError = (e: IpcMainEvent, err: { name?: string; message?: string } | string): void => {
+    if (!fromWin(e)) return
+    const { name = '', message = '' } = typeof err === 'string' ? { message: err } : err
+    emitError(name === 'TrackEnded' || name === 'EnumerateError' ? message : micErrorMessage(name, message))
   }
   const onDevices = (e: IpcMainEvent, reqId: number, devices: MicDevice[]): void => {
     if (!fromWin(e)) return
@@ -86,8 +94,7 @@ export function createElectronMicSource(): MicSource {
     return ready
   }
 
-  return {
-    async listDevices() {
+  const rawDevices = async (): Promise<MicDevice[]> => {
       await ensureWindow()
       const reqId = ++reqSeq
       return new Promise<MicDevice[]>((resolve) => {
@@ -97,14 +104,34 @@ export function createElectronMicSource(): MicSource {
           if (pendingDevices.delete(reqId)) resolve([])
         }, 3000)
       })
+  }
+
+  /** 系统级麦克风开关。Windows 和 macOS 都有 getMediaAccessStatus；只有 macOS 会弹授权框 */
+  const systemAllows = async (): Promise<boolean> => {
+    if (process.platform !== 'win32' && process.platform !== 'darwin') return true
+    const status = systemPreferences.getMediaAccessStatus('microphone')
+    // Windows：只有隐私设置里明确关掉才是 'denied'；查不出来（'unknown'）就先试着打开，失败再按出错提示走
+    if (process.platform === 'win32') return status !== 'denied'
+    // macOS（只在开发机上）：没问过就弹系统授权框
+    if (status === 'granted') return true
+    if (status === 'not-determined') return systemPreferences.askForMediaAccess('microphone')
+    return false
+  }
+
+  return {
+    async listDevices() {
+      return normalizeDevices(await rawDevices())
     },
-    async start(deviceId) {
-      if (process.platform === 'darwin' && systemPreferences.getMediaAccessStatus('microphone') !== 'granted') {
-        const granted = await systemPreferences.askForMediaAccess('microphone')
-        if (!granted) {
-          errorListeners.forEach((l) => l('系统没有给麦克风权限：请在“系统设置 → 隐私与安全性 → 麦克风”里打开'))
-          return
-        }
+    async start(choice = {}) {
+      if (!(await systemAllows())) {
+        emitError(micErrorMessage('NotAllowedError', '', process.platform))
+        return
+      }
+      let deviceId: string | undefined
+      if (choice.deviceId || choice.label) {
+        const picked = pickDevice(await rawDevices(), choice)
+        if (picked.fellBack) emitError(`找不到选中的麦克风“${choice.label ?? choice.deviceId}”，已改用系统默认麦克风，请确认是不是主播用的那个`)
+        deviceId = picked.deviceId
       }
       await ensureWindow()
       win?.webContents.send(VOICE_CHANNELS.start, { deviceId })

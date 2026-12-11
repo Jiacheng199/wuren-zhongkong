@@ -10,7 +10,7 @@ interface WzkVoiceApi {
   onListDevices(listener: (reqId: number) => void): void
   sendDevices(reqId: number, devices: WzkVoiceDevice[]): void
   sendFrame(pcm: ArrayBuffer): void
-  sendError(message: string): void
+  sendError(name: string, message: string): void
   ready(): void
 }
 

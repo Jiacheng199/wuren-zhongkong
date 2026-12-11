@@ -7,7 +7,7 @@
  *
  * 选哪个识别：
  * - 环境变量 WZK_VOICE_REPLAY=<回放脚本路径>：用回放识别（不开麦克风），联调和录播回放用。
- * - 否则有 DASHSCOPE_API_KEY：阿里云 Paraformer 实时识别 + 麦克风。可选 WZK_ASR_URL、WZK_ASR_VOCABULARY_ID、WZK_ASR_MODEL、WZK_MIC_DEVICE。
+ * - 否则有 DASHSCOPE_API_KEY：阿里云 Paraformer 实时识别 + 麦克风。可选 WZK_ASR_URL、WZK_ASR_VOCABULARY_ID、WZK_ASR_MODEL、WZK_MIC_DEVICE、WZK_MIC_LABEL（麦克风设备名，例如“麦克风 (USB Audio Device)”）。
  * - 都没有：不启动语音，控制台出一条告警，其他功能照常。
  */
 import { readFileSync } from 'node:fs'
@@ -43,7 +43,7 @@ export function startVoiceForApp(options: AppVoiceOptions): Voice | null {
       options.engine.raiseAlert({ code: 'other', feature: 'F2', message: '没有配置语音识别密钥（DASHSCOPE_API_KEY），语音口令不可用' })
       return null
     }
-    voice = createVoice({ ...options, onEvent, provider, mic: createElectronMicSource(), deviceId: env['WZK_MIC_DEVICE'] || undefined })
+    voice = createVoice({ ...options, onEvent, provider, mic: createElectronMicSource(), device: { deviceId: env['WZK_MIC_DEVICE'] || undefined, label: env['WZK_MIC_LABEL'] || undefined } })
   }
   void voice.start().catch((err) => {
     options.engine.raiseAlert({ code: 'other', feature: 'F2', message: `语音启动失败：${String(err)}` })

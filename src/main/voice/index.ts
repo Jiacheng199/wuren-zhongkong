@@ -11,7 +11,7 @@
 import type { Engine } from '@shared/engine'
 import type { AutomationLevel, SessionConfig, VoiceCommand } from '@shared/types'
 import { realTimers, type AsrError, type AsrState, type StreamingAsr, type Timers } from './asr/types'
-import type { MicDevice, MicSource } from './channels'
+import type { MicChoice, MicDevice, MicSource } from './channels'
 import { createMicMonitor, type MicMonitorOptions } from './mic'
 import { createCommandStream, type AsrResult, type FiredCommand } from './stream'
 
@@ -20,7 +20,8 @@ export { createCommandStream } from './stream'
 export { createReplayAsr, parseReplayScript } from './asr/replay'
 export { createParaformerAsr, createParaformerFromEnv } from './asr/paraformer'
 export type { StreamingAsr, AsrState, AsrError } from './asr/types'
-export type { MicSource, MicDevice } from './channels'
+export type { MicSource, MicDevice, MicChoice } from './channels'
+export { pickDevice, normalizeDevices, micErrorMessage } from './devices'
 
 /** 给日志、调试面板看的事件 */
 export type VoiceEvent =
@@ -37,7 +38,8 @@ export interface VoiceOptions {
   provider: StreamingAsr
   /** 麦克风；回放识别不需要 */
   mic?: MicSource
-  deviceId?: string
+  /** 选的麦克风：deviceId 加设备名（Windows 上换 USB 口后 deviceId 可能变，按名字找回来） */
+  device?: MicChoice
   timers?: Timers
   /** 口令把握分门槛，默认 0.6 */
   minConfidence?: number
@@ -53,7 +55,7 @@ export interface Voice {
   start(): Promise<void>
   stop(): Promise<void>
   /** 换麦克风；正在运行就立刻切过去 */
-  setDevice(deviceId: string | undefined): Promise<void>
+  setDevice(device: MicChoice | undefined): Promise<void>
   listDevices(): Promise<MicDevice[]>
   isRunning(): boolean
 }
@@ -65,7 +67,7 @@ export function createVoice(options: VoiceOptions): Voice {
   const emit = (e: VoiceEvent): void => options.onEvent?.(e)
 
   let running = false
-  let deviceId = options.deviceId
+  let device = options.device
   let unsubs: Array<() => void> = []
   let offlineTimer: unknown = null
   let offlineAlerted = false
@@ -139,7 +141,7 @@ export function createVoice(options: VoiceOptions): Voice {
   const startMic = async (): Promise<void> => {
     if (!mic || !provider.needsAudio) return
     monitor?.start()
-    await mic.start(deviceId)
+    await mic.start(device)
   }
 
   return {
@@ -179,10 +181,10 @@ export function createVoice(options: VoiceOptions): Voice {
       await provider.stop()
     },
     async setDevice(next) {
-      deviceId = next
+      device = next
       if (running && mic && provider.needsAudio) {
         await mic.stop()
-        await mic.start(deviceId)
+        await mic.start(device)
       }
     },
     async listDevices() {

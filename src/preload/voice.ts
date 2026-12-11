@@ -21,8 +21,8 @@ const api = {
   sendFrame(pcm: ArrayBuffer): void {
     ipcRenderer.send(VOICE_CHANNELS.frame, pcm)
   },
-  sendError(message: string): void {
-    ipcRenderer.send(VOICE_CHANNELS.error, message)
+  sendError(name: string, message: string): void {
+    ipcRenderer.send(VOICE_CHANNELS.error, { name, message })
   },
   ready(): void {
     ipcRenderer.send(VOICE_CHANNELS.ready)

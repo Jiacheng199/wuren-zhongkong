@@ -1,4 +1,7 @@
 /**
+ * 以 Windows 为准：Chromium 在 Windows 上用 WASAPI 共享模式采集，一般能和直播伴侣同时用同一个麦克风；
+ * 回声消除关掉（软件不放声音），降噪和自动增益交给浏览器。
+ *
  * 隐藏的麦克风采集页：getUserMedia → AudioContext(16k) → AudioWorklet 攒 100 毫秒 → 16 位 PCM → 主进程。
  * 音频只在内存里转一手，不录制、不落盘。
  */
@@ -65,10 +68,10 @@ async function start(deviceId?: string): Promise<void> {
     node.port.onmessage = (e: MessageEvent<ArrayBuffer>) => window.wzkVoice.sendFrame(e.data)
     source.connect(node)
     for (const track of stream.getAudioTracks()) {
-      track.onended = () => window.wzkVoice.sendError('麦克风断开了（设备被拔掉或被系统关闭）')
+      track.onended = () => window.wzkVoice.sendError('TrackEnded', '麦克风断开了（设备被拔掉、被系统关闭或隐私设置里关掉了麦克风）')
     }
   } catch (err) {
-    window.wzkVoice.sendError(`打开麦克风失败：${err instanceof Error ? `${err.name} ${err.message}` : String(err)}`)
+    window.wzkVoice.sendError(err instanceof Error ? err.name : 'Error', err instanceof Error ? err.message : String(err))
     await stop()
   }
 }
@@ -82,7 +85,7 @@ async function listDevices(reqId: number): Promise<void> {
     window.wzkVoice.sendDevices(reqId, inputs)
   } catch (err) {
     window.wzkVoice.sendDevices(reqId, [])
-    window.wzkVoice.sendError(`读取麦克风列表失败：${String(err)}`)
+    window.wzkVoice.sendError('EnumerateError', `读取麦克风列表失败：${String(err)}`)
   }
 }
 

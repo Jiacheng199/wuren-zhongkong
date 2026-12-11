@@ -6,6 +6,7 @@ import { DEFAULT_LIMITS, DEFAULT_VOICE, type ActionRequest, type EngineState, ty
 import { createReplayAsr } from './asr/replay'
 import type { AsrListeners, StreamingAsr, Timers } from './asr/types'
 import type { MicSource } from './channels'
+import { baseLabel, micErrorMessage, normalizeDevices, pickDevice } from './devices'
 import { createVoice } from './index'
 import { analyzeFrame, createMicMonitor } from './mic'
 
@@ -122,8 +123,8 @@ function fakeMic() {
   const mic: MicSource & { started: Array<string | undefined>; push(pcm: Int16Array): void } = {
     started: [],
     listDevices: async () => [{ deviceId: 'a', label: '内置麦克风' }],
-    start: async (id) => {
-      mic.started.push(id)
+    start: async (choice) => {
+      mic.started.push(choice?.deviceId)
     },
     stop: async () => undefined,
     onFrame: (f) => {
@@ -143,13 +144,13 @@ describe('createVoice + 麦克风 + 真实识别接口', () => {
     const engine = fakeEngine()
     const p = manualProvider()
     const mic = fakeMic()
-    const voice = createVoice({ engine, getConfig: () => config, provider: p.provider, mic, deviceId: 'a', timers })
+    const voice = createVoice({ engine, getConfig: () => config, provider: p.provider, mic, device: { deviceId: 'a' }, timers })
     await voice.start()
     expect(mic.started).toEqual(['a'])
     mic.push(tone(8000))
     expect(p.audio).toHaveLength(1)
     expect(engine.reportMic).toHaveBeenLastCalledWith(expect.objectContaining({ ok: true, speaking: true }))
-    await voice.setDevice('b')
+    await voice.setDevice({ deviceId: 'b' })
     expect(mic.started).toEqual(['a', 'b'])
     expect(await voice.listDevices()).toHaveLength(1)
   })
@@ -266,5 +267,55 @@ describe('createMicMonitor', () => {
     m.stop()
     expect(engine.clearAlert).toHaveBeenCalledWith('micSilent')
     expect(engine.reportMic).toHaveBeenLastCalledWith({ ok: false, level: 0, speaking: false })
+  })
+})
+
+describe('麦克风设备（以 Windows 为准）', () => {
+  const winDevices = [
+    { deviceId: 'default', label: '默认 - 麦克风 (USB Audio Device)' },
+    { deviceId: 'communications', label: '通信 - 麦克风 (Realtek(R) Audio)' },
+    { deviceId: 'id-usb', label: '麦克风 (USB Audio Device)' },
+    { deviceId: 'id-realtek', label: '麦克风 (Realtek(R) Audio)' },
+    { deviceId: 'id-vb', label: 'CABLE Output (VB-Audio Virtual Cable)' },
+    { deviceId: 'id-blank', label: '' }
+  ]
+
+  it('去掉 default / communications 虚拟条目，空名字补上', () => {
+    const list = normalizeDevices(winDevices)
+    expect(list.map((d) => d.deviceId)).toEqual(['id-usb', 'id-realtek', 'id-vb', 'id-blank'])
+    expect(list[3]!.label).toBe('麦克风 6')
+  })
+
+  it('去掉“默认 - ”前缀', () => {
+    expect(baseLabel('默认 - 麦克风 (USB Audio Device)')).toBe('麦克风 (USB Audio Device)')
+    expect(baseLabel('Default - Microphone (USB)')).toBe('Microphone (USB)')
+  })
+
+  it('按 deviceId 找到', () => {
+    expect(pickDevice(winDevices, { deviceId: 'id-vb' })).toEqual({ deviceId: 'id-vb', fellBack: false })
+  })
+
+  it('deviceId 变了按设备名找回来', () => {
+    expect(pickDevice(winDevices, { deviceId: 'old-id', label: '麦克风 (USB Audio Device)' })).toEqual({ deviceId: 'id-usb', fellBack: false })
+    expect(pickDevice(winDevices, { label: 'VB-Audio' })).toEqual({ deviceId: 'id-vb', fellBack: false })
+  })
+
+  it('都找不到：用系统默认并标记', () => {
+    expect(pickDevice(winDevices, { deviceId: 'gone', label: '不存在的声卡' })).toEqual({ deviceId: undefined, fellBack: true })
+  })
+
+  it('没选：系统默认，不提醒', () => {
+    expect(pickDevice(winDevices, {})).toEqual({ deviceId: undefined, fellBack: false })
+  })
+
+  it('明确选了 default 就用 default', () => {
+    expect(pickDevice(winDevices, { deviceId: 'default' })).toEqual({ deviceId: 'default', fellBack: false })
+  })
+
+  it('出错提示按 Windows 写', () => {
+    expect(micErrorMessage('NotAllowedError', '', 'win32')).toContain('隐私和安全性')
+    expect(micErrorMessage('NotReadableError', 'Could not start audio source', 'win32')).toContain('独占')
+    expect(micErrorMessage('NotFoundError', '', 'win32')).toContain('找不到')
+    expect(micErrorMessage('Weird', 'x', 'win32')).toBe('打开麦克风失败：Weird x')
   })
 })
