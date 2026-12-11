@@ -1,0 +1,181 @@
+/**
+ * 主进程一侧的页面桥：向页面里的预加载脚本提问（读页面、找元素），
+ * 并用 webContents.sendInputEvent 按坐标发出真实的鼠标点击。
+ *
+ * 不用 element.click()、不用远程调试端口、不改浏览器指纹。
+ */
+import type { WebContents } from 'electron'
+import { PAGE_CHANNELS, PAGE_EVENTS, type LocateResult, type LocateTarget, type PageBridge, type PageComment, type PageRules, type Rect } from '@shared/adapter'
+import {
+  PAGE_CHANNELS_EX,
+  PAGE_REPLY_CHANNEL,
+  type ExpectClick,
+  type ManualActionPayload,
+  type PageReadyPayload,
+  type PageReply,
+  type PageRequest,
+  type PageSnapshotEx,
+  type SetRulesResult
+} from '../../preload/page/protocol'
+import type { PageInventory } from '../../preload/page/probe'
+
+/** 桥只用到 webContents 的这几样，写成最小接口方便测试 */
+export interface PageWebContents {
+  send(channel: string, ...args: unknown[]): void
+  ipc: {
+    on(channel: string, listener: (event: unknown, ...args: any[]) => void): unknown
+    removeListener(channel: string, listener: (event: unknown, ...args: any[]) => void): unknown
+  }
+  sendInputEvent: WebContents['sendInputEvent']
+  getZoomFactor(): number
+  isDestroyed(): boolean
+}
+
+export class ClickAbortedError extends Error {
+  constructor() {
+    super('已中止，没有发出点击')
+    this.name = 'ClickAbortedError'
+  }
+}
+
+/** 比 @shared/adapter 的 PageBridge 多出来的部分（建议集成时并进约定） */
+export interface PageBridgeEx extends PageBridge {
+  getSnapshot(): Promise<PageSnapshotEx>
+  /** signal 中止后不会再发任何鼠标事件，并抛出 ClickAbortedError */
+  clickAt(rect: Rect, signal?: AbortSignal): Promise<void>
+  /** 换一套规则并下发给页面；之后页面每次重新加载都会自动再发一次 */
+  setRules(rules: PageRules): Promise<SetRulesResult>
+  onSnapshot(listener: (snapshot: PageSnapshotEx) => void): () => void
+  onManualAction(listener: (action: ManualActionPayload) => void): () => void
+  onReady(listener: (info: PageReadyPayload) => void): () => void
+  /** 页面探查（只读）。只在开发时用，见 ./probe */
+  probe(): Promise<PageInventory>
+  dispose(): void
+}
+
+export interface PageBridgeOptions {
+  /** 页面规则。页面每次加载完（上报 ready）都会自动下发 */
+  rules?: PageRules
+  /** 向页面提问多久没回答就算失败，毫秒 */
+  requestTimeoutMs?: number
+  /** 规则有错时回调（规则写错的部分会被忽略） */
+  onRuleErrors?: (errors: string[]) => void
+}
+
+export function createPageBridge(webContents: PageWebContents, options: PageBridgeOptions = {}): PageBridgeEx {
+  const timeoutMs = options.requestTimeoutMs ?? 3000
+  let rules = options.rules
+  let seq = 0
+  let disposed = false
+  const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>()
+  const snapshotListeners = new Set<(s: PageSnapshotEx) => void>()
+  const commentListeners = new Set<(c: PageComment) => void>()
+  const manualListeners = new Set<(a: ManualActionPayload) => void>()
+  const readyListeners = new Set<(i: PageReadyPayload) => void>()
+
+  function request<T>(channel: string, payload: unknown): Promise<T> {
+    if (disposed || webContents.isDestroyed()) return Promise.reject(new Error('页面已经关闭'))
+    const id = ++seq
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pending.delete(id)
+        reject(new Error(`页面 ${timeoutMs} 毫秒内没有回答（${channel}）`))
+      }, timeoutMs)
+      pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timer })
+      const message: PageRequest = { id, payload }
+      webContents.send(channel, message)
+    })
+  }
+
+  const onReply = (_e: unknown, reply: PageReply): void => {
+    const waiting = pending.get(reply?.id)
+    if (!waiting) return
+    pending.delete(reply.id)
+    clearTimeout(waiting.timer)
+    if (reply.ok) waiting.resolve(reply.result)
+    else waiting.reject(new Error(reply.error))
+  }
+
+  async function pushRules(): Promise<SetRulesResult> {
+    if (!rules) return { ok: true, errors: [] }
+    const result = await request<SetRulesResult>(PAGE_CHANNELS.setRules, rules)
+    if (!result.ok) options.onRuleErrors?.(result.errors)
+    return result
+  }
+
+  const emit = <T>(listeners: Set<(v: T) => void>, value: T): void => {
+    for (const l of [...listeners]) l(value)
+  }
+  const onReady = (_e: unknown, info: PageReadyPayload): void => {
+    // 页面重新加载后，之前下发的规则就没了：每次 ready 都重新下发
+    void pushRules().catch(() => undefined)
+    emit(readyListeners, info)
+  }
+  const onSnapshot = (_e: unknown, snap: PageSnapshotEx): void => emit(snapshotListeners, snap)
+  const onComment = (_e: unknown, comment: PageComment): void => emit(commentListeners, comment)
+  const onManual = (_e: unknown, action: ManualActionPayload): void => emit(manualListeners, action)
+
+  const wiring: [string, (e: unknown, ...args: any[]) => void][] = [
+    [PAGE_REPLY_CHANNEL, onReply],
+    [PAGE_EVENTS.ready, onReady],
+    [PAGE_EVENTS.snapshotChanged, onSnapshot],
+    [PAGE_EVENTS.comment, onComment],
+    [PAGE_EVENTS.manualAction, onManual]
+  ]
+  for (const [channel, listener] of wiring) webContents.ipc.on(channel, listener)
+
+  const subscribe = <T>(listeners: Set<(v: T) => void>, listener: (v: T) => void): (() => void) => {
+    listeners.add(listener)
+    return () => void listeners.delete(listener)
+  }
+
+  return {
+    getSnapshot: () => request<PageSnapshotEx>(PAGE_CHANNELS.snapshot, null),
+    locate: (target: LocateTarget) => request<LocateResult>(PAGE_CHANNELS.locate, target),
+
+    async clickAt(rect, signal) {
+      if (signal?.aborted) throw new ClickAbortedError()
+      const cssX = rect.x + rect.width / 2
+      const cssY = rect.y + rect.height / 2
+      // 先告诉页面“这个坐标马上有一次软件点击”，页面就不会把它当成运营手动点的
+      const expect: ExpectClick = { x: cssX, y: cssY }
+      await request<boolean>(PAGE_CHANNELS_EX.expectClick, expect)
+      // 一键接管可能就发生在刚才等待的时候：发点击前最后再看一眼
+      if (signal?.aborted) throw new ClickAbortedError()
+      if (disposed || webContents.isDestroyed()) throw new Error('页面已经关闭')
+      // sendInputEvent 的坐标要乘上页面缩放比例
+      const zoom = webContents.getZoomFactor() || 1
+      const x = Math.round(cssX * zoom)
+      const y = Math.round(cssY * zoom)
+      // 移动、按下、抬起连着发，中间不留可以被打断的空档（不会出现“按下了没抬起”）
+      webContents.sendInputEvent({ type: 'mouseMove', x, y })
+      webContents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 })
+      webContents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 })
+    },
+
+    setRules(next) {
+      rules = next
+      return pushRules()
+    },
+    onSnapshot: (listener) => subscribe(snapshotListeners, listener),
+    onComment: (listener) => subscribe(commentListeners, listener),
+    onManualAction: (listener) => subscribe(manualListeners, listener),
+    onReady: (listener) => subscribe(readyListeners, listener),
+    probe: () => request<PageInventory>(PAGE_CHANNELS_EX.probe, null),
+
+    dispose() {
+      if (disposed) return
+      disposed = true
+      for (const [channel, listener] of wiring) webContents.ipc.removeListener(channel, listener)
+      for (const [, waiting] of pending) {
+        clearTimeout(waiting.timer)
+        waiting.reject(new Error('页面桥已经关闭'))
+      }
+      pending.clear()
+      snapshotListeners.clear()
+      commentListeners.clear()
+      manualListeners.clear()
+      readyListeners.clear()
+    }
+  }
+}

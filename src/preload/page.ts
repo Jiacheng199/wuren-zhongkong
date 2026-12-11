@@ -1,11 +1,35 @@
 /**
- * 页面适配层：只在内置浏览器里的百应中控台 / 抖店后台页面运行。
- * 骨架里只上报“页面已就绪”。D 路会补上：按规则读页面、找元素位置、发现人工点击。
- * 约定见 @shared/adapter。只读页面、不调用 element.click()；点击由主进程按坐标发出。
+ * 页面适配层入口：只在内置浏览器里的百应中控台 / 抖店后台页面运行。
+ * 约定见 @shared/adapter，补充约定见 ./page/protocol。
+ *
+ * 这里只做收发消息的接线，逻辑都在 ./page/ 里：
+ * - 只读页面、找元素位置；不调用 element.click()。点击由主进程按坐标发出。
+ * - 规则由主进程下发（PAGE_CHANNELS.setRules）；页面每次加载完会上报 ready，主进程收到后重新下发。
  */
 import { ipcRenderer } from 'electron'
-import { PAGE_EVENTS } from '@shared/adapter'
+import { PAGE_CHANNELS } from '@shared/adapter'
+import { createPageAgent } from './page/agent'
+import { browserGeometry } from './page/geometry'
+import { PAGE_CHANNELS_EX, PAGE_REPLY_CHANNEL, type PageReply, type PageRequest } from './page/protocol'
 
-window.addEventListener('DOMContentLoaded', () => {
-  ipcRenderer.send(PAGE_EVENTS.ready, { url: location.href, title: document.title })
+const agent = createPageAgent({
+  window,
+  document,
+  geometry: browserGeometry(window),
+  send: (channel, payload) => ipcRenderer.send(channel, payload)
 })
+
+// 主进程 → 页面：一问一答。主进程发 { id, payload }，这里带同一个 id 回 PAGE_REPLY_CHANNEL
+for (const channel of [...Object.values(PAGE_CHANNELS), ...Object.values(PAGE_CHANNELS_EX)]) {
+  ipcRenderer.on(channel, (_event, request: PageRequest) => {
+    let reply: PageReply
+    try {
+      reply = { id: request.id, ok: true, result: agent.handle(channel, request.payload) }
+    } catch (error) {
+      reply = { id: request.id, ok: false, error: error instanceof Error ? error.message : String(error) }
+    }
+    ipcRenderer.send(PAGE_REPLY_CHANNEL, reply)
+  })
+}
+
+agent.start()
