@@ -1,14 +1,135 @@
 /**
- * 引擎的占位实现：只有“一键接管 / 恢复”和状态广播，够界面和骨架跑起来。
- * A 路会把它换成完整实现（档位、倒数、确认、去重、限频、人工优先、日志），接口见 @shared/engine。
+ * 引擎：档位（提示 / 确认 / 自动）、倒数、确认过期、一键接管、护栏、限速排队、回查、操作日志。
+ * 接口见 @shared/engine。这里不 import electron；时间、定时器、日志存储都从参数注入，方便用假时钟测试。
+ *
+ * 一个动作的一生：
+ *   submit → 护栏检查 →（拦下 blocked）
+ *                     →（提示档 hinted：只记一条，不碰页面）
+ *                     →（确认档 pendingConfirm：等运营确认，过期作废 expired）
+ *                     →（自动档 countdown：倒数 3 秒，可取消）
+ *   确认 / 倒数到点 → executing（排队，两次调用执行器之间至少隔 minClickIntervalMs）
+ *                   → succeeded / failed（失败或回读对不上：告警，并停掉该商品或该动作的自动执行）
+ *   一键接管：以上全部取消，正在执行的用 AbortSignal 叫停；之后不再调用执行器，直到运营点“恢复”。
  */
-import type { ActionExecutor, Engine } from '@shared/engine'
-import type { ActionKind, ActionRecord, ActionRequest, Alert, EngineState, SessionConfig, TakeoverSource } from '@shared/types'
+import type { ActionExecutor, Engine, ExecResult, LogStore } from '@shared/engine'
+import {
+  DEFAULT_LIMITS,
+  type ActionKind,
+  type ActionRecord,
+  type ActionRequest,
+  type ActionStatus,
+  type Alert,
+  type AutomationLevel,
+  type EngineState,
+  type FeatureId,
+  type Product,
+  type SessionConfig,
+  type TakeoverSource
+} from '@shared/types'
 
-let seq = 0
-const nextId = (prefix: string): string => `${prefix}-${Date.now().toString(36)}-${(seq++).toString(36)}`
+/** 自动档执行前的倒数（安全护栏第 3 条），固定 3 秒 */
+export const COUNTDOWN_MS = 3000
+/** “最近操作”保留条数 */
+export const RECENT_MAX = 20
+const MIN_CLICK_INTERVAL_FLOOR_MS = 1000
 
-export function createEngine(now: () => number = Date.now): Engine {
+export interface EngineTimers {
+  setTimeout(fn: () => void, ms: number): unknown
+  clearTimeout(handle: unknown): void
+}
+
+export interface EngineOptions {
+  /** 当前时间（毫秒）。默认 Date.now */
+  now?: () => number
+  /** 定时器。默认用全局的 setTimeout / clearTimeout */
+  timers?: EngineTimers
+  /** 操作日志存储（src/main/store 的 createLogStore）。不传就不落盘 */
+  logStore?: LogStore
+  executor?: ActionExecutor
+  /**
+   * 是否放开自动档（倒数后自动执行）。默认 false：上线版只有“提示”和“确认”，
+   * 配置或请求里写了 auto 也一律降成“确认”。
+   */
+  allowAuto?: boolean
+  /** 执行器多久不返回算超时（叫停、告警、停掉后续自动执行）。默认 15 秒 */
+  execTimeoutMs?: number
+}
+
+/** 接口约定之外多给的两个方法（集成时想不想进 @shared/engine 由集成会话定） */
+export interface EngineExtras {
+  /** 因为执行失败 / 回读对不上而被停掉自动执行的项：key → 原因 */
+  getHalted(): Record<string, string>
+  /** 解除全部停用（resume() 也会解除） */
+  clearHalted(): void
+}
+
+type Verdict = { block: string; alert?: Omit<Alert, 'id' | 'at'> } | { level: AutomationLevel; note?: string }
+
+interface Run {
+  id: string
+  controller: AbortController
+  timeout?: unknown
+}
+
+type LogInput = Parameters<LogStore['append']>[0] & { actionId?: string }
+
+const TAKEOVER_LABEL: Record<TakeoverSource, string> = {
+  hotkey: '快捷键',
+  button: '控制台按钮',
+  voice: '主播口令',
+  offline: '断网',
+  crashRecovery: '崩溃后重启',
+  startup: '启动'
+}
+
+const LEVEL_RANK: Record<AutomationLevel, number> = { hint: 0, confirm: 1, auto: 2 }
+const isFlash = (kind: ActionKind): boolean => kind === 'flashStart' || kind === 'flashEnd'
+const isGrant = (kind: ActionKind): boolean => kind === 'grantLuckyBag' || kind === 'grantCoupon'
+const isWaiting = (status: ActionStatus): boolean => status === 'pendingConfirm' || status === 'countdown'
+const isLive = (status: ActionStatus): boolean => isWaiting(status) || status === 'executing'
+const isLeveled = (feature: FeatureId): feature is 'F1' | 'F2' | 'F3' => feature === 'F1' || feature === 'F2' || feature === 'F3'
+
+const FEATURE_OF: Record<ActionKind, FeatureId> = {
+  explain: 'F2',
+  flashStart: 'F1',
+  flashEnd: 'F1',
+  grantLuckyBag: 'F3',
+  grantCoupon: 'F3',
+  prompterNotice: 'F4'
+}
+
+/** 去重、限频用的 key：同一个商品的讲解 / 同一个商品的同一种改价 / 同一个福袋或券 */
+function actionKey(r: ActionRequest): string {
+  if (r.kind === 'explain') return `explain:${r.cartIndex ?? r.productId ?? '?'}`
+  if (isFlash(r.kind)) return `${r.kind}:${r.productId ?? r.cartIndex ?? '?'}`
+  if (isGrant(r.kind)) return `${r.kind}:${r.targetName ?? '?'}`
+  return `${r.kind}:${r.summary}`
+}
+
+/** 回查失败后“停掉自动执行”的范围：讲解和改价按商品停，福袋和券按这一个福袋 / 券停 */
+function haltKey(r: ActionRequest): string {
+  if (isFlash(r.kind)) return `price:${r.productId ?? r.cartIndex ?? '?'}`
+  return actionKey(r)
+}
+
+const defaultTimers: EngineTimers = {
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>)
+}
+
+export function createEngine(options: EngineOptions = {}): Engine & EngineExtras {
+  const now = options.now ?? (() => Date.now())
+  const timers = options.timers ?? defaultTimers
+  const logStore = options.logStore
+  const allowAuto = options.allowAuto ?? false
+  const execTimeoutMs = options.execTimeoutMs ?? 15_000
+
+  let executor = options.executor
+  let config: SessionConfig | undefined
+  let limits: SessionConfig['limits'] = { ...DEFAULT_LIMITS }
+  let seq = 0
+  const nextId = (prefix: string): string => `${prefix}-${now().toString(36)}-${(seq++).toString(36)}`
+
   // 启动时一律是“已暂停”，必须由运营点“恢复”
   let state: EngineState = {
     mode: 'paused',
@@ -21,67 +142,561 @@ export function createEngine(now: () => number = Date.now): Engine {
     alerts: [],
     mic: { ok: false, level: 0, speaking: false }
   }
-  const listeners = new Set<(s: EngineState) => void>()
-  const emit = (): void => listeners.forEach((l) => l(state))
-  const set = (patch: Partial<EngineState>): void => {
-    state = { ...state, ...patch }
-    emit()
-  }
-  const pushRecent = (record: ActionRecord): void => set({ recent: [record, ...state.recent].slice(0, 20) })
 
+  // ───────── 状态广播（一次对外调用里的多处改动合并成一次通知） ─────────
+  const listeners = new Set<(s: EngineState) => void>()
+  let depth = 0
+  let dirty = false
+  const emit = (): void => {
+    for (const listener of [...listeners]) {
+      try {
+        listener(state)
+      } catch {
+        // 界面那边出错不能拖垮引擎
+      }
+    }
+  }
+  const touch = (patch: Partial<EngineState>): void => {
+    state = { ...state, ...patch }
+    dirty = true
+    if (depth === 0) {
+      dirty = false
+      emit()
+    }
+  }
+  const batch = (fn: () => void): void => {
+    depth++
+    try {
+      fn()
+    } finally {
+      depth--
+      if (depth === 0 && dirty) {
+        dirty = false
+        emit()
+      }
+    }
+  }
+
+  // ───────── 引擎内部的账本 ─────────
+  /** 还没结束的动作：等确认、倒数中、执行中（含排队） */
+  const live = new Map<string, ActionRecord>()
+  const deadlineTimers = new Map<string, unknown>()
+  /** 从自动档倒数进来的（没有经过人确认） */
+  const fromCountdown = new Set<string>()
+  /** 已经调用过几次执行器 */
+  const attempts = new Map<string, number>()
+  let queue: string[] = []
+  let running: Run | undefined
+  let wake: unknown
+  let lastExecEndAt = Number.NEGATIVE_INFINITY
+  /** 上一次提示或执行的时间（讲解去重、福袋和券的最小间隔） */
+  const lastDone = new Map<string, number>()
+  /** 本场已经发放的次数 */
+  const grantCount = new Map<string, number>()
+  const lastManual = new Map<ActionKind, number>()
+  const halted = new Map<string, string>()
+
+  // ───────── 日志 ─────────
+  let logBroken = false
+  const writeLog = (entry: LogInput): void => {
+    if (!logStore) return
+    try {
+      logStore.append(entry)
+      logBroken = false
+    } catch (error) {
+      if (logBroken) return
+      logBroken = true
+      // 日志写不进去要让运营知道，但不能因此影响接管等操作
+      addAlert({ code: 'other', feature: 'F5', message: `操作日志写入失败：${String(error)}` }, false)
+    }
+  }
+  const logRecord = (record: ActionRecord): void =>
+    writeLog({
+      at: record.statusAt,
+      feature: record.feature,
+      kind: record.kind,
+      reason: record.reason,
+      summary: record.summary,
+      status: record.status,
+      detail: record.detail,
+      actionId: record.id
+    })
+
+  // ───────── 告警 ─────────
+  function addAlert(alert: Omit<Alert, 'id' | 'at'>, log = true): void {
+    const same = (a: Alert): boolean => a.code === alert.code && a.feature === alert.feature
+    // 一模一样的告警已经挂着，就不重复刷
+    if (state.alerts.some((a) => same(a) && a.message === alert.message)) return
+    const full: Alert = { ...alert, id: nextId('alert'), at: now() }
+    touch({ alerts: [full, ...state.alerts.filter((a) => !same(a))] })
+    if (log) writeLog({ at: full.at, feature: alert.feature ?? 'F5', kind: 'alert', summary: alert.message, detail: alert.code })
+  }
+
+  // ───────── 动作记录的存放 ─────────
+  /** 把记录放进 pending（等确认、倒数中）或 recent（其余），并写一条日志 */
+  function put(record: ActionRecord, log = true): void {
+    const pending = state.pending.filter((p) => p.id !== record.id)
+    let recent = state.recent
+    if (isWaiting(record.status)) pending.push(record)
+    else if (recent.some((r) => r.id === record.id)) recent = recent.map((r) => (r.id === record.id ? record : r))
+    else recent = [record, ...recent].slice(0, RECENT_MAX)
+
+    if (isLive(record.status)) live.set(record.id, record)
+    else forget(record.id)
+    touch({ pending, recent })
+    if (log) logRecord(record)
+  }
+
+  function clearDeadline(id: string): void {
+    const handle = deadlineTimers.get(id)
+    if (handle !== undefined) timers.clearTimeout(handle)
+    deadlineTimers.delete(id)
+  }
+
+  function forget(id: string): void {
+    live.delete(id)
+    clearDeadline(id)
+    fromCountdown.delete(id)
+    attempts.delete(id)
+    queue = queue.filter((q) => q !== id)
+  }
+
+  function transition(record: ActionRecord, status: ActionStatus, detail?: string): ActionRecord {
+    const next: ActionRecord = { ...record, status, statusAt: now(), detail }
+    if (!isWaiting(status)) {
+      delete next.deadlineAt
+      clearDeadline(record.id)
+    }
+    put(next)
+    return next
+  }
+
+  // ───────── 护栏 ─────────
+  function findProduct(r: ActionRequest): Product | undefined {
+    const products = config?.products ?? []
+    if (r.productId !== undefined) return products.find((p) => p.id === r.productId)
+    if (r.cartIndex !== undefined) return products.find((p) => p.cartIndex === r.cartIndex)
+    return undefined
+  }
+
+  /** 请求本身缺东西 */
+  function validate(r: ActionRequest, product: Product | undefined): string | undefined {
+    if (r.kind === 'explain') {
+      if (r.cartIndex === undefined) return '缺少商品序号，无法讲解'
+      if (!product && (config?.products.length ?? 0) > 0) return `本场排品里没有 ${r.cartIndex} 号`
+    }
+    if (isGrant(r.kind) && !r.targetName) return '缺少福袋或券的名称'
+    if (isFlash(r.kind) && !(typeof r.toPrice === 'number' && Number.isFinite(r.toPrice) && r.toPrice > 0)) return '缺少目标价'
+    return undefined
+  }
+
+  /** 提交时查一次、真正执行前再查一次的硬护栏：价格上下限、正在讲解的不重复点 */
+  function hardCheck(r: ActionRequest): Extract<Verdict, { block: string }> | undefined {
+    if (isFlash(r.kind)) {
+      const product = findProduct(r)
+      if (!product) return { block: '商品不在本场排品里，不能改价' }
+      if (product.priceMin === undefined || product.priceMax === undefined) return { block: `${product.cartIndex} 号没有设置价格上下限，不能改价` }
+      const to = r.toPrice as number
+      if (to < product.priceMin || to > product.priceMax) {
+        const message = `${product.cartIndex} 号目标价 ${to} 元超出上下限（${product.priceMin}–${product.priceMax} 元），已拦下`
+        return { block: message, alert: { code: 'other', feature: 'F1', message: `改价被拦下：${message}` } }
+      }
+    }
+    if (r.kind === 'explain' && state.currentExplain !== undefined && state.currentExplain.cartIndex === r.cartIndex) {
+      return { block: `${r.cartIndex} 号正在讲解中，不重复点` }
+    }
+    return undefined
+  }
+
+  function manualBlock(kind: ActionKind, at: number): string | undefined {
+    const last = lastManual.get(kind)
+    if (last !== undefined && at - last < limits.manualPrioritySec * 1000) {
+      return `运营刚手动操作过，${limits.manualPrioritySec} 秒内同类动作不自动执行`
+    }
+    return undefined
+  }
+
+  /** 改价幅度是否超过必须人工确认的比例；原价不知道时按“超过”处理 */
+  function priceChangeTooBig(r: ActionRequest): boolean {
+    const from = r.fromPrice ?? findProduct(r)?.price
+    if (from === undefined || !(from > 0) || r.toPrice === undefined) return true
+    return Math.abs(r.toPrice - from) / from > limits.priceChangeConfirmRatio
+  }
+
+  function evaluate(r: ActionRecord, product: Product | undefined): Verdict {
+    const at = r.createdAt
+    if (state.mode === 'paused') return { block: '已暂停，未执行' }
+    const featureLevel = isLeveled(r.feature) ? state.levels[r.feature] : undefined
+    if (featureLevel === 'off') return { block: `${r.feature} 功能已关闭` }
+    // 提词屏提醒不碰页面，只记一条
+    if (r.kind === 'prompterNotice') return { level: 'hint' }
+
+    const invalid = validate(r, product)
+    if (invalid) return { block: invalid }
+    const hard = hardCheck(r)
+    if (hard) return hard
+
+    const key = actionKey(r)
+    for (const other of live.values()) if (actionKey(other) === key) return { block: '相同的动作正在处理中，不重复触发' }
+
+    // 运营自己在控制台发起的不算“重复触发”，也不受“人工优先”限制
+    if (r.reason.type !== 'manual') {
+      const last = lastDone.get(key)
+      if (last !== undefined) {
+        if (r.kind === 'explain' && at - last < limits.explainDedupeSec * 1000) {
+          return { block: `同一商品 ${limits.explainDedupeSec} 秒内不重复触发讲解` }
+        }
+        if (isGrant(r.kind) && at - last < limits.grantMinIntervalMin * 60_000) {
+          return { block: `同一个福袋或券两次发放至少间隔 ${limits.grantMinIntervalMin} 分钟` }
+        }
+      }
+      const manual = manualBlock(r.kind, at)
+      if (manual) return { block: manual }
+    }
+
+    let level: AutomationLevel = featureLevel && LEVEL_RANK[featureLevel] < LEVEL_RANK[r.level] ? featureLevel : r.level
+    let note: string | undefined
+    if (level !== 'hint') {
+      const haltReason = halted.get(haltKey(r))
+      if (haltReason !== undefined) {
+        level = 'hint'
+        note = '之前操作失败，已停止自动执行，请人工处理'
+      } else if (isGrant(r.kind) && (grantCount.get(key) ?? 0) >= limits.grantMaxPerSession) {
+        level = 'hint'
+        note = `已到单场发放上限（${limits.grantMaxPerSession} 次），只提醒，请人工决定`
+      }
+    }
+    if (level === 'auto') {
+      if (!allowAuto) {
+        level = 'confirm'
+        note = '自动档未开启，改为人工确认'
+      } else if (isFlash(r.kind) && priceChangeTooBig(r)) {
+        level = 'confirm'
+        note = `改价幅度超过 ${Math.round(limits.priceChangeConfirmRatio * 100)}%，必须人工确认`
+      }
+    }
+    return { level, note }
+  }
+
+  // ───────── 提交 ─────────
+  function doSubmit(request: ActionRequest): ActionRecord {
+    const at = now()
+    const product = findProduct(request)
+    const record: ActionRecord = { ...request, id: nextId('act'), createdAt: at, status: 'blocked', statusAt: at }
+    if (product) {
+      record.productId ??= product.id
+      record.cartIndex ??= product.cartIndex
+      if (isFlash(record.kind)) record.fromPrice ??= product.price
+    }
+
+    const verdict = evaluate(record, product)
+    if ('block' in verdict) {
+      record.detail = verdict.block
+      put(record)
+      if (verdict.alert) addAlert(verdict.alert)
+      return record
+    }
+
+    record.detail = verdict.note
+    const id = record.id
+    if (verdict.level === 'hint') {
+      record.status = 'hinted'
+      lastDone.set(actionKey(record), at)
+    } else if (verdict.level === 'confirm') {
+      record.status = 'pendingConfirm'
+      record.deadlineAt = at + limits.confirmExpireSec * 1000
+      deadlineTimers.set(
+        id,
+        timers.setTimeout(() => expire(id), limits.confirmExpireSec * 1000)
+      )
+    } else {
+      record.status = 'countdown'
+      record.deadlineAt = at + COUNTDOWN_MS
+      fromCountdown.add(id)
+      deadlineTimers.set(
+        id,
+        timers.setTimeout(() => countdownEnd(id), COUNTDOWN_MS)
+      )
+    }
+    put(record)
+    return record
+  }
+
+  function expire(id: string): void {
+    const record = live.get(id)
+    if (!record || record.status !== 'pendingConfirm') return
+    transition(record, 'expired', `${limits.confirmExpireSec} 秒没人确认，已作废`)
+  }
+
+  function countdownEnd(id: string): void {
+    const record = live.get(id)
+    if (!record || record.status !== 'countdown' || state.mode !== 'running') return
+    batch(() => enqueue(record))
+  }
+
+  // ───────── 执行：排队 + 限速 ─────────
+  function enqueue(record: ActionRecord): void {
+    transition(record, 'executing', record.detail)
+    queue.push(record.id)
+    pump()
+  }
+
+  function pump(): void {
+    if (running || state.mode !== 'running') return
+    while (queue.length > 0 && !running) {
+      const wait = lastExecEndAt + limits.minClickIntervalMs - now()
+      if (wait > 0) {
+        if (wake === undefined) {
+          wake = timers.setTimeout(() => {
+            wake = undefined
+            batch(pump)
+          }, wait)
+        }
+        return
+      }
+      start(queue.shift() as string)
+    }
+  }
+
+  function start(id: string): void {
+    const record = live.get(id)
+    if (!record || record.status !== 'executing') return
+    // 等确认、排队这段时间里情况可能变了，执行前再查一次
+    const hard = hardCheck(record)
+    if (hard) {
+      transition(record, 'blocked', hard.block)
+      if (hard.alert) addAlert(hard.alert)
+      return
+    }
+    if (fromCountdown.has(id)) {
+      const manual = manualBlock(record.kind, now())
+      if (manual) {
+        transition(record, 'blocked', manual)
+        return
+      }
+    }
+    if (!executor) {
+      transition(record, 'failed', '页面执行器还没接入，未执行')
+      return
+    }
+
+    const attempt = (attempts.get(id) ?? 0) + 1
+    attempts.set(id, attempt)
+    const key = actionKey(record)
+    lastDone.set(key, now())
+    if (attempt === 1 && isGrant(record.kind)) grantCount.set(key, (grantCount.get(key) ?? 0) + 1)
+
+    const run: Run = { id, controller: new AbortController() }
+    running = run
+    run.timeout = timers.setTimeout(() => onTimeout(run), execTimeoutMs)
+    let result: Promise<ExecResult>
+    try {
+      result = Promise.resolve(executor.execute(record, run.controller.signal))
+    } catch (error) {
+      result = Promise.reject(error)
+    }
+    result.then(
+      (res) => settle(run, res),
+      (error) => settle(run, { ok: false, verified: false, detail: `执行出错：${error instanceof Error ? error.message : String(error)}` })
+    )
+  }
+
+  /** 叫停正在执行的那一个（接管、取消、超时） */
+  function stopRunning(): void {
+    if (!running) return
+    const run = running
+    running = undefined
+    lastExecEndAt = now()
+    timers.clearTimeout(run.timeout)
+    run.controller.abort()
+  }
+
+  function settle(run: Run, res: ExecResult): void {
+    // 已经被接管 / 取消 / 判超时的，晚到的结果一律不理
+    if (running !== run) return
+    running = undefined
+    lastExecEndAt = now()
+    timers.clearTimeout(run.timeout)
+    batch(() => {
+      const record = live.get(run.id)
+      if (record) onResult(record, res, true)
+      pump()
+    })
+  }
+
+  function onTimeout(run: Run): void {
+    if (running !== run) return
+    stopRunning()
+    batch(() => {
+      const record = live.get(run.id)
+      // 超时后页面处于什么状态不知道，不重试
+      if (record) onResult(record, { ok: false, verified: false, detail: `执行超过 ${Math.round(execTimeoutMs / 1000)} 秒没有结果，已叫停` }, false)
+      pump()
+    })
+  }
+
+  function onResult(record: ActionRecord, res: ExecResult, mayRetry: boolean): void {
+    if (res.ok && res.verified) {
+      transition(record, 'succeeded', res.detail)
+      return
+    }
+    const code = res.ok ? 'verifyMismatch' : 'pageActionFailed'
+    const why = res.detail ?? (res.ok ? '执行后回读页面，结果对不上' : '页面操作失败')
+    const tried = attempts.get(record.id) ?? 1
+    // 改价类自动重试 1 次；福袋、券、讲解不重试
+    if (mayRetry && isFlash(record.kind) && tried < 2) {
+      put({ ...record, statusAt: now(), detail: `第 1 次没成功（${why}），自动重试 1 次` })
+      queue.unshift(record.id)
+      return
+    }
+    const scope = isGrant(record.kind) ? '这个福袋 / 券' : '这个商品'
+    const detail = `${why}${tried > 1 ? '（已重试 1 次）' : ''}；已停止${scope}后续的自动执行`
+    halted.set(haltKey(record), detail)
+    transition(record, 'failed', detail)
+    addAlert({ code, feature: record.feature, message: `${record.summary}：${detail}` })
+  }
+
+  // ───────── 对外接口 ─────────
   return {
     getState: () => state,
     subscribe(listener) {
       listeners.add(listener)
-      return () => listeners.delete(listener)
-    },
-    submit(request: ActionRequest): ActionRecord {
-      const at = now()
-      const record: ActionRecord = {
-        ...request,
-        id: nextId('act'),
-        createdAt: at,
-        statusAt: at,
-        status: state.mode === 'paused' ? 'blocked' : 'hinted',
-        detail: state.mode === 'paused' ? '已暂停' : undefined
+      return () => {
+        listeners.delete(listener)
       }
-      pushRecent(record)
-      return record
     },
-    confirm() {},
-    cancel() {},
+
+    submit(request) {
+      let record: ActionRecord | undefined
+      batch(() => {
+        record = doSubmit(request)
+      })
+      return record as ActionRecord
+    },
+
+    confirm(id) {
+      const record = live.get(id)
+      if (!record || record.status !== 'pendingConfirm' || state.mode !== 'running') return
+      batch(() => {
+        // 定时器还没来得及触发、但其实已经过期的，按过期算
+        if (record.deadlineAt !== undefined && now() >= record.deadlineAt) expire(id)
+        else enqueue(record)
+      })
+    },
+
+    cancel(id) {
+      const record = live.get(id)
+      if (!record) return
+      batch(() => {
+        if (running?.id === id) stopRunning()
+        transition(record, 'cancelled', '运营取消')
+        pump()
+      })
+    },
+
     setUpcoming(items) {
+      // 运营已经跳过的，时间轴重新推送时保持“已跳过”
       const skipped = new Set(state.upcoming.filter((u) => u.skipped).map((u) => u.id))
-      set({ upcoming: items.map((u) => (skipped.has(u.id) ? { ...u, skipped: true } : u)) })
+      touch({ upcoming: items.map((u) => (skipped.has(u.id) ? { ...u, skipped: true } : u)) })
     },
     skipUpcoming(id) {
-      set({ upcoming: state.upcoming.map((u) => (u.id === id ? { ...u, skipped: true } : u)) })
+      if (!state.upcoming.some((u) => u.id === id && !u.skipped)) return
+      touch({ upcoming: state.upcoming.map((u) => (u.id === id ? { ...u, skipped: true } : u)) })
     },
-    takeover(source: TakeoverSource) {
-      const at = now()
-      const cancelled = state.pending.map((p) => ({ ...p, status: 'cancelled' as const, statusAt: at, detail: '一键接管' }))
-      set({ mode: 'paused', pausedBy: source, pausedAt: at, pending: [], recent: [...cancelled, ...state.recent].slice(0, 20) })
+
+    takeover(source) {
+      batch(() => {
+        const wasRunning = state.mode === 'running'
+        // 第一件事：切到暂停。之后 pump / 倒数到点 / 确认都会直接返回，不会再调用执行器
+        if (wasRunning) touch({ mode: 'paused', pausedBy: source, pausedAt: now() })
+        stopRunning()
+        if (wake !== undefined) {
+          timers.clearTimeout(wake)
+          wake = undefined
+        }
+        queue = []
+        const unfinished = [...live.values()]
+        for (const record of unfinished) transition(record, 'cancelled', '一键接管，已取消')
+        if (wasRunning) {
+          writeLog({
+            feature: 'F5',
+            kind: 'takeover',
+            summary: `一键接管（${TAKEOVER_LABEL[source]}）：全部自动操作已暂停`,
+            detail: unfinished.length > 0 ? `取消了 ${unfinished.length} 个未完成的动作` : undefined
+          })
+        }
+      })
     },
+
     resume() {
-      set({ mode: 'running', pausedBy: undefined, pausedAt: undefined })
+      if (state.mode === 'running') return
+      batch(() => {
+        const lifted = halted.size
+        halted.clear()
+        touch({
+          mode: 'running',
+          pausedBy: undefined,
+          pausedAt: undefined,
+          // 停用解除了，对应的两类告警也一起收掉
+          alerts: state.alerts.filter((a) => a.code !== 'pageActionFailed' && a.code !== 'verifyMismatch')
+        })
+        writeLog({
+          feature: 'F5',
+          kind: 'resume',
+          summary: '运营恢复自动操作',
+          detail: lifted > 0 ? `同时解除了 ${lifted} 项“失败后停止自动执行”` : undefined
+        })
+      })
     },
-    noteManualAction(_kind: ActionKind) {},
+
+    noteManualAction(kind) {
+      batch(() => {
+        const at = now()
+        lastManual.set(kind, at)
+        writeLog({ at, feature: FEATURE_OF[kind], kind, reason: { type: 'manual', by: 'operator' }, summary: '运营在页面上手动操作' })
+        // 正在倒数、或倒数完在排队的同类动作让路；运营亲手确认过的不动
+        for (const record of [...live.values()]) {
+          if (record.kind !== kind || running?.id === record.id) continue
+          if (record.status === 'countdown' || (record.status === 'executing' && fromCountdown.has(record.id))) {
+            transition(record, 'blocked', '运营已手动操作，自动执行取消')
+          }
+        }
+      })
+    },
+
     reportPage(patch) {
-      set(patch)
+      // 换了一场直播：单场发放次数重新计
+      if ('liveStartedAt' in patch && patch.liveStartedAt !== state.liveStartedAt) grantCount.clear()
+      touch(patch)
     },
     reportMic(mic) {
-      set({ mic })
+      touch({ mic })
     },
     raiseAlert(alert) {
-      const full: Alert = { ...alert, id: nextId('alert'), at: now() }
-      set({ alerts: [full, ...state.alerts.filter((a) => a.code !== alert.code)] })
+      addAlert(alert)
     },
     clearAlert(code) {
-      set({ alerts: state.alerts.filter((a) => a.code !== code) })
+      if (!state.alerts.some((a) => a.code === code)) return
+      touch({ alerts: state.alerts.filter((a) => a.code !== code) })
     },
-    setConfig(config: SessionConfig) {
-      set({ levels: config.levels })
+
+    setConfig(next) {
+      config = next
+      limits = {
+        ...DEFAULT_LIMITS,
+        ...next.limits,
+        minClickIntervalMs: Math.max(MIN_CLICK_INTERVAL_FLOOR_MS, next.limits?.minClickIntervalMs ?? DEFAULT_LIMITS.minClickIntervalMs)
+      }
+      const clamp = (level: AutomationLevel | 'off'): AutomationLevel | 'off' => (level === 'auto' && !allowAuto ? 'confirm' : level)
+      touch({ levels: { F1: clamp(next.levels.F1), F2: clamp(next.levels.F2), F3: clamp(next.levels.F3) } })
     },
-    setExecutor(_executor: ActionExecutor) {}
+    setExecutor(next) {
+      executor = next
+    },
+
+    getHalted: () => Object.fromEntries(halted),
+    clearHalted() {
+      halted.clear()
+    }
   }
 }
