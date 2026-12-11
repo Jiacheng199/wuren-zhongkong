@@ -110,7 +110,7 @@ function TakeoverButton({ state, actions, now }: { state: EngineState; actions: 
     return (
       <button className="takeover" onClick={actions.takeover}>
         <span className="takeover-main">一键接管</span>
-        <span className="takeover-sub">F12 · 立刻停下全部自动操作</span>
+        <span className="takeover-sub">F12（笔记本可能要按 Fn + F12）· 立刻停下全部自动操作</span>
       </button>
     )
   }
