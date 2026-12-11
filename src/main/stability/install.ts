@@ -4,7 +4,7 @@
  */
 import type { Engine, LogStore } from '@shared/engine'
 import type { EngineState } from '@shared/types'
-import { crashRecoveryAlert, flashNotRestoredAlert, offlineAlert, type AlertInput } from './alerts'
+import { CLEAR_ON_RESUME, crashRecoveryAlert, flashCheckFailedAlert, flashNotRestoredAlert, offlineAlert, type AlertInput } from './alerts'
 import { createCrashGuard, type CrashedPage, type RenderGoneDetails } from './crash'
 import { findUnrestoredFlash, formatUnrestoredFlash, type FlashLogEntry, type UnrestoredFlash } from './flashCheck'
 import { createKeepAwake } from './keepAwake'
@@ -73,19 +73,10 @@ export function installStabilityCore(options: InstallStabilityOptions): Stabilit
   const now = options.now ?? (() => Date.now())
   let disposed = false
 
-  // ───────── 自己发的 'other' 告警：运营点“恢复”后收掉 ─────────
-  const mine = new Set<string>()
-  const raise = (alert: AlertInput): void => {
-    if (alert.code === 'other') mine.add(alert.message)
-    engine.raiseAlert(alert)
-  }
+  // ───────── 运营点“恢复”后，收掉本路发的告警（按专用的告警码清，不碰别的模块的） ─────────
+  const raise = (alert: AlertInput): void => engine.raiseAlert(alert)
   const clearMine = (): void => {
-    if (mine.size === 0) return
-    const others = engine.getState().alerts.filter((a) => a.code === 'other')
-    // clearAlert 只能按告警码整类清；别的模块也在用 'other'，所以只有剩下的全是自己发的才清
-    if (others.length > 0 && !others.every((a) => mine.has(a.message))) return
-    mine.clear()
-    if (others.length > 0) engine.clearAlert('other')
+    for (const code of CLEAR_ON_RESUME) engine.clearAlert(code)
   }
 
   // ───────── 崩溃 ─────────
@@ -166,7 +157,7 @@ export function installStabilityCore(options: InstallStabilityOptions): Stabilit
       const entries = logStore.recent(options.flashLogLimit ?? 20_000) as FlashLogEntry[]
       items = findUnrestoredFlash(entries, { now: now(), lookbackMs: options.flashLookbackMs })
     } catch (error) {
-      raise({ code: 'other', feature: 'F1', message: `读不了操作日志，没法检查上次的秒杀改价有没有恢复原价，请到中控台核对价格（${String(error)}）` })
+      raise(flashCheckFailedAlert(error))
       return []
     }
     if (items.length > 0) raise(flashNotRestoredAlert(formatUnrestoredFlash(items, now())))

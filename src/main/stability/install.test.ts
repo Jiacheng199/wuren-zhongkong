@@ -116,11 +116,21 @@ describe('上次异常退出', () => {
     expect(t.alerts()).toEqual([])
   })
 
-  it('别的模块也挂着“其他”类告警时，不去清（免得把别人的清掉）', () => {
+  it('用专用的告警码；恢复时只清自己的，别的模块的告警不动', () => {
     const t = setup({ crashed: true })
+    expect(t.codes()).toEqual(['crashRecovery'])
     t.engine.raiseAlert({ code: 'other', feature: 'F5', message: '一键接管快捷键 F12 被其他程序占用' })
+    t.engine.raiseAlert({ code: 'priceOutOfRange', feature: 'F1', message: '改价被拦下' })
     t.engine.resume()
-    expect(t.alerts()).toHaveLength(2)
+    expect(t.codes().sort()).toEqual(['other', 'priceOutOfRange'])
+  })
+
+  it('“上次异常退出”和“软件内部出错”两条不会互相顶掉，恢复后一起收掉', () => {
+    const t = setup({ crashed: true })
+    t.fake.emitRejection(new Error('漏了'))
+    expect(t.codes()).toEqual(['crashRecovery', 'crashRecovery'])
+    t.engine.resume()
+    expect(t.alerts()).toEqual([])
   })
 
   it('正常退出时删掉运行标记；系统关机也可以标成正常退出', () => {
@@ -167,6 +177,7 @@ describe('崩溃', () => {
     t.fake.emitRenderGone(page, { reason: 'crashed', exitCode: 1 })
     expect(t.engine.getState()).toMatchObject({ mode: 'paused', pausedBy: 'crashRecovery' })
     expect(t.alerts()[0]).toContain('中控台页面崩溃了')
+    expect(t.codes()).toEqual(['renderGone'])
     vi.advanceTimersByTime(1000)
     expect(page.reloads).toBe(1)
     // 重新加载之后也不会自己恢复
@@ -198,7 +209,7 @@ describe('改价未恢复', () => {
     const t = setup({ logStore })
     await t.fake.ready()
 
-    const alert = t.engine.getState().alerts.find((a) => a.feature === 'F1')
+    const alert = t.engine.getState().alerts.find((a) => a.code === 'flashNotRestored')
     expect(alert?.message).toContain('2 号小白鞋 改价 199 → 99')
     expect(alert?.message).toContain('软件不会自动改回')
     // 只提示，不改价
@@ -227,6 +238,9 @@ describe('改价未恢复', () => {
     const t = setup({ logStore: broken })
     await t.fake.ready()
     expect(t.alerts()[0]).toContain('读不了操作日志')
+    expect(t.codes()).toEqual(['flashNotRestored'])
+    t.engine.resume()
+    expect(t.alerts()).toEqual([])
   })
 })
 
