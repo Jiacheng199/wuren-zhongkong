@@ -60,6 +60,70 @@ describe('页面上报 → 引擎', () => {
     expect(engine.reportPage).toHaveBeenLastCalledWith(expect.objectContaining({ liveStartedAt: undefined }))
   })
 
+  describe('页面上的时长显示滞后', () => {
+    const T0 = 10_000_000
+    const START = T0 - 600_000
+    /** 上报给引擎的所有开播时间（去掉连续重复的） */
+    const reported = (engine: { reportPage: { mock: { calls: unknown[][] } } }): (number | undefined)[] =>
+      engine.reportPage.mock.calls.map((c) => (c[0] as { liveStartedAt?: number }).liveStartedAt)
+
+    it.each([5, 30, 60, 300])('时长显示停住 %s 秒再恢复：上报给引擎的开播时间一直不变', (stallSec) => {
+      const { engine, emit } = setup()
+      emit({ at: T0, liveElapsedSec: 600 })
+      // 停住：时间在走，页面上的时长不动（期间在线人数在变，所以每次都会上报）
+      for (let s = 1; s <= stallSec; s++) emit({ at: T0 + s * 1000, liveElapsedSec: 600, onlineCount: 1000 + s })
+      // 恢复：时长一下子追上来，之后正常走
+      for (let s = stallSec + 1; s <= stallSec + 10; s++) emit({ at: T0 + s * 1000 + 300, liveElapsedSec: 600 + s, onlineCount: 2000 + s })
+      expect(engine.reportPage.mock.calls.length).toBeGreaterThan(stallSec)
+      expect(new Set(reported(engine))).toEqual(new Set([START]))
+    })
+
+    it('时长按秒跳带来的不到 1 秒的抖动：开播时间不变', () => {
+      const { engine, emit } = setup()
+      emit({ at: T0 + 900, liveElapsedSec: 600 })
+      for (let i = 1; i <= 20; i++) emit({ at: T0 + i * 1000 + ((i * 370) % 1000), liveElapsedSec: 600 + i, onlineCount: 1000 + i })
+      expect(new Set(reported(engine))).toEqual(new Set([START + 900]))
+    })
+
+    it('第一次读数就是滞后的：之后读到更早的估计，改用更早的那个（只改这一次）', () => {
+      const { engine, emit } = setup()
+      emit({ at: T0 + 30_000, liveElapsedSec: 600 })
+      emit({ at: T0 + 31_000, liveElapsedSec: 631, onlineCount: 1 })
+      emit({ at: T0 + 32_000, liveElapsedSec: 632, onlineCount: 2 })
+      expect(reported(engine)).toEqual([START + 30_000, START, START])
+    })
+
+    it('下播再开播：开播时间更新成新的一场', () => {
+      const { engine, emit } = setup()
+      emit({ at: T0, liveElapsedSec: 600 })
+      emit({ at: T0 + 60_000, live: false, liveElapsedSec: undefined })
+      emit({ at: T0 + 120_000, liveElapsedSec: 3 })
+      emit({ at: T0 + 130_000, liveElapsedSec: 13, onlineCount: 5 })
+      expect(reported(engine)).toEqual([START, undefined, T0 + 117_000, T0 + 117_000])
+    })
+
+    it('没读到“没开播”，但时长从头开始了、而且差了 3 分钟以上：算新的一场', () => {
+      const { engine, emit } = setup()
+      emit({ at: T0, liveElapsedSec: 600 })
+      emit({ at: T0 + 240_000, liveElapsedSec: 2 })
+      expect(reported(engine)).toEqual([START, T0 + 238_000])
+    })
+
+    it('时长倒退了一点（差不到 3 分钟）：不算新的一场', () => {
+      const { engine, emit } = setup()
+      emit({ at: T0, liveElapsedSec: 600 })
+      emit({ at: T0 + 10_000, liveElapsedSec: 560, onlineCount: 1 })
+      expect(reported(engine)).toEqual([START, START])
+    })
+
+    it('读不到时长的那几次：沿用原来的开播时间', () => {
+      const { engine, emit } = setup()
+      emit({ at: T0, liveElapsedSec: 600 })
+      emit({ at: T0 + 5000, liveElapsedSec: undefined, onlineCount: 1 })
+      expect(reported(engine)).toEqual([START, START])
+    })
+  })
+
   it('运营手动点击转给 noteManualAction', () => {
     const { engine, manual } = setup()
     manual({ kind: 'grantLuckyBag', name: '开场福袋', text: '发放', at: 1 })

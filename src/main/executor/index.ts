@@ -8,7 +8,7 @@
 export { createPageBridge, ClickAbortedError, type PageBridgeEx, type PageBridgeOptions, type PageWebContents } from './bridge'
 export { createExecutor, type ExecStep, type ExecutorBridge, type ExecutorOptions } from './executor'
 export { priceText, titlesMatch, type FlashBridge } from './flash'
-export { connectPageToEngine, installPageAdapter, type ConnectOptions, type EnginePort, type InstallOptions } from './wire'
+export { connectPageToEngine, createLiveClock, installPageAdapter, type ConnectOptions, type EnginePort, type InstallOptions } from './wire'
 export { exportPageInventory, type ExportOptions, type InventoryFile } from './probe'
 export { BAIYING_RULES_DRAFT, MOCK_RULES } from '../../preload/page/defaultRules'
 export type { FormState, LocateTargetEx, ManualActionPayload, PageSnapshotEx, SetRulesResult } from '../../preload/page/protocol'

@@ -34,6 +34,46 @@ const MISSING_NAMES: Record<string, string> = {
   comments: '评论列表'
 }
 
+/** 页面上的时长按秒跳，同一场直播每次估出来的开播时间会有不到 1 秒的抖动；差在这个范围内不算变化 */
+const LIVE_JITTER_MS = 2000
+/** 估计比原来晚了这么多、并且页面上的时长倒退了，才算“新的一场” */
+const NEW_SESSION_MS = 3 * 60 * 1000
+
+/**
+ * 从页面读数推算开播时间。每次读数给出一个估计：读到的时刻 − 页面上显示的已开播时长。
+ *
+ * 页面上的时长显示会滞后（窗口不可见时定时器被降频、页面卡顿、平台自己的计时停住），
+ * 滞后只会让估计偏晚，不会偏早。所以同一场直播里只取最早的一次估计，偏晚的一律不理——
+ * 否则开播时间往后一跳，下游会当成新的一场直播：脚本重新触发、单场发放次数清零。
+ *
+ * 只有这些情况才换开播时间：
+ * - 页面先变成“没开播”，再开播；
+ * - 新估计比原来早了 2 秒以上（之前那次读数是滞后的，这次更准）；
+ * - 新估计比原来晚了 3 分钟以上，并且页面上的时长比上次读到的小（计时从头开始了 = 新的一场）。
+ */
+export function createLiveClock(): { update(snap: Pick<PageSnapshotEx, 'at' | 'live' | 'liveElapsedSec'>): number | undefined } {
+  let startedAt: number | undefined
+  let lastElapsedSec: number | undefined
+  return {
+    update(snap) {
+      if (!snap.live) {
+        startedAt = undefined
+        lastElapsedSec = undefined
+        return undefined
+      }
+      const elapsed = snap.liveElapsedSec
+      if (elapsed === undefined) return startedAt
+      const estimate = snap.at - elapsed * 1000
+      const wentBack = lastElapsedSec !== undefined && elapsed < lastElapsedSec
+      if (startedAt === undefined) startedAt = estimate
+      else if (estimate < startedAt - LIVE_JITTER_MS) startedAt = estimate
+      else if (estimate > startedAt + NEW_SESSION_MS && wentBack) startedAt = estimate
+      lastElapsedSec = elapsed
+      return startedAt
+    }
+  }
+}
+
 export interface ConnectOptions {
   /** 登录失效、元素找不到时要不要由这里发告警（开播自检接手后可以关掉）。默认开 */
   alerts?: boolean
@@ -47,7 +87,7 @@ export interface ConnectOptions {
 export function connectPageToEngine(bridge: Pick<PageBridgeEx, 'onSnapshot' | 'onManualAction'>, engine: EnginePort, options: ConnectOptions = {}): () => void {
   const alerts = options.alerts ?? true
   let lastReported = ''
-  let lastLiveStartedAt: number | undefined
+  const liveClock = createLiveClock()
   let loginAlert = false
   let missingAlert = ''
 
@@ -71,18 +111,11 @@ export function connectPageToEngine(bridge: Pick<PageBridgeEx, 'onSnapshot' | 'o
     const item = snap.currentExplainCartIndex === undefined ? undefined : snap.cart.find((c) => c.cartIndex === snap.currentExplainCartIndex)
     const currentExplain = item ? { cartIndex: item.cartIndex, title: item.title, ...(item.productId ? { productId: item.productId } : {}) } : undefined
 
-    // 开播时间 = 现在 − 页面上显示的已开播时长。时长按秒跳，差 5 秒以内不重复上报
-    let liveStartedAt = lastLiveStartedAt
-    if (!snap.live) liveStartedAt = undefined
-    else if (snap.liveElapsedSec !== undefined) {
-      const computed = snap.at - snap.liveElapsedSec * 1000
-      if (lastLiveStartedAt === undefined || Math.abs(computed - lastLiveStartedAt) > 5000) liveStartedAt = computed
-    }
+    const liveStartedAt = liveClock.update(snap)
 
     const key = JSON.stringify([snap.onlineCount, currentExplain, liveStartedAt])
     if (key === lastReported) return
     lastReported = key
-    lastLiveStartedAt = liveStartedAt
     // 明确写出 undefined：没有人在讲解 / 没开播时，要把引擎里的旧值清掉
     engine.reportPage({ onlineCount: snap.onlineCount, currentExplain, liveStartedAt })
   }
