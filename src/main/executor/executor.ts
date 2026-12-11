@@ -6,16 +6,18 @@
  * - signal 中止（一键接管）后不再发任何点击。
  * - 失败不重试：福袋和券重复发放要花钱；“讲解”是开关式按钮，页面只是反应慢的时候再点一次会把讲解又关掉。
  *   （讲解可以用 explainRetries 打开重试，默认 0。）
- * - 改价（flashStart / flashEnd）还没有做：等用户在测试号上找到改价入口。
+ * - 改价（flashStart / flashEnd）见 ./flash：打开改价窗口、用真实键盘填价格和库存、保存、回读。
+ *   真实页面的改价入口还没有规则；没有规则时会返回“找不到改价按钮”，不会点任何东西。
  */
 import type { CartItem, GrantItem, LocateResult, LocateTarget, PageBridge, PageSnapshot, Rect } from '@shared/adapter'
 import type { ActionExecutor, ExecResult } from '@shared/engine'
 import type { ActionRecord } from '@shared/types'
+import { runFlash, type FlashBridge } from './flash'
 
 /** 执行器需要的桥：clickAt 可以多收一个 signal（createPageBridge 返回的桥支持） */
 export type ExecutorBridge = Pick<PageBridge, 'getSnapshot' | 'locate'> & {
   clickAt(rect: Rect, signal?: AbortSignal): Promise<void>
-}
+} & Partial<Pick<FlashBridge, 'readForm' | 'typeText' | 'pressKey'>>
 
 export interface ExecutorOptions {
   bridge: ExecutorBridge
@@ -31,7 +33,12 @@ export interface ExecutorOptions {
    */
   explainRetries?: number
   /** 按钮上应该写着什么字才允许点 */
-  expectedText?: { explain?: string[]; grant?: string[] }
+  expectedText?: { explain?: string[]; grant?: string[]; editPrice?: string[]; save?: string[]; cancel?: string[] }
+  /**
+   * 改价前核对标题用：返回配置里这个商品的标题（集成时从本场配置的商品表里按 productId / cartIndex 查）。
+   * 不传就只核对序号和商品编号。
+   */
+  expectedTitle?: (record: ActionRecord) => string | undefined
   now?: () => number
   /** 每一步的记录（调试和日志用） */
   onStep?: (step: ExecStep) => void
@@ -39,7 +46,7 @@ export interface ExecutorOptions {
 
 export interface ExecStep {
   recordId: string
-  step: 'snapshot' | 'locate' | 'click' | 'verify' | 'done'
+  step: 'snapshot' | 'locate' | 'click' | 'type' | 'verify' | 'done'
   detail: string
 }
 
@@ -138,9 +145,6 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
           successDetail: `已点击${kindName}“${name}”的“发放”，页面显示已发放`
         }
       }
-      case 'flashStart':
-      case 'flashEnd':
-        return fail('改价暂未支持：等在测试号上找到改价入口后再做')
       default:
         return fail('这个动作不需要在页面上操作')
     }
@@ -150,6 +154,26 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
     const step = (name: ExecStep['step'], detail: string): void => options.onStep?.({ recordId: record.id, step: name, detail })
     const aborted = (clicked: boolean): ExecResult => fail(clicked ? '已点击，但回读确认前被中止（一键接管），结果未确认' : '已中止（一键接管），没有点击')
 
+    if (record.kind === 'flashStart' || record.kind === 'flashEnd') {
+      const { readForm, typeText, pressKey } = bridge
+      if (!readForm || !typeText || !pressKey) return fail('页面桥不支持键盘输入，不能改价')
+      return runFlash(
+        {
+          bridge: { getSnapshot: () => bridge.getSnapshot(), locate: (t) => bridge.locate(t as never), clickAt: (r, s) => bridge.clickAt(r, s), readForm: (k) => readForm(k), typeText: (t, s) => typeText(t, s), pressKey: (k, n, s) => pressKey(k, n, s) },
+          now,
+          verifyTimeoutMs,
+          verifyPollMs,
+          waitClickSlot: (s) => sleep(lastClickAt + minClickIntervalMs - now(), s),
+          noteClick: () => void (lastClickAt = now()),
+          sleep,
+          step,
+          expectedTitle: (r) => options.expectedTitle?.(r),
+          texts: { edit: options.expectedText?.editPrice ?? ['改价'], save: options.expectedText?.save ?? ['保存'], cancel: options.expectedText?.cancel ?? ['取消'] }
+        },
+        record,
+        signal
+      )
+    }
     if (signal.aborted) return aborted(false)
     const p = plan(record)
     if ('ok' in p) return p

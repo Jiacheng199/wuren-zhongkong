@@ -10,7 +10,7 @@ type Listener = (event: unknown, ...args: any[]) => void
 function fakeWebContents(answer: (channel: string, payload: unknown) => unknown = () => null) {
   const listeners = new Map<string, Set<Listener>>()
   const sent: { channel: string; request: PageRequest }[] = []
-  const inputs: Electron.MouseInputEvent[] = []
+  const inputs: (Electron.MouseInputEvent | Electron.KeyboardInputEvent)[] = []
   let autoReply = true
   let zoom = 1
   let destroyed = false
@@ -39,7 +39,7 @@ function fakeWebContents(answer: (channel: string, payload: unknown) => unknown 
         listeners.get(channel)?.delete(listener)
       }
     },
-    sendInputEvent: (event) => void inputs.push(event as Electron.MouseInputEvent),
+    sendInputEvent: (event) => void inputs.push(event as Electron.MouseInputEvent | Electron.KeyboardInputEvent),
     getZoomFactor: () => zoom,
     isDestroyed: () => destroyed
   }
@@ -140,7 +140,7 @@ describe('页面桥：按坐标点击', () => {
     page.setZoom(1.25)
     await createPageBridge(page.wc).clickAt({ x: 100, y: 200, width: 80, height: 30 })
     expect(page.sent[0]!.request.payload).toEqual({ x: 140, y: 215 })
-    expect(page.inputs.map((e) => [e.x, e.y])).toEqual([[175, 269], [175, 269], [175, 269]])
+    expect(page.inputs.map((e) => [(e as Electron.MouseInputEvent).x, (e as Electron.MouseInputEvent).y])).toEqual([[175, 269], [175, 269], [175, 269]])
   })
 
   it('已经中止：不登记、不发任何鼠标事件', async () => {
@@ -169,6 +169,80 @@ describe('页面桥：按坐标点击', () => {
     await vi.advanceTimersByTimeAsync(400)
     expect(await caught).toContain('没有回答')
     expect(page.inputs).toHaveLength(0)
+  })
+})
+
+describe('页面桥：键盘输入和读表单', () => {
+  it('打字：每个字符发 按下、字符、抬起', async () => {
+    const page = fakeWebContents()
+    await createPageBridge(page.wc).typeText('5.9')
+    expect(page.inputs).toEqual(
+      ['5', '.', '9'].flatMap((keyCode) => [
+        { type: 'keyDown', keyCode },
+        { type: 'char', keyCode },
+        { type: 'keyUp', keyCode }
+      ])
+    )
+    expect(page.sent).toHaveLength(0)
+  })
+
+  it('功能键：按下、抬起，按几下发几组', async () => {
+    const page = fakeWebContents()
+    await createPageBridge(page.wc).pressKey('Backspace', 3)
+    expect(page.inputs).toHaveLength(6)
+    expect(page.inputs[0]).toEqual({ type: 'keyDown', keyCode: 'Backspace' })
+    expect(page.inputs[1]).toEqual({ type: 'keyUp', keyCode: 'Backspace' })
+  })
+
+  it('已经中止：一个键都不发', async () => {
+    const page = fakeWebContents()
+    const c = new AbortController()
+    c.abort()
+    const bridge = createPageBridge(page.wc)
+    await expect(bridge.typeText('99', c.signal)).rejects.toBeInstanceOf(ClickAbortedError)
+    await expect(bridge.pressKey('Delete', 2, c.signal)).rejects.toBeInstanceOf(ClickAbortedError)
+    expect(page.inputs).toHaveLength(0)
+  })
+
+  it('页面已经关闭：不发按键', async () => {
+    const page = fakeWebContents()
+    page.destroy()
+    await expect(createPageBridge(page.wc).typeText('1')).rejects.toThrow('页面已经关闭')
+    expect(page.inputs).toHaveLength(0)
+  })
+
+  it('readForm：问页面要表单状态', async () => {
+    const page = fakeWebContents((_channel, payload) => ({ open: true, key: payload }))
+    expect(await createPageBridge(page.wc).readForm('priceForm')).toEqual({ open: true, key: 'priceForm' })
+    expect(page.sent[0]!.channel).toBe(PAGE_CHANNELS_EX.readForm)
+  })
+
+  it('订阅的人抛错、或者返回失败的 Promise：不影响别的订阅者，也不会变成没人接的错误', async () => {
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown): void => void unhandled.push(reason)
+    process.on('unhandledRejection', onUnhandled)
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    try {
+      const page = fakeWebContents()
+      const bridge = createPageBridge(page.wc)
+      const got: unknown[] = []
+      bridge.onSnapshot(() => {
+        throw new Error('订阅者出错')
+      })
+      bridge.onSnapshot((async () => {
+        throw new Error('订阅者的 Promise 出错')
+      }) as never)
+      bridge.onSnapshot((s) => got.push(s))
+      page.emit(PAGE_EVENTS.snapshotChanged, { page: 'liveConsole' })
+      vi.useRealTimers()
+      await new Promise((r) => setTimeout(r, 20))
+      expect(got).toHaveLength(1)
+      expect(unhandled).toEqual([])
+      expect(quiet).toHaveBeenCalledTimes(2)
+    } finally {
+      quiet.mockRestore()
+      process.off('unhandledRejection', onUnhandled)
+    }
   })
 })
 

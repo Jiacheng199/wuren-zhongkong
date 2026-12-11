@@ -10,7 +10,9 @@ export const PAGE_CHANNELS_EX = {
   /** 主进程马上要在这个坐标发点击，页面据此分清“软件点的”和“运营点的”。payload: ExpectClick */
   expectClick: 'page:expectClick',
   /** 导出“按钮和结构清单”（只在开发时用，只读） */
-  probe: 'page:probe'
+  probe: 'page:probe',
+  /** 读一个表单 / 弹窗的状态（改价窗口）。payload: 规则的 key；回答 FormState */
+  readForm: 'page:readForm'
 } as const
 
 /** 页面 → 主进程：一问一答的“答”。payload: PageReply */
@@ -50,6 +52,25 @@ export interface ManualActionPayload {
   /** 被点的按钮上的文字 */
   text: string
   at: number
+}
+
+/** 比 @shared/adapter 的 LocateTarget 多出来的目标 */
+export type LocateTargetEx =
+  | LocateTarget
+  /** 购物车某一行里的其他按钮，button 是规则 cart.buttons 里的名字（改价入口是 editPrice） */
+  | { type: 'cartButton'; cartIndex: number; button: string }
+  /** 表单里的输入框 / 按钮，form 是表单规则的 key（改价窗口是 priceForm） */
+  | { type: 'formField'; form: string; field: string }
+  | { type: 'formButton'; form: string; button: string }
+
+/** 一个表单 / 弹窗当前的状态 */
+export interface FormState {
+  /** 窗口是不是开着（标题找得到） */
+  open: boolean
+  /** 窗口里显示的“正在改哪个商品” */
+  info: Record<string, string | undefined>
+  fields: Record<string, { found: boolean; value?: string; focused?: boolean; editable?: boolean }>
+  buttons: Record<string, { found: boolean; enabled?: boolean }>
 }
 
 export interface PageReadyPayload {

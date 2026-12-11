@@ -2,11 +2,11 @@
  * 按规则读页面：读出 PageSnapshot、找元素位置、读评论、判断一次点击点的是什么。
  * 全部只读——唯一会“动”页面的是 locate 在需要时把元素滚进可视区。
  */
-import type { CartItem, GrantItem, LocateResult, LocateTarget, PageRules, PageSnapshot } from '@shared/adapter'
+import type { CartItem, GrantItem, LocateResult, PageRules, PageSnapshot } from '@shared/adapter'
 import { collectChunks, findByText, findHeading, isDisabled, regionOf, repeatedRows, rowsOf, type Chunk } from './dom'
 import { centerOf, type Geometry } from './geometry'
-import type { ManualActionPayload, PageSnapshotEx, SetRulesResult } from './protocol'
-import { RULE_KEYS, parseRuleSet, type ElementRule, type FieldRule, type FlagCondition, type ListRule, type RegionQuery, type Rule, type RuleSet } from './rules'
+import type { FormState, LocateTargetEx, ManualActionPayload, PageSnapshotEx, SetRulesResult } from './protocol'
+import { CART_EDIT_PRICE, RULE_KEYS, parseRuleSet, type ElementRule, type FieldRule, type FlagCondition, type FormFieldRule, type FormRule, type ListRule, type RegionQuery, type Rule, type RuleSet } from './rules'
 import { capture, literalsOf, matchText, parseDuration, parseNumber, squash } from './text'
 
 export interface PageReaderDeps {
@@ -25,6 +25,8 @@ export interface ReadRow {
   anchorText: string
   fields: Record<string, string | undefined>
   flags: Record<string, boolean>
+  /** 行里的其他按钮（规则的 buttons）；一行里找到不止一个同名按钮时算没找到 */
+  buttons: Record<string, Element | undefined>
 }
 
 interface ListRead {
@@ -33,6 +35,8 @@ interface ListRead {
   rows: ReadRow[]
   /** 因为缺必需字段被丢掉的行里，缺的是哪些字段 */
   missingFields: Set<string>
+  /** 有的行里找不到的必需按钮 */
+  missingButtons: Set<string>
   /** 页面上明确写着“空”的文字 */
   explicitlyEmpty: boolean
 }
@@ -46,7 +50,9 @@ export interface PageReader {
   setRules(rules: PageRules): SetRulesResult
   hasRules(): boolean
   snapshot(): PageSnapshotEx
-  locate(target: LocateTarget): LocateResult
+  locate(target: LocateTargetEx): LocateResult
+  /** 读一个表单 / 弹窗（改价窗口）的状态 */
+  readForm(key: string): FormState
   /** 评论列表，旧的在前、新的在后 */
   readComments(): RawComment[]
   /** 这个元素（一次点击的目标）是不是购物车 / 福袋 / 券的按钮 */
@@ -135,7 +141,7 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
   }
 
   function readListRule(s: Scan, rule: ListRule): ListRead {
-    const out: ListRead = { regionFound: false, rows: [], missingFields: new Set(), explicitlyEmpty: false }
+    const out: ListRead = { regionFound: false, rows: [], missingFields: new Set(), missingButtons: new Set(), explicitlyEmpty: false }
     const r = region(s, rule.within)
     if (!r.found || !r.root) return out
     out.regionFound = true
@@ -168,7 +174,13 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
       }
       const flags: Record<string, boolean> = {}
       for (const [name, cond] of Object.entries(rule.flags ?? {})) flags[name] = readFlag(cond, rowChunks, anchor, anchorText)
-      out.rows.push({ row: rowEl, anchor, anchorText, fields, flags })
+      const buttons: Record<string, Element | undefined> = {}
+      for (const [name, def] of Object.entries(rule.buttons ?? {})) {
+        const found = findByText(rowChunks, def.text).filter((el) => el !== anchor && geometry.looksClickable(el))
+        buttons[name] = found.length === 1 ? found[0] : undefined
+        if (!buttons[name] && def.required) out.missingButtons.add(name)
+      }
+      out.rows.push({ row: rowEl, anchor, anchorText, fields, flags, buttons })
     })
     if (rule.newestFirst) out.rows.reverse()
     return out
@@ -221,6 +233,82 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     return findByText(chunks, rule.text, rule.selector)[rule.nth ?? 0]
   }
 
+  /** 表单里的输入框：只认看得见、能打字的那种 */
+  function formInputs(root: Element): HTMLInputElement[] {
+    return (Array.from(root.querySelectorAll('input, textarea')) as HTMLInputElement[]).filter((el) => {
+      const type = (el.getAttribute('type') ?? 'text').toLowerCase()
+      return !['hidden', 'checkbox', 'radio', 'file', 'button', 'submit'].includes(type) && geometry.rendered(el)
+    })
+  }
+
+  function findFormInput(root: Element, chunks: Chunk[], field: FormFieldRule): HTMLInputElement | undefined {
+    const inputs = formInputs(root)
+    if (field.placeholder) {
+      const m = field.placeholder
+      const hits = inputs.filter((el) => matchText(el.getAttribute('placeholder') ?? '', m) || matchText(el.getAttribute('aria-label') ?? '', m))
+      if (hits.length === 1) return hits[0]
+    }
+    if (field.label) {
+      for (const label of findByText(chunks, field.label)) {
+        // 从标签往上最多 3 层，找到第一个里面有输入框的容器，取排在标签后面的第一个输入框
+        let el: Element | null = label
+        for (let depth = 0; depth <= 3 && el && root.contains(el); depth++, el = el.parentElement) {
+          const inside = inputs.filter((input) => el!.contains(input))
+          if (inside.length === 0) continue
+          const after = inside.find((input) => (label.compareDocumentPosition(input) & 4) !== 0)
+          if (after) return after
+          break
+        }
+      }
+    }
+    return undefined
+  }
+
+  interface FormRead {
+    root: Element
+    fields: Record<string, HTMLInputElement | undefined>
+    buttons: Record<string, Element | undefined>
+    info: Record<string, string | undefined>
+  }
+
+  function readFormRule(s: Scan, key: string): FormRead | undefined {
+    const rule = ruleSet[key]
+    if (!rule || rule.kind !== 'form') return undefined
+    const form: FormRule = rule
+    const r = region(s, form.within)
+    if (!r.found || !r.root) return undefined
+    const root = r.root
+    const chunks = s.chunks.filter((c) => root.contains(c.el))
+    const fields: Record<string, HTMLInputElement | undefined> = {}
+    for (const [name, def] of Object.entries(form.fields)) fields[name] = findFormInput(root, chunks, def)
+    const buttons: Record<string, Element | undefined> = {}
+    for (const [name, def] of Object.entries(form.buttons)) {
+      const found = findByText(chunks, def.text).filter((el) => geometry.looksClickable(el))
+      buttons[name] = found.length === 1 ? found[0] : undefined
+    }
+    // “正在改哪个商品”：去掉标题、按钮、输入框标签之后剩下的文字
+    const labelEls = Object.values(form.fields).flatMap((def) => (def.label ? findByText(chunks, def.label) : []))
+    const skip = [r.heading, ...Object.values(buttons), ...labelEls].filter((el): el is Element => !!el)
+    const infoChunks = chunks.filter((c) => !skip.some((el) => el === c.el || el.contains(c.el)))
+    const info: Record<string, string | undefined> = {}
+    for (const [name, def] of Object.entries(form.info ?? {})) info[name] = readField(root, infoChunks, undefined, def)
+    return { root, fields, buttons, info }
+  }
+
+  function readForm(key: string): FormState {
+    const state: FormState = { open: false, info: {}, fields: {}, buttons: {} }
+    if (!rules) return state
+    const form = readFormRule(scan(), key)
+    if (!form) return state
+    state.open = true
+    state.info = form.info
+    for (const [name, el] of Object.entries(form.fields)) {
+      state.fields[name] = el ? { found: true, value: String(el.value ?? ''), focused: doc.activeElement === el, editable: !el.readOnly && !el.disabled } : { found: false }
+    }
+    for (const [name, el] of Object.entries(form.buttons)) state.buttons[name] = el ? { found: true, enabled: !isDisabled(el) } : { found: false }
+    return state
+  }
+
   function pageKind(s: Scan, url: string): PageSnapshot['page'] {
     if (!rules) return 'other'
     if (matchUrl(url, rules.urlPatterns.login)) return 'login'
@@ -258,6 +346,7 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
       const read = readList(s, key)
       if (!rule || rule.kind !== 'list' || !read) return []
       read.missingFields.forEach((f) => missing.add(`${key}.${f}`))
+      read.missingButtons.forEach((b) => missing.add(`${key}.${b}`))
       // 一行都没读到：只有页面明确写着“空”才当它是空的，否则按“找不到”报（宁可多报，不要悄悄读成空）
       if (rule.required && (!read.regionFound || (read.rows.length === 0 && read.missingFields.size === 0 && !read.explicitlyEmpty))) missing.add(key)
       return read.rows
@@ -313,7 +402,13 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     return snap
   }
 
-  function resolveTarget(s: Scan, target: LocateTarget): Element | undefined {
+  function resolveTarget(s: Scan, target: LocateTargetEx): Element | undefined {
+    if (target.type === 'cartButton') {
+      const rows = (readList(s, RULE_KEYS.cart)?.rows ?? []).filter((r) => cartIndexOf(r) === target.cartIndex)
+      return rows.length === 1 ? rows[0]?.buttons[target.button] : undefined
+    }
+    if (target.type === 'formField') return readFormRule(s, target.form)?.fields[target.field]
+    if (target.type === 'formButton') return readFormRule(s, target.form)?.buttons[target.button]
     if (target.type === 'explainButton') {
       const rows = (readList(s, RULE_KEYS.cart)?.rows ?? []).filter((r) => cartIndexOf(r) === target.cartIndex)
       // 同一个序号出现两行：不知道该点哪个，就当没找到
@@ -328,25 +423,37 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     return rule?.kind === 'element' ? findElement(s, rule) : undefined
   }
 
-  function locate(target: LocateTarget): LocateResult {
+  function locate(target: LocateTargetEx): LocateResult {
     if (!rules) return { found: false }
     const el = resolveTarget(scan(), target)
     if (!el) return { found: false }
-    const text = squash(el.textContent)
+    // 输入框没有“按钮上的文字”，返回它当前的值
+    const text = target.type === 'formField' ? String((el as HTMLInputElement).value ?? '') : squash(el.textContent)
     if (!geometry.rendered(el)) return { found: true, text, visible: false }
     const inView = (p: { x: number; y: number }): boolean => {
       const v = geometry.viewport()
       return p.x >= 0 && p.y >= 0 && p.x < v.width && p.y < v.height
     }
+    // 可见 = 有大小，并且中心点和四个内缩点上最上面一层都是它自己。
+    // 只看中心点不够：按钮可能卡在滚动区域的边上，中心刚好露出来，坐标一取整就点到外面去了。
+    const hittable = (r: typeof rect): boolean => {
+      if (r.width <= 0 || r.height <= 0) return false
+      const c = centerOf(r)
+      const points = [c, { x: c.x - r.width / 4, y: c.y - r.height / 4 }, { x: c.x + r.width / 4, y: c.y - r.height / 4 }, { x: c.x - r.width / 4, y: c.y + r.height / 4 }, { x: c.x + r.width / 4, y: c.y + r.height / 4 }]
+      return points.every((p) => {
+        if (!inView(p)) return false
+        const top = geometry.topElementAt(p.x, p.y)
+        return !!top && (top === el || el.contains(top))
+      })
+    }
     let rect = geometry.rect(el)
-    if (!inView(centerOf(rect))) {
+    let visible = hittable(rect)
+    if (!visible) {
+      // 不在屏幕内、或者只露出一部分：滚到可视区中间再看一次。被弹窗挡住的话滚了也没用，照样是不可见
       geometry.scrollIntoView(el)
       rect = geometry.rect(el)
+      visible = hittable(rect)
     }
-    const center = centerOf(rect)
-    const top = inView(center) ? geometry.topElementAt(center.x, center.y) : null
-    // 可见 = 有大小、中心点在屏幕内、并且中心点最上面一层就是它自己（没被弹窗之类的东西挡住）
-    const visible = rect.width > 0 && rect.height > 0 && !!top && (top === el || el.contains(top))
     return { found: true, rect, text, visible }
   }
 
@@ -360,6 +467,18 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     if (!rules) return null
     const s = scan()
     const hit = (key: string): ReadRow | undefined => readList(s, key)?.rows.find((r) => r.anchor && (r.anchor === target || r.anchor.contains(target)))
+    // 改价：购物车行里的“改价”按钮，或者改价窗口里的按钮（保存 / 取消）
+    const editRow = readList(s, RULE_KEYS.cart)?.rows.find((r) => {
+      const b = r.buttons[CART_EDIT_PRICE]
+      return !!b && (b === target || b.contains(target))
+    })
+    if (editRow) {
+      const cartIndex = cartIndexOf(editRow)
+      return { kind: 'flashStart', text: squash(editRow.buttons[CART_EDIT_PRICE]?.textContent), ...(cartIndex !== undefined ? { cartIndex } : {}) }
+    }
+    const form = readFormRule(s, RULE_KEYS.priceForm)
+    const formButton = form && Object.values(form.buttons).find((b) => !!b && (b === target || b.contains(target)))
+    if (formButton) return { kind: 'flashStart', text: squash(formButton.textContent) }
     const cartRow = hit(RULE_KEYS.cart)
     if (cartRow) {
       const cartIndex = cartIndexOf(cartRow)
@@ -383,6 +502,7 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     hasRules: () => rules !== undefined,
     snapshot,
     locate,
+    readForm,
     readComments,
     classify
   }

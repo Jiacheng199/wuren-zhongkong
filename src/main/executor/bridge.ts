@@ -5,11 +5,13 @@
  * 不用 element.click()、不用远程调试端口、不改浏览器指纹。
  */
 import type { WebContents } from 'electron'
-import { PAGE_CHANNELS, PAGE_EVENTS, type LocateResult, type LocateTarget, type PageBridge, type PageComment, type PageRules, type Rect } from '@shared/adapter'
+import { PAGE_CHANNELS, PAGE_EVENTS, type LocateResult, type PageBridge, type PageComment, type PageRules, type Rect } from '@shared/adapter'
 import {
   PAGE_CHANNELS_EX,
   PAGE_REPLY_CHANNEL,
   type ExpectClick,
+  type FormState,
+  type LocateTargetEx,
   type ManualActionPayload,
   type PageReadyPayload,
   type PageReply,
@@ -33,7 +35,7 @@ export interface PageWebContents {
 
 export class ClickAbortedError extends Error {
   constructor() {
-    super('已中止，没有发出点击')
+    super('已中止，没有再发出点击或按键')
     this.name = 'ClickAbortedError'
   }
 }
@@ -41,6 +43,16 @@ export class ClickAbortedError extends Error {
 /** 比 @shared/adapter 的 PageBridge 多出来的部分（建议集成时并进约定） */
 export interface PageBridgeEx extends PageBridge {
   getSnapshot(): Promise<PageSnapshotEx>
+  locate(target: LocateTargetEx): Promise<LocateResult>
+  /** 读一个表单 / 弹窗（改价窗口是 'priceForm'）的状态 */
+  readForm(key: string): Promise<FormState>
+  /**
+   * 用真实的键盘事件打字：每个字符发 按下、字符、抬起。字会进到页面上当前有输入焦点的元素里
+   * （所以要先点一下输入框）。不直接改输入框的值。signal 中止后不再发任何按键。
+   */
+  typeText(text: string, signal?: AbortSignal): Promise<void>
+  /** 按几下功能键（Backspace、Delete……）。signal 中止后不再发 */
+  pressKey(key: string, times?: number, signal?: AbortSignal): Promise<void>
   /** signal 中止后不会再发任何鼠标事件，并抛出 ClickAbortedError */
   clickAt(rect: Rect, signal?: AbortSignal): Promise<void>
   /** 换一套规则并下发给页面；之后页面每次重新加载都会自动再发一次 */
@@ -103,8 +115,16 @@ export function createPageBridge(webContents: PageWebContents, options: PageBrid
     return result
   }
 
+  /** 订阅的人出错（包括返回了一个失败的 Promise）不能影响别人，也不能变成没人接的错误 */
   const emit = <T>(listeners: Set<(v: T) => void>, value: T): void => {
-    for (const l of [...listeners]) l(value)
+    for (const l of [...listeners]) {
+      try {
+        const returned: unknown = l(value)
+        if (returned && typeof (returned as Promise<unknown>).catch === 'function') (returned as Promise<unknown>).catch((e: unknown) => console.error('[page-bridge] 订阅回调出错:', e))
+      } catch (e) {
+        console.error('[page-bridge] 订阅回调出错:', e)
+      }
+    }
   }
   const onReady = (_e: unknown, info: PageReadyPayload): void => {
     // 页面重新加载后，之前下发的规则就没了：每次 ready 都重新下发
@@ -131,7 +151,27 @@ export function createPageBridge(webContents: PageWebContents, options: PageBrid
 
   return {
     getSnapshot: () => request<PageSnapshotEx>(PAGE_CHANNELS.snapshot, null),
-    locate: (target: LocateTarget) => request<LocateResult>(PAGE_CHANNELS.locate, target),
+    locate: (target: LocateTargetEx) => request<LocateResult>(PAGE_CHANNELS.locate, target),
+    readForm: (key: string) => request<FormState>(PAGE_CHANNELS_EX.readForm, key),
+
+    async typeText(text, signal) {
+      for (const ch of text) {
+        if (signal?.aborted) throw new ClickAbortedError()
+        if (disposed || webContents.isDestroyed()) throw new Error('页面已经关闭')
+        webContents.sendInputEvent({ type: 'keyDown', keyCode: ch })
+        webContents.sendInputEvent({ type: 'char', keyCode: ch })
+        webContents.sendInputEvent({ type: 'keyUp', keyCode: ch })
+      }
+    },
+
+    async pressKey(key, times = 1, signal) {
+      for (let i = 0; i < times; i++) {
+        if (signal?.aborted) throw new ClickAbortedError()
+        if (disposed || webContents.isDestroyed()) throw new Error('页面已经关闭')
+        webContents.sendInputEvent({ type: 'keyDown', keyCode: key })
+        webContents.sendInputEvent({ type: 'keyUp', keyCode: key })
+      }
+    },
 
     async clickAt(rect, signal) {
       if (signal?.aborted) throw new ClickAbortedError()

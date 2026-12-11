@@ -14,11 +14,14 @@
         ?fault=offscreen     列表被挤到屏幕外，要滚动才看得到
         ?fault=login         登录失效，只显示登录框
         ?fault=renamed       按钮文字被平台改了（规则应该报“找不到”）
+        ?fault=savenoop      改价窗口里点“保存”没反应（窗口不关，价格不变）
+        ?fault=savestale     点“保存”后窗口关了，但列表里的价格和库存没变
+        ?fault=inputlocked   改价窗口里的输入框填不进去
         ?fault=noop,covered  多个开关用逗号隔开
         ?static=1            不自动刷评论、不跳在线人数（单元测试用）
       页面底部也有一排开关链接，点一下就切换。
 
-      给测试用的接口：window.__mock（state、addComment、setOnline、closeOverlay）。
+      给测试用的接口：window.__mock（state、addComment、setOnline、closeOverlay、openEdit、closeEdit）。
       样式名故意写成打包后那种随机串，规则不能依赖它们。
     -->
     <style>
@@ -84,6 +87,7 @@
       .item-Tz4 p { margin: 0; }
       .item-Tz4 p + p { color: #86909c; font-size: 12px; display: flex; gap: 4px; flex-wrap: wrap; }
       .item-Tz4 .c-m em { font-style: normal; color: #f53f3f; font-size: 12px; }
+      .item-Tz4 .r-m { display: flex; gap: 6px; }
       .sub-Hh3 { padding: 8px 14px 0; color: #4e5969; font-size: 13px; font-weight: 600; }
       .g-Row8 { display: flex; align-items: center; gap: 10px; padding: 8px 14px; }
       .g-Row8 > div:first-child { flex: 1; }
@@ -93,6 +97,26 @@
       .cmt-Uu5 li { display: flex; gap: 8px; padding: 2px 0; }
       .cmt-Uu5 b { font-weight: 400; color: #86909c; white-space: nowrap; }
       .cmt-Uu5 p { margin: 0; word-break: break-all; }
+
+      /* —— 改价窗口：v1 是居中的弹窗，v2 是右侧抽屉 —— */
+      .mask_E1 { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.45); display: flex; align-items: center; justify-content: center; z-index: 900; }
+      .dlg_E2 { background: #fff; border-radius: 8px; padding: 20px 24px; width: 380px; }
+      .pi_E3 { display: flex; gap: 8px; color: #4e5969; margin: 8px 0 12px; }
+      .pi_E3 span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .f_E4 { display: flex; align-items: center; gap: 12px; margin: 10px 0; }
+      .f_E4 span { width: 40px; color: #4e5969; }
+      .f_E4 input, .dr-row input { flex: 1; border: 1px solid #c9cdd4; border-radius: 4px; padding: 6px 8px; font: inherit; }
+      .f_E4 input[readonly], .dr-row input[readonly] { background: #f2f3f5; }
+      .er_E5 { color: #f53f3f; font-size: 12px; min-height: 18px; }
+      .ft_E6 { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+      .drawer-Zz1 { position: fixed; top: 0; right: 0; bottom: 0; width: 340px; background: #fff; box-shadow: -4px 0 16px rgba(0, 0, 0, 0.18); z-index: 900; display: flex; flex-direction: column; }
+      .dr-head { padding: 14px 18px; border-bottom: 1px solid #e5e6eb; font-weight: 600; }
+      .dr-who { padding: 12px 18px 0; color: #4e5969; }
+      .dr-who em { font-style: normal; color: #86909c; }
+      .dr-who p { margin: 2px 0 0; }
+      .dr-row { padding: 10px 18px 0; display: flex; }
+      .dr-err { padding: 4px 18px; color: #f53f3f; font-size: 12px; min-height: 18px; }
+      .dr-acts { margin-top: auto; padding: 14px 18px; border-top: 1px solid #e5e6eb; display: flex; justify-content: flex-end; gap: 8px; }
 
       /* —— 遮挡弹窗、登录框、屏幕外占位 —— */
       .mask_J7 { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.45); display: flex; align-items: center; justify-content: center; z-index: 1000; }
@@ -116,6 +140,7 @@
         const LABEL_EXPLAIN = faults.has('renamed') ? '弹讲解卡' : '讲解'
         const LABEL_CANCEL = faults.has('renamed') ? '收起讲解卡' : '取消讲解'
         const LABEL_GRANT = faults.has('renamed') ? '立即发' : '发放'
+        const LABEL_EDIT = faults.has('renamed') ? '调价' : '改价'
         const LABEL_GRANTED = faults.has('renamed') ? '发过了' : '已发放'
         const MAX_COMMENTS = 50
 
@@ -150,7 +175,11 @@
           ],
           /** 页面收到的点击次数（包括没反应的），测试用 */
           clicks: 0,
-          overlay: faults.has('covered')
+          overlay: faults.has('covered'),
+          /** 正在改价的商品序号，0 表示改价窗口没开 */
+          editing: 0,
+          /** 点了几次“保存”（包括没反应的），测试用 */
+          saves: 0
         }
 
         const root = document.getElementById('root')
@@ -175,6 +204,48 @@
         }
         const toggleExplain = (index) => act(() => { state.explaining = state.explaining === index ? 0 : index; renderCart() })
         const grant = (item, rerender) => act(() => { if (item.status === 'ready') { item.status = 'granted'; rerender() } })
+        /** 改价窗口：打开、保存、取消。输入框是普通输入框，值由键盘输入决定 */
+        const openEdit = (index) => act(() => { if (!state.editing) { state.editing = index; renderEdit() } })
+        const closeEdit = () => { state.editing = 0; renderEdit() }
+        function saveEdit() {
+          state.saves++
+          if (faults.has('savenoop')) return
+          const box = document.querySelector('.mask_E1, .drawer-Zz1')
+          const product = state.cart.find((p) => p.index === state.editing)
+          if (!box || !product) return
+          const [priceInput, stockInput] = box.querySelectorAll('input')
+          const price = Number(priceInput.value)
+          const stock = Number(stockInput.value)
+          const err = box.querySelector('.er_E5, .dr-err')
+          if (!/^\d+(\.\d{1,2})?$/.test(priceInput.value.trim()) || !(price > 0)) { err.textContent = '请输入正确的价格'; return }
+          if (!/^\d+$/.test(stockInput.value.trim())) { err.textContent = '请输入正确的库存'; return }
+          const apply = () => {
+            if (!faults.has('savestale')) { product.price = price; product.stock = stock }
+            state.editing = 0
+            renderEdit(); renderCart()
+          }
+          if (faults.has('slow')) setTimeout(apply, 1500)
+          else apply()
+        }
+        function renderEdit() {
+          const old = document.querySelector('.mask_E1, .drawer-Zz1')
+          if (old) old.remove()
+          const product = state.cart.find((p) => p.index === state.editing)
+          if (!product) return
+          const ro = faults.has('inputlocked') ? ' readonly' : ''
+          let box, acts
+          if (variant === 'v1') {
+            box = h(`<div class="mask_E1"><div class="dlg_E2" role="dialog"><h3>修改价格和库存</h3><div class="pi_E3"><span>${product.index} 号</span><span>${esc(product.title)}</span></div><label class="f_E4"><span>价格</span><input type="text" inputmode="decimal" value="${money(product.price)}"${ro} /></label><label class="f_E4"><span>库存</span><input type="text" inputmode="numeric" value="${product.stock}"${ro} /></label><div class="er_E5"></div><div class="ft_E6"></div></div></div>`)
+            acts = box.querySelector('.ft_E6')
+          } else {
+            box = h(`<div class="drawer-Zz1"><div class="dr-head"><div role="heading" aria-level="3">修改价格和库存</div></div><div class="dr-who"><em>序号 ${product.index}</em><p>${esc(product.title)}</p></div><div class="dr-row"><input type="text" placeholder="请输入价格" value="${money(product.price)}"${ro} /></div><div class="dr-row"><input type="text" placeholder="请输入库存" value="${product.stock}"${ro} /></div><div class="dr-err"></div><div class="dr-acts"></div></div>`)
+            acts = box.querySelector('.dr-acts')
+          }
+          acts.appendChild(makeButton('取消', false, closeEdit))
+          acts.appendChild(makeButton('保存', false, saveEdit))
+          document.body.appendChild(box)
+        }
+
         const grantStatusText = { ready: '待发放', granted: '已发放', soldout: '已领完' }
 
         /** 按钮：v1 用 <button>；v2 用 div[role=button]，文字中间带空格（模仿常见组件库对两个汉字的处理） */
@@ -277,10 +348,12 @@
             let row
             if (variant === 'v1') {
               row = h(`<div class="rw_k2j"><span class="ix_p0">${p.index}</span><div class="im_e4"></div><div class="nf_s9"><div class="tt_b6">${esc(p.title)}</div><div class="mt_v3"><span>¥${money(p.price)}</span><span>库存 ${p.stock}</span><span>ID：${p.id}</span></div></div>${on ? '<span class="tg_on">讲解中</span>' : ''}</div>`)
+              row.appendChild(makeButton(LABEL_EDIT, false, () => openEdit(p.index)))
               row.appendChild(makeButton(on ? LABEL_CANCEL : LABEL_EXPLAIN, false, () => toggleExplain(p.index)))
             } else {
               row = h(`<li class="item-Tz4"><div class="l-m"><input value="${p.index}" readonly aria-label="序号" /></div><div class="c-m"><p title="${esc(p.title)}">${esc(p.title)}</p><p><span>￥</span><span>${money(p.price)}</span><span>库存</span><span>${p.stock}</span><span>ID：${p.id}</span></p>${on ? '<em>讲解中</em>' : ''}</div><div class="r-m"></div></li>`)
               row.lastElementChild.appendChild(makeButton(on ? LABEL_CANCEL : LABEL_EXPLAIN, false, () => toggleExplain(p.index)))
+              row.lastElementChild.appendChild(makeButton(LABEL_EDIT, false, () => openEdit(p.index)))
             }
             els.cart.appendChild(row)
           }
@@ -344,7 +417,8 @@
           box.innerHTML = '测试开关：' + [
             link('正常', ''), link('改版', '?variant=v2'), link('点击没反应', '?fault=noop'), link('点击慢', '?fault=slow'),
             link('按钮被遮住', '?fault=covered'), link('列表在屏幕外', '?fault=offscreen'), link('登录失效', '?fault=login'),
-            link('按钮改名', '?fault=renamed'), link('改版 + 屏幕外', '?variant=v2&fault=offscreen')
+            link('按钮改名', '?fault=renamed'), link('保存没反应', '?fault=savenoop'), link('保存后价格没变', '?fault=savestale'),
+            link('输入框填不进去', '?fault=inputlocked'), link('改版 + 屏幕外', '?variant=v2&fault=offscreen')
           ].join('')
         }
 
@@ -366,7 +440,9 @@
           faults: [...faults],
           addComment,
           setOnline(n) { state.online = n; renderHeader() },
-          closeOverlay() { state.overlay = false; renderOverlay() }
+          closeOverlay() { state.overlay = false; renderOverlay() },
+          openEdit(index) { state.editing = index; renderEdit() },
+          closeEdit
         }
       })()
     </script>

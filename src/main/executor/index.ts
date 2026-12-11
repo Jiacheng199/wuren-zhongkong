@@ -1,15 +1,16 @@
 /**
  * 页面适配层的主进程部分（D 路）。
  * - createPageBridge(webContents)：实现 @shared/adapter 的 PageBridge
- * - createExecutor({ bridge })：实现 @shared/engine 的 ActionExecutor
+ * - createExecutor({ bridge })：实现 @shared/engine 的 ActionExecutor（讲解、发福袋、发券、改价）
  * - installPageAdapter(...)：集成时一步接好（见 ./wire 开头的说明）
  * - exportPageInventory(...)：开发时导出页面的按钮和结构清单
  */
 export { createPageBridge, ClickAbortedError, type PageBridgeEx, type PageBridgeOptions, type PageWebContents } from './bridge'
 export { createExecutor, type ExecStep, type ExecutorBridge, type ExecutorOptions } from './executor'
+export { priceText, titlesMatch, type FlashBridge } from './flash'
 export { connectPageToEngine, installPageAdapter, type ConnectOptions, type EnginePort, type InstallOptions } from './wire'
 export { exportPageInventory, type ExportOptions, type InventoryFile } from './probe'
 export { BAIYING_RULES_DRAFT, MOCK_RULES } from '../../preload/page/defaultRules'
-export type { ManualActionPayload, PageSnapshotEx, SetRulesResult } from '../../preload/page/protocol'
+export type { FormState, LocateTargetEx, ManualActionPayload, PageSnapshotEx, SetRulesResult } from '../../preload/page/protocol'
 export type { PageInventory } from '../../preload/page/probe'
-export type { ElementRule, FieldRule, FlagCondition, FlagRule, ListRule, RegionQuery, Rule, RuleSet, TextMatch, ValueRule } from '../../preload/page/rules'
+export type { ElementRule, FieldRule, FlagCondition, FlagRule, FormFieldRule, FormRule, ListRule, RegionQuery, Rule, RuleSet, TextMatch, ValueRule } from '../../preload/page/rules'

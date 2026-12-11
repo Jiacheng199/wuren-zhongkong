@@ -68,6 +68,11 @@ export interface ListRule {
   /** 缺了就丢掉这一行、并把 “规则名.字段名” 写进 missing 的字段 */
   requiredFields?: string[]
   flags?: Record<string, FlagCondition>
+  /**
+   * 行里除了锚点之外的其他按钮（比如购物车每一行的“改价”）。
+   * required 为 true 时，有哪一行找不到它，就把 “规则名.按钮名” 写进 missing。
+   */
+  buttons?: Record<string, { text: TextMatch; required?: boolean }>
   /** 新的在最上面（评论流有的是倒序）。默认新的在最下面 */
   newestFirst?: boolean
 }
@@ -99,7 +104,28 @@ export interface ElementRule {
   nth?: number
 }
 
-export type Rule = ListRule | ValueRule | FlagRule | ElementRule
+/** 表单里的一个输入框：按旁边的标签文字找，或者按输入框自己的提示文字（placeholder / aria-label）找 */
+export interface FormFieldRule {
+  label?: TextMatch
+  placeholder?: TextMatch
+}
+
+/**
+ * 一个表单 / 弹窗（比如改价窗口）。用标题文字圈出范围；标题在页面上找得到，就算“窗口开着”。
+ */
+export interface FormRule {
+  kind: 'form'
+  required?: boolean
+  within: RegionQuery
+  /** 输入框。改价窗口约定用 price、stock */
+  fields: Record<string, FormFieldRule>
+  /** 按钮。改价窗口约定用 save、cancel */
+  buttons: Record<string, { text: TextMatch }>
+  /** 窗口里显示的“正在改哪个商品”，用来在填写前核对。约定用 index、title */
+  info?: Record<string, FieldRule | FieldRule[]>
+}
+
+export type Rule = ListRule | ValueRule | FlagRule | ElementRule | FormRule
 
 /**
  * 整套规则。下面这些 key 有固定含义，其余 key 是自定义的元素规则。
@@ -107,7 +133,8 @@ export type Rule = ListRule | ValueRule | FlagRule | ElementRule
  * - live         出现就算“正在直播”
  * - onlineCount  在线人数
  * - liveElapsed  已开播时长（时:分:秒）
- * - cart         购物车列表。字段 index、title、price、stock、productId；开关 explaining
+ * - cart         购物车列表。字段 index、title、price、stock、productId；开关 explaining；按钮 editPrice（改价入口）
+ * - priceForm    改价窗口（表单）。输入框 price、stock；按钮 save、cancel；信息 index、title
  * - luckyBag     福袋列表。字段 name；开关 available
  * - coupon       优惠券列表。字段 name；开关 available
  * - comments     评论列表。字段 user、text
@@ -122,8 +149,12 @@ export const RULE_KEYS = {
   cart: 'cart',
   luckyBag: 'luckyBag',
   coupon: 'coupon',
-  comments: 'comments'
+  comments: 'comments',
+  priceForm: 'priceForm'
 } as const
+
+/** 购物车每一行里“改价”入口的按钮名 */
+export const CART_EDIT_PRICE = 'editPrice'
 
 function checkText(match: unknown, where: string, errors: string[]): void {
   if (!match || typeof match !== 'object') {
@@ -167,6 +198,19 @@ export function parseRuleSet(rules: PageRules): { ruleSet: RuleSet; errors: stri
         for (const [name, flag] of Object.entries(rule.flags ?? {})) {
           if (flag.anchorText) checkText(flag.anchorText, `${key}.flags.${name}.anchorText`, errors)
           if (flag.rowText) checkText(flag.rowText, `${key}.flags.${name}.rowText`, errors)
+        }
+        for (const [name, button] of Object.entries(rule.buttons ?? {})) checkText(button?.text, `${key}.buttons.${name}.text`, errors)
+        break
+      case 'form':
+        checkText(rule.within?.heading, `${key}.within.heading`, errors)
+        for (const [name, field] of Object.entries(rule.fields ?? {})) {
+          if (!field?.label && !field?.placeholder) errors.push(`${key}.fields.${name}：label 和 placeholder 至少写一个`)
+          if (field?.label) checkText(field.label, `${key}.fields.${name}.label`, errors)
+          if (field?.placeholder) checkText(field.placeholder, `${key}.fields.${name}.placeholder`, errors)
+        }
+        for (const [name, button] of Object.entries(rule.buttons ?? {})) checkText(button?.text, `${key}.buttons.${name}.text`, errors)
+        for (const [name, field] of Object.entries(rule.info ?? {})) {
+          for (const f of Array.isArray(field) ? field : [field]) checkField(f, `${key}.info.${name}`, errors)
         }
         break
       case 'value':

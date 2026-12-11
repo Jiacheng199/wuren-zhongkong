@@ -306,13 +306,8 @@ describe('执行器：福袋和券', () => {
 })
 
 describe('执行器：其他', () => {
-  it('改价先返回“未支持”，不碰页面', async () => {
+  it('不是页面动作的（提词屏提醒）：不碰页面', async () => {
     const { bridge, run } = setup()
-    for (const kind of ['flashStart', 'flashEnd'] as const) {
-      const result = await run(record(kind, { cartIndex: 3, toPrice: 99 }))
-      expect(result).toMatchObject({ ok: false, verified: false })
-      expect(result.detail).toContain('改价暂未支持')
-    }
     expect((await run(record('prompterNotice'))).ok).toBe(false)
     expect(bridge.calls).toEqual([])
   })
@@ -329,6 +324,30 @@ describe('执行器：其他', () => {
     expect(bridge.clicks).toHaveLength(2)
     // 传了 200 也不会低于 1000
     expect(bridge.clicks[1]!.at - bridge.clicks[0]!.at).toBeGreaterThanOrEqual(1000)
+  })
+
+  it('桥的任何一步抛错：返回失败，不会留下没人接的 Promise 错误', async () => {
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown): void => void unhandled.push(reason)
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      for (const failing of ['getSnapshot', 'locate', 'clickAt'] as const) {
+        for (const failAt of [1, 2, 3]) {
+          for (const r of [record('explain', { cartIndex: 3 }), record('grantLuckyBag', { targetName: '开场福袋' })]) {
+            const { bridge, run } = setup({ onStep: failAt === 3 ? () => { throw new Error('记录步骤时出错') } : undefined })
+            const original = (bridge[failing] as (...args: unknown[]) => Promise<unknown>).bind(bridge)
+            let n = 0
+            ;(bridge as unknown as Record<string, unknown>)[failing] = (...args: unknown[]) => (++n === failAt ? Promise.reject(new Error('页面没有回答')) : original(...args))
+            expect(typeof (await run(r)).ok).toBe('boolean')
+          }
+        }
+      }
+      vi.useRealTimers()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(unhandled).toEqual([])
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+    }
   })
 
   it('每一步都有记录', async () => {

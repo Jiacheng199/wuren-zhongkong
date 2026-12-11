@@ -160,6 +160,39 @@ async function main(): Promise<SmokeCase[]> {
   await open('fault=renamed')
   cases.push(await finish('按钮改名：讲解 1 号', await executor.execute(record('explain', { cartIndex: 1 }), signal())))
 
+  // —— 改价：点“改价”、用真实键盘填价格和库存、保存、回读 ——
+  const product = (index: number): Promise<{ price: number; stock: number; editing: number; saves: number }> =>
+    wc.executeJavaScript(`(() => { const s = window.__mock.state; const p = s.cart.find((c) => c.index === ${index}); return { price: p.price, stock: p.stock, editing: s.editing, saves: s.saves } })()`) as Promise<{ price: number; stock: number; editing: number; saves: number }>
+  const flash = (cartIndex: number, toPrice: number, toStock: number | undefined, kind: 'flashStart' | 'flashEnd' = 'flashStart'): ActionRecord =>
+    record(kind, { feature: 'F1', cartIndex, toPrice, ...(toStock === undefined ? {} : { toStock }) })
+
+  await open('')
+  cases.push(await finish('改价：3 号改成 59.9 元、库存 20', await executor.execute(flash(3, 59.9, 20), signal()), { product: await product(3) }))
+  cases.push(await finish('改价：3 号恢复原价 129 元、库存 106', await executor.execute(flash(3, 129, 106, 'flashEnd'), signal()), { product: await product(3) }))
+  cases.push(await finish('改价：12 号只改价格（要滚动才看得到）', await executor.execute(flash(12, 88, undefined), signal()), { product: await product(12) }))
+  {
+    // 改到一半一键接管：之后不能再有点击和按键
+    const c = new AbortController()
+    const running = executor.execute(flash(2, 150, 5), c.signal)
+    await wait(2600)
+    c.abort()
+    const result = await running
+    const atAbort = await product(2)
+    await wait(2500)
+    cases.push(await finish('改价：改到一半被中止', result, { atAbort, later: await product(2) }))
+  }
+
+  await open('variant=v2')
+  wc.setZoomFactor(1.25)
+  await wait(300)
+  cases.push(await finish('改价：改版 + 页面缩放 1.25，5 号改成 9.9 元、库存 3', await executor.execute(flash(5, 9.9, 3), signal()), { product: await product(5) }))
+  wc.setZoomFactor(1)
+
+  for (const [name, search] of [['保存没反应', 'fault=savenoop'], ['保存后价格没变', 'fault=savestale'], ['输入框填不进去', 'fault=inputlocked'], ['改版 + 输入框填不进去', 'variant=v2&fault=inputlocked'], ['点击没反应', 'fault=noop']] as const) {
+    await open(search)
+    cases.push(await finish(`改价故障：${name}`, await executor.execute(flash(4, 19.9, 8), signal()), { product: await product(4) }))
+  }
+
   await open('fault=login')
   {
     const s = await bridge.getSnapshot()
