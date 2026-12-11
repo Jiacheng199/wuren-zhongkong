@@ -1,0 +1,280 @@
+/** 播中控制台（F5）。布局：顶部状态 + 一键接管（固定）→ 待确认（固定、最醒目）→ 告警 → 可滚动的即将执行和最近操作 → 底部入口 */
+import { useEffect, useState } from 'react'
+import type { ActionRecord, Alert, EngineState, UpcomingItem } from '@shared/types'
+import {
+  ALERT_CODE_LABEL,
+  FEATURE_LABEL,
+  FEATURE_NAME,
+  KIND_LABEL,
+  actionStatusLabel,
+  formatAgo,
+  formatClock,
+  formatLiveElapsed,
+  formatUntil,
+  headline,
+  levelLabel,
+  micLabel,
+  reasonLabel,
+  remainingRatio,
+  remainingSec,
+  resumeClick,
+  sortPending,
+  upcomingWithin
+} from './format'
+import { useNow, type ConsoleActions, type ConsoleSource } from './source'
+
+const RESUME_WINDOW_MS = 3000
+
+export function ConsoleApp({ source, demo }: { source: ConsoleSource; demo: boolean }) {
+  const now = useNow(200)
+  const { state, actions } = source
+  if (!state) return <div className="wzk-loading">正在连接引擎…</div>
+  return (
+    <div className={`wzk ${state.mode === 'paused' ? 'is-paused' : ''}`}>
+      <div className="wzk-fixed">
+        <StatusPanel state={state} now={now} demo={demo} />
+        <TakeoverButton state={state} actions={actions} now={now} />
+        <PendingPanel pending={state.pending} actions={actions} now={now} />
+        <AlertsPanel alerts={state.alerts} now={now} />
+      </div>
+      <div className="wzk-scroll">
+        <UpcomingPanel items={state.upcoming} actions={actions} now={now} />
+        <RecentPanel records={state.recent} now={now} />
+      </div>
+      <footer className="wzk-footer">
+        <button className="btn btn-ghost" onClick={() => actions.openWindow('config')}>
+          开播配置
+        </button>
+        <button className="btn btn-ghost" onClick={() => actions.openWindow('prompter')}>
+          提词屏
+        </button>
+      </footer>
+    </div>
+  )
+}
+
+function StatusPanel({ state, now, demo }: { state: EngineState; now: number; demo: boolean }) {
+  const head = headline(state)
+  const mic = micLabel(state.mic)
+  return (
+    <section className="status">
+      <div className="status-head">
+        <span className={`dot tone-${head.tone}`} />
+        <span className={`status-title tone-${head.tone}`}>{head.text}</span>
+        {demo && <span className="tag tag-demo">演示</span>}
+        <span className="status-meta">
+          {state.liveStartedAt !== undefined ? `已开播 ${formatLiveElapsed(state.liveStartedAt, now)}` : '未开播'}
+          {state.onlineCount !== undefined && ` · 在线 ${state.onlineCount}`}
+        </span>
+      </div>
+      <p className="status-detail">{head.detail}</p>
+      <div className="levels">
+        {(['F1', 'F2', 'F3'] as const).map((f) => {
+          const lv = levelLabel(state.levels[f])
+          return (
+            <div key={f} className={`level tone-border-${lv.tone}`}>
+              <span className="level-name">{FEATURE_LABEL[f]}</span>
+              <span className={`level-value tone-${lv.tone}`}>{lv.text}</span>
+            </div>
+          )
+        })}
+      </div>
+      <div className="status-row">
+        <div className={`mic tone-${mic.tone}`} title="麦克风">
+          <span className="mic-bars" aria-hidden>
+            {[0.15, 0.35, 0.55, 0.75].map((t) => (
+              <i key={t} className={state.mic.ok && state.mic.level >= t ? 'on' : ''} />
+            ))}
+          </span>
+          {mic.text}
+        </div>
+        {state.currentExplain && (
+          <div className="explaining">
+            正在讲解 <b>{state.currentExplain.cartIndex} 号</b>
+            {state.currentExplain.title && ` ${state.currentExplain.title}`}
+          </div>
+        )}
+      </div>
+    </section>
+  )
+}
+
+function TakeoverButton({ state, actions, now }: { state: EngineState; actions: ConsoleActions; now: number }) {
+  const [armedAt, setArmedAt] = useState<number | null>(null)
+  const paused = state.mode === 'paused'
+  // 状态一变（被接管、被恢复）就取消“待二次确认”
+  useEffect(() => setArmedAt(null), [state.mode])
+  const armed = armedAt !== null && now - armedAt <= RESUME_WINDOW_MS
+
+  if (!paused) {
+    return (
+      <button className="takeover" onClick={actions.takeover}>
+        <span className="takeover-main">一键接管</span>
+        <span className="takeover-sub">F12（笔记本可能要按 Fn + F12）· 立刻停下全部自动操作</span>
+      </button>
+    )
+  }
+  const onResume = (): void => {
+    const t = Date.now()
+    if (resumeClick(armedAt, t, RESUME_WINDOW_MS) === 'resume') {
+      setArmedAt(null)
+      actions.resume()
+    } else setArmedAt(t)
+  }
+  return (
+    <button className={`resume ${armed ? 'is-armed' : ''}`} onClick={onResume}>
+      {armed ? (
+        <>
+          <span className="takeover-main">再点一次，确认恢复</span>
+          <span className="takeover-sub">{Math.max(1, Math.ceil((RESUME_WINDOW_MS - (now - armedAt)) / 1000))} 秒内有效 · 恢复后按各功能档位自动工作</span>
+        </>
+      ) : (
+        <>
+          <span className="takeover-main">恢复</span>
+          <span className="takeover-sub">要点两下 · 暂停期间软件不做任何操作</span>
+        </>
+      )}
+    </button>
+  )
+}
+
+function PendingPanel({ pending, actions, now }: { pending: ActionRecord[]; actions: ConsoleActions; now: number }) {
+  const list = sortPending(pending)
+  if (list.length === 0) return <div className="pending-empty">没有等你处理的动作</div>
+  return (
+    <section className="pending">
+      <h2 className="section-title tone-warn">
+        等你处理 <span className="count">{list.length}</span>
+      </h2>
+      <div className="pending-list">
+        {list.map((p) => (
+          <PendingCard key={p.id} record={p} actions={actions} now={now} />
+        ))}
+      </div>
+    </section>
+  )
+}
+
+function PendingCard({ record, actions, now }: { record: ActionRecord; actions: ConsoleActions; now: number }) {
+  const sec = remainingSec(record.deadlineAt, now)
+  const ratio = remainingRatio(record, now)
+  const isCountdown = record.status === 'countdown'
+  return (
+    <div className={`pcard ${isCountdown ? 'pcard-countdown' : 'pcard-confirm'}`}>
+      <div className="pcard-top">
+        <span className="pcard-kind">
+          {FEATURE_NAME[record.feature] === KIND_LABEL[record.kind] ? KIND_LABEL[record.kind] : `${FEATURE_NAME[record.feature]} · ${KIND_LABEL[record.kind]}`}
+        </span>
+        <span className="pcard-sec">
+          {record.deadlineAt === undefined ? '' : sec > 0 ? `${sec}` : '0'}
+          <small>{isCountdown ? ' 秒后执行' : ' 秒后作废'}</small>
+        </span>
+      </div>
+      <div className="pcard-summary">{record.summary}</div>
+      <div className="pcard-reason">{reasonLabel(record.reason)}</div>
+      <div className="bar">
+        <i style={{ width: `${ratio * 100}%` }} />
+      </div>
+      <div className="pcard-actions">
+        {isCountdown ? (
+          <button className="btn btn-cancel btn-wide" onClick={() => actions.cancel(record.id)}>
+            取消
+          </button>
+        ) : (
+          <>
+            <button className="btn btn-confirm" onClick={() => actions.confirm(record.id)}>
+              确认
+            </button>
+            <button className="btn btn-cancel" onClick={() => actions.cancel(record.id)}>
+              取消
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function AlertsPanel({ alerts, now }: { alerts: Alert[]; now: number }) {
+  if (alerts.length === 0) return null
+  return (
+    <section className="alerts">
+      {alerts.map((a) => (
+        <div key={a.id} className="alert">
+          <span className="alert-icon" aria-hidden>
+            !
+          </span>
+          <div className="alert-body">
+            <div className="alert-title">
+              {ALERT_CODE_LABEL[a.code]}
+              {a.feature && <span className="alert-feature">{FEATURE_NAME[a.feature]}</span>}
+              <span className="alert-time">{formatAgo(a.at, now)}</span>
+            </div>
+            <div className="alert-msg">{a.message}</div>
+          </div>
+        </div>
+      ))}
+    </section>
+  )
+}
+
+function UpcomingPanel({ items, actions, now }: { items: UpcomingItem[]; actions: ConsoleActions; now: number }) {
+  const list = upcomingWithin(items, now)
+  return (
+    <section className="panel">
+      <h2 className="section-title">即将执行 <span className="hint">未来 5 分钟的脚本</span></h2>
+      {list.length === 0 ? (
+        <p className="empty">5 分钟内没有脚本动作</p>
+      ) : (
+        <ul className="rows">
+          {list.map((u) => (
+            <li key={u.id} className={`row ${u.skipped ? 'is-skipped' : ''}`}>
+              <span className="row-when">{formatUntil(u.dueAt, now)}</span>
+              <span className="row-text">{u.summary}</span>
+              {u.skipped ? (
+                <span className="tag tone-muted">已跳过</span>
+              ) : (
+                <button className="btn btn-small" onClick={() => actions.skipUpcoming(u.id)}>
+                  跳过
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  )
+}
+
+function RecentPanel({ records, now }: { records: ActionRecord[]; now: number }) {
+  const list = records.slice(0, 20)
+  return (
+    <section className="panel">
+      <h2 className="section-title">最近操作 <span className="hint">最近 20 条</span></h2>
+      {list.length === 0 ? (
+        <p className="empty">还没有操作</p>
+      ) : (
+        <ul className="rows">
+          {list.map((r) => {
+            const st = actionStatusLabel(r.status)
+            return (
+              <li key={`${r.id}-${r.statusAt}`} className="row row-recent">
+                <span className="row-when" title={formatAgo(r.statusAt, now)}>
+                  {formatClock(r.statusAt)}
+                </span>
+                <div className="row-main">
+                  <div className="row-text">{r.summary}</div>
+                  <div className="row-sub">
+                    {reasonLabel(r.reason)}
+                    {r.detail && <span className={`row-detail tone-${st.tone}`}> · {r.detail}</span>}
+                  </div>
+                </div>
+                <span className={`tag tag-fill tone-bg-${st.tone}`}>{st.text}</span>
+              </li>
+            )
+          })}
+        </ul>
+      )}
+    </section>
+  )
+}

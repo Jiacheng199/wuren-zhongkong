@@ -1,0 +1,195 @@
+/**
+ * 控制台用到的纯函数：时间格式化、状态文案、列表筛选。不碰 React、不碰 window，方便单元测试。
+ */
+import type { ActionKind, ActionRecord, ActionStatus, AlertCode, AutomationLevel, EngineState, FeatureId, TakeoverSource, TriggerReason, UpcomingItem } from '@shared/types'
+
+/** 色调：界面上只用这几种颜色表达状态 */
+export type Tone = 'ok' | 'warn' | 'danger' | 'info' | 'muted'
+
+const pad2 = (n: number): string => String(n).padStart(2, '0')
+
+/** 剩余秒数，向上取整，不小于 0。倒数显示“3、2、1”，到 0 才算到期 */
+export function remainingSec(deadlineAt: number | undefined, now: number): number {
+  if (deadlineAt === undefined) return 0
+  return Math.max(0, Math.ceil((deadlineAt - now) / 1000))
+}
+
+/** 时长：65 秒 → “1 分 05 秒”；9 秒 → “9 秒”；3700 秒 → “1 小时 01 分” */
+export function formatDuration(ms: number): string {
+  const total = Math.max(0, Math.round(ms / 1000))
+  if (total < 60) return `${total} 秒`
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const s = total % 60
+  if (h > 0) return `${h} 小时 ${pad2(m)} 分`
+  return `${m} 分 ${pad2(s)} 秒`
+}
+
+/** “即将执行”里的还有多久：到点或已过点都显示“马上” */
+export function formatUntil(dueAt: number, now: number): string {
+  const ms = dueAt - now
+  if (ms < 1000) return '马上'
+  return `${formatDuration(ms)}后`
+}
+
+/** 多久以前：刚刚 / 12 秒前 / 3 分钟前 / 2 小时前 */
+export function formatAgo(at: number, now: number): string {
+  const sec = Math.floor((now - at) / 1000)
+  if (sec < 3) return '刚刚'
+  if (sec < 60) return `${sec} 秒前`
+  const min = Math.floor(sec / 60)
+  if (min < 60) return `${min} 分钟前`
+  return `${Math.floor(min / 60)} 小时前`
+}
+
+/** 钟点：14:03:09（本地时间） */
+export function formatClock(at: number): string {
+  const d = new Date(at)
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`
+}
+
+/** 开播时长：01:23:45 */
+export function formatLiveElapsed(liveStartedAt: number, now: number): string {
+  const total = Math.max(0, Math.floor((now - liveStartedAt) / 1000))
+  return `${pad2(Math.floor(total / 3600))}:${pad2(Math.floor((total % 3600) / 60))}:${pad2(total % 60)}`
+}
+
+export const PAUSED_BY_LABEL: Record<TakeoverSource, string> = {
+  hotkey: '快捷键 F12',
+  button: '控制台按钮',
+  voice: '口令“停一下”',
+  offline: '断网',
+  crashRecovery: '崩溃后重启',
+  startup: '刚启动'
+}
+
+export function pausedByLabel(source: TakeoverSource | undefined): string {
+  return source ? PAUSED_BY_LABEL[source] : '未知原因'
+}
+
+export const FEATURE_LABEL: Record<'F1' | 'F2' | 'F3', string> = {
+  F1: '改价',
+  F2: '讲解',
+  F3: '福袋和券'
+}
+
+export const FEATURE_NAME: Record<FeatureId, string> = {
+  F0: '配置',
+  F1: '改价',
+  F2: '讲解',
+  F3: '福袋和券',
+  F4: '提词屏',
+  F5: '控制台'
+}
+
+export function levelLabel(level: AutomationLevel | 'off'): { text: string; tone: Tone } {
+  switch (level) {
+    case 'hint':
+      return { text: '提示', tone: 'info' }
+    case 'confirm':
+      return { text: '确认', tone: 'ok' }
+    case 'auto':
+      return { text: '自动', tone: 'warn' }
+    case 'off':
+      return { text: '已关闭', tone: 'muted' }
+  }
+}
+
+export const KIND_LABEL: Record<ActionKind, string> = {
+  explain: '讲解',
+  flashStart: '改秒杀价',
+  flashEnd: '恢复原价',
+  grantLuckyBag: '发福袋',
+  grantCoupon: '发券',
+  prompterNotice: '提词提醒'
+}
+
+export function actionStatusLabel(status: ActionStatus): { text: string; tone: Tone } {
+  switch (status) {
+    case 'hinted':
+      return { text: '已提示', tone: 'info' }
+    case 'pendingConfirm':
+      return { text: '等确认', tone: 'warn' }
+    case 'countdown':
+      return { text: '倒数中', tone: 'warn' }
+    case 'executing':
+      return { text: '执行中', tone: 'info' }
+    case 'succeeded':
+      return { text: '成功', tone: 'ok' }
+    case 'failed':
+      return { text: '失败', tone: 'danger' }
+    case 'cancelled':
+      return { text: '已取消', tone: 'muted' }
+    case 'expired':
+      return { text: '过期', tone: 'muted' }
+    case 'blocked':
+      return { text: '被拦下', tone: 'danger' }
+  }
+}
+
+/** 触发原因：哪句话、哪条脚本 */
+export function reasonLabel(reason: TriggerReason): string {
+  switch (reason.type) {
+    case 'voice':
+      return `口令“${reason.text}”`
+    case 'timeline':
+      return `脚本：${reason.ruleName ?? reason.ruleId}`
+    case 'manual':
+      return '运营手动'
+  }
+}
+
+export const ALERT_CODE_LABEL: Record<AlertCode, string> = {
+  loginExpired: '登录失效',
+  elementMissing: '页面元素找不到',
+  pageActionFailed: '页面操作失败',
+  verifyMismatch: '回查对不上',
+  micSilent: '麦克风无信号',
+  offline: '断网',
+  duplicateConsole: '中控台开了多个',
+  other: '其他'
+}
+
+export function micLabel(mic: EngineState['mic']): { text: string; tone: Tone } {
+  if (!mic.ok) return { text: '麦克风无信号', tone: 'danger' }
+  if (mic.speaking) return { text: '主播在说话', tone: 'ok' }
+  return { text: '麦克风正常 · 安静', tone: 'muted' }
+}
+
+/** 顶部大状态：已暂停优先于告警，告警优先于运行中 */
+export function headline(state: Pick<EngineState, 'mode' | 'pausedBy' | 'alerts'>): { text: string; detail: string; tone: Tone } {
+  const alertCount = state.alerts.length
+  const alertTail = alertCount > 0 ? ` · ${alertCount} 条告警` : ''
+  if (state.mode === 'paused') {
+    return { text: '已暂停', detail: `由${pausedByLabel(state.pausedBy)}暂停，软件不会自动做任何操作${alertTail}`, tone: 'warn' }
+  }
+  if (alertCount > 0) return { text: '有告警', detail: `运行中，但有 ${alertCount} 条告警，请先看下面`, tone: 'danger' }
+  return { text: '运行中', detail: '按各功能档位工作', tone: 'ok' }
+}
+
+/** 未来 windowMs 内的脚本动作，按时间排序；已过点超过 30 秒的不再显示 */
+export function upcomingWithin(items: UpcomingItem[], now: number, windowMs = 5 * 60_000): UpcomingItem[] {
+  return items.filter((u) => u.dueAt <= now + windowMs && u.dueAt >= now - 30_000).sort((a, b) => a.dueAt - b.dueAt)
+}
+
+/** 待确认 / 倒数中：快到期的排前面，没有到期时间的排最后 */
+export function sortPending(pending: ActionRecord[]): ActionRecord[] {
+  return [...pending].sort((a, b) => (a.deadlineAt ?? Infinity) - (b.deadlineAt ?? Infinity))
+}
+
+/** 倒数进度 0–1（剩余比例），给进度条用 */
+export function remainingRatio(record: Pick<ActionRecord, 'statusAt' | 'deadlineAt'>, now: number): number {
+  if (record.deadlineAt === undefined) return 0
+  const total = record.deadlineAt - record.statusAt
+  if (total <= 0) return 0
+  return Math.min(1, Math.max(0, (record.deadlineAt - now) / total))
+}
+
+/**
+ * 恢复按钮要点两下：第一下进入“待二次确认”，在 windowMs 内再点一下才真正恢复。
+ * armedAt 是第一下的时间；返回 'arm' 表示这次是第一下，'resume' 表示真正恢复。
+ */
+export function resumeClick(armedAt: number | null, now: number, windowMs = 3000): 'arm' | 'resume' {
+  if (armedAt !== null && now - armedAt <= windowMs && now - armedAt >= 300) return 'resume'
+  return 'arm'
+}
