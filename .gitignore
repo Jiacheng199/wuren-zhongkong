@@ -7,3 +7,4 @@ dist/
 .env.*
 .claude/worktrees/
 docs/早期材料/
+out-e2e/
