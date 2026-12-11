@@ -8,6 +8,9 @@
 
       测试开关（网址参数，可以组合）：
         ?variant=v2          改版：换一套样式名和层级，按钮文字不变
+        ?variant=real        贴近真实百应中控台【没开播】时的结构（按 2026-12-12 只读探查的清单搭的）：
+                             顶部和侧边菜单、11 行商品（行首序号输入框、标题、“ID”、到手价、售出/库存、
+                             下架 / 预热 / 营销活动等按钮），没有讲解按钮、福袋、券、评论、在线人数
         ?fault=noop          点击没反应
         ?fault=slow          点击后 1.5 秒才生效
         ?fault=covered       按钮被一个弹窗遮住（点“我知道了”可以关掉）
@@ -125,6 +128,25 @@
       .spacer_Y1 { height: 1400px; display: flex; align-items: center; justify-content: center; color: #86909c; background: repeating-linear-gradient(45deg, #f2f3f5, #f2f3f5 20px, #e9ebef 20px, #e9ebef 40px); }
       .login_B2 { width: 340px; margin: 120px auto; background: #fff; border-radius: 8px; padding: 28px; text-align: center; }
       .qr_B3 { width: 160px; height: 160px; margin: 16px auto; background: repeating-conic-gradient(#1f2329 0% 25%, #fff 0% 50%) 0 0 / 20px 20px; }
+      /* 贴近真实结构的版本 */
+      .rl-hd ul, .rl-body aside ul { list-style: none; margin: 0; padding: 0; }
+      .rl-hd { display: flex; gap: 16px; padding: 8px 16px; background: #fff; border-bottom: 1px solid #e5e6eb; }
+      .rl-hd ul { display: flex; gap: 16px; }
+      .rl-hd li, .rl-body aside li[role="menuitem"] { cursor: pointer; }
+      .rl-body { display: flex; gap: 12px; padding: 12px; }
+      .rl-body aside { width: 140px; flex: none; background: #fff; padding: 8px 12px; line-height: 28px; }
+      .rl-main { flex: 1; display: flex; gap: 12px; min-width: 0; }
+      .rl-side { width: 240px; flex: none; background: #fff; padding: 12px; }
+      .rl-side textarea { width: 100%; height: 72px; box-sizing: border-box; }
+      .rl-list { flex: 1; min-width: 0; background: #fff; padding: 12px; }
+      .rl-tools, .rl-bottom { display: flex; gap: 8px; align-items: center; padding: 8px 0; }
+      .rl-list [role="button"] { display: flex; gap: 12px; align-items: center; padding: 10px 0; border-top: 1px solid #f2f3f5; }
+      .rl-list [role="button"] > div:nth-child(1) input { width: 36px; text-align: center; }
+      .rl-list [role="button"] > div:nth-child(2) { flex: 1; min-width: 0; display: flex; gap: 12px; justify-content: space-between; }
+      .rl-list [role="button"] > div:nth-child(2) > div, .rl-list [role="button"] > div:nth-child(2) > div > div { display: flex; gap: 12px; align-items: center; }
+      .rl-img { display: inline-block; width: 48px; height: 48px; background: #e5e6eb; border-radius: 4px; }
+      .rl-ops { display: flex; gap: 6px; flex-wrap: wrap; max-width: 260px; }
+      .rl-ops [role="separator"] { width: 100%; height: 0; }
     </style>
   </head>
   <body>
@@ -134,7 +156,7 @@
     <script>
       ;(function () {
         const params = new URLSearchParams(location.search)
-        const variant = params.get('variant') === 'v2' ? 'v2' : 'v1'
+        const variant = params.get('variant') === 'v2' ? 'v2' : params.get('variant') === 'real' ? 'real' : 'v1'
         const faults = new Set((params.get('fault') || '').split(',').map((s) => s.trim()).filter(Boolean))
         const isStatic = params.get('static') === '1'
         const LABEL_EXPLAIN = faults.has('renamed') ? '弹讲解卡' : '讲解'
@@ -251,7 +273,7 @@
         /** 按钮：v1 用 <button>；v2 用 div[role=button]，文字中间带空格（模仿常见组件库对两个汉字的处理） */
         function makeButton(label, disabled, onClick) {
           let el
-          if (variant === 'v1') {
+          if (variant === 'v1' || variant === 'real') {
             el = h(`<button type="button"${disabled ? ' disabled' : ''}>${esc(label)}</button>`)
           } else {
             const shown = label.length === 2 ? label.split('').join(' ') : label
@@ -270,6 +292,10 @@
             return
           }
           if (faults.has('offscreen')) root.appendChild(h(`<div class="spacer_Y1">（占位：把下面的列表挤到屏幕外）</div>`))
+          if (variant === 'real') {
+            mountReal()
+            return
+          }
           if (variant === 'v1') {
             const page = h(`
               <div>
@@ -331,6 +357,77 @@
           // data-k 只是挂载时用来取节点，取完就删掉，不留给规则“走捷径”
           root.querySelectorAll('[data-k]').forEach((el) => { els[el.getAttribute('data-k')] = el; el.removeAttribute('data-k') })
           renderHeader(); renderCart(); renderGrants(); renderComments(true); renderOverlay()
+        }
+
+        /**
+         * 贴近真实结构（没开播）。层级、role、界面文字照着探查清单搭；样式名是随便起的。
+         * 行里的按钮点了只记一次点击，不做任何事（真实页面上它们是下架、预热这些，本软件不碰）。
+         */
+        function mountReal() {
+          const menu = (items) => items.map((t) => `<li role="menuitem"><span>${t}</span></li>`).join('')
+          const page = h(`
+            <div class="rl-app">
+              <header class="rl-hd"><div class="rl-logo"></div><div><ul role="menu">${menu(['首页', '经营', '选品', '直播', '创作', '营销', '体验', '成长', '数据', '财账', '关联平台'])}</ul></div></header>
+              <div class="rl-body">
+                <aside><ul role="menu"><li role="none"><div>直播</div><ul>${menu(['直播预告', '直播计划', '直播中控台', '直播明细', '直播闪购', '直播回放', '直播货盘', '直播设置', '抖客直播间分销'])}</ul></li></ul></aside>
+                <div class="rl-main">
+                  <div class="rl-side">
+                    <div class="rl-msg"><textarea placeholder="输入消息，主播可在主播看板上看到，可输入互动提示"></textarea></div>
+                  </div>
+                  <div class="rl-list">
+                    <div class="rl-tools"><label><span><input type="checkbox" /></span><span>全选</span></label><span><input type="text" placeholder="请输入商品名称或ID" /></span></div>
+                    <div><div><div data-k="realRows"></div></div></div>
+                    <div class="rl-bottom" data-k="realBottom"></div>
+                  </div>
+                </div>
+              </div>
+            </div>`)
+          root.appendChild(page)
+          const count = (label, disabled) => makeButton(label, !!disabled, () => act(() => {}))
+          page.querySelector('.rl-msg').appendChild(count('发送'))
+          page.querySelector('.rl-side').prepend(count('评论设置'), count('打开看板'))
+          page.querySelector('.rl-tools').append(count('筛选'), count('添加商品'))
+          const rows = page.querySelector('[data-k="realRows"]')
+          const bottom = page.querySelector('[data-k="realBottom"]')
+          root.querySelectorAll('[data-k]').forEach((el) => el.removeAttribute('data-k'))
+          for (const label of ['全部取消', '存为直播计划', '存为货盘']) bottom.appendChild(count(label))
+          bottom.append(count('删除', true), count('设置搭配', true), count('设置分组'))
+          // 真实页面上是 11 行；售出数是随便给的
+          state.cart.slice(0, 11).forEach((p, i) => {
+            const row = h(`
+              <div role="button" tabindex="0" draggable="false">
+                <div><span><input type="text" autocomplete="off" value="${p.index}" /></span></div>
+                <div>
+                  <div><div>
+                    <div><div><span class="rl-img"></span></div><span></span><label><span><input type="radio" /><span></span></span></label></div>
+                    <div>
+                      <div><div>${esc(p.title)}</div><span>ID</span></div>
+                      <div><div><div><div>运费险</div></div></div></div>
+                      <div><div><span>未设提词</span><span></span></div><div role="separator"></div><div><div>设置卖点</div><span></span></div></div>
+                    </div>
+                  </div></div>
+                  <div><div>
+                    <div><div>¥${money(p.price)}</div><div><span>到手价</span><div></div></div></div>
+                    <div><div>${i * 3} /${p.stock}</div><div><span><span>售出/库存</span></span><div></div></div></div>
+                    <div><div>¥${money(p.price * i * 3)}</div><div><span>成交金额</span><div></div></div></div>
+                    <div><div><span><span>${10 + i}</span><span>%</span></span></div><div><span>佣金率</span><div></div></div></div>
+                  </div></div>
+                </div>
+                <div><div></div><div class="rl-ops"></div></div>
+              </div>`)
+            const ops = row.querySelector('.rl-ops')
+            const slot = (child, depth) => {
+              let node = child
+              for (let d = 0; d < depth; d++) { const wrap = document.createElement('div'); wrap.appendChild(node); node = wrap }
+              ops.appendChild(node)
+            }
+            const more = count('')
+            more.innerHTML = '<svg width="12" height="12"><circle cx="2" cy="6" r="1"></circle><circle cx="6" cy="6" r="1"></circle><circle cx="10" cy="6" r="1"></circle></svg>'
+            slot(more, 1); slot(count('下架'), 3); slot(count('编辑尺码表'), 3); slot(count('设置商品卡'), 2)
+            ops.appendChild(h('<div role="separator"></div>'))
+            slot(count('预热'), 3); slot(count('营销活动'), 2)
+            rows.appendChild(row)
+          })
         }
 
         function renderHeader() {
@@ -415,7 +512,7 @@
           const box = document.getElementById('mock-switches')
           const link = (label, search) => `<a href="${location.pathname}${search}" class="${location.search === search ? 'cur' : ''}">${label}</a>`
           box.innerHTML = '测试开关：' + [
-            link('正常', ''), link('改版', '?variant=v2'), link('点击没反应', '?fault=noop'), link('点击慢', '?fault=slow'),
+            link('正常', ''), link('改版', '?variant=v2'), link('贴近真实（没开播）', '?variant=real'), link('点击没反应', '?fault=noop'), link('点击慢', '?fault=slow'),
             link('按钮被遮住', '?fault=covered'), link('列表在屏幕外', '?fault=offscreen'), link('登录失效', '?fault=login'),
             link('按钮改名', '?fault=renamed'), link('保存没反应', '?fault=savenoop'), link('保存后价格没变', '?fault=savestale'),
             link('输入框填不进去', '?fault=inputlocked'), link('改版 + 屏幕外', '?variant=v2&fault=offscreen')

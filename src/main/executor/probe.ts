@@ -22,7 +22,21 @@ export interface ExportOptions {
 export interface InventoryFile {
   inventory: PageInventory
   /** 用当前规则读这个页面的结果（只有数量和缺失项，没有内容） */
-  rulesCheck: { page: string; loggedIn: boolean; live: boolean; cartCount: number; grantCount: number; hasOnlineCount: boolean; missing: string[] }
+  rulesCheck: {
+    page: string
+    loggedIn: boolean
+    live: boolean
+    cartCount: number
+    /** 购物车各字段读到了几行（只有数量） */
+    cartFields: { title: number; price: number; stock: number; productId: number }
+    /** 读到的序号是不是正好 1、2、3……连着排下来 */
+    cartIndexesInOrder: boolean
+    explainingCount: number
+    grantCount: number
+    hasOnlineCount: boolean
+    hasLiveElapsed: boolean
+    missing: string[]
+  }
 }
 
 export async function exportPageInventory(
@@ -39,8 +53,17 @@ export async function exportPageInventory(
       loggedIn: snap.loggedIn,
       live: snap.live,
       cartCount: snap.cart.length,
+      cartFields: {
+        title: snap.cart.filter((c) => c.title !== '').length,
+        price: snap.cart.filter((c) => c.price !== undefined).length,
+        stock: snap.cart.filter((c) => c.stock !== undefined).length,
+        productId: snap.cart.filter((c) => c.productId !== undefined).length
+      },
+      cartIndexesInOrder: snap.cart.every((c, i) => c.cartIndex === i + 1),
+      explainingCount: snap.cart.filter((c) => c.explaining).length,
       grantCount: snap.grants.length,
       hasOnlineCount: snap.onlineCount !== undefined,
+      hasLiveElapsed: snap.liveElapsedSec !== undefined,
       missing: snap.missing
     }
   }

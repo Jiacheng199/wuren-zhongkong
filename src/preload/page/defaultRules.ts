@@ -1,8 +1,7 @@
 /**
  * 默认规则。
  * - MOCK_RULES：假中控台（mock/zhongkong/）用，两套样式（原版、改版）都适用。
- * - BAIYING_RULES_DRAFT：真实百应中控台的草稿，【没有在真实页面上验证过】。
- *   等用户在测试号上登录、用页面探查工具导出清单后再改。
+ * - BAIYING_RULES：真实百应中控台。只有“没开播”状态下探查过的部分，其余要等开播状态的探查。
  */
 import type { PageRules } from '@shared/adapter'
 import type { FormRule, ListRule, RuleSet } from './rules'
@@ -90,13 +89,24 @@ export const MOCK_RULES: PageRules = {
 }
 
 /**
- * 真实百应中控台的规则草稿（未验证）。
- * 只按“按钮上应该写着 讲解 / 取消讲解 / 讲解中”这些大概率不变的文字写了购物车；
- * 福袋、券、在线人数、评论、改价入口（cart.buttons.editPrice 和 priceForm）的位置和文字
- * 要等看到真实页面再补，所以这里没有写。没有改价规则时，执行器会直接返回“找不到改价入口”，不会点任何东西。
+ * 真实百应中控台的规则。按 2026-12-12 在【没开播】状态下只读探查的结果写的，只写了看得准的部分：
+ * - 认页面：网址；登录失效：登录页网址或页面上的登录字样。
+ * - 购物车列表：每一行都有“ID”这个标签，按它切行；序号是行首那个输入框里的数字；
+ *   标题是行里最长的一段文字；价格是行里第一个 ¥ 金额（它下面写着“到手价”）；
+ *   库存是“售出/库存”那一格里斜杠后面的数。
+ *
+ * 下面这些没开播时页面上没有，【需要开播状态的探查】，所以故意空着，没有靠猜：
+ * - live（“直播中”标记）、onlineCount（在线人数）、liveElapsed（已开播时长）
+ * - cart.anchor 里的“讲解 / 取消讲解”按钮文字是沿用的猜测，没开播时行里没有这个按钮，没验证过；
+ *   explaining（讲解中标记）同理
+ * - luckyBag（福袋）、coupon（优惠券）、comments（评论）
+ * - cart.buttons.editPrice 和 priceForm（改价入口和改价窗口）
+ * - cart 的 productId：行里只有“ID”两个字，数字不在页面文字里（可能要鼠标移上去才出来），读不到
+ * - cart.emptyText：没见过空列表的样子。所以一行都读不到时会报“找不到购物车”，不会悄悄当成空
+ * 没有对应规则时，读出来就是“没有 / 找不到”，执行器会直接返回失败，不会点任何东西。
  */
-export const BAIYING_RULES_DRAFT: PageRules = {
-  version: 'baiying-draft-0',
+export const BAIYING_RULES: PageRules = {
+  version: 'baiying-1-not-live',
   urlPatterns: {
     liveConsole: ['https://buyin.jinritemai.com/dashboard/live/control'],
     shopAdmin: ['https://fxg.jinritemai.com/'],
@@ -104,6 +114,25 @@ export const BAIYING_RULES_DRAFT: PageRules = {
   },
   rules: {
     login: { kind: 'flag', text: { contains: ['扫码登录', '验证码登录', '登录已失效'] } },
-    cart: { ...cartRule, within: undefined, emptyText: undefined }
+    cart: {
+      kind: 'list',
+      required: true,
+      row: { text: { equals: ['ID'] } },
+      anchor: { text: { equals: ['讲解', '取消讲解'] } },
+      fields: {
+        index: { selector: 'input[type="text"], input:not([type])', attr: 'value', regex: '^\\s*(\\d+)\\s*$' },
+        title: { pick: 'longest' },
+        price: { regex: '[¥￥]\\s*([\\d,]+(?:\\.\\d+)?)' },
+        // “3 /120”下面写着“售出/库存”：斜杠后面那个数是库存
+        stock: { regex: '/\\s*([\\d,.]+\\s*万?)\\s*售出\\s*/\\s*库存' }
+      },
+      requiredFields: ['index'],
+      flags: {
+        explaining: { mode: 'any', anchorText: { equals: ['取消讲解'] }, rowText: { equals: ['讲解中'] } }
+      }
+    }
   } satisfies RuleSet
 }
+
+/** 旧名字，主程序还在用；集成时改成 BAIYING_RULES 后可以删 */
+export const BAIYING_RULES_DRAFT = BAIYING_RULES

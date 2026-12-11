@@ -31,6 +31,30 @@ describe('页面探查', () => {
     expect(row).toContain('汉汉')
   })
 
+  it('商品行完整导出：输入框有类型和值的形状，重复的行单独列出来', () => {
+    const { inventory } = probe('variant=real')
+    expect(inventory.format).toBe(2)
+    const rows = inventory.repeats.find((r) => r.child === 'div[role=button]')
+    expect(rows).toMatchObject({ count: 11 })
+    const text = JSON.stringify(rows!.samples[0])
+    expect(text).not.toContain('…（还有')
+    for (const ui of ['到手价', '下架', '营销活动', '"type":"text"', '"valueShape":"9"', '"type":"radio"']) expect(text).toContain(ui)
+    expect(text).not.toContain('小白鞋')
+  })
+
+  it('密码框不导出值的形状；title 属性只留形状', () => {
+    page = loadMock()
+    const box = page.document.createElement('div')
+    box.innerHTML = '<button>确定</button><input type="password" value="abc123"><input type="text" value="张三 138" title="小白鞋经典款">'
+    page.document.body.appendChild(box)
+    const inventory = probePage(page.document, page.window.location, page.geometry)
+    const text = JSON.stringify(inventory.buttons.find((b) => b.text === '确定')!.rowSamples[0])
+    expect(text).toContain('"type":"password"')
+    expect(text).toContain('"valueShape":"汉汉 999"')
+    expect(text).toContain('"hint":"汉汉汉汉汉汉"')
+    for (const secret of ['abc123', 'aaa999', '张三', '138', '小白鞋']) expect(text).not.toContain(secret)
+  })
+
   it('不导出商品名、用户名、评论、数字、网址参数、输入框的值', () => {
     page = loadMock('variant=v2')
     page.mock.addComment('王小明', '我的手机号 13800001111 加我')

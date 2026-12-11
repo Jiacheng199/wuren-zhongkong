@@ -57,7 +57,13 @@ export interface ListRule {
   /** 没找到时是否写进 PageSnapshot.missing */
   required?: boolean
   within?: RegionQuery
-  /** 每一行里都有的按钮。和 repeat 二选一 */
+  /**
+   * 行标记：每一行里都有、而且什么状态下都在的东西（一段固定的文字，或者一个选择器，至少写一个）。
+   * 写了它，行就按它来切（从标记往上，只包含这一个标记的最大一层），anchor 变成“行里可能有、也可能没有的按钮”：
+   * 没开播时行里没有“讲解”按钮，列表照样读得出来，只是点不了。不能和 repeat 一起用。
+   */
+  row?: { text?: TextMatch; selector?: string }
+  /** 每一行里的那个按钮。没写 row 时行就靠它来切，这时和 repeat 二选一 */
   anchor?: { text: TextMatch; selector?: string }
   /** 没有按钮的列表（评论）：取区域里“同类子元素最多”的那个容器，每个子元素算一行 */
   repeat?: boolean
@@ -188,7 +194,11 @@ export function parseRuleSet(rules: PageRules): { ruleSet: RuleSet; errors: stri
     }
     switch (rule.kind) {
       case 'list':
-        if (!rule.anchor === !rule.repeat) errors.push(`${key}：anchor 和 repeat 必须写且只写一个`)
+        if (rule.row) {
+          if (rule.repeat) errors.push(`${key}：row 和 repeat 不能一起写`)
+          if (!rule.row.text && !rule.row.selector) errors.push(`${key}.row：text 和 selector 至少写一个`)
+          if (rule.row.text) checkText(rule.row.text, `${key}.row.text`, errors)
+        } else if (!rule.anchor === !rule.repeat) errors.push(`${key}：anchor 和 repeat 必须写且只写一个`)
         if (rule.anchor) checkText(rule.anchor.text, `${key}.anchor.text`, errors)
         if (rule.within) checkText(rule.within.heading, `${key}.within.heading`, errors)
         if (rule.emptyText) checkText(rule.emptyText, `${key}.emptyText`, errors)
