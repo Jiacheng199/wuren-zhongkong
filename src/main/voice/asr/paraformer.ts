@@ -1,0 +1,249 @@
+/**
+ * 阿里云百炼 Paraformer 实时语音识别（paraformer-realtime-v2），WebSocket 接口。
+ * 选型理由见 docs/语音识别选型.md。
+ *
+ * 协议（按官方文档“Paraformer 实时语音识别 WebSocket API”）：
+ *   连接（握手头 Authorization: Bearer <API Key>）
+ *   → 发 run-task（JSON）→ 收 task-started
+ *   → 发二进制音频，同时收 result-generated（payload.output.sentence：text、sentence_end、heartbeat）
+ *   → 发 finish-task → 收 task-finished → 关连接
+ *   出错时收 task-failed（header.error_code / error_message），连接随即被关掉、不能复用。
+ *
+ * 断线重连：非主动关闭一律按退避重连（1s、2s、4s…最多 15s），重连期间音频丢弃。
+ * 密钥错误、欠费这类错误不重连，报 fatal 错误。
+ * 音频只发给识别服务，不落盘、不缓存。
+ */
+import { randomUUID } from 'node:crypto'
+import { realTimers, type AsrError, type AsrListeners, type AsrState, type StreamingAsr, type Timers } from './types'
+
+/** ws 库的 WebSocket 刚好满足这个形状；测试里换成假的 */
+export interface MiniSocket {
+  send(data: string | Uint8Array): void
+  close(): void
+  on(event: 'open', fn: () => void): unknown
+  on(event: 'message', fn: (data: unknown, isBinary: boolean) => void): unknown
+  on(event: 'close', fn: (code: number, reason: unknown) => void): unknown
+  on(event: 'error', fn: (err: Error) => void): unknown
+}
+
+export type SocketFactory = (url: string, headers: Record<string, string>) => MiniSocket
+
+/**
+ * 默认地址。官方文档新版写的是按业务空间的地址
+ * wss://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/api-ws/v1/inference，
+ * 老的通用地址是下面这个；两者哪个对当前账号可用，没有密钥没法实测（未核实），所以允许用环境变量覆盖。
+ */
+export const DEFAULT_PARAFORMER_URL = 'wss://dashscope.aliyuncs.com/api-ws/v1/inference'
+
+export interface ParaformerOptions {
+  apiKey: string
+  url?: string
+  model?: string
+  /** 定制热词表 ID（在百炼控制台或热词接口里建好），放“号链接”和数字 */
+  vocabularyId?: string
+  sampleRate?: number
+  /** 断句静音时长，毫秒。默认 800：口令短，断得快一点，触发也快一点 */
+  maxSentenceSilenceMs?: number
+  socketFactory?: SocketFactory
+  timers?: Timers
+  reconnectBaseMs?: number
+  reconnectMaxMs?: number
+}
+
+/** 这些错误码重连也没用，要人处理 */
+const FATAL_CODE = /(InvalidApiKey|Unauthorized|AccessDenied|Arrearage|NoPermission|InvalidParameter|ModelNotFound|401|403)/i
+
+interface ServerMessage {
+  header?: { event?: string; task_id?: string; error_code?: string; error_message?: string }
+  payload?: { output?: { sentence?: { text?: string; sentence_end?: boolean; heartbeat?: boolean } } }
+}
+
+async function defaultSocketFactory(url: string, headers: Record<string, string>): Promise<MiniSocket> {
+  const { default: WebSocket } = await import('ws')
+  return new WebSocket(url, { headers }) as unknown as MiniSocket
+}
+
+export function createParaformerAsr(options: ParaformerOptions): StreamingAsr {
+  const timers = options.timers ?? realTimers
+  const url = options.url ?? DEFAULT_PARAFORMER_URL
+  const baseMs = options.reconnectBaseMs ?? 1000
+  const maxMs = options.reconnectMaxMs ?? 15000
+
+  let listeners: AsrListeners | null = null
+  let socket: MiniSocket | null = null
+  let taskId = ''
+  let started = false // 收到 task-started 才能发音频
+  let stopping = false
+  let attempt = 0
+  let sentenceSeq = 0
+  let reconnectTimer: unknown = null
+  let state: AsrState = 'idle'
+
+  const setState = (s: AsrState): void => {
+    if (state === s) return
+    state = s
+    listeners?.onState(s)
+  }
+  const emitError = (e: AsrError): void => listeners?.onError(e)
+
+  const runTask = (): string =>
+    JSON.stringify({
+      header: { action: 'run-task', task_id: taskId, streaming: 'duplex' },
+      payload: {
+        task_group: 'audio',
+        task: 'asr',
+        function: 'recognition',
+        model: options.model ?? 'paraformer-realtime-v2',
+        parameters: {
+          format: 'pcm',
+          sample_rate: options.sampleRate ?? 16000,
+          language_hints: ['zh'],
+          // 口令里的数字要转成阿拉伯数字，解析更稳（默认就是开的，这里写明）
+          inverse_text_normalization_enabled: true,
+          punctuation_prediction_enabled: true,
+          max_sentence_silence: options.maxSentenceSilenceMs ?? 800,
+          heartbeat: true,
+          ...(options.vocabularyId ? { vocabulary_id: options.vocabularyId } : {})
+        },
+        input: {}
+      }
+    })
+
+  const finishTask = (): string =>
+    JSON.stringify({ header: { action: 'finish-task', task_id: taskId, streaming: 'duplex' }, payload: { input: {} } })
+
+  const scheduleReconnect = (): void => {
+    if (stopping || reconnectTimer) return
+    setState('reconnecting')
+    const delay = Math.min(maxMs, baseMs * 2 ** attempt)
+    attempt++
+    reconnectTimer = timers.setTimeout(() => {
+      reconnectTimer = null
+      void connect()
+    }, delay)
+  }
+
+  const handleMessage = (raw: unknown, isBinary: boolean): void => {
+    if (isBinary) return
+    let msg: ServerMessage
+    try {
+      msg = JSON.parse(typeof raw === 'string' ? raw : String(raw)) as ServerMessage
+    } catch {
+      return
+    }
+    const event = msg.header?.event
+    if (event === 'task-started') {
+      started = true
+      attempt = 0
+      setState('open')
+    } else if (event === 'result-generated') {
+      const sentence = msg.payload?.output?.sentence
+      if (!sentence || sentence.heartbeat) return
+      const text = sentence.text ?? ''
+      const isFinal = sentence.sentence_end === true
+      listeners?.onResult({ sentenceId: `${taskId}-${sentenceSeq}`, text, isFinal, at: timers.now() })
+      if (isFinal) sentenceSeq++
+    } else if (event === 'task-failed') {
+      const code = msg.header?.error_code ?? 'TaskFailed'
+      const fatal = FATAL_CODE.test(code)
+      emitError({ code, message: msg.header?.error_message ?? '识别任务失败', fatal })
+      started = false
+      if (fatal) {
+        stopping = true
+        setState('closed')
+      }
+      socket?.close()
+    } else if (event === 'task-finished') {
+      started = false
+      socket?.close()
+    }
+  }
+
+  const connect = async (): Promise<void> => {
+    if (stopping) return
+    setState(attempt === 0 ? 'connecting' : 'reconnecting')
+    taskId = randomUUID().replace(/-/g, '')
+    sentenceSeq = 0
+    started = false
+    let ws: MiniSocket
+    try {
+      const headers = { Authorization: `Bearer ${options.apiKey}` }
+      ws = options.socketFactory ? options.socketFactory(url, headers) : await defaultSocketFactory(url, headers)
+    } catch (err) {
+      emitError({ code: 'ConnectFailed', message: String(err), fatal: false })
+      scheduleReconnect()
+      return
+    }
+    socket = ws
+    ws.on('open', () => ws.send(runTask()))
+    ws.on('message', (data, isBinary) => handleMessage(data, isBinary))
+    ws.on('error', (err) => {
+      const message = err?.message ?? String(err)
+      const fatal = /\b(401|403)\b/.test(message)
+      emitError({ code: fatal ? 'Unauthorized' : 'SocketError', message, fatal })
+      if (fatal) stopping = true
+    })
+    ws.on('close', () => {
+      if (socket !== ws) return
+      socket = null
+      started = false
+      if (stopping) setState('closed')
+      else scheduleReconnect()
+    })
+  }
+
+  return {
+    name: 'paraformer',
+    needsAudio: true,
+    async start(l) {
+      listeners = l
+      stopping = false
+      attempt = 0
+      await connect()
+    },
+    sendAudio(pcm) {
+      if (!socket || !started) return
+      socket.send(new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength))
+    },
+    async stop() {
+      stopping = true
+      if (reconnectTimer) {
+        timers.clearTimeout(reconnectTimer)
+        reconnectTimer = null
+      }
+      const ws = socket
+      if (ws && started) {
+        ws.send(finishTask())
+        // 等 task-finished 关连接；最多等 2 秒
+        await new Promise<void>((resolve) => {
+          const h = timers.setTimeout(() => {
+            ws.close()
+            resolve()
+          }, 2000)
+          ws.on('close', () => {
+            timers.clearTimeout(h)
+            resolve()
+          })
+        })
+      } else {
+        ws?.close()
+      }
+      socket = null
+      started = false
+      setState('closed')
+      listeners = null
+    }
+  }
+}
+
+/** 从环境变量建：DASHSCOPE_API_KEY（必需）、WZK_ASR_URL、WZK_ASR_VOCABULARY_ID、WZK_ASR_MODEL。没有密钥返回 null */
+export function createParaformerFromEnv(env: Record<string, string | undefined> = process.env): StreamingAsr | null {
+  const apiKey = env['DASHSCOPE_API_KEY']
+  if (!apiKey) return null
+  return createParaformerAsr({
+    apiKey,
+    url: env['WZK_ASR_URL'] || undefined,
+    vocabularyId: env['WZK_ASR_VOCABULARY_ID'] || undefined,
+    model: env['WZK_ASR_MODEL'] || undefined
+  })
+}

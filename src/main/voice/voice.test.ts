@@ -1,0 +1,321 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Engine } from '@shared/engine'
+import { DEFAULT_LIMITS, DEFAULT_VOICE, type ActionRequest, type EngineState, type SessionConfig } from '@shared/types'
+import { createReplayAsr } from './asr/replay'
+import type { AsrListeners, StreamingAsr, Timers } from './asr/types'
+import type { MicSource } from './channels'
+import { baseLabel, micErrorMessage, normalizeDevices, pickDevice } from './devices'
+import { createVoice } from './index'
+import { analyzeFrame, createMicMonitor } from './mic'
+
+const timers: Timers = {
+  now: () => Date.now(),
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>)
+}
+
+function fakeEngine(levelF2: EngineState['levels']['F2'] = 'hint') {
+  const state = { levels: { F1: 'hint', F2: levelF2, F3: 'hint' } } as EngineState
+  return {
+    getState: vi.fn(() => state),
+    submit: vi.fn((r: ActionRequest) => ({ ...r, id: 'x', createdAt: 0, status: 'hinted', statusAt: 0 })),
+    takeover: vi.fn(),
+    reportMic: vi.fn(),
+    raiseAlert: vi.fn(),
+    clearAlert: vi.fn()
+  } as unknown as Engine & Record<'submit' | 'takeover' | 'reportMic' | 'raiseAlert' | 'clearAlert', ReturnType<typeof vi.fn>>
+}
+
+const config: SessionConfig = {
+  products: [
+    { id: 'p3', cartIndex: 3, title: '小白鞋', shortName: '小白鞋', aliases: [] },
+    { id: 'p12', cartIndex: 12, title: '羊毛大衣', aliases: [] }
+  ],
+  voice: DEFAULT_VOICE,
+  timeline: [],
+  levels: { F1: 'hint', F2: 'hint', F3: 'hint' },
+  limits: DEFAULT_LIMITS
+}
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  vi.setSystemTime(0)
+})
+afterEach(() => vi.useRealTimers())
+
+describe('createVoice + 回放', () => {
+  it('示例回放脚本跑出正确的提交和接管', async () => {
+    const engine = fakeEngine('confirm')
+    const script = readFileSync(join(__dirname, 'replay-sample.txt'), 'utf8')
+    const voice = createVoice({ engine, getConfig: () => config, provider: createReplayAsr({ script, timers }), timers })
+    await voice.start()
+    vi.advanceTimersByTime(60_000)
+
+    const submitted = engine.submit.mock.calls.map((c) => c[0] as ActionRequest)
+    expect(submitted).toHaveLength(3)
+    expect(submitted[0]).toEqual({
+      kind: 'explain',
+      feature: 'F2',
+      level: 'confirm',
+      cartIndex: 3,
+      productId: 'p3',
+      summary: '该切到 3 号了（小白鞋）',
+      reason: { type: 'voice', text: '来，讲解3号链接', verb: '讲解', cartIndex: 3 }
+    })
+    expect(submitted[1]).toMatchObject({ cartIndex: 12, productId: 'p12', summary: '该切到 12 号了（羊毛大衣）' })
+    // 配置里没有 7 号：照样提交，productId 为空
+    expect(submitted[2]).toMatchObject({ cartIndex: 7, productId: undefined, summary: '该切到 7 号了' })
+    expect(engine.takeover).toHaveBeenCalledTimes(1)
+    expect(engine.takeover).toHaveBeenCalledWith('voice')
+    // 回放不开麦克风，不报麦克风状态
+    expect(engine.reportMic).not.toHaveBeenCalled()
+    await voice.stop()
+  })
+
+  it('F2 关掉时不提交', async () => {
+    const engine = fakeEngine('off')
+    const events: unknown[] = []
+    const voice = createVoice({
+      engine,
+      getConfig: () => config,
+      provider: createReplayAsr({ script: '1 讲解3号链接', timers }),
+      timers,
+      onEvent: (e) => events.push(e)
+    })
+    await voice.start()
+    vi.advanceTimersByTime(10_000)
+    expect(engine.submit).not.toHaveBeenCalled()
+    expect(events).toContainEqual(expect.objectContaining({ type: 'command', submitted: false, detail: 'F2 已关闭' }))
+  })
+
+  it('stop 之后不再提交', async () => {
+    const engine = fakeEngine()
+    const voice = createVoice({ engine, getConfig: () => config, provider: createReplayAsr({ script: '5 讲解3号链接', timers }), timers })
+    await voice.start()
+    await voice.stop()
+    vi.advanceTimersByTime(10_000)
+    expect(engine.submit).not.toHaveBeenCalled()
+  })
+})
+
+/** 手动控制的识别服务 + 麦克风 */
+function manualProvider() {
+  let l: AsrListeners | null = null
+  const audio: Int16Array[] = []
+  const provider: StreamingAsr = {
+    name: 'manual',
+    needsAudio: true,
+    start: async (listeners) => {
+      l = listeners
+    },
+    sendAudio: (pcm) => audio.push(pcm),
+    stop: async () => {
+      l = null
+    }
+  }
+  return { provider, audio, get l() { return l! } }
+}
+
+function fakeMic() {
+  const frames = new Set<(pcm: Int16Array) => void>()
+  const mic: MicSource & { started: Array<string | undefined>; push(pcm: Int16Array): void } = {
+    started: [],
+    listDevices: async () => [{ deviceId: 'a', label: '内置麦克风' }],
+    start: async (choice) => {
+      mic.started.push(choice?.deviceId)
+    },
+    stop: async () => undefined,
+    onFrame: (f) => {
+      frames.add(f)
+      return () => frames.delete(f)
+    },
+    onError: () => () => undefined,
+    push: (pcm) => frames.forEach((f) => f(pcm))
+  }
+  return mic
+}
+
+const tone = (amp: number, n = 1600): Int16Array => Int16Array.from({ length: n }, (_, i) => Math.round(amp * Math.sin(i / 3)))
+
+describe('createVoice + 麦克风 + 真实识别接口', () => {
+  it('麦克风音频送识别，电平报给引擎，选的设备生效', async () => {
+    const engine = fakeEngine()
+    const p = manualProvider()
+    const mic = fakeMic()
+    const voice = createVoice({ engine, getConfig: () => config, provider: p.provider, mic, device: { deviceId: 'a' }, timers })
+    await voice.start()
+    expect(mic.started).toEqual(['a'])
+    mic.push(tone(8000))
+    expect(p.audio).toHaveLength(1)
+    expect(engine.reportMic).toHaveBeenLastCalledWith(expect.objectContaining({ ok: true, speaking: true }))
+    await voice.setDevice({ deviceId: 'b' })
+    expect(mic.started).toEqual(['a', 'b'])
+    expect(await voice.listDevices()).toHaveLength(1)
+  })
+
+  it('识别结果驱动提交；同一句的中间和最终结果只提交一次', async () => {
+    const engine = fakeEngine()
+    const p = manualProvider()
+    const voice = createVoice({ engine, getConfig: () => config, provider: p.provider, mic: fakeMic(), timers })
+    await voice.start()
+    p.l.onResult({ sentenceId: 's1', text: '讲解3号', isFinal: false, at: 0 })
+    p.l.onResult({ sentenceId: 's1', text: '讲解3号链', isFinal: false, at: 100 })
+    p.l.onResult({ sentenceId: 's1', text: '讲解3号链接。', isFinal: true, at: 400 })
+    expect(engine.submit).toHaveBeenCalledTimes(1)
+  })
+
+  it('识别密钥错误：告警', async () => {
+    const engine = fakeEngine()
+    const p = manualProvider()
+    const voice = createVoice({ engine, getConfig: () => config, provider: p.provider, timers })
+    await voice.start()
+    p.l.onError({ code: 'InvalidApiKey', message: 'key 不对', fatal: true })
+    expect(engine.raiseAlert).toHaveBeenCalledWith(expect.objectContaining({ code: 'other', feature: 'F2' }))
+  })
+
+  it('识别断线 10 秒没连上告警一次，连上后再断重新计时', async () => {
+    const engine = fakeEngine()
+    const p = manualProvider()
+    const voice = createVoice({ engine, getConfig: () => config, provider: p.provider, timers })
+    await voice.start()
+    p.l.onState('reconnecting')
+    vi.advanceTimersByTime(9_999)
+    expect(engine.raiseAlert).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1)
+    expect(engine.raiseAlert).toHaveBeenCalledTimes(1)
+    p.l.onState('reconnecting')
+    vi.advanceTimersByTime(20_000)
+    expect(engine.raiseAlert).toHaveBeenCalledTimes(1)
+    p.l.onState('open')
+    p.l.onState('reconnecting')
+    vi.advanceTimersByTime(3_000)
+    p.l.onState('open')
+    vi.advanceTimersByTime(20_000)
+    expect(engine.raiseAlert).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('analyzeFrame', () => {
+  it('静音是 0，满幅接近 1', () => {
+    expect(analyzeFrame(new Int16Array(1600)).level).toBe(0)
+    expect(analyzeFrame(tone(32767)).level).toBeGreaterThan(0.9)
+    expect(analyzeFrame(new Int16Array(0)).level).toBe(0)
+  })
+})
+
+describe('createMicMonitor', () => {
+  it('持续没信号告警，恢复后清除；只告警一次', () => {
+    const engine = fakeEngine()
+    const m = createMicMonitor({ engine, timers, silentAlertMs: 5000 })
+    m.start()
+    for (let t = 0; t < 4; t++) {
+      vi.advanceTimersByTime(1000)
+      m.frame(new Int16Array(1600)) // 数字静音
+    }
+    expect(engine.raiseAlert).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1000)
+    expect(engine.raiseAlert).toHaveBeenCalledWith(expect.objectContaining({ code: 'micSilent' }))
+    vi.advanceTimersByTime(10_000)
+    expect(engine.raiseAlert).toHaveBeenCalledTimes(1)
+    expect(engine.reportMic).toHaveBeenLastCalledWith({ ok: false, level: 0, speaking: false })
+    m.frame(tone(3000))
+    expect(engine.clearAlert).toHaveBeenCalledWith('micSilent')
+    expect(engine.reportMic).toHaveBeenLastCalledWith(expect.objectContaining({ ok: true }))
+  })
+
+  it('完全收不到帧也告警', () => {
+    const engine = fakeEngine()
+    const m = createMicMonitor({ engine, timers, silentAlertMs: 3000 })
+    m.start()
+    vi.advanceTimersByTime(3000)
+    expect(engine.raiseAlert).toHaveBeenCalledTimes(1)
+  })
+
+  it('主播不说话但有底噪不算没信号', () => {
+    const engine = fakeEngine()
+    const m = createMicMonitor({ engine, timers, silentAlertMs: 3000 })
+    m.start()
+    for (let t = 0; t < 10; t++) {
+      vi.advanceTimersByTime(1000)
+      m.frame(tone(30)) // 约 -63 dBFS 的底噪
+    }
+    expect(engine.raiseAlert).not.toHaveBeenCalled()
+    expect(engine.reportMic).toHaveBeenLastCalledWith(expect.objectContaining({ ok: true, speaking: false }))
+  })
+
+  it('说话状态有拖尾', () => {
+    const engine = fakeEngine()
+    const m = createMicMonitor({ engine, timers, hangoverMs: 400, reportIntervalMs: 0 })
+    m.start()
+    m.frame(tone(8000))
+    expect(engine.reportMic).toHaveBeenLastCalledWith(expect.objectContaining({ speaking: true }))
+    vi.advanceTimersByTime(300)
+    m.frame(tone(30))
+    expect(engine.reportMic).toHaveBeenLastCalledWith(expect.objectContaining({ speaking: true }))
+    vi.advanceTimersByTime(200)
+    m.frame(tone(30))
+    expect(engine.reportMic).toHaveBeenLastCalledWith(expect.objectContaining({ speaking: false }))
+  })
+
+  it('stop 时清掉告警、报麦克风关闭', () => {
+    const engine = fakeEngine()
+    const m = createMicMonitor({ engine, timers, silentAlertMs: 1000 })
+    m.start()
+    vi.advanceTimersByTime(1000)
+    m.stop()
+    expect(engine.clearAlert).toHaveBeenCalledWith('micSilent')
+    expect(engine.reportMic).toHaveBeenLastCalledWith({ ok: false, level: 0, speaking: false })
+  })
+})
+
+describe('麦克风设备（以 Windows 为准）', () => {
+  const winDevices = [
+    { deviceId: 'default', label: '默认 - 麦克风 (USB Audio Device)' },
+    { deviceId: 'communications', label: '通信 - 麦克风 (Realtek(R) Audio)' },
+    { deviceId: 'id-usb', label: '麦克风 (USB Audio Device)' },
+    { deviceId: 'id-realtek', label: '麦克风 (Realtek(R) Audio)' },
+    { deviceId: 'id-vb', label: 'CABLE Output (VB-Audio Virtual Cable)' },
+    { deviceId: 'id-blank', label: '' }
+  ]
+
+  it('去掉 default / communications 虚拟条目，空名字补上', () => {
+    const list = normalizeDevices(winDevices)
+    expect(list.map((d) => d.deviceId)).toEqual(['id-usb', 'id-realtek', 'id-vb', 'id-blank'])
+    expect(list[3]!.label).toBe('麦克风 6')
+  })
+
+  it('去掉“默认 - ”前缀', () => {
+    expect(baseLabel('默认 - 麦克风 (USB Audio Device)')).toBe('麦克风 (USB Audio Device)')
+    expect(baseLabel('Default - Microphone (USB)')).toBe('Microphone (USB)')
+  })
+
+  it('按 deviceId 找到', () => {
+    expect(pickDevice(winDevices, { deviceId: 'id-vb' })).toEqual({ deviceId: 'id-vb', fellBack: false })
+  })
+
+  it('deviceId 变了按设备名找回来', () => {
+    expect(pickDevice(winDevices, { deviceId: 'old-id', label: '麦克风 (USB Audio Device)' })).toEqual({ deviceId: 'id-usb', fellBack: false })
+    expect(pickDevice(winDevices, { label: 'VB-Audio' })).toEqual({ deviceId: 'id-vb', fellBack: false })
+  })
+
+  it('都找不到：用系统默认并标记', () => {
+    expect(pickDevice(winDevices, { deviceId: 'gone', label: '不存在的声卡' })).toEqual({ deviceId: undefined, fellBack: true })
+  })
+
+  it('没选：系统默认，不提醒', () => {
+    expect(pickDevice(winDevices, {})).toEqual({ deviceId: undefined, fellBack: false })
+  })
+
+  it('明确选了 default 就用 default', () => {
+    expect(pickDevice(winDevices, { deviceId: 'default' })).toEqual({ deviceId: 'default', fellBack: false })
+  })
+
+  it('出错提示按 Windows 写', () => {
+    expect(micErrorMessage('NotAllowedError', '', 'win32')).toContain('隐私和安全性')
+    expect(micErrorMessage('NotReadableError', 'Could not start audio source', 'win32')).toContain('独占')
+    expect(micErrorMessage('NotFoundError', '', 'win32')).toContain('找不到')
+    expect(micErrorMessage('Weird', 'x', 'win32')).toBe('打开麦克风失败：Weird x')
+  })
+})

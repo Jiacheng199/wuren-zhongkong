@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' blob:; worker-src 'self' blob:" />
+    <title>麦克风采集</title>
+  </head>
+  <body>
+    <!-- 隐藏窗口，不显示任何内容：只采集麦克风送给主进程做实时识别 -->
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

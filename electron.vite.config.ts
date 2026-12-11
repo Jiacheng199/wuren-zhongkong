@@ -16,7 +16,8 @@ export default defineConfig({
         input: {
           // console：给我们自己的三个界面用；page：注入百应中控台 / 抖店后台页面
           console: resolve(__dirname, 'src/preload/console.ts'),
-          page: resolve(__dirname, 'src/preload/page.ts')
+          page: resolve(__dirname, 'src/preload/page.ts'),
+          voice: resolve(__dirname, 'src/preload/voice.ts')
         }
       }
     }
@@ -30,7 +31,8 @@ export default defineConfig({
         input: {
           console: resolve(__dirname, 'src/renderer/console/index.html'),
           config: resolve(__dirname, 'src/renderer/config/index.html'),
-          prompter: resolve(__dirname, 'src/renderer/prompter/index.html')
+          prompter: resolve(__dirname, 'src/renderer/prompter/index.html'),
+          voice: resolve(__dirname, 'src/renderer/voice/index.html')
         }
       }
     }
