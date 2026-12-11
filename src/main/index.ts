@@ -12,11 +12,13 @@ import { BAIYING_RULES_DRAFT, MOCK_RULES, connectPageToEngine, createPageBridge,
 import { bootStability, installStability } from './stability'
 import { createLogStore } from './store'
 import { createTimeline } from './timeline'
+import { startUpdater } from './updater'
 import { startVoiceForApp } from './voice/app'
 import { allUiWebContents, createMainWindow, openWindow, type MainWindow } from './windows'
 
 const TAKEOVER_HOTKEY = 'F12'
-const useMock = process.env['WZK_MOCK'] === '1'
+// 只该开发时生效的开关，在安装版里一律不认
+const useMock = !app.isPackaged && process.env['WZK_MOCK'] === '1'
 /**
  * 真实页面上默认只读、不点：页面规则还是草稿，真实页面上的点击只能由用户本人在测试号上试。
  * 用户要在测试号上试点击时，启动前设 WZK_ALLOW_REAL_CLICKS=1。假页面不受限制。
@@ -30,6 +32,9 @@ const allowRealClicks = process.env['WZK_ALLOW_REAL_CLICKS'] === '1'
 const overrideUserData = process.env['WZK_USER_DATA']
 if (overrideUserData) app.setPath('userData', overrideUserData)
 
+// 正式版不开远程调试端口（别的程序能连进来操作已登录的店铺）
+if (app.isPackaged && app.commandLine.hasSwitch('remote-debugging-port')) app.exit(1)
+
 let main: MainWindow | undefined
 
 // 稳定性：单实例（安装版）和“上次是不是异常退出”的判断，要在建日志和引擎之前
@@ -40,7 +45,7 @@ else start()
 function start(): void {
   const logStore = createLogStore({ dir: join(app.getPath('userData'), 'logs') })
   // 上线版只有“提示”和“确认”两档：allowAuto 保持默认的 false
-  const engine = createEngine({ logStore })
+  const engine = createEngine({ logStore, initialPausedBy: boot.crashed ? 'crashRecovery' : 'startup' })
   const config = createConfigStore()
   // 直播脚本：到点把动作交给引擎，并告诉引擎未来 5 分钟要做什么
   const timeline = createTimeline({ engine, getConfig: () => config.get() })
@@ -100,6 +105,8 @@ function start(): void {
       installPage(main)
       timeline.start()
       voice = startVoiceForApp({ engine, getConfig: () => config.get() })
+      // 在线升级：只在安装版里、配了升级地址才启动；直播中绝不提示、不重启
+      startUpdater({ isLive: () => engine.getState().liveStartedAt !== undefined, parent: () => main?.window })
 
       // 一键接管：全局快捷键，软件不在前台也生效
       if (!globalShortcut.register(TAKEOVER_HOTKEY, () => engine.takeover('hotkey'))) {

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
-vi.mock('electron', () => ({ BaseWindow: class {}, BrowserWindow: class {}, WebContentsView: class {}, shell: {} }))
+vi.mock('electron', () => ({ app: { isPackaged: false }, BaseWindow: class {}, BrowserWindow: class {}, WebContentsView: class {}, shell: {} }))
 
 describe('内置浏览器的网址白名单', () => {
   it('只放行百应、抖店、抖音登录和抖音电商官网的 https 网址', async () => {

@@ -5,7 +5,7 @@
  * - 提词屏、配置页：各自一个独立窗口
  */
 import { join } from 'node:path'
-import { BaseWindow, BrowserWindow, WebContentsView, shell } from 'electron'
+import { app, BaseWindow, BrowserWindow, WebContentsView, shell } from 'electron'
 import type { WindowName } from '@shared/ipc'
 
 const CONSOLE_WIDTH = 420
@@ -16,8 +16,11 @@ const DEFAULT_PAGE_URL = 'https://buyin.jinritemai.com/dashboard/live/control'
  */
 const ALLOWED_HOST_SUFFIXES = ['jinritemai.com', 'douyin.com', 'douyinec.com']
 
-const isDev = !!process.env['ELECTRON_RENDERER_URL']
-const useMock = process.env['WZK_MOCK'] === '1'
+// 只该开发时生效的开关（界面开发服务器、假页面、换网址），在安装版里一律不认
+const packaged = app?.isPackaged ?? false
+const devRendererUrl = packaged ? undefined : process.env['ELECTRON_RENDERER_URL']
+const isDev = !!devRendererUrl
+const useMock = !packaged && process.env['WZK_MOCK'] === '1'
 
 export function isAllowedUrl(raw: string): boolean {
   try {
@@ -31,7 +34,7 @@ export function isAllowedUrl(raw: string): boolean {
 }
 
 function loadRenderer(target: { loadURL(url: string): Promise<void>; loadFile(path: string): Promise<void> }, name: 'console' | WindowName): void {
-  const devUrl = process.env['ELECTRON_RENDERER_URL']
+  const devUrl = devRendererUrl
   // 主进程里漏掉的 Promise 错误会触发接管（稳定性模块），所以加载失败在这里接住
   const failed = (error: unknown): void => console.warn(`[ui] ${name} 加载失败:`, error)
   if (devUrl) void target.loadURL(`${devUrl}/${name}/index.html`).catch(failed)
@@ -96,7 +99,9 @@ export function createMainWindow(shopId = 'default'): MainWindow {
     })
   }
 
-  const pageUrl = process.env['WZK_PAGE_URL'] ?? DEFAULT_PAGE_URL
+  // 换网址只在开发版里认，而且必须在白名单里
+  const customUrl = packaged ? undefined : process.env['WZK_PAGE_URL']
+  const pageUrl = customUrl && isAllowedUrl(customUrl) ? customUrl : DEFAULT_PAGE_URL
   // 加载被中途跳转打断时 loadURL 会报错（没登录时百应会跳到登录页），属于正常情况
   const pageFailed = (error: unknown): void => console.warn('[page] 加载被打断或失败:', error instanceof Error ? error.message : error)
   if (useMock) void wc.loadFile(join(__dirname, '../../mock/zhongkong/index.html')).catch(pageFailed)
