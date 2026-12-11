@@ -1,0 +1,38 @@
+import { resolve } from 'node:path'
+import { defineConfig } from 'electron-vite'
+import react from '@vitejs/plugin-react'
+
+const alias = { '@shared': resolve(__dirname, 'src/shared') }
+
+export default defineConfig({
+  main: {
+    resolve: { alias },
+    build: { rollupOptions: { input: { index: resolve(__dirname, 'src/main/index.ts') } } }
+  },
+  preload: {
+    resolve: { alias },
+    build: {
+      rollupOptions: {
+        input: {
+          // console：给我们自己的三个界面用；page：注入百应中控台 / 抖店后台页面
+          console: resolve(__dirname, 'src/preload/console.ts'),
+          page: resolve(__dirname, 'src/preload/page.ts')
+        }
+      }
+    }
+  },
+  renderer: {
+    root: resolve(__dirname, 'src/renderer'),
+    resolve: { alias },
+    plugins: [react()],
+    build: {
+      rollupOptions: {
+        input: {
+          console: resolve(__dirname, 'src/renderer/console/index.html'),
+          config: resolve(__dirname, 'src/renderer/config/index.html'),
+          prompter: resolve(__dirname, 'src/renderer/prompter/index.html')
+        }
+      }
+    }
+  }
+})

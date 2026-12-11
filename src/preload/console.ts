@@ -1,0 +1,28 @@
+/** 给控制台、配置页、提词屏用的桥：window.wzk */
+import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
+import { IPC, type WzkApi } from '@shared/ipc'
+import type { EngineState, SessionConfig } from '@shared/types'
+
+function on<T>(channel: string, listener: (payload: T) => void): () => void {
+  const handler = (_e: IpcRendererEvent, payload: T): void => listener(payload)
+  ipcRenderer.on(channel, handler)
+  return () => ipcRenderer.removeListener(channel, handler)
+}
+
+const api: WzkApi = {
+  getState: () => ipcRenderer.invoke(IPC.getState),
+  onState: (listener) => on<EngineState>(IPC.stateChanged, listener),
+  takeover: () => ipcRenderer.invoke(IPC.takeover),
+  resume: () => ipcRenderer.invoke(IPC.resume),
+  confirm: (id) => ipcRenderer.invoke(IPC.confirm, id),
+  cancel: (id) => ipcRenderer.invoke(IPC.cancel, id),
+  skipUpcoming: (id) => ipcRenderer.invoke(IPC.skipUpcoming, id),
+  getConfig: () => ipcRenderer.invoke(IPC.getConfig),
+  setConfig: (config) => ipcRenderer.invoke(IPC.setConfig, config),
+  onConfig: (listener) => on<SessionConfig>(IPC.configChanged, listener),
+  importProducts: () => ipcRenderer.invoke(IPC.importProducts),
+  recentLogs: (limit) => ipcRenderer.invoke(IPC.recentLogs, limit),
+  openWindow: (name) => ipcRenderer.invoke(IPC.openWindow, name)
+}
+
+contextBridge.exposeInMainWorld('wzk', api)

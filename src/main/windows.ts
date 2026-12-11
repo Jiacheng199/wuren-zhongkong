@@ -1,0 +1,128 @@
+/**
+ * 窗口布局：
+ * - 主窗口左侧：内置浏览器（百应中控台 / 抖店后台），运营可以直接在里面手动操作
+ * - 主窗口右侧：播中控制台（F5）
+ * - 提词屏、配置页：各自一个独立窗口
+ */
+import { join } from 'node:path'
+import { BaseWindow, BrowserWindow, WebContentsView, shell } from 'electron'
+import type { WindowName } from '@shared/ipc'
+
+const CONSOLE_WIDTH = 420
+const DEFAULT_PAGE_URL = 'https://buyin.jinritemai.com/dashboard/live/control'
+/**
+ * 内置浏览器只允许打开巨量百应、抖店和抖音登录的网址，其他链接交给系统默认浏览器。
+ * douyinec.com 是抖音电商官网：没登录时百应会跳到这里，登录入口也在这里。
+ */
+const ALLOWED_HOST_SUFFIXES = ['jinritemai.com', 'douyin.com', 'douyinec.com']
+
+const isDev = !!process.env['ELECTRON_RENDERER_URL']
+const useMock = process.env['WZK_MOCK'] === '1'
+
+export function isAllowedUrl(raw: string): boolean {
+  try {
+    const url = new URL(raw)
+    if (url.protocol === 'file:') return useMock
+    if (url.protocol !== 'https:') return false
+    return ALLOWED_HOST_SUFFIXES.some((s) => url.hostname === s || url.hostname.endsWith(`.${s}`))
+  } catch {
+    return false
+  }
+}
+
+function loadRenderer(target: { loadURL(url: string): Promise<void>; loadFile(path: string): Promise<void> }, name: 'console' | WindowName): void {
+  const devUrl = process.env['ELECTRON_RENDERER_URL']
+  if (devUrl) void target.loadURL(`${devUrl}/${name}/index.html`)
+  else void target.loadFile(join(__dirname, `../renderer/${name}/index.html`))
+}
+
+const uiPrefs = { preload: join(__dirname, '../preload/console.js'), contextIsolation: true, sandbox: true }
+
+export interface MainWindow {
+  window: BaseWindow
+  /** 内置浏览器：百应中控台 / 抖店后台 */
+  page: WebContentsView
+  /** 播中控制台 */
+  console: WebContentsView
+}
+
+export function createMainWindow(shopId = 'default'): MainWindow {
+  const window = new BaseWindow({ width: 1560, height: 940, minWidth: 1100, minHeight: 640, title: '无人中控台' })
+
+  const page = new WebContentsView({
+    webPreferences: {
+      // 每个店铺一个独立会话，登录状态互不串用；只保留浏览器自己的登录状态，不接触账号密码
+      partition: `persist:shop-${shopId}`,
+      preload: join(__dirname, '../preload/page.js'),
+      contextIsolation: true,
+      sandbox: true
+    }
+  })
+  const consoleView = new WebContentsView({ webPreferences: uiPrefs })
+  window.contentView.addChildView(page)
+  window.contentView.addChildView(consoleView)
+
+  const layout = (): void => {
+    const { width, height } = window.getContentBounds()
+    const pageWidth = Math.max(width - CONSOLE_WIDTH, 0)
+    page.setBounds({ x: 0, y: 0, width: pageWidth, height })
+    consoleView.setBounds({ x: pageWidth, y: 0, width: width - pageWidth, height })
+  }
+  layout()
+  window.on('resize', layout)
+
+  const wc = page.webContents
+  const guard = (event: Electron.Event, url: string): void => {
+    if (isAllowedUrl(url)) return
+    event.preventDefault()
+    console.log('[page] 拦下并交给系统浏览器:', url)
+    void shell.openExternal(url)
+  }
+  wc.on('will-navigate', guard)
+  wc.on('will-redirect', guard)
+  wc.setWindowOpenHandler(({ url }) => {
+    // 中控台里“新标签页打开”的链接：允许的就在本页打开，其余交给系统浏览器
+    if (isAllowedUrl(url)) void wc.loadURL(url)
+    else void shell.openExternal(url)
+    return { action: 'deny' }
+  })
+  if (isDev) {
+    wc.on('did-navigate', (_e, url) => console.log('[page] 打开:', url))
+    wc.on('did-finish-load', () => console.log('[page] 加载完成:', wc.getTitle(), '|', wc.getURL()))
+    wc.on('did-fail-load', (_e, code, desc, url, isMainFrame) => {
+      if (isMainFrame) console.log('[page] 加载失败:', code, desc, url)
+    })
+  }
+
+  const pageUrl = process.env['WZK_PAGE_URL'] ?? DEFAULT_PAGE_URL
+  if (useMock) void wc.loadFile(join(__dirname, '../../mock/zhongkong/index.html'))
+  else void wc.loadURL(pageUrl)
+
+  loadRenderer(consoleView.webContents, 'console')
+  return { window, page, console: consoleView }
+}
+
+const extraWindows = new Map<WindowName, BrowserWindow>()
+
+export function openWindow(name: WindowName): BrowserWindow {
+  const existing = extraWindows.get(name)
+  if (existing && !existing.isDestroyed()) {
+    existing.focus()
+    return existing
+  }
+  const win = new BrowserWindow({
+    width: name === 'prompter' ? 720 : 1100,
+    height: name === 'prompter' ? 900 : 800,
+    title: name === 'prompter' ? '提词屏' : '开播配置',
+    webPreferences: uiPrefs
+  })
+  loadRenderer(win, name)
+  extraWindows.set(name, win)
+  win.on('closed', () => extraWindows.delete(name))
+  return win
+}
+
+export function allUiWebContents(main: MainWindow): Electron.WebContents[] {
+  const extras = [...extraWindows.values()].filter((w) => !w.isDestroyed()).map((w) => w.webContents)
+  return [main.console.webContents, ...extras]
+}

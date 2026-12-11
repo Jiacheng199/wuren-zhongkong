@@ -1,0 +1,225 @@
+/**
+ * 全项目共用的数据类型。这是各模块之间的约定，改动要经过集成会话（见 CLAUDE.md）。
+ * 需求文档：https://claude.ai/artifact/QJChKnun1qvKPH76kHpncs
+ */
+
+export type FeatureId = 'F0' | 'F1' | 'F2' | 'F3' | 'F4' | 'F5'
+
+/**
+ * 自动化档位。
+ * hint    提示档：软件只提示，由人在中控台里点。
+ * confirm 确认档：软件准备好操作，由人一键确认后执行。
+ * auto    自动档：倒数 3 秒后自动执行，可取消。上线版（12-21）不开。
+ */
+export type AutomationLevel = 'hint' | 'confirm' | 'auto'
+
+/** 本场直播的一个商品。cartIndex 是中控台购物车里的序号（主播说的“3 号链接”）。 */
+export interface Product {
+  id: string
+  cartIndex: number
+  title: string
+  shortName?: string
+  aliases: string[]
+  skuId?: string
+  /** 单位：元 */
+  price?: number
+  stock?: number
+  /** 价格上下限，F1 改价时目标价必须落在里面，否则拒绝执行 */
+  priceMin?: number
+  priceMax?: number
+  flashPrice?: number
+  flashStock?: number
+}
+
+/** 软件会做的动作种类 */
+export type ActionKind =
+  | 'explain' // F2 在中控台点某个商品的“讲解”
+  | 'flashStart' // F1 改成秒杀价
+  | 'flashEnd' // F1 恢复原价
+  | 'grantLuckyBag' // F3 发放已建好的福袋
+  | 'grantCoupon' // F3 发放已建好的优惠券
+  | 'prompterNotice' // 只在提词屏提醒主播，不碰页面
+
+/** 触发原因：每次操作都要能追溯到“哪句话、哪条脚本” */
+export type TriggerReason =
+  | { type: 'voice'; text: string; verb: string; cartIndex?: number }
+  | { type: 'timeline'; ruleId: string; ruleName?: string }
+  | { type: 'manual'; by: 'operator' }
+
+export interface ActionRequest {
+  kind: ActionKind
+  feature: FeatureId
+  level: AutomationLevel
+  reason: TriggerReason
+  /** explain / flashStart / flashEnd 用 */
+  productId?: string
+  cartIndex?: number
+  /** grantLuckyBag / grantCoupon 用：福袋或券在中控台里显示的名称 */
+  targetName?: string
+  /** flashStart / flashEnd 用，单位：元 */
+  toPrice?: number
+  fromPrice?: number
+  toStock?: number
+  /** 给人看的一句话，例如“3 号小白鞋 即将改价 199 → 99” */
+  summary: string
+}
+
+export type ActionStatus =
+  | 'hinted' // 提示档：已提示，等人自己去点
+  | 'pendingConfirm' // 确认档：等运营确认
+  | 'countdown' // 自动档：倒数中，可取消
+  | 'executing'
+  | 'succeeded' // 执行并回读确认成功
+  | 'failed' // 执行失败或回读对不上
+  | 'cancelled' // 运营取消、或一键接管时被取消
+  | 'expired' // 确认请求 10 秒没人处理
+  | 'blocked' // 被护栏拦下：超出价格上下限、重复触发、限频、人工优先等
+
+export interface ActionRecord extends ActionRequest {
+  id: string
+  createdAt: number
+  status: ActionStatus
+  statusAt: number
+  /** countdown / pendingConfirm 的到期时间 */
+  deadlineAt?: number
+  /** blocked / failed 的原因，给人看 */
+  detail?: string
+}
+
+export type AlertCode =
+  | 'loginExpired'
+  | 'elementMissing'
+  | 'pageActionFailed'
+  | 'verifyMismatch'
+  | 'micSilent'
+  | 'offline'
+  | 'duplicateConsole'
+  | 'other'
+
+export interface Alert {
+  id: string
+  code: AlertCode
+  message: string
+  feature?: FeatureId
+  at: number
+}
+
+export type EngineMode = 'running' | 'paused'
+export type TakeoverSource = 'hotkey' | 'button' | 'voice' | 'offline' | 'crashRecovery' | 'startup'
+
+/** 未来 5 分钟内的脚本动作 */
+export interface UpcomingItem {
+  id: string
+  ruleId: string
+  dueAt: number
+  summary: string
+  skipped: boolean
+}
+
+/** 引擎对外的全部状态。控制台和提词屏都只读这一份。 */
+export interface EngineState {
+  mode: EngineMode
+  pausedBy?: TakeoverSource
+  pausedAt?: number
+  /** 开播时间；没开播为 undefined */
+  liveStartedAt?: number
+  /** 各功能当前档位；被自检关掉的功能为 'off' */
+  levels: Record<'F1' | 'F2' | 'F3', AutomationLevel | 'off'>
+  currentExplain?: { cartIndex: number; productId?: string; title?: string }
+  onlineCount?: number
+  upcoming: UpcomingItem[]
+  /** 等确认、倒数中的动作 */
+  pending: ActionRecord[]
+  /** 最近 20 条 */
+  recent: ActionRecord[]
+  alerts: Alert[]
+  mic: { ok: boolean; level: number; speaking: boolean }
+}
+
+/** 操作日志：时间、触发原因、动作、结果。保存 90 天。 */
+export interface LogEntry {
+  id: string
+  at: number
+  feature: FeatureId
+  kind: ActionKind | 'takeover' | 'resume' | 'alert' | 'selfCheck'
+  reason?: TriggerReason
+  summary: string
+  status?: ActionStatus
+  detail?: string
+}
+
+/** 直播脚本（时间轴）的一条规则 = 触发条件 + 动作 */
+export type TimelineTrigger =
+  | { type: 'atMinute'; minute: number }
+  | { type: 'everyMinutes'; minutes: number; startMinute?: number }
+  | { type: 'onlineAbove'; count: number }
+  | { type: 'onProduct'; productId: string }
+
+export interface TimelineRule {
+  id: string
+  name: string
+  enabled: boolean
+  trigger: TimelineTrigger
+  action: Pick<ActionRequest, 'kind' | 'productId' | 'targetName' | 'toPrice' | 'toStock'> & {
+    /** flashStart 的持续分钟数 */
+    durationMinutes?: number
+    /** prompterNotice 的文字 */
+    notice?: string
+  }
+}
+
+/** 号码口令模板：动作词 + N 号链接。第一版只认这个，不按商品名识别。 */
+export interface VoiceCommandTemplate {
+  /** 讲解、弹一下、切一下、上、置顶、一起看、带大家看一下…… */
+  explainVerbs: string[]
+  /** “停一下”：效果等同一键接管 */
+  stopWords: string[]
+}
+
+export interface VoiceCommand {
+  type: 'explain' | 'stop'
+  text: string
+  verb: string
+  cartIndex?: number
+  /** 0–1 */
+  confidence: number
+}
+
+/** 一场直播的全部配置（F0） */
+export interface SessionConfig {
+  products: Product[]
+  voice: VoiceCommandTemplate
+  timeline: TimelineRule[]
+  levels: EngineState['levels']
+  limits: {
+    /** 两次页面点击的最小间隔，毫秒，不得低于 1000 */
+    minClickIntervalMs: number
+    /** 同一商品重复触发讲解的最小间隔，秒 */
+    explainDedupeSec: number
+    /** 同一福袋或券两次发放的最小间隔，分钟 */
+    grantMinIntervalMin: number
+    /** 单场发放次数上限 */
+    grantMaxPerSession: number
+    /** 运营手动点过后，同类动作多少秒内不自动执行 */
+    manualPrioritySec: number
+    /** 确认请求多少秒没人处理就作废 */
+    confirmExpireSec: number
+    /** 改价幅度超过这个比例必须人工确认 */
+    priceChangeConfirmRatio: number
+  }
+}
+
+export const DEFAULT_LIMITS: SessionConfig['limits'] = {
+  minClickIntervalMs: 1000,
+  explainDedupeSec: 60,
+  grantMinIntervalMin: 5,
+  grantMaxPerSession: 10,
+  manualPrioritySec: 10,
+  confirmExpireSec: 10,
+  priceChangeConfirmRatio: 0.5
+}
+
+export const DEFAULT_VOICE: VoiceCommandTemplate = {
+  explainVerbs: ['讲解', '弹一下', '切一下', '上', '置顶', '一起看', '带大家看一下', '来看'],
+  stopWords: ['停一下']
+}

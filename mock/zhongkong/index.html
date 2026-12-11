@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>模拟中控台（开发用，不是真的百应页面）</title>
+    <style>
+      body { font-family: -apple-system, 'PingFang SC', sans-serif; margin: 24px; }
+      li { margin: 8px 0; }
+      .on { color: #d93025; font-weight: 600; }
+    </style>
+  </head>
+  <body>
+    <h1>模拟中控台</h1>
+    <p>开发和自动化测试用的假页面。D 路会把它做成和真实中控台结构相近的版本。</p>
+    <ul id="cart"></ul>
+    <script>
+      const items = ['小白鞋', '连衣裙', '防晒衣', '帆布包', '遮阳帽']
+      let explaining = 0
+      const cart = document.getElementById('cart')
+      function render() {
+        cart.innerHTML = ''
+        items.forEach((title, i) => {
+          const li = document.createElement('li')
+          const on = explaining === i + 1
+          li.innerHTML = `<span>${i + 1} 号 ${title}</span> <button>${on ? '取消讲解' : '讲解'}</button> ${on ? '<span class="on">讲解中</span>' : ''}`
+          li.querySelector('button').onclick = () => { explaining = on ? 0 : i + 1; render() }
+          cart.appendChild(li)
+        })
+      }
+      render()
+    </script>
+  </body>
+</html>

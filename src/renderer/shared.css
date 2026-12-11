@@ -1,0 +1,4 @@
+:root { color-scheme: dark; font-family: -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif; }
+* { box-sizing: border-box; }
+body { margin: 0; background: #14161a; color: #e8eaed; font-size: 14px; }
+button { font: inherit; cursor: pointer; }

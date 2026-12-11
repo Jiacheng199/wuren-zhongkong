@@ -1,0 +1,53 @@
+/**
+ * 引擎（调度与规则）对主进程内其他模块的接口。
+ * 实现在 src/main/engine（A 路）。语音、时间轴只调 submit；页面执行由 ActionExecutor 提供（D 路）。
+ */
+import type { ActionKind, ActionRecord, ActionRequest, Alert, EngineState, LogEntry, SessionConfig, TakeoverSource } from './types'
+
+export interface ExecResult {
+  ok: boolean
+  /** 执行后有没有回读页面并确认结果 */
+  verified: boolean
+  detail?: string
+}
+
+/** 真正去页面上操作的一方。引擎保证：暂停时不调用、调用间隔 ≥ minClickIntervalMs。 */
+export interface ActionExecutor {
+  /** signal 被中止时（一键接管）必须立刻停手，不再发任何点击 */
+  execute(record: ActionRecord, signal: AbortSignal): Promise<ExecResult>
+}
+
+export interface Engine {
+  getState(): EngineState
+  /** 状态一变就回调；返回取消订阅的函数 */
+  subscribe(listener: (state: EngineState) => void): () => void
+
+  /** 提交一个动作请求。引擎按档位走：提示 / 等确认 / 倒数，并做全部护栏检查。 */
+  submit(request: ActionRequest): ActionRecord
+  confirm(id: string): void
+  cancel(id: string): void
+  skipUpcoming(id: string): void
+
+  /** 一键接管：1 秒内停下全部自动操作，正在倒数、等确认、执行中的全部取消 */
+  takeover(source: TakeoverSource): void
+  /** 只能由运营在控制台点“恢复”，不能自动恢复 */
+  resume(): void
+
+  /** 页面适配层发现运营手动点了同类按钮：同类动作在 manualPrioritySec 内不自动执行 */
+  noteManualAction(kind: ActionKind): void
+  /** 页面适配层上报的页面状态变化 */
+  reportPage(patch: Partial<Pick<EngineState, 'currentExplain' | 'onlineCount' | 'liveStartedAt'>>): void
+  reportMic(mic: EngineState['mic']): void
+  raiseAlert(alert: Omit<Alert, 'id' | 'at'>): void
+  clearAlert(code: Alert['code']): void
+
+  setConfig(config: SessionConfig): void
+  setExecutor(executor: ActionExecutor): void
+}
+
+export interface LogStore {
+  append(entry: Omit<LogEntry, 'id' | 'at'> & { at?: number }): LogEntry
+  recent(limit: number): LogEntry[]
+  /** 删除早于 90 天的记录 */
+  prune(now?: number): void
+}
