@@ -1,0 +1,157 @@
+/**
+ * 冒烟测试：真的启动 Electron，对着假中控台页面按坐标点击并回读。
+ * 默认跳过（要打包、要能开窗口，比较慢）。运行：
+ *
+ *   WZK_SMOKE=1 npx vitest run src/main/executor/smoke
+ *
+ * 加 WZK_SMOKE_SHOW=1 可以把窗口显示出来看着它点。只打开 mock/zhongkong/ 的假页面。
+ * 用临时的用户数据目录，网络请求全部拦掉，不碰正式应用的登录状态。
+ *
+ * 显示缩放：sendInputEvent 的坐标和页面里量到的位置都是“逻辑像素”，和系统显示缩放无关，只和页面缩放有关
+ * （这里测了页面缩放 0.8 / 1.25 / 1.5）。在 Windows 上实测时，把系统显示缩放调到 100%、125%、150% 各跑一遍；
+ * 也可以加 WZK_SMOKE_SCALE=1.25 强制缩放（macOS 会忽略这个参数）。结果里会打印实际的显示缩放。
+ */
+import { execFileSync, spawnSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { beforeAll, describe, expect, it } from 'vitest'
+import type { SmokeCase } from './main'
+
+const enabled = process.env['WZK_SMOKE'] === '1'
+const root = resolve(__dirname, '../../../..')
+
+describe.skipIf(!enabled)('冒烟测试：Electron + 假中控台页面，真点真回读', () => {
+  let cases = new Map<string, SmokeCase>()
+
+  beforeAll(() => {
+    const bin = join(root, 'node_modules/.bin/electron-vite')
+    execFileSync(bin, ['build', '--config', join(__dirname, 'electron.vite.config.ts')], { cwd: root, stdio: 'pipe' })
+    const electron = createRequire(import.meta.url)('electron') as unknown as string
+    const dir = mkdtempSync(join(tmpdir(), 'wzk-smoke-'))
+    const out = join(dir, 'result.json')
+    try {
+      const run = spawnSync(electron, [join(root, 'out/smoke/main/index.js')], {
+        cwd: root,
+        env: { ...process.env, WZK_SMOKE_MOCK: join(root, 'mock/zhongkong/index.html'), WZK_SMOKE_OUT: out, WZK_SMOKE_USERDATA: join(dir, 'user-data'), ELECTRON_RUN_AS_NODE: '' },
+        timeout: 120_000,
+        encoding: 'utf8'
+      })
+      const parsed = JSON.parse(readFileSync(out, 'utf8')) as { cases?: SmokeCase[]; error?: string }
+      if (parsed.error) throw new Error(`冒烟测试出错：${parsed.error}\n${run.stderr}`)
+      cases = new Map((parsed.cases ?? []).map((c) => [c.name, c]))
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }, 180_000)
+
+  const get = (name: string): SmokeCase => {
+    const c = cases.get(name)
+    if (!c) throw new Error(`没有这个用例的结果：${name}`)
+    return c
+  }
+
+  it('讲解：点一次，页面变成讲解中，回读确认；软件的点击不会被当成运营手动点击', () => {
+    const c = get('正常：讲解 3 号')
+    expect(c.result).toEqual({ ok: true, verified: true, detail: '已点击 3 号“讲解”，页面显示讲解中' })
+    expect(c.pageClicks).toBe(1)
+    expect(c.snapshot.currentExplainCartIndex).toBe(3)
+    expect(c.snapshot).toMatchObject({ page: 'liveConsole', loggedIn: true, cartCount: 12, missing: [] })
+    expect(c.manualActions).toEqual([])
+  })
+
+  it('发福袋：点一次，页面变成已发放', () => {
+    const c = get('正常：发福袋')
+    expect(c.result).toMatchObject({ ok: true, verified: true })
+    expect(c.pageClicks).toBe(2)
+    expect(c.snapshot.grants[0]).toEqual({ kind: 'luckyBag', name: '开场福袋', available: false })
+    expect(c.manualActions).toEqual([])
+  })
+
+  it('按钮要滚动才看得到：先滚进可视区再点', () => {
+    const c = get('正常：讲解 12 号（在列表里要滚动才看得到）')
+    expect(c.result).toMatchObject({ ok: true, verified: true })
+    expect(c.snapshot.currentExplainCartIndex).toBe(12)
+  })
+
+  it('被禁用的券、已中止的动作：不点', () => {
+    const disabled = get('正常：发一张被禁用的券')
+    expect(disabled.result).toMatchObject({ ok: false, verified: false })
+    expect(disabled.pageClicks).toBe(3)
+    const aborted = get('正常：已中止的动作')
+    expect(aborted.result).toEqual({ ok: false, verified: false, detail: '已中止（一键接管），没有点击' })
+    expect(aborted.pageClicks).toBe(aborted.extra?.['clicksBefore'])
+  })
+
+  it('运营自己点的“讲解”会上报 manualAction', () => {
+    const c = get('正常：运营手动点 2 号讲解')
+    expect(c.manualActions).toEqual([expect.objectContaining({ kind: 'explain', cartIndex: 2, text: '讲解' })])
+    expect(c.snapshot.currentExplainCartIndex).toBe(2)
+  })
+
+  it('评论会上报；页面探查能列出按钮和标题', () => {
+    const c = get('正常：评论上报和页面探查')
+    expect(c.extra?.['comments']).toBeGreaterThanOrEqual(5)
+    expect(c.extra?.['buttons']).toEqual(expect.arrayContaining(['讲解×11', '取消讲解×1']))
+    expect(c.extra?.['headings']).toEqual(expect.arrayContaining(['直播商品', '福袋', '优惠券', '实时评论']))
+  })
+
+  it.each([[1.25, 6], [1.5, 9], [0.8, 6]])('页面缩放 %s：点击坐标仍然落在按钮上，也不会被当成手动点击', (zoom, cartIndex) => {
+    const c = get(`页面缩放 ${zoom}：讲解 ${cartIndex} 号`)
+    expect(c.extra?.['zoom']).toBeCloseTo(zoom, 2)
+    expect(c.result).toMatchObject({ ok: true, verified: true })
+    expect(c.pageClicks).toBe(1)
+    expect(c.snapshot.currentExplainCartIndex).toBe(cartIndex)
+    expect(c.manualActions).toEqual([])
+    console.log(`页面缩放 ${zoom}，本机显示缩放 ${String(c.extra?.['displayScale'])}：通过`)
+  })
+
+  it('改版（样式名和层级都换了）：同一套规则照样能点、能回读', () => {
+    expect(get('改版：讲解 5 号').result).toMatchObject({ ok: true, verified: true })
+    expect(get('改版：讲解 5 号').snapshot.currentExplainCartIndex).toBe(5)
+    const coupon = get('改版：发券')
+    expect(coupon.result).toMatchObject({ ok: true, verified: true })
+    expect(coupon.snapshot.grants.find((g) => g.name === '满 99 减 10 券')).toMatchObject({ available: false })
+    expect(coupon.manualActions).toEqual([])
+  })
+
+  it('点击没反应：点了一次，如实报失败、未确认', () => {
+    const c = get('点击没反应：讲解 2 号')
+    expect(c.result).toMatchObject({ ok: false, verified: false })
+    expect(c.pageClicks).toBe(1)
+    expect(c.snapshot.currentExplainCartIndex).toBeUndefined()
+  })
+
+  it('页面反应慢：等到了，成功', () => {
+    const c = get('点击慢：讲解 4 号')
+    expect(c.result).toMatchObject({ ok: true, verified: true })
+    expect(c.pageClicks).toBe(1)
+  })
+
+  it('按钮被弹窗遮住：不点', () => {
+    const c = get('按钮被遮住：讲解 2 号')
+    expect(c.result).toMatchObject({ ok: false, verified: false })
+    expect(c.result?.detail).toContain('被遮住')
+    expect(c.pageClicks).toBe(0)
+  })
+
+  it('整个列表在屏幕外：滚过去再点', () => {
+    const c = get('改版 + 列表在屏幕外：讲解 8 号')
+    expect(c.result).toMatchObject({ ok: true, verified: true })
+    expect(c.snapshot.currentExplainCartIndex).toBe(8)
+  })
+
+  it('按钮改名：missing 里有购物车，不点', () => {
+    const c = get('按钮改名：讲解 1 号')
+    expect(c.result).toMatchObject({ ok: false, verified: false })
+    expect(c.snapshot.missing).toEqual(['cart', 'coupon', 'luckyBag'])
+    expect(c.pageClicks).toBe(0)
+  })
+
+  it('登录失效：读出 login，不点', () => {
+    const c = get('登录失效：讲解 1 号')
+    expect(c.snapshot).toMatchObject({ page: 'login', loggedIn: false })
+    expect(c.result?.detail).toContain('登录已失效')
+  })
+})

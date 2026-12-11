@@ -1,0 +1,187 @@
+/**
+ * 页面元素规则的格式（PageRules.rules 里的 JSON）。
+ *
+ * 思路：不认样式名，只认“页面上写着什么字”和“谁挨着谁”。
+ * - 列表（购物车、福袋、券）：先找每一行里都有的那个按钮（按文字），
+ *   再从按钮往上找“只包含这一个按钮的最大一层”，那一层就是这一行。
+ * - 区域（“直播商品”“福袋”“优惠券”“实时评论”）：先找标题文字，
+ *   再从标题往上找“不包含别的标题的最大一层”，那一层就是这个区域。
+ * - 行里的字段（序号、标题、价格、库存）：在这一行的文字里用正则取。
+ * 平台改版换了样式名、换了层级，只要文字和相邻关系没变，规则就不用改。
+ */
+import type { PageRules } from '@shared/adapter'
+import { compileRegex } from './text'
+
+/** 文字匹配。比较前去掉全部空白；几个条件之间是“或”。 */
+export interface TextMatch {
+  equals?: string[]
+  startsWith?: string[]
+  contains?: string[]
+  regex?: string
+}
+
+/** 用标题文字圈出一个区域 */
+export interface RegionQuery {
+  heading: TextMatch
+  /** 可选：只在符合这个选择器的元素里找标题（只写标签、role 这类稳定的东西） */
+  selector?: string
+}
+
+/**
+ * 行内字段怎么取。取值来源三选一：
+ * - selector：行内符合选择器的元素，读 attr（'value' 读输入框当前值）或它的文字；
+ * - pick：行内第一段 / 最后一段 / 最长的一段文字；
+ * - 都不写：整行文字（各段用空格连起来）。
+ * 然后用 regex 取第 1 个捕获组（没写 regex 就取整段）。
+ */
+export interface FieldRule {
+  selector?: string
+  attr?: string
+  pick?: 'first' | 'last' | 'longest'
+  regex?: string
+}
+
+/** 行上的开关（“讲解中”“可发放”）。条件默认要全部满足；mode 为 any 时满足一个即可。 */
+export interface FlagCondition {
+  /** 行里那个按钮上的文字 */
+  anchorText?: TextMatch
+  /** 行里任意一段文字 */
+  rowText?: TextMatch
+  /** 行里那个按钮是否可点（没被禁用） */
+  anchorEnabled?: boolean
+  mode?: 'all' | 'any'
+}
+
+export interface ListRule {
+  kind: 'list'
+  /** 没找到时是否写进 PageSnapshot.missing */
+  required?: boolean
+  within?: RegionQuery
+  /** 每一行里都有的按钮。和 repeat 二选一 */
+  anchor?: { text: TextMatch; selector?: string }
+  /** 没有按钮的列表（评论）：取区域里“同类子元素最多”的那个容器，每个子元素算一行 */
+  repeat?: boolean
+  /** 列表确实为空时页面上会显示的文字（“暂无商品”）。有它才认“空”，否则 required 的列表一行都没有就算找不到 */
+  emptyText?: TextMatch
+  /** 字段名 → 取法；写成数组表示按顺序试，第一个取到的算数 */
+  fields: Record<string, FieldRule | FieldRule[]>
+  /** 缺了就丢掉这一行、并把 “规则名.字段名” 写进 missing 的字段 */
+  requiredFields?: string[]
+  flags?: Record<string, FlagCondition>
+  /** 新的在最上面（评论流有的是倒序）。默认新的在最下面 */
+  newestFirst?: boolean
+}
+
+/** 一个数值：先找标签文字，再在它附近（自己、往上最多 3 层）用正则取值 */
+export interface ValueRule {
+  kind: 'value'
+  required?: boolean
+  label: TextMatch
+  regex: string
+}
+
+/** 页面级开关：页面上有没有这些字（“直播中”“扫码登录”） */
+export interface FlagRule {
+  kind: 'flag'
+  required?: boolean
+  text: TextMatch
+  within?: RegionQuery
+}
+
+/** 单个元素（给 LocateTarget { type: 'rule' } 用） */
+export interface ElementRule {
+  kind: 'element'
+  required?: boolean
+  text: TextMatch
+  selector?: string
+  within?: RegionQuery
+  /** 有多个符合时取第几个，默认 0 */
+  nth?: number
+}
+
+export type Rule = ListRule | ValueRule | FlagRule | ElementRule
+
+/**
+ * 整套规则。下面这些 key 有固定含义，其余 key 是自定义的元素规则。
+ * - login        出现就算“登录失效 / 登录页”
+ * - live         出现就算“正在直播”
+ * - onlineCount  在线人数
+ * - liveElapsed  已开播时长（时:分:秒）
+ * - cart         购物车列表。字段 index、title、price、stock、productId；开关 explaining
+ * - luckyBag     福袋列表。字段 name；开关 available
+ * - coupon       优惠券列表。字段 name；开关 available
+ * - comments     评论列表。字段 user、text
+ */
+export type RuleSet = Record<string, Rule>
+
+export const RULE_KEYS = {
+  login: 'login',
+  live: 'live',
+  onlineCount: 'onlineCount',
+  liveElapsed: 'liveElapsed',
+  cart: 'cart',
+  luckyBag: 'luckyBag',
+  coupon: 'coupon',
+  comments: 'comments'
+} as const
+
+function checkText(match: unknown, where: string, errors: string[]): void {
+  if (!match || typeof match !== 'object') {
+    errors.push(`${where}：缺少文字匹配条件`)
+    return
+  }
+  const m = match as TextMatch
+  for (const k of ['equals', 'startsWith', 'contains'] as const) {
+    const v = m[k]
+    if (v !== undefined && !(Array.isArray(v) && v.every((s) => typeof s === 'string'))) errors.push(`${where}.${k}：应该是字符串数组`)
+  }
+  if (m.regex !== undefined && compileRegex(m.regex) === null) errors.push(`${where}.regex：正则写错了`)
+  if (!m.equals?.length && !m.startsWith?.length && !m.contains?.length && !m.regex) errors.push(`${where}：至少要写一个条件`)
+}
+
+function checkField(field: FieldRule, where: string, errors: string[]): void {
+  if (field.regex !== undefined && compileRegex(field.regex) === null) errors.push(`${where}.regex：正则写错了`)
+  if (field.pick !== undefined && !['first', 'last', 'longest'].includes(field.pick)) errors.push(`${where}.pick：只能是 first / last / longest`)
+}
+
+/** 校验并取出规则。有错的规则会被丢掉（对应的 key 会进 missing），其余照常生效。 */
+export function parseRuleSet(rules: PageRules): { ruleSet: RuleSet; errors: string[] } {
+  const ruleSet: RuleSet = {}
+  const errors: string[] = []
+  for (const [key, raw] of Object.entries(rules.rules ?? {})) {
+    const before = errors.length
+    const rule = raw as Rule
+    if (!rule || typeof rule !== 'object') {
+      errors.push(`${key}：规则应该是一个对象`)
+      continue
+    }
+    switch (rule.kind) {
+      case 'list':
+        if (!rule.anchor === !rule.repeat) errors.push(`${key}：anchor 和 repeat 必须写且只写一个`)
+        if (rule.anchor) checkText(rule.anchor.text, `${key}.anchor.text`, errors)
+        if (rule.within) checkText(rule.within.heading, `${key}.within.heading`, errors)
+        if (rule.emptyText) checkText(rule.emptyText, `${key}.emptyText`, errors)
+        for (const [name, field] of Object.entries(rule.fields ?? {})) {
+          for (const f of Array.isArray(field) ? field : [field]) checkField(f, `${key}.fields.${name}`, errors)
+        }
+        for (const [name, flag] of Object.entries(rule.flags ?? {})) {
+          if (flag.anchorText) checkText(flag.anchorText, `${key}.flags.${name}.anchorText`, errors)
+          if (flag.rowText) checkText(flag.rowText, `${key}.flags.${name}.rowText`, errors)
+        }
+        break
+      case 'value':
+        checkText(rule.label, `${key}.label`, errors)
+        if (typeof rule.regex !== 'string' || compileRegex(rule.regex) === null) errors.push(`${key}.regex：正则写错了`)
+        break
+      case 'flag':
+      case 'element':
+        checkText(rule.text, `${key}.text`, errors)
+        if (rule.within) checkText(rule.within.heading, `${key}.within.heading`, errors)
+        break
+      default:
+        errors.push(`${key}：不认识的规则类型 ${String((rule as { kind?: unknown }).kind)}`)
+    }
+    if (errors.length === before) ruleSet[key] = rule
+  }
+  return { ruleSet, errors }
+}

@@ -3,31 +3,372 @@
   <head>
     <meta charset="UTF-8" />
     <title>模拟中控台（开发用，不是真的百应页面）</title>
+    <!--
+      假的直播中控台：开发和自动化测试用。结构上模仿真实中控台，但没有任何真实数据。
+
+      测试开关（网址参数，可以组合）：
+        ?variant=v2          改版：换一套样式名和层级，按钮文字不变
+        ?fault=noop          点击没反应
+        ?fault=slow          点击后 1.5 秒才生效
+        ?fault=covered       按钮被一个弹窗遮住（点“我知道了”可以关掉）
+        ?fault=offscreen     列表被挤到屏幕外，要滚动才看得到
+        ?fault=login         登录失效，只显示登录框
+        ?fault=renamed       按钮文字被平台改了（规则应该报“找不到”）
+        ?fault=noop,covered  多个开关用逗号隔开
+        ?static=1            不自动刷评论、不跳在线人数（单元测试用）
+      页面底部也有一排开关链接，点一下就切换。
+
+      给测试用的接口：window.__mock（state、addComment、setOnline、closeOverlay）。
+      样式名故意写成打包后那种随机串，规则不能依赖它们。
+    -->
     <style>
-      body { font-family: -apple-system, 'PingFang SC', sans-serif; margin: 24px; }
-      li { margin: 8px 0; }
-      .on { color: #d93025; font-weight: 600; }
+      * { box-sizing: border-box; }
+      html, body { margin: 0; height: 100%; }
+      body { font: 14px/1.5 -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif; color: #1f2329; background: #f2f3f5; }
+      button, [role='button'] { font: inherit; cursor: pointer; border: 1px solid #c9cdd4; background: #fff; color: #1f2329; border-radius: 4px; padding: 4px 14px; display: inline-block; user-select: none; white-space: nowrap; }
+      button:hover, [role='button']:hover { border-color: #1966ff; color: #1966ff; }
+      button[disabled], [aria-disabled='true'] { cursor: not-allowed; color: #a8abb2; background: #f2f3f5; border-color: #e5e6eb; }
+      h3, h4 { margin: 0; }
+      ul { list-style: none; margin: 0; padding: 0; }
+      #mock-note { background: #fff7e6; border-bottom: 1px solid #ffd591; padding: 4px 16px; font-size: 12px; color: #8a5a00; }
+      #mock-switches { padding: 8px 16px 16px; font-size: 12px; color: #6b7785; }
+      #mock-switches a { margin-right: 12px; color: #1966ff; text-decoration: none; }
+      #mock-switches a.cur { font-weight: 600; color: #1f2329; }
+
+      /* —— 第一套样式（v1）—— */
+      .hd_3fK9a { display: flex; align-items: center; gap: 24px; padding: 10px 16px; background: #fff; border-bottom: 1px solid #e5e6eb; }
+      .ttl_Qm1zP { font-size: 16px; font-weight: 600; }
+      .st_8dLw0 { display: flex; align-items: center; gap: 6px; color: #4e5969; }
+      .dot_a1 { width: 8px; height: 8px; border-radius: 50%; background: #f53f3f; }
+      .stat_Zp4 { margin-left: auto; display: flex; gap: 8px; align-items: baseline; }
+      .stat_Zp4 strong { font-size: 18px; }
+      .mn_7Hq { display: grid; grid-template-columns: minmax(420px, 1.5fr) minmax(280px, 1fr) minmax(240px, 0.9fr); gap: 12px; padding: 12px 16px; align-items: start; }
+      .pn_c81 { background: #fff; border-radius: 6px; padding: 12px; }
+      .ph_x2 { display: flex; align-items: baseline; gap: 8px; margin-bottom: 8px; color: #86909c; }
+      .ph_x2 h3 { color: #1f2329; font-size: 15px; }
+      .ls_77a { max-height: calc(100vh - 190px); min-height: 200px; overflow: auto; }
+      .rw_k2j { display: flex; align-items: center; gap: 10px; padding: 10px 4px; border-bottom: 1px solid #f2f3f5; }
+      .ix_p0 { width: 28px; text-align: center; font-weight: 600; color: #4e5969; }
+      .im_e4 { width: 48px; height: 48px; border-radius: 4px; background: linear-gradient(135deg, #dfe7ff, #f3e8ff); flex: none; }
+      .nf_s9 { flex: 1; min-width: 0; }
+      .tt_b6 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .mt_v3 { display: flex; gap: 12px; color: #86909c; font-size: 12px; }
+      .mt_v3 span:first-child { color: #f53f3f; font-size: 14px; }
+      .tg_on { color: #f53f3f; border: 1px solid #f53f3f; border-radius: 3px; padding: 0 6px; font-size: 12px; white-space: nowrap; }
+      .bk_h1 { margin-top: 12px; }
+      .bk_h1 h4 { font-size: 13px; color: #4e5969; margin-bottom: 4px; }
+      .gr_m5 { display: flex; align-items: center; gap: 10px; padding: 8px 4px; border-bottom: 1px solid #f2f3f5; }
+      .gn_2a { flex: 1; min-width: 0; }
+      .gn_2a small { display: block; color: #86909c; }
+      .gs_9c { color: #86909c; font-size: 12px; white-space: nowrap; }
+      .cl_w8 { height: calc(100vh - 190px); min-height: 200px; overflow: auto; }
+      .cm_r3 { padding: 3px 0; word-break: break-all; }
+      .cm_r3 span:first-child { color: #86909c; }
+
+      /* —— 第二套样式（v2，“改版”）—— */
+      .app-AbC { min-height: 100%; }
+      .top-xYz { display: flex; align-items: center; gap: 20px; padding: 12px 20px; background: #1d2129; color: #fff; }
+      .top-xYz ul { display: flex; gap: 20px; margin-left: auto; align-items: center; }
+      .top-xYz em { font-style: normal; background: #f53f3f; border-radius: 10px; padding: 1px 10px; font-size: 12px; }
+      .top-xYz label { color: #c9cdd4; margin-right: 6px; }
+      .top-xYz i { font-style: normal; font-size: 18px; font-weight: 600; }
+      .body-Lm2 { display: flex; gap: 16px; padding: 16px 20px; align-items: flex-start; }
+      .col-a { flex: 1.3; min-width: 380px; } .col-b { flex: 1; min-width: 280px; }
+      .card-Kd9 { background: #fff; border: 1px solid #e5e6eb; border-radius: 8px; margin-bottom: 16px; }
+      .card-head-P1 { padding: 10px 14px; border-bottom: 1px solid #e5e6eb; font-weight: 600; display: flex; gap: 8px; }
+      .card-head-P1 span { font-weight: 400; color: #86909c; }
+      .scroll-Q7 { max-height: calc(100vh - 170px); min-height: 200px; overflow: auto; }
+      .item-Tz4 { display: flex; gap: 12px; padding: 12px 14px; border-bottom: 1px solid #f2f3f5; align-items: center; }
+      .item-Tz4 input { width: 40px; text-align: center; border: 1px solid #c9cdd4; border-radius: 4px; padding: 3px 0; }
+      .item-Tz4 .c-m { flex: 1; min-width: 0; }
+      .item-Tz4 p { margin: 0; }
+      .item-Tz4 p + p { color: #86909c; font-size: 12px; display: flex; gap: 4px; flex-wrap: wrap; }
+      .item-Tz4 .c-m em { font-style: normal; color: #f53f3f; font-size: 12px; }
+      .sub-Hh3 { padding: 8px 14px 0; color: #4e5969; font-size: 13px; font-weight: 600; }
+      .g-Row8 { display: flex; align-items: center; gap: 10px; padding: 8px 14px; }
+      .g-Row8 > div:first-child { flex: 1; }
+      .g-Row8 small { display: block; color: #86909c; }
+      .g-Row8 > span { color: #86909c; font-size: 12px; }
+      .cmt-Uu5 { height: 260px; overflow: auto; padding: 6px 14px; }
+      .cmt-Uu5 li { display: flex; gap: 8px; padding: 2px 0; }
+      .cmt-Uu5 b { font-weight: 400; color: #86909c; white-space: nowrap; }
+      .cmt-Uu5 p { margin: 0; word-break: break-all; }
+
+      /* —— 遮挡弹窗、登录框、屏幕外占位 —— */
+      .mask_J7 { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.45); display: flex; align-items: center; justify-content: center; z-index: 1000; }
+      .dlg_J8 { background: #fff; border-radius: 8px; padding: 20px 24px; width: 360px; }
+      .dlg_J8 p { color: #4e5969; }
+      .spacer_Y1 { height: 1400px; display: flex; align-items: center; justify-content: center; color: #86909c; background: repeating-linear-gradient(45deg, #f2f3f5, #f2f3f5 20px, #e9ebef 20px, #e9ebef 40px); }
+      .login_B2 { width: 340px; margin: 120px auto; background: #fff; border-radius: 8px; padding: 28px; text-align: center; }
+      .qr_B3 { width: 160px; height: 160px; margin: 16px auto; background: repeating-conic-gradient(#1f2329 0% 25%, #fff 0% 50%) 0 0 / 20px 20px; }
     </style>
   </head>
   <body>
-    <h1>模拟中控台</h1>
-    <p>开发和自动化测试用的假页面。D 路会把它做成和真实中控台结构相近的版本。</p>
-    <ul id="cart"></ul>
+    <div id="mock-note">这是开发用的假页面，不是真的百应中控台。</div>
+    <div id="root"></div>
+    <div id="mock-switches"></div>
     <script>
-      const items = ['小白鞋', '连衣裙', '防晒衣', '帆布包', '遮阳帽']
-      let explaining = 0
-      const cart = document.getElementById('cart')
-      function render() {
-        cart.innerHTML = ''
-        items.forEach((title, i) => {
-          const li = document.createElement('li')
-          const on = explaining === i + 1
-          li.innerHTML = `<span>${i + 1} 号 ${title}</span> <button>${on ? '取消讲解' : '讲解'}</button> ${on ? '<span class="on">讲解中</span>' : ''}`
-          li.querySelector('button').onclick = () => { explaining = on ? 0 : i + 1; render() }
-          cart.appendChild(li)
-        })
-      }
-      render()
+      ;(function () {
+        const params = new URLSearchParams(location.search)
+        const variant = params.get('variant') === 'v2' ? 'v2' : 'v1'
+        const faults = new Set((params.get('fault') || '').split(',').map((s) => s.trim()).filter(Boolean))
+        const isStatic = params.get('static') === '1'
+        const LABEL_EXPLAIN = faults.has('renamed') ? '弹讲解卡' : '讲解'
+        const LABEL_CANCEL = faults.has('renamed') ? '收起讲解卡' : '取消讲解'
+        const LABEL_GRANT = faults.has('renamed') ? '立即发' : '发放'
+        const LABEL_GRANTED = faults.has('renamed') ? '发过了' : '已发放'
+        const MAX_COMMENTS = 50
+
+        const titles = [
+          '透气百搭小白鞋 女款 2026 春季新款', '法式碎花连衣裙 收腰显瘦', '冰丝防晒衣 UPF50+ 轻薄透气', '大容量帆布包 通勤单肩',
+          '渔夫遮阳帽 可折叠', '纯棉短袖 T 恤 三件装', '高腰直筒牛仔裤 九分', '真丝小方巾 多花色可选',
+          '轻便折叠晴雨伞 黑胶防晒', '运动休闲短袜 十双装', '复古金属框太阳镜', '保温杯 500ml 不锈钢内胆'
+        ]
+        const prices = [99, 199, 129, 59, 39, 89, 159, 49, 69, 29.9, 79, 119]
+        const state = {
+          online: 1234,
+          startedAt: Date.now() - 754000,
+          /** 正在讲解的序号，0 表示没有 */
+          explaining: 0,
+          cart: titles.map((title, i) => ({ index: i + 1, id: String(10001 + i), title, price: prices[i], stock: 120 - i * 7 })),
+          bags: [
+            { name: '开场福袋', desc: '10 个 · 评论参与', status: 'ready' },
+            { name: '整点福袋', desc: '20 个 · 关注参与', status: 'ready' },
+            { name: '下播福袋', desc: '5 个 · 评论参与', status: 'granted' }
+          ],
+          coupons: [
+            { name: '满 99 减 10 券', desc: '剩余 500 张', status: 'ready' },
+            { name: '粉丝专享 5 元券', desc: '剩余 200 张', status: 'ready' },
+            { name: '新人立减券', desc: '剩余 0 张', status: 'soldout' }
+          ],
+          comments: [
+            { user: '小鹿', text: '3 号链接多少钱' },
+            { user: '阿泽', text: '主播身上这件是几号' },
+            { user: '橙子汽水', text: '有福袋吗' },
+            { user: '路过的风', text: '已拍，什么时候发货' },
+            { user: '七七', text: '鞋子偏码吗' }
+          ],
+          /** 页面收到的点击次数（包括没反应的），测试用 */
+          clicks: 0,
+          overlay: faults.has('covered')
+        }
+
+        const root = document.getElementById('root')
+        const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
+        const money = (n) => n.toFixed(2)
+        const pad = (n) => String(n).padStart(2, '0')
+        const elapsed = () => {
+          const s = Math.max(0, Math.floor((Date.now() - state.startedAt) / 1000))
+          return `${pad(Math.floor(s / 3600))}:${pad(Math.floor((s % 3600) / 60))}:${pad(s % 60)}`
+        }
+        const h = (html) => {
+          const t = document.createElement('template')
+          t.innerHTML = html.trim()
+          return t.content.firstElementChild
+        }
+        /** 页面对点击的反应：受“没反应”“慢”两个开关影响 */
+        const act = (fn) => {
+          state.clicks++
+          if (faults.has('noop')) return
+          if (faults.has('slow')) setTimeout(fn, 1500)
+          else fn()
+        }
+        const toggleExplain = (index) => act(() => { state.explaining = state.explaining === index ? 0 : index; renderCart() })
+        const grant = (item, rerender) => act(() => { if (item.status === 'ready') { item.status = 'granted'; rerender() } })
+        const grantStatusText = { ready: '待发放', granted: '已发放', soldout: '已领完' }
+
+        /** 按钮：v1 用 <button>；v2 用 div[role=button]，文字中间带空格（模仿常见组件库对两个汉字的处理） */
+        function makeButton(label, disabled, onClick) {
+          let el
+          if (variant === 'v1') {
+            el = h(`<button type="button"${disabled ? ' disabled' : ''}>${esc(label)}</button>`)
+          } else {
+            const shown = label.length === 2 ? label.split('').join(' ') : label
+            el = h(`<div role="button" tabindex="0"${disabled ? ' aria-disabled="true"' : ''}><span>${esc(shown)}</span></div>`)
+          }
+          if (!disabled) el.addEventListener('click', onClick)
+          return el
+        }
+
+        let els = {}
+        function mount() {
+          root.innerHTML = ''
+          els = {}
+          if (faults.has('login')) {
+            root.appendChild(h(`<div class="login_B2"><h3>登录已失效，请重新登录</h3><div class="qr_B3"></div><div>扫码登录</div><p style="color:#86909c;font-size:12px">（假页面：这里不会真的登录）</p></div>`))
+            return
+          }
+          if (faults.has('offscreen')) root.appendChild(h(`<div class="spacer_Y1">（占位：把下面的列表挤到屏幕外）</div>`))
+          if (variant === 'v1') {
+            const page = h(`
+              <div>
+                <header class="hd_3fK9a">
+                  <div class="ttl_Qm1zP">直播中控台</div>
+                  <div class="st_8dLw0"><span class="dot_a1"></span><span>直播中</span><span>已开播</span><span data-k="elapsed"></span></div>
+                  <div class="stat_Zp4"><span>在线人数</span><strong data-k="online"></strong></div>
+                </header>
+                <main class="mn_7Hq">
+                  <section class="pn_c81">
+                    <div class="ph_x2"><h3>直播商品</h3><span data-k="cartCount"></span></div>
+                    <div class="ls_77a" data-k="cart"></div>
+                  </section>
+                  <section class="pn_c81">
+                    <div class="ph_x2"><h3>互动工具</h3></div>
+                    <div class="bk_h1"><h4>福袋</h4><div data-k="bags"></div></div>
+                    <div class="bk_h1"><h4>优惠券</h4><div data-k="coupons"></div></div>
+                  </section>
+                  <section class="pn_c81">
+                    <div class="ph_x2"><h3>实时评论</h3></div>
+                    <div class="cl_w8" data-k="comments"></div>
+                  </section>
+                </main>
+              </div>`)
+            root.appendChild(page)
+          } else {
+            const page = h(`
+              <div class="app-AbC">
+                <div class="top-xYz">
+                  <b>直播中控台</b>
+                  <ul>
+                    <li><em>直播中</em></li>
+                    <li>已开播 <span data-k="elapsed"></span></li>
+                    <li><label>在线人数</label><i data-k="online"></i></li>
+                  </ul>
+                </div>
+                <div class="body-Lm2">
+                  <div class="col-a">
+                    <div class="card-Kd9">
+                      <div class="card-head-P1"><div role="heading" aria-level="3">直播商品</div><span data-k="cartCount"></span></div>
+                      <ul class="scroll-Q7" data-k="cart"></ul>
+                    </div>
+                  </div>
+                  <div class="col-b">
+                    <div class="card-Kd9">
+                      <div class="card-head-P1"><div role="heading" aria-level="3">实时评论</div></div>
+                      <ul class="cmt-Uu5" data-k="comments"></ul>
+                    </div>
+                    <div class="card-Kd9">
+                      <div class="card-head-P1"><div role="heading" aria-level="3">互动工具</div></div>
+                      <div><div class="sub-Hh3" role="heading" aria-level="4">福袋</div><div data-k="bags"></div></div>
+                      <div><div class="sub-Hh3" role="heading" aria-level="4">优惠券</div><div data-k="coupons"></div></div>
+                    </div>
+                  </div>
+                </div>
+              </div>`)
+            root.appendChild(page)
+          }
+          // data-k 只是挂载时用来取节点，取完就删掉，不留给规则“走捷径”
+          root.querySelectorAll('[data-k]').forEach((el) => { els[el.getAttribute('data-k')] = el; el.removeAttribute('data-k') })
+          renderHeader(); renderCart(); renderGrants(); renderComments(true); renderOverlay()
+        }
+
+        function renderHeader() {
+          if (!els.online) return
+          els.online.textContent = state.online.toLocaleString('en-US')
+          els.elapsed.textContent = elapsed()
+        }
+
+        function renderCart() {
+          if (!els.cart) return
+          els.cartCount.textContent = `共 ${state.cart.length} 件`
+          els.cart.innerHTML = ''
+          for (const p of state.cart) {
+            const on = state.explaining === p.index
+            let row
+            if (variant === 'v1') {
+              row = h(`<div class="rw_k2j"><span class="ix_p0">${p.index}</span><div class="im_e4"></div><div class="nf_s9"><div class="tt_b6">${esc(p.title)}</div><div class="mt_v3"><span>¥${money(p.price)}</span><span>库存 ${p.stock}</span><span>ID：${p.id}</span></div></div>${on ? '<span class="tg_on">讲解中</span>' : ''}</div>`)
+              row.appendChild(makeButton(on ? LABEL_CANCEL : LABEL_EXPLAIN, false, () => toggleExplain(p.index)))
+            } else {
+              row = h(`<li class="item-Tz4"><div class="l-m"><input value="${p.index}" readonly aria-label="序号" /></div><div class="c-m"><p title="${esc(p.title)}">${esc(p.title)}</p><p><span>￥</span><span>${money(p.price)}</span><span>库存</span><span>${p.stock}</span><span>ID：${p.id}</span></p>${on ? '<em>讲解中</em>' : ''}</div><div class="r-m"></div></li>`)
+              row.lastElementChild.appendChild(makeButton(on ? LABEL_CANCEL : LABEL_EXPLAIN, false, () => toggleExplain(p.index)))
+            }
+            els.cart.appendChild(row)
+          }
+        }
+
+        function renderGrantList(container, list) {
+          container.innerHTML = ''
+          for (const g of list) {
+            const row = variant === 'v1'
+              ? h(`<div class="gr_m5"><div class="gn_2a"><span>${esc(g.name)}</span><small>${esc(g.desc)}</small></div><span class="gs_9c">${grantStatusText[g.status]}</span></div>`)
+              : h(`<div class="g-Row8"><div><span>${esc(g.name)}</span><small>${esc(g.desc)}</small></div><span>${grantStatusText[g.status]}</span></div>`)
+            const label = g.status === 'granted' ? LABEL_GRANTED : LABEL_GRANT
+            row.appendChild(makeButton(label, g.status !== 'ready', () => grant(g, renderGrants)))
+            container.appendChild(row)
+          }
+        }
+        function renderGrants() {
+          if (!els.bags) return
+          renderGrantList(els.bags, state.bags)
+          renderGrantList(els.coupons, state.coupons)
+        }
+
+        function commentNode(c) {
+          return variant === 'v1'
+            ? h(`<div class="cm_r3"><span>${esc(c.user)}：</span><span>${esc(c.text)}</span></div>`)
+            : h(`<li><b>${esc(c.user)}</b><p>${esc(c.text)}</p></li>`)
+        }
+        function renderComments(all) {
+          if (!els.comments) return
+          const box = els.comments
+          if (all) {
+            box.innerHTML = ''
+            state.comments.forEach((c) => box.appendChild(commentNode(c)))
+          } else {
+            box.appendChild(commentNode(state.comments[state.comments.length - 1]))
+            while (box.children.length > MAX_COMMENTS) box.removeChild(box.firstElementChild)
+          }
+          box.scrollTop = box.scrollHeight
+        }
+
+        function renderOverlay() {
+          const old = document.querySelector('.mask_J7')
+          if (old) old.remove()
+          if (!state.overlay || faults.has('login')) return
+          const mask = h(`<div class="mask_J7"><div class="dlg_J8"><h3>平台公告</h3><p>（假页面）这是一个挡住按钮的弹窗，用来测试“按钮被遮住”。</p></div></div>`)
+          const ok = h(`<button type="button">我知道了</button>`)
+          ok.addEventListener('click', () => { state.overlay = false; renderOverlay() })
+          mask.firstElementChild.appendChild(ok)
+          document.body.appendChild(mask)
+        }
+
+        function addComment(user, text) {
+          state.comments.push({ user, text })
+          if (state.comments.length > MAX_COMMENTS) state.comments.shift()
+          renderComments(false)
+        }
+
+        function renderSwitches() {
+          const box = document.getElementById('mock-switches')
+          const link = (label, search) => `<a href="${location.pathname}${search}" class="${location.search === search ? 'cur' : ''}">${label}</a>`
+          box.innerHTML = '测试开关：' + [
+            link('正常', ''), link('改版', '?variant=v2'), link('点击没反应', '?fault=noop'), link('点击慢', '?fault=slow'),
+            link('按钮被遮住', '?fault=covered'), link('列表在屏幕外', '?fault=offscreen'), link('登录失效', '?fault=login'),
+            link('按钮改名', '?fault=renamed'), link('改版 + 屏幕外', '?variant=v2&fault=offscreen')
+          ].join('')
+        }
+
+        mount()
+        renderSwitches()
+
+        if (!isStatic && !faults.has('login')) {
+          const users = ['小鹿', '阿泽', '橙子汽水', '路过的风', '七七', '南瓜', '晚风', 'Momo', '栗子', '大橘']
+          const texts = ['3 号链接多少钱', '有福袋吗', '已拍', '主播讲一下 5 号', '尺码怎么选', '还有优惠券吗', '什么时候发货', '好看', '想看连衣裙上身', '可以便宜点吗']
+          let n = 0
+          setInterval(renderHeader, 1000)
+          setInterval(() => { state.online = Math.max(50, state.online + Math.round((Math.random() - 0.45) * 40)); renderHeader() }, 3000)
+          setInterval(() => { n++; addComment(users[n % users.length], texts[(n * 7) % texts.length]) }, 1500)
+        }
+
+        window.__mock = {
+          state,
+          variant,
+          faults: [...faults],
+          addComment,
+          setOnline(n) { state.online = n; renderHeader() },
+          closeOverlay() { state.overlay = false; renderOverlay() }
+        }
+      })()
     </script>
   </body>
 </html>

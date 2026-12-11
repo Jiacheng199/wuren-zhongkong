@@ -1,0 +1,206 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { PAGE_CHANNELS, PAGE_EVENTS, type PageComment } from '@shared/adapter'
+import { MOCK_RULES } from '../../preload/page/defaultRules'
+import { PAGE_CHANNELS_EX, PAGE_REPLY_CHANNEL, type PageReply, type PageRequest } from '../../preload/page/protocol'
+import { ClickAbortedError, createPageBridge, type PageWebContents } from './bridge'
+
+type Listener = (event: unknown, ...args: any[]) => void
+
+/** 假的 webContents：记录发给页面的消息和鼠标事件；answer 决定“页面”怎么回答 */
+function fakeWebContents(answer: (channel: string, payload: unknown) => unknown = () => null) {
+  const listeners = new Map<string, Set<Listener>>()
+  const sent: { channel: string; request: PageRequest }[] = []
+  const inputs: Electron.MouseInputEvent[] = []
+  let autoReply = true
+  let zoom = 1
+  let destroyed = false
+  const emit = (channel: string, payload: unknown): void => listeners.get(channel)?.forEach((l) => l({}, payload))
+  const wc: PageWebContents = {
+    send(channel, ...args) {
+      const request = args[0] as PageRequest
+      sent.push({ channel, request })
+      if (!autoReply) return
+      queueMicrotask(() => {
+        let reply: PageReply
+        try {
+          reply = { id: request.id, ok: true, result: answer(channel, request.payload) }
+        } catch (e) {
+          reply = { id: request.id, ok: false, error: (e as Error).message }
+        }
+        emit(PAGE_REPLY_CHANNEL, reply)
+      })
+    },
+    ipc: {
+      on(channel, listener) {
+        if (!listeners.has(channel)) listeners.set(channel, new Set())
+        listeners.get(channel)!.add(listener)
+      },
+      removeListener(channel, listener) {
+        listeners.get(channel)?.delete(listener)
+      }
+    },
+    sendInputEvent: (event) => void inputs.push(event as Electron.MouseInputEvent),
+    getZoomFactor: () => zoom,
+    isDestroyed: () => destroyed
+  }
+  return {
+    wc,
+    sent,
+    inputs,
+    emit,
+    listenerCount: () => [...listeners.values()].reduce((n, s) => n + s.size, 0),
+    setAutoReply: (v: boolean) => (autoReply = v),
+    setZoom: (v: number) => (zoom = v),
+    destroy: () => (destroyed = true)
+  }
+}
+
+beforeEach(() => vi.useFakeTimers())
+afterEach(() => vi.useRealTimers())
+
+describe('页面桥：一问一答', () => {
+  it('getSnapshot / locate：发请求，按 id 对上回答', async () => {
+    const page = fakeWebContents((channel, payload) => (channel === PAGE_CHANNELS.snapshot ? { page: 'liveConsole' } : { found: true, echo: payload }))
+    const bridge = createPageBridge(page.wc)
+    const [snap, found] = await Promise.all([bridge.getSnapshot(), bridge.locate({ type: 'explainButton', cartIndex: 3 })])
+    expect(snap).toEqual({ page: 'liveConsole' })
+    expect(found).toEqual({ found: true, echo: { type: 'explainButton', cartIndex: 3 } })
+    expect(page.sent.map((s) => s.channel)).toEqual([PAGE_CHANNELS.snapshot, PAGE_CHANNELS.locate])
+    expect(page.sent[0]!.request.id).not.toBe(page.sent[1]!.request.id)
+  })
+
+  it('页面回答出错：请求失败并带上原因', async () => {
+    const page = fakeWebContents(() => {
+      throw new Error('不认识的通道')
+    })
+    await expect(createPageBridge(page.wc).getSnapshot()).rejects.toThrow('不认识的通道')
+  })
+
+  it('页面一直不回答：超时失败', async () => {
+    const page = fakeWebContents()
+    page.setAutoReply(false)
+    const p = createPageBridge(page.wc, { requestTimeoutMs: 500 }).getSnapshot()
+    const caught = p.catch((e: Error) => e.message)
+    await vi.advanceTimersByTimeAsync(600)
+    expect(await caught).toContain('500 毫秒内没有回答')
+  })
+
+  it('页面已经关闭：直接失败，不发消息', async () => {
+    const page = fakeWebContents()
+    page.destroy()
+    await expect(createPageBridge(page.wc).getSnapshot()).rejects.toThrow('页面已经关闭')
+    expect(page.sent).toHaveLength(0)
+  })
+})
+
+describe('页面桥：规则下发', () => {
+  it('页面每次上报 ready 都重新下发规则', async () => {
+    const page = fakeWebContents(() => ({ ok: true, errors: [] }))
+    const ready: string[] = []
+    const bridge = createPageBridge(page.wc, { rules: MOCK_RULES })
+    bridge.onReady((info) => ready.push(info.url))
+    page.emit(PAGE_EVENTS.ready, { url: 'file:///a', title: 't' })
+    page.emit(PAGE_EVENTS.ready, { url: 'file:///b', title: 't' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(page.sent.filter((s) => s.channel === PAGE_CHANNELS.setRules)).toHaveLength(2)
+    expect(page.sent[0]!.request.payload).toEqual(MOCK_RULES)
+    expect(ready).toEqual(['file:///a', 'file:///b'])
+  })
+
+  it('setRules 换规则后，之后下发的是新规则；规则有错会回调', async () => {
+    const errors: string[][] = []
+    const page = fakeWebContents(() => ({ ok: false, errors: ['cart：写错了'] }))
+    const bridge = createPageBridge(page.wc, { onRuleErrors: (e) => errors.push(e) })
+    page.emit(PAGE_EVENTS.ready, { url: 'file:///a', title: 't' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(page.sent).toHaveLength(0)
+    const next = { ...MOCK_RULES, version: 'v2' }
+    expect(await bridge.setRules(next)).toEqual({ ok: false, errors: ['cart：写错了'] })
+    page.emit(PAGE_EVENTS.ready, { url: 'file:///a', title: 't' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(page.sent.map((s) => (s.request.payload as { version: string }).version)).toEqual(['v2', 'v2'])
+    expect(errors).toHaveLength(2)
+  })
+})
+
+describe('页面桥：按坐标点击', () => {
+  it('先登记坐标，再依次发 鼠标移动、按下、抬起，坐标是元素中心', async () => {
+    const page = fakeWebContents(() => true)
+    await createPageBridge(page.wc).clickAt({ x: 100, y: 200, width: 80, height: 30 })
+    expect(page.sent).toEqual([{ channel: PAGE_CHANNELS_EX.expectClick, request: { id: expect.any(Number), payload: { x: 140, y: 215 } } }])
+    expect(page.inputs).toEqual([
+      { type: 'mouseMove', x: 140, y: 215 },
+      { type: 'mouseDown', x: 140, y: 215, button: 'left', clickCount: 1 },
+      { type: 'mouseUp', x: 140, y: 215, button: 'left', clickCount: 1 }
+    ])
+  })
+
+  it('页面有缩放时坐标乘上缩放比例（登记给页面的仍是页面内坐标）', async () => {
+    const page = fakeWebContents(() => true)
+    page.setZoom(1.25)
+    await createPageBridge(page.wc).clickAt({ x: 100, y: 200, width: 80, height: 30 })
+    expect(page.sent[0]!.request.payload).toEqual({ x: 140, y: 215 })
+    expect(page.inputs.map((e) => [e.x, e.y])).toEqual([[175, 269], [175, 269], [175, 269]])
+  })
+
+  it('已经中止：不登记、不发任何鼠标事件', async () => {
+    const page = fakeWebContents(() => true)
+    const c = new AbortController()
+    c.abort()
+    await expect(createPageBridge(page.wc).clickAt({ x: 0, y: 0, width: 10, height: 10 }, c.signal)).rejects.toBeInstanceOf(ClickAbortedError)
+    expect(page.sent).toHaveLength(0)
+    expect(page.inputs).toHaveLength(0)
+  })
+
+  it('登记坐标的等待期间被中止：不发任何鼠标事件', async () => {
+    const c = new AbortController()
+    const page = fakeWebContents(() => {
+      c.abort()
+      return true
+    })
+    await expect(createPageBridge(page.wc).clickAt({ x: 0, y: 0, width: 10, height: 10 }, c.signal)).rejects.toBeInstanceOf(ClickAbortedError)
+    expect(page.inputs).toHaveLength(0)
+  })
+
+  it('页面没回答登记：不点', async () => {
+    const page = fakeWebContents()
+    page.setAutoReply(false)
+    const caught = createPageBridge(page.wc, { requestTimeoutMs: 300 }).clickAt({ x: 0, y: 0, width: 10, height: 10 }).catch((e: Error) => e.message)
+    await vi.advanceTimersByTimeAsync(400)
+    expect(await caught).toContain('没有回答')
+    expect(page.inputs).toHaveLength(0)
+  })
+})
+
+describe('页面桥：页面上报', () => {
+  it('页面状态、评论、手动操作分别转给订阅的人；取消订阅后不再收到', () => {
+    const page = fakeWebContents()
+    const bridge = createPageBridge(page.wc)
+    const snaps: unknown[] = []
+    const comments: PageComment[] = []
+    const manual: unknown[] = []
+    const offSnap = bridge.onSnapshot((s) => snaps.push(s))
+    bridge.onComment((c) => comments.push(c))
+    bridge.onManualAction((a) => manual.push(a))
+    page.emit(PAGE_EVENTS.snapshotChanged, { page: 'liveConsole' })
+    page.emit(PAGE_EVENTS.comment, { id: '1', at: 1, user: 'a', text: 'b' })
+    page.emit(PAGE_EVENTS.manualAction, { kind: 'explain', cartIndex: 3, text: '讲解', at: 1 })
+    offSnap()
+    page.emit(PAGE_EVENTS.snapshotChanged, { page: 'login' })
+    expect(snaps).toEqual([{ page: 'liveConsole' }])
+    expect(comments).toEqual([{ id: '1', at: 1, user: 'a', text: 'b' }])
+    expect(manual).toEqual([{ kind: 'explain', cartIndex: 3, text: '讲解', at: 1 }])
+  })
+
+  it('dispose：摘掉全部监听，没回答的请求立刻失败', async () => {
+    const page = fakeWebContents()
+    page.setAutoReply(false)
+    const bridge = createPageBridge(page.wc)
+    const caught = bridge.getSnapshot().catch((e: Error) => e.message)
+    expect(page.listenerCount()).toBe(5)
+    bridge.dispose()
+    expect(page.listenerCount()).toBe(0)
+    expect(await caught).toBe('页面桥已经关闭')
+    await expect(bridge.getSnapshot()).rejects.toThrow('页面已经关闭')
+  })
+})
