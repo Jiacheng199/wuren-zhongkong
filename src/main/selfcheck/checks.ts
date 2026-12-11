@@ -1,0 +1,414 @@
+/**
+ * 开播自检的检查逻辑：纯函数，不依赖 electron。
+ * 输入页面快照、本场配置、引擎状态、语音识别和快捷键的情况，输出逐项结果。
+ * 需求文档 F0 的验收标准：登录失效、元素找不到（关掉对应功能，其余照常）、排品对不上、
+ * 福袋和券找不到、麦克风没信号、快捷键没注册、有没处理的告警；另外两条提醒不拦开播。
+ */
+import type { PageSnapshot } from '@shared/adapter'
+import type { Alert, AlertCode, EngineState, SessionConfig } from '@shared/types'
+import { titlesMatch } from '../executor/flash'
+import type { AsrStatus, CheckItem, CheckRow, CheckStatus, FeatureLevels, HotkeyStatus, LevelValue, LeveledFeature, SelfCheckReport } from './types'
+
+export interface SelfCheckInput {
+  now: number
+  /** 读不到页面时为 undefined，原因写在 snapshotError */
+  snapshot?: PageSnapshot
+  snapshotError?: string
+  config: SessionConfig
+  engine: EngineState
+  asr: AsrStatus
+  hotkey: HotkeyStatus
+}
+
+export const FEATURE_NAMES: Record<LeveledFeature, string> = { F1: '秒杀改价', F2: '讲解', F3: '福袋和券' }
+export const LEVEL_NAMES: Record<LevelValue, string> = { hint: '提示', confirm: '确认', auto: '自动', off: '关闭' }
+const FEATURES: LeveledFeature[] = ['F1', 'F2', 'F3']
+
+export interface MissingInfo {
+  /** 找不到的是什么 */
+  name: string
+  /** 缺了它，哪些功能做不了（会被关掉） */
+  features: LeveledFeature[]
+  /** 给人看：哪个功能要用它 */
+  usedBy: string
+}
+
+/** missing 里的 key（见 src/preload/page/rules.ts 的 RULE_KEYS）→ 是什么、哪个功能要用 */
+const MISSING_INFO: Record<string, MissingInfo> = {
+  rules: { name: '页面规则', features: ['F1', 'F2', 'F3'], usedBy: '所有页面操作' },
+  cart: { name: '购物车列表', features: ['F1', 'F2'], usedBy: '讲解、秒杀改价' },
+  'cart.index': { name: '购物车里的商品序号', features: ['F1', 'F2'], usedBy: '讲解、秒杀改价（按序号找商品）' },
+  'cart.editPrice': { name: '商品的改价入口', features: ['F1'], usedBy: '秒杀改价' },
+  priceForm: { name: '改价窗口', features: ['F1'], usedBy: '秒杀改价' },
+  luckyBag: { name: '福袋列表', features: ['F3'], usedBy: '发福袋' },
+  'luckyBag.name': { name: '福袋名称', features: ['F3'], usedBy: '发福袋' },
+  coupon: { name: '优惠券列表', features: ['F3'], usedBy: '发券' },
+  'coupon.name': { name: '优惠券名称', features: ['F3'], usedBy: '发券' },
+  onlineCount: { name: '在线人数', features: [], usedBy: '按在线人数触发的脚本' },
+  liveElapsed: { name: '已开播时长', features: [], usedBy: '按开播分钟触发的脚本' },
+  comments: { name: '评论列表', features: [], usedBy: '评论助手' }
+}
+
+/** 说出“缺的是哪个功能要用的元素”。不认识的 key 按前缀找，再找不到就原样说 */
+export function describeMissing(key: string): MissingInfo {
+  const known = MISSING_INFO[key]
+  if (known) return known
+  const prefix = MISSING_INFO[key.split('.')[0] ?? '']
+  if (prefix) return { ...prefix, name: `${prefix.name}里的“${key.split('.').slice(1).join('.')}”` }
+  return { name: `“${key}”`, features: [], usedBy: '暂不影响自动操作' }
+}
+
+/** 自检要关掉的功能 → 原因。配置里本来就是“关闭”的不算 */
+export function featuresToDisable(missing: readonly string[], levels: FeatureLevels): Partial<Record<LeveledFeature, string>> {
+  const reasons: Partial<Record<LeveledFeature, string[]>> = {}
+  for (const key of missing) {
+    const info = describeMissing(key)
+    for (const f of info.features) {
+      if (levels[f] === 'off') continue
+      ;(reasons[f] ??= []).push(info.name)
+    }
+  }
+  const out: Partial<Record<LeveledFeature, string>> = {}
+  for (const f of FEATURES) {
+    const names = reasons[f]
+    if (names) out[f] = `找不到${[...new Set(names)].join('、')}`
+  }
+  return out
+}
+
+/** 把自检关掉的功能叠到配置的档位上 */
+export function applyDisabled(levels: FeatureLevels, disabled: Partial<Record<LeveledFeature, string>>): FeatureLevels {
+  return { F1: disabled.F1 ? 'off' : levels.F1, F2: disabled.F2 ? 'off' : levels.F2, F3: disabled.F3 ? 'off' : levels.F3 }
+}
+
+const squash = (s: string | undefined): string => (s ?? '').replace(/\s+/g, '')
+const onConsole = (snap: PageSnapshot | undefined): snap is PageSnapshot => !!snap && snap.page === 'liveConsole' && snap.loggedIn
+
+function rowsStatus(rows: CheckRow[]): CheckStatus {
+  if (rows.some((r) => r.severity === 'fail')) return 'fail'
+  return rows.length ? 'warn' : 'pass'
+}
+
+// ───────────────────────── 1. 登录 ─────────────────────────
+
+export function checkLogin(input: Pick<SelfCheckInput, 'snapshot' | 'snapshotError'>): CheckItem {
+  const base = { id: 'login', title: '百应登录' } as const
+  const snap = input.snapshot
+  if (!snap) {
+    return {
+      ...base,
+      status: 'fail',
+      summary: '读不到左边的页面',
+      details: [input.snapshotError ? `原因：${input.snapshotError}` : '页面没有回应'],
+      advice: '等左边页面加载完再点“重新检查”；还不行就刷新左边的页面'
+    }
+  }
+  if (snap.page === 'login' || !snap.loggedIn) {
+    return { ...base, status: 'fail', summary: '百应登录已失效', details: [`页面地址：${snap.url}`], advice: '在左边的页面里扫码重新登录，登录后点“重新检查”' }
+  }
+  if (snap.page !== 'liveConsole') {
+    return {
+      ...base,
+      status: 'fail',
+      summary: snap.page === 'shopAdmin' ? '左边打开的是抖店后台，不是中控台' : '左边打开的不是直播中控台',
+      details: [`页面地址：${snap.url}`],
+      advice: '在左边打开巨量百应的直播中控台页面，再点“重新检查”'
+    }
+  }
+  return { ...base, status: 'pass', summary: '已登录，中控台已打开', details: [] }
+}
+
+// ───────────────────────── 2. 页面元素 ─────────────────────────
+
+export function checkElements(snapshot: PageSnapshot | undefined, configLevels: FeatureLevels): CheckItem {
+  const base = { id: 'elements', title: '页面元素' } as const
+  if (!onConsole(snapshot)) return { ...base, status: 'skip', summary: '中控台没打开，没法检查', details: [], advice: '先处理“百应登录”这一项' }
+  const missing = [...new Set(snapshot.missing)]
+  if (!missing.length) return { ...base, status: 'pass', summary: '需要的按钮和列表都找到了', details: [] }
+
+  const disabled = featuresToDisable(missing, configLevels)
+  const details = missing.map((key) => {
+    const info = describeMissing(key)
+    return `找不到${info.name}（${info.usedBy}要用）`
+  })
+  const offs = FEATURES.filter((f) => disabled[f]).map((f) => FEATURE_NAMES[f])
+  if (offs.length) details.push(`已关闭：${offs.join('、')}。其余功能照常`)
+  const affects = missing.some((k) => describeMissing(k).features.length > 0)
+  return {
+    ...base,
+    // 缺的元素影响自动操作：不通过（已经关掉对应功能）；只影响提醒类的（在线人数、评论）：只提醒
+    status: affects ? 'fail' : 'warn',
+    summary: `有 ${missing.length} 个元素找不到${offs.length ? `，已关闭${offs.join('、')}` : ''}`,
+    details,
+    advice: '可能是平台改版了，或者页面没加载完。先刷新左边的页面再点“重新检查”；还找不到就把这一项截图发给技术同事。关掉的功能请在中控台手动操作'
+  }
+}
+
+// ───────────────────────── 3. 排品 ─────────────────────────
+
+export function checkProducts(snapshot: PageSnapshot | undefined, config: SessionConfig): CheckItem {
+  const base = { id: 'products', title: '排品对应' } as const
+  if (!onConsole(snapshot)) return { ...base, status: 'skip', summary: '中控台没打开，没法核对', details: [], advice: '先处理“百应登录”这一项' }
+  if (snapshot.missing.includes('cart') || snapshot.missing.includes('cart.index') || snapshot.missing.includes('rules')) {
+    return { ...base, status: 'skip', summary: '读不出购物车，没法核对', details: [], advice: '见“页面元素”这一项' }
+  }
+  if (!config.products.length) {
+    return { ...base, status: 'warn', summary: '开播配置里还没有本场商品', details: [], advice: '到“开播配置”里导入商品表，并按中控台购物车填好序号' }
+  }
+
+  const rows: CheckRow[] = []
+  const byIndex = new Map<number, number>()
+  for (const p of config.products) byIndex.set(p.cartIndex, (byIndex.get(p.cartIndex) ?? 0) + 1)
+  for (const [index, count] of byIndex) {
+    if (count > 1) {
+      const titles = config.products.filter((p) => p.cartIndex === index).map((p) => p.title)
+      rows.push({ label: `${index} 号`, expected: titles.join(' / '), problem: `配置里有 ${count} 个商品都是 ${index} 号`, severity: 'fail' })
+    }
+  }
+
+  const cart = new Map(snapshot.cart.map((c) => [c.cartIndex, c]))
+  const sorted = [...config.products].sort((a, b) => a.cartIndex - b.cartIndex)
+  for (const p of sorted) {
+    if ((byIndex.get(p.cartIndex) ?? 0) > 1) continue
+    const item = cart.get(p.cartIndex)
+    if (!item) {
+      rows.push({ label: `${p.cartIndex} 号`, expected: p.title, actual: '（没有这个序号）', problem: '中控台购物车里没有这个序号', severity: 'fail' })
+      continue
+    }
+    // 两边都有商品编号就按编号比（最可靠）；否则按标题比，规则和执行器改价前的核对一致
+    const configId = p.id.trim()
+    if (configId && item.productId) {
+      if (configId === item.productId) continue
+      rows.push({ label: `${p.cartIndex} 号`, expected: `${p.title}（ID ${configId}）`, actual: `${item.title}（ID ${item.productId}）`, problem: '商品 ID 对不上，不是同一个商品', severity: 'fail' })
+      continue
+    }
+    if (titlesMatch(p.title, item.title)) continue
+    rows.push({ label: `${p.cartIndex} 号`, expected: p.title, actual: item.title, problem: '标题对不上，可能不是同一个商品', severity: 'fail' })
+  }
+  const configured = new Set(config.products.map((p) => p.cartIndex))
+  for (const item of [...snapshot.cart].sort((a, b) => a.cartIndex - b.cartIndex)) {
+    if (!configured.has(item.cartIndex)) {
+      rows.push({ label: `${item.cartIndex} 号`, expected: '（配置里没有）', actual: item.title, problem: '购物车里有，配置里没有；说到这个号码时软件只会提示', severity: 'warn' })
+    }
+  }
+
+  const status = rowsStatus(rows)
+  const fails = rows.filter((r) => r.severity === 'fail').length
+  return {
+    ...base,
+    status,
+    summary: status === 'pass' ? `${config.products.length} 个商品和购物车一一对应` : fails ? `有 ${fails} 处对不上` : `配置都对得上，购物车多了 ${rows.length} 个商品`,
+    details: rows.map((r) => `${r.label}：${r.problem}`),
+    rows,
+    ...(status === 'pass'
+      ? {}
+      : { advice: fails ? '按中控台购物车的实际顺序，到“开播配置”里改商品序号或标题；或者在中控台调整商品顺序。改完点“重新检查”' : '需要软件帮忙讲解的商品，到“开播配置”里补上' })
+  }
+}
+
+// ───────────────────────── 4. 福袋和券 ─────────────────────────
+
+interface GrantTarget {
+  kind: 'luckyBag' | 'coupon'
+  name: string
+  rules: string[]
+}
+
+/** 直播脚本里用到的福袋和券（只看启用的规则），按名称去重 */
+export function grantTargets(config: SessionConfig): GrantTarget[] {
+  const out = new Map<string, GrantTarget>()
+  for (const rule of config.timeline) {
+    if (!rule.enabled) continue
+    const kind = rule.action.kind === 'grantLuckyBag' ? 'luckyBag' : rule.action.kind === 'grantCoupon' ? 'coupon' : undefined
+    const name = rule.action.targetName?.trim()
+    if (!kind) continue
+    const key = `${kind}:${squash(name)}`
+    const target = out.get(key) ?? { kind, name: name ?? '', rules: [] }
+    target.rules.push(rule.name)
+    out.set(key, target)
+  }
+  return [...out.values()]
+}
+
+export function checkGrants(snapshot: PageSnapshot | undefined, config: SessionConfig): CheckItem {
+  const base = { id: 'grants', title: '福袋和券' } as const
+  const targets = grantTargets(config)
+  if (!targets.length) return { ...base, status: 'pass', summary: '直播脚本里没有用到福袋和券', details: [] }
+  if (!onConsole(snapshot)) return { ...base, status: 'skip', summary: '中控台没打开，没法核对', details: [], advice: '先处理“百应登录”这一项' }
+
+  const kindName = { luckyBag: '福袋', coupon: '券' } as const
+  const rows: CheckRow[] = []
+  let unverifiable = 0
+  for (const t of targets) {
+    const label = `${kindName[t.kind]}：${t.name || '（没填名称）'}`
+    const used = `脚本“${t.rules.join('”“')}”`
+    if (!t.name) {
+      rows.push({ label, expected: used, problem: '脚本里没填名称，到点时没法发', severity: 'fail' })
+      continue
+    }
+    if (snapshot.missing.includes(t.kind) || snapshot.missing.includes(`${t.kind}.name`) || snapshot.missing.includes('rules')) {
+      unverifiable++
+      rows.push({ label, expected: used, actual: '（读不出列表）', problem: `中控台的${kindName[t.kind]}列表读不出来，没法核对`, severity: 'warn' })
+      continue
+    }
+    const found = snapshot.grants.filter((g) => g.kind === t.kind && squash(g.name) === squash(t.name))
+    if (!found.length) {
+      rows.push({ label, expected: used, actual: '（没找到）', problem: `中控台里没有叫这个名字的${kindName[t.kind]}`, severity: 'fail' })
+    } else if (!found.some((g) => g.available)) {
+      rows.push({ label, expected: used, actual: '不可发放', problem: '找到了，但现在不是可发放状态（可能已经发过、还没到开始时间或已经发完）', severity: 'warn' })
+    }
+  }
+
+  if (unverifiable === targets.length) return { ...base, status: 'skip', summary: '读不出福袋和券的列表，没法核对', details: rows.map((r) => `${r.label}：${r.problem}`), rows, advice: '见“页面元素”这一项' }
+  const status = rowsStatus(rows)
+  const fails = rows.filter((r) => r.severity === 'fail').length
+  return {
+    ...base,
+    status,
+    summary: status === 'pass' ? `脚本用到的 ${targets.length} 个福袋和券都能发` : fails ? `有 ${fails} 个找不到` : `有 ${rows.length} 个现在发不了`,
+    details: rows.map((r) => `${r.label}：${r.problem}`),
+    rows,
+    ...(status === 'pass'
+      ? {}
+      : {
+          advice: fails
+            ? '先在中控台把福袋和券建好（软件不会新建），名称要和直播脚本里写的完全一样；或者到“开播配置”里改脚本的名称。改完点“重新检查”'
+            : '到中控台看一下这些福袋和券的状态；到点时还发不了，软件只会提示、不会点'
+        })
+  }
+}
+
+// ───────────────────────── 5. 麦克风和语音识别 ─────────────────────────
+
+export function checkMic(mic: EngineState['mic'], asr: AsrStatus, f2: LevelValue): CheckItem {
+  const base = { id: 'mic', title: '麦克风' } as const
+  if (!asr.configured) return { ...base, status: 'skip', summary: '语音识别没配置，麦克风没有打开', details: [], advice: '见“语音识别”这一项' }
+  if (mic.ok) return { ...base, status: 'pass', summary: mic.speaking ? '有信号，正在听到声音' : '有信号', details: [`音量 ${Math.round(mic.level * 100)}%`] }
+  return {
+    ...base,
+    // 讲解关掉时，语音只用来“停一下”，不拦开播
+    status: f2 === 'off' ? 'warn' : 'fail',
+    summary: '麦克风没有信号',
+    details: f2 === 'off' ? ['讲解已关闭；语音“停一下”也用不了，请用 F12 或控制台按钮接管'] : ['听不到主播说话，语音口令（讲解 N 号链接、停一下）都用不了'],
+    advice: '检查麦克风有没有插好、是不是选对了设备（Windows 设置 → 系统 → 声音 → 输入），对着麦克风说句话再点“重新检查”'
+  }
+}
+
+export function checkAsr(asr: AsrStatus, alerts: readonly Alert[], f2: LevelValue): CheckItem {
+  const base = { id: 'asr', title: '语音识别' } as const
+  const soft = f2 === 'off'
+  if (!asr.configured) {
+    return {
+      ...base,
+      status: soft ? 'warn' : 'fail',
+      summary: '语音识别没有配置好',
+      details: [asr.detail ?? '没有语音识别服务的密钥'],
+      advice: '请技术同事配置语音识别的密钥后重启软件。配置好之前，语音口令用不了，讲解请在中控台手动点'
+    }
+  }
+  const error = alerts.find((a) => a.code === 'asrError')
+  if (error) {
+    return { ...base, status: soft ? 'warn' : 'fail', summary: '语音识别出错了', details: [error.message], advice: '检查网络；还不行就重启软件。恢复前语音口令用不了，讲解请在中控台手动点' }
+  }
+  return { ...base, status: 'pass', summary: '已配置，正在工作', details: [] }
+}
+
+// ───────────────────────── 6. 快捷键和告警 ─────────────────────────
+
+export function checkHotkey(hotkey: HotkeyStatus): CheckItem {
+  const base = { id: 'hotkey', title: '一键接管快捷键' } as const
+  if (hotkey.registered) return { ...base, status: 'pass', summary: `${hotkey.key} 已注册，软件不在前台也能用`, details: [] }
+  return {
+    ...base,
+    status: 'fail',
+    summary: `${hotkey.key} 没有注册成功`,
+    details: [`${hotkey.key} 可能被其他程序占用了（录屏软件、输入法、直播伴侣等）`],
+    advice: `关掉占用 ${hotkey.key} 的程序后重启本软件。在那之前，接管请点控制台上的“一键接管”大按钮`
+  }
+}
+
+/** 其他检查项已经覆盖的告警，这里不重复说 */
+const COVERED: readonly AlertCode[] = ['loginExpired', 'elementMissing', 'micSilent', 'asrError']
+/** 开播前必须处理的告警 → 处理建议 */
+const MUST_HANDLE: Partial<Record<AlertCode, string>> = {
+  flashNotRestored: '到中控台核对这些商品的价格，手动改回原价',
+  crashRecovery: '先看中控台上的价格、福袋和讲解状态是否正常',
+  renderGone: '检查页面是否已经重新加载好，价格和讲解状态是否正常',
+  pageActionFailed: '到中控台核对那次操作的结果',
+  verifyMismatch: '到中控台核对那次操作的结果',
+  priceOutOfRange: '到“开播配置”里检查价格上下限和秒杀价',
+  offline: '检查网络连接',
+  duplicateConsole: '关掉其他地方打开的中控台'
+}
+
+export function checkAlerts(alerts: readonly Alert[], hotkey: HotkeyStatus): CheckItem {
+  const base = { id: 'alerts', title: '没处理的告警' } as const
+  // 快捷键被占用的告警归“一键接管快捷键”那一项
+  const rest = alerts.filter((a) => !COVERED.includes(a.code) && !(a.code === 'other' && a.message.includes(hotkey.key) && a.message.includes('快捷键')))
+  if (!rest.length) return { ...base, status: 'pass', summary: '没有没处理的告警', details: [] }
+  const serious = rest.filter((a) => MUST_HANDLE[a.code])
+  const advice = [...new Set(serious.map((a) => MUST_HANDLE[a.code]!))]
+  return {
+    ...base,
+    status: serious.length ? 'fail' : 'warn',
+    summary: serious.length ? `有 ${serious.length} 条告警要先处理` : `有 ${rest.length} 条提醒`,
+    details: rest.map((a) => a.message),
+    advice: serious.length ? `${advice.join('；')}。处理完后在控制台点“一键接管”再点“恢复”，告警会收掉` : '看一下这些提醒，确认不影响开播'
+  }
+}
+
+// ───────────────────────── 7. 提醒项（不拦开播） ─────────────────────────
+
+export function remindOtherConsole(): CheckItem {
+  return {
+    id: 'otherConsole',
+    title: '关掉别处的中控台',
+    status: 'info',
+    summary: '请关掉其他浏览器、其他电脑上打开的百应中控台',
+    details: ['两处同时操作同一个直播间，可能重复讲解、重复发福袋，软件也分不清是谁点的'],
+    advice: '只留本软件左边这一个中控台；场控要看数据请用只读的大屏'
+  }
+}
+
+export function remindLevels(configLevels: FeatureLevels, disabled: Partial<Record<LeveledFeature, string>>, mode: EngineState['mode']): CheckItem {
+  const details = FEATURES.map((f) => {
+    const level = configLevels[f]
+    if (disabled[f]) return `${FEATURE_NAMES[f]}：关闭（自检关掉的，原来是${LEVEL_NAMES[level]}；${disabled[f]}）`
+    if (level === 'auto') return `${FEATURE_NAMES[f]}：自动（上线版按“确认”执行）`
+    return `${FEATURE_NAMES[f]}：${LEVEL_NAMES[level]}`
+  })
+  if (mode === 'paused') details.push('自动操作现在是“已暂停”，开播后在控制台点“恢复”才会开始')
+  return {
+    id: 'levels',
+    title: '各功能档位',
+    status: 'info',
+    summary: FEATURES.map((f) => `${FEATURE_NAMES[f]}${LEVEL_NAMES[disabled[f] ? 'off' : configLevels[f]]}`).join('，'),
+    details,
+    advice: '要换档位，到“开播配置”里改'
+  }
+}
+
+// ───────────────────────── 汇总 ─────────────────────────
+
+export function runChecks(input: SelfCheckInput): SelfCheckReport {
+  const configLevels = input.config.levels
+  const snap = input.snapshot
+  const disabled = onConsole(snap) ? featuresToDisable(snap.missing, configLevels) : {}
+  const levels = applyDisabled(configLevels, disabled)
+
+  const items: CheckItem[] = [
+    checkLogin(input),
+    checkElements(snap, configLevels),
+    checkProducts(snap, input.config),
+    checkGrants(snap, input.config),
+    checkMic(input.engine.mic, input.asr, levels.F2),
+    checkAsr(input.asr, input.engine.alerts, levels.F2),
+    checkHotkey(input.hotkey),
+    checkAlerts(input.engine.alerts, input.hotkey),
+    remindOtherConsole(),
+    remindLevels(configLevels, disabled, input.engine.mode)
+  ]
+  const counts: Record<CheckStatus, number> = { pass: 0, fail: 0, warn: 0, info: 0, skip: 0 }
+  for (const item of items) counts[item.status]++
+  return { at: input.now, ok: counts.fail === 0, counts, items, disabled, configLevels, levels }
+}
