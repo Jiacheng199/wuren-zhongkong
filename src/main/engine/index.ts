@@ -50,6 +50,10 @@ export function createEngine(now: () => number = Date.now): Engine {
     },
     confirm() {},
     cancel() {},
+    setUpcoming(items) {
+      const skipped = new Set(state.upcoming.filter((u) => u.skipped).map((u) => u.id))
+      set({ upcoming: items.map((u) => (skipped.has(u.id) ? { ...u, skipped: true } : u)) })
+    },
     skipUpcoming(id) {
       set({ upcoming: state.upcoming.map((u) => (u.id === id ? { ...u, skipped: true } : u)) })
     },

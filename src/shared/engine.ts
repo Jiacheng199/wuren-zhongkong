@@ -2,7 +2,7 @@
  * 引擎（调度与规则）对主进程内其他模块的接口。
  * 实现在 src/main/engine（A 路）。语音、时间轴只调 submit；页面执行由 ActionExecutor 提供（D 路）。
  */
-import type { ActionKind, ActionRecord, ActionRequest, Alert, EngineState, LogEntry, SessionConfig, TakeoverSource } from './types'
+import type { ActionKind, ActionRecord, ActionRequest, Alert, EngineState, LogEntry, SessionConfig, TakeoverSource, UpcomingItem } from './types'
 
 export interface ExecResult {
   ok: boolean
@@ -26,6 +26,9 @@ export interface Engine {
   submit(request: ActionRequest): ActionRecord
   confirm(id: string): void
   cancel(id: string): void
+  /** 时间轴（C 路）告诉引擎未来 5 分钟内要做什么，控制台据此显示“即将执行” */
+  setUpcoming(items: UpcomingItem[]): void
+  /** 运营在控制台跳过某一条；时间轴从 getState().upcoming 里读 skipped */
   skipUpcoming(id: string): void
 
   /** 一键接管：1 秒内停下全部自动操作，正在倒数、等确认、执行中的全部取消 */
