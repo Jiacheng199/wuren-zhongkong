@@ -9,12 +9,15 @@
  * - 环境变量 WZK_VOICE_REPLAY=<回放脚本路径>：用回放识别（不开麦克风），联调和录播回放用。
  * - 否则有 DASHSCOPE_API_KEY：阿里云 Paraformer 实时识别 + 麦克风。可选 WZK_ASR_URL、WZK_ASR_VOCABULARY_ID、WZK_ASR_MODEL、WZK_MIC_DEVICE、WZK_MIC_LABEL（麦克风设备名，例如“麦克风 (USB Audio Device)”）。
  * - 都没有：不启动语音，控制台出一条告警，其他功能照常。
+ * 安装版不认 WZK_VOICE_REPLAY，WZK_ASR_URL 只认阿里云地址（见 devEnv.ts）。
  */
 import { readFileSync } from 'node:fs'
+import { app } from 'electron'
 import type { Engine } from '@shared/engine'
 import type { SessionConfig } from '@shared/types'
 import { createParaformerFromEnv } from './asr/paraformer'
 import { createReplayAsr } from './asr/replay'
+import { filterEnv } from './devEnv'
 import { createElectronMicSource } from './electronMic'
 import { createVoice, type Voice, type VoiceEvent } from './index'
 
@@ -23,6 +26,8 @@ export interface AppVoiceOptions {
   getConfig: () => SessionConfig
   env?: Record<string, string | undefined>
   onEvent?: (event: VoiceEvent) => void
+  /** 是不是安装版，默认读 app.isPackaged。安装版不认只该开发时生效的环境变量（见 devEnv.ts） */
+  isPackaged?: boolean
 }
 
 const devLog = (event: VoiceEvent): void => {
@@ -31,8 +36,10 @@ const devLog = (event: VoiceEvent): void => {
 }
 
 export function startVoiceForApp(options: AppVoiceOptions): Voice | null {
-  const env = options.env ?? process.env
-  const onEvent = options.onEvent ?? (env['ELECTRON_RENDERER_URL'] ? devLog : undefined)
+  const isPackaged = options.isPackaged ?? app.isPackaged
+  const { env, ignored } = filterEnv(options.env ?? process.env, isPackaged)
+  if (ignored.length > 0) console.warn(`[voice] 安装版不认这些环境变量，已忽略：${ignored.join('、')}`)
+  const onEvent = options.onEvent ?? (!isPackaged ? devLog : undefined)
   const replayPath = env['WZK_VOICE_REPLAY']
   let voice: Voice
   if (replayPath) {
@@ -51,7 +58,7 @@ export function startVoiceForApp(options: AppVoiceOptions): Voice | null {
       options.engine.raiseAlert({ code: 'asrError', feature: 'F2', message: '没有配置语音识别密钥（DASHSCOPE_API_KEY），语音口令不可用' })
       return null
     }
-    voice = createVoice({ ...options, onEvent, provider, mic: createElectronMicSource(), device: { deviceId: env['WZK_MIC_DEVICE'] || undefined, label: env['WZK_MIC_LABEL'] || undefined } })
+    voice = createVoice({ ...options, onEvent, provider, mic: createElectronMicSource({ isPackaged }), device: { deviceId: env['WZK_MIC_DEVICE'] || undefined, label: env['WZK_MIC_LABEL'] || undefined } })
   }
   voice.start().catch((err: unknown) => {
     try {

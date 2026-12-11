@@ -14,7 +14,7 @@
  *   不会留下没人接的 Promise。
  */
 import { join } from 'node:path'
-import { BrowserWindow, ipcMain, session, systemPreferences, type IpcMainEvent } from 'electron'
+import { app, BrowserWindow, ipcMain, session, systemPreferences, type IpcMainEvent } from 'electron'
 import { VOICE_CHANNELS, type MicDevice, type MicSource } from './channels'
 import { micErrorMessage, normalizeDevices, pickDevice } from './devices'
 
@@ -32,7 +32,19 @@ function callAll<A extends unknown[]>(listeners: Iterable<(...args: A) => void>,
   }
 }
 
-export function createElectronMicSource(): MicSource {
+export interface ElectronMicOptions {
+  /** 是不是安装版，默认读 app.isPackaged。安装版一律从打包好的本地文件加载采集页 */
+  isPackaged?: boolean
+  env?: Record<string, string | undefined>
+}
+
+/** 采集页从哪里加载：只有开发版才认 ELECTRON_RENDERER_URL，安装版永远是本地文件 */
+export function micPageSource(isPackaged: boolean, env: Record<string, string | undefined>): { url: string } | { file: string } {
+  const devUrl = isPackaged ? undefined : env['ELECTRON_RENDERER_URL']
+  return devUrl ? { url: `${devUrl}/voice/index.html` } : { file: join(__dirname, '../renderer/voice/index.html') }
+}
+
+export function createElectronMicSource(options: ElectronMicOptions = {}): MicSource {
   let win: BrowserWindow | null = null
   let ready: Promise<void> | null = null
   let reqSeq = 0
@@ -118,8 +130,8 @@ export function createElectronMicSource(): MicSource {
         ready = null
       }
     })
-    const devUrl = process.env['ELECTRON_RENDERER_URL']
-    const load = devUrl ? win.loadURL(`${devUrl}/voice/index.html`) : win.loadFile(join(__dirname, '../renderer/voice/index.html'))
+    const source = micPageSource(options.isPackaged ?? app.isPackaged, options.env ?? process.env)
+    const load = 'url' in source ? win.loadURL(source.url) : win.loadFile(source.file)
     load.catch((err: unknown) => fail(new Error(`麦克风采集页打不开：${err instanceof Error ? err.message : String(err)}`)))
     return thisReady
   }
