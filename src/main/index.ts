@@ -14,7 +14,7 @@ import { createLogStore } from './store'
 import { createTimeline } from './timeline'
 import { startUpdater } from './updater'
 import { startVoiceForApp } from './voice/app'
-import { allUiWebContents, createMainWindow, openWindow, type MainWindow } from './windows'
+import { allUiWebContents, createMainWindow, openWindow, windowMode, type MainWindow } from './windows'
 
 const TAKEOVER_HOTKEY = 'F12'
 // 只该开发时生效的开关，在安装版里一律不认
@@ -31,6 +31,9 @@ const allowRealClicks = process.env['WZK_ALLOW_REAL_CLICKS'] === '1'
  */
 const overrideUserData = process.env['WZK_USER_DATA']
 if (overrideUserData) app.setPath('userData', overrideUserData)
+
+// 不抢前台的开发模式（WZK_WINDOW）：macOS 上不在程序坞里出现、不激活（只影响开发机；Windows 没有这个接口）
+if (windowMode !== 'normal') app.dock?.hide()
 
 // 正式版不开远程调试端口（别的程序能连进来操作已登录的店铺）
 if (app.isPackaged && app.commandLine.hasSwitch('remote-debugging-port')) app.exit(1)
@@ -77,7 +80,13 @@ function start(): void {
   const installPage = (mainWindow: MainWindow): void => {
     const webContents = mainWindow.page.webContents
     if (useMock || allowRealClicks) {
-      installPageAdapter({ webContents, engine, rules: useMock ? MOCK_RULES : BAIYING_RULES_DRAFT })
+      installPageAdapter({
+        webContents,
+        engine,
+        rules: useMock ? MOCK_RULES : BAIYING_RULES_DRAFT,
+        // 改价前核对：页面上这个序号的商品标题，要和本场商品表里的是同一个（排品对不上就不改）
+        executor: { expectedTitle: (record) => config.get().products.find((p) => (record.productId !== undefined ? p.id === record.productId : p.cartIndex === record.cartIndex))?.title }
+      })
       return
     }
     // 真实页面：只接“读”的一半（当前讲解、在线人数、登录是否失效），不接执行器，所以不可能点击
@@ -108,8 +117,10 @@ function start(): void {
       // 在线升级：只在安装版里、配了升级地址才启动；直播中绝不提示、不重启
       startUpdater({ isLive: () => engine.getState().liveStartedAt !== undefined, parent: () => main?.window })
 
-      // 一键接管：全局快捷键，软件不在前台也生效
-      if (!globalShortcut.register(TAKEOVER_HOTKEY, () => engine.takeover('hotkey'))) {
+      // 一键接管：全局快捷键，软件不在前台也生效。
+      // 不抢前台的开发模式（WZK_WINDOW，自动化测试用）不注册：全局快捷键全系统只有一个程序能占，
+      // 测试实例占了 F12，用户正在直播用的那个实例就接管不了了
+      if (windowMode === 'normal' && !globalShortcut.register(TAKEOVER_HOTKEY, () => engine.takeover('hotkey'))) {
         engine.raiseAlert({ code: 'other', feature: 'F5', message: `一键接管快捷键 ${TAKEOVER_HOTKEY} 被其他程序占用，请用控制台的按钮` })
       }
     })

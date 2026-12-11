@@ -1,0 +1,94 @@
+/**
+ * 链路 1：启动 + F2 提示档。
+ * 主播说“讲解 3 号链接” → 控制台和提词屏出现“该切到 3 号了” → 页面一下都没被点。
+ */
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { launchApp, sleep, until, type App } from './app'
+import { enabled, kit, mockConfig, requireBuild } from './kit'
+
+describe.skipIf(!enabled)('联调：启动和提示档', () => {
+  let app: App
+  let k: ReturnType<typeof kit>
+
+  beforeAll(async () => {
+    requireBuild()
+    // 第 4 秒说一遍（那时还是“已暂停”），第 16 秒再说一遍（那时已经恢复）
+    app = await launchApp({ config: mockConfig(), replay: '00:04 来，讲解3号链接\n00:16 讲解 3 号链接\n' })
+    k = kit(app)
+  })
+  afterAll(async () => {
+    await app?.close()
+  })
+
+  it('能启动：左边是假中控台，右边是控制台，窗口不显示、不抢前台', async () => {
+    await sleep(1500)
+    const urls = await app.run<string[]>('return h.electron.webContents.getAllWebContents().map((w) => decodeURI(w.getURL()))')
+    expect(urls.some((u) => u.includes('/mock/zhongkong/index.html'))).toBe(true)
+    expect(urls.some((u) => u.includes('/renderer/console/index.html'))).toBe(true)
+    const windows = await app.run<Array<{ title: string; visible: boolean; focused: boolean }>>('return h.windows()')
+    expect(windows).toEqual([{ title: '无人中控台', visible: false, focused: false }])
+    expect(await app.run('return h.electron.globalShortcut.isRegistered("F12")')).toBe(false)
+  })
+
+  it('启动时是“已暂停”，控制台显示引擎状态和页面上读到的在线人数、开播时间', async () => {
+    const s = await k.state()
+    expect(s.mode).toBe('paused')
+    expect(s.pausedBy).toBe('startup')
+    expect(s.levels).toEqual({ F1: 'hint', F2: 'hint', F3: 'hint' })
+    expect(s.onlineCount).toBeGreaterThan(0)
+    // 假页面显示已开播 12 分 34 秒左右
+    expect(Date.now() - (s.liveStartedAt ?? 0)).toBeGreaterThan(750_000)
+    expect(Date.now() - (s.liveStartedAt ?? 0)).toBeLessThan(800_000)
+    const text = await k.consoleText()
+    expect(text).toContain('已暂停')
+    expect(text).toContain('恢复')
+    expect(text).toMatch(/在线 \d+/)
+  })
+
+  it('暂停期间听到口令：记一条“已暂停，未执行”，页面没被点', async () => {
+    const blocked = await k.waitRecent('暂停时的口令被拦下', (r) => r.kind === 'explain' && r.status === 'blocked')
+    expect(blocked.detail).toBe('已暂停，未执行')
+    expect(blocked.reason).toMatchObject({ type: 'voice', verb: '讲解', cartIndex: 3 })
+    expect((await k.page()).clicks).toBe(0)
+  })
+
+  it('配置窗口和提词屏能打开，都不显示到前面', async () => {
+    expect(await k.clickConsole('footer button:nth-of-type(1)')).toBe(true)
+    expect(await k.clickConsole('footer button:nth-of-type(2)')).toBe(true)
+    await sleep(1500)
+    const windows = await app.run<Array<{ title: string; visible: boolean; focused: boolean }>>('return h.windows()')
+    expect(windows.map((w) => w.title).sort()).toEqual(['开播配置', '提词屏', '无人中控台'].sort())
+    expect(windows.every((w) => !w.visible && !w.focused)).toBe(true)
+    expect(await app.js<string>('config', 'document.body.innerText')).toContain('商品与排品（12）')
+    expect(await k.prompterText()).toContain('已暂停')
+  })
+
+  it('运营点两下“恢复”后，说“讲解 3 号链接”：控制台和提词屏出现“该切到 3 号了”，页面没被点', async () => {
+    await k.resume()
+    const hinted = await k.waitRecent('提示档的提示', (r) => r.kind === 'explain' && r.status === 'hinted', 20_000)
+    expect(hinted.summary).toContain('该切到 3 号了')
+    expect(hinted.level).toBe('hint')
+    await until('控制台显示提示', async () => (await k.consoleText()).includes('该切到 3 号了'))
+    // 提词屏的写法带商品名：“该切到 3 号 冰丝防晒衣…… 了”
+    await until('提词屏显示提示', async () => /该切到 3 号.*了/.test(await k.prompterText()))
+    await sleep(2500)
+    const page = await k.page()
+    expect(page.clicks).toBe(0)
+    expect(page.explaining).toBe(0)
+  })
+
+  it('日志里有这两条：时间、触发原因（哪句话）、动作、结果', () => {
+    const logs = app.logs().filter((l) => l['kind'] === 'explain')
+    expect(logs.map((l) => l['status'])).toEqual(['blocked', 'hinted'])
+    for (const l of logs) {
+      expect(typeof l['at']).toBe('number')
+      expect(l['reason']).toMatchObject({ type: 'voice', cartIndex: 3 })
+      expect(l['summary']).toContain('该切到 3 号了')
+    }
+    expect(app.logs().some((l) => l['kind'] === 'resume')).toBe(true)
+  })
+
+  it('全程没有往外发任何网络请求，主进程和界面没有报错', async () => {
+    expect(await k.problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
+  })
+})
