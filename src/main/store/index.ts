@@ -10,9 +10,8 @@ import type { LogEntry } from '@shared/types'
 
 export const LOG_RETENTION_DAYS = 90
 
-/** 引擎会多写一个 actionId，把同一个动作的几条日志串起来（@shared 的 LogEntry 里还没有这个字段） */
-export type StoredLogEntry = LogEntry & { actionId?: string }
-export type LogInput = Parameters<LogStore['append']>[0] & { actionId?: string }
+export type StoredLogEntry = LogEntry
+export type LogInput = Parameters<LogStore['append']>[0]
 
 export interface LogStoreOptions {
   /** 日志目录，不存在会自动建 */
