@@ -6,9 +6,11 @@ import { join } from 'node:path'
 import { app, globalShortcut, ipcMain } from 'electron'
 import { IPC, type WindowName } from '@shared/ipc'
 import type { SessionConfig } from '@shared/types'
+import { createCommentAssistant, wireCommentIpc, type CommentAssistant } from './comments'
 import { createConfigStore } from './config'
 import { createEngine } from './engine'
-import { BAIYING_RULES_DRAFT, MOCK_RULES, connectPageToEngine, createPageBridge, installPageAdapter } from './executor'
+import { BAIYING_RULES_DRAFT, MOCK_RULES, connectPageToEngine, createPageBridge, installPageAdapter, type PageBridgeEx } from './executor'
+import { asrStatusFromEnv, createSelfCheck, registerSelfCheckIpc } from './selfcheck'
 import { bootStability, installStability } from './stability'
 import { createLogStore } from './store'
 import { createTimeline } from './timeline'
@@ -55,13 +57,28 @@ function start(): void {
   // 断网接管、异常退出后保持暂停、页面崩溃后重新加载、改价未恢复检查、直播中防休眠
   const stability = installStability({ boot, engine, logStore, getMainWindow: () => main })
   let voice: ReturnType<typeof startVoiceForApp> = null
+  /** 页面桥：窗口建好以后才有。自检读页面、评论助手听评论都靠它 */
+  let bridge: PageBridgeEx | undefined
+  let comments: CommentAssistant | undefined
 
   const broadcast = (channel: string, payload: unknown): void => {
     if (!main) return
     for (const wc of allUiWebContents(main)) if (!wc.isDestroyed()) wc.send(channel, payload)
   }
 
+  // 开播自检：只读页面，不点。找不到元素的功能会被关掉（档位变成 off），重新检查找到了再恢复
+  const selfCheck = createSelfCheck({
+    engine,
+    logStore,
+    getConfig: () => config.get(),
+    getSnapshot: () => (bridge ? bridge.getSnapshot() : Promise.reject(new Error('中控台页面还没准备好'))),
+    getAsrStatus: () => asrStatusFromEnv(process.env, voice !== null),
+    getHotkeyStatus: () => ({ key: TAKEOVER_HOTKEY, registered: globalShortcut.isRegistered(TAKEOVER_HOTKEY) }),
+    onReport: (report) => broadcast(IPC.selfCheckChanged, report)
+  })
+
   const registerIpc = (): void => {
+    registerSelfCheckIpc(ipcMain, selfCheck)
     ipcMain.handle(IPC.getState, () => engine.getState())
     ipcMain.handle(IPC.takeover, () => engine.takeover('button'))
     ipcMain.handle(IPC.resume, () => engine.resume())
@@ -80,19 +97,29 @@ function start(): void {
   const installPage = (mainWindow: MainWindow): void => {
     const webContents = mainWindow.page.webContents
     if (useMock || allowRealClicks) {
-      installPageAdapter({
+      bridge = installPageAdapter({
         webContents,
         engine,
         rules: useMock ? MOCK_RULES : BAIYING_RULES_DRAFT,
         // 改价前核对：页面上这个序号的商品标题，要和本场商品表里的是同一个（排品对不上就不改）
         executor: { expectedTitle: (record) => config.get().products.find((p) => (record.productId !== undefined ? p.id === record.productId : p.cartIndex === record.cartIndex))?.title }
-      })
-      return
+      }).bridge
+    } else {
+      // 真实页面：只接“读”的一半（当前讲解、在线人数、登录是否失效），不接执行器，所以不可能点击
+      const readOnly = createPageBridge(webContents, { rules: BAIYING_RULES_DRAFT })
+      connectPageToEngine(readOnly, engine)
+      void readOnly.setRules(BAIYING_RULES_DRAFT).catch(() => undefined)
+      bridge = readOnly
     }
-    // 真实页面：只接“读”的一半（当前讲解、在线人数、登录是否失效），不接执行器，所以不可能点击
-    const bridge = createPageBridge(webContents, { rules: BAIYING_RULES_DRAFT })
-    connectPageToEngine(bridge, engine)
-    void bridge.setRules(BAIYING_RULES_DRAFT).catch(() => undefined)
+    // 评论助手：只读评论（归类、高频问题、建议回复），不往页面上做任何操作，所以真实页面的只读模式也接。
+    // 评论内容只在内存里，不写日志、不落盘。大模型没接（默认不发任何请求），建议回复只来自标准答案库
+    const pageBridge = bridge
+    comments = createCommentAssistant({
+      onComment: (listener) => pageBridge.onComment(listener),
+      getAnswers: () => config.get().comments?.answers,
+      getRules: () => config.get().comments?.rules
+    })
+    wireCommentIpc({ assistant: comments, ipcMain, broadcast })
   }
 
   void app
@@ -103,7 +130,8 @@ function start(): void {
       engine.setConfig(config.get())
       engine.subscribe((state) => broadcast(IPC.stateChanged, state))
       config.subscribe((next) => {
-        engine.setConfig(next)
+        // 自检关掉的功能不能被配置里的档位重新打开
+        engine.setConfig(selfCheck.withDisabled(next))
         broadcast(IPC.configChanged, next)
       })
 
@@ -131,6 +159,7 @@ function start(): void {
 
   app.on('will-quit', () => {
     timeline.stop()
+    comments?.stop()
     void Promise.resolve(voice?.stop()).catch(() => undefined)
     globalShortcut.unregisterAll()
   })

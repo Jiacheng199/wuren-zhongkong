@@ -53,8 +53,8 @@ describe.skipIf(!enabled)('联调：启动和提示档', () => {
   })
 
   it('配置窗口和提词屏能打开，都不显示到前面', async () => {
-    expect(await k.clickConsole('footer button:nth-of-type(1)')).toBe(true)
-    expect(await k.clickConsole('footer button:nth-of-type(2)')).toBe(true)
+    expect(await k.clickFooter('开播配置')).toBe(true)
+    expect(await k.clickFooter('提词屏')).toBe(true)
     await sleep(1500)
     const windows = await app.run<Array<{ title: string; visible: boolean; focused: boolean }>>('return h.windows()')
     expect(windows.map((w) => w.title).sort()).toEqual(['开播配置', '提词屏', '无人中控台'].sort())

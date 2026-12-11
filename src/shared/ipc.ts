@@ -2,6 +2,8 @@
  * 我们自己的三个界面（控制台、配置页、提词屏）↔ 主进程的约定。
  * 界面里通过 window.wzk 调用（src/preload/console.ts 暴露）。
  */
+import type { CommentAssistantState } from '../main/comments/types'
+import type { SelfCheckReport } from '../main/selfcheck/types'
 import type { EngineState, LogEntry, SessionConfig } from './types'
 
 export const IPC = {
@@ -17,7 +19,14 @@ export const IPC = {
   configChanged: 'config:changed',
   importProducts: 'config:importProducts',
   recentLogs: 'log:recent',
-  openWindow: 'app:openWindow'
+  openWindow: 'app:openWindow',
+  // 开播自检（和 src/main/selfcheck/types.ts 的 SELF_CHECK_IPC 是同一组通道，tests/ipc-contract.test.ts 核对）
+  selfCheckRun: 'selfCheck:run',
+  selfCheckLast: 'selfCheck:last',
+  selfCheckChanged: 'selfCheck:changed',
+  // 评论助手（和 src/main/comments/ipc.ts 的 COMMENT_IPC 是同一组通道）
+  commentsGetState: 'comments:getState',
+  commentsChanged: 'comments:stateChanged'
 } as const
 
 export type WindowName = 'config' | 'prompter'
@@ -40,6 +49,16 @@ export interface WzkApi {
 
   recentLogs(limit: number): Promise<LogEntry[]>
   openWindow(name: WindowName): Promise<void>
+
+  /** 开播自检：跑一次，返回结果（不会抛错） */
+  runSelfCheck(): Promise<SelfCheckReport>
+  /** 上一次自检的结果；没跑过为 null */
+  lastSelfCheck(): Promise<SelfCheckReport | null>
+  onSelfCheck(listener: (report: SelfCheckReport) => void): () => void
+
+  /** 评论助手：高频问题、建议回复、标红评论（只读评论，不往页面上做任何操作） */
+  getComments(): Promise<CommentAssistantState>
+  onComments(listener: (state: CommentAssistantState) => void): () => void
 }
 
 declare global {

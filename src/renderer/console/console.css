@@ -153,3 +153,6 @@ button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 .btn-small { padding: 3px 10px; font-size: 12px; font-weight: 400; }
 
 @keyframes blink { 50% { opacity: .35; } }
+
+/* 开播自检入口：上一次有没通过的项时变成警示色 */
+.btn-selfcheck.has-problem { color: #d4380d; border-color: #d4380d; }
