@@ -177,11 +177,6 @@ export function upcomingWithin(items: UpcomingItem[], now: number, windowMs = 5 
   return items.filter((u) => u.dueAt <= now + windowMs && u.dueAt >= now - 30_000).sort((a, b) => a.dueAt - b.dueAt)
 }
 
-/** 待确认 / 倒数中：快到期的排前面，没有到期时间的排最后 */
-export function sortPending(pending: ActionRecord[]): ActionRecord[] {
-  return [...pending].sort((a, b) => (a.deadlineAt ?? Infinity) - (b.deadlineAt ?? Infinity))
-}
-
 /** 倒数进度 0–1（剩余比例），给进度条用 */
 export function remainingRatio(record: Pick<ActionRecord, 'statusAt' | 'deadlineAt'>, now: number): number {
   if (record.deadlineAt === undefined) return 0

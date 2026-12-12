@@ -14,7 +14,6 @@ import {
   remainingRatio,
   remainingSec,
   resumeClick,
-  sortPending,
   upcomingWithin
 } from './format'
 
@@ -110,11 +109,6 @@ describe('列表', () => {
   it('即将执行只留未来 5 分钟，按时间排序', () => {
     const list = upcomingWithin([u('c', T + 200_000), u('far', T + 400_000), u('a', T + 10_000), u('old', T - 60_000), u('now', T - 5_000)], T)
     expect(list.map((x) => x.id)).toEqual(['now', 'a', 'c'])
-  })
-
-  it('待确认按到期时间排序', () => {
-    const r = (id: string, deadlineAt?: number) => ({ id, deadlineAt }) as ActionRecord
-    expect(sortPending([r('x'), r('b', T + 5000), r('a', T + 1000)]).map((x) => x.id)).toEqual(['a', 'b', 'x'])
   })
 
   it('倒数进度', () => {

@@ -19,18 +19,25 @@ describe('演示模式的假状态', () => {
     demo.tick(T + 6_000)
     expect(demo.getState().pending.some((p) => p.status === 'countdown')).toBe(false)
     demo.tick(T + 11_000)
-    expect(demo.getState().pending.some((p) => p.status === 'pendingConfirm')).toBe(false)
+    // 开场的讲解确认 10 秒作废；回复评论那张 14 秒才到期
+    expect(demo.getState().pending.some((p) => p.status === 'pendingConfirm' && p.kind !== 'replyComment')).toBe(false)
     expect(demo.getState().recent[0]?.status).toBe('expired')
+    demo.tick(T + 15_000)
+    expect(demo.getState().pending.some((p) => p.kind === 'replyComment')).toBe(false)
   })
 
   it('确认、取消、跳过', () => {
     const demo = createDemo(T)
     const act = demo.actions(() => T + 1000)
-    const [confirmItem, countdownItem] = demo.getState().pending
+    const pending = demo.getState().pending
+    const confirmItem = pending.find((p) => p.status === 'pendingConfirm' && p.kind !== 'replyComment')
+    const countdownItem = pending.find((p) => p.status === 'countdown')
+    const replyItem = pending.find((p) => p.kind === 'replyComment')
     act.confirm(confirmItem!.id)
     act.cancel(countdownItem!.id)
+    act.confirm(replyItem!.id)
     expect(demo.getState().pending).toHaveLength(0)
-    expect(demo.getState().recent.slice(0, 2).map((r) => r.status)).toEqual(['cancelled', 'succeeded'])
+    expect(demo.getState().recent.slice(0, 3).map((r) => `${r.kind}:${r.status}`)).toEqual(['replyComment:succeeded', 'grantLuckyBag:cancelled', 'explain:succeeded'])
     const up = demo.getState().upcoming[0]!
     act.skipUpcoming(up.id)
     expect(demo.getState().upcoming[0]?.skipped).toBe(true)
@@ -75,5 +82,17 @@ describe('演示模式的假状态', () => {
     const other = createDemo(T)
     other.actions(() => T).takeover()
     expect(other.getState().keepExplain).toBeUndefined()
+  })
+
+  it('回复评论：开场有一张待确认，之后轮流出现，自动发送档是倒数', () => {
+    const demo = createDemo(T)
+    expect(demo.getState().pending.some((p) => p.kind === 'replyComment' && p.status === 'pendingConfirm' && p.replyText)).toBe(true)
+    expect(demo.getState().recent.some((r) => r.kind === 'replyComment' && r.status === 'failed')).toBe(true)
+    const seen = new Set<string>()
+    for (let now = T; now < T + 120_000; now += 500) {
+      demo.tick(now)
+      for (const p of demo.getState().pending) if (p.kind === 'replyComment') seen.add(p.status)
+    }
+    expect(seen).toEqual(new Set(['pendingConfirm', 'countdown']))
   })
 })
