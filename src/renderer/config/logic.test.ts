@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Product, TimelineRule } from '@shared/types'
 import { defaultConfig } from '../../main/config/sanitize'
-import { ANSWER_CATEGORIES, ANSWER_EXAMPLES, RULE_ACTIONS, applyTemplate, checkAnswer, newAnswer, showAutoReplyOption, makeTemplate, moveProduct, nextCartIndex, parseOptionalNumber, parseTemplates, renumber, ruleProblem } from './logic'
+import { hasMediaApi, ANSWER_CATEGORIES, ANSWER_EXAMPLES, RULE_ACTIONS, applyTemplate, checkAnswer, newAnswer, showAutoReplyOption, makeTemplate, moveProduct, nextCartIndex, parseOptionalNumber, parseTemplates, renumber, ruleProblem } from './logic'
 
 const p = (id: string, cartIndex: number): Product => ({ id, cartIndex, title: id, aliases: [] })
 
@@ -113,4 +113,13 @@ describe('标准答案', () => {
     expect(showAutoReplyOption({ enabled: true, level: 'confirm', minIntervalSec: 30, maxPerSession: 60 })).toBe(false)
     expect(showAutoReplyOption({ enabled: true, level: 'auto', minIntervalSec: 30, maxPerSession: 60 })).toBe(true)
   })
+})
+
+it('没有 window.wzkMedia 时不渲染素材面板', () => {
+  expect(hasMediaApi(undefined)).toBe(false)
+  expect(hasMediaApi({})).toBe(false)
+  expect(hasMediaApi({ wzkMedia: {} })).toBe(false)
+  expect(hasMediaApi({ wzkMedia: { getSettings: () => Promise.resolve({}) } })).toBe(true)
+  // 单元测试环境（node）的全局对象上没有
+  expect(hasMediaApi()).toBe(false)
 })

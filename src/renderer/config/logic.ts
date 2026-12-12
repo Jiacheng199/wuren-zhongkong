@@ -177,3 +177,11 @@ export function checkAnswer(a: StandardAnswer, products: Product[], maxChars: nu
 export function showAutoReplyOption(reply: SessionConfig['commentReply']): boolean {
   return reply?.level === 'auto'
 }
+
+// ---------- 语音播素材 ----------
+
+/** 有没有 window.wzkMedia（单元测试、演示环境里没有，这时不渲染素材面板，免得报错） */
+export function hasMediaApi(w: unknown = globalThis): boolean {
+  const api = (w as { wzkMedia?: { getSettings?: unknown } } | undefined)?.wzkMedia
+  return !!api && typeof api.getSettings === 'function'
+}
