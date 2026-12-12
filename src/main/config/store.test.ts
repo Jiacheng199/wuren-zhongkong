@@ -107,6 +107,59 @@ describe('sanitizeConfig：持续讲解', () => {
   })
 })
 
+describe('sanitizeConfig：回复评论和标准答案', () => {
+  it('旧配置文件没有这个字段：默认关闭、确认档、30 秒、60 条，不报问题', () => {
+    expect(sanitizeConfig({})).toEqual({ config: defaultConfig(), problems: [] })
+    expect(defaultConfig().commentReply).toEqual({ enabled: false, level: 'confirm', minIntervalSec: 30, maxPerSession: 60 })
+  })
+  it('正常值原样保留', () => {
+    const v = { enabled: true, level: 'confirm', minIntervalSec: 45, maxPerSession: 100 }
+    expect(sanitizeConfig({ commentReply: v })).toMatchObject({ config: { commentReply: v }, problems: [] })
+  })
+  it('自动发送：没开 allowAuto 时降成确认档并说明；开了就保留', () => {
+    const r = sanitizeConfig({ commentReply: { enabled: true, level: 'auto' } })
+    expect(r.config.commentReply).toMatchObject({ enabled: true, level: 'confirm' })
+    expect(r.problems).toEqual(['回复评论的自动发送上线版不开，已改成确认档'])
+    expect(sanitizeConfig({ commentReply: { enabled: true, level: 'auto' } }, { allowAuto: true })).toMatchObject({ config: { commentReply: { level: 'auto' } }, problems: [] })
+    expect(sanitizeConfig({ commentReply: { level: 'fast' } }).problems).toEqual(['「回复评论」档位格式不对，已改成确认档'])
+  })
+  it('间隔夹在 10–600 秒、单场上限夹在 1–500 条', () => {
+    for (const [given, fixed] of [
+      [{ minIntervalSec: 3 }, { minIntervalSec: 10 }],
+      [{ minIntervalSec: 9999 }, { minIntervalSec: 600 }],
+      [{ minIntervalSec: 12.6 }, { minIntervalSec: 13 }],
+      [{ maxPerSession: 0 }, { maxPerSession: 1 }],
+      [{ maxPerSession: 1000 }, { maxPerSession: 500 }],
+      [{ maxPerSession: '20' }, { maxPerSession: 60 }]
+    ] as const) {
+      const r = sanitizeConfig({ commentReply: given })
+      expect(r.config.commentReply).toMatchObject(fixed)
+      expect(r.problems).toHaveLength(1)
+    }
+  })
+  it('整个字段格式不对恢复默认；开关不是布尔按关闭', () => {
+    expect(sanitizeConfig({ commentReply: 'on' })).toMatchObject({ config: { commentReply: { enabled: false } }, problems: ['「回复评论」格式不对，已恢复成默认（关闭）'] })
+    expect(sanitizeConfig({ commentReply: { enabled: 1 } }).problems).toEqual(['「回复评论」开关格式不对，已改成关闭'])
+  })
+  it('标准答案：去首尾空白，空的丢掉，超过 100 字截断，关键词去重去空', () => {
+    const long = '好'.repeat(98) + '😀😀😀'
+    const r = sanitizeConfig({
+      comments: {
+        answers: [
+          { id: 'a', answer: '  身高 160 穿 S 码  ', keywords: [' 尺码 ', '尺码', '', '多大码'], category: 'size', cartIndex: 3 },
+          { id: 'b', answer: '   ' },
+          { id: 'c', answer: long, category: '乱写', enabled: false }
+        ]
+      }
+    })
+    expect(r.config.comments!.answers).toEqual([
+      { id: 'a', answer: '身高 160 穿 S 码', keywords: ['尺码', '多大码'], category: 'size', cartIndex: 3 },
+      { id: 'c', answer: '好'.repeat(98) + '😀😀', enabled: false }
+    ])
+    expect(r.problems).toEqual(['第 2 条标准答案没有回答文字，已丢掉', '第 3 条标准答案超过 100 字，已截掉后面的部分'])
+  })
+})
+
 describe('createFileConfigStore', () => {
   it('没有文件时是默认配置；存盘后新建的 store 能读回来', () => {
     const a = createFileConfigStore({ dir })

@@ -28,9 +28,10 @@ export function nextCartIndex(products: Product[]): number {
 }
 
 /**
- * 直播脚本里能选的动作。“续弹讲解卡”（explainPop）只由引擎的持续讲解发起，不能写进脚本，所以不在这里。
+ * 直播脚本里能选的动作。“续弹讲解卡”（explainPop）只由引擎的持续讲解发起，“回复评论”（replyComment）只由评论助手发起，
+ * 都不能写进脚本，所以不在这里。
  */
-export const RULE_ACTIONS: { kind: Exclude<ActionKind, 'explainPop'>; label: string }[] = [
+export const RULE_ACTIONS: { kind: Exclude<ActionKind, 'explainPop' | 'replyComment'>; label: string }[] = [
   { kind: 'grantLuckyBag', label: '发放福袋' },
   { kind: 'grantCoupon', label: '发放优惠券' },
   { kind: 'flashStart', label: '开始秒杀' },
@@ -117,4 +118,62 @@ export function parseOptionalNumber(s: string): number | undefined {
   if (!t) return undefined
   const n = Number(t)
   return Number.isFinite(n) ? n : undefined
+}
+
+// ---------- 评论回复：标准答案库 ----------
+
+export type StandardAnswer = NonNullable<SessionConfig['comments']>['answers'][number]
+export type AnswerCategory = NonNullable<StandardAnswer['category']>
+
+export const ANSWER_CATEGORIES: { value: AnswerCategory; label: string }[] = [
+  { value: 'size', label: '尺码' },
+  { value: 'shipping', label: '发货' },
+  { value: 'price', label: '价格' },
+  { value: 'discount', label: '优惠' },
+  { value: 'afterSale', label: '售后' },
+  { value: 'other', label: '其他' }
+]
+
+/** 灰色示例，只用来提示怎么填，不会存进配置 */
+export const ANSWER_EXAMPLES: { keywords: string; answer: string; category: string }[] = [
+  { keywords: '多大码、尺码、身高体重', answer: '例如：身高 160、体重 100 斤以内拍 S 码，拿不准看详情页的尺码表', category: '尺码' },
+  { keywords: '什么时候发货、几天到', answer: '例如：下单后 48 小时内发货，一般 3–5 天送到', category: '发货' },
+  { keywords: '有优惠吗、能便宜点吗', answer: '例如：点购物车领页面上的优惠券再下单更划算', category: '优惠' },
+  { keywords: '能退吗、怎么换', answer: '例如：支持 7 天无理由退换，有问题找客服处理', category: '售后' }
+]
+
+export function newAnswer(): StandardAnswer {
+  return { id: newId('ans'), answer: '', keywords: [], category: 'other' }
+}
+
+const CONTACT_PATTERNS: RegExp[] = [
+  /1[3-9]\d{9}/, // 手机号
+  /(微信|威信|vx|v信|wx|q\s*q|扣扣|加我|私聊|电话|手机号)/i,
+  /(https?:\/\/|www\.|\.com\b|\.cn\b|淘宝|拼多多|京东)/i
+]
+
+export interface AnswerCheck {
+  /** 保存时会被丢掉或改掉的 */
+  errors: string[]
+  /** 只是提醒 */
+  warnings: string[]
+}
+
+/** 一条标准答案的检查，界面上即时提示用 */
+export function checkAnswer(a: StandardAnswer, products: Product[], maxChars: number): AnswerCheck {
+  const errors: string[] = []
+  const warnings: string[] = []
+  const text = a.answer.trim()
+  const len = Array.from(text).length
+  if (!len) errors.push('回答是空的，保存时会丢掉这一条')
+  else if (len > maxChars) errors.push(`回答 ${len} 字，超过 ${maxChars} 字，保存时会截掉后面的部分`)
+  if (!a.keywords?.length) warnings.push('没填“观众会怎么问”，很难匹配到这条回答')
+  if (a.cartIndex !== undefined && !products.some((p) => p.cartIndex === a.cartIndex)) warnings.push(`本场商品表里没有 ${a.cartIndex} 号`)
+  if (CONTACT_PATTERNS.some((re) => re.test(text))) warnings.push('回答里像是有联系方式或站外链接，平台可能判违规')
+  return { errors, warnings }
+}
+
+/** 回复评论的“自动发送”一项只有 allowAuto 打开时才出现：上线版读配置时 auto 都会被降成 confirm，所以界面上看不到 */
+export function showAutoReplyOption(reply: SessionConfig['commentReply']): boolean {
+  return reply?.level === 'auto'
 }

@@ -2,12 +2,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { SessionConfig } from '@shared/types'
 import { checkProductList } from '../../main/config/products'
-import { ruleProblem } from './logic'
+import { checkAnswer, ruleProblem } from './logic'
+import { ANSWER_MAX_CHARS } from '../../main/config/sanitize'
+import { CommentsPanel } from './CommentsPanel'
 import { ProductsPanel } from './ProductsPanel'
 import { KeepExplainPanel, LevelsPanel, LimitsPanel, VoicePanel } from './SettingsPanels'
 import { TimelinePanel } from './TimelinePanel'
 
-type Tab = 'products' | 'voice' | 'timeline' | 'levels'
+type Tab = 'products' | 'voice' | 'timeline' | 'comments' | 'levels'
 
 const sameConfig = (a: SessionConfig | null, b: SessionConfig | null): boolean => JSON.stringify(a) === JSON.stringify(b)
 
@@ -35,6 +37,7 @@ export function App() {
 
   const productIssues = draft ? checkProductList(draft.products) : []
   const ruleIssues = draft ? draft.timeline.filter((r) => r.enabled && ruleProblem(r, draft)).length : 0
+  const answerIssues = draft ? (draft.comments?.answers ?? []).filter((a) => checkAnswer(a, draft.products, ANSWER_MAX_CHARS).errors.length).length : 0
 
   const save = useCallback(async () => {
     if (!draft) return
@@ -91,6 +94,7 @@ export function App() {
     { key: 'products', label: `商品与排品（${draft.products.length}）`, badge: productIssues.length },
     { key: 'voice', label: '号码口令' },
     { key: 'timeline', label: `直播脚本（${draft.timeline.length}）`, badge: ruleIssues },
+    { key: 'comments', label: `评论回复（${draft.comments?.answers.length ?? 0}）`, badge: answerIssues },
     { key: 'levels', label: '档位与限制' }
   ]
 
@@ -120,6 +124,13 @@ export function App() {
         {tab === 'products' && <ProductsPanel config={draft} importing={importing} onImport={() => void importProducts()} onChange={(products) => patch({ products })} />}
         {tab === 'voice' && <VoicePanel voice={draft.voice} onChange={(voice) => patch({ voice })} />}
         {tab === 'timeline' && <TimelinePanel config={draft} onChange={(timeline) => patch({ timeline })} />}
+        {tab === 'comments' && (
+          <CommentsPanel
+            config={draft}
+            onAnswers={(answers) => patch({ comments: { ...(draft.comments ?? {}), answers } })}
+            onReply={(commentReply) => patch({ commentReply })}
+          />
+        )}
         {tab === 'levels' && (
           <>
             <LevelsPanel levels={draft.levels} onChange={(levels) => patch({ levels })} />
