@@ -13,6 +13,8 @@ export interface ConsoleActions {
   openWindow(name: 'config' | 'prompter'): void
   /** 手动校正开播时间：现在已经播了多少分钟（0–1440） */
   setLiveElapsedMinutes(minutes: number): void
+  /** 停止持续讲解（不再自动续弹“弹出讲解卡”） */
+  stopKeepExplain(): void
 }
 
 export interface Demo {
@@ -24,6 +26,17 @@ export interface Demo {
 }
 
 const CONFIRM_SEC = 10
+/** 演示里续弹间隔取短一点，方便看倒计时走完（正式默认是配置里的间隔，不低于 10 秒） */
+const KEEP_INTERVAL_MS = 30_000
+
+const POP_REQUEST: ActionRequest = {
+  kind: 'explainPop',
+  feature: 'F2',
+  level: 'confirm',
+  cartIndex: 3,
+  summary: '续弹讲解卡 3 号 小白鞋',
+  reason: { type: 'keepExplain', cartIndex: 3, round: 1 }
+}
 const COUNTDOWN_SEC = 3
 
 const CONFIRM_SAMPLES: ActionRequest[] = [
@@ -59,15 +72,24 @@ export function createDemo(start: number): Demo {
   })
 
   // 开场就有各种结果的最近操作，方便截图
+  // 持续讲解：3 号讲解成功后每 KEEP_INTERVAL 续弹一次；开场带几条续弹记录（含一次失败），看折叠效果
+  const old = start - 160_000
+  const pop = (round: number, at: number, patch: Partial<ActionRecord> = { status: 'succeeded' }): ActionRecord =>
+    record({ ...POP_REQUEST, reason: { type: 'keepExplain', cartIndex: 3, round } }, at, patch)
   const history: ActionRecord[] = [
-    record(CONFIRM_SAMPLES[0]!, start - 15_000, { status: 'succeeded', level: 'confirm' }),
-    record({ ...CONFIRM_SAMPLES[2]!, level: 'hint', summary: '该讲 8 号 保温杯 了' }, start - 40_000, { status: 'hinted' }),
-    record(COUNTDOWN_SAMPLES[0]!, start - 70_000, { status: 'cancelled', detail: '运营取消' }),
-    record(CONFIRM_SAMPLES[1]!, start - 95_000, { status: 'expired', detail: '10 秒没人确认' }),
-    record({ ...CONFIRM_SAMPLES[0]!, summary: '讲解 3 号 小白鞋' }, start - 120_000, { status: 'blocked', detail: '60 秒内重复触发同一商品' }),
-    record({ ...CONFIRM_SAMPLES[1]!, toPrice: 9.9, summary: '5 号 羊毛围巾 改价 199 → 9.9' }, start - 160_000, { status: 'blocked', detail: '低于价格下限 59 元' }),
-    record(COUNTDOWN_SAMPLES[1]!, start - 200_000, { status: 'failed', detail: '点击后回查：券仍显示“未发放”' }),
-    record({ kind: 'explain', feature: 'F2', level: 'hint', cartIndex: 2, summary: '讲解 2 号 运动袜', reason: { type: 'manual', by: 'operator' } }, start - 260_000, { status: 'succeeded' })
+    pop(4, start - 10_000),
+    pop(3, start - 40_000),
+    pop(2, start - 70_000, { status: 'failed', detail: '点击后回查：没看到讲解卡' }),
+    pop(1, start - 100_000),
+    record(CONFIRM_SAMPLES[0]!, start - 130_000, { status: 'succeeded', level: 'confirm' }),
+    record(CONFIRM_SAMPLES[0]!, old - 15_000, { status: 'succeeded', level: 'confirm' }),
+    record({ ...CONFIRM_SAMPLES[2]!, level: 'hint', summary: '该讲 8 号 保温杯 了' }, old - 40_000, { status: 'hinted' }),
+    record(COUNTDOWN_SAMPLES[0]!, old - 70_000, { status: 'cancelled', detail: '运营取消' }),
+    record(CONFIRM_SAMPLES[1]!, old - 95_000, { status: 'expired', detail: '10 秒没人确认' }),
+    record({ ...CONFIRM_SAMPLES[0]!, summary: '讲解 3 号 小白鞋' }, old - 120_000, { status: 'blocked', detail: '60 秒内重复触发同一商品' }),
+    record({ ...CONFIRM_SAMPLES[1]!, toPrice: 9.9, summary: '5 号 羊毛围巾 改价 199 → 9.9' }, old - 160_000, { status: 'blocked', detail: '低于价格下限 59 元' }),
+    record(COUNTDOWN_SAMPLES[1]!, old - 200_000, { status: 'failed', detail: '点击后回查：券仍显示“未发放”' }),
+    record({ kind: 'explain', feature: 'F2', level: 'hint', cartIndex: 2, summary: '讲解 2 号 运动袜', reason: { type: 'manual', by: 'operator' } }, old - 260_000, { status: 'succeeded' })
   ]
 
   const alerts: Alert[] = [
@@ -84,6 +106,7 @@ export function createDemo(start: number): Demo {
     liveStartSource: 'seen',
     levels: { F1: 'confirm', F2: 'confirm', F3: 'auto' },
     currentExplain: { cartIndex: 3, title: '小白鞋' },
+    keepExplain: { cartIndex: 3, title: '小白鞋', since: start - 130_000, count: 3, lastPopAt: start - 10_000, nextPopAt: start + 20_000 },
     onlineCount: 1286,
     upcoming,
     pending: [
@@ -145,6 +168,15 @@ export function createDemo(start: number): Demo {
       state = { ...state, upcoming: [...state.upcoming.filter((u) => u.dueAt > now), ...refill], recent: done.length ? toRecent(done) : state.recent }
     }
 
+    // 持续讲解到点：续弹一次（每 5 次里失败 1 次，演示失败不折叠）
+    const ke = state.keepExplain
+    if (ke && ke.nextPopAt !== undefined && now >= ke.nextPopAt && state.mode === 'running') {
+      const round = ke.count + 1
+      const failed = round % 5 === 0
+      const r = pop(round, now, failed ? { status: 'failed', detail: '点击后回查：没看到讲解卡' } : { status: 'succeeded' })
+      state = { ...state, recent: toRecent([r]), keepExplain: { ...ke, count: failed ? ke.count : round, lastPopAt: now, nextPopAt: now + KEEP_INTERVAL_MS } }
+    }
+
     // 麦克风：每 60 秒里有 6 秒没信号，并带一条告警；其余时间说话 / 停顿交替
     const phase = Math.floor((now - start) / 1000) % 60
     const micOk = !(phase >= 40 && phase < 46)
@@ -175,6 +207,8 @@ export function createDemo(start: number): Demo {
             mode: 'paused',
             pausedBy: 'button',
             pausedAt: at,
+            // 接管时持续讲解一起停，恢复后不会自己接着续弹
+            keepExplain: undefined,
             pending: [],
             recent: toRecent(state.pending.map((p) => ({ ...p, status: 'cancelled' as const, statusAt: at, deadlineAt: undefined, detail: '一键接管' })))
           }
@@ -205,6 +239,10 @@ export function createDemo(start: number): Demo {
           // 和主进程一样：没在直播时不起作用
           if (state.liveStartedAt === undefined) return
           state = { ...state, liveStartedAt: now() - minutes * 60_000, liveStartSource: 'manual' }
+          emit()
+        },
+        stopKeepExplain() {
+          state = { ...state, keepExplain: undefined }
           emit()
         },
         openWindow(name) {
