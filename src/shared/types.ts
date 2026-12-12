@@ -50,7 +50,7 @@ export type TriggerReason =
   /** 持续讲解的第 round 次续弹 */
   | { type: 'keepExplain'; cartIndex: number; round: number }
   /** 评论助手：观众问了什么，匹配到了哪条标准答案 */
-  | { type: 'comment'; text: string; nickname?: string; answerId?: string }
+  | { type: 'comment'; text: string; nickname?: string; answerId?: string; /** 回复是模型按知识库起草的（不是标准答案原文） */ byModel?: boolean }
 
 export interface ActionRequest {
   kind: ActionKind
@@ -261,11 +261,19 @@ export interface SessionConfig {
     maxPerSession: number
     /** 回复时在标准答案前面加上“@昵称 ”，让观众知道是回给谁的（2026-12-12 用户要求）。没读到昵称的评论不提回复。默认关 */
     mentionAuthor?: boolean
+    /**
+     * 回复内容从哪来（2026-12-12 用户定的架构）：
+     * 'answers'（默认）= 关键词匹配标准答案库，发原文；
+     * 'model' = 每条观众评论读到后交给快速模型，模型依据知识库决定回不回、回什么。
+     */
+    source?: 'answers' | 'model'
   }
   /** 评论助手（F4）：标准答案库和归类规则。结构见 src/main/comments/types.ts 的 StandardAnswer / CommentRules */
   comments?: {
     answers: Array<{ id: string; answer: string; category?: 'size' | 'shipping' | 'price' | 'discount' | 'afterSale' | 'other'; keywords?: string[]; cartIndex?: number; enabled?: boolean }>
     rules?: Record<string, unknown>
+    /** 知识库：给回复模型看的资料（店铺政策、尺码、发货、售后、话术要求等），运营自己写。标准答案库和本场商品表也会一起给模型 */
+    knowledge?: { text: string }
   }
   limits: {
     /** 两次页面点击的最小间隔，毫秒，不得低于 1000 */
