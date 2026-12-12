@@ -15,6 +15,9 @@
                              每行多出“讲解”按钮（讲解中的那行是“取消讲解”+“弹出讲解卡”）、“更多数据”，
                              左边有评论区（全部 / 问询 / 粉丝 / 求讲解，每条评论是带 data-type 的 div）。
                              在线人数、已开播时长、福袋、券在真实页面上还没认出来，这里也没有
+        &count=30            （只对 variant=real）商品个数，默认 11
+        &listHeight=420      （只对 variant=real）商品列表做成虚拟列表：列表区域高 420 像素、自己能滚动，
+                             只画出露在里面的行（上下各多画 1 行），滚出去的行连元素都没有——真实中控台就是这样
         ?fault=noop          点击没反应
         ?fault=slow          点击后 1.5 秒才生效
         ?fault=covered       按钮被一个弹窗遮住（点“我知道了”可以关掉）
@@ -150,6 +153,8 @@
       .rl-list [role="button"] > div:nth-child(2) > div, .rl-list [role="button"] > div:nth-child(2) > div > div { display: flex; gap: 12px; align-items: center; }
       .rl-img { display: inline-block; width: 48px; height: 48px; background: #e5e6eb; border-radius: 4px; }
       .rl-ops { display: flex; gap: 6px; flex-wrap: wrap; max-width: 260px; }
+      .rl-vscroll [role="button"] { padding: 4px 0; font-size: 12px; background: #fff; }
+      .rl-vscroll .rl-img { width: 36px; height: 36px; }
       .rl-title, .rl-cards, .rl-tabs2 { display: flex; gap: 12px; padding: 6px 0; }
       .rl-cards > div { flex: 1; background: #f7f8fa; padding: 8px; }
       .rl-cards > div > div > div:nth-child(2) > div { display: flex; }
@@ -170,6 +175,11 @@
         const isStatic = params.get('static') === '1'
         /** 只对 variant=real 有用：开播中的结构 */
         const realLive = params.get('live') === '1'
+        /** 只对 variant=real 有用：商品个数、虚拟列表的高度（0 = 不做虚拟列表，全部画出来） */
+        const realCount = Math.max(1, Math.min(300, Number(params.get('count')) || 11))
+        const listHeight = Math.max(0, Number(params.get('listHeight')) || 0)
+        const ROW_H = 96
+        const OVERSCAN = 1
         const LABEL_EXPLAIN = faults.has('renamed') ? '弹讲解卡' : '讲解'
         const LABEL_CANCEL = faults.has('renamed') ? '收起讲解卡' : '取消讲解'
         const LABEL_GRANT = faults.has('renamed') ? '立即发' : '发放'
@@ -213,6 +223,17 @@
           editing: 0,
           /** 点了几次“保存”（包括没反应的），测试用 */
           saves: 0
+        }
+
+        // 贴近真实结构的版本：商品个数可以调（序号 13 以后的标题在原来 12 个的基础上加“第 N 批”）
+        if (variant === 'real') {
+          state.cart = Array.from({ length: realCount }, (_, i) => ({
+            index: i + 1,
+            id: String(10001 + i),
+            title: titles[i % titles.length] + (i >= titles.length ? ` 第 ${Math.floor(i / titles.length) + 1} 批` : ''),
+            price: prices[i % prices.length],
+            stock: Math.max(1, 120 - i * 7)
+          }))
         }
 
         const root = document.getElementById('root')
@@ -392,70 +413,112 @@
                     <div class="rl-cards">${[['成交金额', '¥', '0.00', ''], ['平均在线人数', '', String(state.online), ''], ['观看成交率', '', '0.00', '%'], ['UV 价值', '¥', '0.00', ''], ['新增粉丝数', '', '3', '']].map(([label, pre, value, post]) => `<div><div><div>${label}</div><div><div><div>${pre}</div><div>${value}</div><div>${post}</div></div></div><div>环比<div>-</div></div></div></div>`).join('')}</div>` : `<div class="rl-title"><div>直播中控</div></div>`}
                     <div class="rl-tabs2"><div>直播商品</div><div>待上架商品</div></div>
                     <div class="rl-tools"><label><span><input type="checkbox" /></span><span>全选</span></label><span><input type="text" placeholder="请输入商品名称或ID" /></span></div>
-                    <div><div><div data-k="realRows"></div></div></div>
+                    <div><div${listHeight ? ` class="rl-vscroll" style="height:${listHeight}px;overflow-y:auto;position:relative"` : ''}><div data-k="realRows"${listHeight ? ` style="position:relative;height:${realCount * ROW_H}px"` : ''}></div></div></div>
                     <div class="rl-bottom" data-k="realBottom"></div>
                   </div>
                 </div>
               </div>
             </div>`)
           root.appendChild(page)
-          const count = (label, disabled) => makeButton(label, !!disabled, () => act(() => {}))
           page.querySelector('.rl-msg').appendChild(count('发送'))
           page.querySelector('.rl-side').prepend(count('评论设置'), count('打开看板'))
           page.querySelector('.rl-tools').append(count('筛选'), count('添加商品'))
-          const commentBox = page.querySelector('[data-k="realComments"]')
-          if (commentBox) {
-            // 每条评论：带 data-type 的 div > div > [“昵称：”那一格（前面有个小标记，标记里又套了一个带 data-type 的 div）, 内容那一格]
-            for (const c of state.comments) commentBox.appendChild(h(`<div data-type="chat"><div><div><span><span><span>潜在新客<div data-type="tag"></div></span></span></span>${esc(c.user)}<!-- --> ：</div><div>${esc(c.text)}</div></div></div>`))
-          }
-          const rows = page.querySelector('[data-k="realRows"]')
+          real.comments = page.querySelector('[data-k="realComments"]')
+          real.rows = page.querySelector('[data-k="realRows"]')
+          real.scroller = listHeight ? real.rows.parentElement : null
           const bottom = page.querySelector('[data-k="realBottom"]')
           root.querySelectorAll('[data-k]').forEach((el) => el.removeAttribute('data-k'))
           for (const label of ['全部取消', '存为直播计划', '存为货盘']) bottom.appendChild(count(label))
           bottom.append(count('删除', true), count('设置搭配', true), count('设置分组'))
-          // 真实页面上是 11 行；售出数是随便给的
-          state.cart.slice(0, 11).forEach((p, i) => {
-            const row = h(`
-              <div role="button" tabindex="0" draggable="false">
-                <div><span><input type="text" autocomplete="off" value="${p.index}" /></span></div>
-                <div>
-                  <div><div>
-                    <div><div><span class="rl-img"></span></div><span></span><label><span><input type="radio" /><span></span></span></label>${realLive && state.explaining === p.index ? '<div>讲解中</div>' : ''}</div>
-                    <div>
-                      <div><div>${esc(p.title)}</div><span>ID</span></div>
-                      <div><div><div><div>运费险</div></div></div></div>
-                      <div><div><span>未设提词</span><span></span></div><div role="separator"></div><div><div>设置卖点</div><span></span></div></div>
-                    </div>
-                  </div></div>
-                  <div><div>
-                    <div><div>¥${money(p.price)}</div><div><span>到手价</span><div></div></div></div>
-                    <div><div>${i * 3} /${p.stock}</div><div><span><span>售出/库存</span></span><div></div></div></div>
-                    <div><div>¥${money(p.price * i * 3)}</div><div><span>成交金额</span><div></div></div></div>
-                    ${realLive ? `<div><div>${(1 + i * 0.37).toFixed(2)}%</div><div><span>曝光成交率</span><div></div><div></div></div></div>` : `<div><div><span><span>${10 + i}</span><span>%</span></span></div><div><span>佣金率</span><div></div></div></div>`}
-                  </div></div>
-                </div>
-                <div><div></div><div class="rl-ops"></div></div>
-              </div>`)
-            const ops = row.querySelector('.rl-ops')
-            const slot = (child, depth) => {
-              let node = child
-              for (let d = 0; d < depth; d++) { const wrap = document.createElement('div'); wrap.appendChild(node); node = wrap }
-              ops.appendChild(node)
-            }
-            const more = count('')
-            more.innerHTML = '<svg width="12" height="12"><circle cx="2" cy="6" r="1"></circle><circle cx="6" cy="6" r="1"></circle><circle cx="10" cy="6" r="1"></circle></svg>'
-            slot(more, 1)
-            if (realLive) {
-              const on = state.explaining === p.index
-              const data = (child, depth) => { slot(child, depth); ops.lastElementChild.setAttribute('data-type', 'op') }
-              data(makeButton(on ? LABEL_CANCEL : LABEL_EXPLAIN, false, () => toggleExplain(p.index)), 2)
-              if (on) data(count('弹出讲解卡'), 2)
-              data(count('下架'), 3); data(count('更多数据'), 2)
-            } else { slot(count('下架'), 3); slot(count('编辑尺码表'), 3); slot(count('设置商品卡'), 2) }
-            ops.appendChild(h('<div role="separator"></div>'))
-            slot(count('预热'), 3); slot(count('营销活动'), 2)
-            rows.appendChild(row)
-          })
+          if (real.scroller) {
+            // 真实页面是滚动之后过一小会儿才把新的行画出来；static=1（单元测试）时立刻画
+            let pending
+            real.scroller.addEventListener('scroll', () => {
+              if (isStatic) return renderRealRows()
+              clearTimeout(pending)
+              pending = setTimeout(renderRealRows, 40)
+            })
+          }
+          renderRealComments()
+          renderRealRows()
+          renderOverlay()
+        }
+
+        const real = { rows: null, comments: null, scroller: null }
+        const count = (label, disabled) => makeButton(label, !!disabled, () => act(() => {}))
+
+        function renderRealComments() {
+          if (!real.comments) return
+          real.comments.innerHTML = ''
+          // 每条评论：带 data-type 的 div > div > [“昵称 ：”那一格（前面有个小标记，标记里又套了一个带 data-type 的 div）, 内容那一格]
+          for (const c of state.comments) real.comments.appendChild(h(`<div data-type="chat"><div><div><span><span><span>潜在新客<div data-type="tag"></div></span></span></span>${esc(c.user)}<!-- --> ：</div><div>${esc(c.text)}</div></div></div>`))
+        }
+
+        /** 虚拟列表现在滚到哪了（不会超出能滚的范围） */
+        function listScrollTop() {
+          if (!real.scroller) return 0
+          return Math.min(Math.max(0, state.cart.length * ROW_H - listHeight), Math.max(0, real.scroller.scrollTop))
+        }
+
+        /** 画商品行。虚拟列表只画露出来的那几行（上下各多画 OVERSCAN 行），其余的行不存在 */
+        function renderRealRows() {
+          if (!real.rows) return
+          real.rows.innerHTML = ''
+          let from = 0
+          let to = state.cart.length - 1
+          if (real.scroller) {
+            const top = listScrollTop()
+            from = Math.max(0, Math.floor(top / ROW_H) - OVERSCAN)
+            to = Math.min(state.cart.length - 1, Math.ceil((top + listHeight) / ROW_H) - 1 + OVERSCAN)
+          }
+          for (let i = from; i <= to; i++) {
+            const row = makeRealRow(state.cart[i], i)
+            if (real.scroller) row.style.cssText = `position:absolute;left:0;right:0;top:${i * ROW_H}px;height:${ROW_H}px;box-sizing:border-box;overflow:hidden`
+            real.rows.appendChild(row)
+          }
+        }
+
+        function makeRealRow(p, i) {
+          const row = h(`
+            <div role="button" tabindex="0" draggable="false">
+              <div><span><input type="text" autocomplete="off" value="${p.index}" /></span></div>
+              <div>
+                <div><div>
+                  <div><div><span class="rl-img"></span></div><span></span><label><span><input type="radio" /><span></span></span></label>${realLive && state.explaining === p.index ? '<div>讲解中</div>' : ''}</div>
+                  <div>
+                    <div><div>${esc(p.title)}</div><span>ID</span></div>
+                    <div><div><div><div>运费险</div></div></div></div>
+                    <div><div><span>未设提词</span><span></span></div><div role="separator"></div><div><div>设置卖点</div><span></span></div></div>
+                  </div>
+                </div></div>
+                <div><div>
+                  <div><div>¥${money(p.price)}</div><div><span>到手价</span><div></div></div></div>
+                  <div><div>${i * 3} /${p.stock}</div><div><span><span>售出/库存</span></span><div></div></div></div>
+                  <div><div>¥${money(p.price * i * 3)}</div><div><span>成交金额</span><div></div></div></div>
+                  ${realLive ? `<div><div>${(1 + i * 0.37).toFixed(2)}%</div><div><span>曝光成交率</span><div></div><div></div></div></div>` : `<div><div><span><span>${10 + i}</span><span>%</span></span></div><div><span>佣金率</span><div></div></div></div>`}
+                </div></div>
+              </div>
+              <div><div></div><div class="rl-ops"></div></div>
+            </div>`)
+          const ops = row.querySelector('.rl-ops')
+          const slot = (child, depth) => {
+            let node = child
+            for (let d = 0; d < depth; d++) { const wrap = document.createElement('div'); wrap.appendChild(node); node = wrap }
+            ops.appendChild(node)
+          }
+          const more = count('')
+          more.innerHTML = '<svg width="12" height="12"><circle cx="2" cy="6" r="1"></circle><circle cx="6" cy="6" r="1"></circle><circle cx="10" cy="6" r="1"></circle></svg>'
+          slot(more, 1)
+          if (realLive) {
+            const on = state.explaining === p.index
+            const data = (child, depth) => { slot(child, depth); ops.lastElementChild.setAttribute('data-type', 'op') }
+            data(makeButton(on ? LABEL_CANCEL : LABEL_EXPLAIN, false, () => toggleExplain(p.index)), 2)
+            if (on) data(count('弹出讲解卡'), 2)
+            data(count('下架'), 3); data(count('更多数据'), 2)
+          } else { slot(count('下架'), 3); slot(count('编辑尺码表'), 3); slot(count('设置商品卡'), 2) }
+          ops.appendChild(h('<div role="separator"></div>'))
+          slot(count('预热'), 3); slot(count('营销活动'), 2)
+          return row
         }
 
         function renderHeader() {
@@ -465,7 +528,7 @@
         }
 
         function renderCart() {
-          if (variant === 'real') { mountReal(); return }
+          if (variant === 'real') { renderRealRows(); return }
           if (!els.cart) return
           els.cartCount.textContent = `共 ${state.cart.length} 件`
           els.cart.innerHTML = ''
@@ -508,7 +571,7 @@
             : h(`<li><b>${esc(c.user)}</b><p>${esc(c.text)}</p></li>`)
         }
         function renderComments(all) {
-          if (variant === 'real') { if (realLive) mountReal(); return }
+          if (variant === 'real') { renderRealComments(); return }
           if (!els.comments) return
           const box = els.comments
           if (all) {
@@ -542,7 +605,7 @@
           const box = document.getElementById('mock-switches')
           const link = (label, search) => `<a href="${location.pathname}${search}" class="${location.search === search ? 'cur' : ''}">${label}</a>`
           box.innerHTML = '测试开关：' + [
-            link('正常', ''), link('改版', '?variant=v2'), link('贴近真实（没开播）', '?variant=real'), link('贴近真实（开播中）', '?variant=real&live=1'), link('点击没反应', '?fault=noop'), link('点击慢', '?fault=slow'),
+            link('正常', ''), link('改版', '?variant=v2'), link('贴近真实（没开播）', '?variant=real'), link('贴近真实（开播中）', '?variant=real&live=1'), link('贴近真实（30 个商品，虚拟列表）', '?variant=real&live=1&count=30&listHeight=420'), link('点击没反应', '?fault=noop'), link('点击慢', '?fault=slow'),
             link('按钮被遮住', '?fault=covered'), link('列表在屏幕外', '?fault=offscreen'), link('登录失效', '?fault=login'),
             link('按钮改名', '?fault=renamed'), link('保存没反应', '?fault=savenoop'), link('保存后价格没变', '?fault=savestale'),
             link('输入框填不进去', '?fault=inputlocked'), link('改版 + 屏幕外', '?variant=v2&fault=offscreen')
@@ -569,6 +632,16 @@
           setOnline(n) { state.online = n; renderHeader() },
           closeOverlay() { state.overlay = false; renderOverlay() },
           openEdit(index) { state.editing = index; renderEdit() },
+          /** 虚拟列表：滚到指定位置（模拟运营自己滚动列表）；返回实际滚到了哪 */
+          scrollListTo(px) {
+            if (!real.scroller) return 0
+            real.scroller.scrollTop = px
+            renderRealRows()
+            return listScrollTop()
+          },
+          listScrollTop,
+          /** 虚拟列表的尺寸（测试用） */
+          list: { rowHeight: ROW_H, height: listHeight, count: state.cart.length },
           closeEdit
         }
       })()

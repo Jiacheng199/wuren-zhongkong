@@ -82,6 +82,8 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
   let lastComments: string[] = []
   let commentSeq = 0
   let expected: (ExpectClick & { until: number })[] = []
+  /** 软件最近一次登记的点击（排查误记用，不影响判断） */
+  let lastExpected: (ExpectClick & { at: number }) | undefined
   let started = false
 
   const commentKey = (c: RawComment): string => `${c.user}\u0000${c.text}`
@@ -143,6 +145,10 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
     const what = reader.classify(target as Element)
     if (!what) return
     const payload: ManualActionPayload = { ...what, at }
+    if (lastExpected) {
+      payload.sinceSoftwareClickMs = at - lastExpected.at
+      payload.softwareClickDistancePx = Math.round(Math.hypot(lastExpected.x - e.clientX, lastExpected.y - e.clientY))
+    }
     send(PAGE_EVENTS.manualAction, payload)
   }
 
@@ -170,10 +176,15 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
         case PAGE_CHANNELS_EX.expectClick: {
           const p = payload as ExpectClick
           expected.push({ x: p.x, y: p.y, until: timers.now() + EXPECT_WINDOW_MS })
+          lastExpected = { x: p.x, y: p.y, at: timers.now() }
           return true
         }
         case PAGE_CHANNELS_EX.readForm:
           return reader.readForm(String(payload))
+        case PAGE_CHANNELS_EX.scrollCart:
+          return reader.scrollCart(Number(payload))
+        case PAGE_CHANNELS_EX.cartView:
+          return reader.cartView((payload as { passive?: boolean } | null)?.passive === true)
         case PAGE_CHANNELS_EX.probe:
           return { ...probePage(doc, win.location, deps.geometry), commentCount: reader.readComments().length }
         default:

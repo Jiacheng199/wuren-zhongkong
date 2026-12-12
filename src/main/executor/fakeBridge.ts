@@ -3,7 +3,7 @@
  * 可以打开各种故障：点击没反应、反应慢、按钮被遮住、按钮文字不对。
  */
 import type { CartItem, GrantItem, LocateResult, PageSnapshot, Rect } from '@shared/adapter'
-import type { FormState, LocateTargetEx } from '../../preload/page/protocol'
+import type { CartView, FormState, LocateTargetEx, PageSnapshotEx } from '../../preload/page/protocol'
 import type { FlashBridge } from './flash'
 
 export interface FakePage {
@@ -13,9 +13,23 @@ export interface FakePage {
   grants: GrantItem[]
   /** 改价窗口 */
   form: { open: boolean; cartIndex: number; price: string; stock: string; focused?: 'price' | 'stock' }
+  /**
+   * 虚拟列表：只画出 cart 里从第 top 个开始的 size 行，其余的行“不存在”（读不到、找不到、点不到）。
+   * 不设就是全部画出来。
+   */
+  window?: { top: number; size: number }
 }
 
 export interface FakeBridge extends FlashBridge {
+  getSnapshot(): Promise<PageSnapshotEx>
+  cartView(options?: { passive?: boolean }): Promise<CartView>
+  /** deltaY > 0 往下滚（像素）。一行 60 像素 */
+  scrollAt(point: { x: number; y: number }, deltaY: number, signal?: AbortSignal): Promise<void>
+  scrollCartBy(deltaY: number, signal?: AbortSignal): Promise<number>
+  /** 发出去的滚轮（像素），按顺序 */
+  scrolls: number[]
+  /** 页面内滚动（后备）的每一次（像素），按顺序 */
+  scriptScrolls: number[]
   state: FakePage
   /** 点到了什么（'edit:3'、'price'、'stock'、'save'、'cancel'、'explain:3'、'grant:0'），按顺序 */
   hits: string[]
@@ -57,9 +71,21 @@ export interface FakeBridge extends FlashBridge {
     cancelNoop?: boolean
     /** 页面上没有“改价”按钮（没有规则，或者平台改版） */
     noEditButton?: boolean
+    /** 滚轮没反应（列表不动）：软件窗口被挡住或最小化时就是这样 */
+    scrollNoop?: boolean
+    /** 页面内滚动也没反应 */
+    scriptScrollNoop?: boolean
+    /** 滚动后位置变了，但新的行画不出来（页面没有在刷新） */
+    rowsFrozen?: boolean
+    /** 列表被遮住，没有可以发滚轮的位置 */
+    listCovered?: boolean
+    /** 读不到“到头了没有”（atStart / atEnd 都没有） */
+    noEdgeInfo?: boolean
+    /** 滚动后过多久新的行才画出来，毫秒 */
+    renderDelayMs?: number
   }
   /** 每次 getSnapshot / locate 返回前调用，测试用它在特定时刻做事（比如中止） */
-  hooks: { beforeSnapshot?: (n: number) => void; beforeLocate?: () => void; beforeClick?: () => void; beforeKey?: (key: string) => void; afterHit?: (hit: string) => void }
+  hooks: { beforeSnapshot?: (n: number) => void; beforeLocate?: () => void; beforeClick?: () => void; beforeKey?: (key: string) => void; afterHit?: (hit: string) => void; beforeScroll?: (n: number) => void }
 }
 
 const rectOfCart = (i: number): Rect => ({ x: 800, y: 100 + i * 60, width: 80, height: 30 })
@@ -85,6 +111,10 @@ export function createFakeBridge(now: () => number = Date.now): FakeBridge {
     form: { open: false, cartIndex: 0, price: '', stock: '' }
   }
   let snapshots = 0
+  /** rowsFrozen 时：行没换，只是位置挪了这么多 */
+  let frozenOffset = 0
+  /** 已经画出来的行（虚拟列表时只有窗口里的）。i 是它在屏幕上排第几行，位置按 i 算 */
+  const drawn = (): CartItem[] => (state.window ? state.cart.slice(state.window.top, state.window.top + state.window.size) : state.cart)
 
   const hit = (name: string): void => {
     bridge.hits.push(name)
@@ -114,20 +144,21 @@ export function createFakeBridge(now: () => number = Date.now): FakeBridge {
       }
       return
     }
-    const ei = bridge.faults.noEditButton ? -1 : state.cart.findIndex((_c, i) => inside(rectOfEdit(i)))
+    const ei = bridge.faults.noEditButton ? -1 : drawn().findIndex((_c, i) => inside(rectOfEdit(i)))
     if (ei >= 0) {
-      const item = state.cart[ei]!
+      const item = drawn()[ei]!
       hit(`edit:${item.cartIndex}`)
       if (bridge.faults.openNoop) return
       state.form = { open: true, cartIndex: bridge.faults.formShowsIndex ?? item.cartIndex, price: (item.price ?? 0).toFixed(2), stock: String(item.stock ?? 0) }
       return
     }
-    const ci = state.cart.findIndex((_c, i) => inside(rectOfCart(i)))
+    const ci = drawn().findIndex((_c, i) => inside(rectOfCart(i)))
     if (ci >= 0) {
-      hit(`explain:${state.cart[ci]!.cartIndex}`)
-      const wasOn = state.cart[ci]!.explaining
+      const item = drawn()[ci]!
+      hit(`explain:${item.cartIndex}`)
+      const wasOn = item.explaining
       state.cart.forEach((c) => (c.explaining = false))
-      state.cart[ci]!.explaining = !wasOn
+      item.explaining = !wasOn
       return
     }
     const gi = state.grants.findIndex((_g, i) => inside(rectOfGrant(i)))
@@ -147,6 +178,8 @@ export function createFakeBridge(now: () => number = Date.now): FakeBridge {
   const bridge: FakeBridge = {
     state,
     clicks: [],
+    scrolls: [],
+    scriptScrolls: [],
     hits: [],
     keys: [],
     calls: [],
@@ -155,14 +188,15 @@ export function createFakeBridge(now: () => number = Date.now): FakeBridge {
     async getSnapshot() {
       bridge.calls.push('snapshot')
       bridge.hooks.beforeSnapshot?.(++snapshots)
-      const explaining = state.cart.find((c) => c.explaining)
+      const explaining = drawn().find((c) => c.explaining)
       return {
+        ...(state.window ? { cartPartial: true, cartTotalEstimate: state.cart.length } : {}),
         at: now(),
         url: 'file:///mock/zhongkong/index.html',
         page: state.page,
         loggedIn: state.loggedIn,
         live: true,
-        cart: state.cart.map((c) => ({ ...c })),
+        cart: drawn().map((c) => ({ ...c })),
         grants: state.grants.map((g) => ({ ...g })),
         missing: [],
         ...(explaining ? { currentExplainCartIndex: explaining.cartIndex } : {})
@@ -182,14 +216,14 @@ export function createFakeBridge(now: () => number = Date.now): FakeBridge {
       // 改价窗口开着时，后面的按钮被挡住
       const visible = !bridge.faults.covered && !state.form.open
       if (target.type === 'cartButton') {
-        const i = state.cart.findIndex((c) => c.cartIndex === target.cartIndex)
+        const i = drawn().findIndex((c) => c.cartIndex === target.cartIndex)
         if (i < 0 || bridge.faults.noEditButton || target.button !== 'editPrice') return { found: false }
         return { found: true, rect: rectOfEdit(i), text: bridge.faults.textOverride ?? '改价', visible }
       }
       if (target.type === 'explainButton') {
-        const i = state.cart.findIndex((c) => c.cartIndex === target.cartIndex)
+        const i = drawn().findIndex((c) => c.cartIndex === target.cartIndex)
         if (i < 0) return { found: false }
-        return { found: true, rect: rectOfCart(i), text: bridge.faults.textOverride ?? (state.cart[i]!.explaining ? '取消讲解' : '讲解'), visible }
+        return { found: true, rect: rectOfCart(i), text: bridge.faults.textOverride ?? (drawn()[i]!.explaining ? '取消讲解' : '讲解'), visible }
       }
       if (target.type === 'grantButton') {
         const i = state.grants.findIndex((g) => g.kind === target.kind && g.name.replace(/\s+/g, '') === target.name.replace(/\s+/g, ''))
@@ -209,6 +243,42 @@ export function createFakeBridge(now: () => number = Date.now): FakeBridge {
       if (bridge.faults.ignoreFirstClicks && bridge.clicks.length <= bridge.faults.ignoreFirstClicks) return
       if (bridge.faults.delayMs) setTimeout(() => applyClick(x, y), bridge.faults.delayMs)
       else applyClick(x, y)
+    },
+    async cartView(): Promise<CartView> {
+      bridge.calls.push('cartView')
+      const rows = drawn()
+      const size = rows.length
+      const top = state.window?.top ?? 0
+      return {
+        rows: rows.map((c, i) => ({ cartIndex: c.cartIndex, rect: { x: 300, y: 100 + i * 60 - frozenOffset, width: 600, height: 60 }, visible: 'full' as const })),
+        ...(bridge.faults.listCovered || size === 0 ? {} : { wheelPoint: { x: 600, y: 100 + Math.floor(size / 2) * 60 + 30 } }),
+        visibleHeight: size * 60,
+        rowHeight: 60,
+        ...(state.window && !bridge.faults.noEdgeInfo ? { atStart: top === 0, atEnd: top + size >= state.cart.length } : {})
+      }
+    },
+    async scrollAt(_point, deltaY, signal) {
+      bridge.calls.push('scroll')
+      bridge.hooks.beforeScroll?.(bridge.scrolls.length + 1)
+      if (signal?.aborted) throw new Error('已中止，没有再发出滚动')
+      bridge.scrolls.push(deltaY)
+      if (bridge.faults.scrollNoop || !state.window) return
+      if (bridge.faults.rowsFrozen) return void (frozenOffset += deltaY)
+      const w = state.window
+      const max = Math.max(0, state.cart.length - w.size)
+      const next = Math.min(max, Math.max(0, w.top + Math.trunc(deltaY / 60)))
+      if (bridge.faults.renderDelayMs) setTimeout(() => void (w.top = next), bridge.faults.renderDelayMs)
+      else w.top = next
+    },
+    async scrollCartBy(deltaY, signal) {
+      bridge.calls.push('scriptScroll')
+      if (signal?.aborted) throw new Error('已中止，没有再发出滚动')
+      bridge.scriptScrolls.push(deltaY)
+      if (bridge.faults.scriptScrollNoop || !state.window) return 0
+      const w = state.window
+      const before = w.top
+      w.top = Math.min(Math.max(0, state.cart.length - w.size), Math.max(0, w.top + Math.trunc(deltaY / 60)))
+      return (w.top - before) * 60
     },
     async readForm(): Promise<FormState> {
       bridge.calls.push('readForm')

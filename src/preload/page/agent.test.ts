@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PAGE_CHANNELS, PAGE_EVENTS, type PageComment, type PageSnapshot } from '@shared/adapter'
 import { createPageAgent, firstNewComment, type PageAgent } from './agent'
 import { MOCK_RULES } from './defaultRules'
-import { PAGE_CHANNELS_EX, type ManualActionPayload } from './protocol'
+import { PAGE_CHANNELS_EX, type CartView, type ManualActionPayload } from './protocol'
 import { loadMock, userClick, type MockPage } from './testkit'
 
 let page: MockPage | undefined
@@ -184,6 +184,39 @@ describe('页面代理：分清运营点的和软件点的', () => {
     expect(manual()).toHaveLength(1)
   })
 
+  it('软件点过之后运营又点：手动操作里带上离软件那次点击多久、多远（排查误记用）', async () => {
+    const { page, agent } = start()
+    const button = page.buttons('讲解')[2]!
+    const r = page.geometry.rect(button)
+    agent.handle(PAGE_CHANNELS_EX.expectClick, { x: r.x + r.width / 2, y: r.y + r.height / 2 })
+    userClick(page, button)
+    await vi.advanceTimersByTimeAsync(1460)
+    userClick(page, page.buttons('取消讲解')[0]!)
+    expect(manual()).toEqual([{ kind: 'explain', cartIndex: 3, text: '取消讲解', at: Date.now(), sinceSoftwareClickMs: 1460, softwareClickDistancePx: 0 }])
+  })
+
+  it('连着发两次软件点击（讲解 A 再讲解 B）：两次都不算手动操作', async () => {
+    const { page, agent } = start()
+    for (const i of [1, 4]) {
+      const button = page.buttons('讲解')[i]!
+      const r = page.geometry.rect(button)
+      agent.handle(PAGE_CHANNELS_EX.expectClick, { x: r.x + r.width / 2, y: r.y + r.height / 2 })
+      userClick(page, button)
+      await vi.advanceTimersByTimeAsync(1000)
+    }
+    expect(manual()).toHaveLength(0)
+  })
+
+  it('软件点击落点和登记的坐标差 1 像素以内（缩放取整）：不算手动操作', () => {
+    const { page, agent } = start()
+    const button = page.buttons('讲解')[2]!
+    const r = page.geometry.rect(button)
+    const c = { x: r.x + r.width / 2, y: r.y + r.height / 2 }
+    agent.handle(PAGE_CHANNELS_EX.expectClick, c)
+    userClick(page, button, { x: c.x + 0.6, y: c.y - 0.6 })
+    expect(manual()).toHaveLength(0)
+  })
+
   it('登记的坐标和实际点击位置差得远：算手动操作', () => {
     const { page, agent } = start()
     agent.handle(PAGE_CHANNELS_EX.expectClick, { x: 10, y: 10 })
@@ -231,6 +264,13 @@ describe('页面代理：回答主进程的提问', () => {
     expect(agent.handle(PAGE_CHANNELS.snapshot, undefined)).toMatchObject({ page: 'liveConsole', onlineCount: 1234 })
     expect(agent.handle(PAGE_CHANNELS.locate, { type: 'explainButton', cartIndex: 1 })).toMatchObject({ found: true, text: '讲解' })
     expect(() => agent.handle('page:unknown', undefined)).toThrow('不认识的通道')
+  })
+
+  it('cartView：画出了哪些行、能不能滚', () => {
+    const { agent } = start()
+    const view = agent.handle(PAGE_CHANNELS_EX.cartView, null) as CartView
+    expect(view.rows.length).toBeGreaterThan(0)
+    expect(view.rows[0]).toMatchObject({ cartIndex: 1, rect: expect.any(Object), visible: expect.any(String) })
   })
 
   it('规则有错时 setRules 返回错误列表', () => {

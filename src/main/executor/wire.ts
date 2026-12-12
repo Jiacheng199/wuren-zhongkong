@@ -12,6 +12,8 @@
  *   // 运营手动校正开播时间（“已经播了 N 分钟”）：adapter.setLiveElapsedMinutes(n)
  *   // 真实页面只接读的一半时：const connection = connectPageToEngine(readOnly, engine); connection.setLiveElapsedMinutes(n)
  *   // 规则以后从配置 / 远程下发时：adapter.bridge.setRules(newRules)
+ *   // 上报给引擎的 currentExplain 可能带 unverifiedSince（见 CurrentExplainEx）：正在讲解的那一行滚出屏幕、读不到了，值是沿用的
+ *   // 手动点击的详情（几号、按钮文字、离软件点击多久多远）：connect: { onManualAction: (a) => 写进日志 }
  *   // 评论助手（L 路）：adapter.bridge.onComment(...)
  *   // 开播自检（J 路）：adapter.bridge.getSnapshot() 看 loggedIn / missing
  */
@@ -49,6 +51,55 @@ export type LiveStartSource = 'page' | 'seen' | 'manual'
  * 下游会当成新的一场直播（脚本重新触发、单场次数清零），运营校正过的时间也丢了。
  */
 export const NOT_LIVE_GRACE_MS = 30_000
+/**
+ * 中控台页面上“找不到某样东西”要连续这么久才告警。
+ * 软件刚打开、页面刷新或跳转回来时，页面的框架先出来、商品列表过几秒才画出来；
+ * 这几秒里读不到购物车是正常的，不该每次打开都报一条“找不到：购物车列表”。
+ */
+export const MISSING_GRACE_MS = 15_000
+
+/**
+ * 当前讲解的商品。比 EngineState.currentExplain 多一个 unverifiedSince：
+ * 真实中控台的商品列表是虚拟列表，正在讲解的那一行滚出屏幕后元素就没了，页面上读不到任何“讲解中”。
+ * 这时不能报成“没有在讲解”（提词屏会丢掉当前商品，时间轴会把“又看到它在讲解”当成一次新的切换），
+ * 所以保留上一次读到的值，并记下从什么时候起没法核实。
+ * 清掉的条件：那一行画出来了、而且不在讲解；别的行在讲解（换成新的）；已经下播。
+ */
+export interface CurrentExplainEx {
+  cartIndex: number
+  title: string
+  productId?: string
+  /** 从这个时间起，正在讲解的那一行没画在页面上，这个值是沿用的、没法核实。读得到时没有这个字段 */
+  unverifiedSince?: number
+}
+
+export interface ExplainTracker {
+  /** 喂一份中控台快照，返回当前认定的讲解商品。live = 现在算不算在直播 */
+  update(snap: Pick<PageSnapshotEx, 'at' | 'cart' | 'currentExplainCartIndex'>, live: boolean): CurrentExplainEx | undefined
+}
+
+export function createExplainTracker(): ExplainTracker {
+  let last: CurrentExplainEx | undefined
+  return {
+    update(snap, live) {
+      const item = snap.currentExplainCartIndex === undefined ? undefined : snap.cart.find((c) => c.cartIndex === snap.currentExplainCartIndex)
+      if (item) {
+        last = { cartIndex: item.cartIndex, title: item.title, ...(item.productId ? { productId: item.productId } : {}) }
+        return last
+      }
+      if (!last) return undefined
+      // 上次在讲解的那一行现在画出来了，而且不在讲解：确实停了。下播了也算停
+      if (!live || snap.cart.some((c) => c.cartIndex === last!.cartIndex)) {
+        last = undefined
+        return undefined
+      }
+      // 那一行没画出来（滚出屏幕了，或者页面正在重新加载）：沿用上一次的，标上“没法核实”
+      if (last.unverifiedSince === undefined) last = { ...last, unverifiedSince: snap.at }
+      return last
+    }
+  }
+}
+
 /** 手动校正最多填这么多分钟（24 小时） */
 const MAX_MANUAL_MINUTES = 24 * 60
 
@@ -160,6 +211,14 @@ export function createLiveClock(): LiveClock {
 export interface ConnectOptions {
   /** 登录失效、元素找不到时要不要由这里发告警（开播自检接手后可以关掉）。默认开 */
   alerts?: boolean
+  /** “找不到某样东西”连续多久才告警，毫秒。默认 MISSING_GRACE_MS */
+  missingGraceMs?: number
+  /**
+   * 页面上每一次被认成“运营手动操作”的点击的详情：点的是几号、按钮上写着什么、
+   * 离软件自己最近一次点击有多久、坐标差多少。引擎的操作记录里只有“运营在页面上手动操作”一句，
+   * 排查“是不是把软件自己的点击记成了运营的”要看这里。
+   */
+  onManualAction?: (action: ManualActionPayload) => void
 }
 
 /** connectPageToEngine 的返回值：本身是“取消接线”的函数（老用法照旧），另外带两个方法 */
@@ -183,7 +242,13 @@ export function connectPageToEngine(bridge: Pick<PageBridgeEx, 'onSnapshot' | 'o
   let lastReported = ''
   const liveClock = createLiveClock()
   /** 最近一份中控台快照里要上报的东西（手动校正后要立刻重报一次，用得上） */
-  let lastPage: { onlineCount: number | undefined; currentExplain: { cartIndex: number; title: string; productId?: string } | undefined } | undefined
+  let lastPage: { onlineCount: number | undefined; currentExplain: CurrentExplainEx | undefined } | undefined
+  const explainTracker = createExplainTracker()
+  const missingGraceMs = Math.max(0, options.missingGraceMs ?? MISSING_GRACE_MS)
+  /** 现在缺的东西、从什么时候开始缺的、已经为哪些报过警 */
+  let missingNames: string[] = []
+  let missingSince: number | undefined
+  let missingTimer: ReturnType<typeof setTimeout> | undefined
   let expiryTimer: ReturnType<typeof setTimeout> | undefined
   let loginAlert = false
   let missingAlert = ''
@@ -195,23 +260,44 @@ export function connectPageToEngine(bridge: Pick<PageBridgeEx, 'onSnapshot' | 'o
       if (!expired && loginAlert) engine.clearAlert('loginExpired')
       loginAlert = expired
 
-      const missing = snap.page === 'liveConsole' ? snap.missing : []
-      const key = missing.join(',')
-      if (key !== missingAlert) {
-        if (key) engine.raiseAlert({ code: 'elementMissing', message: `在中控台页面上找不到：${missing.map((m) => MISSING_NAMES[m] ?? m).join('、')}。相关的自动操作不要用，可能是平台改版了` })
-        else engine.clearAlert('elementMissing')
-        missingAlert = key
-      }
+      missingNames = snap.page === 'liveConsole' ? snap.missing : []
+      checkMissing()
     }
 
     if (snap.page !== 'liveConsole') return
-    const item = snap.currentExplainCartIndex === undefined ? undefined : snap.cart.find((c) => c.cartIndex === snap.currentExplainCartIndex)
-    const currentExplain = item ? { cartIndex: item.cartIndex, title: item.title, ...(item.productId ? { productId: item.productId } : {}) } : undefined
-
     liveClock.update(snap)
+    const currentExplain = explainTracker.update(snap, snap.live || liveClock.startedAt() !== undefined)
     lastPage = { onlineCount: snap.onlineCount, currentExplain }
     report()
     scheduleExpiry()
+  }
+
+  /**
+   * “找不到某样东西”：连续缺了 missingGraceMs 才告警（页面刚加载时读不到是正常的）；一读到就立刻撤掉。
+   * 页面停在读不到的状态时不会再有新的快照，所以到点要自己再看一次。
+   */
+  function checkMissing(): void {
+    const key = missingNames.join(',')
+    if (!key) {
+      if (missingTimer !== undefined) clearTimeout(missingTimer)
+      missingTimer = undefined
+      missingSince = undefined
+      if (missingAlert) engine.clearAlert('elementMissing')
+      missingAlert = ''
+      return
+    }
+    const at = Date.now()
+    missingSince ??= at
+    if (at - missingSince < missingGraceMs) {
+      missingTimer ??= setTimeout(() => {
+        missingTimer = undefined
+        checkMissing()
+      }, missingSince + missingGraceMs - at)
+      return
+    }
+    if (key === missingAlert) return
+    engine.raiseAlert({ code: 'elementMissing', message: `在中控台页面上找不到：${missingNames.map((m) => MISSING_NAMES[m] ?? m).join('、')}。相关的自动操作不要用，可能是平台改版了` })
+    missingAlert = key
   }
 
   /** 上报当前的页面状态和开播时间（和上次一样就不报） */
@@ -243,13 +329,18 @@ export function connectPageToEngine(bridge: Pick<PageBridgeEx, 'onSnapshot' | 'o
     }, Math.max(0, until - Date.now()) + 50)
   }
 
-  const onManual = (action: ManualActionPayload): void => engine.noteManualAction(action.kind)
+  const onManual = (action: ManualActionPayload): void => {
+    options.onManualAction?.(action)
+    engine.noteManualAction(action.kind)
+  }
 
   const off = [bridge.onSnapshot(onSnapshot), bridge.onManualAction(onManual)]
   const dispose = (): void => {
     off.forEach((f) => f())
     if (expiryTimer !== undefined) clearTimeout(expiryTimer)
     expiryTimer = undefined
+    if (missingTimer !== undefined) clearTimeout(missingTimer)
+    missingTimer = undefined
   }
   return Object.assign(() => dispose(), {
     dispose,

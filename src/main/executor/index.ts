@@ -8,9 +8,25 @@
 export { createPageBridge, ClickAbortedError, type PageBridgeEx, type PageBridgeOptions, type PageWebContents } from './bridge'
 export { createExecutor, type ExecStep, type ExecutorBridge, type ExecutorOptions } from './executor'
 export { priceText, titlesMatch, type FlashBridge } from './flash'
-export { NOT_LIVE_GRACE_MS, connectPageToEngine, createLiveClock, installPageAdapter, type ConnectOptions, type EnginePort, type InstallOptions, type LiveClock, type LiveStartSource, type PageConnection } from './wire'
+export { SEEK_DEFAULTS, seekCartRow, type SeekBridge, type SeekOptions, type SeekResult } from './seek'
+export {
+  MISSING_GRACE_MS,
+  NOT_LIVE_GRACE_MS,
+  connectPageToEngine,
+  createExplainTracker,
+  createLiveClock,
+  installPageAdapter,
+  type ConnectOptions,
+  type CurrentExplainEx,
+  type EnginePort,
+  type ExplainTracker,
+  type InstallOptions,
+  type LiveClock,
+  type LiveStartSource,
+  type PageConnection
+} from './wire'
 export { exportPageInventory, type ExportOptions, type InventoryFile } from './probe'
 export { BAIYING_RULES, BAIYING_RULES_DRAFT, MOCK_RULES } from '../../preload/page/defaultRules'
-export type { FormState, LocateTargetEx, ManualActionPayload, PageSnapshotEx, SetRulesResult } from '../../preload/page/protocol'
+export type { CartView, FormState, LocateTargetEx, ManualActionPayload, PageSnapshotEx, SetRulesResult } from '../../preload/page/protocol'
 export type { PageInventory } from '../../preload/page/probe'
 export type { ElementRule, FieldRule, FlagCondition, FlagRule, FormFieldRule, FormRule, ListRule, RegionQuery, Rule, RuleSet, TextMatch, ValueRule } from '../../preload/page/rules'

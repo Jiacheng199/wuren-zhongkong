@@ -5,7 +5,7 @@
 import type { CartItem, GrantItem, LocateResult, PageRules, PageSnapshot } from '@shared/adapter'
 import { collectChunks, findByText, findHeading, isDisabled, regionOf, repeatedRows, rowsOf, type Chunk } from './dom'
 import { centerOf, type Geometry } from './geometry'
-import type { FormState, LocateTargetEx, ManualActionPayload, PageSnapshotEx, SetRulesResult } from './protocol'
+import type { CartView, FormState, LocateTargetEx, ManualActionPayload, PageSnapshotEx, SetRulesResult } from './protocol'
 import { CART_EDIT_PRICE, RULE_KEYS, parseRuleSet, type ElementRule, type FieldRule, type FlagCondition, type FormFieldRule, type FormRule, type ListRule, type RegionQuery, type Rule, type RuleSet } from './rules'
 import { capture, literalsOf, matchText, parseDuration, parseNumber, squash } from './text'
 
@@ -57,6 +57,13 @@ export interface PageReader {
   readComments(): RawComment[]
   /** 这个元素（一次点击的目标）是不是购物车 / 福袋 / 券的按钮 */
   classify(target: Element): Omit<ManualActionPayload, 'at'> | null
+  /**
+   * 购物车列表画出了哪些行、能往哪边滚。没有一行露在屏幕里时，会把中间那一行滚进屏幕再看一次；
+   * passive = true 时只看不动（页面探查用）。
+   */
+  cartView(passive?: boolean): CartView
+  /** 后备：把商品列表所在的滚动区域往下滚 deltaY 像素（负数往上），返回实际滚了多少。读不到商品行时不动 */
+  scrollCart(deltaY: number): number
 }
 
 /** 网址是否符合某个模式：默认按前缀；以 * 开头表示“包含后面这一段” */
@@ -387,7 +394,8 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     }
 
     const cart: CartItem[] = []
-    for (const row of checkList(RULE_KEYS.cart)) {
+    const cartRows = checkList(RULE_KEYS.cart)
+    for (const row of cartRows) {
       const cartIndex = cartIndexOf(row)
       if (cartIndex === undefined) {
         missing.add('cart.index')
@@ -402,6 +410,11 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
       cart.push(item)
     }
     snap.cart = cart
+    const partial = cartWindow(cartRows)
+    if (partial) {
+      snap.cartPartial = true
+      snap.cartTotalEstimate = partial.totalEstimate
+    }
     const explaining = cart.find((c) => c.explaining)
     if (explaining) snap.currentExplainCartIndex = explaining.cartIndex
 
@@ -434,6 +447,85 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
 
     snap.missing = [...missing].sort()
     return snap
+  }
+
+  /** 一行的高度取中位数（个别行可能因为多一行标签而高一点） */
+  const medianHeight = (rows: ReadRow[]): number => {
+    const heights = rows.map((r) => geometry.rect(r.row).height).filter((h) => h > 0).sort((a, b) => a - b)
+    return heights.length > 0 ? heights[Math.floor(heights.length / 2)]! : 0
+  }
+
+  /**
+   * 购物车是不是虚拟列表、现在只画出了一部分：滚动区域的总高度比画出来的这些行加起来高出不止一行，
+   * 就说明前后还有没画出来的行。
+   */
+  function cartWindow(rows: ReadRow[]): { totalEstimate: number } | undefined {
+    if (rows.length === 0) return undefined
+    const rowHeight = medianHeight(rows)
+    if (rowHeight <= 0) return undefined
+    const box = geometry.scrollBox(rows[0]!.row)
+    // 没找到单独能滚的容器：页面整体的高度里有别的东西，说明不了问题
+    if (!box.own) return undefined
+    // 画出来的行占的高度：从第一行的顶到最后一行的底
+    const first = geometry.rect(rows[0]!.row)
+    const last = geometry.rect(rows[rows.length - 1]!.row)
+    const drawn = last.y + last.height - first.y
+    if (box.contentHeight - drawn <= rowHeight * 1.5) return undefined
+    // 滚动区域里除了商品行可能还有别的东西（整页滚动时），所以这只是个估计
+    return { totalEstimate: Math.max(rows.length, Math.round(box.contentHeight / rowHeight)) }
+  }
+
+  function cartView(passive = false): CartView {
+    const empty: CartView = { rows: [], visibleHeight: 0, rowHeight: 0 }
+    if (!rules) return empty
+    const read = (): { rows: ReadRow[]; view: CartView } => {
+      const rows = (readList(scan(), RULE_KEYS.cart)?.rows ?? []).filter((r) => cartIndexOf(r) !== undefined)
+      const viewport = geometry.viewport()
+      /** 这个点在屏幕内，而且最上面一层就是这一行里的东西 */
+      const hits = (r: ReadRow, x: number, y: number): boolean => {
+        if (x < 0 || y < 0 || x >= viewport.width || y >= viewport.height) return false
+        const top = geometry.topElementAt(x, y)
+        return !!top && (top === r.row || r.row.contains(top))
+      }
+      const visibleOf = (r: ReadRow): 'full' | 'partial' | 'none' => {
+        const rect = geometry.rect(r.row)
+        if (rect.width <= 0 || rect.height <= 0) return 'none'
+        const c = centerOf(rect)
+        if (!hits(r, c.x, c.y)) return 'none'
+        // 上下两边各往里 2 像素也露着，才算整行都露出来了
+        return hits(r, c.x, rect.y + 2) && hits(r, c.x, rect.y + rect.height - 2) ? 'full' : 'partial'
+      }
+      const visibility = rows.map(visibleOf)
+      const view: CartView = { rows: rows.map((r, i) => ({ cartIndex: cartIndexOf(r)!, rect: geometry.rect(r.row), visible: visibility[i]! })), visibleHeight: 0, rowHeight: medianHeight(rows) }
+      if (rows.length === 0) return { rows, view }
+      const shown = rows.filter((_r, i) => visibility[i] !== 'none')
+      if (shown.length > 0) {
+        const first = geometry.rect(shown[0]!.row)
+        const last = geometry.rect(shown[shown.length - 1]!.row)
+        view.visibleHeight = last.y + last.height - first.y
+        view.wheelPoint = centerOf(geometry.rect(shown[Math.floor(shown.length / 2)]!.row))
+      }
+      const box = geometry.scrollBox(rows[0]!.row)
+      if (box.contentHeight > box.viewHeight + 1) {
+        view.atStart = box.top <= 1
+        view.atEnd = box.top + box.viewHeight >= box.contentHeight - 1
+      }
+      return { rows, view }
+    }
+    let { rows, view } = read()
+    if (rows.length > 0 && !view.wheelPoint && !passive) {
+      // 列表整个不在屏幕里（页面被滚到了别处）：把中间那一行滚进来再看。被弹窗挡住的话滚了也没用
+      geometry.scrollIntoView(rows[Math.floor(rows.length / 2)]!.row)
+      ;({ rows, view } = read())
+    }
+    return view
+  }
+
+  function scrollCart(deltaY: number): number {
+    if (!rules || !Number.isFinite(deltaY) || deltaY === 0) return 0
+    const rows = readList(scan(), RULE_KEYS.cart)?.rows ?? []
+    if (rows.length === 0) return 0
+    return geometry.scrollBy(rows[0]!.row, deltaY)
   }
 
   function resolveTarget(s: Scan, target: LocateTargetEx): Element | undefined {
@@ -538,7 +630,9 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     locate,
     readForm,
     readComments,
-    classify
+    classify,
+    cartView,
+    scrollCart
   }
 }
 

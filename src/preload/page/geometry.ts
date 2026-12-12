@@ -15,11 +15,42 @@ export interface Geometry {
   scrollIntoView(el: Element): void
   /** 看起来能不能点：按钮、链接、带 role 的元素，或者鼠标移上去是“手型 / 禁止”的元素 */
   looksClickable(el: Element): boolean
+  /**
+   * 这个元素所在的、能上下滚动的那一层（往上找第一个内容比自己高、并且允许滚动的容器；找不到就是整个页面）的滚动位置。
+   * 只读。虚拟列表只画出屏幕附近的行，要靠它知道“前后还有没有没画出来的”。
+   */
+  scrollBox(el: Element): ScrollBox
+  /**
+   * 把这个元素所在的、能上下滚动的那一层（和 scrollBox 找的是同一层）往下滚 deltaY 像素（负数往上），返回实际滚了多少。
+   * 和 scrollIntoView 一样只挪动位置、不触发任何业务动作。只在主进程发的滚轮事件不起作用时才用
+   * （软件窗口被别的窗口完全挡住、最小化时，页面不处理滚轮）。
+   */
+  scrollBy(el: Element, deltaY: number): number
+}
+
+export interface ScrollBox {
+  /** 已经往下滚了多少 */
+  top: number
+  /** 这一层露出来的高度 */
+  viewHeight: number
+  /** 里面内容的总高度 */
+  contentHeight: number
+  /** 是不是找到了一个单独能滚的容器（false = 没找到，给的是整个页面的滚动位置） */
+  own: boolean
 }
 
 const CLICKABLE = 'button, a, [role="button"], [role="tab"], [role="menuitem"]'
 
 export function browserGeometry(win: Window): Geometry {
+  /** 往上找第一个内容比自己高、并且允许上下滚动的容器 */
+  const scroller = (el: Element): Element | undefined => {
+    for (let node = el.parentElement; node && node !== win.document.documentElement && node !== win.document.body; node = node.parentElement) {
+      if (node.scrollHeight <= node.clientHeight + 1) continue
+      const overflow = win.getComputedStyle(node).overflowY
+      if (overflow === 'auto' || overflow === 'scroll' || overflow === 'overlay') return node
+    }
+    return undefined
+  }
   return {
     rect(el) {
       const r = el.getBoundingClientRect()
@@ -39,6 +70,18 @@ export function browserGeometry(win: Window): Geometry {
       if (el.matches(CLICKABLE)) return true
       const cursor = win.getComputedStyle(el).cursor
       return cursor === 'pointer' || cursor === 'not-allowed'
+    },
+    scrollBox(el) {
+      const node = scroller(el)
+      if (node) return { top: node.scrollTop, viewHeight: node.clientHeight, contentHeight: node.scrollHeight, own: true }
+      const page = win.document.scrollingElement ?? win.document.documentElement
+      return { top: page.scrollTop, viewHeight: win.innerHeight, contentHeight: page.scrollHeight, own: false }
+    },
+    scrollBy(el, deltaY) {
+      const node = scroller(el) ?? win.document.scrollingElement ?? win.document.documentElement
+      const before = node.scrollTop
+      node.scrollTo({ top: before + deltaY, behavior: 'instant' })
+      return node.scrollTop - before
     }
   }
 }

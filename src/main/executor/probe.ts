@@ -9,7 +9,7 @@
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { PageInventory } from '../../preload/page/probe'
-import type { PageSnapshotEx } from '../../preload/page/protocol'
+import type { CartView, PageSnapshotEx } from '../../preload/page/protocol'
 
 export interface ExportOptions {
   /** 存到哪个目录（会在里面建 page-probe 子目录） */
@@ -35,6 +35,14 @@ export interface InventoryFile {
     cartIndexes: number[]
     /** 正在讲解的是哪个序号 */
     explainingIndexes: number[]
+    /** 认没认出“商品列表是虚拟列表、只画出了一部分”；按滚动区域高度估的商品总数 */
+    cartPartial: boolean
+    cartTotalEstimate?: number
+    /**
+     * 商品列表的“视野”（滚动找行要用的东西，只有数字）：画出了几行、各露出多少、有没有能发滚轮的位置、
+     * 到顶 / 到底了没有、一行多高、露出来的行一共多高。桥不支持时没有。
+     */
+    cartView?: { rows: number; full: number; partial: number; hidden: number; hasWheelPoint: boolean; atStart?: boolean; atEnd?: boolean; rowHeight: number; visibleHeight: number }
     explainingCount: number
     grantCount: number
     hasOnlineCount: boolean
@@ -46,12 +54,14 @@ export interface InventoryFile {
 }
 
 export async function exportPageInventory(
-  bridge: { probe(): Promise<PageInventory>; getSnapshot(): Promise<PageSnapshotEx> },
+  bridge: { probe(): Promise<PageInventory>; getSnapshot(): Promise<PageSnapshotEx>; cartView?(options?: { passive?: boolean }): Promise<CartView> },
   options: ExportOptions
 ): Promise<string> {
   if (options.isPackaged) throw new Error('页面探查只在开发时可用')
   const inventory = await bridge.probe()
   const snap = await bridge.getSnapshot()
+  // 只看不动：探查不滚动页面
+  const view = await bridge.cartView?.({ passive: true }).catch(() => undefined)
   const content: InventoryFile = {
     inventory,
     rulesCheck: {
@@ -68,6 +78,23 @@ export async function exportPageInventory(
       cartIndexesInOrder: snap.cart.every((c, i) => c.cartIndex === i + 1),
       cartIndexes: snap.cart.map((c) => c.cartIndex),
       explainingIndexes: snap.cart.filter((c) => c.explaining).map((c) => c.cartIndex),
+      cartPartial: snap.cartPartial === true,
+      ...(snap.cartTotalEstimate !== undefined ? { cartTotalEstimate: snap.cartTotalEstimate } : {}),
+      ...(view
+        ? {
+            cartView: {
+              rows: view.rows.length,
+              full: view.rows.filter((r) => r.visible === 'full').length,
+              partial: view.rows.filter((r) => r.visible === 'partial').length,
+              hidden: view.rows.filter((r) => r.visible === 'none').length,
+              hasWheelPoint: !!view.wheelPoint,
+              ...(view.atStart !== undefined ? { atStart: view.atStart } : {}),
+              ...(view.atEnd !== undefined ? { atEnd: view.atEnd } : {}),
+              rowHeight: Math.round(view.rowHeight),
+              visibleHeight: Math.round(view.visibleHeight)
+            }
+          }
+        : {}),
       explainingCount: snap.cart.filter((c) => c.explaining).length,
       grantCount: snap.grants.length,
       hasOnlineCount: snap.onlineCount !== undefined,

@@ -4,9 +4,9 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { PageSnapshotEx, ManualActionPayload } from '../../preload/page/protocol'
 import { exportPageInventory } from './probe'
-import { NOT_LIVE_GRACE_MS, connectPageToEngine, createLiveClock } from './wire'
+import { MISSING_GRACE_MS, NOT_LIVE_GRACE_MS, connectPageToEngine, createExplainTracker, createLiveClock, type ConnectOptions } from './wire'
 
-function setup(options?: { alerts?: boolean }) {
+function setup(options?: ConnectOptions) {
   let onSnap: (s: PageSnapshotEx) => void = () => undefined
   let onManual: (a: ManualActionPayload) => void = () => undefined
   const off = { snap: vi.fn(), manual: vi.fn() }
@@ -141,8 +141,8 @@ describe('页面上报 → 引擎', () => {
     expect(engine.clearAlert).toHaveBeenCalledWith('loginExpired')
   })
 
-  it('必需元素找不到：告警里写明缺什么；缺的东西变了再报一次；都找到后清掉', () => {
-    const { engine, emit } = setup()
+  it('必需元素找不到（宽限期设成 0）：告警里写明缺什么；缺的东西变了再报一次；都找到后清掉', () => {
+    const { engine, emit } = setup({ missingGraceMs: 0 })
     emit({ missing: ['cart', 'luckyBag'] })
     expect(engine.raiseAlert).toHaveBeenCalledWith(expect.objectContaining({ code: 'elementMissing', message: expect.stringContaining('购物车列表、福袋列表') }))
     emit({ missing: ['cart', 'luckyBag'] })
@@ -153,8 +153,148 @@ describe('页面上报 → 引擎', () => {
     expect(engine.clearAlert).toHaveBeenCalledWith('elementMissing')
   })
 
+  describe('找不到购物车：页面刚加载时不报，连续读不到才报', () => {
+    afterEach(() => vi.useRealTimers())
+    const start = (): ReturnType<typeof setup> => {
+      vi.useFakeTimers()
+      vi.setSystemTime(1_800_000_000_000)
+      return setup()
+    }
+
+    it('软件刚打开：页面框架先出来、几秒后商品列表才画出来 —— 不告警', async () => {
+      const { engine, emit } = start()
+      emit({ cart: [], missing: ['cart'] })
+      await vi.advanceTimersByTimeAsync(3000)
+      emit({ cart: [], missing: ['cart'] })
+      await vi.advanceTimersByTimeAsync(4000)
+      emit()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(engine.raiseAlert).not.toHaveBeenCalled()
+      expect(engine.clearAlert).not.toHaveBeenCalled()
+    })
+
+    it('一直读不到：过了宽限期才告警，只报一次；页面不再变化（没有新快照）也照样报', async () => {
+      const { engine, emit } = start()
+      emit({ cart: [], missing: ['cart'] })
+      await vi.advanceTimersByTimeAsync(MISSING_GRACE_MS - 100)
+      expect(engine.raiseAlert).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(200)
+      expect(engine.raiseAlert).toHaveBeenCalledTimes(1)
+      expect(engine.raiseAlert).toHaveBeenCalledWith(expect.objectContaining({ code: 'elementMissing', message: expect.stringContaining('购物车列表') }))
+      emit({ cart: [], missing: ['cart'] })
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(engine.raiseAlert).toHaveBeenCalledTimes(1)
+      // 读到了：立刻撤掉
+      emit()
+      expect(engine.clearAlert).toHaveBeenCalledWith('elementMissing')
+    })
+
+    it('中间读到过一次：重新开始算', async () => {
+      const { engine, emit } = start()
+      emit({ cart: [], missing: ['cart'] })
+      await vi.advanceTimersByTimeAsync(MISSING_GRACE_MS - 1000)
+      emit()
+      await vi.advanceTimersByTimeAsync(500)
+      emit({ cart: [], missing: ['cart'] })
+      await vi.advanceTimersByTimeAsync(MISSING_GRACE_MS - 1000)
+      expect(engine.raiseAlert).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1100)
+      expect(engine.raiseAlert).toHaveBeenCalledTimes(1)
+    })
+
+    it('宽限期里缺的东西变了：从第一次缺开始算，报的是到点时缺的那些', async () => {
+      const { engine, emit } = start()
+      emit({ cart: [], missing: ['cart', 'comments'] })
+      await vi.advanceTimersByTimeAsync(5000)
+      emit({ missing: ['comments'] })
+      await vi.advanceTimersByTimeAsync(MISSING_GRACE_MS - 5000 + 100)
+      expect(engine.raiseAlert).toHaveBeenCalledTimes(1)
+      expect(engine.raiseAlert.mock.calls[0]![0].message).toContain('找不到：评论列表。')
+    })
+
+    it('跳到别的页面（不是中控台）：不算缺；取消接线后不再告警', async () => {
+      const { engine, emit, disconnect } = start()
+      emit({ cart: [], missing: ['cart'] })
+      await vi.advanceTimersByTimeAsync(5000)
+      emit({ page: 'other', cart: [], missing: ['cart'] })
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(engine.raiseAlert).not.toHaveBeenCalled()
+      emit({ cart: [], missing: ['cart'] })
+      disconnect()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(engine.raiseAlert).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('正在讲解的那一行滚出屏幕（虚拟列表里读不到了）', () => {
+    const explaining3 = { cart: [{ cartIndex: 1, title: '小白鞋', explaining: false }, { cartIndex: 3, title: '防晒衣', productId: 'p3', explaining: true }], currentExplainCartIndex: 3 }
+    /** 往下滚过以后：页面上只有 17、18 号，没有“讲解中” */
+    const scrolledAway = { cart: [{ cartIndex: 17, title: '袜子', explaining: false }, { cartIndex: 18, title: '帽子', explaining: false }], cartPartial: true }
+    const lastExplain = (engine: ReturnType<typeof setup>['engine']): unknown => engine.reportPage.mock.calls.at(-1)![0].currentExplain
+
+    it('不报成“没有在讲解”：沿用上一次的，标上从什么时候起没法核实', () => {
+      const { engine, emit } = setup()
+      emit(explaining3)
+      expect(lastExplain(engine)).toEqual({ cartIndex: 3, title: '防晒衣', productId: 'p3' })
+      emit({ ...scrolledAway, at: 10_000_500 })
+      expect(lastExplain(engine)).toEqual({ cartIndex: 3, title: '防晒衣', productId: 'p3', unverifiedSince: 10_000_500 })
+      // 继续滚：还是它，时间不变，也不重复上报
+      const calls = engine.reportPage.mock.calls.length
+      emit({ ...scrolledAway, at: 10_009_000 })
+      expect(engine.reportPage).toHaveBeenCalledTimes(calls)
+    })
+
+    it('滚回来看到它还在讲解：去掉“没法核实”', () => {
+      const { engine, emit } = setup()
+      emit(explaining3)
+      emit(scrolledAway)
+      emit(explaining3)
+      expect(lastExplain(engine)).toEqual({ cartIndex: 3, title: '防晒衣', productId: 'p3' })
+    })
+
+    it('滚回来看到它不在讲解了：清掉', () => {
+      const { engine, emit } = setup()
+      emit(explaining3)
+      emit(scrolledAway)
+      emit()
+      expect(lastExplain(engine)).toBeUndefined()
+    })
+
+    it('别的商品开始讲解：换成新的', () => {
+      const { engine, emit } = setup()
+      emit(explaining3)
+      emit({ cart: [{ cartIndex: 17, title: '袜子', explaining: true }, { cartIndex: 18, title: '帽子', explaining: false }], currentExplainCartIndex: 17, cartPartial: true })
+      expect(lastExplain(engine)).toEqual({ cartIndex: 17, title: '袜子' })
+    })
+
+    it('页面正在重新加载（一行都读不到）：也先沿用', () => {
+      const { engine, emit } = setup()
+      emit(explaining3)
+      emit({ cart: [], missing: ['cart'] })
+      expect(lastExplain(engine)).toMatchObject({ cartIndex: 3, unverifiedSince: expect.any(Number) })
+    })
+
+    it('下播了：清掉', () => {
+      const tracker = createExplainTracker()
+      expect(tracker.update({ at: 1, ...explaining3 }, true)).toMatchObject({ cartIndex: 3 })
+      expect(tracker.update({ at: 2, cart: scrolledAway.cart }, true)).toMatchObject({ cartIndex: 3, unverifiedSince: 2 })
+      expect(tracker.update({ at: 3, cart: scrolledAway.cart }, false)).toBeUndefined()
+      // 之后再开播、还是看不到那一行：不会凭空冒出来
+      expect(tracker.update({ at: 4, cart: scrolledAway.cart }, true)).toBeUndefined()
+    })
+  })
+
+  it('手动点击的详情（几号、按钮文字、离软件点击多久多远）交给 onManualAction', () => {
+    const seen: ManualActionPayload[] = []
+    const { engine, manual } = setup({ onManualAction: (a) => seen.push(a) })
+    const action: ManualActionPayload = { kind: 'explain', cartIndex: 3, text: '取消讲解', at: 5, sinceSoftwareClickMs: 1460, softwareClickDistancePx: 0 }
+    manual(action)
+    expect(seen).toEqual([action])
+    expect(engine.noteManualAction).toHaveBeenCalledWith('explain')
+  })
+
   it('alerts 关掉时不发告警；取消接线会退订', () => {
-    const { engine, emit, disconnect, off } = setup({ alerts: false })
+    const { engine, emit, disconnect, off } = setup({ alerts: false, missingGraceMs: 0 })
     emit({ page: 'login', loggedIn: false })
     emit({ missing: ['cart'] })
     expect(engine.raiseAlert).not.toHaveBeenCalled()
@@ -315,8 +455,31 @@ describe('页面探查：导出到本地文件', () => {
       const file = await exportPageInventory(bridge, { dir, isPackaged: false, now: () => new Date(2026, 11, 11, 9, 5, 7) })
       expect(file).toBe(join(dir, 'page-probe', '页面清单-20261211-090507.json'))
       const text = await readFile(file, 'utf8')
-      expect(JSON.parse(text).rulesCheck).toEqual({ page: 'liveConsole', loggedIn: true, live: true, cartCount: 1, cartFields: { title: 1, price: 0, stock: 0, productId: 0 }, cartIndexesInOrder: true, cartIndexes: [1], explainingIndexes: [], explainingCount: 0, grantCount: 0, hasOnlineCount: false, hasLiveElapsed: false, commentCount: 0, missing: ['coupon'] })
+      expect(JSON.parse(text).rulesCheck).toEqual({ page: 'liveConsole', loggedIn: true, live: true, cartCount: 1, cartFields: { title: 1, price: 0, stock: 0, productId: 0 }, cartIndexesInOrder: true, cartIndexes: [1], explainingIndexes: [], cartPartial: false, explainingCount: 0, grantCount: 0, hasOnlineCount: false, hasLiveElapsed: false, commentCount: 0, missing: ['coupon'] })
       expect(text).not.toContain('小白鞋')
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('虚拟列表：导出里写明只读到一部分、列表的视野（只有数字），而且探查只看不动', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'wzk-probe-'))
+    const asked: unknown[] = []
+    try {
+      const file = await exportPageInventory(
+        {
+          probe: bridge.probe,
+          getSnapshot: async () => ({ ...(await bridge.getSnapshot()), cart: [{ cartIndex: 17, title: '小白鞋', explaining: false }], cartPartial: true, cartTotalEstimate: 30 }),
+          cartView: async (options) => {
+            asked.push(options)
+            return { rows: [{ cartIndex: 17, rect: { x: 0, y: 0, width: 10, height: 96 }, visible: 'full' }, { cartIndex: 18, rect: { x: 0, y: 96, width: 10, height: 96 }, visible: 'none' }], wheelPoint: { x: 5, y: 48 }, visibleHeight: 96.4, rowHeight: 96, atStart: false, atEnd: false }
+          }
+        },
+        { dir, isPackaged: false, now: () => new Date(2026, 11, 12, 9, 5, 7) }
+      )
+      const check = JSON.parse(await readFile(file, 'utf8')).rulesCheck
+      expect(check).toMatchObject({ cartIndexes: [17], cartPartial: true, cartTotalEstimate: 30, cartView: { rows: 2, full: 1, partial: 0, hidden: 1, hasWheelPoint: true, atStart: false, atEnd: false, rowHeight: 96, visibleHeight: 96 } })
+      expect(asked).toEqual([{ passive: true }])
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

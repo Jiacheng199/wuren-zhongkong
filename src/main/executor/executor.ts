@@ -1,7 +1,7 @@
 /**
  * 页面执行器：把引擎交来的动作变成页面上的一次点击，并回读确认。
  *
- * 每个动作的步骤：读页面 → 找元素 → 核对元素上的文字 → 点击 → 重新读页面确认结果。
+ * 每个动作的步骤：读页面 →（目标商品没画出来就滚动列表去找，见 ./seek）→ 找元素 → 核对元素上的文字 → 点击 → 重新读页面确认结果。
  * - 任何一步对不上就不点，如实返回原因。
  * - signal 中止（一键接管）后不再发任何点击。
  * - 失败不重试：福袋和券重复发放要花钱；“讲解”是开关式按钮，页面只是反应慢的时候再点一次会把讲解又关掉。
@@ -13,11 +13,14 @@ import type { CartItem, GrantItem, LocateResult, LocateTarget, PageBridge, PageS
 import type { ActionExecutor, ExecResult } from '@shared/engine'
 import type { ActionRecord } from '@shared/types'
 import { runFlash, type FlashBridge } from './flash'
+import { seekCartRow, type SeekBridge, type SeekOptions } from './seek'
 
 /** 执行器需要的桥：clickAt 可以多收一个 signal（createPageBridge 返回的桥支持） */
 export type ExecutorBridge = Pick<PageBridge, 'getSnapshot' | 'locate'> & {
   clickAt(rect: Rect, signal?: AbortSignal): Promise<void>
-} & Partial<Pick<FlashBridge, 'readForm' | 'typeText' | 'pressKey'>>
+} & Partial<Pick<FlashBridge, 'readForm' | 'typeText' | 'pressKey'>> &
+  /** 有这两个方法，目标商品没画出来（虚拟列表）时会滚动列表去找；没有就只看已经画出来的行 */
+  Partial<SeekBridge>
 
 export interface ExecutorOptions {
   bridge: ExecutorBridge
@@ -39,6 +42,8 @@ export interface ExecutorOptions {
    * 不传就只核对序号和商品编号。
    */
   expectedTitle?: (record: ActionRecord) => string | undefined
+  /** 滚动找行的上限（步数、总时间、每步等多久），见 ./seek */
+  seek?: Pick<SeekOptions, 'maxSteps' | 'maxTotalMs' | 'settlePollMs' | 'settleTimeoutMs' | 'scriptFallback'>
   now?: () => number
   /** 每一步的记录（调试和日志用） */
   onStep?: (step: ExecStep) => void
@@ -46,7 +51,7 @@ export interface ExecutorOptions {
 
 export interface ExecStep {
   recordId: string
-  step: 'snapshot' | 'locate' | 'click' | 'type' | 'verify' | 'done'
+  step: 'snapshot' | 'scroll' | 'locate' | 'click' | 'type' | 'verify' | 'done'
   detail: string
 }
 
@@ -81,6 +86,8 @@ interface Plan {
   /** 点之后页面是不是已经变成了目标状态 */
   achieved(snap: PageSnapshot): boolean
   successDetail: string
+  /** 目标在购物车的第几号（有的话，没画出来时先滚动列表去找） */
+  cartIndex?: number
 }
 
 export function createExecutor(options: ExecutorOptions): ActionExecutor {
@@ -105,6 +112,7 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
         const find = (snap: PageSnapshot): CartItem[] => snap.cart.filter((c) => c.cartIndex === cartIndex)
         return {
           target: { type: 'explainButton', cartIndex },
+          cartIndex,
           label: `${cartIndex} 号商品的“讲解”按钮`,
           expectedText: explainText,
           retries: explainRetries,
@@ -179,6 +187,16 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
     if ('ok' in p) return p
 
     let clicks = 0
+    /** 这个动作已经滚动找过一次了（只找一次）；已经把目标行挪到中间过一次了（只挪一次） */
+    let sought = false
+    let nudged = false
+    const seekRow = (cartIndex: number): ReturnType<typeof seekCartRow> =>
+      seekCartRow({ cartView: () => bridge.cartView!(), scrollAt: (point, delta, s) => bridge.scrollAt!(point, delta, s), ...(bridge.scrollCartBy ? { scrollCartBy: (delta, s) => bridge.scrollCartBy!(delta, s) } : {}) }, cartIndex, signal, {
+        ...options.seek,
+        now,
+        sleep,
+        onStep: (detail) => step('scroll', detail)
+      })
     for (let attempt = 0; ; attempt++) {
       // 1. 读页面
       const snap = await bridge.getSnapshot()
@@ -186,11 +204,35 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
       step('snapshot', `页面 ${snap.page}，购物车 ${snap.cart.length} 个，福袋和券 ${snap.grants.length} 个`)
       if (!snap.loggedIn || snap.page === 'login') return fail('登录已失效，请重新登录')
       if (snap.page !== 'liveConsole') return fail('当前不在直播中控台页面')
+      // 1.5 目标商品没画出来（虚拟列表只画屏幕附近的行）：滚动列表去找，找到了从头再读一次
+      const seekable = p.cartIndex !== undefined && clicks === 0 && !!bridge.cartView && !!bridge.scrollAt && snap.cart.length > 0
+      const present = p.cartIndex !== undefined && snap.cart.some((c) => c.cartIndex === p.cartIndex)
+      if (seekable && !present && !sought) {
+        sought = true
+        const seek = await seekRow(p.cartIndex!)
+        if (seek.status === 'aborted' || signal.aborted) return fail(seek.steps > 0 ? '已中止（一键接管），列表滚到一半停下了，没有点击' : '已中止（一键接管），没有点击')
+        if (seek.status === 'absent') return fail(`购物车里没有 ${p.cartIndex} 号商品（${seek.detail}）`)
+        if (seek.status === 'blocked') return fail(`没找到 ${p.cartIndex} 号商品：${seek.detail}，没有点`)
+        step('scroll', `滚了 ${seek.steps} 步，${p.cartIndex} 号已经在屏幕上`)
+        attempt--
+        continue
+      }
       const pre = p.precheck(snap)
       if (pre) {
         // 重试时发现已经成功：是上一次点击生效得晚
         if (clicks > 0 && pre.ok) return { ok: true, verified: true, detail: p.successDetail }
         return clicks > 0 ? fail(`点击后页面状态不对：${pre.detail ?? ''}`) : pre
+      }
+      // 1.6 目标行画出来了，但没完全露在屏幕上（卡在列表边上，或者在屏幕外的缓冲行里）：用滚轮把它挪到列表中间
+      if (seekable && present && !nudged) {
+        nudged = true
+        const seek = await seekRow(p.cartIndex!)
+        if (seek.status === 'aborted' || signal.aborted) return fail(seek.steps > 0 ? '已中止（一键接管），列表滚到一半停下了，没有点击' : '已中止（一键接管），没有点击')
+        // 挪过了：位置变了，从头再读一次。挪不了（列表被遮住等）就照常往下走，由下面的“找元素”如实报告
+        if (seek.steps > 0) {
+          attempt--
+          continue
+        }
       }
 
       // 2. 找元素，核对文字
