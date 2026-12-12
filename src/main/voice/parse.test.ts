@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_VOICE } from '@shared/types'
 import { parseCnNumber } from './cnNumber'
-import { normalizeText, parseVoiceCommand } from './parse'
+import { LOOSE_EXPLAIN_VERB, normalizeText, parseVoiceCommand } from './parse'
 
+/** 默认模板：looseExplain 没写，按宽松模式 */
 const T = DEFAULT_VOICE
+/** 严格模式：只认“动作词 + N 号链接”，和放宽之前完全一样 */
+const STRICT = { ...DEFAULT_VOICE, looseExplain: false }
 /** createVoice 默认的触发门槛 */
 const THRESHOLD = 0.6
 
@@ -39,7 +42,8 @@ describe('normalizeText', () => {
     expect(normalizeText('讲解 ３ 号，链接！').text).toBe('讲解3号链接')
   })
   it('改常见错字并标记', () => {
-    expect(normalizeText('讲解3号连接')).toEqual({ text: '讲解3号链接', corrected: true })
+    expect(normalizeText('讲解3号连接')).toEqual({ text: '讲解3号链接', corrected: true, breaks: [] })
+    expect(normalizeText('讲完了，来看 5 号').breaks).toEqual([3])
     expect(normalizeText('讲解3好链接').text).toBe('讲解3号链接')
     expect(normalizeText('讲解三号链节').text).toBe('讲解三号链接')
   })
@@ -121,9 +125,9 @@ const NEGATIVE: string[] = [
   '一号二号三号都卖完了'
 ]
 
-describe('parseVoiceCommand 正例', () => {
+describe('parseVoiceCommand 正例（严格模式）', () => {
   it.each(POSITIVE)('“%s” → %i 号', (text, cartIndex, verb) => {
-    const cmd = parseVoiceCommand(text, T)
+    const cmd = parseVoiceCommand(text, STRICT)
     expect(cmd).not.toBeNull()
     expect(cmd!.type).toBe('explain')
     expect(cmd!.cartIndex).toBe(cartIndex)
@@ -134,12 +138,148 @@ describe('parseVoiceCommand 正例', () => {
   })
 })
 
-describe('parseVoiceCommand 反例', () => {
+describe('parseVoiceCommand 反例（严格模式）', () => {
   it.each(NEGATIVE)('“%s” 不触发', (text) => {
-    const cmd = parseVoiceCommand(text, T)
+    const cmd = parseVoiceCommand(text, STRICT)
     // 要么认不出，要么把握分低于默认门槛
     if (cmd) expect(cmd.confidence).toBeLessThan(THRESHOLD)
     else expect(cmd).toBeNull()
+  })
+})
+
+/** 严格模式不认、宽松模式按用户的意思应该提示的 */
+const LOOSE_NOW_OK = new Set(['3号链接', '三号链接的宝贝很好看', '3号链接上架了'])
+/** 宽松模式下结果变了的正例：后面那个号码没有动作词，宽松模式也算，取最后一个 */
+const LOOSE_CHANGED: Record<string, number> = { '讲解3号链接，然后5号链接': 5 }
+
+describe('宽松模式：严格模式的正例照样认，反例照样不认', () => {
+  it.each(POSITIVE)('“%s” → %i 号', (text, cartIndex, verb) => {
+    const cmd = parseVoiceCommand(text, T)
+    expect(cmd?.type).toBe('explain')
+    expect(cmd!.confidence).toBeGreaterThanOrEqual(THRESHOLD)
+    if (text in LOOSE_CHANGED) {
+      expect(cmd!.cartIndex).toBe(LOOSE_CHANGED[text])
+      return
+    }
+    expect(cmd!.cartIndex).toBe(cartIndex)
+    expect(cmd!.verb).toBe(verb)
+  })
+  it.each(NEGATIVE.filter((t) => !LOOSE_NOW_OK.has(t)))('“%s” 不触发', (text) => {
+    const cmd = parseVoiceCommand(text, T)
+    if (cmd) expect(cmd.confidence).toBeLessThan(THRESHOLD)
+  })
+})
+
+/** 宽松正例：[句子, 号码, verb]。没有动作词的 verb 是 LOOSE_EXPLAIN_VERB */
+const L = LOOSE_EXPLAIN_VERB
+const LOOSE_POSITIVE: Array<[string, number, string]> = [
+  ['我现在给大家介绍一下三号链接', 3, '介绍'],
+  ['接下来咱们看一下12号链接', 12, '看一下'],
+  ['来5号链接', 5, L],
+  ['3号链接给大家说一下', 3, '说一下'],
+  ['想要的宝宝去拍8号链接', 8, L],
+  ['好，3号链接', 3, L],
+  ['3号链接', 3, L],
+  ['姐妹们三号链接', 3, L],
+  ['咱们这个七号链接是纯棉的', 7, L],
+  ['十五号链接，今天的福利款', 15, L],
+  ['8号链给大家拉一下', 8, L],
+  ['宝宝们来到我们的6号链接', 6, '来到'],
+  ['给大家聊一下九号链接', 9, '聊一下'],
+  ['看看11号链接', 11, '看看'],
+  ['讲一下20号链接', 20, '讲一下'],
+  ['3号连接这个颜色很显白', 3, L],
+  ['讲完了，来看5号链接', 5, '来看'],
+  ['刚才那个卖完了，我们现在来4号链接', 4, L],
+  ['不是3号链接，是5号链接', 5, L],
+  ['3号链接已经讲完了，接下来是6号链接', 6, L],
+  ['3号链接多少钱，讲解一下3号链接', 3, '讲解']
+]
+
+/** 宽松反例：有“N 号链接”但明显不是要讲它 */
+const LOOSE_NEGATIVE: string[] = [
+  // 否定
+  '不是3号链接',
+  '不要拍3号链接',
+  '别拍3号链接',
+  '没有3号链接',
+  '不讲3号链接了',
+  '先不说3号链接',
+  '3号链接先不讲',
+  '3号链接不上了',
+  // 已经结束
+  '3号链接讲完了',
+  '3号链接刚才说过了',
+  '刚才讲的3号链接',
+  '刚刚3号链接',
+  '之前那个3号链接',
+  '已经介绍过3号链接了',
+  '介绍完3号链接了',
+  '讲解完3号链接',
+  // 库存、下架
+  '3号链接卖完了',
+  '三号链接没货了',
+  '3号链接已经抢完了',
+  '3号链接下架了',
+  '3号链接拍完了',
+  '3号链接没有了',
+  '3号链接没了宝宝们',
+  '卖完的3号链接不要拍了',
+  '3号链接售罄了',
+  // 已经拍过、以后再说
+  '拍了3号链接的宝宝记得备注',
+  '买了3号链接的姐妹',
+  '明天3号链接补货',
+  '待会再讲3号链接',
+  // 观众问答式的复述（没有动作词不算）
+  '3号链接多少钱',
+  '3号链接还有吗',
+  '有宝宝问3号链接',
+  '3号链接什么颜色',
+  '3号链接怎么样',
+  '3号链接有没有大码',
+  // 有动作词也不算的反话
+  '讲解3号链接卖完了',
+  '弹一下3号链接已经讲完了',
+  // 只说号码不带“链接”，仍然要动作词
+  '3号',
+  '三号宝贝',
+  '3号很好看'
+]
+
+describe('宽松模式正例', () => {
+  it.each(LOOSE_POSITIVE)('“%s” → %i 号（%s）', (text, cartIndex, verb) => {
+    const cmd = parseVoiceCommand(text, T)
+    expect(cmd).toMatchObject({ type: 'explain', cartIndex, verb, text })
+    expect(cmd!.confidence).toBeGreaterThanOrEqual(THRESHOLD)
+    expect(cmd!.loose === true).toBe(verb === L)
+  })
+})
+
+describe('宽松模式反例', () => {
+  it.each(LOOSE_NEGATIVE)('“%s” 不触发', (text) => {
+    const cmd = parseVoiceCommand(text, T)
+    if (cmd) expect(cmd.confidence).toBeLessThan(THRESHOLD)
+  })
+})
+
+describe('宽松模式其他', () => {
+  it('没有动作词的把握分比有动作词的低一档，但过默认门槛', () => {
+    const loose = parseVoiceCommand('来5号链接', T)!.confidence
+    const withVerb = parseVoiceCommand('讲解5号链接', T)!.confidence
+    expect(loose).toBeGreaterThanOrEqual(THRESHOLD)
+    expect(loose).toBeLessThan(withVerb)
+  })
+  it('补的常见动作词只在宽松模式认', () => {
+    expect(parseVoiceCommand('介绍一下3号', T)).toMatchObject({ cartIndex: 3, verb: '介绍' })
+    expect(parseVoiceCommand('介绍一下3号', STRICT)).toBeNull()
+  })
+  it('有动作词的命中没有 loose 标记', () => {
+    expect(parseVoiceCommand('讲解3号链接', T)?.loose).toBeUndefined()
+  })
+  it('looseExplain: false 时没有动作词不认', () => {
+    expect(parseVoiceCommand('我现在给大家来5号链接', STRICT)).toBeNull()
+    expect(parseVoiceCommand('想要的宝宝去拍8号链接', STRICT)).toBeNull()
   })
 })
 
@@ -186,6 +326,8 @@ describe('停止口令', () => {
     const custom = { explainVerbs: ['看看'], stopWords: ['暂停'] }
     expect(parseVoiceCommand('暂停', custom)?.type).toBe('stop')
     expect(parseVoiceCommand('看看4号链接', custom)).toMatchObject({ type: 'explain', cartIndex: 4, verb: '看看' })
-    expect(parseVoiceCommand('讲解4号链接', custom)).toBeNull()
+    expect(parseVoiceCommand('讲解4号链接', { ...custom, looseExplain: false })).toBeNull()
+    // 宽松模式：说到“4 号链接”就算，动作词不在表里也一样
+    expect(parseVoiceCommand('讲解4号链接', custom)).toMatchObject({ cartIndex: 4, verb: LOOSE_EXPLAIN_VERB, loose: true })
   })
 })
