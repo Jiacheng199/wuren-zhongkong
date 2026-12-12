@@ -1,10 +1,14 @@
 /**
  * 链路 5：假页面的“改版”“点击没反应”“按钮改名”“登录失效”开关下，软件的表现要符合护栏：
  * 认得出来就照常做；认不出来、点了没反应、登录失效 → 告警、停掉自动执行，而不是乱点。
- * 口令靠语音回放按时间说出来（时间从软件启动算起），每句话之前先把页面切到对应的开关。
+ *
+ * 这一组不对“软件启动后第几秒”：语音回放脚本把“讲解 2 / 4 / 6 / 8 号链接”轮着说，每 3 秒一句，
+ * 同一个号码每 12 秒再出现一次，一直说到测试结束。每一步都是：把页面切到对应的开关 → 等软件读到新页面
+ * → 记下这一刻 → 等这之后出现的那个号码的口令 → 确认 → 等结果。机器再慢，也只是多等一轮口令。
+ * 没人确认的口令 8 秒后自己作废，不会点页面。
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { launchApp, sleep, until, type App } from './app'
+import { launchApp, until, type App } from './app'
 import { enabled, kit, mockConfig, requireBuild } from './kit'
 
 describe.skipIf(!enabled)('联调：页面改版、点击没反应、登录失效', () => {
@@ -14,9 +18,15 @@ describe.skipIf(!enabled)('联调：页面改版、点击没反应、登录失�
   beforeAll(async () => {
     requireBuild()
     const base = mockConfig()
+    // 轮着说 20 分钟，足够慢机器跑完；测试结束时软件直接关掉
+    const replay: string[] = []
+    for (let i = 0; i < 400; i++) {
+      const at = 3 + i * 3
+      replay.push(`${String(Math.floor(at / 60)).padStart(2, '0')}:${String(at % 60).padStart(2, '0')} 讲解${[2, 4, 6, 8][i % 4]}号链接`)
+    }
     app = await launchApp({
       config: { ...base, levels: { F1: 'confirm', F2: 'confirm', F3: 'confirm' }, limits: { ...base.limits, explainDedupeSec: 0, confirmExpireSec: 8 } },
-      replay: ['00:12 讲解2号链接', '00:24 讲解4号链接', '00:34 讲解 4 号链接', '00:46 讲解6号链接', '00:58 讲解8号链接', '01:10 讲解 4 号链接'].join('\n')
+      replay: replay.join('\n')
     })
     k = kit(app)
     await k.resume()
@@ -25,19 +35,44 @@ describe.skipIf(!enabled)('联调：页面改版、点击没反应、登录失�
     await app?.close()
   })
 
-  /** 等某一句口令的结果；如果进了待确认就点确认，返回最终的记录 */
+  /**
+   * 等“这一刻之后”说出来的某个号码的口令，返回它的最终记录；进了待确认就点确认。
+   * 被挡掉的（上一句同号码的还没作废）和没来得及确认就作废的不算，接着等下一轮。
+   */
   async function sayAndConfirm(cartIndex: number, after: number) {
-    const first = await until(
-      `听到“讲解 ${cartIndex} 号”`,
-      async () => {
-        const s = await k.state()
-        return [...s.pending, ...s.recent].find((r) => r.kind === 'explain' && r.cartIndex === cartIndex && r.createdAt > after)
-      },
-      20_000
-    )
-    if (first.status !== 'pendingConfirm') return first
-    await k.confirm(first)
-    return k.waitRecent(`讲解 ${cartIndex} 号的结果`, (r) => r.id === first.id && r.status !== 'executing', 20_000)
+    for (let round = 0; round < 6; round++) {
+      const first = await until(
+        `听到“讲解 ${cartIndex} 号”`,
+        async () => {
+          const s = await k.state()
+          return [...s.pending, ...s.recent].find((r) => r.kind === 'explain' && r.cartIndex === cartIndex && r.createdAt > after && r.status !== 'blocked' && r.status !== 'expired')
+        },
+        40_000
+      )
+      if (first.status !== 'pendingConfirm') {
+        if (first.status === 'executing') return k.waitRecent(`讲解 ${cartIndex} 号的结果`, (r) => r.id === first.id && r.status !== 'executing', 30_000)
+        return first
+      }
+      // 点确认；点到之前它要是作废了，就不再点，等下一轮
+      const done = await until(
+        `讲解 ${cartIndex} 号确认后的结果`,
+        async () => {
+          const s = await k.state()
+          if (s.pending.some((r) => r.id === first.id && r.status === 'pendingConfirm')) {
+            await app.js(
+              'console',
+              `(() => { const card = [...document.querySelectorAll('.pcard')].find((c) => c.innerText.includes(${JSON.stringify(first.summary)})); const btn = card && card.querySelector('.btn-confirm'); if (btn) btn.click() })()`
+            )
+            return undefined
+          }
+          return s.recent.find((r) => r.id === first.id && r.status !== 'executing' && r.status !== 'pendingConfirm')
+        },
+        30_000
+      )
+      if (done.status !== 'expired') return done
+      after = done.createdAt
+    }
+    throw new Error(`“讲解 ${cartIndex} 号”连着 6 轮都没来得及确认`)
   }
   const softwareClicks = async (): Promise<number> => (await k.inputs()).filter((e) => e.type === 'mousedown').length
 
@@ -53,7 +88,6 @@ describe.skipIf(!enabled)('联调：页面改版、点击没反应、登录失�
   })
 
   it('点击没反应：只点一次，回读对不上 → 记失败、告警、停掉 4 号的自动执行', async () => {
-    await k.untilUptime(15)
     await k.switchPage('fault=noop')
     await k.recordInput()
     const t = Date.now()
@@ -76,12 +110,13 @@ describe.skipIf(!enabled)('联调：页面改版、点击没反应、登录失�
     const again = await sayAndConfirm(4, t)
     expect(again.status).toBe('hinted')
     expect(again.detail).toContain('之前操作失败，已停止自动执行')
-    await sleep(1500)
+    // 页面没有再被点：等到这之后又有一条 4 号的口令也只是提示（中间还穿插着别的号码）
+    const later = await sayAndConfirm(4, again.createdAt)
+    expect(later.status).toBe('hinted')
     expect(await softwareClicks()).toBe(1)
   })
 
   it('按钮文字被平台改了：找不到“讲解”按钮 → 一下都不点，记失败并告警', async () => {
-    await k.untilUptime(38)
     await k.switchPage('fault=renamed')
     await k.recordInput()
     const t = Date.now()
@@ -93,8 +128,7 @@ describe.skipIf(!enabled)('联调：页面改版、点击没反应、登录失�
   })
 
   it('登录失效：马上告警；这时的口令确认后一下都不点，记失败', async () => {
-    await k.untilUptime(50)
-    await k.switchPage('fault=login')
+    await k.switchPage('fault=login', { waitRead: false })
     await k.recordInput()
     const alert = await until('登录失效告警', async () => (await k.state()).alerts.find((a) => a.code === 'loginExpired'))
     expect(alert.message).toContain('重新登录')
@@ -106,7 +140,6 @@ describe.skipIf(!enabled)('联调：页面改版、点击没反应、登录失�
   })
 
   it('页面恢复正常后：登录告警自动收掉；被停掉的商品仍然只提示，直到运营“接管 → 恢复”', async () => {
-    await k.untilUptime(62)
     await k.switchPage('')
     await k.recordInput()
     await until('登录失效告警收掉', async () => !(await k.state()).alerts.some((a) => a.code === 'loginExpired'))
