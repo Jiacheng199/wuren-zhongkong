@@ -1,0 +1,478 @@
+/**
+ * 每场直播的评论记录（CSV）。文件只留在本机，不上传；保存 90 天。
+ *
+ * 场次：按引擎的 liveStartedAt 划分。
+ * - undefined → 有值：新的一场（或软件重启后接着上一场，见下）。
+ * - 有值 → 另一个值：只是校正开播时间（seen→manual、manual→manual），不换文件，之后的“开播后第几分钟”按新的开播时间算。
+ * - 有值 → undefined：下播，把攒着的写完，这一场收尾。
+ *
+ * 重启续写：目录里有一个 current-session.json，记着正在写的文件、开播时间、最后活动时间、是否已下播。
+ * 新的一场开始时，满足下面全部条件就接着写那个文件（追加，不覆盖），否则开新文件：
+ * - 上一场没有正常下播（软件是中途关掉或崩溃的）；
+ * - 距离上一场最后活动不超过 30 分钟（直播中每分钟记一次活动）；
+ * - 如果这次的开播时间是从页面读到的（source 为 page，准确），它不晚于上一场的最后活动时间。
+ * 局限：页面读不到开播时长时（source 为 seen），软件关掉不到 30 分钟又开了新的一场，会被当成同一场续写。
+ * 续写时开播时间沿用上一场记的（seen 会偏晚，记下来的可能是运营校正过的），页面读到的准确时间除外。
+ *
+ * 去重：键 = 昵称 + 内容（空白和大小写统一后），30 分钟内同一个键只记一次。
+ * 页面每次读到最近若干条、和上次重叠，虚拟列表滚动时旧评论还会再冒出来，靠这个挡掉。
+ * 局限：同一个人 30 分钟内发了两次一模一样的话（比如“已拍”），只记一次；两个不同的人发同样的话，都会记。
+ * 没有昵称的评论只按内容去重。
+ *
+ * 写入：攒一小批（默认 2 秒或 50 条）追加写，不每条都同步写。写失败（磁盘满、文件被 Excel 占用）时
+ * 评论留在内存里（最多 5000 条），告警一次，每 5 秒重试，写成功后接着写并解除告警。所有错误都接住，不影响别的功能。
+ */
+import * as fsp from 'node:fs/promises'
+import { join } from 'node:path'
+import { CSV_BOM, csvLine, formatLocalTime, guardFormula, parseCsv, parseLocalTime, RECORD_COLUMNS, RECORD_FILE_PATTERN, recordFileName } from './csv'
+import { normalizeText } from './rules'
+import { CATEGORY_LABELS, type CommentCategory, type CommentRecordInfo } from './types'
+
+export type LiveStartSource = 'page' | 'seen' | 'manual'
+
+export interface RecordEntry {
+  at: number
+  user: string
+  text: string
+  /** 页面上的评论类型（问询 / 粉丝 / 求讲解），读不到就不给 */
+  type?: string
+  category: CommentCategory
+  /** 标红原因；空数组表示没标红 */
+  reasons: string[]
+}
+
+/** 用到的文件操作，测试时可以换成会出错的版本 */
+export interface RecorderFs {
+  mkdir(path: string, options: { recursive: true }): Promise<unknown>
+  appendFile(path: string, data: string): Promise<void>
+  writeFile(path: string, data: string): Promise<void>
+  readFile(path: string, encoding: 'utf8'): Promise<string>
+  stat(path: string): Promise<{ size: number; mtimeMs: number }>
+  readdir(path: string): Promise<string[]>
+  unlink(path: string): Promise<void>
+}
+
+const nodeFs: RecorderFs = {
+  mkdir: (p, o) => fsp.mkdir(p, o),
+  appendFile: (p, d) => fsp.appendFile(p, d, 'utf8'),
+  writeFile: (p, d) => fsp.writeFile(p, d, 'utf8'),
+  readFile: (p, e) => fsp.readFile(p, e),
+  stat: (p) => fsp.stat(p),
+  readdir: (p) => fsp.readdir(p),
+  unlink: (p) => fsp.unlink(p)
+}
+
+export interface CommentRecorderOptions {
+  /** 记录目录：join(app.getPath('userData'), 'comments') */
+  dir: string
+  now?: () => number
+  fs?: RecorderFs
+  /** 攒多久写一次。默认 2 秒 */
+  flushMs?: number
+  /** 攒够多少条立刻写。默认 50 */
+  batchSize?: number
+  /** 写失败后多久重试。默认 5 秒 */
+  retryMs?: number
+  /** 写不进去时内存里最多攒多少条，超出丢最早的。默认 5000 */
+  maxPending?: number
+  /** 去重窗口。默认 30 分钟 */
+  dedupeMs?: number
+  /** 软件关掉多久以内重开算同一场。默认 30 分钟 */
+  resumeWindowMs?: number
+  /** 直播中多久记一次活动。默认 1 分钟 */
+  heartbeatMs?: number
+  /** 保留天数。默认 90 */
+  retentionDays?: number
+  /** 写失败告警（一次失败期只调一次） */
+  onAlert?: (message: string) => void
+  /** 写失败后恢复 */
+  onRecovered?: () => void
+  /** 记录文件或条数变了 */
+  onChange?: () => void
+}
+
+export interface CommentRecorder {
+  /** 引擎的开播时间变了就调（engine.subscribe 里） */
+  setLive(liveStartedAt: number | undefined, source?: LiveStartSource): void
+  record(entry: RecordEntry): void
+  /** 当前这一场的文件和已写入条数；没在记录时为 null */
+  getInfo(): CommentRecordInfo | null
+  /** 把攒着的写掉，等所有文件操作做完 */
+  flush(): Promise<void>
+  /** 删掉 90 天前的记录文件。返回删了几个 */
+  prune(): Promise<number>
+  /** 写完攒着的、停掉定时器。不标“已下播”，下次启动还能续写 */
+  stop(): Promise<void>
+}
+
+interface Marker {
+  file: string
+  liveStartedAt: number
+  lastActiveAt: number
+  ended: boolean
+}
+
+interface Session {
+  /** 文件名；还在打开（决定续写还是新开）时为空 */
+  file: string
+  path: string
+  /** 开播时间，“开播后第几分钟”按它算 */
+  baseline: number
+  /** 运营在打开期间校正过：以校正的为准 */
+  corrected: boolean
+  opened: boolean
+  count: number
+  /** 去重键 → 最后一次出现的时间 */
+  seen: Map<string, number>
+  /** 文件里已经有表头 */
+  ready: boolean
+}
+
+interface PendingRow {
+  s: Session
+  e: RecordEntry
+}
+
+const MARKER_FILE = 'current-session.json'
+const DAY = 24 * 60 * 60 * 1000
+
+function dedupeKey(user: string, text: string): string {
+  return `${normalizeText(user)}\u0000${normalizeText(text)}`
+}
+
+export function createCommentRecorder(options: CommentRecorderOptions): CommentRecorder {
+  const fs = options.fs ?? nodeFs
+  const now = options.now ?? Date.now
+  const dir = options.dir
+  const flushMs = options.flushMs ?? 2000
+  const batchSize = options.batchSize ?? 50
+  const retryMs = options.retryMs ?? 5000
+  const maxPending = options.maxPending ?? 5000
+  const dedupeMs = options.dedupeMs ?? 30 * 60 * 1000
+  const resumeWindowMs = options.resumeWindowMs ?? 30 * 60 * 1000
+  const heartbeatMs = options.heartbeatMs ?? 60 * 1000
+  const retentionMs = (options.retentionDays ?? 90) * DAY
+  const markerPath = join(dir, MARKER_FILE)
+
+  const safe = (fn: (() => void) | undefined): void => {
+    try {
+      fn?.()
+    } catch {
+      // 回调出错不影响记录
+    }
+  }
+
+  let lastLive: number | undefined
+  /** 正在记录的这一场；下播后为 undefined（没写完的行仍然挂在自己那一场上等重试） */
+  let session: Session | undefined
+  let pending: PendingRow[] = []
+  let failing = false
+  let flushTimer: ReturnType<typeof setTimeout> | undefined
+  let heartbeat: ReturnType<typeof setInterval> | undefined
+  let stopped = false
+  /** 所有文件操作排成一队，一个做完再做下一个 */
+  let queue: Promise<void> = Promise.resolve()
+
+  const enqueue = (task: () => Promise<void>): Promise<void> => {
+    queue = queue.then(task).catch(() => undefined)
+    return queue
+  }
+
+  const readMarker = async (): Promise<Marker | undefined> => {
+    try {
+      const m = JSON.parse(await fs.readFile(markerPath, 'utf8')) as Partial<Marker>
+      if (typeof m.file !== 'string' || !RECORD_FILE_PATTERN.test(m.file)) return undefined
+      if (typeof m.liveStartedAt !== 'number' || typeof m.lastActiveAt !== 'number') return undefined
+      return { file: m.file, liveStartedAt: m.liveStartedAt, lastActiveAt: m.lastActiveAt, ended: m.ended === true }
+    } catch {
+      return undefined
+    }
+  }
+
+  const writeMarker = async (s: Session, ended: boolean): Promise<void> => {
+    if (!s.opened) return
+    const marker: Marker = { file: s.file, liveStartedAt: s.baseline, lastActiveAt: now(), ended }
+    try {
+      await fs.mkdir(dir, { recursive: true })
+      await fs.writeFile(markerPath, JSON.stringify(marker))
+    } catch {
+      // 记不下来最多是重启后开新文件，不告警
+    }
+  }
+
+  const exists = async (path: string): Promise<boolean> => {
+    try {
+      await fs.stat(path)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  /** 续写：从文件里读回条数和最近 30 分钟的去重键 */
+  const loadExisting = async (s: Session): Promise<void> => {
+    let rows: string[][]
+    try {
+      rows = parseCsv(await fs.readFile(s.path, 'utf8'))
+    } catch {
+      return
+    }
+    const header = rows[0] ?? []
+    if (header[0] !== RECORD_COLUMNS[0]) return
+    s.ready = true
+    const iTime = header.indexOf('时间')
+    const iUser = header.indexOf('昵称')
+    const iText = header.indexOf('内容')
+    const body = rows.slice(1).filter((r) => r.length > 1 || (r[0] ?? '') !== '')
+    s.count = body.length
+    const since = now() - dedupeMs
+    for (const r of body) {
+      const at = parseLocalTime(r[iTime] ?? '')
+      if (at === undefined || at < since) continue
+      s.seen.set(dedupeKey(r[iUser] ?? '', r[iText] ?? ''), at)
+    }
+  }
+
+  const openSession = async (s: Session, source: LiveStartSource | undefined): Promise<void> => {
+    const startedAt = s.baseline
+    const marker = await readMarker()
+    if (
+      marker &&
+      !marker.ended &&
+      now() - marker.lastActiveAt <= resumeWindowMs &&
+      !(source === 'page' && startedAt > marker.lastActiveAt) &&
+      (await exists(join(dir, marker.file)))
+    ) {
+      // 接着写上一场的文件（追加，不覆盖）
+      s.file = marker.file
+      s.path = join(dir, marker.file)
+      if (!s.corrected && source !== 'page') s.baseline = marker.liveStartedAt
+      await loadExisting(s)
+    } else {
+      // 新的一场。同一分钟已经有文件（比如刚下播又开播）就加后缀，绝不覆盖
+      let file = recordFileName(startedAt)
+      for (let i = 1; i < 100 && (await exists(join(dir, file))); i++) file = recordFileName(startedAt, i)
+      s.file = file
+      s.path = join(dir, file)
+    }
+    s.opened = true
+    if (session === s) {
+      await writeMarker(s, false)
+      startHeartbeat()
+    } else {
+      // 打开期间就已经下播了
+      await writeMarker(s, true)
+    }
+    safe(options.onChange)
+  }
+
+  const startHeartbeat = (): void => {
+    if (heartbeat || heartbeatMs <= 0) return
+    heartbeat = setInterval(() => {
+      const s = session
+      if (s) void enqueue(() => writeMarker(s, false))
+    }, heartbeatMs)
+    ;(heartbeat as { unref?: () => void }).unref?.()
+  }
+
+  const stopHeartbeat = (): void => {
+    if (heartbeat) clearInterval(heartbeat)
+    heartbeat = undefined
+  }
+
+  const scheduleFlush = (delay: number): void => {
+    if (flushTimer || stopped) return
+    flushTimer = setTimeout(() => {
+      flushTimer = undefined
+      void enqueue(writePending)
+    }, delay)
+    ;(flushTimer as { unref?: () => void }).unref?.()
+  }
+
+  const toLine = (s: Session, e: RecordEntry): string => {
+    const minute = Math.max(1, Math.floor((e.at - s.baseline) / 60_000) + 1)
+    return csvLine([
+      formatLocalTime(e.at),
+      String(minute),
+      guardFormula(e.user),
+      guardFormula(e.text),
+      guardFormula(e.type ?? ''),
+      CATEGORY_LABELS[e.category] ?? '',
+      e.reasons.length > 0 ? '是' : '',
+      guardFormula(e.reasons.join('、'))
+    ])
+  }
+
+  /** 写一场攒着的行。成功返回 true；失败时把行放回去 */
+  const writeSession = async (s: Session, rows: RecordEntry[]): Promise<boolean> => {
+    // 去重：先在这一批里挡，写成功后再记进 seen
+    const fresh: RecordEntry[] = []
+    const keys = new Map<string, number>()
+    for (const e of rows) {
+      const key = dedupeKey(guardFormula(e.user), guardFormula(e.text))
+      const last = keys.get(key) ?? s.seen.get(key)
+      if (last !== undefined && e.at - last < dedupeMs) continue
+      keys.set(key, e.at)
+      fresh.push(e)
+    }
+    if (fresh.length === 0) return true
+    let data = fresh.map((e) => toLine(s, e)).join('')
+    try {
+      await fs.mkdir(dir, { recursive: true })
+      if (!s.ready) {
+        const size = await fs.stat(s.path).then(
+          (st) => st.size,
+          () => 0
+        )
+        if (size === 0) data = CSV_BOM + csvLine(RECORD_COLUMNS) + data
+      }
+      await fs.appendFile(s.path, data)
+    } catch (error) {
+      pending = [...fresh.map((e) => ({ s, e })), ...pending].slice(-maxPending)
+      if (!failing) {
+        failing = true
+        const code = (error as { code?: string } | null)?.code
+        const why =
+          code === 'EBUSY' || code === 'EPERM' || code === 'EACCES'
+            ? '文件可能被 Excel 打开了，关掉后会接着写'
+            : code === 'ENOSPC'
+              ? '磁盘满了'
+              : '稍后会重试'
+        safe(() => options.onAlert?.(`评论记录写不进去（${why}）`))
+        safe(options.onChange)
+      }
+      return false
+    }
+    s.ready = true
+    s.count += fresh.length
+    for (const [key, at] of keys) s.seen.set(key, at)
+    if (s.seen.size > 5000) {
+      const cutoff = now() - dedupeMs
+      for (const [key, at] of s.seen) if (at < cutoff) s.seen.delete(key)
+    }
+    return true
+  }
+
+  const writePending = async (): Promise<void> => {
+    const ready = pending.filter((r) => r.s.opened)
+    if (ready.length === 0) return
+    pending = pending.filter((r) => !r.s.opened)
+    // 按场次分组，各写各的文件
+    const groups = new Map<Session, RecordEntry[]>()
+    for (const r of ready) {
+      const list = groups.get(r.s)
+      if (list) list.push(r.e)
+      else groups.set(r.s, [r.e])
+    }
+    let ok = true
+    for (const [s, rows] of groups) {
+      if (!(await writeSession(s, rows))) ok = false
+    }
+    if (ok && failing) {
+      failing = false
+      safe(options.onRecovered)
+    }
+    safe(options.onChange)
+    if (!ok) scheduleFlush(retryMs)
+    else if (pending.some((r) => r.s.opened)) scheduleFlush(flushMs)
+  }
+
+  void Promise.resolve().then(() => recorder.prune())
+
+  const recorder: CommentRecorder = {
+    setLive(liveStartedAt, source) {
+      if (stopped) return
+      const value = typeof liveStartedAt === 'number' && Number.isFinite(liveStartedAt) ? liveStartedAt : undefined
+      const prev = lastLive
+      lastLive = value
+      if (prev === value) return
+      if (value === undefined) {
+        // 下播：写完这一场，标“已下播”
+        const s = session
+        session = undefined
+        stopHeartbeat()
+        if (flushTimer) clearTimeout(flushTimer)
+        flushTimer = undefined
+        void enqueue(async () => {
+          await writePending()
+          if (s) await writeMarker(s, true)
+        })
+        safe(options.onChange)
+        return
+      }
+      if (prev === undefined || !session) {
+        const s: Session = { file: '', path: '', baseline: value, corrected: false, opened: false, count: 0, seen: new Map(), ready: false }
+        session = s
+        void enqueue(() => openSession(s, source)).then(() => {
+          if (pending.length > 0) scheduleFlush(0)
+        })
+        return
+      }
+      // 校正开播时间：同一个文件
+      const s = session
+      s.baseline = value
+      s.corrected = true
+      void enqueue(() => writeMarker(s, false))
+    },
+    record(entry) {
+      const s = session
+      if (stopped || !s) return
+      if (typeof entry.text !== 'string' || entry.text.trim() === '') return
+      pending.push({ s, e: { ...entry, user: typeof entry.user === 'string' ? entry.user.trim() : '', text: entry.text.trim(), reasons: entry.reasons ?? [] } })
+      if (pending.length > maxPending) pending = pending.slice(-maxPending)
+      if (!s.opened) return
+      if (pending.length >= batchSize && !failing) {
+        if (flushTimer) clearTimeout(flushTimer)
+        flushTimer = undefined
+        void enqueue(writePending)
+      } else scheduleFlush(flushMs)
+    },
+    getInfo() {
+      const s = session
+      return s && s.opened ? { path: s.path, count: s.count, failing } : null
+    },
+    flush() {
+      if (flushTimer) clearTimeout(flushTimer)
+      flushTimer = undefined
+      return enqueue(writePending)
+    },
+    prune() {
+      let removed = 0
+      return enqueue(async () => {
+        let names: string[]
+        try {
+          names = await fs.readdir(dir)
+        } catch {
+          return
+        }
+        const cutoff = now() - retentionMs
+        for (const name of names) {
+          if (!RECORD_FILE_PATTERN.test(name) || name === session?.file) continue
+          try {
+            const st = await fs.stat(join(dir, name))
+            if (st.mtimeMs < cutoff) {
+              await fs.unlink(join(dir, name))
+              removed++
+            }
+          } catch {
+            // 删不掉（被占用）下次启动再删
+          }
+        }
+      }).then(() => removed)
+    },
+    async stop() {
+      if (stopped) return
+      if (flushTimer) clearTimeout(flushTimer)
+      flushTimer = undefined
+      stopHeartbeat()
+      const s = session
+      await enqueue(async () => {
+        await writePending()
+        // 不标“已下播”：下次启动还在播就接着写
+        if (s) await writeMarker(s, false)
+      })
+      stopped = true
+    }
+  }
+  return recorder
+}

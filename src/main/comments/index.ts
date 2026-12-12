@@ -12,7 +12,9 @@
  *   wireCommentIpc({ assistant: comments, ipcMain, broadcast })
  *   // 退出时 comments.stop()
  */
-export { createCommentAssistant, type CommentAssistant, type CommentAssistantOptions } from './assistant'
+export { createCommentAssistant, type CommentAssistant, type CommentAssistantOptions, type CommentRecorderPort } from './assistant'
+export { createCommentRecorder, type CommentRecorder, type CommentRecorderOptions, type LiveStartSource, type RecordEntry, type RecorderFs } from './recorder'
+export { RECORD_COLUMNS } from './csv'
 export { findStandardAnswer, matchAnswerByKeyword, notConfiguredSuggester } from './answers'
 export { classifyComment, compileFlags, DEFAULT_COMMENT_RULES, extractCartIndex, mergeRules, normalizeText } from './rules'
 export { COMMENT_IPC, wireCommentIpc, type CommentsApi, type CommentsConfig } from './ipc'

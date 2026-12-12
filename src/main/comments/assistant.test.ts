@@ -337,3 +337,54 @@ describe('IPC 接线', () => {
     expect(sent).toHaveLength(1)
   })
 })
+
+describe('评论记录', () => {
+  it('每条评论连同归类、标红、类型交给记录器；状态里带记录文件和条数', () => {
+    const records: unknown[] = []
+    let info: { path: string; count: number; failing: boolean } | null = null
+    const { assistant, say } = setup({
+      recorder: {
+        record: (e) => {
+          records.push(e)
+        },
+        getInfo: () => info
+      }
+    })
+    say('测试用户A', '偏码吗')
+    say('测试用户B', '骗子')
+    expect(records).toEqual([
+      { at: Date.now(), user: '测试用户A', text: '偏码吗', category: 'size', reasons: [] },
+      { at: Date.now(), user: '测试用户B', text: '骗子', category: 'other', reasons: ['敏感词：骗子'] }
+    ])
+    expect(assistant.getState().record).toBeNull()
+    info = { path: '/tmp/评论.csv', count: 2, failing: false }
+    vi.advanceTimersByTime(1000)
+    expect(assistant.getState().record).toEqual(info)
+  })
+
+  it('页面读到评论类型时一起记；记录器出错不影响助手', () => {
+    let listener: ((c: unknown) => void) | undefined
+    const records: { type?: string }[] = []
+    const assistant = createCommentAssistant({
+      onComment: (l) => {
+        listener = l as (c: unknown) => void
+        return () => undefined
+      },
+      recorder: {
+        record: (e) => {
+          records.push(e)
+          if (e.text === '坏') throw new Error('记录器坏了')
+        },
+        getInfo: () => {
+          throw new Error('记录器坏了')
+        }
+      },
+      onError: () => undefined
+    })
+    listener?.({ id: '1', at: 0, user: '测试用户A', text: '求讲解 3 号', type: '求讲解' })
+    listener?.({ id: '2', at: 0, user: '测试用户A', text: '坏' })
+    expect(records.map((r) => r.type)).toEqual(['求讲解', undefined])
+    expect(assistant.getState().recentCount).toBe(2)
+    assistant.stop()
+  })
+})
