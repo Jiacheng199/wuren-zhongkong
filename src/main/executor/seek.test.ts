@@ -253,7 +253,7 @@ describe('虚拟列表：滚轮落点和诊断（2026-12-12 真实页面上“�
     const result = await seek(20)
     expect(result.status).toBe('found')
     expect(drawn()).toContain(20)
-  })
+  }, 30_000) // 机器忙的时候这条要跑 7 秒多，默认 5 秒不够
 
   it('行都点不到、点上是包着行的容器：滚轮照样发在列表里，露出多高按位置算', () => {
     const { reader } = open(VIRTUAL, untouchable(() => true))
