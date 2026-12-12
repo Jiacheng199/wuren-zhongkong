@@ -33,7 +33,8 @@ const liveActions: ConsoleActions = {
   confirm: (id) => void window.wzk.confirm(id),
   cancel: (id) => void window.wzk.cancel(id),
   skipUpcoming: (id) => void window.wzk.skipUpcoming(id),
-  openWindow: (name) => void window.wzk.openWindow(name)
+  openWindow: (name) => void window.wzk.openWindow(name),
+  setLiveElapsedMinutes: (minutes) => void window.wzk.setLiveElapsedMinutes(minutes)
 }
 
 export function useLiveSource(): ConsoleSource {

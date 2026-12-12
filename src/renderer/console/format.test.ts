@@ -5,7 +5,6 @@ import {
   formatAgo,
   formatClock,
   formatDuration,
-  formatLiveElapsed,
   formatUntil,
   headline,
   levelLabel,
@@ -51,11 +50,9 @@ describe('时间格式化', () => {
     expect(formatAgo(T - 7_200_000, T)).toBe('2 小时前')
   })
 
-  it('钟点和开播时长', () => {
+  it('钟点', () => {
     const d = new Date(2026, 11, 13, 9, 5, 7).getTime()
     expect(formatClock(d)).toBe('09:05:07')
-    expect(formatLiveElapsed(T, T + 5_025_000)).toBe('01:23:45')
-    expect(formatLiveElapsed(T, T - 10)).toBe('00:00:00')
   })
 })
 

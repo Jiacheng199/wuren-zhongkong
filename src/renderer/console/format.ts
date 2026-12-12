@@ -48,12 +48,6 @@ export function formatClock(at: number): string {
   return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`
 }
 
-/** 开播时长：01:23:45 */
-export function formatLiveElapsed(liveStartedAt: number, now: number): string {
-  const total = Math.max(0, Math.floor((now - liveStartedAt) / 1000))
-  return `${pad2(Math.floor(total / 3600))}:${pad2(Math.floor((total % 3600) / 60))}:${pad2(total % 60)}`
-}
-
 export const PAUSED_BY_LABEL: Record<TakeoverSource, string> = {
   hotkey: '快捷键 F12',
   button: '控制台按钮',

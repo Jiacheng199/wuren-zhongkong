@@ -11,6 +11,8 @@ export interface ConsoleActions {
   cancel(id: string): void
   skipUpcoming(id: string): void
   openWindow(name: 'config' | 'prompter'): void
+  /** 手动校正开播时间：现在已经播了多少分钟（0–1440） */
+  setLiveElapsedMinutes(minutes: number): void
 }
 
 export interface Demo {
@@ -78,6 +80,8 @@ export function createDemo(start: number): Demo {
   let state: EngineState = {
     mode: 'running',
     liveStartedAt: start - 47 * 60_000,
+    // 演示“从打开软件时起算”的情况，方便看校正入口
+    liveStartSource: 'seen',
     levels: { F1: 'confirm', F2: 'confirm', F3: 'auto' },
     currentExplain: { cartIndex: 3, title: '小白鞋' },
     onlineCount: 1286,
@@ -195,6 +199,12 @@ export function createDemo(start: number): Demo {
         },
         skipUpcoming(upId) {
           state = { ...state, upcoming: state.upcoming.map((u) => (u.id === upId ? { ...u, skipped: true } : u)) }
+          emit()
+        },
+        setLiveElapsedMinutes(minutes) {
+          // 和主进程一样：没在直播时不起作用
+          if (state.liveStartedAt === undefined) return
+          state = { ...state, liveStartedAt: now() - minutes * 60_000, liveStartSource: 'manual' }
           emit()
         },
         openWindow(name) {

@@ -9,7 +9,6 @@ import {
   actionStatusLabel,
   formatAgo,
   formatClock,
-  formatLiveElapsed,
   formatUntil,
   headline,
   levelLabel,
@@ -21,6 +20,8 @@ import {
   sortPending,
   upcomingWithin
 } from './format'
+import { LiveClockNote } from './LiveClockNote'
+import { liveClockView } from './liveClock'
 import { SelfCheckPanel } from './selfcheck/SelfCheckPanel'
 import type { SelfCheckSource } from './selfcheck/source'
 import { useNow, type ConsoleActions, type ConsoleSource } from './source'
@@ -42,7 +43,7 @@ export function ConsoleApp({ source, selfCheck, demo }: { source: ConsoleSource;
   return (
     <div className={`wzk ${state.mode === 'paused' ? 'is-paused' : ''}`}>
       <div className="wzk-fixed">
-        <StatusPanel state={state} now={now} demo={demo} />
+        <StatusPanel state={state} now={now} demo={demo} actions={actions} />
         <TakeoverButton state={state} actions={actions} now={now} />
         <PendingPanel pending={state.pending} actions={actions} now={now} />
         <AlertsPanel alerts={state.alerts} now={now} />
@@ -67,8 +68,9 @@ export function ConsoleApp({ source, selfCheck, demo }: { source: ConsoleSource;
   )
 }
 
-function StatusPanel({ state, now, demo }: { state: EngineState; now: number; demo: boolean }) {
+function StatusPanel({ state, now, demo, actions }: { state: EngineState; now: number; demo: boolean; actions: ConsoleActions }) {
   const head = headline(state)
+  const clock = liveClockView(state, now)
   const mic = micLabel(state.mic)
   return (
     <section className="status">
@@ -77,10 +79,11 @@ function StatusPanel({ state, now, demo }: { state: EngineState; now: number; de
         <span className={`status-title tone-${head.tone}`}>{head.text}</span>
         {demo && <span className="tag tag-demo">演示</span>}
         <span className="status-meta">
-          {state.liveStartedAt !== undefined ? `已开播 ${formatLiveElapsed(state.liveStartedAt, now)}` : '未开播'}
+          {clock.text}
           {state.onlineCount !== undefined && ` · 在线 ${state.onlineCount}`}
         </span>
       </div>
+      <LiveClockNote view={clock} liveStartedAt={state.liveStartedAt} now={now} onCorrect={actions.setLiveElapsedMinutes} />
       <p className="status-detail">{head.detail}</p>
       <div className="levels">
         {(['F1', 'F2', 'F3'] as const).map((f) => {

@@ -156,3 +156,22 @@ button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 
 /* 开播自检入口：上一次有没通过的项时变成警示色 */
 .btn-selfcheck.has-problem { color: #d4380d; border-color: #d4380d; }
+
+/* 已开播时长的说明和校正：不刺眼但看得见，放在状态标题下面、靠右 */
+.liveclock { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; margin-top: -4px; }
+.liveclock-row { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.liveclock-note { color: var(--sub); }
+.liveclock-warn { color: #d9b36a; }
+.liveclock-warn::before { content: '⏱ '; }
+.liveclock-done { color: var(--muted); }
+.liveclock-btn { padding: 1px 8px; }
+.liveclock-box { align-self: stretch; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); display: flex; flex-direction: column; gap: 6px; }
+.liveclock-label { font-size: 13px; font-weight: 600; }
+.liveclock-inputs { display: flex; align-items: center; gap: 6px; }
+.liveclock-input { width: 72px; padding: 4px 8px; border-radius: 6px; border: 1px solid #4a505a; background: var(--bg); color: var(--text); font: inherit; font-family: var(--font-num); font-size: 15px; text-align: right; }
+.liveclock-input:focus { outline: 2px solid var(--info); outline-offset: 0; border-color: transparent; }
+.liveclock-input.has-error { border-color: var(--danger); }
+.liveclock-unit { color: var(--sub); font-size: 13px; margin-right: auto; }
+.btn-primary { background: var(--info); border-color: var(--info); color: #001428; font-weight: 600; }
+.liveclock-hint { font-size: 12px; color: var(--muted); }
+.liveclock-error { font-size: 12px; color: var(--danger); }
