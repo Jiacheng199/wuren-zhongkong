@@ -1,6 +1,7 @@
 /**
  * 主进程一侧的页面桥：向页面里的预加载脚本提问（读页面、找元素），
- * 并用 webContents.sendInputEvent 按坐标发出真实的鼠标点击。
+ * 并用 webContents.sendInputEvent 按坐标发出真实的鼠标点击、滚轮和按键；
+ * 回复评论要输入的整段文字用 webContents.insertText 送进有输入焦点的元素（理由见 ./reply 开头）。
  *
  * 不用 element.click()、不用远程调试端口、不改浏览器指纹。
  */
@@ -12,6 +13,7 @@ import {
   type CartView,
   type ExpectClick,
   type FormState,
+  type InputState,
   type LocateTargetEx,
   type ManualActionPayload,
   type PageReadyPayload,
@@ -30,6 +32,7 @@ export interface PageWebContents {
     removeListener(channel: string, listener: (event: unknown, ...args: any[]) => void): unknown
   }
   sendInputEvent: WebContents['sendInputEvent']
+  insertText: WebContents['insertText']
   getZoomFactor(): number
   isDestroyed(): boolean
 }
@@ -54,6 +57,18 @@ export interface PageBridgeEx extends PageBridge {
   typeText(text: string, signal?: AbortSignal): Promise<void>
   /** 按几下功能键（Backspace、Delete……）。signal 中止后不再发 */
   pressKey(key: string, times?: number, signal?: AbortSignal): Promise<void>
+  /** 读一个单独的输入框（评论回复框是 'commentInput'）的状态 */
+  readInput(key: string): Promise<InputState>
+  /** 读评论列表，旧的在前、新的在后（回复评论后回读用；平时的新评论走 onComment） */
+  readComments(): Promise<{ user: string; text: string }[]>
+  /**
+   * 把一段文字一次送进页面上当前有输入焦点的元素（所以要先点一下输入框、确认焦点在它上面）。
+   * 页面收到的是一次真实的输入事件，不产生按键事件；不直接改输入框的值。中文、表情符号都可以。
+   * signal 中止后不再发。
+   */
+  insertText(text: string, signal?: AbortSignal): Promise<void>
+  /** 按一下回车：按下、字符（\r）、抬起，和真实键盘一样。signal 中止后不再发 */
+  pressEnter(signal?: AbortSignal): Promise<void>
   /** signal 中止后不会再发任何鼠标事件，并抛出 ClickAbortedError */
   clickAt(rect: Rect, signal?: AbortSignal): Promise<void>
   /** 购物车列表现在画出了哪些行、能往哪边滚（虚拟列表：没画出来的行不存在） */
@@ -159,6 +174,13 @@ export function createPageBridge(webContents: PageWebContents, options: PageBrid
   ]
   for (const [channel, listener] of wiring) webContents.ipc.on(channel, listener)
 
+  /** 先告诉页面“马上有 n 下软件发的按键”，页面就不会把它们当成运营按的 */
+  const expectKeys = async (n: number): Promise<void> => {
+    if (n <= 0) return
+    const expect: ExpectClick = { x: 0, y: 0, keys: n }
+    await request<boolean>(PAGE_CHANNELS_EX.expectClick, expect)
+  }
+
   const subscribe = <T>(listeners: Set<(v: T) => void>, listener: (v: T) => void): (() => void) => {
     listeners.add(listener)
     return () => void listeners.delete(listener)
@@ -168,8 +190,28 @@ export function createPageBridge(webContents: PageWebContents, options: PageBrid
     getSnapshot: () => request<PageSnapshotEx>(PAGE_CHANNELS.snapshot, null),
     locate: (target: LocateTargetEx) => request<LocateResult>(PAGE_CHANNELS.locate, target),
     readForm: (key: string) => request<FormState>(PAGE_CHANNELS_EX.readForm, key),
+    readInput: (key: string) => request<InputState>(PAGE_CHANNELS_EX.readInput, key),
+    readComments: () => request<{ user: string; text: string }[]>(PAGE_CHANNELS_EX.readComments, null),
+
+    async insertText(text, signal) {
+      if (signal?.aborted) throw new ClickAbortedError()
+      if (disposed || webContents.isDestroyed()) throw new Error('页面已经关闭')
+      await webContents.insertText(text)
+    },
+
+    async pressEnter(signal) {
+      if (signal?.aborted) throw new ClickAbortedError()
+      await expectKeys(1)
+      if (signal?.aborted) throw new ClickAbortedError()
+      if (disposed || webContents.isDestroyed()) throw new Error('页面已经关闭')
+      webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' })
+      webContents.sendInputEvent({ type: 'char', keyCode: '\r' })
+      webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' })
+    },
 
     async typeText(text, signal) {
+      if (signal?.aborted) throw new ClickAbortedError()
+      await expectKeys([...text].length)
       for (const ch of text) {
         if (signal?.aborted) throw new ClickAbortedError()
         if (disposed || webContents.isDestroyed()) throw new Error('页面已经关闭')
@@ -180,6 +222,8 @@ export function createPageBridge(webContents: PageWebContents, options: PageBrid
     },
 
     async pressKey(key, times = 1, signal) {
+      if (signal?.aborted) throw new ClickAbortedError()
+      await expectKeys(times)
       for (let i = 0; i < times; i++) {
         if (signal?.aborted) throw new ClickAbortedError()
         if (disposed || webContents.isDestroyed()) throw new Error('页面已经关闭')

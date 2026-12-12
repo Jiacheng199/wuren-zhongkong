@@ -132,7 +132,20 @@ export interface FormRule {
   info?: Record<string, FieldRule | FieldRule[]>
 }
 
-export type Rule = ListRule | ValueRule | FlagRule | ElementRule | FormRule
+/**
+ * 一个单独的输入框（评论回复框）。按输入框自己的提示文字（placeholder / aria-label）认。
+ * 页面上符合的输入框不是正好一个，就当没找到——宁可不填，不能填错地方。
+ */
+export interface InputRule {
+  kind: 'input'
+  required?: boolean
+  placeholder: TextMatch
+  /** 提示文字符合这一条的不算（把旁边别的输入框排除掉） */
+  not?: TextMatch
+  within?: RegionQuery
+}
+
+export type Rule = ListRule | ValueRule | FlagRule | ElementRule | FormRule | InputRule
 
 /**
  * 整套规则。下面这些 key 有固定含义，其余 key 是自定义的元素规则。
@@ -145,6 +158,8 @@ export type Rule = ListRule | ValueRule | FlagRule | ElementRule | FormRule
  * - luckyBag     福袋列表。字段 name；开关 available
  * - coupon       优惠券列表。字段 name；开关 available
  * - comments     评论列表。字段 user、text
+ * - commentInput      评论回复框（输入框规则）。回复评论只往这个框里填字
+ * - hostMessageInput  “给主播发消息”的输入框（输入框规则）。只用来防填错：软件绝不往这里填字
  */
 export type RuleSet = Record<string, Rule>
 
@@ -157,6 +172,8 @@ export const RULE_KEYS = {
   luckyBag: 'luckyBag',
   coupon: 'coupon',
   comments: 'comments',
+  commentInput: 'commentInput',
+  hostMessageInput: 'hostMessageInput',
   priceForm: 'priceForm'
 } as const
 
@@ -230,6 +247,11 @@ export function parseRuleSet(rules: PageRules): { ruleSet: RuleSet; errors: stri
       case 'value':
         checkText(rule.label, `${key}.label`, errors)
         if (typeof rule.regex !== 'string' || compileRegex(rule.regex) === null) errors.push(`${key}.regex：正则写错了`)
+        break
+      case 'input':
+        checkText(rule.placeholder, `${key}.placeholder`, errors)
+        if (rule.not) checkText(rule.not, `${key}.not`, errors)
+        if (rule.within) checkText(rule.within.heading, `${key}.within.heading`, errors)
         break
       case 'flag':
       case 'element':

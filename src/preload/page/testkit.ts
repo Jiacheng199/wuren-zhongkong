@@ -7,6 +7,9 @@
  * 虚拟列表（?listHeight=…）另有一套：列表区域固定在屏幕上 (300, 100) 起、宽 700、高 listHeight；
  * 行的位置 = 页面给它写的 top − 列表滚动了多少；滚出列表区域的部分点不到。行里的按钮从左到右排开。
  * 这时列表以外的按钮排在左边（x = 100），不和列表区域重叠。
+ *
+ * 多行输入框（评论回复框、给主播发消息的框）单独排在最左边一列（x = 10，宽 80，高 60，从 y = 40 起每 100 像素一个），
+ * 不跟着页面滚动，也不占按钮的位置。
  */
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -25,6 +28,8 @@ const ROW_HEIGHT = 60
 const VLIST = { x: 300, y: 100, width: 700 }
 const VLIST_SCROLLER = '.rl-vscroll'
 const VLIST_ROW = '.rl-vscroll [role="button"][style]'
+/** 多行输入框在假排版里的位置 */
+const TEXTAREA = { x: 10, y: 40, width: 80, height: 60, gap: 100 }
 
 export interface MockApi {
   state: {
@@ -38,7 +43,13 @@ export interface MockApi {
     overlay: boolean
     cart: { index: number; title: string; price: number; stock: number }[]
     comments: { user: string; text: string }[]
+    /** 从回复框发出去的评论 */
+    replies: string[]
+    /** 发给主播看板的消息 */
+    hostMessages: string[]
   }
+  replyBox(): HTMLTextAreaElement | null
+  hostBox(): HTMLTextAreaElement | null
   addComment(user: string, text: string): void
   setOnline(n: number): void
   closeOverlay(): void
@@ -103,6 +114,11 @@ export function loadMock(search = ''): MockPage {
     const i = owner ? outerPlaced().indexOf(owner) : -1
     return i < 0 ? undefined : 40 + i * ROW_HEIGHT
   }
+  const textareas = (): Element[] => Array.from(document.querySelectorAll('textarea'))
+  const textareaRect = (el: Element): { x: number; y: number; width: number; height: number } | undefined => {
+    const i = textareas().indexOf(el)
+    return i < 0 ? undefined : { x: TEXTAREA.x, y: TEXTAREA.y + i * TEXTAREA.gap, width: TEXTAREA.width, height: TEXTAREA.height }
+  }
   const overlayOf = (): Element | undefined => {
     const overlays = Array.from(document.querySelectorAll(OVERLAY))
     return overlays[overlays.length - 1]
@@ -110,6 +126,9 @@ export function loadMock(search = ''): MockPage {
 
   const geometry: Geometry = {
     rect(el) {
+      const area = textareaRect(el)
+      if (area) return area
+      if (el === scroller()) return { x: VLIST.x, y: VLIST.y, width: VLIST.width, height: listHeight() }
       const row = vRowOf(el)
       if (row) {
         if (el === row) return vRowRect(row)
@@ -123,6 +142,9 @@ export function loadMock(search = ''): MockPage {
     viewport: () => VIEWPORT,
     topElementAt(x, y) {
       const overlay = overlayOf()
+      for (const el of textareas()) {
+        if (inside(textareaRect(el)!, x, y)) return overlay && !overlay.contains(el) ? overlay : el
+      }
       if (inList(x, y)) {
         if (overlay) return overlay
         for (const row of Array.from(document.querySelectorAll(VLIST_ROW)) as HTMLElement[]) {
@@ -154,6 +176,10 @@ export function loadMock(search = ''): MockPage {
       if (top !== undefined) scrollY = Math.max(0, top - VIEWPORT.height / 2)
     },
     looksClickable: (el) => el.matches('button, a, [role="button"]'),
+    scrollerOf(el) {
+      const box = scroller()
+      return box && box.contains(el) ? box : undefined
+    },
     scrollBy(el, deltaY) {
       const box = scroller()
       if (box && box.contains(el)) {

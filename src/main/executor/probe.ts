@@ -9,7 +9,7 @@
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { PageInventory } from '../../preload/page/probe'
-import type { CartView, PageSnapshotEx } from '../../preload/page/protocol'
+import type { CartView, InputState, PageSnapshotEx } from '../../preload/page/protocol'
 
 export interface ExportOptions {
   /** 存到哪个目录（会在里面建 page-probe 子目录） */
@@ -49,12 +49,17 @@ export interface InventoryFile {
     hasLiveElapsed: boolean
     /** 读到了几条评论 */
     commentCount: number
+    /**
+     * 评论回复框和“给主播发消息”的输入框各找到了几个（正好 1 个才算找到）、回复框是不是空的、能不能输入。
+     * 只有数量和是非，不带框里的字。桥不支持时没有。
+     */
+    replyBox?: { commentInputs: number; hostMessageInputs: number; empty?: boolean; editable?: boolean }
     missing: string[]
   }
 }
 
 export async function exportPageInventory(
-  bridge: { probe(): Promise<PageInventory>; getSnapshot(): Promise<PageSnapshotEx>; cartView?(options?: { passive?: boolean }): Promise<CartView> },
+  bridge: { probe(): Promise<PageInventory>; getSnapshot(): Promise<PageSnapshotEx>; cartView?(options?: { passive?: boolean }): Promise<CartView>; readInput?(key: string): Promise<InputState> },
   options: ExportOptions
 ): Promise<string> {
   if (options.isPackaged) throw new Error('页面探查只在开发时可用')
@@ -62,6 +67,8 @@ export async function exportPageInventory(
   const snap = await bridge.getSnapshot()
   // 只看不动：探查不滚动页面
   const view = await bridge.cartView?.({ passive: true }).catch(() => undefined)
+  const replyBox = await bridge.readInput?.('commentInput').catch(() => undefined)
+  const hostBox = await bridge.readInput?.('hostMessageInput').catch(() => undefined)
   const content: InventoryFile = {
     inventory,
     rulesCheck: {
@@ -100,6 +107,15 @@ export async function exportPageInventory(
       hasOnlineCount: snap.onlineCount !== undefined,
       hasLiveElapsed: snap.liveElapsedSec !== undefined,
       commentCount: inventory.commentCount ?? 0,
+      ...(replyBox
+        ? {
+            replyBox: {
+              commentInputs: replyBox.count,
+              hostMessageInputs: hostBox?.count ?? 0,
+              ...(replyBox.found ? { empty: (replyBox.value ?? '') === '', editable: replyBox.editable !== false } : {})
+            }
+          }
+        : {}),
       missing: snap.missing
     }
   }

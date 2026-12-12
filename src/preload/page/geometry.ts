@@ -26,6 +26,11 @@ export interface Geometry {
    * （软件窗口被别的窗口完全挡住、最小化时，页面不处理滚轮）。
    */
   scrollBy(el: Element, deltaY: number): number
+  /**
+   * 这个元素所在的、能上下滚动的那一层容器（和 scrollBox 找的是同一层）；没有单独的容器（跟着整个页面滚）就是 undefined。
+   * 只读。用来知道“列表露在屏幕里的是哪一块”。
+   */
+  scrollerOf(el: Element): Element | undefined
 }
 
 export interface ScrollBox {
@@ -77,6 +82,7 @@ export function browserGeometry(win: Window): Geometry {
       const page = win.document.scrollingElement ?? win.document.documentElement
       return { top: page.scrollTop, viewHeight: win.innerHeight, contentHeight: page.scrollHeight, own: false }
     },
+    scrollerOf: (el) => scroller(el),
     scrollBy(el, deltaY) {
       const node = scroller(el) ?? win.document.scrollingElement ?? win.document.documentElement
       const before = node.scrollTop

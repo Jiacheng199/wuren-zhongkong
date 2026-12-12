@@ -3,8 +3,9 @@
  * 可以打开各种故障：点击没反应、反应慢、按钮被遮住、按钮文字不对。
  */
 import type { CartItem, GrantItem, LocateResult, PageSnapshot, Rect } from '@shared/adapter'
-import type { CartView, FormState, LocateTargetEx, PageSnapshotEx } from '../../preload/page/protocol'
+import type { CartView, FormState, InputState, LocateTargetEx, PageSnapshotEx } from '../../preload/page/protocol'
 import type { FlashBridge } from './flash'
+import type { ReplyBridge } from './reply'
 
 export interface FakePage {
   page: PageSnapshot['page']
@@ -20,9 +21,25 @@ export interface FakePage {
   window?: { top: number; size: number }
   /** 运营上一次自己动页面（滚轮、按下鼠标）的时间；没动过是 undefined */
   operatorInputAt?: number
+  /** 评论区：回复框、“给主播发消息”的输入框、评论列表 */
+  reply: {
+    /** 回复框里的字 */
+    value: string
+    /** “给主播发消息”的输入框里的字 */
+    host: string
+    /** 输入焦点在哪个框上 */
+    focus?: 'reply' | 'host'
+    comments: { user: string; text: string }[]
+    /** 从回复框发出去的评论 */
+    sent: string[]
+    /** 运营一共动过几次页面 */
+    operatorInputCount: number
+  }
 }
 
-export interface FakeBridge extends FlashBridge {
+export interface FakeBridge extends FlashBridge, ReplyBridge {
+  /** 每次 insertText 送进去的文字，按顺序 */
+  inserts: string[]
   getSnapshot(): Promise<PageSnapshotEx>
   cartView(options?: { passive?: boolean }): Promise<CartView>
   /** deltaY > 0 往下滚（像素）。一行 60 像素 */
@@ -75,6 +92,26 @@ export interface FakeBridge extends FlashBridge {
     noEditButton?: boolean
     /** 点“弹出讲解卡”之后讲解被关掉了 */
     popCancels?: boolean
+    /** 页面上没有评论回复框 */
+    replyMissing?: boolean
+    /** 页面上有两个像评论回复框的输入框 */
+    replyDuplicated?: boolean
+    /** 回复框不能输入 */
+    replyReadonly?: boolean
+    /** 回复框的提示语换成这个 */
+    replyPlaceholder?: string
+    /** 点回复框，输入焦点却落在“给主播发消息”的输入框上 */
+    focusGoesToHost?: boolean
+    /** 回复框显示有焦点，但输入的字进了“给主播发消息”的输入框 */
+    insertGoesToHost?: boolean
+    /** 输入的字只进去前 N 个 */
+    insertTruncate?: number
+    /** 回车没反应（字留在框里） */
+    enterNoop?: boolean
+    /** 回车后框清空了，但评论列表里没有出现 */
+    replyLost?: boolean
+    /** 回车后过多久评论才出现在列表里，毫秒 */
+    commentDelayMs?: number
     /** 滚轮没反应（列表不动）：软件窗口被挡住或最小化时就是这样 */
     scrollNoop?: boolean
     /** 页面内滚动也没反应 */
@@ -89,7 +126,19 @@ export interface FakeBridge extends FlashBridge {
     renderDelayMs?: number
   }
   /** 每次 getSnapshot / locate 返回前调用，测试用它在特定时刻做事（比如中止） */
-  hooks: { beforeSnapshot?: (n: number) => void; beforeLocate?: () => void; beforeClick?: () => void; beforeKey?: (key: string) => void; afterHit?: (hit: string) => void; beforeScroll?: (n: number) => void }
+  hooks: {
+    beforeSnapshot?: (n: number) => void
+    beforeLocate?: () => void
+    beforeClick?: () => void
+    beforeKey?: (key: string) => void
+    afterHit?: (hit: string) => void
+    beforeScroll?: (n: number) => void
+    /** 文字送进去之前 / 之后 */
+    beforeInsert?: () => void
+    afterInsert?: () => void
+    /** 每次读回复框之前（n 从 1 开始，只数读回复框的次数） */
+    beforeReadInput?: (n: number) => void
+  }
 }
 
 const rectOfCart = (i: number): Rect => ({ x: 800, y: 100 + i * 60, width: 80, height: 30 })
@@ -97,6 +146,10 @@ const rectOfGrant = (i: number): Rect => ({ x: 800, y: 1000 + i * 60, width: 80,
 const rectOfEdit = (i: number): Rect => ({ x: 700, y: 100 + i * 60, width: 60, height: 30 })
 /** “弹出讲解卡”：只有正在讲解的那一行有，在“取消讲解”右边 */
 const rectOfPop = (i: number): Rect => ({ x: 900, y: 100 + i * 60, width: 90, height: 30 })
+const REPLY_RECT: Rect = { x: 50, y: 3000, width: 200, height: 60 }
+const HOST_RECT: Rect = { x: 50, y: 3100, width: 200, height: 60 }
+const REPLY_HINT = '回复观众或直接发评，enter一键发送'
+const HOST_HINT = '输入消息，主播可在主播看板上看到，可输入互动提示'
 const FORM_RECTS = {
   price: { x: 400, y: 2000, width: 200, height: 30 },
   stock: { x: 400, y: 2060, width: 200, height: 30 },
@@ -114,8 +167,10 @@ export function createFakeBridge(now: () => number = Date.now): FakeBridge {
       { kind: 'luckyBag', name: '下播福袋', available: false },
       { kind: 'coupon', name: '满 99 减 10 券', available: true }
     ],
-    form: { open: false, cartIndex: 0, price: '', stock: '' }
+    form: { open: false, cartIndex: 0, price: '', stock: '' },
+    reply: { value: '', host: '', comments: [{ user: '小鹿', text: '3 号链接多少钱' }], sent: [], operatorInputCount: 0 }
   }
+  let inputReads = 0
   let snapshots = 0
   /** rowsFrozen 时：行没换，只是位置挪了这么多 */
   let frozenOffset = 0
@@ -150,6 +205,16 @@ export function createFakeBridge(now: () => number = Date.now): FakeBridge {
       }
       return
     }
+    if (inside(REPLY_RECT) && !bridge.faults.replyMissing) {
+      hit('reply')
+      state.reply.focus = bridge.faults.focusGoesToHost ? 'host' : 'reply'
+      return
+    }
+    if (inside(HOST_RECT)) {
+      hit('host')
+      state.reply.focus = 'host'
+      return
+    }
     const ei = bridge.faults.noEditButton ? -1 : drawn().findIndex((_c, i) => inside(rectOfEdit(i)))
     if (ei >= 0) {
       const item = drawn()[ei]!
@@ -182,6 +247,12 @@ export function createFakeBridge(now: () => number = Date.now): FakeBridge {
     bridge.hooks.beforeKey?.(name)
     bridge.keys.push(name)
     const form = state.form
+    if (!form.open && state.reply.focus) {
+      // 评论区的两个输入框：退格删最后一个字；回车只对回复框有用
+      const box = state.reply.focus === 'reply' ? 'value' : 'host'
+      if (name === 'Backspace') state.reply[box] = [...state.reply[box]].slice(0, -1).join('')
+      return
+    }
     if (!form.open || !form.focused || bridge.faults.inputLocked) return
     // 简化：光标总在末尾，所以 Backspace 删最后一个字，Delete 没有可删的
     if (name === 'Backspace') form[form.focused] = form[form.focused].slice(0, -1)
@@ -194,6 +265,7 @@ export function createFakeBridge(now: () => number = Date.now): FakeBridge {
     scrolls: [],
     scriptScrolls: [],
     hits: [],
+    inserts: [],
     keys: [],
     calls: [],
     faults: {},
@@ -228,6 +300,11 @@ export function createFakeBridge(now: () => number = Date.now): FakeBridge {
       }
       // 改价窗口开着时，后面的按钮被挡住
       const visible = !bridge.faults.covered && !state.form.open
+      if (target.type === 'input') {
+        if (target.key === 'hostMessageInput') return { found: true, rect: HOST_RECT, text: HOST_HINT, visible }
+        if (target.key !== 'commentInput' || bridge.faults.replyMissing || bridge.faults.replyDuplicated) return { found: false }
+        return { found: true, rect: REPLY_RECT, text: bridge.faults.replyPlaceholder ?? REPLY_HINT, visible }
+      }
       if (target.type === 'cartButton') {
         const i = drawn().findIndex((c) => c.cartIndex === target.cartIndex)
         if (i >= 0 && target.button === 'explainPop') {
@@ -314,6 +391,58 @@ export function createFakeBridge(now: () => number = Date.now): FakeBridge {
         },
         buttons: { save: { found: true, enabled: true }, cancel: { found: true, enabled: true } }
       }
+    },
+    async readInput(key): Promise<InputState> {
+      bridge.calls.push('readInput')
+      const r = state.reply
+      if (key === 'hostMessageInput') return { found: true, count: 1, value: r.host, focused: r.focus === 'host', editable: true, placeholder: HOST_HINT, tag: 'textarea', operatorInputCount: r.operatorInputCount }
+      bridge.hooks.beforeReadInput?.(++inputReads)
+      if (key !== 'commentInput' || bridge.faults.replyMissing) return { found: false, count: 0, operatorInputCount: r.operatorInputCount }
+      if (bridge.faults.replyDuplicated) return { found: false, count: 2, operatorInputCount: r.operatorInputCount }
+      // insertGoesToHost：回复框“看起来”有焦点
+      const focused = r.focus === 'reply'
+      return {
+        found: true,
+        count: 1,
+        value: r.value,
+        focused,
+        editable: !bridge.faults.replyReadonly,
+        placeholder: bridge.faults.replyPlaceholder ?? REPLY_HINT,
+        tag: 'textarea',
+        ...(!focused && r.focus === 'host' ? { focusedPlaceholder: HOST_HINT } : {}),
+        operatorInputCount: r.operatorInputCount
+      }
+    },
+    async readComments() {
+      bridge.calls.push('readComments')
+      return state.reply.comments.map((c) => ({ ...c }))
+    },
+    async insertText(text, signal) {
+      bridge.calls.push('insert')
+      bridge.hooks.beforeInsert?.()
+      if (signal?.aborted) throw new Error('已中止，没有再发出点击或按键')
+      bridge.inserts.push(text)
+      const r = state.reply
+      const shown = bridge.faults.insertTruncate !== undefined ? [...text].slice(0, bridge.faults.insertTruncate).join('') : text
+      if (bridge.faults.insertGoesToHost || r.focus === 'host') r.host += shown
+      else if (r.focus === 'reply' && !bridge.faults.replyReadonly) r.value += shown
+      bridge.hooks.afterInsert?.()
+    },
+    async pressEnter(signal) {
+      bridge.calls.push('enter')
+      bridge.hooks.beforeKey?.('Enter')
+      if (signal?.aborted) throw new Error('已中止，没有再发出点击或按键')
+      bridge.keys.push('Enter')
+      const r = state.reply
+      if (r.focus !== 'reply' || bridge.faults.enterNoop || r.value.trim() === '') return
+      const text = r.value.trim()
+      r.sent.push(text)
+      r.value = ''
+      hit('enter')
+      if (bridge.faults.replyLost) return
+      const appear = (): void => void r.comments.push({ user: '我的小店', text })
+      if (bridge.faults.commentDelayMs) setTimeout(appear, bridge.faults.commentDelayMs)
+      else appear()
     },
     async typeText(text, signal) {
       for (const ch of text) {

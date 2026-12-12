@@ -80,7 +80,11 @@ const mockRuleSet: RuleSet = {
       text: { pick: 'last' }
     },
     requiredFields: ['user', 'text']
-  }
+  },
+  // 评论回复框：按提示语认；“给主播发消息”的输入框提示语里有“主播”，排除掉
+  commentInput: { kind: 'input', placeholder: { contains: ['回复观众'] }, not: { contains: ['主播'] } },
+  // “给主播发消息”的输入框：只用来防填错，软件绝不往这里填字
+  hostMessageInput: { kind: 'input', placeholder: { contains: ['主播可在主播看板'] } }
 }
 
 export const MOCK_RULES: PageRules = {
@@ -159,7 +163,11 @@ export const BAIYING_RULES: PageRules = {
         text: { selector: 'div[data-type] > div > div:last-child' }
       },
       requiredFields: ['user', 'text']
-    }
+    },
+    // 评论回复框：按提示语认；“给主播发消息”的输入框提示语里有“主播”，排除掉
+    commentInput: { kind: 'input', placeholder: { contains: ['回复观众'] }, not: { contains: ['主播'] } },
+    // “给主播发消息”的输入框：只用来防填错，软件绝不往这里填字
+    hostMessageInput: { kind: 'input', placeholder: { contains: ['主播可在主播看板'] } }
   } satisfies RuleSet
 }
 

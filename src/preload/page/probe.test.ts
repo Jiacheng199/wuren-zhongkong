@@ -62,7 +62,7 @@ describe('页面探查', () => {
     const text = JSON.stringify({ ...inventory, at: '' })
     for (const secret of ['小白鞋', '连衣裙', '小鹿', '王小明', '13800001111', '手机号', '10001', '1,234', 'static=1', 'variant']) expect(text).not.toContain(secret)
     expect(inventory.url).not.toContain('?')
-    expect(inventory.inputs.length).toBe(12)
+    expect(inventory.inputs.length).toBe(14)
     expect(inventory.inputs[0]).toEqual({ type: 'input', label: '序号', path: expect.any(String) })
     expect(JSON.stringify(inventory.inputs)).not.toContain('value')
   })

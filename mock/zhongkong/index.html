@@ -13,11 +13,18 @@
                              下架 / 预热 / 营销活动等按钮），没有讲解按钮、福袋、券、评论、在线人数
         ?variant=real&live=1 贴近真实百应中控台【开播中】的结构（按 2026-12-12 中午的只读探查清单搭的）：
                              每行多出“讲解”按钮（讲解中的那行是“取消讲解”+“弹出讲解卡”）、“更多数据”，
-                             左边有评论区（全部 / 问询 / 粉丝 / 求讲解，每条评论是带 data-type 的 div）。
+                             左边有评论区（全部 / 问询 / 粉丝 / 求讲解，每条评论是带 data-type 的 div），
+                             评论区下面是回复框（textarea，提示语“回复观众或直接发评，enter一键发送”）。
                              在线人数、已开播时长、福袋、券在真实页面上还没认出来，这里也没有
         &count=30            （只对 variant=real）商品个数，默认 11
         &listHeight=420      （只对 variant=real）商品列表做成虚拟列表：列表区域高 420 像素、自己能滚动，
                              只画出露在里面的行（上下各多画 1 行），滚出去的行连元素都没有——真实中控台就是这样
+        &rowHeight=208       （只对虚拟列表）一行多高，默认 96。真实中控台一行 208
+        &listTop=400         （只对虚拟列表）列表顶边离页面顶部多远。真实中控台在 1140×908 的窗口里，列表从 400 左右开始、
+                             一直伸到屏幕下面，只露出 2 整行，页面本身也能滚
+        ?fault=scrolllock    （只对虚拟列表）列表滚动时，商品行暂时“点不到”（pointer-events: none），停下 250 毫秒后恢复——
+                             很多虚拟列表都这样做
+        ?fault=rowcover      （只对虚拟列表）每一行的正中间被一条别的东西压住（不挡按钮）
         ?fault=noop          点击没反应
         ?fault=slow          点击后 1.5 秒才生效
         ?fault=covered       按钮被一个弹窗遮住（点“我知道了”可以关掉）
@@ -28,11 +35,22 @@
         ?fault=savestale     点“保存”后窗口关了，但列表里的价格和库存没变
         ?fault=inputlocked   改价窗口里的输入框填不进去
         ?fault=popcancels    点“弹出讲解卡”之后讲解被关掉（持续讲解的回读应该对不上）
+        ?fault=replynoop     回复框里按回车没反应（字还留在框里，评论没发出去）
+        ?fault=replylost     回复框里按回车后框清空了，但评论列表里没有出现这条（回读应该失败）
+        ?fault=replymax      回复框最多只能输入 5 个字（输入的内容会被截短，核对应该对不上）
+        ?fault=replyprefill  回复框里已经有运营打了一半的字
+        ?fault=replysteal    回复框一拿到输入焦点，焦点就被抢到“给主播发消息”的输入框去（防填错用）
+        ?fault=replysteallate 点了回复框 400 毫秒之后焦点才被抢到“给主播发消息”的输入框（这时字已经输进回复框了，不能按回车）
+        ?fault=replykeypress 回复框只认 keypress 的回车（不认 keydown）
         ?fault=noop,covered  多个开关用逗号隔开
         ?static=1            不自动刷评论、不跳在线人数（单元测试用）
       页面底部也有一排开关链接，点一下就切换。
 
-      给测试用的接口：window.__mock（state、addComment、setOnline、closeOverlay、openEdit、closeEdit）。
+      回复框和“给主播发消息”的输入框（三种样式都有；贴近真实的没开播版本只有后者）：
+        回复框里按回车（不按 Shift、不在输入法选字中）= 直接发评：记进 state.replies，评论列表里多一条（昵称“我的小店”），框清空；
+        fault=slow 时评论 1.5 秒后才出现。“给主播发消息”的输入框要点旁边的“发送”才发，记进 state.hostMessages，不进评论列表。
+
+      给测试用的接口：window.__mock（state、addComment、setOnline、closeOverlay、openEdit、closeEdit、replyBox、hostBox）。
       样式名故意写成打包后那种随机串，规则不能依赖它们。
     -->
     <style>
@@ -146,6 +164,8 @@
       .rl-main { flex: 1; display: flex; gap: 12px; min-width: 0; }
       .rl-side { width: 240px; flex: none; background: #fff; padding: 12px; }
       .rl-side textarea { width: 100%; height: 72px; box-sizing: border-box; }
+      .rp_k2 textarea, .hm_k3 textarea, .rp-Wq2 textarea, .hm-Wq3 textarea { width: 100%; height: 56px; box-sizing: border-box; margin-top: 8px; font: inherit; }
+      .rp-Wq2 span { display: block; }
       .rl-list { flex: 1; min-width: 0; background: #fff; padding: 12px; }
       .rl-tools, .rl-bottom { display: flex; gap: 8px; align-items: center; padding: 8px 0; }
       .rl-list [role="button"] { display: flex; gap: 12px; align-items: center; padding: 10px 0; border-top: 1px solid #f2f3f5; }
@@ -179,7 +199,8 @@
         /** 只对 variant=real 有用：商品个数、虚拟列表的高度（0 = 不做虚拟列表，全部画出来） */
         const realCount = Math.max(1, Math.min(300, Number(params.get('count')) || 11))
         const listHeight = Math.max(0, Number(params.get('listHeight')) || 0)
-        const ROW_H = 96
+        const ROW_H = listHeight ? Math.max(40, Math.min(400, Number(params.get('rowHeight')) || 96)) : 96
+        const listTop = Math.max(0, Number(params.get('listTop')) || 0)
         const OVERSCAN = 1
         const LABEL_EXPLAIN = faults.has('renamed') ? '弹讲解卡' : '讲解'
         const LABEL_CANCEL = faults.has('renamed') ? '收起讲解卡' : '取消讲解'
@@ -221,6 +242,10 @@
           clicks: 0,
           /** 每点一次“弹出讲解卡”记下是几号 */
           pops: [],
+          /** 从回复框发出去的评论（直接发评） */
+          replies: [],
+          /** 发给主播看板的消息（不是评论；软件绝不应该往这里写东西） */
+          hostMessages: [],
           overlay: faults.has('covered'),
           /** 正在改价的商品序号，0 表示改价窗口没开 */
           editing: 0,
@@ -310,6 +335,55 @@
           document.body.appendChild(box)
         }
 
+        /**
+         * 回复框和“给主播发消息”的输入框。两个都是普通的 textarea，内容由键盘输入决定。
+         * 回复框：按回车（不按 Shift、不在输入法选字中）就把框里的字当评论发出去，框清空。
+         */
+        const boxes = { reply: null, host: null }
+        const MY_NAME = '我的小店'
+        function sendReply() {
+          const box = boxes.reply
+          const text = box.value.trim()
+          if (!text) return
+          state.replies.push(text)
+          box.value = ''
+          if (faults.has('replylost')) return
+          if (faults.has('slow')) setTimeout(() => addComment(MY_NAME, text), 1500)
+          else addComment(MY_NAME, text)
+        }
+        function sendHost() {
+          state.clicks++
+          const box = boxes.host
+          if (!box || !box.value.trim()) return
+          state.hostMessages.push(box.value.trim())
+          box.value = ''
+        }
+        function wireBoxes(reply, host) {
+          boxes.reply = reply || null
+          boxes.host = host || null
+          if (!reply) return
+          if (faults.has('replymax')) reply.setAttribute('maxlength', '5')
+          if (faults.has('replyprefill')) reply.value = '亲 这个'
+          const isEnter = (e) => e.key === 'Enter' && !e.shiftKey && !e.isComposing
+          reply.addEventListener('keydown', (e) => {
+            if (!isEnter(e) || faults.has('replykeypress')) return
+            e.preventDefault()
+            if (!faults.has('replynoop')) sendReply()
+          })
+          reply.addEventListener('keypress', (e) => {
+            if (!isEnter(e) || !faults.has('replykeypress')) return
+            e.preventDefault()
+            if (!faults.has('replynoop')) sendReply()
+          })
+          if (faults.has('replysteal') && host) {
+            // 窗口不在最前面时页面收不到 focus 事件，所以点下去的时候也抢一次
+            reply.addEventListener('focus', () => host.focus())
+            reply.addEventListener('mousedown', (e) => { e.preventDefault(); host.focus() })
+          }
+          // 点下去 400 毫秒之后焦点才被抢走（这时候字多半已经输进回复框了）
+          if (faults.has('replysteallate') && host) reply.addEventListener('mousedown', () => setTimeout(() => host.focus(), 400))
+        }
+
         const grantStatusText = { ready: '待发放', granted: '已发放', soldout: '已领完' }
 
         /** 按钮：v1 用 <button>；v2 用 div[role=button]，文字中间带空格（模仿常见组件库对两个汉字的处理） */
@@ -359,6 +433,8 @@
                   <section class="pn_c81">
                     <div class="ph_x2"><h3>实时评论</h3></div>
                     <div class="cl_w8" data-k="comments"></div>
+                    <div class="rp_k2"><textarea data-k="reply" placeholder="回复观众或直接发评，enter一键发送"></textarea></div>
+                    <div class="hm_k3" data-k="hostWrap"><textarea data-k="host" placeholder="输入消息，主播可在主播看板上看到，可输入互动提示"></textarea></div>
                   </section>
                 </main>
               </div>`)
@@ -385,12 +461,14 @@
                     <div class="card-Kd9">
                       <div class="card-head-P1"><div role="heading" aria-level="3">实时评论</div></div>
                       <ul class="cmt-Uu5" data-k="comments"></ul>
+                      <div class="rp-Wq2"><span><textarea data-k="reply" placeholder="回复观众或直接发评，enter一键发送"></textarea></span></div>
                     </div>
                     <div class="card-Kd9">
                       <div class="card-head-P1"><div role="heading" aria-level="3">互动工具</div></div>
                       <div><div class="sub-Hh3" role="heading" aria-level="4">福袋</div><div data-k="bags"></div></div>
                       <div><div class="sub-Hh3" role="heading" aria-level="4">优惠券</div><div data-k="coupons"></div></div>
                     </div>
+                    <div class="card-Kd9 hm-Wq3" data-k="hostWrap"><textarea data-k="host" placeholder="输入消息，主播可在主播看板上看到，可输入互动提示"></textarea></div>
                   </div>
                 </div>
               </div>`)
@@ -398,6 +476,8 @@
           }
           // data-k 只是挂载时用来取节点，取完就删掉，不留给规则“走捷径”
           root.querySelectorAll('[data-k]').forEach((el) => { els[el.getAttribute('data-k')] = el; el.removeAttribute('data-k') })
+          if (els.hostWrap) els.hostWrap.appendChild(makeButton('发送', false, sendHost))
+          wireBoxes(els.reply, els.host)
           renderHeader(); renderCart(); renderGrants(); renderComments(true); renderOverlay()
         }
 
@@ -415,8 +495,8 @@
                 <aside><ul role="menu"><li role="none"><div>直播</div><ul>${menu(['直播预告', '直播计划', '直播中控台', '直播明细', '直播闪购', '直播回放', '直播货盘', '直播设置', '抖客直播间分销'])}</ul></li></ul></aside>
                 <div class="rl-main">
                   <div class="rl-side">
-                    ${realLive ? `<section><div class="rl-tabs">${['全部', '问询', '粉丝', '求讲解', '更多'].map((t, i) => `<label><span><input type="radio" name="rl-tab"${i === 0 ? ' checked' : ''} /></span><span>${t}</span></label>`).join('')}</div><div><div data-k="realComments"></div></div></section><section><div><span><textarea placeholder="回复观众或直接发评，enter一键发送"></textarea></span></div></section>` : ''}
-                    <div class="rl-msg"><textarea placeholder="输入消息，主播可在主播看板上看到，可输入互动提示"></textarea></div>
+                    ${realLive ? `<section><div class="rl-tabs">${['全部', '问询', '粉丝', '求讲解', '更多'].map((t, i) => `<label><span><input type="radio" name="rl-tab"${i === 0 ? ' checked' : ''} /></span><span>${t}</span></label>`).join('')}</div><div><div data-k="realComments"></div></div></section><section><div><span><textarea data-k="reply" placeholder="回复观众或直接发评，enter一键发送"></textarea></span></div></section>` : ''}
+                    <div class="rl-msg"><textarea data-k="host" placeholder="输入消息，主播可在主播看板上看到，可输入互动提示"></textarea></div>
                   </div>
                   <div class="rl-list">
                     ${realLive ? `<div class="rl-title"><div>直播中控</div><div><span><span><span>直播中</span></span></span></div></div>
@@ -430,7 +510,8 @@
               </div>
             </div>`)
           root.appendChild(page)
-          page.querySelector('.rl-msg').appendChild(count('发送'))
+          page.querySelector('.rl-msg').appendChild(makeButton('发送', false, sendHost))
+          wireBoxes(page.querySelector('[data-k="reply"]'), page.querySelector('[data-k="host"]'))
           page.querySelector('.rl-side').prepend(count('评论设置'), count('打开看板'))
           page.querySelector('.rl-tools').append(count('筛选'), count('添加商品'))
           real.comments = page.querySelector('[data-k="realComments"]')
@@ -443,11 +524,26 @@
           if (real.scroller) {
             // 真实页面是滚动之后过一小会儿才把新的行画出来；static=1（单元测试）时立刻画
             let pending
+            let unlock
             real.scroller.addEventListener('scroll', () => {
+              if (faults.has('scrolllock')) {
+                real.rows.style.pointerEvents = 'none'
+                clearTimeout(unlock)
+                unlock = setTimeout(() => { real.rows.style.pointerEvents = '' }, 250)
+              }
               if (isStatic) return renderRealRows()
               clearTimeout(pending)
               pending = setTimeout(renderRealRows, 40)
             })
+            const wrap = real.scroller.parentElement
+            if (faults.has('rowcover')) {
+              wrap.style.position = 'relative'
+              wrap.appendChild(h('<div class="strip_Q4" style="position:absolute;top:0;bottom:0;left:calc(50% - 30px);width:60px;background:rgba(0,0,0,.06);z-index:5"></div>'))
+            }
+            if (listTop) {
+              const y = wrap.getBoundingClientRect().top + window.scrollY
+              if (listTop > y) wrap.style.marginTop = (listTop - y) + 'px'
+            }
           }
           renderRealComments()
           renderRealRows()
@@ -620,7 +716,8 @@
             link('正常', ''), link('改版', '?variant=v2'), link('贴近真实（没开播）', '?variant=real'), link('贴近真实（开播中）', '?variant=real&live=1'), link('贴近真实（30 个商品，虚拟列表）', '?variant=real&live=1&count=30&listHeight=420'), link('点击没反应', '?fault=noop'), link('点击慢', '?fault=slow'),
             link('按钮被遮住', '?fault=covered'), link('列表在屏幕外', '?fault=offscreen'), link('登录失效', '?fault=login'),
             link('按钮改名', '?fault=renamed'), link('保存没反应', '?fault=savenoop'), link('保存后价格没变', '?fault=savestale'),
-            link('输入框填不进去', '?fault=inputlocked'), link('改版 + 屏幕外', '?variant=v2&fault=offscreen')
+            link('输入框填不进去', '?fault=inputlocked'), link('改版 + 屏幕外', '?variant=v2&fault=offscreen'),
+            link('回车发不出去', '?fault=replynoop'), link('发了但列表里没有', '?fault=replylost'), link('回复框里有字', '?fault=replyprefill'), link('回复框限 5 个字', '?fault=replymax'), link('焦点被抢走', '?fault=replysteal')
           ].join('')
         }
 
@@ -644,6 +741,9 @@
           setOnline(n) { state.online = n; renderHeader() },
           closeOverlay() { state.overlay = false; renderOverlay() },
           openEdit(index) { state.editing = index; renderEdit() },
+          /** 回复框、“给主播发消息”的输入框（没有就是 null） */
+          replyBox: () => boxes.reply,
+          hostBox: () => boxes.host,
           /** 虚拟列表：滚到指定位置（模拟运营自己滚动列表）；返回实际滚到了哪 */
           scrollListTo(px) {
             if (!real.scroller) return 0

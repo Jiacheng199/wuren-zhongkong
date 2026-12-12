@@ -15,6 +15,8 @@
  *   // 上报给引擎的 currentExplain 可能带 unverifiedSince（见 CurrentExplainEx）：正在讲解的那一行滚出屏幕、读不到了，值是沿用的
  *   // 手动点击的详情（几号、按钮文字、离软件点击多久多远）：connect: { onManualAction: (a) => 写进日志 }
  *   // 评论助手（L 路）：adapter.bridge.onComment(...)
+ *   // 回复评论（replyComment）：执行器已经支持，引擎把带 replyText 的动作发过来就行；
+ *   //   开了回复评论时，开播自检可以用 adapter.bridge.readInput('commentInput') 看回复框找不找得到（found）
  *   // 开播自检（J 路）：adapter.bridge.getSnapshot() 看 loggedIn / missing
  */
 import type { PageRules } from '@shared/adapter'
@@ -35,7 +37,9 @@ const MISSING_NAMES: Record<string, string> = {
   coupon: '优惠券列表',
   'coupon.name': '优惠券名称',
   onlineCount: '在线人数',
-  comments: '评论列表'
+  comments: '评论列表',
+  commentInput: '评论回复框',
+  hostMessageInput: '给主播发消息的输入框'
 }
 
 /** 页面上的时长按秒跳，同一场直播每次估出来的开播时间会有不到 1 秒的抖动；差在这个范围内不算变化 */

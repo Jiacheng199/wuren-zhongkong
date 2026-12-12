@@ -35,7 +35,7 @@ describe.skipIf(!enabled)('冒烟测试：Electron + 假中控台页面，真点
       const run = spawnSync(electron, [join(root, 'out/smoke/main/index.js')], {
         cwd: root,
         env: { ...process.env, WZK_SMOKE_MOCK: join(root, 'mock/zhongkong/index.html'), WZK_SMOKE_OUT: out, WZK_SMOKE_USERDATA: join(dir, 'user-data'), ELECTRON_RUN_AS_NODE: '' },
-        timeout: 180_000,
+        timeout: 330_000,
         encoding: 'utf8'
       })
       const parsed = JSON.parse(readFileSync(out, 'utf8')) as { cases?: SmokeCase[]; error?: string }
@@ -44,7 +44,7 @@ describe.skipIf(!enabled)('冒烟测试：Electron + 假中控台页面，真点
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
-  }, 240_000)
+  }, 400_000)
 
   const get = (name: string): SmokeCase => {
     const c = cases.get(name)
@@ -228,7 +228,7 @@ describe.skipIf(!enabled)('冒烟测试：Electron + 假中控台页面，真点
   describe('虚拟列表（30 个商品，只画出露在列表里的几行）：滚轮是主进程发的真实滚轮事件', () => {
     type List = { top: number; drawn: number[]; explaining: number }
 
-    it('目标在下面（讲解 20 号）：一步一步往下滚，出现后点击、回读；点完不滚回去', () => {
+    it('目标在下面（讲解 20 号）：往下滚过去，出现后点击、回读；点完不滚回去', () => {
       const c = get('虚拟列表：讲解 20 号（在下面，没画出来）')
       const extra = c.extra as { atOpen: List; partial: boolean; totalEstimate: number; after: List; scrollSteps: string[] }
       expect(extra.atOpen).toEqual({ top: 0, drawn: [1, 2, 3, 4, 5, 6], explaining: 0 })
@@ -237,8 +237,12 @@ describe.skipIf(!enabled)('冒烟测试：Electron + 假中控台页面，真点
       expect(extra.after.explaining).toBe(20)
       expect(extra.after.drawn).toContain(20)
       expect(extra.after.top).toBeGreaterThan(1000)
-      expect(extra.scrollSteps.length).toBeGreaterThan(3)
-      expect(extra.scrollSteps.slice(0, -1).every((s) => s.includes('往下滚'))).toBe(true)
+      // 离得远：按号码估位置直接滚过去，不用一屏一屏滚
+      expect(extra.scrollSteps.length).toBeGreaterThan(1)
+      expect(extra.scrollSteps.length).toBeLessThanOrEqual(4)
+      expect(extra.scrollSteps[0]).toContain('按号码估的位置')
+      // “再发一次”：窗口刚露出来时第一下滚轮偶尔会丢，执行器会补发一次
+      expect(extra.scrollSteps.slice(0, -1).every((s) => s.includes('往下滚') || s.includes('再发一次'))).toBe(true)
       expect(c.pageClicks).toBe(1)
       expect(c.manualActions).toEqual([])
       expect(c.snapshot.currentExplainCartIndex).toBe(20)
@@ -258,7 +262,7 @@ describe.skipIf(!enabled)('冒烟测试：Electron + 假中控台页面，真点
       const extra = c.extra as { after: List; scrollSteps: string[]; reported?: { cartIndex: number; unverifiedSince?: number } }
       expect(c.result).toEqual({ ok: true, verified: true, detail: '已点击 2 号“讲解”，页面显示讲解中' })
       expect(extra.after.explaining).toBe(2)
-      expect(extra.scrollSteps.slice(0, -1).every((s) => s.includes('往上滚'))).toBe(true)
+      expect(extra.scrollSteps.slice(0, -1).every((s) => s.includes('往上滚') || s.includes('再发一次'))).toBe(true)
       expect(extra.reported).toEqual({ cartIndex: 2, title: expect.any(String) })
       expect(c.pageClicks).toBe(2)
       expect(c.manualActions).toEqual([])
@@ -297,6 +301,54 @@ describe.skipIf(!enabled)('冒烟测试：Electron + 假中控台页面，真点
         expect(extra.after.explaining).toBe(17)
         expect(c.manualActions).toEqual([])
       }
+    })
+
+    describe('真实页面的尺寸（1140×908，一行 208，只露出 2 整行，页面本身也能滚）：2026-12-12 用户测“讲解 19 号”失败的那种情况', () => {
+      interface Shape {
+        diag: { full: number; partial: number; hidden: number; tried: number; wheelHit?: string; covered: number; viewport: { width: number; height: number }; ownScroller: boolean; window?: { y: number; height: number } }
+        visibleHeight: number
+        rowHeight: number
+        hasWheelPoint: boolean
+      }
+      it.each(['', '（滚动时行点不到）', '（每一行的正中间被压住）', '（滚动时行点不到，正中间也被压住）'])('%s滚过去，点 19 号的“讲解”，回读是 19 号', (name) => {
+        const c = get(`真实页面的尺寸${name}：讲解 19 号`)
+        const extra = c.extra as { atOpen: Shape; after: List; afterShape: Shape; scrollSteps: string[]; ms: number }
+        // 打开时和真实页面上探查到的一样
+        expect(extra.atOpen.diag.viewport).toEqual({ width: 1140, height: 908 })
+        expect(extra.atOpen.rowHeight).toBe(208)
+        expect(extra.atOpen.hasWheelPoint).toBe(true)
+        expect(extra.atOpen.diag.ownScroller).toBe(true)
+        if (!name.includes('正中间')) {
+          expect(extra.atOpen.diag).toMatchObject({ full: 2, partial: 0, wheelHit: 'row' })
+          expect(extra.atOpen.visibleHeight).toBe(416)
+        } else {
+          // 正中间点不到（按“只看行中心”的老办法一行都看不到）：换个位置照样认得出露着 2 整行、有落点
+          expect(extra.atOpen.diag).toMatchObject({ full: 2, partial: 0, wheelHit: 'row' })
+          expect(extra.atOpen.diag.covered).toBeGreaterThan(0)
+          expect(extra.atOpen.visibleHeight).toBe(416)
+        }
+        expect(c.result, JSON.stringify(c.result)).toMatchObject({ ok: true, verified: true })
+        expect(extra.after.explaining).toBe(19)
+        expect(extra.after.drawn).toContain(19)
+        expect(extra.scrollSteps.length).toBeGreaterThan(0)
+        expect(c.pageClicks).toBe(1)
+        // 软件发的滚轮和点击都不算运营手动操作
+        expect(c.manualActions).toEqual([])
+        expect(extra.ms).toBeLessThan(15_000)
+      })
+
+      it('被弹窗整个挡住：不滚、不挪页面、不点，失败说明里有诊断数字，没有商品名', () => {
+        const c = get('真实页面的尺寸（被弹窗挡住）：讲解 19 号')
+        const extra = c.extra as { after: List; pageTopBefore: number; pageTop: number }
+        expect(c.result).toMatchObject({ ok: false, verified: false })
+        expect(c.result?.detail).toContain('没找到 19 号商品：商品列表被遮住了或不在屏幕内，没法滚动（已滚 0 步；画出 ')
+        expect(c.result?.detail).toMatch(/整行露出 0、露出一部分 0、看不到 \d+；滚轮落点试了 \d+ 个：在屏幕外 0、被挡住 \d+，没有能用的；挡在上面的是 [a-z]+\S* \d+×\d+，\d+ 个字，不是商品列表里的东西/)
+        expect(c.result?.detail).toContain('视口 1140×908')
+        expect(c.result?.detail).not.toMatch(/小白鞋|测试商品|平台公告/)
+        expect(extra.after.top).toBe(0)
+        expect(extra.pageTop).toBe(extra.pageTopBefore)
+        expect(c.pageClicks).toBe(0)
+      })
     })
 
     it('软件窗口藏起来（页面不出画面，滚轮不起作用）：如实失败，不点，也不说“没有这个号”', () => {
@@ -366,6 +418,160 @@ describe.skipIf(!enabled)('冒烟测试：Electron + 假中控台页面，真点
       expect(extra.afterBusy.top).toBe(96)
       expect(extra.popsAfterBusy).toEqual([20])
       expect(c.manualActions).toEqual([])
+    })
+  })
+
+  describe('回复评论：点回复框、输入、核对、回车、回读', () => {
+    const TEXT = '亲，3 号链接有货的，今天下单明天发😀'
+    const HOST_HINT = '输入消息，主播可在主播看板上看到，可输入互动提示'
+    interface Boxes {
+      reply: string | null
+      host: string | null
+      replies: string[]
+      hostMessages: string[]
+      mine: string[]
+      activeHint: string | null
+    }
+    const boxesOf = (name: string, key = 'boxes'): Boxes => (get(name).extra as Record<string, Boxes>)[key]!
+    /** 不管成没成：主播消息框里没有多出字，也没有给主播发过消息；软件的操作没有被当成运营手动操作 */
+    const expectHostUntouched = (name: string, host = ''): void => {
+      const b = boxesOf(name)
+      expect(b.host).toBe(host)
+      expect(b.hostMessages).toEqual([])
+      expect(get(name).manualActions).toEqual([])
+    }
+
+    it.each(['回复评论（原版）：正常发送', '回复评论（改版）：正常发送', '回复评论（真实结构，开播中）：正常发送'])('%s：中文、标点、表情符号一字不差地发出去，评论列表里读到了', (name) => {
+      const c = get(name)
+      expect(c.result).toEqual({ ok: true, verified: true, detail: `已发送评论“${TEXT}”，评论列表里已出现` })
+      const b = boxesOf(name)
+      expect(b.replies).toEqual([TEXT])
+      expect(b.mine).toEqual([TEXT])
+      expect(b.reply).toBe('')
+      // 页面只收到一次点击（点回复框），没有点“发送”按钮
+      expect(c.pageClicks).toBe(0)
+      expectHostUntouched(name)
+    })
+
+    it('回复框里已经有字：不动它，不发', () => {
+      const name = '回复评论：回复框里已经有字'
+      expect(get(name).result).toEqual({ ok: false, verified: false, detail: '回复框里有内容（可能是运营打了一半的字），没有动它，也没有发' })
+      expect(boxesOf(name)).toMatchObject({ reply: '亲 这个', replies: [], mine: [] })
+      expectHostUntouched(name)
+    })
+
+    it('输入的内容被页面截短：不按回车，把软件输入的字删掉', () => {
+      const name = '回复评论：回复框限 5 个字（内容对不上）'
+      const c = get(name)
+      expect(c.result).toMatchObject({ ok: false, verified: false })
+      expect(c.result!.detail).toContain('回复框里的内容和要发的不一样')
+      expect(c.result!.detail).toContain('框里是“亲，3 号”（5 个字），没有按回车。已把没发出去的字从回复框里删掉')
+      expect(boxesOf(name)).toMatchObject({ reply: '', replies: [], mine: [] })
+      expectHostUntouched(name)
+    })
+
+    it('回车没反应：报失败，把没发出去的字删掉', () => {
+      const name = '回复评论：回车没反应'
+      expect(get(name).result).toEqual({ ok: false, verified: false, detail: '按了回车，但 5 秒内回复框没有清空，评论应该没有发出去。已把没发出去的字从回复框里删掉' })
+      expect(boxesOf(name)).toMatchObject({ reply: '', replies: [], mine: [] })
+      expectHostUntouched(name)
+    })
+
+    it('发了但评论列表里读不到：如实说“做了但没确认”', () => {
+      const name = '回复评论：发了但评论列表里没有'
+      const c = get(name)
+      expect(c.result).toMatchObject({ ok: true, verified: false })
+      expect(c.result!.detail).toContain('5 秒内评论列表里没有读到')
+      expect(boxesOf(name)).toMatchObject({ reply: '', replies: [TEXT], mine: [] })
+      expectHostUntouched(name)
+    })
+
+    it('输入焦点被主播消息框抢走：不输入，主播消息框里一个字都没有', () => {
+      const name = '回复评论：焦点被主播消息框抢走'
+      const c = get(name)
+      expect(c.result).toMatchObject({ ok: false, verified: false })
+      expect(c.result!.detail).toContain('点了回复框，但输入焦点没有落在它上面（焦点在“输入消息，主播可在主播看板上看到，可输入…”上），没有输入')
+      expect(boxesOf(name)).toMatchObject({ reply: '', replies: [], mine: [], activeHint: HOST_HINT })
+      expectHostUntouched(name)
+    })
+
+    it('输入之后焦点才被主播消息框抢走：不按回车，主播消息框里一个字都没有，说明里写明回复框里留着字', () => {
+      const name = '回复评论：输入之后焦点被主播消息框抢走'
+      const c = get(name)
+      expect(c.result).toMatchObject({ ok: false, verified: false })
+      expect(c.result!.detail).toContain('没有按回车')
+      expect(c.result!.detail).toContain('请手动删掉')
+      expect(boxesOf(name)).toMatchObject({ replies: [], mine: [], activeHint: HOST_HINT })
+      expectHostUntouched(name)
+    })
+
+    it('页面只认 keypress 的回车：也发得出去', () => {
+      const name = '回复评论：页面只认 keypress 的回车'
+      expect(get(name).result).toMatchObject({ ok: true, verified: true })
+      expect(boxesOf(name)).toMatchObject({ reply: '', replies: [TEXT], mine: [TEXT] })
+      expectHostUntouched(name)
+    })
+
+    it('评论过 1.5 秒才出现在列表里：等到了算成功', () => {
+      const name = '回复评论：评论 1.5 秒后才出现'
+      expect(get(name).result).toMatchObject({ ok: true, verified: true })
+      expect(boxesOf(name).mine).toEqual([TEXT])
+    })
+
+    it('回复框被弹窗遮住：不点、不发', () => {
+      const name = '回复评论：回复框被遮住'
+      expect(get(name).result).toEqual({ ok: false, verified: false, detail: '评论回复框被遮住了或不在屏幕内，没有发' })
+      expect(boxesOf(name)).toMatchObject({ reply: '', replies: [] })
+      expectHostUntouched(name)
+    })
+
+    it('主播消息框里有运营写的字：评论照常发，那些字原样不动', () => {
+      const name = '回复评论：主播消息框里有运营写的字'
+      expect(get(name).result).toMatchObject({ ok: true, verified: true })
+      expect(boxesOf(name)).toMatchObject({ replies: ['今天下单明天发'], mine: ['今天下单明天发'] })
+      expectHostUntouched(name, '提醒主播讲 3 号')
+    })
+
+    it('页面缩放 1.25：点得中回复框', () => {
+      const name = '回复评论：页面缩放 1.25'
+      expect((get(name).extra as { zoom: number }).zoom).toBeCloseTo(1.25, 2)
+      expect(get(name).result).toMatchObject({ ok: true, verified: true })
+      expect(boxesOf(name).replies).toEqual(['缩放之后也能发'])
+      expectHostUntouched(name)
+    })
+
+    it('输入之后一键接管：不按回车，字留在框里，之后页面不再有任何变化', () => {
+      const name = '回复评论：输入之后被接管'
+      expect(get(name).result).toEqual({ ok: false, verified: false, detail: `已中止（一键接管）：回复框里留着没发出去的“${TEXT}”，没有按回车，请手动删掉或自己发出去` })
+      expect(boxesOf(name, 'atAbort')).toMatchObject({ reply: TEXT, replies: [], host: '' })
+      expect(boxesOf(name, 'later')).toMatchObject({ reply: TEXT, replies: [], host: '', hostMessages: [] })
+      expect(get(name).manualActions).toEqual([])
+    })
+
+    it('输入之后运营按了键盘：不按回车，也不再碰回复框', () => {
+      const name = '回复评论：输入之后运营按了键盘'
+      const c = get(name)
+      expect(c.result).toMatchObject({ ok: false, verified: false })
+      expect(c.result!.detail).toContain('输入之后运营动了页面，没有按回车')
+      // 框里是软件输入的字加上运营按的那个 a：软件没有删，也没有发
+      expect(boxesOf(name)).toMatchObject({ reply: `${TEXT}a`, replies: [], mine: [], host: '', hostMessages: [] })
+    })
+
+    it('运营自己发一条评论：算运营的手动操作（不带评论内容），不算软件的', () => {
+      const name = '回复评论：运营自己发了一条'
+      const c = get(name)
+      expect(boxesOf(name)).toMatchObject({ reply: '', replies: ['运营自己发的'], mine: ['运营自己发的'] })
+      expect(c.manualActions.map((m) => [m.kind, m.text])).toEqual([['replyComment', '回车']])
+      // 运营按了一下鼠标、按了一下回车
+      expect((c.extra as { operatorInputCount: number }).operatorInputCount).toBe(2)
+    })
+
+    it('真实中控台的规则：没开播时没有回复框，不往主播消息框里填；开播中主播消息框认得出来', () => {
+      const name = '回复评论（真实结构，没开播）：没有回复框'
+      expect(get(name).result).toEqual({ ok: false, verified: false, detail: '页面上找不到评论回复框（可能还没开播，或者页面改版了），没有发' })
+      expect(boxesOf(name)).toMatchObject({ reply: null, host: '', hostMessages: [], replies: [] })
+      expect(get(name).pageClicks).toBe(0)
+      expect(get('回复评论（真实结构，开播中）：主播消息框认得出来').extra).toEqual({ found: true, count: 1, placeholder: HOST_HINT })
     })
   })
 

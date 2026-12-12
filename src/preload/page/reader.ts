@@ -5,8 +5,8 @@
 import type { CartItem, GrantItem, LocateResult, PageRules, PageSnapshot } from '@shared/adapter'
 import { collectChunks, findByText, findHeading, isDisabled, regionOf, repeatedRows, rowsOf, type Chunk } from './dom'
 import { centerOf, type Geometry } from './geometry'
-import type { CartView, FormState, LocateTargetEx, ManualActionPayload, PageSnapshotEx, SetRulesResult } from './protocol'
-import { CART_EDIT_PRICE, CART_EXPLAIN_POP, RULE_KEYS, parseRuleSet, type ElementRule, type FieldRule, type FlagCondition, type FormFieldRule, type FormRule, type ListRule, type RegionQuery, type Rule, type RuleSet } from './rules'
+import type { CartView, FormState, InputState, LocateTargetEx, ManualActionPayload, PageSnapshotEx, SetRulesResult } from './protocol'
+import { CART_EDIT_PRICE, CART_EXPLAIN_POP, RULE_KEYS, parseRuleSet, type ElementRule, type FieldRule, type FlagCondition, type FormFieldRule, type FormRule, type InputRule, type ListRule, type RegionQuery, type Rule, type RuleSet } from './rules'
 import { capture, literalsOf, matchText, parseDuration, parseNumber, squash } from './text'
 
 export interface PageReaderDeps {
@@ -53,6 +53,10 @@ export interface PageReader {
   locate(target: LocateTargetEx): LocateResult
   /** 读一个表单 / 弹窗（改价窗口）的状态 */
   readForm(key: string): FormState
+  /** 读一个单独的输入框（评论回复框）的状态 */
+  readInput(key: string): InputState
+  /** 这个元素是不是某个输入框规则找到的那个输入框 */
+  isInput(target: Element, key: string): boolean
   /** 评论列表，旧的在前、新的在后 */
   readComments(): RawComment[]
   /** 这个元素（一次点击的目标）是不是购物车 / 福袋 / 券的按钮 */
@@ -312,6 +316,47 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     info: Record<string, string | undefined>
   }
 
+  const hintOf = (el: Element): string => el.getAttribute('placeholder') ?? el.getAttribute('aria-label') ?? ''
+
+  /** 符合输入框规则的输入框（应该正好一个） */
+  function inputsOf(s: Scan, key: string): HTMLInputElement[] {
+    const rule = ruleSet[key]
+    if (!rule || rule.kind !== 'input') return []
+    const input: InputRule = rule
+    let root: Element | null = doc.body
+    if (input.within) root = region(s, input.within).root ?? null
+    if (!root) return []
+    return formInputs(root).filter((el) => {
+      const hint = hintOf(el)
+      return hint !== '' && matchText(hint, input.placeholder) && !(input.not && matchText(hint, input.not))
+    })
+  }
+
+  function readInput(key: string): InputState {
+    if (!rules) return { found: false, count: 0 }
+    const hits = inputsOf(scan(), key)
+    const el = hits[0]
+    if (hits.length !== 1 || !el) return { found: false, count: hits.length }
+    const state: InputState = {
+      found: true,
+      count: 1,
+      value: String(el.value ?? ''),
+      focused: doc.activeElement === el,
+      editable: !el.readOnly && !el.disabled,
+      placeholder: hintOf(el),
+      tag: el.tagName.toLowerCase()
+    }
+    const active = doc.activeElement
+    if (!state.focused && active && active !== doc.body && /^(input|textarea)$/i.test(active.tagName)) state.focusedPlaceholder = hintOf(active)
+    return state
+  }
+
+  function isInput(target: Element, key: string): boolean {
+    if (!rules) return false
+    const hits = inputsOf(scan(), key)
+    return hits.length === 1 && hits[0] === target
+  }
+
   function readFormRule(s: Scan, key: string): FormRead | undefined {
     const rule = ruleSet[key]
     if (!rule || rule.kind !== 'form') return undefined
@@ -440,7 +485,12 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
 
     // 自定义的元素 / 开关规则里标了 required 的
     for (const [key, rule] of Object.entries(ruleSet)) {
-      if (!rule.required || key in WELL_KNOWN) continue
+      if (!rule.required) continue
+      if (rule.kind === 'input') {
+        if (inputsOf(s, key).length !== 1) missing.add(key)
+        continue
+      }
+      if (key in WELL_KNOWN) continue
       if (rule.kind === 'element' && !findElement(s, rule)) missing.add(key)
       if (rule.kind === 'flag' && !readFlagRule(s, key)) missing.add(key)
     }
@@ -475,35 +525,112 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     return { totalEstimate: Math.max(rows.length, Math.round(box.contentHeight / rowHeight)) }
   }
 
+  /** 给诊断用：一个元素的形状（标签、role、大小、里面有多少个字），不带任何文字内容 */
+  const shapeOf = (el: Element, relation: string): string => {
+    const r = geometry.rect(el)
+    const role = el.getAttribute('role')
+    const cls = (el.getAttribute('class') ?? '').trim().split(/\s+/)[0] ?? ''
+    return `${el.tagName.toLowerCase()}${role ? `[role=${role}]` : ''}${cls ? `.${cls.slice(0, 24)}` : ''} ${Math.round(r.width)}×${Math.round(r.height)}，${squash(el.textContent).length} 个字，${relation}`
+  }
+
   function cartView(passive = false): CartView {
     const empty: CartView = { rows: [], visibleHeight: 0, rowHeight: 0 }
     if (!rules) return empty
-    const read = (): { rows: ReadRow[]; view: CartView } => {
+    type Box = { x: number; y: number; width: number; height: number }
+    const intersect = (p: Box, q: Box): Box | undefined => {
+      const x = Math.max(p.x, q.x)
+      const y = Math.max(p.y, q.y)
+      const right = Math.min(p.x + p.width, q.x + q.width)
+      const bottom = Math.min(p.y + p.height, q.y + q.height)
+      return right > x && bottom > y ? { x, y, width: right - x, height: bottom - y } : undefined
+    }
+    const read = (): { rows: ReadRow[]; view: CartView; coveredOnly: boolean; near?: ReadRow } => {
       const rows = (readList(scan(), RULE_KEYS.cart)?.rows ?? []).filter((r) => cartIndexOf(r) !== undefined)
       const viewport = geometry.viewport()
-      /** 这个点在屏幕内，而且最上面一层就是这一行里的东西 */
-      const hits = (r: ReadRow, x: number, y: number): boolean => {
-        if (x < 0 || y < 0 || x >= viewport.width || y >= viewport.height) return false
+      const screen: Box = { x: 0, y: 0, width: viewport.width, height: viewport.height }
+      const view: CartView = { rows: [], visibleHeight: 0, rowHeight: medianHeight(rows) }
+      if (rows.length === 0) return { rows, view, coveredOnly: false }
+      // 列表露在屏幕里的那一块：列表自己的滚动容器和视口重叠的部分（没有单独的容器就是整个视口）
+      const scroller = geometry.scrollerOf(rows[0]!.row)
+      const win = scroller ? intersect(geometry.rect(scroller), screen) : screen
+      const rects = rows.map((r) => geometry.rect(r.row))
+      let blocker: Element | undefined
+      let blockerIsOuter = false
+      /**
+       * 这个点上最上面一层是什么：row = 这一行里的东西；container = 包着这一行的容器（在列表露出来的范围里）；
+       * covered = 别的东西；outside = 不在屏幕里
+       */
+      const hitOf = (r: ReadRow, x: number, y: number): 'row' | 'container' | 'covered' | 'outside' => {
+        if (x < 0 || y < 0 || x >= viewport.width || y >= viewport.height) return 'outside'
         const top = geometry.topElementAt(x, y)
-        return !!top && (top === r.row || r.row.contains(top))
+        if (!top) return 'outside'
+        if (top === r.row || r.row.contains(top)) return 'row'
+        const within = !!win && x >= win.x && x < win.x + win.width && y >= win.y && y < win.y + win.height
+        // 行点不到，但这个点上是包着这一行的那层容器：列表正在滚动时，有的页面会让行暂时“点不到”，滚轮在这里照样能滚列表
+        if (within && top.contains(r.row) && (!scroller || top === scroller || scroller.contains(top))) return 'container'
+        if (!blocker) {
+          blocker = top
+          blockerIsOuter = top.contains(r.row)
+        }
+        return 'covered'
       }
-      const visibleOf = (r: ReadRow): 'full' | 'partial' | 'none' => {
-        const rect = geometry.rect(r.row)
+      const visibleOf = (r: ReadRow, rect: Box): 'full' | 'partial' | 'none' => {
         if (rect.width <= 0 || rect.height <= 0) return 'none'
         const c = centerOf(rect)
-        if (!hits(r, c.x, c.y)) return 'none'
+        // 正中心点不到时横着换两个位置再试（行中间可能正好压着别的东西）
+        const x = [0.5, 0.3, 0.7].map((f) => rect.x + rect.width * f).find((px) => hitOf(r, px, c.y) === 'row')
+        if (x === undefined) return 'none'
         // 上下两边各往里 2 像素也露着，才算整行都露出来了
-        return hits(r, c.x, rect.y + 2) && hits(r, c.x, rect.y + rect.height - 2) ? 'full' : 'partial'
+        return hitOf(r, x, rect.y + 2) === 'row' && hitOf(r, x, rect.y + rect.height - 2) === 'row' ? 'full' : 'partial'
       }
-      const visibility = rows.map(visibleOf)
-      const view: CartView = { rows: rows.map((r, i) => ({ cartIndex: cartIndexOf(r)!, rect: geometry.rect(r.row), visible: visibility[i]! })), visibleHeight: 0, rowHeight: medianHeight(rows) }
-      if (rows.length === 0) return { rows, view }
-      const shown = rows.filter((_r, i) => visibility[i] !== 'none')
+      const visibility = rows.map((r, i) => visibleOf(r, rects[i]!))
+      view.rows = rows.map((r, i) => ({ cartIndex: cartIndexOf(r)!, rect: rects[i]!, visible: visibility[i]! }))
+
+      // 滚轮落点：在每一行露出来的那一块里，横着试几个位置（行中间可能正好压着图片、浮层，换个位置就行）。
+      // 从列表露出来的范围的中间那一行开始试；优先要“点上就是这一行”的点，其次是“点上是包着它的容器”的点
+      const parts = rows
+        .map((r, i) => ({ r, part: win ? intersect(rects[i]!, win) : undefined }))
+        .filter((x): x is { r: ReadRow; part: Box } => !!x.part && x.part.height >= 4 && x.part.width >= 4)
+      const middle = win ? win.y + win.height / 2 : 0
+      parts.sort((p, q) => Math.abs(p.part.y + p.part.height / 2 - middle) - Math.abs(q.part.y + q.part.height / 2 - middle))
+      let tried = 0
+      let outside = 0
+      let covered = 0
+      let wheelHit: 'row' | 'container' | undefined
+      let second: { x: number; y: number } | undefined
+      search: for (const { r, part } of parts) {
+        const y = part.y + part.height / 2
+        for (const fx of [0.5, 0.3, 0.7, 0.15, 0.85]) {
+          const x = part.x + part.width * fx
+          tried++
+          const hit = hitOf(r, x, y)
+          if (hit === 'row') {
+            view.wheelPoint = { x, y }
+            wheelHit = 'row'
+            break search
+          }
+          if (hit === 'container') second ??= { x, y }
+          else if (hit === 'outside') outside++
+          else covered++
+        }
+      }
+      if (!view.wheelPoint && second) {
+        view.wheelPoint = second
+        wheelHit = 'container'
+      }
+
+      // 露出来的行一共多高：按“点得到”的行算；行暂时都点不到（列表正在滚）时，按位置算（中心在露出范围里的行）
+      let shown = rows.map((_r, i) => i).filter((i) => visibility[i] !== 'none')
+      if (shown.length === 0 && wheelHit === 'container' && win) {
+        shown = rows.map((_r, i) => i).filter((i) => {
+          const c = centerOf(rects[i]!)
+          return c.y >= win.y && c.y < win.y + win.height
+        })
+      }
       if (shown.length > 0) {
-        const first = geometry.rect(shown[0]!.row)
-        const last = geometry.rect(shown[shown.length - 1]!.row)
+        const first = rects[shown[0]!]!
+        const last = rects[shown[shown.length - 1]!]!
         view.visibleHeight = last.y + last.height - first.y
-        view.wheelPoint = centerOf(geometry.rect(shown[Math.floor(shown.length / 2)]!.row))
       }
       const box = geometry.scrollBox(rows[0]!.row)
       view.scrollTop = box.top
@@ -511,12 +638,30 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
         view.atStart = box.top <= 1
         view.atEnd = box.top + box.viewHeight >= box.contentHeight - 1
       }
-      return { rows, view }
+      view.diag = {
+        full: visibility.filter((v) => v === 'full').length,
+        partial: visibility.filter((v) => v === 'partial').length,
+        hidden: visibility.filter((v) => v === 'none').length,
+        tried,
+        ...(wheelHit ? { wheelHit } : {}),
+        outside,
+        covered,
+        ...(blocker ? { blocker: shapeOf(blocker, blockerIsOuter ? '是包着商品行的外层' : '不是商品列表里的东西') } : {}),
+        ...(win ? { window: { y: Math.round(win.y), height: Math.round(win.height) } } : {}),
+        viewport: { width: Math.round(viewport.width), height: Math.round(viewport.height) },
+        ownScroller: !!scroller
+      }
+      // 把列表挪进屏幕时用哪一行：真正排在列表滚动容器范围里的那几行的中间一行（屏幕外的缓冲行不算）
+      const clip = scroller ? geometry.rect(scroller) : undefined
+      const inClip = rows.filter((_r, i) => !clip || !!intersect(rects[i]!, clip))
+      const near = inClip[Math.floor(inClip.length / 2)] ?? rows[Math.floor(rows.length / 2)]
+      return { rows, view, coveredOnly: covered > 0 && outside === 0 && parts.length > 0, ...(near ? { near } : {}) }
     }
-    let { rows, view } = read()
-    if (rows.length > 0 && !view.wheelPoint && !passive) {
-      // 列表整个不在屏幕里（页面被滚到了别处）：把中间那一行滚进来再看。被弹窗挡住的话滚了也没用
-      geometry.scrollIntoView(rows[Math.floor(rows.length / 2)]!.row)
+    let { rows, view, coveredOnly, near } = read()
+    if (rows.length > 0 && !view.wheelPoint && !passive && !coveredOnly && near) {
+      // 列表不在屏幕里（页面被滚到了别处）：把列表里的一行滚进来再看一次。
+      // 只是被别的东西挡住的话滚了也没用，就不动页面
+      geometry.scrollIntoView(near.row)
       ;({ rows, view } = read())
     }
     return view
@@ -533,6 +678,10 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     if (target.type === 'cartButton') {
       const rows = (readList(s, RULE_KEYS.cart)?.rows ?? []).filter((r) => cartIndexOf(r) === target.cartIndex)
       return rows.length === 1 ? rows[0]?.buttons[target.button] : undefined
+    }
+    if (target.type === 'input') {
+      const hits = inputsOf(s, target.key)
+      return hits.length === 1 ? hits[0] : undefined
     }
     if (target.type === 'formField') return readFormRule(s, target.form)?.fields[target.field]
     if (target.type === 'formButton') return readFormRule(s, target.form)?.buttons[target.button]
@@ -555,7 +704,8 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     const el = resolveTarget(scan(), target)
     if (!el) return { found: false }
     // 输入框没有“按钮上的文字”，返回它当前的值
-    const text = target.type === 'formField' ? String((el as HTMLInputElement).value ?? '') : squash(el.textContent)
+    // 单独的输入框（评论回复框）返回它的提示文字：调用方靠它确认没有认错输入框
+    const text = target.type === 'formField' ? String((el as HTMLInputElement).value ?? '') : target.type === 'input' ? hintOf(el) : squash(el.textContent)
     if (!geometry.rendered(el)) return { found: true, text, visible: false }
     const inView = (p: { x: number; y: number }): boolean => {
       const v = geometry.viewport()
@@ -639,6 +789,8 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     snapshot,
     locate,
     readForm,
+    readInput,
+    isInput,
     readComments,
     classify,
     cartView,
