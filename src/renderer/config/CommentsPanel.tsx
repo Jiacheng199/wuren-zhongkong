@@ -1,0 +1,162 @@
+/** 评论回复：标准答案库 + 回复评论的设置（CLAUDE.md 第 9 条） */
+import type { SessionConfig } from '@shared/types'
+import { splitAliases } from '../../main/config/products'
+import { ANSWER_MAX_CHARS, COMMENT_REPLY_RANGES, DEFAULT_COMMENT_REPLY } from '../../main/config/sanitize'
+import { NumberInput, Section, TextInput } from './fields'
+import { ANSWER_CATEGORIES, ANSWER_EXAMPLES, checkAnswer, newAnswer, showAutoReplyOption, type StandardAnswer } from './logic'
+
+type Reply = NonNullable<SessionConfig['commentReply']>
+
+function AnswerRow(props: { a: StandardAnswer; config: SessionConfig; onChange: (a: StandardAnswer | null) => void }) {
+  const { a } = props
+  const check = checkAnswer(a, props.config.products, ANSWER_MAX_CHARS)
+  const len = Array.from(a.answer.trim()).length
+  const set = (patch: Partial<StandardAnswer>): void => {
+    const next: StandardAnswer = { ...a, ...patch }
+    for (const k of Object.keys(next) as (keyof StandardAnswer)[]) if (next[k] === undefined) delete next[k]
+    props.onChange(next)
+  }
+  const enabled = a.enabled !== false
+  return (
+    <div className={enabled ? 'rule' : 'rule disabled'}>
+      <div className="answer-grid">
+        <label className="nowrap" title="停用的回答不会拿来建议">
+          <input type="checkbox" checked={enabled} onChange={(e) => set({ enabled: e.target.checked ? undefined : false })} /> 启用
+        </label>
+        <div>
+          <div className="muted small">观众会怎么问（多个用顿号或逗号隔开）</div>
+          <TextInput value={(a.keywords ?? []).join('、')} width="100%" placeholder="多大码、尺码、身高体重" onCommit={(v) => set({ keywords: splitAliases(v) })} />
+        </div>
+        <div>
+          <div className="muted small">
+            回答（{ANSWER_MAX_CHARS} 字以内）<span className={len > ANSWER_MAX_CHARS ? 'error' : ''}> · {len} / {ANSWER_MAX_CHARS} 字</span>
+          </div>
+          <textarea
+            className={check.errors.length ? 'invalid' : undefined}
+            rows={2}
+            value={a.answer}
+            placeholder="发到评论区的原文"
+            onChange={(e) => set({ answer: e.target.value })}
+          />
+        </div>
+        <div>
+          <div className="muted small">分类</div>
+          <select value={a.category ?? 'other'} onChange={(e) => set({ category: e.target.value as StandardAnswer['category'] })}>
+            {ANSWER_CATEGORIES.map((c) => (
+              <option key={c.value} value={c.value}>
+                {c.label}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <div className="muted small">关联商品序号</div>
+          <NumberInput value={a.cartIndex} width={64} placeholder="可不填" onCommit={(v) => set({ cartIndex: v === undefined ? undefined : Math.round(v) })} />
+        </div>
+        <button className="icon danger" title="删掉这条回答" onClick={() => props.onChange(null)}>
+          ×
+        </button>
+      </div>
+      {[...check.errors.map((m) => ['error', m]), ...check.warnings.map((m) => ['warn', m])].map(([cls, m]) => (
+        <div key={m} className={`answer-note ${cls}`}>
+          ⚠ {m}
+        </div>
+      ))}
+    </div>
+  )
+}
+
+export function CommentsPanel(props: { config: SessionConfig; onAnswers: (answers: StandardAnswer[]) => void; onReply: (r: Reply) => void }) {
+  const { config } = props
+  const answers = config.comments?.answers ?? []
+  const reply = config.commentReply ?? DEFAULT_COMMENT_REPLY
+  const r = COMMENT_REPLY_RANGES
+  const setReply = (patch: Partial<Reply>): void => props.onReply({ ...reply, ...patch })
+
+  return (
+    <>
+      <Section
+        title="标准答案库"
+        hint="观众在评论里问到这些问题时，评论助手会把对应的回答作为建议回复。回答里不要写联系方式、站外链接，平台可能判违规。"
+        actions={<button onClick={() => props.onAnswers([...answers, newAnswer()])}>+ 添加回答</button>}
+      >
+        {answers.map((a) => (
+          <AnswerRow
+            key={a.id}
+            a={a}
+            config={config}
+            onChange={(next) => props.onAnswers(next ? answers.map((x) => (x.id === a.id ? next : x)) : answers.filter((x) => x.id !== a.id))}
+          />
+        ))}
+        {!answers.length && (
+          <div className="examples">
+            <p className="muted">还没有回答。下面是几个填法示例（灰色的只是示例，不会保存），点“添加回答”按自己店里的实际情况写：</p>
+            <table className="grid">
+              <thead>
+                <tr>
+                  <th>观众会怎么问</th>
+                  <th>回答</th>
+                  <th>分类</th>
+                </tr>
+              </thead>
+              <tbody>
+                {ANSWER_EXAMPLES.map((e) => (
+                  <tr key={e.keywords}>
+                    <td>{e.keywords}</td>
+                    <td>{e.answer}</td>
+                    <td>{e.category}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Section>
+
+      <Section title="回复评论" hint="评论匹配到上面的回答时，控制台会弹出建议回复，你点确认后软件才发到评论区。发出去的是回答的原文。">
+        <div className="keep-explain">
+          <label className="nowrap">
+            <input type="checkbox" checked={reply.enabled} onChange={(e) => setReply({ enabled: e.target.checked })} /> 回复评论
+          </label>
+          <div className="radios">
+            <label className={reply.level === 'confirm' ? 'radio on' : 'radio'}>
+              <input type="radio" name="replyLevel" checked={reply.level === 'confirm'} onChange={() => setReply({ level: 'confirm' })} />
+              确认后发送
+            </label>
+            {showAutoReplyOption(reply) && (
+              <label className="radio on">
+                <input type="radio" name="replyLevel" checked readOnly />
+                自动发送 <span className="muted">（开发版开关打开时才有）</span>
+              </label>
+            )}
+          </div>
+        </div>
+        <table className="grid limits" style={{ marginTop: 10 }}>
+          <tbody>
+            <tr>
+              <td>两次发送最小间隔</td>
+              <td className="nowrap">
+                <NumberInput value={reply.minIntervalSec} width={80} invalid={reply.minIntervalSec < r.minIntervalSec.min || reply.minIntervalSec > r.minIntervalSec.max} onCommit={(n) => n !== undefined && setReply({ minIntervalSec: n })} />{' '}
+                <span className="muted">秒</span>
+              </td>
+              <td className="muted">
+                范围 {r.minIntervalSec.min}–{r.minIntervalSec.max}，默认 {DEFAULT_COMMENT_REPLY.minIntervalSec}
+              </td>
+            </tr>
+            <tr>
+              <td>单场最多发几条</td>
+              <td className="nowrap">
+                <NumberInput value={reply.maxPerSession} width={80} invalid={reply.maxPerSession < r.maxPerSession.min || reply.maxPerSession > r.maxPerSession.max} onCommit={(n) => n !== undefined && setReply({ maxPerSession: n })} />{' '}
+                <span className="muted">条</span>
+              </td>
+              <td className="muted">
+                范围 {r.maxPerSession.min}–{r.maxPerSession.max}，默认 {DEFAULT_COMMENT_REPLY.maxPerSession}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        {reply.enabled && !answers.some((a) => a.enabled !== false && a.answer.trim()) && <p className="warn">还没有可用的回答，打开了也不会有建议回复。</p>}
+      </Section>
+    </>
+  )
+}

@@ -45,6 +45,34 @@ const CONFIRM_SAMPLES: ActionRequest[] = [
   { kind: 'explain', feature: 'F2', level: 'confirm', cartIndex: 8, summary: '讲解 8 号 保温杯', reason: { type: 'voice', text: '讲解 8 号链接', verb: '讲解', cartIndex: 8 } }
 ]
 
+/** 回复评论：评论助手匹配到标准答案，运营确认后才发（第 9 条） */
+const REPLY_SAMPLES: ActionRequest[] = [
+  {
+    kind: 'replyComment',
+    feature: 'F4',
+    level: 'confirm',
+    replyText: '亲，下单后 48 小时内发货，默认中通快递，偏远地区可能慢 1–2 天，下单后可以在订单里看物流哦～',
+    summary: '回复评论：什么时候发货',
+    reason: { type: 'comment', text: '主播，今天拍的什么时候发货啊？', nickname: '小鹿乱撞', answerId: 'a-ship' }
+  },
+  {
+    kind: 'replyComment',
+    feature: 'F4',
+    level: 'confirm',
+    replyText: '3 号小白鞋偏大半码，平时穿 38 的建议拍 37.5，脚背高的拍正常码～',
+    summary: '回复评论：尺码怎么选',
+    reason: { type: 'comment', text: '3号鞋子偏大还是偏小，我平时38', nickname: '橘子汽水', answerId: 'a-size' }
+  },
+  {
+    kind: 'replyComment',
+    feature: 'F4',
+    level: 'auto',
+    replyText: '支持 7 天无理由退换，运费险已经帮大家买好了，放心拍～',
+    summary: '回复评论：能不能退换',
+    reason: { type: 'comment', text: '不合适能退吗', nickname: '用户8812', answerId: 'a-return' }
+  }
+]
+
 const COUNTDOWN_SAMPLES: ActionRequest[] = [
   { kind: 'grantLuckyBag', feature: 'F3', level: 'auto', targetName: '粉丝福袋', summary: '发放福袋「粉丝福袋」', reason: { type: 'timeline', ruleId: 'r-bag', ruleName: '每 10 分钟发福袋' } },
   { kind: 'grantCoupon', feature: 'F3', level: 'auto', targetName: '满 99 减 10', summary: '发放优惠券「满 99 减 10」', reason: { type: 'timeline', ruleId: 'r-coupon', ruleName: '在线超 500 人发券' } }
@@ -81,6 +109,8 @@ export function createDemo(start: number): Demo {
     pop(3, start - 40_000),
     pop(2, start - 70_000, { status: 'failed', detail: '点击后回查：没看到讲解卡' }),
     pop(1, start - 100_000),
+    record(REPLY_SAMPLES[1]!, start - 115_000, { status: 'succeeded' }),
+    record(REPLY_SAMPLES[0]!, start - 120_000, { status: 'failed', detail: '发送后回读评论列表，没找到这条回复' }),
     record(CONFIRM_SAMPLES[0]!, start - 130_000, { status: 'succeeded', level: 'confirm' }),
     record(CONFIRM_SAMPLES[0]!, old - 15_000, { status: 'succeeded', level: 'confirm' }),
     record({ ...CONFIRM_SAMPLES[2]!, level: 'hint', summary: '该讲 8 号 保温杯 了' }, old - 40_000, { status: 'hinted' }),
@@ -111,7 +141,8 @@ export function createDemo(start: number): Demo {
     upcoming,
     pending: [
       record(CONFIRM_SAMPLES[0]!, start, { status: 'pendingConfirm', deadlineAt: start + CONFIRM_SEC * 1000 }),
-      record(COUNTDOWN_SAMPLES[0]!, start, { status: 'countdown', deadlineAt: start + COUNTDOWN_SEC * 1000 + 2000 })
+      record(COUNTDOWN_SAMPLES[0]!, start, { status: 'countdown', deadlineAt: start + COUNTDOWN_SEC * 1000 + 2000 }),
+      record(REPLY_SAMPLES[0]!, start, { status: 'pendingConfirm', deadlineAt: start + 14_000 })
     ],
     recent: history,
     alerts,
@@ -120,6 +151,8 @@ export function createDemo(start: number): Demo {
 
   let nextConfirmAt = start + 14_000
   let nextCountdownAt = start + 21_000
+  let nextReplyAt = start + 19_000
+  let replyIdx = 1
   let sampleIdx = 1
 
   const emit = (): void => listeners.forEach((l) => l(state))
@@ -150,6 +183,13 @@ export function createDemo(start: number): Demo {
         const req = COUNTDOWN_SAMPLES[sampleIdx % COUNTDOWN_SAMPLES.length]!
         state = { ...state, pending: [...state.pending, record(req, now, { status: 'countdown', deadlineAt: now + COUNTDOWN_SEC * 1000 })] }
         nextCountdownAt = now + 23_000
+      }
+      if (now >= nextReplyAt) {
+        // 第 3 条样例演示以后才开的自动发送档：倒数 3 秒，可取消
+        const req = REPLY_SAMPLES[replyIdx++ % REPLY_SAMPLES.length]!
+        const auto = req.level === 'auto'
+        state = { ...state, pending: [...state.pending, record(req, now, auto ? { status: 'countdown', deadlineAt: now + COUNTDOWN_SEC * 1000 } : { status: 'pendingConfirm', deadlineAt: now + CONFIRM_SEC * 1000 })] }
+        nextReplyAt = now + 19_000
       }
     }
 
@@ -219,6 +259,7 @@ export function createDemo(start: number): Demo {
           state = { ...state, mode: 'running', pausedBy: undefined, pausedAt: undefined }
           nextConfirmAt = at + 4_000
           nextCountdownAt = at + 9_000
+          nextReplyAt = at + 6_000
           emit()
         },
         confirm(pendingId) {

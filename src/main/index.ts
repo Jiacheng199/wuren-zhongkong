@@ -5,8 +5,8 @@
 import { join } from 'node:path'
 import { app, globalShortcut, ipcMain } from 'electron'
 import { IPC, type WindowName } from '@shared/ipc'
-import type { SessionConfig } from '@shared/types'
-import { createCommentAssistant, wireCommentIpc, type CommentAssistant } from './comments'
+import type { EngineState, SessionConfig } from '@shared/types'
+import { createCommentAssistant, createCommentRecorder, createReplyProposer, wireCommentIpc, type CommentAssistant, type CommentRecorder } from './comments'
 import { createConfigStore } from './config'
 import { createEngine } from './engine'
 import { BAIYING_RULES_DRAFT, MOCK_RULES, connectPageToEngine, createPageBridge, exportPageInventory, installPageAdapter, type PageBridgeEx } from './executor'
@@ -83,6 +83,7 @@ function start(): void {
   /** 页面桥：窗口建好以后才有。自检读页面、评论助手听评论都靠它 */
   let bridge: PageBridgeEx | undefined
   let comments: CommentAssistant | undefined
+  let recorder: CommentRecorder | undefined
 
   const broadcast = (channel: string, payload: unknown): void => {
     if (!main) return
@@ -144,12 +145,27 @@ function start(): void {
       bridge = readOnly
     }
     // 评论助手：只读评论（归类、高频问题、建议回复），不往页面上做任何操作，所以真实页面的只读模式也接。
-    // 评论内容只在内存里，不写日志、不落盘。大模型没接（默认不发任何请求），建议回复只来自标准答案库
+    // 大模型没接（默认不发任何请求），建议回复只来自标准答案库。
+    // 每场评论记成 CSV，只存在本机用户数据目录的 comments 文件夹，保留 90 天。
     const pageBridge = bridge
+    const rec = createCommentRecorder({
+      dir: join(app.getPath('userData'), 'comments'),
+      onAlert: (message) => engine.raiseAlert({ code: 'other', feature: 'F4', message }),
+      onRecovered: () => undefined,
+      onChange: () => comments?.refresh()
+    })
+    recorder = rec
+    const syncLive = (s: EngineState): void => rec.setLive(s.liveStartedAt, s.liveStartSource)
+    syncLive(engine.getState())
+    engine.subscribe(syncLive)
+    // 匹配到标准答案时向引擎提“建议回复”；发不发、什么档位由引擎按配置和运营确认决定
+    const replier = createReplyProposer({ engine, getConfig: () => config.get().commentReply })
     comments = createCommentAssistant({
       onComment: (listener) => pageBridge.onComment(listener),
       getAnswers: () => config.get().comments?.answers,
-      getRules: () => config.get().comments?.rules
+      getRules: () => config.get().comments?.rules,
+      recorder: rec,
+      replier
     })
     wireCommentIpc({ assistant: comments, ipcMain, broadcast })
   }
@@ -190,7 +206,17 @@ function start(): void {
       app.exit(1)
     })
 
-  app.on('will-quit', () => {
+  // 退出前把还没落盘的评论写完（只拦一次）
+  let recorderFlushed = false
+  app.on('will-quit', (event) => {
+    if (recorder && !recorderFlushed) {
+      recorderFlushed = true
+      event.preventDefault()
+      void Promise.resolve(recorder.stop())
+        .catch(() => undefined)
+        .finally(() => app.quit())
+      return
+    }
     timeline.stop()
     comments?.stop()
     void Promise.resolve(voice?.stop()).catch(() => undefined)

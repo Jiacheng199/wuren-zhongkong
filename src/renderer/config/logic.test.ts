@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Product, TimelineRule } from '@shared/types'
 import { defaultConfig } from '../../main/config/sanitize'
-import { RULE_ACTIONS, applyTemplate, makeTemplate, moveProduct, nextCartIndex, parseOptionalNumber, parseTemplates, renumber, ruleProblem } from './logic'
+import { ANSWER_CATEGORIES, ANSWER_EXAMPLES, RULE_ACTIONS, applyTemplate, checkAnswer, newAnswer, showAutoReplyOption, makeTemplate, moveProduct, nextCartIndex, parseOptionalNumber, parseTemplates, renumber, ruleProblem } from './logic'
 
 const p = (id: string, cartIndex: number): Product => ({ id, cartIndex, title: id, aliases: [] })
 
@@ -69,7 +69,48 @@ it('数字输入框', () => {
   expect(parseOptionalNumber('abc')).toBeUndefined()
 })
 
-it('直播脚本的动作下拉里没有“续弹讲解卡”', () => {
+it('直播脚本的动作下拉里没有“续弹讲解卡”和“回复评论”', () => {
   expect(RULE_ACTIONS.map((a) => a.kind)).not.toContain('explainPop')
+  expect(RULE_ACTIONS.map((a) => a.kind)).not.toContain('replyComment')
   expect(RULE_ACTIONS).toHaveLength(6)
+})
+
+describe('标准答案', () => {
+  const products = [p('a', 1), p('b', 3)]
+  const ans = (x: Partial<ReturnType<typeof newAnswer>>) => ({ ...newAnswer(), keywords: ['尺码'], answer: '看详情页尺码表', ...x })
+  it('新加的一条：空回答、分类“其他”、编号各不相同', () => {
+    const a = newAnswer()
+    expect(a).toMatchObject({ answer: '', keywords: [], category: 'other' })
+    expect(newAnswer().id).not.toBe(a.id)
+  })
+  it('正常的一条没有提示', () => {
+    expect(checkAnswer(ans({ cartIndex: 3 }), products, 100)).toEqual({ errors: [], warnings: [] })
+  })
+  it('空的、超长的：保存时会被丢掉或截掉', () => {
+    expect(checkAnswer(ans({ answer: '   ' }), products, 100).errors).toEqual(['回答是空的，保存时会丢掉这一条'])
+    expect(checkAnswer(ans({ answer: '好'.repeat(101) }), products, 100).errors).toEqual(['回答 101 字，超过 100 字，保存时会截掉后面的部分'])
+    // 表情算一个字
+    expect(checkAnswer(ans({ answer: '😀'.repeat(100) }), products, 100).errors).toEqual([])
+  })
+  it('提醒：没填关键词、本场没有这个序号、像联系方式或站外链接（只提醒，不算错）', () => {
+    expect(checkAnswer(ans({ keywords: [] }), products, 100).warnings).toEqual(['没填“观众会怎么问”，很难匹配到这条回答'])
+    expect(checkAnswer(ans({ cartIndex: 9 }), products, 100).warnings).toEqual(['本场商品表里没有 9 号'])
+    for (const text of ['加我微信详聊', '打 13812345678', '去 www.example.com 看', '私聊发你', '淘宝搜店名', 'VX 同号']) {
+      const c = checkAnswer(ans({ answer: text }), products, 100)
+      expect(c.errors).toEqual([])
+      expect(c.warnings).toEqual(['回答里像是有联系方式或站外链接，平台可能判违规'])
+    }
+    expect(checkAnswer(ans({ answer: '下单后 48 小时内发货，3-5 天到' }), products, 100).warnings).toEqual([])
+  })
+  it('分类六种，示例 3–4 条且都标了“例如”', () => {
+    expect(ANSWER_CATEGORIES.map((c) => c.label)).toEqual(['尺码', '发货', '价格', '优惠', '售后', '其他'])
+    expect(ANSWER_EXAMPLES.length).toBeGreaterThanOrEqual(3)
+    expect(ANSWER_EXAMPLES.length).toBeLessThanOrEqual(4)
+    expect(ANSWER_EXAMPLES.every((e) => e.answer.startsWith('例如'))).toBe(true)
+  })
+  it('自动发送一项：只有配置里已经是 auto（开发版 allowAuto 打开）才出现', () => {
+    expect(showAutoReplyOption(undefined)).toBe(false)
+    expect(showAutoReplyOption({ enabled: true, level: 'confirm', minIntervalSec: 30, maxPerSession: 60 })).toBe(false)
+    expect(showAutoReplyOption({ enabled: true, level: 'auto', minIntervalSec: 30, maxPerSession: 60 })).toBe(true)
+  })
 })

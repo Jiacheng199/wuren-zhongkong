@@ -12,6 +12,7 @@ const state: CommentAssistantState = {
   updatedAt: NOW,
   recentCount: 30,
   suggesterConfigured: false,
+  record: null,
   hot: [
     {
       key: 'size',

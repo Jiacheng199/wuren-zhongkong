@@ -2,6 +2,7 @@
 import type { CommentCategory, CommentRules } from './types'
 
 export const DEFAULT_COMMENT_RULES: CommentRules = {
+  reply: { answerCooldownSec: 120 },
   categories: [
     {
       category: 'afterSale',
@@ -106,6 +107,7 @@ export function compileFlags(flags: CommentRules['flags']): FlagMatcher {
 export function mergeRules(partial?: Partial<CommentRules> | null): CommentRules {
   return {
     categories: partial?.categories ?? DEFAULT_COMMENT_RULES.categories,
-    flags: partial?.flags ?? DEFAULT_COMMENT_RULES.flags
+    flags: partial?.flags ?? DEFAULT_COMMENT_RULES.flags,
+    reply: partial?.reply ?? DEFAULT_COMMENT_RULES.reply
   }
 }

@@ -11,12 +11,46 @@ export function defaultConfig(): SessionConfig {
     timeline: [],
     levels: { F1: 'hint', F2: 'hint', F3: 'hint' },
     keepExplain: { ...DEFAULT_KEEP_EXPLAIN },
+    commentReply: { ...DEFAULT_COMMENT_REPLY },
     limits: { ...DEFAULT_LIMITS }
   }
 }
 
 /** 持续讲解：默认关闭，间隔 60 秒 */
 export const DEFAULT_KEEP_EXPLAIN: NonNullable<SessionConfig['keepExplain']> = { enabled: false, intervalSec: 60 }
+/** 回复评论：默认关闭、确认档、间隔 30 秒、单场 60 条（CLAUDE.md 第 9 条） */
+export const DEFAULT_COMMENT_REPLY: NonNullable<SessionConfig['commentReply']> = { enabled: false, level: 'confirm', minIntervalSec: 30, maxPerSession: 60 }
+export const COMMENT_REPLY_RANGES = { minIntervalSec: { min: 10, max: 600 }, maxPerSession: { min: 1, max: 500 } } as const
+/** 标准答案最多多少字（按字符数，表情算一个字） */
+export const ANSWER_MAX_CHARS = 100
+export const answerLength = (s: string): number => Array.from(s).length
+
+function sanitizeCommentReply(raw: unknown, allowAuto: boolean, problems: string[]): NonNullable<SessionConfig['commentReply']> {
+  const out = { ...DEFAULT_COMMENT_REPLY }
+  if (raw === undefined) return out // 旧配置文件没有这个字段
+  if (!isObj(raw)) {
+    problems.push('「回复评论」格式不对，已恢复成默认（关闭）')
+    return out
+  }
+  if (typeof raw.enabled === 'boolean') out.enabled = raw.enabled
+  else if (raw.enabled !== undefined) problems.push('「回复评论」开关格式不对，已改成关闭')
+  if (raw.level === 'auto') {
+    if (allowAuto) out.level = 'auto'
+    else problems.push('回复评论的自动发送上线版不开，已改成确认档')
+  } else if (raw.level !== undefined && raw.level !== 'confirm') problems.push('「回复评论」档位格式不对，已改成确认档')
+  for (const key of ['minIntervalSec', 'maxPerSession'] as const) {
+    const v = raw[key]
+    if (v === undefined) continue
+    const { min, max } = COMMENT_REPLY_RANGES[key]
+    const n = typeof v === 'number' && Number.isFinite(v) ? Math.round(v) : NaN
+    const fixed = Number.isNaN(n) ? DEFAULT_COMMENT_REPLY[key] : Math.min(max, Math.max(min, n))
+    const label = key === 'minIntervalSec' ? '回复评论间隔' : '回复评论单场上限'
+    if (fixed !== v) problems.push(`「${label}」${String(v)} 超出允许范围（${min}–${max} 的整数），已改成 ${fixed}`)
+    out[key] = fixed
+  }
+  return out
+}
+
 /** 持续讲解的间隔范围（秒）：不得低于 10 秒（CLAUDE.md 第 8 条） */
 export const KEEP_EXPLAIN_INTERVAL = { min: 10, max: 600 } as const
 
@@ -205,10 +239,14 @@ export function sanitizeConfig(raw: unknown, options: SanitizeOptions = {}): San
     const list = Array.isArray(raw.comments.answers) ? raw.comments.answers : []
     list.forEach((a, i) => {
       const id = isObj(a) ? optStr(a.id) : undefined
-      const answer = isObj(a) ? optStr(a.answer) : undefined
+      let answer = isObj(a) ? optStr(a.answer) : undefined
       if (!isObj(a) || !id || !answer) {
-        problems.push(`评论助手第 ${i + 1} 条标准答案缺少编号或答案，已丢掉`)
+        problems.push(`第 ${i + 1} 条标准答案没有回答文字，已丢掉`)
         return
+      }
+      if (answerLength(answer) > ANSWER_MAX_CHARS) {
+        answer = Array.from(answer).slice(0, ANSWER_MAX_CHARS).join('').trim()
+        problems.push(`第 ${i + 1} 条标准答案超过 ${ANSWER_MAX_CHARS} 字，已截掉后面的部分`)
       }
       const item: (typeof answers)[number] = { id, answer }
       if (typeof a.category === 'string' && COMMENT_CATEGORIES.has(a.category)) item.category = a.category as NonNullable<(typeof item)['category']>
@@ -223,6 +261,7 @@ export function sanitizeConfig(raw: unknown, options: SanitizeOptions = {}): San
   }
 
   config.keepExplain = sanitizeKeepExplain(raw.keepExplain, problems)
+  config.commentReply = sanitizeCommentReply(raw.commentReply, options.allowAuto ?? false, problems)
 
   if (isObj(raw.limits)) {
     for (const key of Object.keys(LIMIT_RULES) as LimitKey[]) {
