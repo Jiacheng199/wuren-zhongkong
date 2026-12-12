@@ -9,6 +9,8 @@ export interface ExecResult {
   /** 执行后有没有回读页面并确认结果 */
   verified: boolean
   detail?: string
+  /** 这次没有动页面，是为了让着运营（运营正在滚动或点页面）而跳过的；不算失败，不计入“连续失败” */
+  skipped?: boolean
 }
 
 /** 真正去页面上操作的一方。引擎保证：暂停时不调用、调用间隔 ≥ minClickIntervalMs。 */

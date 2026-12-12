@@ -146,7 +146,8 @@ export interface EngineState {
   liveStartSource?: 'page' | 'seen' | 'manual'
   /** 各功能当前档位；被自检关掉的功能为 'off' */
   levels: Record<'F1' | 'F2' | 'F3', AutomationLevel | 'off'>
-  currentExplain?: { cartIndex: number; productId?: string; title?: string }
+  /** unverifiedSince：讲解中的那一行滚出了屏幕，这是上一次读到的值，从这个时间起没法核对。有值时不要据此拦“正在讲解中，不重复点” */
+  currentExplain?: { cartIndex: number; productId?: string; title?: string; unverifiedSince?: number }
   /**
    * 持续讲解（2026-12-12 定）：某个商品讲解成功后（口令确认，或运营手动点了讲解），引擎每隔 intervalSec
    * 自动点一次这一行的“弹出讲解卡”，不再逐次确认。没有在持续讲解为 undefined。
