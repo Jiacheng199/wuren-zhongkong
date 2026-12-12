@@ -317,7 +317,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     else if (recent.some((r) => r.id === record.id)) recent = recent.map((r) => (r.id === record.id ? record : r))
     else {
       // 续弹每隔几十秒就有一条：“最近操作”里只留最新的一条成功续弹，免得把别的记录挤出去（日志里每条都有）
-      const rest = record.kind === 'explainPop' ? recent.filter((r) => !(r.kind === 'explainPop' && r.status === 'succeeded')) : recent
+      const rest = record.kind === 'explainPop' ? recent.filter((r) => !(r.kind === 'explainPop' && (r.status === 'succeeded' || r.status === 'blocked'))) : recent
       recent = [record, ...rest].slice(0, RECENT_MAX)
     }
 
@@ -382,7 +382,9 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
         return { block: message, alert: { code: 'priceOutOfRange', feature: 'F1', message: `改价被拦下：${message}` } }
       }
     }
-    if (r.kind === 'explain' && state.currentExplain !== undefined && state.currentExplain.cartIndex === r.cartIndex) {
+    // unverifiedSince 有值：那一行滚出屏幕了，这是沿用的旧值，不能据此拦；执行器会滚过去看，真在讲解就不点
+    const explaining = state.currentExplain
+    if (r.kind === 'explain' && explaining !== undefined && explaining.unverifiedSince === undefined && explaining.cartIndex === r.cartIndex) {
       return { block: `${r.cartIndex} 号正在讲解中，不重复点` }
     }
     if (r.kind === 'replyComment') {
@@ -625,6 +627,20 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     )
   }
 
+  /** 这次其实没有动页面：把 start() 里记下的去重时间、单场次数退回去，免得白白占掉一次 */
+  function undoStartMarks(record: ActionRecord): void {
+    const key = actionKey(record)
+    if (record.kind === 'replyComment') {
+      replyTextAt.delete(record.replyText ?? '')
+      replyCount = Math.max(0, replyCount - 1)
+    } else if (record.kind === 'explain') {
+      lastDone.delete(key)
+    } else if (isGrant(record.kind)) {
+      lastDone.delete(key)
+      grantCount.set(key, Math.max(0, (grantCount.get(key) ?? 0) - 1))
+    }
+  }
+
   /** 叫停正在执行的那一个（接管、取消、超时） */
   function stopRunning(): void {
     if (!running) return
@@ -662,6 +678,12 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
   function onResult(record: ActionRecord, res: ExecResult, mayRetry: boolean): void {
     if (record.kind === 'explainPop') {
       onPopResult(record, res)
+      return
+    }
+    if (res.skipped) {
+      // 执行器为了让着运营（运营正在滚动或点页面）没有动页面：记为失败，但不重试、不告警、不停掉这个动作
+      undoStartMarks(record)
+      transition(record, 'failed', res.detail ?? '运营正在操作页面，这次没有执行')
       return
     }
     if (record.kind === 'replyComment') {
@@ -851,6 +873,12 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     const k = state.keepExplain
     const mine = k !== undefined && k.cartIndex === record.cartIndex
     const at = now()
+    if (res.skipped) {
+      // 让着运营没有点：不算成功，也不计入连续失败，下一个间隔再试
+      transition(record, 'blocked', `运营正在操作页面，这次没有续弹${res.detail ? `（${res.detail}）` : ''}`)
+      if (mine) scheduleKeep(at + keepCfg.intervalMs)
+      return
+    }
     if (res.ok && res.verified) {
       transition(record, 'succeeded', res.detail)
       if (mine) {
@@ -1024,8 +1052,9 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
         const cur = state.currentExplain
         if (cur === undefined) {
           if (prev !== undefined) stopKeep('页面上已经不在讲解')
-        } else if (cur.cartIndex !== prev?.cartIndex) {
-          // 页面上讲解的商品变了（运营手动点了讲解，或换品）：改为持续这个商品；不允许持续时停掉原来的
+        } else if (cur.cartIndex !== prev?.cartIndex && cur.unverifiedSince === undefined) {
+          // 页面上讲解的商品变了（运营手动点了讲解，或换品）：改为持续这个商品；不允许持续时停掉原来的。
+          // 只比序号：unverifiedSince 出现或消失（那一行滚出、滚回屏幕）不算换品，也不算取消；没核对过的值不拿来启动
           if (!startKeep(cur)) stopKeep(`页面上换到了 ${cur.cartIndex} 号`)
         }
       })
