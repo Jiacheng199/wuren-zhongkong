@@ -1,0 +1,105 @@
+// @vitest-environment jsdom
+/** 面板和快捷播放条在真实 DOM 里渲染：没接口不报错、没保存的改动会通知外面、没启用的素材不占地方 */
+import { act, createElement as h, type ReactElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { WzkMediaApi } from '../../main/media/preloadApi'
+import { cue, settingsWith } from '../../main/media/testkit'
+import type { MediaCueSettings, MediaStatus } from '../../main/media/types'
+import { MediaCuePanel } from './MediaCuePanel'
+import { MediaQuickBar } from './MediaQuickBar'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+function fakeApi(settings: MediaCueSettings): WzkMediaApi {
+  const status: MediaStatus = { paused: true, voiceTrigger: true, tts: { available: true }, playerOpen: true }
+  return {
+    getSettings: vi.fn(async () => structuredClone(settings)),
+    saveSettings: vi.fn(async (s) => ({ ok: true, settings: s, errors: [], warnings: [] })),
+    onSettings: () => () => undefined,
+    chooseFile: vi.fn(async () => ({ ok: false })),
+    play: vi.fn(async () => ({ ok: true })),
+    stop: vi.fn(async () => undefined),
+    getStatus: vi.fn(async () => status),
+    onStatus: (l) => {
+      l(status)
+      return () => undefined
+    },
+    listOutputs: vi.fn(async () => []),
+    previewVoice: vi.fn(async () => ({ ok: false })),
+    previewFile: vi.fn(async () => ({ ok: false })),
+    openPlayer: vi.fn(async () => undefined),
+    openSettings: vi.fn(async () => undefined)
+  }
+}
+
+let host: HTMLDivElement
+let root: Root
+beforeEach(() => {
+  host = document.createElement('div')
+  document.body.appendChild(host)
+  root = createRoot(host)
+})
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+  delete (window as { wzkMedia?: unknown }).wzkMedia
+})
+const render = async (el: ReactElement) => {
+  await act(async () => {
+    root.render(el)
+  })
+  await act(async () => undefined)
+}
+
+describe('没有 window.wzkMedia', () => {
+  it('面板不报错，显示一句说明', async () => {
+    await render(h(MediaCuePanel, {}))
+    expect(host.textContent).toMatch(/接口没接上/)
+  })
+  it('快捷播放条什么都不显示', async () => {
+    await render(h(MediaQuickBar, {}))
+    expect(host.innerHTML).toBe('')
+  })
+})
+
+describe('面板：没保存的改动通知外面', () => {
+  it('改了名字回调 true，放弃修改回调 false，卸载时回调 false', async () => {
+    window.wzkMedia = fakeApi(settingsWith([cue({ id: 'a', name: '原名', triggers: ['加急'] })]))
+    const changes: boolean[] = []
+    await render(h(MediaCuePanel, { onDirtyChange: (d: boolean) => void changes.push(d) }))
+    expect(changes.at(-1)).toBe(false)
+    const name = host.querySelector<HTMLInputElement>('input.mc-name')!
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      setter.call(name, '新名字')
+      name.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(changes.at(-1)).toBe(true)
+    const discard = [...host.querySelectorAll('button')].find((b) => b.textContent === '放弃修改')!
+    await act(async () => discard.click())
+    expect(changes.at(-1)).toBe(false)
+    await act(async () => name.dispatchEvent(new Event('input', { bubbles: true })))
+    act(() => root.unmount())
+    root = createRoot(host)
+    expect(changes.at(-1)).toBe(false)
+  })
+})
+
+describe('快捷播放条', () => {
+  it('没有启用的素材时不占地方', async () => {
+    window.wzkMedia = fakeApi(settingsWith([cue({ id: 'a', enabled: false })]))
+    await render(h(MediaQuickBar, {}))
+    expect(host.innerHTML).toBe('')
+  })
+  it('有启用的素材：显示播放按钮，点了就播', async () => {
+    const api = fakeApi(settingsWith([cue({ id: 'a', name: '感谢下单' }), cue({ id: 'b', name: '没启用', enabled: false })]))
+    window.wzkMedia = api
+    await render(h(MediaQuickBar, {}))
+    const buttons = [...host.querySelectorAll('button')].map((b) => b.textContent)
+    expect(buttons).toContain('▶ 感谢下单')
+    expect(buttons.join()).not.toMatch(/没启用/)
+    await act(async () => [...host.querySelectorAll('button')].find((b) => b.textContent === '▶ 感谢下单')!.click())
+    expect(api.play).toHaveBeenCalledWith('a')
+  })
+})

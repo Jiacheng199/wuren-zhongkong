@@ -41,6 +41,11 @@ export interface MediaCues {
   openPlayer(): void
   openSettings(): void
   getStatus(): MediaStatus
+  /**
+   * 回声保护期（只读，可以随时调，很便宜）：正在播放素材，或者播完后“播完后 N 秒内不触发”（默认 2 秒）之内为 true。
+   * 给语音那边用：这段时间里麦克风收到的可能是素材自己的声音（比如视频里说了“讲解 3 号链接”），口令不要解析。
+   */
+  isEchoWindow(): boolean
   stop(): Promise<void>
 }
 
@@ -194,6 +199,7 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
     openPlayer: () => void player.open(true),
     openSettings: () => void settingsWindow.open(),
     getStatus: () => controller.getStatus(),
+    isEchoWindow: () => controller.isEchoWindow(),
     async stop() {
       unsubscribeEngine()
       unsubscribeStore()

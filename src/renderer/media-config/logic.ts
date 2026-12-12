@@ -1,4 +1,5 @@
 /** 素材配置面板里能单测的部分 */
+import type { WzkMediaApi } from '../../main/media/preloadApi'
 import { newCueId } from '../../main/media/settings'
 import { CUE_LIMITS, DEFAULT_TTS_VOICE, type CueKind, type CueSource, type MediaCue, type MediaCueSettings } from '../../main/media/types'
 
@@ -51,4 +52,14 @@ export const KIND_LABEL: Record<CueKind, string> = { tts: '文字合成', audio:
 
 export function originLabel(origin: { type: 'voice'; text: string; trigger: string } | { type: 'manual' }): string {
   return origin.type === 'voice' ? `语音触发：“${origin.text}”` : '手动播放'
+}
+
+/** 窗口里的素材接口；预加载脚本没暴露时为 undefined（面板、快捷播放条据此不报错） */
+export function mediaApi(): WzkMediaApi | undefined {
+  return typeof window === 'undefined' ? undefined : (window as { wzkMedia?: WzkMediaApi }).wzkMedia
+}
+
+/** 快捷播放条上显示哪些：启用的条目（没启用的只在配置面板里手动播放），再加上正在播的那条 */
+export function quickBarCues(cues: readonly MediaCue[], playingCueId?: string): MediaCue[] {
+  return cues.filter((c) => c.enabled || c.id === playingCueId)
 }

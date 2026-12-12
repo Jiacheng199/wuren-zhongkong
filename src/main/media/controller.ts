@@ -92,6 +92,11 @@ export interface MediaController {
   /** 引擎状态每次变化都调；从运行变成暂停时停止播放 */
   onEngineMode(mode: 'running' | 'paused'): void
   getStatus(): MediaStatus
+  /**
+   * 现在是不是回声保护期：正在播放（包括已发出指令、还没开始响），或者播完后 echoGuardMs 之内。
+   * 这段时间里麦克风收到的话可能是素材自己的声音，语音口令（讲解等）也应该不解析。
+   */
+  isEchoWindow(): boolean
   /** 设置改了（界面要刷新） */
   notify(): void
   dispose(): void
@@ -209,6 +214,8 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
     return { ok: true }
   }
 
+  const inEchoWindow = (now: number, settings: MediaCueSettings): boolean => current !== undefined || now - lastEndedAt < settings.echoGuardMs
+
   const findCue = (id: string): MediaCue | undefined => deps.getSettings().cues.find((c) => c.id === id)
 
   return {
@@ -218,7 +225,7 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
         const settings = deps.getSettings()
         if (!settings.voiceTrigger) return
         const now = timers.now()
-        const guarded = current !== undefined || now - lastEndedAt < settings.echoGuardMs
+        const guarded = inEchoWindow(now, settings)
         const hit = trigger.push(result, settings.cues, { guarded, stableInterims: settings.stableInterims })
         if (!hit) return
         const origin: PlayOrigin = { type: 'voice', text: result.text, trigger: hit.trigger }
@@ -291,6 +298,15 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
 
     getStatus,
     notify,
+
+    isEchoWindow() {
+      try {
+        return inEchoWindow(timers.now(), deps.getSettings())
+      } catch {
+        // 读不到设置时按“正在播放”判断，不抛错
+        return current !== undefined
+      }
+    },
 
     dispose() {
       if (current) {

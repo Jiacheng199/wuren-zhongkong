@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { cue, settingsWith } from '../../main/media/testkit'
-import { changeKind, formatTriggers, newCue, parseTriggers, playBlocker } from './logic'
+import { changeKind, formatTriggers, mediaApi, newCue, parseTriggers, playBlocker, quickBarCues } from './logic'
 
 describe('素材面板', () => {
   it('触发词用顿号、逗号、空格隔开，去重', () => {
@@ -27,5 +27,17 @@ describe('素材面板', () => {
     // 已合成的文字素材，草稿里没有 file/key 也算没改过
     const synthesized = settingsWith([cue({ id: 't', source: { type: 'tts', text: '好的呀', voice: 'longanwen_v3', file: 'tts-1.mp3', key: 'k' } })])
     expect(playBlocker(cue({ id: 't', source: { type: 'tts', text: '好的呀', voice: 'longanwen_v3' } }), synthesized)).toBeNull()
+  })
+})
+
+describe('快捷播放条', () => {
+  it('只显示启用的条目，加上正在播的那条', () => {
+    const cues = [cue({ id: 'a' }), cue({ id: 'b', enabled: false }), cue({ id: 'c', enabled: false })]
+    expect(quickBarCues(cues).map((c) => c.id)).toEqual(['a'])
+    expect(quickBarCues(cues, 'c').map((c) => c.id)).toEqual(['a', 'c'])
+    expect(quickBarCues([cue({ id: 'b', enabled: false })])).toEqual([])
+  })
+  it('node 里没有 window：mediaApi 为 undefined，不抛错', () => {
+    expect(mediaApi()).toBeUndefined()
   })
 })
