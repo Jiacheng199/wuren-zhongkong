@@ -30,8 +30,8 @@ export interface Engine {
   setUpcoming(items: UpcomingItem[]): void
   /** 运营在控制台跳过某一条；时间轴从 getState().upcoming 里读 skipped */
   skipUpcoming(id: string): void
-  /** 运营在控制台点“停止持续讲解”。（A 路实现后改成必需） */
-  stopKeepExplain?(): void
+  /** 运营在控制台点“停止持续讲解” */
+  stopKeepExplain(): void
 
   /** 一键接管：1 秒内停下全部自动操作，正在倒数、等确认、执行中的全部取消 */
   takeover(source: TakeoverSource): void
