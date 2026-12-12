@@ -17,11 +17,11 @@ import {
   remainingRatio,
   remainingSec,
   resumeClick,
-  sortPending,
   upcomingWithin
 } from './format'
 import { LiveClockNote } from './LiveClockNote'
 import { foldRecent, keepExplainView } from './keepExplain'
+import { isReply, recentLines, replyCardView, sortPending } from './reply'
 import { liveClockView } from './liveClock'
 import { SelfCheckPanel } from './selfcheck/SelfCheckPanel'
 import type { SelfCheckSource } from './selfcheck/source'
@@ -196,6 +196,7 @@ function PendingPanel({ pending, actions, now }: { pending: ActionRecord[]; acti
 }
 
 function PendingCard({ record, actions, now }: { record: ActionRecord; actions: ConsoleActions; now: number }) {
+  if (isReply(record)) return <ReplyCard record={record} actions={actions} now={now} />
   const sec = remainingSec(record.deadlineAt, now)
   const ratio = remainingRatio(record, now)
   const isCountdown = record.status === 'countdown'
@@ -224,6 +225,50 @@ function PendingCard({ record, actions, now }: { record: ActionRecord; actions: 
           <>
             <button className="btn btn-confirm" onClick={() => actions.confirm(record.id)}>
               确认
+            </button>
+            <button className="btn btn-cancel" onClick={() => actions.cancel(record.id)}>
+              取消
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** 回复评论的待确认：和讲解区分开（紫色），观众原话和要发的全文都完整显示，按钮写全“确认发送” */
+function ReplyCard({ record, actions, now }: { record: ActionRecord; actions: ConsoleActions; now: number }) {
+  const v = replyCardView(record, now)
+  const ratio = remainingRatio(record, now)
+  return (
+    <div className={`pcard pcard-reply${v.auto ? ' pcard-countdown' : ''}`}>
+      <div className="pcard-top">
+        <span className="pcard-kind">评论 · {KIND_LABEL[record.kind]}</span>
+        <span className="pcard-deadline">{record.deadlineAt === undefined ? '' : v.deadline}</span>
+      </div>
+      <div className="reply-q">
+        <span className="reply-who">{v.nickname}</span> 问：<span className="reply-qtext">{v.question}</span>
+      </div>
+      <div className="reply-label">
+        将发送到评论区
+        <span className={`reply-len${v.tooLong ? ' tone-danger' : ''}`}>
+          {v.length}
+          {v.tooLong && '，超过 100 字'}
+        </span>
+      </div>
+      <div className="reply-text">{v.replyText}</div>
+      <div className="bar">
+        <i style={{ width: `${ratio * 100}%` }} />
+      </div>
+      <div className="pcard-actions">
+        {v.auto ? (
+          <button className="btn btn-cancel btn-wide" onClick={() => actions.cancel(record.id)}>
+            取消
+          </button>
+        ) : (
+          <>
+            <button className="btn btn-confirm btn-send" onClick={() => actions.confirm(record.id)}>
+              {v.confirmLabel}
             </button>
             <button className="btn btn-cancel" onClick={() => actions.cancel(record.id)}>
               取消
@@ -314,15 +359,16 @@ function RecentPanel({ records, now }: { records: ActionRecord[]; now: number })
             }
             const r = row.record
             const st = actionStatusLabel(r.status)
+            const lines = recentLines(r)
             return (
-              <li key={`${r.id}-${r.statusAt}`} className="row row-recent">
+              <li key={`${r.id}-${r.statusAt}`} className={`row row-recent${isReply(r) ? ' row-reply' : ''}`}>
                 <span className="row-when" title={formatAgo(r.statusAt, now)}>
                   {formatClock(r.statusAt)}
                 </span>
                 <div className="row-main">
-                  <div className="row-text">{r.summary}</div>
+                  <div className="row-text">{lines.text}</div>
                   <div className="row-sub">
-                    {reasonLabel(r.reason)}
+                    {lines.sub}
                     {r.detail && <span className={`row-detail tone-${st.tone}`}> · {r.detail}</span>}
                   </div>
                 </div>
