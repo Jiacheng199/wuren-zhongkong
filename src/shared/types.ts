@@ -307,3 +307,33 @@ export const DEFAULT_VOICE: VoiceCommandTemplate = {
   explainVerbs: ['讲解', '弹一下', '切一下', '上', '置顶', '一起看', '带大家看一下', '来看'],
   stopWords: ['停一下']
 }
+
+/**
+ * 回复模型的接口设置（2026-12-12 用户定：自己填 API 地址和 API Key）。
+ * 密钥只写不读：保存后界面只知道“填没填”，拿不回原文；密钥用系统的加密存储保存在本机，不进配置文件、不进日志。
+ */
+export interface ModelApiStatus {
+  /** OpenAI 兼容接口的地址，可以填到 /v1，也可以填完整的 /chat/completions */
+  url: string
+  /** 模型名，照服务商的写法填 */
+  model: string
+  hasKey: boolean
+  /** 这台电脑能不能加密保存密钥；不能的话不保存密钥，并在界面上说明 */
+  canStoreKey: boolean
+  /** 现在生效的设置从哪来：界面里填的 / 环境变量（开发用）/ 没配 */
+  source: 'saved' | 'env' | 'none'
+}
+
+export interface ModelApiInput {
+  url: string
+  model: string
+  /** 不传 = 不改已保存的密钥；空字符串 = 清除 */
+  key?: string
+}
+
+export interface ModelApiTestResult {
+  ok: boolean
+  /** 给运营看的一句话：通了，或者哪里不对（地址不通 / 密钥不对 / 模型名不存在 / 超时） */
+  message: string
+  ms?: number
+}

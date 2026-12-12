@@ -84,3 +84,8 @@ textarea.invalid { border-color: #e5534b; background: #2a1717; }
 .modal { background: #1c1f24; border: 1px solid #3a404a; border-radius: 8px; padding: 18px 20px; width: 440px; }
 .modal h2 { font-size: 16px; margin: 0 0 8px; }
 .modal p { line-height: 1.6; color: #c9ced6; }
+.reply-source { margin-top: 10px; }
+.reply-source .label { color: #aab0ba; margin-right: 8px; }
+.reply-source .radios { display: inline-flex; }
+.reply-source .hint { margin-top: 6px; }
+textarea.knowledge { min-height: 220px; line-height: 1.6; }

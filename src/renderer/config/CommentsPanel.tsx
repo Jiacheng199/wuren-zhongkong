@@ -1,9 +1,9 @@
 /** 评论回复：标准答案库 + 回复评论的设置（CLAUDE.md 第 9 条） */
 import type { SessionConfig } from '@shared/types'
 import { splitAliases } from '../../main/config/products'
-import { ANSWER_MAX_CHARS, COMMENT_REPLY_RANGES, DEFAULT_COMMENT_REPLY } from '../../main/config/sanitize'
+import { ANSWER_MAX_CHARS, COMMENT_REPLY_RANGES, DEFAULT_COMMENT_REPLY, KNOWLEDGE_MAX_CHARS } from '../../main/config/sanitize'
 import { NumberInput, Section, TextInput } from './fields'
-import { ANSWER_CATEGORIES, ANSWER_EXAMPLES, checkAnswer, newAnswer, showAutoReplyOption, type StandardAnswer } from './logic'
+import { ANSWER_CATEGORIES, ANSWER_EXAMPLES, KNOWLEDGE_PLACEHOLDER, checkAnswer, newAnswer, showAutoReplyOption, type StandardAnswer } from './logic'
 
 type Reply = NonNullable<SessionConfig['commentReply']>
 
@@ -66,18 +66,25 @@ function AnswerRow(props: { a: StandardAnswer; config: SessionConfig; onChange: 
   )
 }
 
-export function CommentsPanel(props: { config: SessionConfig; onAnswers: (answers: StandardAnswer[]) => void; onReply: (r: Reply) => void }) {
+export function CommentsPanel(props: { config: SessionConfig; onAnswers: (answers: StandardAnswer[]) => void; onKnowledge: (text: string) => void; onReply: (r: Reply) => void }) {
   const { config } = props
   const answers = config.comments?.answers ?? []
   const reply = config.commentReply ?? DEFAULT_COMMENT_REPLY
   const r = COMMENT_REPLY_RANGES
   const setReply = (patch: Partial<Reply>): void => props.onReply({ ...reply, ...patch })
+  const useModel = reply.source === 'model'
+  const knowledge = config.comments?.knowledge?.text ?? ''
+  const knowledgeLen = Array.from(knowledge.trim()).length
 
   return (
     <>
       <Section
         title="标准答案库"
-        hint="观众在评论里问到这些问题时，评论助手会把对应的回答作为建议回复。回答里不要写联系方式、站外链接，平台可能判违规。"
+        hint={
+          useModel
+            ? '现在用模型起草：这里的回答也会作为资料给模型。回答里不要写联系方式、站外链接，平台可能判违规。'
+            : '观众在评论里问到这些问题时，评论助手会把对应的回答作为建议回复，发出去的是原文。回答里不要写联系方式、站外链接，平台可能判违规。'
+        }
         actions={<button onClick={() => props.onAnswers([...answers, newAnswer()])}>+ 添加回答</button>}
       >
         {answers.map((a) => (
@@ -113,7 +120,32 @@ export function CommentsPanel(props: { config: SessionConfig; onAnswers: (answer
         )}
       </Section>
 
-      <Section title="回复评论" hint="评论匹配到上面的回答时，控制台会弹出建议回复，你点确认后软件才发到评论区。发出去的是回答的原文。">
+      <Section
+        title="知识库"
+        hint={
+          <>
+            给模型看的资料：店铺政策、尺码、发货、售后、话术要求等，直接写或粘贴。模型只依据这里、标准答案库和本场商品表回答，这里没有的不会编。
+            {!useModel && <b className="warn"> 选了“模型按知识库起草”才会用到。</b>}
+          </>
+        }
+      >
+        <div className="muted small">
+          <span className={knowledgeLen > KNOWLEDGE_MAX_CHARS ? 'error' : ''}>
+            {knowledgeLen} / {KNOWLEDGE_MAX_CHARS} 字
+          </span>
+          {knowledgeLen > KNOWLEDGE_MAX_CHARS && <span className="error">，保存时会截掉后面的部分</span>}
+        </div>
+        <textarea className={knowledgeLen > KNOWLEDGE_MAX_CHARS ? 'invalid knowledge' : 'knowledge'} rows={12} value={knowledge} placeholder={KNOWLEDGE_PLACEHOLDER} onChange={(e) => props.onKnowledge(e.target.value)} />
+      </Section>
+
+      <Section
+        title="回复评论"
+        hint={
+          useModel
+            ? '观众评论交给模型起草回复，控制台会弹出建议回复，你点确认后软件才发到评论区。'
+            : '评论匹配到上面的回答时，控制台会弹出建议回复，你点确认后软件才发到评论区。发出去的是回答的原文。'
+        }
+      >
         <div className="keep-explain">
           <label className="nowrap">
             <input type="checkbox" checked={reply.enabled} onChange={(e) => setReply({ enabled: e.target.checked })} /> 回复评论
@@ -130,6 +162,24 @@ export function CommentsPanel(props: { config: SessionConfig; onAnswers: (answer
               </label>
             )}
           </div>
+        </div>
+        <div className="reply-source">
+          <span className="label">回复内容从哪来</span>
+          <div className="radios">
+            <label className={!useModel ? 'radio on' : 'radio'}>
+              <input type="radio" name="replySource" checked={!useModel} onChange={() => setReply({ source: 'answers' })} />
+              标准答案库（关键词命中发原文）
+            </label>
+            <label className={useModel ? 'radio on' : 'radio'}>
+              <input type="radio" name="replySource" checked={useModel} onChange={() => setReply({ source: 'model' })} />
+              模型按知识库起草
+            </label>
+          </div>
+          {useModel && (
+            <p className="hint">
+              每条观众评论的文字会发给云端模型，不带昵称；模型只依据上面的知识库、标准答案库和本场商品表回答；你点确认才发。
+            </p>
+          )}
         </div>
         <div className="keep-explain" style={{ marginTop: 10 }}>
           <label className="nowrap">
@@ -161,7 +211,10 @@ export function CommentsPanel(props: { config: SessionConfig; onAnswers: (answer
             </tr>
           </tbody>
         </table>
-        {reply.enabled && !answers.some((a) => a.enabled !== false && a.answer.trim()) && <p className="warn">还没有可用的回答，打开了也不会有建议回复。</p>}
+        {reply.enabled && !useModel && !answers.some((a) => a.enabled !== false && a.answer.trim()) && <p className="warn">还没有可用的回答，打开了也不会有建议回复。</p>}
+        {reply.enabled && useModel && !knowledge.trim() && !answers.some((a) => a.enabled !== false && a.answer.trim()) && (
+          <p className="warn">知识库和标准答案库都是空的，模型没有资料可依据，不会提出回复。</p>
+        )}
       </Section>
     </>
   )

@@ -193,3 +193,12 @@ export function unsavedOnClose(configDirty: boolean, mediaDirty: boolean): strin
   if (mediaDirty) return '语音播素材有没保存的修改（到“语音播素材”页点“保存素材”），现在关掉会丢掉。'
   return null
 }
+
+/** 知识库文本框的占位示例（灰色，不会保存） */
+export const KNOWLEDGE_PLACEHOLDER = [
+  '例如：',
+  '【发货】下单后 48 小时内发货，默认快递，偏远地区 3–7 天到。',
+  '【退换】支持 7 天无理由退换，吊牌没剪、不影响二次销售。',
+  '【尺码】身高 155–165、体重 90–110 斤拍 S 码；拿不准建议看详情页尺码表。',
+  '【话术要求】语气亲切，一句话说完，不承诺赠品和额外优惠，价格以页面为准。'
+].join('\n')

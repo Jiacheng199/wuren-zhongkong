@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ActionKind, ActionRecord, ActionStatus } from '@shared/types'
-import { charCount, recentLines, replyCardView, sortPending } from './reply'
+import { charCount, recentLines, replyCardView, replySource, sortPending } from './reply'
+import { reasonLabel } from './format'
 
 const T = 1_765_000_000_000
 
@@ -36,6 +37,7 @@ const other = (kind: ActionKind, deadlineAt: number | undefined, status: ActionS
 describe('回复评论的待确认卡片', () => {
   it('显示昵称、原话、要发的全文、字数和倒计时，按钮写“确认发送”', () => {
     expect(replyCardView(reply(), T + 1_500)).toEqual({
+      source: { kind: 'answer', label: '标准答案' },
       nickname: '小鹿乱撞',
       question: '什么时候发货啊',
       replyText: '亲，下单后 48 小时内发货，默认中通快递～',
@@ -104,11 +106,42 @@ describe('最近操作里的回复评论', () => {
   it('显示发出去的文字和回复的是哪条评论', () => {
     expect(recentLines(reply({ status: 'succeeded' }))).toEqual({
       text: '回复评论：亲，下单后 48 小时内发货，默认中通快递～',
-      sub: '回复 小鹿乱撞：“什么时候发货啊”'
+      sub: '标准答案 · 回复 小鹿乱撞：“什么时候发货啊”'
     })
+  })
+
+  it('模型起草的回复带上来源', () => {
+    const r = reply({ status: 'failed', replyText: '@小鹿乱撞 下单后 48 小时内发货哦', reason: { type: 'comment', text: '什么时候发货啊', nickname: '小鹿乱撞', byModel: true } })
+    expect(recentLines(r)).toEqual({ text: '回复评论：@小鹿乱撞 下单后 48 小时内发货哦', sub: '模型起草 · 回复 小鹿乱撞：“什么时候发货啊”' })
   })
 
   it('其他动作照旧：summary + 触发原因', () => {
     expect(recentLines(other('explain', undefined, 'succeeded'))).toEqual({ text: 'explain', sub: '口令“讲解 3 号链接”' })
+  })
+})
+
+describe('回复来源：模型起草 / 标准答案', () => {
+  const model = { type: 'comment' as const, text: '这个能机洗吗', nickname: '橘子汽水', byModel: true }
+
+  it('模型起草：标“模型起草”，提醒先看内容', () => {
+    expect(replySource(model)).toEqual({ kind: 'model', label: '模型起草', hint: '模型按知识库起草的，先看一眼内容再点确认' })
+  })
+
+  it('标准答案原文、没写 byModel、byModel 为 false：标“标准答案”，不提醒', () => {
+    expect(replySource({ ...model, byModel: false })).toEqual({ kind: 'answer', label: '标准答案' })
+    expect(replySource({ type: 'comment', text: 'x' })).toEqual({ kind: 'answer', label: '标准答案' })
+  })
+
+  it('卡片上模型起草的全文（含“@昵称 ”）完整显示、不截断', () => {
+    const text = '@橘子汽水 ' + '可'.repeat(94)
+    const v = replyCardView(reply({ replyText: text, reason: model }), T)
+    expect(v.source.kind).toBe('model')
+    expect(v.replyText).toBe(text)
+    expect(v.length).toBe('100 字')
+  })
+
+  it('reasonLabel 写上来源', () => {
+    expect(reasonLabel(model)).toBe('评论“这个能机洗吗”（模型起草）')
+    expect(reasonLabel({ type: 'comment', text: '有优惠吗' })).toBe('评论“有优惠吗”（标准答案）')
   })
 })

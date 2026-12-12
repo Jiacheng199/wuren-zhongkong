@@ -246,7 +246,10 @@ function ReplyCard({ record, actions, now }: { record: ActionRecord; actions: Co
   return (
     <div className={`pcard pcard-reply${v.auto ? ' pcard-countdown' : ''}`}>
       <div className="pcard-top">
-        <span className="pcard-kind">评论 · {KIND_LABEL[record.kind]}</span>
+        <span className="pcard-kind">
+          评论 · {KIND_LABEL[record.kind]}
+          <span className={`reply-src reply-src-${v.source.kind}`}>{v.source.label}</span>
+        </span>
         <span className="pcard-deadline">{record.deadlineAt === undefined ? '' : v.deadline}</span>
       </div>
       <div className="reply-q">
@@ -259,6 +262,7 @@ function ReplyCard({ record, actions, now }: { record: ActionRecord; actions: Co
           {v.tooLong && '，超过 100 字'}
         </span>
       </div>
+      {v.source.hint && <div className="reply-hint">{v.source.hint}</div>}
       <div className="reply-text">{v.replyText}</div>
       <div className="bar">
         <i style={{ width: `${ratio * 100}%` }} />

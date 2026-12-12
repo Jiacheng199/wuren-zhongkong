@@ -110,7 +110,7 @@ describe('sanitizeConfig：持续讲解', () => {
 describe('sanitizeConfig：回复评论和标准答案', () => {
   it('旧配置文件没有这个字段：默认关闭、确认档、30 秒、60 条，不报问题', () => {
     expect(sanitizeConfig({})).toEqual({ config: defaultConfig(), problems: [] })
-    expect(defaultConfig().commentReply).toEqual({ enabled: false, level: 'confirm', minIntervalSec: 30, maxPerSession: 60, mentionAuthor: false })
+    expect(defaultConfig().commentReply).toEqual({ enabled: false, level: 'confirm', minIntervalSec: 30, maxPerSession: 60, mentionAuthor: false, source: 'answers' })
   })
   it('正常值原样保留', () => {
     const v = { enabled: true, level: 'confirm', minIntervalSec: 45, maxPerSession: 100 }
@@ -149,6 +149,31 @@ describe('sanitizeConfig：回复评论和标准答案', () => {
       const r = sanitizeConfig({ commentReply: { enabled: true, mentionAuthor: bad } })
       expect(r.config.commentReply!.mentionAuthor).toBe(false)
       expect(r.problems).toEqual(['「回复时 @ 对方」格式不对，已改成不 @'])
+    }
+  })
+  it('回复内容从哪来：只认 answers 和 model，其他按 answers 并说明', () => {
+    expect(sanitizeConfig({ commentReply: { source: 'model' } })).toMatchObject({ config: { commentReply: { source: 'model' } }, problems: [] })
+    expect(sanitizeConfig({ commentReply: { source: 'answers' } })).toMatchObject({ config: { commentReply: { source: 'answers' } }, problems: [] })
+    expect(sanitizeConfig({ commentReply: { enabled: true } })).toMatchObject({ config: { commentReply: { source: 'answers' } }, problems: [] })
+    for (const bad of ['llm', 1, null]) {
+      const r = sanitizeConfig({ commentReply: { source: bad } })
+      expect(r.config.commentReply!.source).toBe('answers')
+      expect(r.problems).toEqual(['「回复内容从哪来」格式不对，已改成标准答案库'])
+    }
+  })
+  it('知识库：去首尾空白、空的不留、超过 20000 字截断并说明、格式不对丢掉', () => {
+    expect(sanitizeConfig({ comments: { answers: [], knowledge: { text: '  七天无理由退换\n下单 48 小时内发货  ' } } }).config.comments).toEqual({
+      answers: [],
+      knowledge: { text: '七天无理由退换\n下单 48 小时内发货' }
+    })
+    expect(sanitizeConfig({ comments: { answers: [], knowledge: { text: '   ' } } })).toEqual({ config: { ...defaultConfig(), comments: { answers: [] } }, problems: [] })
+    const long = sanitizeConfig({ comments: { knowledge: { text: '字'.repeat(20001) } } })
+    expect(long.config.comments!.knowledge!.text).toHaveLength(20000)
+    expect(long.problems).toEqual(['知识库超过 20000 字，已截掉后面的部分'])
+    for (const bad of ['资料', { text: 3 }, null]) {
+      const r = sanitizeConfig({ comments: { answers: [], knowledge: bad } })
+      expect(r.config.comments!.knowledge).toBeUndefined()
+      expect(r.problems).toEqual(['知识库格式不对，已丢掉'])
     }
   })
   it('标准答案：去首尾空白，空的丢掉，超过 100 字截断，关键词去重去空', () => {
