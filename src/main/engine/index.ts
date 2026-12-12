@@ -16,6 +16,10 @@
  *   照样守限速和人工优先（顺延，不丢）；连续 2 次没成功就停并告警；
  *   换品、页面上不再讲解、一键接管、下播、运营点停止、配置关掉、F2 降到提示或关闭，都会停。
  *   接管后恢复不会自己接着续弹；启动时一律为空（不落盘）。
+ *
+ * 回复评论 replyComment（CLAUDE.md 已定的第 9 条）：档位不看 levels，看 config.commentReply。
+ *   没打开就拦下；确认档等运营确认才发；自动档（默认不开）倒数 3 秒可取消。
+ *   文字 1–100 字、发送间隔、单场上限、同一段文字 60 秒内不重复；连续 2 次没发出去就停用，接管后再恢复才重新打开。
  */
 import type { ActionExecutor, Engine, ExecResult, LogStore } from '@shared/engine'
 import {
@@ -41,6 +45,17 @@ const MIN_CLICK_INTERVAL_FLOOR_MS = 1000
 /** 持续讲解的续弹间隔下限：10 秒 */
 export const KEEP_EXPLAIN_MIN_INTERVAL_MS = 10_000
 const KEEP_EXPLAIN_DEFAULT_INTERVAL_SEC = 60
+/** 回复评论：发送间隔下限 10 秒 */
+export const REPLY_MIN_INTERVAL_MS = 10_000
+const REPLY_DEFAULT_INTERVAL_SEC = 30
+const REPLY_DEFAULT_MAX_PER_SESSION = 60
+/** 回复评论：文字最多多少个字 */
+export const REPLY_MAX_CHARS = 100
+/** 回复评论：同一段文字多久内不重复发 */
+export const REPLY_SAME_TEXT_MS = 60_000
+/** 回复评论：连续几次没发出去就停用 */
+export const REPLY_MAX_FAILS = 2
+const REPLY_HALT_KEY = 'replyComment'
 /** 续弹连续几次没成功就停 */
 export const KEEP_EXPLAIN_MAX_FAILS = 2
 
@@ -95,7 +110,11 @@ interface Run {
 
 type StoreInput = Parameters<LogStore['append']>[0]
 /** skipUpcoming 还不在 @shared 的 LogEntry.kind 里，先在这里顶上 */
-type LogInput = Omit<StoreInput, 'kind'> & { kind: StoreInput['kind'] | 'skipUpcoming' }
+type LogInput = Omit<StoreInput, 'kind'> & {
+  kind: StoreInput['kind'] | 'skipUpcoming'
+  /** 回复评论发出去的文字。@shared 的 LogEntry 里还没有这个字段，先在这里顶上 */
+  replyText?: string
+}
 
 const TAKEOVER_LABEL: Record<TakeoverSource, string> = {
   hotkey: '快捷键',
@@ -128,6 +147,7 @@ const FEATURE_OF: Record<ActionKind, FeatureId> = {
 function actionKey(r: ActionRequest): string {
   if (r.kind === 'explain') return `explain:${r.cartIndex ?? r.productId ?? '?'}`
   if (r.kind === 'explainPop') return `explainPop:${r.cartIndex ?? '?'}`
+  if (r.kind === 'replyComment') return `replyComment:${r.replyText ?? ''}`
   if (isFlash(r.kind)) return `${r.kind}:${r.productId ?? r.cartIndex ?? '?'}`
   if (isGrant(r.kind)) return `${r.kind}:${r.targetName ?? '?'}`
   return `${r.kind}:${r.summary}`
@@ -222,6 +242,21 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
   const grantCount = new Map<string, number>()
   const lastManual = new Map<ActionKind, number>()
   const halted = new Map<string, string>()
+  // 回复评论
+  let replyCfg: { enabled: boolean; level: 'confirm' | 'auto'; minIntervalMs: number; maxPerSession: number } = {
+    enabled: false,
+    level: 'confirm',
+    minIntervalMs: REPLY_DEFAULT_INTERVAL_SEC * 1000,
+    maxPerSession: REPLY_DEFAULT_MAX_PER_SESSION
+  }
+  /** 上一次真正发送（调用执行器）的时间 */
+  let lastReplyAt = Number.NEGATIVE_INFINITY
+  /** 本场已经发了几条 */
+  let replyCount = 0
+  /** 连续没发出去的次数；成功一次清零 */
+  let replyFails = 0
+  /** 文字 → 上一次发它的时间。只留 60 秒内的，不会越积越多 */
+  const replyTextAt = new Map<string, number>()
   // 持续讲解
   let keepCfg = { enabled: false, intervalMs: KEEP_EXPLAIN_DEFAULT_INTERVAL_SEC * 1000 }
   let keepTimer: unknown
@@ -252,7 +287,9 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       reason: record.reason,
       summary: record.summary,
       status: record.status,
-      detail: record.detail,
+      // 回复评论：日志里要能看到发出去的是哪段文字（触发它的评论在 reason 里）
+      detail: record.kind === 'replyComment' && record.replyText ? [`回复内容：${record.replyText}`, record.detail].filter(Boolean).join('；') : record.detail,
+      ...(record.kind === 'replyComment' && record.replyText !== undefined && { replyText: record.replyText }),
       actionId: record.id,
       // 有就写：稳定性那一路靠这几项配对“改价了还没恢复”
       ...(record.productId !== undefined && { productId: record.productId }),
@@ -348,6 +385,26 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     if (r.kind === 'explain' && state.currentExplain !== undefined && state.currentExplain.cartIndex === r.cartIndex) {
       return { block: `${r.cartIndex} 号正在讲解中，不重复点` }
     }
+    if (r.kind === 'replyComment') {
+      const block = replyCheck(r)
+      if (block) return { block }
+    }
+    return undefined
+  }
+
+  /** 回复评论的护栏：提交时查一次，真正发送前再查一次（等确认的这几秒里可能已经发过别的） */
+  function replyCheck(r: ActionRequest): string | undefined {
+    if (!replyCfg.enabled) return '回复评论没有打开'
+    if (halted.has(REPLY_HALT_KEY)) return `回复评论连续 ${REPLY_MAX_FAILS} 次没发出去，已停用；接管处理后再恢复才会重新打开`
+    const text = r.replyText ?? ''
+    const chars = [...text].length
+    if (chars < 1) return '回复内容是空的'
+    if (chars > REPLY_MAX_CHARS) return `回复内容有 ${chars} 个字，超过 ${REPLY_MAX_CHARS} 个字的上限`
+    const at = now()
+    if (replyCount >= replyCfg.maxPerSession) return `本场已经回复 ${replyCount} 条，到单场上限（${replyCfg.maxPerSession} 条）了`
+    if (at - lastReplyAt < replyCfg.minIntervalMs) return `两次回复至少间隔 ${Math.round(replyCfg.minIntervalMs / 1000)} 秒`
+    for (const [key, sentAt] of replyTextAt) if (at - sentAt >= REPLY_SAME_TEXT_MS) replyTextAt.delete(key)
+    if (replyTextAt.has(text)) return `同一段文字 ${Math.round(REPLY_SAME_TEXT_MS / 1000)} 秒内不重复发`
     return undefined
   }
 
@@ -372,6 +429,16 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     const featureLevel = isLeveled(r.feature) ? state.levels[r.feature] : undefined
     if (featureLevel === 'off') return { block: `${r.feature} 功能已关闭` }
     if (r.kind === 'explainPop') return { block: '“弹出讲解卡”只由持续讲解发起，不接受口令和脚本' }
+    if (r.kind === 'replyComment') {
+      // 档位以配置为准，请求里自带的 level 不算；自动档没放开时一律人工确认
+      const hard = hardCheck(r)
+      if (hard) return hard
+      const key = actionKey(r)
+      for (const other of live.values()) if (actionKey(other) === key) return { block: '同一段文字已经在等确认或正在发送，不重复提' }
+      const manual = manualBlock(r.kind, at)
+      if (manual) return { block: manual }
+      return { level: replyCfg.level === 'auto' && allowAuto ? 'auto' : 'confirm' }
+    }
     // 提词屏提醒不碰页面，只记一条
     if (r.kind === 'prompterNotice') return { level: 'hint' }
 
@@ -427,6 +494,8 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     const at = now()
     const product = findProduct(request)
     const record: ActionRecord = { ...request, id: nextId('act'), createdAt: at, status: 'blocked', statusAt: at }
+    // 回复评论：发出去的、记下来的都是去掉首尾空白之后的文字
+    if (record.kind === 'replyComment' && typeof record.replyText === 'string') record.replyText = record.replyText.trim()
     if (product) {
       record.productId ??= product.id
       record.cartIndex ??= product.cartIndex
@@ -531,8 +600,14 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     const attempt = (attempts.get(id) ?? 0) + 1
     attempts.set(id, attempt)
     const key = actionKey(record)
-    // 续弹不参与去重和间隔，不记
-    if (record.kind !== 'explainPop') lastDone.set(key, now())
+    if (record.kind === 'replyComment') {
+      lastReplyAt = now()
+      replyTextAt.set(record.replyText ?? '', lastReplyAt)
+      if (attempt === 1) replyCount++
+    } else if (record.kind !== 'explainPop') {
+      // 续弹不参与去重和间隔，不记
+      lastDone.set(key, now())
+    }
     if (attempt === 1 && isGrant(record.kind)) grantCount.set(key, (grantCount.get(key) ?? 0) + 1)
 
     const run: Run = { id, controller: new AbortController() }
@@ -589,6 +664,10 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       onPopResult(record, res)
       return
     }
+    if (record.kind === 'replyComment') {
+      onReplyResult(record, res)
+      return
+    }
     if (res.ok && res.verified) {
       transition(record, 'succeeded', res.detail)
       // 讲解成功：从这个商品开始持续讲解（没开、或 F2 不是确认档时 startKeep 自己会不理）
@@ -611,6 +690,24 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     halted.set(haltKey(record), detail)
     transition(record, 'failed', detail)
     addAlert({ code, feature: record.feature, message: `${record.summary}：${detail}` })
+  }
+
+  // ───────── 回复评论 ─────────
+  /** 发送结果：不重试；没发出去就告警，连续 2 次就停用回复评论（接管后再恢复才重新打开） */
+  function onReplyResult(record: ActionRecord, res: ExecResult): void {
+    if (res.ok && res.verified) {
+      replyFails = 0
+      transition(record, 'succeeded', res.detail)
+      return
+    }
+    const code = res.ok ? 'verifyMismatch' : 'pageActionFailed'
+    const why = res.detail ?? (res.ok ? '发送后回读评论列表，没看到这条回复' : '页面操作失败')
+    replyFails++
+    const stop = replyFails >= REPLY_MAX_FAILS
+    const detail = stop ? `${why}；连续 ${replyFails} 次没发出去，回复评论已停用，接管处理后再恢复才会重新打开` : why
+    if (stop) halted.set(REPLY_HALT_KEY, detail)
+    transition(record, 'failed', detail)
+    addAlert({ code, feature: 'F4', message: `${record.summary}：${detail}` })
   }
 
   // ───────── 持续讲解 ─────────
@@ -879,6 +976,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       batch(() => {
         const lifted = halted.size
         halted.clear()
+        replyFails = 0
         touch({
           mode: 'running',
           pausedBy: undefined,
@@ -912,7 +1010,11 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
 
     reportPage(patch) {
       // 换了一场直播：单场发放次数重新计
-      if ('liveStartedAt' in patch && patch.liveStartedAt !== state.liveStartedAt) grantCount.clear()
+      // 新的一场（开播时间从没有变成有）：单场次数重新计。手动校正开播时间不算新的一场
+      if (state.liveStartedAt === undefined && patch.liveStartedAt !== undefined) {
+        grantCount.clear()
+        replyCount = 0
+      }
       const before = state
       batch(() => {
         touch(patch)
@@ -951,6 +1053,15 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       const intervalSec = typeof interval === 'number' && Number.isFinite(interval) ? interval : KEEP_EXPLAIN_DEFAULT_INTERVAL_SEC
       const oldIntervalMs = keepCfg.intervalMs
       keepCfg = { enabled: next.keepExplain?.enabled === true, intervalMs: Math.max(KEEP_EXPLAIN_MIN_INTERVAL_MS, Math.round(intervalSec * 1000)) }
+      const num = (value: unknown, fallback: number): number => (typeof value === 'number' && Number.isFinite(value) ? value : fallback)
+      const reply = next.commentReply
+      replyCfg = {
+        enabled: reply?.enabled === true,
+        // 自动发送没放开时，配置里写了 auto 也按人工确认
+        level: reply?.level === 'auto' && allowAuto ? 'auto' : 'confirm',
+        minIntervalMs: Math.max(REPLY_MIN_INTERVAL_MS, Math.round(num(reply?.minIntervalSec, REPLY_DEFAULT_INTERVAL_SEC) * 1000)),
+        maxPerSession: Math.max(0, Math.floor(num(reply?.maxPerSession, REPLY_DEFAULT_MAX_PER_SESSION)))
+      }
       batch(() => {
         touch({ levels: { F1: clamp(next.levels.F1), F2: clamp(next.levels.F2), F3: clamp(next.levels.F3) } })
         const k = state.keepExplain
