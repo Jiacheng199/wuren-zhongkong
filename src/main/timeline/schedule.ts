@@ -13,7 +13,8 @@ export const FEATURE_OF: Record<ActionKind, FeatureId> = {
   flashEnd: 'F1',
   grantLuckyBag: 'F3',
   grantCoupon: 'F3',
-  prompterNotice: 'F4'
+  prompterNotice: 'F4',
+  replyComment: 'F4'
 }
 
 /** 按时间触发的规则的一次到点：k 是“第几次”（从 0 数），due 是毫秒时间戳 */
@@ -138,6 +139,8 @@ export function buildRequest(rule: TimelineRule, phase: Phase, config: SessionCo
       if (!name) return fail(`没填要发的${what}名称`)
       return { ok: true, request: { ...base, targetName: name, summary: `发放${what}「${name}」（${when}）` } }
     }
+    case 'replyComment':
+      return fail('回复评论只由评论助手提出，不能写进直播脚本')
     case 'explainPop':
       return fail('续弹讲解卡只由持续讲解发起，不能写进直播脚本')
     case 'prompterNotice': {

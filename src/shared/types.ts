@@ -40,6 +40,7 @@ export type ActionKind =
   | 'grantLuckyBag' // F3 发放已建好的福袋
   | 'grantCoupon' // F3 发放已建好的优惠券
   | 'prompterNotice' // 只在提词屏提醒主播，不碰页面
+  | 'replyComment' // F4 运营确认后，在中控台的回复框里发一条评论（档位见 SessionConfig.commentReply.level）
 
 /** 触发原因：每次操作都要能追溯到“哪句话、哪条脚本” */
 export type TriggerReason =
@@ -48,6 +49,8 @@ export type TriggerReason =
   | { type: 'manual'; by: 'operator' }
   /** 持续讲解的第 round 次续弹 */
   | { type: 'keepExplain'; cartIndex: number; round: number }
+  /** 评论助手：观众问了什么，匹配到了哪条标准答案 */
+  | { type: 'comment'; text: string; nickname?: string; answerId?: string }
 
 export interface ActionRequest {
   kind: ActionKind
@@ -63,6 +66,8 @@ export interface ActionRequest {
   toPrice?: number
   fromPrice?: number
   toStock?: number
+  /** replyComment 用：要发出去的文字（1–100 字，纯文本，不含链接和联系方式） */
+  replyText?: string
   /** 给人看的一句话，例如“3 号小白鞋 即将改价 199 → 99” */
   summary: string
 }
@@ -233,6 +238,15 @@ export interface SessionConfig {
   levels: EngineState['levels']
   /** 持续讲解。不填等于 { enabled: false, intervalSec: 60 }；intervalSec 不得低于 10 */
   keepExplain?: { enabled: boolean; intervalSec: number }
+  /**
+   * 回复评论（2026-12-12 定）。不填等于 { enabled: false, level: 'confirm', minIntervalSec: 30, maxPerSession: 60 }。
+   * 评论助手匹配到标准答案时提出 replyComment 请求。
+   * - level 'confirm'：运营点确认才发（上线版只有这一档）。
+   * - level 'auto'：倒数 3 秒后自动发，可取消。为以后全自动化保留；和其他功能的自动档一样，
+   *   只有 allowAuto 打开时才认，否则读配置时降成 'confirm'。
+   * 间隔不得低于 10 秒。
+   */
+  commentReply?: { enabled: boolean; level: 'confirm' | 'auto'; minIntervalSec: number; maxPerSession: number }
   /** 评论助手（F4）：标准答案库和归类规则。结构见 src/main/comments/types.ts 的 StandardAnswer / CommentRules */
   comments?: {
     answers: Array<{ id: string; answer: string; category?: 'size' | 'shipping' | 'price' | 'discount' | 'afterSale' | 'other'; keywords?: string[]; cartIndex?: number; enabled?: boolean }>
