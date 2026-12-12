@@ -1,7 +1,7 @@
 /**
  * 配置界面的纯逻辑：排品、规则默认值、脚本模板。不碰 DOM，方便测试。
  */
-import type { ActionKind, Product, SessionConfig, TimelineRule } from '@shared/types'
+import type { ActionKind, ModelApiInput, ModelApiStatus, Product, SessionConfig, TimelineRule } from '@shared/types'
 import { buildRequest } from '../../main/timeline/schedule'
 
 export const byCart = (a: Product, b: Product): number => a.cartIndex - b.cartIndex
@@ -202,3 +202,32 @@ export const KNOWLEDGE_PLACEHOLDER = [
   '【尺码】身高 155–165、体重 90–110 斤拍 S 码；拿不准建议看详情页尺码表。',
   '【话术要求】语气亲切，一句话说完，不承诺赠品和额外优惠，价格以页面为准。'
 ].join('\n')
+
+// ---------- 模型接口 ----------
+
+/** 有没有 window.wzk.getModelApi（演示、单元测试里没有，这时不显示模型接口那一块的读写，只显示说明） */
+export function hasModelApi(w: unknown = globalThis): boolean {
+  const api = (w as { wzk?: { getModelApi?: unknown; setModelApi?: unknown } } | undefined)?.wzk
+  return !!api && typeof api.getModelApi === 'function' && typeof api.setModelApi === 'function'
+}
+
+/** 主进程抛出的错误经过 IPC 会带上一串前缀，只留给运营看的那句话 */
+export function ipcErrorText(e: unknown): string {
+  const raw = e instanceof Error ? e.message : String(e)
+  return raw.replace(/^Error invoking remote method '[^']*':\s*/, '').replace(/^Error:\s*/, '')
+}
+
+/** 模型接口配好了没有：有地址、模型名和密钥 */
+export function modelApiReady(status: ModelApiStatus | null | undefined): boolean {
+  return !!status && status.source !== 'none' && !!status.url && !!status.model && status.hasKey
+}
+
+export type KeyMode = 'keep' | 'set' | 'clear'
+
+/** 界面上的表单 → 保存请求。keep：不传 key（不改）；clear：空字符串（清除）；set：新填的密钥 */
+export function buildModelApiInput(url: string, model: string, keyMode: KeyMode, keyText: string): ModelApiInput {
+  const input: ModelApiInput = { url: url.trim(), model: model.trim() }
+  if (keyMode === 'clear') input.key = ''
+  else if (keyMode === 'set' && keyText.trim()) input.key = keyText.trim()
+  return input
+}

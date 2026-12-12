@@ -3,7 +3,8 @@ import type { SessionConfig } from '@shared/types'
 import { splitAliases } from '../../main/config/products'
 import { ANSWER_MAX_CHARS, COMMENT_REPLY_RANGES, DEFAULT_COMMENT_REPLY, KNOWLEDGE_MAX_CHARS } from '../../main/config/sanitize'
 import { NumberInput, Section, TextInput } from './fields'
-import { ANSWER_CATEGORIES, ANSWER_EXAMPLES, KNOWLEDGE_PLACEHOLDER, checkAnswer, newAnswer, showAutoReplyOption, type StandardAnswer } from './logic'
+import { ModelApiPanel, useModelApiStatus } from './ModelApiPanel'
+import { ANSWER_CATEGORIES, ANSWER_EXAMPLES, KNOWLEDGE_PLACEHOLDER, checkAnswer, modelApiReady, newAnswer, showAutoReplyOption, type StandardAnswer } from './logic'
 
 type Reply = NonNullable<SessionConfig['commentReply']>
 
@@ -73,6 +74,8 @@ export function CommentsPanel(props: { config: SessionConfig; onAnswers: (answer
   const r = COMMENT_REPLY_RANGES
   const setReply = (patch: Partial<Reply>): void => props.onReply({ ...reply, ...patch })
   const useModel = reply.source === 'model'
+  const [modelStatus, setModelStatus] = useModelApiStatus()
+  const modelMissing = modelStatus !== 'unavailable' && modelStatus !== null && !modelApiReady(modelStatus)
   const knowledge = config.comments?.knowledge?.text ?? ''
   const knowledgeLen = Array.from(knowledge.trim()).length
 
@@ -174,6 +177,7 @@ export function CommentsPanel(props: { config: SessionConfig; onAnswers: (answer
               <input type="radio" name="replySource" checked={useModel} onChange={() => setReply({ source: 'model' })} />
               模型按知识库起草
             </label>
+            {useModel && modelMissing && <span className="warn">还没填模型接口，不会提出回复</span>}
           </div>
           {useModel && (
             <p className="hint">
@@ -216,6 +220,7 @@ export function CommentsPanel(props: { config: SessionConfig; onAnswers: (answer
           <p className="warn">知识库和标准答案库都是空的，模型没有资料可依据，不会提出回复。</p>
         )}
       </Section>
+      {useModel && <ModelApiPanel status={modelStatus} onStatus={setModelStatus} />}
     </>
   )
 }
