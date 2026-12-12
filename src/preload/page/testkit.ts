@@ -31,6 +31,8 @@ export interface MockApi {
     online: number
     explaining: number
     clicks: number
+    /** 每点一次“弹出讲解卡”记下是几号 */
+    pops: number[]
     saves: number
     editing: number
     overlay: boolean

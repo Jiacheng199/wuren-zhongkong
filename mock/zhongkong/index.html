@@ -27,6 +27,7 @@
         ?fault=savenoop      改价窗口里点“保存”没反应（窗口不关，价格不变）
         ?fault=savestale     点“保存”后窗口关了，但列表里的价格和库存没变
         ?fault=inputlocked   改价窗口里的输入框填不进去
+        ?fault=popcancels    点“弹出讲解卡”之后讲解被关掉（持续讲解的回读应该对不上）
         ?fault=noop,covered  多个开关用逗号隔开
         ?static=1            不自动刷评论、不跳在线人数（单元测试用）
       页面底部也有一排开关链接，点一下就切换。
@@ -218,6 +219,8 @@
           ],
           /** 页面收到的点击次数（包括没反应的），测试用 */
           clicks: 0,
+          /** 每点一次“弹出讲解卡”记下是几号 */
+          pops: [],
           overlay: faults.has('covered'),
           /** 正在改价的商品序号，0 表示改价窗口没开 */
           editing: 0,
@@ -257,6 +260,13 @@
           else fn()
         }
         const toggleExplain = (index) => act(() => { state.explaining = state.explaining === index ? 0 : index; renderCart() })
+        /** “弹出讲解卡”：只有正在讲解的那一行有这个按钮。点了只记一笔（state.pops），页面别的地方不变；
+            fault=popcancels 时模拟“点完讲解被关掉了”（回读应该对不上） */
+        const LABEL_POP = '弹出讲解卡'
+        const popCard = (index) => act(() => {
+          state.pops.push(index)
+          if (faults.has('popcancels')) { state.explaining = 0; renderCart() }
+        })
         const grant = (item, rerender) => act(() => { if (item.status === 'ready') { item.status = 'granted'; rerender() } })
         /** 改价窗口：打开、保存、取消。输入框是普通输入框，值由键盘输入决定 */
         const openEdit = (index) => act(() => { if (!state.editing) { state.editing = index; renderEdit() } })
@@ -513,7 +523,7 @@
             const on = state.explaining === p.index
             const data = (child, depth) => { slot(child, depth); ops.lastElementChild.setAttribute('data-type', 'op') }
             data(makeButton(on ? LABEL_CANCEL : LABEL_EXPLAIN, false, () => toggleExplain(p.index)), 2)
-            if (on) data(count('弹出讲解卡'), 2)
+            if (on) data(makeButton(LABEL_POP, false, () => popCard(p.index)), 2)
             data(count('下架'), 3); data(count('更多数据'), 2)
           } else { slot(count('下架'), 3); slot(count('编辑尺码表'), 3); slot(count('设置商品卡'), 2) }
           ops.appendChild(h('<div role="separator"></div>'))
@@ -539,9 +549,11 @@
               row = h(`<div class="rw_k2j"><span class="ix_p0">${p.index}</span><div class="im_e4"></div><div class="nf_s9"><div class="tt_b6">${esc(p.title)}</div><div class="mt_v3"><span>¥${money(p.price)}</span><span>库存 ${p.stock}</span><span>ID：${p.id}</span></div></div>${on ? '<span class="tg_on">讲解中</span>' : ''}</div>`)
               row.appendChild(makeButton(LABEL_EDIT, false, () => openEdit(p.index)))
               row.appendChild(makeButton(on ? LABEL_CANCEL : LABEL_EXPLAIN, false, () => toggleExplain(p.index)))
+              if (on) row.appendChild(makeButton(LABEL_POP, false, () => popCard(p.index)))
             } else {
               row = h(`<li class="item-Tz4"><div class="l-m"><input value="${p.index}" readonly aria-label="序号" /></div><div class="c-m"><p title="${esc(p.title)}">${esc(p.title)}</p><p><span>￥</span><span>${money(p.price)}</span><span>库存</span><span>${p.stock}</span><span>ID：${p.id}</span></p>${on ? '<em>讲解中</em>' : ''}</div><div class="r-m"></div></li>`)
               row.lastElementChild.appendChild(makeButton(on ? LABEL_CANCEL : LABEL_EXPLAIN, false, () => toggleExplain(p.index)))
+              if (on) row.lastElementChild.appendChild(makeButton(LABEL_POP, false, () => popCard(p.index)))
               row.lastElementChild.appendChild(makeButton(LABEL_EDIT, false, () => openEdit(p.index)))
             }
             els.cart.appendChild(row)

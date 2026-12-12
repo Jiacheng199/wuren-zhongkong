@@ -6,6 +6,10 @@
  * - signal 中止（一键接管）后不再发任何点击。
  * - 失败不重试：福袋和券重复发放要花钱；“讲解”是开关式按钮，页面只是反应慢的时候再点一次会把讲解又关掉。
  *   （讲解可以用 explainRetries 打开重试，默认 0。）
+ * - 续弹（explainPop，持续讲解用）：只点正在讲解的那一行的“弹出讲解卡”。那一行不在讲解中就不点、返回失败；
+ *   点前核对按钮上的字正好是“弹出讲解卡”、坐标处最上面一层就是它；点完读两次，那一行两次都还在讲解中才算成功。
+ *   要滚动列表才看得到那一行时：运营刚动过页面（滚轮、按下鼠标）就先等一等，等不到就这次不弹；
+ *   滚过去点完再滚回原来的位置（这个动作每隔一段时间自动来一次，不能每次都把运营正在看的位置挪走）。
  * - 改价（flashStart / flashEnd）见 ./flash：打开改价窗口、用真实键盘填价格和库存、保存、回读。
  *   真实页面的改价入口还没有规则；没有规则时会返回“找不到改价按钮”，不会点任何东西。
  */
@@ -36,7 +40,16 @@ export interface ExecutorOptions {
    */
   explainRetries?: number
   /** 按钮上应该写着什么字才允许点 */
-  expectedText?: { explain?: string[]; grant?: string[]; editPrice?: string[]; save?: string[]; cancel?: string[] }
+  expectedText?: { explain?: string[]; explainPop?: string[]; grant?: string[]; editPrice?: string[]; save?: string[]; cancel?: string[] }
+  /** 续弹（explainPop）要滚动列表时的规矩 */
+  pop?: {
+    /** 运营动过页面之后多久之内不滚动列表，毫秒，默认 5000 */
+    quietMs?: number
+    /** 为了等运营停手最多等多久，毫秒，默认 3000。等不到这次就不弹 */
+    quietMaxWaitMs?: number
+    /** 滚动找行最多花多久，毫秒，默认 6000（引擎等执行结果只等 15 秒，要留出点击、回读、滚回去的时间） */
+    seekMaxTotalMs?: number
+  }
   /**
    * 改价前核对标题用：返回配置里这个商品的标题（集成时从本场配置的商品表里按 productId / cartIndex 查）。
    * 不传就只核对序号和商品编号。
@@ -55,7 +68,9 @@ export interface ExecStep {
   detail: string
 }
 
-const DEFAULTS = { verifyTimeoutMs: 3000, verifyPollMs: 250, minClickIntervalMs: 1000, explainRetries: 0 }
+const DEFAULTS = { verifyTimeoutMs: 3000, verifyPollMs: 250, minClickIntervalMs: 1000, explainRetries: 0, popQuietMs: 5000, popQuietMaxWaitMs: 3000, popSeekMaxTotalMs: 6000 }
+/** “弹出讲解卡”在规则 cart.buttons 里的名字（和 src/preload/page/rules.ts 的 CART_EXPLAIN_POP 一致） */
+const POP_BUTTON = 'explainPop'
 const squash = (s: string | undefined): string => (s ?? '').replace(/\s+/g, '')
 
 const fail = (detail: string): ExecResult => ({ ok: false, verified: false, detail })
@@ -88,6 +103,15 @@ interface Plan {
   successDetail: string
   /** 目标在购物车的第几号（有的话，没画出来时先滚动列表去找） */
   cartIndex?: number
+  /** 点完要连续读到两次目标状态才算成功（续弹：防止“刚点完还没变、过一会儿讲解被关掉”） */
+  confirmTwice?: boolean
+  /** 点完没读到目标状态时的说明（不写就用通用的那句） */
+  mismatchDetail?: string
+  /**
+   * 自动、定期发生的动作（续弹）：要滚动列表时先看运营是不是刚动过页面，滚过去做完要滚回原位置；
+   * 滚动找行的时间上限也更短。
+   */
+  courteous?: boolean
 }
 
 export function createExecutor(options: ExecutorOptions): ActionExecutor {
@@ -99,6 +123,10 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
   const explainRetries = Math.max(0, options.explainRetries ?? DEFAULTS.explainRetries)
   const explainText = (options.expectedText?.explain ?? ['讲解']).map(squash)
   const grantText = (options.expectedText?.grant ?? ['发放']).map(squash)
+  const popText = (options.expectedText?.explainPop ?? ['弹出讲解卡']).map(squash)
+  const popQuietMs = Math.max(0, options.pop?.quietMs ?? DEFAULTS.popQuietMs)
+  const popQuietMaxWaitMs = Math.max(0, options.pop?.quietMaxWaitMs ?? DEFAULTS.popQuietMaxWaitMs)
+  const popSeekMaxTotalMs = options.pop?.seekMaxTotalMs ?? DEFAULTS.popSeekMaxTotalMs
 
   let lastClickAt = -Infinity
   /** 一次只做一个动作 */
@@ -128,6 +156,35 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
           },
           achieved: (snap) => find(snap).length === 1 && find(snap)[0]!.explaining,
           successDetail: `已点击 ${cartIndex} 号“讲解”，页面显示讲解中`
+        }
+      }
+      case 'explainPop': {
+        const cartIndex = record.cartIndex
+        if (cartIndex === undefined) return fail('续弹动作没有带商品序号')
+        const find = (snap: PageSnapshot): CartItem[] => snap.cart.filter((c) => c.cartIndex === cartIndex)
+        const stillOn = (snap: PageSnapshot): boolean => find(snap).length === 1 && find(snap)[0]!.explaining
+        return {
+          target: { type: 'cartButton', cartIndex, button: POP_BUTTON } as unknown as LocateTarget,
+          cartIndex,
+          label: `${cartIndex} 号商品的“弹出讲解卡”按钮`,
+          expectedText: popText,
+          // 永远不重试：点了没反应时再点一次没有意义，下一次到点引擎会再发
+          retries: 0,
+          precheck(snap) {
+            const items = find(snap)
+            if (items.length === 0) return fail(`购物车里没有 ${cartIndex} 号商品`)
+            if (items.length > 1) return fail(`购物车里有 ${items.length} 个 ${cartIndex} 号商品，不知道该点哪个`)
+            const item = items[0]!
+            if (record.productId && item.productId && record.productId !== item.productId) return fail(`${cartIndex} 号现在是另一个商品（页面上的商品编号和配置的对不上），没有点`)
+            // 不在讲解中的行没有“弹出讲解卡”；这时绝不能去点别的按钮
+            if (!item.explaining) return fail(`${cartIndex} 号现在不在讲解中，没有点“弹出讲解卡”`)
+            return undefined
+          },
+          achieved: stillOn,
+          confirmTwice: true,
+          mismatchDetail: `点了 ${cartIndex} 号的“弹出讲解卡”，但回读时 ${cartIndex} 号不在讲解中了`,
+          successDetail: `已点击 ${cartIndex} 号“弹出讲解卡”，页面仍显示讲解中`,
+          courteous: true
         }
       }
       case 'grantLuckyBag':
@@ -183,20 +240,80 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
       )
     }
     if (signal.aborted) return aborted(false)
-    const p = plan(record)
-    if ('ok' in p) return p
+    const planned = plan(record)
+    if ('ok' in planned) return planned
+    const p: Plan = planned
 
     let clicks = 0
     /** 这个动作已经滚动找过一次了（只找一次）；已经把目标行挪到中间过一次了（只挪一次） */
     let sought = false
     let nudged = false
+    /** 续弹：滚动之前列表的位置（做完要滚回去）、什么时候开始滚的 */
+    let scrolledFrom: number | undefined
+    let scrollStartedAt = 0
     const seekRow = (cartIndex: number): ReturnType<typeof seekCartRow> =>
       seekCartRow({ cartView: () => bridge.cartView!(), scrollAt: (point, delta, s) => bridge.scrollAt!(point, delta, s), ...(bridge.scrollCartBy ? { scrollCartBy: (delta, s) => bridge.scrollCartBy!(delta, s) } : {}) }, cartIndex, signal, {
         ...options.seek,
+        ...(p.courteous ? { maxTotalMs: popSeekMaxTotalMs } : {}),
         now,
         sleep,
         onStep: (detail) => step('scroll', detail)
       })
+
+    /**
+     * 续弹要滚动列表之前：目标行已经整行露着就不用滚（返回 'visible'）；运营刚动过页面就等一等，
+     * 等不到就这次不弹（返回失败）；可以滚了就记下现在的位置（返回 'go'）。别的动作直接 'go'。
+     */
+    const beforeScroll = async (cartIndex: number): Promise<'go' | 'visible' | ExecResult> => {
+      if (!p.courteous) return 'go'
+      let view = await bridge.cartView!({ passive: true })
+      if (signal.aborted) return aborted(false)
+      if (view.rows.find((r) => r.cartIndex === cartIndex)?.visible === 'full') return 'visible'
+      const deadline = now() + popQuietMaxWaitMs
+      while (view.operatorInputAgoMs !== undefined && view.operatorInputAgoMs < popQuietMs) {
+        if (now() >= deadline) {
+          step('scroll', `运营 ${Math.round(view.operatorInputAgoMs / 100) / 10} 秒前动过页面，这次不滚动`)
+          // skipped：这次是让着运营没去做，不是页面出了问题（@shared/engine 的 ExecResult 里还没有这个字段）
+          return { ...fail(`运营刚动过页面，这次没有滚动列表去点 ${cartIndex} 号的“弹出讲解卡”`), skipped: true } as ExecResult
+        }
+        await sleep(Math.min(500, popQuietMs - view.operatorInputAgoMs, Math.max(1, deadline - now())), signal)
+        if (signal.aborted) return aborted(false)
+        view = await bridge.cartView!({ passive: true })
+        if (signal.aborted) return aborted(false)
+      }
+      if (scrolledFrom === undefined && view.scrollTop !== undefined) {
+        scrolledFrom = view.scrollTop
+        scrollStartedAt = now()
+      }
+      return 'go'
+    }
+
+    /** 续弹做完（不管成没成）：把列表滚回原来的位置。被接管了、或者运营在这期间自己动了页面，就不滚 */
+    const restoreScroll = async (): Promise<void> => {
+      if (scrolledFrom === undefined) return
+      try {
+        for (let i = 0; i < 3; i++) {
+          if (signal.aborted) return
+          const view = await bridge.cartView!({ passive: true })
+          if (signal.aborted || view.scrollTop === undefined) return
+          const delta = scrolledFrom - view.scrollTop
+          if (Math.abs(delta) < 2) return step('scroll', '列表已经滚回原来的位置')
+          if (view.operatorInputAgoMs !== undefined && view.operatorInputAgoMs < now() - scrollStartedAt) return step('scroll', '运营自己动了页面，不滚回去')
+          if (!view.wheelPoint) return step('scroll', '列表被遮住了，没法滚回原来的位置')
+          await bridge.scrollAt!(view.wheelPoint, delta, signal)
+          await sleep(200, signal)
+        }
+        step('scroll', '没能把列表滚回原来的位置')
+      } catch (error) {
+        step('scroll', `滚回原来的位置时出错：${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+
+    const result = await perform()
+    await restoreScroll()
+    return result
+
+    async function perform(): Promise<ExecResult> {
     for (let attempt = 0; ; attempt++) {
       // 1. 读页面
       const snap = await bridge.getSnapshot()
@@ -209,6 +326,8 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
       const present = p.cartIndex !== undefined && snap.cart.some((c) => c.cartIndex === p.cartIndex)
       if (seekable && !present && !sought) {
         sought = true
+        const ready = await beforeScroll(p.cartIndex!)
+        if (typeof ready === 'object') return ready
         const seek = await seekRow(p.cartIndex!)
         if (seek.status === 'aborted' || signal.aborted) return fail(seek.steps > 0 ? '已中止（一键接管），列表滚到一半停下了，没有点击' : '已中止（一键接管），没有点击')
         if (seek.status === 'absent') return fail(`购物车里没有 ${p.cartIndex} 号商品（${seek.detail}）`)
@@ -226,12 +345,16 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
       // 1.6 目标行画出来了，但没完全露在屏幕上（卡在列表边上，或者在屏幕外的缓冲行里）：用滚轮把它挪到列表中间
       if (seekable && present && !nudged) {
         nudged = true
-        const seek = await seekRow(p.cartIndex!)
-        if (seek.status === 'aborted' || signal.aborted) return fail(seek.steps > 0 ? '已中止（一键接管），列表滚到一半停下了，没有点击' : '已中止（一键接管），没有点击')
-        // 挪过了：位置变了，从头再读一次。挪不了（列表被遮住等）就照常往下走，由下面的“找元素”如实报告
-        if (seek.steps > 0) {
-          attempt--
-          continue
+        const ready = await beforeScroll(p.cartIndex!)
+        if (typeof ready === 'object') return ready
+        if (ready === 'go') {
+          const seek = await seekRow(p.cartIndex!)
+          if (seek.status === 'aborted' || signal.aborted) return fail(seek.steps > 0 ? '已中止（一键接管），列表滚到一半停下了，没有点击' : '已中止（一键接管），没有点击')
+          // 挪过了：位置变了，从头再读一次。挪不了（列表被遮住等）就照常往下走，由下面的“找元素”如实报告
+          if (seek.steps > 0) {
+            attempt--
+            continue
+          }
         }
       }
 
@@ -259,12 +382,15 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
 
       // 4. 回读确认
       const deadline = now() + verifyTimeoutMs
+      const need = p.confirmTwice ? 2 : 1
+      let good = 0
       for (;;) {
         await sleep(verifyPollMs, signal)
         if (signal.aborted) return aborted(true)
         const after = await bridge.getSnapshot()
         if (signal.aborted) return aborted(true)
-        if (p.achieved(after)) {
+        good = p.achieved(after) ? good + 1 : 0
+        if (good >= need) {
           step('verify', '页面已变成目标状态')
           return { ok: true, verified: true, detail: clicks > 1 ? `${p.successDetail}（点了 ${clicks} 次）` : p.successDetail }
         }
@@ -272,8 +398,9 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
       }
       step('verify', `${verifyTimeoutMs} 毫秒内页面没有变化`)
       if (attempt >= p.retries) {
-        return fail(`点了 ${p.label}，但 ${Math.round(verifyTimeoutMs / 100) / 10} 秒内页面没有变成预期状态${clicks > 1 ? `（共点了 ${clicks} 次）` : ''}`)
+        return fail(p.mismatchDetail ?? `点了 ${p.label}，但 ${Math.round(verifyTimeoutMs / 100) / 10} 秒内页面没有变成预期状态${clicks > 1 ? `（共点了 ${clicks} 次）` : ''}`)
       }
+    }
     }
   }
 

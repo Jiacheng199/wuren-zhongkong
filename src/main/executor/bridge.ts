@@ -212,6 +212,10 @@ export function createPageBridge(webContents: PageWebContents, options: PageBrid
 
     async scrollAt(point, deltaY, signal) {
       if (signal?.aborted) throw new ClickAbortedError()
+      // 先告诉页面“这个位置马上有一次软件发的滚轮”，页面就不会把它当成运营自己在滚
+      const expect: ExpectClick = { x: point.x, y: point.y, wheel: true, deltaY }
+      await request<boolean>(PAGE_CHANNELS_EX.expectClick, expect)
+      if (signal?.aborted) throw new ClickAbortedError()
       if (disposed || webContents.isDestroyed()) throw new Error('页面已经关闭')
       // 坐标和滚动量都要乘上页面缩放比例（sendInputEvent 用的不是 CSS 像素）
       const zoom = webContents.getZoomFactor() || 1

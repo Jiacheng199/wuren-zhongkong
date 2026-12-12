@@ -258,6 +258,69 @@ describe('页面代理：分清运营点的和软件点的', () => {
   })
 })
 
+describe('页面代理：运营是不是刚动过页面', () => {
+  const fire = (page: MockPage, type: string, at: { x: number; y: number }, deltaY = 100): void => {
+    const w = page.window as unknown as { MouseEvent: typeof MouseEvent; WheelEvent: typeof WheelEvent }
+    const event = type === 'wheel' ? new w.WheelEvent(type, { bubbles: true, clientX: at.x, clientY: at.y, deltaY }) : new w.MouseEvent(type, { bubbles: true, clientX: at.x, clientY: at.y })
+    page.document.body.dispatchEvent(event)
+  }
+  const ago = (agent: PageAgent): number | undefined => (agent.handle(PAGE_CHANNELS_EX.cartView, { passive: true }) as CartView).operatorInputAgoMs
+
+  it('没动过：没有这个字段；滚轮、按下鼠标之后开始计时', async () => {
+    const { page, agent } = start()
+    expect(ago(agent)).toBeUndefined()
+    fire(page, 'wheel', { x: 300, y: 300 })
+    await vi.advanceTimersByTimeAsync(1200)
+    expect(ago(agent)).toBe(1200)
+    fire(page, 'mousedown', { x: 10, y: 10 })
+    expect(ago(agent)).toBe(0)
+  })
+
+  it('软件登记过的滚轮和点击不算运营动的', async () => {
+    const { page, agent } = start()
+    agent.handle(PAGE_CHANNELS_EX.expectClick, { x: 300, y: 300, wheel: true, deltaY: 288 })
+    // 一次滚轮分成两个事件到，也都算软件的
+    fire(page, 'wheel', { x: 300, y: 300 }, 200)
+    fire(page, 'wheel', { x: 301, y: 300 }, 88)
+    agent.handle(PAGE_CHANNELS_EX.expectClick, { x: 500, y: 200 })
+    fire(page, 'mousedown', { x: 500, y: 200 })
+    expect(ago(agent)).toBeUndefined()
+    // 登记的滚轮不会抵掉点击的登记，反过来也一样
+    expect(manual()).toHaveLength(0)
+    // 登记的量用完了：同一个位置紧接着再来一下，是运营在滚
+    await vi.advanceTimersByTimeAsync(300)
+    fire(page, 'wheel', { x: 300, y: 300 }, 96)
+    expect(ago(agent)).toBe(0)
+  })
+
+  it('位置不对、方向不对、登记过期的滚轮：是运营在滚', async () => {
+    const { page, agent } = start()
+    agent.handle(PAGE_CHANNELS_EX.expectClick, { x: 300, y: 300, wheel: true, deltaY: 288 })
+    fire(page, 'wheel', { x: 600, y: 600 }, 288)
+    expect(ago(agent)).toBe(0)
+    await vi.advanceTimersByTimeAsync(1000)
+    fire(page, 'wheel', { x: 300, y: 300 }, -288)
+    expect(ago(agent)).toBe(0)
+    await vi.advanceTimersByTimeAsync(3500)
+    fire(page, 'wheel', { x: 300, y: 300 }, 288)
+    expect(ago(agent)).toBe(0)
+  })
+
+  it('脚本触发的事件不算', () => {
+    const { page, agent } = start('', { realClick: false })
+    fire(page, 'wheel', { x: 300, y: 300 })
+    fire(page, 'mousedown', { x: 300, y: 300 })
+    expect(ago(agent)).toBeUndefined()
+  })
+
+  it('运营点“弹出讲解卡”：上报成续弹的手动操作', () => {
+    const { page } = start()
+    userClick(page, page.buttons('讲解')[2]!)
+    userClick(page, page.buttons('弹出讲解卡')[0]!)
+    expect(manual().map((m) => [m.kind, m.cartIndex, m.text])).toEqual([['explain', 3, '讲解'], ['explainPop', 3, '弹出讲解卡']])
+  })
+})
+
 describe('页面代理：回答主进程的提问', () => {
   it('snapshot、locate、不认识的通道', () => {
     const { agent } = start()

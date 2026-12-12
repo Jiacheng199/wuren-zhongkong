@@ -29,7 +29,7 @@
 import type { CartView } from '../../preload/page/protocol'
 
 export interface SeekBridge {
-  cartView(): Promise<CartView>
+  cartView(options?: { passive?: boolean }): Promise<CartView>
   scrollAt(point: { x: number; y: number }, deltaY: number, signal?: AbortSignal): Promise<void>
   /** 后备：让页面自己把列表滚 deltaY 像素，返回实际滚了多少。没有这个方法就只用滚轮 */
   scrollCartBy?(deltaY: number, signal?: AbortSignal): Promise<number>
@@ -38,7 +38,7 @@ export interface SeekBridge {
 export interface SeekOptions {
   /** 最多滚多少步，默认 40 */
   maxSteps?: number
-  /** 滚动找行最多花多久，毫秒，默认 15000 */
+  /** 滚动找行最多花多久，毫秒，默认 8000 */
   maxTotalMs?: number
   /** 滚一步之后隔多久读一次页面，毫秒，默认 100 */
   settlePollMs?: number
@@ -62,7 +62,8 @@ export type SeekResult =
   /** 一键接管 */
   | { status: 'aborted'; steps: number }
 
-export const SEEK_DEFAULTS = { maxSteps: 40, maxTotalMs: 15_000, settlePollMs: 100, settleTimeoutMs: 1000 }
+/** 总时间 8 秒：引擎等执行结果只等 15 秒，要给后面的点击和回读留出时间 */
+export const SEEK_DEFAULTS = { maxSteps: 40, maxTotalMs: 8000, settlePollMs: 100, settleTimeoutMs: 1000 }
 
 const signature = (view: CartView): string => view.rows.map((r) => `${r.cartIndex}@${Math.round(r.rect.y)}`).join(',')
 

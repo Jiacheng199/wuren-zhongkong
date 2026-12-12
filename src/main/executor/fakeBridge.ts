@@ -18,6 +18,8 @@ export interface FakePage {
    * 不设就是全部画出来。
    */
   window?: { top: number; size: number }
+  /** 运营上一次自己动页面（滚轮、按下鼠标）的时间；没动过是 undefined */
+  operatorInputAt?: number
 }
 
 export interface FakeBridge extends FlashBridge {
@@ -71,6 +73,8 @@ export interface FakeBridge extends FlashBridge {
     cancelNoop?: boolean
     /** 页面上没有“改价”按钮（没有规则，或者平台改版） */
     noEditButton?: boolean
+    /** 点“弹出讲解卡”之后讲解被关掉了 */
+    popCancels?: boolean
     /** 滚轮没反应（列表不动）：软件窗口被挡住或最小化时就是这样 */
     scrollNoop?: boolean
     /** 页面内滚动也没反应 */
@@ -91,6 +95,8 @@ export interface FakeBridge extends FlashBridge {
 const rectOfCart = (i: number): Rect => ({ x: 800, y: 100 + i * 60, width: 80, height: 30 })
 const rectOfGrant = (i: number): Rect => ({ x: 800, y: 1000 + i * 60, width: 80, height: 30 })
 const rectOfEdit = (i: number): Rect => ({ x: 700, y: 100 + i * 60, width: 60, height: 30 })
+/** “弹出讲解卡”：只有正在讲解的那一行有，在“取消讲解”右边 */
+const rectOfPop = (i: number): Rect => ({ x: 900, y: 100 + i * 60, width: 90, height: 30 })
 const FORM_RECTS = {
   price: { x: 400, y: 2000, width: 200, height: 30 },
   stock: { x: 400, y: 2060, width: 200, height: 30 },
@@ -150,6 +156,13 @@ export function createFakeBridge(now: () => number = Date.now): FakeBridge {
       hit(`edit:${item.cartIndex}`)
       if (bridge.faults.openNoop) return
       state.form = { open: true, cartIndex: bridge.faults.formShowsIndex ?? item.cartIndex, price: (item.price ?? 0).toFixed(2), stock: String(item.stock ?? 0) }
+      return
+    }
+    const pi = drawn().findIndex((c, i) => c.explaining && inside(rectOfPop(i)))
+    if (pi >= 0) {
+      const item = drawn()[pi]!
+      hit(`pop:${item.cartIndex}`)
+      if (bridge.faults.popCancels) item.explaining = false
       return
     }
     const ci = drawn().findIndex((_c, i) => inside(rectOfCart(i)))
@@ -217,6 +230,11 @@ export function createFakeBridge(now: () => number = Date.now): FakeBridge {
       const visible = !bridge.faults.covered && !state.form.open
       if (target.type === 'cartButton') {
         const i = drawn().findIndex((c) => c.cartIndex === target.cartIndex)
+        if (i >= 0 && target.button === 'explainPop') {
+          // 只有正在讲解的那一行有这个按钮
+          if (!drawn()[i]!.explaining) return { found: false }
+          return { found: true, rect: rectOfPop(i), text: bridge.faults.textOverride ?? '弹出讲解卡', visible }
+        }
         if (i < 0 || bridge.faults.noEditButton || target.button !== 'editPrice') return { found: false }
         return { found: true, rect: rectOfEdit(i), text: bridge.faults.textOverride ?? '改价', visible }
       }
@@ -254,7 +272,9 @@ export function createFakeBridge(now: () => number = Date.now): FakeBridge {
         ...(bridge.faults.listCovered || size === 0 ? {} : { wheelPoint: { x: 600, y: 100 + Math.floor(size / 2) * 60 + 30 } }),
         visibleHeight: size * 60,
         rowHeight: 60,
-        ...(state.window && !bridge.faults.noEdgeInfo ? { atStart: top === 0, atEnd: top + size >= state.cart.length } : {})
+        ...(state.window && !bridge.faults.noEdgeInfo ? { atStart: top === 0, atEnd: top + size >= state.cart.length } : {}),
+        ...(state.window ? { scrollTop: top * 60 + frozenOffset } : {}),
+        ...(state.operatorInputAt !== undefined ? { operatorInputAgoMs: Math.max(0, now() - state.operatorInputAt) } : {})
       }
     },
     async scrollAt(_point, deltaY, signal) {

@@ -36,6 +36,10 @@ export interface ExpectClick {
   /** 视口内的 CSS 像素坐标 */
   x: number
   y: number
+  /** true = 马上要来的是一次软件发的滚轮（不是点击）。用来分清“运营自己在滚”和“软件在滚” */
+  wheel?: boolean
+  /** 这次滚轮要滚多少（页面里的像素，正数往下）。页面按“位置 + 方向 + 滚动量”认它，认完就作废 */
+  deltaY?: number
 }
 
 export interface SetRulesResult {
@@ -77,6 +81,13 @@ export interface CartView {
   /** 列表已经在最上面 / 最下面了（读不到滚动位置时是 undefined） */
   atStart?: boolean
   atEnd?: boolean
+  /** 列表所在的滚动区域现在滚到了哪（像素）。持续讲解滚过去点完要滚回这个位置 */
+  scrollTop?: number
+  /**
+   * 运营上一次自己动页面（滚轮、按下鼠标、触摸）是多少毫秒以前；页面加载后还没动过就没有。
+   * 软件自己发的点击和滚轮不算。持续讲解要滚动列表之前先看它：运营刚动过就先不滚。
+   */
+  operatorInputAgoMs?: number
 }
 
 /** 运营手动点了页面上的按钮。比 @shared/adapter 约定的 { kind } 多带了是哪一个 */

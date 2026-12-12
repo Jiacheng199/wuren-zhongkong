@@ -6,7 +6,7 @@ import type { CartItem, GrantItem, LocateResult, PageRules, PageSnapshot } from 
 import { collectChunks, findByText, findHeading, isDisabled, regionOf, repeatedRows, rowsOf, type Chunk } from './dom'
 import { centerOf, type Geometry } from './geometry'
 import type { CartView, FormState, LocateTargetEx, ManualActionPayload, PageSnapshotEx, SetRulesResult } from './protocol'
-import { CART_EDIT_PRICE, RULE_KEYS, parseRuleSet, type ElementRule, type FieldRule, type FlagCondition, type FormFieldRule, type FormRule, type ListRule, type RegionQuery, type Rule, type RuleSet } from './rules'
+import { CART_EDIT_PRICE, CART_EXPLAIN_POP, RULE_KEYS, parseRuleSet, type ElementRule, type FieldRule, type FlagCondition, type FormFieldRule, type FormRule, type ListRule, type RegionQuery, type Rule, type RuleSet } from './rules'
 import { capture, literalsOf, matchText, parseDuration, parseNumber, squash } from './text'
 
 export interface PageReaderDeps {
@@ -506,6 +506,7 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
         view.wheelPoint = centerOf(geometry.rect(shown[Math.floor(shown.length / 2)]!.row))
       }
       const box = geometry.scrollBox(rows[0]!.row)
+      view.scrollTop = box.top
       if (box.contentHeight > box.viewHeight + 1) {
         view.atStart = box.top <= 1
         view.atEnd = box.top + box.viewHeight >= box.contentHeight - 1
@@ -605,6 +606,15 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     const form = readFormRule(s, RULE_KEYS.priceForm)
     const formButton = form && Object.values(form.buttons).find((b) => !!b && (b === target || b.contains(target)))
     if (formButton) return { kind: 'flashStart', text: squash(formButton.textContent) }
+    // 持续讲解的“弹出讲解卡”
+    const popRow = readList(s, RULE_KEYS.cart)?.rows.find((r) => {
+      const b = r.buttons[CART_EXPLAIN_POP]
+      return !!b && (b === target || b.contains(target))
+    })
+    if (popRow) {
+      const cartIndex = cartIndexOf(popRow)
+      return { kind: 'explainPop', text: squash(popRow.buttons[CART_EXPLAIN_POP]?.textContent), ...(cartIndex !== undefined ? { cartIndex } : {}) }
+    }
     const cartRow = hit(RULE_KEYS.cart)
     if (cartRow) {
       const cartIndex = cartIndexOf(cartRow)

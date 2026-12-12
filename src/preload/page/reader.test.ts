@@ -252,6 +252,23 @@ describe.each([
   })
 })
 
+describe.each([
+  ['原版', ''],
+  ['改版', 'variant=v2']
+])('“弹出讲解卡”（假页面 %s）', (_name, search) => {
+  it('讲解中的那一行多出这个按钮：找得到、点了记一笔、讲解状态不变；没有缺失项', () => {
+    const { page, reader } = open(search)
+    expect(reader.snapshot().missing).toEqual([])
+    expect(reader.locate({ type: 'cartButton', cartIndex: 3, button: 'explainPop' })).toEqual({ found: false })
+    userClick(page, page.buttons('讲解')[2]!)
+    expect(reader.locate({ type: 'cartButton', cartIndex: 3, button: 'explainPop' })).toMatchObject({ found: true, text: '弹出讲解卡' })
+    expect(reader.classify(page.buttons('弹出讲解卡')[0]!)).toEqual({ kind: 'explainPop', cartIndex: 3, text: '弹出讲解卡' })
+    userClick(page, page.buttons('弹出讲解卡')[0]!)
+    expect(page.mock.state.pops).toEqual([3])
+    expect(reader.snapshot()).toMatchObject({ currentExplainCartIndex: 3, missing: [] })
+  })
+})
+
 describe('读页面：边界情况', () => {
   it('规则里没写改价：找不到改价入口，窗口读出来是没开', () => {
     const { reader } = open('', { ...MOCK_RULES, rules: { ...MOCK_RULES.rules, cart: { ...(MOCK_RULES.rules['cart'] as ListRule), buttons: undefined }, priceForm: undefined } })
@@ -496,12 +513,34 @@ describe('真实中控台的规则（开播中的结构）', () => {
     expect(reader.locate({ type: 'explainButton', cartIndex: 4 })).toMatchObject({ found: true, text: '讲解' })
   })
 
-  it('运营点“讲解”认得出来；点“弹出讲解卡”“更多数据”“下架”不算讲解', () => {
+  it('运营点“讲解”认得出来；点“弹出讲解卡”算续弹，不算讲解；点“更多数据”“下架”什么都不算', () => {
     const { page, reader } = open(LIVE, REAL_ON_MOCK)
     expect(reader.classify(page.buttons('讲解')[4]!)).toMatchObject({ kind: 'explain', cartIndex: 5, text: '讲解' })
     userClick(page, page.buttons('讲解')[4]!)
     expect(reader.classify(page.buttons('取消讲解')[0]!)).toMatchObject({ kind: 'explain', cartIndex: 5, text: '取消讲解' })
-    for (const label of ['弹出讲解卡', '更多数据', '下架', '预热']) expect(reader.classify(page.buttons(label)[0]!)).toBeNull()
+    expect(reader.classify(page.buttons('弹出讲解卡')[0]!)).toEqual({ kind: 'explainPop', cartIndex: 5, text: '弹出讲解卡' })
+    for (const label of ['更多数据', '下架', '预热']) expect(reader.classify(page.buttons(label)[0]!)).toBeNull()
+  })
+
+  it('“弹出讲解卡”：只有正在讲解的那一行找得到，找到的就是那个按钮（不是“取消讲解”“下架”）', () => {
+    const { page, reader } = open(LIVE, REAL_ON_MOCK)
+    // 没有商品在讲解：哪一行都找不到
+    expect(reader.locate({ type: 'cartButton', cartIndex: 5, button: 'explainPop' })).toEqual({ found: false })
+    userClick(page, page.buttons('讲解')[4]!)
+    const found = reader.locate({ type: 'cartButton', cartIndex: 5, button: 'explainPop' })
+    expect(found).toMatchObject({ found: true, text: '弹出讲解卡', visible: true })
+    // 位置就是“弹出讲解卡”那个按钮的位置，和同一行的“取消讲解”“下架”不是一个地方
+    const rectOf = (label: string): unknown => page.geometry.rect(page.buttons(label)[label === '下架' ? 4 : 0]!)
+    expect(found.rect).toEqual(rectOf('弹出讲解卡'))
+    expect(found.rect).not.toEqual(rectOf('取消讲解'))
+    expect(found.rect).not.toEqual(rectOf('下架'))
+    // 别的行没有这个按钮
+    expect(reader.locate({ type: 'cartButton', cartIndex: 4, button: 'explainPop' })).toEqual({ found: false })
+    // 点一下：假页面记了一笔，讲解状态不变
+    userClick(page, page.buttons('弹出讲解卡')[0]!)
+    expect(page.mock.state.pops).toEqual([5])
+    expect(reader.snapshot().currentExplainCartIndex).toBe(5)
+    expect(reader.snapshot().missing).toEqual([])
   })
 
   it('读评论：昵称和内容分开，昵称前面的小标记不算进昵称', () => {

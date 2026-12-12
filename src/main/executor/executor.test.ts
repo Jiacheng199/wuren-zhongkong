@@ -485,6 +485,219 @@ describe('执行器：虚拟列表（只画出屏幕附近的行）', () => {
   })
 })
 
+describe('执行器：续弹（持续讲解，点“弹出讲解卡”）', () => {
+  const pop = (cartIndex: number, extra: Partial<ActionRecord> = {}): ActionRecord => record('explainPop', { cartIndex, reason: { type: 'keepExplain', cartIndex, round: 1 }, ...extra })
+
+  it('那一行正在讲解：点“弹出讲解卡”，读两次都还在讲解中才算成功', async () => {
+    const { bridge, run } = setup()
+    bridge.state.cart[2]!.explaining = true
+    const result = await run(pop(3, { productId: 'p3' }))
+    expect(result).toEqual({ ok: true, verified: true, detail: '已点击 3 号“弹出讲解卡”，页面仍显示讲解中' })
+    expect(bridge.hits).toEqual(['pop:3'])
+    // 点的是“弹出讲解卡”的位置（x 900～990），不是“取消讲解”（800～880）
+    expect(bridge.clicks).toEqual([{ x: 945, y: 235, at: expect.any(Number) }])
+    expect(bridge.state.cart[2]!.explaining).toBe(true)
+    // 点完读了两次
+    expect(bridge.calls.slice(bridge.calls.indexOf('click') + 1).filter((c) => c === 'snapshot')).toHaveLength(2)
+  })
+
+  it('那一行不在讲解中：不点，返回失败并说明原因', async () => {
+    const { bridge, run } = setup()
+    const result = await run(pop(3))
+    expect(result).toEqual({ ok: false, verified: false, detail: '3 号现在不在讲解中，没有点“弹出讲解卡”' })
+    expect(bridge.clicks).toHaveLength(0)
+    expect(bridge.calls).not.toContain('locate')
+  })
+
+  it('讲解的是别的商品：不点', async () => {
+    const { bridge, run } = setup()
+    bridge.state.cart[4]!.explaining = true
+    const result = await run(pop(3))
+    expect(result.ok).toBe(false)
+    expect(result.detail).toContain('不在讲解中')
+    expect(bridge.clicks).toHaveLength(0)
+  })
+
+  it('没有这个号、商品编号对不上：不点', async () => {
+    const { bridge, run } = setup()
+    bridge.state.cart[2]!.explaining = true
+    expect((await run(pop(9))).detail).toContain('没有 9 号商品')
+    expect((await run(pop(3, { productId: 'other' }))).detail).toContain('另一个商品')
+    expect(bridge.clicks).toHaveLength(0)
+  })
+
+  it('按钮上的字不是“弹出讲解卡”（比如定位到了“取消讲解”“下架”）：不点', async () => {
+    for (const text of ['取消讲解', '下架', '弹出讲解卡片']) {
+      const { bridge, run } = setup()
+      bridge.state.cart[2]!.explaining = true
+      bridge.faults.textOverride = text
+      const result = await run(pop(3))
+      expect(result.ok).toBe(false)
+      expect(result.detail).toContain(`文字是“${text}”`)
+      expect(bridge.clicks).toHaveLength(0)
+      expect(bridge.state.cart[2]!.explaining).toBe(true)
+    }
+  })
+
+  it('按钮被遮住：不点', async () => {
+    const { bridge, run } = setup()
+    bridge.state.cart[2]!.explaining = true
+    bridge.faults.covered = true
+    const result = await run(pop(3))
+    expect(result.ok).toBe(false)
+    expect(result.detail).toContain('被遮住')
+    expect(bridge.clicks).toHaveLength(0)
+  })
+
+  it('点完讲解被关掉了：回读对不上，返回失败；不再点第二次', async () => {
+    const { bridge, run } = setup({ explainRetries: 2 })
+    bridge.state.cart[2]!.explaining = true
+    bridge.faults.popCancels = true
+    const result = await run(pop(3))
+    expect(result).toEqual({ ok: false, verified: false, detail: '点了 3 号的“弹出讲解卡”，但回读时 3 号不在讲解中了' })
+    expect(bridge.clicks).toHaveLength(1)
+  })
+
+  it('第一次读还在讲解、第二次读已经不在了：不算成功', async () => {
+    const { bridge, run } = setup()
+    bridge.state.cart[2]!.explaining = true
+    let afterClick = 0
+    bridge.hooks.afterHit = () => void (afterClick = 1)
+    bridge.hooks.beforeSnapshot = () => {
+      // 点完后的第 2 次读之前，讲解被关掉
+      if (afterClick > 0 && ++afterClick === 3) bridge.state.cart[2]!.explaining = false
+    }
+    const result = await run(pop(3))
+    expect(result.ok).toBe(false)
+    expect(result.detail).toContain('不在讲解中了')
+  })
+
+  it('一键接管：不点；点完再接管：不再有任何操作', async () => {
+    const { bridge, run } = setup()
+    bridge.state.cart[2]!.explaining = true
+    const before = new AbortController()
+    before.abort()
+    expect((await run(pop(3), before.signal)).detail).toBe('已中止（一键接管），没有点击')
+    expect(bridge.clicks).toHaveLength(0)
+    const during = new AbortController()
+    bridge.hooks.afterHit = () => during.abort()
+    const result = await run(pop(3), during.signal)
+    expect(result.ok).toBe(false)
+    expect(bridge.clicks).toHaveLength(1)
+    const calls = bridge.calls.length
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(bridge.calls).toHaveLength(calls)
+  })
+
+  it('和上一次点击至少隔 1 秒', async () => {
+    const { bridge, run } = setup()
+    await run(record('explain', { cartIndex: 3 }))
+    await run(pop(3))
+    expect(bridge.hits).toEqual(['explain:3', 'pop:3'])
+    expect(bridge.clicks[1]!.at - bridge.clicks[0]!.at).toBeGreaterThanOrEqual(1000)
+  })
+
+  describe('讲解中的那一行不在屏幕上（虚拟列表）', () => {
+    /** 30 个商品，一次画 6 行；20 号在讲解；运营把列表停在了第 top 行 */
+    function away(top = 0, options: Partial<ExecutorOptions> = {}): ReturnType<typeof setup> {
+      const s = setup(options)
+      s.bridge.state.cart = Array.from({ length: 30 }, (_, i) => ({ cartIndex: i + 1, productId: `p${i + 1}`, title: `商品 ${i + 1}`, price: 99, stock: 10, explaining: i + 1 === 20 }))
+      s.bridge.state.window = { top, size: 6 }
+      return s
+    }
+
+    it('滚过去、点“弹出讲解卡”、回读，再滚回原来的位置', async () => {
+      const steps: string[] = []
+      const { bridge, run } = away(2, { onStep: (s) => void (s.step === 'scroll' && steps.push(s.detail)) })
+      const result = await run(pop(20))
+      expect(result).toEqual({ ok: true, verified: true, detail: '已点击 20 号“弹出讲解卡”，页面仍显示讲解中' })
+      expect(bridge.hits).toEqual(['pop:20'])
+      // 回到了原来的位置
+      expect(bridge.state.window!.top).toBe(2)
+      expect(steps.at(-1)).toBe('列表已经滚回原来的位置')
+      // 滚回去是在点击和回读之后
+      expect(bridge.calls.lastIndexOf('scroll')).toBeGreaterThan(bridge.calls.indexOf('click'))
+      expect(bridge.state.cart[19]!.explaining).toBe(true)
+    })
+
+    it('滚过去发现不在讲解了：不点，也滚回原来的位置', async () => {
+      const { bridge, run } = away(2)
+      bridge.state.cart[19]!.explaining = false
+      const result = await run(pop(20))
+      expect(result).toEqual({ ok: false, verified: false, detail: '20 号现在不在讲解中，没有点“弹出讲解卡”' })
+      expect(bridge.clicks).toHaveLength(0)
+      expect(bridge.state.window!.top).toBe(2)
+    })
+
+    it('那一行就在屏幕上：不滚，也不用等运营停手', async () => {
+      const { bridge, run } = away(16)
+      bridge.state.operatorInputAt = Date.now()
+      const result = await run(pop(20))
+      expect(result.ok).toBe(true)
+      expect(bridge.scrolls).toEqual([])
+      expect(bridge.state.window!.top).toBe(16)
+    })
+
+    it('运营 2 秒前刚动过页面：等到满 5 秒再滚', async () => {
+      const { bridge, run } = away(2)
+      bridge.state.operatorInputAt = Date.now() - 2000
+      const startedAt = Date.now()
+      let firstScrollAt = 0
+      bridge.hooks.beforeScroll = (n) => void (n === 1 && (firstScrollAt = Date.now()))
+      const result = await run(pop(20))
+      expect(result.ok).toBe(true)
+      expect(firstScrollAt - startedAt).toBeGreaterThanOrEqual(3000)
+      expect(firstScrollAt - startedAt).toBeLessThan(3600)
+      expect(bridge.state.window!.top).toBe(2)
+    })
+
+    it('运营一直在动页面：等 3 秒还不停手，这次不滚也不点，标成“让着运营没做”', async () => {
+      const { bridge, run } = away(2)
+      bridge.state.operatorInputAt = Date.now()
+      const timer = setInterval(() => void (bridge.state.operatorInputAt = Date.now()), 400)
+      const result = await run(pop(20))
+      clearInterval(timer)
+      expect(result).toMatchObject({ ok: false, verified: false, detail: '运营刚动过页面，这次没有滚动列表去点 20 号的“弹出讲解卡”', skipped: true })
+      expect(bridge.scrolls).toEqual([])
+      expect(bridge.clicks).toHaveLength(0)
+      expect(bridge.state.window!.top).toBe(2)
+    })
+
+    it('滚过去之后运营自己动了页面：不滚回去（位置听运营的）', async () => {
+      const { bridge, run } = away(2)
+      bridge.hooks.afterHit = () => void (bridge.state.operatorInputAt = Date.now())
+      const result = await run(pop(20))
+      expect(result.ok).toBe(true)
+      expect(bridge.state.window!.top).not.toBe(2)
+    })
+
+    it('点完被接管：不滚回去，不再有任何操作', async () => {
+      const { bridge, run } = away(2)
+      const controller = new AbortController()
+      bridge.hooks.afterHit = () => controller.abort()
+      const result = await run(pop(20), controller.signal)
+      expect(result.ok).toBe(false)
+      expect(bridge.clicks).toHaveLength(1)
+      const scrolls = bridge.scrolls.length
+      const calls = bridge.calls.length
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(bridge.scrolls).toHaveLength(scrolls)
+      expect(bridge.calls).toHaveLength(calls)
+      expect(bridge.state.window!.top).not.toBe(2)
+    })
+
+    it('普通的讲解（运营确认过的）滚过去之后不滚回来，也不等运营停手', async () => {
+      const { bridge, run } = away(2)
+      bridge.state.cart[19]!.explaining = false
+      bridge.state.operatorInputAt = Date.now()
+      const result = await run(record('explain', { cartIndex: 20 }))
+      expect(result.ok).toBe(true)
+      // 2 → 7 → 12 → 17，停在那里
+      expect(bridge.state.window!.top).toBe(17)
+    })
+  })
+})
+
 describe('执行器：福袋和券', () => {
   it('发福袋成功并回读', async () => {
     const { bridge, run } = setup()
