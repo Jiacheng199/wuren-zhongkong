@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Product, TimelineRule } from '@shared/types'
 import { defaultConfig } from '../../main/config/sanitize'
-import { KNOWLEDGE_PLACEHOLDER, unsavedOnClose, hasMediaApi, ANSWER_CATEGORIES, ANSWER_EXAMPLES, RULE_ACTIONS, applyTemplate, checkAnswer, newAnswer, showAutoReplyOption, makeTemplate, moveProduct, nextCartIndex, parseOptionalNumber, parseTemplates, renumber, ruleProblem } from './logic'
+import { buildModelApiInput, hasModelApi, ipcErrorText, modelApiReady, KNOWLEDGE_PLACEHOLDER, unsavedOnClose, hasMediaApi, ANSWER_CATEGORIES, ANSWER_EXAMPLES, RULE_ACTIONS, applyTemplate, checkAnswer, newAnswer, showAutoReplyOption, makeTemplate, moveProduct, nextCartIndex, parseOptionalNumber, parseTemplates, renumber, ruleProblem } from './logic'
 
 const p = (id: string, cartIndex: number): Product => ({ id, cartIndex, title: id, aliases: [] })
 
@@ -137,4 +137,32 @@ it('关窗口前的提醒：说清楚是哪一边没保存', () => {
 it('知识库占位示例只是示例：以“例如”开头，没有联系方式', () => {
   expect(KNOWLEDGE_PLACEHOLDER.startsWith('例如')).toBe(true)
   expect(KNOWLEDGE_PLACEHOLDER).not.toMatch(/1[3-9]\d{9}|微信|http/)
+})
+
+describe('模型接口', () => {
+  const st = (x: object) => ({ url: 'https://a.example.com/v1', model: 'm', hasKey: true, canStoreKey: true, source: 'saved' as const, ...x })
+  it('没有 window.wzk.getModelApi 时不读写', () => {
+    expect(hasModelApi(undefined)).toBe(false)
+    expect(hasModelApi({ wzk: {} })).toBe(false)
+    expect(hasModelApi({ wzk: { getModelApi: () => 0, setModelApi: () => 0 } })).toBe(true)
+    expect(hasModelApi()).toBe(false)
+  })
+  it('配好了没有：要有地址、模型名和密钥', () => {
+    expect(modelApiReady(null)).toBe(false)
+    expect(modelApiReady(st({}))).toBe(true)
+    expect(modelApiReady(st({ source: 'env' }))).toBe(true)
+    expect(modelApiReady(st({ hasKey: false }))).toBe(false)
+    expect(modelApiReady(st({ source: 'none', url: '', model: '' }))).toBe(false)
+  })
+  it('表单变成保存请求：不改、清除、新填', () => {
+    expect(buildModelApiInput(' https://a/v1 ', ' m ', 'keep', '')).toEqual({ url: 'https://a/v1', model: 'm' })
+    expect(buildModelApiInput('https://a/v1', 'm', 'clear', 'whatever')).toEqual({ url: 'https://a/v1', model: 'm', key: '' })
+    expect(buildModelApiInput('https://a/v1', 'm', 'set', ' sk-1 ')).toEqual({ url: 'https://a/v1', model: 'm', key: 'sk-1' })
+    // 点了“填写”但没填：当作不改，不会把已保存的密钥清掉
+    expect(buildModelApiInput('https://a/v1', 'm', 'set', '  ')).toEqual({ url: 'https://a/v1', model: 'm' })
+  })
+  it('去掉 IPC 错误的前缀，只留给运营看的话', () => {
+    expect(ipcErrorText(new Error("Error invoking remote method 'modelApi:set': Error: 没填模型名"))).toBe('没填模型名')
+    expect(ipcErrorText('没填接口地址')).toBe('没填接口地址')
+  })
 })
