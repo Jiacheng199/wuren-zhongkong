@@ -30,14 +30,14 @@ export interface RegionQuery {
 /**
  * 行内字段怎么取。取值来源三选一：
  * - selector：行内符合选择器的元素，读 attr（'value' 读输入框当前值）或它的文字；
- * - pick：行内第一段 / 最后一段 / 最长的一段文字；
+ * - pick：行内第一段 / 最后一段 / 最长的一段文字；'match' 是第一段符合 regex 的文字（必须写 regex）；
  * - 都不写：整行文字（各段用空格连起来）。
  * 然后用 regex 取第 1 个捕获组（没写 regex 就取整段）。
  */
 export interface FieldRule {
   selector?: string
   attr?: string
-  pick?: 'first' | 'last' | 'longest'
+  pick?: 'first' | 'last' | 'longest' | 'match'
   regex?: string
 }
 
@@ -61,6 +61,7 @@ export interface ListRule {
    * 行标记：每一行里都有、而且什么状态下都在的东西（一段固定的文字，或者一个选择器，至少写一个）。
    * 写了它，行就按它来切（从标记往上，只包含这一个标记的最大一层），anchor 变成“行里可能有、也可能没有的按钮”：
    * 没开播时行里没有“讲解”按钮，列表照样读得出来，只是点不了。不能和 repeat 一起用。
+   * 只写选择器时，符合选择器的元素本身就是一行（套在另一个符合的元素里面的不算）。
    */
   row?: { text?: TextMatch; selector?: string }
   /** 每一行里的那个按钮。没写 row 时行就靠它来切，这时和 repeat 二选一 */
@@ -178,7 +179,8 @@ function checkText(match: unknown, where: string, errors: string[]): void {
 
 function checkField(field: FieldRule, where: string, errors: string[]): void {
   if (field.regex !== undefined && compileRegex(field.regex) === null) errors.push(`${where}.regex：正则写错了`)
-  if (field.pick !== undefined && !['first', 'last', 'longest'].includes(field.pick)) errors.push(`${where}.pick：只能是 first / last / longest`)
+  if (field.pick !== undefined && !['first', 'last', 'longest', 'match'].includes(field.pick)) errors.push(`${where}.pick：只能是 first / last / longest / match`)
+  if (field.pick === 'match' && !field.regex) errors.push(`${where}：pick 是 match 时必须写 regex`)
 }
 
 /** 校验并取出规则。有错的规则会被丢掉（对应的 key 会进 missing），其余照常生效。 */

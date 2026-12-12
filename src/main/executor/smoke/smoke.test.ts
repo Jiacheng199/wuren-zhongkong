@@ -208,6 +208,21 @@ describe.skipIf(!enabled)('冒烟测试：Electron + 假中控台页面，真点
     expect(c.manualActions).toEqual([])
   })
 
+  it('真实中控台的规则 + 开播中的真实结构：讲解点一次并回读确认，重复讲解不再点；评论读得到；改价如实失败', () => {
+    const c = get('真实结构（开播中）：讲解 3 号')
+    expect(c.result).toMatchObject({ ok: true, verified: true })
+    const extra = c.extra as { again: { ok: boolean; detail: string }; flash: { ok: boolean }; live: boolean; cartCount: number; lastComment: unknown; commentCount: number }
+    expect(extra.again.ok).toBe(true)
+    expect(extra.again.detail).toContain('没有重复点击')
+    expect(extra.flash.ok).toBe(false)
+    expect(extra).toMatchObject({ live: true, cartCount: 11, lastComment: { user: '测试观众', text: '5 号还有货吗' } })
+    // 假页面自己也会刷评论，所以只看“至少读到了原有的 5 条加这 1 条”
+    expect(extra.commentCount).toBeGreaterThanOrEqual(6)
+    expect(c.snapshot).toMatchObject({ currentExplainCartIndex: 3, missing: [] })
+    expect(c.pageClicks).toBe(1)
+    expect(c.manualActions).toEqual([])
+  })
+
   it('登录失效：读出 login，不点', () => {
     const c = get('登录失效：讲解 1 号')
     expect(c.snapshot).toMatchObject({ page: 'login', loggedIn: false })

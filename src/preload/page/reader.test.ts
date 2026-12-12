@@ -449,3 +449,72 @@ describe('真实中控台的规则（没开播时的结构）', () => {
     expect(reader.snapshot().cart).toHaveLength(11)
   })
 })
+
+describe('真实中控台的规则（开播中的结构）', () => {
+  const LIVE = 'variant=real&live=1'
+
+  it('读出正在直播、11 行商品，价格和库存照样读得对；没有讲解中的商品', () => {
+    const { reader } = open(LIVE, REAL_ON_MOCK)
+    const snap = reader.snapshot()
+    expect(snap).toMatchObject({ page: 'liveConsole', loggedIn: true, live: true, grants: [], missing: [] })
+    expect(snap.cart.map((c) => c.cartIndex)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
+    expect(snap.cart[9]).toEqual({ cartIndex: 10, title: '运动休闲短袜 十双装', price: 29.9, stock: 57, explaining: false })
+    expect(snap.currentExplainCartIndex).toBeUndefined()
+    // 还空着的：在线人数、已开播时长
+    expect(snap.onlineCount).toBeUndefined()
+    expect(snap.liveElapsedSec).toBeUndefined()
+  })
+
+  it('没开播的结构读出来是没开播', () => {
+    expect(open('variant=real', REAL_ON_MOCK).reader.snapshot().live).toBe(false)
+  })
+
+  it('找得到每一行的“讲解”按钮；讲解中的那一行按钮是“取消讲解”，读成讲解中', () => {
+    const { page, reader } = open(LIVE, REAL_ON_MOCK)
+    expect(reader.locate({ type: 'explainButton', cartIndex: 3 })).toMatchObject({ found: true, text: '讲解' })
+    userClick(page, page.buttons('讲解')[2]!)
+    const snap = reader.snapshot()
+    expect(snap.currentExplainCartIndex).toBe(3)
+    expect(snap.cart.filter((c) => c.explaining).map((c) => c.cartIndex)).toEqual([3])
+    expect(snap.cart).toHaveLength(11)
+    expect(reader.locate({ type: 'explainButton', cartIndex: 3 })).toMatchObject({ found: true, text: '取消讲解' })
+    expect(reader.locate({ type: 'explainButton', cartIndex: 4 })).toMatchObject({ found: true, text: '讲解' })
+  })
+
+  it('运营点“讲解”认得出来；点“弹出讲解卡”“更多数据”“下架”不算讲解', () => {
+    const { page, reader } = open(LIVE, REAL_ON_MOCK)
+    expect(reader.classify(page.buttons('讲解')[4]!)).toMatchObject({ kind: 'explain', cartIndex: 5, text: '讲解' })
+    userClick(page, page.buttons('讲解')[4]!)
+    expect(reader.classify(page.buttons('取消讲解')[0]!)).toMatchObject({ kind: 'explain', cartIndex: 5, text: '取消讲解' })
+    for (const label of ['弹出讲解卡', '更多数据', '下架', '预热']) expect(reader.classify(page.buttons(label)[0]!)).toBeNull()
+  })
+
+  it('读评论：昵称和内容分开，昵称前面的小标记不算进昵称', () => {
+    const { page, reader } = open(LIVE, REAL_ON_MOCK)
+    expect(reader.readComments()).toEqual([
+      { user: '小鹿', text: '3 号链接多少钱' },
+      { user: '阿泽', text: '主播身上这件是几号' },
+      { user: '橙子汽水', text: '有福袋吗' },
+      { user: '路过的风', text: '已拍，什么时候发货' },
+      { user: '七七', text: '鞋子偏码吗' }
+    ])
+    page.mock.addComment('南瓜', '5 号：还有货吗')
+    expect(reader.readComments().at(-1)).toEqual({ user: '南瓜', text: '5 号：还有货吗' })
+  })
+
+  it('小标记排在昵称后面、或者没有小标记：昵称照样读得对', () => {
+    const { page, reader } = open(LIVE, REAL_ON_MOCK)
+    const rows = page.document.querySelectorAll('section > div > div > div[data-type]')
+    const tag = rows[0]!.querySelector('span')!
+    tag.parentElement!.appendChild(tag)
+    rows[1]!.querySelector('span')!.remove()
+    expect(reader.readComments().slice(0, 2)).toEqual([
+      { user: '小鹿', text: '3 号链接多少钱' },
+      { user: '阿泽', text: '主播身上这件是几号' }
+    ])
+  })
+
+  it('没开播时没有评论区：评论读出来是空的', () => {
+    expect(open('variant=real', REAL_ON_MOCK).reader.readComments()).toEqual([])
+  })
+})

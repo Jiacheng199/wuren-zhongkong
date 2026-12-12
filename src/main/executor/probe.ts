@@ -31,10 +31,16 @@ export interface InventoryFile {
     cartFields: { title: number; price: number; stock: number; productId: number }
     /** 读到的序号是不是正好 1、2、3……连着排下来 */
     cartIndexesInOrder: boolean
+    /** 按页面从上到下的顺序，每一行读到的序号（只是 1、2、3 这样的排位数字，不是商品内容）。用来查序号为什么不连续、有没有重复 */
+    cartIndexes: number[]
+    /** 正在讲解的是哪个序号 */
+    explainingIndexes: number[]
     explainingCount: number
     grantCount: number
     hasOnlineCount: boolean
     hasLiveElapsed: boolean
+    /** 读到了几条评论 */
+    commentCount: number
     missing: string[]
   }
 }
@@ -60,10 +66,13 @@ export async function exportPageInventory(
         productId: snap.cart.filter((c) => c.productId !== undefined).length
       },
       cartIndexesInOrder: snap.cart.every((c, i) => c.cartIndex === i + 1),
+      cartIndexes: snap.cart.map((c) => c.cartIndex),
+      explainingIndexes: snap.cart.filter((c) => c.explaining).map((c) => c.cartIndex),
       explainingCount: snap.cart.filter((c) => c.explaining).length,
       grantCount: snap.grants.length,
       hasOnlineCount: snap.onlineCount !== undefined,
       hasLiveElapsed: snap.liveElapsedSec !== undefined,
+      commentCount: inventory.commentCount ?? 0,
       missing: snap.missing
     }
   }
