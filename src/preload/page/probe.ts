@@ -3,8 +3,9 @@
  *
  * 不导出的内容：cookie、本地存储、网址里的参数、图片和链接地址。
  * 输入框里的值只导出形状（比如序号框是“9”），密码框连形状也不导出。
- * 页面上的文字只有“界面文字”原样保留：按钮、标题、表头、标签；在页面上重复出现 3 次以上的短文字
- * （比如“库存”“讲解中”）；以及完全由下面的“界面词表”拼成的短文字（比如只出现一次的“在线人数”“已开播”）。
+ * 页面上的文字只有“界面文字”原样保留：按钮、标题、表头、标签，以及完全由下面的“界面词表”拼成的短文字
+ * （“库存”“讲解中”“在线人数”）。以前“重复出现 3 次以上的短文字”也会保留，现在不了：
+ * 同一个观众连发几条评论，昵称就会重复 3 次，会被原样导出来。
  * 其余文字（商品名、用户名、评论、手机号……）只保留形状：
  * 汉字换成“汉”、字母换成“a”，数字一律换成 9。
  */
@@ -104,6 +105,7 @@ const UI_WORDS = [
   '计划', '关联', '货盘', '分组', '搭配', '筛选', '添加', '删除', '保存', '确定', '确认', '修改', '编辑', '回复', '发送', '带货', '排名', '口碑', '体验', '违规', '提醒', '提示', '通知', '消息',
   '任务', '奖励', '权益', '等级', '诊断', '建议', '大屏', '画面', '预览', '推流', '码率', '卡顿', '网络', '良好', '正常', '异常', '开启', '关闭', '打开', '收起', '展开', '查看', '详情',
   '一键', '创建', '新建', '暂无', '没有', '加载', '输入', '搜索', '选择', '状态', '数量', '次数', '件数', '单数', '客单价', '退款', '支付', '下单', '加购', '橱窗', '小店', '店铺', '达人', '账号',
+  '佣金', '运费险', '未设', '潜在', '优秀', '尺码表', '商品卡', '已选', '大屏', '成长', '经营', '概览', '明细', '回放', '分销', '积分', '视频', '图文', '首页',
   'GPM', 'UV', 'PV', 'ID',
   '已', '未', '中', '后', '前', '总', '数', '率', '额', '量', '的', '和', '与', '及', '或', '人', '共', '第', '近', '本', '均', '分', '秒', '天', '场', '张', '个', '件', '单', '次', '元', '券', '榜', '名', '请', '可', '不', '无', '去', '待', '新', '等'
 ].sort((a, b) => b.length - a.length)
@@ -151,17 +153,12 @@ export function probePage(doc: Document, location: { origin: string; pathname: s
   const body = doc.body
   const chunks: Chunk[] = body ? collectChunks(body, geometry.rendered) : []
 
-  // 界面文字 = 交互元素 / 标题上的字，或者重复出现 3 次以上的短文字
-  const frequency = new Map<string, number>()
-  for (const c of chunks) {
-    const key = maskDigits(squash(c.text))
-    frequency.set(key, (frequency.get(key) ?? 0) + 1)
-  }
+  // 界面文字 = 交互元素 / 标题上的字，或者完全由界面词表拼成的短文字
   const isUiText = (c: Chunk): boolean => {
     const key = maskDigits(squash(c.text))
     if (key.length > MAX_UI_TEXT) return isUiVocabulary(c.text)
     if (c.el.closest(INTERACTIVE) || c.el.closest(HEADING)) return true
-    return (frequency.get(key) ?? 0) >= 3 || isUiVocabulary(c.text)
+    return isUiVocabulary(c.text)
   }
   const safeText = (c: Chunk): string => (isUiText(c) ? maskDigits(c.text) : maskText(c.text))
 

@@ -30,7 +30,7 @@ export interface RegionQuery {
 /**
  * 行内字段怎么取。取值来源三选一：
  * - selector：行内符合选择器的元素，读 attr（'value' 读输入框当前值）或它的文字；
- * - pick：行内第一段 / 最后一段 / 最长的一段文字；'match' 是第一段符合 regex 的文字（必须写 regex）；
+ * - pick：行内第一段 / 最后一段 / 最长的一段文字；'match' 是第一个“自己直接包含的文字”符合 regex 的元素（必须写 regex）；
  * - 都不写：整行文字（各段用空格连起来）。
  * 然后用 regex 取第 1 个捕获组（没写 regex 就取整段）。
  */

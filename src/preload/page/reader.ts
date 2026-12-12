@@ -115,8 +115,11 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
           if (value !== undefined) break
         }
       } else if (f.pick === 'match') {
-        for (const c of rowChunks) {
-          value = capture(c.text, f.regex)
+        // 按元素看：一个元素自己直接包含的几段文字先连起来再比（“昵称”和“：”在页面上可能是分开的两段）
+        const own = new Map<Element, string>()
+        for (const c of rowChunks) own.set(c.el, (own.get(c.el) ?? '') + c.text)
+        for (const text of own.values()) {
+          value = capture(text, f.regex)
           if (value !== undefined) break
         }
       } else if (f.pick) {

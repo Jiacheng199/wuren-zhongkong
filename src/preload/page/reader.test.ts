@@ -465,8 +465,23 @@ describe('真实中控台的规则（开播中的结构）', () => {
     expect(snap.liveElapsedSec).toBeUndefined()
   })
 
-  it('没开播的结构读出来是没开播', () => {
+  it('没开播的结构读出来是没开播；开播页面上“直播中”三个字没了，也读成没开播', () => {
     expect(open('variant=real', REAL_ON_MOCK).reader.snapshot().live).toBe(false)
+    page?.close()
+    const { page: p, reader } = open(LIVE, REAL_ON_MOCK)
+    p.document.querySelectorAll('.rl-title span').forEach((el) => {
+      if (el.textContent === '直播中' && el.children.length === 0) el.textContent = '已结束'
+    })
+    expect(reader.snapshot().live).toBe(false)
+  })
+
+  it('按钮还没变成“取消讲解”，但行里已经有“讲解中”标记：也读成讲解中', () => {
+    const { page, reader } = open(LIVE, REAL_ON_MOCK)
+    const row = page.document.querySelectorAll('.rl-list [role="button"]')[5]!
+    const tag = page.document.createElement('div')
+    tag.textContent = '讲解中'
+    row.querySelector('label')!.after(tag)
+    expect(reader.snapshot().currentExplainCartIndex).toBe(6)
   })
 
   it('找得到每一行的“讲解”按钮；讲解中的那一行按钮是“取消讲解”，读成讲解中', () => {
