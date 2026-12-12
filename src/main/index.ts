@@ -108,6 +108,7 @@ function start(): void {
     ipcMain.handle(IPC.confirm, (_e, id: string) => engine.confirm(id))
     ipcMain.handle(IPC.cancel, (_e, id: string) => engine.cancel(id))
     ipcMain.handle(IPC.skipUpcoming, (_e, id: string) => engine.skipUpcoming(id))
+    ipcMain.handle(IPC.stopKeepExplain, () => engine.stopKeepExplain?.())
     // 手动校正开播时间。页面适配层接上之后才有 setLiveElapsed；没接上、没在直播时不起作用
     ipcMain.handle(IPC.setLiveElapsed, (_e, minutes: unknown) => {
       if (typeof minutes !== 'number' || !Number.isFinite(minutes) || minutes < 0 || minutes > 1440) return

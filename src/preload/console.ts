@@ -19,6 +19,7 @@ const api: WzkApi = {
   confirm: (id) => ipcRenderer.invoke(IPC.confirm, id),
   cancel: (id) => ipcRenderer.invoke(IPC.cancel, id),
   skipUpcoming: (id) => ipcRenderer.invoke(IPC.skipUpcoming, id),
+  stopKeepExplain: () => ipcRenderer.invoke(IPC.stopKeepExplain),
   setLiveElapsedMinutes: (minutes) => ipcRenderer.invoke(IPC.setLiveElapsed, minutes),
   getConfig: () => ipcRenderer.invoke(IPC.getConfig),
   setConfig: (config) => ipcRenderer.invoke(IPC.setConfig, config),

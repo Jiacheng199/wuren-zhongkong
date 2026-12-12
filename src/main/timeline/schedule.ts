@@ -8,6 +8,7 @@ export const MINUTE = 60_000
 
 export const FEATURE_OF: Record<ActionKind, FeatureId> = {
   explain: 'F2',
+  explainPop: 'F2',
   flashStart: 'F1',
   flashEnd: 'F1',
   grantLuckyBag: 'F3',
@@ -137,6 +138,8 @@ export function buildRequest(rule: TimelineRule, phase: Phase, config: SessionCo
       if (!name) return fail(`没填要发的${what}名称`)
       return { ok: true, request: { ...base, targetName: name, summary: `发放${what}「${name}」（${when}）` } }
     }
+    case 'explainPop':
+      return fail('续弹讲解卡只由持续讲解发起，不能写进直播脚本')
     case 'prompterNotice': {
       const notice = rule.action.notice?.trim()
       if (!notice) return fail('没填提醒文字')

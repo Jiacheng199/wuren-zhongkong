@@ -95,6 +95,7 @@ const isLeveled = (feature: FeatureId): feature is 'F1' | 'F2' | 'F3' => feature
 
 const FEATURE_OF: Record<ActionKind, FeatureId> = {
   explain: 'F2',
+  explainPop: 'F2',
   flashStart: 'F1',
   flashEnd: 'F1',
   grantLuckyBag: 'F3',
