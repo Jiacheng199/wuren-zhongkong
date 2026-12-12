@@ -33,7 +33,8 @@
  *
  * 隐私：reason 和 summary 会进操作日志，都不带昵称；只有要发出去的 replyText 里有“@昵称”。
  */
-import type { ActionRecord, ActionRequest, ActionStatus, EngineState, SessionConfig } from '@shared/types'
+import type { ActionRecord, ActionRequest, ActionStatus, EngineState, Product, SessionConfig } from '@shared/types'
+import type { LimitedModel, ReplyModelInput } from './model'
 import { normalizeText } from './rules'
 import type { CommentCategory, StandardAnswer } from './types'
 
@@ -41,7 +42,7 @@ export type CommentReplyConfig = NonNullable<SessionConfig['commentReply']>
 
 /** 评论助手用到的引擎接口 */
 export interface ReplyEnginePort {
-  getState(): Pick<EngineState, 'mode' | 'liveStartedAt' | 'pending' | 'recent'>
+  getState(): Pick<EngineState, 'mode' | 'liveStartedAt' | 'pending' | 'recent'> & Partial<Pick<EngineState, 'currentExplain'>>
   submit(request: ActionRequest): ActionRecord
   subscribe?(listener: (state: EngineState) => void): () => void
 }
@@ -58,9 +59,18 @@ export interface ReplyCandidate {
 }
 
 export interface ReplyProposal {
-  actionId: string
+  /** 标准答案的路子：引擎里的动作 id；模型起草的提交前为空 */
+  readonly actionId: string
+  /** 标准答案的 id；模型起草的为空 */
   answerId: string
-  replyText: string
+  /** 要发的全文；模型起草的提交前为空 */
+  readonly replyText: string
+  /** 是模型起草的 */
+  byModel: boolean
+  /** 要发的全文（带 @昵称）；模型还没起草完或决定不回时为空 */
+  text(): string
+  /** 当前进展：模型起草中 / 模型判断不回 / 等运营确认 / 已发送…… */
+  status(): ReplyStatus | undefined
 }
 
 /** 节流和门槛参数（来自 CommentRules.reply）。只给一个数字时等于 answerCooldownMs */
@@ -94,6 +104,13 @@ export interface ReplyProposer {
 }
 
 export const DEFAULT_REPLY_COOLDOWN_SEC = 120
+/** 交给模型的评论最长多少字 */
+const MAX_MODEL_COMMENT_CHARS = 100
+/** 模型起草的回复里不许出现的极限词（广告法） */
+export const BANNED_REPLY_WORDS = [
+  '最好', '最佳', '最优', '最强', '最低价', '最便宜', '最高级', '全网最', '史上', '第一', '唯一', '顶级', '顶尖', '极品',
+  '国家级', '世界级', '绝对', '100%', '百分百', '百分之百', '万能', '根治', '永久', '独家', '首选', '王牌', '冠军'
+]
 export const DEFAULT_MAX_COMMENT_AGE_SEC = 60
 export const MAX_MENTION_NAME_CHARS = 20
 const MAX_REPLY_CHARS = 100
@@ -173,6 +190,26 @@ export function matchReplyAnswer(candidate: ReplyCandidate, answers: readonly St
   return distinct.size === 1 ? pool[0] : undefined
 }
 
+/**
+ * 模型起草的回复能不能用：1–100 字、不含链接 / 联系方式 / 一长串数字、不含 @ 和极限词。
+ * 能用返回整理过的文字（换行并成空格、去掉首尾引号），不能用返回 undefined。
+ */
+export function validateModelReply(raw: string | undefined): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const text = raw
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^["“'‘]+|["”'’]+$/g, '')
+    .trim()
+  const chars = [...text].length
+  if (chars < 1 || chars > MAX_REPLY_CHARS) return undefined
+  if (CONTACT_PATTERN.test(text) || /[@＠<>]/.test(text) || /\d{7,}/.test(text.replace(/[\s-]/g, ''))) return undefined
+  if (/v信|威信|薇信|加v|私信|主页|链接|扣扣|q群|电话|手机号/i.test(text)) return undefined
+  const lower = text.toLowerCase()
+  if (BANNED_REPLY_WORDS.some((w) => lower.includes(w.toLowerCase()))) return undefined
+  return text
+}
+
 /** 昵称在不在忽略名单里（两边都按 @ 昵称的方式清理） */
 export function isIgnoredNickname(user: string | undefined, ignore: readonly string[] | undefined): boolean {
   if (!ignore || ignore.length === 0 || typeof user !== 'string') return false
@@ -186,9 +223,20 @@ function clip(text: string, max: number): string {
   return t.length > max ? `${t.slice(0, max)}…` : t
 }
 
+export interface ReplyContext {
+  /** 知识库（SessionConfig.comments.knowledge.text） */
+  knowledge?: string
+  /** 本场商品表 */
+  products?: readonly Product[]
+}
+
 export function createReplyProposer(options: {
   engine: ReplyEnginePort
   getConfig: () => SessionConfig['commentReply'] | undefined
+  /** source 为 'model' 时用：包好限流和超时的回复模型（createLimitedModel）。不给就不起草 */
+  model?: LimitedModel
+  /** 给模型的资料：知识库、本场商品表 */
+  getContext?: () => ReplyContext | undefined
   now?: () => number
 }): ReplyProposer {
   const { engine } = options
@@ -215,6 +263,114 @@ export function createReplyProposer(options: {
     if (s !== undefined && OPEN_STATUSES.has(s)) return true
     openId = undefined
     return false
+  }
+
+  function statusOf(actionId: string): ReplyStatus | undefined {
+    const s = statuses.get(actionId)
+    if (s === undefined) return undefined
+    return { label: STATUS_LABELS[s], final: !OPEN_STATUSES.has(s) }
+  }
+
+  /**
+   * 模型起草：先过本地的关（评论不带 @、没标红、不太长；@ 昵称能用；同一个昵称的冷却），再异步问模型。
+   * 模型回来后重新检查一遍（还在运行、没有别的待确认回复、评论没超时、昵称冷却），回复过本地校验才提给引擎。
+   * 超时、出错、超了每分钟上限：不提、不重试。
+   */
+  function considerByModel(
+    candidate: ReplyCandidate,
+    answers: readonly StandardAnswer[],
+    config: CommentReplyConfig,
+    userCooldownMs: number,
+    tooOld: () => boolean
+  ): ReplyProposal | null {
+    const model = options.model
+    if (!model?.configured) return null
+    const comment = candidate.text.trim()
+    if (candidate.flagged || comment === '' || [...comment].length > MAX_MODEL_COMMENT_CHARS || /[@＠]/.test(comment)) return null
+    const mention = config.mentionAuthor === true
+    const name = mentionName(candidate.user)
+    if (mention && !name) return null
+    const userCooling = (): boolean => {
+      const last = name !== undefined ? lastByUser.get(name) : undefined
+      return last !== undefined && now() - last < userCooldownMs
+    }
+    if (userCooling()) return null
+
+    let ctx: ReplyContext = {}
+    try {
+      ctx = options.getContext?.() ?? {}
+    } catch {
+      ctx = {}
+    }
+    const explain = engine.getState().currentExplain
+    // 只给评论文字和资料：不带昵称、账号、店铺 ID
+    const input: ReplyModelInput = {
+      comment,
+      knowledge: typeof ctx.knowledge === 'string' ? ctx.knowledge : '',
+      answers: answers
+        .filter((a) => a.enabled !== false && a.answer.trim() !== '')
+        .map((a) => ({ answer: a.answer.trim(), ...(a.keywords ? { keywords: a.keywords } : {}), ...(a.cartIndex !== undefined ? { cartIndex: a.cartIndex } : {}) })),
+      products: (ctx.products ?? []).map((p) => ({ cartIndex: p.cartIndex, title: p.shortName || p.title, ...(p.price !== undefined ? { price: p.price } : {}) })),
+      ...(explain ? { currentExplain: { cartIndex: explain.cartIndex, ...(explain.title ? { title: explain.title } : {}) } } : {})
+    }
+
+    let text = ''
+    let actionId = ''
+    let local: ReplyStatus = { label: '模型起草中', final: false }
+    const settle = (label: string): void => {
+      local = { label, final: true }
+    }
+    const proposal: ReplyProposal = {
+      get actionId() {
+        return actionId
+      },
+      answerId: '',
+      get replyText() {
+        return text
+      },
+      byModel: true,
+      text: () => text,
+      status: () => (actionId ? statusOf(actionId) : local)
+    }
+
+    void model
+      .draft(input)
+      .then((out) => {
+        if (!out) return settle('模型没有回应（超时、出错或超了每分钟上限）')
+        if (!out.reply) return settle('模型判断不回')
+        const body = validateModelReply(out.text)
+        if (!body) return settle('模型起草的回复没通过检查')
+        const full = mention ? `@${name} ${body}` : body
+        if ([...full].length > MAX_REPLY_CHARS) return settle('回复超过 100 字')
+        // 模型回来时重新检查：配置、运行状态、待确认的回复、评论有没有超时、昵称冷却
+        const cfg = options.getConfig()
+        const st = engine.getState()
+        syncFrom(st)
+        if (!cfg?.enabled || cfg.source !== 'model' || st.liveStartedAt === undefined || st.mode === 'paused') return settle('没有提出（已暂停或已关闭）')
+        if (hasOpenRequest(st)) return settle('没有提出（已有待确认的回复）')
+        if (tooOld()) return settle('没有提出（评论已过时）')
+        if (userCooling()) return settle('没有提出（同一位观众刚回过）')
+        const request: ActionRequest = {
+          kind: 'replyComment',
+          feature: 'F4',
+          level: cfg.level === 'auto' ? 'auto' : 'confirm',
+          // 不带昵称：reason 会进操作日志
+          reason: { type: 'comment', text: comment, byModel: true },
+          replyText: full,
+          // summary 也进日志：用不带 @ 的回复
+          summary: `回复“${clip(comment, 20)}”：${clip(body, 20)}`
+        }
+        if (name !== undefined) lastByUser.set(name, now())
+        sentTexts.set(normalizeText(full), now())
+        sentTexts.set(normalizeText(body), now())
+        text = full
+        const record = engine.submit(request)
+        statuses.set(record.id, record.status)
+        actionId = record.id
+        if (OPEN_STATUSES.has(record.status)) openId = record.id
+      })
+      .catch(() => settle('模型没有回应（超时、出错或超了每分钟上限）'))
+    return proposal
   }
 
   return {
@@ -249,7 +405,9 @@ export function createReplyProposer(options: {
       if (isIgnoredNickname(candidate.user, throttle.ignoreNicknames)) return null
       // 时间保险：读到太久的评论不提（排着没提的也算了，不补提）
       const maxAge = throttle.maxCommentAgeMs ?? DEFAULT_MAX_COMMENT_AGE_SEC * 1000
-      if (candidate.firstSeenAt !== undefined && now() - candidate.firstSeenAt > maxAge) return null
+      const tooOld = (): boolean => candidate.firstSeenAt !== undefined && now() - candidate.firstSeenAt > maxAge
+      if (tooOld()) return null
+      if (config.source === 'model') return considerByModel(candidate, answers, config, userCooldownMs, tooOld)
       const answer = matchReplyAnswer(candidate, answers, throttle.requireQuestion !== false)
       if (!answer) return null
       const mention = config.mentionAuthor === true
@@ -282,17 +440,15 @@ export function createReplyProposer(options: {
       const record = engine.submit(request)
       statuses.set(record.id, record.status)
       if (OPEN_STATUSES.has(record.status)) openId = record.id
-      return { actionId: record.id, answerId: answer.id, replyText }
+      const actionId = record.id
+      return { actionId, answerId: answer.id, replyText, byModel: false, text: () => replyText, status: () => statusOf(actionId) }
     },
 
-    statusOf(actionId) {
-      const s = statuses.get(actionId)
-      if (s === undefined) return undefined
-      return { label: STATUS_LABELS[s], final: !OPEN_STATUSES.has(s) }
-    },
+    statusOf,
 
     stop() {
       try {
+        options.model?.abortAll()
         unsubscribe?.()
       } catch {
         // 引擎已经没了

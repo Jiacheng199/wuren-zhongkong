@@ -1,0 +1,287 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { PageComment } from '@shared/adapter'
+import type { ActionRecord, ActionRequest, ActionStatus, EngineState, Product, SessionConfig } from '@shared/types'
+import { createCommentAssistant } from './assistant'
+import { createLimitedModel, type ReplyModel, type ReplyModelInput, type ReplyModelOutput } from './model'
+import type { RecordEntry } from './recorder'
+import { createReplyProposer, validateModelReply } from './replies'
+import { createModelSuggester } from './suggest'
+import type { StandardAnswer } from './types'
+
+const SEC = 1000
+
+function fakeEngine() {
+  const state: Pick<EngineState, 'mode' | 'liveStartedAt' | 'pending' | 'recent' | 'currentExplain'> = {
+    mode: 'running',
+    liveStartedAt: Date.now(),
+    pending: [],
+    recent: [],
+    currentExplain: { cartIndex: 3, title: '测试小白鞋' }
+  }
+  const submitted: ActionRequest[] = []
+  const listeners = new Set<(s: EngineState) => void>()
+  let seq = 0
+  return {
+    state,
+    submitted,
+    engine: {
+      getState: () => state,
+      submit(request: ActionRequest): ActionRecord {
+        submitted.push(request)
+        const record: ActionRecord = { ...request, id: `a${seq++}`, createdAt: Date.now(), status: 'pendingConfirm', statusAt: Date.now() }
+        state.pending = [...state.pending, record]
+        return record
+      },
+      subscribe(l: (s: EngineState) => void) {
+        listeners.add(l)
+        return () => listeners.delete(l)
+      }
+    },
+    settle(id: string, status: ActionStatus) {
+      const r = state.pending.find((x) => x.id === id)!
+      state.pending = state.pending.filter((x) => x.id !== id)
+      state.recent = [{ ...r, status }, ...state.recent]
+      for (const l of listeners) l(state as EngineState)
+    }
+  }
+}
+
+const PRODUCTS: Product[] = [{ id: 'p3', cartIndex: 3, title: '测试小白鞋', aliases: [], price: 99 }]
+const ANSWERS: StandardAnswer[] = [{ id: 'ship', category: 'shipping', keywords: ['发货'], answer: '48 小时内发货' }]
+
+type Reply = (input: ReplyModelInput) => ReplyModelOutput | Promise<ReplyModelOutput>
+
+function setup(opts: { config?: Partial<NonNullable<SessionConfig['commentReply']>>; reply?: Reply; model?: ReplyModel; perMinute?: number } = {}) {
+  const fe = fakeEngine()
+  const inputs: ReplyModelInput[] = []
+  const reply: Reply = opts.reply ?? (() => ({ reply: true, text: '下单后 48 小时内发货' }))
+  const raw: ReplyModel = opts.model ?? {
+    configured: true,
+    draft: async (input) => {
+      inputs.push(input)
+      return reply(input)
+    }
+  }
+  const model = createLimitedModel(raw, { timeoutMs: 4000, ...(opts.perMinute ? { perMinute: opts.perMinute } : {}) })
+  const config: SessionConfig['commentReply'] = { enabled: true, level: 'confirm', minIntervalSec: 30, maxPerSession: 60, mentionAuthor: true, source: 'model', ...opts.config }
+  const replier = createReplyProposer({
+    engine: fe.engine,
+    getConfig: () => config,
+    model,
+    getContext: () => ({ knowledge: '下单后 48 小时内发货，默认中通。', products: PRODUCTS })
+  })
+  let listener: ((c: PageComment) => void) | undefined
+  const records: RecordEntry[] = []
+  let seq = 0
+  const assistant = createCommentAssistant({
+    onComment: (l) => {
+      listener = l
+      return () => undefined
+    },
+    getAnswers: () => ANSWERS,
+    replier,
+    recorder: { record: (e) => void records.push(e), getInfo: () => null },
+    initialBatchMs: 0,
+    startupGraceMs: 0
+  })
+  const say = (user: string, text: string): void => listener?.({ id: `c${seq++}`, at: Date.now(), user, text })
+  return { ...fe, assistant, say, records, inputs }
+}
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date('2026-12-13T20:00:00+08:00'))
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+describe('模型起草回复', () => {
+  it('每条观众评论交给模型；回复加“@昵称 ”，走确认档，byModel，没有 answerId', async () => {
+    const { say, submitted, inputs } = setup()
+    say('测试用户A', '什么时候到')
+    expect(submitted).toEqual([])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(submitted).toEqual([
+      {
+        kind: 'replyComment',
+        feature: 'F4',
+        level: 'confirm',
+        reason: { type: 'comment', text: '什么时候到', byModel: true },
+        replyText: '@测试用户A 下单后 48 小时内发货',
+        summary: '回复“什么时候到”：下单后 48 小时内发货'
+      }
+    ])
+    expect(inputs[0]).toMatchObject({
+      comment: '什么时候到',
+      knowledge: '下单后 48 小时内发货，默认中通。',
+      answers: [{ answer: '48 小时内发货', keywords: ['发货'] }],
+      products: [{ cartIndex: 3, title: '测试小白鞋', price: 99 }],
+      currentExplain: { cartIndex: 3, title: '测试小白鞋' }
+    })
+  })
+
+  it('发给模型的东西里没有昵称', async () => {
+    const { say, inputs } = setup()
+    say('测试用户甲乙', '这个有加长款吗')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(JSON.stringify(inputs)).not.toContain('测试用户甲乙')
+  })
+
+  it('模型判断不回（闲聊、刷屏、无意义、资料里没有）：不提', async () => {
+    const { say, submitted, records } = setup({ reply: () => ({ reply: false, text: '', why: '闲聊' }) })
+    say('测试用户A', '主播好漂亮')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(submitted).toEqual([])
+    expect(records[0]!.reply!.getStatus()).toEqual({ label: '模型判断不回', final: true })
+  })
+
+  it.each([
+    ['太长', '好'.repeat(101)],
+    ['空的', '   '],
+    ['带链接', '详情看 https://example.test'],
+    ['带微信', '加微信 abc12345 问'],
+    ['带电话', '打 138 1234 5678'],
+    ['极限词', '这是全网最低价'],
+    ['自己加了 @', '@测试用户A 好的']
+  ])('校验不过（%s）：不提', async (_name, text) => {
+    expect(validateModelReply(text)).toBeUndefined()
+    const { say, submitted } = setup({ reply: () => ({ reply: true, text }) })
+    say('测试用户A', '在吗')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(submitted).toEqual([])
+  })
+
+  it('校验会去掉首尾引号、换行', () => {
+    expect(validateModelReply('“下单后\n48 小时内发货”')).toBe('下单后 48 小时内发货')
+  })
+
+  it('模型超时：不提、不重试', async () => {
+    const draft = vi.fn(() => new Promise<ReplyModelOutput>(() => undefined))
+    const { say, submitted, records } = setup({ model: { configured: true, draft } })
+    say('测试用户A', '什么时候到')
+    await vi.advanceTimersByTimeAsync(5 * SEC)
+    expect(submitted).toEqual([])
+    expect(draft).toHaveBeenCalledTimes(1)
+    expect(records[0]!.reply!.getStatus()?.final).toBe(true)
+  })
+
+  it('模型出错：不提，错误接住', async () => {
+    const { say, submitted } = setup({ model: { configured: true, draft: () => Promise.reject(new Error('网络错误')) } })
+    say('测试用户A', '什么时候到')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(submitted).toEqual([])
+  })
+
+  it('每分钟上限：超出的评论不问模型', async () => {
+    const { say, inputs, settle } = setup({ perMinute: 2 })
+    say('测试用户A', '一')
+    await vi.advanceTimersByTimeAsync(0)
+    settle('a0', 'succeeded')
+    say('测试用户B', '二')
+    say('测试用户C', '三')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(inputs).toHaveLength(2)
+  })
+
+  it('模型回来时已经有别的回复在等确认：不提', async () => {
+    let release: (() => void) | undefined
+    const { say, submitted, state } = setup({
+      reply: () =>
+        new Promise((resolve) => {
+          release = () => resolve({ reply: true, text: '好的' })
+        })
+    })
+    say('测试用户A', '什么时候到')
+    state.pending = [{ kind: 'replyComment', id: 'x', status: 'pendingConfirm' } as ActionRecord]
+    release?.()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(submitted).toEqual([])
+  })
+
+  it('已有待确认的回复时根本不问模型（省额度）；暂停、带 @、店铺账号也不问', async () => {
+    const { say, inputs, state } = setup()
+    state.pending = [{ kind: 'replyComment', id: 'x', status: 'pendingConfirm' } as ActionRecord]
+    say('测试用户A', '一')
+    state.pending = []
+    state.mode = 'paused'
+    say('测试用户B', '二')
+    state.mode = 'running'
+    say('测试用户C', '@测试主播号 三')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(inputs).toEqual([])
+  })
+
+  it('同一个昵称 120 秒内只提一次；同一条评论只问一次', async () => {
+    const { say, submitted, settle, inputs } = setup()
+    say('测试用户A', '一')
+    await vi.advanceTimersByTimeAsync(0)
+    settle('a0', 'cancelled')
+    say('测试用户A', '二')
+    say('测试用户B', '一')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(submitted.map((r) => r.replyText)).toEqual(['@测试用户A 下单后 48 小时内发货', '@测试用户B 下单后 48 小时内发货'])
+    settle('a1', 'succeeded')
+    say('测试用户B', '一')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(inputs).toHaveLength(2)
+  })
+
+  it('评论记录里是带 @ 的全文，标“模型起草”', async () => {
+    const { say, records } = setup()
+    say('测试用户A', '什么时候到')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(records[0]!.reply!.text).toBe('@测试用户A 下单后 48 小时内发货')
+    expect(records[0]!.reply!.byModel).toBe(true)
+  })
+
+  it('软件发出去的回复读回来不再问模型', async () => {
+    const { say, settle, inputs } = setup()
+    say('测试用户A', '什么时候到')
+    await vi.advanceTimersByTimeAsync(0)
+    settle('a0', 'succeeded')
+    say('测试主播号', '下单后 48 小时内发货')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(inputs).toHaveLength(1)
+  })
+
+  it('source 是 model 但没配模型（没密钥）：一个请求都不发，也不提', async () => {
+    const draft = vi.fn()
+    const { say, submitted } = setup({ model: { configured: false, draft } })
+    say('测试用户A', '什么时候发货？')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(draft).not.toHaveBeenCalled()
+    expect(submitted).toEqual([])
+  })
+
+  it("source 是 'answers'（默认）：不问模型，照旧按标准答案", async () => {
+    const draft = vi.fn()
+    const { say, submitted } = setup({ config: { source: 'answers' }, model: { configured: true, draft } })
+    say('测试用户A', '什么时候发货？')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(draft).not.toHaveBeenCalled()
+    expect(submitted[0]).toMatchObject({ replyText: '@测试用户A 48 小时内发货', reason: { answerId: 'ship' } })
+    expect(submitted[0]!.reason).not.toHaveProperty('byModel')
+  })
+
+  it('没写 source 等于 answers', async () => {
+    const draft = vi.fn()
+    const { say, submitted } = setup({ config: { source: undefined }, model: { configured: true, draft } })
+    say('测试用户A', '什么时候发货？')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(draft).not.toHaveBeenCalled()
+    expect(submitted).toHaveLength(1)
+  })
+})
+
+describe('提词屏的建议回复共用模型', () => {
+  it('高频问题没命中标准答案时问同一个模型，结果过校验', async () => {
+    const draft = vi.fn(async () => ({ reply: true, text: '按平时码数拍就行' }))
+    const model = createLimitedModel({ configured: true, draft })
+    const suggester = createModelSuggester({ model, getContext: () => ({ knowledge: '尺码标准' }) })
+    await expect(suggester.suggest({ category: 'size', categoryLabel: '尺码', questions: ['偏码吗', '偏码吗'] })).resolves.toBe('按平时码数拍就行')
+    const bad = createModelSuggester({ model: createLimitedModel({ configured: true, draft: async () => ({ reply: true, text: '全网最低价' }) }) })
+    await expect(bad.suggest({ category: 'price', categoryLabel: '价格', questions: ['多少钱'] })).resolves.toBeNull()
+  })
+})

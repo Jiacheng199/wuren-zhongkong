@@ -435,7 +435,14 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
         if (proposal) {
           // 同一条评论（昵称 + 内容）只提一次：不管之后是发了、取消、过期还是被拦，页面再报上来也不再提
           seen.eligible = false
-          reply = { text: proposal.replyText, getStatus: () => replier.statusOf(proposal.actionId) }
+          // 模型起草的要等模型回来才有文字，所以用取值函数
+          reply = {
+            get text() {
+              return proposal.text()
+            },
+            getStatus: () => proposal.status(),
+            ...(proposal.byModel ? { byModel: true } : {})
+          }
         }
       } catch (error) {
         if (error !== SKIP_REPLY) report(error)

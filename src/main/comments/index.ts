@@ -20,3 +20,21 @@ export { findStandardAnswer, matchAnswerByKeyword, notConfiguredSuggester } from
 export { classifyComment, compileFlags, DEFAULT_COMMENT_RULES, extractCartIndex, mergeRules, normalizeText } from './rules'
 export { COMMENT_IPC, wireCommentIpc, type CommentsApi, type CommentsConfig } from './ipc'
 export * from './types'
+export {
+  buildReplyMessages,
+  createLimitedModel,
+  createOpenAiCompatibleModel,
+  DEFAULT_LLM_MODEL,
+  DEFAULT_LLM_URL,
+  notConfiguredModel,
+  parseReplyOutput,
+  replyModelFromEnv,
+  REPLY_SYSTEM_PROMPT,
+  type LimitedModel,
+  type LimitedModelOptions,
+  type ReplyModel,
+  type ReplyModelInput,
+  type ReplyModelOutput
+} from './model'
+export { createModelSuggester } from './suggest'
+export { BANNED_REPLY_WORDS, validateModelReply, type ReplyContext } from './replies'
