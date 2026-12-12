@@ -150,6 +150,9 @@
       .rl-list [role="button"] > div:nth-child(2) > div, .rl-list [role="button"] > div:nth-child(2) > div > div { display: flex; gap: 12px; align-items: center; }
       .rl-img { display: inline-block; width: 48px; height: 48px; background: #e5e6eb; border-radius: 4px; }
       .rl-ops { display: flex; gap: 6px; flex-wrap: wrap; max-width: 260px; }
+      .rl-title, .rl-cards, .rl-tabs2 { display: flex; gap: 12px; padding: 6px 0; }
+      .rl-cards > div { flex: 1; background: #f7f8fa; padding: 8px; }
+      .rl-cards > div > div > div:nth-child(2) > div { display: flex; }
       .rl-tabs { display: flex; gap: 10px; padding: 6px 0; }
       .rl-side section > div > div > div[data-type] { padding: 4px 0; font-size: 13px; }
       .rl-ops [role="separator"] { width: 100%; height: 0; }
@@ -385,6 +388,9 @@
                     <div class="rl-msg"><textarea placeholder="输入消息，主播可在主播看板上看到，可输入互动提示"></textarea></div>
                   </div>
                   <div class="rl-list">
+                    ${realLive ? `<div class="rl-title"><div>直播中控</div><div><span><span><span>直播中</span></span></span></div></div>
+                    <div class="rl-cards">${[['成交金额', '¥', '0.00', ''], ['平均在线人数', '', String(state.online), ''], ['观看成交率', '', '0.00', '%'], ['UV 价值', '¥', '0.00', ''], ['新增粉丝数', '', '3', '']].map(([label, pre, value, post]) => `<div><div><div>${label}</div><div><div><div>${pre}</div><div>${value}</div><div>${post}</div></div></div><div>环比<div>-</div></div></div></div>`).join('')}</div>` : `<div class="rl-title"><div>直播中控</div></div>`}
+                    <div class="rl-tabs2"><div>直播商品</div><div>待上架商品</div></div>
                     <div class="rl-tools"><label><span><input type="checkbox" /></span><span>全选</span></label><span><input type="text" placeholder="请输入商品名称或ID" /></span></div>
                     <div><div><div data-k="realRows"></div></div></div>
                     <div class="rl-bottom" data-k="realBottom"></div>
@@ -400,7 +406,7 @@
           const commentBox = page.querySelector('[data-k="realComments"]')
           if (commentBox) {
             // 每条评论：带 data-type 的 div > div > [“昵称：”那一格（前面有个小标记，标记里又套了一个带 data-type 的 div）, 内容那一格]
-            for (const c of state.comments) commentBox.appendChild(h(`<div data-type="1"><div><div><span>粉丝<div data-type="tag"></div></span>${esc(c.user)}：</div><div>${esc(c.text)}</div></div></div>`))
+            for (const c of state.comments) commentBox.appendChild(h(`<div data-type="chat"><div><div><span><span><span>潜在新客<div data-type="tag"></div></span></span></span>${esc(c.user)}<!-- --> ：</div><div>${esc(c.text)}</div></div></div>`))
           }
           const rows = page.querySelector('[data-k="realRows"]')
           const bottom = page.querySelector('[data-k="realBottom"]')
@@ -414,7 +420,7 @@
                 <div><span><input type="text" autocomplete="off" value="${p.index}" /></span></div>
                 <div>
                   <div><div>
-                    <div><div><span class="rl-img"></span></div><span></span><label><span><input type="radio" /><span></span></span></label></div>
+                    <div><div><span class="rl-img"></span></div><span></span><label><span><input type="radio" /><span></span></span></label>${realLive && state.explaining === p.index ? '<div>讲解中</div>' : ''}</div>
                     <div>
                       <div><div>${esc(p.title)}</div><span>ID</span></div>
                       <div><div><div><div>运费险</div></div></div></div>

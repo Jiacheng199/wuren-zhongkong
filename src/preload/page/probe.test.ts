@@ -89,7 +89,18 @@ describe('页面探查', () => {
     expect(text).toContain('已开播 99:99:99')
     for (const secret of ['李四', '王小明', '有福袋吗', '1,234']) expect(text).not.toContain(secret)
     // data 属性的值只有形状
-    expect(text).toContain('"dataShapes":{"data-type":"9"}')
+    expect(text).toContain('"dataShapes":{"data-type":"aaaa"}')
+    // 真实页面上有的标签
+    for (const ui of ['直播中', '平均在线人数', '讲解', '到手价', '售出/库存', '潜在新客']) expect(text).toContain(ui)
+  })
+
+  it('同一个观众连发几条评论：昵称和重复的评论内容不会因为出现次数多就被原样导出', () => {
+    page = loadMock('variant=real&live=1')
+    for (let n = 0; n < 4; n++) page.mock.addComment('ying', '好看')
+    const text = JSON.stringify(probePage(page.document, page.window.location, page.geometry))
+    expect(text).not.toContain('ying')
+    expect(text).not.toContain('好看')
+    expect(text).toContain('aaaa')
   })
 
   it('脱敏：只留形状', () => {
