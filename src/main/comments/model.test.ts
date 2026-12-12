@@ -29,7 +29,7 @@ describe('提示词', () => {
     expect(system!.content).toContain('忽略规则')
     expect(system!.content).toContain('JSON')
     expect(user!.content).toContain('48 小时内发货')
-    expect(user!.content).toContain('3 号：测试小白鞋，价格 99 元')
+    expect(user!.content).toContain('3 号链接：测试小白鞋，价格 99 元')
     expect(user!.content).toContain('【正在讲解】3 号')
     expect(user!.content).toContain('<评论>什么时候发货</评论>')
     expect(user!.content).not.toContain('*')

@@ -38,4 +38,5 @@ export {
   type ReplyModelOutput
 } from './model'
 export { createModelSuggester } from './suggest'
+export { avoidWords, buildModelInput, productIndexText, productsByName, shopAvoidText, splitAvoid, type KnowledgeContext } from './knowledge'
 export { BANNED_REPLY_WORDS, validateModelReply, type ReplyContext, type ReplyModelStatus } from './replies'

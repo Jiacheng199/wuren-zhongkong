@@ -34,6 +34,7 @@
  * 隐私：reason 和 summary 会进操作日志，都不带昵称；只有要发出去的 replyText 里有“@昵称”。
  */
 import type { ActionRecord, ActionRequest, ActionStatus, EngineState, Product, SessionConfig } from '@shared/types'
+import { buildModelInput } from './knowledge'
 import { createLimitedModel, createOpenAiCompatibleModel, type LimitedModel, type LimitedModelOptions, type ModelApi, type ReplyModelInput } from './model'
 import { normalizeText } from './rules'
 import type { CommentCategory, StandardAnswer } from './types'
@@ -197,10 +198,10 @@ export function matchReplyAnswer(candidate: ReplyCandidate, answers: readonly St
 }
 
 /**
- * 模型起草的回复能不能用：1–100 字、不含链接 / 联系方式 / 一长串数字、不含 @ 和极限词。
+ * 模型起草的回复能不能用：1–100 字、不含链接 / 联系方式 / 一长串数字、不含 @ 和极限词、不含知识库里“不能说”的词。
  * 能用返回整理过的文字（换行并成空格、去掉首尾引号），不能用返回 undefined。
  */
-export function validateModelReply(raw: string | undefined): string | undefined {
+export function validateModelReply(raw: string | undefined, avoid: readonly string[] = []): string | undefined {
   if (typeof raw !== 'string') return undefined
   const text = raw
     .replace(/\s+/g, ' ')
@@ -210,9 +211,13 @@ export function validateModelReply(raw: string | undefined): string | undefined 
   const chars = [...text].length
   if (chars < 1 || chars > MAX_REPLY_CHARS) return undefined
   if (CONTACT_PATTERN.test(text) || /[@＠<>]/.test(text) || /\d{7,}/.test(text.replace(/[\s-]/g, ''))) return undefined
-  if (/v信|威信|薇信|加v|私信|主页|链接|扣扣|q群|电话|手机号/i.test(text)) return undefined
+  // “X 号链接”是允许的说法，所以这里不拦“链接”两个字（网址由上面的规则拦）
+  if (/v信|威信|薇信|加v|私信|主页|扣扣|q群|电话|手机号/i.test(text)) return undefined
   const lower = text.toLowerCase()
   if (BANNED_REPLY_WORDS.some((w) => lower.includes(w.toLowerCase()))) return undefined
+  // 知识库里“不能说”的词原样出现了也拦
+  const norm = normalizeText(text)
+  if (avoid.some((w) => w.trim().length >= 2 && norm.includes(normalizeText(w)))) return undefined
   return text
 }
 
@@ -317,16 +322,9 @@ export function createReplyProposer(options: {
       ctx = {}
     }
     const explain = engine.getState().currentExplain
-    // 只给评论文字和资料：不带昵称、账号、店铺 ID
-    const input: ReplyModelInput = {
-      comment,
-      knowledge: typeof ctx.knowledge === 'string' ? ctx.knowledge : '',
-      answers: answers
-        .filter((a) => a.enabled !== false && a.answer.trim() !== '')
-        .map((a) => ({ answer: a.answer.trim(), ...(a.keywords ? { keywords: a.keywords } : {}), ...(a.cartIndex !== undefined ? { cartIndex: a.cartIndex } : {}) })),
-      products: (ctx.products ?? []).map((p) => ({ cartIndex: p.cartIndex, title: p.shortName || p.title, ...(p.price !== undefined ? { price: p.price } : {}) })),
-      ...(explain ? { currentExplain: { cartIndex: explain.cartIndex, ...(explain.title ? { title: explain.title } : {}) } } : {})
-    }
+    // 按评论挑资料：只用评论文字，不带昵称、账号、店铺 ID
+    const built = buildModelInput(comment, answers, ctx, explain ? { cartIndex: explain.cartIndex, ...(explain.title ? { title: explain.title } : {}) } : undefined)
+    const input: ReplyModelInput = built.input
 
     let text = ''
     let actionId = ''
@@ -352,7 +350,7 @@ export function createReplyProposer(options: {
       .then((out) => {
         if (!out) return settle('模型没有回应（超时、出错或超了每分钟上限）')
         if (!out.reply) return settle('模型判断不回')
-        const body = validateModelReply(out.text)
+        const body = validateModelReply(out.text, built.avoid)
         if (!body) return settle('模型起草的回复没通过检查')
         const full = mention ? `@${name} ${body}` : body
         if ([...full].length > MAX_REPLY_CHARS) return settle('回复超过 100 字')

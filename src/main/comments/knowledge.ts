@@ -1,0 +1,143 @@
+/**
+ * 给回复模型挑资料（2026-12-12 定，知识库从飞书表格导入，见 docs/知识库模版.md）：
+ * 1. 全店规则（comments.knowledge.text）和通用问答每次都给。
+ * 2. 商品资料按需给：评论点了序号 → 那个序号的商品；评论里出现商品短名 / 别名 → 命中的商品（最多 3 个）；
+ *    都没有 → 正在讲解的商品；都拿不到 → 只给“序号 + 名字 + 价格”的简表（2000 字以内）。
+ *    评论点了序号但商品表里没有这个号 → 一个商品都不给（模型按规则不回）。
+ * 3. “不能说”：全店规则里“不能说”那几行 + 挑出来的商品的 knowledge.avoid，写进提示词作硬约束，本地校验也拦。
+ */
+import type { Product } from '@shared/types'
+import type { ReplyModelInput, ReplyModelProduct } from './model'
+import { extractCartIndex, normalizeText } from './rules'
+import type { StandardAnswer } from './types'
+
+export const MAX_NAME_MATCHES = 3
+export const MAX_INDEX_CHARS = 2000
+
+export interface KnowledgeContext {
+  /** 全店规则 */
+  knowledge?: string
+  products?: readonly Product[]
+}
+
+function toModelProduct(p: Product, withKnowledge: boolean): ReplyModelProduct {
+  return {
+    cartIndex: p.cartIndex,
+    title: p.title,
+    ...(p.shortName ? { shortName: p.shortName } : {}),
+    ...(p.price !== undefined ? { price: p.price } : {}),
+    ...(withKnowledge && p.knowledge ? { knowledge: p.knowledge } : {})
+  }
+}
+
+/** 评论里提到的商品（按短名、别名；长的名字先匹配，最多 3 个） */
+export function productsByName(comment: string, products: readonly Product[]): Product[] {
+  const norm = normalizeText(comment)
+  const hits: { p: Product; len: number }[] = []
+  for (const p of products) {
+    const names = [p.shortName, ...(p.aliases ?? [])].filter((n): n is string => typeof n === 'string').map(normalizeText).filter((n) => n.length >= 2)
+    const best = names.filter((n) => norm.includes(n)).sort((a, b) => b.length - a.length)[0]
+    if (best) hits.push({ p, len: best.length })
+  }
+  return hits
+    .sort((a, b) => b.len - a.len || a.p.cartIndex - b.p.cartIndex)
+    .slice(0, MAX_NAME_MATCHES)
+    .map((h) => h.p)
+}
+
+/** 简表：每个商品一行“N 号：名字，价格 X 元”，控制在 2000 字内 */
+export function productIndexText(products: readonly Product[]): string {
+  const lines: string[] = []
+  let total = 0
+  for (const p of [...products].sort((a, b) => a.cartIndex - b.cartIndex)) {
+    const price = typeof p.price === 'number' && Number.isFinite(p.price) ? `，价格 ${p.price} 元` : ''
+    const line = `${p.cartIndex} 号：${p.shortName || p.title}${price}`
+    if (total + line.length + 1 > MAX_INDEX_CHARS) break
+    lines.push(line)
+    total += line.length + 1
+  }
+  return lines.join('\n')
+}
+
+const AVOID_PREFIX = /^(不能说|不要说|不准说|禁止说|别说|不说|不能提|不要提|不提|不能承诺|不要承诺|不承诺|禁用词?|不能用)[:：]?\s*/
+
+/** 把“不能说”的原话拆成一条一条（顿号、逗号、分号、换行隔开） */
+export function splitAvoid(text: string | undefined): string[] {
+  if (typeof text !== 'string') return []
+  return text
+    .split(/[、，,；;\n\r。/|]+/)
+    .map((s) => s.replace(/^[\s\-•·*\d.、)）]+/, '').replace(/^["“'‘]+|["”'’]+$/g, '').trim())
+    .filter((s) => s.length >= 2)
+}
+
+/** 全店规则里“不能说”的那几行（“不能说的话：……”“禁用词：……”） */
+export function shopAvoidText(knowledge: string | undefined): string[] {
+  if (typeof knowledge !== 'string') return []
+  const out: string[] = []
+  for (const line of knowledge.split(/\r?\n/)) {
+    const m = /^\s*([^:：]{0,20}(不能说|禁用|禁止|不能提|不能承诺)[^:：]{0,20})[:：](.+)$/.exec(line)
+    if (m) out.push(m[3]!.trim())
+  }
+  return out
+}
+
+/** 本地校验用的词：每条原样拦；“不能说 xx / 不承诺 xx”这类带前缀的，也拦掉前缀后面的部分 */
+export function avoidWords(avoid: readonly string[]): string[] {
+  const words = new Set<string>()
+  for (const raw of avoid) {
+    for (const item of splitAvoid(raw)) {
+      words.add(item)
+      const bare = item.replace(AVOID_PREFIX, '').trim()
+      if (bare.length >= 2) words.add(bare)
+    }
+  }
+  return [...words]
+}
+
+export interface BuiltModelInput {
+  input: ReplyModelInput
+  /** 本地校验要拦的词 */
+  avoid: string[]
+}
+
+/** 按评论挑资料，拼成模型输入。只用评论文字，不碰昵称 */
+export function buildModelInput(
+  comment: string,
+  answers: readonly StandardAnswer[],
+  ctx: KnowledgeContext,
+  currentExplain?: { cartIndex: number; title?: string }
+): BuiltModelInput {
+  const products = ctx.products ?? []
+  const shopRules = typeof ctx.knowledge === 'string' ? ctx.knowledge : ''
+  let picked: Product[] = []
+  let index: string | undefined
+  const asked = extractCartIndex(comment)
+  if (asked !== undefined) {
+    // 点了序号：只给那一个；表里没有就一个都不给
+    picked = products.filter((p) => p.cartIndex === asked).slice(0, 1)
+  } else {
+    picked = productsByName(comment, products)
+    if (picked.length === 0 && currentExplain) picked = products.filter((p) => p.cartIndex === currentExplain.cartIndex).slice(0, 1)
+    if (picked.length === 0 && products.length > 0) index = productIndexText(products)
+  }
+  const avoidTexts = [...shopAvoidText(shopRules), ...picked.map((p) => p.knowledge?.avoid).filter((a): a is string => typeof a === 'string' && a.trim() !== '')]
+  const avoidList = avoidTexts.flatMap(splitAvoid)
+  return {
+    input: {
+      comment,
+      knowledge: shopRules,
+      answers: answers
+        .filter((a) => a.enabled !== false && a.answer.trim() !== '')
+        .map((a) => ({
+          answer: a.answer.trim(),
+          ...(a.keywords ? { keywords: a.keywords.filter((k) => k.trim() !== '*') } : {}),
+          ...(a.cartIndex !== undefined ? { cartIndex: a.cartIndex } : {})
+        })),
+      products: picked.map((p) => toModelProduct(p, true)),
+      ...(index ? { productIndex: index } : {}),
+      ...(currentExplain ? { currentExplain } : {}),
+      ...(avoidList.length > 0 ? { avoid: avoidList } : {})
+    },
+    avoid: avoidWords(avoidTexts)
+  }
+}
