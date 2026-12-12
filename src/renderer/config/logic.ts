@@ -1,7 +1,7 @@
 /**
  * 配置界面的纯逻辑：排品、规则默认值、脚本模板。不碰 DOM，方便测试。
  */
-import type { Product, SessionConfig, TimelineRule } from '@shared/types'
+import type { ActionKind, Product, SessionConfig, TimelineRule } from '@shared/types'
 import { buildRequest } from '../../main/timeline/schedule'
 
 export const byCart = (a: Product, b: Product): number => a.cartIndex - b.cartIndex
@@ -26,6 +26,18 @@ export function renumber(products: Product[]): Product[] {
 export function nextCartIndex(products: Product[]): number {
   return products.reduce((m, p) => Math.max(m, p.cartIndex), 0) + 1
 }
+
+/**
+ * 直播脚本里能选的动作。“续弹讲解卡”（explainPop）只由引擎的持续讲解发起，不能写进脚本，所以不在这里。
+ */
+export const RULE_ACTIONS: { kind: Exclude<ActionKind, 'explainPop'>; label: string }[] = [
+  { kind: 'grantLuckyBag', label: '发放福袋' },
+  { kind: 'grantCoupon', label: '发放优惠券' },
+  { kind: 'flashStart', label: '开始秒杀' },
+  { kind: 'flashEnd', label: '结束秒杀（恢复原价）' },
+  { kind: 'prompterNotice', label: '在提词屏提醒主播' },
+  { kind: 'explain', label: '讲解某个商品' }
+]
 
 let seq = 0
 export const newId = (prefix: string): string => `${prefix}-${Date.now().toString(36)}-${(seq++).toString(36)}`

@@ -10,8 +10,33 @@ export function defaultConfig(): SessionConfig {
     voice: { explainVerbs: [...DEFAULT_VOICE.explainVerbs], stopWords: [...DEFAULT_VOICE.stopWords] },
     timeline: [],
     levels: { F1: 'hint', F2: 'hint', F3: 'hint' },
+    keepExplain: { ...DEFAULT_KEEP_EXPLAIN },
     limits: { ...DEFAULT_LIMITS }
   }
+}
+
+/** 持续讲解：默认关闭，间隔 60 秒 */
+export const DEFAULT_KEEP_EXPLAIN: NonNullable<SessionConfig['keepExplain']> = { enabled: false, intervalSec: 60 }
+/** 持续讲解的间隔范围（秒）：不得低于 10 秒（CLAUDE.md 第 8 条） */
+export const KEEP_EXPLAIN_INTERVAL = { min: 10, max: 600 } as const
+
+function sanitizeKeepExplain(raw: unknown, problems: string[]): NonNullable<SessionConfig['keepExplain']> {
+  const out = { ...DEFAULT_KEEP_EXPLAIN }
+  if (raw === undefined) return out // 旧配置文件没有这个字段：用默认，不算问题
+  if (!isObj(raw)) {
+    problems.push('「持续讲解」格式不对，已恢复成默认（关闭，间隔 60 秒）')
+    return out
+  }
+  if (typeof raw.enabled === 'boolean') out.enabled = raw.enabled
+  else if (raw.enabled !== undefined) problems.push('「持续讲解」开关格式不对，已改成关闭')
+  if (raw.intervalSec !== undefined) {
+    const n = typeof raw.intervalSec === 'number' && Number.isFinite(raw.intervalSec) ? Math.round(raw.intervalSec) : NaN
+    const fixed = Number.isNaN(n) ? DEFAULT_KEEP_EXPLAIN.intervalSec : Math.min(KEEP_EXPLAIN_INTERVAL.max, Math.max(KEEP_EXPLAIN_INTERVAL.min, n))
+    if (fixed !== raw.intervalSec)
+      problems.push(`「持续讲解间隔」${String(raw.intervalSec)} 超出允许范围（${KEEP_EXPLAIN_INTERVAL.min}–${KEEP_EXPLAIN_INTERVAL.max} 秒的整数），已改成 ${fixed}`)
+    out.intervalSec = fixed
+  }
+  return out
 }
 
 type LimitKey = keyof SessionConfig['limits']
@@ -196,6 +221,8 @@ export function sanitizeConfig(raw: unknown, options: SanitizeOptions = {}): San
     })
     config.comments = { answers, ...(isObj(raw.comments.rules) ? { rules: raw.comments.rules } : {}) }
   }
+
+  config.keepExplain = sanitizeKeepExplain(raw.keepExplain, problems)
 
   if (isObj(raw.limits)) {
     for (const key of Object.keys(LIMIT_RULES) as LimitKey[]) {

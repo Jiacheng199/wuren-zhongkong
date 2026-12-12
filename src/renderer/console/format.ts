@@ -91,6 +91,7 @@ export function levelLabel(level: AutomationLevel | 'off'): { text: string; tone
 
 export const KIND_LABEL: Record<ActionKind, string> = {
   explain: '讲解',
+  explainPop: '续弹讲解卡',
   flashStart: '改秒杀价',
   flashEnd: '恢复原价',
   grantLuckyBag: '发福袋',
@@ -130,6 +131,8 @@ export function reasonLabel(reason: TriggerReason): string {
       return `脚本：${reason.ruleName ?? reason.ruleId}`
     case 'manual':
       return '运营手动'
+    case 'keepExplain':
+      return `持续讲解 ${reason.cartIndex} 号，第 ${reason.round} 次续弹`
   }
 }
 

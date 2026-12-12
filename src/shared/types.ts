@@ -34,6 +34,7 @@ export interface Product {
 /** 软件会做的动作种类 */
 export type ActionKind =
   | 'explain' // F2 在中控台点某个商品的“讲解”
+  | 'explainPop' // F2 持续讲解：在正在讲解的那一行点“弹出讲解卡”（只由引擎的持续讲解发起，不走口令和脚本）
   | 'flashStart' // F1 改成秒杀价
   | 'flashEnd' // F1 恢复原价
   | 'grantLuckyBag' // F3 发放已建好的福袋
@@ -45,6 +46,8 @@ export type TriggerReason =
   | { type: 'voice'; text: string; verb: string; cartIndex?: number }
   | { type: 'timeline'; ruleId: string; ruleName?: string }
   | { type: 'manual'; by: 'operator' }
+  /** 持续讲解的第 round 次续弹 */
+  | { type: 'keepExplain'; cartIndex: number; round: number }
 
 export interface ActionRequest {
   kind: ActionKind
@@ -139,6 +142,24 @@ export interface EngineState {
   /** 各功能当前档位；被自检关掉的功能为 'off' */
   levels: Record<'F1' | 'F2' | 'F3', AutomationLevel | 'off'>
   currentExplain?: { cartIndex: number; productId?: string; title?: string }
+  /**
+   * 持续讲解（2026-12-12 定）：某个商品讲解成功后（口令确认，或运营手动点了讲解），引擎每隔 intervalSec
+   * 自动点一次这一行的“弹出讲解卡”，不再逐次确认。没有在持续讲解为 undefined。
+   * 停下来的条件：换品（改为持续新商品）、运营手动取消讲解、一键接管、下播、商品不在列表里、连续 2 次回读对不上、运营点“停止”。
+   * 接管后恢复不会自己接着续弹，要重新讲解一次才开始。
+   */
+  keepExplain?: {
+    cartIndex: number
+    productId?: string
+    title?: string
+    /** 从什么时候开始持续讲解 */
+    since: number
+    /** 已经续弹了几次 */
+    count: number
+    lastPopAt?: number
+    /** 下一次续弹的时间；控制台用来显示倒计时 */
+    nextPopAt?: number
+  }
   onlineCount?: number
   upcoming: UpcomingItem[]
   /** 等确认、倒数中的动作 */
@@ -210,6 +231,8 @@ export interface SessionConfig {
   voice: VoiceCommandTemplate
   timeline: TimelineRule[]
   levels: EngineState['levels']
+  /** 持续讲解。不填等于 { enabled: false, intervalSec: 60 }；intervalSec 不得低于 10 */
+  keepExplain?: { enabled: boolean; intervalSec: number }
   /** 评论助手（F4）：标准答案库和归类规则。结构见 src/main/comments/types.ts 的 StandardAnswer / CommentRules */
   comments?: {
     answers: Array<{ id: string; answer: string; category?: 'size' | 'shipping' | 'price' | 'discount' | 'afterSale' | 'other'; keywords?: string[]; cartIndex?: number; enabled?: boolean }>

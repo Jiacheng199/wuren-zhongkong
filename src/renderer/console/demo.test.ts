@@ -61,4 +61,19 @@ describe('演示模式的假状态', () => {
     demo.actions(() => T + 1000).setLiveElapsedMinutes(90)
     expect(demo.getState()).toMatchObject({ liveStartSource: 'manual', liveStartedAt: T + 1000 - 90 * 60_000 })
   })
+
+  it('持续讲解：到点续弹一次、次数加一，停止和接管都会清掉', () => {
+    const demo = createDemo(T)
+    const ke = demo.getState().keepExplain!
+    expect(ke).toMatchObject({ cartIndex: 3, count: 3 })
+    demo.tick(ke.nextPopAt!)
+    expect(demo.getState().keepExplain).toMatchObject({ count: 4, lastPopAt: ke.nextPopAt })
+    expect(demo.getState().recent[0]).toMatchObject({ kind: 'explainPop', status: 'succeeded', cartIndex: 3 })
+    demo.actions(() => T + 25_000).stopKeepExplain()
+    expect(demo.getState().keepExplain).toBeUndefined()
+
+    const other = createDemo(T)
+    other.actions(() => T).takeover()
+    expect(other.getState().keepExplain).toBeUndefined()
+  })
 })

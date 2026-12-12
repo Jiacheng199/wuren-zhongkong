@@ -67,3 +67,6 @@ input[type='checkbox'], input[type='radio'] { padding: 0; }
 .notice { color: #8fb8f6; font-size: 13px; }
 .table-wrap { overflow-x: auto; }
 .grid td input { min-width: 0; }
+.keep-explain { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.keep-explain.disabled { opacity: 0.45; }
+.keep-explain.disabled input { cursor: not-allowed; }

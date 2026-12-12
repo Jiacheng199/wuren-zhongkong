@@ -10,6 +10,12 @@
  *   确认 / 倒数到点 → executing（排队，两次调用执行器之间至少隔 minClickIntervalMs）
  *                   → succeeded / failed（失败或回读对不上：告警，并停掉该商品或该动作的自动执行）
  *   一键接管：以上全部取消，正在执行的用 AbortSignal 叫停；之后不再调用执行器，直到运营点“恢复”。
+ *
+ * 持续讲解（CLAUDE.md 已定的第 8 条，“只有提示和确认两档”的唯一例外）：
+ *   某个商品讲解成功后，按配置的间隔直接向执行器发 explainPop（点这一行的“弹出讲解卡”），不进待确认、不倒数。
+ *   照样守限速和人工优先（顺延，不丢）；连续 2 次没成功就停并告警；
+ *   换品、页面上不再讲解、一键接管、下播、运营点停止、配置关掉、F2 降到提示或关闭，都会停。
+ *   接管后恢复不会自己接着续弹；启动时一律为空（不落盘）。
  */
 import type { ActionExecutor, Engine, ExecResult, LogStore } from '@shared/engine'
 import {
@@ -32,6 +38,11 @@ export const COUNTDOWN_MS = 3000
 /** “最近操作”保留条数 */
 export const RECENT_MAX = 20
 const MIN_CLICK_INTERVAL_FLOOR_MS = 1000
+/** 持续讲解的续弹间隔下限：10 秒 */
+export const KEEP_EXPLAIN_MIN_INTERVAL_MS = 10_000
+const KEEP_EXPLAIN_DEFAULT_INTERVAL_SEC = 60
+/** 续弹连续几次没成功就停 */
+export const KEEP_EXPLAIN_MAX_FAILS = 2
 
 export interface EngineTimers {
   setTimeout(fn: () => void, ms: number): unknown
@@ -63,7 +74,16 @@ export interface EngineExtras {
   getHalted(): Record<string, string>
   /** 解除全部停用（resume() 也会解除） */
   clearHalted(): void
+  /** 运营在控制台点“停止持续讲解”：不取消页面上的讲解，只是不再续弹 */
+  stopKeepExplain(): void
+  /**
+   * 运营明确要求“对正在讲解的这个商品开始持续讲解”（接管后恢复、或点过停止之后想接着续，又不想重新讲解一次）。
+   * 条件和自动启动一样：已恢复运行、配置里开了、F2 是确认档、页面上有正在讲解的商品。启动了返回 true。
+   */
+  startKeepExplain(): boolean
 }
+
+type KeepState = NonNullable<EngineState['keepExplain']>
 
 type Verdict = { block: string; alert?: Omit<Alert, 'id' | 'at'> } | { level: AutomationLevel; note?: string }
 
@@ -95,6 +115,7 @@ const isLeveled = (feature: FeatureId): feature is 'F1' | 'F2' | 'F3' => feature
 
 const FEATURE_OF: Record<ActionKind, FeatureId> = {
   explain: 'F2',
+  explainPop: 'F2',
   flashStart: 'F1',
   flashEnd: 'F1',
   grantLuckyBag: 'F3',
@@ -105,6 +126,7 @@ const FEATURE_OF: Record<ActionKind, FeatureId> = {
 /** 去重、限频用的 key：同一个商品的讲解 / 同一个商品的同一种改价 / 同一个福袋或券 */
 function actionKey(r: ActionRequest): string {
   if (r.kind === 'explain') return `explain:${r.cartIndex ?? r.productId ?? '?'}`
+  if (r.kind === 'explainPop') return `explainPop:${r.cartIndex ?? '?'}`
   if (isFlash(r.kind)) return `${r.kind}:${r.productId ?? r.cartIndex ?? '?'}`
   if (isGrant(r.kind)) return `${r.kind}:${r.targetName ?? '?'}`
   return `${r.kind}:${r.summary}`
@@ -199,6 +221,13 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
   const grantCount = new Map<string, number>()
   const lastManual = new Map<ActionKind, number>()
   const halted = new Map<string, string>()
+  // 持续讲解
+  let keepCfg = { enabled: false, intervalMs: KEEP_EXPLAIN_DEFAULT_INTERVAL_SEC * 1000 }
+  let keepTimer: unknown
+  /** 连续没成功的次数；成功一次清零 */
+  let keepFails = 0
+  /** 这一轮持续讲解已经发了几次续弹（含没成功的） */
+  let keepRound = 0
 
   // ───────── 日志 ─────────
   let logBroken = false
@@ -248,7 +277,11 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     let recent = state.recent
     if (isWaiting(record.status)) pending.push(record)
     else if (recent.some((r) => r.id === record.id)) recent = recent.map((r) => (r.id === record.id ? record : r))
-    else recent = [record, ...recent].slice(0, RECENT_MAX)
+    else {
+      // 续弹每隔几十秒就有一条：“最近操作”里只留最新的一条成功续弹，免得把别的记录挤出去（日志里每条都有）
+      const rest = record.kind === 'explainPop' ? recent.filter((r) => !(r.kind === 'explainPop' && r.status === 'succeeded')) : recent
+      recent = [record, ...rest].slice(0, RECENT_MAX)
+    }
 
     if (isLive(record.status)) live.set(record.id, record)
     else forget(record.id)
@@ -337,6 +370,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     if (state.mode === 'paused') return { block: '已暂停，未执行' }
     const featureLevel = isLeveled(r.feature) ? state.levels[r.feature] : undefined
     if (featureLevel === 'off') return { block: `${r.feature} 功能已关闭` }
+    if (r.kind === 'explainPop') return { block: '“弹出讲解卡”只由持续讲解发起，不接受口令和脚本' }
     // 提词屏提醒不碰页面，只记一条
     if (r.kind === 'prompterNotice') return { level: 'hint' }
 
@@ -466,6 +500,8 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       }
       start(queue.shift() as string)
     }
+    // 队列空了、执行器闲着：看看有没有到点的续弹（确认过的动作优先于续弹）
+    if (!running) keepTry()
   }
 
   function start(id: string): void {
@@ -486,14 +522,16 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       }
     }
     if (!executor) {
-      transition(record, 'failed', '页面执行器还没接入，未执行')
+      if (record.kind === 'explainPop') onResult(record, { ok: false, verified: false, detail: '页面执行器还没接入，未执行' }, false)
+      else transition(record, 'failed', '页面执行器还没接入，未执行')
       return
     }
 
     const attempt = (attempts.get(id) ?? 0) + 1
     attempts.set(id, attempt)
     const key = actionKey(record)
-    lastDone.set(key, now())
+    // 续弹不参与去重和间隔，不记
+    if (record.kind !== 'explainPop') lastDone.set(key, now())
     if (attempt === 1 && isGrant(record.kind)) grantCount.set(key, (grantCount.get(key) ?? 0) + 1)
 
     const run: Run = { id, controller: new AbortController() }
@@ -546,8 +584,16 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
   }
 
   function onResult(record: ActionRecord, res: ExecResult, mayRetry: boolean): void {
+    if (record.kind === 'explainPop') {
+      onPopResult(record, res)
+      return
+    }
     if (res.ok && res.verified) {
       transition(record, 'succeeded', res.detail)
+      // 讲解成功：从这个商品开始持续讲解（没开、或 F2 不是确认档时 startKeep 自己会不理）
+      if (record.kind === 'explain' && record.cartIndex !== undefined) {
+        startKeep({ cartIndex: record.cartIndex, productId: record.productId }, true)
+      }
       return
     }
     const code = res.ok ? 'verifyMismatch' : 'pageActionFailed'
@@ -564,6 +610,177 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     halted.set(haltKey(record), detail)
     transition(record, 'failed', detail)
     addAlert({ code, feature: record.feature, message: `${record.summary}：${detail}` })
+  }
+
+  // ───────── 持续讲解 ─────────
+  /** 现在允不允许持续讲解：在运行、配置里开了、F2 是确认档（或自动档） */
+  function keepAllowed(): boolean {
+    return state.mode === 'running' && keepCfg.enabled && (state.levels.F2 === 'confirm' || state.levels.F2 === 'auto')
+  }
+
+  /** 导入了商品表、但表里没有这个序号 */
+  function notInProducts(cartIndex: number): boolean {
+    const list = config?.products ?? []
+    return list.length > 0 && !list.some((p) => p.cartIndex === cartIndex)
+  }
+
+  function setKeep(patch: Partial<KeepState>): void {
+    if (state.keepExplain) touch({ keepExplain: { ...state.keepExplain, ...patch } })
+  }
+
+  function clearKeepTimer(): void {
+    if (keepTimer !== undefined) timers.clearTimeout(keepTimer)
+    keepTimer = undefined
+  }
+
+  function armKeep(at: number): void {
+    clearKeepTimer()
+    keepTimer = timers.setTimeout(
+      () => {
+        keepTimer = undefined
+        batch(keepTry)
+      },
+      Math.max(0, at - now())
+    )
+  }
+
+  function scheduleKeep(at: number): void {
+    setKeep({ nextPopAt: at })
+    armKeep(at)
+  }
+
+  const keepLabel = (k: Pick<KeepState, 'cartIndex' | 'title'>): string => `${k.cartIndex} 号${k.title ? ` ${k.title}` : ''}`
+
+  /**
+   * 开始持续讲解某个商品。已经在持续这个商品时不重新开始；restartClock 为真（刚讲解成功、讲解卡刚弹过）时把下一次续弹从现在重新算。
+   */
+  function startKeep(target: { cartIndex: number; productId?: string; title?: string }, restartClock = false): boolean {
+    if (!keepAllowed() || notInProducts(target.cartIndex)) return false
+    const at = now()
+    const current = state.keepExplain
+    if (current && current.cartIndex === target.cartIndex) {
+      if (restartClock) scheduleKeep(at + keepCfg.intervalMs)
+      return true
+    }
+    if (current) stopKeep(`换到 ${target.cartIndex} 号`)
+    const product = (config?.products ?? []).find((p) => p.cartIndex === target.cartIndex)
+    const next: KeepState = { cartIndex: target.cartIndex, since: at, count: 0, nextPopAt: at + keepCfg.intervalMs }
+    const productId = target.productId ?? product?.id
+    const title = target.title ?? product?.title
+    if (productId !== undefined) next.productId = productId
+    if (title !== undefined) next.title = title
+    keepFails = 0
+    keepRound = 0
+    touch({ keepExplain: next })
+    armKeep(at + keepCfg.intervalMs)
+    writeLog({
+      at,
+      feature: 'F2',
+      kind: 'explainPop',
+      summary: `开始持续讲解 ${keepLabel(next)}：每 ${Math.round(keepCfg.intervalMs / 1000)} 秒自动弹一次讲解卡`,
+      cartIndex: next.cartIndex,
+      ...(productId !== undefined && { productId })
+    })
+    return true
+  }
+
+  /** 停止持续讲解：清掉状态和定时器，进行中的续弹叫停。没有在持续讲解时什么都不做 */
+  function stopKeep(reason: string): void {
+    const k = state.keepExplain
+    if (!k) return
+    clearKeepTimer()
+    touch({ keepExplain: undefined })
+    let aborted = false
+    for (const record of [...live.values()]) {
+      if (record.kind !== 'explainPop') continue
+      if (running?.id === record.id) {
+        stopRunning()
+        aborted = true
+      }
+      transition(record, 'cancelled', `持续讲解已停（${reason}），这次续弹取消`)
+    }
+    writeLog({
+      feature: 'F2',
+      kind: 'explainPop',
+      summary: `停止持续讲解 ${keepLabel(k)}：${reason}`,
+      detail: `共续弹 ${k.count} 次`,
+      cartIndex: k.cartIndex,
+      ...(k.productId !== undefined && { productId: k.productId })
+    })
+    if (aborted) pump()
+  }
+
+  /** 到点了就续弹一次；还不能点（没到点、执行器正忙、刚点过别的、运营刚手动点过）就顺延，不丢 */
+  function keepTry(): void {
+    const k = state.keepExplain
+    if (!k || state.mode !== 'running') return
+    const at = now()
+    if (k.nextPopAt !== undefined && at < k.nextPopAt) {
+      if (keepTimer === undefined) armKeep(k.nextPopAt)
+      return
+    }
+    // 执行器正忙、或还有确认过的动作在排队：等它们做完，pump 收尾时会再来
+    if (running || queue.length > 0) return
+    const manualAt = Math.max(lastManual.get('explain') ?? Number.NEGATIVE_INFINITY, lastManual.get('explainPop') ?? Number.NEGATIVE_INFINITY)
+    const earliest = Math.max(lastExecEndAt + limits.minClickIntervalMs, manualAt + limits.manualPrioritySec * 1000)
+    if (at < earliest) {
+      scheduleKeep(earliest)
+      return
+    }
+    if (notInProducts(k.cartIndex)) {
+      stopKeep('商品不在本场排品里')
+      return
+    }
+    const round = ++keepRound
+    const record: ActionRecord = {
+      kind: 'explainPop',
+      feature: 'F2',
+      level: 'auto',
+      reason: { type: 'keepExplain', cartIndex: k.cartIndex, round },
+      cartIndex: k.cartIndex,
+      summary: `持续讲解：${keepLabel(k)} 弹出讲解卡（第 ${round} 次）`,
+      id: nextId('act'),
+      createdAt: at,
+      status: 'executing',
+      statusAt: at
+    }
+    if (k.productId !== undefined) record.productId = k.productId
+    put(record)
+    start(record.id)
+  }
+
+  function onPopResult(record: ActionRecord, res: ExecResult): void {
+    const k = state.keepExplain
+    const mine = k !== undefined && k.cartIndex === record.cartIndex
+    const at = now()
+    if (res.ok && res.verified) {
+      transition(record, 'succeeded', res.detail)
+      if (mine) {
+        keepFails = 0
+        setKeep({ count: k.count + 1, lastPopAt: at })
+        scheduleKeep(at + keepCfg.intervalMs)
+      }
+      return
+    }
+    const code = res.ok ? 'verifyMismatch' : 'pageActionFailed'
+    const why = res.detail ?? (res.ok ? '点完回读页面，对不上' : '页面操作失败')
+    if (!mine) {
+      transition(record, 'failed', why)
+      return
+    }
+    keepFails++
+    if (keepFails >= KEEP_EXPLAIN_MAX_FAILS) {
+      transition(record, 'failed', `${why}；连续 ${keepFails} 次没成功，持续讲解已停`)
+      stopKeep(`连续 ${keepFails} 次没成功（${why}）`)
+      addAlert({
+        code,
+        feature: 'F2',
+        message: `持续讲解已停：${keepLabel(k)} 连续 ${KEEP_EXPLAIN_MAX_FAILS} 次弹出讲解卡没成功（${why}）。要继续请重新讲解一次`
+      })
+      return
+    }
+    transition(record, 'failed', `${why}；下次到点再试`)
+    scheduleKeep(at + keepCfg.intervalMs)
   }
 
   // ───────── 对外接口 ─────────
@@ -600,6 +817,8 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       batch(() => {
         if (running?.id === id) stopRunning()
         transition(record, 'cancelled', '运营取消')
+        // 取消的是一次续弹：只跳过这一次，下一次重新按间隔算
+        if (record.kind === 'explainPop') scheduleKeep(now() + keepCfg.intervalMs)
         pump()
       })
     },
@@ -628,6 +847,8 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
         const wasRunning = state.mode === 'running'
         // 第一件事：切到暂停。之后 pump / 倒数到点 / 确认都会直接返回，不会再调用执行器
         if (wasRunning) touch({ mode: 'paused', pausedBy: source, pausedAt: now() })
+        // 持续讲解立刻停；恢复后不会自己接着续
+        stopKeep('一键接管')
         stopRunning()
         if (wake !== undefined) {
           timers.clearTimeout(wake)
@@ -691,7 +912,20 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     reportPage(patch) {
       // 换了一场直播：单场发放次数重新计
       if ('liveStartedAt' in patch && patch.liveStartedAt !== state.liveStartedAt) grantCount.clear()
-      touch(patch)
+      const before = state
+      batch(() => {
+        touch(patch)
+        // 页面适配层每次都把几项一起报上来，所以只看“变没变”，不看有没有这个字段
+        if (before.liveStartedAt !== undefined && state.liveStartedAt === undefined) stopKeep('已下播')
+        const prev = before.currentExplain
+        const cur = state.currentExplain
+        if (cur === undefined) {
+          if (prev !== undefined) stopKeep('页面上已经不在讲解')
+        } else if (cur.cartIndex !== prev?.cartIndex) {
+          // 页面上讲解的商品变了（运营手动点了讲解，或换品）：改为持续这个商品；不允许持续时停掉原来的
+          if (!startKeep(cur)) stopKeep(`页面上换到了 ${cur.cartIndex} 号`)
+        }
+      })
     },
     reportMic(mic) {
       touch({ mic })
@@ -712,7 +946,19 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
         minClickIntervalMs: Math.max(MIN_CLICK_INTERVAL_FLOOR_MS, next.limits?.minClickIntervalMs ?? DEFAULT_LIMITS.minClickIntervalMs)
       }
       const clamp = (level: AutomationLevel | 'off'): AutomationLevel | 'off' => (level === 'auto' && !allowAuto ? 'confirm' : level)
-      touch({ levels: { F1: clamp(next.levels.F1), F2: clamp(next.levels.F2), F3: clamp(next.levels.F3) } })
+      const interval = next.keepExplain?.intervalSec
+      const intervalSec = typeof interval === 'number' && Number.isFinite(interval) ? interval : KEEP_EXPLAIN_DEFAULT_INTERVAL_SEC
+      const oldIntervalMs = keepCfg.intervalMs
+      keepCfg = { enabled: next.keepExplain?.enabled === true, intervalMs: Math.max(KEEP_EXPLAIN_MIN_INTERVAL_MS, Math.round(intervalSec * 1000)) }
+      batch(() => {
+        touch({ levels: { F1: clamp(next.levels.F1), F2: clamp(next.levels.F2), F3: clamp(next.levels.F3) } })
+        const k = state.keepExplain
+        if (!k) return
+        if (!keepCfg.enabled) stopKeep('配置里关掉了持续讲解')
+        else if (!keepAllowed()) stopKeep(state.levels.F2 === 'off' ? 'F2 功能已关闭' : 'F2 改成了提示档')
+        else if (notInProducts(k.cartIndex)) stopKeep('商品不在本场排品里')
+        else if (keepCfg.intervalMs !== oldIntervalMs) scheduleKeep(Math.max(now(), (k.lastPopAt ?? k.since) + keepCfg.intervalMs))
+      })
     },
     setExecutor(next) {
       executor = next
@@ -721,6 +967,17 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     getHalted: () => Object.fromEntries(halted),
     clearHalted() {
       halted.clear()
+    },
+
+    stopKeepExplain() {
+      batch(() => stopKeep('运营点了停止'))
+    },
+    startKeepExplain() {
+      let started = false
+      batch(() => {
+        if (state.currentExplain) started = startKeep(state.currentExplain, true)
+      })
+      return started
     }
   }
 }

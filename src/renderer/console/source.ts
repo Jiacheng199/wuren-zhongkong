@@ -2,6 +2,7 @@
  * 控制台的数据来源：正式运行时读 window.wzk + 引擎状态；网址带 ?demo=1 时用演示模式的假状态。
  */
 import { useEffect, useMemo, useState } from 'react'
+import type { WzkApi } from '@shared/ipc'
 import type { EngineState } from '@shared/types'
 import { useEngineState } from '../useEngineState'
 import { createDemo, type ConsoleActions } from './demo'
@@ -27,15 +28,21 @@ export interface ConsoleSource {
   actions: ConsoleActions
 }
 
-const liveActions: ConsoleActions = {
-  takeover: () => void window.wzk.takeover(),
-  resume: () => void window.wzk.resume(),
-  confirm: (id) => void window.wzk.confirm(id),
-  cancel: (id) => void window.wzk.cancel(id),
-  skipUpcoming: (id) => void window.wzk.skipUpcoming(id),
-  openWindow: (name) => void window.wzk.openWindow(name),
-  setLiveElapsedMinutes: (minutes) => void window.wzk.setLiveElapsedMinutes(minutes)
+/** 正式运行时的动作：都转给 window.wzk。getApi 延迟取，方便单元测试传假的 */
+export function createLiveActions(getApi: () => WzkApi): ConsoleActions {
+  return {
+    takeover: () => void getApi().takeover(),
+    resume: () => void getApi().resume(),
+    confirm: (id) => void getApi().confirm(id),
+    cancel: (id) => void getApi().cancel(id),
+    skipUpcoming: (id) => void getApi().skipUpcoming(id),
+    openWindow: (name) => void getApi().openWindow(name),
+    setLiveElapsedMinutes: (minutes) => void getApi().setLiveElapsedMinutes(minutes),
+    stopKeepExplain: () => void getApi().stopKeepExplain()
+  }
 }
+
+const liveActions = createLiveActions(() => window.wzk)
 
 export function useLiveSource(): ConsoleSource {
   return { state: useEngineState(), actions: liveActions }

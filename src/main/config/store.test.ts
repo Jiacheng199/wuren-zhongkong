@@ -52,6 +52,61 @@ describe('sanitizeConfig', () => {
   })
 })
 
+describe('sanitizeConfig：持续讲解', () => {
+  const ke = (v: unknown) => sanitizeConfig(v === 'missing' ? {} : { keepExplain: v })
+  it('旧配置文件没有这个字段：默认关闭、60 秒，不报问题', () => {
+    expect(ke('missing')).toEqual({ config: defaultConfig(), problems: [] })
+    expect(defaultConfig().keepExplain).toEqual({ enabled: false, intervalSec: 60 })
+  })
+  it('正常值原样保留', () => {
+    expect(ke({ enabled: true, intervalSec: 30 })).toMatchObject({ config: { keepExplain: { enabled: true, intervalSec: 30 } }, problems: [] })
+    expect(ke({ enabled: true, intervalSec: 10 }).config.keepExplain).toEqual({ enabled: true, intervalSec: 10 })
+    expect(ke({ enabled: false, intervalSec: 600 }).config.keepExplain).toEqual({ enabled: false, intervalSec: 600 })
+  })
+  it('间隔低于 10 秒、高于 600 秒、带小数：夹住并说明', () => {
+    for (const [given, fixed] of [
+      [3, 10],
+      [0, 10],
+      [-5, 10],
+      [9.4, 10],
+      [601, 600],
+      [99999, 600],
+      [30.6, 31]
+    ] as const) {
+      const r = ke({ enabled: true, intervalSec: given })
+      expect(r.config.keepExplain).toEqual({ enabled: true, intervalSec: fixed })
+      expect(r.problems).toEqual([`「持续讲解间隔」${given} 超出允许范围（10–600 秒的整数），已改成 ${fixed}`])
+    }
+  })
+  it('间隔不是数字：用 60 并说明；只填开关时间隔用默认', () => {
+    for (const bad of ['30', null, NaN, Infinity, {}]) {
+      const r = ke({ enabled: true, intervalSec: bad })
+      expect(r.config.keepExplain).toEqual({ enabled: true, intervalSec: 60 })
+      expect(r.problems).toHaveLength(1)
+    }
+    expect(ke({ enabled: true })).toMatchObject({ config: { keepExplain: { enabled: true, intervalSec: 60 } }, problems: [] })
+  })
+  it('开关格式不对按关闭；整个字段格式不对恢复默认', () => {
+    expect(ke({ enabled: 'yes', intervalSec: 20 })).toMatchObject({ config: { keepExplain: { enabled: false, intervalSec: 20 } }, problems: ['「持续讲解」开关格式不对，已改成关闭'] })
+    for (const bad of [true, 30, 'on', null, []]) {
+      const r = ke(bad)
+      expect(r.config.keepExplain).toEqual({ enabled: false, intervalSec: 60 })
+      expect(r.problems).toEqual(['「持续讲解」格式不对，已恢复成默认（关闭，间隔 60 秒）'])
+    }
+  })
+  it('存盘再读回来：间隔被夹住后存的是夹住后的值', () => {
+    const dir2 = mkdtempSync(join(tmpdir(), 'wzk-ke-'))
+    const s = createFileConfigStore({ dir: dir2 })
+    s.set({ ...defaultConfig(), keepExplain: { enabled: true, intervalSec: 2 } })
+    expect(createFileConfigStore({ dir: dir2 }).get().keepExplain).toEqual({ enabled: true, intervalSec: 10 })
+  })
+  it('直播脚本里不能有“续弹讲解卡”', () => {
+    const r = sanitizeConfig({ timeline: [{ id: 'r', name: '续弹', trigger: { type: 'atMinute', minute: 1 }, action: { kind: 'explainPop' } }] })
+    expect(r.config.timeline).toEqual([])
+    expect(r.problems).toHaveLength(1)
+  })
+})
+
 describe('createFileConfigStore', () => {
   it('没有文件时是默认配置；存盘后新建的 store 能读回来', () => {
     const a = createFileConfigStore({ dir })
