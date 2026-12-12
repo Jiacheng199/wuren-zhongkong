@@ -184,6 +184,7 @@ export function App() {
           <CommentsPanel
             config={draft}
             onAnswers={(answers) => patch({ comments: { ...(draft.comments ?? {}), answers } })}
+            onKnowledge={(text) => patch({ comments: { ...(draft.comments ?? {}), answers: draft.comments?.answers ?? [], knowledge: { text } } })}
             onReply={(commentReply) => patch({ commentReply })}
           />
         )}

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Product, TimelineRule } from '@shared/types'
 import { defaultConfig } from '../../main/config/sanitize'
-import { unsavedOnClose, hasMediaApi, ANSWER_CATEGORIES, ANSWER_EXAMPLES, RULE_ACTIONS, applyTemplate, checkAnswer, newAnswer, showAutoReplyOption, makeTemplate, moveProduct, nextCartIndex, parseOptionalNumber, parseTemplates, renumber, ruleProblem } from './logic'
+import { KNOWLEDGE_PLACEHOLDER, unsavedOnClose, hasMediaApi, ANSWER_CATEGORIES, ANSWER_EXAMPLES, RULE_ACTIONS, applyTemplate, checkAnswer, newAnswer, showAutoReplyOption, makeTemplate, moveProduct, nextCartIndex, parseOptionalNumber, parseTemplates, renumber, ruleProblem } from './logic'
 
 const p = (id: string, cartIndex: number): Product => ({ id, cartIndex, title: id, aliases: [] })
 
@@ -132,4 +132,9 @@ it('关窗口前的提醒：说清楚是哪一边没保存', () => {
   expect(both).toContain('开播配置')
   expect(both).toContain('语音播素材')
   expect(both).toContain('都有没保存的修改')
+})
+
+it('知识库占位示例只是示例：以“例如”开头，没有联系方式', () => {
+  expect(KNOWLEDGE_PLACEHOLDER.startsWith('例如')).toBe(true)
+  expect(KNOWLEDGE_PLACEHOLDER).not.toMatch(/1[3-9]\d{9}|微信|http/)
 })

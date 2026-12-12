@@ -19,8 +19,11 @@ export function defaultConfig(): SessionConfig {
 /** 持续讲解：默认关闭，间隔 60 秒 */
 export const DEFAULT_KEEP_EXPLAIN: NonNullable<SessionConfig['keepExplain']> = { enabled: false, intervalSec: 60 }
 /** 回复评论：默认关闭、确认档、间隔 30 秒、单场 60 条（CLAUDE.md 第 9 条） */
-export const DEFAULT_COMMENT_REPLY: NonNullable<SessionConfig['commentReply']> = { enabled: false, level: 'confirm', minIntervalSec: 30, maxPerSession: 60, mentionAuthor: false }
+export const DEFAULT_COMMENT_REPLY: NonNullable<SessionConfig['commentReply']> = { enabled: false, level: 'confirm', minIntervalSec: 30, maxPerSession: 60, mentionAuthor: false, source: 'answers' }
 export const COMMENT_REPLY_RANGES = { minIntervalSec: { min: 10, max: 600 }, maxPerSession: { min: 1, max: 500 } } as const
+/** 知识库最多多少字（按字符数） */
+export const KNOWLEDGE_MAX_CHARS = 20000
+
 /** 标准答案最多多少字（按字符数，表情算一个字） */
 export const ANSWER_MAX_CHARS = 100
 export const answerLength = (s: string): number => Array.from(s).length
@@ -38,6 +41,9 @@ function sanitizeCommentReply(raw: unknown, allowAuto: boolean, problems: string
     if (allowAuto) out.level = 'auto'
     else problems.push('回复评论的自动发送上线版不开，已改成确认档')
   } else if (raw.level !== undefined && raw.level !== 'confirm') problems.push('「回复评论」档位格式不对，已改成确认档')
+  // 回复内容从哪来：标准答案库原文，或模型按知识库起草；只认这两个值
+  if (raw.source === 'model' || raw.source === 'answers') out.source = raw.source
+  else if (raw.source !== undefined) problems.push('「回复内容从哪来」格式不对，已改成标准答案库')
   // 回复时在前面加 @昵称：只认 true，其他一律按 false（默认关）
   if (raw.mentionAuthor !== undefined && typeof raw.mentionAuthor !== 'boolean') problems.push('「回复时 @ 对方」格式不对，已改成不 @')
   out.mentionAuthor = raw.mentionAuthor === true
@@ -261,6 +267,18 @@ export function sanitizeConfig(raw: unknown, options: SanitizeOptions = {}): San
       answers.push(item)
     })
     config.comments = { answers, ...(isObj(raw.comments.rules) ? { rules: raw.comments.rules } : {}) }
+    const knowledge = raw.comments.knowledge
+    if (knowledge !== undefined) {
+      if (!isObj(knowledge) || typeof knowledge.text !== 'string') problems.push('知识库格式不对，已丢掉')
+      else {
+        let text = knowledge.text.trim()
+        if (answerLength(text) > KNOWLEDGE_MAX_CHARS) {
+          text = Array.from(text).slice(0, KNOWLEDGE_MAX_CHARS).join('').trim()
+          problems.push(`知识库超过 ${KNOWLEDGE_MAX_CHARS} 字，已截掉后面的部分`)
+        }
+        if (text) config.comments.knowledge = { text }
+      }
+    }
   }
 
   config.keepExplain = sanitizeKeepExplain(raw.keepExplain, problems)
