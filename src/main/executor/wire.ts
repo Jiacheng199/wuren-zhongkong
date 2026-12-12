@@ -9,6 +9,8 @@
  *     engine,
  *     rules: process.env['WZK_MOCK'] === '1' ? MOCK_RULES : BAIYING_RULES_DRAFT
  *   })
+ *   // 运营手动校正开播时间（“已经播了 N 分钟”）：adapter.setLiveElapsedMinutes(n)
+ *   // 真实页面只接读的一半时：const connection = connectPageToEngine(readOnly, engine); connection.setLiveElapsedMinutes(n)
  *   // 规则以后从配置 / 远程下发时：adapter.bridge.setRules(newRules)
  *   // 评论助手（L 路）：adapter.bridge.onComment(...)
  *   // 开播自检（J 路）：adapter.bridge.getSnapshot() 看 loggedIn / missing
@@ -39,38 +41,119 @@ const LIVE_JITTER_MS = 2000
 /** 估计比原来晚了这么多、并且页面上的时长倒退了，才算“新的一场” */
 const NEW_SESSION_MS = 3 * 60 * 1000
 
+/** 开播时间是怎么来的（和 EngineState.liveStartSource 一致） */
+export type LiveStartSource = 'page' | 'seen' | 'manual'
 /**
- * 从页面读数推算开播时间。每次读数给出一个估计：读到的时刻 − 页面上显示的已开播时长。
+ * 开播时间是“第一次看到直播中”或运营手动校正的时候，页面读成“没开播”要连续这么久才算真的下播。
+ * 运营刷新页面、页面跳转回来时，有几秒到十几秒读不到“直播中”；这时把开播时间清掉再从头记，
+ * 下游会当成新的一场直播（脚本重新触发、单场次数清零），运营校正过的时间也丢了。
+ */
+export const NOT_LIVE_GRACE_MS = 30_000
+/** 手动校正最多填这么多分钟（24 小时） */
+const MAX_MANUAL_MINUTES = 24 * 60
+
+export interface LiveClock {
+  /** 喂一份页面快照，返回当前认定的开播时间（没开播是 undefined） */
+  update(snap: Pick<PageSnapshotEx, 'at' | 'live' | 'liveElapsedSec'>): number | undefined
+  /** 当前认定的开播时间 */
+  startedAt(): number | undefined
+  /** 开播时间的来源；没开播是 undefined */
+  source(): LiveStartSource | undefined
+  /** 运营手动校正：“到 now 这一刻已经播了 minutes 分钟”。没在直播、或者数字不合理时不起作用，返回 false */
+  setManualElapsed(minutes: number, now: number): boolean
+  /**
+   * 到点检查：页面读成“没开播”已经满了宽限时间，就把开播时间清掉。
+   * 页面下播后可能不再有任何变化（也就不再有快照），所以要由外面定时调一次。返回当前认定的开播时间。
+   */
+  expire(now: number): number | undefined
+  /** 正在宽限期里的话，宽限到什么时候（没有就是 undefined） */
+  graceUntil(): number | undefined
+}
+
+/**
+ * 推算开播时间。
  *
+ * 一、页面上读得到“已开播时长”（来源 page）：每次读数给出一个估计：读到的时刻 − 时长。
  * 页面上的时长显示会滞后（窗口不可见时定时器被降频、页面卡顿、平台自己的计时停住），
  * 滞后只会让估计偏晚，不会偏早。所以同一场直播里只取最早的一次估计，偏晚的一律不理——
  * 否则开播时间往后一跳，下游会当成新的一场直播：脚本重新触发、单场发放次数清零。
- *
  * 只有这些情况才换开播时间：
  * - 页面先变成“没开播”，再开播；
  * - 新估计比原来早了 2 秒以上（之前那次读数是滞后的，这次更准）；
  * - 新估计比原来晚了 3 分钟以上，并且页面上的时长比上次读到的小（计时从头开始了 = 新的一场）。
+ *
+ * 二、页面上读不到时长（真实的百应中控台就没有这一项；来源 seen）：
+ * 开播时间 = 第一次看到“直播中”的那份快照的时间。软件开得比开播晚，它就偏晚，要靠运营校正。
+ * 之后要是读到了时长，并且估出来的不比 seen 的晚，就换成 page。
+ *
+ * 三、运营手动校正（来源 manual）：开播时间 = 校正那一刻 − 填的分钟数。
+ * 校正之后不会被 seen 覆盖，也【不会被 page 覆盖】：运营是看着直播间填的，而页面读数只可能偏晚；
+ * 再说校正之后开播时间自己又跳一次，运营会搞不清现在按哪个算。想改就再校正一次。
+ *
+ * 什么时候清掉：页面变成“没开播”。来源是 page 时立刻清（再开播能从时长重新算出同一个时间，不怕清错）；
+ * 来源是 seen / manual 时要连续“没开播”满 NOT_LIVE_GRACE_MS 才清，中间又读到“直播中”就当没发生过。
  */
-export function createLiveClock(): { update(snap: Pick<PageSnapshotEx, 'at' | 'live' | 'liveElapsedSec'>): number | undefined } {
+export function createLiveClock(): LiveClock {
   let startedAt: number | undefined
+  let source: LiveStartSource | undefined
   let lastElapsedSec: number | undefined
+  /** 从什么时候开始读成“没开播”的（只在宽限期里有值） */
+  let notLiveSince: number | undefined
+
+  const clear = (): undefined => {
+    startedAt = undefined
+    source = undefined
+    lastElapsedSec = undefined
+    notLiveSince = undefined
+    return undefined
+  }
+
+  const expire = (now: number): number | undefined => {
+    if (notLiveSince !== undefined && now - notLiveSince >= NOT_LIVE_GRACE_MS) return clear()
+    return startedAt
+  }
+
   return {
     update(snap) {
       if (!snap.live) {
-        startedAt = undefined
-        lastElapsedSec = undefined
-        return undefined
+        if (startedAt === undefined || source === 'page') return clear()
+        if (notLiveSince === undefined) notLiveSince = snap.at
+        return expire(snap.at)
       }
+      notLiveSince = undefined
       const elapsed = snap.liveElapsedSec
-      if (elapsed === undefined) return startedAt
+      if (elapsed === undefined) {
+        if (startedAt === undefined) {
+          startedAt = snap.at
+          source = 'seen'
+        }
+        return startedAt
+      }
       const estimate = snap.at - elapsed * 1000
       const wentBack = lastElapsedSec !== undefined && elapsed < lastElapsedSec
-      if (startedAt === undefined) startedAt = estimate
-      else if (estimate < startedAt - LIVE_JITTER_MS) startedAt = estimate
-      else if (estimate > startedAt + NEW_SESSION_MS && wentBack) startedAt = estimate
       lastElapsedSec = elapsed
+      if (source === 'manual') return startedAt
+      if (startedAt === undefined) startedAt = estimate
+      else if (source === 'seen') {
+        // 读到时长了：估出来的不比“第一次看到”的晚，就用它；更晚说明这次读数滞后了，先不换
+        if (estimate > startedAt + LIVE_JITTER_MS) return startedAt
+        startedAt = estimate
+      } else if (estimate < startedAt - LIVE_JITTER_MS) startedAt = estimate
+      else if (estimate > startedAt + NEW_SESSION_MS && wentBack) startedAt = estimate
+      source = 'page'
       return startedAt
-    }
+    },
+    startedAt: () => startedAt,
+    source: () => source,
+    setManualElapsed(minutes, now) {
+      if (startedAt === undefined) return false
+      if (!Number.isFinite(minutes) || minutes < 0 || minutes > MAX_MANUAL_MINUTES) return false
+      startedAt = now - Math.round(minutes * 60_000)
+      source = 'manual'
+      return true
+    },
+    expire,
+    graceUntil: () => (notLiveSince === undefined ? undefined : notLiveSince + NOT_LIVE_GRACE_MS)
   }
 }
 
@@ -79,15 +162,29 @@ export interface ConnectOptions {
   alerts?: boolean
 }
 
+/** connectPageToEngine 的返回值：本身是“取消接线”的函数（老用法照旧），另外带两个方法 */
+export interface PageConnection {
+  (): void
+  /** 取消接线（和直接调用它一样） */
+  dispose(): void
+  /**
+   * 运营手动校正开播时间：“现在已经播了 minutes 分钟”。会立刻向引擎 reportPage 一次，不等下一份快照。
+   * 没在直播（页面没读到“直播中”）或数字不合理时不起作用，返回 false。
+   */
+  setLiveElapsedMinutes(minutes: number): boolean
+}
+
 /**
  * 页面状态 → engine.reportPage；运营手动点击 → engine.noteManualAction；
  * 登录失效 / 必需元素找不到 → engine.raiseAlert（恢复后 clearAlert）。
- * 返回取消接线的函数。
  */
-export function connectPageToEngine(bridge: Pick<PageBridgeEx, 'onSnapshot' | 'onManualAction'>, engine: EnginePort, options: ConnectOptions = {}): () => void {
+export function connectPageToEngine(bridge: Pick<PageBridgeEx, 'onSnapshot' | 'onManualAction'>, engine: EnginePort, options: ConnectOptions = {}): PageConnection {
   const alerts = options.alerts ?? true
   let lastReported = ''
   const liveClock = createLiveClock()
+  /** 最近一份中控台快照里要上报的东西（手动校正后要立刻重报一次，用得上） */
+  let lastPage: { onlineCount: number | undefined; currentExplain: { cartIndex: number; title: string; productId?: string } | undefined } | undefined
+  let expiryTimer: ReturnType<typeof setTimeout> | undefined
   let loginAlert = false
   let missingAlert = ''
 
@@ -111,19 +208,57 @@ export function connectPageToEngine(bridge: Pick<PageBridgeEx, 'onSnapshot' | 'o
     const item = snap.currentExplainCartIndex === undefined ? undefined : snap.cart.find((c) => c.cartIndex === snap.currentExplainCartIndex)
     const currentExplain = item ? { cartIndex: item.cartIndex, title: item.title, ...(item.productId ? { productId: item.productId } : {}) } : undefined
 
-    const liveStartedAt = liveClock.update(snap)
+    liveClock.update(snap)
+    lastPage = { onlineCount: snap.onlineCount, currentExplain }
+    report()
+    scheduleExpiry()
+  }
 
-    const key = JSON.stringify([snap.onlineCount, currentExplain, liveStartedAt])
+  /** 上报当前的页面状态和开播时间（和上次一样就不报） */
+  function report(): void {
+    if (!lastPage) return
+    const liveStartedAt = liveClock.startedAt()
+    const liveStartSource = liveClock.source()
+    const key = JSON.stringify([lastPage.onlineCount, lastPage.currentExplain, liveStartedAt, liveStartSource])
     if (key === lastReported) return
     lastReported = key
     // 明确写出 undefined：没有人在讲解 / 没开播时，要把引擎里的旧值清掉
-    engine.reportPage({ onlineCount: snap.onlineCount, currentExplain, liveStartedAt })
+    engine.reportPage({ onlineCount: lastPage.onlineCount, currentExplain: lastPage.currentExplain, liveStartedAt, liveStartSource })
+  }
+
+  /** 宽限期到点后再看一次：页面下播后可能不再有快照，得自己把开播时间清掉 */
+  function scheduleExpiry(): void {
+    const until = liveClock.graceUntil()
+    if (until === undefined) {
+      if (expiryTimer !== undefined) clearTimeout(expiryTimer)
+      expiryTimer = undefined
+      return
+    }
+    if (expiryTimer !== undefined) return
+    expiryTimer = setTimeout(() => {
+      expiryTimer = undefined
+      liveClock.expire(Date.now())
+      report()
+      scheduleExpiry()
+    }, Math.max(0, until - Date.now()) + 50)
   }
 
   const onManual = (action: ManualActionPayload): void => engine.noteManualAction(action.kind)
 
   const off = [bridge.onSnapshot(onSnapshot), bridge.onManualAction(onManual)]
-  return () => off.forEach((f) => f())
+  const dispose = (): void => {
+    off.forEach((f) => f())
+    if (expiryTimer !== undefined) clearTimeout(expiryTimer)
+    expiryTimer = undefined
+  }
+  return Object.assign(() => dispose(), {
+    dispose,
+    setLiveElapsedMinutes(minutes: number): boolean {
+      if (!liveClock.setManualElapsed(minutes, Date.now())) return false
+      report()
+      return true
+    }
+  })
 }
 
 export interface InstallOptions {
@@ -135,19 +270,20 @@ export interface InstallOptions {
 }
 
 /** 一步到位：建页面桥、下发规则、建执行器并交给引擎、把页面上报接到引擎 */
-export function installPageAdapter(options: InstallOptions): { bridge: PageBridgeEx; dispose(): void } {
+export function installPageAdapter(options: InstallOptions): { bridge: PageBridgeEx; setLiveElapsedMinutes(minutes: number): boolean; dispose(): void } {
   const bridge = createPageBridge(options.webContents, {
     rules: options.rules,
     onRuleErrors: (errors) => options.engine.raiseAlert({ code: 'other', message: `页面规则有 ${errors.length} 处写错了，已忽略：${errors.slice(0, 3).join('；')}` })
   })
   options.engine.setExecutor(createExecutor({ ...options.executor, bridge }))
-  const disconnect = connectPageToEngine(bridge, options.engine, options.connect)
+  const connection = connectPageToEngine(bridge, options.engine, options.connect)
   // 页面可能已经加载完了（ready 早就发过）：主动下发一次规则。页面还没准备好时会超时，等它 ready 后自动重发
   void bridge.setRules(options.rules).catch(() => undefined)
   return {
     bridge,
+    setLiveElapsedMinutes: (minutes) => connection.setLiveElapsedMinutes(minutes),
     dispose() {
-      disconnect()
+      connection.dispose()
       bridge.dispose()
     }
   }
