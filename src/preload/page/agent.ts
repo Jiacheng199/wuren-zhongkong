@@ -41,6 +41,10 @@ export interface PageAgent {
 /** 软件发出的点击：坐标允许的误差（像素）和有效时间（毫秒） */
 const EXPECT_TOLERANCE_PX = 4
 const EXPECT_WINDOW_MS = 2000
+/** 软件登记的滚轮多久之内有效（一次滚轮可能分成几个事件到；页面不出画面时滚轮会晚到） */
+const EXPECT_WHEEL_WINDOW_MS = 3000
+/** 算“运营自己在动页面”的事件 */
+const OPERATOR_INPUT_EVENTS = ['wheel', 'mousedown', 'touchstart'] as const
 /** 两次检查页面之间至少隔这么久，让页面一次更新里的多处改动先落定 */
 const SETTLE_MS = 50
 
@@ -82,6 +86,12 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
   let lastComments: string[] = []
   let commentSeq = 0
   let expected: (ExpectClick & { until: number })[] = []
+  /** 软件登记过的滚轮：这个位置、这段时间里的滚轮事件是软件发的 */
+  let expectedWheels: (ExpectClick & { until: number; remaining: number })[] = []
+  /** 运营上一次自己动页面（滚轮、按下鼠标、触摸）的时间 */
+  let lastOperatorInputAt: number | undefined
+  /** 软件最近一次登记的点击（排查误记用，不影响判断） */
+  let lastExpected: (ExpectClick & { at: number }) | undefined
   let started = false
 
   const commentKey = (c: RawComment): string => `${c.user}\u0000${c.text}`
@@ -127,6 +137,33 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
     }, wait)
   }
 
+  const near = (x: ExpectClick, e: { clientX: number; clientY: number }): boolean => Math.abs(x.x - e.clientX) <= EXPECT_TOLERANCE_PX && Math.abs(x.y - e.clientY) <= EXPECT_TOLERANCE_PX
+
+  /** 运营自己在动页面：滚轮、按下鼠标、触摸。软件登记过的那几下不算 */
+  function onOperatorInput(event: Event): void {
+    if (!isRealClick(event as MouseEvent)) return
+    const at = timers.now()
+    if (event.type === 'wheel') {
+      expectedWheels = expectedWheels.filter((x) => x.until >= at)
+      // 软件登记过的滚轮：位置对、方向对、滚动量没超过登记的（留一倍的余量，缩放时数值可能不一样）。
+      // 一次滚轮可能分成几个事件到：每到一个就从登记的量里扣掉，扣完这条登记就作废
+      const wheel = event as WheelEvent
+      const dy = Number(wheel.deltaY) || 0
+      const i = expectedWheels.findIndex((x) => near(x, wheel) && dy !== 0 && Math.sign(dy) === Math.sign(x.remaining) && Math.abs(dy) <= Math.abs(x.remaining) * 2 + 2)
+      if (i >= 0) {
+        const entry = expectedWheels[i]!
+        const left = entry.remaining - dy
+        if (Math.sign(left) !== Math.sign(entry.remaining) || Math.abs(left) <= 1) expectedWheels.splice(i, 1)
+        else entry.remaining = left
+        return
+      }
+    } else if (event.type === 'mousedown') {
+      // 软件点击的那一下按下：登记还在（要等 click 事件才用掉）
+      if (expected.some((x) => x.until >= at && near(x, event as MouseEvent))) return
+    }
+    lastOperatorInputAt = at
+  }
+
   function onClick(event: Event): void {
     const e = event as MouseEvent
     if (!isRealClick(e)) return
@@ -143,6 +180,10 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
     const what = reader.classify(target as Element)
     if (!what) return
     const payload: ManualActionPayload = { ...what, at }
+    if (lastExpected) {
+      payload.sinceSoftwareClickMs = at - lastExpected.at
+      payload.softwareClickDistancePx = Math.round(Math.hypot(lastExpected.x - e.clientX, lastExpected.y - e.clientY))
+    }
     send(PAGE_EVENTS.manualAction, payload)
   }
 
@@ -169,11 +210,20 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
           return reader.locate(payload as LocateTargetEx)
         case PAGE_CHANNELS_EX.expectClick: {
           const p = payload as ExpectClick
+          if (p.wheel) {
+            expectedWheels.push({ x: p.x, y: p.y, until: timers.now() + EXPECT_WHEEL_WINDOW_MS, remaining: Number(p.deltaY) || 0 })
+            return true
+          }
           expected.push({ x: p.x, y: p.y, until: timers.now() + EXPECT_WINDOW_MS })
+          lastExpected = { x: p.x, y: p.y, at: timers.now() }
           return true
         }
         case PAGE_CHANNELS_EX.readForm:
           return reader.readForm(String(payload))
+        case PAGE_CHANNELS_EX.scrollCart:
+          return reader.scrollCart(Number(payload))
+        case PAGE_CHANNELS_EX.cartView:
+          return { ...reader.cartView((payload as { passive?: boolean } | null)?.passive === true), ...(lastOperatorInputAt !== undefined ? { operatorInputAgoMs: Math.max(0, timers.now() - lastOperatorInputAt) } : {}) }
         case PAGE_CHANNELS_EX.probe:
           return { ...probePage(doc, win.location, deps.geometry), commentCount: reader.readComments().length }
         default:
@@ -187,6 +237,7 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
       observer.observe(doc, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class', 'style', 'hidden', 'disabled', 'aria-disabled', 'value'] })
       // 捕获阶段、挂在 window 上：比页面自己的处理先收到，这时页面还没因为这次点击而变化
       win.addEventListener('click', onClick, true)
+      for (const type of OPERATOR_INPUT_EVENTS) win.addEventListener(type, onOperatorInput, { capture: true, passive: true })
       if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', sendReady, { once: true })
       else sendReady()
     },
@@ -195,6 +246,7 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
       observer?.disconnect()
       observer = undefined
       win.removeEventListener('click', onClick, true)
+      for (const type of OPERATOR_INPUT_EVENTS) win.removeEventListener(type, onOperatorInput, { capture: true })
       if (timer !== undefined) timers.clearTimeout(timer)
       timer = undefined
     }

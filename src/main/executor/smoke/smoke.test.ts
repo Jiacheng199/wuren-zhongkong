@@ -35,7 +35,7 @@ describe.skipIf(!enabled)('冒烟测试：Electron + 假中控台页面，真点
       const run = spawnSync(electron, [join(root, 'out/smoke/main/index.js')], {
         cwd: root,
         env: { ...process.env, WZK_SMOKE_MOCK: join(root, 'mock/zhongkong/index.html'), WZK_SMOKE_OUT: out, WZK_SMOKE_USERDATA: join(dir, 'user-data'), ELECTRON_RUN_AS_NODE: '' },
-        timeout: 120_000,
+        timeout: 180_000,
         encoding: 'utf8'
       })
       const parsed = JSON.parse(readFileSync(out, 'utf8')) as { cases?: SmokeCase[]; error?: string }
@@ -44,7 +44,7 @@ describe.skipIf(!enabled)('冒烟测试：Electron + 假中控台页面，真点
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
-  }, 180_000)
+  }, 240_000)
 
   const get = (name: string): SmokeCase => {
     const c = cases.get(name)
@@ -221,6 +221,152 @@ describe.skipIf(!enabled)('冒烟测试：Electron + 假中控台页面，真点
     expect(c.snapshot).toMatchObject({ currentExplainCartIndex: 3, missing: [] })
     expect(c.pageClicks).toBe(1)
     expect(c.manualActions).toEqual([])
+  })
+
+  // 注意：滚轮只有测试窗口真的在出画面时才起作用。测试窗口是透明的、不抢焦点，但如果跑的时候它不在当前桌面上
+  // （比如前台是一个全屏的应用），这一组会失败，报“滚轮没有反应”——换个时候再跑，或者加 WZK_SMOKE_SHOW=1。
+  describe('虚拟列表（30 个商品，只画出露在列表里的几行）：滚轮是主进程发的真实滚轮事件', () => {
+    type List = { top: number; drawn: number[]; explaining: number }
+
+    it('目标在下面（讲解 20 号）：一步一步往下滚，出现后点击、回读；点完不滚回去', () => {
+      const c = get('虚拟列表：讲解 20 号（在下面，没画出来）')
+      const extra = c.extra as { atOpen: List; partial: boolean; totalEstimate: number; after: List; scrollSteps: string[] }
+      expect(extra.atOpen).toEqual({ top: 0, drawn: [1, 2, 3, 4, 5, 6], explaining: 0 })
+      expect(extra).toMatchObject({ partial: true, totalEstimate: 30 })
+      expect(c.result).toEqual({ ok: true, verified: true, detail: '已点击 20 号“讲解”，页面显示讲解中' })
+      expect(extra.after.explaining).toBe(20)
+      expect(extra.after.drawn).toContain(20)
+      expect(extra.after.top).toBeGreaterThan(1000)
+      expect(extra.scrollSteps.length).toBeGreaterThan(3)
+      expect(extra.scrollSteps.slice(0, -1).every((s) => s.includes('往下滚'))).toBe(true)
+      expect(c.pageClicks).toBe(1)
+      expect(c.manualActions).toEqual([])
+      expect(c.snapshot.currentExplainCartIndex).toBe(20)
+      console.log(`讲解 20 号：${extra.scrollSteps.join('；')}`)
+    })
+
+    it('讲解中的那一行滚出屏幕：页面上读不到“讲解中”，上报的仍然是 20 号，并标明没法核实', () => {
+      const c = get('虚拟列表：讲解中的那一行滚出屏幕')
+      const extra = c.extra as { drawn: number[]; pageExplain?: number; reported?: { cartIndex: number; unverifiedSince?: number } }
+      expect(extra.drawn).toEqual([1, 2, 3, 4, 5, 6])
+      expect(extra.pageExplain).toBeUndefined()
+      expect(extra.reported).toMatchObject({ cartIndex: 20, unverifiedSince: expect.any(Number) })
+    })
+
+    it('目标在上面（讲解 2 号）：往上滚', () => {
+      const c = get('虚拟列表：讲解 2 号（在上面，没画出来）')
+      const extra = c.extra as { after: List; scrollSteps: string[]; reported?: { cartIndex: number; unverifiedSince?: number } }
+      expect(c.result).toEqual({ ok: true, verified: true, detail: '已点击 2 号“讲解”，页面显示讲解中' })
+      expect(extra.after.explaining).toBe(2)
+      expect(extra.scrollSteps.slice(0, -1).every((s) => s.includes('往上滚'))).toBe(true)
+      expect(extra.reported).toEqual({ cartIndex: 2, title: expect.any(String) })
+      expect(c.pageClicks).toBe(2)
+      expect(c.manualActions).toEqual([])
+    })
+
+    it('没有这个号（99 号）：滚到底才下结论，不点', () => {
+      const c = get('虚拟列表：讲解 99 号（没有这个号）')
+      const extra = c.extra as { clicksBefore: number; after: List; scrollSteps: string[] }
+      expect(c.result).toEqual({ ok: false, verified: false, detail: '购物车里没有 99 号商品（列表已经到底，最后是 30 号）' })
+      expect(extra.after.drawn).toContain(30)
+      expect(c.pageClicks).toBe(extra.clicksBefore)
+      expect(c.manualActions).toEqual([])
+    })
+
+    it('滚动中途一键接管：1 秒内停下，之后列表不再动，也不点', () => {
+      const c = get('虚拟列表：滚动中途被接管')
+      const extra = c.extra as { clicksBefore: number; atAbort: List; later: List; stoppedMs: number; steps: number }
+      expect(c.result).toEqual({ ok: false, verified: false, detail: '已中止（一键接管），列表滚到一半停下了，没有点击' })
+      expect(extra.stoppedMs).toBeLessThan(1000)
+      expect(extra.steps).toBe(2)
+      // 接管时已经发出去的两步生效了，之后没有再滚
+      expect(extra.later.top).toBe(extra.atAbort.top)
+      expect(extra.later.top).toBeLessThanOrEqual(2 * 288)
+      expect(extra.later.drawn).not.toContain(30)
+      expect(c.pageClicks).toBe(extra.clicksBefore)
+    })
+
+    it.each([1.25, 0.8])('页面缩放 %s：让滚轮滚 96 像素，列表正好动 96 像素', (zoom) => {
+      const c = get(`虚拟列表：页面缩放 ${zoom}`)
+      const extra = c.extra as { moved: number; hadWheelPoint: boolean; zoom: number; after: List }
+      expect(extra.zoom).toBeCloseTo(zoom, 2)
+      expect(extra.hadWheelPoint).toBe(true)
+      expect(Math.abs(extra.moved - 96)).toBeLessThanOrEqual(1)
+      if (zoom === 0.8) {
+        expect(c.result).toMatchObject({ ok: true, verified: true })
+        expect(extra.after.explaining).toBe(17)
+        expect(c.manualActions).toEqual([])
+      }
+    })
+
+    it('软件窗口藏起来（页面不出画面，滚轮不起作用）：如实失败，不点，也不说“没有这个号”', () => {
+      const c = cases.get('虚拟列表：窗口藏起来时讲解 20 号')
+      // 加了 WZK_SMOKE_SHOW=1 时窗口一直显示，没有这个用例
+      if (!c) return
+      expect(c.result?.ok).toBe(false)
+      expect(c.result?.detail).toContain('滚轮没有反应')
+      expect(c.result?.detail).not.toContain('没有 20 号')
+      expect(c.pageClicks).toBe(0)
+      expect((c.extra as { after: List }).after.explaining).toBe(0)
+    })
+  })
+
+  describe('续弹（持续讲解）：只点正在讲解的那一行的“弹出讲解卡”', () => {
+    it.each(['原版', '改版'])('假页面%s：没在讲解不点；讲解之后点“弹出讲解卡”，讲解状态不变，不算手动操作', (name) => {
+      const c = get(`续弹（${name}）：4 号`)
+      const extra = c.extra as { notOn: { ok: boolean; detail: string }; clicksAfterNotOn: number; explain: { ok: boolean }; pops: number[] }
+      expect(extra.notOn).toEqual({ ok: false, verified: false, detail: '4 号现在不在讲解中，没有点“弹出讲解卡”' })
+      expect(extra.clicksAfterNotOn).toBe(0)
+      expect(extra.explain.ok).toBe(true)
+      expect(c.result).toEqual({ ok: true, verified: true, detail: '已点击 4 号“弹出讲解卡”，页面仍显示讲解中' })
+      expect(extra.pops).toEqual([4])
+      // 一共两次点击：讲解、弹出讲解卡
+      expect(c.pageClicks).toBe(2)
+      expect(c.snapshot.currentExplainCartIndex).toBe(4)
+      expect(c.manualActions).toEqual([])
+    })
+
+    it('真实结构（开播中）：点的是 3 号的“弹出讲解卡”，没点到“取消讲解”“下架”；没在讲解的 5 号不点', () => {
+      const c = get('真实结构（开播中）：续弹 3 号')
+      const extra = c.extra as { other: { ok: boolean; detail: string }; pops: number[] }
+      expect(c.result).toEqual({ ok: true, verified: true, detail: '已点击 3 号“弹出讲解卡”，页面仍显示讲解中' })
+      expect(extra.other).toEqual({ ok: false, verified: false, detail: '5 号现在不在讲解中，没有点“弹出讲解卡”' })
+      expect(extra.pops).toEqual([3])
+      expect(c.pageClicks).toBe(2)
+      expect(c.snapshot).toMatchObject({ currentExplainCartIndex: 3, cartCount: 11, missing: [] })
+      expect(c.manualActions).toEqual([])
+    })
+
+    it('点完讲解被关掉：回读对不上，返回失败，只点了一次', () => {
+      const c = get('真实结构（开播中）：续弹后讲解被关掉')
+      expect(c.result).toEqual({ ok: false, verified: false, detail: '点了 3 号的“弹出讲解卡”，但回读时 3 号不在讲解中了' })
+      expect((c.extra as { pops: number[] }).pops).toEqual([3])
+      expect(c.pageClicks).toBe(2)
+    })
+
+    it('虚拟列表、那一行不在屏幕上：滚过去点完再滚回原位；运营刚滚过列表就这次不滚不点', () => {
+      const c = get('虚拟列表：续弹 20 号（不在屏幕上）')
+      type List = { top: number; drawn: number[]; explaining: number }
+      const extra = c.extra as { afterPop: List; popsAfter: number[]; stepsOfPop: string[]; operatorMoved: List; agoBefore?: number; busy: { ok: boolean; detail: string; skipped?: boolean }; busyMs: number; afterBusy: List; popsAfterBusy: number[] }
+      expect(c.result).toEqual({ ok: true, verified: true, detail: '已点击 20 号“弹出讲解卡”，页面仍显示讲解中' })
+      expect(extra.popsAfter).toEqual([20])
+      // 滚回了顶上
+      expect(extra.afterPop).toMatchObject({ top: 0, explaining: 20 })
+      expect(extra.stepsOfPop.at(-1)).toBe('列表已经滚回原来的位置')
+      expect(extra.stepsOfPop.some((s) => s.includes('往下滚'))).toBe(true)
+      // 运营自己滚了 96 像素：页面认出是运营动的（软件自己的滚轮不算）
+      expect(extra.operatorMoved.top).toBe(96)
+      expect(extra.agoBefore).toBeDefined()
+      expect(extra.agoBefore!).toBeLessThan(2000)
+      expect(extra.busy).toMatchObject({ ok: false, skipped: true })
+      expect(extra.busy.detail).toContain('运营刚动过页面')
+      // 等了 3 秒左右就放弃，列表没被软件动过，也没点
+      expect(extra.busyMs).toBeGreaterThanOrEqual(2500)
+      expect(extra.busyMs).toBeLessThan(6000)
+      expect(extra.afterBusy.top).toBe(96)
+      expect(extra.popsAfterBusy).toEqual([20])
+      expect(c.manualActions).toEqual([])
+    })
   })
 
   it('登录失效：读出 login，不点', () => {

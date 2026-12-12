@@ -11,7 +11,7 @@ import { BaseWindow, WebContentsView, app, screen } from 'electron'
 import type { PageComment } from '@shared/adapter'
 import type { ExecResult } from '@shared/engine'
 import type { ActionKind, ActionRecord } from '@shared/types'
-import { BAIYING_RULES, MOCK_RULES, createExecutor, createPageBridge, type ManualActionPayload, type PageSnapshotEx } from '..'
+import { BAIYING_RULES, MOCK_RULES, connectPageToEngine, createExecutor, createPageBridge, type CurrentExplainEx, type ManualActionPayload, type PageSnapshotEx } from '..'
 
 const MOCK = process.env['WZK_SMOKE_MOCK'] ?? ''
 const OUT = process.env['WZK_SMOKE_OUT'] ?? ''
@@ -145,6 +145,18 @@ async function main(): Promise<SmokeCase[]> {
   cases.push(await finish('改版：讲解 5 号', await executor.execute(record('explain', { cartIndex: 5 }), signal())))
   cases.push(await finish('改版：发券', await executor.execute(record('grantCoupon', { targetName: '满 99 减 10 券' }), signal())))
 
+  // —— 续弹（持续讲解）：只点正在讲解的那一行的“弹出讲解卡” ——
+  const pops = (): Promise<number[]> => wc.executeJavaScript('window.__mock.state.pops.slice()') as Promise<number[]>
+  const popRecord = (cartIndex: number): ActionRecord => record('explainPop', { cartIndex, reason: { type: 'keepExplain', cartIndex, round: 1 } })
+  for (const [name, search] of [['原版', ''], ['改版', 'variant=v2']] as const) {
+    await open(search)
+    const notOn = await executor.execute(popRecord(4), signal())
+    const clicksAfterNotOn = await pageClicks()
+    const explain = await executor.execute(record('explain', { cartIndex: 4 }), signal())
+    const result = await executor.execute(popRecord(4), signal())
+    cases.push(await finish(`续弹（${name}）：4 号`, result, { notOn, clicksAfterNotOn, explain, pops: await pops() }))
+  }
+
   await open('fault=noop')
   cases.push(await finish('点击没反应：讲解 2 号', await executor.execute(record('explain', { cartIndex: 2 }), signal())))
 
@@ -222,14 +234,141 @@ async function main(): Promise<SmokeCase[]> {
     cases.push(await finish('真实结构（开播中）：讲解 3 号', explain, { again, flash: change, live: s.live, cartCount: s.cart.length, lastComment: comments.filter((c) => c.user === '测试观众').map((c) => ({ user: c.user, text: c.text }))[0], commentCount: (await bridge.probe()).commentCount }))
   }
 
+  // 真实结构（开播中）的续弹：讲解 3 号之后点它的“弹出讲解卡”；没在讲解的 5 号不点；点完讲解被关掉要报对不上
+  await open('variant=real&live=1')
+  {
+    await executor.execute(record('explain', { cartIndex: 3 }), signal())
+    const result = await executor.execute(popRecord(3), signal())
+    const other = await executor.execute(popRecord(5), signal())
+    cases.push(await finish('真实结构（开播中）：续弹 3 号', result, { other, pops: await pops() }))
+  }
+  await open('variant=real&live=1&fault=popcancels')
+  {
+    await executor.execute(record('explain', { cartIndex: 3 }), signal())
+    const result = await executor.execute(popRecord(3), signal())
+    cases.push(await finish('真实结构（开播中）：续弹后讲解被关掉', result, { pops: await pops() }))
+  }
+
+  // —— 虚拟列表：30 个商品，列表区域只画出露在里面的几行（真实中控台就是这样）。滚轮是主进程发的真实滚轮事件 ——
+  {
+    const scrollSteps: string[] = []
+    const seeker = createExecutor({ bridge, onStep: (s) => void (s.step === 'scroll' && scrollSteps.push(s.detail)) })
+    // 接一个假引擎，看“当前讲解”上报成什么
+    const reported: (CurrentExplainEx | undefined)[] = []
+    const connection = connectPageToEngine(bridge, { reportPage: (patch) => void reported.push(patch.currentExplain as CurrentExplainEx | undefined), noteManualAction: () => undefined, raiseAlert: () => undefined, clearAlert: () => undefined })
+    const list = (): Promise<{ top: number; drawn: number[]; explaining: number }> =>
+      wc.executeJavaScript(`({ top: window.__mock.listScrollTop(), drawn: [...document.querySelectorAll('.rl-vscroll [role="button"] input[type="text"]')].map((i) => Number(i.value)), explaining: window.__mock.state.explaining })`) as Promise<{ top: number; drawn: number[]; explaining: number }>
+    const VIRTUAL = 'variant=real&live=1&count=30&listHeight=420'
+    // 滚轮事件只有窗口在屏幕上的时候才起作用（隐藏、最小化的窗口不处理滚轮；点击不受影响）。
+    // 所以这一段把窗口显示出来：完全透明、不抢焦点、不拦鼠标，屏幕上看不到它。
+    if (!SHOW) {
+      window.setOpacity(0)
+      window.setIgnoreMouseEvents(true)
+      window.showInactive()
+      await wait(300)
+    }
+
+    await open(VIRTUAL)
+    const atOpen = await list()
+    const snapAtOpen = await bridge.getSnapshot()
+    const down = await seeker.execute(record('explain', { cartIndex: 20 }), signal())
+    cases.push(await finish('虚拟列表：讲解 20 号（在下面，没画出来）', down, { atOpen, partial: snapAtOpen.cartPartial, totalEstimate: snapAtOpen.cartTotalEstimate, after: await list(), scrollSteps: [...scrollSteps] }))
+
+    // 运营自己把列表滚回顶上：正在讲解的 20 号不在页面上了（先等页面把“20 号讲解中”报上来）
+    await wait(900)
+    await wc.executeJavaScript('window.__mock.scrollListTo(0)')
+    await wait(900)
+    const awaySnap = await bridge.getSnapshot()
+    cases.push(await finish('虚拟列表：讲解中的那一行滚出屏幕', undefined, { drawn: awaySnap.cart.map((c) => c.cartIndex), pageExplain: awaySnap.currentExplainCartIndex, reported: reported.at(-1) }))
+
+    scrollSteps.length = 0
+    await wc.executeJavaScript('window.__mock.scrollListTo(99999)')
+    await wait(600)
+    const up = await seeker.execute(record('explain', { cartIndex: 2 }), signal())
+    cases.push(await finish('虚拟列表：讲解 2 号（在上面，没画出来）', up, { after: await list(), scrollSteps: [...scrollSteps], reported: reported.at(-1) }))
+
+    scrollSteps.length = 0
+    const before = await pageClicks()
+    const none = await seeker.execute(record('explain', { cartIndex: 99 }), signal())
+    cases.push(await finish('虚拟列表：讲解 99 号（没有这个号）', none, { clicksBefore: before, after: await list(), scrollSteps: [...scrollSteps] }))
+
+    {
+      // 滚动中途一键接管：之后列表不能再动，也不能点
+      await wc.executeJavaScript('window.__mock.scrollListTo(0)')
+      await wait(600)
+      const c = new AbortController()
+      const clicksBefore = await pageClicks()
+      let steps = 0
+      let abortedAt = 0
+      // 第 2 步滚轮发出去之后接管（这一步已经发了，会生效；之后不能再有）
+      const aborting = createExecutor({ bridge, onStep: (s) => void (s.step === 'scroll' && ++steps === 2 && ((abortedAt = Date.now()), c.abort())) })
+      const result = await aborting.execute(record('explain', { cartIndex: 30 }), c.signal)
+      const stoppedMs = Date.now() - abortedAt
+      await wait(500)
+      const atAbort = await list()
+      await wait(2500)
+      cases.push(await finish('虚拟列表：滚动中途被接管', result, { clicksBefore, atAbort, later: await list(), stoppedMs, steps }))
+    }
+
+    {
+      // 续弹：20 号在讲解，运营把列表停在顶上。滚过去点“弹出讲解卡”，点完滚回顶上
+      await open(VIRTUAL)
+      await seeker.execute(record('explain', { cartIndex: 20 }), signal())
+      await wc.executeJavaScript('window.__mock.scrollListTo(0)')
+      await wait(600)
+      scrollSteps.length = 0
+      const result = await seeker.execute(popRecord(20), signal())
+      await wait(300)
+      const afterPop = await list()
+      const popsAfter = await pops()
+      const stepsOfPop = [...scrollSteps]
+
+      // 运营刚自己滚过列表（不经过页面桥、直接发一次滚轮 = 运营在滚）：这次不滚也不点
+      const view = await bridge.cartView({ passive: true })
+      if (view.wheelPoint) wc.sendInputEvent({ type: 'mouseWheel', x: Math.round(view.wheelPoint.x), y: Math.round(view.wheelPoint.y), deltaX: 0, deltaY: -96, canScroll: true, hasPreciseScrollingDeltas: true })
+      await wait(400)
+      const operatorMoved = await list()
+      const agoBefore = (await bridge.cartView({ passive: true })).operatorInputAgoMs
+      const startedAt = Date.now()
+      const busy = await seeker.execute(popRecord(20), signal())
+      cases.push(await finish('虚拟列表：续弹 20 号（不在屏幕上）', result, { afterPop, popsAfter, stepsOfPop, operatorMoved, agoBefore, busy, busyMs: Date.now() - startedAt, afterBusy: await list(), popsAfterBusy: await pops() }))
+    }
+
+    // 页面缩放：滚轮的坐标和滚动量也要乘缩放。让它滚 96 像素（页面里的像素），列表就应该正好动 96
+    for (const zoom of [1.25, 0.8]) {
+      await open(VIRTUAL)
+      wc.setZoomFactor(zoom)
+      await wait(300)
+      const view = await bridge.cartView()
+      if (view.wheelPoint) await bridge.scrollAt(view.wheelPoint, 96)
+      await wait(400)
+      const moved = (await list()).top
+      scrollSteps.length = 0
+      // 1.25 倍时假页面太挤（按钮被挤出行外），只在 0.8 倍时接着做完整的“滚动 + 点击”
+      const result = zoom === 0.8 ? await seeker.execute(record('explain', { cartIndex: 17 }), signal()) : undefined
+      cases.push(await finish(`虚拟列表：页面缩放 ${zoom}`, result, { moved, hadWheelPoint: !!view.wheelPoint, after: await list(), scrollSteps: [...scrollSteps], zoom: wc.getZoomFactor() }))
+    }
+    wc.setZoomFactor(1)
+    connection.dispose()
+
+    // 窗口藏起来以后页面不出画面，滚轮不起作用：如实失败，不点，也不说“没有这个号”
+    if (!SHOW) {
+      window.hide()
+      await wait(300)
+      await open(VIRTUAL)
+      const hidden = await seeker.execute(record('explain', { cartIndex: 20 }), signal())
+      cases.push(await finish('虚拟列表：窗口藏起来时讲解 20 号', hidden, { after: await list() }))
+    }
+  }
+
   bridge.dispose()
   return cases
 }
 
 const killer = setTimeout(() => {
-  if (OUT) writeFileSync(OUT, JSON.stringify({ error: '冒烟测试 90 秒没跑完' }))
+  if (OUT) writeFileSync(OUT, JSON.stringify({ error: '冒烟测试 150 秒没跑完' }))
   app.exit(2)
-}, 90_000)
+}, 150_000)
 
 void app.whenReady().then(async () => {
   if (!USER_DATA || !OUT || !mockOk) return

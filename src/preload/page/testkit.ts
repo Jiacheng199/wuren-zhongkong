@@ -3,6 +3,10 @@
  * jsdom 不会算元素位置，所以这里用一套简单的规则顶上：
  * 页面上的按钮从上到下每 60 像素一个，视口 1000×700，超出的要滚动才看得到；
  * 有遮挡弹窗时，任何位置最上面一层都是弹窗。
+ *
+ * 虚拟列表（?listHeight=…）另有一套：列表区域固定在屏幕上 (300, 100) 起、宽 700、高 listHeight；
+ * 行的位置 = 页面给它写的 top − 列表滚动了多少；滚出列表区域的部分点不到。行里的按钮从左到右排开。
+ * 这时列表以外的按钮排在左边（x = 100），不和列表区域重叠。
  */
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -17,12 +21,18 @@ const PLACED = 'button, [role="button"], input'
 const OVERLAY = '.mask_J7, .mask_E1, .drawer-Zz1'
 const VIEWPORT = { width: 1000, height: 700 }
 const ROW_HEIGHT = 60
+/** 虚拟列表在假排版里的位置 */
+const VLIST = { x: 300, y: 100, width: 700 }
+const VLIST_SCROLLER = '.rl-vscroll'
+const VLIST_ROW = '.rl-vscroll [role="button"][style]'
 
 export interface MockApi {
   state: {
     online: number
     explaining: number
     clicks: number
+    /** 每点一次“弹出讲解卡”记下是几号 */
+    pops: number[]
     saves: number
     editing: number
     overlay: boolean
@@ -34,6 +44,10 @@ export interface MockApi {
   closeOverlay(): void
   openEdit(index: number): void
   closeEdit(): void
+  /** 虚拟列表：滚到指定位置（模拟运营自己滚动列表） */
+  scrollListTo(px: number): number
+  listScrollTop(): number
+  list: { rowHeight: number; height: number; count: number }
 }
 
 export interface MockPage {
@@ -46,6 +60,11 @@ export interface MockPage {
   scrollY(): number
   /** 按文字找页面上的按钮（测试里代替“运营看着页面找按钮”） */
   buttons(text: string): Element[]
+  /**
+   * 在这个点上滚一下滚轮（deltaY > 0 是往下滚，单位像素）。点在虚拟列表区域里滚的是列表，否则滚整个页面；
+   * 被弹窗挡住就不起作用。返回实际滚动了多少。
+   */
+  wheel(point: { x: number; y: number }, deltaY: number): number
   close(): void
 }
 
@@ -57,24 +76,63 @@ export function loadMock(search = ''): MockPage {
   const document = window.document
   let scrollY = 0
 
+  const mock = (window as unknown as { __mock: MockApi }).__mock
+  const scroller = (): HTMLElement | null => document.querySelector(VLIST_SCROLLER)
+  const listHeight = (): number => mock.list?.height ?? 0
+  /** 虚拟列表里的行（el 自己是行，或者在行里面） */
+  const vRowOf = (el: Element): HTMLElement | null => (scroller() ? (el.closest(VLIST_ROW) as HTMLElement | null) : null)
+  const vRowRect = (row: HTMLElement): { x: number; y: number; width: number; height: number } => ({
+    x: VLIST.x,
+    y: VLIST.y + parseFloat(row.style.top) - mock.listScrollTop(),
+    width: VLIST.width,
+    height: parseFloat(row.style.height)
+  })
+  /** 行里的按钮和输入框：从左到右一个挨一个 */
+  const vPlacedRect = (row: HTMLElement, el: Element): { x: number; y: number; width: number; height: number } => {
+    const inRow = Array.from(row.querySelectorAll(PLACED))
+    const r = vRowRect(row)
+    return { x: VLIST.x + 20 + inRow.indexOf(el) * 70, y: r.y + r.height / 2 - 15, width: 60, height: 30 }
+  }
+  const inList = (x: number, y: number): boolean => !!scroller() && x >= VLIST.x && x < VLIST.x + VLIST.width && y >= VLIST.y && y < VLIST.y + listHeight()
+  const inside = (r: { x: number; y: number; width: number; height: number }, x: number, y: number): boolean => x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height
+
+  /** 列表以外的按钮和输入框 */
+  const outerPlaced = (): Element[] => Array.from(document.querySelectorAll(PLACED)).filter((el) => !vRowOf(el))
   const absoluteTop = (el: Element): number | undefined => {
-    const all = Array.from(document.querySelectorAll(PLACED))
     const owner = el.closest(PLACED)
-    const i = owner ? all.indexOf(owner) : -1
+    const i = owner ? outerPlaced().indexOf(owner) : -1
     return i < 0 ? undefined : 40 + i * ROW_HEIGHT
+  }
+  const overlayOf = (): Element | undefined => {
+    const overlays = Array.from(document.querySelectorAll(OVERLAY))
+    return overlays[overlays.length - 1]
   }
 
   const geometry: Geometry = {
     rect(el) {
+      const row = vRowOf(el)
+      if (row) {
+        if (el === row) return vRowRect(row)
+        const owner = el.closest(PLACED)
+        return owner && owner !== row ? vPlacedRect(row, owner) : vRowRect(row)
+      }
       const top = absoluteTop(el)
       if (top === undefined) return { x: 0, y: -scrollY, width: 10, height: 10 }
-      return { x: 800, y: top - scrollY, width: 80, height: 30 }
+      return { x: scroller() ? 100 : 800, y: top - scrollY, width: 80, height: 30 }
     },
     viewport: () => VIEWPORT,
     topElementAt(x, y) {
-      const overlays = Array.from(document.querySelectorAll(OVERLAY))
-      const overlay = overlays[overlays.length - 1]
-      for (const el of Array.from(document.querySelectorAll(PLACED))) {
+      const overlay = overlayOf()
+      if (inList(x, y)) {
+        if (overlay) return overlay
+        for (const row of Array.from(document.querySelectorAll(VLIST_ROW)) as HTMLElement[]) {
+          if (!inside(vRowRect(row), x, y)) continue
+          const hit = Array.from(row.querySelectorAll(PLACED)).find((el) => inside(vPlacedRect(row, el), x, y))
+          return hit ? (hit.firstElementChild ?? hit) : row
+        }
+        return scroller()
+      }
+      for (const el of outerPlaced()) {
         const r = geometry.rect(el)
         if (x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height) {
           // 有遮挡层时，只有层里面的元素点得到
@@ -91,20 +149,47 @@ export function loadMock(search = ''): MockPage {
       return true
     },
     scrollIntoView(el) {
+      if (vRowOf(el)) return
       const top = absoluteTop(el)
       if (top !== undefined) scrollY = Math.max(0, top - VIEWPORT.height / 2)
     },
-    looksClickable: (el) => el.matches('button, a, [role="button"]')
+    looksClickable: (el) => el.matches('button, a, [role="button"]'),
+    scrollBy(el, deltaY) {
+      const box = scroller()
+      if (box && box.contains(el)) {
+        const before = mock.listScrollTop()
+        return mock.scrollListTo(before + deltaY) - before
+      }
+      const before = scrollY
+      scrollY = Math.min(Math.max(0, 40 + outerPlaced().length * ROW_HEIGHT - VIEWPORT.height), Math.max(0, scrollY + deltaY))
+      return scrollY - before
+    },
+    scrollBox(el) {
+      const box = scroller()
+      if (box && box.contains(el)) return { top: mock.listScrollTop(), viewHeight: listHeight(), contentHeight: mock.list.count * mock.list.rowHeight, own: true }
+      return { top: scrollY, viewHeight: VIEWPORT.height, contentHeight: 40 + outerPlaced().length * ROW_HEIGHT, own: false }
+    }
   }
 
   return {
     dom,
     window,
     document,
-    mock: (window as unknown as { __mock: MockApi }).__mock,
+    mock,
     geometry,
     scrollY: () => scrollY,
     buttons: (text) => Array.from(document.querySelectorAll(BUTTONS)).filter((el) => (el.textContent ?? '').replace(/\s+/g, '') === text),
+    wheel(point, deltaY) {
+      if (overlayOf()) return 0
+      if (!inList(point.x, point.y)) {
+        // 不在虚拟列表里：滚的是整个页面
+        const before = scrollY
+        scrollY = Math.min(Math.max(0, 40 + outerPlaced().length * ROW_HEIGHT - VIEWPORT.height), Math.max(0, scrollY + deltaY))
+        return scrollY - before
+      }
+      const before = mock.listScrollTop()
+      return mock.scrollListTo(before + deltaY) - before
+    },
     close: () => dom.window.close()
   }
 }

@@ -11,6 +11,8 @@ const cartRule: ListRule = {
     required: true,
     within: { heading: { equals: ['直播商品'] } },
     anchor: { text: { equals: ['讲解', '取消讲解'] } },
+    // 持续讲解用：正在讲解的那一行多出来的“弹出讲解卡”按钮（别的行没有，所以不是必需的）
+    buttons: { explainPop: { text: { equals: ['弹出讲解卡'] } } },
     emptyText: { contains: ['暂无商品'] },
     fields: {
       // 序号：有的版本是输入框，有的是行首的数字
@@ -27,7 +29,7 @@ const cartRule: ListRule = {
 }
 
 /** 假页面的改价：每一行有“改价”按钮，点开是一个标题为“修改价格和库存”的窗口 */
-const mockCartRule: ListRule = { ...cartRule, buttons: { editPrice: { text: { equals: ['改价'] }, required: true } } }
+const mockCartRule: ListRule = { ...cartRule, buttons: { ...cartRule.buttons, editPrice: { text: { equals: ['改价'] }, required: true } } }
 const mockPriceForm: FormRule = {
   kind: 'form',
   within: { heading: { equals: ['修改价格和库存'] } },
@@ -134,6 +136,8 @@ export const BAIYING_RULES: PageRules = {
       required: true,
       row: { text: { equals: ['ID'] } },
       anchor: { text: { equals: ['讲解', '取消讲解'] } },
+        // 持续讲解用：正在讲解的那一行在“取消讲解”旁边多出一个“弹出讲解卡”。只定位这一个字样完全相等的按钮
+        buttons: { explainPop: { text: { equals: ['弹出讲解卡'] } } },
       fields: {
         index: { selector: 'input[type="text"], input:not([type])', attr: 'value', regex: '^\\s*(\\d+)\\s*$' },
         title: { pick: 'longest' },

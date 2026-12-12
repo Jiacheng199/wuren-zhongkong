@@ -162,6 +162,8 @@ export const RULE_KEYS = {
 
 /** 购物车每一行里“改价”入口的按钮名 */
 export const CART_EDIT_PRICE = 'editPrice'
+/** 购物车行里“弹出讲解卡”按钮在规则 cart.buttons 里的名字（只有正在讲解的那一行有这个按钮） */
+export const CART_EXPLAIN_POP = 'explainPop'
 
 function checkText(match: unknown, where: string, errors: string[]): void {
   if (!match || typeof match !== 'object') {

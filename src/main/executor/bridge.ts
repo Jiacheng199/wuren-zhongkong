@@ -9,6 +9,7 @@ import { PAGE_CHANNELS, PAGE_EVENTS, type LocateResult, type PageBridge, type Pa
 import {
   PAGE_CHANNELS_EX,
   PAGE_REPLY_CHANNEL,
+  type CartView,
   type ExpectClick,
   type FormState,
   type LocateTargetEx,
@@ -55,6 +56,20 @@ export interface PageBridgeEx extends PageBridge {
   pressKey(key: string, times?: number, signal?: AbortSignal): Promise<void>
   /** signal 中止后不会再发任何鼠标事件，并抛出 ClickAbortedError */
   clickAt(rect: Rect, signal?: AbortSignal): Promise<void>
+  /** 购物车列表现在画出了哪些行、能往哪边滚（虚拟列表：没画出来的行不存在） */
+  cartView(options?: { passive?: boolean }): Promise<CartView>
+  /**
+   * 在 point（视口内的 CSS 像素）上发一次真实的滚轮事件。deltaY > 0 是往下滚（看后面的内容），单位是 CSS 像素。
+   * 和点击一样由主进程用 sendInputEvent 发，页面收到的是普通的滚轮输入，页面自己的虚拟列表照常工作；
+   * 预加载脚本不改 scrollTop。signal 中止后不再发，并抛出 ClickAbortedError。
+   */
+  scrollAt(point: { x: number; y: number }, deltaY: number, signal?: AbortSignal): Promise<void>
+  /**
+   * 让页面自己把商品列表往下滚 deltaY 像素（负数往上），返回实际滚了多少。默认不用（见 ./seek 开头的说明），
+   * 只有执行器的 seek.scriptFallback 打开、并且滚轮没反应时才会调。
+   * 它只挪动列表的位置（和找元素时的 scrollIntoView 一样），不触发任何业务动作；点击仍然只由主进程按坐标发。
+   */
+  scrollCartBy(deltaY: number, signal?: AbortSignal): Promise<number>
   /** 换一套规则并下发给页面；之后页面每次重新加载都会自动再发一次 */
   setRules(rules: PageRules): Promise<SetRulesResult>
   onSnapshot(listener: (snapshot: PageSnapshotEx) => void): () => void
@@ -191,6 +206,35 @@ export function createPageBridge(webContents: PageWebContents, options: PageBrid
       webContents.sendInputEvent({ type: 'mouseMove', x, y })
       webContents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 })
       webContents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 })
+    },
+
+    cartView: (options) => request<CartView>(PAGE_CHANNELS_EX.cartView, { passive: options?.passive === true }),
+
+    async scrollAt(point, deltaY, signal) {
+      if (signal?.aborted) throw new ClickAbortedError()
+      // 先告诉页面“这个位置马上有一次软件发的滚轮”，页面就不会把它当成运营自己在滚
+      const expect: ExpectClick = { x: point.x, y: point.y, wheel: true, deltaY }
+      await request<boolean>(PAGE_CHANNELS_EX.expectClick, expect)
+      if (signal?.aborted) throw new ClickAbortedError()
+      if (disposed || webContents.isDestroyed()) throw new Error('页面已经关闭')
+      // 坐标和滚动量都要乘上页面缩放比例（sendInputEvent 用的不是 CSS 像素）
+      const zoom = webContents.getZoomFactor() || 1
+      webContents.sendInputEvent({
+        type: 'mouseWheel',
+        x: Math.round(point.x * zoom),
+        y: Math.round(point.y * zoom),
+        deltaX: 0,
+        // Chromium 的约定：deltaY 为负是往下滚
+        deltaY: -Math.round(deltaY * zoom),
+        canScroll: true,
+        // 按像素精确滚动，不要平滑滚动的动画（动画没结束就去读页面会读到半路的位置）
+        hasPreciseScrollingDeltas: true
+      })
+    },
+
+    async scrollCartBy(deltaY, signal) {
+      if (signal?.aborted) throw new ClickAbortedError()
+      return request<number>(PAGE_CHANNELS_EX.scrollCart, deltaY)
     },
 
     setRules(next) {
