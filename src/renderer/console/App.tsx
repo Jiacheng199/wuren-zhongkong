@@ -21,6 +21,7 @@ import {
   upcomingWithin
 } from './format'
 import { LiveClockNote } from './LiveClockNote'
+import { foldRecent, keepExplainView } from './keepExplain'
 import { liveClockView } from './liveClock'
 import { SelfCheckPanel } from './selfcheck/SelfCheckPanel'
 import type { SelfCheckSource } from './selfcheck/source'
@@ -105,14 +106,36 @@ function StatusPanel({ state, now, demo, actions }: { state: EngineState; now: n
           </span>
           {mic.text}
         </div>
-        {state.currentExplain && (
+        {state.currentExplain && state.keepExplain?.cartIndex !== state.currentExplain.cartIndex && (
           <div className="explaining">
             正在讲解 <b>{state.currentExplain.cartIndex} 号</b>
             {state.currentExplain.title && ` ${state.currentExplain.title}`}
           </div>
         )}
       </div>
+      <KeepExplainBar state={state} now={now} onStop={actions.stopKeepExplain} />
     </section>
+  )
+}
+
+/** 持续讲解：醒目但比接管按钮低一级（蓝色、单行），一键停止 */
+function KeepExplainBar({ state, now, onStop }: { state: EngineState; now: number; onStop: () => void }) {
+  const view = keepExplainView(state.keepExplain, now)
+  if (!view) return null
+  return (
+    <div className="keep" role="status" aria-label={view.line}>
+      <span className="keep-dot" aria-hidden />
+      <div className="keep-main">
+        <div className="keep-title">{view.title}</div>
+        <div className="keep-sub">
+          {view.count}
+          {view.next && <> · <b>{view.next}</b></>}
+        </div>
+      </div>
+      <button className="btn keep-stop" onClick={onStop} aria-label="停止持续讲解" title="不再自动续弹讲解卡；页面上的讲解不动">
+        停止
+      </button>
+    </div>
   )
 }
 
@@ -264,15 +287,32 @@ function UpcomingPanel({ items, actions, now }: { items: UpcomingItem[]; actions
 }
 
 function RecentPanel({ records, now }: { records: ActionRecord[]; now: number }) {
-  const list = records.slice(0, 20)
+  const rows = foldRecent(records.slice(0, 20))
   return (
     <section className="panel">
-      <h2 className="section-title">最近操作 <span className="hint">最近 20 条</span></h2>
-      {list.length === 0 ? (
+      <h2 className="section-title">最近操作 <span className="hint">最近 20 条，连续的续弹讲解卡合成一行</span></h2>
+      {rows.length === 0 ? (
         <p className="empty">还没有操作</p>
       ) : (
         <ul className="rows">
-          {list.map((r) => {
+          {rows.map((row) => {
+            if (row.type === 'popGroup') {
+              const latest = row.records[0]!
+              const st = actionStatusLabel(latest.status)
+              return (
+                <li key={`g-${latest.id}`} className="row row-recent row-group">
+                  <span className="row-when" title={formatAgo(latest.statusAt, now)}>
+                    {formatClock(latest.statusAt)}
+                  </span>
+                  <div className="row-main">
+                    <div className="row-text">{row.text}</div>
+                    <div className="row-sub">持续讲解，第 {roundOf(row.records[row.records.length - 1]!)}–{roundOf(latest)} 次续弹</div>
+                  </div>
+                  <span className={`tag tag-fill tone-bg-${st.tone}`}>{st.text}</span>
+                </li>
+              )
+            }
+            const r = row.record
             const st = actionStatusLabel(r.status)
             return (
               <li key={`${r.id}-${r.statusAt}`} className="row row-recent">
@@ -294,4 +334,8 @@ function RecentPanel({ records, now }: { records: ActionRecord[]; now: number })
       )}
     </section>
   )
+}
+
+function roundOf(r: ActionRecord): number | string {
+  return r.reason.type === 'keepExplain' ? r.reason.round : '?'
 }
