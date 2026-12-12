@@ -70,3 +70,11 @@ input[type='checkbox'], input[type='radio'] { padding: 0; }
 .keep-explain { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
 .keep-explain.disabled { opacity: 0.45; }
 .keep-explain.disabled input { cursor: not-allowed; }
+textarea { font: inherit; background: #101215; color: #e8eaed; border: 1px solid #343a43; border-radius: 5px; padding: 4px 6px; width: 100%; resize: vertical; }
+textarea:focus { outline: none; border-color: #2563eb; }
+textarea.invalid { border-color: #e5534b; background: #2a1717; }
+.answer-grid { display: grid; grid-template-columns: 64px minmax(160px, 1fr) minmax(260px, 2fr) 90px 100px 32px; gap: 10px; align-items: end; }
+.answer-note { font-size: 13px; margin-top: 4px; padding-left: 74px; }
+.answer-note.warn { color: #e3b341; }
+.small { font-size: 12px; margin-bottom: 2px; }
+.examples td { color: #6b727d; }
