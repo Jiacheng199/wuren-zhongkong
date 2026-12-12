@@ -28,6 +28,8 @@ export interface AppVoiceOptions {
   onEvent?: (event: VoiceEvent) => void
   /** 是不是安装版，默认读 app.isPackaged。安装版不认只该开发时生效的环境变量（见 devEnv.ts） */
   isPackaged?: boolean
+  /** 返回 true 时不提交讲解口令（素材播放和回声保护期），见 VoiceOptions.shouldIgnoreCommands */
+  shouldIgnoreCommands?: () => boolean
 }
 
 const devLog = (event: VoiceEvent): void => {
