@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Product, TimelineRule } from '@shared/types'
 import { defaultConfig } from '../../main/config/sanitize'
-import { applyTemplate, makeTemplate, moveProduct, nextCartIndex, parseOptionalNumber, parseTemplates, renumber, ruleProblem } from './logic'
+import { RULE_ACTIONS, applyTemplate, makeTemplate, moveProduct, nextCartIndex, parseOptionalNumber, parseTemplates, renumber, ruleProblem } from './logic'
 
 const p = (id: string, cartIndex: number): Product => ({ id, cartIndex, title: id, aliases: [] })
 
@@ -67,4 +67,9 @@ it('数字输入框', () => {
   expect(parseOptionalNumber(' ')).toBeUndefined()
   expect(parseOptionalNumber('12.5')).toBe(12.5)
   expect(parseOptionalNumber('abc')).toBeUndefined()
+})
+
+it('直播脚本的动作下拉里没有“续弹讲解卡”', () => {
+  expect(RULE_ACTIONS.map((a) => a.kind)).not.toContain('explainPop')
+  expect(RULE_ACTIONS).toHaveLength(6)
 })
