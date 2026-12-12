@@ -54,4 +54,11 @@ describe('演示模式的假状态', () => {
     for (let now = T; now < T + 30 * 60_000; now += 1000) demo.tick(now)
     expect(demo.getState().recent.length).toBeLessThanOrEqual(20)
   })
+
+  it('校正开播时间：从 seen 变成 manual，按填的分钟数倒推', () => {
+    const demo = createDemo(T)
+    expect(demo.getState().liveStartSource).toBe('seen')
+    demo.actions(() => T + 1000).setLiveElapsedMinutes(90)
+    expect(demo.getState()).toMatchObject({ liveStartSource: 'manual', liveStartedAt: T + 1000 - 90 * 60_000 })
+  })
 })
