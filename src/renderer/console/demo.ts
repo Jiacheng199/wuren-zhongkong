@@ -59,6 +59,14 @@ const REPLY_SAMPLES: ActionRequest[] = [
     kind: 'replyComment',
     feature: 'F4',
     level: 'confirm',
+    replyText: '@橘子汽水 这款是网面鞋，建议手洗或者装洗衣袋轻柔机洗，别暴晒，阴干就好～',
+    summary: '回复评论：能不能机洗（模型起草）',
+    reason: { type: 'comment', text: '这个鞋能机洗吗', nickname: '橘子汽水', byModel: true }
+  },
+  {
+    kind: 'replyComment',
+    feature: 'F4',
+    level: 'confirm',
     replyText: '3 号小白鞋偏大半码，平时穿 38 的建议拍 37.5，脚背高的拍正常码～',
     summary: '回复评论：尺码怎么选',
     reason: { type: 'comment', text: '3号鞋子偏大还是偏小，我平时38', nickname: '橘子汽水', answerId: 'a-size' }
@@ -109,7 +117,8 @@ export function createDemo(start: number): Demo {
     pop(3, start - 40_000),
     pop(2, start - 70_000, { status: 'failed', detail: '点击后回查：没看到讲解卡' }),
     pop(1, start - 100_000),
-    record(REPLY_SAMPLES[1]!, start - 115_000, { status: 'succeeded' }),
+    record(REPLY_SAMPLES[1]!, start - 110_000, { status: 'succeeded' }),
+    record(REPLY_SAMPLES[2]!, start - 115_000, { status: 'succeeded' }),
     record(REPLY_SAMPLES[0]!, start - 120_000, { status: 'failed', detail: '发送后回读评论列表，没找到这条回复' }),
     record(CONFIRM_SAMPLES[0]!, start - 130_000, { status: 'succeeded', level: 'confirm' }),
     record(CONFIRM_SAMPLES[0]!, old - 15_000, { status: 'succeeded', level: 'confirm' }),
@@ -142,7 +151,7 @@ export function createDemo(start: number): Demo {
     pending: [
       record(CONFIRM_SAMPLES[0]!, start, { status: 'pendingConfirm', deadlineAt: start + CONFIRM_SEC * 1000 }),
       record(COUNTDOWN_SAMPLES[0]!, start, { status: 'countdown', deadlineAt: start + COUNTDOWN_SEC * 1000 + 2000 }),
-      record(REPLY_SAMPLES[0]!, start, { status: 'pendingConfirm', deadlineAt: start + 14_000 })
+      record(REPLY_SAMPLES[1]!, start, { status: 'pendingConfirm', deadlineAt: start + 14_000 })
     ],
     recent: history,
     alerts,
@@ -152,7 +161,7 @@ export function createDemo(start: number): Demo {
   let nextConfirmAt = start + 14_000
   let nextCountdownAt = start + 21_000
   let nextReplyAt = start + 19_000
-  let replyIdx = 1
+  let replyIdx = 0
   let sampleIdx = 1
 
   const emit = (): void => listeners.forEach((l) => l(state))

@@ -13,7 +13,24 @@ export function charCount(text: string): number {
   return [...text].length
 }
 
+/** 回复从哪来：模型按知识库起草，还是标准答案库原文 */
+export interface ReplySource {
+  kind: 'model' | 'answer'
+  label: string
+  /** 模型起草的要提醒运营先看内容 */
+  hint?: string
+}
+
+export function replySource(reason: ActionRecord['reason']): ReplySource {
+  if (reason.type === 'comment' && reason.byModel) {
+    return { kind: 'model', label: '模型起草', hint: '模型按知识库起草的，先看一眼内容再点确认' }
+  }
+  return { kind: 'answer', label: '标准答案' }
+}
+
 export interface ReplyCardView {
+  /** 模型起草 / 标准答案 */
+  source: ReplySource
   /** 观众昵称；没有就写“观众” */
   nickname: string
   /** 观众的原话 */
@@ -43,6 +60,7 @@ export function replyCardView(record: ActionRecord, now: number): ReplyCardView 
   const replyText = record.replyText ?? ''
   const n = charCount(replyText)
   return {
+    source: replySource(record.reason),
     nickname: reason?.nickname?.trim() || '观众',
     question: reason?.text ?? '（没有记下原话）',
     replyText,
@@ -68,9 +86,10 @@ export function recentLines(record: ActionRecord): { text: string; sub: string }
   if (isReply(record)) {
     const reason = record.reason.type === 'comment' ? record.reason : undefined
     const who = reason?.nickname?.trim() || '观众'
+    const source = replySource(record.reason).label
     return {
       text: `回复评论：${record.replyText ?? record.summary}`,
-      sub: reason ? `回复 ${who}：“${reason.text}”` : reasonLabel(record.reason)
+      sub: reason ? `${source} · 回复 ${who}：“${reason.text}”` : `${source} · ${reasonLabel(record.reason)}`
     }
   }
   return { text: record.summary, sub: reasonLabel(record.reason) }
