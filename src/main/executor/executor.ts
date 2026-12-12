@@ -10,6 +10,7 @@
  *   点前核对按钮上的字正好是“弹出讲解卡”、坐标处最上面一层就是它；点完读两次，那一行两次都还在讲解中才算成功。
  *   要滚动列表才看得到那一行时：运营刚动过页面（滚轮、按下鼠标）就先等一等，等不到就这次不弹；
  *   滚过去点完再滚回原来的位置（这个动作每隔一段时间自动来一次，不能每次都把运营正在看的位置挪走）。
+ * - 回复评论（replyComment）见 ./reply：点回复框、输入文字、核对、按回车、回读评论列表。
  * - 改价（flashStart / flashEnd）见 ./flash：打开改价窗口、用真实键盘填价格和库存、保存、回读。
  *   真实页面的改价入口还没有规则；没有规则时会返回“找不到改价按钮”，不会点任何东西。
  */
@@ -17,12 +18,15 @@ import type { CartItem, GrantItem, LocateResult, LocateTarget, PageBridge, PageS
 import type { ActionExecutor, ExecResult } from '@shared/engine'
 import type { ActionRecord } from '@shared/types'
 import { runFlash, type FlashBridge } from './flash'
+import { runReply, type ReplyBridge } from './reply'
 import { seekCartRow, type SeekBridge, type SeekOptions } from './seek'
 
 /** 执行器需要的桥：clickAt 可以多收一个 signal（createPageBridge 返回的桥支持） */
 export type ExecutorBridge = Pick<PageBridge, 'getSnapshot' | 'locate'> & {
   clickAt(rect: Rect, signal?: AbortSignal): Promise<void>
 } & Partial<Pick<FlashBridge, 'readForm' | 'typeText' | 'pressKey'>> &
+  /** 有这几个方法才能回复评论 */
+  Partial<Pick<ReplyBridge, 'readInput' | 'readComments' | 'insertText' | 'pressEnter'>> &
   /** 有这两个方法，目标商品没画出来（虚拟列表）时会滚动列表去找；没有就只看已经画出来的行 */
   Partial<SeekBridge>
 
@@ -41,6 +45,17 @@ export interface ExecutorOptions {
   explainRetries?: number
   /** 按钮上应该写着什么字才允许点 */
   expectedText?: { explain?: string[]; explainPop?: string[]; grant?: string[]; editPrice?: string[]; save?: string[]; cancel?: string[] }
+  /** 回复评论（replyComment） */
+  reply?: {
+    /** 回复框的提示语里必须有其中一个，默认 ['回复观众', '发评'] */
+    acceptPlaceholder?: string[]
+    /** 提示语里有其中一个就绝不往里填，默认 ['主播']（“给主播发消息”的输入框） */
+    refusePlaceholder?: string[]
+    /** 点击、输入之后等页面反应最多多久，毫秒，默认 1000 */
+    settleTimeoutMs?: number
+    /** 按回车之后等“回复框清空、评论列表里出现这条”最多多久，毫秒，默认 5000（引擎等执行结果只等 15 秒） */
+    confirmTimeoutMs?: number
+  }
   /** 续弹（explainPop）要滚动列表时的规矩 */
   pop?: {
     /** 运营动过页面之后多久之内不滚动列表，毫秒，默认 5000 */
@@ -68,7 +83,7 @@ export interface ExecStep {
   detail: string
 }
 
-const DEFAULTS = { verifyTimeoutMs: 3000, verifyPollMs: 250, minClickIntervalMs: 1000, explainRetries: 0, popQuietMs: 5000, popQuietMaxWaitMs: 3000, popSeekMaxTotalMs: 6000 }
+const DEFAULTS = { verifyTimeoutMs: 3000, verifyPollMs: 250, minClickIntervalMs: 1000, explainRetries: 0, popQuietMs: 5000, popQuietMaxWaitMs: 3000, popSeekMaxTotalMs: 6000, replySettleTimeoutMs: 1000, replyConfirmTimeoutMs: 5000 }
 /** “弹出讲解卡”在规则 cart.buttons 里的名字（和 src/preload/page/rules.ts 的 CART_EXPLAIN_POP 一致） */
 const POP_BUTTON = 'explainPop'
 const squash = (s: string | undefined): string => (s ?? '').replace(/\s+/g, '')
@@ -219,6 +234,36 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
     const step = (name: ExecStep['step'], detail: string): void => options.onStep?.({ recordId: record.id, step: name, detail })
     const aborted = (clicked: boolean): ExecResult => fail(clicked ? '已点击，但回读确认前被中止（一键接管），结果未确认' : '已中止（一键接管），没有点击')
 
+    if (record.kind === 'replyComment') {
+      const { readInput, readComments, insertText, pressEnter, pressKey } = bridge
+      if (!readInput || !readComments || !insertText || !pressEnter || !pressKey) return fail('页面桥不支持键盘输入，不能回复评论')
+      return runReply(
+        {
+          bridge: {
+            getSnapshot: () => bridge.getSnapshot(),
+            locate: (t) => bridge.locate(t as never),
+            clickAt: (r, s) => bridge.clickAt(r, s),
+            readInput: (k) => readInput(k),
+            readComments: () => readComments(),
+            insertText: (t, s) => insertText(t, s),
+            pressEnter: (s) => pressEnter(s),
+            pressKey: (k, n, s) => pressKey(k, n, s)
+          },
+          now,
+          verifyPollMs,
+          settleTimeoutMs: options.reply?.settleTimeoutMs ?? DEFAULTS.replySettleTimeoutMs,
+          confirmTimeoutMs: options.reply?.confirmTimeoutMs ?? DEFAULTS.replyConfirmTimeoutMs,
+          waitClickSlot: (s) => sleep(lastClickAt + minClickIntervalMs - now(), s),
+          noteClick: () => void (lastClickAt = now()),
+          sleep,
+          step,
+          accept: options.reply?.acceptPlaceholder ?? ['回复观众', '发评'],
+          refuse: options.reply?.refusePlaceholder ?? ['主播']
+        },
+        record,
+        signal
+      )
+    }
     if (record.kind === 'flashStart' || record.kind === 'flashEnd') {
       const { readForm, typeText, pressKey } = bridge
       if (!readForm || !typeText || !pressKey) return fail('页面桥不支持键盘输入，不能改价')
@@ -252,7 +297,7 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
     let scrolledFrom: number | undefined
     let scrollStartedAt = 0
     const seekRow = (cartIndex: number): ReturnType<typeof seekCartRow> =>
-      seekCartRow({ cartView: () => bridge.cartView!(), scrollAt: (point, delta, s) => bridge.scrollAt!(point, delta, s), ...(bridge.scrollCartBy ? { scrollCartBy: (delta, s) => bridge.scrollCartBy!(delta, s) } : {}) }, cartIndex, signal, {
+      seekCartRow({ cartView: (view) => bridge.cartView!(view), scrollAt: (point, delta, s) => bridge.scrollAt!(point, delta, s), ...(bridge.scrollCartBy ? { scrollCartBy: (delta, s) => bridge.scrollCartBy!(delta, s) } : {}) }, cartIndex, signal, {
         ...options.seek,
         ...(p.courteous ? { maxTotalMs: popSeekMaxTotalMs } : {}),
         now,

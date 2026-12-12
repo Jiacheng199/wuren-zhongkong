@@ -572,3 +572,154 @@ describe('真实中控台的规则（开播中的结构）', () => {
     expect(open('variant=real', REAL_ON_MOCK).reader.readComments()).toEqual([])
   })
 })
+
+const REPLY_HINT = '回复观众或直接发评，enter一键发送'
+const HOST_HINT = '输入消息，主播可在主播看板上看到，可输入互动提示'
+const REAL_RULES_ON_MOCK: PageRules = { ...BAIYING_RULES, urlPatterns: MOCK_RULES.urlPatterns }
+
+/** 模拟运营在输入框里按了一下回车（jsdom 里只能用脚本触发） */
+function pressEnter(p: MockPage, el: Element, init: KeyboardEventInit = {}): void {
+  const Key = (p.window as unknown as { KeyboardEvent: typeof KeyboardEvent }).KeyboardEvent
+  el.dispatchEvent(new Key('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...init }))
+}
+
+describe.each([
+  ['原版', '', MOCK_RULES],
+  ['改版', 'variant=v2', MOCK_RULES],
+  ['贴近真实（开播中）', 'variant=real&live=1', REAL_RULES_ON_MOCK]
+])('评论回复框（假页面 %s）', (_name, search, rules) => {
+  it('按提示语找到回复框：正好一个、是空的、能输入；“给主播发消息”的输入框是另一个', () => {
+    const { page, reader } = open(search, rules)
+    expect(reader.snapshot().missing).toEqual([])
+    expect(reader.readInput('commentInput')).toEqual({ found: true, count: 1, value: '', focused: false, editable: true, placeholder: REPLY_HINT, tag: 'textarea' })
+    expect(reader.readInput('hostMessageInput')).toMatchObject({ found: true, count: 1, placeholder: HOST_HINT })
+    expect(reader.isInput(page.mock.replyBox()!, 'commentInput')).toBe(true)
+    expect(reader.isInput(page.mock.hostBox()!, 'commentInput')).toBe(false)
+    expect(reader.isInput(page.mock.hostBox()!, 'hostMessageInput')).toBe(true)
+  })
+
+  it('定位回复框：位置是回复框自己的位置（不是主播消息框），返回的文字是提示语', () => {
+    const { page, reader } = open(search, rules)
+    const found = reader.locate({ type: 'input', key: 'commentInput' })
+    expect(found).toEqual({ found: true, rect: page.geometry.rect(page.mock.replyBox()!), text: REPLY_HINT, visible: true })
+    expect(found.rect).not.toEqual(page.geometry.rect(page.mock.hostBox()!))
+    expect(reader.locate({ type: 'input', key: 'hostMessageInput' })).toMatchObject({ found: true, text: HOST_HINT })
+    expect(reader.locate({ type: 'input', key: 'nope' })).toEqual({ found: false })
+  })
+
+  it('读得到框里的字和输入焦点在哪', () => {
+    const { page, reader } = open(search, rules)
+    const box = page.mock.replyBox()!
+    box.value = '亲 这个'
+    expect(reader.readInput('commentInput')).toMatchObject({ value: '亲 这个', focused: false })
+    box.focus()
+    expect(reader.readInput('commentInput')).toMatchObject({ focused: true })
+    expect(reader.readInput('commentInput').focusedPlaceholder).toBeUndefined()
+    page.mock.hostBox()!.focus()
+    expect(reader.readInput('commentInput')).toMatchObject({ focused: false, focusedPlaceholder: HOST_HINT })
+    expect(reader.readInput('hostMessageInput')).toMatchObject({ focused: true })
+  })
+
+  it('假页面的行为：回复框里按回车 = 发一条评论，框清空，评论列表里多一条；主播消息框要点“发送”，不进评论列表', () => {
+    const { page, reader } = open(search, rules)
+    const before = reader.readComments().length
+    const box = page.mock.replyBox()!
+    // 空的时候按回车：什么都不发
+    pressEnter(page, box)
+    expect(page.mock.state.replies).toEqual([])
+    box.value = '亲，有货的'
+    // 按着 Shift 的回车、输入法选字时的回车：不发
+    pressEnter(page, box, { shiftKey: true })
+    pressEnter(page, box, { isComposing: true })
+    expect(page.mock.state.replies).toEqual([])
+    pressEnter(page, box)
+    expect(page.mock.state.replies).toEqual(['亲，有货的'])
+    expect(box.value).toBe('')
+    const after = reader.readComments()
+    expect(after).toHaveLength(before + 1)
+    expect(after.at(-1)).toEqual({ user: '我的小店', text: '亲，有货的' })
+
+    const host = page.mock.hostBox()!
+    host.value = '提醒主播讲 3 号'
+    pressEnter(page, host)
+    expect(page.mock.state.hostMessages).toEqual([])
+    userClick(page, page.buttons('发送')[0]!)
+    expect(page.mock.state.hostMessages).toEqual(['提醒主播讲 3 号'])
+    expect(host.value).toBe('')
+    expect(reader.readComments()).toHaveLength(before + 1)
+    expect(page.mock.state.replies).toEqual(['亲，有货的'])
+  })
+
+  it('被弹窗遮住：找得到，但不可见', () => {
+    const { reader } = open(`${search}${search ? '&' : ''}fault=covered`, rules)
+    expect(reader.locate({ type: 'input', key: 'commentInput' })).toMatchObject({ found: true, visible: false })
+  })
+})
+
+describe('评论回复框：边界情况', () => {
+  it('贴近真实的没开播版本：没有回复框（只有主播消息框），不算缺失', () => {
+    const { reader } = open('variant=real', REAL_RULES_ON_MOCK)
+    expect(reader.readInput('commentInput')).toEqual({ found: false, count: 0 })
+    expect(reader.locate({ type: 'input', key: 'commentInput' })).toEqual({ found: false })
+    expect(reader.readInput('hostMessageInput')).toMatchObject({ found: true })
+    expect(reader.snapshot().missing).toEqual([])
+  })
+
+  it('规则写得太宽、两个输入框都符合：算没找到（宁可不填，不能填错）', () => {
+    const rules: PageRules = { ...MOCK_RULES, rules: { ...MOCK_RULES.rules, commentInput: { kind: 'input', placeholder: { regex: '.' } } } }
+    const { reader } = open('', rules)
+    expect(reader.readInput('commentInput')).toEqual({ found: false, count: 2 })
+    expect(reader.locate({ type: 'input', key: 'commentInput' })).toEqual({ found: false })
+  })
+
+  it('not：把提示语里带“主播”的排除掉，剩下正好一个', () => {
+    const rules: PageRules = { ...MOCK_RULES, rules: { ...MOCK_RULES.rules, commentInput: { kind: 'input', placeholder: { regex: '.' }, not: { contains: ['主播'] } } } }
+    const { reader } = open('', rules)
+    expect(reader.readInput('commentInput')).toMatchObject({ found: true, count: 1, placeholder: REPLY_HINT })
+  })
+
+  it('规则只认主播消息框的提示语：读出来的提示语如实是主播消息框的（执行器靠它拒绝）', () => {
+    const rules: PageRules = { ...MOCK_RULES, rules: { ...MOCK_RULES.rules, commentInput: { kind: 'input', placeholder: { contains: ['输入消息'] } } } }
+    const { reader } = open('', rules)
+    expect(reader.readInput('commentInput')).toMatchObject({ found: true, placeholder: HOST_HINT })
+    expect(reader.locate({ type: 'input', key: 'commentInput' }).text).toBe(HOST_HINT)
+  })
+
+  it('标了必需的输入框规则找不到：进 missing', () => {
+    const rules: PageRules = { ...REAL_RULES_ON_MOCK, rules: { ...REAL_RULES_ON_MOCK.rules, commentInput: { kind: 'input', required: true, placeholder: { contains: ['回复观众'] } } } }
+    expect(open('variant=real', rules).reader.snapshot().missing).toContain('commentInput')
+    expect(open('variant=real&live=1', rules).reader.snapshot().missing).toEqual([])
+  })
+
+  it('输入框规则写错：报出来，这条规则不生效', () => {
+    const parsed = parseRuleSet({ ...MOCK_RULES, rules: { a: { kind: 'input' }, b: { kind: 'input', placeholder: { contains: ['x'] }, not: { regex: '(' } }, c: { kind: 'input', placeholder: { equals: ['x'] } } } } as PageRules)
+    expect(parsed.errors).toEqual(['a.placeholder：缺少文字匹配条件', 'b.not.regex：正则写错了'])
+    expect(Object.keys(parsed.ruleSet)).toEqual(['c'])
+  })
+
+  it('回复框里已经有字、限制字数的故障开关', () => {
+    expect(open('fault=replyprefill').reader.readInput('commentInput')).toMatchObject({ found: true, value: '亲 这个' })
+    expect(open('fault=replymax').page.mock.replyBox()!.getAttribute('maxlength')).toBe('5')
+  })
+
+  it('回车没反应、发了但列表里没有 的故障开关', () => {
+    const a = open('fault=replynoop')
+    a.page.mock.replyBox()!.value = '亲，有货的'
+    pressEnter(a.page, a.page.mock.replyBox()!)
+    expect(a.page.mock.state.replies).toEqual([])
+    expect(a.page.mock.replyBox()!.value).toBe('亲，有货的')
+    const b = open('fault=replylost')
+    const before = b.reader.readComments().length
+    b.page.mock.replyBox()!.value = '亲，有货的'
+    pressEnter(b.page, b.page.mock.replyBox()!)
+    expect(b.page.mock.state.replies).toEqual(['亲，有货的'])
+    expect(b.page.mock.replyBox()!.value).toBe('')
+    expect(b.reader.readComments()).toHaveLength(before)
+  })
+
+  it('焦点被抢走的故障开关：回复框一拿到焦点，焦点就到主播消息框上', () => {
+    const { page, reader } = open('fault=replysteal')
+    page.mock.replyBox()!.focus()
+    expect(reader.readInput('commentInput')).toMatchObject({ focused: false, focusedPlaceholder: HOST_HINT })
+  })
+})

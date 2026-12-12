@@ -205,6 +205,96 @@ async function main(): Promise<SmokeCase[]> {
     cases.push(await finish(`改价故障：${name}`, await executor.execute(flash(4, 19.9, 8), signal()), { product: await product(4) }))
   }
 
+  // —— 回复评论：点回复框、输入文字、核对、按回车、回读评论列表（页面在不停地刷新评论） ——
+  const REPLY_TEXT = '亲，3 号链接有货的，今天下单明天发😀'
+  const replyRecord = (replyText: string): ActionRecord => record('replyComment', { feature: 'F4', replyText, reason: { type: 'comment', text: '3 号还有货吗' } })
+  interface Boxes {
+    reply: string | null
+    host: string | null
+    replies: string[]
+    hostMessages: string[]
+    mine: string[]
+    activeHint: string | null
+  }
+  const boxes = (): Promise<Boxes> =>
+    wc.executeJavaScript(
+      `(() => { const m = window.__mock; const r = m.replyBox(); const h = m.hostBox(); const a = document.activeElement; return { reply: r ? r.value : null, host: h ? h.value : null, replies: m.state.replies.slice(), hostMessages: m.state.hostMessages.slice(), mine: m.state.comments.filter((c) => c.user === '我的小店').map((c) => c.text), activeHint: a && a.getAttribute ? a.getAttribute('placeholder') : null } })()`
+    ) as Promise<Boxes>
+  async function replyCase(name: string, search: string, text = REPLY_TEXT, prepare?: () => Promise<void>): Promise<void> {
+    await open(search)
+    await prepare?.()
+    const startedAt = Date.now()
+    const result = await executor.execute(replyRecord(text), signal())
+    cases.push(await finish(name, result, { boxes: await boxes(), ms: Date.now() - startedAt }))
+  }
+  await replyCase('回复评论（原版）：正常发送', '')
+  await replyCase('回复评论（改版）：正常发送', 'variant=v2')
+  await replyCase('回复评论：回复框里已经有字', 'fault=replyprefill')
+  await replyCase('回复评论：回复框限 5 个字（内容对不上）', 'fault=replymax')
+  await replyCase('回复评论：回车没反应', 'fault=replynoop')
+  await replyCase('回复评论：发了但评论列表里没有', 'fault=replylost')
+  await replyCase('回复评论：焦点被主播消息框抢走', 'fault=replysteal')
+  await replyCase('回复评论：页面只认 keypress 的回车', 'fault=replykeypress')
+  await replyCase('回复评论：评论 1.5 秒后才出现', 'fault=slow')
+  await replyCase('回复评论：回复框被遮住', 'fault=covered')
+  await replyCase('回复评论：主播消息框里有运营写的字', '', '今天下单明天发', async () => {
+    await wc.executeJavaScript('window.__mock.hostBox().value = "提醒主播讲 3 号"')
+  })
+  {
+    // 页面缩放 1.25：回复框的坐标要乘缩放
+    await open('')
+    wc.setZoomFactor(1.25)
+    await wait(300)
+    const result = await executor.execute(replyRecord('缩放之后也能发'), signal())
+    cases.push(await finish('回复评论：页面缩放 1.25', result, { boxes: await boxes(), zoom: wc.getZoomFactor() }))
+    wc.setZoomFactor(1)
+    await wait(200)
+  }
+  {
+    // 输入完、还没按回车时一键接管：不按回车，之后不再有任何操作（字留在框里）
+    await open('')
+    const controller = new AbortController()
+    const stopper = createExecutor({ bridge, onStep: (s) => void (s.step === 'type' && controller.abort()) })
+    const result = await stopper.execute(replyRecord(REPLY_TEXT), controller.signal)
+    const atAbort = await boxes()
+    await wait(1500)
+    cases.push(await finish('回复评论：输入之后被接管', result, { atAbort, later: await boxes() }))
+  }
+  {
+    // 输入完、还没按回车时运营自己按了一下键盘（不经过页面桥直接发按键 = 运营在按）：不按回车，也不再碰回复框
+    await open('')
+    const typer = createExecutor({
+      bridge,
+      onStep: (s) => {
+        if (s.step !== 'type') return
+        wc.sendInputEvent({ type: 'keyDown', keyCode: 'a' })
+        wc.sendInputEvent({ type: 'char', keyCode: 'a' })
+        wc.sendInputEvent({ type: 'keyUp', keyCode: 'a' })
+      }
+    })
+    const result = await typer.execute(replyRecord(REPLY_TEXT), signal())
+    await wait(500)
+    cases.push(await finish('回复评论：输入之后运营按了键盘', result, { boxes: await boxes() }))
+  }
+  {
+    // 运营自己点回复框、打字、按回车（都不经过页面桥）：评论发出去，并上报成“运营手动回复评论”
+    await open('')
+    const found = await bridge.locate({ type: 'input', key: 'commentInput' })
+    const x = Math.round((found.rect?.x ?? 0) + (found.rect?.width ?? 0) / 2)
+    const y = Math.round((found.rect?.y ?? 0) + (found.rect?.height ?? 0) / 2)
+    wc.sendInputEvent({ type: 'mouseMove', x, y })
+    wc.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 })
+    wc.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 })
+    await wait(300)
+    await wc.insertText('运营自己发的')
+    await wait(200)
+    wc.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' })
+    wc.sendInputEvent({ type: 'char', keyCode: '\r' })
+    wc.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' })
+    await wait(800)
+    cases.push(await finish('回复评论：运营自己发了一条', undefined, { boxes: await boxes(), operatorInputCount: (await bridge.readInput('commentInput')).operatorInputCount }))
+  }
+
   await open('fault=login')
   {
     const s = await bridge.getSnapshot()
@@ -232,6 +322,14 @@ async function main(): Promise<SmokeCase[]> {
     await new Promise((resolve) => setTimeout(resolve, 1200))
     const s = await bridge.getSnapshot()
     cases.push(await finish('真实结构（开播中）：讲解 3 号', explain, { again, flash: change, live: s.live, cartCount: s.cart.length, lastComment: comments.filter((c) => c.user === '测试观众').map((c) => ({ user: c.user, text: c.text }))[0], commentCount: (await bridge.probe()).commentCount }))
+  }
+
+  // 真实中控台的规则：没开播时没有回复框（只有主播消息框），不发；开播中按提示语找到回复框，正常发送
+  await replyCase('回复评论（真实结构，没开播）：没有回复框', 'variant=real')
+  await replyCase('回复评论（真实结构，开播中）：正常发送', 'variant=real&live=1')
+  {
+    const inventory = await bridge.readInput('hostMessageInput')
+    cases.push(await finish('回复评论（真实结构，开播中）：主播消息框认得出来', undefined, { found: inventory.found, count: inventory.count, placeholder: inventory.placeholder }))
   }
 
   // 真实结构（开播中）的续弹：讲解 3 号之后点它的“弹出讲解卡”；没在讲解的 5 号不点；点完讲解被关掉要报对不上
@@ -349,6 +447,39 @@ async function main(): Promise<SmokeCase[]> {
       cases.push(await finish(`虚拟列表：页面缩放 ${zoom}`, result, { moved, hadWheelPoint: !!view.wheelPoint, after: await list(), scrollSteps: [...scrollSteps], zoom: wc.getZoomFactor() }))
     }
     wc.setZoomFactor(1)
+
+    // —— 2026-12-12 用户在真实页面上测“讲解 19 号”失败时的尺寸：页面 1140×908，一行高 208，
+    //    列表从 400 左右开始、一直伸到屏幕下面，只露出 2 整行，页面本身也能滚 ——
+    {
+      const REAL_SIZE = 'variant=real&live=1&count=53&listHeight=856&rowHeight=208&listTop=400'
+      view.setBounds({ x: 0, y: 0, width: 1140, height: 908 })
+      await wait(300)
+      const shape = async (): Promise<Record<string, unknown>> => {
+        const v = await bridge.cartView({ passive: true })
+        return { diag: v.diag, visibleHeight: v.visibleHeight, rowHeight: v.rowHeight, hasWheelPoint: !!v.wheelPoint }
+      }
+      const sizeCases: [string, string][] = [
+        ['', ''],
+        ['滚动时行点不到', 'scrolllock'],
+        ['每一行的正中间被压住', 'rowcover'],
+        ['滚动时行点不到，正中间也被压住', 'scrolllock,rowcover']
+      ]
+      for (const [name, fault] of sizeCases) {
+        await open(`${REAL_SIZE}${fault ? `&fault=${fault}` : ''}`)
+        const atOpen = await shape()
+        scrollSteps.length = 0
+        const startedAt = Date.now()
+        const result = await seeker.execute(record('explain', { cartIndex: 19 }), signal())
+        cases.push(await finish(`真实页面的尺寸${name ? `（${name}）` : ''}：讲解 19 号`, result, { atOpen, after: await list(), afterShape: await shape(), scrollSteps: [...scrollSteps], ms: Date.now() - startedAt, pageTop: await wc.executeJavaScript('window.scrollY') }))
+      }
+      // 被弹窗整个挡住：不滚不点，失败说明里带着诊断数字
+      await open(`${REAL_SIZE}&fault=covered`)
+      const pageTopBefore = (await wc.executeJavaScript('window.scrollY')) as number
+      const covered = await seeker.execute(record('explain', { cartIndex: 19 }), signal())
+      cases.push(await finish('真实页面的尺寸（被弹窗挡住）：讲解 19 号', covered, { after: await list(), pageTopBefore, pageTop: await wc.executeJavaScript('window.scrollY') }))
+      view.setBounds({ x: 0, y: 0, width: 780, height: 800 })
+      await wait(300)
+    }
     connection.dispose()
 
     // 窗口藏起来以后页面不出画面，滚轮不起作用：如实失败，不点，也不说“没有这个号”
@@ -366,9 +497,9 @@ async function main(): Promise<SmokeCase[]> {
 }
 
 const killer = setTimeout(() => {
-  if (OUT) writeFileSync(OUT, JSON.stringify({ error: '冒烟测试 150 秒没跑完' }))
+  if (OUT) writeFileSync(OUT, JSON.stringify({ error: '冒烟测试 300 秒没跑完' }))
   app.exit(2)
-}, 150_000)
+}, 300_000)
 
 void app.whenReady().then(async () => {
   if (!USER_DATA || !OUT || !mockOk) return

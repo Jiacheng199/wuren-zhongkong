@@ -6,7 +6,8 @@
 import { PAGE_CHANNELS, PAGE_EVENTS, type PageComment, type PageRules } from '@shared/adapter'
 import type { Geometry } from './geometry'
 import { probePage } from './probe'
-import { PAGE_CHANNELS_EX, type ExpectClick, type LocateTargetEx, type ManualActionPayload, type PageReadyPayload } from './protocol'
+import { PAGE_CHANNELS_EX, type ExpectClick, type InputState, type LocateTargetEx, type ManualActionPayload, type PageReadyPayload } from './protocol'
+import { RULE_KEYS } from './rules'
 import { createPageReader, type PageReader, type RawComment } from './reader'
 
 export interface AgentTimers {
@@ -44,7 +45,7 @@ const EXPECT_WINDOW_MS = 2000
 /** 软件登记的滚轮多久之内有效（一次滚轮可能分成几个事件到；页面不出画面时滚轮会晚到） */
 const EXPECT_WHEEL_WINDOW_MS = 3000
 /** 算“运营自己在动页面”的事件 */
-const OPERATOR_INPUT_EVENTS = ['wheel', 'mousedown', 'touchstart'] as const
+const OPERATOR_INPUT_EVENTS = ['wheel', 'mousedown', 'touchstart', 'keydown'] as const
 /** 两次检查页面之间至少隔这么久，让页面一次更新里的多处改动先落定 */
 const SETTLE_MS = 50
 
@@ -88,8 +89,11 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
   let expected: (ExpectClick & { until: number })[] = []
   /** 软件登记过的滚轮：这个位置、这段时间里的滚轮事件是软件发的 */
   let expectedWheels: (ExpectClick & { until: number; remaining: number })[] = []
-  /** 运营上一次自己动页面（滚轮、按下鼠标、触摸）的时间 */
+  /** 软件登记过的按键：还有几下没到、登记到什么时候作废 */
+  let expectedKeys = { remaining: 0, until: 0 }
+  /** 运营上一次自己动页面（滚轮、按下鼠标、触摸、按键盘）的时间，一共动过几次 */
   let lastOperatorInputAt: number | undefined
+  let operatorInputCount = 0
   /** 软件最近一次登记的点击（排查误记用，不影响判断） */
   let lastExpected: (ExpectClick & { at: number }) | undefined
   let started = false
@@ -160,8 +164,21 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
     } else if (event.type === 'mousedown') {
       // 软件点击的那一下按下：登记还在（要等 click 事件才用掉）
       if (expected.some((x) => x.until >= at && near(x, event as MouseEvent))) return
+    } else if (event.type === 'keydown') {
+      // 软件登记过的按键：到一下扣一下
+      if (expectedKeys.remaining > 0 && expectedKeys.until >= at) {
+        expectedKeys.remaining--
+        return
+      }
+      // 运营自己在评论回复框里按了回车 = 手动发了一条评论
+      const key = event as KeyboardEvent
+      const target = event.target
+      if (key.key === 'Enter' && !key.shiftKey && !key.isComposing && target && (target as Node).nodeType === 1 && reader.isInput(target as Element, RULE_KEYS.commentInput)) {
+        if (String((target as HTMLTextAreaElement).value ?? '').trim() !== '') send(PAGE_EVENTS.manualAction, { kind: 'replyComment', text: '回车', at } satisfies ManualActionPayload)
+      }
     }
     lastOperatorInputAt = at
+    operatorInputCount++
   }
 
   function onClick(event: Event): void {
@@ -210,6 +227,12 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
           return reader.locate(payload as LocateTargetEx)
         case PAGE_CHANNELS_EX.expectClick: {
           const p = payload as ExpectClick
+          if (p.keys !== undefined) {
+            const at = timers.now()
+            const left = expectedKeys.until >= at ? expectedKeys.remaining : 0
+            expectedKeys = { remaining: left + Math.max(0, Math.floor(Number(p.keys) || 0)), until: at + EXPECT_WINDOW_MS }
+            return true
+          }
           if (p.wheel) {
             expectedWheels.push({ x: p.x, y: p.y, until: timers.now() + EXPECT_WHEEL_WINDOW_MS, remaining: Number(p.deltaY) || 0 })
             return true
@@ -220,6 +243,10 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
         }
         case PAGE_CHANNELS_EX.readForm:
           return reader.readForm(String(payload))
+        case PAGE_CHANNELS_EX.readInput:
+          return { ...reader.readInput(String(payload)), operatorInputCount } satisfies InputState
+        case PAGE_CHANNELS_EX.readComments:
+          return reader.readComments()
         case PAGE_CHANNELS_EX.scrollCart:
           return reader.scrollCart(Number(payload))
         case PAGE_CHANNELS_EX.cartView:

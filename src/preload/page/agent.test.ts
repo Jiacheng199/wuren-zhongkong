@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PAGE_CHANNELS, PAGE_EVENTS, type PageComment, type PageSnapshot } from '@shared/adapter'
 import { createPageAgent, firstNewComment, type PageAgent } from './agent'
 import { MOCK_RULES } from './defaultRules'
-import { PAGE_CHANNELS_EX, type CartView, type ManualActionPayload } from './protocol'
+import { PAGE_CHANNELS_EX, type CartView, type InputState, type ManualActionPayload } from './protocol'
 import { loadMock, userClick, type MockPage } from './testkit'
 
 let page: MockPage | undefined
@@ -318,6 +318,82 @@ describe('页面代理：运营是不是刚动过页面', () => {
     userClick(page, page.buttons('讲解')[2]!)
     userClick(page, page.buttons('弹出讲解卡')[0]!)
     expect(manual().map((m) => [m.kind, m.cartIndex, m.text])).toEqual([['explain', 3, '讲解'], ['explainPop', 3, '弹出讲解卡']])
+  })
+})
+
+describe('页面代理：键盘（回复评论用）', () => {
+  const key = (page: MockPage, el: Element, k: string, init: KeyboardEventInit = {}): void => {
+    const Key = (page.window as unknown as { KeyboardEvent: typeof KeyboardEvent }).KeyboardEvent
+    el.dispatchEvent(new Key('keydown', { key: k, bubbles: true, cancelable: true, ...init }))
+  }
+  const box = (agent: PageAgent): InputState => agent.handle(PAGE_CHANNELS_EX.readInput, 'commentInput') as InputState
+
+  it('读回复框：带上“运营一共动过几次页面”；运营按一下键盘、点一下鼠标都算一次', () => {
+    const { page, agent } = start()
+    expect(box(agent)).toMatchObject({ found: true, count: 1, value: '', operatorInputCount: 0 })
+    key(page, page.mock.replyBox()!, 'a')
+    expect(box(agent).operatorInputCount).toBe(1)
+    const Mouse = (page.window as unknown as { MouseEvent: typeof MouseEvent }).MouseEvent
+    page.document.body.dispatchEvent(new Mouse('mousedown', { bubbles: true, clientX: 5, clientY: 5 }))
+    expect(box(agent).operatorInputCount).toBe(2)
+    expect((agent.handle(PAGE_CHANNELS_EX.cartView, { passive: true }) as CartView).operatorInputAgoMs).toBe(0)
+  })
+
+  it('软件登记过的按键不算运营动的：登记几下抵几下，过期作废', async () => {
+    const { page, agent } = start()
+    agent.handle(PAGE_CHANNELS_EX.expectClick, { x: 0, y: 0, keys: 2 })
+    key(page, page.mock.replyBox()!, 'Backspace')
+    key(page, page.mock.replyBox()!, 'Backspace')
+    expect(box(agent).operatorInputCount).toBe(0)
+    // 第三下没登记过：是运营按的
+    key(page, page.mock.replyBox()!, 'Backspace')
+    expect(box(agent).operatorInputCount).toBe(1)
+    // 登记了但 2 秒内没来：作废
+    agent.handle(PAGE_CHANNELS_EX.expectClick, { x: 0, y: 0, keys: 1 })
+    await vi.advanceTimersByTimeAsync(2500)
+    key(page, page.mock.replyBox()!, 'a')
+    expect(box(agent).operatorInputCount).toBe(2)
+    // 按键的登记不会抵掉点击，点击的登记也不会抵掉按键
+    agent.handle(PAGE_CHANNELS_EX.expectClick, { x: 10, y: 10 })
+    key(page, page.mock.replyBox()!, 'a')
+    expect(box(agent).operatorInputCount).toBe(3)
+  })
+
+  it('软件发的回车（登记过）：不上报手动操作；评论照常发出去', () => {
+    const { page, agent } = start()
+    page.mock.replyBox()!.value = '亲，有货的'
+    agent.handle(PAGE_CHANNELS_EX.expectClick, { x: 0, y: 0, keys: 1 })
+    key(page, page.mock.replyBox()!, 'Enter')
+    expect(page.mock.state.replies).toEqual(['亲，有货的'])
+    expect(manual()).toEqual([])
+    expect(box(agent).operatorInputCount).toBe(0)
+  })
+
+  it('运营自己在回复框里按回车发评论：上报成回复评论的手动操作（不带评论内容）', () => {
+    const { page } = start()
+    const reply = page.mock.replyBox()!
+    // 框是空的、按着 Shift、输入法选字中：都不算发评论
+    key(page, reply, 'Enter')
+    reply.value = '运营自己写的'
+    key(page, reply, 'Enter', { shiftKey: true })
+    key(page, reply, 'Enter', { isComposing: true })
+    expect(manual()).toEqual([])
+    key(page, reply, 'Enter')
+    expect(manual()).toEqual([{ kind: 'replyComment', text: '回车', at: Date.now() }])
+    expect(JSON.stringify(manual())).not.toContain('运营自己写的')
+  })
+
+  it('运营在主播消息框里按回车：不算回复评论', () => {
+    const { page } = start()
+    page.mock.hostBox()!.value = '提醒主播'
+    key(page, page.mock.hostBox()!, 'Enter')
+    expect(manual()).toEqual([])
+  })
+
+  it('readComments：直接读评论列表', () => {
+    const { page, agent } = start()
+    page.mock.addComment('甲', '好看')
+    expect((agent.handle(PAGE_CHANNELS_EX.readComments, null) as { user: string; text: string }[]).at(-1)).toEqual({ user: '甲', text: '好看' })
   })
 })
 

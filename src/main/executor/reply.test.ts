@@ -1,0 +1,372 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ExecResult } from '@shared/engine'
+import type { ActionRecord } from '@shared/types'
+import { createExecutor, type ExecutorOptions } from './executor'
+import { createFakeBridge, type FakeBridge } from './fakeBridge'
+import { newComments, replyTextProblem } from './reply'
+
+let seq = 0
+const TEXT = '亲，3 号链接有货的，今天下单明天发😀'
+const HOST_HINT = '输入消息，主播可在主播看板上看到，可输入互动提示'
+
+/** replyText 传 null = 动作里没带要发的文字 */
+function reply(replyText: string | null = TEXT): ActionRecord {
+  return {
+    id: `reply-${++seq}`,
+    kind: 'replyComment',
+    feature: 'F4',
+    level: 'confirm',
+    reason: { type: 'comment', text: '3 号还有货吗', answerId: 'a1' },
+    summary: '回复评论',
+    createdAt: Date.now(),
+    status: 'executing',
+    statusAt: Date.now(),
+    ...(replyText !== null ? { replyText } : {})
+  }
+}
+
+function setup(options: Partial<ExecutorOptions> = {}): { bridge: FakeBridge; steps: string[]; run: (r: ActionRecord, signal?: AbortSignal) => Promise<ExecResult> } {
+  const bridge = createFakeBridge()
+  const steps: string[] = []
+  const executor = createExecutor({ bridge, onStep: (s) => void steps.push(`${s.step}:${s.detail}`), ...options })
+  return {
+    bridge,
+    steps,
+    async run(r, signal = new AbortController().signal) {
+      const p = executor.execute(r, signal)
+      await vi.advanceTimersByTimeAsync(20_000)
+      return p
+    }
+  }
+}
+
+/** 什么都没发生：没点、没输入、没按键 */
+function expectUntouched(bridge: FakeBridge): void {
+  expect(bridge.clicks).toHaveLength(0)
+  expect(bridge.inserts).toEqual([])
+  expect(bridge.keys).toEqual([])
+  expect(bridge.state.reply.sent).toEqual([])
+}
+
+beforeEach(() => vi.useFakeTimers())
+afterEach(() => vi.useRealTimers())
+
+describe('回复评论：正常发送', () => {
+  it('点回复框 → 输入 → 核对 → 回车 → 回读评论列表', async () => {
+    const { bridge, run, steps } = setup()
+    const result = await run(reply())
+    expect(result).toEqual({ ok: true, verified: true, detail: `已发送评论“${TEXT}”，评论列表里已出现` })
+    expect(bridge.hits).toEqual(['reply', 'enter'])
+    // 点的是回复框（x 50～250、y 3000～3060），不是“给主播发消息”的输入框（y 3100～3160）
+    expect(bridge.clicks).toEqual([{ x: 150, y: 3030, at: expect.any(Number) }])
+    // 整段文字一次送进去，一字不差；只按了一下回车
+    expect(bridge.inserts).toEqual([TEXT])
+    expect(bridge.keys).toEqual(['Enter'])
+    expect(bridge.state.reply.sent).toEqual([TEXT])
+    expect(bridge.state.reply.value).toBe('')
+    expect(bridge.state.reply.host).toBe('')
+    expect(bridge.state.reply.comments.at(-1)).toEqual({ user: '我的小店', text: TEXT })
+    // 顺序：点击在输入之前，输入在回车之前
+    expect(bridge.calls.indexOf('click')).toBeLessThan(bridge.calls.indexOf('insert'))
+    expect(bridge.calls.indexOf('insert')).toBeLessThan(bridge.calls.indexOf('enter'))
+    expect(steps.some((s) => s.startsWith('type:'))).toBe(true)
+  })
+
+  it('回车和点回复框至少隔 1 秒；发完之后下一次点击也至少隔 1 秒', async () => {
+    const { bridge, run } = setup()
+    let enterAt = 0
+    bridge.hooks.beforeKey = (key) => void (key === 'Enter' && (enterAt = Date.now()))
+    await run(reply())
+    expect(enterAt - bridge.clicks[0]!.at).toBeGreaterThanOrEqual(1000)
+    await run({ ...reply(), kind: 'explain', feature: 'F2', cartIndex: 3 })
+    expect(bridge.clicks[1]!.at - enterAt).toBeGreaterThanOrEqual(1000)
+  })
+
+  it('评论过一会儿才出现在列表里：等得到就算成功', async () => {
+    const { bridge, run } = setup()
+    bridge.faults.commentDelayMs = 3000
+    expect(await run(reply('今天下单明天发'))).toMatchObject({ ok: true, verified: true })
+  })
+
+  it('连着发两条一样的话：第二条也要读到“新出现”才算', async () => {
+    const { bridge, run } = setup()
+    expect(await run(reply('亲，有货的'))).toMatchObject({ ok: true, verified: true })
+    expect(await run(reply('亲，有货的'))).toMatchObject({ ok: true, verified: true })
+    expect(bridge.state.reply.sent).toEqual(['亲，有货的', '亲，有货的'])
+  })
+})
+
+describe('回复评论：不该发的时候不发', () => {
+  it.each([
+    [null, '回复评论没有带要发的文字'],
+    ['', '回复评论没有带要发的文字'],
+    ['   ', '要发的文字全是空白，没有发'],
+    ['第一行\n第二行', '要发的文字里有换行或控制字符，没有发'],
+    [' 前面有空格', '要发的文字前后有空格，没有发'],
+    ['字'.repeat(101), '要发的文字超过 100 个字，没有发']
+  ])('要发的文字有问题（%j）：什么都不做', async (text, detail) => {
+    const { bridge, run } = setup()
+    expect(await run(reply(text))).toEqual({ ok: false, verified: false, detail })
+    expectUntouched(bridge)
+    expect(bridge.calls).toEqual([])
+  })
+
+  it('正好 100 个字（表情符号算一个字）可以发', async () => {
+    const { run } = setup()
+    expect(await run(reply('😀'.repeat(100)))).toMatchObject({ ok: true, verified: true })
+    expect(replyTextProblem('😀'.repeat(101))).toContain('超过 100 个字')
+  })
+
+  it('回复框里有运营打了一半的字：不动它，也不发', async () => {
+    const { bridge, run } = setup()
+    bridge.state.reply.value = '亲 这个'
+    const result = await run(reply())
+    expect(result).toEqual({ ok: false, verified: false, detail: '回复框里有内容（可能是运营打了一半的字），没有动它，也没有发' })
+    expectUntouched(bridge)
+    expect(bridge.state.reply.value).toBe('亲 这个')
+  })
+
+  it('页面上没有回复框 / 有两个像回复框的输入框：不发', async () => {
+    const a = setup()
+    a.bridge.faults.replyMissing = true
+    expect((await a.run(reply())).detail).toBe('页面上找不到评论回复框（可能还没开播，或者页面改版了），没有发')
+    expectUntouched(a.bridge)
+    const b = setup()
+    b.bridge.faults.replyDuplicated = true
+    expect((await b.run(reply())).detail).toBe('页面上有 2 个像评论回复框的输入框，不知道该用哪个，没有发')
+    expectUntouched(b.bridge)
+  })
+
+  it('回复框不能输入、被遮住、登录失效、不在中控台：不发', async () => {
+    const a = setup()
+    a.bridge.faults.replyReadonly = true
+    expect((await a.run(reply())).detail).toBe('评论回复框现在不能输入，没有发')
+    expectUntouched(a.bridge)
+    const b = setup()
+    b.bridge.faults.covered = true
+    expect((await b.run(reply())).detail).toBe('评论回复框被遮住了或不在屏幕内，没有发')
+    expectUntouched(b.bridge)
+    const c = setup()
+    c.bridge.state.page = 'login'
+    c.bridge.state.loggedIn = false
+    expect((await c.run(reply())).detail).toBe('登录已失效，请重新登录')
+    const d = setup()
+    d.bridge.state.page = 'other'
+    expect((await d.run(reply())).detail).toBe('当前不在直播中控台页面')
+    expectUntouched(d.bridge)
+  })
+
+  it('页面桥不支持键盘输入：不发', async () => {
+    const bridge = createFakeBridge()
+    const executor = createExecutor({ bridge: { getSnapshot: () => bridge.getSnapshot(), locate: (t) => bridge.locate(t), clickAt: (r, s) => bridge.clickAt(r, s) } })
+    expect(await executor.execute(reply(), new AbortController().signal)).toEqual({ ok: false, verified: false, detail: '页面桥不支持键盘输入，不能回复评论' })
+  })
+})
+
+describe('回复评论：绝不填到“给主播发消息”的输入框里', () => {
+  it('规则认错了，找到的是提示语带“主播”的输入框：不点、不填', async () => {
+    const { bridge, run } = setup()
+    bridge.faults.replyPlaceholder = HOST_HINT
+    const result = await run(reply())
+    expect(result.ok).toBe(false)
+    expect(result.detail).toBe(`找到的输入框提示语是“${HOST_HINT}”，不像评论回复框，没有往里填`)
+    expectUntouched(bridge)
+  })
+
+  it('提示语既不像回复框也没有“主播”（平台改了提示语）：也不填', async () => {
+    const { bridge, run } = setup()
+    bridge.faults.replyPlaceholder = '请输入内容'
+    expect((await run(reply())).detail).toContain('不像评论回复框')
+    expectUntouched(bridge)
+  })
+
+  it('点了回复框，输入焦点却落在主播消息框上：不输入', async () => {
+    const { bridge, run } = setup()
+    bridge.faults.focusGoesToHost = true
+    const result = await run(reply())
+    expect(result).toEqual({ ok: false, verified: false, detail: '点了回复框，但输入焦点没有落在它上面（焦点在“输入消息，主播可在主播看板上看到，可输入…”上），没有输入，没有发送' })
+    expect(bridge.clicks).toHaveLength(1)
+    expect(bridge.inserts).toEqual([])
+    expect(bridge.keys).toEqual([])
+    expect(bridge.state.reply.host).toBe('')
+  })
+
+  it('文字进了主播消息框：不按回车，也不再按任何键', async () => {
+    const { bridge, run } = setup()
+    bridge.faults.insertGoesToHost = true
+    const result = await run(reply())
+    expect(result.ok).toBe(false)
+    expect(result.detail).toBe('“给主播发消息”的输入框里的内容变了（文字可能进错了地方），请人工检查并删掉。没有按回车，也没有再动页面')
+    expect(bridge.keys).toEqual([])
+    expect(bridge.state.reply.sent).toEqual([])
+  })
+
+  it('主播消息框里本来就有运营写的字：不受影响，照常发评论，那些字原样不动', async () => {
+    const { bridge, run } = setup()
+    bridge.state.reply.host = '提醒主播讲 3 号'
+    expect(await run(reply())).toMatchObject({ ok: true, verified: true })
+    expect(bridge.state.reply.host).toBe('提醒主播讲 3 号')
+  })
+})
+
+describe('回复评论：内容对不上就不按回车', () => {
+  it('输入进去的字被截短了：不按回车，把软件自己输入的字删掉', async () => {
+    const { bridge, run } = setup()
+    bridge.faults.insertTruncate = 5
+    const result = await run(reply())
+    expect(result.ok).toBe(false)
+    expect(result.detail).toBe(`回复框里的内容和要发的不一样：要发“${TEXT}”（19 个字），框里是“亲，3 号”（5 个字），没有按回车。已把没发出去的字从回复框里删掉`)
+    expect(bridge.keys).not.toContain('Enter')
+    expect(bridge.keys.every((k) => k === 'Backspace')).toBe(true)
+    expect(bridge.state.reply.value).toBe('')
+    expect(bridge.state.reply.sent).toEqual([])
+  })
+
+  it('一个字都没进去：不按回车', async () => {
+    const { bridge, run } = setup()
+    bridge.faults.insertTruncate = 0
+    const result = await run(reply())
+    expect(result.ok).toBe(false)
+    expect(result.detail).toContain('框里是“”（0 个字），没有按回车。回复框是空的')
+    expect(bridge.keys).toEqual([])
+  })
+
+  it('核对通过之后、按回车之前内容变了：不按回车', async () => {
+    const { bridge, run } = setup()
+    let reads = 0
+    bridge.hooks.afterInsert = () => void (reads = 1)
+    bridge.hooks.beforeReadInput = () => {
+      // 输入后的第 2 次读（按回车前的最后核对）之前，框里的字变了
+      if (reads > 0 && ++reads === 3) bridge.state.reply.value += '？'
+    }
+    const result = await run(reply('亲，有货的'))
+    expect(result.ok).toBe(false)
+    expect(result.detail).toContain('要按回车时回复框里的内容变了，现在是“亲，有货的？”')
+    expect(bridge.keys).not.toContain('Enter')
+    expect(bridge.state.reply.sent).toEqual([])
+  })
+})
+
+describe('回复评论：中途被打断', () => {
+  it('输入之后运营动了页面（点了一下或按了键）：不按回车，也不再碰回复框', async () => {
+    const { bridge, run } = setup()
+    bridge.hooks.afterInsert = () => void bridge.state.reply.operatorInputCount++
+    const result = await run(reply())
+    expect(result).toEqual({ ok: false, verified: false, detail: `输入之后运营动了页面，没有按回车。回复框里可能留着没发出去的“${TEXT}”，没有再动它，请运营自己处理` })
+    expect(bridge.keys).toEqual([])
+    expect(bridge.state.reply.value).toBe(TEXT)
+    expect(bridge.state.reply.sent).toEqual([])
+  })
+
+  it('等着按回车的那 1 秒里运营动了页面：不按回车', async () => {
+    const { bridge, run } = setup()
+    bridge.hooks.afterInsert = () => void setTimeout(() => void bridge.state.reply.operatorInputCount++, 600)
+    const result = await run(reply())
+    expect(result.ok).toBe(false)
+    expect(result.detail).toContain('输入之后运营动了页面，没有按回车')
+    expect(bridge.keys).toEqual([])
+  })
+
+  it('点完回复框、还没输入时运营动了页面：不输入', async () => {
+    const { bridge, run } = setup()
+    bridge.hooks.afterHit = (hit) => void (hit === 'reply' && bridge.state.reply.operatorInputCount++)
+    const result = await run(reply())
+    expect(result).toEqual({ ok: false, verified: false, detail: '运营正在操作页面，没有输入，也没有发送' })
+    expect(bridge.inserts).toEqual([])
+    expect(bridge.keys).toEqual([])
+  })
+
+  it('一键接管（还没开始）：什么都不做', async () => {
+    const { bridge, run } = setup()
+    const c = new AbortController()
+    c.abort()
+    expect(await run(reply(), c.signal)).toEqual({ ok: false, verified: false, detail: '已中止（一键接管），没有输入，也没有发送' })
+    expectUntouched(bridge)
+  })
+
+  it('一键接管（点了回复框之后）：不输入', async () => {
+    const { bridge, run } = setup()
+    const c = new AbortController()
+    bridge.hooks.afterHit = (hit) => void (hit === 'reply' && c.abort())
+    expect(await run(reply(), c.signal)).toEqual({ ok: false, verified: false, detail: '已中止（一键接管）：只点了一下回复框，没有输入，也没有发送' })
+    expect(bridge.inserts).toEqual([])
+    expect(bridge.keys).toEqual([])
+  })
+
+  it('一键接管（输入之后）：不按回车，也不删字，之后不再有任何操作', async () => {
+    const { bridge, run } = setup()
+    const c = new AbortController()
+    bridge.hooks.afterInsert = () => c.abort()
+    const result = await run(reply(), c.signal)
+    expect(result).toEqual({ ok: false, verified: false, detail: `已中止（一键接管）：回复框里留着没发出去的“${TEXT}”，没有按回车，请手动删掉或自己发出去` })
+    expect(bridge.keys).toEqual([])
+    expect(bridge.state.reply.sent).toEqual([])
+    const calls = bridge.calls.length
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(bridge.calls).toHaveLength(calls)
+  })
+
+  it('一键接管（按了回车之后）：如实说“发了但没确认”，之后不再有任何操作', async () => {
+    const { bridge, run } = setup()
+    const c = new AbortController()
+    bridge.hooks.afterHit = (hit) => void (hit === 'enter' && c.abort())
+    const result = await run(reply(), c.signal)
+    expect(result).toEqual({ ok: true, verified: false, detail: '已中止（一键接管）：已经按了回车，有没有发出去没有确认，请看一下评论列表' })
+    expect(bridge.keys).toEqual(['Enter'])
+    const calls = bridge.calls.length
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(bridge.calls).toHaveLength(calls)
+  })
+})
+
+describe('回复评论：回读', () => {
+  it('回车没反应（字还在框里）：报失败，把没发出去的字删掉', async () => {
+    const { bridge, run } = setup()
+    bridge.faults.enterNoop = true
+    const result = await run(reply('亲，有货的'))
+    expect(result).toEqual({ ok: false, verified: false, detail: '按了回车，但 5 秒内回复框没有清空，评论应该没有发出去。已把没发出去的字从回复框里删掉' })
+    expect(bridge.keys.filter((k) => k === 'Enter')).toHaveLength(1)
+    expect(bridge.state.reply.value).toBe('')
+    expect(bridge.state.reply.sent).toEqual([])
+  })
+
+  it('回复框清空了，但评论列表里没读到：算“做了但没确认”，不重发', async () => {
+    const { bridge, run } = setup()
+    bridge.faults.replyLost = true
+    const result = await run(reply('亲，有货的'))
+    expect(result).toEqual({ ok: true, verified: false, detail: '已按回车、回复框已清空，但 5 秒内评论列表里没有读到“亲，有货的”，不确定有没有发出去' })
+    expect(bridge.keys).toEqual(['Enter'])
+  })
+
+  it('评论列表里原来就有一模一样的话：不算数，要新出现的才算', async () => {
+    const { bridge, run } = setup()
+    bridge.state.reply.comments.push({ user: '别的观众', text: '亲，有货的' })
+    bridge.faults.replyLost = true
+    expect(await run(reply('亲，有货的'))).toMatchObject({ ok: true, verified: false })
+  })
+
+  it('等评论出现最多等多久可以配', async () => {
+    const { bridge, run } = setup({ reply: { confirmTimeoutMs: 2000 } })
+    bridge.faults.commentDelayMs = 3000
+    expect((await run(reply('亲，有货的'))).detail).toContain('2 秒内评论列表里没有读到')
+  })
+})
+
+describe('newComments：评论列表里新出现的', () => {
+  const c = (text: string, user = '甲'): { user: string; text: string } => ({ user, text })
+  it('后面多出来的就是新的', () => {
+    expect(newComments([c('一'), c('二')], [c('一'), c('二'), c('三')])).toEqual([c('三')])
+    expect(newComments([], [c('一')])).toEqual([c('一')])
+    expect(newComments([c('一')], [c('一')])).toEqual([])
+  })
+  it('列表有条数上限、旧的被挤掉了：照样找得出新的', () => {
+    expect(newComments([c('一'), c('二'), c('三')], [c('二'), c('三'), c('四')])).toEqual([c('四')])
+    expect(newComments([c('一'), c('二'), c('三')], [c('三'), c('四'), c('五')])).toEqual([c('四'), c('五')])
+  })
+  it('一样的话连着出现：只把多出来的那条算新的', () => {
+    expect(newComments([c('好'), c('好')], [c('好'), c('好'), c('好')])).toEqual([c('好')])
+  })
+  it('完全对不上（列表整个换了）：全算新的', () => {
+    expect(newComments([c('一')], [c('二'), c('三')])).toEqual([c('二'), c('三')])
+  })
+})

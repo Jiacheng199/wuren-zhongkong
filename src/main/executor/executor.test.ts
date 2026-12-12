@@ -256,6 +256,14 @@ describe('执行器：一键接管（中止）后不再发任何点击', () => {
   })
 })
 
+/** 没法滚动 / 超限的失败说明：原因后面带着诊断数字（滚了几步、画出几行……） */
+function expectBlocked(result: ExecResult, reason: string, cartIndex = 20): void {
+  expect(result).toMatchObject({ ok: false, verified: false })
+  const head = `没找到 ${cartIndex} 号商品：${reason}（已滚 `
+  expect(result.detail!.startsWith(head), result.detail).toBe(true)
+  expect(result.detail).toMatch(/（已滚 \d+ 步；画出 \d+ 行（\d+～\d+ 号）.*），没有点$/)
+}
+
 describe('执行器：虚拟列表（只画出屏幕附近的行）', () => {
   /** 30 个商品，一次只画出 6 行；一行 60 像素，所以一步滚 300 像素（5 行，和上一屏重叠 1 行） */
   function virtual(options: Partial<ExecutorOptions> = {}, top = 0): ReturnType<typeof setup> {
@@ -368,7 +376,7 @@ describe('执行器：虚拟列表（只画出屏幕附近的行）', () => {
   it('步数上限：到了就停，不点', async () => {
     const { bridge, run } = virtual({ seek: { maxSteps: 2 } })
     const result = await run(record('explain', { cartIndex: 20 }))
-    expect(result).toEqual({ ok: false, verified: false, detail: '没找到 20 号商品：滚了 2 步还没找到 20 号，停下了，没有点' })
+    expectBlocked(result, '滚了 2 步还没找到 20 号，停下了')
     expect(bridge.scrolls).toHaveLength(2)
     expect(bridge.clicks).toHaveLength(0)
   })
@@ -400,7 +408,7 @@ describe('执行器：虚拟列表（只画出屏幕附近的行）', () => {
     bridge.faults.scrollNoop = true
     bridge.faults.scriptScrollNoop = true
     const result = await run(record('explain', { cartIndex: 20 }))
-    expect(result).toEqual({ ok: false, verified: false, detail: '没找到 20 号商品：商品列表滚不动（滚轮和页面内滚动都没有反应），没有点' })
+    expectBlocked(result, '商品列表滚不动（滚轮和页面内滚动都没有反应）')
     expect(bridge.scrolls).toHaveLength(1)
     expect(bridge.scriptScrolls).toHaveLength(1)
     expect(bridge.clicks).toHaveLength(0)
@@ -410,7 +418,7 @@ describe('执行器：虚拟列表（只画出屏幕附近的行）', () => {
     const { bridge, run } = virtual()
     bridge.faults.scrollNoop = true
     const result = await run(record('explain', { cartIndex: 20 }))
-    expect(result).toEqual({ ok: false, verified: false, detail: '没找到 20 号商品：滚轮没有反应，商品列表没有动（软件窗口最小化或被挡住的时候滚不了，把窗口露出来再试），没有点' })
+    expectBlocked(result, '滚轮没有反应，商品列表没有动（软件窗口最小化或被挡住的时候滚不了，把窗口露出来再试）')
     expect(bridge.scriptScrolls).toEqual([])
     expect(bridge.clicks).toHaveLength(0)
   })
@@ -419,7 +427,7 @@ describe('执行器：虚拟列表（只画出屏幕附近的行）', () => {
     const { bridge, run } = virtual()
     bridge.faults.rowsFrozen = true
     const result = await run(record('explain', { cartIndex: 20 }))
-    expect(result).toEqual({ ok: false, verified: false, detail: '没找到 20 号商品：列表的位置变了，但新的行没有画出来（软件窗口可能最小化或被挡住了，页面没有在刷新），没有点' })
+    expectBlocked(result, '列表的位置变了，但新的行没有画出来（软件窗口可能最小化或被挡住了，页面没有在刷新）')
     expect(bridge.scrolls).toHaveLength(2)
     expect(bridge.clicks).toHaveLength(0)
   })
@@ -465,7 +473,7 @@ describe('执行器：虚拟列表（只画出屏幕附近的行）', () => {
     const { bridge, run } = virtual()
     bridge.faults.listCovered = true
     const result = await run(record('explain', { cartIndex: 20 }))
-    expect(result).toEqual({ ok: false, verified: false, detail: '没找到 20 号商品：商品列表被遮住了或不在屏幕内，没法滚动，没有点' })
+    expectBlocked(result, '商品列表被遮住了或不在屏幕内，没法滚动')
     expect(bridge.scrolls).toEqual([])
   })
 

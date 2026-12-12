@@ -19,7 +19,11 @@ export const PAGE_CHANNELS_EX = {
    * 后备：在页面里把商品列表往下滚 deltaY 像素（负数往上）。payload: 数字；回答实际滚了多少。
    * 只在主进程发的滚轮事件不起作用时用（窗口被完全挡住、最小化时页面不处理滚轮）。
    */
-  scrollCart: 'page:scrollCart'
+  scrollCart: 'page:scrollCart',
+  /** 读一个输入框（评论回复框是 'commentInput'）现在的状态。payload: 规则的 key；回答 InputState */
+  readInput: 'page:readInput',
+  /** 读评论列表（回复评论后回读用）。回答 { user, text }[]，旧的在前、新的在后 */
+  readComments: 'page:readComments'
 } as const
 
 /** 页面 → 主进程：一问一答的“答”。payload: PageReply */
@@ -40,6 +44,8 @@ export interface ExpectClick {
   wheel?: boolean
   /** 这次滚轮要滚多少（页面里的像素，正数往下）。页面按“位置 + 方向 + 滚动量”认它，认完就作废 */
   deltaY?: number
+  /** 马上要来的是软件发的这么多下按键（不是点击，x、y 不用）。页面据此分清“运营在按键盘”和“软件在按” */
+  keys?: number
 }
 
 export interface SetRulesResult {
@@ -81,6 +87,10 @@ export interface CartView {
   /** 列表已经在最上面 / 最下面了（读不到滚动位置时是 undefined） */
   atStart?: boolean
   atEnd?: boolean
+  /**
+   * 排查“为什么没法滚”用的数字（只有数量和形状，没有页面上的文字内容）。
+   */
+  diag?: CartViewDiag
   /** 列表所在的滚动区域现在滚到了哪（像素）。持续讲解滚过去点完要滚回这个位置 */
   scrollTop?: number
   /**
@@ -88,6 +98,30 @@ export interface CartView {
    * 软件自己发的点击和滚轮不算。持续讲解要滚动列表之前先看它：运营刚动过就先不滚。
    */
   operatorInputAgoMs?: number
+}
+
+export interface CartViewDiag {
+  /** 整行露出、露出一部分、看不到的各有几行 */
+  full: number
+  partial: number
+  hidden: number
+  /** 找滚轮落点时试了几个点 */
+  tried: number
+  /**
+   * 选中的落点上最上面一层是什么：row = 就是这一行里的东西；container = 是包着这一行的容器
+   * （列表滚动时有的页面会让行暂时点不到，滚轮照样能滚）。没选到落点就没有
+   */
+  wheelHit?: 'row' | 'container'
+  /** 试过的点里，落在视口外的、被别的东西挡住的各有几个 */
+  outside: number
+  covered: number
+  /** 挡在上面的那个东西的形状：标签、role、大小、里面有多少个字（不带文字内容） */
+  blocker?: string
+  /** 列表露在屏幕里的那一块（视口坐标）；整块都不在屏幕里就没有 */
+  window?: { y: number; height: number }
+  viewport: { width: number; height: number }
+  /** 找没找到列表自己的滚动容器 */
+  ownScroller: boolean
 }
 
 /** 运营手动点了页面上的按钮。比 @shared/adapter 约定的 { kind } 多带了是哪一个 */
@@ -115,6 +149,8 @@ export type LocateTargetEx =
   /** 表单里的输入框 / 按钮，form 是表单规则的 key（改价窗口是 priceForm） */
   | { type: 'formField'; form: string; field: string }
   | { type: 'formButton'; form: string; button: string }
+  /** 单独的输入框，key 是输入框规则的 key（评论回复框是 commentInput）。返回的 text 是它的提示文字 */
+  | { type: 'input'; key: string }
 
 /** 一个表单 / 弹窗当前的状态 */
 export interface FormState {
@@ -124,6 +160,26 @@ export interface FormState {
   info: Record<string, string | undefined>
   fields: Record<string, { found: boolean; value?: string; focused?: boolean; editable?: boolean }>
   buttons: Record<string, { found: boolean; enabled?: boolean }>
+}
+
+/** 一个单独的输入框（评论回复框）当前的状态 */
+export interface InputState {
+  /** 页面上正好找到一个符合规则的输入框 */
+  found: boolean
+  /** 符合规则的输入框有几个（不是 1 就算没找到） */
+  count: number
+  value?: string
+  /** 输入焦点是不是在它上面（键盘输入会进到有焦点的元素里） */
+  focused?: boolean
+  editable?: boolean
+  /** 它的提示文字 */
+  placeholder?: string
+  /** 元素类型：textarea / input */
+  tag?: string
+  /** 焦点不在它上面时：焦点所在的输入框的提示文字（排查“字打到别处去了”用） */
+  focusedPlaceholder?: string
+  /** 运营到现在一共动过几次页面（滚轮、按下鼠标、触摸、按键盘；软件自己发的不算）。两次读到的数不一样 = 这期间运营动过 */
+  operatorInputCount?: number
 }
 
 export interface PageReadyPayload {

@@ -11,6 +11,7 @@ function fakeWebContents(answer: (channel: string, payload: unknown) => unknown 
   const listeners = new Map<string, Set<Listener>>()
   const sent: { channel: string; request: PageRequest }[] = []
   const inputs: (Electron.MouseInputEvent | Electron.KeyboardInputEvent)[] = []
+  const inserted: string[] = []
   let autoReply = true
   let zoom = 1
   let destroyed = false
@@ -40,6 +41,7 @@ function fakeWebContents(answer: (channel: string, payload: unknown) => unknown 
       }
     },
     sendInputEvent: (event) => void inputs.push(event as Electron.MouseInputEvent | Electron.KeyboardInputEvent),
+    insertText: async (text) => void inserted.push(text),
     getZoomFactor: () => zoom,
     isDestroyed: () => destroyed
   }
@@ -47,6 +49,7 @@ function fakeWebContents(answer: (channel: string, payload: unknown) => unknown 
     wc,
     sent,
     inputs,
+    inserted,
     emit,
     listenerCount: () => [...listeners.values()].reduce((n, s) => n + s.size, 0),
     setAutoReply: (v: boolean) => (autoReply = v),
@@ -183,7 +186,8 @@ describe('页面桥：键盘输入和读表单', () => {
         { type: 'keyUp', keyCode }
       ])
     )
-    expect(page.sent).toHaveLength(0)
+    // 发按键之前先告诉页面“马上有 3 下软件按键”（页面据此分清是不是运营在按键盘）
+    expect(page.sent.map((s) => [s.channel, s.request.payload])).toEqual([[PAGE_CHANNELS_EX.expectClick, { x: 0, y: 0, keys: 3 }]])
   })
 
   it('功能键：按下、抬起，按几下发几组', async () => {
@@ -192,6 +196,49 @@ describe('页面桥：键盘输入和读表单', () => {
     expect(page.inputs).toHaveLength(6)
     expect(page.inputs[0]).toEqual({ type: 'keyDown', keyCode: 'Backspace' })
     expect(page.inputs[1]).toEqual({ type: 'keyUp', keyCode: 'Backspace' })
+    expect(page.sent[0]!.request.payload).toEqual({ x: 0, y: 0, keys: 3 })
+  })
+
+  it('输入文字：整段一次送进去，不发按键事件，也不用登记按键', async () => {
+    const page = fakeWebContents()
+    await createPageBridge(page.wc).insertText('亲，有货的😀')
+    expect(page.inserted).toEqual(['亲，有货的😀'])
+    expect(page.inputs).toHaveLength(0)
+    expect(page.sent).toHaveLength(0)
+  })
+
+  it('回车：先登记一下软件按键，再发 按下、字符（\\r）、抬起', async () => {
+    const page = fakeWebContents()
+    await createPageBridge(page.wc).pressEnter()
+    expect(page.sent.map((s) => [s.channel, s.request.payload])).toEqual([[PAGE_CHANNELS_EX.expectClick, { x: 0, y: 0, keys: 1 }]])
+    expect(page.inputs).toEqual([
+      { type: 'keyDown', keyCode: 'Enter' },
+      { type: 'char', keyCode: '\r' },
+      { type: 'keyUp', keyCode: 'Enter' }
+    ])
+  })
+
+  it('输入文字和回车：已经中止、或者登记的时候被中止，都不发', async () => {
+    const page = fakeWebContents()
+    const bridge = createPageBridge(page.wc)
+    const c = new AbortController()
+    c.abort()
+    await expect(bridge.insertText('字', c.signal)).rejects.toBeInstanceOf(ClickAbortedError)
+    await expect(bridge.pressEnter(c.signal)).rejects.toBeInstanceOf(ClickAbortedError)
+    const late = new AbortController()
+    const pending = bridge.pressEnter(late.signal)
+    late.abort()
+    await expect(pending).rejects.toBeInstanceOf(ClickAbortedError)
+    expect(page.inserted).toEqual([])
+    expect(page.inputs).toHaveLength(0)
+  })
+
+  it('readInput / readComments：问页面要输入框状态和评论列表', async () => {
+    const page = fakeWebContents((channel, payload) => (channel === PAGE_CHANNELS_EX.readInput ? { found: true, count: 1, key: payload } : [{ user: '甲', text: '好' }]))
+    const bridge = createPageBridge(page.wc)
+    expect(await bridge.readInput('commentInput')).toEqual({ found: true, count: 1, key: 'commentInput' })
+    expect(await bridge.readComments()).toEqual([{ user: '甲', text: '好' }])
+    expect(page.sent.map((s) => s.channel)).toEqual([PAGE_CHANNELS_EX.readInput, PAGE_CHANNELS_EX.readComments])
   })
 
   it('已经中止：一个键都不发', async () => {
