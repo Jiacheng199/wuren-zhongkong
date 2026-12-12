@@ -107,6 +107,7 @@ export type AlertCode =
   | 'flashNotRestored' // 有改价还没恢复原价
   | 'priceOutOfRange' // 改价目标价超出上下限
   | 'asrError' // 语音识别出错或断线
+  | 'mediaPlayFailed' // 语音播素材：播放失败、输出设备找不到、本机素材服务没起来
   | 'other'
 
 export interface Alert {
@@ -181,7 +182,7 @@ export interface LogEntry {
   id: string
   at: number
   feature: FeatureId
-  kind: ActionKind | 'takeover' | 'resume' | 'alert' | 'selfCheck' | 'skipUpcoming'
+  kind: ActionKind | 'takeover' | 'resume' | 'alert' | 'selfCheck' | 'skipUpcoming' | 'mediaCue'
   reason?: TriggerReason
   summary: string
   status?: ActionStatus

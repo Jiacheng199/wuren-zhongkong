@@ -4,6 +4,7 @@ import { IPC, type WzkApi } from '@shared/ipc'
 import type { EngineState, SessionConfig } from '@shared/types'
 import type { CommentAssistantState } from '../main/comments/types'
 import type { SelfCheckReport } from '../main/selfcheck/types'
+import { createMediaApi } from '../main/media/preloadApi'
 
 function on<T>(channel: string, listener: (payload: T) => void): () => void {
   const handler = (_e: IpcRendererEvent, payload: T): void => listener(payload)
@@ -35,3 +36,5 @@ const api: WzkApi = {
 }
 
 contextBridge.exposeInMainWorld('wzk', api)
+// 语音播素材：配置面板和快捷播放条用（播放、停止、读写素材条目）
+contextBridge.exposeInMainWorld('wzkMedia', createMediaApi(ipcRenderer))

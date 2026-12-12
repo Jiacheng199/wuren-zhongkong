@@ -28,6 +28,9 @@ const required = [
   // 语音：隐藏的麦克风采集窗口（src/main/voice/electronMic.ts 按 ../preload/voice.js、../renderer/voice/index.html 找）
   'out/preload/voice.js',
   'out/renderer/voice/index.html',
+  'out/preload/player.js',
+  'out/renderer/player/index.html',
+  'out/renderer/media-config/index.html',
   'out/renderer/console/index.html',
   'out/renderer/config/index.html',
   'out/renderer/prompter/index.html',
@@ -40,6 +43,15 @@ const mainDir = 'out/main'
 for (const rel of ['../preload/console.js', '../preload/page.js', '../renderer/console/index.html', '../renderer/config/index.html', '../renderer/prompter/index.html']) {
   const target = posix.normalize(posix.join(mainDir, rel))
   if (!files.has(target)) problems.push(`主进程按 ${rel} 找不到 ${target}`)
+}
+
+// 预加载脚本跑在沙箱里，只能 require('electron')；引用了别的文件（比如被拆出去的 chunks/）窗口会起不来
+for (const name of ['console', 'page', 'voice', 'player']) {
+  const rel = `out/preload/${name}.js`
+  if (!files.has(rel)) continue
+  const code = asar.extractFile(asarPath, join('out', 'preload', `${name}.js`)).toString('utf8')
+  const bad = [...code.matchAll(/require\(["']([^"']+)["']\)/g)].map((m) => m[1]).filter((id) => id !== 'electron')
+  if (bad.length > 0) problems.push(`${rel} 引用了沙箱里加载不到的模块：${[...new Set(bad)].join('、')}`)
 }
 
 // 界面用 loadFile 打开（file://），HTML 里引用资源必须是相对路径，不能以 / 开头

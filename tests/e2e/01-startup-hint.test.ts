@@ -26,7 +26,13 @@ describe.skipIf(!enabled)('联调：启动和提示档', () => {
     expect(urls.some((u) => u.includes('/mock/zhongkong/index.html'))).toBe(true)
     expect(urls.some((u) => u.includes('/renderer/console/index.html'))).toBe(true)
     const windows = await app.run<Array<{ title: string; visible: boolean; focused: boolean }>>('return h.windows()')
-    expect(windows).toEqual([{ title: '无人中控台', visible: false, focused: false }])
+    // 启动时还会开“素材播放”窗口（语音播素材用，给直播伴侣采集），同样不显示、不抢前台
+    expect([...windows].sort((x, y) => x.title.localeCompare(y.title))).toEqual(
+      [
+        { title: '无人中控台', visible: false, focused: false },
+        { title: '素材播放', visible: false, focused: false }
+      ].sort((x, y) => x.title.localeCompare(y.title))
+    )
     expect(await app.run('return h.electron.globalShortcut.isRegistered("F12")')).toBe(false)
   })
 
@@ -57,7 +63,7 @@ describe.skipIf(!enabled)('联调：启动和提示档', () => {
     expect(await k.clickFooter('提词屏')).toBe(true)
     await sleep(1500)
     const windows = await app.run<Array<{ title: string; visible: boolean; focused: boolean }>>('return h.windows()')
-    expect(windows.map((w) => w.title).sort()).toEqual(['开播配置', '提词屏', '无人中控台'].sort())
+    expect(windows.map((w) => w.title).sort()).toEqual(['开播配置', '提词屏', '无人中控台', '素材播放'].sort())
     expect(windows.every((w) => !w.visible && !w.focused)).toBe(true)
     expect(await app.js<string>('config', 'document.body.innerText')).toContain('商品与排品（12）')
     expect(await k.prompterText()).toContain('已暂停')

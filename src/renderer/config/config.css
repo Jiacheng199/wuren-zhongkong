@@ -78,3 +78,5 @@ textarea.invalid { border-color: #e5534b; background: #2a1717; }
 .answer-note.warn { color: #e3b341; }
 .small { font-size: 12px; margin-bottom: 2px; }
 .examples td { color: #6b727d; }
+.save-note { font-size: 12px; }
+.muted-save button:not(:disabled) { opacity: 0.8; }

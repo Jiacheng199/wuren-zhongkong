@@ -201,3 +201,20 @@ button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 .reply-text { margin-top: 3px; padding: 7px 9px; border-radius: 6px; background: rgba(0, 0, 0, .28); border: 1px solid rgba(167, 139, 250, .35); font-size: 15px; font-weight: 600; line-height: 1.5; white-space: pre-wrap; word-break: break-all; }
 .btn-send { letter-spacing: 1px; }
 .row-reply .row-text { word-break: break-all; }
+
+/* 语音播素材的快捷播放条。条本身是 P 路的 MediaQuickBar，它的按钮样式原来靠开播配置的 config.css，这里在控制台里补上 */
+.wzk-media { margin-top: 10px; position: relative; }
+.wzk-media .mc-quick { background: var(--panel); border-color: var(--line); padding: 8px 10px; }
+.wzk-media .mc-quick-head { gap: 8px; }
+.wzk-media .mc-now { gap: 8px; font-size: 12px; min-height: 0; }
+.wzk-media button { padding: 4px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel-2); color: var(--text); font-size: 13px; }
+.wzk-media button:hover:not(:disabled) { filter: brightness(1.15); }
+.wzk-media button:disabled { opacity: .45; cursor: not-allowed; }
+.wzk-media button.primary { background: var(--info); border-color: var(--info); color: #001428; font-weight: 600; }
+.wzk-media .muted { color: var(--muted); }
+.wzk-media .warn { color: var(--warn); }
+.wzk-media .error { color: var(--danger); margin: 6px 0 0; font-size: 12px; }
+.wzk-media-compact { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); font-size: 13px; }
+.wzk-media-compact .muted { flex: 1; min-width: 0; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wzk-media-fold { position: absolute; right: 8px; bottom: 8px; }
+.row-media .row-text { word-break: break-all; }

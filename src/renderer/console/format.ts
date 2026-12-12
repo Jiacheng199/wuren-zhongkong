@@ -152,6 +152,7 @@ export const ALERT_CODE_LABEL: Record<AlertCode, string> = {
   flashNotRestored: '改价未恢复',
   priceOutOfRange: '价格超出上下限',
   asrError: '语音识别出错',
+  mediaPlayFailed: '素材播放失败',
   other: '其他'
 }
 

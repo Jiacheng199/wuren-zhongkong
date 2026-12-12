@@ -2,14 +2,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { SessionConfig } from '@shared/types'
 import { checkProductList } from '../../main/config/products'
-import { checkAnswer, ruleProblem } from './logic'
+import { checkAnswer, hasMediaApi, ruleProblem } from './logic'
+import { MediaCuePanel } from '../media-config/MediaCuePanel'
 import { ANSWER_MAX_CHARS } from '../../main/config/sanitize'
 import { CommentsPanel } from './CommentsPanel'
 import { ProductsPanel } from './ProductsPanel'
 import { KeepExplainPanel, LevelsPanel, LimitsPanel, VoicePanel } from './SettingsPanels'
 import { TimelinePanel } from './TimelinePanel'
 
-type Tab = 'products' | 'voice' | 'timeline' | 'comments' | 'levels'
+type Tab = 'products' | 'voice' | 'timeline' | 'comments' | 'media' | 'levels'
 
 const sameConfig = (a: SessionConfig | null, b: SessionConfig | null): boolean => JSON.stringify(a) === JSON.stringify(b)
 
@@ -19,6 +20,12 @@ export function App() {
   const [tab, setTab] = useState<Tab>('products')
   const [status, setStatus] = useState<{ text: string; kind: 'ok' | 'error' } | null>(null)
   const [importing, setImporting] = useState(false)
+  // 素材面板第一次打开后就一直挂着（只是隐藏），切到别的标签时没保存的素材改动不会丢
+  const [mediaMounted, setMediaMounted] = useState(false)
+  const mediaAvailable = hasMediaApi(window)
+  useEffect(() => {
+    if (tab === 'media') setMediaMounted(true)
+  }, [tab])
   const dirtyRef = useRef(false)
   const dirty = !!draft && !sameConfig(draft, saved)
   dirtyRef.current = dirty
@@ -62,13 +69,15 @@ export function App() {
     const onKey = (e: KeyboardEvent): void => {
       if ((e.metaKey || e.ctrlKey) && e.key === 's') {
         e.preventDefault()
+        // 语音播素材页上不响应：免得以为存了素材，其实存的是开播配置
+        if (tab === 'media') return
         ;(document.activeElement as HTMLElement | null)?.blur()
         setTimeout(() => void save(), 0)
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [save])
+  }, [save, tab])
 
   const importProducts = async (): Promise<void> => {
     setImporting(true)
@@ -95,6 +104,7 @@ export function App() {
     { key: 'voice', label: '号码口令' },
     { key: 'timeline', label: `直播脚本（${draft.timeline.length}）`, badge: ruleIssues },
     { key: 'comments', label: `评论回复（${draft.comments?.answers.length ?? 0}）`, badge: answerIssues },
+    { key: 'media', label: '语音播素材' },
     { key: 'levels', label: '档位与限制' }
   ]
 
@@ -110,13 +120,14 @@ export function App() {
             </button>
           ))}
         </nav>
-        <div className="save">
+        <div className={tab === 'media' ? 'save muted-save' : 'save'}>
+          {tab === 'media' && <span className="muted save-note" title="素材在下面用“保存素材”单独保存，和这里的“保存”互不相干">素材用下面的“保存素材”单独存</span>}
           {status ? <span className={status.kind === 'ok' ? 'ok' : 'error'}>{status.text}</span> : dirty ? <span className="warn">有未保存的修改</span> : <span className="muted">已是最新</span>}
           <button disabled={!dirty} onClick={() => saved && setDraft(saved)}>
             放弃修改
           </button>
-          <button className="primary" disabled={!dirty} onClick={() => void save()} title="Ctrl / ⌘ + S">
-            保存
+          <button className={tab === 'media' ? undefined : 'primary'} disabled={!dirty} onClick={() => void save()} title="保存开播配置（Ctrl + S），不包括语音播素材">
+            {tab === 'media' ? '保存开播配置' : '保存'}
           </button>
         </div>
       </header>
@@ -130,6 +141,12 @@ export function App() {
             onAnswers={(answers) => patch({ comments: { ...(draft.comments ?? {}), answers } })}
             onReply={(commentReply) => patch({ commentReply })}
           />
+        )}
+        {tab === 'media' && !mediaAvailable && <p className="empty">这个环境里没有语音播素材功能（缺少播放模块），请在软件里打开开播配置。</p>}
+        {mediaAvailable && mediaMounted && (
+          <div style={{ display: tab === 'media' ? undefined : 'none' }}>
+            <MediaCuePanel />
+          </div>
         )}
         {tab === 'levels' && (
           <>
