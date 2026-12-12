@@ -9,7 +9,7 @@ export function toLogInput(e: MediaLogEntry): Omit<LogEntry, 'id' | 'at'> & { at
   return {
     at: e.at,
     feature: 'F5',
-    kind: 'mediaCue' as LogEntry['kind'],
+    kind: 'mediaCue',
     reason: e.origin.type === 'voice' ? { type: 'voice', text: e.origin.text, verb: e.origin.trigger } : { type: 'manual', by: 'operator' },
     summary: `播放素材“${e.name}”（${how}）：${result}`,
     status: e.status,

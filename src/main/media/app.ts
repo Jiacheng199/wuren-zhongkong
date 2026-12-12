@@ -64,7 +64,7 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
       server = s
     })
     .catch((e: unknown) => {
-      engine.raiseAlert({ code: 'other', feature: 'F5', message: `素材播放服务没启动起来，素材播不了：${errText(e)}` })
+      engine.raiseAlert({ code: 'mediaPlayFailed', feature: 'F5', message: `素材播放服务没启动起来，素材播不了：${errText(e)}` })
     })
   const urlFor = (name: string): string => {
     if (!server) throw new Error('素材播放服务还没准备好')
@@ -99,7 +99,7 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
     resolveFile: (name) => files.resolve(name),
     urlFor,
     log: (e) => options.logStore?.append(toLogInput(e)),
-    alert: (message) => engine.raiseAlert({ code: 'other', feature: 'F5', message }),
+    alert: (message) => engine.raiseAlert({ code: 'mediaPlayFailed', feature: 'F5', message }),
     tts: () => {
       const t = tts()
       return { available: t.available, ...(t.reason ? { reason: t.reason } : {}) }
