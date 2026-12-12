@@ -23,7 +23,9 @@
  *     这些判断按“昵称 + 内容”记第一次读到的时间（页面重新加载或换规则时会用新的 id 再报一遍旧评论）。见 assistant.ts。
  *
  * 规则里 reply.requireQuestion 设成 false 可以去掉第 2 条（测试用，默认 true）。这时答案的关键词可以写 "*"，表示任何评论都命中：
- * "*" 优先级最低（有别的答案按关键词命中就用别的），也不算进第 7 条的冲突；requireQuestion 为 true 时 "*" 不命中任何东西。
+ * "*" 优先级最低（有别的答案按关键词命中就用别的），也不算进第 7 条的冲突，也不看第 6 条里“评论问了具体的号”那半句；
+ * requireQuestion 为 true 时 "*" 不命中任何东西。
+ * 同一条评论（昵称 + 内容）只提一次，不管结果是发了、取消、过期还是被拦（见 assistant.ts）。
  * 规则里 reply.ignoreNicknames 列出的昵称（店铺自己的账号）发的评论只记录，不提回复；两边都按 @ 昵称的方式清理后比对。
  *
  * 软件自己发出去的回复，读回来时不能再触发：评论文字（去掉开头的 @昵称 后）和标准答案原文、或最近 10 分钟提过的回复原文一样，
@@ -150,19 +152,19 @@ export function matchReplyAnswer(candidate: ReplyCandidate, answers: readonly St
   if (candidate.flagged || text.length > MAX_QUESTION_CHARS || /[@＠]/.test(text)) return undefined
   if (requireQuestion && !looksLikeQuestion(text)) return undefined
   const norm = normalizeText(text)
+  const basic = (a: StandardAnswer): boolean =>
+    a.enabled !== false && isSendableAnswer(a.answer) && (a.category === undefined || candidate.category === 'other' || a.category === candidate.category)
   const fits = (a: StandardAnswer): boolean =>
-    a.enabled !== false &&
-    isSendableAnswer(a.answer) &&
-    (a.category === undefined || candidate.category === 'other' || a.category === candidate.category) &&
-    (a.cartIndex !== undefined ? a.cartIndex === candidate.cartIndex : candidate.cartIndex === undefined)
+    basic(a) && (a.cartIndex !== undefined ? a.cartIndex === candidate.cartIndex : candidate.cartIndex === undefined)
+  // 测试模式的 "*" 答案不看“评论问了具体的号、答案没写号”这一条（答案自己写了号的仍要对上）
+  const fitsWildcard = (a: StandardAnswer): boolean => basic(a) && (a.cartIndex === undefined || a.cartIndex === candidate.cartIndex)
   const hits: StandardAnswer[] = []
   const wildcards: StandardAnswer[] = []
   for (const a of answers) {
-    if (!fits(a)) continue
     const keywords = (a.keywords ?? []).map(normalizeText).filter(Boolean)
-    if (keywords.some((k) => k !== WILDCARD && norm.includes(k))) hits.push(a)
+    if (fits(a) && keywords.some((k) => k !== WILDCARD && norm.includes(k))) hits.push(a)
     // "*" 只在不要求像问题时才认
-    else if (!requireQuestion && keywords.includes(WILDCARD)) wildcards.push(a)
+    else if (!requireQuestion && keywords.includes(WILDCARD) && fitsWildcard(a)) wildcards.push(a)
   }
   // 按关键词命中的优先；“*”只在没有别的命中时才用，也不算冲突
   const pool = hits.length > 0 ? hits : wildcards

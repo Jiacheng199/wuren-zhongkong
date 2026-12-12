@@ -432,7 +432,11 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
           all,
           throttle
         )
-        if (proposal) reply = { text: proposal.replyText, getStatus: () => replier.statusOf(proposal.actionId) }
+        if (proposal) {
+          // 同一条评论（昵称 + 内容）只提一次：不管之后是发了、取消、过期还是被拦，页面再报上来也不再提
+          seen.eligible = false
+          reply = { text: proposal.replyText, getStatus: () => replier.statusOf(proposal.actionId) }
+        }
       } catch (error) {
         if (error !== SKIP_REPLY) report(error)
       }

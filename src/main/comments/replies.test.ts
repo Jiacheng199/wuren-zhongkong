@@ -411,7 +411,6 @@ describe('测试用的放宽：任何评论都出卡片', () => {
     say('测试用户A', '好'.repeat(41))
     say('测试用户B', '骗子')
     say('测试用户C', '@测试用户D 好看')
-    say('测试用户E', '3号好看')
     say('', '好看')
     expect(submitted).toEqual([])
   })
@@ -546,5 +545,49 @@ describe('旧评论不提回复', () => {
     settle('a0', 'succeeded')
     vi.advanceTimersByTime(10 * 60 * SEC)
     expect(submitted).toHaveLength(1)
+  })
+})
+
+describe('补充：同一条评论只提一次、测试模式不看序号', () => {
+  const okAll: StandardAnswer = { id: 'ok', keywords: ['*'], answer: '好的' }
+  const loose = { reply: { requireQuestion: false } }
+
+  it('提过一次的评论，取消后过了冷却、页面再报上来也不再提（60 秒内也一样）', () => {
+    const { say, submitted, settle } = setup({ mentionAuthor: true }, [okAll], loose)
+    say('测试用户A', '2')
+    settle('a0', 'cancelled')
+    say('测试用户A', '2')
+    vi.advanceTimersByTime(130 * SEC)
+    say('测试用户A', '2')
+    expect(submitted).toHaveLength(1)
+  })
+
+  it.each(['expired', 'blocked', 'succeeded', 'failed'] as const)('结果是 %s 也不再提', (status) => {
+    const { say, submitted, settle } = setup({}, [okAll], { reply: { requireQuestion: false, answerCooldownSec: 1, userCooldownSec: 1 } })
+    say('测试用户A', '2')
+    settle('a0', status)
+    vi.advanceTimersByTime(2 * SEC)
+    say('测试用户A', '2')
+    expect(submitted).toHaveLength(1)
+  })
+
+  it('测试模式下带序号的评论也用 * 的答案提', () => {
+    const { say, submitted } = setup({ mentionAuthor: true }, [okAll], loose)
+    say('测试用户A', '3号看下')
+    expect(submitted[0]!.replyText).toBe('@测试用户A 好的')
+  })
+
+  it('* 答案自己写了号的，号仍要对上', () => {
+    const { say, submitted } = setup({}, [{ id: 'ok3', keywords: ['*'], cartIndex: 3, answer: '3 号马上讲' }], loose)
+    say('测试用户A', '5号看下')
+    expect(submitted).toEqual([])
+    say('测试用户B', '3号看下')
+    expect(submitted[0]!.replyText).toBe('3 号马上讲')
+  })
+
+  it('正式模式（按关键词命中）规则不变：问了具体的号、答案没写号就不提', () => {
+    const { say, submitted } = setup({}, ANSWERS, loose)
+    say('测试用户A', '2号几天到发货')
+    expect(submitted).toEqual([])
   })
 })
