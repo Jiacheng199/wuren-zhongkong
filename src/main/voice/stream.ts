@@ -104,6 +104,12 @@ export function createCommandStream(options: CommandStreamOptions): CommandStrea
 
       const key = keyOf(cmd)
       let early = false
+      // 宽松命中（没有动作词）只认一句话说完的结果：“3 号链接……卖完了”说到一半时不能先报
+      if (!result.isFinal && cmd.loose) {
+        s.lastKey = undefined
+        s.stable = 0
+        return null
+      }
       if (!result.isFinal) {
         s.stable = s.lastKey === key ? s.stable + 1 : 1
         s.lastKey = key

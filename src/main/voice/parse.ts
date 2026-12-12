@@ -1,7 +1,7 @@
 /**
  * 号码口令解析（纯函数，不碰时间、不碰网络）。
  *
- * 第一版只认“动作词 + N 号链接”，例如“讲解 3 号链接”“弹一下三号链接”“带大家看一下 12 号链接”。
+ * 严格模式（looseExplain: false）只认“动作词 + N 号链接”，例如“讲解 3 号链接”“弹一下三号链接”“带大家看一下 12 号链接”。
  * 不按商品名识别，不用大模型。
  *
  * 规则概要：
@@ -13,6 +13,15 @@
  *    动作词前面有“不 / 别 / 没”，或后面跟“完 / 过”（“讲解完 3 号”）不算。
  * 5. 一句话里有多个号码时取最后一个：主播改口（“3 号，不对，5 号链接”）和
  *    “讲完 3 号，我们来看 5 号”两种情况，后说的都是真正要切的那个。
+ *
+ * 宽松模式（模板 looseExplain 不为 false，2026-12-12 用户定）：
+ * 6. 说到“N 号链接 / N 号链”就算讲解，不要求动作词（“我现在给大家介绍一下三号链接”“来 5 号链接”）。
+ *    这种命中 verb 固定为 LOOSE_EXPLAIN_VERB（“提到链接”），loose 为 true，把握分比有动作词的低一档。
+ *    只说“3 号”不带“链接”的，仍然要有动作词。动作词表另外补上常见说法（LOOSE_EXTRA_VERBS）。
+ * 7. 号码前后有反话的不算（有没有动作词都一样，宁可漏报）：
+ *    否定（不是 / 不要 / 别 / 没有 / 不讲 / 先不）、已经结束（讲完 / 讲过 / 刚才 / 之前那个）、
+ *    库存和下架（卖完 / 没货 / 抢完 / 下架 / 拍完了 / 没有了）、已经拍过（拍了 / 买了）。
+ * 8. 观众问答式的复述（“3 号链接多少钱”“有宝宝问 3 号链接”）：没有动作词的不算，有动作词的照算。
  */
 import type { VoiceCommand, VoiceCommandTemplate } from '@shared/types'
 import { CN_NUMBER_CHARS, parseCnNumber, toHalfWidthDigits } from './cnNumber'
@@ -53,21 +62,59 @@ const CORRECTION = /(不对|不是|错了|说错|口误|搞错)/
 const MAX_CORRECTION_GAP = 8
 const SHANG_BAD_NEXT = new Set('架次面个边午周线回期班车楼去来'.split(''))
 
+/** 宽松模式下没有动作词时 verb 填这个；界面显示它，自动档据此不自动执行 */
+export const LOOSE_EXPLAIN_VERB = '提到链接'
+/** 宽松模式额外认的动作词（用户配置里已有的不动，只是多认这些） */
+export const LOOSE_EXTRA_VERBS = ['介绍', '看一下', '看看', '说一下', '讲一下', '聊一下', '来到']
+/** 宽松模式下没有动作词的把握分（有动作词通常 0.85 以上），扣分项照扣 */
+const LOOSE_BASE_CONFIDENCE = 0.75
+/** 看号码前后多少个字找反话 */
+const CONTEXT_WINDOW = 8
+/** 号码前面出现 = 不算 */
+const BAD_BEFORE =
+  /(不是|不要|不用|不讲|不说|不看|不介绍|不上|先不|暂时不|别|没|讲解完|讲完|说完|介绍完|看完|讲解过|讲过|说过|介绍过|看过|刚才|刚刚|之前|前面那|已经讲|已经说|已经介绍|卖完|抢完|拍完|下架|售罄|断货|补货|拍了|买了|下单了|拍过|买过|明天|下次|下一场|改天|晚上|待会|等会|一会)/
+/** 号码后面出现 = 不算 */
+const BAD_AFTER =
+  /(不讲|不说|不看|不介绍|不上|先不|不要|不用|别|讲解完|讲完|说完|介绍完|看完|讲解过|讲过|说过|介绍过|已经讲|已经说|补货|卖完|没货|抢完|抢光|卖光|拍完|下架|没有了|没了|售罄|断货|空了|已经拍)/
+/** 问答式复述：没有动作词时不算 */
+const QUESTION_BEFORE = /(问|请问)/
+const QUESTION_AFTER = /(多少钱|什么价|价格|多少|吗|呢|有没有|怎么样|怎么卖|几码|什么码|什么颜色|能不能|可不可以|是什么|是啥|啥)/
+
+/** 解析结果：比共用的 VoiceCommand 多一个 loose（没有动作词、靠宽松模式命中的） */
+export interface ParsedVoiceCommand extends VoiceCommand {
+  loose?: boolean
+}
+
+/** 分句的标点（不含空格：识别结果常在数字两边加空格，那不是分句） */
+const CLAUSE_BREAK = /[,，.。!！?？;；:：、…]/
+const PUNCT_CHAR = new RegExp(PUNCT.source)
+
 export interface NormalizeResult {
   text: string
   /** 改过错字没有；改过的把握分略降 */
   corrected: boolean
+  /** 去掉标点后，原来分句标点所在的位置（在 text 里的下标）。错字替换都是等长的，位置不会变 */
+  breaks: number[]
 }
 
 export function normalizeText(raw: string): NormalizeResult {
-  let text = toHalfWidthDigits(raw).toLowerCase().replace(PUNCT, '')
+  const half = toHalfWidthDigits(raw).toLowerCase()
+  const breaks: number[] = []
+  let text = ''
+  for (const ch of half) {
+    if (PUNCT_CHAR.test(ch)) {
+      if (CLAUSE_BREAK.test(ch) && breaks[breaks.length - 1] !== text.length) breaks.push(text.length)
+      continue
+    }
+    text += ch
+  }
   let corrected = false
   for (const [re, to] of TYPO_FIXES) {
     const next = text.replace(re, to)
     if (next !== text) corrected = true
     text = next
   }
-  return { text, corrected }
+  return { text, corrected, breaks }
 }
 
 interface NumberHit {
@@ -176,8 +223,22 @@ function findVerb(text: string, hit: NumberHit, verbs: string[]): VerbHit | null
 
 const round2 = (n: number): number => Math.round(Math.min(1, Math.max(0, n)) * 100) / 100
 
-export function parseVoiceCommand(raw: string, template: VoiceCommandTemplate): VoiceCommand | null {
-  const { text, corrected } = normalizeText(raw)
+/** 号码前后的上下文：只看到相邻号码为止，免得别的号码的反话算到这个头上 */
+function contextOf(text: string, hits: NumberHit[], i: number, breaks: number[]): { before: string; after: string } {
+  const hit = hits[i]!
+  // 也只看到同一分句为止：“讲完了，来看 5 号链接”里的“讲完”不算到 5 号头上
+  const clauseStart = Math.max(0, ...breaks.filter((b) => b <= hit.start))
+  const clauseEnd = Math.min(text.length, ...breaks.filter((b) => b >= hit.end))
+  const prevEnd = Math.max(clauseStart, i > 0 ? hits[i - 1]!.end : 0)
+  const nextStart = Math.min(clauseEnd, i + 1 < hits.length ? hits[i + 1]!.start : text.length)
+  return {
+    before: text.slice(Math.max(prevEnd, hit.start - CONTEXT_WINDOW), hit.start),
+    after: text.slice(hit.end, Math.min(nextStart, hit.end + CONTEXT_WINDOW))
+  }
+}
+
+export function parseVoiceCommand(raw: string, template: VoiceCommandTemplate): ParsedVoiceCommand | null {
+  const { text, corrected, breaks } = normalizeText(raw)
   if (!text) return null
 
   // 停止口令优先：说了“停一下”就不管后面有没有号码
@@ -190,12 +251,14 @@ export function parseVoiceCommand(raw: string, template: VoiceCommandTemplate): 
     return { type: 'stop', text: raw, verb: word, confidence: short ? 0.95 : 0.55 }
   }
 
-  const verbs = template.explainVerbs.map((v) => normalizeText(v).text).filter(Boolean)
-  const verbOriginal = new Map(template.explainVerbs.map((v) => [normalizeText(v).text, v]))
+  const loose = template.looseExplain !== false
+  const verbList = loose ? [...template.explainVerbs, ...LOOSE_EXTRA_VERBS] : template.explainVerbs
+  const verbs = verbList.map((v) => normalizeText(v).text).filter(Boolean)
+  const verbOriginal = new Map(verbList.map((v) => [normalizeText(v).text, v]))
   const hits = findNumberHits(text)
-  const matched: Array<{ hit: NumberHit; verb: VerbHit; inherited: boolean }> = []
+  const matched: Array<{ hit: NumberHit; verb: VerbHit | null; inherited: boolean }> = []
   let prev: { hit: NumberHit; verb: VerbHit | null } | null = null
-  for (const hit of hits) {
+  hits.forEach((hit, i) => {
     let verb = findVerb(text, hit, verbs)
     let inherited = false
     if (!verb && prev?.verb) {
@@ -205,24 +268,41 @@ export function parseVoiceCommand(raw: string, template: VoiceCommandTemplate): 
         inherited = true
       }
     }
-    if (verb && !hit.bad) matched.push({ hit, verb, inherited })
     prev = { hit, verb }
-  }
+    if (hit.bad) return
+    if (!loose) {
+      if (verb) matched.push({ hit, verb, inherited })
+      return
+    }
+    const ctx = contextOf(text, hits, i, breaks)
+    if (BAD_BEFORE.test(ctx.before) || BAD_AFTER.test(ctx.after)) return
+    if (verb) {
+      matched.push({ hit, verb, inherited })
+    } else if (hit.link === 'strong' && !QUESTION_BEFORE.test(ctx.before) && !QUESTION_AFTER.test(ctx.after)) {
+      matched.push({ hit, verb: null, inherited: false })
+    }
+  })
   const last = matched[matched.length - 1]
   if (!last) return null
 
   const { hit, verb, inherited } = last
-  let confidence = inherited ? 0.5 : 0.55
-  if (hit.link === 'strong') confidence += 0.3
-  else if (hit.link === 'weak') confidence += 0.15
-  if (verb.position === 'before') confidence += verb.gap === 0 ? 0.15 : verb.gap <= 2 ? 0.1 : 0
-  if (verb.verb.length >= 2) confidence += 0.05
+  let confidence: number
+  if (!verb) {
+    confidence = LOOSE_BASE_CONFIDENCE
+  } else {
+    confidence = inherited ? 0.5 : 0.55
+    if (hit.link === 'strong') confidence += 0.3
+    else if (hit.link === 'weak') confidence += 0.15
+    if (verb.position === 'before') confidence += verb.gap === 0 ? 0.15 : verb.gap <= 2 ? 0.1 : 0
+    if (verb.verb.length >= 2) confidence += 0.05
+  }
   // 先封顶再扣分，扣分项才看得出来
   confidence = Math.min(1, confidence)
   if (corrected) confidence -= 0.05
   if (new Set(hits.map((h) => h.cartIndex)).size > 1) confidence -= 0.1
   if (text.length > 30) confidence -= 0.05
 
+  if (!verb) return { type: 'explain', text: raw, verb: LOOSE_EXPLAIN_VERB, cartIndex: hit.cartIndex, confidence: round2(confidence), loose: true }
   return {
     type: 'explain',
     text: raw,

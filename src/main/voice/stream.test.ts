@@ -106,3 +106,31 @@ describe('createCommandStream', () => {
     expect(s.push(r('a', '讲解3号链接', true, 10))).not.toBeNull()
   })
 })
+
+describe('宽松命中（没有动作词）只认最终结果', () => {
+  it('中间结果再稳定也不提前触发，最终结果触发', () => {
+    const s = make()
+    expect(s.push(r('a', '来3号链', false))).toBeNull()
+    expect(s.push(r('a', '来3号链接', false))).toBeNull()
+    expect(s.push(r('a', '来3号链接给大家', false))).toBeNull()
+    expect(s.push(r('a', '来3号链接给大家看看。', true))).toMatchObject({ command: { cartIndex: 3 }, early: false })
+  })
+
+  it('“3 号链接……卖完了”：说到一半不报，说完是反话也不报', () => {
+    const s = make()
+    expect(s.push(r('a', '3号链接', false))).toBeNull()
+    expect(s.push(r('a', '3号链接已经', false))).toBeNull()
+    expect(s.push(r('a', '3号链接已经卖完了。', true))).toBeNull()
+  })
+
+  it('有动作词的照旧提前触发', () => {
+    const s = make()
+    s.push(r('a', '讲解3号', false))
+    expect(s.push(r('a', '讲解3号链', false))).toMatchObject({ early: true })
+  })
+
+  it('looseExplain: false 时没有动作词的最终结果也不触发', () => {
+    const s = make({ getTemplate: () => ({ ...DEFAULT_VOICE, looseExplain: false }) })
+    expect(s.push(r('a', '来3号链接。', true))).toBeNull()
+  })
+})
