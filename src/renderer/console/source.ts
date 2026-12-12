@@ -3,9 +3,11 @@
  */
 import { useEffect, useMemo, useState } from 'react'
 import type { WzkApi } from '@shared/ipc'
-import type { EngineState } from '@shared/types'
+import type { EngineState, LogEntry } from '@shared/types'
 import { useEngineState } from '../useEngineState'
-import { createDemo, type ConsoleActions } from './demo'
+import { createDemo, demoMediaLogs, type ConsoleActions } from './demo'
+import { isMediaLog } from './media'
+import { hasMediaApi } from './MediaSection'
 
 export type { ConsoleActions } from './demo'
 
@@ -26,6 +28,35 @@ export function useNow(intervalMs = 200): number {
 export interface ConsoleSource {
   state: EngineState | null
   actions: ConsoleActions
+  /** 操作日志里的播放素材记录（kind 'mediaCue'）。它们不进引擎的 recent，要另外取 */
+  mediaLogs: LogEntry[]
+}
+
+const MEDIA_LOG_POLL_MS = 3000
+
+/** 定时取操作日志里的播放记录；素材播放状态一变也马上取一次 */
+function useMediaLogs(): LogEntry[] {
+  const [logs, setLogs] = useState<LogEntry[]>([])
+  useEffect(() => {
+    let alive = true
+    const load = (): void => {
+      void window.wzk
+        .recentLogs(100)
+        .then((all) => {
+          if (alive) setLogs(all.filter(isMediaLog))
+        })
+        .catch(() => undefined)
+    }
+    load()
+    const timer = window.setInterval(load, MEDIA_LOG_POLL_MS)
+    const off = hasMediaApi() ? window.wzkMedia.onStatus(() => window.setTimeout(load, 300)) : undefined
+    return () => {
+      alive = false
+      window.clearInterval(timer)
+      off?.()
+    }
+  }, [])
+  return logs
 }
 
 /** 正式运行时的动作：都转给 window.wzk。getApi 延迟取，方便单元测试传假的 */
@@ -45,7 +76,7 @@ export function createLiveActions(getApi: () => WzkApi): ConsoleActions {
 const liveActions = createLiveActions(() => window.wzk)
 
 export function useLiveSource(): ConsoleSource {
-  return { state: useEngineState(), actions: liveActions }
+  return { state: useEngineState(), actions: liveActions, mediaLogs: useMediaLogs() }
 }
 
 export function useDemoSource(): ConsoleSource {
@@ -60,5 +91,6 @@ export function useDemoSource(): ConsoleSource {
     }
   }, [demo])
   const actions = useMemo(() => demo.actions(Date.now), [demo])
-  return { state, actions }
+  const mediaLogs = useMemo(() => demoMediaLogs(Date.now()), [])
+  return { state, actions, mediaLogs }
 }
