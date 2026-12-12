@@ -197,6 +197,8 @@ function start(): void {
       voice = startVoiceForApp({
         engine,
         getConfig: () => config.get(),
+        // 素材正在播、以及刚播完的回声保护期内，麦克风收到的可能是素材自己的声音：不提交讲解口令（“停一下”照常生效）
+        shouldIgnoreCommands: () => media?.isEchoWindow() ?? false,
         onEvent: (e) => {
           // 识别出来的文字送给素材模块匹配触发词；其余事件照旧只在开发时打日志
           if (e.type === 'result') media?.pushAsrResult(e.result)
