@@ -384,8 +384,17 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
     if (!own && options.replier) {
       const replier = options.replier
       try {
-        const cooldownMs = (rules.reply?.answerCooldownSec ?? DEFAULT_REPLY_COOLDOWN_SEC) * 1000
-        const proposal = replier.consider({ text, category, ...(cartIndex !== undefined ? { cartIndex } : {}), flagged: stored.reasons.length > 0 }, all, cooldownMs)
+        const replyRules = rules.reply
+        const throttle = {
+          answerCooldownMs: (replyRules?.answerCooldownSec ?? DEFAULT_REPLY_COOLDOWN_SEC) * 1000,
+          userCooldownMs: (replyRules?.userCooldownSec ?? DEFAULT_REPLY_COOLDOWN_SEC) * 1000,
+          requireQuestion: replyRules?.requireQuestion !== false
+        }
+        const proposal = replier.consider(
+          { text, user: typeof comment.user === 'string' ? comment.user : '', category, ...(cartIndex !== undefined ? { cartIndex } : {}), flagged: stored.reasons.length > 0 },
+          all,
+          throttle
+        )
         if (proposal) reply = { text: proposal.replyText, getStatus: () => replier.statusOf(proposal.actionId) }
       } catch (error) {
         report(error)

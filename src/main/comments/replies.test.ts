@@ -2,9 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PageComment } from '@shared/adapter'
 import type { ActionRecord, ActionRequest, ActionStatus, EngineState, SessionConfig } from '@shared/types'
 import { createCommentAssistant } from './assistant'
-import { createReplyProposer, isSendableAnswer, looksLikeQuestion, matchReplyAnswer, type ReplyEnginePort } from './replies'
+import { createReplyProposer, isSendableAnswer, mentionName, looksLikeQuestion, matchReplyAnswer, type ReplyEnginePort } from './replies'
 import type { RecordEntry } from './recorder'
-import type { StandardAnswer } from './types'
+import type { CommentRules, StandardAnswer } from './types'
 
 const SEC = 1000
 
@@ -43,7 +43,7 @@ const ANSWERS: StandardAnswer[] = [
   { id: 'bag', keywords: ['福袋怎么'], answer: '点左上角福袋，关注就能参与' }
 ]
 
-function setup(config: Partial<NonNullable<SessionConfig['commentReply']>> = {}, answers: StandardAnswer[] = ANSWERS) {
+function setup(config: Partial<NonNullable<SessionConfig['commentReply']>> = {}, answers: StandardAnswer[] = ANSWERS, rules?: Partial<CommentRules>) {
   const fe = fakeEngine()
   let replyConfig: SessionConfig['commentReply'] = { enabled: true, level: 'confirm', minIntervalSec: 30, maxPerSession: 60, ...config }
   const replier = createReplyProposer({ engine: fe.engine, getConfig: () => replyConfig, now: () => Date.now() })
@@ -56,6 +56,7 @@ function setup(config: Partial<NonNullable<SessionConfig['commentReply']>> = {},
       return () => undefined
     },
     getAnswers: () => answers,
+    getRules: () => rules,
     replier,
     recorder: { record: (e) => void records.push(e), getInfo: () => null },
     now: () => Date.now()
@@ -252,5 +253,116 @@ describe('自己的评论不触发', () => {
     expect(reply.getStatus()).toEqual({ label: '等运营确认', final: false })
     settle('a0', 'succeeded')
     expect(reply.getStatus()).toEqual({ label: '已发送', final: true })
+  })
+})
+
+describe('@ 对应的观众', () => {
+  const on = { mentionAuthor: true }
+
+  it('回复文字是“@昵称 标准答案原文”；reason 和 summary 不带昵称；评论记录里是全文', () => {
+    const { say, submitted, records } = setup(on)
+    say('测试用户A', '什么时候发货？')
+    expect(submitted[0]).toMatchObject({
+      replyText: '@测试用户A 今天拍，48 小时内发货',
+      reason: { type: 'comment', text: '什么时候发货？', answerId: 'ship' },
+      summary: '回复“什么时候发货？”：今天拍，48 小时内发货'
+    })
+    expect(JSON.stringify(submitted[0]!.reason)).not.toContain('测试用户A')
+    expect(submitted[0]!.summary).not.toContain('测试用户A')
+    expect(records[0]!.reply!.text).toBe('@测试用户A 今天拍，48 小时内发货')
+  })
+
+  it('昵称清理：去换行、首尾空白、连续空白并一个、去掉 @', () => {
+    expect(mentionName('  测试\n用户   @B ')).toBe('测试 用户 B')
+    expect(mentionName('＠测试用户')).toBe('测试用户')
+    expect(mentionName('   ')).toBeUndefined()
+    expect(mentionName('@')).toBeUndefined()
+    expect(mentionName(undefined)).toBeUndefined()
+    expect(mentionName('一'.repeat(20))).toBe('一'.repeat(20))
+    expect(mentionName('一'.repeat(21))).toBeUndefined()
+    const { say, submitted } = setup(on)
+    say('  测试\n用户  ', '什么时候发货？')
+    expect(submitted[0]!.replyText).toBe('@测试 用户 今天拍，48 小时内发货')
+  })
+
+  it('读不到昵称、清理后为空、超过 20 个字：不提（不截断）', () => {
+    const { say, submitted } = setup(on)
+    say('', '什么时候发货？')
+    say('@ ', '几天到？')
+    say('一'.repeat(21), '什么时候发货？')
+    expect(submitted).toEqual([])
+  })
+
+  it('整段超过 100 字不提', () => {
+    const answer = '好'.repeat(90)
+    const { say, submitted } = setup(on, [{ id: 'long', keywords: ['发货'], answer }])
+    say('一二三四五六七八九十', '什么时候发货？')
+    expect(submitted).toEqual([])
+    const off = setup({}, [{ id: 'long', keywords: ['发货'], answer }])
+    off.say('一二三四五六七八九十', '什么时候发货？')
+    expect(off.submitted).toHaveLength(1)
+  })
+
+  it('同一条答案按“答案 + 昵称”冷却：不同的人都能回', () => {
+    const { say, submitted, settle } = setup(on)
+    say('测试用户A', '什么时候发货？')
+    settle('a0', 'succeeded')
+    say('测试用户B', '什么时候发货？')
+    expect(submitted.map((r) => r.replyText)).toEqual(['@测试用户A 今天拍，48 小时内发货', '@测试用户B 今天拍，48 小时内发货'])
+  })
+
+  it('同一个昵称 120 秒内只提一次（换了问题也一样）', () => {
+    const { say, submitted, settle } = setup(on)
+    say('测试用户A', '什么时候发货？')
+    settle('a0', 'succeeded')
+    say('测试用户A', '福袋怎么参与？')
+    expect(submitted).toHaveLength(1)
+    vi.advanceTimersByTime(121 * SEC)
+    say('测试用户A', '福袋怎么参与？')
+    expect(submitted).toHaveLength(2)
+  })
+
+  it('不开 @ 时同一条答案仍是 120 秒只提一次', () => {
+    const { say, submitted, settle } = setup()
+    say('测试用户A', '什么时候发货？')
+    settle('a0', 'succeeded')
+    say('测试用户B', '什么时候发货？')
+    expect(submitted).toHaveLength(1)
+  })
+
+  it('软件发出去的“@昵称 答案”读回来：认出是自己的，不触发、不进高频', () => {
+    const { say, submitted, settle, records, assistant } = setup(on)
+    say('测试用户A', '什么时候发货？')
+    settle('a0', 'succeeded')
+    vi.advanceTimersByTime(200 * SEC)
+    for (let i = 0; i < 3; i++) say('测试主播号', '@测试用户A 今天拍，48 小时内发货')
+    // 10 分钟后不在“最近提过的”里了，也能按答案原文认出来
+    vi.advanceTimersByTime(11 * 60 * SEC)
+    say('测试主播号', '@测试用户C @测试用户D 今天拍，48 小时内发货')
+    expect(submitted).toHaveLength(1)
+    expect(records.slice(1).every((r) => r.own === true)).toBe(true)
+    expect(assistant.getState().hot).toEqual([])
+  })
+
+  it('别人的评论里有 @、或者以“@某人 好的”开头：不回，免得来回触发', () => {
+    const { say, submitted } = setup(on)
+    say('测试用户A', '@测试主播号 什么时候发货？')
+    say('测试用户B', '@测试用户C 好的，什么时候发货？')
+    say('测试用户D', '什么时候发货＠测试主播号')
+    expect(submitted).toEqual([])
+  })
+
+  it('测试用：规则里 requireQuestion 关掉后，不像问题的评论也能匹配', () => {
+    const answers: StandardAnswer[] = [{ id: 'ok', keywords: ['测试'], answer: '好的' }]
+    const strict = setup(on, answers)
+    strict.say('测试用户A', '测试一下')
+    expect(strict.submitted).toEqual([])
+    const loose = setup(on, answers, { reply: { answerCooldownSec: 120, requireQuestion: false } })
+    loose.say('测试用户A', '测试一下')
+    expect(loose.submitted[0]!.replyText).toBe('@测试用户A 好的')
+    // 自己发出的“@测试用户A 好的”读回来不会再触发
+    loose.settle('a0', 'succeeded')
+    loose.say('测试主播号', '@测试用户A 好的')
+    expect(loose.submitted).toHaveLength(1)
   })
 })

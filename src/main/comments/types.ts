@@ -26,8 +26,13 @@ export interface CommentRules {
   categories: { category: Exclude<CommentCategory, 'other'>; keywords: string[] }[]
   /** 标红规则：命中任一个词或正则就标红，label 是给人看的原因 */
   flags: { label: string; words?: string[]; patterns?: string[] }[]
-  /** 建议回复的节流：同一条标准答案多少秒内只提一次。默认 120 */
-  reply?: { answerCooldownSec: number }
+  /**
+   * 建议回复的节流和门槛。
+   * answerCooldownSec：同一条标准答案多少秒内只提一次（打开 @ 昵称时按“答案 + 昵称”算），默认 120；
+   * userCooldownSec：同一个昵称多少秒内只提一次，默认 120；
+   * requireQuestion：评论要像个问题才提，默认 true（测试时可以关）。
+   */
+  reply?: { answerCooldownSec: number; userCooldownSec?: number; requireQuestion?: boolean }
 }
 
 /**
