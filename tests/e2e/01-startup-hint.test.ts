@@ -12,8 +12,15 @@ describe.skipIf(!enabled)('联调：启动和提示档', () => {
 
   beforeAll(async () => {
     requireBuild()
-    // 第 4 秒说一遍（那时还是“已暂停”），第 16 秒再说一遍（那时已经恢复）
-    app = await launchApp({ config: mockConfig(), replay: '00:04 来，讲解3号链接\n00:16 讲解 3 号链接\n' })
+    // 不对“启动后第几秒”：同一句口令每 4 秒说一遍，一直说到测试结束。
+    // 恢复之前说的都记“已暂停，未执行”，恢复之后说的都是提示（重复讲解间隔设成 0，免得后面几遍被当成重复挡掉）
+    const base = mockConfig()
+    const replay: string[] = []
+    for (let i = 0; i < 300; i++) {
+      const at = 4 + i * 4
+      replay.push(`${String(Math.floor(at / 60)).padStart(2, '0')}:${String(at % 60).padStart(2, '0')} 讲解3号链接`)
+    }
+    app = await launchApp({ config: { ...base, limits: { ...base.limits, explainDedupeSec: 0 } }, replay: replay.join('\n') })
     k = kit(app)
   })
   afterAll(async () => {
@@ -71,7 +78,7 @@ describe.skipIf(!enabled)('联调：启动和提示档', () => {
 
   it('运营点两下“恢复”后，说“讲解 3 号链接”：控制台和提词屏出现“该切到 3 号了”，页面没被点', async () => {
     await k.resume()
-    const hinted = await k.waitRecent('提示档的提示', (r) => r.kind === 'explain' && r.status === 'hinted', 20_000)
+    const hinted = await k.waitRecent('提示档的提示', (r) => r.kind === 'explain' && r.status === 'hinted', 30_000)
     expect(hinted.summary).toContain('该切到 3 号了')
     expect(hinted.level).toBe('hint')
     await until('控制台显示提示', async () => (await k.consoleText()).includes('该切到 3 号了'))
@@ -83,9 +90,13 @@ describe.skipIf(!enabled)('联调：启动和提示档', () => {
     expect(page.explaining).toBe(0)
   })
 
-  it('日志里有这两条：时间、触发原因（哪句话）、动作、结果', () => {
+  it('日志里两种都有：恢复之前的是“被拦下”，恢复之后的是“已提示”；每条都有时间、触发原因（哪句话）、动作、结果', () => {
     const logs = app.logs().filter((l) => l['kind'] === 'explain')
-    expect(logs.map((l) => l['status'])).toEqual(['blocked', 'hinted'])
+    const statuses = logs.map((l) => l['status'])
+    const firstHint = statuses.indexOf('hinted')
+    expect(firstHint).toBeGreaterThan(0)
+    expect(statuses.slice(0, firstHint).every((x) => x === 'blocked')).toBe(true)
+    expect(statuses.slice(firstHint).every((x) => x === 'hinted')).toBe(true)
     for (const l of logs) {
       expect(typeof l['at']).toBe('number')
       expect(l['reason']).toMatchObject({ type: 'voice', cartIndex: 3 })

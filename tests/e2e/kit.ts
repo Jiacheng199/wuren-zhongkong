@@ -126,15 +126,33 @@ export function kit(app: App) {
     await app.run('return h.mouseClick("page", arg.x, arg.y)', at)
   }
 
-  /** 把假页面切到某个测试开关（改版、点击没反应、登录失效……），等软件重新读到页面 */
-  async function switchPage(search: string): Promise<void> {
+  /**
+   * 把假页面切到某个测试开关（改版、点击没反应、登录失效……），等软件确实读到了新页面再返回。
+   * 不靠固定的等待时间：往新页面的“在线人数”里写一个别处不会出现的数，等引擎的状态里读到它，
+   * 说明新页面里的读取脚本已经拿到规则并且在往主进程报页面状态了。
+   * 登录失效的页面上没有在线人数，传 { waitRead: false }，由调用的地方自己等“登录失效”告警。
+   */
+  let marker = 500_000
+  async function switchPage(search: string, options: { waitRead?: boolean } = {}): Promise<void> {
     await app.run(
       `const wc = h.need('page')
        const file = decodeURI(new URL(wc.getURL()).pathname)
        await wc.loadFile(process.platform === 'win32' ? file.replace(/^\\//, '') : file, { search: arg })`,
       search
     )
-    await sleep(1200)
+    if (options.waitRead === false) return
+    marker += 10_000
+    const mark = marker
+    await until(
+      `软件读到切换后的假页面（${search || '正常'}）`,
+      async () => {
+        // 假页面的在线人数自己会小幅跳动，所以每次检查都重新写一遍，并且允许差一点
+        await app.js('page', `window.__mock && window.__mock.setOnline(${mark})`)
+        const online = (await state()).onlineCount
+        return typeof online === 'number' && Math.abs(online - mark) < 2_000
+      },
+      30_000
+    )
   }
 
   /**

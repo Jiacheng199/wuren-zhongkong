@@ -74,7 +74,8 @@ describe.skipIf(!enabled)('联调：开播自检', () => {
   })
 
   it('登录失效：重新检查，“百应登录”不通过，面板写明怎么办；控制台同时有登录失效的告警', async () => {
-    await k.switchPage('fault=login')
+    await k.switchPage('fault=login', { waitRead: false })
+    await until('软件读到登录失效的页面', async () => (await k.state()).alerts.some((a) => a.code === 'loginExpired'), 30_000)
     await k.recordInput()
     const report = await recheck()
     expect(report.ok).toBe(false)
