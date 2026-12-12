@@ -1,13 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   buildReplyMessages,
+  chatCompletionsUrl,
   createLimitedModel,
   createOpenAiCompatibleModel,
-  DEFAULT_LLM_MODEL,
-  DEFAULT_LLM_URL,
   parseReplyOutput,
-  replyModelFromEnv,
+  testReplyModel,
+  usableApi,
   type FetchLike,
+  type ModelApi,
   type ReplyModel,
   type ReplyModelInput
 } from './model'
@@ -52,66 +53,139 @@ describe('解析输出', () => {
   })
 })
 
-describe('OpenAI 兼容实现', () => {
-  it('请求格式：地址、鉴权头、模型名、JSON 输出、额外参数', async () => {
-    const calls: { url: string; init: Parameters<FetchLike>[1] }[] = []
-    const fetch: FetchLike = async (url, init) => {
-      calls.push({ url, init })
-      return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: '{"reply":true,"text":"48 小时内发"}' } }] }) }
-    }
-    const model = createOpenAiCompatibleModel({ url: 'https://example.test/v1/chat/completions', model: 'fake-flash', apiKey: 'test-key', extraBody: { enable_thinking: false }, fetch })
-    await expect(model.draft(INPUT, new AbortController().signal)).resolves.toEqual({ reply: true, text: '48 小时内发' })
-    expect(calls[0]!.url).toBe('https://example.test/v1/chat/completions')
-    expect(calls[0]!.init.headers['Authorization']).toBe('Bearer test-key')
-    const body = JSON.parse(calls[0]!.init.body) as Record<string, unknown>
-    expect(body).toMatchObject({ model: 'fake-flash', response_format: { type: 'json_object' }, enable_thinking: false })
+const ok = (content: string): ReturnType<FetchLike> => Promise.resolve({ ok: true, status: 200, text: async () => JSON.stringify({ choices: [{ message: { content } }] }) })
+const fail = (status: number, body: string): ReturnType<FetchLike> => Promise.resolve({ ok: false, status, text: async () => body })
+const API: ModelApi = { url: 'https://example.test/v1', model: 'fake-flash', key: 'test-key' }
+
+describe('地址', () => {
+  it('填到 /v1 或完整的 /chat/completions 都能用，去掉末尾斜杠；只认 https', () => {
+    expect(chatCompletionsUrl('https://example.test/v1')).toBe('https://example.test/v1/chat/completions')
+    expect(chatCompletionsUrl(' https://example.test/v1/// ')).toBe('https://example.test/v1/chat/completions')
+    expect(chatCompletionsUrl('https://example.test/v1/chat/completions/')).toBe('https://example.test/v1/chat/completions')
+    expect(chatCompletionsUrl('http://example.test/v1')).toBeUndefined()
+    expect(chatCompletionsUrl('不是地址')).toBeUndefined()
   })
 
-  it('HTTP 出错、格式不对时抛错', async () => {
-    const bad = createOpenAiCompatibleModel({ url: 'https://example.test', model: 'm', apiKey: 'k', fetch: async () => ({ ok: false, status: 401, json: async () => ({}) }) })
-    await expect(bad.draft(INPUT, new AbortController().signal)).rejects.toThrow('401')
-    const odd = createOpenAiCompatibleModel({ url: 'https://example.test', model: 'm', apiKey: 'k', fetch: async () => ({ ok: true, status: 200, json: async () => ({}) }) })
-    await expect(odd.draft(INPUT, new AbortController().signal)).rejects.toThrow()
-  })
-
-  it('地址只认 https', () => {
-    expect(() => createOpenAiCompatibleModel({ url: 'http://example.test', model: 'm', apiKey: 'k' })).toThrow()
+  it('没填全不算配好', () => {
+    expect(usableApi(undefined)).toBeUndefined()
+    expect(usableApi({ ...API, key: ' ' })).toBeUndefined()
+    expect(usableApi({ ...API, model: '' })).toBeUndefined()
+    expect(usableApi(API)?.endpoint).toBe('https://example.test/v1/chat/completions')
   })
 })
 
-describe('从环境变量建', () => {
-  it('没有密钥：不配置', () => {
-    const info = replyModelFromEnv({})
-    expect(info.model.configured).toBe(false)
-    expect(info.problem).toContain('密钥')
+describe('OpenAI 兼容客户端', () => {
+  it('每次请求前取接口设置；只带 model 和 messages，不传各家特有的参数', async () => {
+    const calls: { url: string; init: Parameters<FetchLike>[1] }[] = []
+    let api: ModelApi | undefined = API
+    const model = createOpenAiCompatibleModel({
+      getApi: () => api,
+      fetch: (url, init) => {
+        calls.push({ url, init })
+        return ok('{"reply":true,"text":"48 小时内发"}')
+      }
+    })
+    expect(model.configured).toBe(true)
+    await expect(model.draft(INPUT, new AbortController().signal)).resolves.toEqual({ reply: true, text: '48 小时内发' })
+    expect(calls[0]!.url).toBe('https://example.test/v1/chat/completions')
+    expect(calls[0]!.init.headers['Authorization']).toBe('Bearer test-key')
+    expect(Object.keys(JSON.parse(calls[0]!.init.body) as object).sort()).toEqual(['messages', 'model'])
+    // 直播中改了设置：下一次就用新的
+    api = { url: 'https://other.test/v1/chat/completions', model: 'other', key: 'k2' }
+    await model.draft(INPUT, new AbortController().signal)
+    expect(calls[1]!.url).toBe('https://other.test/v1/chat/completions')
+    expect(JSON.parse(calls[1]!.init.body)).toMatchObject({ model: 'other' })
+    // 清掉设置：没配，一个请求都不发
+    api = undefined
+    expect(model.configured).toBe(false)
+    await expect(model.draft(INPUT, new AbortController().signal)).rejects.toThrow('没配')
+    expect(calls).toHaveLength(2)
   })
 
-  it('默认百炼兼容模式 + flash，密钥退回 DASHSCOPE_API_KEY，带 enable_thinking:false', async () => {
-    let body: Record<string, unknown> = {}
-    let url = ''
-    const fetch: FetchLike = async (u, init) => {
-      url = u
-      body = JSON.parse(init.body) as Record<string, unknown>
-      return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: '{"reply":false}' } }] }) }
-    }
-    const info = replyModelFromEnv({ DASHSCOPE_API_KEY: 'test-key' }, fetch)
-    expect(info).toMatchObject({ url: DEFAULT_LLM_URL, modelName: DEFAULT_LLM_MODEL })
-    await info.model.draft(INPUT, new AbortController().signal)
-    expect(url).toBe(DEFAULT_LLM_URL)
-    expect(body['enable_thinking']).toBe(false)
+  it('输出解析不了当作不回', async () => {
+    const model = createOpenAiCompatibleModel({ getApi: () => API, fetch: () => ok('好的，我来回答：48 小时内发货') })
+    await expect(model.draft(INPUT, new AbortController().signal)).resolves.toMatchObject({ reply: false })
   })
 
-  it('换别家：用 WZK_LLM_*，不带百炼的扩展参数；http 地址不认', async () => {
-    let body: Record<string, unknown> = {}
-    const fetch: FetchLike = async (_u, init) => {
-      body = JSON.parse(init.body) as Record<string, unknown>
-      return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: '{"reply":false}' } }] }) }
+  it('HTTP 出错：报错原文截短进错误信息，密钥抹掉', async () => {
+    const model = createOpenAiCompatibleModel({ getApi: () => API, fetch: () => fail(400, `{"error":{"message":"model fake-flash not found, key test-key","x":"${'很长'.repeat(200)}"}}`) })
+    const error = await model.draft(INPUT, new AbortController().signal).catch((e: Error) => e)
+    expect((error as Error).message).toContain('HTTP 400')
+    expect((error as Error).message).toContain('model fake-flash not found')
+    expect((error as Error).message).not.toContain('test-key')
+    expect((error as Error).message.length).toBeLessThan(220)
+  })
+
+  it('返回格式不像 OpenAI 兼容接口时抛错', async () => {
+    const model = createOpenAiCompatibleModel({ getApi: () => API, fetch: () => Promise.resolve({ ok: true, status: 200, text: async () => '{}' }) })
+    await expect(model.draft(INPUT, new AbortController().signal)).rejects.toThrow('OpenAI 兼容')
+  })
+
+  it('getApi 自己出错也当作没配', () => {
+    const model = createOpenAiCompatibleModel({
+      getApi: () => {
+        throw new Error('坏了')
+      }
+    })
+    expect(model.configured).toBe(false)
+  })
+})
+
+describe('测试连接', () => {
+  it('通了：带耗时', async () => {
+    let t = 0
+    const r = await testReplyModel(API, {
+      now: () => t,
+      fetch: () => {
+        t += 420
+        return ok('OK')
+      }
+    })
+    expect(r).toEqual({ ok: true, message: '通了，用时 420 毫秒', ms: 420 })
+  })
+
+  it('没填全', async () => {
+    expect((await testReplyModel(undefined)).message).toBe('没填接口地址')
+    expect((await testReplyModel({ ...API, url: 'http://example.test' })).message).toContain('https')
+    expect((await testReplyModel({ ...API, model: ' ' })).message).toBe('没填模型名')
+    expect((await testReplyModel({ ...API, key: '' })).message).toBe('没填密钥')
+  })
+
+  it.each([
+    [401, '{"error":"invalid api key"}', '密钥不对'],
+    [403, 'forbidden', '密钥不对'],
+    [404, 'not found', '地址不对'],
+    [404, '{"error":{"message":"The model `x` does not exist"}}', '模型名不存在'],
+    [400, '{"error":{"code":"model_not_found"}}', '模型名不存在'],
+    [500, 'internal', '接口报错（HTTP 500）']
+  ])('HTTP %i（%s）→ %s', async (status, body, expected) => {
+    const r = await testReplyModel(API, { fetch: () => fail(status, body) })
+    expect(r.ok).toBe(false)
+    expect(r.message).toContain(expected)
+  })
+
+  it('地址不通', async () => {
+    const r = await testReplyModel(API, { fetch: () => Promise.reject(new TypeError('fetch failed')) })
+    expect(r.message).toBe('地址不通：fetch failed')
+  })
+
+  it('不像 OpenAI 兼容接口', async () => {
+    const r = await testReplyModel(API, { fetch: () => Promise.resolve({ ok: true, status: 200, text: async () => '<html>' }) })
+    expect(r.message).toContain('OpenAI 兼容')
+  })
+
+  it('超时', async () => {
+    vi.useFakeTimers()
+    try {
+      const p = testReplyModel(API, {
+        timeoutMs: 3000,
+        fetch: (_u, init) => new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(new Error('aborted'))))
+      })
+      await vi.advanceTimersByTimeAsync(3001)
+      expect((await p).message).toBe('超时：3 秒没有回应')
+    } finally {
+      vi.useRealTimers()
     }
-    const info = replyModelFromEnv({ WZK_LLM_URL: 'https://other.example.test/v1/chat/completions', WZK_LLM_MODEL: 'other-flash', WZK_LLM_KEY: 'k2', DASHSCOPE_API_KEY: 'k1' }, fetch)
-    await info.model.draft(INPUT, new AbortController().signal)
-    expect(body['model']).toBe('other-flash')
-    expect('enable_thinking' in body).toBe(false)
-    expect(replyModelFromEnv({ WZK_LLM_URL: 'http://x.test', WZK_LLM_KEY: 'k' }).model.configured).toBe(false)
   })
 })
 
@@ -150,6 +224,7 @@ describe('限流和超时', () => {
     const m = createLimitedModel(model, { onAlert: (a) => alerts.push(a), onRecovered: () => recovered++ })
     for (let i = 0; i < 5; i++) await expect(m.draft(INPUT)).resolves.toBeNull()
     expect(alerts).toHaveLength(1)
+    expect(alerts[0]).toContain('最近一次：坏了')
     fail = false
     await m.draft(INPUT)
     expect(recovered).toBe(1)

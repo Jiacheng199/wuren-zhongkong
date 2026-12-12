@@ -198,8 +198,18 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
     flagged: [],
     recentCount: 0,
     suggesterConfigured: suggester.configured,
-    record: null
+    record: null,
+    replyModel: replyModelStatus()
   })
+
+  const replyModelStatus = (): CommentAssistantState['replyModel'] => {
+    try {
+      return options.replier?.modelStatus() ?? 'unused'
+    } catch (error) {
+      report(error)
+      return 'unused'
+    }
+  }
 
   const recordInfo = (): CommentRecordInfo | null => {
     try {
@@ -337,7 +347,8 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
       flagged,
       recentCount: comments.length,
       suggesterConfigured: suggester.configured,
-      record: recordInfo()
+      record: recordInfo(),
+      replyModel: replyModelStatus()
     }
     const nextSignature = JSON.stringify({ ...next, updatedAt: 0 })
     state = next

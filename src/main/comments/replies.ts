@@ -34,7 +34,7 @@
  * 隐私：reason 和 summary 会进操作日志，都不带昵称；只有要发出去的 replyText 里有“@昵称”。
  */
 import type { ActionRecord, ActionRequest, ActionStatus, EngineState, Product, SessionConfig } from '@shared/types'
-import type { LimitedModel, ReplyModelInput } from './model'
+import { createLimitedModel, createOpenAiCompatibleModel, type LimitedModel, type LimitedModelOptions, type ModelApi, type ReplyModelInput } from './model'
 import { normalizeText } from './rules'
 import type { CommentCategory, StandardAnswer } from './types'
 
@@ -86,6 +86,8 @@ export interface ReplyThrottle {
   maxCommentAgeMs?: number
 }
 
+export type ReplyModelStatus = 'unused' | 'notConfigured' | 'ready'
+
 export interface ReplyStatus {
   label: string
   /** 已经有结果（发了、作废了、被拦了），评论记录可以写这一行了 */
@@ -100,6 +102,10 @@ export interface ReplyProposer {
   /** 考虑要不要为这条评论提建议回复；提了返回提案 */
   consider(candidate: ReplyCandidate, answers: readonly StandardAnswer[], throttle: ReplyThrottle | number): ReplyProposal | null
   statusOf(actionId: string): ReplyStatus | undefined
+  /** 模型的路子：没在用（回复没开或 source 不是 model）/ 接口没配 / 可以用 */
+  modelStatus(): ReplyModelStatus
+  /** 限流后的回复模型（给提词屏的建议回复共用）；没有时为 undefined */
+  readonly model: LimitedModel | undefined
   stop(): void
 }
 
@@ -233,14 +239,23 @@ export interface ReplyContext {
 export function createReplyProposer(options: {
   engine: ReplyEnginePort
   getConfig: () => SessionConfig['commentReply'] | undefined
-  /** source 为 'model' 时用：包好限流和超时的回复模型（createLimitedModel）。不给就不起草 */
+  /** source 为 'model' 时用：包好限流和超时的回复模型（createLimitedModel）。和 getModelApi 二选一 */
   model?: LimitedModel
+  /**
+   * 运营填的模型接口（OpenAI 兼容）：每次请求前取一次；返回 undefined = 没配，一个请求都不发。
+   * 给了它（且没给 model）时，这里自己建一个限流后的客户端，可以从 proposer.model 拿去给提词屏的建议回复共用
+   */
+  getModelApi?: () => ModelApi | undefined
+  /** 自己建客户端时的限流参数和告警 */
+  modelLimits?: LimitedModelOptions
   /** 给模型的资料：知识库、本场商品表 */
   getContext?: () => ReplyContext | undefined
   now?: () => number
 }): ReplyProposer {
   const { engine } = options
   const now = options.now ?? Date.now
+  const model: LimitedModel | undefined =
+    options.model ?? (options.getModelApi ? createLimitedModel(createOpenAiCompatibleModel({ getApi: options.getModelApi }), options.modelLimits) : undefined)
   const lastByAnswer = new Map<string, number>()
   const lastByUser = new Map<string, number>()
   const statuses = new Map<string, ActionStatus>()
@@ -283,7 +298,6 @@ export function createReplyProposer(options: {
     userCooldownMs: number,
     tooOld: () => boolean
   ): ReplyProposal | null {
-    const model = options.model
     if (!model?.configured) return null
     const comment = candidate.text.trim()
     if (candidate.flagged || comment === '' || [...comment].length > MAX_MODEL_COMMENT_CHARS || /[@＠]/.test(comment)) return null
@@ -445,10 +459,16 @@ export function createReplyProposer(options: {
     },
 
     statusOf,
+    model,
+    modelStatus() {
+      const config = options.getConfig()
+      if (!config?.enabled || config.source !== 'model') return 'unused'
+      return model?.configured ? 'ready' : 'notConfigured'
+    },
 
     stop() {
       try {
-        options.model?.abortAll()
+        model?.abortAll()
         unsubscribe?.()
       } catch {
         // 引擎已经没了

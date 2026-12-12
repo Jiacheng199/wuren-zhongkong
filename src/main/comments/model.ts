@@ -1,15 +1,14 @@
 /**
  * 回复模型（CLAUDE.md 第 9 条）：快速模型依据知识库起草评论回复。
  *
- * - ReplyModel 是可换的接口；这里给一个“OpenAI 兼容 chat completions”的实现。
- * - 配置从环境变量读：WZK_LLM_URL（完整的 chat/completions 地址，只认 https）、WZK_LLM_MODEL、WZK_LLM_KEY（没配时用 DASHSCOPE_API_KEY）。
- * - 默认是阿里云百炼的 OpenAI 兼容模式 + 通义千问 flash 档（qwen3.8-flash，关掉思考以求快）。
- *   依据：https://help.aliyun.com/zh/model-studio/compatibility-of-openai-with-dashscope 、
- *   https://help.aliyun.com/zh/model-studio/json-mode 、https://help.aliyun.com/zh/model-studio/deep-thinking
- *   百炼只是默认值，换别家只要改这三个环境变量；enable_thinking 是百炼的扩展参数，只在地址是 aliyuncs.com 时才带。
+ * - ReplyModel 是可换的接口；这里只做“OpenAI 兼容的 chat completions”客户端，不绑定任何服务商：
+ *   地址、模型名、密钥全由外面给（运营在界面里填，见 SessionConfig 旁的 ModelApiStatus），每次请求前取一次。
+ * - 没配（取不到、没填全、地址不是 https）时一个请求都不发。
  * - 发给模型的只有评论文字和资料（知识库、标准答案、本场商品表、当前讲解）：不带昵称、账号、店铺 ID。
- * - 没有密钥时 configured 为 false，一个请求都不发。
+ * - 结构化输出靠提示词要求只输出 JSON，自己解析；不传各家不一定支持的参数（response_format、temperature、max_tokens 之类）。
  */
+import type { ModelApiTestResult } from '@shared/types'
+
 
 export interface ReplyModelProduct {
   cartIndex: number
@@ -46,9 +45,6 @@ export const notConfiguredModel: ReplyModel = {
   draft: () => Promise.reject(new Error('没有配置回复模型'))
 }
 
-/** 默认：百炼北京地域的 OpenAI 兼容模式（老域名，文档说明仍可正常使用；用业务空间专属域名时设 WZK_LLM_URL） */
-export const DEFAULT_LLM_URL = 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions'
-export const DEFAULT_LLM_MODEL = 'qwen3.8-flash'
 
 const MAX_KNOWLEDGE_CHARS = 6000
 const MAX_PRODUCTS = 80
@@ -116,19 +112,19 @@ export function parseReplyOutput(raw: string): ReplyModelOutput {
   return { reply, ...(text !== undefined ? { text } : {}), ...(why !== undefined ? { why } : {}) }
 }
 
-export type FetchLike = (url: string, init: { method: string; headers: Record<string, string>; body: string; signal: AbortSignal }) => Promise<{
+export interface FetchResponseLike {
   ok: boolean
   status: number
-  json(): Promise<unknown>
-}>
+  text(): Promise<string>
+}
 
-export interface OpenAiCompatibleOptions {
+export type FetchLike = (url: string, init: { method: string; headers: Record<string, string>; body: string; signal: AbortSignal }) => Promise<FetchResponseLike>
+
+/** 运营在界面里填的接口：OpenAI 兼容的 chat completions */
+export interface ModelApi {
   url: string
   model: string
-  apiKey: string
-  /** 额外的请求体字段（各家的扩展参数） */
-  extraBody?: Record<string, unknown>
-  fetch?: FetchLike
+  key: string
 }
 
 export function isHttpsUrl(url: string): boolean {
@@ -139,65 +135,137 @@ export function isHttpsUrl(url: string): boolean {
   }
 }
 
-function isAliyun(url: string): boolean {
-  try {
-    const host = new URL(url).hostname
-    return host === 'aliyuncs.com' || host.endsWith('.aliyuncs.com')
-  } catch {
-    return false
+/** 地址可以填到 /v1，也可以填完整的 /chat/completions；去掉末尾多余的斜杠。不是 https 返回 undefined */
+export function chatCompletionsUrl(url: string): string | undefined {
+  const base = url.trim().replace(/\/+$/, '')
+  if (!isHttpsUrl(base)) return undefined
+  return /\/chat\/completions$/i.test(base) ? base : `${base}/chat/completions`
+}
+
+/** 填得齐不齐：地址是 https、模型名和密钥都有 */
+export function usableApi(api: ModelApi | undefined): (ModelApi & { endpoint: string }) | undefined {
+  if (!api) return undefined
+  const endpoint = typeof api.url === 'string' ? chatCompletionsUrl(api.url) : undefined
+  const model = typeof api.model === 'string' ? api.model.trim() : ''
+  const key = typeof api.key === 'string' ? api.key.trim() : ''
+  if (!endpoint || !model || !key) return undefined
+  return { url: api.url, model, key, endpoint }
+}
+
+const MAX_ERROR_CHARS = 160
+
+/** 服务端报错原文：截短、把密钥（万一被回显）抹掉 */
+function shortError(body: string, key: string): string {
+  let s = body.replace(/\s+/g, ' ').trim()
+  if (key) s = s.split(key).join('***')
+  return s.length > MAX_ERROR_CHARS ? `${s.slice(0, MAX_ERROR_CHARS)}…` : s
+}
+
+export class ModelHttpError extends Error {
+  constructor(
+    readonly status: number,
+    readonly detail: string
+  ) {
+    super(`HTTP ${status}${detail ? `：${detail}` : ''}`)
   }
 }
 
-/** OpenAI 兼容的 chat completions（百炼兼容模式、以及其他兼容 OpenAI 的服务） */
+/** 发一次 chat completions，返回 choices[0].message.content。只带 model 和 messages 这两个各家都认的字段 */
+async function chat(doFetch: FetchLike, api: ModelApi & { endpoint: string }, messages: { role: string; content: string }[], signal: AbortSignal): Promise<string> {
+  const res = await doFetch(api.endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${api.key}` },
+    body: JSON.stringify({ model: api.model, messages }),
+    signal
+  })
+  const raw = await res.text()
+  if (!res.ok) throw new ModelHttpError(res.status, shortError(raw, api.key))
+  let body: { choices?: { message?: { content?: unknown } }[] }
+  try {
+    body = JSON.parse(raw) as typeof body
+  } catch {
+    throw new Error('接口返回的不是 JSON，不像 OpenAI 兼容接口')
+  }
+  const content = body.choices?.[0]?.message?.content
+  if (typeof content !== 'string') throw new Error('接口返回的格式不对（没有 choices[0].message.content），不像 OpenAI 兼容接口')
+  return content
+}
+
+export interface OpenAiCompatibleOptions {
+  /** 每次请求前取一次（运营可能直播中改设置）。返回 undefined = 没配，一个请求都不发 */
+  getApi: () => ModelApi | undefined
+  fetch?: FetchLike
+}
+
+/**
+ * OpenAI 兼容的 chat completions 客户端。不绑定任何服务商，地址、模型名、密钥全由外面给。
+ * 结构化输出靠提示词要求只输出 JSON、自己解析；解析不了当作“不回”。不传各家不一定支持的参数。
+ */
 export function createOpenAiCompatibleModel(options: OpenAiCompatibleOptions): ReplyModel {
-  if (!isHttpsUrl(options.url)) throw new Error('回复模型的地址只认 https')
   const doFetch: FetchLike = options.fetch ?? ((url, init) => fetch(url, init))
+  const current = (): (ModelApi & { endpoint: string }) | undefined => {
+    try {
+      return usableApi(options.getApi())
+    } catch {
+      return undefined
+    }
+  }
   return {
-    configured: true,
+    get configured() {
+      return current() !== undefined
+    },
     async draft(input, signal) {
-      const res = await doFetch(options.url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${options.apiKey}` },
-        body: JSON.stringify({
-          model: options.model,
-          messages: buildReplyMessages(input),
-          response_format: { type: 'json_object' },
-          temperature: 0.2,
-          max_tokens: 200,
-          ...options.extraBody
-        }),
-        signal
-      })
-      if (!res.ok) throw new Error(`回复模型返回 HTTP ${res.status}`)
-      const body = (await res.json()) as { choices?: { message?: { content?: unknown } }[] }
-      const content = body.choices?.[0]?.message?.content
-      if (typeof content !== 'string') throw new Error('回复模型的返回格式不对')
-      return parseReplyOutput(content)
+      const api = current()
+      if (!api) throw new Error('回复模型的接口没配')
+      const content = await chat(doFetch, api, buildReplyMessages(input), signal)
+      try {
+        return parseReplyOutput(content)
+      } catch {
+        // 解析不了：当作不回
+        return { reply: false, why: '模型输出不是 JSON' }
+      }
     }
   }
 }
 
-export interface ReplyModelEnvInfo {
-  model: ReplyModel
-  /** 实际用的地址和模型名（不含密钥），给汇报和界面看；没配置时为空 */
-  url?: string
-  modelName?: string
-  /** 没配置或配置不对的原因 */
-  problem?: string
-}
-
-/** 从环境变量建回复模型。没有密钥、地址不是 https 时返回“没有配置”，不发任何请求 */
-export function replyModelFromEnv(env: Record<string, string | undefined>, fetchImpl?: FetchLike): ReplyModelEnvInfo {
-  const key = (env['WZK_LLM_KEY'] || env['DASHSCOPE_API_KEY'] || '').trim()
-  if (!key) return { model: notConfiguredModel, problem: '没有配置回复模型的密钥（WZK_LLM_KEY 或 DASHSCOPE_API_KEY）' }
-  const url = (env['WZK_LLM_URL'] || DEFAULT_LLM_URL).trim()
-  if (!isHttpsUrl(url)) return { model: notConfiguredModel, problem: '回复模型的地址（WZK_LLM_URL）只认 https' }
-  const modelName = (env['WZK_LLM_MODEL'] || DEFAULT_LLM_MODEL).trim()
-  const extraBody = isAliyun(url) ? { enable_thinking: false } : undefined
-  return {
-    model: createOpenAiCompatibleModel({ url, model: modelName, apiKey: key, ...(extraBody ? { extraBody } : {}), ...(fetchImpl ? { fetch: fetchImpl } : {}) }),
-    url,
-    modelName
+/**
+ * “测试连接”：发一个最小的请求，返回给运营看的一句话。
+ * 通了（带耗时）/ 没填全 / 地址不通 / 密钥不对（401、403）/ 模型名不存在（404 或报错里提到 model）/ 超时。
+ */
+export async function testReplyModel(
+  api: ModelApi | undefined,
+  options: { fetch?: FetchLike; timeoutMs?: number; now?: () => number } = {}
+): Promise<ModelApiTestResult> {
+  const now = options.now ?? Date.now
+  const timeoutMs = options.timeoutMs ?? 10_000
+  if (!api || !api.url?.trim()) return { ok: false, message: '没填接口地址' }
+  if (!chatCompletionsUrl(api.url)) return { ok: false, message: '接口地址要以 https:// 开头' }
+  if (!api.model?.trim()) return { ok: false, message: '没填模型名' }
+  if (!api.key?.trim()) return { ok: false, message: '没填密钥' }
+  const usable = usableApi(api)!
+  const doFetch: FetchLike = options.fetch ?? ((url, init) => fetch(url, init))
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  const t0 = now()
+  try {
+    await chat(doFetch, usable, [{ role: 'user', content: '这是连接测试，请只回复：OK' }], controller.signal)
+    const ms = now() - t0
+    return { ok: true, message: `通了，用时 ${ms} 毫秒`, ms }
+  } catch (error) {
+    const ms = now() - t0
+    if (controller.signal.aborted) return { ok: false, message: `超时：${Math.round(timeoutMs / 1000)} 秒没有回应`, ms }
+    if (error instanceof ModelHttpError) {
+      const mentionsModel = /model/i.test(error.detail) || /模型/.test(error.detail)
+      if (error.status === 401 || error.status === 403) return { ok: false, message: `密钥不对或没有权限（HTTP ${error.status}）${error.detail ? `：${error.detail}` : ''}`, ms }
+      if (error.status === 404 && !mentionsModel) return { ok: false, message: `地址不对（HTTP 404），检查是不是填到了 /v1${error.detail ? `：${error.detail}` : ''}`, ms }
+      if (mentionsModel && (error.status === 404 || error.status === 400)) return { ok: false, message: `模型名不存在或不可用（HTTP ${error.status}）：${error.detail}`, ms }
+      return { ok: false, message: `接口报错（HTTP ${error.status}）${error.detail ? `：${error.detail}` : ''}`, ms }
+    }
+    const msg = error instanceof Error ? error.message : String(error)
+    if (/OpenAI 兼容/.test(msg)) return { ok: false, message: msg, ms }
+    return { ok: false, message: `地址不通：${shortError(msg, usable.key)}`, ms }
+  } finally {
+    clearTimeout(timer)
   }
 }
 
@@ -245,7 +313,9 @@ export function createLimitedModel(model: ReplyModel, options: LimitedModelOptio
   }
 
   return {
-    configured: model.configured,
+    get configured() {
+      return model.configured
+    },
     async draft(input) {
       if (!model.configured) return null
       const t = now()
@@ -275,13 +345,15 @@ export function createLimitedModel(model: ReplyModel, options: LimitedModelOptio
           safe(options.onRecovered)
         }
         return result
-      } catch {
+      } catch (error) {
         // 被更新的请求挤掉不算失败；超时和出错算
         if (timedOut || !controller.signal.aborted) {
           failures++
           if (failures >= alertAfter && !alerted) {
             alerted = true
-            safe(() => options.onAlert?.(`回复模型连续 ${failures} 次超时或出错，这段时间不会提出模型起草的回复`))
+            // 报错原文（已截短、抹掉密钥）放进告警，方便看出是模型名还是参数的问题
+            const why = timedOut ? `超时（${Math.round(timeoutMs / 1000)} 秒）` : error instanceof Error ? error.message : String(error)
+            safe(() => options.onAlert?.(`回复模型连续 ${failures} 次没回应，这段时间不会提出模型起草的回复。最近一次：${why}`))
           }
         }
         return null

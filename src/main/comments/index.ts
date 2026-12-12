@@ -22,19 +22,20 @@ export { COMMENT_IPC, wireCommentIpc, type CommentsApi, type CommentsConfig } fr
 export * from './types'
 export {
   buildReplyMessages,
+  chatCompletionsUrl,
   createLimitedModel,
   createOpenAiCompatibleModel,
-  DEFAULT_LLM_MODEL,
-  DEFAULT_LLM_URL,
   notConfiguredModel,
   parseReplyOutput,
-  replyModelFromEnv,
   REPLY_SYSTEM_PROMPT,
+  testReplyModel,
+  usableApi,
   type LimitedModel,
   type LimitedModelOptions,
+  type ModelApi,
   type ReplyModel,
   type ReplyModelInput,
   type ReplyModelOutput
 } from './model'
 export { createModelSuggester } from './suggest'
-export { BANNED_REPLY_WORDS, validateModelReply, type ReplyContext } from './replies'
+export { BANNED_REPLY_WORDS, validateModelReply, type ReplyContext, type ReplyModelStatus } from './replies'

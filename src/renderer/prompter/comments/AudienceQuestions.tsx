@@ -42,6 +42,7 @@ export function AudienceQuestions({ state, now }: AudienceQuestionsProps) {
       ) : (
         <div className="pp-muted">暂时没有集中的问题</div>
       )}
+      {view.notice && <div className="pc-noreply">{view.notice}</div>}
       {view.flags.length > 0 && (
         <div className="pc-flags" role="note" aria-label="标红评论">
           {view.flags.map((f) => (

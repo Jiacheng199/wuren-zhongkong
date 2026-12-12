@@ -285,3 +285,54 @@ describe('提词屏的建议回复共用模型', () => {
     await expect(bad.suggest({ category: 'price', categoryLabel: '价格', questions: ['多少钱'] })).resolves.toBeNull()
   })
 })
+
+describe('运营自己填的模型接口', () => {
+  it('getModelApi：没配时状态是 notConfigured、一个请求都不发；填了就用，直播中改了下一次就用新的', async () => {
+    const fe = fakeEngine()
+    const calls: string[] = []
+    const realFetch = globalThis.fetch
+    globalThis.fetch = (async (url: string) => {
+      calls.push(url)
+      return new Response(JSON.stringify({ choices: [{ message: { content: '{"reply":true,"text":"好的"}' } }] }), { status: 200 })
+    }) as typeof fetch
+    try {
+      let api: { url: string; model: string; key: string } | undefined
+      const replier = createReplyProposer({
+        engine: fe.engine,
+        getConfig: () => ({ enabled: true, level: 'confirm', minIntervalSec: 30, maxPerSession: 60, source: 'model' }),
+        getModelApi: () => api
+      })
+      let listener: ((c: PageComment) => void) | undefined
+      const assistant = createCommentAssistant({
+        onComment: (l) => {
+          listener = l
+          return () => undefined
+        },
+        replier,
+        initialBatchMs: 0,
+        startupGraceMs: 0
+      })
+      expect(assistant.getState().replyModel).toBe('notConfigured')
+      listener?.({ id: '1', at: 0, user: '测试用户A', text: '在吗' })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(calls).toEqual([])
+      api = { url: 'https://example.test/v1/', model: 'fake-flash', key: 'test-key' }
+      assistant.refresh()
+      expect(assistant.getState().replyModel).toBe('ready')
+      listener?.({ id: '2', at: 0, user: '测试用户B', text: '在吗' })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(calls).toEqual(['https://example.test/v1/chat/completions'])
+      expect(fe.submitted[0]!.replyText).toBe('好的')
+      expect(replier.model).toBeDefined()
+      assistant.stop()
+    } finally {
+      globalThis.fetch = realFetch
+    }
+  })
+
+  it('回复没开或 source 不是 model：状态是 unused', () => {
+    const fe = fakeEngine()
+    const replier = createReplyProposer({ engine: fe.engine, getConfig: () => ({ enabled: true, level: 'confirm', minIntervalSec: 30, maxPerSession: 60 }), getModelApi: () => undefined })
+    expect(replier.modelStatus()).toBe('unused')
+  })
+})
