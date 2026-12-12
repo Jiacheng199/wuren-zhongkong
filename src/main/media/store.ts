@@ -70,13 +70,20 @@ export function createMediaStore(options: MediaStoreOptions): MediaStore {
       if (s.key === key && s.file && options.files.resolve(s.file)) continue
       delete s.file
       delete s.key
+      // 同样的文字和音色以前合成过（文件按指纹起名），直接用
+      const name = `tts-${key}.mp3`
+      if (options.files.resolve(name)) {
+        s.file = name
+        s.key = key
+        continue
+      }
       if (!tts.available) {
         extra.push({ cueId: cue.id, message: `${cue.name}：${tts.reason ?? '文字合成不可用'}` })
         continue
       }
       try {
         const audio = await options.synthesize(s.text, s.voice)
-        s.file = options.files.write(`tts-${key}.mp3`, audio)
+        s.file = options.files.write(name, audio)
         s.key = key
       } catch (e) {
         extra.push({ cueId: cue.id, message: `${cue.name}：文字没合成成功（${e instanceof Error ? e.message : String(e)}），这条暂时播不了，检查网络后再点一次保存` })
