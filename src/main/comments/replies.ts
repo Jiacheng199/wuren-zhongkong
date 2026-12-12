@@ -18,6 +18,10 @@
  * 11. 打开 @ 昵称（commentReply.mentionAuthor）时：昵称清理后（去换行、首尾空白、连续空白并成一个、去掉 @）不能为空、
  *     不超过 20 个字（不截断，免得 @ 错人），“@昵称 答案”整段不超过 100 字。否则不提。
  *
+ * 12. 只回“引擎在运行时新到的评论”：软件启动（评论助手建好）时页面上已经有的那一批、暂停期间 / 没开播时到的评论，
+ *     只记录不提，之后页面再报一遍也不补提；评论从第一次读到算起超过 reply.maxCommentAgeSec（默认 60 秒）也不再提。
+ *     这些判断按“昵称 + 内容”记第一次读到的时间（页面重新加载或换规则时会用新的 id 再报一遍旧评论）。见 assistant.ts。
+ *
  * 规则里 reply.requireQuestion 设成 false 可以去掉第 2 条（测试用，默认 true）。这时答案的关键词可以写 "*"，表示任何评论都命中：
  * "*" 优先级最低（有别的答案按关键词命中就用别的），也不算进第 7 条的冲突；requireQuestion 为 true 时 "*" 不命中任何东西。
  * 规则里 reply.ignoreNicknames 列出的昵称（店铺自己的账号）发的评论只记录，不提回复；两边都按 @ 昵称的方式清理后比对。
@@ -42,6 +46,8 @@ export interface ReplyEnginePort {
 
 export interface ReplyCandidate {
   text: string
+  /** 这条评论（昵称 + 内容）第一次读到的时间；页面重新上报的旧评论用最早那次 */
+  firstSeenAt?: number
   /** 页面读到的昵称（原样）。打开 @ 昵称时要用 */
   user?: string
   category: CommentCategory
@@ -64,6 +70,8 @@ export interface ReplyThrottle {
   requireQuestion?: boolean
   /** 这些昵称的评论不提回复 */
   ignoreNicknames?: readonly string[]
+  /** 评论从第一次读到算起，超过这么久就不再提回复。默认 60 秒 */
+  maxCommentAgeMs?: number
 }
 
 export interface ReplyStatus {
@@ -75,6 +83,8 @@ export interface ReplyStatus {
 export interface ReplyProposer {
   /** 是不是软件自己发出去的回复 */
   isOwn(text: string, answers: readonly StandardAnswer[]): boolean
+  /** 现在能不能提回复：功能打开、正在直播、引擎在运行。评论第一次读到时不能提的，以后也不补提 */
+  isActive(): boolean
   /** 考虑要不要为这条评论提建议回复；提了返回提案 */
   consider(candidate: ReplyCandidate, answers: readonly StandardAnswer[], throttle: ReplyThrottle | number): ReplyProposal | null
   statusOf(actionId: string): ReplyStatus | undefined
@@ -82,6 +92,7 @@ export interface ReplyProposer {
 }
 
 export const DEFAULT_REPLY_COOLDOWN_SEC = 120
+export const DEFAULT_MAX_COMMENT_AGE_SEC = 60
 export const MAX_MENTION_NAME_CHARS = 20
 const MAX_REPLY_CHARS = 100
 /** 关键词写 "*"：任何评论都命中（只在 requireQuestion 为 false 时认） */
@@ -217,6 +228,13 @@ export function createReplyProposer(options: {
       return bare !== '' && answers.some((a) => a.enabled !== false && normalizeText(a.answer) === bare)
     },
 
+    isActive() {
+      const config = options.getConfig()
+      if (!config?.enabled) return false
+      const state = engine.getState()
+      return state.liveStartedAt !== undefined && state.mode !== 'paused'
+    },
+
     consider(candidate, answers, throttleIn) {
       const throttle: ReplyThrottle = typeof throttleIn === 'number' ? { answerCooldownMs: throttleIn } : throttleIn
       const userCooldownMs = throttle.userCooldownMs ?? throttle.answerCooldownMs
@@ -227,6 +245,9 @@ export function createReplyProposer(options: {
       syncFrom(state)
       if (hasOpenRequest(state)) return null
       if (isIgnoredNickname(candidate.user, throttle.ignoreNicknames)) return null
+      // 时间保险：读到太久的评论不提（排着没提的也算了，不补提）
+      const maxAge = throttle.maxCommentAgeMs ?? DEFAULT_MAX_COMMENT_AGE_SEC * 1000
+      if (candidate.firstSeenAt !== undefined && now() - candidate.firstSeenAt > maxAge) return null
       const answer = matchReplyAnswer(candidate, answers, throttle.requireQuestion !== false)
       if (!answer) return null
       const mention = config.mentionAuthor === true

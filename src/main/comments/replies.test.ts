@@ -43,7 +43,13 @@ const ANSWERS: StandardAnswer[] = [
   { id: 'bag', keywords: ['福袋怎么'], answer: '点左上角福袋，关注就能参与' }
 ]
 
-function setup(config: Partial<NonNullable<SessionConfig['commentReply']>> = {}, answers: StandardAnswer[] = ANSWERS, rules?: Partial<CommentRules>) {
+function setup(
+  config: Partial<NonNullable<SessionConfig['commentReply']>> = {},
+  answers: StandardAnswer[] = ANSWERS,
+  rules?: Partial<CommentRules>,
+  // 默认关掉“首批评论”判断，方便测别的门槛；专门测首批时传 {}
+  batch: { initialBatchMs?: number; startupGraceMs?: number } = { initialBatchMs: 0, startupGraceMs: 0 }
+) {
   const fe = fakeEngine()
   let replyConfig: SessionConfig['commentReply'] = { enabled: true, level: 'confirm', minIntervalSec: 30, maxPerSession: 60, ...config }
   const replier = createReplyProposer({ engine: fe.engine, getConfig: () => replyConfig, now: () => Date.now() })
@@ -58,6 +64,7 @@ function setup(config: Partial<NonNullable<SessionConfig['commentReply']>> = {},
     getAnswers: () => answers,
     getRules: () => rules,
     replier,
+    ...batch,
     recorder: { record: (e) => void records.push(e), getInfo: () => null },
     now: () => Date.now()
   })
@@ -318,7 +325,7 @@ describe('@ 对应的观众', () => {
     say('测试用户A', '福袋怎么参与？')
     expect(submitted).toHaveLength(1)
     vi.advanceTimersByTime(121 * SEC)
-    say('测试用户A', '福袋怎么参与？')
+    say('测试用户A', '福袋怎么抢？')
     expect(submitted).toHaveLength(2)
   })
 
@@ -443,5 +450,101 @@ describe('忽略名单', () => {
     expect(isIgnoredNickname('测试店铺号', ['测试 店铺号'])).toBe(false)
     expect(isIgnoredNickname('', [''])).toBe(false)
     expect(isIgnoredNickname('测试用户A', undefined)).toBe(false)
+  })
+})
+
+describe('旧评论不提回复', () => {
+  const okAll: StandardAnswer = { id: 'ok', keywords: ['*'], answer: '好的' }
+  const loose = { reply: { requireQuestion: false } }
+
+  it('软件启动时页面上已有的那一批：只记录、照常进提词屏，不提回复', () => {
+    const { say, submitted, records, assistant } = setup({ mentionAuthor: true }, ANSWERS, undefined, {})
+    vi.advanceTimersByTime(20 * SEC)
+    // 页面加载后把列表里现有的评论一次报上来
+    for (const u of ['测试用户A', '测试用户B', '测试用户C']) say(u, '什么时候发货？')
+    vi.advanceTimersByTime(2 * SEC)
+    say('测试用户D', '几天到？')
+    expect(submitted).toEqual([])
+    expect(records).toHaveLength(4)
+    expect(assistant.getState().hot[0]).toMatchObject({ category: 'shipping', askers: 4 })
+    // 首批过后新到的才提
+    vi.advanceTimersByTime(2 * SEC)
+    say('测试用户E', '几天到？')
+    expect(submitted).toHaveLength(1)
+  })
+
+  it('评论助手刚建好的几秒里到的也算首批', () => {
+    const { say, submitted } = setup({}, ANSWERS, undefined, {})
+    vi.advanceTimersByTime(4 * SEC)
+    say('测试用户A', '什么时候发货？')
+    expect(submitted).toEqual([])
+  })
+
+  it('页面换规则 / 重新加载后用新的 id 再报一遍旧评论：恢复运行后也不提（11 分钟前那条的情况）', () => {
+    const { say, submitted, state } = setup({ mentionAuthor: true }, [okAll], loose, {})
+    state.mode = 'paused'
+    vi.advanceTimersByTime(10 * SEC)
+    say('测试用户A', '2')
+    vi.advanceTimersByTime(4 * 60 * SEC)
+    state.mode = 'running'
+    say('测试用户A', '2')
+    expect(submitted).toEqual([])
+    // 真正新到的照常提
+    say('测试用户B', '3')
+    expect(submitted[0]!.replyText).toBe('@测试用户B 好的')
+  })
+
+  it('暂停期间到的评论，恢复后页面再报一遍（哪怕还没过 60 秒）也不补提', () => {
+    const { say, submitted, state } = setup({ mentionAuthor: true }, [okAll], loose)
+    state.mode = 'paused'
+    say('测试用户A', '在吗')
+    vi.advanceTimersByTime(5 * SEC)
+    state.mode = 'running'
+    say('测试用户A', '在吗')
+    expect(submitted).toEqual([])
+  })
+
+  it('没开播时到的评论，开播后也不补提', () => {
+    const { say, submitted, state } = setup({ mentionAuthor: true }, [okAll], loose)
+    state.liveStartedAt = undefined
+    say('测试用户A', '开播了吗')
+    state.liveStartedAt = Date.now()
+    say('测试用户A', '开播了吗')
+    expect(submitted).toEqual([])
+  })
+
+  it('因为上一张卡片没处理完没提的评论：超过 60 秒再报上来不提；60 秒内可以', () => {
+    const { say, submitted, settle } = setup({ mentionAuthor: true }, [okAll], loose)
+    say('测试用户A', '一')
+    say('测试用户B', '二')
+    say('测试用户C', '三')
+    expect(submitted).toHaveLength(1)
+    vi.advanceTimersByTime(30 * SEC)
+    settle('a0', 'expired')
+    say('测试用户B', '二')
+    expect(submitted.map((r) => r.replyText)).toEqual(['@测试用户A 好的', '@测试用户B 好的'])
+    settle('a1', 'succeeded')
+    vi.advanceTimersByTime(31 * SEC)
+    say('测试用户C', '三')
+    expect(submitted).toHaveLength(2)
+  })
+
+  it('时间保险可以在规则里改', () => {
+    const { say, submitted, settle } = setup({ mentionAuthor: true }, [okAll], { reply: { requireQuestion: false, maxCommentAgeSec: 10 } })
+    say('测试用户A', '一')
+    say('测试用户B', '二')
+    settle('a0', 'succeeded')
+    vi.advanceTimersByTime(11 * SEC)
+    say('测试用户B', '二')
+    expect(submitted).toHaveLength(1)
+  })
+
+  it('不攒着补提：没有新评论时什么都不提', () => {
+    const { say, submitted, settle } = setup({ mentionAuthor: true }, [okAll], loose)
+    say('测试用户A', '一')
+    say('测试用户B', '二')
+    settle('a0', 'succeeded')
+    vi.advanceTimersByTime(10 * 60 * SEC)
+    expect(submitted).toHaveLength(1)
   })
 })
