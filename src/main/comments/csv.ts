@@ -3,11 +3,11 @@
  * 转义按 RFC 4180；以 = + - @ 制表符 回车 开头的文字单元格前面加单引号，防止 Excel 当成公式执行（OWASP 通行做法）。
  */
 
-export const CSV_BOM = '﻿'
+export const CSV_BOM = '\ufeff'
 export const CSV_EOL = '\r\n'
 
-/** 表头。以后加列只往后加，读旧文件时按表头名找列 */
-export const RECORD_COLUMNS = ['时间', '开播后第几分钟', '昵称', '内容', '类型', '归类', '是否标红', '标红原因'] as const
+/** 表头。以后加列只往后加；续写旧文件时按旧文件的表头写，旧文件没有的列不写 */
+export const RECORD_COLUMNS = ['时间', '开播后第几分钟', '昵称', '内容', '类型', '归类', '是否标红', '标红原因', '软件回复', '回复状态'] as const
 
 /** 防公式注入：文字单元格以这些字符开头时前面加单引号 */
 export function guardFormula(text: string): string {

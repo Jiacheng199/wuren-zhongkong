@@ -10,6 +10,7 @@
 import type { PageComment } from '@shared/adapter'
 import { findStandardAnswer, matchAnswerByKeyword, notConfiguredSuggester } from './answers'
 import type { RecordEntry } from './recorder'
+import { DEFAULT_REPLY_COOLDOWN_SEC, type ReplyProposer } from './replies'
 import { classifyComment, compileFlags, extractCartIndex, mergeRules, normalizeText, type FlagMatcher } from './rules'
 import {
   CATEGORY_LABELS,
@@ -56,6 +57,8 @@ export interface CommentAssistantOptions {
   suggestTimeoutMs?: number
   /** 每场评论记录（createCommentRecorder）。不给就不记录 */
   recorder?: CommentRecorderPort
+  /** 建议回复（createReplyProposer）。不给就只在提词屏显示标准答案，不向引擎提请求 */
+  replier?: ReplyProposer
   /** 出错时回调。只给错误本身，不带评论内容 */
   onError?: (error: unknown) => void
 }
@@ -67,7 +70,7 @@ export interface CommentRecorderPort {
 }
 
 /** 页面上可能读到的评论类型（问询 / 粉丝 / 求讲解）；读不到就没有 */
-type PageCommentEx = PageComment & { type?: unknown }
+type PageCommentEx = PageComment & { type?: unknown; self?: unknown }
 
 export interface CommentAssistant {
   getState(): CommentAssistantState
@@ -337,14 +340,26 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
     if (id && seenIds.has(id)) return
     currentRules()
     const user = typeof comment.user === 'string' ? comment.user.trim() : ''
-    const cartIndex = extractCartIndex(text)
-    let category = classifyComment(text, rules)
+    const all = answers()
+    // 软件自己发出去的回复（或账号自己的评论）：只记录，不归类、不进高频、不再触发回复
+    let own = comment.self === true
+    if (!own && options.replier) {
+      try {
+        own = options.replier.isOwn(text, all)
+      } catch (error) {
+        report(error)
+      }
+    }
+    const cartIndex = own ? undefined : extractCartIndex(text)
+    let category: CommentCategory = own ? 'other' : classifyComment(text, rules)
     let key: string | undefined
-    if (category !== 'other') {
+    if (own) {
+      key = undefined
+    } else if (category !== 'other') {
       key = groupKey(category, cartIndex)
     } else {
       // 归不了类，但命中了运营写的标准答案关键词：按那条答案分组
-      const hit = matchAnswerByKeyword(text, answers(), cartIndex)
+      const hit = matchAnswerByKeyword(text, all, cartIndex)
       if (hit) {
         category = hit.category ?? 'other'
         key = category === 'other' ? groupKey('other', cartIndex, hit.id) : groupKey(category, cartIndex)
@@ -360,10 +375,22 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
       category,
       ...(cartIndex !== undefined ? { cartIndex } : {}),
       ...(key ? { key } : {}),
-      reasons: flagMatcher(text)
+      reasons: own ? [] : flagMatcher(text)
     }
     comments.push(stored)
     seenIds.add(stored.id)
+
+    let reply: RecordEntry['reply']
+    if (!own && options.replier) {
+      const replier = options.replier
+      try {
+        const cooldownMs = (rules.reply?.answerCooldownSec ?? DEFAULT_REPLY_COOLDOWN_SEC) * 1000
+        const proposal = replier.consider({ text, category, ...(cartIndex !== undefined ? { cartIndex } : {}), flagged: stored.reasons.length > 0 }, all, cooldownMs)
+        if (proposal) reply = { text: proposal.replyText, getStatus: () => replier.statusOf(proposal.actionId) }
+      } catch (error) {
+        report(error)
+      }
+    }
     if (options.recorder) {
       try {
         options.recorder.record({
@@ -372,7 +399,9 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
           text,
           ...(typeof comment.type === 'string' && comment.type.trim() !== '' ? { type: comment.type.trim() } : {}),
           category,
-          reasons: stored.reasons
+          reasons: stored.reasons,
+          ...(own ? { own: true } : {}),
+          ...(reply ? { reply } : {})
         })
       } catch (error) {
         report(error)
@@ -418,6 +447,7 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
       if (stopped) return
       try {
         unsubscribe()
+        options.replier?.stop()
       } catch (error) {
         report(error)
       }

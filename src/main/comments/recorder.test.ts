@@ -80,12 +80,12 @@ describe('分场', () => {
     await r.flush()
     expect(await csvFiles()).toEqual(['评论-2026-12-12-1326.csv'])
     const raw = await readFile(join(dir, '评论-2026-12-12-1326.csv'), 'utf8')
-    expect(raw.startsWith(CSV_BOM + '时间,开播后第几分钟,昵称,内容,类型,归类,是否标红,标红原因\r\n')).toBe(true)
+    expect(raw.startsWith(CSV_BOM + '时间,开播后第几分钟,昵称,内容,类型,归类,是否标红,标红原因,软件回复,回复状态\r\n')).toBe(true)
     expect(raw.endsWith('\r\n')).toBe(true)
     expect(raw.replace(/\r\n/g, '')).not.toContain('\n')
     expect((await rows('评论-2026-12-12-1326.csv')).slice(1)).toEqual([
-      ['2026-12-12 13:27:30', '2', '测试用户A', '偏码吗', '', '尺码', '', ''],
-      ['2026-12-12 13:27:30', '2', '测试用户B', '骗子', '问询', '其他', '是', '敏感词：骗子']
+      ['2026-12-12 13:27:30', '2', '测试用户A', '偏码吗', '', '尺码', '', '', '', ''],
+      ['2026-12-12 13:27:30', '2', '测试用户B', '骗子', '问询', '其他', '是', '敏感词：骗子', '', '']
     ])
     expect(r.getInfo()).toEqual({ path: join(dir, '评论-2026-12-12-1326.csv'), count: 2, failing: false })
   })
@@ -362,5 +362,66 @@ describe('假时钟下的心跳', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('软件回复列', () => {
+  it('提了建议回复的评论：等有了结果再写，后面的行跟着等；记下回复原文和结果', async () => {
+    const r = make()
+    r.setLive(START, 'seen')
+    let status = { label: '等运营确认', final: false }
+    r.record(entry('测试用户A', '什么时候发货？', { category: 'shipping', reply: { text: '48 小时内发', getStatus: () => status } }))
+    r.record(entry('测试用户B', '好看'))
+    await r.flush()
+    expect(r.getInfo()?.count).toBe(0)
+    status = { label: '已发送', final: true }
+    await r.flush()
+    expect((await rows('评论-2026-12-12-1326.csv')).slice(1).map((x) => [x[3], x[8], x[9]])).toEqual([
+      ['什么时候发货？', '48 小时内发', '已发送'],
+      ['好看', '', '']
+    ])
+  })
+
+  it('最多等 30 秒，到时间按当时的进展写', async () => {
+    const r = make()
+    r.setLive(START, 'seen')
+    r.record(entry('测试用户A', '几天到？', { reply: { text: '两天到', getStatus: () => ({ label: '等运营确认', final: false }) } }))
+    await r.flush()
+    expect(r.getInfo()?.count).toBe(0)
+    t += 31_000
+    await r.flush()
+    expect((await rows('评论-2026-12-12-1326.csv')).slice(1)[0]!.slice(8)).toEqual(['两天到', '等运营确认'])
+  })
+
+  it('下播时不再等', async () => {
+    const r = make()
+    r.setLive(START, 'seen')
+    r.record(entry('测试用户A', '几天到？', { reply: { text: '两天到', getStatus: () => undefined } }))
+    r.setLive(undefined)
+    await r.flush()
+    expect((await rows('评论-2026-12-12-1326.csv')).slice(1)[0]!.slice(8)).toEqual(['两天到', '已提出'])
+  })
+
+  it('软件自己发出去的回复读回来时标出来', async () => {
+    const r = make()
+    r.setLive(START, 'seen')
+    r.record(entry('测试主播号', '两天到', { own: true }))
+    await r.flush()
+    expect((await rows('评论-2026-12-12-1326.csv')).slice(1)[0]!.slice(8)).toEqual(['', '这条是软件发出的回复'])
+  })
+
+  it('续写旧版本的文件（没有新加的列）：按旧表头写，不破坏格式', async () => {
+    const file = '评论-2026-12-12-1326.csv'
+    const oldHeader = ['时间', '开播后第几分钟', '昵称', '内容', '类型', '归类', '是否标红', '标红原因']
+    await writeFile(join(dir, file), CSV_BOM + csvLine(oldHeader) + csvLine(['2026-12-12 13:26:30', '1', '测试用户A', '旧的', '', '其他', '', '']))
+    await writeFile(join(dir, 'current-session.json'), JSON.stringify({ file, liveStartedAt: START, lastActiveAt: t, ended: false }))
+    t += MIN
+    const r = make()
+    r.setLive(t, 'seen')
+    r.record(entry('测试用户B', '新的', { own: true }))
+    await r.flush()
+    const all = await rows(file)
+    expect(all.map((x) => x.length)).toEqual([8, 8, 8])
+    expect(all[2]!.slice(2, 4)).toEqual(['测试用户B', '新的'])
   })
 })

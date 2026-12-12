@@ -26,6 +26,8 @@ export interface CommentRules {
   categories: { category: Exclude<CommentCategory, 'other'>; keywords: string[] }[]
   /** 标红规则：命中任一个词或正则就标红，label 是给人看的原因 */
   flags: { label: string; words?: string[]; patterns?: string[] }[]
+  /** 建议回复的节流：同一条标准答案多少秒内只提一次。默认 120 */
+  reply?: { answerCooldownSec: number }
 }
 
 /**

@@ -39,6 +39,10 @@ export interface RecordEntry {
   category: CommentCategory
   /** 标红原因；空数组表示没标红 */
   reasons: string[]
+  /** 这是软件自己发出去的回复（读回来的） */
+  own?: boolean
+  /** 软件为这条评论提了建议回复：回复原文和当前进展 */
+  reply?: { text: string; getStatus: () => { label: string; final: boolean } | undefined }
 }
 
 /** 用到的文件操作，测试时可以换成会出错的版本 */
@@ -81,6 +85,8 @@ export interface CommentRecorderOptions {
   resumeWindowMs?: number
   /** 直播中多久记一次活动。默认 1 分钟 */
   heartbeatMs?: number
+  /** 有建议回复的评论，最多等多久结果（发了 / 作废）再写这一行；后面的行跟着等，保持顺序。默认 30 秒 */
+  replyHoldMs?: number
   /** 保留天数。默认 90 */
   retentionDays?: number
   /** 写失败告警（一次失败期只调一次） */
@@ -126,6 +132,8 @@ interface Session {
   seen: Map<string, number>
   /** 文件里已经有表头 */
   ready: boolean
+  /** 这个文件的表头（续写旧版本的文件时按它写） */
+  columns: readonly string[]
 }
 
 interface PendingRow {
@@ -152,6 +160,7 @@ export function createCommentRecorder(options: CommentRecorderOptions): CommentR
   const resumeWindowMs = options.resumeWindowMs ?? 30 * 60 * 1000
   const heartbeatMs = options.heartbeatMs ?? 60 * 1000
   const retentionMs = (options.retentionDays ?? 90) * DAY
+  const replyHoldMs = options.replyHoldMs ?? 30_000
   const markerPath = join(dir, MARKER_FILE)
 
   const safe = (fn: (() => void) | undefined): void => {
@@ -220,6 +229,7 @@ export function createCommentRecorder(options: CommentRecorderOptions): CommentR
     const header = rows[0] ?? []
     if (header[0] !== RECORD_COLUMNS[0]) return
     s.ready = true
+    s.columns = header
     const iTime = header.indexOf('时间')
     const iUser = header.indexOf('昵称')
     const iText = header.indexOf('内容')
@@ -291,16 +301,43 @@ export function createCommentRecorder(options: CommentRecorderOptions): CommentR
 
   const toLine = (s: Session, e: RecordEntry): string => {
     const minute = Math.max(1, Math.floor((e.at - s.baseline) / 60_000) + 1)
-    return csvLine([
-      formatLocalTime(e.at),
-      String(minute),
-      guardFormula(e.user),
-      guardFormula(e.text),
-      guardFormula(e.type ?? ''),
-      CATEGORY_LABELS[e.category] ?? '',
-      e.reasons.length > 0 ? '是' : '',
-      guardFormula(e.reasons.join('、'))
-    ])
+    let replyText = ''
+    let replyState = ''
+    if (e.own) replyState = '这条是软件发出的回复'
+    else if (e.reply) {
+      replyText = e.reply.text
+      let status: { label: string } | undefined
+      try {
+        status = e.reply.getStatus()
+      } catch {
+        status = undefined
+      }
+      replyState = status?.label ?? '已提出'
+    }
+    const cells: Record<string, string> = {
+      时间: formatLocalTime(e.at),
+      开播后第几分钟: String(minute),
+      昵称: guardFormula(e.user),
+      内容: guardFormula(e.text),
+      类型: guardFormula(e.type ?? ''),
+      归类: CATEGORY_LABELS[e.category] ?? '',
+      是否标红: e.reasons.length > 0 ? '是' : '',
+      标红原因: guardFormula(e.reasons.join('、')),
+      软件回复: guardFormula(replyText),
+      回复状态: replyState
+    }
+    return csvLine(s.columns.map((c) => cells[c] ?? ''))
+  }
+
+  /** 这一行还要不要等建议回复的结果 */
+  const holding = (r: PendingRow, t: number): boolean => {
+    const reply = r.e.reply
+    if (!reply || t - r.e.at >= replyHoldMs) return false
+    try {
+      return reply.getStatus()?.final !== true
+    } catch {
+      return false
+    }
   }
 
   /** 写一场攒着的行。成功返回 true；失败时把行放回去 */
@@ -324,7 +361,7 @@ export function createCommentRecorder(options: CommentRecorderOptions): CommentR
           (st) => st.size,
           () => 0
         )
-        if (size === 0) data = CSV_BOM + csvLine(RECORD_COLUMNS) + data
+        if (size === 0) data = CSV_BOM + csvLine(s.columns) + data
       }
       await fs.appendFile(s.path, data)
     } catch (error) {
@@ -353,10 +390,21 @@ export function createCommentRecorder(options: CommentRecorderOptions): CommentR
     return true
   }
 
-  const writePending = async (): Promise<void> => {
-    const ready = pending.filter((r) => r.s.opened)
+  /** force：下播、退出时不再等建议回复的结果 */
+  const writePending = async (force = false): Promise<void> => {
+    // 只写打开了的场次；遇到还在等回复结果的行就停，后面的行跟着等（保持时间顺序）
+    const t = now()
+    const ready: PendingRow[] = []
+    const rest: PendingRow[] = []
+    let held = false
+    for (const r of pending) {
+      if (!held && !force && holding(r, t)) held = true
+      if (!held && r.s.opened) ready.push(r)
+      else rest.push(r)
+    }
+    if (held) scheduleFlush(flushMs)
     if (ready.length === 0) return
-    pending = pending.filter((r) => !r.s.opened)
+    pending = rest
     // 按场次分组，各写各的文件
     const groups = new Map<Session, RecordEntry[]>()
     for (const r of ready) {
@@ -374,7 +422,7 @@ export function createCommentRecorder(options: CommentRecorderOptions): CommentR
     }
     safe(options.onChange)
     if (!ok) scheduleFlush(retryMs)
-    else if (pending.some((r) => r.s.opened)) scheduleFlush(flushMs)
+    else if (!held && pending.some((r) => r.s.opened)) scheduleFlush(flushMs)
   }
 
   void Promise.resolve().then(() => recorder.prune())
@@ -394,14 +442,14 @@ export function createCommentRecorder(options: CommentRecorderOptions): CommentR
         if (flushTimer) clearTimeout(flushTimer)
         flushTimer = undefined
         void enqueue(async () => {
-          await writePending()
+          await writePending(true)
           if (s) await writeMarker(s, true)
         })
         safe(options.onChange)
         return
       }
       if (prev === undefined || !session) {
-        const s: Session = { file: '', path: '', baseline: value, corrected: false, opened: false, count: 0, seen: new Map(), ready: false }
+        const s: Session = { file: '', path: '', baseline: value, corrected: false, opened: false, count: 0, seen: new Map(), ready: false, columns: RECORD_COLUMNS }
         session = s
         void enqueue(() => openSession(s, source)).then(() => {
           if (pending.length > 0) scheduleFlush(0)
@@ -467,7 +515,7 @@ export function createCommentRecorder(options: CommentRecorderOptions): CommentR
       stopHeartbeat()
       const s = session
       await enqueue(async () => {
-        await writePending()
+        await writePending(true)
         // 不标“已下播”：下次启动还在播就接着写
         if (s) await writeMarker(s, false)
       })

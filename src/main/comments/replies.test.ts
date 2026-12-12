@@ -1,0 +1,256 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { PageComment } from '@shared/adapter'
+import type { ActionRecord, ActionRequest, ActionStatus, EngineState, SessionConfig } from '@shared/types'
+import { createCommentAssistant } from './assistant'
+import { createReplyProposer, isSendableAnswer, looksLikeQuestion, matchReplyAnswer, type ReplyEnginePort } from './replies'
+import type { RecordEntry } from './recorder'
+import type { StandardAnswer } from './types'
+
+const SEC = 1000
+
+function fakeEngine() {
+  const state: Pick<EngineState, 'mode' | 'liveStartedAt' | 'pending' | 'recent'> = { mode: 'running', liveStartedAt: Date.now(), pending: [], recent: [] }
+  const submitted: ActionRequest[] = []
+  const listeners = new Set<(s: EngineState) => void>()
+  let seq = 0
+  const engine: ReplyEnginePort = {
+    getState: () => state,
+    submit(request) {
+      submitted.push(request)
+      const record: ActionRecord = { ...request, id: `a${seq++}`, createdAt: Date.now(), status: 'pendingConfirm', statusAt: Date.now() }
+      state.pending = [...state.pending, record]
+      return record
+    },
+    subscribe(l) {
+      listeners.add(l)
+      return () => listeners.delete(l)
+    }
+  }
+  /** 引擎把某个请求处理完（发了 / 作废） */
+  const settle = (id: string, status: ActionStatus): void => {
+    const r = state.pending.find((x) => x.id === id)!
+    state.pending = state.pending.filter((x) => x.id !== id)
+    state.recent = [{ ...r, status }, ...state.recent]
+    for (const l of listeners) l(state as EngineState)
+  }
+  return { engine, state, submitted, settle, listeners }
+}
+
+const ANSWERS: StandardAnswer[] = [
+  { id: 'ship', category: 'shipping', keywords: ['发货', '几天到'], answer: '今天拍，48 小时内发货' },
+  { id: 'size', category: 'size', answer: '按平时的码数拍' },
+  { id: 'p3', category: 'price', cartIndex: 3, keywords: ['多少钱', '什么价'], answer: '3 号今天直播间价 99 元' },
+  { id: 'bag', keywords: ['福袋怎么'], answer: '点左上角福袋，关注就能参与' }
+]
+
+function setup(config: Partial<NonNullable<SessionConfig['commentReply']>> = {}, answers: StandardAnswer[] = ANSWERS) {
+  const fe = fakeEngine()
+  let replyConfig: SessionConfig['commentReply'] = { enabled: true, level: 'confirm', minIntervalSec: 30, maxPerSession: 60, ...config }
+  const replier = createReplyProposer({ engine: fe.engine, getConfig: () => replyConfig, now: () => Date.now() })
+  let listener: ((c: PageComment) => void) | undefined
+  const records: RecordEntry[] = []
+  let seq = 0
+  const assistant = createCommentAssistant({
+    onComment: (l) => {
+      listener = l
+      return () => undefined
+    },
+    getAnswers: () => answers,
+    replier,
+    recorder: { record: (e) => void records.push(e), getInfo: () => null },
+    now: () => Date.now()
+  })
+  const say = (user: string, text: string, extra: Record<string, unknown> = {}): void =>
+    listener?.({ id: `c${seq++}`, at: Date.now(), user, text, ...extra } as PageComment)
+  return {
+    ...fe,
+    assistant,
+    say,
+    records,
+    setConfig: (c: SessionConfig['commentReply']) => {
+      replyConfig = c
+    }
+  }
+}
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date('2026-12-13T20:00:00+08:00'))
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+describe('匹配门槛', () => {
+  const c = (text: string, extra: Partial<Parameters<typeof matchReplyAnswer>[0]> = {}) => ({ text, category: 'other' as const, flagged: false, ...extra })
+
+  it('像问题、关键词命中、只有一条答案命中才算', () => {
+    expect(matchReplyAnswer(c('什么时候发货？', { category: 'shipping' }), ANSWERS)?.id).toBe('ship')
+    expect(matchReplyAnswer(c('福袋怎么参与'), ANSWERS)?.id).toBe('bag')
+  })
+
+  it('不像问题的不提', () => {
+    expect(looksLikeQuestion('已经发货了，好评')).toBe(false)
+    expect(matchReplyAnswer(c('已经发货了，好评', { category: 'shipping' }), ANSWERS)).toBeUndefined()
+  })
+
+  it('只按类别的答案不提', () => {
+    expect(matchReplyAnswer(c('偏码吗', { category: 'size' }), ANSWERS)).toBeUndefined()
+  })
+
+  it('类别对不上不提', () => {
+    expect(matchReplyAnswer(c('发货的快递能退吗', { category: 'afterSale' }), ANSWERS)).toBeUndefined()
+  })
+
+  it('链接号：答案的号要对上；评论问了具体的号、答案没写号的不提', () => {
+    expect(matchReplyAnswer(c('3号多少钱', { category: 'price', cartIndex: 3 }), ANSWERS)?.id).toBe('p3')
+    expect(matchReplyAnswer(c('5号多少钱', { category: 'price', cartIndex: 5 }), ANSWERS)).toBeUndefined()
+    expect(matchReplyAnswer(c('2号几天到发货', { category: 'shipping', cartIndex: 2 }), ANSWERS)).toBeUndefined()
+  })
+
+  it('两条不同的答案同样命中：拿不准，不提', () => {
+    const answers: StandardAnswer[] = [
+      { id: 'a', keywords: ['发货'], answer: '48 小时内发' },
+      { id: 'b', keywords: ['几天到'], answer: '江浙沪两天到' }
+    ]
+    expect(matchReplyAnswer(c('发货几天到？'), answers)).toBeUndefined()
+  })
+
+  it('太长的、标红的不提；停用的、带联系方式的答案不提', () => {
+    expect(matchReplyAnswer(c('发货吗'.padEnd(41, '啊')), ANSWERS)).toBeUndefined()
+    expect(matchReplyAnswer(c('骗子什么时候发货', { flagged: true }), ANSWERS)).toBeUndefined()
+    expect(matchReplyAnswer(c('什么时候发货'), [{ id: 'x', keywords: ['发货'], answer: '看主页', enabled: false }])).toBeUndefined()
+    expect(isSendableAnswer('加微信问客服')).toBe(false)
+    expect(isSendableAnswer('x'.repeat(101))).toBe(false)
+  })
+})
+
+describe('提出建议回复', () => {
+  it('匹配到标准答案：向引擎提 replyComment，原文、不带昵称', () => {
+    const { say, submitted } = setup()
+    say('测试用户A', '什么时候发货呀？')
+    expect(submitted).toEqual([
+      {
+        kind: 'replyComment',
+        feature: 'F4',
+        level: 'confirm',
+        reason: { type: 'comment', text: '什么时候发货呀？', answerId: 'ship' },
+        replyText: '今天拍，48 小时内发货',
+        summary: '回复“什么时候发货呀？”：今天拍，48 小时内发货'
+      }
+    ])
+  })
+
+  it('summary 里问题和答案各取前 20 个字', () => {
+    const { say, submitted } = setup({}, [{ id: 'long', keywords: ['发货'], answer: '一二三四五六七八九十一二三四五六七八九十多出来的' }])
+    say('测试用户A', '请问一下这个什么时候能够发货呀我等着穿啊？')
+    expect(submitted[0]!.summary).toBe('回复“请问一下这个什么时候能够发货呀我等着穿啊…”：一二三四五六七八九十一二三四五六七八九十…')
+  })
+
+  it('配置里打开了自动档就按自动档提（引擎会不会认由引擎定）', () => {
+    const { say, submitted } = setup({ level: 'auto' })
+    say('测试用户A', '几天到？')
+    expect(submitted[0]!.level).toBe('auto')
+  })
+
+  it('没打开时不提，只在提词屏显示标准答案', () => {
+    const { say, submitted, assistant } = setup({ enabled: false })
+    for (const u of ['测试用户A', '测试用户B', '测试用户C']) say(u, '什么时候发货？')
+    expect(submitted).toEqual([])
+    expect(assistant.getState().hot[0]!.reply).toMatchObject({ source: 'standard', answerId: 'ship' })
+  })
+
+  it('没有配置 commentReply 时等于关闭', () => {
+    const { say, submitted, setConfig } = setup()
+    setConfig(undefined)
+    say('测试用户A', '什么时候发货？')
+    expect(submitted).toEqual([])
+  })
+
+  it('开播前、已暂停时不提', () => {
+    const { say, submitted, state } = setup()
+    state.liveStartedAt = undefined
+    say('测试用户A', '什么时候发货？')
+    state.liveStartedAt = Date.now()
+    state.mode = 'paused'
+    say('测试用户B', '几天到？')
+    expect(submitted).toEqual([])
+    state.mode = 'running'
+    say('测试用户C', '几天到？')
+    expect(submitted).toHaveLength(1)
+  })
+})
+
+describe('节流', () => {
+  it('前一条没处理完不提新的；处理完了再提别的', () => {
+    const { say, submitted, settle } = setup()
+    say('测试用户A', '什么时候发货？')
+    say('测试用户B', '福袋怎么抢？')
+    expect(submitted).toHaveLength(1)
+    settle('a0', 'succeeded')
+    say('测试用户B', '福袋怎么抢？')
+    expect(submitted.map((r) => r.reason)).toEqual([expect.objectContaining({ answerId: 'ship' }), expect.objectContaining({ answerId: 'bag' })])
+  })
+
+  it('引擎里有别的回复请求在等确认，也不提', () => {
+    const { say, submitted, state } = setup()
+    state.pending = [{ kind: 'replyComment', id: 'x', status: 'pendingConfirm' } as ActionRecord]
+    say('测试用户A', '什么时候发货？')
+    expect(submitted).toEqual([])
+  })
+
+  it('同一条标准答案 120 秒内只提一次（作废了也算）', () => {
+    const { say, submitted, settle } = setup()
+    say('测试用户A', '什么时候发货？')
+    settle('a0', 'expired')
+    vi.advanceTimersByTime(119 * SEC)
+    say('测试用户B', '几天到？')
+    expect(submitted).toHaveLength(1)
+    vi.advanceTimersByTime(2 * SEC)
+    say('测试用户C', '几天到？')
+    expect(submitted).toHaveLength(2)
+  })
+
+  it('间隔可以在规则里改', () => {
+    const fe = fakeEngine()
+    const replier = createReplyProposer({ engine: fe.engine, getConfig: () => ({ enabled: true, level: 'confirm', minIntervalSec: 30, maxPerSession: 60 }) })
+    const cand = { text: '什么时候发货？', category: 'shipping' as const, flagged: false }
+    replier.consider(cand, ANSWERS, 10 * SEC)
+    fe.settle('a0', 'succeeded')
+    vi.advanceTimersByTime(11 * SEC)
+    expect(replier.consider(cand, ANSWERS, 10 * SEC)).not.toBeNull()
+  })
+})
+
+describe('自己的评论不触发', () => {
+  it('软件发出去的回复读回来：不再触发，也不进高频，记录里标出来', () => {
+    const { say, submitted, settle, assistant, records } = setup()
+    say('测试用户A', '什么时候发货？')
+    settle('a0', 'succeeded')
+    vi.advanceTimersByTime(200 * SEC)
+    // 回复里正好也有“发货”这个关键词
+    say('测试主播号', '今天拍，48 小时内发货')
+    say('测试主播号', '今天拍，48 小时内发货')
+    say('测试主播号', '今天拍，48 小时内发货')
+    expect(submitted).toHaveLength(1)
+    expect(assistant.getState().hot).toEqual([])
+    expect(records[1]).toMatchObject({ own: true, reasons: [] })
+  })
+
+  it('页面认出是账号自己的评论（self），也不触发', () => {
+    const { say, submitted } = setup()
+    say('测试主播号', '什么时候发货？', { self: true })
+    expect(submitted).toEqual([])
+  })
+
+  it('提出的回复带着进展交给评论记录', () => {
+    const { say, records, settle } = setup()
+    say('测试用户A', '什么时候发货？')
+    const reply = records[0]!.reply!
+    expect(reply.text).toBe('今天拍，48 小时内发货')
+    expect(reply.getStatus()).toEqual({ label: '等运营确认', final: false })
+    settle('a0', 'succeeded')
+    expect(reply.getStatus()).toEqual({ label: '已发送', final: true })
+  })
+})

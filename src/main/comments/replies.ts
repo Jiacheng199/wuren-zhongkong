@@ -1,0 +1,201 @@
+/**
+ * 建议回复（CLAUDE.md 第 9 条）：评论匹配到标准答案时，向引擎提一个 replyComment 请求。
+ * 运营在控制台确认后，才由执行器（D 路）把文字发到评论区；确认、限频、单场上限、日志都在引擎（A 路）。
+ * 这里只负责“提不提”，并且宁可不提，不要答非所问。
+ *
+ * 只有同时满足下面全部条件才提（匹配门槛）：
+ * 1. 配置里 commentReply.enabled 为真；正在直播（liveStartedAt 有值）；引擎没有暂停。
+ * 2. 评论像个问题：有问号，或有“吗、嘛、什么、怎么、多少、几、哪、有没有、能不能、可不可以、是不是、啥、咋、呢”之类的问法。
+ * 3. 评论不长（不超过 40 个字）、没有被标红。
+ * 4. 某条启用的标准答案写了关键词，并且关键词出现在评论里。只按类别（没写关键词）的答案永远不提，只在提词屏显示。
+ * 5. 答案写了类别的，评论归到的类别必须相同（评论归不了类时，以关键词为准）。
+ * 6. 链接号：答案写了号的，评论里必须是同一个号；评论里提了号、答案没写号的，不提（问的是具体商品，通用答案可能答非所问）。
+ * 7. 只有一条答案命中；两条不同的答案同样命中，说明拿不准，不提。
+ * 8. 答案原文 1–100 字，不含链接、联系方式。
+ * 9. 节流：同一条标准答案 answerCooldownSec 秒内只提一次（默认 120 秒）；同时最多 1 条在等确认 / 倒数 / 发送中的回复请求。
+ *
+ * 软件自己发出去的回复，读回来时不能再触发：评论文字和标准答案原文（或最近 10 分钟提过的回复原文）一样，
+ * 或者页面认出是账号自己的评论（PageComment 上的 self），就当作自己的回复，不匹配、不进高频统计。
+ */
+import type { ActionRecord, ActionRequest, ActionStatus, EngineState, SessionConfig } from '@shared/types'
+import { normalizeText } from './rules'
+import type { CommentCategory, StandardAnswer } from './types'
+
+export type CommentReplyConfig = NonNullable<SessionConfig['commentReply']>
+
+/** 评论助手用到的引擎接口 */
+export interface ReplyEnginePort {
+  getState(): Pick<EngineState, 'mode' | 'liveStartedAt' | 'pending' | 'recent'>
+  submit(request: ActionRequest): ActionRecord
+  subscribe?(listener: (state: EngineState) => void): () => void
+}
+
+export interface ReplyCandidate {
+  text: string
+  category: CommentCategory
+  cartIndex?: number
+  flagged: boolean
+}
+
+export interface ReplyProposal {
+  actionId: string
+  answerId: string
+  replyText: string
+}
+
+export interface ReplyStatus {
+  label: string
+  /** 已经有结果（发了、作废了、被拦了），评论记录可以写这一行了 */
+  final: boolean
+}
+
+export interface ReplyProposer {
+  /** 是不是软件自己发出去的回复 */
+  isOwn(text: string, answers: readonly StandardAnswer[]): boolean
+  /** 考虑要不要为这条评论提建议回复；提了返回提案 */
+  consider(candidate: ReplyCandidate, answers: readonly StandardAnswer[], cooldownMs: number): ReplyProposal | null
+  statusOf(actionId: string): ReplyStatus | undefined
+  stop(): void
+}
+
+export const DEFAULT_REPLY_COOLDOWN_SEC = 120
+const MAX_QUESTION_CHARS = 40
+const OWN_TEXT_MEMORY_MS = 10 * 60 * 1000
+
+const QUESTION_PATTERN = /[?？]|吗|嘛|什么|怎么|多少|几|哪|有没有|能不能|可不可以|是不是|啥|咋|呢/
+const CONTACT_PATTERN = /https?:|www\.|\.com|微信|vx|wx|qq|1[3-9]\d{9}/i
+
+const STATUS_LABELS: Record<ActionStatus, string> = {
+  hinted: '已提示',
+  pendingConfirm: '等运营确认',
+  countdown: '倒数中',
+  executing: '发送中',
+  succeeded: '已发送',
+  failed: '发送失败',
+  cancelled: '已取消',
+  expired: '没人确认，已作废',
+  blocked: '被拦下'
+}
+const OPEN_STATUSES = new Set<ActionStatus>(['pendingConfirm', 'countdown', 'executing'])
+
+export function looksLikeQuestion(text: string): boolean {
+  return QUESTION_PATTERN.test(text)
+}
+
+/** 答案原文能不能直接发出去 */
+export function isSendableAnswer(answer: string): boolean {
+  const t = answer.trim()
+  return t.length >= 1 && t.length <= 100 && !CONTACT_PATTERN.test(t)
+}
+
+/** 按匹配门槛找唯一的一条答案；拿不准返回 undefined */
+export function matchReplyAnswer(candidate: ReplyCandidate, answers: readonly StandardAnswer[]): StandardAnswer | undefined {
+  const text = candidate.text.trim()
+  if (candidate.flagged || text.length > MAX_QUESTION_CHARS || !looksLikeQuestion(text)) return undefined
+  const norm = normalizeText(text)
+  const hits = answers.filter((a) => {
+    if (a.enabled === false || !isSendableAnswer(a.answer)) return false
+    const keywords = (a.keywords ?? []).map(normalizeText).filter(Boolean)
+    if (keywords.length === 0 || !keywords.some((k) => norm.includes(k))) return false
+    if (a.category !== undefined && candidate.category !== 'other' && a.category !== candidate.category) return false
+    if (a.cartIndex !== undefined ? a.cartIndex !== candidate.cartIndex : candidate.cartIndex !== undefined) return false
+    return true
+  })
+  // 同一段答案写了两条也不算冲突
+  const distinct = new Set(hits.map((a) => normalizeText(a.answer)))
+  return distinct.size === 1 ? hits[0] : undefined
+}
+
+function clip(text: string, max: number): string {
+  const t = text.trim().replace(/\s+/g, ' ')
+  return t.length > max ? `${t.slice(0, max)}…` : t
+}
+
+export function createReplyProposer(options: {
+  engine: ReplyEnginePort
+  getConfig: () => SessionConfig['commentReply'] | undefined
+  now?: () => number
+}): ReplyProposer {
+  const { engine } = options
+  const now = options.now ?? Date.now
+  const lastByAnswer = new Map<string, number>()
+  const statuses = new Map<string, ActionStatus>()
+  const sentTexts = new Map<string, number>()
+  let openId: string | undefined
+
+  const track = (records: readonly ActionRecord[]): void => {
+    for (const r of records) if (statuses.has(r.id)) statuses.set(r.id, r.status)
+  }
+  const syncFrom = (state: Pick<EngineState, 'pending' | 'recent'>): void => {
+    track(state.pending)
+    track(state.recent)
+  }
+  const unsubscribe = engine.subscribe?.((state) => syncFrom(state))
+
+  const hasOpenRequest = (state: Pick<EngineState, 'pending'>): boolean => {
+    if (state.pending.some((r) => r.kind === 'replyComment')) return true
+    if (openId === undefined) return false
+    const s = statuses.get(openId)
+    if (s !== undefined && OPEN_STATUSES.has(s)) return true
+    openId = undefined
+    return false
+  }
+
+  return {
+    isOwn(text, answers) {
+      const norm = normalizeText(text)
+      if (norm === '') return false
+      const t = now()
+      for (const [sent, at] of sentTexts) {
+        if (t - at > OWN_TEXT_MEMORY_MS) sentTexts.delete(sent)
+        else if (sent === norm) return true
+      }
+      return answers.some((a) => a.enabled !== false && normalizeText(a.answer) === norm)
+    },
+
+    consider(candidate, answers, cooldownMs) {
+      const config = options.getConfig()
+      if (!config?.enabled) return null
+      const state = engine.getState()
+      if (state.liveStartedAt === undefined || state.mode === 'paused') return null
+      syncFrom(state)
+      if (hasOpenRequest(state)) return null
+      const answer = matchReplyAnswer(candidate, answers)
+      if (!answer) return null
+      const t = now()
+      const last = lastByAnswer.get(answer.id)
+      if (last !== undefined && t - last < cooldownMs) return null
+
+      const replyText = answer.answer.trim()
+      const request: ActionRequest = {
+        kind: 'replyComment',
+        feature: 'F4',
+        level: config.level === 'auto' ? 'auto' : 'confirm',
+        // 不带昵称：reason 会进操作日志
+        reason: { type: 'comment', text: candidate.text.trim(), answerId: answer.id },
+        replyText,
+        summary: `回复“${clip(candidate.text, 20)}”：${clip(replyText, 20)}`
+      }
+      lastByAnswer.set(answer.id, t)
+      sentTexts.set(normalizeText(replyText), t)
+      const record = engine.submit(request)
+      statuses.set(record.id, record.status)
+      if (OPEN_STATUSES.has(record.status)) openId = record.id
+      return { actionId: record.id, answerId: answer.id, replyText }
+    },
+
+    statusOf(actionId) {
+      const s = statuses.get(actionId)
+      if (s === undefined) return undefined
+      return { label: STATUS_LABELS[s], final: !OPEN_STATUSES.has(s) }
+    },
+
+    stop() {
+      try {
+        unsubscribe?.()
+      } catch {
+        // 引擎已经没了
+      }
+    }
+  }
+}
