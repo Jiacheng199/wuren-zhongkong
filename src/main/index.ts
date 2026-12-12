@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { app, globalShortcut, ipcMain, safeStorage } from 'electron'
 import { IPC, type WindowName } from '@shared/ipc'
 import type { EngineState, SessionConfig } from '@shared/types'
-import { createCommentAssistant, createCommentRecorder, createReplyProposer, wireCommentIpc, type CommentAssistant, type CommentRecorder } from './comments'
+import { createCommentAssistant, createCommentRecorder, createReplyProposer, testReplyModel, wireCommentIpc, type CommentAssistant, type CommentRecorder } from './comments'
 import { createConfigStore } from './config'
 import { createModelApiStore, registerModelApiIpc } from './config/modelApi'
 import { createEngine } from './engine'
@@ -88,6 +88,8 @@ function start(): void {
   let bridge: PageBridgeEx | undefined
   let comments: CommentAssistant | undefined
   let recorder: CommentRecorder | undefined
+  /** 回复模型现在生效的接口设置（地址、模型名、密钥）；只在主进程里用，不传给界面、不进日志 */
+  let getModelApi: (() => { url: string; model: string; key: string } | undefined) | undefined
 
   const broadcast = (channel: string, payload: unknown): void => {
     if (!main) return
@@ -125,9 +127,13 @@ function start(): void {
     registerModelApiIpc({
       ipcMain,
       store: modelApi,
-      // 真正发请求的模型客户端在评论助手那一路，合并后换成它的测试函数
-      test: async () => ({ ok: false, message: '这一版还没接上回复模型，暂时不能测试连接' })
+      test: async () => {
+        const api = modelApi.getEffective()
+        if (!api) return { ok: false, message: '还没填好接口地址、模型名和密钥，先保存再测试' }
+        return testReplyModel(api)
+      }
     })
+    getModelApi = () => modelApi.getEffective()
     ipcMain.handle(IPC.getConfig, () => config.get())
     ipcMain.handle(IPC.setConfig, (_e, next: SessionConfig) => config.set(next))
     ipcMain.handle(IPC.importProducts, () => config.importProducts())
@@ -172,7 +178,15 @@ function start(): void {
     syncLive(engine.getState())
     engine.subscribe(syncLive)
     // 匹配到标准答案时向引擎提“建议回复”；发不发、什么档位由引擎按配置和运营确认决定
-    const replier = createReplyProposer({ engine, getConfig: () => config.get().commentReply })
+    const replier = createReplyProposer({
+      engine,
+      getConfig: () => config.get().commentReply,
+      // 模型接口由运营在开播配置里填；没配好就一个请求都不发
+      getModelApi: () => getModelApi?.(),
+      modelLimits: { onAlert: (message) => engine.raiseAlert({ code: 'other', feature: 'F4', message }) },
+      // 给模型的只有知识库和商品表（连同评论文字），不带昵称、账号、店铺 ID
+      getContext: () => ({ knowledge: config.get().comments?.knowledge?.text, products: config.get().products })
+    })
     comments = createCommentAssistant({
       onComment: (listener) => pageBridge.onComment(listener),
       getAnswers: () => config.get().comments?.answers,
