@@ -2,7 +2,7 @@
  * 演示模式（网址带 ?demo=1）：不连引擎，用一份会自己变化的假状态。
  * 只给单独开发和截图用，正式运行时不会走到这里。时间全部由调用方传入，方便用假时钟测试。
  */
-import type { ActionRecord, ActionRequest, Alert, EngineState, UpcomingItem } from '@shared/types'
+import type { ActionRecord, ActionRequest, Alert, EngineState, LogEntry, UpcomingItem } from '@shared/types'
 
 export interface ConsoleActions {
   takeover(): void
@@ -292,4 +292,29 @@ export function createDemo(start: number): Demo {
       }
     }
   }
+}
+
+/** 演示用的播放素材记录（正式运行时从操作日志 recentLogs 里取 kind 'mediaCue'） */
+export function demoMediaLogs(start: number): LogEntry[] {
+  return [
+    {
+      id: 'media-1',
+      at: start - 25_000,
+      feature: 'F5',
+      kind: 'mediaCue',
+      reason: { type: 'voice', text: '欢迎来到直播间的宝宝们', verb: '欢迎来到' },
+      summary: '播放素材“开场音效”（语音“欢迎来到直播间的宝宝们”命中“欢迎来到”）：播完',
+      status: 'succeeded'
+    },
+    {
+      id: 'media-2',
+      at: start - 140_000,
+      feature: 'F5',
+      kind: 'mediaCue',
+      reason: { type: 'manual', by: 'operator' },
+      summary: '播放素材“下单提示”（手动）：失败',
+      status: 'failed',
+      detail: '输出设备找不到'
+    }
+  ]
 }

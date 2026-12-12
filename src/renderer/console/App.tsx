@@ -1,6 +1,6 @@
 /** 播中控制台（F5）。布局：顶部状态 + 一键接管（固定）→ 待确认（固定、最醒目）→ 告警 → 可滚动的即将执行和最近操作 → 底部入口 */
 import { useEffect, useState } from 'react'
-import type { ActionRecord, Alert, EngineState, UpcomingItem } from '@shared/types'
+import type { ActionRecord, Alert, EngineState, LogEntry, UpcomingItem } from '@shared/types'
 import {
   ALERT_CODE_LABEL,
   FEATURE_LABEL,
@@ -22,6 +22,8 @@ import {
 import { LiveClockNote } from './LiveClockNote'
 import { foldRecent, keepExplainView } from './keepExplain'
 import { isReply, recentLines, replyCardView, sortPending } from './reply'
+import { mediaLogLines, mergeMediaRows } from './media'
+import { MediaSection } from './MediaSection'
 import { liveClockView } from './liveClock'
 import { SelfCheckPanel } from './selfcheck/SelfCheckPanel'
 import type { SelfCheckSource } from './selfcheck/source'
@@ -50,9 +52,10 @@ export function ConsoleApp({ source, selfCheck, demo }: { source: ConsoleSource;
         <AlertsPanel alerts={state.alerts} now={now} />
       </div>
       <div className="wzk-scroll">
+        <MediaSection />
         {showSelfCheck && <SelfCheckPanel source={selfCheck} onClose={() => setShowSelfCheck(false)} />}
         <UpcomingPanel items={state.upcoming} actions={actions} now={now} />
-        <RecentPanel records={state.recent} now={now} />
+        <RecentPanel records={state.recent} mediaLogs={source.mediaLogs} now={now} />
       </div>
       <footer className="wzk-footer">
         <button className={`btn btn-ghost btn-selfcheck${selfCheckFailed ? ' has-problem' : ''}`} onClick={openSelfCheck} title={selfCheckFailed ? '上一次自检有没通过的项' : '开播前检查登录、页面元素、排品、麦克风、快捷键'}>
@@ -331,16 +334,36 @@ function UpcomingPanel({ items, actions, now }: { items: UpcomingItem[]; actions
   )
 }
 
-function RecentPanel({ records, now }: { records: ActionRecord[]; now: number }) {
-  const rows = foldRecent(records.slice(0, 20))
+function RecentPanel({ records, mediaLogs, now }: { records: ActionRecord[]; mediaLogs: LogEntry[]; now: number }) {
+  const rows = mergeMediaRows(foldRecent(records.slice(0, 20)), mediaLogs)
   return (
     <section className="panel">
-      <h2 className="section-title">最近操作 <span className="hint">最近 20 条，连续的续弹讲解卡合成一行</span></h2>
+      <h2 className="section-title">最近操作 <span className="hint">最近 20 条，连续的续弹讲解卡合成一行，含播放素材</span></h2>
       {rows.length === 0 ? (
         <p className="empty">还没有操作</p>
       ) : (
         <ul className="rows">
           {rows.map((row) => {
+            if (row.type === 'media') {
+              const e = row.entry
+              const st = e.status ? actionStatusLabel(e.status) : { text: '已记录', tone: 'muted' as const }
+              const lines = mediaLogLines(e)
+              return (
+                <li key={`m-${e.id}`} className="row row-recent row-media">
+                  <span className="row-when" title={formatAgo(e.at, now)}>
+                    {formatClock(e.at)}
+                  </span>
+                  <div className="row-main">
+                    <div className="row-text">{lines.text}</div>
+                    <div className="row-sub">
+                      {lines.sub}
+                      {e.detail && <span className={`row-detail tone-${st.tone}`}> · {e.detail}</span>}
+                    </div>
+                  </div>
+                  <span className={`tag tag-fill tone-bg-${st.tone}`}>{st.text}</span>
+                </li>
+              )
+            }
             if (row.type === 'popGroup') {
               const latest = row.records[0]!
               const st = actionStatusLabel(latest.status)
