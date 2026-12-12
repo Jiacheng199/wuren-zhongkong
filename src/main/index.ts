@@ -76,7 +76,7 @@ function start(): void {
   const engine = createEngine({ logStore, initialPausedBy: boot.crashed ? 'crashRecovery' : 'startup' })
   const config = createConfigStore()
   // 直播脚本：到点把动作交给引擎，并告诉引擎未来 5 分钟要做什么
-  const timeline = createTimeline({ engine, getConfig: () => config.get() })
+  const timeline = createTimeline({ engine, getConfig: () => config.get(), log: (e) => logStore.append(e) })
   // 断网接管、异常退出后保持暂停、页面崩溃后重新加载、改价未恢复检查、直播中防休眠
   const stability = installStability({ boot, engine, logStore, getMainWindow: () => main })
   let voice: ReturnType<typeof startVoiceForApp> = null
