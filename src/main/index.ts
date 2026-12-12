@@ -3,11 +3,12 @@
  * 这个文件归集成会话管，各路开发不要改它（见 CLAUDE.md）。
  */
 import { join } from 'node:path'
-import { app, globalShortcut, ipcMain } from 'electron'
+import { app, globalShortcut, ipcMain, safeStorage } from 'electron'
 import { IPC, type WindowName } from '@shared/ipc'
 import type { EngineState, SessionConfig } from '@shared/types'
 import { createCommentAssistant, createCommentRecorder, createReplyProposer, wireCommentIpc, type CommentAssistant, type CommentRecorder } from './comments'
 import { createConfigStore } from './config'
+import { createModelApiStore, registerModelApiIpc } from './config/modelApi'
 import { createEngine } from './engine'
 import { BAIYING_RULES_DRAFT, MOCK_RULES, connectPageToEngine, createPageBridge, exportPageInventory, installPageAdapter, type PageBridgeEx } from './executor'
 import { asrStatusFromEnv, createSelfCheck, registerSelfCheckIpc } from './selfcheck'
@@ -117,6 +118,15 @@ function start(): void {
     ipcMain.handle(IPC.setLiveElapsed, (_e, minutes: unknown) => {
       if (typeof minutes !== 'number' || !Number.isFinite(minutes) || minutes < 0 || minutes > 1440) return
       setLiveElapsed?.(minutes)
+    })
+    // 回复模型的接口设置：运营自己填地址、模型名和密钥。密钥加密保存在本机，只写不读
+    // 存储到用的时候才读写，所以 safeStorage 只会在 app ready 之后被调用
+    const modelApi = createModelApiStore({ dir: () => app.getPath('userData'), safeStorage, env: process.env, isPackaged: app.isPackaged })
+    registerModelApiIpc({
+      ipcMain,
+      store: modelApi,
+      // 真正发请求的模型客户端在评论助手那一路，合并后换成它的测试函数
+      test: async () => ({ ok: false, message: '这一版还没接上回复模型，暂时不能测试连接' })
     })
     ipcMain.handle(IPC.getConfig, () => config.get())
     ipcMain.handle(IPC.setConfig, (_e, next: SessionConfig) => config.set(next))
