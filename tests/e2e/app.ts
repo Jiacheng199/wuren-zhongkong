@@ -69,7 +69,7 @@ export async function launchApp(options: LaunchOptions = {}): Promise<App> {
   if (options.config !== undefined) writeFileSync(join(userData, 'session-config.json'), JSON.stringify(options.config, null, 2), 'utf8')
   const env: Record<string, string | undefined> = { ...process.env }
   // 不带进任何会让软件连外网或用真麦克风的东西
-  for (const key of ['DASHSCOPE_API_KEY', 'WZK_ASR_URL', 'WZK_PAGE_URL', 'WZK_ALLOW_REAL_CLICKS', 'WZK_UPDATE_URL', 'ELECTRON_RENDERER_URL', 'ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS']) delete env[key]
+  for (const key of ['DASHSCOPE_API_KEY', 'WZK_LLM_URL', 'WZK_LLM_MODEL', 'WZK_LLM_KEY', 'WZK_ASR_URL', 'WZK_PAGE_URL', 'WZK_ALLOW_REAL_CLICKS', 'WZK_UPDATE_URL', 'ELECTRON_RENDERER_URL', 'ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS']) delete env[key]
   const pipe = process.platform === 'win32' ? `\\\\.\\pipe\\wzk-e2e-${process.pid}-${seq++}` : join(dir, `ctl-${seq++}.sock`)
   if (options.replay !== undefined) {
     const replayFile = join(dir, 'replay.txt')
