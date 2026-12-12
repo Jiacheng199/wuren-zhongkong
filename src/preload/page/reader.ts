@@ -577,9 +577,11 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
       const visibleOf = (r: ReadRow, rect: Box): 'full' | 'partial' | 'none' => {
         if (rect.width <= 0 || rect.height <= 0) return 'none'
         const c = centerOf(rect)
-        if (hitOf(r, c.x, c.y) !== 'row') return 'none'
+        // 正中心点不到时横着换两个位置再试（行中间可能正好压着别的东西）
+        const x = [0.5, 0.3, 0.7].map((f) => rect.x + rect.width * f).find((px) => hitOf(r, px, c.y) === 'row')
+        if (x === undefined) return 'none'
         // 上下两边各往里 2 像素也露着，才算整行都露出来了
-        return hitOf(r, c.x, rect.y + 2) === 'row' && hitOf(r, c.x, rect.y + rect.height - 2) === 'row' ? 'full' : 'partial'
+        return hitOf(r, x, rect.y + 2) === 'row' && hitOf(r, x, rect.y + rect.height - 2) === 'row' ? 'full' : 'partial'
       }
       const visibility = rows.map((r, i) => visibleOf(r, rects[i]!))
       view.rows = rows.map((r, i) => ({ cartIndex: cartIndexOf(r)!, rect: rects[i]!, visible: visibility[i]! }))

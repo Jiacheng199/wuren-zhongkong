@@ -228,7 +228,7 @@ describe.skipIf(!enabled)('冒烟测试：Electron + 假中控台页面，真点
   describe('虚拟列表（30 个商品，只画出露在列表里的几行）：滚轮是主进程发的真实滚轮事件', () => {
     type List = { top: number; drawn: number[]; explaining: number }
 
-    it('目标在下面（讲解 20 号）：一步一步往下滚，出现后点击、回读；点完不滚回去', () => {
+    it('目标在下面（讲解 20 号）：往下滚过去，出现后点击、回读；点完不滚回去', () => {
       const c = get('虚拟列表：讲解 20 号（在下面，没画出来）')
       const extra = c.extra as { atOpen: List; partial: boolean; totalEstimate: number; after: List; scrollSteps: string[] }
       expect(extra.atOpen).toEqual({ top: 0, drawn: [1, 2, 3, 4, 5, 6], explaining: 0 })
@@ -237,8 +237,12 @@ describe.skipIf(!enabled)('冒烟测试：Electron + 假中控台页面，真点
       expect(extra.after.explaining).toBe(20)
       expect(extra.after.drawn).toContain(20)
       expect(extra.after.top).toBeGreaterThan(1000)
-      expect(extra.scrollSteps.length).toBeGreaterThan(3)
-      expect(extra.scrollSteps.slice(0, -1).every((s) => s.includes('往下滚'))).toBe(true)
+      // 离得远：按号码估位置直接滚过去，不用一屏一屏滚
+      expect(extra.scrollSteps.length).toBeGreaterThan(1)
+      expect(extra.scrollSteps.length).toBeLessThanOrEqual(4)
+      expect(extra.scrollSteps[0]).toContain('按号码估的位置')
+      // “再发一次”：窗口刚露出来时第一下滚轮偶尔会丢，执行器会补发一次
+      expect(extra.scrollSteps.slice(0, -1).every((s) => s.includes('往下滚') || s.includes('再发一次'))).toBe(true)
       expect(c.pageClicks).toBe(1)
       expect(c.manualActions).toEqual([])
       expect(c.snapshot.currentExplainCartIndex).toBe(20)
@@ -258,7 +262,7 @@ describe.skipIf(!enabled)('冒烟测试：Electron + 假中控台页面，真点
       const extra = c.extra as { after: List; scrollSteps: string[]; reported?: { cartIndex: number; unverifiedSince?: number } }
       expect(c.result).toEqual({ ok: true, verified: true, detail: '已点击 2 号“讲解”，页面显示讲解中' })
       expect(extra.after.explaining).toBe(2)
-      expect(extra.scrollSteps.slice(0, -1).every((s) => s.includes('往上滚'))).toBe(true)
+      expect(extra.scrollSteps.slice(0, -1).every((s) => s.includes('往上滚') || s.includes('再发一次'))).toBe(true)
       expect(extra.reported).toEqual({ cartIndex: 2, title: expect.any(String) })
       expect(c.pageClicks).toBe(2)
       expect(c.manualActions).toEqual([])
@@ -318,9 +322,10 @@ describe.skipIf(!enabled)('冒烟测试：Electron + 假中控台页面，真点
           expect(extra.atOpen.diag).toMatchObject({ full: 2, partial: 0, wheelHit: 'row' })
           expect(extra.atOpen.visibleHeight).toBe(416)
         } else {
-          // 正中间点不到：按“行中心”的老办法一行都看不到，换个位置才有落点
-          expect(extra.atOpen.diag).toMatchObject({ full: 0, partial: 0, wheelHit: 'row' })
+          // 正中间点不到（按“只看行中心”的老办法一行都看不到）：换个位置照样认得出露着 2 整行、有落点
+          expect(extra.atOpen.diag).toMatchObject({ full: 2, partial: 0, wheelHit: 'row' })
           expect(extra.atOpen.diag.covered).toBeGreaterThan(0)
+          expect(extra.atOpen.visibleHeight).toBe(416)
         }
         expect(c.result, JSON.stringify(c.result)).toMatchObject({ ok: true, verified: true })
         expect(extra.after.explaining).toBe(19)
@@ -487,6 +492,16 @@ describe.skipIf(!enabled)('冒烟测试：Electron + 假中控台页面，真点
       expect(c.result).toMatchObject({ ok: false, verified: false })
       expect(c.result!.detail).toContain('点了回复框，但输入焦点没有落在它上面（焦点在“输入消息，主播可在主播看板上看到，可输入…”上），没有输入')
       expect(boxesOf(name)).toMatchObject({ reply: '', replies: [], mine: [], activeHint: HOST_HINT })
+      expectHostUntouched(name)
+    })
+
+    it('输入之后焦点才被主播消息框抢走：不按回车，主播消息框里一个字都没有，说明里写明回复框里留着字', () => {
+      const name = '回复评论：输入之后焦点被主播消息框抢走'
+      const c = get(name)
+      expect(c.result).toMatchObject({ ok: false, verified: false })
+      expect(c.result!.detail).toContain('没有按回车')
+      expect(c.result!.detail).toContain('请手动删掉')
+      expect(boxesOf(name)).toMatchObject({ replies: [], mine: [], activeHint: HOST_HINT })
       expectHostUntouched(name)
     })
 

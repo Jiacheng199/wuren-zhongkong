@@ -234,6 +234,7 @@ async function main(): Promise<SmokeCase[]> {
   await replyCase('回复评论：回车没反应', 'fault=replynoop')
   await replyCase('回复评论：发了但评论列表里没有', 'fault=replylost')
   await replyCase('回复评论：焦点被主播消息框抢走', 'fault=replysteal')
+  await replyCase('回复评论：输入之后焦点被主播消息框抢走', 'fault=replysteallate')
   await replyCase('回复评论：页面只认 keypress 的回车', 'fault=replykeypress')
   await replyCase('回复评论：评论 1.5 秒后才出现', 'fault=slow')
   await replyCase('回复评论：回复框被遮住', 'fault=covered')
@@ -383,6 +384,8 @@ async function main(): Promise<SmokeCase[]> {
     await wc.executeJavaScript('window.__mock.scrollListTo(99999)')
     await wait(600)
     const up = await seeker.execute(record('explain', { cartIndex: 2 }), signal())
+    // 现在一步就滚到了，点完马上取“上报的当前讲解”会早于页面推送的那一次快照：等一下
+    await wait(600)
     cases.push(await finish('虚拟列表：讲解 2 号（在上面，没画出来）', up, { after: await list(), scrollSteps: [...scrollSteps], reported: reported.at(-1) }))
 
     scrollSteps.length = 0
@@ -399,7 +402,8 @@ async function main(): Promise<SmokeCase[]> {
       let steps = 0
       let abortedAt = 0
       // 第 2 步滚轮发出去之后接管（这一步已经发了，会生效；之后不能再有）
-      const aborting = createExecutor({ bridge, onStep: (s) => void (s.step === 'scroll' && ++steps === 2 && ((abortedAt = Date.now()), c.abort())) })
+      // 关掉“按号码估位置直接滚过去”，让它一屏一屏滚，才有“滚到一半”
+      const aborting = createExecutor({ bridge, seek: { jump: false }, onStep: (s) => void (s.step === 'scroll' && ++steps === 2 && ((abortedAt = Date.now()), c.abort())) })
       const result = await aborting.execute(record('explain', { cartIndex: 30 }), c.signal)
       const stoppedMs = Date.now() - abortedAt
       await wait(500)

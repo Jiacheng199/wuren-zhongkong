@@ -54,6 +54,11 @@ export interface SeekOptions {
   settlePollMs?: number
   /** 滚一步之后最多等多久让页面稳定下来，毫秒，默认 1000 */
   settleTimeoutMs?: number
+  /**
+   * 目标离得远时，要不要按“号码差 × 行距”估出位置直接滚过去，默认要。
+   * 关掉就一屏一屏滚（每一屏和上一屏留一行重叠）；估过头一次之后也会自动改成这样
+   */
+  jump?: boolean
   /** 滚轮没反应时要不要改用页面内滚动（见文件开头的说明），默认不要 */
   scriptFallback?: boolean
   now: () => number
@@ -95,6 +100,22 @@ export function describeView(view: CartView, steps: number): string {
   return parts.join('；')
 }
 
+/** 估着跳的时候，一步最多滚这么多像素 */
+const MAX_JUMP_PX = 3000
+
+/** 行距：号码相邻的两行，顶边差多少（取中间值）。算不出来就用行高 */
+function pitchOf(view: CartView, fallback: number): number {
+  const rows = [...view.rows].sort((a, b) => a.cartIndex - b.cartIndex)
+  const gaps: number[] = []
+  for (let i = 1; i < rows.length; i++) {
+    const d = rows[i]!.rect.y - rows[i - 1]!.rect.y
+    if (rows[i]!.cartIndex - rows[i - 1]!.cartIndex === 1 && d > 0) gaps.push(d)
+  }
+  if (gaps.length === 0) return fallback
+  gaps.sort((a, b) => a - b)
+  return gaps[Math.floor(gaps.length / 2)]!
+}
+
 const signature = (view: CartView): string => view.rows.map((r) => `${r.cartIndex}@${Math.round(r.rect.y)}`).join(',')
 
 export async function seekCartRow(bridge: SeekBridge, cartIndex: number, signal: AbortSignal, options: SeekOptions): Promise<SeekResult> {
@@ -112,6 +133,12 @@ export async function seekCartRow(bridge: SeekBridge, cartIndex: number, signal:
   /** 滚轮没反应，已经改用页面内滚动 */
   let scripted = false
   const canScript = options.scriptFallback === true && !!bridge.scrollCartBy
+  /** 上一步是按号码估着跳过去的（不是一屏一屏滚的） */
+  let lastWasJump = false
+  /** 还让不让估着跳：估过头一次（跳过去发现目标反而在另一边）之后就只一屏一屏找 */
+  let jumpsAllowed = options.jump !== false
+  /** 滚轮没反应时已经补发过一次了 */
+  let retriedWheel = false
   /** 连着几步“位置变了、画出来的行没变” */
   let stale = 0
 
@@ -157,16 +184,29 @@ export async function seekCartRow(bridge: SeekBridge, cartIndex: number, signal:
       if (Math.abs(delta) < 1) return { status: 'found', steps }
       direction = delta > 0 ? 1 : -1
       nudges++
+      lastWasJump = false
     } else {
       if (cartIndex > min && cartIndex < max) return { status: 'absent', steps, detail: `${min} 号到 ${max} 号都在，中间没有 ${cartIndex} 号` }
       direction = cartIndex > max ? 1 : -1
       // 上一步往下滚，现在目标反而在上面（或者反过来）：前后的号都看过了，没有它
-      if (lastDirection !== 0 && direction !== lastDirection) return { status: 'absent', steps, detail: `列表里没有 ${cartIndex} 号（前后的号都看过了）` }
+      if (lastDirection !== 0 && direction !== lastDirection) {
+        if (!lastWasJump) return { status: 'absent', steps, detail: `列表里没有 ${cartIndex} 号（前后的号都看过了）` }
+        // 上一步是估着跳的，跳过头了（号码不连续之类）：从这里一屏一屏往回找，不再跳
+        jumpsAllowed = false
+      }
       if (direction > 0 && view.atEnd === true) return { status: 'absent', steps, detail: `列表已经到底，最后是 ${max} 号` }
       if (direction < 0 && view.atStart === true) return { status: 'absent', steps, detail: `列表已经到顶，最前面是 ${min} 号` }
       if (noPoint && !canScript) return blocked('商品列表被遮住了或不在屏幕内，没法滚动')
       const rowHeight = view.rowHeight > 0 ? view.rowHeight : 60
-      delta = direction * Math.max(rowHeight / 2, view.visibleHeight - rowHeight)
+      // 一屏：和上一屏留一行重叠，不会跳过没看过的行
+      const page = Math.max(rowHeight / 2, view.visibleHeight - rowHeight)
+      // 目标离得远：按“号码差 × 行距”估出它在哪，直接滚到那附近（一行一行滚，53 个商品要滚几十步，会超时）。
+      // 估得不准也不要紧：没到就接着滚，过头了就改成一屏一屏往回找
+      const edge = view.rows.find((r) => r.cartIndex === (direction > 0 ? max : min))!
+      const gap = direction > 0 ? cartIndex - max : min - cartIndex
+      const estimate = anchorY === undefined ? 0 : Math.abs(edge.rect.y + edge.rect.height / 2 + direction * gap * pitchOf(view, rowHeight) - anchorY)
+      lastWasJump = jumpsAllowed && gap >= 2 && estimate > page
+      delta = direction * (lastWasJump ? Math.min(estimate, MAX_JUMP_PX) : page)
     }
 
     if (steps >= maxSteps) return blocked(`滚了 ${steps} 步还没找到 ${cartIndex} 号，停下了`)
@@ -204,11 +244,21 @@ export async function seekCartRow(bridge: SeekBridge, cartIndex: number, signal:
     }
     steps++
     lastDirection = target ? lastDirection : direction
-    options.onStep?.(`第 ${steps} 步：${delta > 0 ? '往下' : '往上'}滚 ${Math.round(Math.abs(delta))} 像素（现在画出的是 ${min}～${max} 号）${scripted ? '，页面内滚动' : ''}`)
+    options.onStep?.(`第 ${steps} 步：${delta > 0 ? '往下' : '往上'}滚 ${Math.round(Math.abs(delta))} 像素（现在画出的是 ${min}～${max} 号）${lastWasJump && !target ? '，按号码估的位置' : ''}${scripted ? '，页面内滚动' : ''}`)
     let changed = await scrollOnce(scripted || noPoint)
     if (changed === undefined) return { status: 'aborted', steps }
     broughtIn = false
-    const edgeNow = direction > 0 ? view.atEnd : view.atStart
+    let edgeNow = direction > 0 ? view.atEnd : view.atStart
+    if (!changed && !scripted && !noPoint && edgeNow !== true && !retriedWheel) {
+      // 滚轮发了、列表没动、又不是到头：再发一次（实测窗口刚露出来时第一下滚轮偶尔会丢）。整个过程只补发一次。
+      // 万一第一下只是来得晚、两下都生效了，位置就不准了：按“估着跳”对待，过头了往回找，不下“没有这个号”的结论
+      retriedWheel = true
+      options.onStep?.('滚轮没有反应，再发一次')
+      changed = await scrollOnce(false)
+      if (changed === undefined) return { status: 'aborted', steps }
+      if (!target) lastWasJump = true
+      edgeNow = direction > 0 ? view.atEnd : view.atStart
+    }
     if (!changed && !scripted && canScript && edgeNow !== true) {
       // 滚轮发了、列表没动、又不是到头：多半是软件窗口被挡住或最小化了，页面不处理滚轮。改让页面自己滚
       scripted = true

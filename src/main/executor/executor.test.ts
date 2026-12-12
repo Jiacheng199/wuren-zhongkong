@@ -28,7 +28,8 @@ function record(kind: ActionKind, extra: Partial<ActionRecord> = {}): ActionReco
 
 function setup(options: Partial<ExecutorOptions> = {}): { bridge: FakeBridge; run: (r: ActionRecord, signal?: AbortSignal) => Promise<ExecResult> } {
   const bridge = createFakeBridge()
-  const executor = createExecutor({ bridge, ...options })
+  // 默认关掉“按号码估位置直接滚过去”，这样下面的用例测的是一屏一屏滚的逻辑；估位置的单独测
+  const executor = createExecutor({ bridge, ...options, seek: { jump: false, ...options.seek } })
   return {
     bridge,
     async run(r, signal = new AbortController().signal) {
@@ -273,6 +274,16 @@ describe('执行器：虚拟列表（只画出屏幕附近的行）', () => {
     return s
   }
 
+  it('目标离得远：按号码估出位置，一步滚到，再定位、点击、回读', async () => {
+    const steps: string[] = []
+    const { bridge, run } = virtual({ seek: { jump: true }, onStep: (s) => void (s.step === 'scroll' && steps.push(s.detail)) })
+    const result = await run(record('explain', { cartIndex: 20, productId: 'p20' }))
+    expect(result).toEqual({ ok: true, verified: true, detail: '已点击 20 号“讲解”，页面显示讲解中' })
+    expect(bridge.scrolls).toHaveLength(1)
+    expect(steps[0]).toContain('按号码估的位置')
+    expect(bridge.hits).toEqual(['explain:20'])
+  })
+
   it('目标在下面：一步一步往下滚，出现了再定位、点击、回读', async () => {
     const steps: string[] = []
     const { bridge, run } = virtual({ onStep: (s) => steps.push(s.step) })
@@ -397,7 +408,7 @@ describe('执行器：虚拟列表（只画出屏幕附近的行）', () => {
     const result = await run(record('explain', { cartIndex: 20 }))
     expect(result).toEqual({ ok: true, verified: true, detail: '已点击 20 号“讲解”，页面显示讲解中' })
     // 滚轮只试了一次；之后每一步都直接用页面内滚动
-    expect(bridge.scrolls).toEqual([300])
+    expect(bridge.scrolls).toEqual([300, 300]) // 滚轮没反应先补发一次，再改用页面内滚动
     expect(bridge.scriptScrolls).toEqual([300, 300, 300])
     expect(steps).toContain('滚轮没有反应（软件窗口可能被挡住或最小化了），改用页面内滚动')
     expect(bridge.hits).toEqual(['explain:20'])
@@ -409,7 +420,7 @@ describe('执行器：虚拟列表（只画出屏幕附近的行）', () => {
     bridge.faults.scriptScrollNoop = true
     const result = await run(record('explain', { cartIndex: 20 }))
     expectBlocked(result, '商品列表滚不动（滚轮和页面内滚动都没有反应）')
-    expect(bridge.scrolls).toHaveLength(1)
+    expect(bridge.scrolls).toHaveLength(2) // 补发过一次
     expect(bridge.scriptScrolls).toHaveLength(1)
     expect(bridge.clicks).toHaveLength(0)
   })

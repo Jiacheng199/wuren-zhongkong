@@ -19,7 +19,7 @@ afterEach(() => {
   page = undefined
 })
 
-function open(search = VIRTUAL, wrap: (geometry: Geometry, page: MockPage) => Geometry = (g) => g): { page: MockPage; reader: PageReader; bridge: SeekBridge & { wheels: number[] }; seek: (cartIndex: number, signal?: AbortSignal) => Promise<SeekResult>; drawn: () => number[] } {
+function open(search = VIRTUAL, wrap: (geometry: Geometry, page: MockPage) => Geometry = (g) => g): { page: MockPage; reader: PageReader; bridge: SeekBridge & { wheels: number[] }; seek: (cartIndex: number, signal?: AbortSignal, jump?: boolean) => Promise<SeekResult>; drawn: () => number[] } {
   page = loadMock(search)
   const p = page
   const reader = createPageReader({ document: p.document, href: () => p.window.location.href, geometry: wrap(p.geometry, p), now: () => 1000 })
@@ -38,7 +38,8 @@ function open(search = VIRTUAL, wrap: (geometry: Geometry, page: MockPage) => Ge
     page: p,
     reader,
     bridge,
-    seek: (cartIndex, signal = new AbortController().signal) => seekCartRow(bridge, cartIndex, signal, { now: () => (clock += 50), sleep: async () => undefined }),
+    // 默认关掉“按号码估位置直接滚过去”：下面大部分用例测的是一屏一屏滚；估位置的在最后单独测
+    seek: (cartIndex, signal = new AbortController().signal, jump = false) => seekCartRow(bridge, cartIndex, signal, { now: () => (clock += 50), sleep: async () => undefined, jump }),
     drawn: () => reader.snapshot().cart.map((c) => c.cartIndex)
   }
 }
@@ -195,10 +196,10 @@ describe('虚拟列表：滚动找行', () => {
       { cartView: bridge.cartView, scrollAt: async (_point, delta) => void bridge.wheels.push(delta), scrollCartBy: async (delta) => (scripted.push(delta), reader.scrollCart(delta)) },
       20,
       new AbortController().signal,
-      { now: () => (clock += 50), sleep: async () => undefined, settleTimeoutMs: 200, scriptFallback: true }
+      { now: () => (clock += 50), sleep: async () => undefined, settleTimeoutMs: 200, scriptFallback: true, jump: false }
     )
     expect(result.status).toBe('found')
-    expect(bridge.wheels).toHaveLength(1)
+    expect(bridge.wheels).toHaveLength(2) // 滚轮没反应先补发一次
     expect(scripted.length).toBeGreaterThan(2)
     expect(reader.cartView().rows.find((r) => r.cartIndex === 20)!.visible).toBe('full')
     expect(p.mock.listScrollTop()).toBeGreaterThan(1000)
@@ -323,5 +324,92 @@ describe('虚拟列表：滚轮落点和诊断（2026-12-12 真实页面上“�
     expect(describeView({ rows: [], visibleHeight: 0, rowHeight: 0 }, 0)).toBe('已滚 0 步；一行都没读到')
     const rect = { x: 0, y: 0, width: 1, height: 1 }
     expect(describeView({ rows: [{ cartIndex: 3, rect, visible: 'full' }, { cartIndex: 9, rect, visible: 'none' }], visibleHeight: 60, rowHeight: 60, atStart: false, atEnd: true }, 4)).toBe('已滚 4 步；画出 2 行（3～9 号）；到顶 否、到底 是')
+  })
+})
+
+describe('虚拟列表：目标离得远时按号码估位置直接滚过去', () => {
+  const go = new AbortController().signal
+
+  it('20 号：一步就到（一屏一屏滚要好几步），整行露出来', async () => {
+    const { seek, bridge, reader } = open()
+    const result = await seek(20, go, true)
+    expect(result.status).toBe('found')
+    expect(bridge.wheels.length).toBeLessThanOrEqual(2)
+    expect(reader.cartView(true).rows.find((r) => r.cartIndex === 20)?.visible).toBe('full')
+  })
+
+  it('往上也一样：从底下找 2 号', async () => {
+    const { seek, bridge, reader, page } = open()
+    page.mock.scrollListTo(99_999)
+    const result = await seek(2, go, true)
+    expect(result.status).toBe('found')
+    expect(bridge.wheels.length).toBeLessThanOrEqual(2)
+    expect(bridge.wheels[0]).toBeLessThan(0)
+    expect(reader.cartView(true).rows.find((r) => r.cartIndex === 2)?.visible).toBe('full')
+  })
+
+  it('没有这个号（99 号）：跳到底，如实说到底了', async () => {
+    const { seek, bridge } = open()
+    const result = await seek(99, go, true)
+    expect(result).toMatchObject({ status: 'absent', detail: '列表已经到底，最后是 30 号' })
+    expect(bridge.wheels.length).toBeLessThanOrEqual(3)
+  })
+
+  it('一步最多滚 3000 像素：很长的列表分几步到', async () => {
+    const { seek, bridge, drawn } = open('variant=real&live=1&count=120&listHeight=420')
+    const result = await seek(110, go, true)
+    expect(result.status).toBe('found')
+    expect(drawn()).toContain(110)
+    expect(Math.max(...bridge.wheels)).toBeLessThanOrEqual(3000)
+    expect(bridge.wheels.length).toBeGreaterThanOrEqual(3)
+    expect(bridge.wheels.length).toBeLessThanOrEqual(6)
+  })
+
+  it('估过头了（滚的比要求的多）：不说“没有这个号”，改成一屏一屏往回找到', async () => {
+    const { seek, bridge, page, drawn } = open()
+    // 第一下滚轮多滚了 6 行，之后正常
+    const scrollAt = bridge.scrollAt
+    let first = true
+    bridge.scrollAt = async (point, delta, signal) => {
+      await scrollAt(point, first ? delta + 6 * 96 : delta, signal)
+      first = false
+    }
+    const result = await seek(12, go, true)
+    expect(result.status).toBe('found')
+    expect(drawn()).toContain(12)
+    // 第一步往下，之后往上
+    expect(bridge.wheels[0]).toBeGreaterThan(0)
+    expect(bridge.wheels.slice(1).every((d) => d < 0)).toBe(true)
+    expect(page.mock.listScrollTop()).toBeGreaterThan(0)
+  })
+})
+
+describe('虚拟列表：滚轮没反应时补发一次', () => {
+  it('第一下滚轮丢了（窗口刚露出来时偶尔会这样）：补发一次，照样找到', async () => {
+    const { seek, bridge, drawn } = open()
+    const scrollAt = bridge.scrollAt
+    let dropped = false
+    bridge.scrollAt = async (point, delta, signal) => {
+      if (!dropped) {
+        dropped = true
+        bridge.wheels.push(delta)
+        return
+      }
+      await scrollAt(point, delta, signal)
+    }
+    const result = await seek(20, new AbortController().signal, true)
+    expect(result.status).toBe('found')
+    expect(drawn()).toContain(20)
+    // 丢的那一下和补发的那一下滚的一样多
+    expect(bridge.wheels[1]).toBe(bridge.wheels[0])
+  })
+
+  it('一直没反应：只补发一次，如实说滚轮没反应', async () => {
+    const { seek, bridge } = open()
+    bridge.scrollAt = async (_point, delta) => void bridge.wheels.push(delta)
+    const result = await seek(20, new AbortController().signal, true)
+    expect(result.status).toBe('blocked')
+    expect((result as { detail: string }).detail).toContain('滚轮没有反应，商品列表没有动')
+    expect(bridge.wheels).toHaveLength(2)
   })
 })

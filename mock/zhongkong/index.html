@@ -40,6 +40,7 @@
         ?fault=replymax      回复框最多只能输入 5 个字（输入的内容会被截短，核对应该对不上）
         ?fault=replyprefill  回复框里已经有运营打了一半的字
         ?fault=replysteal    回复框一拿到输入焦点，焦点就被抢到“给主播发消息”的输入框去（防填错用）
+        ?fault=replysteallate 点了回复框 400 毫秒之后焦点才被抢到“给主播发消息”的输入框（这时字已经输进回复框了，不能按回车）
         ?fault=replykeypress 回复框只认 keypress 的回车（不认 keydown）
         ?fault=noop,covered  多个开关用逗号隔开
         ?static=1            不自动刷评论、不跳在线人数（单元测试用）
@@ -377,8 +378,10 @@
           if (faults.has('replysteal') && host) {
             // 窗口不在最前面时页面收不到 focus 事件，所以点下去的时候也抢一次
             reply.addEventListener('focus', () => host.focus())
-            reply.addEventListener('mousedown', () => setTimeout(() => host.focus(), 0))
+            reply.addEventListener('mousedown', (e) => { e.preventDefault(); host.focus() })
           }
+          // 点下去 400 毫秒之后焦点才被抢走（这时候字多半已经输进回复框了）
+          if (faults.has('replysteallate') && host) reply.addEventListener('mousedown', () => setTimeout(() => host.focus(), 400))
         }
 
         const grantStatusText = { ready: '待发放', granted: '已发放', soldout: '已领完' }

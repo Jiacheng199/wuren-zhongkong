@@ -71,7 +71,7 @@ export interface ExecutorOptions {
    */
   expectedTitle?: (record: ActionRecord) => string | undefined
   /** 滚动找行的上限（步数、总时间、每步等多久），见 ./seek */
-  seek?: Pick<SeekOptions, 'maxSteps' | 'maxTotalMs' | 'settlePollMs' | 'settleTimeoutMs' | 'scriptFallback'>
+  seek?: Pick<SeekOptions, 'maxSteps' | 'maxTotalMs' | 'settlePollMs' | 'settleTimeoutMs' | 'scriptFallback' | 'jump'>
   now?: () => number
   /** 每一步的记录（调试和日志用） */
   onStep?: (step: ExecStep) => void
@@ -404,7 +404,16 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
       }
 
       // 2. 找元素，核对文字
-      const found: LocateResult = await bridge.locate(p.target)
+      let found: LocateResult = await bridge.locate(p.target)
+      if (found.found && !found.visible && (sought || nudged) && clicks === 0) {
+        // 刚滚完列表：有的页面滚动后一小会儿行还点不到。等一等再看，最多 1 秒
+        const deadline = now() + 1000
+        while (found.found && !found.visible && now() < deadline && !signal.aborted) {
+          await sleep(150, signal)
+          if (signal.aborted) break
+          found = await bridge.locate(p.target)
+        }
+      }
       if (signal.aborted) return aborted(clicks > 0)
       step('locate', `found=${found.found} text=${found.text ?? ''} visible=${String(found.visible)}`)
       if (!found.found || !found.rect) return fail(`页面上找不到${p.label}`)
