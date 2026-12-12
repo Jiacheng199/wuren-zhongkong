@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_TTS_MODEL, DEFAULT_TTS_URL, describeTtsError, isTrustedTtsUrl, synthesizeSpeech, ttsConfigFromEnv, ttsKey, type TtsSocket } from './tts'
 
-type Handler = (...args: unknown[]) => void
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Handler = (...args: any[]) => void
 
 /** 假的合成服务：按官方文档的事件顺序回话 */
 function fakeServer(script: (sock: FakeSock, msg: Record<string, any>) => void) {

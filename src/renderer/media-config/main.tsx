@@ -18,7 +18,7 @@ function Page() {
         <div style={{ marginBottom: 16 }}>
           <MediaQuickBar />
         </div>
-        <MediaCuePanel />
+        <MediaCuePanel showNowPlaying={false} />
       </main>
     </div>
   )

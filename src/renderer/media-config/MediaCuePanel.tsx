@@ -12,7 +12,8 @@ import './media-config.css'
 
 type Note = { kind: 'ok' | 'error' | 'warn'; text: string }
 
-export function MediaCuePanel() {
+/** showNowPlaying：面板顶上显示“正在播放”那一行。同一页上已经有快捷播放条时传 false，免得显示两遍 */
+export function MediaCuePanel(props: { showNowPlaying?: boolean } = {}) {
   const api = window.wzkMedia
   const [saved, setSaved] = useState<MediaCueSettings | null>(null)
   const [draft, setDraft] = useState<MediaCueSettings | null>(null)
@@ -129,7 +130,7 @@ export function MediaCuePanel() {
             </button>
           </div>
         </div>
-        <NowPlaying status={status} />
+        {props.showNowPlaying !== false && <NowPlaying status={status} />}
         {dirty && !saving && <p className="warn">素材有未保存的修改。手动“播放”和语音触发都按已保存的来。</p>}
         {notes.map((n, i) => (
           <p key={i} className={n.kind === 'ok' ? 'ok' : n.kind === 'warn' ? 'warn' : 'error'}>
