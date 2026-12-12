@@ -61,9 +61,16 @@ describe('rowsToProducts', () => {
   })
 
   it('缺必填列整张表报错', () => {
-    const r = rowsToProducts([['序号', '标题'], ['1', '鞋']])
+    const r = rowsToProducts([['序号', '商品ID'], ['1', 'a']])
     expect(r.products).toEqual([])
-    expect(r.errors[0]!.message).toContain('缺少「商品ID」列')
+    expect(r.errors[0]!.message).toContain('缺少「标题」列')
+  })
+
+  it('没有商品ID（整列没有或这一格空着）：按序号生成 kb-序号', () => {
+    expect(rowsToProducts([['序号', '标题'], ['1', '鞋'], ['3', '杯子']]).products.map((p) => p.id)).toEqual(['kb-1', 'kb-3'])
+    const r = rowsToProducts([['序号', '商品ID', '标题'], ['2', '', '袜子']])
+    expect(r.errors).toEqual([])
+    expect(r.products[0]!.id).toBe('kb-2')
   })
 
   it('每行错误说清楚第几行、哪一列、为什么', () => {

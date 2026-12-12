@@ -2,7 +2,7 @@
  * 配置的默认值和校验。读盘、界面保存都要过这一道：坏数据不能让软件起不来，也不能绕过护栏。
  * 纯函数，不依赖 electron；配置界面也用这里的 LIMIT_RULES 显示范围。
  */
-import { DEFAULT_LIMITS, DEFAULT_VOICE, type AutomationLevel, type Product, type SessionConfig, type TimelineRule } from '@shared/types'
+import { DEFAULT_LIMITS, DEFAULT_VOICE, type AutomationLevel, type Product, type ProductKnowledge, type SessionConfig, type TimelineRule } from '@shared/types'
 
 export function defaultConfig(): SessionConfig {
   return {
@@ -133,7 +133,41 @@ function words(v: unknown): string[] {
   return out
 }
 
-function sanitizeProduct(v: unknown): Product | null {
+/** 商品知识每个字段最多多少字 */
+export const PRODUCT_KNOWLEDGE_MAX_CHARS = 1000
+/** 商品知识的字段和飞书表格里的列名 */
+export const KNOWLEDGE_FIELDS: { field: keyof ProductKnowledge; label: string }[] = [
+  { field: 'material', label: '材质' },
+  { field: 'sizing', label: '尺码建议' },
+  { field: 'colors', label: '颜色款式' },
+  { field: 'season', label: '季节场景' },
+  { field: 'sellingPoints', label: '卖点' },
+  { field: 'faq', label: '常见问答' },
+  { field: 'avoid', label: '不能说' }
+]
+
+function sanitizeKnowledge(v: unknown, where: string, problems: string[]): ProductKnowledge | undefined {
+  if (v === undefined) return undefined
+  if (!isObj(v)) {
+    problems.push(`${where}的商品知识格式不对，已丢掉`)
+    return undefined
+  }
+  const out: ProductKnowledge = {}
+  for (const { field, label } of KNOWLEDGE_FIELDS) {
+    const raw = v[field]
+    if (typeof raw !== 'string') continue
+    let t = raw.trim()
+    if (!t) continue
+    if (Array.from(t).length > PRODUCT_KNOWLEDGE_MAX_CHARS) {
+      t = Array.from(t).slice(0, PRODUCT_KNOWLEDGE_MAX_CHARS).join('').trim()
+      problems.push(`${where}的「${label}」超过 ${PRODUCT_KNOWLEDGE_MAX_CHARS} 字，已截掉后面的部分`)
+    }
+    out[field] = t
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
+function sanitizeProduct(v: unknown, problems: string[] = []): Product | null {
   if (!isObj(v)) return null
   const id = typeof v.id === 'string' ? v.id.trim() : typeof v.id === 'number' ? String(v.id) : ''
   const cartIndex = optNum(v.cartIndex)
@@ -150,6 +184,8 @@ function sanitizeProduct(v: unknown): Product | null {
     const n = optNum(v[k])
     if (n !== undefined) p[k] = n
   }
+  const knowledge = sanitizeKnowledge(v.knowledge, `${cartIndex} 号`, problems)
+  if (knowledge) p.knowledge = knowledge
   return p
 }
 
@@ -206,7 +242,7 @@ export function sanitizeConfig(raw: unknown, options: SanitizeOptions = {}): San
 
   if (Array.isArray(raw.products)) {
     raw.products.forEach((p, i) => {
-      const ok = sanitizeProduct(p)
+      const ok = sanitizeProduct(p, problems)
       if (ok) config.products.push(ok)
       else problems.push(`第 ${i + 1} 个商品缺少商品 ID、序号或标题，已丢掉`)
     })

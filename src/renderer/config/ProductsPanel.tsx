@@ -1,6 +1,9 @@
 /** 商品表和本场排品 */
 import type { Product, SessionConfig } from '@shared/types'
 import { checkProductList, FIELD_LABEL, PRODUCT_COLUMNS, productTemplateCsv, splitAliases } from '../../main/config/products'
+import { hasKnowledge, KNOWLEDGE_FIELDS } from '../../main/config/knowledge'
+import { Fragment, useState } from 'react'
+import { KnowledgeImportButton } from './KnowledgeImport'
 import { NumberInput, Section, TextInput } from './fields'
 import { byCart, moveProduct, nextCartIndex, renumber } from './logic'
 
@@ -16,8 +19,15 @@ function downloadTemplate(): void {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-export function ProductsPanel(props: { config: SessionConfig; onChange: (products: Product[]) => void; onImport: () => void; importing: boolean }) {
+export function ProductsPanel(props: {
+  config: SessionConfig
+  onChange: (products: Product[]) => void
+  onImport: () => void
+  importing: boolean
+  onKnowledgeImport: (next: SessionConfig, message: string) => void
+}) {
   const { products } = props.config
+  const [openKnowledge, setOpenKnowledge] = useState<number | null>(null)
   const issues = checkProductList(products)
   const issueAt = (index: number, field: Field): string | undefined =>
     issues
@@ -48,6 +58,18 @@ export function ProductsPanel(props: { config: SessionConfig; onChange: (product
   )
 
   return (
+    <>
+    <section className="section kb-entry">
+      <div className="kb-entry-row">
+        <div>
+          <h2>知识库表格</h2>
+          <p className="hint">产品信息以飞书为准：开播前在飞书里把「商品知识」「全店规则」「通用问答」填好、导出成 Excel，在这里导入。商品按序号合并进下面的表，全店规则进“评论回复”的知识库，通用问答进标准答案库。</p>
+        </div>
+      </div>
+      <div className="row-actions">
+        <KnowledgeImportButton primary config={props.config} onApply={props.onKnowledgeImport} />
+      </div>
+    </section>
     <Section
       title="商品表与本场排品"
       hint={
@@ -81,12 +103,14 @@ export function ProductsPanel(props: { config: SessionConfig; onChange: (product
             <th>上限</th>
             <th>秒杀价</th>
             <th>秒杀库存</th>
+            <th>知识</th>
             <th />
           </tr>
         </thead>
         <tbody>
           {rows.map(({ p, index }, pos) => (
-            <tr key={index}>
+            <Fragment key={index}>
+            <tr>
               <td className="nowrap">
                 <button className="icon" disabled={pos === 0} title="上移" onClick={() => props.onChange(moveProduct(products, p.id, -1))}>
                   ↑
@@ -116,6 +140,15 @@ export function ProductsPanel(props: { config: SessionConfig; onChange: (product
               {num(index, p, 'flashPrice')}
               {num(index, p, 'flashStock', 52)}
               <td>
+                {hasKnowledge(p) ? (
+                  <button className="tag" title="这个商品带了知识库里的内容，点开看" onClick={() => setOpenKnowledge(openKnowledge === index ? null : index)}>
+                    {openKnowledge === index ? '收起' : '有知识'}
+                  </button>
+                ) : (
+                  <span className="muted">—</span>
+                )}
+              </td>
+              <td>
                 <button
                   className="icon danger"
                   title="删掉这个商品"
@@ -129,10 +162,26 @@ export function ProductsPanel(props: { config: SessionConfig; onChange: (product
                 </button>
               </td>
             </tr>
+            {openKnowledge === index && p.knowledge && (
+              <tr className="knowledge-row">
+                <td colSpan={13}>
+                  <dl className="knowledge-view">
+                    {KNOWLEDGE_FIELDS.filter((f) => p.knowledge?.[f.field]).map((f) => (
+                      <Fragment key={f.field}>
+                        <dt>{f.label}</dt>
+                        <dd>{p.knowledge![f.field]}</dd>
+                      </Fragment>
+                    ))}
+                  </dl>
+                  <p className="muted small">商品知识以飞书表格为准，这里只能看；要改就在飞书里改了重新导入。</p>
+                </td>
+              </tr>
+            )}
+            </Fragment>
           ))}
           {!rows.length && (
             <tr>
-              <td colSpan={12} className="empty">
+              <td colSpan={13} className="empty">
                 还没有商品。先“下载空白模板”填好，再“导入商品表”；也可以点下面的“添加商品”一个个加。
               </td>
             </tr>
@@ -157,5 +206,6 @@ export function ProductsPanel(props: { config: SessionConfig; onChange: (product
         </ul>
       )}
     </Section>
+    </>
   )
 }

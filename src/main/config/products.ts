@@ -20,7 +20,7 @@ interface ColumnDef {
 
 export const PRODUCT_COLUMNS: ColumnDef[] = [
   { field: 'cartIndex', label: '序号', required: true, aliases: ['购物车序号', '链接序号', '链接号', '号'] },
-  { field: 'id', label: '商品ID', required: true, aliases: ['商品编号', 'ID', '商品id'] },
+  { field: 'id', label: '商品ID', required: false, aliases: ['商品编号', 'ID', '商品id'] },
   { field: 'title', label: '标题', required: true, aliases: ['商品标题', '商品名称', '商品名', '名称'] },
   { field: 'shortName', label: '短名', required: false, aliases: ['简称', '商品简称'] },
   { field: 'aliases', label: '别名', required: false, aliases: ['商品别名'] },
@@ -284,7 +284,8 @@ export function rowsToProducts(rows: SheetRows): ImportResult {
     const title = cellText(get('title'))
     const shortName = cellText(get('shortName'))
     const p: Product = {
-      id: id ?? '',
+      // 没有商品 ID 时按序号生成（页面上读不到真实的商品 ID；飞书知识库表格也是这样）
+      id: id ?? (cartIndex !== undefined ? `kb-${cartIndex}` : ''),
       cartIndex: cartIndex ?? 0,
       title,
       aliases: splitAliases(cellText(get('aliases')))
