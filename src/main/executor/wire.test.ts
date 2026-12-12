@@ -1,10 +1,10 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { PageSnapshotEx, ManualActionPayload } from '../../preload/page/protocol'
 import { exportPageInventory } from './probe'
-import { connectPageToEngine } from './wire'
+import { NOT_LIVE_GRACE_MS, connectPageToEngine, createLiveClock } from './wire'
 
 function setup(options?: { alerts?: boolean }) {
   let onSnap: (s: PageSnapshotEx) => void = () => undefined
@@ -34,26 +34,26 @@ function setup(options?: { alerts?: boolean }) {
     missing: [],
     ...patch
   })
-  return { engine, disconnect, off, emit: (patch?: Partial<PageSnapshotEx>) => onSnap(snap(patch)), manual: (a: ManualActionPayload) => onManual(a) }
+  return { engine, disconnect, connection: disconnect, off, emit: (patch?: Partial<PageSnapshotEx>) => onSnap(snap(patch)), manual: (a: ManualActionPayload) => onManual(a) }
 }
 
 describe('页面上报 → 引擎', () => {
   it('在线人数和当前讲解的商品转给 reportPage；没变化不重复报', () => {
     const { engine, emit } = setup()
-    emit()
-    expect(engine.reportPage).toHaveBeenLastCalledWith({ onlineCount: 1234, currentExplain: undefined, liveStartedAt: undefined })
-    emit()
+    emit({ live: false })
+    expect(engine.reportPage).toHaveBeenLastCalledWith({ onlineCount: 1234, currentExplain: undefined, liveStartedAt: undefined, liveStartSource: undefined })
+    emit({ live: false })
     expect(engine.reportPage).toHaveBeenCalledTimes(1)
-    emit({ currentExplainCartIndex: 3 })
-    expect(engine.reportPage).toHaveBeenLastCalledWith({ onlineCount: 1234, currentExplain: { cartIndex: 3, title: '防晒衣', productId: 'p3' }, liveStartedAt: undefined })
-    emit({ onlineCount: 2000 })
-    expect(engine.reportPage).toHaveBeenLastCalledWith({ onlineCount: 2000, currentExplain: undefined, liveStartedAt: undefined })
+    emit({ live: false, currentExplainCartIndex: 3 })
+    expect(engine.reportPage).toHaveBeenLastCalledWith({ onlineCount: 1234, currentExplain: { cartIndex: 3, title: '防晒衣', productId: 'p3' }, liveStartedAt: undefined, liveStartSource: undefined })
+    emit({ live: false, onlineCount: 2000 })
+    expect(engine.reportPage).toHaveBeenLastCalledWith({ onlineCount: 2000, currentExplain: undefined, liveStartedAt: undefined, liveStartSource: undefined })
   })
 
   it('开播时间 = 读到的时刻 − 已开播时长；时长按秒跳不会反复上报；下播后清掉', () => {
     const { engine, emit } = setup()
     emit({ liveElapsedSec: 600 })
-    expect(engine.reportPage).toHaveBeenLastCalledWith(expect.objectContaining({ liveStartedAt: 10_000_000 - 600_000 }))
+    expect(engine.reportPage).toHaveBeenLastCalledWith(expect.objectContaining({ liveStartedAt: 10_000_000 - 600_000, liveStartSource: 'page' }))
     emit({ at: 10_003_400, liveElapsedSec: 603 })
     expect(engine.reportPage).toHaveBeenCalledTimes(1)
     emit({ live: false })
@@ -161,6 +161,145 @@ describe('页面上报 → 引擎', () => {
     disconnect()
     expect(off.snap).toHaveBeenCalled()
     expect(off.manual).toHaveBeenCalled()
+  })
+})
+
+describe('页面上没有已开播时长：从第一次看到直播中起算，运营可以手动校正', () => {
+  const T0 = 1_800_000_000_000
+  const MIN = 60_000
+  afterEach(() => vi.useRealTimers())
+  /** 用假时钟；快照的时间默认取当前的假时间 */
+  function live() {
+    vi.useFakeTimers()
+    vi.setSystemTime(T0)
+    const ctx = setup()
+    const emit = (patch: Partial<PageSnapshotEx> = {}): void => ctx.emit({ at: Date.now(), ...patch })
+    const last = (): { liveStartedAt?: number; liveStartSource?: string } => ctx.engine.reportPage.mock.calls.at(-1)![0]
+    return { ...ctx, emit, last }
+  }
+
+  it('晚开软件：开播时间 = 第一次看到直播中的时刻，来源 seen；之后不再变', () => {
+    const { engine, emit, last } = live()
+    emit()
+    expect(last()).toMatchObject({ liveStartedAt: T0, liveStartSource: 'seen' })
+    vi.advanceTimersByTime(10 * MIN)
+    emit({ onlineCount: 1 })
+    expect(last()).toMatchObject({ liveStartedAt: T0, liveStartSource: 'seen', onlineCount: 1 })
+    expect(engine.reportPage).toHaveBeenCalledTimes(2)
+  })
+
+  it('手动校正“已经播了 25 分钟”：开播时间往前推 25 分钟，来源 manual，立刻上报；之后的快照不会把它盖回去', () => {
+    const { connection, engine, emit, last } = live()
+    emit()
+    vi.advanceTimersByTime(3 * MIN)
+    expect(connection.setLiveElapsedMinutes(25)).toBe(true)
+    expect(engine.reportPage).toHaveBeenCalledTimes(2)
+    expect(last()).toEqual({ onlineCount: 1234, currentExplain: undefined, liveStartedAt: T0 + 3 * MIN - 25 * MIN, liveStartSource: 'manual' })
+    vi.advanceTimersByTime(5 * MIN)
+    emit({ onlineCount: 2 })
+    expect(last()).toMatchObject({ liveStartedAt: T0 - 22 * MIN, liveStartSource: 'manual' })
+    // 再校正一次：按新的算
+    expect(connection.setLiveElapsedMinutes(40)).toBe(true)
+    expect(last()).toMatchObject({ liveStartedAt: T0 + 8 * MIN - 40 * MIN, liveStartSource: 'manual' })
+  })
+
+  it('没在直播时校正不起作用；数字不合理也不起作用', () => {
+    const { connection, engine, emit, last } = live()
+    expect(connection.setLiveElapsedMinutes(10)).toBe(false)
+    emit({ live: false })
+    expect(connection.setLiveElapsedMinutes(10)).toBe(false)
+    expect(engine.reportPage).toHaveBeenCalledTimes(1)
+    emit()
+    for (const bad of [-1, Number.NaN, Number.POSITIVE_INFINITY, 24 * 60 + 1]) expect(connection.setLiveElapsedMinutes(bad)).toBe(false)
+    expect(last()).toMatchObject({ liveStartedAt: T0, liveStartSource: 'seen' })
+  })
+
+  it('校正后下播（超过宽限时间）再开播：校正作废，新的一场从再次看到直播中起算', () => {
+    const { connection, emit, last } = live()
+    emit()
+    connection.setLiveElapsedMinutes(30)
+    vi.advanceTimersByTime(60 * MIN)
+    emit({ live: false })
+    // 宽限期里还按原来的算
+    expect(last()).toMatchObject({ liveStartedAt: T0 - 30 * MIN, liveStartSource: 'manual' })
+    // 页面下播后不再有新快照：到点自己清掉
+    vi.advanceTimersByTime(NOT_LIVE_GRACE_MS + 1000)
+    expect(last()).toMatchObject({ liveStartedAt: undefined, liveStartSource: undefined })
+    vi.advanceTimersByTime(20 * MIN)
+    emit()
+    expect(last()).toMatchObject({ liveStartedAt: Date.now(), liveStartSource: 'seen' })
+  })
+
+  it('页面短暂读不到直播中（运营刷新页面）：宽限时间内又读到了，开播时间和校正都不丢，也不多报', () => {
+    const { connection, engine, emit, last } = live()
+    emit()
+    connection.setLiveElapsedMinutes(12)
+    const before = engine.reportPage.mock.calls.length
+    vi.advanceTimersByTime(5 * MIN)
+    emit({ live: false })
+    vi.advanceTimersByTime(8000)
+    emit({ live: false })
+    vi.advanceTimersByTime(8000)
+    emit()
+    expect(engine.reportPage.mock.calls.length).toBe(before)
+    expect(last()).toMatchObject({ liveStartedAt: T0 - 12 * MIN, liveStartSource: 'manual' })
+    // 宽限的定时器已经取消：过了宽限时间也不会被清掉
+    vi.advanceTimersByTime(NOT_LIVE_GRACE_MS * 2)
+    expect(last()).toMatchObject({ liveStartedAt: T0 - 12 * MIN, liveStartSource: 'manual' })
+  })
+
+  it('页面跳到别处、登录页再回来：这几份快照不动开播时间', () => {
+    const { emit, last } = live()
+    emit()
+    vi.advanceTimersByTime(2 * MIN)
+    emit({ page: 'other', live: false })
+    vi.advanceTimersByTime(2 * MIN)
+    emit({ onlineCount: 5 })
+    expect(last()).toMatchObject({ liveStartedAt: T0, liveStartSource: 'seen' })
+  })
+
+  it('取消接线后宽限的定时器不再触发', () => {
+    const { connection, engine, emit } = live()
+    emit()
+    emit({ live: false })
+    connection.dispose()
+    const before = engine.reportPage.mock.calls.length
+    vi.advanceTimersByTime(NOT_LIVE_GRACE_MS * 2)
+    expect(engine.reportPage.mock.calls.length).toBe(before)
+  })
+})
+
+describe('开播时钟', () => {
+  const T0 = 1_800_000_000_000
+  it('先是 seen，后来读到了时长：估出来的不比 seen 晚就换成 page；更晚（读数滞后）先不换', () => {
+    const clock = createLiveClock()
+    expect(clock.update({ at: T0, live: true })).toBe(T0)
+    expect(clock.source()).toBe('seen')
+    // 这次读数滞后：估出来比第一次看到还晚 20 秒，不可能，先不换
+    expect(clock.update({ at: T0 + 60_000, live: true, liveElapsedSec: 40 })).toBe(T0)
+    expect(clock.source()).toBe('seen')
+    expect(clock.update({ at: T0 + 120_000, live: true, liveElapsedSec: 1320 })).toBe(T0 - 1_200_000)
+    expect(clock.source()).toBe('page')
+  })
+
+  it('手动校正之后读到页面时长：不覆盖', () => {
+    const clock = createLiveClock()
+    clock.update({ at: T0, live: true })
+    expect(clock.setManualElapsed(10, T0 + 1000)).toBe(true)
+    expect(clock.update({ at: T0 + 2000, live: true, liveElapsedSec: 3600 })).toBe(T0 + 1000 - 600_000)
+    expect(clock.source()).toBe('manual')
+  })
+
+  it('来源是 page 时下播立刻清掉；seen / manual 要满宽限时间', () => {
+    const page = createLiveClock()
+    page.update({ at: T0, live: true, liveElapsedSec: 60 })
+    expect(page.update({ at: T0 + 1000, live: false })).toBeUndefined()
+    const seen = createLiveClock()
+    seen.update({ at: T0, live: true })
+    expect(seen.update({ at: T0 + 1000, live: false })).toBe(T0)
+    expect(seen.graceUntil()).toBe(T0 + 1000 + NOT_LIVE_GRACE_MS)
+    expect(seen.update({ at: T0 + 1000 + NOT_LIVE_GRACE_MS, live: false })).toBeUndefined()
+    expect(seen.source()).toBeUndefined()
   })
 })
 
