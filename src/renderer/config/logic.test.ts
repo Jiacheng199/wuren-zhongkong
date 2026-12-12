@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Product, TimelineRule } from '@shared/types'
 import { defaultConfig } from '../../main/config/sanitize'
-import { hasMediaApi, ANSWER_CATEGORIES, ANSWER_EXAMPLES, RULE_ACTIONS, applyTemplate, checkAnswer, newAnswer, showAutoReplyOption, makeTemplate, moveProduct, nextCartIndex, parseOptionalNumber, parseTemplates, renumber, ruleProblem } from './logic'
+import { unsavedOnClose, hasMediaApi, ANSWER_CATEGORIES, ANSWER_EXAMPLES, RULE_ACTIONS, applyTemplate, checkAnswer, newAnswer, showAutoReplyOption, makeTemplate, moveProduct, nextCartIndex, parseOptionalNumber, parseTemplates, renumber, ruleProblem } from './logic'
 
 const p = (id: string, cartIndex: number): Product => ({ id, cartIndex, title: id, aliases: [] })
 
@@ -122,4 +122,14 @@ it('没有 window.wzkMedia 时不渲染素材面板', () => {
   expect(hasMediaApi({ wzkMedia: { getSettings: () => Promise.resolve({}) } })).toBe(true)
   // 单元测试环境（node）的全局对象上没有
   expect(hasMediaApi()).toBe(false)
+})
+
+it('关窗口前的提醒：说清楚是哪一边没保存', () => {
+  expect(unsavedOnClose(false, false)).toBeNull()
+  expect(unsavedOnClose(true, false)).toContain('开播配置有没保存的修改')
+  expect(unsavedOnClose(false, true)).toContain('语音播素材有没保存的修改')
+  const both = unsavedOnClose(true, true)!
+  expect(both).toContain('开播配置')
+  expect(both).toContain('语音播素材')
+  expect(both).toContain('都有没保存的修改')
 })

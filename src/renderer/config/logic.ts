@@ -185,3 +185,11 @@ export function hasMediaApi(w: unknown = globalThis): boolean {
   const api = (w as { wzkMedia?: { getSettings?: unknown } } | undefined)?.wzkMedia
   return !!api && typeof api.getSettings === 'function'
 }
+
+/** 关配置窗口前的提醒文字：说清楚是哪一边没保存；都保存了返回 null */
+export function unsavedOnClose(configDirty: boolean, mediaDirty: boolean): string | null {
+  if (configDirty && mediaDirty) return '开播配置（顶上的“保存”）和语音播素材（“语音播素材”页里的“保存素材”）都有没保存的修改，现在关掉会全部丢掉。'
+  if (configDirty) return '开播配置有没保存的修改（点顶上的“保存”），现在关掉会丢掉。'
+  if (mediaDirty) return '语音播素材有没保存的修改（到“语音播素材”页点“保存素材”），现在关掉会丢掉。'
+  return null
+}

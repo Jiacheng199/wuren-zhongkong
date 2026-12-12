@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { SessionConfig } from '@shared/types'
 import { checkProductList } from '../../main/config/products'
-import { checkAnswer, hasMediaApi, ruleProblem } from './logic'
+import { checkAnswer, hasMediaApi, ruleProblem, unsavedOnClose } from './logic'
 import { MediaCuePanel } from '../media-config/MediaCuePanel'
 import { ANSWER_MAX_CHARS } from '../../main/config/sanitize'
 import { CommentsPanel } from './CommentsPanel'
@@ -29,6 +29,29 @@ export function App() {
   const dirtyRef = useRef(false)
   const dirty = !!draft && !sameConfig(draft, saved)
   dirtyRef.current = dirty
+  // 素材面板报来的“有没保存的素材改动”。面板卸载时会再报一次 false，所以关窗口前看的是 ref 里最后一次的值
+  const [mediaDirty, setMediaDirty] = useState(false)
+  const mediaDirtyRef = useRef(false)
+  const onMediaDirty = useCallback((d: boolean) => {
+    mediaDirtyRef.current = d
+    setMediaDirty(d)
+  }, [])
+  /** 关窗口前发现有没保存的改动时弹的提醒 */
+  const [closeAsk, setCloseAsk] = useState<string | null>(null)
+  const allowCloseRef = useRef(false)
+  useEffect(() => {
+    // Electron 里 beforeunload 拦下关闭不会自己弹框，所以拦下后在页面里弹提醒，运营选“不保存，直接关闭”再关
+    const onBeforeUnload = (e: BeforeUnloadEvent): void => {
+      if (allowCloseRef.current) return
+      const msg = unsavedOnClose(dirtyRef.current, mediaDirtyRef.current)
+      if (!msg) return
+      e.preventDefault()
+      e.returnValue = ''
+      setTimeout(() => setCloseAsk(msg), 0)
+    }
+    window.addEventListener('beforeunload', onBeforeUnload)
+    return () => window.removeEventListener('beforeunload', onBeforeUnload)
+  }, [])
 
   useEffect(() => {
     void window.wzk.getConfig().then((c) => {
@@ -104,18 +127,40 @@ export function App() {
     { key: 'voice', label: '号码口令' },
     { key: 'timeline', label: `直播脚本（${draft.timeline.length}）`, badge: ruleIssues },
     { key: 'comments', label: `评论回复（${draft.comments?.answers.length ?? 0}）`, badge: answerIssues },
-    { key: 'media', label: '语音播素材' },
+    { key: 'media', label: mediaDirty ? '语音播素材 ●' : '语音播素材' },
     { key: 'levels', label: '档位与限制' }
   ]
 
   return (
     <div className="app">
+      {closeAsk && (
+        <div className="modal-mask">
+          <div className="modal" role="alertdialog" aria-label="有没保存的修改">
+            <h2>还有没保存的修改</h2>
+            <p>{closeAsk}</p>
+            <div className="row-actions">
+              <button className="primary" onClick={() => setCloseAsk(null)}>
+                回去保存
+              </button>
+              <button
+                className="danger"
+                onClick={() => {
+                  allowCloseRef.current = true
+                  window.close()
+                }}
+              >
+                不保存，直接关闭
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       <header className="topbar">
         <h1>开播配置</h1>
         <nav className="tabs">
           {tabs.map((t) => (
             <button key={t.key} className={tab === t.key ? 'tab on' : 'tab'} onClick={() => setTab(t.key)}>
-              {t.label}
+              <span title={t.key === 'media' && mediaDirty ? '素材有没保存的修改，到这一页点“保存素材”' : undefined}>{t.label}</span>
               {!!t.badge && <span className="badge">{t.badge}</span>}
             </button>
           ))}
@@ -145,7 +190,7 @@ export function App() {
         {tab === 'media' && !mediaAvailable && <p className="empty">这个环境里没有语音播素材功能（缺少播放模块），请在软件里打开开播配置。</p>}
         {mediaAvailable && mediaMounted && (
           <div style={{ display: tab === 'media' ? undefined : 'none' }}>
-            <MediaCuePanel />
+            <MediaCuePanel onDirtyChange={onMediaDirty} />
           </div>
         )}
         {tab === 'levels' && (
