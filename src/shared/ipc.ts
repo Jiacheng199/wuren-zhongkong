@@ -4,7 +4,7 @@
  */
 import type { CommentAssistantState } from '../main/comments/types'
 import type { SelfCheckReport } from '../main/selfcheck/types'
-import type { EngineState, LogEntry, SessionConfig } from './types'
+import type { EngineState, LogEntry, ModelApiInput, ModelApiStatus, ModelApiTestResult, SessionConfig } from './types'
 
 export const IPC = {
   getState: 'engine:getState',
@@ -17,6 +17,10 @@ export const IPC = {
   stopKeepExplain: 'engine:stopKeepExplain',
   // 手动校正开播时间：运营填“已经播了 N 分钟”
   setLiveElapsed: 'page:setLiveElapsed',
+  /** 回复模型的接口设置：读状态、保存、测试连接（密钥只写不读） */
+  getModelApi: 'modelApi:get',
+  setModelApi: 'modelApi:set',
+  testModelApi: 'modelApi:test',
   getConfig: 'config:get',
   setConfig: 'config:set',
   configChanged: 'config:changed',
@@ -47,6 +51,11 @@ export interface WzkApi {
   stopKeepExplain(): Promise<void>
   /** 手动校正开播时间：现在已经播了多少分钟（0 到 1440）。没在直播时调用不起作用 */
   setLiveElapsedMinutes(minutes: number): Promise<void>
+  /** 回复模型的接口设置。密钥只写不读 */
+  getModelApi(): Promise<ModelApiStatus>
+  setModelApi(input: ModelApiInput): Promise<ModelApiStatus>
+  /** 用已保存的设置发一个很小的请求，看通不通 */
+  testModelApi(): Promise<ModelApiTestResult>
 
   getConfig(): Promise<SessionConfig>
   setConfig(config: SessionConfig): Promise<void>
