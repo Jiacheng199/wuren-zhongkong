@@ -128,6 +128,14 @@ export interface EngineState {
   pausedAt?: number
   /** 开播时间；没开播为 undefined */
   liveStartedAt?: number
+  /**
+   * 开播时间是怎么来的：
+   * - page：页面上读到了已开播时长，倒推出来的；
+   * - seen：页面上没有时长，从软件第一次看到“直播中”那一刻起算（软件开得晚就会偏晚，控制台要提醒运营校正）；
+   * - manual：运营在控制台手动校正过（“已经播了 N 分钟”）。
+   * 同一场直播里 seen → manual、manual → manual 只是校正，不是新的一场：时间轴不能重放已经过去的规则。
+   */
+  liveStartSource?: 'page' | 'seen' | 'manual'
   /** 各功能当前档位；被自检关掉的功能为 'off' */
   levels: Record<'F1' | 'F2' | 'F3', AutomationLevel | 'off'>
   currentExplain?: { cartIndex: number; productId?: string; title?: string }

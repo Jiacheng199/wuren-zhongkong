@@ -14,6 +14,8 @@ export const IPC = {
   confirm: 'engine:confirm',
   cancel: 'engine:cancel',
   skipUpcoming: 'engine:skipUpcoming',
+  // 手动校正开播时间：运营填“已经播了 N 分钟”
+  setLiveElapsed: 'page:setLiveElapsed',
   getConfig: 'config:get',
   setConfig: 'config:set',
   configChanged: 'config:changed',
@@ -40,6 +42,8 @@ export interface WzkApi {
   confirm(id: string): Promise<void>
   cancel(id: string): Promise<void>
   skipUpcoming(id: string): Promise<void>
+  /** 手动校正开播时间：现在已经播了多少分钟（0 到 1440）。没在直播时调用不起作用 */
+  setLiveElapsedMinutes(minutes: number): Promise<void>
 
   getConfig(): Promise<SessionConfig>
   setConfig(config: SessionConfig): Promise<void>

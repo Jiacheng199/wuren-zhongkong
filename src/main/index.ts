@@ -47,6 +47,9 @@ let main: MainWindow | undefined
  * 把“按钮和结构清单”存到用户数据目录的 page-probe 里，用来给真实中控台写规则。
  * 对页面只读，不点任何东西；清单里没有 cookie、账号、商品名、评论内容。
  */
+/** 手动校正开播时间的入口，由页面适配层接上（见 installPage） */
+let setLiveElapsed: ((minutes: number) => void) | undefined
+
 const probeEnabled = !app.isPackaged && process.env['WZK_PROBE'] === '1'
 function startProbe(bridge: PageBridgeEx, webContents: Electron.WebContents): void {
   let count = 0
@@ -105,6 +108,11 @@ function start(): void {
     ipcMain.handle(IPC.confirm, (_e, id: string) => engine.confirm(id))
     ipcMain.handle(IPC.cancel, (_e, id: string) => engine.cancel(id))
     ipcMain.handle(IPC.skipUpcoming, (_e, id: string) => engine.skipUpcoming(id))
+    // 手动校正开播时间。页面适配层接上之后才有 setLiveElapsed；没接上、没在直播时不起作用
+    ipcMain.handle(IPC.setLiveElapsed, (_e, minutes: unknown) => {
+      if (typeof minutes !== 'number' || !Number.isFinite(minutes) || minutes < 0 || minutes > 1440) return
+      setLiveElapsed?.(minutes)
+    })
     ipcMain.handle(IPC.getConfig, () => config.get())
     ipcMain.handle(IPC.setConfig, (_e, next: SessionConfig) => config.set(next))
     ipcMain.handle(IPC.importProducts, () => config.importProducts())

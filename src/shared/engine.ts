@@ -39,7 +39,7 @@ export interface Engine {
   /** 页面适配层发现运营手动点了同类按钮：同类动作在 manualPrioritySec 内不自动执行 */
   noteManualAction(kind: ActionKind): void
   /** 页面适配层上报的页面状态变化 */
-  reportPage(patch: Partial<Pick<EngineState, 'currentExplain' | 'onlineCount' | 'liveStartedAt'>>): void
+  reportPage(patch: Partial<Pick<EngineState, 'currentExplain' | 'onlineCount' | 'liveStartedAt' | 'liveStartSource'>>): void
   reportMic(mic: EngineState['mic']): void
   raiseAlert(alert: Omit<Alert, 'id' | 'at'>): void
   clearAlert(code: Alert['code']): void
