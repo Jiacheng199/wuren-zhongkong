@@ -35,6 +35,11 @@ export type VoiceEvent =
   | { type: 'asrState'; state: AsrState }
   | { type: 'asrError'; error: AsrError }
   | { type: 'micError'; message: string }
+  /**
+   * 这句话落在“不解析口令”的时间里（素材播放和回声保护期），讲解口令没有提交。
+   * 每句话最多发两次：第一次被判为忽略时一次，最终结果出来时再一次（带完整文字，final 为 true）。
+   */
+  | { type: 'ignored'; sentenceId: string; text: string; final: boolean; reason: 'mediaPlaying' }
   /** 回调里抛出的错误：已经接住，不会变成没人接的异常 */
   | { type: 'internalError'; where: string; message: string }
 
@@ -55,6 +60,13 @@ export interface VoiceOptions {
   asrOfflineAlertMs?: number
   micMonitor?: Omit<MicMonitorOptions, 'engine' | 'timers'>
   onEvent?: (event: VoiceEvent) => void
+  /**
+   * 返回 true 的这段时间里不提交讲解口令（素材播放时麦克风会把素材的声音收回来）。
+   * 一句话只要有任何一段中间结果或最终结果落在这段时间里，整句都不提交。
+   * 停止口令照常生效（宁可误接管，也不能漏掉运营真喊的停）。
+   * 回调抛错按 false 处理，并发 internalError。不传就和原来一样。
+   */
+  shouldIgnoreCommands?: () => boolean
 }
 
 export interface Voice {
@@ -115,6 +127,35 @@ export function createVoice(options: VoiceOptions): Voice {
     onMismatch: (fired, final, result) => emit({ type: 'mismatch', fired, final, text: result.text })
   })
   const monitor = mic ? createMicMonitor({ engine, timers, ...options.micMonitor }) : null
+
+  /** 落在忽略时间里的句子。只留最近的一些，句子编号不会回头 */
+  const ignoredSentences = new Set<string>()
+  const IGNORED_KEEP = 200
+  const shouldIgnoreNow = (): boolean => {
+    if (!options.shouldIgnoreCommands) return false
+    try {
+      return options.shouldIgnoreCommands() === true
+    } catch (err) {
+      emit({ type: 'internalError', where: 'shouldIgnoreCommands', message: errText(err) })
+      return false
+    }
+  }
+  /** 处理一条识别结果：返回这句话要不要按忽略处理 */
+  const markIgnored = (result: AsrResult): boolean => {
+    const id = result.sentenceId
+    const already = ignoredSentences.has(id)
+    if (!already && shouldIgnoreNow()) {
+      ignoredSentences.add(id)
+      if (ignoredSentences.size > IGNORED_KEEP) {
+        const oldest = ignoredSentences.values().next().value
+        if (oldest !== undefined) ignoredSentences.delete(oldest)
+      }
+      emit({ type: 'ignored', sentenceId: id, text: result.text, final: result.isFinal, reason: 'mediaPlaying' })
+      return true
+    }
+    if (already && result.isFinal) emit({ type: 'ignored', sentenceId: id, text: result.text, final: true, reason: 'mediaPlaying' })
+    return already
+  }
 
   const currentF2Level = (): AutomationLevel | 'off' => engine.getState().levels.F2 ?? getConfig().levels.F2
 
@@ -234,7 +275,9 @@ export function createVoice(options: VoiceOptions): Voice {
           onResult: guard('onResult', (result) => {
             if (!running) return
             emit({ type: 'result', result })
-            const fired = stream.push(result)
+            const ignored = markIgnored(result)
+            // 忽略的句子：讲解口令丢掉，停止口令照常接管
+            const fired = stream.push(result, { onlyStop: ignored })
             if (fired) handleCommand(fired)
           }),
           onError: guard('onError', onAsrError),

@@ -54,9 +54,14 @@ const MAX_TRACKED_SENTENCES = 50
 
 const keyOf = (cmd: VoiceCommand): string => `${cmd.type}:${cmd.cartIndex ?? ''}`
 
+export interface PushOptions {
+  /** 只认停止口令：讲解口令当作没听到（不算触发、不占跨句去重的时间） */
+  onlyStop?: boolean
+}
+
 export interface CommandStream {
   /** 喂一条识别结果；要触发时返回口令，否则 null */
-  push(result: AsrResult): FiredCommand | null
+  push(result: AsrResult, opts?: PushOptions): FiredCommand | null
   reset(): void
 }
 
@@ -81,15 +86,16 @@ export function createCommandStream(options: CommandStreamOptions): CommandStrea
   }
 
   return {
-    push(result) {
+    push(result, opts) {
       const s = stateOf(result.sentenceId)
       const parsed = parseVoiceCommand(result.text, options.getTemplate())
-      const cmd = parsed && parsed.confidence >= minConfidence ? parsed : null
+      const confident = parsed && parsed.confidence >= minConfidence ? parsed : null
 
       if (s.fired) {
-        if (result.isFinal && (!cmd || keyOf(cmd) !== keyOf(s.fired))) options.onMismatch?.(s.fired, cmd, result)
+        if (result.isFinal && (!confident || keyOf(confident) !== keyOf(s.fired))) options.onMismatch?.(s.fired, confident, result)
         return null
       }
+      const cmd = opts?.onlyStop && confident?.type !== 'stop' ? null : confident
       if (!cmd) {
         s.lastKey = undefined
         s.stable = 0

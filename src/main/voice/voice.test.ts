@@ -458,3 +458,86 @@ describe('错误都被接住（主进程里没人接的异常会触发一键接�
     expect(() => vi.advanceTimersByTime(10_000)).not.toThrow()
   })
 })
+
+describe('素材播放期间不解析口令（shouldIgnoreCommands）', () => {
+  const setup = async (ignore: () => boolean) => {
+    const engine = fakeEngine()
+    const p = manualProvider()
+    const events: Array<{ type: string } & Record<string, unknown>> = []
+    const voice = createVoice({ engine, getConfig: () => config, provider: p.provider, mic: fakeMic(), timers, shouldIgnoreCommands: ignore, onEvent: (e) => events.push(e as never) })
+    await voice.start()
+    return { engine, p, events }
+  }
+
+  it('忽略期间不提交；识别结果照常发出，并发 ignored 事件', async () => {
+    const { engine, p, events } = await setup(() => true)
+    p.l.onResult({ sentenceId: 's1', text: '讲解3号', isFinal: false, at: 0 })
+    p.l.onResult({ sentenceId: 's1', text: '讲解3号链', isFinal: false, at: 100 })
+    p.l.onResult({ sentenceId: 's1', text: '讲解3号链接。', isFinal: true, at: 400 })
+    expect(engine.submit).not.toHaveBeenCalled()
+    expect(events.filter((e) => e.type === 'result')).toHaveLength(3)
+    const ignored = events.filter((e) => e.type === 'ignored')
+    expect(ignored).toEqual([
+      { type: 'ignored', sentenceId: 's1', text: '讲解3号', final: false, reason: 'mediaPlaying' },
+      { type: 'ignored', sentenceId: 's1', text: '讲解3号链接。', final: true, reason: 'mediaPlaying' }
+    ])
+    expect(engine.raiseAlert).not.toHaveBeenCalled()
+  })
+
+  it('一句话只要有一段落在忽略期里，后半截落到期外也不提交', async () => {
+    let playing = true
+    const { engine, p } = await setup(() => playing)
+    p.l.onResult({ sentenceId: 's1', text: '讲解', isFinal: false, at: 0 })
+    playing = false
+    p.l.onResult({ sentenceId: 's1', text: '讲解3号链', isFinal: false, at: 100 })
+    p.l.onResult({ sentenceId: 's1', text: '讲解3号链接', isFinal: false, at: 200 })
+    p.l.onResult({ sentenceId: 's1', text: '讲解3号链接。', isFinal: true, at: 400 })
+    expect(engine.submit).not.toHaveBeenCalled()
+  })
+
+  it('前半截在期外、后半截进入忽略期，也不提交', async () => {
+    let playing = false
+    const { engine, p } = await setup(() => playing)
+    p.l.onResult({ sentenceId: 's1', text: '讲解3号', isFinal: false, at: 0 })
+    playing = true
+    p.l.onResult({ sentenceId: 's1', text: '讲解3号链', isFinal: false, at: 100 })
+    p.l.onResult({ sentenceId: 's1', text: '讲解3号链接。', isFinal: true, at: 400 })
+    expect(engine.submit).not.toHaveBeenCalled()
+  })
+
+  it('忽略期结束后的新一句照常提交，而且不被忽略期里的同号口令去重掉', async () => {
+    let playing = true
+    const { engine, p } = await setup(() => playing)
+    p.l.onResult({ sentenceId: 's1', text: '讲解3号链接。', isFinal: true, at: 0 })
+    playing = false
+    p.l.onResult({ sentenceId: 's2', text: '讲解3号链接。', isFinal: true, at: 1000 })
+    expect(engine.submit).toHaveBeenCalledTimes(1)
+    expect(engine.submit).toHaveBeenCalledWith(expect.objectContaining({ cartIndex: 3 }))
+  })
+
+  it('停止口令在忽略期里照常接管', async () => {
+    const { engine, p } = await setup(() => true)
+    p.l.onResult({ sentenceId: 's1', text: '停一下', isFinal: true, at: 0 })
+    expect(engine.takeover).toHaveBeenCalledWith('voice')
+  })
+
+  it('回调抛错按不忽略处理，记 internalError', async () => {
+    const { engine, p, events } = await setup(() => {
+      throw new Error('坏了')
+    })
+    p.l.onResult({ sentenceId: 's1', text: '讲解3号链接。', isFinal: true, at: 0 })
+    expect(engine.submit).toHaveBeenCalledTimes(1)
+    expect(events).toContainEqual({ type: 'internalError', where: 'shouldIgnoreCommands', message: '坏了' })
+  })
+
+  it('不传这个选项：和原来一样提交', async () => {
+    const engine = fakeEngine()
+    const p = manualProvider()
+    const events: Array<{ type: string }> = []
+    const voice = createVoice({ engine, getConfig: () => config, provider: p.provider, mic: fakeMic(), timers, onEvent: (e) => events.push(e) })
+    await voice.start()
+    p.l.onResult({ sentenceId: 's1', text: '讲解3号链接。', isFinal: true, at: 0 })
+    expect(engine.submit).toHaveBeenCalledTimes(1)
+    expect(events.some((e) => e.type === 'ignored')).toBe(false)
+  })
+})
