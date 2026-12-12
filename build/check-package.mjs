@@ -45,6 +45,15 @@ for (const rel of ['../preload/console.js', '../preload/page.js', '../renderer/c
   if (!files.has(target)) problems.push(`主进程按 ${rel} 找不到 ${target}`)
 }
 
+// 预加载脚本跑在沙箱里，只能 require('electron')；引用了别的文件（比如被拆出去的 chunks/）窗口会起不来
+for (const name of ['console', 'page', 'voice', 'player']) {
+  const rel = `out/preload/${name}.js`
+  if (!files.has(rel)) continue
+  const code = asar.extractFile(asarPath, join('out', 'preload', `${name}.js`)).toString('utf8')
+  const bad = [...code.matchAll(/require\(["']([^"']+)["']\)/g)].map((m) => m[1]).filter((id) => id !== 'electron')
+  if (bad.length > 0) problems.push(`${rel} 引用了沙箱里加载不到的模块：${[...new Set(bad)].join('、')}`)
+}
+
 // 界面用 loadFile 打开（file://），HTML 里引用资源必须是相对路径，不能以 / 开头
 for (const name of ['console', 'config', 'prompter']) {
   const html = asar.extractFile(asarPath, join('out', 'renderer', name, 'index.html')).toString('utf8')

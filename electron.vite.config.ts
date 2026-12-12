@@ -12,6 +12,9 @@ export default defineConfig({
   preload: {
     resolve: { alias },
     build: {
+      // 每个预加载脚本单独打成一个完整的文件。预加载脚本跑在沙箱里，不能 require 别的文件；
+      // 不开这个的话，两个入口共用的代码会被拆到 chunks/ 里，窗口就起不来。
+      isolatedEntries: true,
       rollupOptions: {
         input: {
           // console：给我们自己的三个界面用；page：注入百应中控台 / 抖店后台页面
