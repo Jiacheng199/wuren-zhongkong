@@ -221,6 +221,12 @@ export interface VoiceCommandTemplate {
   explainVerbs: string[]
   /** “停一下”：效果等同一键接管 */
   stopWords: string[]
+  /**
+   * 不要求动作词（2026-12-12 用户定）：主播说到“N 号链接”就算，比如“我现在给大家介绍一下 3 号链接”。
+   * 明确是否定、已经讲完、卖完这类不算。只说“3 号”不带“链接”的，仍然要有动作词。
+   * 不写按 true；填 false 回到只认“动作词 + N 号链接”。
+   */
+  looseExplain?: boolean
 }
 
 export interface VoiceCommand {
