@@ -1,0 +1,82 @@
+/**
+ * 界面里用的 window.wzkMedia。预加载脚本（src/preload/player.ts）调 createMediaApi(ipcRenderer) 暴露出去。
+ * 这里不引用 electron 的运行时代码，只要一个 ipcRenderer 形状的东西，所以以后要挂进开播配置窗口时，
+ * 集成会话在 src/preload/console.ts 里加一行就行：
+ *   contextBridge.exposeInMainWorld('wzkMedia', createMediaApi(ipcRenderer))
+ */
+import { MEDIA_IPC, type ImportResult, type MediaCueSettings, type MediaStatus, type OutputDevice, type PlayerCommandMessage, type PlayerReport, type SaveResult, type TtsVoiceId } from './types'
+
+export interface IpcRendererLike {
+  invoke(channel: string, ...args: unknown[]): Promise<unknown>
+  send(channel: string, ...args: unknown[]): void
+  on(channel: string, listener: (event: unknown, ...args: unknown[]) => void): unknown
+  removeListener(channel: string, listener: (event: unknown, ...args: unknown[]) => void): unknown
+}
+
+export interface WzkMediaApi {
+  getSettings(): Promise<MediaCueSettings>
+  /** 保存（会合成文字素材，可能要一两秒） */
+  saveSettings(settings: MediaCueSettings): Promise<SaveResult>
+  onSettings(listener: (settings: MediaCueSettings) => void): () => void
+  /** 弹出文件选择框，把选的文件复制进素材文件夹 */
+  chooseFile(kind: 'audio' | 'video'): Promise<ImportResult>
+  play(cueId: string): Promise<{ ok: boolean; message?: string }>
+  stop(): Promise<void>
+  getStatus(): Promise<MediaStatus>
+  /** 订阅状态（正在播什么、暂停没有）；返回取消订阅的函数 */
+  onStatus(listener: (status: MediaStatus) => void): () => void
+  listOutputs(): Promise<OutputDevice[]>
+  /** 试听音色（在本窗口播放，不进直播）；text 不填用一句示例 */
+  previewVoice(voice: TtsVoiceId, text?: string): Promise<{ ok: boolean; url?: string; message?: string }>
+  /** 试听已选的音频 / 视频文件（在本窗口播放，不进直播） */
+  previewFile(file: string): Promise<{ ok: boolean; url?: string; message?: string }>
+  openPlayer(): Promise<void>
+  openSettings(): Promise<void>
+}
+
+/** 播放窗口自己用的那一半 */
+export interface WzkPlayerApi {
+  onCommand(listener: (msg: PlayerCommandMessage) => void): void
+  report(report: PlayerReport): void
+  sendOutputs(reqId: number, devices: OutputDevice[]): void
+  ready(): void
+  contextMenu(): void
+}
+
+function on<T>(ipc: IpcRendererLike, channel: string, listener: (payload: T) => void): () => void {
+  const handler = (_e: unknown, payload: unknown): void => listener(payload as T)
+  ipc.on(channel, handler)
+  return () => void ipc.removeListener(channel, handler)
+}
+
+export function createMediaApi(ipc: IpcRendererLike): WzkMediaApi {
+  return {
+    getSettings: () => ipc.invoke(MEDIA_IPC.getSettings) as Promise<MediaCueSettings>,
+    saveSettings: (s) => ipc.invoke(MEDIA_IPC.saveSettings, s) as Promise<SaveResult>,
+    onSettings: (l) => on(ipc, MEDIA_IPC.settingsChanged, l),
+    chooseFile: (kind) => ipc.invoke(MEDIA_IPC.chooseFile, kind) as Promise<ImportResult>,
+    play: (id) => ipc.invoke(MEDIA_IPC.play, id) as Promise<{ ok: boolean; message?: string }>,
+    stop: () => ipc.invoke(MEDIA_IPC.stop) as Promise<void>,
+    getStatus: () => ipc.invoke(MEDIA_IPC.getStatus) as Promise<MediaStatus>,
+    onStatus: (l) => {
+      const off = on(ipc, MEDIA_IPC.status, l)
+      void (ipc.invoke(MEDIA_IPC.subscribe) as Promise<MediaStatus>).then(l, () => undefined)
+      return off
+    },
+    listOutputs: () => ipc.invoke(MEDIA_IPC.listOutputs) as Promise<OutputDevice[]>,
+    previewVoice: (voice, text) => ipc.invoke(MEDIA_IPC.previewVoice, voice, text) as Promise<{ ok: boolean; url?: string; message?: string }>,
+    previewFile: (file) => ipc.invoke(MEDIA_IPC.previewCue, file) as Promise<{ ok: boolean; url?: string; message?: string }>,
+    openPlayer: () => ipc.invoke(MEDIA_IPC.openPlayer) as Promise<void>,
+    openSettings: () => ipc.invoke(MEDIA_IPC.openSettings) as Promise<void>
+  }
+}
+
+export function createPlayerApi(ipc: IpcRendererLike): WzkPlayerApi {
+  return {
+    onCommand: (l) => void on<PlayerCommandMessage>(ipc, MEDIA_IPC.playerCommand, l),
+    report: (r) => ipc.send(MEDIA_IPC.playerReport, r),
+    sendOutputs: (reqId, devices) => ipc.send(MEDIA_IPC.playerOutputs, reqId, devices),
+    ready: () => ipc.send(MEDIA_IPC.playerReady),
+    contextMenu: () => ipc.send(MEDIA_IPC.playerContextMenu)
+  }
+}

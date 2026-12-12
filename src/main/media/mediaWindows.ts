@@ -1,0 +1,265 @@
+/**
+ * 两个窗口：
+ * - 播放窗口（src/renderer/player）：播视频时显示画面，播音频时显示一行“正在播放：xxx”，平时是黑的。
+ *   运营把它摆到直播伴侣能“窗口采集”的地方。位置、大小、置顶都记住。右键弹出菜单（素材设置、停止播放、置顶），
+ *   菜单是系统弹出的独立小窗口，窗口采集一般拍不到它（未在 Windows 的直播伴侣上实测）。
+ * - 素材设置窗口（src/renderer/media-config）：临时入口。集成会话把面板挂进开播配置以后，这个窗口可以不用了。
+ *
+ * 播放窗口用单独的会话分区 persist:media-player：只给它“选输出设备”需要的权限，自动播放不需要点一下；
+ * 设备 ID 是按会话分区加盐的，分区要持久，重启后存的设备 ID 才对得上（另外还按设备名兜底）。
+ *
+ * 开发开关（安装版不认）：WZK_MEDIA_MUTE=1 播放窗口静音（自动化测试用，用户可能正在同一台电脑上直播）。
+ */
+import { join } from 'node:path'
+import { app, BrowserWindow, ipcMain, Menu, screen, session, type IpcMainEvent } from 'electron'
+import { windowMode } from '../windows'
+import { DEFAULT_PLAYER_SIZE, MIN_PLAYER_SIZE, loadWindowState, saveWindowState, visibleOn, type PlayerWindowState } from './windowState'
+import { MEDIA_IPC, type OutputDevice, type PlayCommand, type PlayerCommandMessage, type PlayerReport } from './types'
+
+const PARTITION = 'persist:media-player'
+
+function pageSource(name: 'player' | 'media-config'): { url: string } | { file: string } {
+  const devUrl = app.isPackaged ? undefined : process.env['ELECTRON_RENDERER_URL']
+  return devUrl ? { url: `${devUrl}/${name}/index.html` } : { file: join(__dirname, `../renderer/${name}/index.html`) }
+}
+
+function load(win: BrowserWindow, name: 'player' | 'media-config'): void {
+  const src = pageSource(name)
+  const p = 'url' in src ? win.loadURL(src.url) : win.loadFile(src.file)
+  p.catch((e: unknown) => console.warn(`[media] ${name} 页面加载失败:`, e instanceof Error ? e.message : e))
+}
+
+const preload = (): string => join(__dirname, '../preload/player.js')
+
+export interface PlayerWindowOptions {
+  /** 窗口位置存哪 */
+  statePath: string
+  onReport(report: PlayerReport): void
+  onClosed(): void
+  onOpenChanged(): void
+  /** 右键菜单里的“素材设置” */
+  openSettings(): void
+  /** 右键菜单里的“停止播放” */
+  stop(): void
+}
+
+export interface PlayerWindow {
+  open(show?: boolean): BrowserWindow
+  isOpen(): boolean
+  play(command: PlayCommand): void
+  stop(playId?: string): void
+  listOutputs(): Promise<OutputDevice[]>
+  webContents(): Electron.WebContents | undefined
+  destroy(): void
+}
+
+export function createPlayerWindow(options: PlayerWindowOptions): PlayerWindow {
+  let win: BrowserWindow | null = null
+  let ready = false
+  let queue: PlayerCommandMessage[] = []
+  let state: PlayerWindowState = loadWindowState(options.statePath)
+  let reqSeq = 0
+  const pendingOutputs = new Map<number, (d: OutputDevice[]) => void>()
+  const mute = !app.isPackaged && process.env['WZK_MEDIA_MUTE'] === '1'
+
+  const fromWin = (e: IpcMainEvent): boolean => !!win && !win.isDestroyed() && e.sender === win.webContents
+
+  const send = (msg: PlayerCommandMessage): void => {
+    if (win && !win.isDestroyed() && ready) win.webContents.send(MEDIA_IPC.playerCommand, msg)
+    else queue.push(msg)
+  }
+
+  const onReady = (e: IpcMainEvent): void => {
+    if (!fromWin(e)) return
+    ready = true
+    const q = queue
+    queue = []
+    for (const m of q) win?.webContents.send(MEDIA_IPC.playerCommand, m)
+  }
+  const onReport = (e: IpcMainEvent, report: PlayerReport): void => {
+    if (!fromWin(e) || !report || typeof report !== 'object') return
+    options.onReport(report)
+  }
+  const onOutputs = (e: IpcMainEvent, reqId: number, devices: OutputDevice[]): void => {
+    if (!fromWin(e)) return
+    pendingOutputs.get(reqId)?.(Array.isArray(devices) ? devices.filter((d) => d && typeof d.deviceId === 'string' && typeof d.label === 'string') : [])
+    pendingOutputs.delete(reqId)
+  }
+  const onMenu = (e: IpcMainEvent): void => {
+    if (!fromWin(e) || !win) return
+    const w = win
+    Menu.buildFromTemplate([
+      { label: '素材设置…', click: () => options.openSettings() },
+      { label: '停止播放', click: () => options.stop() },
+      { type: 'separator' },
+      {
+        label: '窗口置顶',
+        type: 'checkbox',
+        checked: w.isAlwaysOnTop(),
+        click: (item) => {
+          w.setAlwaysOnTop(item.checked)
+          state = { ...state, alwaysOnTop: item.checked }
+          saveWindowState(options.statePath, state)
+        }
+      },
+      { label: '恢复默认大小（竖屏 540×960）', click: () => w.setSize(DEFAULT_PLAYER_SIZE.width, DEFAULT_PLAYER_SIZE.height) }
+    ]).popup({ window: w })
+  }
+  ipcMain.on(MEDIA_IPC.playerReady, onReady)
+  ipcMain.on(MEDIA_IPC.playerReport, onReport)
+  ipcMain.on(MEDIA_IPC.playerOutputs, onOutputs)
+  ipcMain.on(MEDIA_IPC.playerContextMenu, onMenu)
+
+  const setupSession = (): void => {
+    const ses = session.fromPartition(PARTITION)
+    // 只给输出设备相关的权限：列出设备名要 media 的“检查”通过，但不许真的打开麦克风、摄像头
+    ses.setPermissionRequestHandler((_wc, permission, callback) => callback(permission === 'speaker-selection'))
+    ses.setPermissionCheckHandler((_wc, permission) => permission === 'media' || permission === 'speaker-selection')
+  }
+
+  const open = (show = true): BrowserWindow => {
+    if (win && !win.isDestroyed()) {
+      if (show && windowMode === 'normal') win.show()
+      return win
+    }
+    setupSession()
+    const workAreas = screen.getAllDisplays().map((d) => d.workArea)
+    const bounds = state.bounds && visibleOn(state.bounds, workAreas) ? state.bounds : undefined
+    ready = false
+    const w = new BrowserWindow({
+      ...(bounds ?? DEFAULT_PLAYER_SIZE),
+      minWidth: MIN_PLAYER_SIZE.width,
+      minHeight: MIN_PLAYER_SIZE.height,
+      title: '素材播放',
+      backgroundColor: '#000000',
+      autoHideMenuBar: true,
+      alwaysOnTop: state.alwaysOnTop,
+      show: false,
+      webPreferences: {
+        partition: PARTITION,
+        preload: preload(),
+        contextIsolation: true,
+        sandbox: true,
+        autoplayPolicy: 'no-user-gesture-required',
+        // 被直播伴侣挡住、最小化时照样按时播放和报“播完”
+        backgroundThrottling: false
+      }
+    })
+    win = w
+    w.setMenuBarVisibility(false)
+    if (mute) w.webContents.setAudioMuted(true)
+    // 标题固定为“素材播放”，直播伴侣按窗口标题找它
+    w.on('page-title-updated', (e) => e.preventDefault())
+    const remember = (): void => {
+      if (w.isDestroyed() || w.isMinimized() || w.isMaximized() || w.isFullScreen()) return
+      state = { ...state, bounds: w.getBounds() }
+      saveWindowState(options.statePath, state)
+    }
+    let t: ReturnType<typeof setTimeout> | undefined
+    const rememberSoon = (): void => {
+      if (t) clearTimeout(t)
+      t = setTimeout(remember, 500)
+    }
+    w.on('move', rememberSoon)
+    w.on('resize', rememberSoon)
+    w.on('close', remember)
+    w.on('closed', () => {
+      if (t) clearTimeout(t)
+      if (win === w) {
+        win = null
+        ready = false
+        // 窗口关了，排着的指令作废（控制器会把正在播的记成“窗口被关掉”）
+        queue = []
+        for (const [, resolve] of pendingOutputs) resolve([])
+        pendingOutputs.clear()
+      }
+      options.onClosed()
+      options.onOpenChanged()
+    })
+    w.webContents.on('render-process-gone', () => {
+      if (!w.isDestroyed()) w.destroy()
+    })
+    // 播放窗口不许跳到别的网址、不许开新窗口
+    w.webContents.on('will-navigate', (e) => e.preventDefault())
+    w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    load(w, 'player')
+    if (show) {
+      if (windowMode === 'normal') w.showInactive()
+      else if (windowMode === 'inactive') w.showInactive()
+    }
+    options.onOpenChanged()
+    return w
+  }
+
+  return {
+    open,
+    isOpen: () => !!win && !win.isDestroyed(),
+    play(command) {
+      if (!win || win.isDestroyed()) open(true)
+      send({ type: 'play', command })
+    },
+    stop(playId) {
+      // 停止不需要开窗口；窗口没准备好时把排着的播放指令一起扔掉
+      if (!win || win.isDestroyed()) return
+      if (!ready) {
+        queue = queue.filter((m) => m.type !== 'play')
+        return
+      }
+      win.webContents.send(MEDIA_IPC.playerCommand, { type: 'stop', ...(playId ? { playId } : {}) } satisfies PlayerCommandMessage)
+    },
+    listOutputs() {
+      open(false)
+      const reqId = ++reqSeq
+      return new Promise<OutputDevice[]>((resolve) => {
+        pendingOutputs.set(reqId, resolve)
+        send({ type: 'listOutputs', reqId })
+        setTimeout(() => {
+          if (pendingOutputs.delete(reqId)) resolve([])
+        }, 5000)
+      })
+    },
+    webContents: () => (win && !win.isDestroyed() ? win.webContents : undefined),
+    destroy() {
+      ipcMain.removeListener(MEDIA_IPC.playerReady, onReady)
+      ipcMain.removeListener(MEDIA_IPC.playerReport, onReport)
+      ipcMain.removeListener(MEDIA_IPC.playerOutputs, onOutputs)
+      ipcMain.removeListener(MEDIA_IPC.playerContextMenu, onMenu)
+      if (win && !win.isDestroyed()) win.destroy()
+      win = null
+    }
+  }
+}
+
+/** 素材设置窗口（临时入口） */
+export function createSettingsWindowOpener(): { open(): BrowserWindow; destroy(): void } {
+  let win: BrowserWindow | null = null
+  return {
+    open() {
+      if (win && !win.isDestroyed()) {
+        if (windowMode === 'normal') win.focus()
+        return win
+      }
+      const w = new BrowserWindow({
+        width: 1000,
+        height: 760,
+        title: '语音播素材',
+        show: windowMode === 'normal',
+        autoHideMenuBar: true,
+        webPreferences: { preload: preload(), contextIsolation: true, sandbox: true }
+      })
+      if (windowMode === 'inactive') w.showInactive()
+      win = w
+      w.webContents.on('will-navigate', (e) => e.preventDefault())
+      w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+      w.on('closed', () => {
+        if (win === w) win = null
+      })
+      load(w, 'media-config')
+      return w
+    },
+    destroy() {
+      if (win && !win.isDestroyed()) win.destroy()
+      win = null
+    }
+  }
+}

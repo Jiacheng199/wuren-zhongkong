@@ -1,0 +1,126 @@
+/**
+ * 素材配置的整理和校验（纯函数，界面里也用）。
+ *
+ * - sanitizeSettings：读文件、收到界面发来的配置时用。认不出来的字段丢掉，数字夹到范围内，缺的补默认值。
+ *   不会因为某一条坏了就丢掉整份配置。
+ * - checkSettings：保存前用。errors 有内容就不保存（触发词太短、没选文件……），warnings 只提醒。
+ */
+import { echoPhraseOf, normalizeCueText, triggerProblem } from './match'
+import { CUE_LIMITS, TTS_VOICES, defaultMediaSettings, type CueIssue, type CueSource, type MediaCue, type MediaCueSettings, type TtsVoiceId } from './types'
+
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+const str = (v: unknown, max = 200): string => (typeof v === 'string' ? v.trim().slice(0, max) : '')
+const clampInt = (v: unknown, min: number, max: number, fallback: number): number => {
+  const n = typeof v === 'number' && Number.isFinite(v) ? Math.round(v) : fallback
+  return Math.min(max, Math.max(min, n))
+}
+/** 媒体文件夹里的文件名：不许带目录 */
+export const isSafeFileName = (name: string): boolean => !!name && name.length <= 200 && !/[\\/]/.test(name) && name !== '.' && name !== '..' && !name.includes('\0')
+
+const VOICE_IDS = new Set<string>(TTS_VOICES.map((v) => v.id))
+
+function sanitizeSource(raw: unknown): CueSource {
+  const r = isObj(raw) ? raw : {}
+  if (r['type'] === 'audio' || r['type'] === 'video') {
+    const file = str(r['file'])
+    return { type: r['type'], file: isSafeFileName(file) ? file : '', originalName: str(r['originalName'], 200) }
+  }
+  const voice = (VOICE_IDS.has(str(r['voice'])) ? str(r['voice']) : TTS_VOICES[0]!.id) as TtsVoiceId
+  const out: CueSource = { type: 'tts', text: str(r['text'], CUE_LIMITS.maxTtsChars), voice }
+  const file = str(r['file'])
+  const key = str(r['key'], 64)
+  if (file && isSafeFileName(file)) out.file = file
+  if (key) out.key = key
+  return out
+}
+
+let idSeq = 0
+export function newCueId(): string {
+  return `cue-${Date.now().toString(36)}-${(idSeq++).toString(36)}${Math.random().toString(36).slice(2, 6)}`
+}
+
+function sanitizeCue(raw: unknown, seen: Set<string>): MediaCue {
+  const r = isObj(raw) ? raw : {}
+  let id = str(r['id'], 64).replace(/[^\w-]/g, '')
+  if (!id || seen.has(id)) id = newCueId()
+  seen.add(id)
+  const triggers = Array.isArray(r['triggers']) ? r['triggers'].map((t) => str(t, 40)).filter(Boolean).slice(0, CUE_LIMITS.maxTriggers) : []
+  const cue: MediaCue = {
+    id,
+    name: str(r['name'], CUE_LIMITS.maxNameChars),
+    enabled: r['enabled'] === true,
+    triggers,
+    source: sanitizeSource(r['source']),
+    cooldownSec: clampInt(r['cooldownSec'], CUE_LIMITS.minCooldownSec, CUE_LIMITS.maxCooldownSec, CUE_LIMITS.defaultCooldownSec),
+    volume: clampInt(r['volume'], 0, 100, CUE_LIMITS.defaultVolume)
+  }
+  const echo = str(r['echoText'], CUE_LIMITS.maxEchoChars)
+  if (echo && cue.source.type !== 'tts') cue.echoText = echo
+  return cue
+}
+
+export function sanitizeSettings(raw: unknown): MediaCueSettings {
+  if (!isObj(raw)) return defaultMediaSettings()
+  const d = defaultMediaSettings()
+  const seen = new Set<string>()
+  const output = isObj(raw['output']) ? raw['output'] : {}
+  const deviceId = str(output['deviceId'], 300)
+  const label = str(output['label'], 300)
+  return {
+    version: 1,
+    voiceTrigger: typeof raw['voiceTrigger'] === 'boolean' ? raw['voiceTrigger'] : d.voiceTrigger,
+    echoGuardMs: clampInt(raw['echoGuardMs'], 0, CUE_LIMITS.maxEchoGuardMs, d.echoGuardMs),
+    stableInterims: clampInt(raw['stableInterims'], 0, CUE_LIMITS.maxStableInterims, d.stableInterims),
+    output: { ...(deviceId && deviceId !== 'default' ? { deviceId } : {}), ...(label ? { label } : {}) },
+    cues: Array.isArray(raw['cues']) ? raw['cues'].slice(0, CUE_LIMITS.maxCues).map((c) => sanitizeCue(c, seen)) : d.cues
+  }
+}
+
+/** 一条素材的问题。errors 不让保存，warnings 只提醒 */
+export function checkCue(cue: MediaCue, all: readonly MediaCue[] = [cue]): { errors: string[]; warnings: string[] } {
+  const errors: string[] = []
+  const warnings: string[] = []
+  if (!cue.name) errors.push('名称不能空')
+  if (cue.triggers.length === 0 && cue.enabled) warnings.push('没有触发词，只能手动播放')
+  for (const t of cue.triggers) {
+    const p = triggerProblem(t)
+    if (p) errors.push(`“${t}”：${p}`)
+  }
+  const s = cue.source
+  if (s.type === 'tts') {
+    if (!normalizeCueText(s.text)) errors.push('要合成的文字不能空')
+  } else if (!s.file) {
+    errors.push(s.type === 'audio' ? '还没选音频文件' : '还没选视频文件')
+  }
+  // 触发词把某条素材自己说的话整个包住了：那句话会先被挖掉（回声防护），这个触发词永远不会命中
+  const echoes = all.map((c) => ({ c, p: echoPhraseOf(c) })).filter((x): x is { c: MediaCue; p: string } => !!x.p)
+  for (const t of cue.triggers) {
+    const nt = normalizeCueText(t)
+    const hit = echoes.find((e) => nt.length >= CUE_LIMITS.minTriggerChars && nt.includes(e.p))
+    if (hit) errors.push(`触发词“${t}”包含了素材“${hit.c.name || '未命名'}”自己说的话，为了防回声会被忽略，永远不会触发；请换个说法`)
+  }
+  return { errors, warnings }
+}
+
+export function checkSettings(settings: MediaCueSettings): { errors: CueIssue[]; warnings: CueIssue[] } {
+  const errors: CueIssue[] = []
+  const warnings: CueIssue[] = []
+  for (const cue of settings.cues) {
+    const r = checkCue(cue, settings.cues)
+    const label = cue.name || '未命名'
+    for (const m of r.errors) errors.push({ cueId: cue.id, message: `${label}：${m}` })
+    for (const m of r.warnings) warnings.push({ cueId: cue.id, message: `${label}：${m}` })
+  }
+  // 两条开着的素材用了同一个触发词：只会播命中更长触发词 / 靠前的那条
+  const owner = new Map<string, MediaCue>()
+  for (const cue of settings.cues) {
+    if (!cue.enabled) continue
+    for (const t of cue.triggers) {
+      const n = normalizeCueText(t)
+      const prev = owner.get(n)
+      if (prev && prev.id !== cue.id) warnings.push({ cueId: cue.id, message: `${cue.name}：触发词“${t}”和“${prev.name}”重复，说到它时只播“${prev.name}”` })
+      else owner.set(n, cue)
+    }
+  }
+  return { errors, warnings }
+}

@@ -1,0 +1,27 @@
+/* 语音播素材面板。挂进开播配置时沿用 config.css 的 .section / button / input 样式，这里只补自己的 */
+.media-panel .mc-settings { display: flex; flex-wrap: wrap; gap: 10px 24px; align-items: center; margin: 10px 0 8px; }
+.media-panel .mc-settings label { display: flex; align-items: center; gap: 6px; }
+.mc-check { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.media-panel .mc-card.off { opacity: 0.75; }
+.media-panel .mc-card.playing { border-color: #2563eb; }
+.media-panel .mc-row { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.media-panel .mc-name { width: 200px; }
+.mc-spacer { flex: 1; }
+.mc-spacer-s { width: 16px; }
+.media-panel .mc-field { display: grid; grid-template-columns: 96px 1fr; gap: 8px; align-items: center; margin: 6px 0; }
+.media-panel .mc-field > label { color: #8b929d; font-size: 13px; }
+.media-panel .mc-wide { width: 100%; }
+.media-panel .mc-inline { display: flex; align-items: center; gap: 8px; }
+.media-panel .mc-inline .mc-wide { flex: 1; }
+.media-panel .mc-file { color: #e8eaed; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 420px; }
+.media-panel .mc-preview { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.media-panel .mc-preview video { max-width: 320px; max-height: 240px; background: #000; }
+.media-panel .mc-add { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 24px; }
+.media-panel p { margin: 6px 0 0; }
+.mc-now { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-height: 30px; }
+.mc-dot { width: 8px; height: 8px; border-radius: 50%; background: #e5534b; animation: mc-blink 1s infinite; }
+@keyframes mc-blink { 50% { opacity: 0.2; } }
+.mc-quick { padding: 8px 10px; border: 1px solid #262a31; border-radius: 8px; background: #181b20; }
+.mc-quick-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
+.mc-quick-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.mc-link { margin-left: auto; }
