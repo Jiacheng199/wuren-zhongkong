@@ -19,7 +19,7 @@ export function defaultConfig(): SessionConfig {
 /** 持续讲解：默认关闭，间隔 60 秒 */
 export const DEFAULT_KEEP_EXPLAIN: NonNullable<SessionConfig['keepExplain']> = { enabled: false, intervalSec: 60 }
 /** 回复评论：默认关闭、确认档、间隔 30 秒、单场 60 条（CLAUDE.md 第 9 条） */
-export const DEFAULT_COMMENT_REPLY: NonNullable<SessionConfig['commentReply']> = { enabled: false, level: 'confirm', minIntervalSec: 30, maxPerSession: 60 }
+export const DEFAULT_COMMENT_REPLY: NonNullable<SessionConfig['commentReply']> = { enabled: false, level: 'confirm', minIntervalSec: 30, maxPerSession: 60, mentionAuthor: false }
 export const COMMENT_REPLY_RANGES = { minIntervalSec: { min: 10, max: 600 }, maxPerSession: { min: 1, max: 500 } } as const
 /** 标准答案最多多少字（按字符数，表情算一个字） */
 export const ANSWER_MAX_CHARS = 100
@@ -38,6 +38,9 @@ function sanitizeCommentReply(raw: unknown, allowAuto: boolean, problems: string
     if (allowAuto) out.level = 'auto'
     else problems.push('回复评论的自动发送上线版不开，已改成确认档')
   } else if (raw.level !== undefined && raw.level !== 'confirm') problems.push('「回复评论」档位格式不对，已改成确认档')
+  // 回复时在前面加 @昵称：只认 true，其他一律按 false（默认关）
+  if (raw.mentionAuthor !== undefined && typeof raw.mentionAuthor !== 'boolean') problems.push('「回复时 @ 对方」格式不对，已改成不 @')
+  out.mentionAuthor = raw.mentionAuthor === true
   for (const key of ['minIntervalSec', 'maxPerSession'] as const) {
     const v = raw[key]
     if (v === undefined) continue

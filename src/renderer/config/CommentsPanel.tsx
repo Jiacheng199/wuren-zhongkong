@@ -131,6 +131,12 @@ export function CommentsPanel(props: { config: SessionConfig; onAnswers: (answer
             )}
           </div>
         </div>
+        <div className="keep-explain" style={{ marginTop: 10 }}>
+          <label className="nowrap">
+            <input type="checkbox" checked={reply.mentionAuthor === true} onChange={(e) => setReply({ mentionAuthor: e.target.checked })} /> 回复时在前面加上 @昵称
+          </label>
+          <span className="muted">发出去的是“@昵称 + 标准答案原文”，读不到昵称的评论不回复。</span>
+        </div>
         <table className="grid limits" style={{ marginTop: 10 }}>
           <tbody>
             <tr>

@@ -110,7 +110,7 @@ describe('sanitizeConfig：持续讲解', () => {
 describe('sanitizeConfig：回复评论和标准答案', () => {
   it('旧配置文件没有这个字段：默认关闭、确认档、30 秒、60 条，不报问题', () => {
     expect(sanitizeConfig({})).toEqual({ config: defaultConfig(), problems: [] })
-    expect(defaultConfig().commentReply).toEqual({ enabled: false, level: 'confirm', minIntervalSec: 30, maxPerSession: 60 })
+    expect(defaultConfig().commentReply).toEqual({ enabled: false, level: 'confirm', minIntervalSec: 30, maxPerSession: 60, mentionAuthor: false })
   })
   it('正常值原样保留', () => {
     const v = { enabled: true, level: 'confirm', minIntervalSec: 45, maxPerSession: 100 }
@@ -140,6 +140,16 @@ describe('sanitizeConfig：回复评论和标准答案', () => {
   it('整个字段格式不对恢复默认；开关不是布尔按关闭', () => {
     expect(sanitizeConfig({ commentReply: 'on' })).toMatchObject({ config: { commentReply: { enabled: false } }, problems: ['「回复评论」格式不对，已恢复成默认（关闭）'] })
     expect(sanitizeConfig({ commentReply: { enabled: 1 } }).problems).toEqual(['「回复评论」开关格式不对，已改成关闭'])
+  })
+  it('回复时 @ 对方：保留布尔值；不填按不 @；不是布尔值按 false 并说明', () => {
+    expect(sanitizeConfig({ commentReply: { enabled: true, mentionAuthor: true } })).toMatchObject({ config: { commentReply: { mentionAuthor: true } }, problems: [] })
+    expect(sanitizeConfig({ commentReply: { enabled: true, mentionAuthor: false } })).toMatchObject({ config: { commentReply: { mentionAuthor: false } }, problems: [] })
+    expect(sanitizeConfig({ commentReply: { enabled: true } })).toMatchObject({ config: { commentReply: { mentionAuthor: false } }, problems: [] })
+    for (const bad of ['true', 1, null, {}]) {
+      const r = sanitizeConfig({ commentReply: { enabled: true, mentionAuthor: bad } })
+      expect(r.config.commentReply!.mentionAuthor).toBe(false)
+      expect(r.problems).toEqual(['「回复时 @ 对方」格式不对，已改成不 @'])
+    }
   })
   it('标准答案：去首尾空白，空的丢掉，超过 100 字截断，关键词去重去空', () => {
     const long = '好'.repeat(98) + '😀😀😀'
