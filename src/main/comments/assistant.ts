@@ -10,7 +10,7 @@
 import type { PageComment } from '@shared/adapter'
 import { findStandardAnswer, matchAnswerByKeyword, notConfiguredSuggester } from './answers'
 import type { RecordEntry } from './recorder'
-import { DEFAULT_REPLY_COOLDOWN_SEC, type ReplyProposer } from './replies'
+import { DEFAULT_MAX_COMMENT_AGE_SEC, DEFAULT_REPLY_COOLDOWN_SEC, type ReplyProposer } from './replies'
 import { classifyComment, compileFlags, extractCartIndex, mergeRules, normalizeText, type FlagMatcher } from './rules'
 import {
   CATEGORY_LABELS,
@@ -59,6 +59,13 @@ export interface CommentAssistantOptions {
   recorder?: CommentRecorderPort
   /** 建议回复（createReplyProposer）。不给就只在提词屏显示标准答案，不向引擎提请求 */
   replier?: ReplyProposer
+  /**
+   * 首批评论：评论助手建好后第一次收到评论起这么长时间内到的，都算“软件启动时页面上已经有的”，不提回复。
+   * 页面一加载会把列表里现有的评论一次报上来，所以默认 3 秒。
+   */
+  initialBatchMs?: number
+  /** 评论助手刚建好的这段时间里到的评论也算首批。默认 5 秒 */
+  startupGraceMs?: number
   /** 出错时回调。只给错误本身，不带评论内容 */
   onError?: (error: unknown) => void
 }
@@ -102,6 +109,8 @@ interface HotEntry {
 type LlmEntry = { status: 'pending' } | { status: 'done'; text: string | null }
 
 const MAX_SAMPLE_CHARS = 40
+/** 内部用：这条评论没有回复资格，跳过 */
+const SKIP_REPLY = Symbol('skipReply')
 const MAX_LLM_REPLY_CHARS = 80
 const MAX_LLM_INFLIGHT = 2
 
@@ -139,6 +148,17 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
 
   let comments: StoredComment[] = []
   const seenIds = new Set<string>()
+  const createdAt = now()
+  const initialBatchMs = options.initialBatchMs ?? 3000
+  const startupGraceMs = options.startupGraceMs ?? 5000
+  let firstCommentAt: number | undefined
+  /**
+   * 回复资格：昵称 + 内容 → 第一次读到的时间、那时能不能提回复。
+   * 页面换规则、重新加载时会用新的 id 把列表里的旧评论再报一遍，靠这个认出来；只在内存里，最多留 3 小时 / 2 万条。
+   */
+  const replyFirstSeen = new Map<string, { at: number; eligible: boolean }>()
+  const REPLY_MEMORY_MS = 3 * 60 * 60 * 1000
+  const REPLY_MEMORY_MAX = 20_000
   const hot = new Map<string, HotEntry>()
   const llm = new Map<string, LlmEntry>()
   let llmInflight = 0
@@ -384,21 +404,41 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
     if (!own && options.replier) {
       const replier = options.replier
       try {
+        const t = now()
+        if (firstCommentAt === undefined) firstCommentAt = t
+        const replyKey = `${normalizeText(user)}\u0000${normalizeText(text)}`
+        let seen = replyFirstSeen.get(replyKey)
+        if (!seen) {
+          // 首批（启动时页面上已有的）、暂停期间 / 没开播时到的：以后都不提
+          const initial = t - createdAt < startupGraceMs || t - firstCommentAt < initialBatchMs
+          seen = { at: t, eligible: !initial && replier.isActive() }
+          replyFirstSeen.set(replyKey, seen)
+          if (replyFirstSeen.size > REPLY_MEMORY_MAX) {
+            for (const [k, v] of replyFirstSeen) if (t - v.at > REPLY_MEMORY_MS || replyFirstSeen.size > REPLY_MEMORY_MAX) replyFirstSeen.delete(k)
+          }
+        }
+        if (!seen.eligible) throw SKIP_REPLY
         const replyRules = rules.reply
         const throttle = {
           answerCooldownMs: (replyRules?.answerCooldownSec ?? DEFAULT_REPLY_COOLDOWN_SEC) * 1000,
           userCooldownMs: (replyRules?.userCooldownSec ?? DEFAULT_REPLY_COOLDOWN_SEC) * 1000,
           requireQuestion: replyRules?.requireQuestion !== false,
-          ignoreNicknames: Array.isArray(replyRules?.ignoreNicknames) ? replyRules.ignoreNicknames.filter((n): n is string => typeof n === 'string') : []
+          ignoreNicknames: Array.isArray(replyRules?.ignoreNicknames) ? replyRules.ignoreNicknames.filter((n): n is string => typeof n === 'string') : [],
+          maxCommentAgeMs:
+            (typeof replyRules?.maxCommentAgeSec === 'number' && replyRules.maxCommentAgeSec > 0 ? replyRules.maxCommentAgeSec : DEFAULT_MAX_COMMENT_AGE_SEC) * 1000
         }
         const proposal = replier.consider(
-          { text, user: typeof comment.user === 'string' ? comment.user : '', category, ...(cartIndex !== undefined ? { cartIndex } : {}), flagged: stored.reasons.length > 0 },
+          { text, firstSeenAt: seen.at, user: typeof comment.user === 'string' ? comment.user : '', category, ...(cartIndex !== undefined ? { cartIndex } : {}), flagged: stored.reasons.length > 0 },
           all,
           throttle
         )
-        if (proposal) reply = { text: proposal.replyText, getStatus: () => replier.statusOf(proposal.actionId) }
+        if (proposal) {
+          // 同一条评论（昵称 + 内容）只提一次：不管之后是发了、取消、过期还是被拦，页面再报上来也不再提
+          seen.eligible = false
+          reply = { text: proposal.replyText, getStatus: () => replier.statusOf(proposal.actionId) }
+        }
       } catch (error) {
-        report(error)
+        if (error !== SKIP_REPLY) report(error)
       }
     }
     if (options.recorder) {
