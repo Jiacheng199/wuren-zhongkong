@@ -18,7 +18,9 @@
  * 11. 打开 @ 昵称（commentReply.mentionAuthor）时：昵称清理后（去换行、首尾空白、连续空白并成一个、去掉 @）不能为空、
  *     不超过 20 个字（不截断，免得 @ 错人），“@昵称 答案”整段不超过 100 字。否则不提。
  *
- * 规则里 reply.requireQuestion 设成 false 可以去掉第 2 条（测试用，默认 true）。
+ * 规则里 reply.requireQuestion 设成 false 可以去掉第 2 条（测试用，默认 true）。这时答案的关键词可以写 "*"，表示任何评论都命中：
+ * "*" 优先级最低（有别的答案按关键词命中就用别的），也不算进第 7 条的冲突；requireQuestion 为 true 时 "*" 不命中任何东西。
+ * 规则里 reply.ignoreNicknames 列出的昵称（店铺自己的账号）发的评论只记录，不提回复；两边都按 @ 昵称的方式清理后比对。
  *
  * 软件自己发出去的回复，读回来时不能再触发：评论文字（去掉开头的 @昵称 后）和标准答案原文、或最近 10 分钟提过的回复原文一样，
  * 或者页面认出是账号自己的评论（PageComment 上的 self），就当作自己的回复，不匹配、不进高频统计。
@@ -60,6 +62,8 @@ export interface ReplyThrottle {
   userCooldownMs?: number
   /** 默认 true */
   requireQuestion?: boolean
+  /** 这些昵称的评论不提回复 */
+  ignoreNicknames?: readonly string[]
 }
 
 export interface ReplyStatus {
@@ -80,6 +84,8 @@ export interface ReplyProposer {
 export const DEFAULT_REPLY_COOLDOWN_SEC = 120
 export const MAX_MENTION_NAME_CHARS = 20
 const MAX_REPLY_CHARS = 100
+/** 关键词写 "*"：任何评论都命中（只在 requireQuestion 为 false 时认） */
+export const WILDCARD = '*'
 const MAX_QUESTION_CHARS = 40
 const OWN_TEXT_MEMORY_MS = 10 * 60 * 1000
 
@@ -110,9 +116,13 @@ export function isSendableAnswer(answer: string): boolean {
 }
 
 /** @ 用的昵称：去换行、首尾空白、连续空白并成一个、去掉 @。不能用（空、太长）返回 undefined */
+function cleanName(raw: string): string {
+  return raw.replace(/[@＠]/g, '').replace(/\s+/g, ' ').trim()
+}
+
 export function mentionName(raw: string | undefined): string | undefined {
   if (typeof raw !== 'string') return undefined
-  const name = raw.replace(/[@＠]/g, '').replace(/\s+/g, ' ').trim()
+  const name = cleanName(raw)
   // 按字（码点）数，和引擎的 100 字上限算法一致
   if (name === '' || [...name].length > MAX_MENTION_NAME_CHARS) return undefined
   return name
@@ -129,17 +139,33 @@ export function matchReplyAnswer(candidate: ReplyCandidate, answers: readonly St
   if (candidate.flagged || text.length > MAX_QUESTION_CHARS || /[@＠]/.test(text)) return undefined
   if (requireQuestion && !looksLikeQuestion(text)) return undefined
   const norm = normalizeText(text)
-  const hits = answers.filter((a) => {
-    if (a.enabled === false || !isSendableAnswer(a.answer)) return false
+  const fits = (a: StandardAnswer): boolean =>
+    a.enabled !== false &&
+    isSendableAnswer(a.answer) &&
+    (a.category === undefined || candidate.category === 'other' || a.category === candidate.category) &&
+    (a.cartIndex !== undefined ? a.cartIndex === candidate.cartIndex : candidate.cartIndex === undefined)
+  const hits: StandardAnswer[] = []
+  const wildcards: StandardAnswer[] = []
+  for (const a of answers) {
+    if (!fits(a)) continue
     const keywords = (a.keywords ?? []).map(normalizeText).filter(Boolean)
-    if (keywords.length === 0 || !keywords.some((k) => norm.includes(k))) return false
-    if (a.category !== undefined && candidate.category !== 'other' && a.category !== candidate.category) return false
-    if (a.cartIndex !== undefined ? a.cartIndex !== candidate.cartIndex : candidate.cartIndex !== undefined) return false
-    return true
-  })
+    if (keywords.some((k) => k !== WILDCARD && norm.includes(k))) hits.push(a)
+    // "*" 只在不要求像问题时才认
+    else if (!requireQuestion && keywords.includes(WILDCARD)) wildcards.push(a)
+  }
+  // 按关键词命中的优先；“*”只在没有别的命中时才用，也不算冲突
+  const pool = hits.length > 0 ? hits : wildcards
   // 同一段答案写了两条也不算冲突
-  const distinct = new Set(hits.map((a) => normalizeText(a.answer)))
-  return distinct.size === 1 ? hits[0] : undefined
+  const distinct = new Set(pool.map((a) => normalizeText(a.answer)))
+  return distinct.size === 1 ? pool[0] : undefined
+}
+
+/** 昵称在不在忽略名单里（两边都按 @ 昵称的方式清理） */
+export function isIgnoredNickname(user: string | undefined, ignore: readonly string[] | undefined): boolean {
+  if (!ignore || ignore.length === 0 || typeof user !== 'string') return false
+  const name = cleanName(user)
+  if (name === '') return false
+  return ignore.some((n) => typeof n === 'string' && cleanName(n) === name)
 }
 
 function clip(text: string, max: number): string {
@@ -200,6 +226,7 @@ export function createReplyProposer(options: {
       if (state.liveStartedAt === undefined || state.mode === 'paused') return null
       syncFrom(state)
       if (hasOpenRequest(state)) return null
+      if (isIgnoredNickname(candidate.user, throttle.ignoreNicknames)) return null
       const answer = matchReplyAnswer(candidate, answers, throttle.requireQuestion !== false)
       if (!answer) return null
       const mention = config.mentionAuthor === true

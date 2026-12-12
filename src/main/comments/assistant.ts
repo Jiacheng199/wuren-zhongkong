@@ -388,7 +388,8 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
         const throttle = {
           answerCooldownMs: (replyRules?.answerCooldownSec ?? DEFAULT_REPLY_COOLDOWN_SEC) * 1000,
           userCooldownMs: (replyRules?.userCooldownSec ?? DEFAULT_REPLY_COOLDOWN_SEC) * 1000,
-          requireQuestion: replyRules?.requireQuestion !== false
+          requireQuestion: replyRules?.requireQuestion !== false,
+          ignoreNicknames: Array.isArray(replyRules?.ignoreNicknames) ? replyRules.ignoreNicknames.filter((n): n is string => typeof n === 'string') : []
         }
         const proposal = replier.consider(
           { text, user: typeof comment.user === 'string' ? comment.user : '', category, ...(cartIndex !== undefined ? { cartIndex } : {}), flagged: stored.reasons.length > 0 },
