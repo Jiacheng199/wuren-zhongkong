@@ -424,3 +424,147 @@ describe('createTimeline', () => {
     tl.stop()
   })
 })
+
+describe('开播时间手动校正', () => {
+  const rules = (): TimelineRule[] => [
+    rule('m5', { type: 'atMinute', minute: 5 }, { kind: 'prompterNotice', notice: '第 5 分钟提醒' }, '五分钟提醒'),
+    rule('m15', { type: 'atMinute', minute: 15 }, { kind: 'prompterNotice', notice: '第 15 分钟提醒' }, '十五分钟提醒'),
+    rule('every4', { type: 'everyMinutes', minutes: 4 }, { kind: 'prompterNotice', notice: '求关注' }, '每 4 分钟求关注')
+  ]
+  function make(patch: Partial<EngineState>) {
+    const engine = fakeEngine(patch)
+    const logs: string[] = []
+    const tl = createTimeline({ engine, getConfig: () => makeConfig(rules()), now: () => Date.now(), log: (e) => (logs.push(e.summary + (e.detail ? ` | ${e.detail}` : '')), { ...e, id: 'l', at: Date.now() }) })
+    const fired = (id: string): number => engine.submitted.filter((r) => r.reason.type === 'timeline' && r.reason.ruleId === id).length
+    /** 运营在控制台填“已经播了 N 分钟” */
+    const correct = (minutes: number): void => {
+      engine.state.liveStartedAt = Date.now() - minutes * MINUTE
+      engine.state.liveStartSource = 'manual'
+    }
+    return { engine, tl, logs, fired, correct }
+  }
+
+  it('开播 10 分钟后才开软件，再校正 10 分钟：第 5 分钟的不补，第 15 分钟的按时触发，循环规则从下一次开始', () => {
+    // 软件开起来时真实已经播了 10 分钟，但页面上没有时长，只能从看到“直播中”算起
+    const { engine, tl, logs, fired, correct } = make({ liveStartedAt: T0, liveStartSource: 'seen' })
+    tl.start()
+    vi.advanceTimersByTime(30_000)
+    correct(10.5) // 真实开播在 T0 - 10 分钟
+    vi.advanceTimersByTime(1000)
+    expect(logs).toEqual(['开播时间校正（运营手动校正）：已播时长 1 分钟 → 11 分钟（+10 分钟），跳过 3 条已经过去的脚本动作，不补触发 | 跳过：五分钟提醒、每 4 分钟求关注'])
+    // 按新时间：第 15 分钟在 T0 + 5 分钟，“即将执行”里也按新时间排
+    expect(engine.state.upcoming.map((u) => [u.ruleId, Math.round((u.dueAt - T0) / 1000)])).toEqual([
+      ['every4', 120],
+      ['m15', 300]
+    ])
+    vi.advanceTimersByTime(30 * MINUTE)
+    expect(fired('m5')).toBe(0)
+    expect(fired('m15')).toBe(1)
+    // 每 4 分钟：第 4、8 分钟已经过去不补；第 12、16、20、24、28、32、36、40 分钟各一次
+    expect(fired('every4')).toBe(8)
+    tl.stop()
+  })
+
+  it('往回校正（之前填大了）：已经触发过的不再触发，还没到的按新时间往后排', () => {
+    const { engine, tl, logs, fired, correct } = make({ liveStartedAt: T0, liveStartSource: 'seen' })
+    tl.start()
+    correct(20) // 先填大了：第 5、15 分钟都算过去了
+    vi.advanceTimersByTime(1000)
+    expect(fired('m5') + fired('m15')).toBe(0)
+    vi.advanceTimersByTime(MINUTE)
+    correct(3) // 改回来：实际才播了 3 分钟
+    vi.advanceTimersByTime(1000)
+    expect(logs[1]).toContain('已播时长 21 分钟 → 3 分钟（-18 分钟），没有需要跳过的脚本动作')
+    vi.advanceTimersByTime(20 * MINUTE)
+    // 第一次校正时已经算作跳过的，往回改也不补
+    expect(fired('m5')).toBe(0)
+    expect(fired('m15')).toBe(0)
+    tl.stop()
+    expect(engine.submitted.every((r) => r.reason.type === 'timeline' && r.reason.ruleId === 'every4')).toBe(true)
+  })
+
+  it('往回校正：校正前没被跳过、还没到的规则按新时间触发一次', () => {
+    const { tl, fired, correct } = make({ liveStartedAt: T0, liveStartSource: 'seen' })
+    tl.start()
+    vi.advanceTimersByTime(6 * MINUTE) // 第 5 分钟的已经触发
+    expect(fired('m5')).toBe(1)
+    correct(2) // 实际才播了 2 分钟
+    vi.advanceTimersByTime(20 * MINUTE)
+    expect(fired('m5')).toBe(1) // 不会因为新时间里“第 5 分钟”又到了而再触发
+    expect(fired('m15')).toBe(1) // 在新时间的第 15 分钟触发
+    tl.stop()
+  })
+
+  it('连续校正两次：每次都只跳过当时已经过去的，任何规则都不重复', () => {
+    const { tl, logs, fired, correct } = make({ liveStartedAt: T0, liveStartSource: 'seen' })
+    tl.start()
+    vi.advanceTimersByTime(MINUTE)
+    correct(6) // 第 5 分钟、第 4 分钟的循环算过去了
+    vi.advanceTimersByTime(MINUTE)
+    correct(14) // 再往前调：第 8、12 分钟的循环算过去了；第 15 分钟还没到
+    vi.advanceTimersByTime(1000)
+    expect(logs).toHaveLength(2)
+    expect(logs[0]).toContain('跳过 2 条')
+    expect(logs[1]).toContain('（+7 分钟），跳过 2 条')
+    vi.advanceTimersByTime(MINUTE)
+    expect(fired('m15')).toBe(1)
+    expect(fired('m5')).toBe(0)
+    vi.advanceTimersByTime(10 * MINUTE)
+    // 第 16、20、24 分钟各一次
+    expect(fired('every4')).toBe(3)
+    tl.stop()
+  })
+
+  it('来源是 seen 时照常跑：看到开播那一刻就是第 0 分钟', () => {
+    const { tl, logs, fired } = make({ liveStartedAt: T0, liveStartSource: 'seen' })
+    tl.start()
+    vi.advanceTimersByTime(16 * MINUTE)
+    expect([fired('m5'), fired('m15'), fired('every4')]).toEqual([1, 1, 4])
+    expect(logs).toEqual([])
+    tl.stop()
+  })
+
+  it('从 seen 变成 page（页面读到了时长）也算校正；page 自己小幅漂移照旧不算新的一场', () => {
+    const { engine, tl, logs, fired } = make({ liveStartedAt: T0, liveStartSource: 'seen' })
+    tl.start()
+    vi.advanceTimersByTime(MINUTE)
+    engine.state.liveStartedAt = T0 - 9 * MINUTE
+    engine.state.liveStartSource = 'page'
+    vi.advanceTimersByTime(1000)
+    expect(logs[0]).toContain('页面读到了开播时长')
+    engine.state.liveStartedAt = T0 - 9 * MINUTE + 40_000 // page 上漂 40 秒
+    vi.advanceTimersByTime(MINUTE)
+    expect(logs).toHaveLength(1)
+    expect(fired('m5')).toBe(0)
+    tl.stop()
+  })
+
+  it('校正后下播再开播：新的一场，规则从头来', () => {
+    const { engine, tl, fired, correct } = make({ liveStartedAt: T0, liveStartSource: 'seen' })
+    tl.start()
+    correct(10)
+    vi.advanceTimersByTime(6 * MINUTE) // 第 15 分钟触发
+    expect([fired('m5'), fired('m15')]).toEqual([0, 1])
+    engine.state.liveStartedAt = undefined
+    engine.state.liveStartSource = undefined
+    vi.advanceTimersByTime(MINUTE)
+    engine.state.liveStartedAt = Date.now()
+    engine.state.liveStartSource = 'seen'
+    vi.advanceTimersByTime(16 * MINUTE)
+    expect([fired('m5'), fired('m15')]).toEqual([1, 2])
+    tl.stop()
+  })
+
+  it('没传 log 时也不出错（打到 console）', () => {
+    const engine = fakeEngine({ liveStartedAt: T0, liveStartSource: 'seen' })
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+    const tl = createTimeline({ engine, getConfig: () => makeConfig(rules()), now: () => Date.now() })
+    tl.start()
+    engine.state.liveStartedAt = T0 - 10 * MINUTE
+    engine.state.liveStartSource = 'manual'
+    vi.advanceTimersByTime(1000)
+    expect(info).toHaveBeenCalledTimes(1)
+    info.mockRestore()
+    tl.stop()
+  })
+})
