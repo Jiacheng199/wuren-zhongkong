@@ -6,7 +6,6 @@ import { createRoot } from 'react-dom/client'
 import '../shared.css'
 import '../config/config.css'
 import { MediaCuePanel } from './MediaCuePanel'
-import { MediaQuickBar } from './MediaQuickBar'
 
 function Page() {
   return (
@@ -15,10 +14,7 @@ function Page() {
         <h1>语音播素材</h1>
       </header>
       <main className="content">
-        <div style={{ marginBottom: 16 }}>
-          <MediaQuickBar />
-        </div>
-        <MediaCuePanel showNowPlaying={false} />
+        <MediaCuePanel />
       </main>
     </div>
   )

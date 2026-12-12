@@ -6,15 +6,32 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { triggerProblem } from '../../main/media/match'
 import { checkCue, checkSettings } from '../../main/media/settings'
 import { AUDIO_EXTS, CUE_LIMITS, TTS_VOICES, VIDEO_EXTS, type CueKind, type MediaCue, type MediaCueSettings, type MediaStatus, type OutputDevice, type TtsVoiceId } from '../../main/media/types'
-import { KIND_LABEL, changeKind, formatTriggers, newCue, parseTriggers, playBlocker, sameJson } from './logic'
+import type { WzkMediaApi } from '../../main/media/preloadApi'
+import { KIND_LABEL, changeKind, formatTriggers, mediaApi, newCue, parseTriggers, playBlocker, sameJson } from './logic'
 import { NowPlaying } from './MediaQuickBar'
 import './media-config.css'
 
 type Note = { kind: 'ok' | 'error' | 'warn'; text: string }
 
-/** showNowPlaying：面板顶上显示“正在播放”那一行。同一页上已经有快捷播放条时传 false，免得显示两遍 */
-export function MediaCuePanel(props: { showNowPlaying?: boolean } = {}) {
-  const api = window.wzkMedia
+export interface MediaCuePanelProps {
+  /** 面板顶上显示“正在播放”那一行。同一页上已经有快捷播放条时传 false，免得显示两遍 */
+  showNowPlaying?: boolean
+  /**
+   * 有没有没保存的素材改动，变了就回调（开播配置在离开标签、关窗口前据此提醒）。
+   * 面板卸载时回调一次 false：草稿随面板一起丢掉了，外面不该再以为有没保存的改动。
+   */
+  onDirtyChange?: (dirty: boolean) => void
+}
+
+/** 没有 window.wzkMedia（预加载脚本没暴露）时不报错，只显示一句说明 */
+export function MediaCuePanel(props: MediaCuePanelProps) {
+  const api = mediaApi()
+  if (!api) return <p className="muted">语音播素材的接口没接上（这个窗口的预加载脚本没有暴露 window.wzkMedia），暂时不能配置素材。</p>
+  return <MediaCuePanelInner {...props} api={api} />
+}
+
+function MediaCuePanelInner(props: MediaCuePanelProps & { api: WzkMediaApi }) {
+  const { api } = props
   const [saved, setSaved] = useState<MediaCueSettings | null>(null)
   const [draft, setDraft] = useState<MediaCueSettings | null>(null)
   const [status, setStatus] = useState<MediaStatus | null>(null)
@@ -26,6 +43,12 @@ export function MediaCuePanel(props: { showNowPlaying?: boolean } = {}) {
   const dirtyRef = useRef(false)
   const dirty = !!draft && !sameJson(draft, saved)
   dirtyRef.current = dirty
+  const onDirtyRef = useRef(props.onDirtyChange)
+  onDirtyRef.current = props.onDirtyChange
+  useEffect(() => {
+    onDirtyRef.current?.(dirty)
+  }, [dirty])
+  useEffect(() => () => onDirtyRef.current?.(false), [])
 
   useEffect(() => {
     void api.getSettings().then((s) => {

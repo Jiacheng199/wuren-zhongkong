@@ -1,15 +1,18 @@
 /**
- * 快捷播放条（P 路）：每条素材一个“播放”按钮，加“停止播放”。给集成会话挂到播中控制台用；
- * 在挂上之前，素材设置窗口的顶上也有一份。依赖 window.wzkMedia。
+ * 快捷播放条（P 路）：每条启用的素材一个“播放”按钮，加“停止播放”。挂在播中控制台；素材设置窗口顶上也有一份。
+ * - 没有启用的素材、也没在播放时，什么都不显示（不占控制台的地方）。
+ * - 没有 window.wzkMedia（预加载脚本没暴露）时什么都不显示，不报错。
  */
 import { useEffect, useState } from 'react'
+import type { WzkMediaApi } from '../../main/media/preloadApi'
 import type { MediaCueSettings, MediaStatus } from '../../main/media/types'
-import { originLabel } from './logic'
+import { mediaApi, originLabel, quickBarCues } from './logic'
 import './media-config.css'
 
 export function NowPlaying(props: { status: MediaStatus | null }) {
   const { status } = props
-  if (!status) return null
+  const api = mediaApi()
+  if (!status || !api) return null
   return (
     <div className="mc-now">
       {status.playing ? (
@@ -17,7 +20,7 @@ export function NowPlaying(props: { status: MediaStatus | null }) {
           <span className="mc-dot" />
           <b>正在播放：{status.playing.name}</b>
           <span className="muted">{originLabel(status.playing.origin)}</span>
-          <button className="primary" onClick={() => void window.wzkMedia.stop()}>
+          <button className="primary" onClick={() => void api.stop()}>
             ■ 停止播放
           </button>
         </>
@@ -31,7 +34,7 @@ export function NowPlaying(props: { status: MediaStatus | null }) {
       {status.paused && <span className="warn">一键接管中：语音不触发，手动播放照常</span>}
       {!status.paused && !status.voiceTrigger && <span className="warn">语音触发已关闭</span>}
       {!status.playerOpen && (
-        <button onClick={() => void window.wzkMedia.openPlayer()} title="直播伴侣要采集这个窗口">
+        <button onClick={() => void api.openPlayer()} title="直播伴侣要采集这个窗口">
           打开播放窗口
         </button>
       )}
@@ -40,7 +43,13 @@ export function NowPlaying(props: { status: MediaStatus | null }) {
 }
 
 export function MediaQuickBar(props: { showSettingsButton?: boolean }) {
-  const api = window.wzkMedia
+  const api = mediaApi()
+  if (!api) return null
+  return <MediaQuickBarInner {...props} api={api} />
+}
+
+function MediaQuickBarInner(props: { showSettingsButton?: boolean; api: WzkMediaApi }) {
+  const { api } = props
   const [settings, setSettings] = useState<MediaCueSettings | null>(null)
   const [status, setStatus] = useState<MediaStatus | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -54,6 +63,8 @@ export function MediaQuickBar(props: { showSettingsButton?: boolean }) {
     }
   }, [api])
   if (!settings) return null
+  const cues = quickBarCues(settings.cues, status?.playing?.cueId)
+  if (cues.length === 0 && !status?.playing) return null
   return (
     <div className="mc-quick">
       <div className="mc-quick-head">
@@ -66,15 +77,14 @@ export function MediaQuickBar(props: { showSettingsButton?: boolean }) {
         )}
       </div>
       <div className="mc-quick-list">
-        {settings.cues.length === 0 && <span className="muted">还没有素材</span>}
-        {settings.cues.map((c) => {
+        {cues.map((c) => {
           const playing = status?.playing?.cueId === c.id
           return (
             <button
               key={c.id}
               className={playing ? 'primary' : ''}
               disabled={!c.source.file}
-              title={!c.source.file ? (c.source.type === 'tts' ? '文字还没合成成音频' : '还没选文件') : c.triggers.length ? `触发词：${c.triggers.join('、')}${c.enabled ? '' : '（语音触发没启用）'}` : '没有触发词，只能手动播放'}
+              title={!c.source.file ? (c.source.type === 'tts' ? '文字还没合成成音频' : '还没选文件') : c.triggers.length ? `触发词：${c.triggers.join('、')}` : '没有触发词，只能手动播放'}
               onClick={() =>
                 void (playing ? api.stop() : api.play(c.id)).then((r) => setError(r && !r.ok ? (r.message ?? '播放失败') : null))
               }
