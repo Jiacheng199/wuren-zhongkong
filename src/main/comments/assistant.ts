@@ -198,8 +198,18 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
     flagged: [],
     recentCount: 0,
     suggesterConfigured: suggester.configured,
-    record: null
+    record: null,
+    replyModel: replyModelStatus()
   })
+
+  const replyModelStatus = (): CommentAssistantState['replyModel'] => {
+    try {
+      return options.replier?.modelStatus() ?? 'unused'
+    } catch (error) {
+      report(error)
+      return 'unused'
+    }
+  }
 
   const recordInfo = (): CommentRecordInfo | null => {
     try {
@@ -337,7 +347,8 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
       flagged,
       recentCount: comments.length,
       suggesterConfigured: suggester.configured,
-      record: recordInfo()
+      record: recordInfo(),
+      replyModel: replyModelStatus()
     }
     const nextSignature = JSON.stringify({ ...next, updatedAt: 0 })
     state = next
@@ -435,7 +446,14 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
         if (proposal) {
           // 同一条评论（昵称 + 内容）只提一次：不管之后是发了、取消、过期还是被拦，页面再报上来也不再提
           seen.eligible = false
-          reply = { text: proposal.replyText, getStatus: () => replier.statusOf(proposal.actionId) }
+          // 模型起草的要等模型回来才有文字，所以用取值函数
+          reply = {
+            get text() {
+              return proposal.text()
+            },
+            getStatus: () => proposal.status(),
+            ...(proposal.byModel ? { byModel: true } : {})
+          }
         }
       } catch (error) {
         if (error !== SKIP_REPLY) report(error)

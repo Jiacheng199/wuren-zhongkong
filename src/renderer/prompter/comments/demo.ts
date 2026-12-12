@@ -76,5 +76,5 @@ export function demoCommentState(startedAt: number, now: number): CommentAssista
     cycle >= 50
       ? [{ id: 'demo-flag', at: now - (cycle - 50) * SEC, user: '路过的风', text: '是不是假货啊，别是骗子', reasons: ['敏感词：假货'] }]
       : []
-  return { updatedAt: now, hot, flagged, recentCount: Math.round(elapsed * 2) % 400, suggesterConfigured: true, record: null }
+  return { updatedAt: now, hot, flagged, recentCount: Math.round(elapsed * 2) % 400, suggesterConfigured: true, record: null, replyModel: 'unused' }
 }

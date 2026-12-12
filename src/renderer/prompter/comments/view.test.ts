@@ -13,6 +13,7 @@ const state: CommentAssistantState = {
   recentCount: 30,
   suggesterConfigured: false,
   record: null,
+  replyModel: 'unused',
   hot: [
     {
       key: 'size',
@@ -94,5 +95,12 @@ describe('演示数据', () => {
     const s = demoCommentState(start, 80_000)
     const counts = s.hot.map((q) => q.askers)
     expect([...counts].sort((a, b) => b - a)).toEqual(counts)
+  })
+})
+
+describe('模型接口没配的提示', () => {
+  it('replyModel 为 notConfigured 时提词屏有一行提示', () => {
+    expect(commentsView({ ...state, replyModel: 'notConfigured' }, NOW).notice).toBe('回复模型的接口没配，不会起草回复')
+    expect(commentsView(state, NOW).notice).toBeUndefined()
   })
 })

@@ -50,6 +50,8 @@ export interface CommentAssistantState {
   recentCount: number
   suggesterConfigured: boolean
   record: CommentRecordInfo | null
+  /** 模型起草回复：没在用 / 接口没配（运营要去填地址、模型名、密钥）/ 可以用 */
+  replyModel: 'unused' | 'notConfigured' | 'ready'
 }
 
 /** 提词屏要的 window.wzk 方法（集成会话加进 WzkApi） */

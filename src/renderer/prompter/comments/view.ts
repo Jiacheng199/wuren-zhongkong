@@ -33,6 +33,8 @@ export interface CommentsView {
   questions: QuestionView[]
   flags: FlagView[]
   empty: boolean
+  /** 一行灰字提示，比如“回复模型的接口没配” */
+  notice?: string
 }
 
 const FRESH_MS = 10_000
@@ -57,5 +59,10 @@ export function commentsView(state: CommentAssistantState | null, now: number, m
     return view
   })
   const flags = state.flagged.slice(0, max.flags).map((f) => ({ id: f.id, text: f.text, reason: f.reasons.join('、'), user: f.user }))
-  return { questions, flags, empty: questions.length === 0 && flags.length === 0 }
+  return {
+    questions,
+    flags,
+    empty: questions.length === 0 && flags.length === 0,
+    ...(state.replyModel === 'notConfigured' ? { notice: '回复模型的接口没配，不会起草回复' } : {})
+  }
 }

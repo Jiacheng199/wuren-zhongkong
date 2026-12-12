@@ -111,6 +111,8 @@ export interface CommentAssistantState {
   suggesterConfigured: boolean
   /** 本场评论记录；没开播、没接记录功能时为 null */
   record: CommentRecordInfo | null
+  /** 模型起草回复：没在用 / 接口没配（运营要去填地址、模型名、密钥）/ 可以用 */
+  replyModel: 'unused' | 'notConfigured' | 'ready'
 }
 
 /** 交给大模型的请求：只有问题原话，不带昵称 */

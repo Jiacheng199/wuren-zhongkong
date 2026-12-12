@@ -42,7 +42,7 @@ export interface RecordEntry {
   /** 这是软件自己发出去的回复（读回来的） */
   own?: boolean
   /** 软件为这条评论提了建议回复：回复原文和当前进展 */
-  reply?: { text: string; getStatus: () => { label: string; final: boolean } | undefined }
+  reply?: { readonly text: string; getStatus: () => { label: string; final: boolean } | undefined; byModel?: boolean }
 }
 
 /** 用到的文件操作，测试时可以换成会出错的版本 */
@@ -313,6 +313,7 @@ export function createCommentRecorder(options: CommentRecorderOptions): CommentR
         status = undefined
       }
       replyState = status?.label ?? '已提出'
+      if (e.reply.byModel) replyState = `${replyState}（模型起草）`
     }
     const cells: Record<string, string> = {
       时间: formatLocalTime(e.at),
