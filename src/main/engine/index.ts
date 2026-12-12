@@ -120,7 +120,8 @@ const FEATURE_OF: Record<ActionKind, FeatureId> = {
   flashEnd: 'F1',
   grantLuckyBag: 'F3',
   grantCoupon: 'F3',
-  prompterNotice: 'F4'
+  prompterNotice: 'F4',
+  replyComment: 'F4'
 }
 
 /** 去重、限频用的 key：同一个商品的讲解 / 同一个商品的同一种改价 / 同一个福袋或券 */

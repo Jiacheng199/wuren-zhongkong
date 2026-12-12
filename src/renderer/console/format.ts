@@ -96,7 +96,8 @@ export const KIND_LABEL: Record<ActionKind, string> = {
   flashEnd: '恢复原价',
   grantLuckyBag: '发福袋',
   grantCoupon: '发券',
-  prompterNotice: '提词提醒'
+  prompterNotice: '提词提醒',
+  replyComment: '回复评论'
 }
 
 export function actionStatusLabel(status: ActionStatus): { text: string; tone: Tone } {
@@ -131,6 +132,8 @@ export function reasonLabel(reason: TriggerReason): string {
       return `脚本：${reason.ruleName ?? reason.ruleId}`
     case 'manual':
       return '运营手动'
+    case 'comment':
+      return `评论“${reason.text}”`
     case 'keepExplain':
       return `持续讲解 ${reason.cartIndex} 号，第 ${reason.round} 次续弹`
   }
