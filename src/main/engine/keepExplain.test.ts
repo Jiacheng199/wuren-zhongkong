@@ -670,3 +670,76 @@ describe('持续讲解：运营明确要求继续（startKeepExplain）', () => 
     expect(off.engine.startKeepExplain()).toBe(false)
   })
 })
+
+describe('持续讲解：和页面适配层对接（skipped、unverifiedSince）', () => {
+  const SKIP: ExecResult = { ok: false, verified: false, skipped: true, detail: '运营刚动过页面' }
+
+  it('执行器让着运营跳过（skipped）：不算成功，也不计入连续失败，下一个间隔再试，日志里记下来', async () => {
+    const t = setup()
+    await explainOk(t, 3)
+    t.results.push(SKIP, SKIP, SKIP)
+    await tick(180_000)
+    expect(t.pops().map((c) => c.at - T0)).toEqual([60_000, 120_000, 180_000])
+    expect(t.keep()).toMatchObject({ cartIndex: 3, count: 0, nextPopAt: T0 + 240_000 })
+    expect(t.keep()?.lastPopAt).toBeUndefined()
+    expect(t.engine.getState().alerts).toHaveLength(0)
+    expect(t.find(t.pops()[2]!.record.id)).toMatchObject({ status: 'blocked', detail: expect.stringContaining('运营正在操作页面，这次没有续弹') })
+    const skips = t.logs().filter((l) => l.kind === 'explainPop' && l.status === 'blocked')
+    expect(skips).toHaveLength(3)
+    expect(skips[0]).toMatchObject({ cartIndex: 3, detail: expect.stringContaining('运营正在操作页面，这次没有续弹'), reason: { type: 'keepExplain', round: 1 } })
+    // “最近操作”里跳过的续弹也只留最新一条
+    expect(t.engine.getState().recent.filter((r) => r.kind === 'explainPop')).toHaveLength(1)
+    // 之后照常
+    await tick(60_000)
+    expect(t.keep()).toMatchObject({ count: 1 })
+  })
+
+  it('skipped 夹在两次失败中间：不清零也不加数，第二次失败照样停', async () => {
+    const t = setup()
+    await explainOk(t, 3)
+    t.results.push(FAIL, SKIP, FAIL)
+    await tick(120_000)
+    expect(t.keep()).toMatchObject({ cartIndex: 3 })
+    await tick(60_000)
+    expect(t.keep()).toBeUndefined()
+    expect(t.engine.getState().alerts[0]).toMatchObject({ code: 'pageActionFailed', feature: 'F2' })
+  })
+
+  it('讲解行滚出屏幕（出现 unverifiedSince）又滚回来（消失）：不算换品，不算取消，持续讲解照常', async () => {
+    const t = setup()
+    t.engine.reportPage({ currentExplain: { cartIndex: 3 } })
+    await tick(20_000)
+    t.engine.reportPage({ currentExplain: { cartIndex: 3, unverifiedSince: Date.now() } })
+    expect(t.keep()).toMatchObject({ cartIndex: 3, since: T0, count: 0, nextPopAt: T0 + 60_000 })
+    await tick(40_000)
+    expect(t.pops()).toHaveLength(1)
+    t.engine.reportPage({ currentExplain: { cartIndex: 3 } })
+    expect(t.keep()).toMatchObject({ cartIndex: 3, since: T0, count: 1, nextPopAt: T0 + 120_000 })
+    await tick(60_000)
+    expect(t.pops()).toHaveLength(2)
+    expect(t.logs().filter((l) => l.summary.includes('停止持续讲解') || l.summary.includes('开始持续讲解'))).toHaveLength(1)
+  })
+
+  it('停止之后，unverifiedSince 出现或消失不会让持续讲解自己再开始', async () => {
+    const t = setup()
+    t.engine.reportPage({ currentExplain: { cartIndex: 3 } })
+    t.engine.stopKeepExplain()
+    t.engine.reportPage({ currentExplain: { cartIndex: 3, unverifiedSince: Date.now() } })
+    t.engine.reportPage({ currentExplain: { cartIndex: 3 } })
+    expect(t.keep()).toBeUndefined()
+    await tick(600_000)
+    expect(t.pops()).toHaveLength(0)
+  })
+
+  it('没核对过的值不拿来启动；核对过的换品照常', async () => {
+    const t = setup()
+    t.engine.reportPage({ currentExplain: { cartIndex: 3, unverifiedSince: Date.now() } })
+    expect(t.keep()).toBeUndefined()
+    t.engine.reportPage({ currentExplain: { cartIndex: 2 } })
+    expect(t.keep()).toMatchObject({ cartIndex: 2 })
+    // 滚出屏幕后页面真的不在讲解了：照常停
+    t.engine.reportPage({ currentExplain: { cartIndex: 2, unverifiedSince: Date.now() } })
+    t.engine.reportPage({ currentExplain: undefined })
+    expect(t.keep()).toBeUndefined()
+  })
+})

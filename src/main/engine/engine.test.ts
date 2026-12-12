@@ -650,6 +650,111 @@ describe('回查', () => {
   })
 })
 
+describe('和页面适配层对接（skipped、unverifiedSince）', () => {
+  const SKIP: ExecResult = { ok: false, verified: false, skipped: true, detail: '运营刚动过页面，这次没有点' }
+
+  it('讲解被执行器跳过（skipped）：记为失败，不告警、不停掉该商品，同一个口令马上能再来', async () => {
+    const { engine, calls, results, find } = setup()
+    results.push(SKIP)
+    const a = engine.submit(explain(3))
+    engine.confirm(a.id)
+    await tick(1000)
+    expect(calls).toHaveLength(1)
+    expect(find(a.id)).toMatchObject({ status: 'failed', detail: '运营刚动过页面，这次没有点' })
+    expect(engine.getState().alerts).toHaveLength(0)
+    expect(engine.getHalted()).toEqual({})
+    // 没点成，不占讲解去重的 60 秒
+    const again = engine.submit(explain(3))
+    expect(again.status).toBe('pendingConfirm')
+    engine.confirm(again.id)
+    await tick(1000)
+    expect(find(again.id)?.status).toBe('succeeded')
+  })
+
+  it('改价被跳过：不重试，不停掉该商品', async () => {
+    const { engine, calls, results, find } = setup()
+    results.push(SKIP)
+    const r = engine.submit(flash('p2', 99))
+    engine.confirm(r.id)
+    await tick(10_000)
+    expect(calls).toHaveLength(1)
+    expect(find(r.id)?.status).toBe('failed')
+    expect(engine.getHalted()).toEqual({})
+    expect(engine.getState().alerts).toHaveLength(0)
+  })
+
+  it('福袋被跳过：不占单场次数和发放间隔', async () => {
+    const { engine, calls, results } = setup({ limits: { grantMaxPerSession: 1 } })
+    results.push(SKIP)
+    const a = engine.submit(luckyBag())
+    engine.confirm(a.id)
+    await tick(1000)
+    const b = engine.submit(luckyBag())
+    expect(b.status).toBe('pendingConfirm')
+    engine.confirm(b.id)
+    await tick(1000)
+    expect(calls).toHaveLength(2)
+    await tick(5 * 60_000)
+    expect(engine.submit(luckyBag())).toMatchObject({ status: 'hinted', detail: expect.stringContaining('上限') })
+  })
+
+  it('回复评论被跳过：不计入连续失败，不占单场条数，同一段文字能再提', async () => {
+    const engine = createEngine()
+    const results: ExecResult[] = [SKIP, { ok: false, verified: false }, SKIP]
+    const sent: string[] = []
+    engine.setExecutor({
+      execute: (record) => {
+        sent.push(record.replyText ?? '')
+        return Promise.resolve(results.shift() ?? OK)
+      }
+    })
+    engine.setConfig({ ...makeConfig(), commentReply: { enabled: true, level: 'confirm', minIntervalSec: 10, maxPerSession: 2 } })
+    engine.resume()
+    const reply = (text: string): ActionRequest => ({ kind: 'replyComment', feature: 'F4', level: 'confirm', replyText: text, summary: '回复', reason: { type: 'comment', text: '几天发货' } })
+    const statuses: string[] = []
+    // 跳过、失败、跳过：只有 1 次失败，不停用；跳过的两次不占条数
+    for (const text of ['48 小时内发货', '48 小时内发货', '七天无理由']) {
+      const r = engine.submit(reply(text))
+      expect(r.status).toBe('pendingConfirm')
+      engine.confirm(r.id)
+      await tick(10_000)
+      statuses.push(engine.getState().recent.find((x) => x.id === r.id)!.status)
+    }
+    expect(statuses).toEqual(['failed', 'failed', 'failed'])
+    expect(sent).toHaveLength(3)
+    expect(engine.getHalted()).toEqual({})
+    expect(engine.getState().alerts).toHaveLength(1) // 只有真失败的那一次告警
+    // 条数只用了 1 条（上限 2）：还能再发 1 条，再多就拦下
+    const ok = engine.submit(reply('七天无理由'))
+    engine.confirm(ok.id)
+    await tick(10_000)
+    expect(engine.getState().recent.find((x) => x.id === ok.id)?.status).toBe('succeeded')
+    expect(engine.submit(reply('再来一条'))).toMatchObject({ status: 'blocked', detail: expect.stringContaining('单场上限') })
+  })
+
+  it('当前讲解带 unverifiedSince（那一行滚出屏幕了）：不拦“正在讲解”，交给执行器去核对', async () => {
+    const { engine, calls } = setup()
+    engine.reportPage({ currentExplain: { cartIndex: 3, unverifiedSince: Date.now() } })
+    const r = engine.submit(explain(3))
+    expect(r.status).toBe('pendingConfirm')
+    engine.confirm(r.id)
+    await tick(1000)
+    expect(calls).toHaveLength(1)
+    // 核对过的值照常拦
+    engine.reportPage({ currentExplain: { cartIndex: 2 } })
+    expect(engine.submit(explain(2))).toMatchObject({ status: 'blocked', detail: expect.stringContaining('正在讲解') })
+  })
+
+  it('等确认期间那一行滚出屏幕：执行前再查时也不拦', async () => {
+    const { engine, calls } = setup()
+    const r = engine.submit(explain(3))
+    engine.reportPage({ currentExplain: { cartIndex: 3, unverifiedSince: Date.now() } })
+    engine.confirm(r.id)
+    await tick(1000)
+    expect(calls).toHaveLength(1)
+  })
+})
+
 describe('其他接口', () => {
   it('setUpcoming / skipUpcoming：跳过的条目在时间轴重新推送后仍是已跳过', () => {
     const { engine } = setup()
