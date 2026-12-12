@@ -248,7 +248,14 @@ export interface SessionConfig {
    *   只有 allowAuto 打开时才认，否则读配置时降成 'confirm'。
    * 间隔不得低于 10 秒。
    */
-  commentReply?: { enabled: boolean; level: 'confirm' | 'auto'; minIntervalSec: number; maxPerSession: number }
+  commentReply?: {
+    enabled: boolean
+    level: 'confirm' | 'auto'
+    minIntervalSec: number
+    maxPerSession: number
+    /** 回复时在标准答案前面加上“@昵称 ”，让观众知道是回给谁的（2026-12-12 用户要求）。没读到昵称的评论不提回复。默认关 */
+    mentionAuthor?: boolean
+  }
   /** 评论助手（F4）：标准答案库和归类规则。结构见 src/main/comments/types.ts 的 StandardAnswer / CommentRules */
   comments?: {
     answers: Array<{ id: string; answer: string; category?: 'size' | 'shipping' | 'price' | 'discount' | 'afterSale' | 'other'; keywords?: string[]; cartIndex?: number; enabled?: boolean }>
