@@ -177,7 +177,18 @@ export function App() {
         </div>
       </header>
       <main className="content">
-        {tab === 'products' && <ProductsPanel config={draft} importing={importing} onImport={() => void importProducts()} onChange={(products) => patch({ products })} />}
+        {tab === 'products' && (
+          <ProductsPanel
+            config={draft}
+            importing={importing}
+            onImport={() => void importProducts()}
+            onChange={(products) => patch({ products })}
+            onKnowledgeImport={(next, message) => {
+              setDraft(next)
+              setStatus({ kind: 'ok', text: message })
+            }}
+          />
+        )}
         {tab === 'voice' && <VoicePanel voice={draft.voice} onChange={(voice) => patch({ voice })} />}
         {tab === 'timeline' && <TimelinePanel config={draft} onChange={(timeline) => patch({ timeline })} />}
         {tab === 'comments' && (

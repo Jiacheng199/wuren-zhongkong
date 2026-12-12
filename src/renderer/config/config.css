@@ -89,3 +89,16 @@ textarea.invalid { border-color: #e5534b; background: #2a1717; }
 .reply-source .radios { display: inline-flex; }
 .reply-source .hint { margin-top: 6px; }
 textarea.knowledge { min-height: 220px; line-height: 1.6; }
+.modal.wide { width: min(760px, 92vw); max-height: 86vh; overflow: auto; }
+.modal h3 { font-size: 14px; margin: 14px 0 6px; }
+.field-block { margin: 10px 0; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.radio-inline { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.skipped { color: #8b929d; font-size: 13px; line-height: 1.7; }
+button.tag { padding: 1px 8px; font-size: 12px; border-radius: 10px; background: #1d3a2a; border-color: #2f6b47; color: #8fd1a6; }
+button.link { background: transparent; border: none; color: #8fb8f6; padding: 0 4px; text-decoration: underline; }
+.small-inline { font-size: 12px; }
+.kb-entry { border-color: #2f4f7a; background: #161d28; }
+.knowledge-row td { background: #12161b; }
+.knowledge-view { display: grid; grid-template-columns: 80px 1fr; gap: 4px 12px; margin: 6px 4px; }
+.knowledge-view dt { color: #8b929d; }
+.knowledge-view dd { margin: 0; white-space: pre-wrap; line-height: 1.6; }
