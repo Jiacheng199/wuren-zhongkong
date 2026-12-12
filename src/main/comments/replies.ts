@@ -12,10 +12,18 @@
  * 6. 链接号：答案写了号的，评论里必须是同一个号；评论里提了号、答案没写号的，不提（问的是具体商品，通用答案可能答非所问）。
  * 7. 只有一条答案命中；两条不同的答案同样命中，说明拿不准，不提。
  * 8. 答案原文 1–100 字，不含链接、联系方式。
- * 9. 节流：同一条标准答案 answerCooldownSec 秒内只提一次（默认 120 秒）；同时最多 1 条在等确认 / 倒数 / 发送中的回复请求。
+ * 9. 评论里没有 @（别人 @ 了我们、或者“@某人 好的”这种，都不回，免得来回触发）。
+ * 10. 节流：同时最多 1 条在等确认 / 倒数 / 发送中的回复请求；同一条标准答案 answerCooldownSec 秒内只提一次（默认 120 秒），
+ *     打开 @ 昵称时改成“同一条答案 + 同一个昵称”；另外同一个昵称 userCooldownSec 秒内只提一次（默认 120 秒）。
+ * 11. 打开 @ 昵称（commentReply.mentionAuthor）时：昵称清理后（去换行、首尾空白、连续空白并成一个、去掉 @）不能为空、
+ *     不超过 20 个字（不截断，免得 @ 错人），“@昵称 答案”整段不超过 100 字。否则不提。
  *
- * 软件自己发出去的回复，读回来时不能再触发：评论文字和标准答案原文（或最近 10 分钟提过的回复原文）一样，
+ * 规则里 reply.requireQuestion 设成 false 可以去掉第 2 条（测试用，默认 true）。
+ *
+ * 软件自己发出去的回复，读回来时不能再触发：评论文字（去掉开头的 @昵称 后）和标准答案原文、或最近 10 分钟提过的回复原文一样，
  * 或者页面认出是账号自己的评论（PageComment 上的 self），就当作自己的回复，不匹配、不进高频统计。
+ *
+ * 隐私：reason 和 summary 会进操作日志，都不带昵称；只有要发出去的 replyText 里有“@昵称”。
  */
 import type { ActionRecord, ActionRequest, ActionStatus, EngineState, SessionConfig } from '@shared/types'
 import { normalizeText } from './rules'
@@ -32,6 +40,8 @@ export interface ReplyEnginePort {
 
 export interface ReplyCandidate {
   text: string
+  /** 页面读到的昵称（原样）。打开 @ 昵称时要用 */
+  user?: string
   category: CommentCategory
   cartIndex?: number
   flagged: boolean
@@ -41,6 +51,15 @@ export interface ReplyProposal {
   actionId: string
   answerId: string
   replyText: string
+}
+
+/** 节流和门槛参数（来自 CommentRules.reply）。只给一个数字时等于 answerCooldownMs */
+export interface ReplyThrottle {
+  answerCooldownMs: number
+  /** 默认等于 answerCooldownMs */
+  userCooldownMs?: number
+  /** 默认 true */
+  requireQuestion?: boolean
 }
 
 export interface ReplyStatus {
@@ -53,12 +72,14 @@ export interface ReplyProposer {
   /** 是不是软件自己发出去的回复 */
   isOwn(text: string, answers: readonly StandardAnswer[]): boolean
   /** 考虑要不要为这条评论提建议回复；提了返回提案 */
-  consider(candidate: ReplyCandidate, answers: readonly StandardAnswer[], cooldownMs: number): ReplyProposal | null
+  consider(candidate: ReplyCandidate, answers: readonly StandardAnswer[], throttle: ReplyThrottle | number): ReplyProposal | null
   statusOf(actionId: string): ReplyStatus | undefined
   stop(): void
 }
 
 export const DEFAULT_REPLY_COOLDOWN_SEC = 120
+export const MAX_MENTION_NAME_CHARS = 20
+const MAX_REPLY_CHARS = 100
 const MAX_QUESTION_CHARS = 40
 const OWN_TEXT_MEMORY_MS = 10 * 60 * 1000
 
@@ -88,10 +109,25 @@ export function isSendableAnswer(answer: string): boolean {
   return t.length >= 1 && t.length <= 100 && !CONTACT_PATTERN.test(t)
 }
 
+/** @ 用的昵称：去换行、首尾空白、连续空白并成一个、去掉 @。不能用（空、太长）返回 undefined */
+export function mentionName(raw: string | undefined): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const name = raw.replace(/[@＠]/g, '').replace(/\s+/g, ' ').trim()
+  // 按字（码点）数，和引擎的 100 字上限算法一致
+  if (name === '' || [...name].length > MAX_MENTION_NAME_CHARS) return undefined
+  return name
+}
+
+/** 去掉开头的“@昵称 ”（可能有好几个），用来认软件自己发的回复 */
+function stripLeadingMentions(text: string): string {
+  return text.replace(/^(\s*[@＠][^\s@＠]+(\s+|$))+/, '').trim()
+}
+
 /** 按匹配门槛找唯一的一条答案；拿不准返回 undefined */
-export function matchReplyAnswer(candidate: ReplyCandidate, answers: readonly StandardAnswer[]): StandardAnswer | undefined {
+export function matchReplyAnswer(candidate: ReplyCandidate, answers: readonly StandardAnswer[], requireQuestion = true): StandardAnswer | undefined {
   const text = candidate.text.trim()
-  if (candidate.flagged || text.length > MAX_QUESTION_CHARS || !looksLikeQuestion(text)) return undefined
+  if (candidate.flagged || text.length > MAX_QUESTION_CHARS || /[@＠]/.test(text)) return undefined
+  if (requireQuestion && !looksLikeQuestion(text)) return undefined
   const norm = normalizeText(text)
   const hits = answers.filter((a) => {
     if (a.enabled === false || !isSendableAnswer(a.answer)) return false
@@ -119,6 +155,7 @@ export function createReplyProposer(options: {
   const { engine } = options
   const now = options.now ?? Date.now
   const lastByAnswer = new Map<string, number>()
+  const lastByUser = new Map<string, number>()
   const statuses = new Map<string, ActionStatus>()
   const sentTexts = new Map<string, number>()
   let openId: string | undefined
@@ -145,28 +182,40 @@ export function createReplyProposer(options: {
     isOwn(text, answers) {
       const norm = normalizeText(text)
       if (norm === '') return false
+      const bare = normalizeText(stripLeadingMentions(text))
       const t = now()
       for (const [sent, at] of sentTexts) {
         if (t - at > OWN_TEXT_MEMORY_MS) sentTexts.delete(sent)
-        else if (sent === norm) return true
+        else if (sent === norm || sent === bare) return true
       }
-      return answers.some((a) => a.enabled !== false && normalizeText(a.answer) === norm)
+      return bare !== '' && answers.some((a) => a.enabled !== false && normalizeText(a.answer) === bare)
     },
 
-    consider(candidate, answers, cooldownMs) {
+    consider(candidate, answers, throttleIn) {
+      const throttle: ReplyThrottle = typeof throttleIn === 'number' ? { answerCooldownMs: throttleIn } : throttleIn
+      const userCooldownMs = throttle.userCooldownMs ?? throttle.answerCooldownMs
       const config = options.getConfig()
       if (!config?.enabled) return null
       const state = engine.getState()
       if (state.liveStartedAt === undefined || state.mode === 'paused') return null
       syncFrom(state)
       if (hasOpenRequest(state)) return null
-      const answer = matchReplyAnswer(candidate, answers)
+      const answer = matchReplyAnswer(candidate, answers, throttle.requireQuestion !== false)
       if (!answer) return null
+      const mention = config.mentionAuthor === true
+      const name = mentionName(candidate.user)
+      // 打开 @ 时读不到能用的昵称就不提；同一个昵称的节流在 @ 开不开时都算
+      if (mention && !name) return null
       const t = now()
-      const last = lastByAnswer.get(answer.id)
-      if (last !== undefined && t - last < cooldownMs) return null
+      const answerKey = mention ? `${answer.id}\u0000${name}` : answer.id
+      const last = lastByAnswer.get(answerKey)
+      if (last !== undefined && t - last < throttle.answerCooldownMs) return null
+      const lastUser = name !== undefined ? lastByUser.get(name) : undefined
+      if (lastUser !== undefined && t - lastUser < userCooldownMs) return null
 
-      const replyText = answer.answer.trim()
+      const answerText = answer.answer.trim()
+      const replyText = mention ? `@${name} ${answerText}` : answerText
+      if ([...replyText].length > MAX_REPLY_CHARS) return null
       const request: ActionRequest = {
         kind: 'replyComment',
         feature: 'F4',
@@ -174,9 +223,11 @@ export function createReplyProposer(options: {
         // 不带昵称：reason 会进操作日志
         reason: { type: 'comment', text: candidate.text.trim(), answerId: answer.id },
         replyText,
-        summary: `回复“${clip(candidate.text, 20)}”：${clip(replyText, 20)}`
+        // summary 也进日志：用答案原文，不带“@昵称”
+        summary: `回复“${clip(candidate.text, 20)}”：${clip(answerText, 20)}`
       }
-      lastByAnswer.set(answer.id, t)
+      lastByAnswer.set(answerKey, t)
+      if (name !== undefined) lastByUser.set(name, t)
       sentTexts.set(normalizeText(replyText), t)
       const record = engine.submit(request)
       statuses.set(record.id, record.status)

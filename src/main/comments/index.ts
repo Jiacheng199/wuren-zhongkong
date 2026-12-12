@@ -15,7 +15,7 @@
 export { createCommentAssistant, type CommentAssistant, type CommentAssistantOptions, type CommentRecorderPort } from './assistant'
 export { createCommentRecorder, type CommentRecorder, type CommentRecorderOptions, type LiveStartSource, type RecordEntry, type RecorderFs } from './recorder'
 export { RECORD_COLUMNS } from './csv'
-export { createReplyProposer, DEFAULT_REPLY_COOLDOWN_SEC, isSendableAnswer, looksLikeQuestion, matchReplyAnswer, type ReplyEnginePort, type ReplyProposer } from './replies'
+export { createReplyProposer, DEFAULT_REPLY_COOLDOWN_SEC, isSendableAnswer, looksLikeQuestion, matchReplyAnswer, mentionName, type ReplyEnginePort, type ReplyProposer, type ReplyThrottle } from './replies'
 export { findStandardAnswer, matchAnswerByKeyword, notConfiguredSuggester } from './answers'
 export { classifyComment, compileFlags, DEFAULT_COMMENT_RULES, extractCartIndex, mergeRules, normalizeText } from './rules'
 export { COMMENT_IPC, wireCommentIpc, type CommentsApi, type CommentsConfig } from './ipc'
