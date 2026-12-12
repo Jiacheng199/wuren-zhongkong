@@ -12,6 +12,7 @@ export function NumberInput(props: {
   title?: string
   step?: number
   min?: number
+  disabled?: boolean
 }) {
   const [text, setText] = useState(props.value === undefined ? '' : String(props.value))
   useEffect(() => setText(props.value === undefined ? '' : String(props.value)), [props.value])
@@ -24,6 +25,7 @@ export function NumberInput(props: {
     <input
       className={props.invalid ? 'invalid' : undefined}
       title={props.title}
+      disabled={props.disabled}
       inputMode="decimal"
       style={{ width: props.width ?? 72 }}
       value={text}

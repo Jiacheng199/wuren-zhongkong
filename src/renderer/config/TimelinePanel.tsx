@@ -2,7 +2,7 @@
 import { useState } from 'react'
 import type { ActionKind, Product, SessionConfig, TimelineRule, TimelineTrigger } from '@shared/types'
 import { NumberInput, Section, TextInput } from './fields'
-import { applyTemplate, byCart, makeTemplate, newRule, ruleProblem, type ScriptTemplate } from './logic'
+import { applyTemplate, byCart, makeTemplate, newRule, RULE_ACTIONS, ruleProblem, type ScriptTemplate } from './logic'
 import { deleteTemplate, loadTemplates, saveTemplate } from './templates'
 
 const TRIGGERS: { type: TimelineTrigger['type']; label: string }[] = [
@@ -12,14 +12,6 @@ const TRIGGERS: { type: TimelineTrigger['type']; label: string }[] = [
   { type: 'onProduct', label: '讲到某个商品' }
 ]
 
-const ACTIONS: { kind: ActionKind; label: string }[] = [
-  { kind: 'grantLuckyBag', label: '发放福袋' },
-  { kind: 'grantCoupon', label: '发放优惠券' },
-  { kind: 'flashStart', label: '开始秒杀' },
-  { kind: 'flashEnd', label: '结束秒杀（恢复原价）' },
-  { kind: 'prompterNotice', label: '在提词屏提醒主播' },
-  { kind: 'explain', label: '讲解某个商品' }
-]
 
 function defaultTrigger(type: TimelineTrigger['type'], products: Product[]): TimelineTrigger {
   switch (type) {
@@ -108,7 +100,7 @@ function RuleRow(props: { rule: TimelineRule; config: SessionConfig; onChange: (
             props.onChange({ ...rule, action: { kind, ...(a.productId ? { productId: a.productId } : {}) } })
           }}
         >
-          {ACTIONS.map((x) => (
+          {RULE_ACTIONS.map((x) => (
             <option key={x.kind} value={x.kind}>
               {x.label}
             </option>

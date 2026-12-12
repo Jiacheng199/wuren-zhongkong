@@ -1,6 +1,6 @@
 /** 号码口令模板、档位、各项限制 */
 import type { SessionConfig, VoiceCommandTemplate } from '@shared/types'
-import { LIMIT_RULES } from '../../main/config/sanitize'
+import { DEFAULT_KEEP_EXPLAIN, KEEP_EXPLAIN_INTERVAL, LIMIT_RULES } from '../../main/config/sanitize'
 import { NumberInput, Section, WordList } from './fields'
 
 export function VoicePanel(props: { voice: VoiceCommandTemplate; onChange: (v: VoiceCommandTemplate) => void }) {
@@ -106,6 +106,36 @@ export function LimitsPanel(props: { limits: SessionConfig['limits']; onChange: 
           })}
         </tbody>
       </table>
+    </Section>
+  )
+}
+
+type KeepExplain = NonNullable<SessionConfig['keepExplain']>
+
+/** 持续讲解：确认一次讲解后，自动续弹“弹出讲解卡”（CLAUDE.md 第 8 条，唯一的自动例外） */
+export function KeepExplainPanel(props: { value: KeepExplain | undefined; f2Level: SessionConfig['levels']['F2']; onChange: (v: KeepExplain) => void }) {
+  const v = props.value ?? DEFAULT_KEEP_EXPLAIN
+  const usable = props.f2Level === 'confirm'
+  const { min, max } = KEEP_EXPLAIN_INTERVAL
+  const out = !Number.isInteger(v.intervalSec) || v.intervalSec < min || v.intervalSec > max
+  const why = props.f2Level === 'off' ? '讲解（F2）被开播自检关掉了' : '讲解（F2）现在是提示档，要先在上面改成确认档'
+  return (
+    <Section
+      title="持续讲解"
+      hint="讲解成功后，软件每隔这么多秒自动点一次“弹出讲解卡”，不再逐次确认；换品、手动取消讲解、一键接管、下播或点“停止”时结束。需要讲解（F2）在确认档。"
+    >
+      <div className={usable ? 'keep-explain' : 'keep-explain disabled'}>
+        <label className="nowrap" title={usable ? undefined : why}>
+          <input type="checkbox" disabled={!usable} checked={v.enabled} onChange={(e) => props.onChange({ ...v, enabled: e.target.checked })} /> 持续讲解
+        </label>
+        <span className="nowrap">
+          间隔 <NumberInput value={v.intervalSec} width={70} invalid={out} disabled={!usable} onCommit={(n) => n !== undefined && props.onChange({ ...v, intervalSec: n })} /> 秒
+        </span>
+        <span className="muted">
+          范围 {min}–{max} 秒的整数，默认 {DEFAULT_KEEP_EXPLAIN.intervalSec} 秒
+        </span>
+      </div>
+      {!usable && <p className="warn">现在用不了：{why}。{v.enabled ? '已经打开的开关在 F2 改回确认档前不起作用。' : ''}</p>}
     </Section>
   )
 }

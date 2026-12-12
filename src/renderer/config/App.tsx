@@ -4,7 +4,7 @@ import type { SessionConfig } from '@shared/types'
 import { checkProductList } from '../../main/config/products'
 import { ruleProblem } from './logic'
 import { ProductsPanel } from './ProductsPanel'
-import { LevelsPanel, LimitsPanel, VoicePanel } from './SettingsPanels'
+import { KeepExplainPanel, LevelsPanel, LimitsPanel, VoicePanel } from './SettingsPanels'
 import { TimelinePanel } from './TimelinePanel'
 
 type Tab = 'products' | 'voice' | 'timeline' | 'levels'
@@ -123,6 +123,7 @@ export function App() {
         {tab === 'levels' && (
           <>
             <LevelsPanel levels={draft.levels} onChange={(levels) => patch({ levels })} />
+            <KeepExplainPanel value={draft.keepExplain} f2Level={draft.levels.F2} onChange={(keepExplain) => patch({ keepExplain })} />
             <LimitsPanel limits={draft.limits} onChange={(limits) => patch({ limits })} />
           </>
         )}
