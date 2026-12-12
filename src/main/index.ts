@@ -125,17 +125,20 @@ function start(): void {
   const installPage = (mainWindow: MainWindow): void => {
     const webContents = mainWindow.page.webContents
     if (useMock || allowRealClicks) {
-      bridge = installPageAdapter({
+      const adapter = installPageAdapter({
         webContents,
         engine,
         rules: useMock ? MOCK_RULES : BAIYING_RULES_DRAFT,
         // 改价前核对：页面上这个序号的商品标题，要和本场商品表里的是同一个（排品对不上就不改）
         executor: { expectedTitle: (record) => config.get().products.find((p) => (record.productId !== undefined ? p.id === record.productId : p.cartIndex === record.cartIndex))?.title }
-      }).bridge
+      })
+      bridge = adapter.bridge
+      setLiveElapsed = (minutes) => void adapter.setLiveElapsedMinutes(minutes)
     } else {
       // 真实页面：只接“读”的一半（当前讲解、在线人数、登录是否失效），不接执行器，所以不可能点击
       const readOnly = createPageBridge(webContents, { rules: BAIYING_RULES_DRAFT })
-      connectPageToEngine(readOnly, engine)
+      const connection = connectPageToEngine(readOnly, engine)
+      setLiveElapsed = (minutes) => void connection.setLiveElapsedMinutes(minutes)
       void readOnly.setRules(BAIYING_RULES_DRAFT).catch(() => undefined)
       bridge = readOnly
     }
