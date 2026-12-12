@@ -29,6 +29,26 @@ export interface Product {
   priceMax?: number
   flashPrice?: number
   flashStock?: number
+  /** 给回复模型看的商品资料，从飞书知识库模版的「商品知识」表导入（列名见 docs/知识库模版.md） */
+  knowledge?: ProductKnowledge
+}
+
+/** 商品知识：都是运营写的原话，没有的留空。模型只能依据这些回答 */
+export interface ProductKnowledge {
+  /** 材质 */
+  material?: string
+  /** 尺码建议 */
+  sizing?: string
+  /** 颜色款式 */
+  colors?: string
+  /** 季节场景 */
+  season?: string
+  /** 卖点（可以多行） */
+  sellingPoints?: string
+  /** 常见问答（一行一条，“问：…… 答：……”） */
+  faq?: string
+  /** 不能说：这个商品不能承诺、不能提的话 */
+  avoid?: string
 }
 
 /** 软件会做的动作种类 */
