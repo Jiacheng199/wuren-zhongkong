@@ -2,13 +2,16 @@
  * 滚动找行，对着假页面的虚拟列表测（mock/zhongkong，?variant=real&live=1&count=30&listHeight=420）：
  * 预加载这一侧用真的读取代码（createPageReader），滚轮用测试工具模拟（只有落在列表里、没被挡住才起作用）。
  */
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { PageRules } from '@shared/adapter'
 import { BAIYING_RULES, MOCK_RULES } from '../../preload/page/defaultRules'
 import { createPageReader, type PageReader } from '../../preload/page/reader'
 import type { Geometry } from '../../preload/page/geometry'
 import { loadMock, type MockPage } from '../../preload/page/testkit'
 import { describeView, seekCartRow, type SeekBridge, type SeekResult } from './seek'
+
+// 这一组用假页面按真实时间跑，慢机器（Windows 检查机）上单条会超过默认的 5 秒
+vi.setConfig({ testTimeout: 30_000 })
 
 const VIRTUAL = 'variant=real&live=1&count=30&listHeight=420'
 const RULES: PageRules = { ...BAIYING_RULES, urlPatterns: MOCK_RULES.urlPatterns }
