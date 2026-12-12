@@ -1,0 +1,397 @@
+/**
+ * 语音播素材的配置面板（P 路）。自己读写、自己保存（素材配置单独存，保存时要合成文字），
+ * 所以挂进开播配置时也是带着自己的“保存”按钮的一个整块。依赖 window.wzkMedia（src/preload/player.ts 暴露）。
+ */
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { triggerProblem } from '../../main/media/match'
+import { checkCue, checkSettings } from '../../main/media/settings'
+import { AUDIO_EXTS, CUE_LIMITS, TTS_VOICES, VIDEO_EXTS, type CueKind, type MediaCue, type MediaCueSettings, type MediaStatus, type OutputDevice, type TtsVoiceId } from '../../main/media/types'
+import { KIND_LABEL, changeKind, formatTriggers, newCue, parseTriggers, playBlocker, sameJson } from './logic'
+import { NowPlaying } from './MediaQuickBar'
+import './media-config.css'
+
+type Note = { kind: 'ok' | 'error' | 'warn'; text: string }
+
+/** showNowPlaying：面板顶上显示“正在播放”那一行。同一页上已经有快捷播放条时传 false，免得显示两遍 */
+export function MediaCuePanel(props: { showNowPlaying?: boolean } = {}) {
+  const api = window.wzkMedia
+  const [saved, setSaved] = useState<MediaCueSettings | null>(null)
+  const [draft, setDraft] = useState<MediaCueSettings | null>(null)
+  const [status, setStatus] = useState<MediaStatus | null>(null)
+  const [outputs, setOutputs] = useState<OutputDevice[] | null>(null)
+  const [notes, setNotes] = useState<Note[]>([])
+  const [saving, setSaving] = useState(false)
+  const [preview, setPreview] = useState<{ key: string; url: string; video: boolean } | null>(null)
+  const [busy, setBusy] = useState<string | null>(null)
+  const dirtyRef = useRef(false)
+  const dirty = !!draft && !sameJson(draft, saved)
+  dirtyRef.current = dirty
+
+  useEffect(() => {
+    void api.getSettings().then((s) => {
+      setSaved(s)
+      setDraft(s)
+    })
+    const offS = api.onSettings((s) => {
+      setSaved(s)
+      if (!dirtyRef.current) setDraft(s)
+    })
+    const offStatus = api.onStatus(setStatus)
+    return () => {
+      offS()
+      offStatus()
+    }
+  }, [api])
+
+  const refreshOutputs = useCallback(() => {
+    setOutputs(null)
+    void api.listOutputs().then(setOutputs, () => setOutputs([]))
+  }, [api])
+  useEffect(refreshOutputs, [refreshOutputs])
+
+  const save = async (): Promise<void> => {
+    if (!draft) return
+    setSaving(true)
+    setNotes([])
+    try {
+      const r = await api.saveSettings(draft)
+      if (!r.ok) {
+        setNotes(r.errors.map((e) => ({ kind: 'error', text: e.message })))
+        return
+      }
+      setSaved(r.settings)
+      setDraft(r.settings)
+      setNotes([{ kind: 'ok', text: `已保存 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })}` }, ...r.warnings.map((w) => ({ kind: 'warn' as const, text: w.message }))])
+    } catch (e) {
+      setNotes([{ kind: 'error', text: `保存失败：${e instanceof Error ? e.message : String(e)}` }])
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  if (!draft) return <p className="muted">正在读取素材配置…</p>
+
+  const patch = (p: Partial<MediaCueSettings>): void => setDraft({ ...draft, ...p })
+  const patchCue = (id: string, next: MediaCue): void => patch({ cues: draft.cues.map((c) => (c.id === id ? next : c)) })
+  const removeCue = (id: string): void => patch({ cues: draft.cues.filter((c) => c.id !== id) })
+  const move = (id: string, d: -1 | 1): void => {
+    const i = draft.cues.findIndex((c) => c.id === id)
+    const j = i + d
+    if (i < 0 || j < 0 || j >= draft.cues.length) return
+    const cues = [...draft.cues]
+    ;[cues[i], cues[j]] = [cues[j]!, cues[i]!]
+    patch({ cues })
+  }
+  const issues = checkSettings(draft)
+  const tts = status?.tts ?? { available: true }
+  const outputMissing = !!draft.output.deviceId && outputs !== null && outputs.length > 0 && !outputs.some((o) => o.deviceId === draft.output.deviceId || o.label === draft.output.label)
+
+  const playPreview = async (key: string, run: () => Promise<{ ok: boolean; url?: string; message?: string }>, video = false): Promise<void> => {
+    setBusy(key)
+    try {
+      const r = await run()
+      if (!r.ok || !r.url) setNotes([{ kind: 'error', text: `试听失败：${r.message ?? '未知原因'}` }])
+      else setPreview({ key, url: r.url, video })
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const chooseFile = async (cue: MediaCue, kind: 'audio' | 'video'): Promise<void> => {
+    setBusy(`file-${cue.id}`)
+    try {
+      const r = await api.chooseFile(kind)
+      if (r.ok && r.file && r.kind) {
+        patchCue(cue.id, { ...cue, name: cue.name || (r.originalName ?? '').replace(/\.[^.]+$/, '').slice(0, CUE_LIMITS.maxNameChars), source: { type: r.kind, file: r.file, originalName: r.originalName ?? r.file } })
+      } else if (r.message) setNotes([{ kind: 'error', text: r.message }])
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  return (
+    <div className="media-panel">
+      <section className="section">
+        <div className="section-head">
+          <div>
+            <h2>语音播素材</h2>
+            <p className="hint">
+              主播说到触发词时，自动播放预留的音频、文字合成的语音或短视频（比如主播说“帮她备注加急”，软件播“已备注加急”）。只在本机播放，不碰中控台页面。
+              一键接管后立刻停止，接管期间语音不触发（手动播放照常）；软件启动后默认是接管状态，要在控制台点“恢复”。
+            </p>
+          </div>
+          <div className="actions">
+            <button onClick={() => void api.openPlayer()}>打开播放窗口</button>
+            <button disabled={!dirty} onClick={() => saved && setDraft(saved)}>
+              放弃修改
+            </button>
+            <button className="primary" disabled={!dirty || saving} onClick={() => void save()}>
+              {saving ? '保存中（合成文字）…' : '保存素材'}
+            </button>
+          </div>
+        </div>
+        {props.showNowPlaying !== false && <NowPlaying status={status} />}
+        {dirty && !saving && <p className="warn">素材有未保存的修改。手动“播放”和语音触发都按已保存的来。</p>}
+        {notes.map((n, i) => (
+          <p key={i} className={n.kind === 'ok' ? 'ok' : n.kind === 'warn' ? 'warn' : 'error'}>
+            {n.text}
+          </p>
+        ))}
+
+        <div className="mc-settings">
+          <label className="mc-check">
+            <input type="checkbox" checked={draft.voiceTrigger} onChange={(e) => patch({ voiceTrigger: e.target.checked })} />
+            语音触发（关掉后只能手动播放）
+          </label>
+          <label>
+            声音输出到
+            <select
+              value={draft.output.deviceId ?? ''}
+              onChange={(e) => {
+                const d = outputs?.find((o) => o.deviceId === e.target.value)
+                patch({ output: d ? { deviceId: d.deviceId, label: d.label } : {} })
+              }}
+            >
+              <option value="">系统默认输出设备</option>
+              {draft.output.deviceId && !outputs?.some((o) => o.deviceId === draft.output.deviceId) && <option value={draft.output.deviceId}>{draft.output.label ?? '已选的设备'}（现在找不到）</option>}
+              {(outputs ?? []).map((o) => (
+                <option key={o.deviceId} value={o.deviceId}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+            <button className="icon" title="重新读取设备列表" onClick={refreshOutputs}>
+              ↻
+            </button>
+          </label>
+          <label title="正在播放、以及播完后这么久之内，麦克风听到的话都不触发（防止素材的声音被收进去再触发）">
+            播完后
+            <input type="number" min={0} max={CUE_LIMITS.maxEchoGuardMs / 1000} step={0.5} value={draft.echoGuardMs / 1000} onChange={(e) => patch({ echoGuardMs: Math.round(Number(e.target.value || 0) * 1000) })} style={{ width: 64 }} />
+            秒内不触发
+          </label>
+          <label title="中间结果：主播说到触发词、识别连续两次都认出来就播，更快；一句说完：等主播这句话说完（约停顿 0.8 秒）再播，更稳">
+            什么时候播
+            <select value={draft.stableInterims > 0 ? 'early' : 'final'} onChange={(e) => patch({ stableInterims: e.target.value === 'early' ? CUE_LIMITS.defaultStableInterims : 0 })}>
+              <option value="early">说到触发词就播（快）</option>
+              <option value="final">等这句话说完再播（稳）</option>
+            </select>
+          </label>
+        </div>
+        {outputMissing && <p className="warn">选的输出设备现在找不到，播放时会改从系统默认设备出。</p>}
+        <p className="hint">
+          想让素材的声音进直播：在直播伴侣里加“窗口采集”选“素材播放”窗口（画面），声音选到直播伴侣能收的设备（比如虚拟声卡）。如果声音从音箱放出来，麦克风会再收一遍，软件已经做了防回声：播放期间和播完后几秒内不触发，素材自己说的话也不会触发。
+        </p>
+        {!tts.available && <p className="warn">文字合成用不了：{tts.reason}</p>}
+      </section>
+
+      {draft.cues.map((cue, idx) => (
+        <CueCard
+          key={cue.id}
+          cue={cue}
+          all={draft.cues}
+          index={idx}
+          count={draft.cues.length}
+          saved={saved}
+          ttsAvailable={tts.available}
+          playing={status?.playing?.cueId === cue.id}
+          busy={busy}
+          preview={preview}
+          onChange={(c) => patchCue(cue.id, c)}
+          onRemove={() => removeCue(cue.id)}
+          onMove={(d) => move(cue.id, d)}
+          onChooseFile={(k) => void chooseFile(cue, k)}
+          onPlay={() =>
+            void api.play(cue.id).then((r) => {
+              if (!r.ok) setNotes([{ kind: 'error', text: `播放失败：${r.message ?? ''}` }])
+            })
+          }
+          onStop={() => void api.stop()}
+          onPreviewVoice={(voice, text) => void playPreview(`voice-${cue.id}`, () => api.previewVoice(voice, text))}
+          onPreviewFile={(file, video) => void playPreview(`file-${cue.id}`, () => api.previewFile(file), video)}
+          onClosePreview={() => setPreview(null)}
+        />
+      ))}
+
+      <div className="mc-add">
+        <button disabled={draft.cues.length >= CUE_LIMITS.maxCues} onClick={() => patch({ cues: [...draft.cues, newCue(tts.available ? 'tts' : 'audio')] })}>
+          + 添加素材
+        </button>
+        {issues.errors.length > 0 && <span className="error">还有 {issues.errors.length} 处要改才能保存</span>}
+        <span className="muted">
+          音频支持 {AUDIO_EXTS.join(' ')}（最大 {CUE_LIMITS.maxAudioBytes / 1024 / 1024} MB），视频支持 {VIDEO_EXTS.join(' ')}（最大 {CUE_LIMITS.maxVideoBytes / 1024 / 1024} MB）。选的文件会复制一份到软件自己的文件夹。
+        </span>
+      </div>
+    </div>
+  )
+}
+
+function CueCard(props: {
+  cue: MediaCue
+  all: MediaCue[]
+  index: number
+  count: number
+  saved: MediaCueSettings | null
+  ttsAvailable: boolean
+  playing: boolean
+  busy: string | null
+  preview: { key: string; url: string; video: boolean } | null
+  onChange(c: MediaCue): void
+  onRemove(): void
+  onMove(d: -1 | 1): void
+  onChooseFile(kind: 'audio' | 'video'): void
+  onPlay(): void
+  onStop(): void
+  onPreviewVoice(voice: TtsVoiceId, text?: string): void
+  onPreviewFile(file: string, video: boolean): void
+  onClosePreview(): void
+}) {
+  const { cue, onChange } = props
+  const [triggerText, setTriggerText] = useState(formatTriggers(cue.triggers))
+  // 别处（保存后、放弃修改）改了触发词时跟上
+  useEffect(() => {
+    if (!sameJson(parseTriggers(triggerText), cue.triggers)) setTriggerText(formatTriggers(cue.triggers))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cue.triggers])
+  const check = checkCue(cue, props.all)
+  const badTriggers = cue.triggers.filter((t) => triggerProblem(t))
+  const blocker = playBlocker(cue, props.saved)
+  const s = cue.source
+  const previewKeyVoice = `voice-${cue.id}`
+  const previewKeyFile = `file-${cue.id}`
+  const shownPreview = props.preview && (props.preview.key === previewKeyVoice || props.preview.key === previewKeyFile) ? props.preview : null
+
+  return (
+    <section className={`section mc-card${cue.enabled ? '' : ' off'}${props.playing ? ' playing' : ''}`}>
+      <div className="mc-row">
+        <label className="mc-check" title="不启用时语音不会触发，手动播放仍然可以">
+          <input type="checkbox" checked={cue.enabled} onChange={(e) => onChange({ ...cue, enabled: e.target.checked })} />
+          启用
+        </label>
+        <input className={cue.name ? 'mc-name' : 'mc-name invalid'} placeholder="名称，比如：已备注加急" maxLength={CUE_LIMITS.maxNameChars} value={cue.name} onChange={(e) => onChange({ ...cue, name: e.target.value })} />
+        <select value={s.type} onChange={(e) => onChange(changeKind(cue, e.target.value as CueKind))}>
+          {(['tts', 'audio', 'video'] as const).map((k) => (
+            <option key={k} value={k} disabled={k === 'tts' && !props.ttsAvailable && s.type !== 'tts'}>
+              {KIND_LABEL[k]}
+              {k === 'tts' && !props.ttsAvailable ? '（没有密钥，不可用）' : ''}
+            </option>
+          ))}
+        </select>
+        <span className="mc-spacer" />
+        {props.playing ? (
+          <button className="primary" onClick={props.onStop}>
+            ■ 停止
+          </button>
+        ) : (
+          <button className="primary" disabled={!!blocker} title={blocker ?? '在播放窗口里播放（会进直播）'} onClick={props.onPlay}>
+            ▶ 播放
+          </button>
+        )}
+        <button className="icon" disabled={props.index === 0} title="上移" onClick={() => props.onMove(-1)}>
+          ↑
+        </button>
+        <button className="icon" disabled={props.index === props.count - 1} title="下移" onClick={() => props.onMove(1)}>
+          ↓
+        </button>
+        <button className="danger" onClick={props.onRemove}>
+          删除
+        </button>
+      </div>
+
+      <div className="mc-field">
+        <label>触发词</label>
+        <div>
+          <input
+            className={badTriggers.length ? 'mc-wide invalid' : 'mc-wide'}
+            placeholder="主播说的话里包含其中一个就播，用顿号隔开，比如：备注加急、加急"
+            value={triggerText}
+            onChange={(e) => {
+              setTriggerText(e.target.value)
+              onChange({ ...cue, triggers: parseTriggers(e.target.value) })
+            }}
+          />
+        </div>
+      </div>
+
+      {s.type === 'tts' ? (
+        <div className="mc-field">
+          <label>要说的话</label>
+          <div className="mc-inline">
+            <input className={s.text.trim() ? 'mc-wide' : 'mc-wide invalid'} maxLength={CUE_LIMITS.maxTtsChars} placeholder="比如：已备注加急" value={s.text} onChange={(e) => onChange({ ...cue, source: { ...s, text: e.target.value } })} />
+            <select value={s.voice} onChange={(e) => onChange({ ...cue, source: { ...s, voice: e.target.value as TtsVoiceId } })}>
+              {TTS_VOICES.map((v) => (
+                <option key={v.id} value={v.id}>
+                  {v.label}
+                </option>
+              ))}
+            </select>
+            <button disabled={!props.ttsAvailable || props.busy === previewKeyVoice} title="在本窗口试听，不进直播" onClick={() => props.onPreviewVoice(s.voice, s.text.trim() || undefined)}>
+              {props.busy === previewKeyVoice ? '合成中…' : '试听'}
+            </button>
+            {s.file ? <span className="ok nowrap">已合成</span> : <span className="muted nowrap">保存时合成</span>}
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className="mc-field">
+            <label>{s.type === 'audio' ? '音频文件' : '视频文件'}</label>
+            <div className="mc-inline">
+              <button disabled={props.busy === previewKeyFile} onClick={() => props.onChooseFile(s.type)}>
+                选择文件…
+              </button>
+              {s.file ? <span className="mc-file">{s.originalName || s.file}</span> : <span className="error">还没选文件</span>}
+              {s.file && (
+                <button title="在本窗口试听，不进直播" onClick={() => props.onPreviewFile(s.file, s.type === 'video')}>
+                  试听
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="mc-field">
+            <label>素材里说的话</label>
+            <div>
+              <input
+                className="mc-wide"
+                maxLength={CUE_LIMITS.maxEchoChars}
+                placeholder="可不填。填了以后，麦克风收到这段话时不会触发任何素材（防回声）"
+                value={cue.echoText ?? ''}
+                onChange={(e) => {
+                  const next: MediaCue = { ...cue, echoText: e.target.value }
+                  if (!e.target.value) delete next.echoText
+                  onChange(next)
+                }}
+              />
+            </div>
+          </div>
+        </>
+      )}
+
+      <div className="mc-field">
+        <label>冷却、音量</label>
+        <div className="mc-inline">
+          <input type="number" min={CUE_LIMITS.minCooldownSec} max={CUE_LIMITS.maxCooldownSec} value={cue.cooldownSec} style={{ width: 70 }} onChange={(e) => onChange({ ...cue, cooldownSec: Number(e.target.value || 0) })} />
+          <span className="muted">秒内不重复触发</span>
+          <span className="mc-spacer-s" />
+          <input type="range" min={0} max={100} value={cue.volume} onChange={(e) => onChange({ ...cue, volume: Number(e.target.value) })} />
+          <span className="nowrap">音量 {cue.volume}</span>
+        </div>
+      </div>
+
+      {shownPreview && (
+        <div className="mc-preview">
+          {shownPreview.video ? <video src={shownPreview.url} controls autoPlay /> : <audio src={shownPreview.url} controls autoPlay />}
+          <button onClick={props.onClosePreview}>关闭试听</button>
+        </div>
+      )}
+      {check.errors.map((m, i) => (
+        <p key={`e${i}`} className="error">
+          {m}
+        </p>
+      ))}
+      {check.warnings.map((m, i) => (
+        <p key={`w${i}`} className="warn">
+          {m}
+        </p>
+      ))}
+    </section>
+  )
+}
