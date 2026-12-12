@@ -3,7 +3,7 @@
  * 每秒看一次：开播时间 + 规则 → 到点的动作交给引擎（engine.submit），未来 5 分钟要做的事交给引擎显示（engine.setUpcoming）。
  * 时间轴只“提交”，档位、倒数、确认、去重、限频、暂停全由引擎管。
  */
-import type { Engine } from '@shared/engine'
+import type { Engine, LogStore } from '@shared/engine'
 import type { ActionRecord, ActionStatus, EngineState, SessionConfig, TimelineRule, UpcomingItem } from '@shared/types'
 import { buildRequest, currentExplainProductId, isTimed, MINUTE, timedOccurrences, type Phase } from './schedule'
 
@@ -27,6 +27,8 @@ export interface TimelineOptions {
   liveDriftMs?: number
   /** 秒杀开始提交后，最多等多久看它有没有执行成功，默认 10 分钟 */
   flashStartWaitMs?: number
+  /** 写操作日志（开播时间校正等），一般传 logStore.append；不传就打到 console */
+  log?: LogStore['append']
 }
 
 export interface Timeline {
@@ -72,6 +74,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
   let unsubscribe: (() => void) | undefined
   /** 当前这一场的开播时间（跟着小幅漂移更新）；undefined = 没开播 */
   let liveKey: number | undefined
+  let liveSource: EngineState['liveStartSource']
   /** 已经处理过（提交、跳过或配错告警）的到点，按“规则 + 第几次”记 */
   const handled = new Set<string>()
   /** 运营在“即将执行”里跳过的编号。自己也记一份，免得这一条暂时不在列表里时引擎把标记丢了。 */
@@ -95,14 +98,59 @@ export function createTimeline(options: TimelineOptions): Timeline {
     for (const id of [...skipped]) if (!pendingEnds.has(id)) skipped.delete(id)
   }
 
-  /** 开播时间变了：没开播 → 开播、开播 → 没开播、或者差了 driftMs 以上，才算新的一场 */
-  function followLive(live: number | undefined): void {
+  /**
+   * 开播时间变了，判断是哪种情况：
+   * - 没开播 → 开播、开播 → 没开播：新的一场（或者下播）
+   * - 新来源是 manual（运营填了“已经播了 N 分钟”），或者从 seen / manual 变成 page：同一场里的校正
+   * - 其他（page 上的估算漂移等）：2 分钟以内算同一场，差得更多算新的一场
+   */
+  function followLive(live: number | undefined, source: EngineState['liveStartSource'], config: SessionConfig): void {
+    const prevSource = liveSource
+    liveSource = source
     if (live === liveKey) return
-    if (live !== undefined && liveKey !== undefined && Math.abs(live - liveKey) <= driftMs) {
+    if (live === undefined || liveKey === undefined) {
+      resetForLive(live)
+      return
+    }
+    const isCorrection = source === 'manual' || (source === 'page' && prevSource !== undefined && prevSource !== 'page')
+    if (isCorrection) {
+      correctLive(liveKey, live, source, config)
+      return
+    }
+    if (Math.abs(live - liveKey) <= driftMs) {
       liveKey = live // 同一场，只是估得更准了
       return
     }
     resetForLive(live)
+  }
+
+  /**
+   * 同一场里校正开播时间：校正前触发过的不再触发；按新时间已经过去的定时规则一律跳过、不补（循环规则从下一次开始）；
+   * 还没到的按新时间重排（每秒的计算自然按新的 liveKey 来）。
+   */
+  function correctLive(prev: number, next: number, source: EngineState['liveStartSource'], config: SessionConfig): void {
+    const t = now()
+    liveKey = next
+    const passed: string[] = []
+    for (const rule of config.timeline.filter((r) => r.enabled && isTimed(r.trigger))) {
+      for (const o of timedOccurrences(rule.trigger, next, next, t)) {
+        const id = occId(rule.id, String(o.k), 'main')
+        if (handled.has(id)) continue
+        handled.add(id)
+        passed.push(rule.name)
+      }
+    }
+    const before = Math.round((t - prev) / MINUTE)
+    const after = Math.round((t - next) / MINUTE)
+    const delta = Math.round((prev - next) / MINUTE)
+    const how = source === 'manual' ? '运营手动校正' : '页面读到了开播时长'
+    const names = [...new Set(passed)]
+    const summary =
+      `开播时间校正（${how}）：已播时长 ${before} 分钟 → ${after} 分钟（${delta >= 0 ? '+' : ''}${delta} 分钟），` +
+      (passed.length ? `跳过 ${passed.length} 条已经过去的脚本动作，不补触发` : '没有需要跳过的脚本动作')
+    const entry = { feature: 'F0' as const, kind: 'skipUpcoming' as const, summary, ...(names.length ? { detail: `跳过：${names.join('、')}` } : {}) }
+    if (options.log) options.log(entry)
+    else console.info('[timeline]', summary, entry.detail ?? '')
   }
 
   function rememberSkips(state: EngineState): void {
@@ -166,7 +214,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
     const state = engine.getState()
     rememberSkips(state)
     checkStarts(state)
-    followLive(state.liveStartedAt)
+    followLive(state.liveStartedAt, state.liveStartSource, config)
     const live = liveKey
     const rules = config.timeline.filter((r) => r.enabled)
 
