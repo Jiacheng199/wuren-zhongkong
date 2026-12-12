@@ -104,13 +104,19 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
       if (f.selector) {
         let candidates: Element[] = []
         try {
-          candidates = Array.from(rowEl.querySelectorAll(f.selector))
+          // 行本身符合选择器也算（比如商品 ID 写在行自己的属性上）
+          candidates = [...(rowEl.matches(f.selector) ? [rowEl] : []), ...Array.from(rowEl.querySelectorAll(f.selector))]
         } catch {
           candidates = []
         }
         for (const el of candidates) {
           const raw = f.attr === 'value' ? String((el as HTMLInputElement).value ?? '') : f.attr ? (el.getAttribute(f.attr) ?? '') : (el.textContent ?? '')
           value = capture(raw.replace(/\s+/g, ' ').trim(), f.regex)
+          if (value !== undefined) break
+        }
+      } else if (f.pick === 'match') {
+        for (const c of rowChunks) {
+          value = capture(c.text, f.regex)
           if (value !== undefined) break
         }
       } else if (f.pick) {
@@ -165,7 +171,15 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
           markers = []
         }
       }
-      rowEls = rowsOf(markers, root, r.heading)
+      if (rule.row.text) rowEls = rowsOf(markers, root, r.heading)
+      else {
+        // 只写了选择器：符合的元素本身就是一行；套在别的行里面的不算
+        const set = new Set(markers)
+        rowEls = markers.filter((el) => {
+          for (let up = el.parentElement; up; up = up.parentElement) if (set.has(up)) return false
+          return true
+        })
+      }
       anchors = rowEls.map((rowEl) => {
         const inside = clickableAnchors.filter((a) => rowEl.contains(a))
         return inside.length === 1 ? inside[0] : undefined

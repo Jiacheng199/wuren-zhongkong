@@ -35,6 +35,8 @@ export interface InventoryFile {
     grantCount: number
     hasOnlineCount: boolean
     hasLiveElapsed: boolean
+    /** 读到了几条评论 */
+    commentCount: number
     missing: string[]
   }
 }
@@ -64,6 +66,7 @@ export async function exportPageInventory(
       grantCount: snap.grants.length,
       hasOnlineCount: snap.onlineCount !== undefined,
       hasLiveElapsed: snap.liveElapsedSec !== undefined,
+      commentCount: inventory.commentCount ?? 0,
       missing: snap.missing
     }
   }

@@ -210,6 +210,18 @@ async function main(): Promise<SmokeCase[]> {
     cases.push(await finish('真实结构（没开播）：讲解 3 号、改价 4 号', explain, { flash: change, live: s.live, indexes: s.cart.map((c) => c.cartIndex), third: s.cart[2] }))
   }
 
+  // 真实中控台的规则 + 开播中的真实结构：讲解能点、能回读；评论读得到；改价入口还没有规则，如实失败
+  await open('variant=real&live=1')
+  {
+    const explain = await executor.execute(record('explain', { cartIndex: 3 }), signal())
+    const again = await executor.execute(record('explain', { cartIndex: 3 }), signal())
+    const change = await executor.execute(flash(4, 19.9, 8), signal())
+    await wc.executeJavaScript('window.__mock.addComment("测试观众", "5 号还有货吗")')
+    await new Promise((resolve) => setTimeout(resolve, 1200))
+    const s = await bridge.getSnapshot()
+    cases.push(await finish('真实结构（开播中）：讲解 3 号', explain, { again, flash: change, live: s.live, cartCount: s.cart.length, lastComment: comments.filter((c) => c.user === '测试观众').map((c) => ({ user: c.user, text: c.text }))[0], commentCount: (await bridge.probe()).commentCount }))
+  }
+
   bridge.dispose()
   return cases
 }

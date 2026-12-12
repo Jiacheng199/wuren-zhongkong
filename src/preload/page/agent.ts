@@ -175,7 +175,7 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
         case PAGE_CHANNELS_EX.readForm:
           return reader.readForm(String(payload))
         case PAGE_CHANNELS_EX.probe:
-          return probePage(doc, win.location, deps.geometry)
+          return { ...probePage(doc, win.location, deps.geometry), commentCount: reader.readComments().length }
         default:
           throw new Error(`不认识的通道：${channel}`)
       }

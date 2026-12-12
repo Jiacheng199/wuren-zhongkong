@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { maskText, probePage } from './probe'
+import { isUiVocabulary, maskText, probePage } from './probe'
 import { loadMock, type MockPage } from './testkit'
 
 let page: MockPage | undefined
@@ -73,6 +73,23 @@ describe('页面探查', () => {
     probePage(page.document, page.window.location, page.geometry)
     expect(page.document.documentElement.outerHTML).toBe(before)
     expect(page.mock.state.clicks).toBe(0)
+  })
+
+  it('界面词表：完全由界面常用词拼成的短文字原样保留，带了别的字就只留形状', () => {
+    for (const ui of ['在线人数', '已开播 01:02:03', '直播中', '福袋', '优惠券', '发放', '实时在线人数 1,234', '成交金额(元)']) expect(isUiVocabulary(ui)).toBe(true)
+    for (const content of ['有福袋吗', '小鹿', '3 号链接多少钱', '透气百搭小白鞋', '主播讲解一下 5 号', '12345', '张三的直播间']) expect(isUiVocabulary(content)).toBe(false)
+    page = loadMock('variant=real&live=1')
+    const box = page.document.createElement('div')
+    box.innerHTML = '<div><p>在线人数</p><p>1,234</p><p>已开播 00:12:34</p><p>李四旗舰店</p><button>测试按钮</button></div>'
+    page.document.body.appendChild(box)
+    page.mock.addComment('王小明', '有福袋吗')
+    const inventory = probePage(page.document, page.window.location, page.geometry)
+    const text = JSON.stringify([inventory.repeats, inventory.buttons.find((b) => b.text === '测试按钮')])
+    expect(text).toContain('在线人数')
+    expect(text).toContain('已开播 99:99:99')
+    for (const secret of ['李四', '王小明', '有福袋吗', '1,234']) expect(text).not.toContain(secret)
+    // data 属性的值只有形状
+    expect(text).toContain('"dataShapes":{"data-type":"9"}')
   })
 
   it('脱敏：只留形状', () => {

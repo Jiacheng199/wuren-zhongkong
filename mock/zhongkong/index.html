@@ -11,6 +11,10 @@
         ?variant=real        贴近真实百应中控台【没开播】时的结构（按 2026-12-12 只读探查的清单搭的）：
                              顶部和侧边菜单、11 行商品（行首序号输入框、标题、“ID”、到手价、售出/库存、
                              下架 / 预热 / 营销活动等按钮），没有讲解按钮、福袋、券、评论、在线人数
+        ?variant=real&live=1 贴近真实百应中控台【开播中】的结构（按 2026-12-12 中午的只读探查清单搭的）：
+                             每行多出“讲解”按钮（讲解中的那行是“取消讲解”+“弹出讲解卡”）、“更多数据”，
+                             左边有评论区（全部 / 问询 / 粉丝 / 求讲解，每条评论是带 data-type 的 div）。
+                             在线人数、已开播时长、福袋、券在真实页面上还没认出来，这里也没有
         ?fault=noop          点击没反应
         ?fault=slow          点击后 1.5 秒才生效
         ?fault=covered       按钮被一个弹窗遮住（点“我知道了”可以关掉）
@@ -146,6 +150,8 @@
       .rl-list [role="button"] > div:nth-child(2) > div, .rl-list [role="button"] > div:nth-child(2) > div > div { display: flex; gap: 12px; align-items: center; }
       .rl-img { display: inline-block; width: 48px; height: 48px; background: #e5e6eb; border-radius: 4px; }
       .rl-ops { display: flex; gap: 6px; flex-wrap: wrap; max-width: 260px; }
+      .rl-tabs { display: flex; gap: 10px; padding: 6px 0; }
+      .rl-side section > div > div > div[data-type] { padding: 4px 0; font-size: 13px; }
       .rl-ops [role="separator"] { width: 100%; height: 0; }
     </style>
   </head>
@@ -159,6 +165,8 @@
         const variant = params.get('variant') === 'v2' ? 'v2' : params.get('variant') === 'real' ? 'real' : 'v1'
         const faults = new Set((params.get('fault') || '').split(',').map((s) => s.trim()).filter(Boolean))
         const isStatic = params.get('static') === '1'
+        /** 只对 variant=real 有用：开播中的结构 */
+        const realLive = params.get('live') === '1'
         const LABEL_EXPLAIN = faults.has('renamed') ? '弹讲解卡' : '讲解'
         const LABEL_CANCEL = faults.has('renamed') ? '收起讲解卡' : '取消讲解'
         const LABEL_GRANT = faults.has('renamed') ? '立即发' : '发放'
@@ -364,6 +372,7 @@
          * 行里的按钮点了只记一次点击，不做任何事（真实页面上它们是下架、预热这些，本软件不碰）。
          */
         function mountReal() {
+          root.innerHTML = ''
           const menu = (items) => items.map((t) => `<li role="menuitem"><span>${t}</span></li>`).join('')
           const page = h(`
             <div class="rl-app">
@@ -372,6 +381,7 @@
                 <aside><ul role="menu"><li role="none"><div>直播</div><ul>${menu(['直播预告', '直播计划', '直播中控台', '直播明细', '直播闪购', '直播回放', '直播货盘', '直播设置', '抖客直播间分销'])}</ul></li></ul></aside>
                 <div class="rl-main">
                   <div class="rl-side">
+                    ${realLive ? `<section><div class="rl-tabs">${['全部', '问询', '粉丝', '求讲解', '更多'].map((t, i) => `<label><span><input type="radio" name="rl-tab"${i === 0 ? ' checked' : ''} /></span><span>${t}</span></label>`).join('')}</div><div><div data-k="realComments"></div></div></section><section><div><span><textarea placeholder="回复观众或直接发评，enter一键发送"></textarea></span></div></section>` : ''}
                     <div class="rl-msg"><textarea placeholder="输入消息，主播可在主播看板上看到，可输入互动提示"></textarea></div>
                   </div>
                   <div class="rl-list">
@@ -387,6 +397,11 @@
           page.querySelector('.rl-msg').appendChild(count('发送'))
           page.querySelector('.rl-side').prepend(count('评论设置'), count('打开看板'))
           page.querySelector('.rl-tools').append(count('筛选'), count('添加商品'))
+          const commentBox = page.querySelector('[data-k="realComments"]')
+          if (commentBox) {
+            // 每条评论：带 data-type 的 div > div > [“昵称：”那一格（前面有个小标记，标记里又套了一个带 data-type 的 div）, 内容那一格]
+            for (const c of state.comments) commentBox.appendChild(h(`<div data-type="1"><div><div><span>粉丝<div data-type="tag"></div></span>${esc(c.user)}：</div><div>${esc(c.text)}</div></div></div>`))
+          }
           const rows = page.querySelector('[data-k="realRows"]')
           const bottom = page.querySelector('[data-k="realBottom"]')
           root.querySelectorAll('[data-k]').forEach((el) => el.removeAttribute('data-k'))
@@ -410,7 +425,7 @@
                     <div><div>¥${money(p.price)}</div><div><span>到手价</span><div></div></div></div>
                     <div><div>${i * 3} /${p.stock}</div><div><span><span>售出/库存</span></span><div></div></div></div>
                     <div><div>¥${money(p.price * i * 3)}</div><div><span>成交金额</span><div></div></div></div>
-                    <div><div><span><span>${10 + i}</span><span>%</span></span></div><div><span>佣金率</span><div></div></div></div>
+                    ${realLive ? `<div><div>${(1 + i * 0.37).toFixed(2)}%</div><div><span>曝光成交率</span><div></div><div></div></div></div>` : `<div><div><span><span>${10 + i}</span><span>%</span></span></div><div><span>佣金率</span><div></div></div></div>`}
                   </div></div>
                 </div>
                 <div><div></div><div class="rl-ops"></div></div>
@@ -423,7 +438,14 @@
             }
             const more = count('')
             more.innerHTML = '<svg width="12" height="12"><circle cx="2" cy="6" r="1"></circle><circle cx="6" cy="6" r="1"></circle><circle cx="10" cy="6" r="1"></circle></svg>'
-            slot(more, 1); slot(count('下架'), 3); slot(count('编辑尺码表'), 3); slot(count('设置商品卡'), 2)
+            slot(more, 1)
+            if (realLive) {
+              const on = state.explaining === p.index
+              const data = (child, depth) => { slot(child, depth); ops.lastElementChild.setAttribute('data-type', 'op') }
+              data(makeButton(on ? LABEL_CANCEL : LABEL_EXPLAIN, false, () => toggleExplain(p.index)), 2)
+              if (on) data(count('弹出讲解卡'), 2)
+              data(count('下架'), 3); data(count('更多数据'), 2)
+            } else { slot(count('下架'), 3); slot(count('编辑尺码表'), 3); slot(count('设置商品卡'), 2) }
             ops.appendChild(h('<div role="separator"></div>'))
             slot(count('预热'), 3); slot(count('营销活动'), 2)
             rows.appendChild(row)
@@ -437,6 +459,7 @@
         }
 
         function renderCart() {
+          if (variant === 'real') { mountReal(); return }
           if (!els.cart) return
           els.cartCount.textContent = `共 ${state.cart.length} 件`
           els.cart.innerHTML = ''
@@ -479,6 +502,7 @@
             : h(`<li><b>${esc(c.user)}</b><p>${esc(c.text)}</p></li>`)
         }
         function renderComments(all) {
+          if (variant === 'real') { if (realLive) mountReal(); return }
           if (!els.comments) return
           const box = els.comments
           if (all) {
@@ -512,7 +536,7 @@
           const box = document.getElementById('mock-switches')
           const link = (label, search) => `<a href="${location.pathname}${search}" class="${location.search === search ? 'cur' : ''}">${label}</a>`
           box.innerHTML = '测试开关：' + [
-            link('正常', ''), link('改版', '?variant=v2'), link('贴近真实（没开播）', '?variant=real'), link('点击没反应', '?fault=noop'), link('点击慢', '?fault=slow'),
+            link('正常', ''), link('改版', '?variant=v2'), link('贴近真实（没开播）', '?variant=real'), link('贴近真实（开播中）', '?variant=real&live=1'), link('点击没反应', '?fault=noop'), link('点击慢', '?fault=slow'),
             link('按钮被遮住', '?fault=covered'), link('列表在屏幕外', '?fault=offscreen'), link('登录失效', '?fault=login'),
             link('按钮改名', '?fault=renamed'), link('保存没反应', '?fault=savenoop'), link('保存后价格没变', '?fault=savestale'),
             link('输入框填不进去', '?fault=inputlocked'), link('改版 + 屏幕外', '?variant=v2&fault=offscreen')

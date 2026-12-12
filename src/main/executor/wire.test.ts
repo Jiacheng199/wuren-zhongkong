@@ -176,7 +176,7 @@ describe('页面探查：导出到本地文件', () => {
       const file = await exportPageInventory(bridge, { dir, isPackaged: false, now: () => new Date(2026, 11, 11, 9, 5, 7) })
       expect(file).toBe(join(dir, 'page-probe', '页面清单-20261211-090507.json'))
       const text = await readFile(file, 'utf8')
-      expect(JSON.parse(text).rulesCheck).toEqual({ page: 'liveConsole', loggedIn: true, live: true, cartCount: 1, cartFields: { title: 1, price: 0, stock: 0, productId: 0 }, cartIndexesInOrder: true, explainingCount: 0, grantCount: 0, hasOnlineCount: false, hasLiveElapsed: false, missing: ['coupon'] })
+      expect(JSON.parse(text).rulesCheck).toEqual({ page: 'liveConsole', loggedIn: true, live: true, cartCount: 1, cartFields: { title: 1, price: 0, stock: 0, productId: 0 }, cartIndexesInOrder: true, explainingCount: 0, grantCount: 0, hasOnlineCount: false, hasLiveElapsed: false, commentCount: 0, missing: ['coupon'] })
       expect(text).not.toContain('小白鞋')
     } finally {
       await rm(dir, { recursive: true, force: true })

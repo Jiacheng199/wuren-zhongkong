@@ -3,8 +3,9 @@
  *
  * 不导出的内容：cookie、本地存储、网址里的参数、图片和链接地址。
  * 输入框里的值只导出形状（比如序号框是“9”），密码框连形状也不导出。
- * 页面上的文字只有“界面文字”原样保留（按钮、标题、表头、标签，以及在页面上重复出现 3 次以上的短文字，
- * 比如“库存”“讲解中”）；其余文字（商品名、用户名、评论、手机号……）只保留形状：
+ * 页面上的文字只有“界面文字”原样保留：按钮、标题、表头、标签；在页面上重复出现 3 次以上的短文字
+ * （比如“库存”“讲解中”）；以及完全由下面的“界面词表”拼成的短文字（比如只出现一次的“在线人数”“已开播”）。
+ * 其余文字（商品名、用户名、评论、手机号……）只保留形状：
  * 汉字换成“汉”、字母换成“a”，数字一律换成 9。
  */
 import { collectChunks, isDisabled, type Chunk } from './dom'
@@ -18,6 +19,8 @@ export interface ProbeNode {
   text?: string
   /** 属性的名字（不带值；class、style 不列）。用来找 data-xxx、aria-xxx 这类稳定的记号 */
   attrs?: string[]
+  /** data-xxx 属性的值的形状（汉 / a / 9，不是原值）。用来看哪个属性里像是放着商品 ID */
+  dataShapes?: Record<string, string>
   /** 输入框：类型 */
   type?: string
   /** 输入框：当前值的形状（汉 / a / 9），密码框不导出 */
@@ -73,6 +76,8 @@ export interface PageInventory {
   inputs: { type: string; label?: string; path: string }[]
   /** 页面里有没有 iframe（预加载脚本读不到 iframe 里面） */
   iframes: number
+  /** 用当前规则读到了几条评论（只有数量；由预加载脚本填） */
+  commentCount?: number
   notes: string[]
 }
 
@@ -86,6 +91,33 @@ const MAX_CHILDREN = 40
 const MAX_NODES = 800
 const MAX_REPEATS = 12
 const MIN_REPEAT = 3
+/**
+ * 界面词表：中控台界面上常见的词。一段短文字去掉这些词、数字和标点之后什么都不剩，就当它是界面文字原样保留。
+ * 必须“完全由词表拼成”才算，所以评论“有福袋吗”、昵称、商品名不会因为带了某个词就被原样导出。
+ */
+const UI_WORDS = [
+  '在线', '实时', '累计', '观看', '人数', '人次', '人气', '进入', '离开', '直播间', '直播', '未开播', '已开播', '开播', '已播', '下播', '关播', '结束', '暂停',
+  '时长', '时间', '开始', '小时', '分钟', '今日', '昨日', '本场', '场次', '当前', '平均', '停留', '看播', '用户', '观众', '新客', '老客', '会员', '入会', '加团', '粉丝团', '灯牌',
+  '超级福袋', '普通福袋', '福袋', '优惠券', '红包', '抽奖', '发放', '发券', '领取', '已领', '剩余', '讲解卡', '讲解', '取消', '弹出', '评论', '互动', '工具', '粉丝', '新增', '关注', '点赞', '分享',
+  '转化', '点击', '曝光', '成交', '订单', '金额', '销售额', '销量', '千次', '价值', '流量', '来源', '环比', '同比', '数据', '更多', '全部', '问询', '设置', '管理', '营销', '活动', '玩法',
+  '商品', '库存', '售出', '到手价', '价格', '改价', '闪购', '秒杀', '限时', '限量', '上架', '下架', '预热', '置顶', '发布', '公告', '提词', '卖点', '看板', '主播', '助播', '中控台', '中控',
+  '计划', '关联', '货盘', '分组', '搭配', '筛选', '添加', '删除', '保存', '确定', '确认', '修改', '编辑', '回复', '发送', '带货', '排名', '口碑', '体验', '违规', '提醒', '提示', '通知', '消息',
+  '任务', '奖励', '权益', '等级', '诊断', '建议', '大屏', '画面', '预览', '推流', '码率', '卡顿', '网络', '良好', '正常', '异常', '开启', '关闭', '打开', '收起', '展开', '查看', '详情',
+  '一键', '创建', '新建', '暂无', '没有', '加载', '输入', '搜索', '选择', '状态', '数量', '次数', '件数', '单数', '客单价', '退款', '支付', '下单', '加购', '橱窗', '小店', '店铺', '达人', '账号',
+  'GPM', 'UV', 'PV', 'ID',
+  '已', '未', '中', '后', '前', '总', '数', '率', '额', '量', '的', '和', '与', '及', '或', '人', '共', '第', '近', '本', '均', '分', '秒', '天', '场', '张', '个', '件', '单', '次', '元', '券', '榜', '名', '请', '可', '不', '无', '去', '待', '新', '等'
+].sort((a, b) => b.length - a.length)
+const MAX_VOCAB_TEXT = 20
+
+/** 是不是完全由界面词表拼成的短文字（数字和标点不算） */
+export function isUiVocabulary(text: string): boolean {
+  let rest = squash(text)
+  if (!rest || rest.length > MAX_VOCAB_TEXT) return false
+  if (!/[一-鿿A-Za-z]/.test(rest)) return false
+  for (const word of UI_WORDS) rest = rest.split(word).join('\u0000')
+  return /^[\u0000\d.,:：，。、/|()（）%¥￥+\-~≥≤<>·万亿wk…!！?？]*$/i.test(rest)
+}
+
 const SKIP_ATTRS = new Set(['class', 'style', 'id', 'href', 'src', 'srcset', 'value', 'd', 'points', 'viewbox', 'xmlns', 'fill', 'stroke', 'width', 'height'])
 
 /** 数字一律换成 9（序号、价格、人数、手机号都不原样导出） */
@@ -127,9 +159,9 @@ export function probePage(doc: Document, location: { origin: string; pathname: s
   }
   const isUiText = (c: Chunk): boolean => {
     const key = maskDigits(squash(c.text))
-    if (key.length > MAX_UI_TEXT) return false
+    if (key.length > MAX_UI_TEXT) return isUiVocabulary(c.text)
     if (c.el.closest(INTERACTIVE) || c.el.closest(HEADING)) return true
-    return (frequency.get(key) ?? 0) >= 3
+    return (frequency.get(key) ?? 0) >= 3 || isUiVocabulary(c.text)
   }
   const safeText = (c: Chunk): string => (isUiText(c) ? maskDigits(c.text) : maskText(c.text))
 
@@ -163,6 +195,8 @@ export function probePage(doc: Document, location: { origin: string; pathname: s
     if (text) node.text = text.join(' ')
     const attrs = el.getAttributeNames().filter((n) => !SKIP_ATTRS.has(n.toLowerCase()) && n !== 'role' && n !== 'type')
     if (attrs.length > 0) node.attrs = attrs.slice(0, 12)
+    const dataAttrs = attrs.filter((n) => n.startsWith('data-')).slice(0, 8)
+    if (dataAttrs.length > 0) node.dataShapes = Object.fromEntries(dataAttrs.map((n) => [n, maskText(el.getAttribute(n) ?? '')]))
     if (tag === 'input' || tag === 'textarea' || tag === 'select') {
       const type = (el.getAttribute('type') ?? (tag === 'input' ? 'text' : tag)).toLowerCase()
       node.type = type
