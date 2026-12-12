@@ -33,12 +33,23 @@ export interface FlaggedComment {
   reasons: string[]
 }
 
+/** 本场评论记录文件（CSV）。控制台以后可以加“打开文件夹”按钮 */
+export interface CommentRecordInfo {
+  /** 文件的完整路径 */
+  path: string
+  /** 已经写进文件的条数 */
+  count: number
+  /** 现在写不进去（文件被 Excel 占用、磁盘满），评论攒在内存里等重试 */
+  failing: boolean
+}
+
 export interface CommentAssistantState {
   updatedAt: number
   hot: HotQuestion[]
   flagged: FlaggedComment[]
   recentCount: number
   suggesterConfigured: boolean
+  record: CommentRecordInfo | null
 }
 
 /** 提词屏要的 window.wzk 方法（集成会话加进 WzkApi） */

@@ -5,7 +5,7 @@
  * 提词屏用 src/renderer/prompter/comments/types.ts 里的同一份拷贝，两边由 contract.test.ts 互相核对。
  *
  * 硬性规则：评论只读。不发评论、不回复、不拉黑、不点页面上任何东西；只给主播 / 运营看建议。
- * 隐私：评论内容和用户昵称只在内存里，不写操作日志、不落盘。
+ * 隐私：评论内容和用户昵称不写操作日志；只有每场的评论记录 CSV（recorder.ts）存在本机，不上传，保存 90 天。
  */
 
 /** 评论类别：尺码、发货、价格、优惠、售后、其他 */
@@ -26,6 +26,8 @@ export interface CommentRules {
   categories: { category: Exclude<CommentCategory, 'other'>; keywords: string[] }[]
   /** 标红规则：命中任一个词或正则就标红，label 是给人看的原因 */
   flags: { label: string; words?: string[]; patterns?: string[] }[]
+  /** 建议回复的节流：同一条标准答案多少秒内只提一次。默认 120 */
+  reply?: { answerCooldownSec: number }
 }
 
 /**
@@ -78,6 +80,16 @@ export interface FlaggedComment {
   reasons: string[]
 }
 
+/** 本场评论记录文件（CSV）。控制台以后可以加“打开文件夹”按钮 */
+export interface CommentRecordInfo {
+  /** 文件的完整路径 */
+  path: string
+  /** 已经写进文件的条数 */
+  count: number
+  /** 现在写不进去（文件被 Excel 占用、磁盘满），评论攒在内存里等重试 */
+  failing: boolean
+}
+
 /** 评论助手对外的全部状态。提词屏只读这一份 */
 export interface CommentAssistantState {
   updatedAt: number
@@ -89,6 +101,8 @@ export interface CommentAssistantState {
   recentCount: number
   /** 大模型有没有配置；没配置时没命中标准答案的问题就没有建议回复 */
   suggesterConfigured: boolean
+  /** 本场评论记录；没开播、没接记录功能时为 null */
+  record: CommentRecordInfo | null
 }
 
 /** 交给大模型的请求：只有问题原话，不带昵称 */

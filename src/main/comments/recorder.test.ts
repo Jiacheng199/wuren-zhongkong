@@ -1,0 +1,427 @@
+import { mkdtemp, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { CSV_BOM, csvLine, escapeCell, formatLocalTime, guardFormula, parseCsv, parseLocalTime, recordFileName } from './csv'
+import { createCommentRecorder, type CommentRecorderOptions, type RecordEntry, type RecorderFs } from './recorder'
+import * as fsp from 'node:fs/promises'
+
+const MIN = 60_000
+// 2026-12-12 13:26:00（本地时间）
+const START = new Date(2026, 11, 12, 13, 26, 0).getTime()
+
+let dir: string
+let t: number
+
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'wzk-comments-'))
+  t = START
+})
+
+afterEach(async () => {
+  await rm(dir, { recursive: true, force: true })
+})
+
+function make(opts: Partial<CommentRecorderOptions> = {}) {
+  return createCommentRecorder({ dir, now: () => t, flushMs: 60_000, heartbeatMs: 0, ...opts })
+}
+
+const entry = (user: string, text: string, extra: Partial<RecordEntry> = {}): RecordEntry => ({ at: t, user, text, category: 'other', reasons: [], ...extra })
+
+async function rows(file: string): Promise<string[][]> {
+  return parseCsv(await readFile(join(dir, file), 'utf8'))
+}
+
+async function csvFiles(): Promise<string[]> {
+  return (await readdir(dir)).filter((n) => n.endsWith('.csv')).sort()
+}
+
+describe('CSV 格式', () => {
+  it('转义逗号、引号、换行', () => {
+    expect(escapeCell('普通')).toBe('普通')
+    expect(escapeCell('a,b')).toBe('"a,b"')
+    expect(escapeCell('说"好"')).toBe('"说""好"""')
+    expect(escapeCell('两\n行')).toBe('"两\n行"')
+    expect(csvLine(['a', 'b,c'])).toBe('a,"b,c"\r\n')
+  })
+
+  it('防公式注入：= + - @ 开头加单引号', () => {
+    expect(guardFormula('=1+1')).toBe("'=1+1")
+    expect(guardFormula('+86 123')).toBe("'+86 123")
+    expect(guardFormula('-1')).toBe("'-1")
+    expect(guardFormula('@测试')).toBe("'@测试")
+    expect(guardFormula('1+1=2')).toBe('1+1=2')
+  })
+
+  it('能读回自己写的内容', () => {
+    const line = csvLine(['a,b', '说"好"', '两\r\n行', ''])
+    expect(parseCsv(CSV_BOM + line + line)).toEqual([
+      ['a,b', '说"好"', '两\r\n行', ''],
+      ['a,b', '说"好"', '两\r\n行', '']
+    ])
+  })
+
+  it('本地时间和文件名', () => {
+    const at = new Date(2026, 11, 12, 13, 26, 5).getTime()
+    expect(formatLocalTime(at)).toBe('2026-12-12 13:26:05')
+    expect(parseLocalTime('2026-12-12 13:26:05')).toBe(at)
+    expect(recordFileName(at)).toBe('评论-2026-12-12-1326.csv')
+    expect(recordFileName(at, 1)).toBe('评论-2026-12-12-1326-2.csv')
+  })
+})
+
+describe('分场', () => {
+  it('开播开新文件：BOM、表头、\\r\\n、各列', async () => {
+    const r = make()
+    r.setLive(START, 'seen')
+    t += 90_000
+    r.record(entry('测试用户A', '偏码吗', { category: 'size' }))
+    r.record(entry('测试用户B', '骗子', { reasons: ['敏感词：骗子'], type: '问询' }))
+    await r.flush()
+    expect(await csvFiles()).toEqual(['评论-2026-12-12-1326.csv'])
+    const raw = await readFile(join(dir, '评论-2026-12-12-1326.csv'), 'utf8')
+    expect(raw.startsWith(CSV_BOM + '时间,开播后第几分钟,昵称,内容,类型,归类,是否标红,标红原因,软件回复,回复状态\r\n')).toBe(true)
+    expect(raw.endsWith('\r\n')).toBe(true)
+    expect(raw.replace(/\r\n/g, '')).not.toContain('\n')
+    expect((await rows('评论-2026-12-12-1326.csv')).slice(1)).toEqual([
+      ['2026-12-12 13:27:30', '2', '测试用户A', '偏码吗', '', '尺码', '', '', '', ''],
+      ['2026-12-12 13:27:30', '2', '测试用户B', '骗子', '问询', '其他', '是', '敏感词：骗子', '', '']
+    ])
+    expect(r.getInfo()).toEqual({ path: join(dir, '评论-2026-12-12-1326.csv'), count: 2, failing: false })
+  })
+
+  it('没开播时不记录', async () => {
+    const r = make()
+    r.record(entry('测试用户A', '你好'))
+    await r.flush()
+    expect(await csvFiles()).toEqual([])
+    expect(r.getInfo()).toBeNull()
+  })
+
+  it('校正开播时间不换文件，之后按新的开播时间算分钟', async () => {
+    const r = make()
+    r.setLive(START, 'seen')
+    t += 5 * MIN
+    r.record(entry('测试用户A', '第一条'))
+    await r.flush()
+    r.setLive(START - 20 * MIN, 'manual')
+    r.setLive(START - 30 * MIN, 'manual')
+    r.record(entry('测试用户B', '第二条'))
+    await r.flush()
+    expect(await csvFiles()).toEqual(['评论-2026-12-12-1326.csv'])
+    expect((await rows('评论-2026-12-12-1326.csv')).slice(1).map((x) => x[1])).toEqual(['6', '36'])
+  })
+
+  it('下播收尾，再开播是新文件；同一分钟就加后缀，不覆盖', async () => {
+    const r = make()
+    r.setLive(START, 'seen')
+    r.record(entry('测试用户A', '第一场'))
+    r.setLive(undefined)
+    await r.flush()
+    expect(r.getInfo()).toBeNull()
+    r.setLive(START + 10_000, 'seen')
+    r.record(entry('测试用户A', '第二场'))
+    await r.flush()
+    expect(await csvFiles()).toEqual(['评论-2026-12-12-1326-2.csv', '评论-2026-12-12-1326.csv'])
+    expect((await rows('评论-2026-12-12-1326.csv')).slice(1).map((x) => x[3])).toEqual(['第一场'])
+    expect((await rows('评论-2026-12-12-1326-2.csv')).slice(1).map((x) => x[3])).toEqual(['第二场'])
+  })
+})
+
+describe('重启续写', () => {
+  async function firstRun() {
+    const r = make()
+    r.setLive(START, 'seen')
+    r.setLive(START - 10 * MIN, 'manual')
+    t += MIN
+    r.record(entry('测试用户A', '重启前'))
+    await r.stop()
+  }
+
+  it('没下播、30 分钟内重开：接着写同一个文件，表头不重复，分钟按原来的开播时间', async () => {
+    await firstRun()
+    t += 5 * MIN
+    const r = make()
+    // 重启后页面读不到时长，开播时间从这次看到“直播中”起算（偏晚）
+    r.setLive(t, 'seen')
+    await r.flush()
+    expect(r.getInfo()?.count).toBe(1)
+    r.record(entry('测试用户B', '重启后'))
+    // 重启前那条又从页面上读到了，不重复写
+    r.record(entry('测试用户A', '重启前'))
+    await r.flush()
+    expect(await csvFiles()).toEqual(['评论-2026-12-12-1316.csv'])
+    const all = await rows('评论-2026-12-12-1316.csv')
+    expect(all.filter((x) => x[0] === '时间')).toHaveLength(1)
+    expect(all.slice(1).map((x) => [x[3], x[1]])).toEqual([
+      ['重启前', '12'],
+      ['重启后', '17']
+    ])
+    expect(r.getInfo()?.count).toBe(2)
+  })
+
+  it('关掉超过 30 分钟再开：新文件', async () => {
+    await firstRun()
+    t += 31 * MIN
+    const r = make()
+    r.setLive(t, 'seen')
+    r.record(entry('测试用户B', '新的'))
+    await r.flush()
+    expect(await csvFiles()).toHaveLength(2)
+  })
+
+  it('页面读到的开播时间晚于上一场最后活动：新的一场', async () => {
+    await firstRun()
+    t += 5 * MIN
+    const r = make()
+    r.setLive(t - MIN, 'page')
+    r.record(entry('测试用户B', '新的'))
+    await r.flush()
+    expect(await csvFiles()).toHaveLength(2)
+  })
+
+  it('上一场正常下播了：新文件', async () => {
+    const a = make()
+    a.setLive(START, 'seen')
+    a.record(entry('测试用户A', '一'))
+    a.setLive(undefined)
+    await a.stop()
+    t += 2 * MIN
+    const b = make()
+    b.setLive(t, 'seen')
+    b.record(entry('测试用户A', '二'))
+    await b.flush()
+    expect(await csvFiles()).toEqual(['评论-2026-12-12-1326.csv', '评论-2026-12-12-1328.csv'])
+  })
+})
+
+describe('去重', () => {
+  it('页面重叠、虚拟列表重复出现的同一条只记一次；不同的人说同样的话都记', async () => {
+    const r = make()
+    r.setLive(START, 'seen')
+    r.record(entry('测试用户A', '已拍'))
+    r.record(entry('测试用户B', '已拍'))
+    r.record(entry('测试用户A', '已拍'))
+    await r.flush()
+    t += 10 * MIN
+    r.record(entry('测试用户A', ' 已拍 '))
+    r.record(entry('测试用户C', '已拍'))
+    await r.flush()
+    expect((await rows('评论-2026-12-12-1326.csv')).slice(1).map((x) => x[2])).toEqual(['测试用户A', '测试用户B', '测试用户C'])
+  })
+
+  it('超过 30 分钟，同一个人同样的话再记一次', async () => {
+    const r = make()
+    r.setLive(START, 'seen')
+    r.record(entry('测试用户A', '已拍'))
+    await r.flush()
+    t += 31 * MIN
+    r.record(entry('测试用户A', '已拍'))
+    await r.flush()
+    expect(r.getInfo()?.count).toBe(2)
+  })
+
+  it('防公式注入后的内容也能去重', async () => {
+    const r = make()
+    r.setLive(START, 'seen')
+    r.record(entry('=测试', '-1'))
+    await r.flush()
+    r.record(entry('=测试', '-1'))
+    await r.flush()
+    expect((await rows('评论-2026-12-12-1326.csv')).slice(1)[0]!.slice(2, 4)).toEqual(["'=测试", "'-1"])
+    expect(r.getInfo()?.count).toBe(1)
+  })
+})
+
+describe('写入', () => {
+  function countingFs() {
+    const state = { appends: 0, fail: undefined as string | undefined }
+    const fs: RecorderFs = {
+      mkdir: (p, o) => fsp.mkdir(p, o),
+      appendFile: async (p, d) => {
+        if (state.fail) throw Object.assign(new Error('写失败'), { code: state.fail })
+        state.appends++
+        await fsp.appendFile(p, d, 'utf8')
+      },
+      writeFile: (p, d) => fsp.writeFile(p, d, 'utf8'),
+      readFile: (p, e) => fsp.readFile(p, e),
+      stat: (p) => fsp.stat(p),
+      readdir: (p) => fsp.readdir(p),
+      unlink: (p) => fsp.unlink(p)
+    }
+    return { fs, state }
+  }
+
+  it('攒一批再写：到时间或攒够条数', async () => {
+    const { fs, state } = countingFs()
+    const r = make({ fs, flushMs: 30, batchSize: 5 })
+    r.setLive(START, 'seen')
+    await new Promise((res) => setTimeout(res, 10))
+    r.record(entry('测试用户A', '1'))
+    r.record(entry('测试用户A', '2'))
+    expect(state.appends).toBe(0)
+    await new Promise((res) => setTimeout(res, 80))
+    expect(state.appends).toBe(1)
+    for (let i = 0; i < 5; i++) r.record(entry(`测试用户${i}`, '凑够'))
+    await new Promise((res) => setTimeout(res, 10))
+    expect(state.appends).toBe(2)
+    expect(r.getInfo()?.count).toBe(7)
+    await r.stop()
+  })
+
+  it('写失败（文件被占用）：只告警一次，评论留着，能写了接着写', async () => {
+    const { fs, state } = countingFs()
+    const alerts: string[] = []
+    let recovered = 0
+    const r = make({ fs, onAlert: (m) => alerts.push(m), onRecovered: () => recovered++ })
+    r.setLive(START, 'seen')
+    state.fail = 'EBUSY'
+    r.record(entry('测试用户A', '一'))
+    await r.flush()
+    r.record(entry('测试用户B', '二'))
+    await r.flush()
+    expect(alerts).toEqual(['评论记录写不进去（文件可能被 Excel 打开了，关掉后会接着写）'])
+    expect(r.getInfo()).toMatchObject({ count: 0, failing: true })
+    state.fail = undefined
+    r.record(entry('测试用户C', '三'))
+    await r.flush()
+    expect(recovered).toBe(1)
+    expect(r.getInfo()).toMatchObject({ count: 3, failing: false })
+    expect((await rows('评论-2026-12-12-1326.csv')).slice(1).map((x) => x[3])).toEqual(['一', '二', '三'])
+  })
+
+  it('写失败时下播了：剩下的还写进那一场的文件，不串到下一场', async () => {
+    const { fs, state } = countingFs()
+    const r = make({ fs })
+    r.setLive(START, 'seen')
+    state.fail = 'ENOSPC'
+    r.record(entry('测试用户A', '第一场'))
+    await r.flush()
+    r.setLive(undefined)
+    t += 5 * MIN
+    r.setLive(t, 'seen')
+    r.record(entry('测试用户B', '第二场'))
+    state.fail = undefined
+    await r.flush()
+    expect((await rows('评论-2026-12-12-1326.csv')).slice(1).map((x) => x[3])).toEqual(['第一场'])
+    expect((await rows('评论-2026-12-12-1331.csv')).slice(1).map((x) => x[3])).toEqual(['第二场'])
+  })
+
+  it('回调出错不影响记录', async () => {
+    const { fs, state } = countingFs()
+    const r = make({
+      fs,
+      onAlert: () => {
+        throw new Error('坏回调')
+      },
+      onChange: () => {
+        throw new Error('坏回调')
+      }
+    })
+    r.setLive(START, 'seen')
+    state.fail = 'EIO'
+    r.record(entry('测试用户A', '一'))
+    await r.flush()
+    state.fail = undefined
+    await r.flush()
+    expect(r.getInfo()?.count).toBe(1)
+  })
+})
+
+describe('过期清理', () => {
+  it('启动时删掉 90 天前的记录文件，别的文件不动', async () => {
+    const old = join(dir, '评论-2026-09-01-2000.csv')
+    const recent = join(dir, '评论-2026-12-01-2000.csv')
+    const other = join(dir, '别的文件.csv')
+    for (const p of [old, recent, other]) await writeFile(p, 'x')
+    const day = 24 * 60 * MIN
+    const set = async (p: string, ago: number) => utimes(p, (t - ago) / 1000, (t - ago) / 1000)
+    await set(old, 91 * day)
+    await set(recent, 10 * day)
+    await set(other, 200 * day)
+    const r = make()
+    // 创建时就会清理一次；再手动调一次确认结果
+    await r.prune()
+    expect((await readdir(dir)).sort()).toEqual(['评论-2026-12-01-2000.csv', '别的文件.csv'].sort())
+  })
+})
+
+describe('假时钟下的心跳', () => {
+  it('直播中定时记活动时间，供重启续写判断', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    try {
+      const r = make({ heartbeatMs: MIN })
+      r.setLive(START, 'seen')
+      await r.flush()
+      t += 20 * MIN
+      vi.advanceTimersByTime(MIN)
+      await r.flush()
+      const marker = JSON.parse(await readFile(join(dir, 'current-session.json'), 'utf8')) as { lastActiveAt: number; ended: boolean }
+      expect(marker).toMatchObject({ lastActiveAt: t, ended: false })
+      await r.stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('软件回复列', () => {
+  it('提了建议回复的评论：等有了结果再写，后面的行跟着等；记下回复原文和结果', async () => {
+    const r = make()
+    r.setLive(START, 'seen')
+    let status = { label: '等运营确认', final: false }
+    r.record(entry('测试用户A', '什么时候发货？', { category: 'shipping', reply: { text: '48 小时内发', getStatus: () => status } }))
+    r.record(entry('测试用户B', '好看'))
+    await r.flush()
+    expect(r.getInfo()?.count).toBe(0)
+    status = { label: '已发送', final: true }
+    await r.flush()
+    expect((await rows('评论-2026-12-12-1326.csv')).slice(1).map((x) => [x[3], x[8], x[9]])).toEqual([
+      ['什么时候发货？', '48 小时内发', '已发送'],
+      ['好看', '', '']
+    ])
+  })
+
+  it('最多等 30 秒，到时间按当时的进展写', async () => {
+    const r = make()
+    r.setLive(START, 'seen')
+    r.record(entry('测试用户A', '几天到？', { reply: { text: '两天到', getStatus: () => ({ label: '等运营确认', final: false }) } }))
+    await r.flush()
+    expect(r.getInfo()?.count).toBe(0)
+    t += 31_000
+    await r.flush()
+    expect((await rows('评论-2026-12-12-1326.csv')).slice(1)[0]!.slice(8)).toEqual(['两天到', '等运营确认'])
+  })
+
+  it('下播时不再等', async () => {
+    const r = make()
+    r.setLive(START, 'seen')
+    r.record(entry('测试用户A', '几天到？', { reply: { text: '两天到', getStatus: () => undefined } }))
+    r.setLive(undefined)
+    await r.flush()
+    expect((await rows('评论-2026-12-12-1326.csv')).slice(1)[0]!.slice(8)).toEqual(['两天到', '已提出'])
+  })
+
+  it('软件自己发出去的回复读回来时标出来', async () => {
+    const r = make()
+    r.setLive(START, 'seen')
+    r.record(entry('测试主播号', '两天到', { own: true }))
+    await r.flush()
+    expect((await rows('评论-2026-12-12-1326.csv')).slice(1)[0]!.slice(8)).toEqual(['', '这条是软件发出的回复'])
+  })
+
+  it('续写旧版本的文件（没有新加的列）：按旧表头写，不破坏格式', async () => {
+    const file = '评论-2026-12-12-1326.csv'
+    const oldHeader = ['时间', '开播后第几分钟', '昵称', '内容', '类型', '归类', '是否标红', '标红原因']
+    await writeFile(join(dir, file), CSV_BOM + csvLine(oldHeader) + csvLine(['2026-12-12 13:26:30', '1', '测试用户A', '旧的', '', '其他', '', '']))
+    await writeFile(join(dir, 'current-session.json'), JSON.stringify({ file, liveStartedAt: START, lastActiveAt: t, ended: false }))
+    t += MIN
+    const r = make()
+    r.setLive(t, 'seen')
+    r.record(entry('测试用户B', '新的', { own: true }))
+    await r.flush()
+    const all = await rows(file)
+    expect(all.map((x) => x.length)).toEqual([8, 8, 8])
+    expect(all[2]!.slice(2, 4)).toEqual(['测试用户B', '新的'])
+  })
+})
