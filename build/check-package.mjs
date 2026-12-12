@@ -28,6 +28,9 @@ const required = [
   // 语音：隐藏的麦克风采集窗口（src/main/voice/electronMic.ts 按 ../preload/voice.js、../renderer/voice/index.html 找）
   'out/preload/voice.js',
   'out/renderer/voice/index.html',
+  'out/preload/player.js',
+  'out/renderer/player/index.html',
+  'out/renderer/media-config/index.html',
   'out/renderer/console/index.html',
   'out/renderer/config/index.html',
   'out/renderer/prompter/index.html',

@@ -16,6 +16,7 @@ import { createLogStore } from './store'
 import { createTimeline } from './timeline'
 import { startUpdater } from './updater'
 import { startVoiceForApp } from './voice/app'
+import { installMediaCues, type MediaCues } from './media/app'
 import { allUiWebContents, createMainWindow, openWindow, windowMode, type MainWindow } from './windows'
 
 const TAKEOVER_HOTKEY = 'F12'
@@ -80,6 +81,8 @@ function start(): void {
   // 断网接管、异常退出后保持暂停、页面崩溃后重新加载、改价未恢复检查、直播中防休眠
   const stability = installStability({ boot, engine, logStore, getMainWindow: () => main })
   let voice: ReturnType<typeof startVoiceForApp> = null
+  /** 语音触发播放预留素材（只在本机播放，不碰百应页面） */
+  let media: MediaCues | undefined
   /** 页面桥：窗口建好以后才有。自检读页面、评论助手听评论都靠它 */
   let bridge: PageBridgeEx | undefined
   let comments: CommentAssistant | undefined
@@ -190,7 +193,16 @@ function start(): void {
       installPage(main)
       if (probeEnabled && bridge) startProbe(bridge, main.page.webContents)
       timeline.start()
-      voice = startVoiceForApp({ engine, getConfig: () => config.get() })
+      media = installMediaCues({ engine, logStore, userDataDir: app.getPath('userData') })
+      voice = startVoiceForApp({
+        engine,
+        getConfig: () => config.get(),
+        onEvent: (e) => {
+          // 识别出来的文字送给素材模块匹配触发词；其余事件照旧只在开发时打日志
+          if (e.type === 'result') media?.pushAsrResult(e.result)
+          else if (!app.isPackaged) console.log('[voice]', JSON.stringify(e))
+        }
+      })
       // 在线升级：只在安装版里、配了升级地址才启动；直播中绝不提示、不重启
       startUpdater({ isLive: () => engine.getState().liveStartedAt !== undefined, parent: () => main?.window })
 
@@ -220,6 +232,7 @@ function start(): void {
     timeline.stop()
     comments?.stop()
     void Promise.resolve(voice?.stop()).catch(() => undefined)
+    void Promise.resolve(media?.stop()).catch(() => undefined)
     globalShortcut.unregisterAll()
   })
   app.on('window-all-closed', () => app.quit())
