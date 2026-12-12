@@ -381,7 +381,14 @@ describe('护栏：福袋和券的间隔与上限', () => {
     await tick(5 * 60_000)
     expect(calls).toHaveLength(2)
 
+    // 手动校正开播时间不算新的一场
     engine.reportPage({ liveStartedAt: 2 })
+    await tick(5 * 60_000)
+    expect(engine.submit(luckyBag()).status).toBe('hinted')
+    // 下播再开播才是新的一场
+    engine.reportPage({ liveStartedAt: undefined })
+    engine.reportPage({ liveStartedAt: 3 })
+    await tick(5 * 60_000)
     expect(engine.submit(luckyBag()).status).toBe('pendingConfirm')
   })
 
