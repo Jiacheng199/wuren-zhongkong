@@ -30,9 +30,11 @@ export interface CommentRules {
    * 建议回复的节流和门槛。
    * answerCooldownSec：同一条标准答案多少秒内只提一次（打开 @ 昵称时按“答案 + 昵称”算），默认 120；
    * userCooldownSec：同一个昵称多少秒内只提一次，默认 120；
-   * requireQuestion：评论要像个问题才提，默认 true（测试时可以关）。
+   * requireQuestion：评论要像个问题才提，默认 true（测试时可以关）。为 false 时答案关键词可以写 "*"（任何评论都命中，优先级最低）；
+   * ignoreNicknames：这些昵称（店铺自己的账号）的评论只记录，不提回复。
+   * 都是可选的，没写的用默认值。
    */
-  reply?: { answerCooldownSec: number; userCooldownSec?: number; requireQuestion?: boolean }
+  reply?: { answerCooldownSec?: number; userCooldownSec?: number; requireQuestion?: boolean; ignoreNicknames?: string[] }
 }
 
 /**

@@ -17,7 +17,7 @@ export function matchAnswerByKeyword(text: string, answers: readonly StandardAns
       a.enabled !== false &&
       a.answer.trim() !== '' &&
       (a.cartIndex === undefined || a.cartIndex === cartIndex) &&
-      (a.keywords ?? []).some((k) => k.trim() !== '' && norm.includes(normalizeText(k)))
+      (a.keywords ?? []).some((k) => k.trim() !== '' && k.trim() !== '*' && norm.includes(normalizeText(k)))
   )
 }
 
@@ -33,7 +33,8 @@ export function findStandardAnswer(query: AnswerQuery, answers: readonly Standar
     if (a.enabled === false || a.answer.trim() === '') continue
     if (a.cartIndex !== undefined && a.cartIndex !== query.cartIndex) continue
     if (a.category !== undefined && a.category !== query.category) continue
-    const keywords = (a.keywords ?? []).map(normalizeText).filter(Boolean)
+    // "*"（任何评论都命中）只给建议回复用，这里不认
+    const keywords = (a.keywords ?? []).map(normalizeText).filter((k) => k !== '' && k !== '*')
     let score = 0
     if (keywords.length > 0) {
       if (!keywords.some((k) => norms.some((t) => t.includes(k)))) continue

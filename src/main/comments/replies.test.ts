@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PageComment } from '@shared/adapter'
 import type { ActionRecord, ActionRequest, ActionStatus, EngineState, SessionConfig } from '@shared/types'
 import { createCommentAssistant } from './assistant'
-import { createReplyProposer, isSendableAnswer, mentionName, looksLikeQuestion, matchReplyAnswer, type ReplyEnginePort } from './replies'
+import { createReplyProposer, isIgnoredNickname, isSendableAnswer, mentionName, looksLikeQuestion, matchReplyAnswer, type ReplyEnginePort } from './replies'
 import type { RecordEntry } from './recorder'
 import type { CommentRules, StandardAnswer } from './types'
 
@@ -364,5 +364,84 @@ describe('@ 对应的观众', () => {
     loose.settle('a0', 'succeeded')
     loose.say('测试主播号', '@测试用户A 好的')
     expect(loose.submitted).toHaveLength(1)
+  })
+})
+
+describe('测试用的放宽：任何评论都出卡片', () => {
+  const loose = { reply: { requireQuestion: false } }
+  const okAll: StandardAnswer = { id: 'ok', keywords: ['*'], answer: '好的' }
+
+  it('requireQuestion 为 false、关键词写 *：不像提问的评论也提“@昵称 好的”', () => {
+    const { say, submitted } = setup({ mentionAuthor: true }, [okAll], loose)
+    say('测试用户A', '夏季的吧')
+    expect(submitted[0]).toMatchObject({ replyText: '@测试用户A 好的', reason: { type: 'comment', text: '夏季的吧', answerId: 'ok' } })
+  })
+
+  it('requireQuestion 为 true（默认）时 * 不命中任何东西，问句也不命中', () => {
+    const { say, submitted } = setup({ mentionAuthor: true }, [okAll])
+    say('测试用户A', '夏季的吧')
+    say('测试用户B', '什么时候发货？')
+    expect(submitted).toEqual([])
+  })
+
+  it('有别的答案按关键词命中时用别的；* 不算冲突', () => {
+    const { say, submitted, settle } = setup({ mentionAuthor: true }, [okAll, ...ANSWERS], loose)
+    say('测试用户A', '什么时候发货')
+    expect(submitted[0]!.replyText).toBe('@测试用户A 今天拍，48 小时内发货')
+    settle('a0', 'succeeded')
+    say('测试用户B', '好看')
+    expect(submitted[1]!.replyText).toBe('@测试用户B 好的')
+  })
+
+  it('两条不同的 * 答案：拿不准，不提', () => {
+    const { say, submitted } = setup({ mentionAuthor: true }, [okAll, { id: 'ok2', keywords: ['*'], answer: '收到' }], loose)
+    say('测试用户A', '好看')
+    expect(submitted).toEqual([])
+  })
+
+  it('其余门槛不变：超过 40 字、标红、带 @、问具体链接号、读不到昵称都不提', () => {
+    const { say, submitted } = setup({ mentionAuthor: true }, [okAll], loose)
+    say('测试用户A', '好'.repeat(41))
+    say('测试用户B', '骗子')
+    say('测试用户C', '@测试用户D 好看')
+    say('测试用户E', '3号好看')
+    say('', '好看')
+    expect(submitted).toEqual([])
+  })
+
+  it('节流照旧：同一个昵称 120 秒只提一次', () => {
+    const { say, submitted, settle } = setup({ mentionAuthor: true }, [okAll], loose)
+    say('测试用户A', '好看')
+    settle('a0', 'succeeded')
+    say('测试用户A', '夏季的吧')
+    expect(submitted).toHaveLength(1)
+    say('测试用户B', '夏季的吧')
+    expect(submitted).toHaveLength(2)
+  })
+
+  it('* 不影响提词屏的标准答案和分组', () => {
+    const { say, assistant } = setup({}, [okAll], loose)
+    for (const u of ['测试用户A', '测试用户B', '测试用户C']) say(u, '偏码吗')
+    expect(assistant.getState().hot[0]!.reply).toBeUndefined()
+  })
+})
+
+describe('忽略名单', () => {
+  it('名单里的昵称（店铺自己的账号）只记录，不提回复；比对前两边都清理', () => {
+    const rules = { reply: { requireQuestion: false, ignoreNicknames: [' 测试 店铺号 ', '易***'] } }
+    const { say, submitted, records } = setup({ mentionAuthor: true }, [{ id: 'ok', keywords: ['*'], answer: '好的' }], rules)
+    say('测试\n店铺号', '欢迎来到直播间')
+    say('@易***', '是橡胶大底哦')
+    expect(submitted).toEqual([])
+    expect(records).toHaveLength(2)
+    say('测试用户A', '是橡胶大底哦')
+    expect(submitted).toHaveLength(1)
+  })
+
+  it('isIgnoredNickname', () => {
+    expect(isIgnoredNickname('测试 店铺号', ['测试  店铺号'])).toBe(true)
+    expect(isIgnoredNickname('测试店铺号', ['测试 店铺号'])).toBe(false)
+    expect(isIgnoredNickname('', [''])).toBe(false)
+    expect(isIgnoredNickname('测试用户A', undefined)).toBe(false)
   })
 })
