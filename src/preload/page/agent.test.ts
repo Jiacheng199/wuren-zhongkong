@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PAGE_CHANNELS, PAGE_EVENTS, type PageComment, type PageSnapshot } from '@shared/adapter'
 import { createPageAgent, firstNewComment, type PageAgent } from './agent'
 import { MOCK_RULES } from './defaultRules'
-import { PAGE_CHANNELS_EX, type CartView, type InputState, type ManualActionPayload } from './protocol'
+import { PAGE_CHANNELS_EX, PAGE_EVENTS_EX, type CartView, type FrameBeat, type InputState, type ManualActionPayload } from './protocol'
 import { loadMock, userClick, type MockPage } from './testkit'
 
 let page: MockPage | undefined
@@ -415,5 +415,63 @@ describe('页面代理：回答主进程的提问', () => {
   it('规则有错时 setRules 返回错误列表', () => {
     const { agent } = start('', { rules: false })
     expect(agent.handle(PAGE_CHANNELS.setRules, { ...MOCK_RULES, rules: { cart: { kind: 'list', fields: {} } } })).toEqual({ ok: false, errors: [expect.stringContaining('anchor 和 repeat')] })
+  })
+})
+
+describe('页面代理：帧心跳', () => {
+  /** 假的 requestAnimationFrame：手动“画一帧” */
+  function startWithFrames(): { frame: (n?: number) => void; beats: () => FrameBeat[] } {
+    page = loadMock('')
+    let pending: (() => void)[] = []
+    agent = createPageAgent({
+      window: page.window,
+      document: page.document,
+      geometry: page.geometry,
+      send: (channel, payload) => sent.push({ channel, payload }),
+      timers: { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>), now: () => Date.now() },
+      animationFrame: (cb) => void pending.push(cb),
+      frameReportMs: 2000
+    })
+    agent.start()
+    return {
+      frame(n = 1) {
+        for (let i = 0; i < n; i++) {
+          const now = pending
+          pending = []
+          now.forEach((cb) => cb())
+        }
+      },
+      beats: () => of<FrameBeat>(PAGE_EVENTS_EX.frames)
+    }
+  }
+
+  it('每 2 秒报一次这段时间画了几帧；不画的时候照样报（报 0）', async () => {
+    const { frame, beats } = startWithFrames()
+    frame(120)
+    await settle(2000)
+    expect(beats()).toEqual([{ frames: 120, ms: 2000, visible: true, at: 1_002_000 }])
+    // 页面不刷新了：rAF 不来，定时器照跑
+    await settle(2000)
+    expect(beats()[1]).toMatchObject({ frames: 0, ms: 2000 })
+    frame(5)
+    await settle(2000)
+    expect(beats().map((b) => b.frames)).toEqual([120, 0, 5])
+  })
+
+  it('停了以后不再报，也不再约下一帧', async () => {
+    const { frame, beats } = startWithFrames()
+    frame(10)
+    agent!.stop()
+    frame(10)
+    await settle(10_000)
+    expect(beats()).toEqual([])
+  })
+
+  it('不给 requestAnimationFrame（null）就不发帧心跳', async () => {
+    page = loadMock('')
+    agent = createPageAgent({ window: page.window, document: page.document, geometry: page.geometry, send: (channel, payload) => sent.push({ channel, payload }), animationFrame: null })
+    agent.start()
+    await settle(10_000)
+    expect(of(PAGE_EVENTS_EX.frames)).toEqual([])
   })
 })

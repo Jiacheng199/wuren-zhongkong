@@ -351,6 +351,38 @@ describe.skipIf(!enabled)('冒烟测试：Electron + 假中控台页面，真点
       })
     })
 
+    describe('后台操作页（窗口透明、不拦鼠标）', () => {
+      it('帧心跳：页面一直在报帧，状态从 unknown 变成 ok', () => {
+        const c = get('后台操作页：帧心跳')
+        const extra = c.extra as { statuses: string[]; beats: { frames: number; ms: number; visible: boolean }[]; info: { status: string; fps?: number } }
+        expect(extra.statuses.at(-1)).toBe('ok')
+        expect(extra.beats.length).toBeGreaterThanOrEqual(2)
+        expect(extra.beats.some((b) => b.frames > 0)).toBe(true)
+        console.log(`帧心跳：${extra.beats.map((b) => `${b.frames} 帧 / ${b.ms} 毫秒`).join('；')}`)
+      })
+
+      it('2 号在屏幕外：先滚动把它挪出来，再点，回读讲解中；软件的滚轮和点击不算运营操作', () => {
+        const c = get('后台操作页：2 号在屏幕外，先滚再点')
+        const extra = c.extra as { visibleBefore: string; scrollSteps: string[]; after: List }
+        expect(extra.visibleBefore).not.toBe('full')
+        expect(c.result).toEqual({ ok: true, verified: true, detail: '已点击 2 号“讲解”，页面显示讲解中' })
+        expect(extra.scrollSteps.length).toBeGreaterThan(0)
+        expect(extra.after.explaining).toBe(2)
+        expect(c.manualActions).toEqual([])
+      })
+
+      it('空闲时滚一遍：30 个商品都拼进目录，滚完回到原来的位置，不算运营操作', () => {
+        const c = get('后台操作页：空闲时滚一遍商品列表')
+        const extra = c.extra as { swept: { status: string; steps: number; missing: number[] }; missingBefore: number; rows: number[]; topBefore: number; topAfter: number; ms: number; sweepSteps: string[]; manual: unknown[] }
+        expect(extra.missingBefore).toBeGreaterThan(0)
+        expect(extra.swept).toMatchObject({ status: 'done', missing: [] })
+        expect(extra.rows).toEqual(Array.from({ length: 30 }, (_, i) => i + 1))
+        expect(Math.abs(extra.topAfter - extra.topBefore)).toBeLessThanOrEqual(2)
+        expect(extra.manual).toEqual([])
+        console.log(`空闲滚一遍：${extra.swept.steps} 步，${extra.ms} 毫秒`)
+      })
+    })
+
     it('软件窗口藏起来（页面不出画面，滚轮不起作用）：如实失败，不点，也不说“没有这个号”', () => {
       const c = cases.get('虚拟列表：窗口藏起来时讲解 20 号')
       // 加了 WZK_SMOKE_SHOW=1 时窗口一直显示，没有这个用例

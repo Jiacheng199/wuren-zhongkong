@@ -6,7 +6,7 @@
 import { PAGE_CHANNELS, PAGE_EVENTS, type PageComment, type PageRules } from '@shared/adapter'
 import type { Geometry } from './geometry'
 import { probePage } from './probe'
-import { PAGE_CHANNELS_EX, type ExpectClick, type InputState, type LocateTargetEx, type ManualActionPayload, type PageReadyPayload } from './protocol'
+import { PAGE_CHANNELS_EX, PAGE_EVENTS_EX, type ExpectClick, type FrameBeat, type InputState, type LocateTargetEx, type ManualActionPayload, type PageReadyPayload } from './protocol'
 import { RULE_KEYS } from './rules'
 import { createPageReader, type PageReader, type RawComment } from './reader'
 
@@ -27,6 +27,10 @@ export interface PageAgentDeps {
   throttleMs?: number
   /** 这次点击是不是真实的鼠标点击（默认看 event.isTrusted；脚本触发的点击不算运营操作） */
   isRealClick?: (event: MouseEvent) => boolean
+  /** 数帧用的 requestAnimationFrame（默认用页面的；测试时传假的）。传 null 就不发帧心跳 */
+  animationFrame?: ((callback: () => void) => unknown) | null
+  /** 帧心跳多久报一次，毫秒，默认 2000 */
+  frameReportMs?: number
 }
 
 export interface PageAgent {
@@ -97,6 +101,31 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
   /** 软件最近一次登记的点击（排查误记用，不影响判断） */
   let lastExpected: (ExpectClick & { at: number }) | undefined
   let started = false
+  /** 帧心跳：这段时间画了几帧、上次报的时刻、定时器 */
+  let frames = 0
+  let lastBeatAt = 0
+  let beatTimer: unknown
+  const animationFrame = deps.animationFrame === undefined ? (typeof win.requestAnimationFrame === 'function' ? (cb: () => void) => win.requestAnimationFrame(cb) : null) : deps.animationFrame
+  const frameReportMs = Math.max(200, deps.frameReportMs ?? 2000)
+
+  /** 每画一帧数一下，再约下一帧。页面不刷新时这个回调就不来了 */
+  function onFrame(): void {
+    if (!started) return
+    frames++
+    animationFrame?.(onFrame)
+  }
+
+  /** 定时把这段时间的帧数报给主进程。用的是定时器，页面不刷新时照样会报（报 0） */
+  function beat(): void {
+    beatTimer = undefined
+    if (!started) return
+    const at = timers.now()
+    const payload: FrameBeat = { frames, ms: Math.max(0, at - lastBeatAt), visible: doc.visibilityState !== 'hidden', at }
+    frames = 0
+    lastBeatAt = at
+    send(PAGE_EVENTS_EX.frames, payload)
+    beatTimer = timers.setTimeout(beat, frameReportMs)
+  }
 
   const commentKey = (c: RawComment): string => `${c.user}\u0000${c.text}`
 
@@ -267,6 +296,12 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
       for (const type of OPERATOR_INPUT_EVENTS) win.addEventListener(type, onOperatorInput, { capture: true, passive: true })
       if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', sendReady, { once: true })
       else sendReady()
+      if (animationFrame) {
+        frames = 0
+        lastBeatAt = timers.now()
+        animationFrame(onFrame)
+        beatTimer = timers.setTimeout(beat, frameReportMs)
+      }
     },
     stop() {
       started = false
@@ -276,6 +311,8 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
       for (const type of OPERATOR_INPUT_EVENTS) win.removeEventListener(type, onOperatorInput, { capture: true })
       if (timer !== undefined) timers.clearTimeout(timer)
       timer = undefined
+      if (beatTimer !== undefined) timers.clearTimeout(beatTimer)
+      beatTimer = undefined
     }
   }
 }

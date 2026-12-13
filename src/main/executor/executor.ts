@@ -20,6 +20,7 @@ import type { ActionRecord } from '@shared/types'
 import { runFlash, type FlashBridge } from './flash'
 import { runReply, type ReplyBridge } from './reply'
 import { seekCartRow, type SeekBridge, type SeekOptions } from './seek'
+import type { LocateResultEx } from '../../preload/page/protocol'
 
 /** 执行器需要的桥：clickAt 可以多收一个 signal（createPageBridge 返回的桥支持） */
 export type ExecutorBridge = Pick<PageBridge, 'getSnapshot' | 'locate'> & {
@@ -75,6 +76,20 @@ export interface ExecutorOptions {
   now?: () => number
   /** 每一步的记录（调试和日志用） */
   onStep?: (step: ExecStep) => void
+  /**
+   * 要点的按钮（或者整个商品列表）被弹窗、浮层压着，没有点。后台操作页用它把页面调出来给运营看。
+   * 只是“不在屏幕内”的不调：那种先滚动列表去找，找不到是普通的失败。
+   */
+  onCovered?: (info: CoveredInfo) => void
+}
+
+export interface CoveredInfo {
+  recordId: string
+  /** 给人看的目标名：“3 号商品的讲解按钮”，整个列表被挡住时是“商品列表” */
+  label: string
+  cartIndex?: number
+  /** 挡在上面的东西的形状（标签、class、大小、字数；不带文字内容） */
+  blocker?: string
 }
 
 export interface ExecStep {
@@ -290,6 +305,14 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
     const p: Plan = planned
 
     let clicks = 0
+    /** 被挡住了：告诉外面（后台操作页要把页面调出来），回调出错不影响执行结果 */
+    const covered = (info: Omit<CoveredInfo, 'recordId'>): void => {
+      try {
+        options.onCovered?.({ recordId: record.id, ...info })
+      } catch (e) {
+        console.error('[executor] onCovered 出错:', e)
+      }
+    }
     /** 这个动作已经滚动找过一次了（只找一次）；已经把目标行挪到中间过一次了（只挪一次） */
     let sought = false
     let nudged = false
@@ -376,7 +399,10 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
         const seek = await seekRow(p.cartIndex!)
         if (seek.status === 'aborted' || signal.aborted) return fail(seek.steps > 0 ? '已中止（一键接管），列表滚到一半停下了，没有点击' : '已中止（一键接管），没有点击')
         if (seek.status === 'absent') return fail(`购物车里没有 ${p.cartIndex} 号商品（${seek.detail}）`)
-        if (seek.status === 'blocked') return fail(`没找到 ${p.cartIndex} 号商品：${seek.detail}，没有点`)
+        if (seek.status === 'blocked') {
+          if (seek.covered) covered({ label: '商品列表', cartIndex: p.cartIndex! })
+          return fail(`没找到 ${p.cartIndex} 号商品：${seek.detail}，没有点`)
+        }
         step('scroll', `滚了 ${seek.steps} 步，${p.cartIndex} 号已经在屏幕上`)
         attempt--
         continue
@@ -419,7 +445,16 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
       if (!found.found || !found.rect) return fail(`页面上找不到${p.label}`)
       const text = squash(found.text)
       if (!p.expectedText.includes(text)) return fail(`${p.label}上的文字是“${found.text ?? ''}”，和预期的“${p.expectedText.join(' / ')}”不一致，没有点`)
-      if (!found.visible) return fail(`${p.label}被遮住了或不在屏幕内，没有点`)
+      if (!found.visible) {
+        const hidden = (found as LocateResultEx).hidden
+        if (hidden === 'covered') {
+          const blocker = (found as LocateResultEx).blocker
+          covered({ label: p.label, ...(p.cartIndex !== undefined ? { cartIndex: p.cartIndex } : {}), ...(blocker ? { blocker } : {}) })
+          return fail(`${p.label}被页面上的弹窗或浮层挡住了，没有点`)
+        }
+        if (hidden === 'offscreen') return fail(`${p.label}不在屏幕内，滚动之后也没露出来，没有点`)
+        return fail(`${p.label}被遮住了或不在屏幕内，没有点`)
+      }
 
       // 3. 点击（和上一次点击至少隔 minClickIntervalMs）
       await sleep(lastClickAt + minClickIntervalMs - now(), signal)

@@ -9,11 +9,14 @@ import type { WebContents } from 'electron'
 import { PAGE_CHANNELS, PAGE_EVENTS, type LocateResult, type PageBridge, type PageComment, type PageRules, type Rect } from '@shared/adapter'
 import {
   PAGE_CHANNELS_EX,
+  PAGE_EVENTS_EX,
   PAGE_REPLY_CHANNEL,
   type CartView,
   type ExpectClick,
   type FormState,
+  type FrameBeat,
   type InputState,
+  type LocateResultEx,
   type LocateTargetEx,
   type ManualActionPayload,
   type PageReadyPayload,
@@ -47,7 +50,8 @@ export class ClickAbortedError extends Error {
 /** 比 @shared/adapter 的 PageBridge 多出来的部分（建议集成时并进约定） */
 export interface PageBridgeEx extends PageBridge {
   getSnapshot(): Promise<PageSnapshotEx>
-  locate(target: LocateTargetEx): Promise<LocateResult>
+  /** 找元素。比约定多带 hidden（covered = 被别的东西压着，offscreen = 不在屏幕里）和挡住它的东西的形状 */
+  locate(target: LocateTargetEx): Promise<LocateResultEx>
   /** 读一个表单 / 弹窗（改价窗口是 'priceForm'）的状态 */
   readForm(key: string): Promise<FormState>
   /**
@@ -90,6 +94,8 @@ export interface PageBridgeEx extends PageBridge {
   onSnapshot(listener: (snapshot: PageSnapshotEx) => void): () => void
   onManualAction(listener: (action: ManualActionPayload) => void): () => void
   onReady(listener: (info: PageReadyPayload) => void): () => void
+  /** 帧心跳：页面约每 2 秒报一次这段时间画了几帧（见 ./renderWatch） */
+  onFrames(listener: (beat: FrameBeat) => void): () => void
   /** 页面探查（只读）。只在开发时用，见 ./probe */
   probe(): Promise<PageInventory>
   dispose(): void
@@ -114,6 +120,7 @@ export function createPageBridge(webContents: PageWebContents, options: PageBrid
   const commentListeners = new Set<(c: PageComment) => void>()
   const manualListeners = new Set<(a: ManualActionPayload) => void>()
   const readyListeners = new Set<(i: PageReadyPayload) => void>()
+  const frameListeners = new Set<(b: FrameBeat) => void>()
 
   function request<T>(channel: string, payload: unknown): Promise<T> {
     if (disposed || webContents.isDestroyed()) return Promise.reject(new Error('页面已经关闭'))
@@ -164,13 +171,15 @@ export function createPageBridge(webContents: PageWebContents, options: PageBrid
   const onSnapshot = (_e: unknown, snap: PageSnapshotEx): void => emit(snapshotListeners, snap)
   const onComment = (_e: unknown, comment: PageComment): void => emit(commentListeners, comment)
   const onManual = (_e: unknown, action: ManualActionPayload): void => emit(manualListeners, action)
+  const onFrames = (_e: unknown, beat: FrameBeat): void => emit(frameListeners, beat)
 
   const wiring: [string, (e: unknown, ...args: any[]) => void][] = [
     [PAGE_REPLY_CHANNEL, onReply],
     [PAGE_EVENTS.ready, onReady],
     [PAGE_EVENTS.snapshotChanged, onSnapshot],
     [PAGE_EVENTS.comment, onComment],
-    [PAGE_EVENTS.manualAction, onManual]
+    [PAGE_EVENTS.manualAction, onManual],
+    [PAGE_EVENTS_EX.frames, onFrames]
   ]
   for (const [channel, listener] of wiring) webContents.ipc.on(channel, listener)
 
@@ -188,7 +197,7 @@ export function createPageBridge(webContents: PageWebContents, options: PageBrid
 
   return {
     getSnapshot: () => request<PageSnapshotEx>(PAGE_CHANNELS.snapshot, null),
-    locate: (target: LocateTargetEx) => request<LocateResult>(PAGE_CHANNELS.locate, target),
+    locate: (target: LocateTargetEx) => request<LocateResultEx>(PAGE_CHANNELS.locate, target),
     readForm: (key: string) => request<FormState>(PAGE_CHANNELS_EX.readForm, key),
     readInput: (key: string) => request<InputState>(PAGE_CHANNELS_EX.readInput, key),
     readComments: () => request<{ user: string; text: string }[]>(PAGE_CHANNELS_EX.readComments, null),
@@ -289,6 +298,7 @@ export function createPageBridge(webContents: PageWebContents, options: PageBrid
     onComment: (listener) => subscribe(commentListeners, listener),
     onManualAction: (listener) => subscribe(manualListeners, listener),
     onReady: (listener) => subscribe(readyListeners, listener),
+    onFrames: (listener) => subscribe(frameListeners, listener),
     probe: () => request<PageInventory>(PAGE_CHANNELS_EX.probe, null),
 
     dispose() {
@@ -304,6 +314,7 @@ export function createPageBridge(webContents: PageWebContents, options: PageBrid
       commentListeners.clear()
       manualListeners.clear()
       readyListeners.clear()
+      frameListeners.clear()
     }
   }
 }

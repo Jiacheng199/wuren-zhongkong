@@ -11,7 +11,7 @@ import { BaseWindow, WebContentsView, app, screen } from 'electron'
 import type { PageComment } from '@shared/adapter'
 import type { ExecResult } from '@shared/engine'
 import type { ActionKind, ActionRecord } from '@shared/types'
-import { BAIYING_RULES, MOCK_RULES, connectPageToEngine, createExecutor, createPageBridge, type CurrentExplainEx, type ManualActionPayload, type PageSnapshotEx } from '..'
+import { BAIYING_RULES, MOCK_RULES, connectPageToEngine, createCartCatalog, createCartSweeper, createExecutor, createPageBridge, createRenderWatch, type CurrentExplainEx, type FrameBeat, type ManualActionPayload, type PageSnapshotEx } from '..'
 
 const MOCK = process.env['WZK_SMOKE_MOCK'] ?? ''
 const OUT = process.env['WZK_SMOKE_OUT'] ?? ''
@@ -483,6 +483,43 @@ async function main(): Promise<SmokeCase[]> {
       cases.push(await finish('真实页面的尺寸（被弹窗挡住）：讲解 19 号', covered, { after: await list(), pageTopBefore, pageTop: await wc.executeJavaScript('window.scrollY') }))
       view.setBounds({ x: 0, y: 0, width: 780, height: 800 })
       await wait(300)
+    }
+
+    // —— 后台操作页：窗口显示着、完全透明、不拦鼠标（和 src/main/windows.ts 里收到后台的页面窗口一样） ——
+    {
+      const beats: FrameBeat[] = []
+      const offBeats = bridge.onFrames((b) => void beats.push(b))
+      const watch = createRenderWatch({ webContents: wc, bridge })
+      const statuses: string[] = []
+      await open(VIRTUAL)
+      statuses.push(watch.getStatus())
+      await wait(5000)
+      statuses.push(watch.getStatus())
+      cases.push(await finish('后台操作页：帧心跳', undefined, { statuses, beats: beats.map((b) => ({ frames: b.frames, ms: b.ms, visible: b.visible })), info: watch.getInfo() }))
+
+      // 2 号在屏幕外的缓冲行里：先滚再点（用户最早反馈过“2 号商品的讲解按钮被遮住了或不在屏幕内”）
+      await wc.executeJavaScript('window.__mock.scrollListTo(230)')
+      await wait(500)
+      const before = await bridge.cartView({ passive: true })
+      scrollSteps.length = 0
+      const second = await seeker.execute(record('explain', { cartIndex: 2 }), signal())
+      cases.push(await finish('后台操作页：2 号在屏幕外，先滚再点', second, { visibleBefore: before.rows.find((r) => r.cartIndex === 2)?.visible ?? 'notDrawn', scrollSteps: [...scrollSteps], after: await list() }))
+
+      // 空闲时滚一遍：30 个商品都拼进目录，滚完回到原位
+      await open(VIRTUAL)
+      await wc.executeJavaScript('window.__mock.scrollListTo(960)')
+      await wait(500)
+      const catalog = createCartCatalog()
+      catalog.ingest(await bridge.getSnapshot())
+      const missingBefore = catalog.missing().length
+      const topBefore = (await list()).top
+      const sweepSteps: string[] = []
+      const sweeper = createCartSweeper({ bridge, catalog, ingest: (s) => void catalog.ingest(s), isAllowed: () => true, isBusy: () => false, stepGapMs: 150, onStep: (s) => void sweepSteps.push(s) })
+      const startedAt = Date.now()
+      const swept = await sweeper.sweepNow()
+      cases.push(await finish('后台操作页：空闲时滚一遍商品列表', undefined, { swept, missingBefore, rows: catalog.rows().map((r) => r.cartIndex), topBefore, topAfter: (await list()).top, ms: Date.now() - startedAt, sweepSteps, manual: [...manual] }))
+      watch.dispose()
+      offBeats()
     }
     connection.dispose()
 

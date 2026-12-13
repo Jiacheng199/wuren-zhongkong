@@ -318,7 +318,8 @@ describe('页面桥：页面上报', () => {
     page.setAutoReply(false)
     const bridge = createPageBridge(page.wc)
     const caught = bridge.getSnapshot().catch((e: Error) => e.message)
-    expect(page.listenerCount()).toBe(5)
+    // 回答、ready、快照、评论、手动操作、帧心跳
+    expect(page.listenerCount()).toBe(6)
     bridge.dispose()
     expect(page.listenerCount()).toBe(0)
     expect(await caught).toBe('页面桥已经关闭')
