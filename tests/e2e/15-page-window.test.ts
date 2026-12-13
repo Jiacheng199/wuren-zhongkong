@@ -4,11 +4,12 @@
  * - 收到后台后照常能点。
  * - 从后台调出：自动暂停（来源“查看百应页面”），要运营手动恢复。
  * - 没开独立窗口时：状态是“嵌在主窗口里”，收到后台被拒绝。
+ * 口令“讲解 3 号链接”“讲解 7 号链接”轮着说、一直说到测试结束，每一步等这一刻之后的那一句（不对启动后第几秒）。
  * 注：联调里窗口都不显示（WZK_WINDOW=hidden），这里验证的是接线和点击，不是“透明窗口还在不在渲染”——那要在真机上看。
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { launchApp, until, type App } from './app'
-import { enabled, kit, mockConfig, requireBuild } from './kit'
+import { cycleScript, enabled, kit, mockConfig, requireBuild } from './kit'
 
 interface PageWindowState {
   separate: boolean
@@ -25,8 +26,8 @@ describe.skipIf(!enabled)('联调：百应页面在独立窗口里（后台操�
   beforeAll(async () => {
     requireBuild()
     app = await launchApp({
-      config: mockConfig({ levels: { F1: 'hint', F2: 'confirm', F3: 'hint' } }),
-      replay: ['00:10 讲解3号链接', '00:30 讲解7号链接'].join('\n'),
+      config: mockConfig({ levels: { F1: 'hint', F2: 'confirm', F3: 'hint' }, limits: { ...mockConfig().limits, explainDedupeSec: 0, confirmExpireSec: 5 } }),
+      replay: cycleScript(['讲解3号链接', '讲解7号链接'], 3),
       env: { WZK_PAGE_WINDOW: '1' }
     })
     k = kit(app)
@@ -44,9 +45,7 @@ describe.skipIf(!enabled)('联调：百应页面在独立窗口里（后台操�
 
   it('调出状态下：讲解 3 号 → 确认 → 页面被点一次 → 回读成功', async () => {
     await k.resume()
-    const pending = await k.waitPending('讲解 3 号', (r) => r.kind === 'explain' && r.cartIndex === 3, 20_000)
-    await k.confirm(pending)
-    const done = await k.waitRecent('讲解 3 号有结果', (r) => r.id === pending.id && (r.status === 'succeeded' || r.status === 'failed'))
+    const done = await k.sayAndConfirm(3, Date.now())
     expect(done.status).toBe('succeeded')
     expect((await k.page()).explaining).toBe(3)
     expect((await k.page()).clicks).toBe(1)
@@ -56,9 +55,8 @@ describe.skipIf(!enabled)('联调：百应页面在独立窗口里（后台操�
     const r = await setSummoned(app, false)
     expect(r).toMatchObject({ ok: true, state: { separate: true, summoned: false } })
     expect((await k.state()).mode).toBe('running')
-    const pending = await k.waitPending('讲解 7 号', (x) => x.kind === 'explain' && x.cartIndex === 7, 30_000)
-    await k.confirm(pending)
-    const done = await k.waitRecent('讲解 7 号有结果', (x) => x.id === pending.id && (x.status === 'succeeded' || x.status === 'failed'))
+    // 收到后台以后才说的那一句
+    const done = await k.sayAndConfirm(7, Date.now())
     expect(done.status).toBe('succeeded')
     expect((await k.page()).explaining).toBe(7)
     expect((await k.page()).clicks).toBe(2)

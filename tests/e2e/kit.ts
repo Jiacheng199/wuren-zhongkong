@@ -103,6 +103,55 @@ export function kit(app: App) {
     if (!ok) throw new Error('没点到确认按钮')
   }
 
+  /**
+   * 等“这一刻之后”说出来的某个号码的讲解口令，返回它的最终记录；进了待确认就点确认。
+   * 配合循环说的回放脚本用：被挡掉的（上一句同号码的还没作废）和没来得及确认就作废的不算，接着等下一轮。
+   */
+  async function sayAndConfirm(cartIndex: number, after: number): Promise<ActionRecord> {
+    // 等不到时把这段时间里这个号的全部记录带进报错，免得偶发失败时只看到“没等到”
+    const explainWhy = async (error: unknown): Promise<never> => {
+      const s = await state().catch(() => undefined)
+      const seen = s ? [...s.pending, ...s.recent].filter((r) => r.kind === 'explain' && r.cartIndex === cartIndex).map((r) => ({ 距起点毫秒: r.createdAt - start, 状态: r.status, 说明: r.detail })) : '读不到引擎状态'
+      throw new Error(`${error instanceof Error ? error.message : String(error)}\n引擎：${s ? `${s.mode}，开播时间${s.liveStartedAt ? '有' : '没有'}` : '?'}\n${cartIndex} 号的记录：${JSON.stringify(seen)}`)
+    }
+    const start = after
+    for (let round = 0; round < 6; round++) {
+      const first = await until(
+        `听到“讲解 ${cartIndex} 号”`,
+        async () => {
+          const s = await state()
+          return [...s.pending, ...s.recent]
+            .filter((r) => r.kind === 'explain' && r.cartIndex === cartIndex && r.createdAt > after && r.status !== 'blocked' && r.status !== 'expired')
+            .sort((x, y) => x.createdAt - y.createdAt)[0]
+        },
+        40_000
+      ).catch(explainWhy)
+      if (first.status !== 'pendingConfirm') {
+        if (first.status === 'executing') return waitRecent(`讲解 ${cartIndex} 号的结果`, (r) => r.id === first.id && r.status !== 'executing', 30_000)
+        return first
+      }
+      // 点确认；点到之前它要是作废了，就不再点，等下一轮
+      const done = await until(
+        `讲解 ${cartIndex} 号确认后的结果`,
+        async () => {
+          const s = await state()
+          if (s.pending.some((r) => r.id === first.id && r.status === 'pendingConfirm')) {
+            await app.js(
+              'console',
+              `(() => { const card = [...document.querySelectorAll('.pcard')].find((c) => c.innerText.includes(${JSON.stringify(first.summary)})); const btn = card && card.querySelector('.btn-confirm'); if (btn) btn.click() })()`
+            )
+            return undefined
+          }
+          return s.recent.find((r) => r.id === first.id && r.status !== 'executing' && r.status !== 'pendingConfirm')
+        },
+        30_000
+      ).catch(explainWhy)
+      if (done.status !== 'expired') return done
+      after = done.createdAt
+    }
+    throw new Error(`“讲解 ${cartIndex} 号”连着 6 轮都没来得及确认`)
+  }
+
   const takeover = async (): Promise<void> => {
     if (!(await clickConsole('button.takeover'))) throw new Error('控制台上没有“一键接管”按钮')
   }
@@ -156,6 +205,22 @@ export function kit(app: App) {
   }
 
   /**
+   * 把假页面的“已开播时长”拨到 sec 秒，等软件认了这个开播时间（差 5 秒以内）再返回。
+   * 假页面一加载就显示“已开播 12 分 34 秒”；用到时间轴的用例由测试自己拨，不赌“启动加恢复要多少秒”。
+   */
+  async function setLiveElapsed(sec: number): Promise<void> {
+    await until(
+      `软件读到开播时长 ${sec} 秒`,
+      async () => {
+        const want = await app.js<number>('page', `(() => { const m = window.__mock; if (!m.__e2eElapsed || m.__e2eElapsed.sec !== ${sec}) { m.state.startedAt = Date.now() - ${sec} * 1000; m.__e2eElapsed = { sec: ${sec} } } return m.state.startedAt })()`)
+        const got = (await state()).liveStartedAt
+        return got !== undefined && Math.abs(got - want) < 5000
+      },
+      30_000
+    )
+  }
+
+  /**
    * 在假页面上装一个记录器：记下页面收到的每一次鼠标按下和键盘按下的时间（不管是软件发的还是人点的）。
    * 页面重新加载后要重新装。
    */
@@ -166,5 +231,15 @@ export function kit(app: App) {
   /** 软件有没有往外发请求、主进程和界面有没有报错 */
   const problems = (): Promise<{ blocked: string[]; mainErrors: string[]; uiErrors: string[] }> => app.run('return { blocked: h.blocked, mainErrors: h.mainErrors, uiErrors: h.uiErrors }')
 
-  return { state, page, consoleText, prompterText, uptime, untilUptime, clickConsole, clickFooter, resume, waitPending, waitRecent, confirm, takeover, operatorClicksExplain, switchPage, problems, recordInput, inputs }
+  return { state, page, consoleText, prompterText, uptime, untilUptime, clickConsole, clickFooter, resume, waitPending, waitRecent, confirm, takeover, operatorClicksExplain, switchPage, setLiveElapsed, sayAndConfirm, problems, recordInput, inputs }
+}
+
+/** 语音回放脚本：从第 start 秒起每 gap 秒说一句，texts 轮着说，一共 count 句（说到测试结束为止，不对时间点） */
+export function cycleScript(texts: string[], gap: number, count = 400, start = 3): string {
+  const lines: string[] = []
+  for (let i = 0; i < count; i++) {
+    const at = start + i * gap
+    lines.push(`${String(Math.floor(at / 60)).padStart(2, '0')}:${(at % 60).toFixed(1).padStart(4, '0')} ${texts[i % texts.length]}`)
+  }
+  return lines.join('\n')
 }

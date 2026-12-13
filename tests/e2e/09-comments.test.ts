@@ -27,7 +27,7 @@ describe.skipIf(!enabled)('联调：评论助手', () => {
         comments: {
           answers: [
             { id: 'ship', answer: '今天下单，48 小时内发货', category: 'shipping' },
-            { id: 'size-shoe', answer: '鞋子是标准码，脚宽的拍大一码', keywords: ['偏码', '码数'] }
+            { id: 'size-shoe', answer: '鞋子是标准码，脚宽的拍大一码', keywords: ['偏码', '码数'], cartIndex: 7 }
           ]
         }
       }
@@ -59,16 +59,20 @@ describe.skipIf(!enabled)('联调：评论助手', () => {
     })
   })
 
+  // 用 7 号：假页面自带的评论里有人问尺码（初始的“鞋子偏码吗”、评论流里每 15 秒一次的“尺码怎么选”），
+  // 都不带号，和这里的“7 号”分在不同的组。以前用不带号的“小白鞋偏码吗”，机器慢时那两位先问了，
+  // 刷屏的人就成了第 3 个人，这一组真的成了高频——软件没错，是用例对时间有假设。
   it('同一个人刷屏不算数；按关键词命中的标准答案也能出来', async () => {
-    for (let i = 0; i < 4; i++) await viewerSays('刷屏的人', '小白鞋偏码吗')
-    await sleep(800)
-    expect((await comments()).hot.some((h) => h.sample === '小白鞋偏码吗')).toBe(false)
-    await viewerSays('测试观众丁', '鞋子偏码吗')
-    await viewerSays('测试观众戊', '这双偏码不')
-    const hot = await until('偏码问题成为高频', async () => (await comments()).hot.find((h) => h.reply?.answerId === 'size-shoe'), 10_000)
-    // 刷屏的那个人只算 1 个：上面已经验证过他一个人刷 4 条成不了高频。
-    // 假页面自带的评论流里也会有人问偏码，机器越慢攒得越多，所以这里只要求至少 3 个人，不设上限
-    expect(hot.askers).toBeGreaterThanOrEqual(3)
+    const before = (await comments()).recentCount
+    for (let i = 0; i < 4; i++) await viewerSays('刷屏的人', '7 号偏码吗')
+    // 等评论助手把这 4 条都读进去，再看
+    await until('评论助手读到刷屏的 4 条', async () => (await comments()).recentCount >= before + 4)
+    expect((await comments()).hot.some((h) => h.cartIndex === 7)).toBe(false)
+    await viewerSays('测试观众丁', '7 号鞋子偏码吗')
+    await viewerSays('测试观众戊', '7 号这双偏码不')
+    const hot = await until('7 号偏码问题成为高频', async () => (await comments()).hot.find((h) => h.cartIndex === 7 && h.reply?.answerId === 'size-shoe'), 10_000)
+    // 刷屏的人只算 1 个：刷屏的人 + 丁 + 戊
+    expect(hot.askers).toBe(3)
     await until('提词屏显示偏码的答案', async () => (await questionsText()).includes('鞋子是标准码，脚宽的拍大一码'))
   })
 
