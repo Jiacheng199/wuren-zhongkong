@@ -191,7 +191,15 @@ export function App() {
             }}
           />
         )}
-        {tab === 'voice' && <VoicePanel voice={draft.voice} onChange={(voice) => patch({ voice })} />}
+        {tab === 'voice' && (
+          <VoicePanel
+            voice={draft.voice}
+            onChange={(voice) => patch({ voice })}
+            directExplain={draft.voiceDirectExplain?.enabled === true}
+            onDirectExplain={(enabled) => patch({ voiceDirectExplain: { enabled } })}
+            productCount={draft.products.length}
+          />
+        )}
         {tab === 'timeline' && <TimelinePanel config={draft} onChange={(timeline) => patch({ timeline })} />}
         {tab === 'comments' && (
           <CommentsPanel

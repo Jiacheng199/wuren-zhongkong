@@ -114,3 +114,4 @@ button.link { background: transparent; border: none; color: #8fb8f6; padding: 0 
 button.danger-solid { background: #b4453c; border-color: #b4453c; color: #fff; }
 button.danger-solid:hover:not(:disabled) { background: #9a3a32; }
 .dismissable button.link { margin-left: 10px; font-size: 12px; }
+.auto-banner { margin: 8px 0 0; padding: 6px 10px; border: 1px solid #5c4a1c; border-radius: 6px; background: #2a2414; }

@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { Product, TimelineRule } from '@shared/types'
 import { defaultConfig } from '../../main/config/sanitize'
-import { ALLOW_PAGE_ACTIONS_CONFIRM, appSettingsNeedAttention, appSettingsSummary, buildAsrKeyInput, hasAppSettingsApi, pageActionsText, buildModelApiInput, hasModelApi, ipcErrorText, modelApiReady, KNOWLEDGE_PLACEHOLDER, unsavedOnClose, hasMediaApi, ANSWER_CATEGORIES, ANSWER_EXAMPLES, RULE_ACTIONS, applyTemplate, checkAnswer, newAnswer, showAutoReplyOption, makeTemplate, moveProduct, nextCartIndex, parseOptionalNumber, parseTemplates, renumber, ruleProblem } from './logic'
+import { ALLOW_PAGE_ACTIONS_CONFIRM, appSettingsNeedAttention, appSettingsSummary, buildAsrKeyInput, hasAppSettingsApi, pageActionsText, buildModelApiInput, hasModelApi, ipcErrorText, modelApiReady, KNOWLEDGE_PLACEHOLDER, unsavedOnClose, hasMediaApi, ANSWER_CATEGORIES, ANSWER_EXAMPLES, RULE_ACTIONS, applyTemplate, checkAnswer, newAnswer, AUTO_REPLY_CONFIRM, DIRECT_EXPLAIN_CONFIRM, directExplainHint, confirmToEnable, makeTemplate, moveProduct, nextCartIndex, parseOptionalNumber, parseTemplates, renumber, ruleProblem } from './logic'
 
 const p = (id: string, cartIndex: number): Product => ({ id, cartIndex, title: id, aliases: [] })
 
@@ -108,11 +108,6 @@ describe('标准答案', () => {
     expect(ANSWER_EXAMPLES.length).toBeLessThanOrEqual(4)
     expect(ANSWER_EXAMPLES.every((e) => e.answer.startsWith('例如'))).toBe(true)
   })
-  it('自动发送一项：只有配置里已经是 auto（开发版 allowAuto 打开）才出现', () => {
-    expect(showAutoReplyOption(undefined)).toBe(false)
-    expect(showAutoReplyOption({ enabled: true, level: 'confirm', minIntervalSec: 30, maxPerSession: 60 })).toBe(false)
-    expect(showAutoReplyOption({ enabled: true, level: 'auto', minIntervalSec: 30, maxPerSession: 60 })).toBe(true)
-  })
 })
 
 it('没有 window.wzkMedia 时不渲染素材面板', () => {
@@ -196,5 +191,26 @@ describe('这台电脑的设置', () => {
   })
   it('二次确认的文字写清楚会真的点、能接管、只在自己账号上用', () => {
     for (const w of ['真的点击、输入、发送', '持续讲解', 'F12 一键接管', '只在你自己的账号上用']) expect(ALLOW_PAGE_ACTIONS_CONFIRM).toContain(w)
+  })
+})
+
+describe('直接讲解和回复评论自动档', () => {
+  it('打开要先确认、取消就不改；关掉不用确认', () => {
+    const ask = vi.fn(() => false)
+    expect(confirmToEnable(true, ask)).toBe(false)
+    expect(ask).toHaveBeenCalledTimes(1)
+    expect(confirmToEnable(true, () => true)).toBe(true)
+    const never = vi.fn(() => false)
+    expect(confirmToEnable(false, never)).toBe(true)
+    expect(never).not.toHaveBeenCalled()
+  })
+  it('二次确认的文字写明后果', () => {
+    expect(DIRECT_EXPLAIN_CONFIRM).toContain('语音听错时会切到别的商品，再说一遍正确的序号可以切回来')
+    expect(AUTO_REPLY_CONFIRM).toContain('倒数 3 秒后自己发出去')
+    expect(AUTO_REPLY_CONFIRM).toContain('发送间隔和单场上限仍然生效')
+  })
+  it('商品表是空的时候提示', () => {
+    expect(directExplainHint([])).toBe('商品表是空的，打开了也都会出确认卡片')
+    expect(directExplainHint([{ id: 'a', cartIndex: 1, title: '鞋', aliases: [] }])).toBeNull()
   })
 })
