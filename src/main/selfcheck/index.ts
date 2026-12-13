@@ -10,6 +10,9 @@
  *     getSnapshot: () => bridge.getSnapshot(),
  *     getAsrStatus: () => asrStatusFromEnv(process.env, voice !== null),
  *     getHotkeyStatus: () => ({ key: TAKEOVER_HOTKEY, registered: globalShortcut.isRegistered(TAKEOVER_HOTKEY) }),
+ *     getRuleKeys: () => Object.keys(当前下发的 PageRules.rules),
+ *     getPageWindow: () => pageWindowState(),
+ *     testAsr: voice?.testConnection   // 语音模块提供后再接；不接就不连识别服务
  *     onReport: (report) => broadcast(SELF_CHECK_IPC.changed, report)
  *   })
  *   registerSelfCheckIpc(ipcMain, selfCheck)
@@ -18,9 +21,9 @@
  */
 import type { PageSnapshot } from '@shared/adapter'
 import type { Engine, LogStore } from '@shared/engine'
-import type { SessionConfig } from '@shared/types'
+import type { PageWindowState, SessionConfig } from '@shared/types'
 import { FEATURE_NAMES, applyDisabled, runChecks } from './checks'
-import { SELF_CHECK_IPC, type AsrStatus, type HotkeyStatus, type LeveledFeature, type SelfCheckReport } from './types'
+import { SELF_CHECK_IPC, type AsrStatus, type AsrTestResult, type HotkeyStatus, type LeveledFeature, type SelfCheckReport } from './types'
 
 export * from './checks'
 export * from './types'
@@ -36,6 +39,18 @@ export interface SelfCheckOptions {
   getSnapshot: () => Promise<PageSnapshot>
   getAsrStatus: () => AsrStatus
   getHotkeyStatus: () => HotkeyStatus
+  /** 现在下发给页面的规则里有哪些 key，见 SelfCheckInput.ruleKeys。不传 = 按规则都写了算 */
+  getRuleKeys?: () => readonly string[]
+  /** 百应页面在哪、还在不在刷新。不传 = 嵌在主窗口左边 */
+  getPageWindow?: () => PageWindowState
+  /**
+   * 语音识别连接测试（可选，由语音模块提供）。只在运营点“开播自检”时调一次，语音识别配置好了才调。
+   * 约定：没开播、识别没连着时，连一下、确认连上就断开，不上传音频；已经连着（直播中）就直接报现状，不另开连接。
+   * signal 中止（超时）时必须马上断开。不传 = 不测，自检不连语音识别服务、不产生计费。
+   */
+  testAsr?: (signal: AbortSignal) => Promise<AsrTestResult>
+  /** 连接测试最多等多久，毫秒。默认 8000 */
+  asrTestTimeoutMs?: number
   logStore?: Pick<LogStore, 'append'>
   now?: () => number
   timers?: SelfCheckTimers
@@ -86,6 +101,7 @@ export function createSelfCheck(options: SelfCheckOptions): SelfCheck {
   const now = options.now ?? Date.now
   const timers = options.timers ?? defaultTimers
   const timeoutMs = options.snapshotTimeoutMs ?? 5000
+  const asrTimeoutMs = options.asrTestTimeoutMs ?? 8000
   let lastReport: SelfCheckReport | null = null
   let disabled: Partial<Record<LeveledFeature, string>> = {}
   let inFlight: Promise<SelfCheckReport> | null = null
@@ -113,6 +129,28 @@ export function createSelfCheck(options: SelfCheckOptions): SelfCheck {
       }
     })
 
+  /** 跑一次语音识别连接测试；超时就中止（测试方要随之断开），出错算没通过 */
+  const runAsrTest = (test: NonNullable<SelfCheckOptions['testAsr']>): Promise<AsrTestResult> =>
+    new Promise((resolve) => {
+      const controller = new AbortController()
+      let done = false
+      const finish = (v: AsrTestResult): void => {
+        if (done) return
+        done = true
+        timers.clearTimeout(handle)
+        resolve(v)
+      }
+      const handle = timers.setTimeout(() => {
+        controller.abort()
+        finish({ ok: false, detail: `等了 ${Math.round(asrTimeoutMs / 1000)} 秒没连上，已放弃并断开` })
+      }, asrTimeoutMs)
+      try {
+        test(controller.signal).then(finish, (err: unknown) => finish({ ok: false, detail: errorText(err) }))
+      } catch (err) {
+        finish({ ok: false, detail: errorText(err) })
+      }
+    })
+
   const safe = <T>(fn: () => T, fallback: (err: unknown) => T): T => {
     try {
       return fn()
@@ -122,16 +160,23 @@ export function createSelfCheck(options: SelfCheckOptions): SelfCheck {
   }
 
   const doRun = async (): Promise<SelfCheckReport> => {
-    const { snapshot, error } = await readSnapshot()
+    const asr = safe(options.getAsrStatus, (err): AsrStatus => ({ configured: false, detail: `读不到语音识别的状态：${errorText(err)}` }))
+    // 读页面和语音连接测试同时做；没配置好就不测，不连服务
+    const [{ snapshot, error }, asrTest] = await Promise.all([readSnapshot(), asr.configured && options.testAsr ? runAsrTest(options.testAsr) : Promise.resolve(undefined)])
     const config = options.getConfig()
+    const ruleKeys = options.getRuleKeys ? safe(options.getRuleKeys, () => undefined) : undefined
+    const pageWindow = options.getPageWindow ? safe(options.getPageWindow, () => undefined) : undefined
     const report = runChecks({
       now: now(),
       ...(snapshot ? { snapshot } : {}),
       ...(error ? { snapshotError: error } : {}),
       config,
       engine: options.engine.getState(),
-      asr: safe(options.getAsrStatus, (err) => ({ configured: false, detail: `读不到语音识别的状态：${errorText(err)}` })),
-      hotkey: safe(options.getHotkeyStatus, () => ({ key: '一键接管快捷键', registered: false }))
+      asr,
+      hotkey: safe(options.getHotkeyStatus, () => ({ key: '一键接管快捷键', registered: false })),
+      ...(ruleKeys ? { ruleKeys } : {}),
+      ...(pageWindow ? { pageWindow } : {}),
+      ...(asrTest ? { asrTest } : {})
     })
 
     // 找不到元素的功能关掉（档位设成 off），其余照常；这次找到了就按配置恢复

@@ -8,6 +8,7 @@ import {
   checkHotkey,
   checkLogin,
   checkMic,
+  checkPageWindow,
   checkProducts,
   describeMissing,
   featuresToDisable,
@@ -248,5 +249,85 @@ describe('汇总', () => {
     const report = runChecks(fakeInput({ snapshot: fakeSnapshot({ page: 'login', loggedIn: false, missing: ['cart'] }) }))
     expect(report.disabled).toEqual({})
     expect(report.items.filter((i) => i.status === 'skip').map((i) => i.id)).toEqual(['elements', 'products', 'grants'])
+  })
+})
+
+describe('误报：规则里还没写福袋和券的列表（真实页面的草稿规则）', () => {
+  const draftKeys = ['login', 'cart']
+  it('以前会说“中控台里没有叫这个名字的福袋”；现在说规则还没有、没法核对，不算不通过', () => {
+    const snap = fakeSnapshot({ grants: [] })
+    expect(checkGrants(snap, fakeConfig()).status).toBe('fail')
+    const item = checkGrants(snap, fakeConfig(), draftKeys)
+    expect(item).toMatchObject({ status: 'skip', summary: '页面规则里还没有福袋和券，没法核对' })
+    expect(item.rows?.[0]).toMatchObject({ label: '福袋：整点福袋', actual: '（还没有规则）', severity: 'warn' })
+    expect(item.advice).toContain('手动发')
+  })
+  it('只有福袋没规则：福袋这行没法核对，券照常核对', () => {
+    const item = checkGrants(fakeSnapshot(), fakeConfig(), ['cart', 'coupon'])
+    expect(item.status).toBe('warn')
+    expect(item.rows).toHaveLength(1)
+    expect(item.rows?.[0]?.label).toBe('福袋：整点福袋')
+  })
+  it('规则都有、页面上真没有：照样不通过', () => {
+    expect(checkGrants(fakeSnapshot({ grants: [] }), fakeConfig(), ['cart', 'luckyBag', 'coupon']).status).toBe('fail')
+  })
+  it('汇总里也用上规则：真实草稿规则下整份自检不因福袋和券不通过', () => {
+    const report = runChecks(fakeInput({ snapshot: fakeSnapshot({ grants: [] }), ruleKeys: draftKeys }))
+    expect(report.ok).toBe(true)
+  })
+})
+
+describe('百应页面放进独立窗口 / 收到后台', () => {
+  it('嵌在主窗口：通过，文字还是“左边”', () => {
+    expect(checkPageWindow({ separate: false, summoned: true }).status).toBe('pass')
+    expect(checkLogin({ snapshot: fakeSnapshot({ page: 'login', loggedIn: false }) }).advice).toContain('在左边扫码重新登录')
+  })
+  it('收在后台、页面在刷新：通过，读页面照常', () => {
+    expect(checkPageWindow({ separate: true, summoned: false, rendering: 'ok' })).toMatchObject({ status: 'pass', summary: '收在后台，页面在正常刷新' })
+    const report = runChecks(fakeInput({ pageWindow: { separate: true, summoned: false, rendering: 'ok' } }))
+    expect(report.ok).toBe(true)
+    expect(report.items.map((i) => i.id).slice(0, 3)).toEqual(['login', 'pageWindow', 'elements'])
+  })
+  it('页面停止刷新：不通过，让运营调出来看', () => {
+    const item = checkPageWindow({ separate: true, summoned: false, rendering: 'stalled' })
+    expect(item).toMatchObject({ status: 'fail', summary: '百应页面停止刷新了' })
+    expect(item.advice).toContain('查看百应页面')
+  })
+  it('收在后台、还没量到刷新状态：只提醒', () => {
+    expect(checkPageWindow({ separate: true, summoned: false, rendering: 'unknown' }).status).toBe('info')
+    expect(checkPageWindow({ separate: true, summoned: false }).status).toBe('info')
+  })
+  it('页面在后台时登录失效：先让运营把页面调出来再扫码', () => {
+    const item = checkLogin({ snapshot: fakeSnapshot({ page: 'login', loggedIn: false }), pageWindow: { separate: true, summoned: false } })
+    expect(item.advice).toBe('先在控制台点“查看百应页面”把页面调出来，再在百应页面窗口里扫码重新登录，登录后点“重新检查”')
+  })
+  it('页面在后台时读不到页面：文字说“百应页面”，不说“左边”', () => {
+    const item = checkLogin({ snapshotError: '超时', pageWindow: { separate: true, summoned: false } })
+    expect(item.summary).toBe('读不到百应页面')
+    expect(item.advice).not.toContain('左边')
+  })
+  it('pageStalled 告警：开播前必须处理，并给处理办法', () => {
+    const item = checkAlerts([alert('pageStalled', '收在后台的百应页面停止刷新了，已自动调出')], { key: 'F12', registered: true })
+    expect(item.status).toBe('fail')
+    expect(item.advice).toContain('再收到后台')
+  })
+  it('页面现在还停着：pageStalled 告警归“百应页面窗口”那一项，不重复列', () => {
+    const alerts = [alert('pageStalled', '停止刷新了')]
+    expect(checkAlerts(alerts, { key: 'F12', registered: true }, { separate: true, summoned: true, rendering: 'stalled' }).status).toBe('pass')
+    // 页面已经恢复刷新、告警还挂着：照样要处理
+    expect(checkAlerts(alerts, { key: 'F12', registered: true }, { separate: true, summoned: true, rendering: 'ok' }).status).toBe('fail')
+  })
+})
+
+describe('语音识别：没开播不连服务（CLAUDE.md 第 16 条）', () => {
+  it('没做连接测试：只看配置，写明没测连接', () => {
+    expect(checkAsr({ configured: true }, [], 'confirm')).toMatchObject({ status: 'pass', summary: '已配置' })
+  })
+  it('连接测试通过：通过', () => {
+    expect(checkAsr({ configured: true }, [], 'confirm', { ok: true, detail: '已连上并断开' })).toMatchObject({ status: 'pass', summary: '已配置，连接测试通过', details: ['已连上并断开'] })
+  })
+  it('连接测试没通过：不通过，带上原因；讲解关掉时只提醒', () => {
+    expect(checkAsr({ configured: true }, [], 'confirm', { ok: false, detail: '密钥无效' })).toMatchObject({ status: 'fail', summary: '语音识别连不上', details: ['密钥无效'] })
+    expect(checkAsr({ configured: true }, [], 'off', { ok: false }).status).toBe('warn')
   })
 })

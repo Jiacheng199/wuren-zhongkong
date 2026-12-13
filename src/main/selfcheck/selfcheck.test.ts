@@ -139,3 +139,72 @@ describe('registerSelfCheckIpc', () => {
     expect(await handlers.get(SELF_CHECK_IPC.last)?.({})).toBe(report)
   })
 })
+
+describe('createSelfCheck：新入参', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  it('没传 testAsr：不连语音识别服务', async () => {
+    const t = setup()
+    const report = await t.selfCheck.run()
+    expect(report.items.find((i) => i.id === 'asr')?.summary).toBe('已配置')
+  })
+
+  it('传了 testAsr：运营点自检时测一次，结果写进语音识别这一项', async () => {
+    const testAsr = vi.fn(() => Promise.resolve({ ok: true, detail: '已连上并断开' }))
+    const t = setup({ testAsr })
+    const report = await t.selfCheck.run()
+    expect(testAsr).toHaveBeenCalledTimes(1)
+    expect(report.items.find((i) => i.id === 'asr')?.summary).toBe('已配置，连接测试通过')
+  })
+
+  it('语音识别没配置：不调 testAsr', async () => {
+    const testAsr = vi.fn(() => Promise.resolve({ ok: true }))
+    const t = setup({ testAsr, getAsrStatus: () => ({ configured: false }) })
+    await t.selfCheck.run()
+    expect(testAsr).not.toHaveBeenCalled()
+  })
+
+  it('连接测试超时：中止（让测试方断开），算没通过', async () => {
+    let signal: AbortSignal | undefined
+    const t = setup({
+      testAsr: (s) => {
+        signal = s
+        return new Promise(() => undefined)
+      },
+      asrTestTimeoutMs: 4000
+    })
+    const pending = t.selfCheck.run()
+    await vi.advanceTimersByTimeAsync(4000)
+    const report = await pending
+    expect(signal?.aborted).toBe(true)
+    expect(report.items.find((i) => i.id === 'asr')).toMatchObject({ status: 'fail', summary: '语音识别连不上' })
+  })
+
+  it('连接测试抛错：算没通过，不往外抛', async () => {
+    const t = setup({
+      testAsr: () => {
+        throw new Error('没网')
+      }
+    })
+    const report = await t.selfCheck.run()
+    expect(report.items.find((i) => i.id === 'asr')?.details).toEqual(['没网'])
+  })
+
+  it('传了规则 key 和页面窗口状态：福袋没规则不误报，多出“百应页面窗口”一项', async () => {
+    const t = setup({ snapshot: fakeSnapshot({ grants: [] }), getRuleKeys: () => ['login', 'cart'], getPageWindow: () => ({ separate: true, summoned: false, rendering: 'ok' }) })
+    const report = await t.selfCheck.run()
+    expect(report.ok).toBe(true)
+    expect(report.items.find((i) => i.id === 'pageWindow')?.status).toBe('pass')
+  })
+
+  it('取规则 key、页面窗口状态出错：当没传，不影响结果', async () => {
+    const boom = (): never => {
+      throw new Error('x')
+    }
+    const t = setup({ getRuleKeys: boom, getPageWindow: boom })
+    const report = await t.selfCheck.run()
+    expect(report.ok).toBe(true)
+    expect(report.items.some((i) => i.id === 'pageWindow')).toBe(false)
+  })
+})
