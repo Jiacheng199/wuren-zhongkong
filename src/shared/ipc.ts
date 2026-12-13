@@ -70,9 +70,9 @@ export interface WzkApi {
   relaunchApp(): Promise<{ ok: boolean; message?: string }>
   /** 版本号和在线升级状态；界面打开时每隔几秒读一次 */
   getUpdateInfo(): Promise<UpdateInfo>
-  /** 运营手动点“检查更新”：立刻查一次，有新版就在后台下载。直播中拒绝 */
+  /** 运营手动点“检查更新”：立刻查一次，有新版就在后台下载。直播中也可以（界面带警告） */
   checkForUpdate(): Promise<{ ok: boolean; message?: string }>
-  /** 新版已下载好（ready / postponed）时，运营点“现在安装”：关掉软件安装并重开。直播中、有待确认卡片时拒绝 */
+  /** 新版已下载好（ready / postponed）时，运营点“现在安装”：关掉软件安装并重开。直播中也可以（界面要二次确认并写明后果）；有待确认或正在执行的卡片时拒绝 */
   installUpdate(): Promise<{ ok: boolean; message?: string }>
 
   getConfig(): Promise<SessionConfig>

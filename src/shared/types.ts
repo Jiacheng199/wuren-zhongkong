@@ -401,6 +401,8 @@ export interface UpdateInfo {
   upToDate?: boolean
   /** 上次检查或下载失败的原因（中文，一句话）；下一次成功后清掉 */
   lastError?: string
-  /** 正在直播或刚下播 10 分钟内：检查、下载、安装都被挡住 */
+  /** 现在正在直播。不再挡住检查和安装（2026-12-13 定），只用来在界面上加警告 */
+  liveNow?: boolean
+  /** 已废弃：2026-12-13 起直播中也能检查和安装，恒为 false。界面改用 liveNow */
   blockedByLive: boolean
 }
