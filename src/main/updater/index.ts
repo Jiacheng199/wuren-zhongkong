@@ -6,7 +6,7 @@
  *   updater = startUpdater({ isLive: () => engine.getState().liveStartedAt !== undefined, parent: () => main?.window })
  *
  * 总是返回一个句柄（UpdaterHandle）：开发版或没有升级地址时 phase 是 disabled，并说明原因。
- * 规则见 controller.ts：直播中绝不提示、不重启，有新版只在没开播时问；运营可以手动检查、手动安装。
+ * 规则见 controller.ts（CLAUDE.md 第 12 条）：检查和下载不分是否直播；直播中不自己弹提示框；不经运营点击不安装。
  * 运行日志同时写进 userData\updater.log（最近约 200 行）。
  */
 import { readFileSync, writeFileSync } from 'node:fs'
