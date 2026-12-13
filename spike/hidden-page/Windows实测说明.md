@@ -62,7 +62,7 @@ node spike/hidden-page/run.mjs --skip-build --suites clicks --clicks 10 --states
 ### 想最快拿到关键结论：先跑这一条（约 8 分钟）
 
 ```powershell
-node spike/hidden-page/run.mjs --skip-build --suites clicks,toggle --modes A-under,B-hiddenWindow,C2-offscreen-5fps,D2-hiddenBaseWindow-kick,D2-reparent --save windows-实机-快速
+node spike/hidden-page/run.mjs --skip-build --suites clicks,toggle --modes A-under,B-hiddenWindow,C2-offscreen-5fps,D2-hiddenBaseWindow-kick,D2-reparent,E-transparentWindow --save windows-实机-快速
 ```
 
 跑完先把这一份交回（见第七步），再接着跑下面几组。
@@ -118,7 +118,7 @@ node spike/hidden-page/run.mjs --skip-build --suites watch --minutes 8 --save wi
 
 看第 1 组打印的表：
 
-1. **问题 1 表**：每一行“点击成功”是不是 200/200、“isTrusted 全真”是不是“是”；`rAF 次/秒` 大于 0 说明页面还在渲染；“自己滚动找第 150 行”是不是成功。重点看 `B-hiddenWindow`、`C2-offscreen-5fps`、`A-under`、`E-transparentWindow` 四种做法在 `fg / covered / minimized / hidden` 四种主窗口状态下的结果，**和 Mac 不一样的格子要单独列出来**。
+1. **问题 1 表**：每一行“点击成功”是不是 200/200、“isTrusted 全真”是不是“是”；`rAF 次/秒` 大于 0 说明页面还在渲染；“自己滚动找第 150 行”是不是成功。重点看 `E-transparentWindow`（Mac 上唯一全部通过的）、`A-under`、`B-hiddenWindow`、`C2-offscreen-5fps` 四种做法在 `fg / covered / minimized / hidden` 四种主窗口状态下的结果，**和 Mac 不一样的格子要单独列出来**。
 2. **问题 2 表**：“实际视口高”有没有被截短（要的 45000，实际是不是 45000）；“能点到的行”是不是 200；有没有出错。Windows 上窗口高度可能被系统限制，这正是要测的。
 3. **问题 3 表**：多一个后台页时 CPU 和内存涨了多少；“用户页面帧间隔 p95”有没有明显变大。
 4. **问题 4**：崩溃、卡死、加载失败、跳走、白屏、登录失效、弹窗挡住这几行，每行有没有读到对应的现象。

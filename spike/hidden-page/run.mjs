@@ -119,12 +119,14 @@ export function summarize(data) {
   if (s.toggle?.results) {
     lines.push(`#### 单页方案：同一个页面在“后台 ${s.toggle.tall?.width}×${s.toggle.tall?.height} / 调出给运营看 / 再收回”之间切换，每格 ${s.toggle.cycles} 次`)
     lines.push('')
-    lines.push('| 做法 | 收回后主窗口 | 调出后视口高 | 调出时点击 | 收回瞬间就点 45 号 | 收回到能点 ms（每次） | 收回后 rAF | 收回后连点 20 次 | 收回后自己滚动找第 120 行 | 出错 |')
+    lines.push('单数次（第 2、4、6、8 次）收回后页面重新加载一次（主窗口最小化那一格是最小化之后才重新加载）。')
+    lines.push('')
+    lines.push('| 做法 | 收回后主窗口 | 调出后视口高 | 调出时点击 | 收回瞬间就点 45 号 | 收回到能点 ms（每次） | 收回后 rAF（每次） | 收回后连点 20 次 | 自己滚动找第 120 行：没重新加载 / 重新加载后 | 出错 |')
     lines.push('|---|---|---|---|---|---|---|---|---|---|')
     for (const r of s.toggle.results) {
       const c = r.cycles ?? []
       const sum = (f) => c.map(f).join(' ')
-      lines.push(`| ${r.mode} | ${r.state === 'minimized' ? '最小化' : r.state === 'fg' ? '在前台' : r.state} | ${fmt(c[0]?.shownInnerHeight)} | ${sum((x) => x.shownClicks)} | ${c.filter((x) => x.immediate?.ok).length}/${c.length} | ${sum((x) => x.hideLayoutMs)} | ${sum((x) => x.raf)} | ${c.reduce((a, x) => a + (x.clicksOk ?? 0), 0)}/${c.reduce((a, x) => a + (x.clicksOf ?? 0), 0)} | ${c.filter((x) => x.seek).map((x) => (x.seek.ok ? '成功' : '失败')).join(' ')} | ${r.error ?? ''} |`)
+      lines.push(`| ${r.mode} | ${r.state === 'minimized' ? '最小化' : r.state === 'fg' ? '在前台' : r.state} | ${fmt(c[0]?.shownInnerHeight)} | ${sum((x) => x.shownClicks)} | ${c.filter((x) => x.immediate?.ok).length}/${c.length} | ${sum((x) => x.hideLayoutMs)} | ${sum((x) => x.raf)} | ${c.reduce((a, x) => a + (x.clicksOk ?? 0), 0)}/${c.reduce((a, x) => a + (x.clicksOf ?? 0), 0)} | ${c.filter((x) => x.seek && !x.reloaded && x.seek.ok).length}/${c.filter((x) => x.seek && !x.reloaded).length} / ${c.filter((x) => x.seek && x.reloaded && x.seek.ok).length}/${c.filter((x) => x.seek && x.reloaded).length} | ${r.error ?? ''} |`)
     }
     lines.push('')
   }

@@ -959,7 +959,7 @@ interface Toggler {
   hide(): Promise<void>
   dispose(): void
 }
-function createToggler(kind: 'A-under' | 'B-hiddenWindow' | 'D2-reparent', main: MainWin): Toggler {
+function createToggler(kind: 'A-under' | 'B-hiddenWindow' | 'D2-reparent' | 'E-transparentWindow', main: MainWin): Toggler {
   const tallBounds = { x: 0, y: 0, width: 1400, height: TALL }
   const content = (): { x: number; y: number; width: number; height: number } => {
     const b = main.window.getContentBounds()
@@ -1001,6 +1001,31 @@ function createToggler(kind: 'A-under' | 'B-hiddenWindow' | 'D2-reparent', main:
       },
       hide: async () => {
         win.hide()
+        win.setContentSize(1400, TALL)
+      },
+      dispose: () => win.destroy()
+    }
+  }
+  if (kind === 'E-transparentWindow') {
+    const win = new BrowserWindow({ show: false, width: 1400, height: TALL, x: 0, y: 0, useContentSize: true, enableLargerThanScreen: true, focusable: false, skipTaskbar: true, frame: false, webPreferences: webPrefs(false) })
+    win.setOpacity(0)
+    win.setIgnoreMouseEvents(true)
+    win.showInactive()
+    return {
+      mode: kind,
+      wc: win.webContents,
+      // 调出：不透明、接鼠标、改成屏幕放得下的大小；收回：透明、不接鼠标、尺寸改回超高。窗口始终是“显示着”的
+      show: async () => {
+        const b = main.window.getBounds()
+        win.setContentSize(1200, 760)
+        win.setPosition(Math.max(0, b.x - 300), Math.max(0, b.y - 160))
+        win.setIgnoreMouseEvents(false)
+        win.setOpacity(1)
+      },
+      hide: async () => {
+        win.setOpacity(0)
+        win.setIgnoreMouseEvents(true)
+        win.setPosition(0, 0)
         win.setContentSize(1400, TALL)
       },
       dispose: () => win.destroy()
@@ -1050,7 +1075,7 @@ async function suiteToggle(): Promise<unknown> {
   if (!START_HIDDEN) await applyState(main, 'fg')
   const results: unknown[] = []
   const cycles = 8
-  for (const kind of ['A-under', 'B-hiddenWindow', 'D2-reparent'] as const) {
+  for (const kind of ['A-under', 'B-hiddenWindow', 'D2-reparent', 'E-transparentWindow'] as const) {
     if (ONLY_MODES.length && !ONLY_MODES.includes(kind)) continue
     for (const state of stateList) {
       if (!START_HIDDEN) await applyState(main, state === 'minimized' ? 'fg' : state)
@@ -1106,10 +1131,16 @@ async function suiteToggle(): Promise<unknown> {
             main.window.minimize()
             await sleep(1500)
           }
+          // 单数次：收回后（主窗口最小化那一格里是最小化之后）页面重新加载一次——崩溃恢复、跳转登录页回来都会这样
+          const reloaded = i % 2 === 1
+          if (reloaded) {
+            await loadAndWait(tg.wc, PROBE, `?vl=container&n=50&rowH=96&top=120`, '!!window.__probe').catch(() => undefined)
+            await sleep(500)
+          }
           const h = await health(tg.wc, 800)
           const clicks = await clickRun(tg.wc, 20)
-          const seek = i === 0 || i === cycles - 1 ? await seekTest(tg.wc, 120) : undefined
-          cyclesOut.push({ shownH, shownLayoutMs, shownInnerHeight: shownEnv['innerHeight'], shownClicks: `${shownClicks.ok}/${shownClicks.attempts}`, immediate, hideLayoutMs, sinceHide, innerHeight: h.env?.['innerHeight'], raf: h.rafPerSec, vis: h.env?.['visibilityState'], clicksOk: clicks.ok, clicksOf: clicks.attempts, maxCoordErrPx: clicks.maxCoordErrPx, seek })
+          const seek = await seekTest(tg.wc, 120)
+          cyclesOut.push({ reloaded, shownH, shownLayoutMs, shownInnerHeight: shownEnv['innerHeight'], shownClicks: `${shownClicks.ok}/${shownClicks.attempts}`, immediate, hideLayoutMs, sinceHide, innerHeight: h.env?.['innerHeight'], raf: h.rafPerSec, vis: h.env?.['visibilityState'], clicksOk: clicks.ok, clicksOf: clicks.attempts, maxCoordErrPx: clicks.maxCoordErrPx, seek })
         }
         row['cycles'] = cyclesOut
       } catch (e) {
