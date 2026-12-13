@@ -798,3 +798,183 @@ describe('onFinalSentence（话术记录用）', () => {
     await voice.stop()
   })
 })
+
+describe('没开播不用语音识别接口（省钱，用户 2026-12-14 要求）', () => {
+  function liveEngine() {
+    const base = fakeEngine()
+    const listeners = new Set<(s: EngineState) => void>()
+    const state = { mode: 'running', levels: { F1: 'hint', F2: 'hint', F3: 'hint' } } as EngineState
+    vi.mocked(base.getState).mockImplementation(() => state)
+    const notify = () => listeners.forEach((l) => l(state))
+    return Object.assign(base, {
+      state,
+      subscribe: (l: (s: EngineState) => void) => {
+        listeners.add(l)
+        return () => listeners.delete(l)
+      },
+      goLive() {
+        state.liveStartedAt = Date.now()
+        notify()
+      },
+      endLive() {
+        state.liveStartedAt = undefined
+        notify()
+      },
+      setPaused(p: boolean) {
+        state.mode = p ? 'paused' : 'running'
+        state.pausedAt = p ? Date.now() : undefined
+        notify()
+      }
+    })
+  }
+  function countingProvider() {
+    let l: AsrListeners | null = null
+    const audio: Int16Array[] = []
+    const calls = { start: 0, stop: 0 }
+    const provider: StreamingAsr = {
+      name: 'counting',
+      needsAudio: true,
+      start: async (listeners) => {
+        calls.start++
+        l = listeners
+        listeners.onState('connecting')
+        setTimeout(() => l?.onState('open'), 300)
+      },
+      sendAudio: (pcm) => audio.push(pcm),
+      stop: async () => {
+        calls.stop++
+        l?.onState('closed')
+        l = null
+      }
+    }
+    return { provider, audio, calls }
+  }
+  const setup = async () => {
+    const engine = liveEngine()
+    const p = countingProvider()
+    const mic = fakeMic()
+    const events: VoiceEvent[] = []
+    const voice = createVoice({
+      engine,
+      getConfig: () => config,
+      provider: p.provider,
+      mic,
+      timers,
+      isLive: () => engine.state.liveStartedAt !== undefined,
+      onEvent: (e) => events.push(e)
+    })
+    await voice.start()
+    return { engine, p, mic, voice, events }
+  }
+  const feed = async (mic: ReturnType<typeof fakeMic>, ms: number, amp = 30) => {
+    for (let t = 0; t < ms; t += 100) {
+      mic.push(tone(amp))
+      await vi.advanceTimersByTimeAsync(100)
+    }
+  }
+
+  it('没开播：不连识别、不上传；有人说话也不连；麦克风电平照常报', async () => {
+    const { p, mic, voice, engine } = await setup()
+    expect(p.calls.start).toBe(0)
+    expect(voice.getStatus()).toEqual({ code: 'notLive', text: '没开播，语音识别没连接（开播后自动连上，不计费）', error: false })
+    await feed(mic, 60_000, 8000)
+    expect(p.calls.start).toBe(0)
+    expect(p.audio).toHaveLength(0)
+    expect(engine.reportMic).toHaveBeenLastCalledWith(expect.objectContaining({ ok: true, speaking: true }))
+    expect(engine.raiseAlert.mock.calls.filter((c) => c[0].code === 'asrError')).toHaveLength(0)
+    await voice.stop()
+  })
+
+  it('开播马上连，连上前的音频（含开播前 1.5 秒）补发；下播断开', async () => {
+    const { p, mic, voice, engine, events } = await setup()
+    await feed(mic, 10_000)
+    const before = tone(1234)
+    mic.push(before)
+    engine.goLive()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(p.calls.start).toBe(1)
+    expect(events).toContainEqual({ type: 'idle', idle: false, reason: 'live' })
+    expect(voice.getStatus().code).toBe('connecting')
+    await feed(mic, 500)
+    expect(voice.getStatus().code).toBe('listening')
+    expect(p.audio).toContain(before)
+    expect(p.audio.length).toBeGreaterThanOrEqual(15)
+    engine.endLive()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(p.calls.stop).toBe(1)
+    expect(voice.getStatus().code).toBe('notLive')
+    const sent = p.audio.length
+    await feed(mic, 30_000, 8000)
+    expect(p.audio.length).toBe(sent)
+    expect(p.calls.start).toBe(1)
+    const statuses = events.filter((e) => e.type === 'status').map((e) => (e as { status: { code: string } }).status.code)
+    expect(statuses).toEqual(['notLive', 'connecting', 'listening', 'notLive'])
+    await voice.stop()
+  })
+
+  it('开播后暂停超过 3 分钟断开、恢复连上；直播中 5 分钟没声音断开、说话连上', async () => {
+    const { p, mic, voice, engine } = await setup()
+    engine.goLive()
+    await feed(mic, 1000, 8000)
+    expect(p.calls.start).toBe(1)
+    engine.setPaused(true)
+    await feed(mic, 3 * 60_000 + 2000, 8000)
+    expect(p.calls.stop).toBe(1)
+    expect(voice.getStatus().code).toBe('paused')
+    engine.setPaused(false)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(p.calls.start).toBe(2)
+    await feed(mic, 5 * 60_000 + 2000)
+    expect(p.calls.stop).toBe(2)
+    expect(voice.getStatus()).toMatchObject({ code: 'silent', error: false })
+    await feed(mic, 1000, 8000)
+    expect(p.calls.start).toBe(3)
+    await voice.stop()
+  })
+
+  it('下播时正好暂停着：显示没开播；再开播（还暂停着、不到 3 分钟）就连', async () => {
+    const { p, voice, engine, mic } = await setup()
+    engine.goLive()
+    await vi.advanceTimersByTimeAsync(0)
+    engine.setPaused(true)
+    engine.endLive()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(voice.getStatus().code).toBe('notLive')
+    await feed(mic, 60_000)
+    engine.goLive()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(p.calls.start).toBe(2)
+    await voice.stop()
+  })
+
+  it('判断开播出错：当作没开播（不花钱），记 internalError', async () => {
+    const engine = liveEngine()
+    const p = countingProvider()
+    const events: VoiceEvent[] = []
+    const voice = createVoice({
+      engine,
+      getConfig: () => config,
+      provider: p.provider,
+      mic: fakeMic(),
+      timers,
+      isLive: () => {
+        throw new Error('读不到')
+      },
+      onEvent: (e) => events.push(e)
+    })
+    await voice.start()
+    expect(p.calls.start).toBe(0)
+    expect(events).toContainEqual({ type: 'internalError', where: 'isLive', message: '读不到' })
+    await voice.stop()
+  })
+
+  it('回放识别不管开没开播（联调照旧）', async () => {
+    const engine = liveEngine()
+    const voice = createVoice({ engine, getConfig: () => config, provider: createReplayAsr({ script: '1 讲解3号链接', timers }), timers, isLive: () => false })
+    await voice.start()
+    expect(voice.getStatus().code).toBe('replay')
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(engine.submit).toHaveBeenCalledTimes(1)
+    await voice.stop()
+  })
+})
