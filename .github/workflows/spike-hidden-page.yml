@@ -1,0 +1,56 @@
+# “后台操作页”验证（临时）：在 Windows 上把 spike/hidden-page 的实验跑一遍，数字写进报告 docs/后台操作页-验证报告.md。
+# 只打开仓库里的假页面，网络请求全拦，临时用户数据目录；不碰任何真实网站。
+# 触发：推送到验证分支（改了 spike/hidden-page 或本文件）、或在 Actions 页面手动点（文件合进 main 之后才有手动按钮）。
+# 结果：运行页面的 Summary 里有数字表；JSON 在 Artifacts 里（spike-hidden-page-results）。
+# 验证结束、落地以后删掉这个文件。
+name: 后台操作页验证（Windows）
+
+on:
+  push:
+    branches:
+      - 'claude/q-hidden-page-*'
+    paths:
+      - 'spike/hidden-page/**'
+      - '.github/workflows/spike-hidden-page.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: spike-hidden-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  spike:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: 构建验证程序
+        run: node node_modules/electron-vite/bin/electron-vite.js build --config spike/hidden-page/electron.vite.config.ts
+      - name: 全部实验（屏幕缩放 100%）
+        continue-on-error: true
+        run: node spike/hidden-page/run.mjs --skip-build --save windows-全部
+      - name: 主窗口从头到尾不显示
+        continue-on-error: true
+        run: node spike/hidden-page/run.mjs --skip-build --start-hidden --suites clicks,executor --save windows-主窗口不显示
+      - name: 显示缩放 125%
+        continue-on-error: true
+        run: node spike/hidden-page/run.mjs --skip-build --scale 1.25 --suites clicks,viewport --clicks 50 --states fg,minimized --heights 6000,16384,45000 --save windows-缩放125
+      - name: 显示缩放 150%
+        continue-on-error: true
+        run: node spike/hidden-page/run.mjs --skip-build --scale 1.5 --suites clicks,viewport --clicks 50 --states fg,minimized --heights 6000,16384,45000 --save windows-缩放150
+      - name: 上传结果
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: spike-hidden-page-results
+          path: spike/hidden-page/results
+          retention-days: 14

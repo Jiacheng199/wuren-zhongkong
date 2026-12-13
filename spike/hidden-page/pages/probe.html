@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>后台操作页验证：探针页（开发用，不是真的百应页面）</title>
+    <!--
+      验证“后台操作页”用的探针页。只在 spike/hidden-page/main.ts 里加载，不连任何网络。
+
+      网址参数：
+        n=50          商品行数
+        rowH=96       每行多高（真实中控台 208 或 132）
+        top=120       列表顶边离页面顶部多远
+        vl=container  商品列表怎么画：
+                        none       全部画出来（普通文档流，页面自己滚）
+                        container  列表区域高 = 视口高 - top - 20，自己滚动，只画露出来的行（上下各多 2 行）——列表高度跟着窗口变
+                        fixed      列表区域固定 fixedH 像素高（默认 856），只画露出来的行——列表高度不跟窗口变（真实页面可能是这种）
+                        window     整页滚动的虚拟列表：按 window.scrollY 和 innerHeight 算画哪几行
+                        io         每行先是空占位，IntersectionObserver 报“进入视口”才画出按钮，离开就拆掉
+        fixedH=856    vl=fixed 时列表区域的高度
+      给主进程读的接口：window.__probe（见文件末尾）。
+    -->
+    <style>
+      * { box-sizing: border-box; }
+      html, body { margin: 0; }
+      body { font: 14px/1.4 -apple-system, 'Microsoft YaHei', sans-serif; background: #f5f6f7; color: #1f2329; }
+      header { height: 60px; padding: 8px 16px; background: #fff; border-bottom: 1px solid #ddd; display: flex; gap: 24px; align-items: center; }
+      .row { display: flex; align-items: center; gap: 16px; padding: 0 16px; border-bottom: 1px solid #e5e6eb; background: #fff; }
+      .row .ix { width: 40px; text-align: right; color: #86909c; }
+      .row .tt { flex: 1; }
+      button { font: inherit; padding: 4px 14px; border: 1px solid #c9cdd4; background: #fff; border-radius: 4px; cursor: pointer; }
+      button.on { background: #fff1f0; border-color: #f53f3f; color: #f53f3f; }
+      #wheelBox { position: absolute; left: 700px; top: 70px; width: 300px; height: 40px; overflow-y: auto; background: #eef; }
+      #wheelBox div { height: 2000px; background: linear-gradient(#eef, #99f); }
+      #kb { position: absolute; left: 1020px; top: 70px; width: 300px; height: 40px; }
+      #ioDot { position: absolute; left: 0; width: 4px; height: 4px; background: red; }
+      #listWrap { width: 650px; }
+      #seek { position: absolute; left: 700px; top: 130px; width: 600px; height: 400px; overflow-y: auto; background: #fff; border: 1px solid #ddd; }
+      #seek .row { height: 60px; }
+    </style>
+  </head>
+  <body>
+    <header><b>探针页</b><span id="clock">0</span><span id="tick">0</span></header>
+    <div id="wheelBox"><div></div></div>
+    <textarea id="kb" placeholder="键盘测试"></textarea>
+    <div id="ioDot"></div>
+    <div id="listWrap"></div>
+    <div id="seek"><div id="seekInner"></div></div>
+    <script>
+      ;(function () {
+        const q = new URLSearchParams(location.search)
+        const N = Math.max(1, Math.min(2000, Number(q.get('n')) || 50))
+        const ROW_H = Math.max(20, Number(q.get('rowH')) || 96)
+        const TOP = Math.max(0, Number(q.get('top')) || 120)
+        const VL = q.get('vl') || 'container'
+        const FIXED_H = Math.max(100, Number(q.get('fixedH')) || 856)
+        const OVERSCAN = 2
+
+        const counters = { interval: 0, raf: 0, io: 0, resize: 0, scroll: 0, renders: 0, visChanges: 0, wheelBoxScroll: 0 }
+        const clicks = []
+        const keys = []
+        const sends = []
+        const explaining = new Set()
+        document.addEventListener('visibilitychange', () => counters.visChanges++)
+        window.addEventListener('resize', () => counters.resize++)
+
+        // 定时器、动画帧：后台页面如果被降速，这两个数会掉
+        setInterval(() => { counters.interval++; document.getElementById('tick').textContent = String(counters.interval) }, 100)
+        const rafLoop = () => { counters.raf++; requestAnimationFrame(rafLoop) }
+        requestAnimationFrame(rafLoop)
+        // IntersectionObserver：一个小点每 100 毫秒在视口里 / 视口外之间跳一次，每跳一次应该收到一次回调
+        const dot = document.getElementById('ioDot')
+        let dotIn = true
+        dot.style.top = '5px'
+        new IntersectionObserver(() => counters.io++).observe(dot)
+        setInterval(() => { dotIn = !dotIn; dot.style.top = dotIn ? '5px' : '-50px' }, 100)
+
+        const wheelBox = document.getElementById('wheelBox')
+        wheelBox.addEventListener('scroll', () => counters.wheelBoxScroll++)
+
+        const kb = document.getElementById('kb')
+        kb.addEventListener('keydown', (e) => {
+          keys.push({ type: 'keydown', key: e.key, isTrusted: e.isTrusted })
+          if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sends.push({ text: kb.value, isTrusted: e.isTrusted }); kb.value = '' }
+        })
+        kb.addEventListener('input', (e) => keys.push({ type: 'input', data: e.data, isTrusted: e.isTrusted }))
+
+        function makeRow(i) {
+          const row = document.createElement('div')
+          row.className = 'row'
+          row.style.height = ROW_H + 'px'
+          row.dataset.idx = String(i)
+          const on = explaining.has(i)
+          row.innerHTML = `<span class="ix">${i}</span><span class="tt">测试商品 ${i}</span>`
+          const b = document.createElement('button')
+          b.textContent = on ? '取消讲解' : '讲解'
+          if (on) b.className = 'on'
+          b.dataset.idx = String(i)
+          b.addEventListener('click', (e) => {
+            clicks.push({ idx: i, isTrusted: e.isTrusted, x: e.clientX, y: e.clientY, t: performance.now(), vis: document.visibilityState, focus: document.hasFocus() })
+            if (explaining.has(i)) explaining.delete(i)
+            else explaining.add(i)
+            b.textContent = explaining.has(i) ? '取消讲解' : '讲解'
+            b.className = explaining.has(i) ? 'on' : ''
+          })
+          row.appendChild(b)
+          return row
+        }
+
+        const wrap = document.getElementById('listWrap')
+        wrap.style.marginTop = Math.max(0, TOP - 60) + 'px'
+        let scroller = null
+        let inner = null
+        let render = () => {}
+
+        if (VL === 'none') {
+          for (let i = 1; i <= N; i++) wrap.appendChild(makeRow(i))
+        } else if (VL === 'container' || VL === 'fixed') {
+          scroller = document.createElement('div')
+          scroller.style.cssText = `overflow-y:auto;position:relative;background:#fafafa;height:${VL === 'fixed' ? FIXED_H + 'px' : `calc(100vh - ${TOP + 20}px)`}`
+          inner = document.createElement('div')
+          inner.style.cssText = `position:relative;height:${N * ROW_H}px`
+          scroller.appendChild(inner)
+          wrap.appendChild(scroller)
+          render = () => {
+            counters.renders++
+            const top = scroller.scrollTop
+            const h = scroller.clientHeight
+            const from = Math.max(1, Math.floor(top / ROW_H) + 1 - OVERSCAN)
+            const to = Math.min(N, Math.ceil((top + h) / ROW_H) + OVERSCAN)
+            inner.innerHTML = ''
+            for (let i = from; i <= to; i++) {
+              const r = makeRow(i)
+              r.style.position = 'absolute'
+              r.style.left = '0'
+              r.style.right = '0'
+              r.style.top = (i - 1) * ROW_H + 'px'
+              inner.appendChild(r)
+            }
+          }
+          scroller.addEventListener('scroll', () => { counters.scroll++; render() })
+          new ResizeObserver(() => render()).observe(scroller)
+          render()
+        } else if (VL === 'window') {
+          inner = document.createElement('div')
+          inner.style.cssText = `position:relative;height:${N * ROW_H}px`
+          wrap.appendChild(inner)
+          render = () => {
+            counters.renders++
+            const listTop = inner.getBoundingClientRect().top + window.scrollY
+            const top = Math.max(0, window.scrollY - listTop)
+            const bottom = window.scrollY + window.innerHeight - listTop
+            const from = Math.max(1, Math.floor(top / ROW_H) + 1 - OVERSCAN)
+            const to = Math.min(N, Math.ceil(bottom / ROW_H) + OVERSCAN)
+            inner.innerHTML = ''
+            for (let i = from; i <= to; i++) {
+              const r = makeRow(i)
+              r.style.position = 'absolute'
+              r.style.left = '0'
+              r.style.right = '0'
+              r.style.top = (i - 1) * ROW_H + 'px'
+              inner.appendChild(r)
+            }
+          }
+          window.addEventListener('scroll', () => { counters.scroll++; render() })
+          window.addEventListener('resize', render)
+          render()
+        } else if (VL === 'io') {
+          const io = new IntersectionObserver((entries) => {
+            counters.renders++
+            for (const e of entries) {
+              const i = Number(e.target.dataset.slot)
+              if (e.isIntersecting && !e.target.firstChild) e.target.appendChild(makeRow(i))
+              else if (!e.isIntersecting && e.target.firstChild) e.target.innerHTML = ''
+            }
+          })
+          for (let i = 1; i <= N; i++) {
+            const slot = document.createElement('div')
+            slot.dataset.slot = String(i)
+            slot.style.height = ROW_H + 'px'
+            wrap.appendChild(slot)
+            io.observe(slot)
+          }
+        }
+
+        // 第二个虚拟列表：固定 400 像素高、200 行、每行 60 像素，只画露出来的行。用来测“后台页自己滚动找行”
+        const SEEK_N = 200
+        const SEEK_H = 60
+        const seekBox = document.getElementById('seek')
+        const seekInner = document.getElementById('seekInner')
+        seekInner.style.cssText = `position:relative;height:${SEEK_N * SEEK_H}px`
+        const seekClicks = []
+        const seekCounters = { scroll: 0, renders: 0 }
+        let seekFrom = 0
+        let seekTo = 0
+        const renderSeek = () => {
+          seekCounters.renders++
+          const top = seekBox.scrollTop
+          seekFrom = Math.max(1, Math.floor(top / SEEK_H) + 1 - 1)
+          seekTo = Math.min(SEEK_N, Math.ceil((top + seekBox.clientHeight) / SEEK_H) + 1)
+          seekInner.innerHTML = ''
+          for (let i = seekFrom; i <= seekTo; i++) {
+            const r = document.createElement('div')
+            r.className = 'row'
+            r.style.cssText = `position:absolute;left:0;right:0;top:${(i - 1) * SEEK_H}px;height:${SEEK_H}px`
+            r.innerHTML = `<span class="ix">${i}</span><span class="tt">滚动列表 ${i}</span>`
+            const b = document.createElement('button')
+            b.textContent = '讲解'
+            b.dataset.sidx = String(i)
+            b.addEventListener('click', (e) => seekClicks.push({ idx: i, isTrusted: e.isTrusted, x: e.clientX, y: e.clientY }))
+            r.appendChild(b)
+            seekInner.appendChild(r)
+          }
+        }
+        seekBox.addEventListener('scroll', () => { seekCounters.scroll++; renderSeek() })
+        renderSeek()
+
+        const clock = document.getElementById('clock')
+        setInterval(() => { clock.textContent = new Date().toLocaleTimeString() }, 1000)
+
+        function buttons() {
+          return [...document.querySelectorAll('button[data-idx]')]
+        }
+        function inViewport(r) {
+          return r.width > 0 && r.height > 0 && r.top >= 0 && r.left >= 0 && r.bottom <= window.innerHeight && r.right <= window.innerWidth
+        }
+
+        window.__probe = {
+          params: { N, ROW_H, TOP, VL, FIXED_H },
+          counters,
+          clicks,
+          keys,
+          sends,
+          env() {
+            const bs = buttons()
+            const vis = bs.filter((b) => {
+              const r = b.getBoundingClientRect()
+              if (!inViewport(r)) return false
+              // 落点最上面一层是不是它（被列表区域裁掉的行不算）
+              const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+              return hit === b || b.contains(hit)
+            })
+            return {
+              innerWidth: window.innerWidth,
+              innerHeight: window.innerHeight,
+              dpr: window.devicePixelRatio,
+              visibilityState: document.visibilityState,
+              hidden: document.hidden,
+              hasFocus: document.hasFocus(),
+              rendered: bs.length,
+              clickable: vis.length,
+              minIdx: bs.length ? Math.min(...bs.map((b) => Number(b.dataset.idx))) : 0,
+              maxIdx: bs.length ? Math.max(...bs.map((b) => Number(b.dataset.idx))) : 0,
+              listClientHeight: scroller ? scroller.clientHeight : null,
+              scrollTop: scroller ? scroller.scrollTop : window.scrollY
+            }
+          },
+          /** 能点到的按钮的位置（视口里的 CSS 像素） */
+          clickableRects() {
+            return buttons()
+              .map((b) => ({ idx: Number(b.dataset.idx), r: b.getBoundingClientRect(), b }))
+              .filter(({ r, b }) => {
+                if (!inViewport(r)) return false
+                const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+                return hit === b || b.contains(hit)
+              })
+              .map(({ idx, r }) => ({ idx, x: r.left, y: r.top, w: r.width, h: r.height }))
+          },
+          rectOf(idx) {
+            const b = document.querySelector(`button[data-idx="${idx}"]`)
+            if (!b) return null
+            const r = b.getBoundingClientRect()
+            return { x: r.left, y: r.top, w: r.width, h: r.height }
+          },
+          wheelBoxRect() {
+            const r = wheelBox.getBoundingClientRect()
+            return { x: r.left, y: r.top, w: r.width, h: r.height, scrollTop: wheelBox.scrollTop }
+          },
+          kbRect() {
+            const r = kb.getBoundingClientRect()
+            return { x: r.left, y: r.top, w: r.width, h: r.height, focused: document.activeElement === kb, value: kb.value }
+          },
+          listRect() {
+            const el = scroller || inner || wrap
+            const r = el.getBoundingClientRect()
+            return { x: r.left, y: r.top, w: r.width, h: r.height }
+          },
+          snapshotCounters() {
+            return { ...counters, t: performance.now() }
+          },
+          /** 模拟页面自己滚动（scriptFallback 那种），看 scroll 事件和重画会不会发生 */
+          scriptScroll(px) {
+            if (scroller) scroller.scrollTop = px
+            else window.scrollTo(0, px)
+            return scroller ? scroller.scrollTop : window.scrollY
+          },
+          resetWheelBox() { wheelBox.scrollTop = 0; counters.wheelBoxScroll = 0 },
+          seekClicks,
+          seekEnv() {
+            const r = seekBox.getBoundingClientRect()
+            return { scrollTop: seekBox.scrollTop, from: seekFrom, to: seekTo, clientHeight: seekBox.clientHeight, rowH: SEEK_H, x: r.left, y: r.top, w: r.width, h: r.height, ...seekCounters }
+          },
+          /** 滚动列表里第 idx 行的按钮：整个露在列表区域里、落点最上面是它，才返回位置 */
+          seekRect(idx) {
+            const b = document.querySelector(`button[data-sidx="${idx}"]`)
+            if (!b) return null
+            const r = b.getBoundingClientRect()
+            const box = seekBox.getBoundingClientRect()
+            if (r.top < box.top || r.bottom > box.bottom) return null
+            const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+            if (!(hit === b || b.contains(hit))) return null
+            return { x: r.left, y: r.top, w: r.width, h: r.height }
+          },
+          resetSeek() { seekBox.scrollTop = 0; renderSeek(); seekClicks.length = 0; return seekBox.scrollTop },
+          scriptScrollWheelBox(px) { wheelBox.scrollTop = px; return wheelBox.scrollTop }
+        }
+      })()
+    </script>
+  </body>
+</html>
