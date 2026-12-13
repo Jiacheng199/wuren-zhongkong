@@ -5,7 +5,23 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import type { AppSettingsStatus, UpdateInfo } from '@shared/types'
-import { LIVE_WARNING_TEXT, createUpdatePoller, runInstall, updateButtons, updateStatusText, versionSummary, type InstallConfirm } from './update'
+import {
+  INITIAL_DISMISSALS,
+  LIVE_WARNING_TEXT,
+  createUpdatePoller,
+  dismissError,
+  dismissLive,
+  observeLive,
+  resetErrorDismissal,
+  runInstall,
+  showLiveWarning,
+  showUpdateError,
+  updateButtons,
+  updateStatusText,
+  versionSummary,
+  type InstallConfirm,
+  type WarningDismissals
+} from './update'
 import {
   ALLOW_PAGE_ACTIONS_CONFIRM,
   appSettingsNeedAttention,
@@ -36,6 +52,10 @@ export function AppSettingsPanel() {
   const [installAsk, setInstallAsk] = useState<InstallConfirm | null>(null)
   const installAnswer = useRef<((yes: boolean) => void) | null>(null)
   const [, setTick] = useState(0)
+  // 点掉的警告：只在这次打开窗口期间有效
+  const [dismissed, setDismissed] = useState<WarningDismissals>(INITIAL_DISMISSALS)
+  const liveNow = update?.liveNow
+  useEffect(() => setDismissed((d) => observeLive(d, liveNow)), [liveNow])
 
   // 摘要里的版本号：打开配置窗口时读一次
   useEffect(() => {
@@ -194,6 +214,7 @@ export function AppSettingsPanel() {
                   onClick={() => {
                     setUpdateBusy(true)
                     setUpdateNote(null)
+                    setDismissed(resetErrorDismissal)
                     window.wzk
                       .checkForUpdate()
                       .then(
@@ -235,9 +256,30 @@ export function AppSettingsPanel() {
                   </button>
                 )}
               </div>
-              {update.liveNow && <p className="warn pc-indent">⚠ {LIVE_WARNING_TEXT}</p>}
-              {update.lastError && <p className="error pc-indent">⚠ {update.lastError}</p>}
-              {updateNote && <p className={`${updateNote.kind} pc-indent`}>{updateNote.text}</p>}
+              {showLiveWarning(dismissed, update) && (
+                <p className="warn pc-indent dismissable">
+                  ⚠ {LIVE_WARNING_TEXT}
+                  <button className="link" onClick={() => setDismissed(dismissLive)}>
+                    知道了
+                  </button>
+                </p>
+              )}
+              {showUpdateError(dismissed, update) && (
+                <p className="error pc-indent dismissable">
+                  ⚠ {update.lastError}
+                  <button className="link" onClick={() => setDismissed((d) => dismissError(d, update.lastError ?? ''))}>
+                    知道了
+                  </button>
+                </p>
+              )}
+              {updateNote && (
+                <p className={`${updateNote.kind} pc-indent dismissable`}>
+                  {updateNote.text}
+                  <button className="link" onClick={() => setUpdateNote(null)}>
+                    知道了
+                  </button>
+                </p>
+              )}
             </div>
           )}
 

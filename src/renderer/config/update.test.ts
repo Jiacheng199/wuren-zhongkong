@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { UpdateInfo } from '@shared/types'
-import { agoText, createUpdatePoller, INSTALL_CONFIRM_LIVE_TEXT, INSTALL_CONFIRM_TEXT, installConfirm, LIVE_WARNING_TEXT, runInstall, updateButtons, updateStatusText, versionSummary } from './update'
+import { agoText, createUpdatePoller, dismissError, dismissLive, INITIAL_DISMISSALS, observeLive, resetErrorDismissal, showLiveWarning, showUpdateError, INSTALL_CONFIRM_LIVE_TEXT, INSTALL_CONFIRM_TEXT, installConfirm, LIVE_WARNING_TEXT, runInstall, updateButtons, updateStatusText, versionSummary } from './update'
 
 const NOW = Date.UTC(2026, 11, 13, 6, 0, 0)
 const info = (x: Partial<UpdateInfo> = {}): UpdateInfo => ({ currentVersion: '0.1.63', phase: 'idle', blockedByLive: false, ...x })
@@ -125,5 +125,42 @@ describe('轮询', () => {
     await vi.advanceTimersByTimeAsync(2000)
     expect(onInfo).toHaveBeenCalledTimes(1)
     p.stop()
+  })
+})
+
+describe('警告可以点掉', () => {
+  it('直播警告：点掉后这次不再出现；从没在直播变成在直播时再出现', () => {
+    let d = observeLive(INITIAL_DISMISSALS, true)
+    expect(showLiveWarning(d, { liveNow: true })).toBe(true)
+    d = dismissLive(d)
+    expect(showLiveWarning(d, { liveNow: true })).toBe(false)
+    // 一直在直播：不变（返回同一个对象），也不会冒出来
+    expect(observeLive(d, true)).toBe(d)
+    d = observeLive(d, true)
+    expect(showLiveWarning(d, { liveNow: true })).toBe(false)
+    // 下播：本来就不显示
+    d = observeLive(d, false)
+    expect(showLiveWarning(d, { liveNow: false })).toBe(false)
+    // 再开播：再出现一次
+    d = observeLive(d, true)
+    expect(showLiveWarning(d, { liveNow: true })).toBe(true)
+  })
+  it('重新打开窗口（从初始状态开始）会再出现', () => {
+    expect(showLiveWarning(observeLive(INITIAL_DISMISSALS, true), { liveNow: true })).toBe(true)
+  })
+  it('错误：点掉后同一条不再显示，不同的错误再显示，再点检查更新后同一条也再显示', () => {
+    let d = INITIAL_DISMISSALS
+    expect(showUpdateError(d, { lastError: '连不上升级服务器' })).toBe(true)
+    d = dismissError(d, '连不上升级服务器')
+    expect(showUpdateError(d, { lastError: '连不上升级服务器' })).toBe(false)
+    expect(showUpdateError(d, { lastError: '下载到一半断了' })).toBe(true)
+    expect(showUpdateError(d, {})).toBe(false)
+    d = resetErrorDismissal(d)
+    expect(showUpdateError(d, { lastError: '连不上升级服务器' })).toBe(true)
+    expect(resetErrorDismissal(d)).toBe(d)
+  })
+  it('点掉不影响按钮', () => {
+    const i = info({ phase: 'ready', liveNow: true, lastError: 'x' })
+    expect(updateButtons(i)).toEqual({ canCheck: true, showInstall: true, canInstall: true })
   })
 })

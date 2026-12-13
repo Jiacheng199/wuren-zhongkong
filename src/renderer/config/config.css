@@ -113,3 +113,4 @@ button.link { background: transparent; border: none; color: #8fb8f6; padding: 0 
 .modal.danger-modal h2 { color: #f47067; }
 button.danger-solid { background: #b4453c; border-color: #b4453c; color: #fff; }
 button.danger-solid:hover:not(:disabled) { background: #9a3a32; }
+.dismissable button.link { margin-left: 10px; font-size: 12px; }
