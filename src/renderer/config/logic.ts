@@ -1,7 +1,7 @@
 /**
  * 配置界面的纯逻辑：排品、规则默认值、脚本模板。不碰 DOM，方便测试。
  */
-import type { ActionKind, ModelApiInput, ModelApiStatus, Product, SessionConfig, TimelineRule } from '@shared/types'
+import type { ActionKind, AppSettingsInput, AppSettingsStatus, ModelApiInput, ModelApiStatus, Product, SessionConfig, TimelineRule } from '@shared/types'
 import { buildRequest } from '../../main/timeline/schedule'
 
 export const byCart = (a: Product, b: Product): number => a.cartIndex - b.cartIndex
@@ -230,4 +230,40 @@ export function buildModelApiInput(url: string, model: string, keyMode: KeyMode,
   if (keyMode === 'clear') input.key = ''
   else if (keyMode === 'set' && keyText.trim()) input.key = keyText.trim()
   return input
+}
+
+// ---------- 这台电脑的设置 ----------
+
+/** 有没有 window.wzk.getAppSettings（演示、单元测试里没有） */
+export function hasAppSettingsApi(w: unknown = globalThis): boolean {
+  const api = (w as { wzk?: { getAppSettings?: unknown; setAppSettings?: unknown } } | undefined)?.wzk
+  return !!api && typeof api.getAppSettings === 'function' && typeof api.setAppSettings === 'function'
+}
+
+/** 这次运行实际是不是会在页面上操作 */
+export function pageActionsText(s: AppSettingsStatus): string {
+  return s.pageActionsActive ? '现在：会在页面上操作' : '现在：只读，点确认不会有动作'
+}
+
+/** 打开“允许软件在百应页面上操作”前的二次确认文字 */
+export const ALLOW_PAGE_ACTIONS_CONFIRM =
+  '打开后，你点“确认”的讲解、弹讲解卡、回复评论，软件会在中控台页面上真的点击、输入、发送；持续讲解打开时会自动续弹。随时可以按 F12 一键接管。只在你自己的账号上用。'
+
+/** 需不需要运营注意（摘要那一行标黄、默认展开） */
+export function appSettingsNeedAttention(s: AppSettingsStatus): boolean {
+  return !s.pageActionsActive || s.asrKeySource === 'none' || s.needsRestart
+}
+
+/** 摘要那一行 */
+export function appSettingsSummary(s: AppSettingsStatus): string {
+  const page = s.pageActionsActive ? '会在页面上操作' : '只读（点确认不会有动作）'
+  const key = s.asrKeySource === 'saved' ? '已填写' : s.asrKeySource === 'env' ? '用的环境变量（开发用）' : '没填'
+  return `页面操作：${page} · 语音服务密钥：${key}${s.needsRestart ? ' · 改过的设置重开软件后生效' : ''}`
+}
+
+/** 语音密钥表单 → 保存请求：keep 不传（不改），clear 空字符串（清除），set 新填的 */
+export function buildAsrKeyInput(mode: KeyMode, keyText: string): AppSettingsInput | null {
+  if (mode === 'clear') return { asrKey: '' }
+  if (mode === 'set' && keyText.trim()) return { asrKey: keyText.trim() }
+  return null
 }
