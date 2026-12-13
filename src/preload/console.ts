@@ -31,6 +31,7 @@ const api: WzkApi = {
   getUpdateInfo: () => ipcRenderer.invoke(IPC.getUpdateInfo),
   checkForUpdate: () => ipcRenderer.invoke(IPC.checkForUpdate),
   installUpdate: () => ipcRenderer.invoke(IPC.installUpdate),
+  openTranscriptFolder: () => ipcRenderer.invoke(IPC.openTranscriptFolder),
   getConfig: () => ipcRenderer.invoke(IPC.getConfig),
   setConfig: (config) => ipcRenderer.invoke(IPC.setConfig, config),
   onConfig: (listener) => on<SessionConfig>(IPC.configChanged, listener),

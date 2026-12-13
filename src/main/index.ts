@@ -3,7 +3,8 @@
  * 这个文件归集成会话管，各路开发不要改它（见 CLAUDE.md）。
  */
 import { join } from 'node:path'
-import { app, globalShortcut, ipcMain, safeStorage } from 'electron'
+import { mkdirSync } from 'node:fs'
+import { app, globalShortcut, ipcMain, safeStorage, shell } from 'electron'
 import { IPC, type WindowName } from '@shared/ipc'
 import type { EngineState, SessionConfig, UpdateInfo } from '@shared/types'
 import { createCommentAssistant, createCommentRecorder, createReplyProposer, testReplyModel, wireCommentIpc, type CommentAssistant, type CommentRecorder } from './comments'
@@ -182,6 +183,17 @@ function start(): void {
       const st = engine.getState()
       if (st.pending.some((x) => x.status === 'executing' || x.status === 'pendingConfirm' || x.status === 'countdown')) return { ok: false, message: '还有卡片在等确认或正在执行，处理完再安装' }
       return updater.installNow()
+    })
+    // 话术记录：每场直播一个文件，只存在本机用户数据目录的 transcripts 文件夹
+    ipcMain.handle(IPC.openTranscriptFolder, async () => {
+      const dir = join(app.getPath('userData'), 'transcripts')
+      try {
+        mkdirSync(dir, { recursive: true })
+        const err = await shell.openPath(dir)
+        return err ? { ok: false, message: `打不开文件夹：${err}` } : { ok: true }
+      } catch {
+        return { ok: false, message: '打不开话术记录文件夹' }
+      }
     })
     ipcMain.handle(IPC.getConfig, () => config.get())
     ipcMain.handle(IPC.setConfig, (_e, next: SessionConfig) => config.set(next))
