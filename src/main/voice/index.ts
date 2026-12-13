@@ -47,6 +47,13 @@ export type VoiceEvent =
   /** 空闲断开 / 重新连上识别。reason：paused 暂停太久，silent 太久没声音，fatal 欠费或密钥无效 */
   | { type: 'idle'; idle: boolean; reason: 'paused' | 'silent' | 'fatal' | 'resume' | 'sound' }
 
+export interface FinalSentence {
+  at: number
+  text: string
+  sentenceId: string
+  duringMedia: boolean
+}
+
 export interface VoiceOptions {
   engine: Engine
   getConfig: () => SessionConfig
@@ -71,6 +78,12 @@ export interface VoiceOptions {
    * 回调抛错按 false 处理，并发 internalError。不传就和原来一样。
    */
   shouldIgnoreCommands?: () => boolean
+  /**
+   * 每句话的最终结果（话术记录用）。中间结果不给；同一句只给一次。
+   * duringMedia：这句话有任何一段落在 shouldIgnoreCommands 为 true 的时间里（素材播放中）。
+   * 回调抛错只记 internalError，不影响口令。
+   */
+  onFinalSentence?: (sentence: FinalSentence) => void
   /** 空闲断开的阈值，见 idle.ts；只对要麦克风的识别（真实识别）生效 */
   idle?: Partial<IdleOptions>
 }
@@ -252,6 +265,18 @@ export function createVoice(options: VoiceOptions): Voice {
     raiseAsrAlert(`语音识别停了：账户欠费 / 密钥无效（${error.code}），充值或换密钥后重开软件（或点恢复）`)
   }
 
+  /** 已经报过最终结果的句子（识别偶尔会对同一句重复给最终结果） */
+  const finalReported = new Set<string>()
+  const reportFinal = (result: AsrResult, duringMedia: boolean): void => {
+    if (finalReported.has(result.sentenceId) || result.text.trim() === '') return
+    finalReported.add(result.sentenceId)
+    if (finalReported.size > 500) {
+      const oldest = finalReported.values().next().value
+      if (oldest !== undefined) finalReported.delete(oldest)
+    }
+    guard('onFinalSentence', () => options.onFinalSentence?.({ at: result.at, text: result.text, sentenceId: result.sentenceId, duringMedia }))()
+  }
+
   const asrListeners = {
     onResult: guard('onResult', (result: AsrResult) => {
       if (!running) return
@@ -260,6 +285,7 @@ export function createVoice(options: VoiceOptions): Voice {
       // 忽略的句子：讲解口令丢掉，停止口令照常接管
       const fired = stream.push(result, { onlyStop: ignored })
       if (fired) handleCommand(fired)
+      if (result.isFinal && options.onFinalSentence) reportFinal(result, ignored)
     }),
     onError: guard('onError', (e: AsrError) => onAsrError(e)),
     onState: guard('onState', (st: AsrState) => onAsrState(st))
