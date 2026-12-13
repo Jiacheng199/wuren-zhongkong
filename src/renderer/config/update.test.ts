@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { UpdateInfo } from '@shared/types'
-import { agoText, BLOCKED_BY_LIVE_TEXT, createUpdatePoller, INSTALL_CONFIRM_TEXT, runInstall, updateButtons, updateStatusText, versionSummary } from './update'
+import { agoText, createUpdatePoller, INSTALL_CONFIRM_LIVE_TEXT, INSTALL_CONFIRM_TEXT, installConfirm, LIVE_WARNING_TEXT, runInstall, updateButtons, updateStatusText, versionSummary } from './update'
 
 const NOW = Date.UTC(2026, 11, 13, 6, 0, 0)
 const info = (x: Partial<UpdateInfo> = {}): UpdateInfo => ({ currentVersion: '0.1.63', phase: 'idle', blockedByLive: false, ...x })
@@ -17,6 +17,8 @@ describe('状态文案', () => {
     expect(updateStatusText(info({ phase: 'downloading', newVersion: '0.1.64' }), NOW)).toBe('发现新版 0.1.64，正在后台下载…')
     expect(updateStatusText(info({ phase: 'ready', newVersion: '0.1.64' }), NOW)).toBe('新版 0.1.64 已下载好')
     expect(updateStatusText(info({ phase: 'postponed', newVersion: '0.1.64' }), NOW)).toBe('新版 0.1.64 已下载好')
+    for (const phase of ['ready', 'postponed'] as const)
+      expect(updateStatusText(info({ phase, newVersion: '0.1.64', liveNow: true }), NOW)).toBe('新版 0.1.64 已下载好（直播中不会自己弹提示，可以点‘现在安装’，或者下播后再装）')
     expect(updateStatusText(info({ phase: 'prompting', newVersion: '0.1.64' }), NOW)).toBe('新版 0.1.64 已下载好，请在弹出的提示框里选择')
     expect(updateStatusText(info({ phase: 'installing' }), NOW)).toBe('正在安装，软件会自己重开')
   })
@@ -42,9 +44,10 @@ describe('按钮', () => {
     expect(updateButtons(info({ phase: 'postponed' }))).toMatchObject({ showInstall: true, canInstall: true })
     for (const phase of ['idle', 'checking', 'downloading', 'prompting', 'installing', 'disabled'] as const) expect(updateButtons(info({ phase })).showInstall).toBe(false)
   })
-  it('直播中：两个按钮都禁用', () => {
-    expect(updateButtons(info({ phase: 'ready', blockedByLive: true }))).toEqual({ canCheck: false, showInstall: true, canInstall: false })
-    expect(BLOCKED_BY_LIVE_TEXT).toBe('直播中和下播后 10 分钟内不检查、不安装')
+  it('直播中不再禁用（blockedByLive 已废弃，就算是 true 也不看）', () => {
+    expect(updateButtons(info({ phase: 'ready', liveNow: true }))).toEqual({ canCheck: true, showInstall: true, canInstall: true })
+    expect(updateButtons(info({ phase: 'idle', liveNow: true, blockedByLive: true }))).toMatchObject({ canCheck: true })
+    expect(LIVE_WARNING_TEXT).toBe('正在直播：可以检查和下载；安装会让软件关掉约半分钟，重开后是已暂停。')
   })
 })
 
@@ -52,12 +55,24 @@ describe('现在安装的二次确认', () => {
   it('先问，确认了才装；取消不装', async () => {
     const install = vi.fn(async () => ({ ok: true }))
     const asked: string[] = []
-    expect(await runInstall(async (t) => (asked.push(t), false), install)).toBeNull()
+    expect(await runInstall(async (c) => (asked.push(c.text), false), install)).toBeNull()
     expect(install).not.toHaveBeenCalled()
     expect(await runInstall(async () => true, install)).toEqual({ ok: true })
     expect(install).toHaveBeenCalledTimes(1)
     expect(asked).toEqual([INSTALL_CONFIRM_TEXT])
     expect(INSTALL_CONFIRM_TEXT).toContain('重开后是已暂停')
+  })
+  it('没在直播：照旧的确认；直播中：写明后果、按钮换成“直播中仍然安装”、更重的样式', async () => {
+    expect(installConfirm(info())).toEqual({ text: INSTALL_CONFIRM_TEXT, confirmLabel: '现在安装', danger: false })
+    expect(installConfirm(null)).toMatchObject({ danger: false })
+    const live = installConfirm(info({ liveNow: true }))
+    expect(live).toEqual({ text: INSTALL_CONFIRM_LIVE_TEXT, confirmLabel: '直播中仍然安装', danger: true })
+    for (const w of ['现在正在直播', '关掉约半分钟', '已暂停', '持续讲解、评论回复、语音播素材都会停', '手动恢复']) expect(live.text).toContain(w)
+    const seen: string[] = []
+    const install = vi.fn(async () => ({ ok: true }))
+    await runInstall(async (c) => (seen.push(c.confirmLabel), false), install, info({ liveNow: true }))
+    expect(seen).toEqual(['直播中仍然安装'])
+    expect(install).not.toHaveBeenCalled()
   })
   it('失败时把原因带回来', async () => {
     expect(await runInstall(async () => true, async () => ({ ok: false, message: '直播中不能安装' }))).toEqual({ ok: false, message: '直播中不能安装' })
