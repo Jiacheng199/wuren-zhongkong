@@ -127,6 +127,7 @@ export type AlertCode =
   | 'flashNotRestored' // 有改价还没恢复原价
   | 'priceOutOfRange' // 改价目标价超出上下限
   | 'asrError' // 语音识别出错或断线
+  | 'pageStalled' // 收在后台的百应页面停止刷新了（软件滚不动列表、点不准），已自动调出
   | 'mediaPlayFailed' // 语音播素材：播放失败、输出设备找不到、本机素材服务没起来
   | 'other'
 
@@ -152,6 +153,16 @@ export interface UpcomingItem {
 }
 
 /** 引擎对外的全部状态。控制台和提词屏都只读这一份。 */
+/** 操作台上的一行商品（来自页面） */
+export interface CartRow {
+  cartIndex: number
+  productId?: string
+  title: string
+  price?: number
+  /** 页面上这一行是不是“讲解中” */
+  explaining: boolean
+}
+
 export interface EngineState {
   mode: EngineMode
   pausedBy?: TakeoverSource
@@ -189,6 +200,13 @@ export interface EngineState {
     nextPopAt?: number
   }
   onlineCount?: number
+  /**
+   * 页面上读到的商品列表（后台操作页第 1 步：控制台据此显示“操作台”，运营在上面点讲解）。
+   * 只有读到的那些行；页面是虚拟列表时可能不全。没读到过为 undefined。
+   */
+  cart?: CartRow[]
+  /** cart 是什么时候读到的；控制台用来显示“几秒前更新”，太旧就标出来 */
+  cartUpdatedAt?: number
   upcoming: UpcomingItem[]
   /** 等确认、倒数中的动作 */
   pending: ActionRecord[]
@@ -426,4 +444,6 @@ export interface PageWindowState {
   separate: boolean
   /** 页面现在显示在屏幕上；false = 收在后台（透明、不拦鼠标），软件照常读和点 */
   summoned: boolean
+  /** 页面还在不在刷新（帧心跳）：stalled = 停了，软件滚不动列表；unknown = 还没量到 */
+  rendering?: 'ok' | 'stalled' | 'unknown'
 }

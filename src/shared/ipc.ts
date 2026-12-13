@@ -30,6 +30,7 @@ export const IPC = {
   installUpdate: 'update:install',
   openTranscriptFolder: 'transcript:openFolder',
   getPageWindowState: 'pageWindow:get',
+  explainNow: 'operator:explain',
   setPageSummoned: 'pageWindow:setSummoned',
   getConfig: 'config:get',
   setConfig: 'config:set',
@@ -79,6 +80,8 @@ export interface WzkApi {
   installUpdate(): Promise<{ ok: boolean; message?: string }>
   /** 在资源管理器里打开话术记录文件夹（每场直播一个文件，主播说的每句话，只存在本机） */
   openTranscriptFolder(): Promise<{ ok: boolean; message?: string }>
+  /** 操作台：运营点某一行的“讲解”，软件代点（不出卡片）。失败时 message 是给运营看的一句话 */
+  explainNow(cartIndex: number): Promise<{ ok: boolean; message?: string }>
   /** 百应页面是不是在独立窗口里、现在是显示着还是收在后台 */
   getPageWindowState(): Promise<PageWindowState>
   /** true = 把百应页面调出来（同时暂停，等于一键接管，要运营手动恢复）；false = 收到后台。页面不在独立窗口里时拒绝 */

@@ -175,6 +175,11 @@ function start(): void {
     // 百应页面的独立窗口：调出 / 收到后台（后台操作页第 0 步）
     const pageWindowState = (): PageWindowState => ({ separate: main?.pageWindow !== undefined, summoned: main?.pageWindow ? main.pageWindow.isSummoned() : true })
     ipcMain.handle(IPC.getPageWindowState, () => pageWindowState())
+    ipcMain.handle(IPC.explainNow, (_e, cartIndex: unknown) => {
+      if (typeof cartIndex !== 'number' || !Number.isInteger(cartIndex) || cartIndex < 1) return { ok: false, message: '商品序号不对' }
+      if (!engine.explainByOperator) return { ok: false, message: '这个版本还不能在操作台上点讲解' }
+      return engine.explainByOperator(cartIndex)
+    })
     ipcMain.handle(IPC.setPageSummoned, (_e, summoned: unknown) => {
       const ctl = main?.pageWindow
       if (!ctl) return { ok: false, message: '百应页面现在嵌在主窗口里，不能收到后台。先在“这台电脑的设置”里打开独立窗口，重开软件', state: pageWindowState() }

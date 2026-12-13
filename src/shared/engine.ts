@@ -32,6 +32,12 @@ export interface Engine {
   setUpcoming(items: UpcomingItem[]): void
   /** 运营在控制台跳过某一条；时间轴从 getState().upcoming 里读 skipped */
   skipUpcoming(id: string): void
+  /**
+   * 运营在控制台的操作台上点了某一行的“讲解”（后台操作页第 1 步）。这是运营本人的操作，由软件代点：
+   * 不出确认卡片、不倒数，但照样走执行器、回读、记日志（reason 是 { type: 'manual', by: 'operator' }）。
+   * 暂停中拒绝（先恢复）；两次页面点击间隔 ≥ 1 秒照旧。还没实现时为 undefined。
+   */
+  explainByOperator?(cartIndex: number): { ok: boolean; message?: string }
   /** 运营在控制台点“停止持续讲解” */
   stopKeepExplain(): void
 
@@ -43,7 +49,7 @@ export interface Engine {
   /** 页面适配层发现运营手动点了同类按钮：同类动作在 manualPrioritySec 内不自动执行 */
   noteManualAction(kind: ActionKind): void
   /** 页面适配层上报的页面状态变化 */
-  reportPage(patch: Partial<Pick<EngineState, 'currentExplain' | 'onlineCount' | 'liveStartedAt' | 'liveStartSource'>>): void
+  reportPage(patch: Partial<Pick<EngineState, 'currentExplain' | 'onlineCount' | 'liveStartedAt' | 'liveStartSource' | 'cart' | 'cartUpdatedAt'>>): void
   reportMic(mic: EngineState['mic']): void
   raiseAlert(alert: Omit<Alert, 'id' | 'at'>): void
   clearAlert(code: Alert['code']): void

@@ -150,6 +150,7 @@ export const ALERT_CODE_LABEL: Record<AlertCode, string> = {
   duplicateConsole: '中控台开了多个',
   crashRecovery: '上次异常退出',
   renderGone: '页面崩溃',
+  pageStalled: '后台页面不刷新',
   flashNotRestored: '改价未恢复',
   priceOutOfRange: '价格超出上下限',
   asrError: '语音识别出错',
