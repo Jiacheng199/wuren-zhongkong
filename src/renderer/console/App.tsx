@@ -24,6 +24,8 @@ import { foldRecent, keepExplainView } from './keepExplain'
 import { isReply, recentLines, replyCardView, sortPending } from './reply'
 import { mediaLogLines, mergeMediaRows } from './media'
 import { MediaSection } from './MediaSection'
+import { pageBarView } from './pageWindow'
+import type { PageWindowControl } from './source'
 import { cardMode, directExplainResult, isDirectExplain, modeBadges, type ModeConfig } from './direct'
 import { READ_ONLY_CONFIRM_LABEL, READ_ONLY_COUNTDOWN_NOTE, appModeBanner, confirmBlocked, type AppMode } from './readOnly'
 import { liveClockView } from './liveClock'
@@ -60,6 +62,7 @@ export function ConsoleApp({ source, selfCheck, demo }: { source: ConsoleSource;
         <UpcomingPanel items={state.upcoming} actions={actions} now={now} />
         <RecentPanel records={state.recent} mediaLogs={source.mediaLogs} now={now} />
       </div>
+      <PageBar control={source.pageWindow} />
       <footer className="wzk-footer">
         <button className={`btn btn-ghost btn-selfcheck${selfCheckFailed ? ' has-problem' : ''}`} onClick={openSelfCheck} title={selfCheckFailed ? '上一次自检有没通过的项' : '开播前检查登录、页面元素、排品、麦克风、快捷键'}>
           开播自检{selfCheckFailed ? ' ●' : ''}
@@ -90,6 +93,26 @@ function AppModeBar({ mode, actions }: { mode: AppMode | null; actions: ConsoleA
           打开开播配置
         </button>
       )}
+    </div>
+  )
+}
+
+/** 百应页面在独立窗口里时：显示中 / 在后台，一个按钮切换。页面嵌在主窗口里时不显示 */
+function PageBar({ control }: { control: PageWindowControl }) {
+  const v = pageBarView(control.state)
+  if (!v) return null
+  return (
+    <div className={`pagebar${v.summoned ? ' is-summoned' : ''}`}>
+      <div className="pagebar-main">
+        <div className="pagebar-status">
+          <span className="pagebar-dot" aria-hidden />
+          {v.status}
+        </div>
+        {control.error ? <div className="pagebar-error">{control.error}</div> : v.hint && <div className="pagebar-hint">{v.hint}</div>}
+      </div>
+      <button className="btn btn-small pagebar-btn" disabled={control.busy} onClick={() => control.toggle(v.target)}>
+        {control.busy ? '请稍候…' : v.button}
+      </button>
     </div>
   )
 }

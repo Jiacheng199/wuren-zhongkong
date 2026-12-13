@@ -2,7 +2,7 @@
  * 演示模式（网址带 ?demo=1）：不连引擎，用一份会自己变化的假状态。
  * 只给单独开发和截图用，正式运行时不会走到这里。时间全部由调用方传入，方便用假时钟测试。
  */
-import type { ActionRecord, ActionRequest, Alert, EngineState, LogEntry, UpcomingItem } from '@shared/types'
+import type { ActionRecord, ActionRequest, Alert, EngineState, LogEntry, PageWindowState, TakeoverSource, UpcomingItem } from '@shared/types'
 
 export interface ConsoleActions {
   takeover(): void
@@ -23,6 +23,8 @@ export interface Demo {
   tick(now: number): void
   subscribe(listener: (state: EngineState) => void): () => void
   actions(now: () => number): ConsoleActions
+  /** 按指定来源暂停（演示“调出百应页面”自动暂停用） */
+  pause(source: TakeoverSource, at: number): void
 }
 
 const CONFIRM_SEC = 10
@@ -256,9 +258,24 @@ export function createDemo(start: number): Demo {
     emit()
   }
 
+  const pauseWith = (source: TakeoverSource, at: number): void => {
+    state = {
+      ...state,
+      mode: 'paused',
+      pausedBy: source,
+      pausedAt: at,
+      // 接管时持续讲解一起停，恢复后不会自己接着续弹
+      keepExplain: undefined,
+      pending: [],
+      recent: toRecent(state.pending.map((p) => ({ ...p, status: 'cancelled' as const, statusAt: at, deadlineAt: undefined, detail: '一键接管' })))
+    }
+    emit()
+  }
+
   return {
     getState: () => state,
     tick,
+    pause: pauseWith,
     subscribe(listener) {
       listeners.add(listener)
       return () => listeners.delete(listener)
@@ -266,18 +283,7 @@ export function createDemo(start: number): Demo {
     actions(now) {
       return {
         takeover() {
-          const at = now()
-          state = {
-            ...state,
-            mode: 'paused',
-            pausedBy: 'button',
-            pausedAt: at,
-            // 接管时持续讲解一起停，恢复后不会自己接着续弹
-            keepExplain: undefined,
-            pending: [],
-            recent: toRecent(state.pending.map((p) => ({ ...p, status: 'cancelled' as const, statusAt: at, deadlineAt: undefined, detail: '一键接管' })))
-          }
-          emit()
+          pauseWith('button', now())
         },
         resume() {
           const at = now()
@@ -343,4 +349,23 @@ export function demoMediaLogs(start: number): LogEntry[] {
       detail: '输出设备找不到'
     }
   ]
+}
+
+/**
+ * 演示用的百应页面窗口（网址带 pagewin=1 时用）：开场收在后台；调出时按“调出百应页面”暂停，和主进程的做法一样。
+ */
+export function createDemoPageWindow(demo: Pick<Demo, 'pause'>, now: () => number = Date.now) {
+  let state: PageWindowState = { separate: true, summoned: false }
+  return {
+    getPageWindowState: async (): Promise<PageWindowState> => state,
+    setPageSummoned: async (summoned: boolean): Promise<{ ok: boolean; message?: string; state: PageWindowState }> => {
+      state = { ...state, summoned }
+      if (summoned) demo.pause('pageSummoned', now())
+      return { ok: true, state }
+    },
+    /** 演示“运营直接点关闭页面窗口”：变回在后台 */
+    closeByUser(): void {
+      state = { ...state, summoned: false }
+    }
+  }
 }
