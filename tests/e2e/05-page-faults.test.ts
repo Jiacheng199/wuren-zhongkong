@@ -11,7 +11,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { launchApp, until, type App } from './app'
 import { enabled, kit, mockConfig, requireBuild } from './kit'
 
-describe.skipIf(!enabled)('联调：页面改版、点击没反应、登录失效', () => {
+// 口令轮着说，同一个号 12 秒一轮：慢的时候错过一两轮是正常的（每一步最多等 6 轮），一条用例给到 150 秒
+describe.skipIf(!enabled)('联调：页面改版、点击没反应、登录失效', { timeout: 150_000 }, () => {
   let app: App
   let k: ReturnType<typeof kit>
 
@@ -35,45 +36,7 @@ describe.skipIf(!enabled)('联调：页面改版、点击没反应、登录失�
     await app?.close()
   })
 
-  /**
-   * 等“这一刻之后”说出来的某个号码的口令，返回它的最终记录；进了待确认就点确认。
-   * 被挡掉的（上一句同号码的还没作废）和没来得及确认就作废的不算，接着等下一轮。
-   */
-  async function sayAndConfirm(cartIndex: number, after: number) {
-    for (let round = 0; round < 6; round++) {
-      const first = await until(
-        `听到“讲解 ${cartIndex} 号”`,
-        async () => {
-          const s = await k.state()
-          return [...s.pending, ...s.recent].find((r) => r.kind === 'explain' && r.cartIndex === cartIndex && r.createdAt > after && r.status !== 'blocked' && r.status !== 'expired')
-        },
-        40_000
-      )
-      if (first.status !== 'pendingConfirm') {
-        if (first.status === 'executing') return k.waitRecent(`讲解 ${cartIndex} 号的结果`, (r) => r.id === first.id && r.status !== 'executing', 30_000)
-        return first
-      }
-      // 点确认；点到之前它要是作废了，就不再点，等下一轮
-      const done = await until(
-        `讲解 ${cartIndex} 号确认后的结果`,
-        async () => {
-          const s = await k.state()
-          if (s.pending.some((r) => r.id === first.id && r.status === 'pendingConfirm')) {
-            await app.js(
-              'console',
-              `(() => { const card = [...document.querySelectorAll('.pcard')].find((c) => c.innerText.includes(${JSON.stringify(first.summary)})); const btn = card && card.querySelector('.btn-confirm'); if (btn) btn.click() })()`
-            )
-            return undefined
-          }
-          return s.recent.find((r) => r.id === first.id && r.status !== 'executing' && r.status !== 'pendingConfirm')
-        },
-        30_000
-      )
-      if (done.status !== 'expired') return done
-      after = done.createdAt
-    }
-    throw new Error(`“讲解 ${cartIndex} 号”连着 6 轮都没来得及确认`)
-  }
+  const sayAndConfirm = (cartIndex: number, after: number) => k.sayAndConfirm(cartIndex, after)
   const softwareClicks = async (): Promise<number> => (await k.inputs()).filter((e) => e.type === 'mousedown').length
 
   it('改版（样式名和层级全换，按钮文字不变）：照常认得出来，讲解 2 号成功', async () => {

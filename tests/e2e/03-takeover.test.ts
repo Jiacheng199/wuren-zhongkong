@@ -2,10 +2,13 @@
  * 链路 3：一键接管。
  * 有一个动作正在执行（改价改到一半）、还有一个在等确认时点“一键接管”：
  * 1 秒内不再有任何点击；之后口令和脚本都不执行；只有运营点两下“恢复”才恢复。
+ *
+ * 不对“启动后第几秒”：口令“讲解 9 号链接”每 4 秒说一遍，一直说到测试结束（9 号的卡片 30 秒才作废，
+ * 中间再说只会被“相同的动作正在处理中”挡掉，不会多出卡片）；第 13 分钟的脚本由测试自己把假页面的开播时长拨到。
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { launchApp, sleep, until, type App } from './app'
-import { enabled, kit, mockConfig, requireBuild } from './kit'
+import { cycleScript, enabled, kit, mockConfig, requireBuild } from './kit'
 
 describe.skipIf(!enabled)('联调：一键接管', () => {
   let app: App
@@ -20,12 +23,13 @@ describe.skipIf(!enabled)('联调：一键接管', () => {
       config: mockConfig({
         levels: { F1: 'confirm', F2: 'confirm', F3: 'confirm' },
         limits: { ...mockConfig().limits, confirmExpireSec: 30 },
-        // 假页面一打开就是“已开播 12 分 34 秒”，所以第 13 分钟 ≈ 启动后 26 秒
         timeline: [{ id: 'flash-3', name: '3 号秒杀', enabled: true, trigger: { type: 'atMinute', minute: 13 }, action: { kind: 'flashStart', productId: '10003', toPrice: 99, toStock: 20, durationMinutes: 5 } }]
       }),
-      replay: ['00:20 讲解9号链接', '00:50 讲解 10 号链接'].join('\n')
+      replay: cycleScript(['讲解9号链接'], 4)
     })
     k = kit(app)
+    // 先拨到“已开播 9 分钟”：准备好之前不会到第 13 分钟
+    await k.setLiveElapsed(9 * 60)
     await k.resume()
   })
   afterAll(async () => {
@@ -35,6 +39,8 @@ describe.skipIf(!enabled)('联调：一键接管', () => {
   it('准备：讲解 9 号在等确认，3 号改价确认后正在页面上一步步操作', async () => {
     await k.recordInput()
     const explain = await k.waitPending('讲解 9 号', (r) => r.kind === 'explain' && r.cartIndex === 9, 30_000)
+    // 有了 9 号的卡片再到第 13 分钟
+    await k.setLiveElapsed(12 * 60 + 55)
     const flash = await k.waitPending('3 号改价', (r) => r.kind === 'flashStart', 40_000)
     expect(flash.summary).toContain('129 → 99')
     await k.confirm(flash)
@@ -42,7 +48,9 @@ describe.skipIf(!enabled)('联调：一键接管', () => {
     await until('改价窗口里价格已经填好', () => app.js<boolean>('page', `(() => { const i = document.querySelector('.mask_E1 input'); return !!i && Number(i.value) === 99 })()`), 15_000)
     const s = await k.state()
     expect(s.recent.find((r) => r.id === flash.id)?.status).toBe('executing')
-    expect(s.pending.map((r) => r.id)).toEqual([explain.id])
+    // 9 号的卡片 30 秒作废；机器慢时可能已经换成下一张，只要求“正好一张 9 号的”
+    expect(s.pending.map((r) => [r.kind, r.cartIndex])).toEqual([['explain', 9]])
+    void explain
     expect((await k.page()).editing).toBe(3)
   })
 
@@ -77,8 +85,8 @@ describe.skipIf(!enabled)('联调：一键接管', () => {
     inputCount = inputs.length
   })
 
-  it('暂停期间再说口令：只记一条“已暂停，未执行”，不会自己恢复', async () => {
-    const blocked = await k.waitRecent('10 号被拦下', (r) => r.kind === 'explain' && r.cartIndex === 10, 30_000)
+  it('暂停期间再说口令：记“已暂停，未执行”，不会自己恢复', async () => {
+    const blocked = await k.waitRecent('暂停后又听到 9 号', (r) => r.kind === 'explain' && r.cartIndex === 9 && r.createdAt > pausedAt, 30_000)
     expect(blocked.status).toBe('blocked')
     expect(blocked.detail).toBe('已暂停，未执行')
     expect((await k.state()).mode).toBe('paused')

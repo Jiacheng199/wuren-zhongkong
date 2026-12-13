@@ -30,7 +30,13 @@ describe.skipIf(!enabled)('联调：回复评论自动发送', { timeout: 120_00
         return [...s.pending, ...s.recent].find((r) => r.kind === 'replyComment' && r.replyText === text)
       },
       timeoutMs
-    )
+    ).catch(async (error: unknown) => {
+      // 偶发失败时带上现场：引擎状态、回复请求、评论助手读到了几条
+      const s = await k.state().catch(() => undefined)
+      const c = await app.js<{ recentCount: number }>('console', 'window.wzk.getComments()').catch(() => undefined)
+      const replies = s ? [...s.pending, ...s.recent].filter((r) => r.kind === 'replyComment').map((r) => ({ 状态: r.status, 说明: r.detail, 内容: r.replyText })) : []
+      throw new Error(`${error instanceof Error ? error.message : String(error)}\n引擎：${s ? `${s.mode}，开播时间${s.liveStartedAt ? '有' : '没有'}` : '?'}；评论助手内存里 ${c?.recentCount ?? '?'} 条\n回复请求：${JSON.stringify(replies)}`)
+    })
   const finished = (id: string): Promise<ActionRecord> => k.waitRecent('这条回复的结果', (r) => r.id === id && r.status !== 'executing' && r.status !== 'countdown', 40_000)
 
   beforeAll(async () => {

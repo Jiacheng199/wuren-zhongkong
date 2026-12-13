@@ -94,14 +94,18 @@ describe.skipIf(!enabled)('联调：听到口令直接讲解', { timeout: 120_00
 
   it('运营刚手动点过讲解：10 秒内听到表里有的号，出确认卡片，不直接点', async () => {
     let card: ActionRecord | undefined
+    const manualAts = (): number[] => app.logs().filter((l) => l['kind'] === 'explain' && (l['reason'] as { type?: string } | undefined)?.type === 'manual').map((l) => l['at'] as number)
     for (let round = 0; round < 4 && !card; round++) {
-      // 点一个现在没在讲解的商品，免得把正在讲解的取消掉
+      // 等手上没有正在执行的直接讲解，再点一个现在没在讲解的商品（免得把正在讲解的取消掉）
+      await until('没有正在执行的动作', async () => ![...(await k.state()).recent].some((r) => r.status === 'executing'))
       const explaining = (await k.page()).explaining
-      const clickAt = Date.now()
+      const known = manualAts().length
       await k.operatorClicksExplain(explaining === 11 ? 12 : 11)
-      const said = await nextSaid(clickAt + 1000, true)
-      // 这一句离手动点击已经超过 10 秒（机器太慢），不算，再来一轮
-      if (said.createdAt - clickAt < 9000) card = said
+      // 10 秒从软件记下“运营手动操作”的那一刻算（页面上点了以后，软件要读到页面变化才知道，忙的时候会晚一两秒）
+      const manualAt = await until('日志里记下运营手动点了讲解', async () => manualAts()[known], 20_000)
+      const said = await nextSaid(manualAt, true)
+      // 这一句离手动操作已经超过 10 秒（机器太慢），不算，再来一轮
+      if (said.createdAt - manualAt < 9000) card = said
     }
     if (!card) throw new Error('连着 4 轮，手动点击后 10 秒内都没等到口令')
     expect(card.status).toBe('pendingConfirm')
