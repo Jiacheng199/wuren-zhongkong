@@ -5,7 +5,7 @@
  * - 提词屏、配置页：各自一个独立窗口
  */
 import { join } from 'node:path'
-import { app, BaseWindow, BrowserWindow, WebContentsView, shell } from 'electron'
+import { app, BaseWindow, BrowserWindow, WebContentsView, screen, shell } from 'electron'
 import type { WindowName } from '@shared/ipc'
 
 const CONSOLE_WIDTH = 420
@@ -67,6 +67,8 @@ export interface PageWindowControl {
   /** 收到后台 */
   dismiss(): void
   onChange(listener: (summoned: boolean) => void): void
+  /** 把两个窗口摆回屏幕里（缩放比例大、屏幕小的时候可能有一部分在屏幕外） */
+  ensureOnScreen(): void
 }
 
 export interface MainWindow {
@@ -85,6 +87,32 @@ export interface MainWindowOptions {
 }
 
 const PAGE_WINDOW_SIZE = { width: 1500, height: 900 }
+
+export interface Rect {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+/**
+ * 把百应页面窗口和控制台窗口摆进屏幕的可用区域：能并排就并排居中；
+ * 放不下时两个窗口各自缩到不超过屏幕，百应页面靠左、控制台贴右边（会盖住百应页面的右侧一部分）。
+ * 任何情况下两个窗口都整个在屏幕里。
+ */
+export function placeSideBySide(area: Rect, page: Rect, consoleWin: Rect): { page: Rect; console: Rect } {
+  const cw = Math.min(consoleWin.width, area.width)
+  const ch = Math.min(consoleWin.height, area.height)
+  const pw = Math.min(page.width, area.width)
+  const ph = Math.min(page.height, area.height)
+  const total = pw + cw
+  const left = total <= area.width ? area.x + Math.floor((area.width - total) / 2) : area.x
+  const top = (h: number): number => area.y + Math.floor((area.height - h) / 2)
+  return {
+    page: { x: left, y: top(ph), width: pw, height: ph },
+    console: { x: total <= area.width ? left + pw : area.x + area.width - cw, y: top(ch), width: cw, height: ch }
+  }
+}
 const CONSOLE_ONLY_SIZE = { width: 460, height: 940 }
 
 export function createMainWindow(shopId = 'default', options: MainWindowOptions = {}): MainWindow {
@@ -136,13 +164,20 @@ export function createMainWindow(shopId = 'default', options: MainWindowOptions 
     const pageWin = new BrowserWindow({ ...PAGE_WINDOW_SIZE, title: '百应中控台', show: windowMode === 'normal', webPreferences: pagePrefs })
     quietShow(pageWin)
     wc = pageWin.webContents
-    // 两个窗口并排：百应页面在左，控制台在右（放不下就由系统自己摆）
-    try {
-      const b = pageWin.getBounds()
-      window.setPosition(b.x + b.width, b.y)
-    } catch {
-      // 摆不了就算了
+    // 两个窗口并排：百应页面在左，控制台在右；都必须整个在屏幕里
+    // （显示缩放 125% / 150% 时屏幕放不下 1500 + 460，就让控制台贴着屏幕右边、盖在百应页面上面一点）
+    const arrange = (): void => {
+      try {
+        if (pageWin.isDestroyed() || window.isDestroyed()) return
+        const area = screen.getPrimaryDisplay().workArea
+        const placed = placeSideBySide(area, pageWin.getBounds(), window.getBounds())
+        pageWin.setBounds(placed.page)
+        window.setBounds(placed.console)
+      } catch {
+        // 摆不了就算了，用系统给的位置
+      }
     }
+    arrange()
     let summoned = true
     let quitting = false
     const listeners = new Set<(summoned: boolean) => void>()
@@ -193,7 +228,11 @@ export function createMainWindow(shopId = 'default', options: MainWindowOptions 
       isSummoned: () => summoned,
       summon: () => apply(true),
       dismiss: () => apply(false),
-      onChange: (l) => void listeners.add(l)
+      onChange: (l) => void listeners.add(l),
+      ensureOnScreen: () => {
+        arrange()
+        if (summoned && windowMode === 'normal' && !pageWin.isDestroyed()) pageWin.show()
+      }
     }
   }
 

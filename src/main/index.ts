@@ -4,7 +4,7 @@
  */
 import { join } from 'node:path'
 import { mkdirSync } from 'node:fs'
-import { app, globalShortcut, ipcMain, safeStorage, shell } from 'electron'
+import { app, BaseWindow, BrowserWindow, globalShortcut, ipcMain, safeStorage, shell } from 'electron'
 import { IPC, type WindowName } from '@shared/ipc'
 import type { EngineState, PageWindowState, SessionConfig, UpdateInfo } from '@shared/types'
 import { createCommentAssistant, createCommentRecorder, createReplyProposer, testReplyModel, wireCommentIpc, type CommentAssistant, type CommentRecorder } from './comments'
@@ -191,8 +191,22 @@ function start(): void {
       const st = engine.getState()
       if (st.pending.some((a) => a.status === 'executing' || a.status === 'pendingConfirm' || a.status === 'countdown')) return { ok: false, message: '还有卡片在等确认或正在执行，处理完再重开' }
       if (!app.isPackaged) return { ok: false, message: '开发版不会自己重开，请手动关掉再启动' }
+      stability.markCleanExit()
       app.relaunch()
-      app.quit()
+      // 先回复界面，再退出。窗口直接销毁：不让“有没保存的改动”之类的拦截把退出卡在半路
+      // （卡在半路时软件没有窗口、又占着“只能开一个”的位置，表现就是重开后一直不出来）
+      setTimeout(() => {
+        for (const w of [...BrowserWindow.getAllWindows(), ...BaseWindow.getAllWindows()]) {
+          try {
+            if (!w.isDestroyed()) w.destroy()
+          } catch {
+            // 已经在关了
+          }
+        }
+        app.quit()
+      }, 150)
+      // 兜底：收尾超过 4 秒还没退掉，直接退出（重开已经安排好了，退出后会自己启动）
+      setTimeout(() => app.exit(0), 4000).unref()
       return { ok: true }
     })
     // 版本号和在线升级：升级模块（M 路）启动后把句柄放进 updater；没有句柄就是“不能在线升级”
@@ -358,7 +372,12 @@ function start(): void {
 
   // 退出前把还没落盘的评论写完（只拦一次）
   let recorderFlushed = false
+  let quitWatchdog: NodeJS.Timeout | undefined
   app.on('will-quit', (event) => {
+    // 走到这里窗口已经全关了。收尾（写评论、话术记录）最多等 5 秒，超过就直接退出：
+    // 否则软件会变成“没有窗口、但还占着位置”，再打开也出不来，只能去任务管理器结束
+    if (!quitWatchdog) quitWatchdog = setTimeout(() => app.exit(0), 5000)
+    quitWatchdog.unref()
     if (recorder && !recorderFlushed) {
       recorderFlushed = true
       event.preventDefault()
@@ -372,4 +391,17 @@ function start(): void {
     globalShortcut.unregisterAll()
   })
   app.on('window-all-closed', () => app.quit())
+  // 运营又点了一次图标：如果这一份正卡在退出收尾里（没有窗口了），马上让位，下一次打开就能起来；
+  // 否则把百应页面的窗口也带回屏幕上（主窗口由 stability 那边带到前面）
+  app.on('second-instance', () => {
+    if (quitWatchdog) {
+      app.exit(0)
+      return
+    }
+    try {
+      main?.pageWindow?.ensureOnScreen()
+    } catch {
+      // 窗口正在关
+    }
+  })
 }
