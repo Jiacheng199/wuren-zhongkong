@@ -108,3 +108,4 @@ button.link { background: transparent; border: none; color: #8fb8f6; padding: 0 
 .pc-body { padding: 6px 0 4px; }
 .pc-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-top: 8px; }
 .pc-indent { padding-left: 24px; }
+.pc-version { margin-top: 10px; padding-top: 8px; border-top: 1px dashed #3a3524; }

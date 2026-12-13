@@ -3,8 +3,9 @@
  * 自己保存（改了就存），和顶上的“保存开播配置”分开；两项都是重开软件后生效。
  * 密钥只写不读：界面上只知道“填没填”。
  */
-import { useEffect, useState } from 'react'
-import type { AppSettingsStatus } from '@shared/types'
+import { useEffect, useRef, useState } from 'react'
+import type { AppSettingsStatus, UpdateInfo } from '@shared/types'
+import { BLOCKED_BY_LIVE_TEXT, INSTALL_CONFIRM_TEXT, createUpdatePoller, runInstall, updateButtons, updateStatusText, versionSummary } from './update'
 import {
   ALLOW_PAGE_ACTIONS_CONFIRM,
   appSettingsNeedAttention,
@@ -27,6 +28,34 @@ export function AppSettingsPanel() {
   const [keyMode, setKeyMode] = useState<KeyMode>('keep')
   const [keyText, setKeyText] = useState('')
   const [note, setNote] = useState<Note | null>(null)
+  // 软件版本和在线升级
+  const updateAvailable = available && typeof (window.wzk as { getUpdateInfo?: unknown }).getUpdateInfo === 'function'
+  const [update, setUpdate] = useState<UpdateInfo | null>(null)
+  const [updateNote, setUpdateNote] = useState<Note | null>(null)
+  const [updateBusy, setUpdateBusy] = useState(false)
+  const [installAsk, setInstallAsk] = useState(false)
+  const installAnswer = useRef<((yes: boolean) => void) | null>(null)
+  const [, setTick] = useState(0)
+
+  // 摘要里的版本号：打开配置窗口时读一次
+  useEffect(() => {
+    if (!updateAvailable) return
+    void window.wzk.getUpdateInfo().then(setUpdate, () => undefined)
+  }, [updateAvailable])
+
+  // 面板打开时每 2 秒读一次，关掉或卸载就停
+  useEffect(() => {
+    if (!updateAvailable || !open) return
+    const poller = createUpdatePoller({
+      read: () => window.wzk.getUpdateInfo(),
+      onInfo: (i) => {
+        setUpdate(i)
+        setTick((t) => t + 1) // 让“N 分钟前”跟着走
+      }
+    })
+    poller.start()
+    return () => poller.stop()
+  }, [updateAvailable, open])
 
   useEffect(() => {
     if (!available) return
@@ -76,6 +105,7 @@ export function AppSettingsPanel() {
       <div className="pc-summary">
         <b>这台电脑的设置</b>
         <span className={status.pageActionsActive ? 'muted' : 'warn'}>{appSettingsSummary(status)}</span>
+        {update && <span className="muted">· {versionSummary(update)}</span>}
         <button className="link" onClick={() => setOpen(!open)}>
           {open ? '收起' : '展开设置'}
         </button>
@@ -153,6 +183,63 @@ export function AppSettingsPanel() {
           </div>
           <p className="hint pc-indent">语音识别和文字合成共用；加密保存在这台电脑上；重开软件后生效。</p>
 
+          {updateAvailable && update && (
+            <div className="pc-version">
+              <div className="pc-row">
+                <b className="nowrap">软件版本</b>
+                <span>{update.currentVersion}</span>
+                <span className={update.phase === 'ready' || update.phase === 'postponed' || update.phase === 'prompting' ? 'ok' : 'muted'}>{updateStatusText(update, Date.now())}</span>
+                <button
+                  disabled={updateBusy || !updateButtons(update).canCheck}
+                  onClick={() => {
+                    setUpdateBusy(true)
+                    setUpdateNote(null)
+                    window.wzk
+                      .checkForUpdate()
+                      .then(
+                        (r) => r.message && setUpdateNote({ kind: r.ok ? 'ok' : 'warn', text: r.message }),
+                        (e) => setUpdateNote({ kind: 'error', text: ipcErrorText(e) })
+                      )
+                      .finally(() => {
+                        setUpdateBusy(false)
+                        void window.wzk.getUpdateInfo().then(setUpdate, () => undefined)
+                      })
+                  }}
+                >
+                  检查更新
+                </button>
+                {updateButtons(update).showInstall && (
+                  <button
+                    className="primary"
+                    disabled={updateBusy || !updateButtons(update).canInstall}
+                    onClick={() => {
+                      setUpdateBusy(true)
+                      setUpdateNote(null)
+                      void runInstall(
+                        () =>
+                          new Promise<boolean>((resolve) => {
+                            installAnswer.current = resolve
+                            setInstallAsk(true)
+                          }),
+                        () => window.wzk.installUpdate()
+                      )
+                        .then(
+                          (r) => r && !r.ok && setUpdateNote({ kind: 'error', text: r.message ?? '没能安装' }),
+                          (e) => setUpdateNote({ kind: 'error', text: ipcErrorText(e) })
+                        )
+                        .finally(() => setUpdateBusy(false))
+                    }}
+                  >
+                    现在安装
+                  </button>
+                )}
+              </div>
+              {update.blockedByLive && <p className="warn pc-indent">{BLOCKED_BY_LIVE_TEXT}</p>}
+              {update.lastError && <p className="error pc-indent">⚠ {update.lastError}</p>}
+              {updateNote && <p className={`${updateNote.kind} pc-indent`}>{updateNote.text}</p>}
+            </div>
+          )}
+
           {status.needsRestart && (
             <p className="warn">
               改过的设置重开软件后生效。{' '}
@@ -162,6 +249,36 @@ export function AppSettingsPanel() {
             </p>
           )}
           {note && <p className={note.kind}>{note.text}</p>}
+        </div>
+      )}
+
+      {installAsk && (
+        <div className="modal-mask">
+          <div className="modal" role="alertdialog" aria-label="现在安装新版">
+            <h2>现在安装新版{update?.newVersion ? ` ${update.newVersion}` : ''}？</h2>
+            <p>{INSTALL_CONFIRM_TEXT}</p>
+            <div className="row-actions">
+              <button
+                className="primary"
+                onClick={() => {
+                  setInstallAsk(false)
+                  installAnswer.current?.(true)
+                  installAnswer.current = null
+                }}
+              >
+                现在安装
+              </button>
+              <button
+                onClick={() => {
+                  setInstallAsk(false)
+                  installAnswer.current?.(false)
+                  installAnswer.current = null
+                }}
+              >
+                取消
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
