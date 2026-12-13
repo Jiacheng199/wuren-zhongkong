@@ -44,8 +44,54 @@ export type VoiceEvent =
   | { type: 'ignored'; sentenceId: string; text: string; final: boolean; reason: 'mediaPlaying' }
   /** 回调里抛出的错误：已经接住，不会变成没人接的异常 */
   | { type: 'internalError'; where: string; message: string }
-  /** 空闲断开 / 重新连上识别。reason：paused 暂停太久，silent 太久没声音，fatal 欠费或密钥无效 */
-  | { type: 'idle'; idle: boolean; reason: 'paused' | 'silent' | 'fatal' | 'resume' | 'sound' }
+  /**
+   * 断开 / 重新连上识别。断开的原因：notLive 没开播（或下播了），paused 暂停太久，silent 太久没声音，fatal 欠费或密钥无效；
+   * 连上的原因：live 开播了，resume 运营点了恢复（或条件解除），sound 有人说话
+   */
+  | { type: 'idle'; idle: boolean; reason: 'notLive' | 'paused' | 'silent' | 'fatal' | 'live' | 'resume' | 'sound' }
+  /** 语音状态变了（给控制台显示），见 VoiceStatus */
+  | { type: 'status'; status: VoiceStatus }
+
+/**
+ * 语音识别现在的状态，给控制台显示（本地类型；想放进 shared 的 EngineState 由集成会话定）。
+ * 没开播、暂停、没声音时断开是正常省钱，不是出错，控制台不要显示成红色。
+ */
+export type VoiceStatusCode =
+  /** 没开播（或已下播）：不连识别、不计费；麦克风电平照常 */
+  | 'notLive'
+  /** 已暂停超过 3 分钟：断开，点恢复后连上 */
+  | 'paused'
+  /** 5 分钟没声音：断开，有人说话马上连上 */
+  | 'silent'
+  | 'connecting'
+  | 'listening'
+  | 'reconnecting'
+  /** 欠费 / 密钥无效：停了，充值或换密钥后点恢复或重开软件 */
+  | 'fatal'
+  /** 回放识别（联调用），不连服务 */
+  | 'replay'
+  /** 没在运行 */
+  | 'stopped'
+
+export interface VoiceStatus {
+  code: VoiceStatusCode
+  /** 给运营看的一句话 */
+  text: string
+  /** 是不是出错（只有 fatal 和长时间重连算） */
+  error: boolean
+}
+
+export const VOICE_STATUS_TEXT: Record<VoiceStatusCode, string> = {
+  notLive: '没开播，语音识别没连接（开播后自动连上，不计费）',
+  paused: '已暂停超过 3 分钟，语音识别已断开（点恢复后连上）',
+  silent: '5 分钟没听到声音，语音识别已断开（有人说话马上连上）',
+  connecting: '正在连接语音识别',
+  listening: '语音识别已连接，正在听',
+  reconnecting: '语音识别断线，正在重连',
+  fatal: '语音识别停了：账户欠费 / 密钥无效，充值或换密钥后点恢复或重开软件',
+  replay: '回放识别（联调用），不连语音服务',
+  stopped: '语音没在运行'
+}
 
 export interface FinalSentence {
   at: number
@@ -84,6 +130,11 @@ export interface VoiceOptions {
    * 回调抛错只记 internalError，不影响口令。
    */
   onFinalSentence?: (sentence: FinalSentence) => void
+  /**
+   * 在不在直播（engine.getState().liveStartedAt !== undefined）。没开播时不连识别、不上传音频，开播马上连，下播断开。
+   * 不传按一直在直播（和原来一样）。只对要麦克风的识别（真实识别）生效，回放识别不管。
+   */
+  isLive?: () => boolean
   /** 空闲断开的阈值，见 idle.ts；只对要麦克风的识别（真实识别）生效 */
   idle?: Partial<IdleOptions>
 }
@@ -95,6 +146,8 @@ export interface Voice {
   setDevice(device: MicChoice | undefined): Promise<void>
   listDevices(): Promise<MicDevice[]>
   isRunning(): boolean
+  /** 现在的语音状态（给控制台显示） */
+  getStatus(): VoiceStatus
 }
 
 export function createVoice(options: VoiceOptions): Voice {
@@ -232,7 +285,11 @@ export function createVoice(options: VoiceOptions): Voice {
 
   const onAsrState = (state: AsrState): void => {
     emit({ type: 'asrState', state })
-    if (!running || !asrActive) return
+    lastAsrState = state
+    if (!running || !asrActive) {
+      updateStatus()
+      return
+    }
     asrOpen = state === 'open'
     if (state === 'open') {
       // 连上了：把连接期间攒下的音频补发
@@ -263,6 +320,27 @@ export function createVoice(options: VoiceOptions): Voice {
     clearOfflineTimer()
     emit({ type: 'idle', idle: true, reason: 'fatal' })
     raiseAsrAlert(`语音识别停了：账户欠费 / 密钥无效（${error.code}），充值或换密钥后重开软件（或点恢复）`)
+    updateStatus()
+  }
+
+  /** 断开的原因（asrActive 为 false 时有意义） */
+  let idleReason: 'notLive' | 'paused' | 'silent' | null = null
+  let lastAsrState: AsrState = 'idle'
+  let lastStatusCode: VoiceStatusCode | null = null
+  const computeStatus = (): VoiceStatusCode => {
+    if (!running) return 'stopped'
+    if (!useIdle) return provider.needsAudio ? (lastAsrState === 'open' ? 'listening' : lastAsrState === 'reconnecting' ? 'reconnecting' : 'connecting') : 'replay'
+    if (fatalStopped) return 'fatal'
+    if (!asrActive) return idleReason ?? 'connecting'
+    if (asrOpen) return 'listening'
+    return lastAsrState === 'reconnecting' ? 'reconnecting' : 'connecting'
+  }
+  const statusOf = (code: VoiceStatusCode): VoiceStatus => ({ code, text: VOICE_STATUS_TEXT[code], error: code === 'fatal' || (code === 'reconnecting' && offlineAlerted) })
+  const updateStatus = (): void => {
+    const code = computeStatus()
+    if (code === lastStatusCode) return
+    lastStatusCode = code
+    emit({ type: 'status', status: statusOf(code) })
   }
 
   /** 已经报过最终结果的句子（识别偶尔会对同一句重复给最终结果） */
@@ -288,7 +366,10 @@ export function createVoice(options: VoiceOptions): Voice {
       if (result.isFinal && options.onFinalSentence) reportFinal(result, ignored)
     }),
     onError: guard('onError', (e: AsrError) => onAsrError(e)),
-    onState: guard('onState', (st: AsrState) => onAsrState(st))
+    onState: guard('onState', (st: AsrState) => {
+      onAsrState(st)
+      updateStatus()
+    })
   }
 
   /** 引擎暂停了多久（没暂停是 0） */
@@ -315,24 +396,47 @@ export function createVoice(options: VoiceOptions): Voice {
 
   /** 运营点了“恢复”：欠费 / 密钥无效之后也重试一次 */
   const onResume = (): void => {
+    // 点了恢复就当作“刚有声音”：马上连上，之后照常按 5 分钟没声音断开
+    lastLoudAt = timers.now()
     if (!fatalStopped) return
     fatalStopped = false
     clearAsrAlert()
   }
 
-  const wantIdle = (now: number): 'paused' | 'silent' | null => {
+  let wasLive: boolean | null = null
+  /** 在不在直播；开播那一刻当作“刚有声音”，马上连上 */
+  const liveNow = (now: number): boolean => {
+    let live = true
+    if (options.isLive) {
+      try {
+        live = options.isLive() === true
+      } catch (err) {
+        // 拿不准就当没开播：宁可漏听，不白花钱
+        emit({ type: 'internalError', where: 'isLive', message: errText(err) })
+        live = false
+      }
+    }
+    if (live && wasLive === false) lastLoudAt = now
+    wasLive = live
+    return live
+  }
+
+  const wantIdle = (now: number): 'notLive' | 'paused' | 'silent' | null => {
+    if (!liveNow(now)) return 'notLive'
     if (pausedFor(now) >= idleCfg.pausedMs) return 'paused'
     if (now - lastLoudAt >= idleCfg.silentMs) return 'silent'
     return null
   }
 
-  const goIdle = (reason: 'paused' | 'silent'): void => {
+  const goIdle = (reason: 'notLive' | 'paused' | 'silent'): void => {
     if (switching || !asrActive) return
+    idleReason = reason
     asrActive = false
     asrOpen = false
     clearOfflineTimer()
     offlineAlerted = false
     emit({ type: 'idle', idle: true, reason })
+    updateStatus()
     switching = (async () => {
       try {
         await provider.stop()
@@ -347,17 +451,20 @@ export function createVoice(options: VoiceOptions): Voice {
     })
   }
 
-  const wake = (reason: 'resume' | 'sound'): void => {
+  const wake = (reason: 'live' | 'resume' | 'sound'): void => {
     if (switching || asrActive || fatalStopped || !running) return
     asrActive = true
     asrOpen = false
     emit({ type: 'idle', idle: false, reason })
+    updateStatus()
     switching = (async () => {
       try {
         await provider.start(asrListeners)
       } catch (err) {
         asrActive = false
+        idleReason = null
         raiseAsrAlert(`语音识别重新连接失败：${errText(err)}`)
+        updateStatus()
         // 失败后至少等一个检查周期再试，免得每帧都连
         lastLoudAt = timers.now() - idleCfg.silentMs
       }
@@ -371,9 +478,14 @@ export function createVoice(options: VoiceOptions): Voice {
   const evaluate = (trigger: 'sound' | 'check' = 'check'): void => {
     if (!running || !useIdle) return
     const now = timers.now()
+    const before = idleReason
     const idle = wantIdle(now)
     if (idle && asrActive) goIdle(idle)
-    else if (!idle && !asrActive) wake(trigger === 'sound' ? 'sound' : 'resume')
+    else if (idle && !asrActive && !switching && idle !== idleReason) {
+      // 已经断开，只是原因变了（比如下播后又暂停）：更新显示
+      idleReason = idle
+      updateStatus()
+    } else if (!idle && !asrActive) wake(trigger === 'sound' ? 'sound' : before === 'notLive' ? 'live' : 'resume')
   }
 
   const scheduleIdleCheck = (): void => {
@@ -471,8 +583,14 @@ export function createVoice(options: VoiceOptions): Voice {
       loudRunStart = null
       pausedSince = null
       lastMode = undefined
-      asrActive = true
+      wasLive = null
+      lastAsrState = 'idle'
+      lastStatusCode = null
       asrOpen = false
+      // 一开始就该断开（没开播、暂停太久）：不连识别，只开麦克风看电平
+      const initialIdle = useIdle ? wantIdle(timers.now()) : null
+      asrActive = initialIdle === null
+      idleReason = initialIdle
       if (useIdle && typeof engine.subscribe === 'function') {
         try {
           unsubs.push(engine.subscribe(guard('engineState', () => evaluate())))
@@ -480,13 +598,18 @@ export function createVoice(options: VoiceOptions): Voice {
           emit({ type: 'internalError', where: 'subscribe', message: errText(err) })
         }
       }
-      try {
-        await provider.start(asrListeners)
-      } catch (err) {
-        running = false
-        await cleanup()
-        throw err
+      if (asrActive) {
+        try {
+          await provider.start(asrListeners)
+        } catch (err) {
+          running = false
+          await cleanup()
+          throw err
+        }
+      } else {
+        emit({ type: 'idle', idle: true, reason: initialIdle ?? 'notLive' })
       }
+      updateStatus()
       await startMic()
       if (useIdle) {
         evaluate()
@@ -497,6 +620,7 @@ export function createVoice(options: VoiceOptions): Voice {
       if (!running) return
       running = false
       await cleanup()
+      updateStatus()
     },
     async setDevice(next) {
       device = next
@@ -518,6 +642,7 @@ export function createVoice(options: VoiceOptions): Voice {
         return []
       }
     },
-    isRunning: () => running
+    isRunning: () => running,
+    getStatus: () => statusOf(computeStatus())
   }
 }

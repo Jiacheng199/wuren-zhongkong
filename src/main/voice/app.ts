@@ -30,6 +30,11 @@ export interface AppVoiceOptions {
   isPackaged?: boolean
   /** 返回 true 时不提交讲解口令（素材播放和回声保护期），见 VoiceOptions.shouldIgnoreCommands */
   shouldIgnoreCommands?: () => boolean
+  /**
+   * 在不在直播：engine.getState().liveStartedAt !== undefined。没开播不连百炼语音识别、不上传音频，开播后马上连，下播断开。
+   * 回放识别（WZK_VOICE_REPLAY）不管这个。不传按一直在直播
+   */
+  isLive?: () => boolean
   /** 每句话的最终结果（话术记录用），见 VoiceOptions.onFinalSentence */
   onFinalSentence?: (sentence: FinalSentence) => void
 }
