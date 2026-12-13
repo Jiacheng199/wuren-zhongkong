@@ -269,7 +269,7 @@ export function appSettingsNeedAttention(s: AppSettingsStatus): boolean {
 export function appSettingsSummary(s: AppSettingsStatus): string {
   const page = s.pageActionsActive ? '会在页面上操作' : '只读（点确认不会有动作）'
   const key = s.asrKeySource === 'saved' ? '已填写' : s.asrKeySource === 'env' ? '用的环境变量（开发用）' : '没填'
-  return `页面操作：${page} · 语音服务密钥：${key}${s.needsRestart ? ' · 改过的设置重开软件后生效' : ''}`
+  return `页面操作：${page}${s.pageWindowActive ? ' · 独立窗口' : ''} · 语音服务密钥：${key}${s.needsRestart ? ' · 改过的设置重开软件后生效' : ''}`
 }
 
 /** 语音密钥表单 → 保存请求：keep 不传（不改），clear 空字符串（清除），set 新填的 */
@@ -293,4 +293,16 @@ export function hasTranscriptApi(w: unknown = globalThis): boolean {
 export function transcriptFolderError(r: { ok: boolean; message?: string } | undefined): string | null {
   if (r?.ok) return null
   return r?.message || '没能打开话术记录文件夹'
+}
+
+// ---------- 百应页面放进独立窗口（试验） ----------
+
+export const PAGE_WINDOW_NOTE =
+  '打开后，百应页面不再嵌在左边，而是单独一个窗口，可以收到后台：收到后台后软件照常读页面、照常点，你看到的是控制台。在控制台上点‘查看百应页面’可以随时调出来，调出时软件会自动暂停。重开软件后生效。'
+
+export const PAGE_WINDOW_CONFIRM = '这是试验功能。打开并重开后，软件会变成两个窗口。发现任何不对，回到这里关掉并重开，就恢复成原来的样子。'
+
+/** 这次启动百应页面在哪 */
+export function pageWindowText(s: AppSettingsStatus): string {
+  return s.pageWindowActive ? '现在：独立窗口' : '现在：嵌在左边'
 }

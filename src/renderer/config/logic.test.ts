@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Product, TimelineRule } from '@shared/types'
 import { defaultConfig } from '../../main/config/sanitize'
-import { TRANSCRIPT_NOTE, hasTranscriptApi, transcriptFolderError, ALLOW_PAGE_ACTIONS_CONFIRM, appSettingsNeedAttention, appSettingsSummary, buildAsrKeyInput, hasAppSettingsApi, pageActionsText, buildModelApiInput, hasModelApi, ipcErrorText, modelApiReady, KNOWLEDGE_PLACEHOLDER, unsavedOnClose, hasMediaApi, ANSWER_CATEGORIES, ANSWER_EXAMPLES, RULE_ACTIONS, applyTemplate, checkAnswer, newAnswer, AUTO_REPLY_CONFIRM, DIRECT_EXPLAIN_CONFIRM, directExplainHint, confirmToEnable, makeTemplate, moveProduct, nextCartIndex, parseOptionalNumber, parseTemplates, renumber, ruleProblem } from './logic'
+import { PAGE_WINDOW_CONFIRM, PAGE_WINDOW_NOTE, pageWindowText, TRANSCRIPT_NOTE, hasTranscriptApi, transcriptFolderError, ALLOW_PAGE_ACTIONS_CONFIRM, appSettingsNeedAttention, appSettingsSummary, buildAsrKeyInput, hasAppSettingsApi, pageActionsText, buildModelApiInput, hasModelApi, ipcErrorText, modelApiReady, KNOWLEDGE_PLACEHOLDER, unsavedOnClose, hasMediaApi, ANSWER_CATEGORIES, ANSWER_EXAMPLES, RULE_ACTIONS, applyTemplate, checkAnswer, newAnswer, AUTO_REPLY_CONFIRM, DIRECT_EXPLAIN_CONFIRM, directExplainHint, confirmToEnable, makeTemplate, moveProduct, nextCartIndex, parseOptionalNumber, parseTemplates, renumber, ruleProblem } from './logic'
 
 const p = (id: string, cartIndex: number): Product => ({ id, cartIndex, title: id, aliases: [] })
 
@@ -230,5 +230,26 @@ describe('话术记录', () => {
     expect(transcriptFolderError({ ok: false, message: '文件夹还没建好：还没有开过播' })).toBe('文件夹还没建好：还没有开过播')
     expect(transcriptFolderError({ ok: false })).toBe('没能打开话术记录文件夹')
     expect(transcriptFolderError(undefined)).toBe('没能打开话术记录文件夹')
+  })
+})
+
+describe('百应页面放进独立窗口（试验）', () => {
+  const st = (x: object = {}) => ({ allowPageActions: true, pageActionsActive: true, hasAsrKey: true, asrKeySource: 'saved' as const, canStoreKey: true, needsRestart: false, ...x })
+  it('摘要：这次启动是独立窗口才带上', () => {
+    expect(appSettingsSummary(st({ pageWindow: true, pageWindowActive: true }))).toBe('页面操作：会在页面上操作 · 独立窗口 · 语音服务密钥：已填写')
+    // 保存了但还没重开：不带“独立窗口”，提示重开后生效
+    expect(appSettingsSummary(st({ pageWindow: true, pageWindowActive: false, needsRestart: true }))).toBe('页面操作：会在页面上操作 · 语音服务密钥：已填写 · 改过的设置重开软件后生效')
+    expect(appSettingsSummary(st())).not.toContain('独立窗口')
+  })
+  it('这次启动页面在哪', () => {
+    expect(pageWindowText(st({ pageWindowActive: true }))).toBe('现在：独立窗口')
+    expect(pageWindowText(st({ pageWindow: true }))).toBe('现在：嵌在左边')
+  })
+  it('说明和二次确认', () => {
+    for (const w of ['收到后台', '照常读页面、照常点', '查看百应页面', '自动暂停', '重开软件后生效']) expect(PAGE_WINDOW_NOTE).toContain(w)
+    expect(PAGE_WINDOW_CONFIRM).toBe('这是试验功能。打开并重开后，软件会变成两个窗口。发现任何不对，回到这里关掉并重开，就恢复成原来的样子。')
+    // 打开要确认，关闭不用（沿用 confirmToEnable）
+    expect(confirmToEnable(true, () => false)).toBe(false)
+    expect(confirmToEnable(false, () => false)).toBe(true)
   })
 })
