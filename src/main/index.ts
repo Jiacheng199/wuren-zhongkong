@@ -115,6 +115,9 @@ function start(): void {
   }
 
   // 开播自检：只读页面，不点。找不到元素的功能会被关掉（档位变成 off），重新检查找到了再恢复
+  /** 百应页面的承载方式和现在的位置（独立窗口模式下可以收到后台） */
+  const pageWindowState = (): PageWindowState => ({ separate: main?.pageWindow !== undefined, summoned: main?.pageWindow ? main.pageWindow.isSummoned() : true })
+
   const selfCheck = createSelfCheck({
     engine,
     logStore,
@@ -122,6 +125,8 @@ function start(): void {
     getSnapshot: () => (bridge ? bridge.getSnapshot() : Promise.reject(new Error('中控台页面还没准备好'))),
     getAsrStatus: () => asrStatusFromEnv(process.env, voice !== null),
     getHotkeyStatus: () => ({ key: TAKEOVER_HOTKEY, registered: globalShortcut.isRegistered(TAKEOVER_HOTKEY) }),
+    getRuleKeys: () => Object.keys((useMock ? MOCK_RULES : BAIYING_RULES_DRAFT).rules),
+    getPageWindow: () => pageWindowState(),
     onReport: (report) => broadcast(IPC.selfCheckChanged, report)
   })
 
@@ -173,7 +178,6 @@ function start(): void {
       return status
     })
     // 百应页面的独立窗口：调出 / 收到后台（后台操作页第 0 步）
-    const pageWindowState = (): PageWindowState => ({ separate: main?.pageWindow !== undefined, summoned: main?.pageWindow ? main.pageWindow.isSummoned() : true })
     ipcMain.handle(IPC.getPageWindowState, () => pageWindowState())
     ipcMain.handle(IPC.explainNow, (_e, cartIndex: unknown) => {
       if (typeof cartIndex !== 'number' || !Number.isInteger(cartIndex) || cartIndex < 1) return { ok: false, message: '商品序号不对' }
@@ -350,6 +354,8 @@ function start(): void {
       engine.subscribe(syncTranscriptLive)
       voice = startVoiceForApp({
         engine,
+        // 没开播不连语音识别服务、不上传音频（CLAUDE.md 第 16 条）
+        isLive: () => engine.getState().liveStartedAt !== undefined,
         onFinalSentence: (sentence) => tr.push(sentence),
         getConfig: () => config.get(),
         // 素材正在播、以及刚播完的回声保护期内，麦克风收到的可能是素材自己的声音：不提交讲解口令（“停一下”照常生效）
