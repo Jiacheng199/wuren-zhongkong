@@ -216,6 +216,38 @@ describe('createParaformerAsr', () => {
     expect(sockets).toHaveLength(1)
   })
 
+  it.each(['Arrearage', 'Unauthorized', 'AccessDenied'])('%s（欠费、没权限）：fatal，不重连', async (code) => {
+    const { asr, sockets } = makeParaformer()
+    const l = collect()
+    await asr.start(l)
+    sockets[0]!.emit('open')
+    sockets[0]!.server('task-failed', { header: { error_code: code, error_message: 'x' } })
+    expect(l.errors[0]!.fatal).toBe(true)
+    vi.advanceTimersByTime(10 * 60_000)
+    expect(sockets).toHaveLength(1)
+  })
+
+  it('握手 401：fatal，不重连', async () => {
+    const { asr, sockets } = makeParaformer()
+    const l = collect()
+    await asr.start(l)
+    sockets[0]!.emit('error', new Error('Unexpected server response: 401'))
+    sockets[0]!.emit('close')
+    expect(l.errors[0]).toMatchObject({ code: 'Unauthorized', fatal: true })
+    vi.advanceTimersByTime(10 * 60_000)
+    expect(sockets).toHaveLength(1)
+  })
+
+  it('fatal 之后再 start（运营点恢复）能重新连', async () => {
+    const { asr, sockets } = makeParaformer()
+    const l = collect()
+    await asr.start(l)
+    sockets[0]!.emit('open')
+    sockets[0]!.server('task-failed', { header: { error_code: 'Arrearage', error_message: 'x' } })
+    await asr.start(l)
+    expect(sockets).toHaveLength(2)
+  })
+
   it('stop 发 finish-task，等 task-finished 关闭，不再重连', async () => {
     const { asr, sockets } = makeParaformer()
     const l = collect()

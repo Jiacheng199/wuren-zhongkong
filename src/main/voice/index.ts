@@ -17,6 +17,8 @@ import type { AutomationLevel, SessionConfig, VoiceCommand } from '@shared/types
 import { realTimers, type AsrError, type AsrState, type StreamingAsr, type Timers } from './asr/types'
 import type { MicChoice, MicDevice, MicSource } from './channels'
 import { createMicMonitor, type MicMonitorOptions } from './mic'
+import { analyzeFrame } from './mic'
+import { createAudioBuffer, DEFAULT_IDLE, type IdleOptions } from './idle'
 import { createCommandStream, type AsrResult, type FiredCommand } from './stream'
 
 export { parseVoiceCommand, normalizeText } from './parse'
@@ -42,6 +44,8 @@ export type VoiceEvent =
   | { type: 'ignored'; sentenceId: string; text: string; final: boolean; reason: 'mediaPlaying' }
   /** 回调里抛出的错误：已经接住，不会变成没人接的异常 */
   | { type: 'internalError'; where: string; message: string }
+  /** 空闲断开 / 重新连上识别。reason：paused 暂停太久，silent 太久没声音，fatal 欠费或密钥无效 */
+  | { type: 'idle'; idle: boolean; reason: 'paused' | 'silent' | 'fatal' | 'resume' | 'sound' }
 
 export interface VoiceOptions {
   engine: Engine
@@ -67,6 +71,8 @@ export interface VoiceOptions {
    * 回调抛错按 false 处理，并发 internalError。不传就和原来一样。
    */
   shouldIgnoreCommands?: () => boolean
+  /** 空闲断开的阈值，见 idle.ts；只对要麦克风的识别（真实识别）生效 */
+  idle?: Partial<IdleOptions>
 }
 
 export interface Voice {
@@ -108,6 +114,23 @@ export function createVoice(options: VoiceOptions): Voice {
   let unsubs: Array<() => void> = []
   let offlineTimer: unknown = null
   let offlineAlerted = false
+  const idleCfg: IdleOptions = { ...DEFAULT_IDLE, ...options.idle }
+  const useIdle = Boolean(mic && provider.needsAudio)
+  /** 识别连着（或正在连）；空闲断开时为 false */
+  let asrActive = false
+  /** 识别能收音频了 */
+  let asrOpen = false
+  /** 欠费、密钥无效：不再自动重连，等“恢复”或重开软件 */
+  let fatalStopped = false
+  /** 正在连 / 正在断，别同时来第二次 */
+  let switching: Promise<void> | null = null
+  let idleTimer: unknown = null
+  let lastLoudAt = 0
+  let loudRunStart: number | null = null
+  let pausedSince: number | null = null
+  let lastMode: string | undefined
+  /** 没连上时的音频缓冲：断开时留最近 prerollMs，连接中最多 connectBufferMs */
+  const pending = createAudioBuffer()
   /** 这次运行里有没有报过 asrError；连上或停止时按码清掉 */
   let asrAlertRaised = false
   const raiseAsrAlert = (message: string): void => {
@@ -196,8 +219,11 @@ export function createVoice(options: VoiceOptions): Voice {
 
   const onAsrState = (state: AsrState): void => {
     emit({ type: 'asrState', state })
-    if (!running) return
+    if (!running || !asrActive) return
+    asrOpen = state === 'open'
     if (state === 'open') {
+      // 连上了：把连接期间攒下的音频补发
+      for (const pcm of pending.drain()) provider.sendAudio(pcm)
       clearOfflineTimer()
       offlineAlerted = false
       clearAsrAlert()
@@ -216,7 +242,146 @@ export function createVoice(options: VoiceOptions): Voice {
 
   const onAsrError = (error: AsrError): void => {
     emit({ type: 'asrError', error })
-    if (error.fatal) raiseAsrAlert(`语音识别停了：${error.message}（${error.code}），请检查密钥和账户余额`)
+    if (!error.fatal) return
+    // 欠费、密钥无效：识别那边已经停了不再重试；这边也不再因为有声音去重连，只等运营点“恢复”或重开软件
+    fatalStopped = true
+    asrActive = false
+    asrOpen = false
+    clearOfflineTimer()
+    emit({ type: 'idle', idle: true, reason: 'fatal' })
+    raiseAsrAlert(`语音识别停了：账户欠费 / 密钥无效（${error.code}），充值或换密钥后重开软件（或点恢复）`)
+  }
+
+  const asrListeners = {
+    onResult: guard('onResult', (result: AsrResult) => {
+      if (!running) return
+      emit({ type: 'result', result })
+      const ignored = markIgnored(result)
+      // 忽略的句子：讲解口令丢掉，停止口令照常接管
+      const fired = stream.push(result, { onlyStop: ignored })
+      if (fired) handleCommand(fired)
+    }),
+    onError: guard('onError', (e: AsrError) => onAsrError(e)),
+    onState: guard('onState', (st: AsrState) => onAsrState(st))
+  }
+
+  /** 引擎暂停了多久（没暂停是 0） */
+  const pausedFor = (now: number): number => {
+    let mode: string | undefined
+    let pausedAt: number | undefined
+    try {
+      const st = engine.getState()
+      mode = st.mode
+      pausedAt = st.pausedAt
+    } catch (err) {
+      emit({ type: 'internalError', where: 'getState', message: errText(err) })
+    }
+    const resumed = lastMode === 'paused' && mode !== 'paused'
+    lastMode = mode
+    if (mode !== 'paused') {
+      pausedSince = null
+      if (resumed) onResume()
+      return 0
+    }
+    if (pausedSince === null) pausedSince = typeof pausedAt === 'number' && pausedAt <= now ? pausedAt : now
+    return now - pausedSince
+  }
+
+  /** 运营点了“恢复”：欠费 / 密钥无效之后也重试一次 */
+  const onResume = (): void => {
+    if (!fatalStopped) return
+    fatalStopped = false
+    clearAsrAlert()
+  }
+
+  const wantIdle = (now: number): 'paused' | 'silent' | null => {
+    if (pausedFor(now) >= idleCfg.pausedMs) return 'paused'
+    if (now - lastLoudAt >= idleCfg.silentMs) return 'silent'
+    return null
+  }
+
+  const goIdle = (reason: 'paused' | 'silent'): void => {
+    if (switching || !asrActive) return
+    asrActive = false
+    asrOpen = false
+    clearOfflineTimer()
+    offlineAlerted = false
+    emit({ type: 'idle', idle: true, reason })
+    switching = (async () => {
+      try {
+        await provider.stop()
+      } catch (err) {
+        emit({ type: 'internalError', where: 'provider.stop', message: errText(err) })
+      }
+      // 断线类告警跟着收掉；欠费类不会走到这里
+      clearAsrAlert()
+    })().finally(() => {
+      switching = null
+      if (running) evaluate()
+    })
+  }
+
+  const wake = (reason: 'resume' | 'sound'): void => {
+    if (switching || asrActive || fatalStopped || !running) return
+    asrActive = true
+    asrOpen = false
+    emit({ type: 'idle', idle: false, reason })
+    switching = (async () => {
+      try {
+        await provider.start(asrListeners)
+      } catch (err) {
+        asrActive = false
+        raiseAsrAlert(`语音识别重新连接失败：${errText(err)}`)
+        // 失败后至少等一个检查周期再试，免得每帧都连
+        lastLoudAt = timers.now() - idleCfg.silentMs
+      }
+    })().finally(() => {
+      switching = null
+      if (running) evaluate()
+    })
+  }
+
+  /** 看该断还是该连。每秒一次，引擎状态变了、有声音了也马上看一次 */
+  const evaluate = (trigger: 'sound' | 'check' = 'check'): void => {
+    if (!running || !useIdle) return
+    const now = timers.now()
+    const idle = wantIdle(now)
+    if (idle && asrActive) goIdle(idle)
+    else if (!idle && !asrActive) wake(trigger === 'sound' ? 'sound' : 'resume')
+  }
+
+  const scheduleIdleCheck = (): void => {
+    idleTimer = timers.setTimeout(
+      guard('idleTimer', () => {
+        idleTimer = null
+        if (!running) return
+        evaluate()
+        scheduleIdleCheck()
+      }),
+      idleCfg.checkMs
+    )
+  }
+
+  const onFrame = (pcm: Int16Array): void => {
+    monitor?.frame(pcm)
+    if (!useIdle) {
+      provider.sendAudio(pcm)
+      return
+    }
+    const now = timers.now()
+    if (analyzeFrame(pcm).dbfs >= idleCfg.loudDb) {
+      if (loudRunStart === null) loudRunStart = now
+      // 一帧 100 毫秒：这一帧本身也算进去
+      if (now - loudRunStart + pcm.length / 16 >= idleCfg.loudMinMs) lastLoudAt = now
+    } else {
+      loudRunStart = null
+    }
+    if (asrActive && asrOpen) {
+      provider.sendAudio(pcm)
+      return
+    }
+    pending.push(pcm, asrActive ? idleCfg.connectBufferMs : idleCfg.prerollMs)
+    if (!asrActive && lastLoudAt === now) evaluate('sound')
   }
 
   /** 麦克风打不开不抛错：告警（micSilent 码，恢复有信号时由电平监测清掉），识别照常连着 */
@@ -234,6 +399,12 @@ export function createVoice(options: VoiceOptions): Voice {
     safeEngine('raiseAlert', () => engine.raiseAlert({ code: 'micSilent', feature: 'F2', message }))
   }
   const cleanup = async (): Promise<void> => {
+    if (idleTimer) timers.clearTimeout(idleTimer)
+    idleTimer = null
+    if (switching) await switching.catch(() => undefined)
+    asrActive = false
+    asrOpen = false
+    pending.drain()
     clearOfflineTimer()
     offlineAlerted = false
     unsubs.forEach((u) => u())
@@ -263,32 +434,38 @@ export function createVoice(options: VoiceOptions): Voice {
           mic.onFrame(
             guard('micFrame', (pcm: Int16Array) => {
               if (!running) return
-              provider.sendAudio(pcm)
-              monitor?.frame(pcm)
+              onFrame(pcm)
             })
           ),
           mic.onError(guard('micError', onMicError))
         )
       }
+      fatalStopped = false
+      lastLoudAt = timers.now()
+      loudRunStart = null
+      pausedSince = null
+      lastMode = undefined
+      asrActive = true
+      asrOpen = false
+      if (useIdle && typeof engine.subscribe === 'function') {
+        try {
+          unsubs.push(engine.subscribe(guard('engineState', () => evaluate())))
+        } catch (err) {
+          emit({ type: 'internalError', where: 'subscribe', message: errText(err) })
+        }
+      }
       try {
-        await provider.start({
-          onResult: guard('onResult', (result) => {
-            if (!running) return
-            emit({ type: 'result', result })
-            const ignored = markIgnored(result)
-            // 忽略的句子：讲解口令丢掉，停止口令照常接管
-            const fired = stream.push(result, { onlyStop: ignored })
-            if (fired) handleCommand(fired)
-          }),
-          onError: guard('onError', onAsrError),
-          onState: guard('onState', onAsrState)
-        })
+        await provider.start(asrListeners)
       } catch (err) {
         running = false
         await cleanup()
         throw err
       }
       await startMic()
+      if (useIdle) {
+        evaluate()
+        scheduleIdleCheck()
+      }
     },
     async stop() {
       if (!running) return
