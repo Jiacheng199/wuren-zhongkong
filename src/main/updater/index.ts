@@ -40,6 +40,15 @@ export function startUpdater(options: StartUpdaterOptions): UpdateController | n
         throw err
       }
     },
+    // electron-builder 把打包时的 UPDATE_BASE_URL 写进这里（没配时是占位地址，当作没有）
+    readBakedConfig: () => {
+      try {
+        return readFileSync(join(process.resourcesPath, 'app-update.yml'), 'utf8')
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null
+        throw err
+      }
+    },
     warn: log
   })
   if (!source) {
@@ -94,6 +103,6 @@ export function startUpdater(options: StartUpdaterOptions): UpdateController | n
     }
   })
   controller.start()
-  log(`升级地址：${source.url}`)
+  log(`升级地址（来自 ${source.from}）：${source.url}`)
   return controller
 }

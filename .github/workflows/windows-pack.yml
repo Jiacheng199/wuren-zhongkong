@@ -1,7 +1,10 @@
 # 打 Windows 安装包（只做 Windows 版；开发机是 Mac，所以在 windows-latest 上打）
 # 触发：推送到 main 或打包分支、推送 v 开头的标签、在 Actions 页面手动点“Run workflow”
-# 产物：本仓库 Releases 页面里的草稿“测试版安装包”（每次打包都更新这同一个草稿，替换掉旧的安装包）；
-# 另外也传一份到 Actions 运行页面底部的 Artifacts（存储额度满了会失败，不影响 Release）
+# 版本号：每次打包临时设成 0.1.<运行序号>（不提交回仓库），后打的一定比先打的新，在线升级才认
+# 产物：
+# - 阿里云 OSS（在线升级用）：只有 main 和 v 标签、并且配了 OSS 时才上传，见 docs/安装说明.md “在线升级”
+# - 本仓库 Releases 页面里的草稿“测试版安装包”（每次打包都更新这同一个草稿，替换掉旧的安装包）
+# - Actions 运行页面底部的 Artifacts（存储额度满了会失败，不影响上面两处）
 name: Windows 安装包
 
 on:
@@ -36,16 +39,60 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
-      - name: 打包
-        run: npm run pack:win
-      - name: 检查包内容
-        run: npm run pack:check
-      - name: 取版本号
+      - name: 定版本号、检查升级地址
         id: meta
         shell: bash
+        env:
+          UPDATE_BASE_URL: ${{ vars.UPDATE_BASE_URL }}
         run: |
-          echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          version="0.1.${{ github.run_number }}"
+          # 只改这次打包用的 package.json，不提交回仓库
+          npm pkg set version="$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "sha=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          if [ -n "$UPDATE_BASE_URL" ]; then
+            case "$UPDATE_BASE_URL" in
+              https://*/) ;;
+              *) echo "::error::变量 UPDATE_BASE_URL 必须以 https:// 开头、以 / 结尾，现在是：$UPDATE_BASE_URL"; exit 1 ;;
+            esac
+          fi
+          {
+            echo "## 无人中控台 $version"
+            echo
+            echo "- 提交：${GITHUB_SHA::7}（${GITHUB_REF_NAME}）"
+            if [ -n "$UPDATE_BASE_URL" ]; then echo "- 升级地址已打进安装包：$UPDATE_BASE_URL"; else echo "- 没配 UPDATE_BASE_URL：安装包里没有升级地址，装好后不检查升级（除非那台电脑有 update.json）"; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: 打包
+        shell: bash
+        env:
+          UPDATE_BASE_URL: ${{ vars.UPDATE_BASE_URL }}
+        run: |
+          set -euo pipefail
+          npm run build
+          extra=()
+          # 有升级地址就写进安装包（electron-builder 生成 resources/app-update.yml，软件读它）
+          if [ -n "$UPDATE_BASE_URL" ]; then extra+=("-c.publish.url=$UPDATE_BASE_URL"); fi
+          npx electron-builder --win --x64 --publish never "${extra[@]}"
+      - name: 检查包内容
+        run: npm run pack:check
+      - name: 检查版本号和升级地址
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          UPDATE_BASE_URL: ${{ vars.UPDATE_BASE_URL }}
+        run: |
+          set -euo pipefail
+          test -f "dist/wuren-zhongkong-Setup-${VERSION}.exe" || { echo "::error::没有 dist/wuren-zhongkong-Setup-${VERSION}.exe"; ls dist; exit 1; }
+          tr -d '\r' < dist/latest.yml | grep -qx "version: ${VERSION}" || { echo "::error::latest.yml 里的版本不是 ${VERSION}"; cat dist/latest.yml; exit 1; }
+          grep -q "wuren-zhongkong-Setup-${VERSION}.exe" dist/latest.yml || { echo "::error::latest.yml 没指向新安装包"; exit 1; }
+          echo "--- latest.yml"; cat dist/latest.yml
+          echo "--- 安装包里的 app-update.yml"; cat dist/win-unpacked/resources/app-update.yml
+          if [ -n "$UPDATE_BASE_URL" ]; then
+            grep -qF "url: ${UPDATE_BASE_URL}" dist/win-unpacked/resources/app-update.yml || { echo "::error::升级地址没写进安装包"; exit 1; }
+          else
+            grep -q "update.invalid" dist/win-unpacked/resources/app-update.yml || { echo "::error::没配升级地址，安装包里却不是占位地址"; exit 1; }
+          fi
       - name: 上传构建产物
         # 产物存储额度满了也不算失败：安装包以下面的草稿 Release 为准
         continue-on-error: true
@@ -60,6 +107,67 @@ jobs:
           if-no-files-found: error
           # 私有仓库的产物存储额度只有几百 MB，安装包一个就上百 MB，所以只留 7 天
           retention-days: 7
+      - name: 装 ossutil（阿里云官方命令行工具 2.4.1，核对校验值）
+        shell: bash
+        run: |
+          set -euo pipefail
+          # 下载地址和 SHA256 来自阿里云文档：https://help.aliyun.com/zh/oss/developer-reference/install-ossutil2
+          url="https://gosspublic.alicdn.com/ossutil/v2/2.4.1/ossutil-2.4.1-windows-amd64.zip"
+          sha="06ebec1680ce68b1807393e65a1e3f5f99c3b69c9b47c40578a80187da4462c3"
+          dir="$RUNNER_TEMP/ossutil"
+          mkdir -p "$dir"
+          curl -sSfL -o "$dir/ossutil.zip" "$url"
+          echo "$sha  $dir/ossutil.zip" | sha256sum -c -
+          7z x -y -o"$dir" "$dir/ossutil.zip" > /dev/null
+          echo "$dir/ossutil-2.4.1-windows-amd64" >> "$GITHUB_PATH"
+          "$dir/ossutil-2.4.1-windows-amd64/ossutil.exe" version
+      - name: 上传到阿里云 OSS（在线升级）
+        shell: bash
+        env:
+          # 密钥只经环境变量交给 ossutil，不写在命令行上；GitHub 会把 secrets 在日志里打成 ***
+          OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
+          OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
+          OSS_BUCKET: ${{ vars.OSS_BUCKET }}
+          OSS_ENDPOINT: ${{ vars.OSS_ENDPOINT }}
+          # 可选：endpoint 里看不出地域时（比如传输加速域名）才需要填，如 cn-hangzhou
+          OSS_REGION_OVERRIDE: ${{ vars.OSS_REGION }}
+          UPDATE_BASE_URL: ${{ vars.UPDATE_BASE_URL }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -z "$OSS_ACCESS_KEY_ID" ] || [ -z "$OSS_ACCESS_KEY_SECRET" ] || [ -z "$OSS_BUCKET" ] || [ -z "$OSS_ENDPOINT" ] || [ -z "$UPDATE_BASE_URL" ]; then
+            echo "没配 OSS，跳过上传"
+            echo "- 没配 OSS，跳过上传（需要 Secrets OSS_ACCESS_KEY_ID、OSS_ACCESS_KEY_SECRET 和 Variables OSS_BUCKET、OSS_ENDPOINT、UPDATE_BASE_URL）" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          case "$GITHUB_REF" in
+            refs/heads/main|refs/tags/v*) ;;
+            *)
+              echo "不是 main 分支或 v 标签，跳过上传（分支上的试验版不推给直播电脑）"
+              echo "- 不是 main 分支或 v 标签（$GITHUB_REF_NAME），跳过上传 OSS" >> "$GITHUB_STEP_SUMMARY"
+              exit 0 ;;
+          esac
+          # 地域从 endpoint 里取：oss-cn-hangzhou.aliyuncs.com → cn-hangzhou（ossutil 2.x 必须设地域）
+          host="${OSS_ENDPOINT#https://}"; host="${host#http://}"; host="${host%%/*}"
+          region=$(echo "$host" | sed -nE 's/^oss-([a-z0-9-]+)\.aliyuncs\.com$/\1/p' | sed -E 's/-internal$//')
+          if [ -n "$OSS_REGION_OVERRIDE" ]; then region="$OSS_REGION_OVERRIDE"; fi
+          if [ -z "$region" ]; then echo "::error::OSS_ENDPOINT 应该像 oss-cn-hangzhou.aliyuncs.com，现在是：$OSS_ENDPOINT（或者另填变量 OSS_REGION）"; exit 1; fi
+          export OSS_REGION="$region" OSS_ENDPOINT="$host"
+          # 桶里的目录 = 升级地址的路径部分（https://域名/<随机目录>/ → <随机目录>/）
+          path="${UPDATE_BASE_URL#https://}"; path="${path#*/}"
+          dest="oss://${OSS_BUCKET}/${path}"
+          exe="wuren-zhongkong-Setup-${VERSION}.exe"
+          # 先传安装包和 blockmap，最后传 latest.yml：清单不会指向还没传完的文件
+          # 对象设成公开读（桶本身保持私有，别人列不出目录）；不知道完整地址就下载不到
+          ossutil cp -f --acl public-read --content-type application/octet-stream "dist/${exe}" "${dest}${exe}"
+          ossutil cp -f --acl public-read --content-type application/octet-stream "dist/${exe}.blockmap" "${dest}${exe}.blockmap"
+          ossutil cp -f --acl public-read --content-type "text/yaml; charset=utf-8" --cache-control no-cache dist/latest.yml "${dest}latest.yml"
+          # 回查：不带任何密钥、按安装版的方式去读，确认对外已经是新版本
+          got=$(curl -sSf -H "Cache-Control: no-cache" "${UPDATE_BASE_URL}latest.yml" | grep -m1 '^version:' | tr -d '\r')
+          if [ "$got" != "version: ${VERSION}" ]; then echo "::error::从升级地址读到的是“${got}”，不是 ${VERSION}"; exit 1; fi
+          curl -sSfI "${UPDATE_BASE_URL}${exe}" > /dev/null || { echo "::error::从升级地址下载不到 ${exe}"; exit 1; }
+          echo "已上传 ${VERSION} 到 OSS，升级地址上能读到"
+          echo "- 已上传到 OSS：${UPDATE_BASE_URL}latest.yml → ${VERSION}" >> "$GITHUB_STEP_SUMMARY"
       - name: 更新草稿 Release“测试版安装包”
         shell: bash
         env:
