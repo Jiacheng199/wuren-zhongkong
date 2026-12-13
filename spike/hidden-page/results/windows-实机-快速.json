@@ -1,0 +1,3337 @@
+{
+ "meta": {
+  "platform": "win32",
+  "arch": "x64",
+  "osRelease": "10.0.26200",
+  "electron": "45.7.0",
+  "chrome": "156.0.8078.129",
+  "display": {
+   "size": {
+    "width": 2560,
+    "height": 1440
+   },
+   "workArea": {
+    "x": 0,
+    "y": 0,
+    "width": 2560,
+    "height": 1392
+   },
+   "scaleFactor": 1
+  },
+  "forcedScale": null,
+  "startHidden": false,
+  "clicks": 200,
+  "startedAt": "2026-12-13T16:07:25.524Z",
+  "finishedAt": "2026-12-13T16:28:48.026Z"
+ },
+ "suites": {
+  "clicks": {
+   "states": [
+    {
+     "id": "fg",
+     "note": "主窗口在屏幕上、没被挡（showInactive，不抢焦点）"
+    },
+    {
+     "id": "covered",
+     "note": "主窗口被另一个不透明窗口完全挡住"
+    },
+    {
+     "id": "minimized",
+     "note": "主窗口最小化"
+    },
+    {
+     "id": "hidden",
+     "note": "主窗口 hide()"
+    }
+   ],
+   "modes": [
+    {
+     "id": "A-under",
+     "note": "WebContentsView 加在主窗口最底层，被用户看的页面完全盖住"
+    },
+    {
+     "id": "B-hiddenWindow",
+     "note": "单独的 BrowserWindow，show:false（paintWhenInitiallyHidden 默认 true）"
+    },
+    {
+     "id": "C2-offscreen-5fps",
+     "note": "离屏渲染 offscreen:true，setFrameRate(5)"
+    },
+    {
+     "id": "D2-hiddenBaseWindow-kick",
+     "note": "同 D，建好后再调一次 webContents.setBackgroundThrottling(false)（Electron 源码里这会让隐藏的页面按 kHiddenButPainting 出帧）"
+    },
+    {
+     "id": "E-transparentWindow",
+     "note": "显示出来但完全透明、不拦鼠标、不抢焦点、不进任务栏的 BrowserWindow（现有冒烟测试滚动那组的做法）"
+    }
+   ],
+   "clicksPerRun": 200,
+   "tallViewport": {
+    "width": 1400,
+    "height": 6000
+   },
+   "results": [
+    {
+     "state": "fg",
+     "mode": "A-under",
+     "window": {
+      "visible": true,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "target": {
+      "bounds": {
+       "x": 0,
+       "y": 0,
+       "width": 1400,
+       "height": 6000
+      },
+      "visible": true
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 9.9,
+      "rafPerSec": 0,
+      "ioPerSec": 0,
+      "paintsPerSec": 0,
+      "env": {
+       "innerWidth": 1400,
+       "innerHeight": 6000,
+       "dpr": 1,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 50,
+       "clickable": 50,
+       "minIdx": 1,
+       "maxIdx": 50,
+       "listClientHeight": 5860,
+       "scrollTop": 0
+      }
+     },
+     "clicks": {
+      "attempts": 200,
+      "ok": 200,
+      "notTrusted": 0,
+      "wrongTarget": 0,
+      "offBy": 0,
+      "timeouts": 0,
+      "maxCoordErrPx": 0.5,
+      "latencyMs": {
+       "p50": 1.2,
+       "p95": 9.2,
+       "max": 17.2
+      },
+      "totalMs": 503
+     },
+     "wheel": {
+      "wheelScrolledPx": 0,
+      "wheelScrollEvents": 0,
+      "scriptScrollEvents": 0
+     },
+     "keyboard": {
+      "focused": true,
+      "typedOk": true,
+      "enterSent": true,
+      "enterTrusted": true,
+      "inputTrusted": true
+     },
+     "seek": {
+      "ok": false,
+      "steps": 2,
+      "ms": 4864,
+      "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+     }
+    },
+    {
+     "state": "fg",
+     "mode": "B-hiddenWindow",
+     "window": {
+      "visible": true,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "target": {
+      "windowVisible": false,
+      "contentSize": [
+       1400,
+       1353
+      ],
+      "offscreen": false
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 10,
+      "rafPerSec": 1.3,
+      "ioPerSec": 0,
+      "paintsPerSec": 0,
+      "env": {
+       "innerWidth": 1400,
+       "innerHeight": 1353,
+       "dpr": 1,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 15,
+       "clickable": 13,
+       "minIdx": 1,
+       "maxIdx": 15,
+       "listClientHeight": 1213,
+       "scrollTop": 0
+      }
+     },
+     "clicks": {
+      "attempts": 200,
+      "ok": 200,
+      "notTrusted": 0,
+      "wrongTarget": 0,
+      "offBy": 0,
+      "timeouts": 0,
+      "maxCoordErrPx": 0.5,
+      "latencyMs": {
+       "p50": 1.2,
+       "p95": 2.6,
+       "max": 18.7
+      },
+      "totalMs": 409
+     },
+     "wheel": {
+      "wheelScrolledPx": 300,
+      "wheelScrollEvents": 1,
+      "scriptScrollEvents": 1
+     },
+     "keyboard": {
+      "focused": true,
+      "typedOk": true,
+      "enterSent": true,
+      "enterTrusted": true,
+      "inputTrusted": true
+     },
+     "seek": {
+      "ok": true,
+      "steps": 26,
+      "ms": 26376
+     }
+    },
+    {
+     "state": "fg",
+     "mode": "C2-offscreen-5fps",
+     "window": {
+      "visible": true,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "target": {
+      "windowVisible": false,
+      "contentSize": [
+       1400,
+       1392
+      ],
+      "offscreen": true,
+      "frameRate": 5
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 10,
+      "rafPerSec": 4.7,
+      "ioPerSec": 0,
+      "paintsPerSec": 4.7,
+      "env": {
+       "innerWidth": 1400,
+       "innerHeight": 1392,
+       "dpr": 1,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 16,
+       "clickable": 13,
+       "minIdx": 1,
+       "maxIdx": 16,
+       "listClientHeight": 1252,
+       "scrollTop": 0
+      }
+     },
+     "clicks": {
+      "attempts": 200,
+      "ok": 200,
+      "notTrusted": 0,
+      "wrongTarget": 0,
+      "offBy": 0,
+      "timeouts": 0,
+      "maxCoordErrPx": 0.5,
+      "latencyMs": {
+       "p50": 1.1,
+       "p95": 2.1,
+       "max": 10.4
+      },
+      "totalMs": 336
+     },
+     "wheel": {
+      "wheelScrolledPx": 300,
+      "wheelScrollEvents": 1,
+      "scriptScrollEvents": 1
+     },
+     "keyboard": {
+      "focused": true,
+      "typedOk": true,
+      "enterSent": true,
+      "enterTrusted": true,
+      "inputTrusted": true
+     },
+     "seek": {
+      "ok": true,
+      "steps": 26,
+      "ms": 6170
+     }
+    },
+    {
+     "state": "fg",
+     "mode": "D2-hiddenBaseWindow-kick",
+     "window": {
+      "visible": true,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "target": {
+      "windowVisible": false,
+      "bounds": {
+       "x": 0,
+       "y": 0,
+       "width": 1400,
+       "height": 6000
+      }
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 10,
+      "rafPerSec": 1.3,
+      "ioPerSec": 0,
+      "paintsPerSec": 0,
+      "env": {
+       "innerWidth": 1400,
+       "innerHeight": 6000,
+       "dpr": 1,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 50,
+       "clickable": 50,
+       "minIdx": 1,
+       "maxIdx": 50,
+       "listClientHeight": 5860,
+       "scrollTop": 0
+      }
+     },
+     "clicks": {
+      "attempts": 200,
+      "ok": 200,
+      "notTrusted": 0,
+      "wrongTarget": 0,
+      "offBy": 0,
+      "timeouts": 0,
+      "maxCoordErrPx": 0.5,
+      "latencyMs": {
+       "p50": 1.1,
+       "p95": 1.8,
+       "max": 5.9
+      },
+      "totalMs": 335
+     },
+     "wheel": {
+      "wheelScrolledPx": 300,
+      "wheelScrollEvents": 1,
+      "scriptScrollEvents": 1
+     },
+     "keyboard": {
+      "focused": true,
+      "typedOk": true,
+      "enterSent": true,
+      "enterTrusted": true,
+      "inputTrusted": true
+     },
+     "seek": {
+      "ok": true,
+      "steps": 26,
+      "ms": 26583
+     }
+    },
+    {
+     "state": "fg",
+     "mode": "E-transparentWindow",
+     "window": {
+      "visible": true,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "target": {
+      "windowVisible": true,
+      "contentSize": [
+       1400,
+       1392
+      ],
+      "offscreen": false
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 10,
+      "rafPerSec": 0,
+      "ioPerSec": 0,
+      "paintsPerSec": 0,
+      "env": {
+       "innerWidth": 1400,
+       "innerHeight": 1392,
+       "dpr": 1,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 16,
+       "clickable": 13,
+       "minIdx": 1,
+       "maxIdx": 16,
+       "listClientHeight": 1252,
+       "scrollTop": 0
+      }
+     },
+     "clicks": {
+      "attempts": 200,
+      "ok": 200,
+      "notTrusted": 0,
+      "wrongTarget": 0,
+      "offBy": 0,
+      "timeouts": 0,
+      "maxCoordErrPx": 0.5,
+      "latencyMs": {
+       "p50": 1.1,
+       "p95": 2.6,
+       "max": 16.9
+      },
+      "totalMs": 402
+     },
+     "wheel": {
+      "wheelScrolledPx": 0,
+      "wheelScrollEvents": 0,
+      "scriptScrollEvents": 0
+     },
+     "keyboard": {
+      "focused": true,
+      "typedOk": true,
+      "enterSent": true,
+      "enterTrusted": true,
+      "inputTrusted": true
+     },
+     "seek": {
+      "ok": false,
+      "steps": 2,
+      "ms": 4871,
+      "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+     }
+    },
+    {
+     "state": "fg",
+     "user": true,
+     "window": {
+      "visible": true,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 9.9,
+      "rafPerSec": 165.2,
+      "ioPerSec": 9.9,
+      "env": {
+       "innerWidth": 884,
+       "innerHeight": 561,
+       "dpr": 1,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 10,
+       "clickable": 4,
+       "minIdx": 1,
+       "maxIdx": 10,
+       "listClientHeight": null,
+       "scrollTop": 0
+      }
+     }
+    },
+    {
+     "state": "covered",
+     "mode": "A-under",
+     "window": {
+      "visible": true,
+      "minimized": false,
+      "coverVisible": true
+     },
+     "target": {
+      "bounds": {
+       "x": 0,
+       "y": 0,
+       "width": 1400,
+       "height": 6000
+      },
+      "visible": true
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 9.9,
+      "rafPerSec": 0,
+      "ioPerSec": 0,
+      "paintsPerSec": 0,
+      "env": {
+       "innerWidth": 1400,
+       "innerHeight": 6000,
+       "dpr": 1,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 50,
+       "clickable": 50,
+       "minIdx": 1,
+       "maxIdx": 50,
+       "listClientHeight": 5860,
+       "scrollTop": 0
+      }
+     },
+     "clicks": {
+      "attempts": 200,
+      "ok": 200,
+      "notTrusted": 0,
+      "wrongTarget": 0,
+      "offBy": 0,
+      "timeouts": 0,
+      "maxCoordErrPx": 0.5,
+      "latencyMs": {
+       "p50": 1.2,
+       "p95": 3.4,
+       "max": 14.7
+      },
+      "totalMs": 400
+     },
+     "wheel": {
+      "wheelScrolledPx": 0,
+      "wheelScrollEvents": 0,
+      "scriptScrollEvents": 0
+     },
+     "keyboard": {
+      "focused": true,
+      "typedOk": true,
+      "enterSent": true,
+      "enterTrusted": true,
+      "inputTrusted": true
+     },
+     "seek": {
+      "ok": false,
+      "steps": 2,
+      "ms": 4878,
+      "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+     }
+    },
+    {
+     "state": "covered",
+     "mode": "B-hiddenWindow",
+     "window": {
+      "visible": true,
+      "minimized": false,
+      "coverVisible": true
+     },
+     "target": {
+      "windowVisible": false,
+      "contentSize": [
+       1400,
+       1353
+      ],
+      "offscreen": false
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 9.9,
+      "rafPerSec": 1.3,
+      "ioPerSec": 0,
+      "paintsPerSec": 0,
+      "env": {
+       "innerWidth": 1400,
+       "innerHeight": 1353,
+       "dpr": 1,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 15,
+       "clickable": 13,
+       "minIdx": 1,
+       "maxIdx": 15,
+       "listClientHeight": 1213,
+       "scrollTop": 0
+      }
+     },
+     "clicks": {
+      "attempts": 200,
+      "ok": 200,
+      "notTrusted": 0,
+      "wrongTarget": 0,
+      "offBy": 0,
+      "timeouts": 0,
+      "maxCoordErrPx": 0.5,
+      "latencyMs": {
+       "p50": 0.7,
+       "p95": 1.2,
+       "max": 15.2
+      },
+      "totalMs": 229
+     },
+     "wheel": {
+      "wheelScrolledPx": 300,
+      "wheelScrollEvents": 1,
+      "scriptScrollEvents": 0
+     },
+     "keyboard": {
+      "focused": true,
+      "typedOk": true,
+      "enterSent": true,
+      "enterTrusted": true,
+      "inputTrusted": true
+     },
+     "seek": {
+      "ok": true,
+      "steps": 26,
+      "ms": 25784
+     }
+    },
+    {
+     "state": "covered",
+     "mode": "C2-offscreen-5fps",
+     "window": {
+      "visible": true,
+      "minimized": false,
+      "coverVisible": true
+     },
+     "target": {
+      "windowVisible": false,
+      "contentSize": [
+       1400,
+       1392
+      ],
+      "offscreen": true,
+      "frameRate": 5
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 10,
+      "rafPerSec": 4.7,
+      "ioPerSec": 0,
+      "paintsPerSec": 4.7,
+      "env": {
+       "innerWidth": 1400,
+       "innerHeight": 1392,
+       "dpr": 1,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 16,
+       "clickable": 13,
+       "minIdx": 1,
+       "maxIdx": 16,
+       "listClientHeight": 1252,
+       "scrollTop": 0
+      }
+     },
+     "clicks": {
+      "attempts": 200,
+      "ok": 200,
+      "notTrusted": 0,
+      "wrongTarget": 0,
+      "offBy": 0,
+      "timeouts": 0,
+      "maxCoordErrPx": 0.5,
+      "latencyMs": {
+       "p50": 0.7,
+       "p95": 1.4,
+       "max": 17.1
+      },
+      "totalMs": 258
+     },
+     "wheel": {
+      "wheelScrolledPx": 300,
+      "wheelScrollEvents": 1,
+      "scriptScrollEvents": 1
+     },
+     "keyboard": {
+      "focused": true,
+      "typedOk": true,
+      "enterSent": true,
+      "enterTrusted": true,
+      "inputTrusted": true
+     },
+     "seek": {
+      "ok": true,
+      "steps": 26,
+      "ms": 5788
+     }
+    },
+    {
+     "state": "covered",
+     "mode": "D2-hiddenBaseWindow-kick",
+     "window": {
+      "visible": true,
+      "minimized": false,
+      "coverVisible": true
+     },
+     "target": {
+      "windowVisible": false,
+      "bounds": {
+       "x": 0,
+       "y": 0,
+       "width": 1400,
+       "height": 6000
+      }
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 9.9,
+      "rafPerSec": 0.7,
+      "ioPerSec": 0,
+      "paintsPerSec": 0,
+      "env": {
+       "innerWidth": 1400,
+       "innerHeight": 6000,
+       "dpr": 1,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 50,
+       "clickable": 50,
+       "minIdx": 1,
+       "maxIdx": 50,
+       "listClientHeight": 5860,
+       "scrollTop": 0
+      }
+     },
+     "clicks": {
+      "attempts": 200,
+      "ok": 200,
+      "notTrusted": 0,
+      "wrongTarget": 0,
+      "offBy": 0,
+      "timeouts": 0,
+      "maxCoordErrPx": 0.5,
+      "latencyMs": {
+       "p50": 0.9,
+       "p95": 1.4,
+       "max": 12.9
+      },
+      "totalMs": 277
+     },
+     "wheel": {
+      "wheelScrolledPx": 0,
+      "wheelScrollEvents": 0,
+      "scriptScrollEvents": 0
+     },
+     "keyboard": {
+      "focused": true,
+      "typedOk": true,
+      "enterSent": true,
+      "enterTrusted": true,
+      "inputTrusted": true
+     },
+     "seek": {
+      "ok": true,
+      "steps": 26,
+      "ms": 26100
+     }
+    },
+    {
+     "state": "covered",
+     "mode": "E-transparentWindow",
+     "window": {
+      "visible": true,
+      "minimized": false,
+      "coverVisible": true
+     },
+     "target": {
+      "windowVisible": true,
+      "contentSize": [
+       1400,
+       1392
+      ],
+      "offscreen": false
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 10,
+      "rafPerSec": 0,
+      "ioPerSec": 0,
+      "paintsPerSec": 0,
+      "env": {
+       "innerWidth": 1400,
+       "innerHeight": 1392,
+       "dpr": 1,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 16,
+       "clickable": 13,
+       "minIdx": 1,
+       "maxIdx": 16,
+       "listClientHeight": 1252,
+       "scrollTop": 0
+      }
+     },
+     "clicks": {
+      "attempts": 200,
+      "ok": 200,
+      "notTrusted": 0,
+      "wrongTarget": 0,
+      "offBy": 0,
+      "timeouts": 0,
+      "maxCoordErrPx": 0.5,
+      "latencyMs": {
+       "p50": 1,
+       "p95": 1.7,
+       "max": 20.2
+      },
+      "totalMs": 319
+     },
+     "wheel": {
+      "wheelScrolledPx": 0,
+      "wheelScrollEvents": 0,
+      "scriptScrollEvents": 0
+     },
+     "keyboard": {
+      "focused": true,
+      "typedOk": true,
+      "enterSent": true,
+      "enterTrusted": true,
+      "inputTrusted": true
+     },
+     "seek": {
+      "ok": false,
+      "steps": 2,
+      "ms": 4900,
+      "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+     }
+    },
+    {
+     "state": "covered",
+     "user": true,
+     "window": {
+      "visible": true,
+      "minimized": false,
+      "coverVisible": true
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 9.9,
+      "rafPerSec": 165.1,
+      "ioPerSec": 9.9,
+      "env": {
+       "innerWidth": 884,
+       "innerHeight": 561,
+       "dpr": 1,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 10,
+       "clickable": 4,
+       "minIdx": 1,
+       "maxIdx": 10,
+       "listClientHeight": null,
+       "scrollTop": 0
+      }
+     }
+    },
+    {
+     "state": "minimized",
+     "mode": "A-under",
+     "window": {
+      "visible": false,
+      "minimized": true,
+      "coverVisible": false
+     },
+     "target": {
+      "bounds": {
+       "x": 0,
+       "y": 0,
+       "width": 1400,
+       "height": 6000
+      },
+      "visible": true
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 10.6,
+      "rafPerSec": 0,
+      "ioPerSec": 0,
+      "paintsPerSec": 0,
+      "env": {
+       "innerWidth": 1400,
+       "innerHeight": 6000,
+       "dpr": 1,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 50,
+       "clickable": 50,
+       "minIdx": 1,
+       "maxIdx": 50,
+       "listClientHeight": 5860,
+       "scrollTop": 0
+      }
+     },
+     "clicks": {
+      "attempts": 200,
+      "ok": 200,
+      "notTrusted": 0,
+      "wrongTarget": 0,
+      "offBy": 0,
+      "timeouts": 0,
+      "maxCoordErrPx": 0.5,
+      "latencyMs": {
+       "p50": 1.1,
+       "p95": 2.4,
+       "max": 24.8
+      },
+      "totalMs": 389
+     },
+     "wheel": {
+      "wheelScrolledPx": 0,
+      "wheelScrollEvents": 0,
+      "scriptScrollEvents": 0
+     },
+     "keyboard": {
+      "focused": true,
+      "typedOk": true,
+      "enterSent": true,
+      "enterTrusted": true,
+      "inputTrusted": true
+     },
+     "seek": {
+      "ok": false,
+      "steps": 2,
+      "ms": 4849,
+      "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+     }
+    },
+    {
+     "state": "minimized",
+     "mode": "B-hiddenWindow",
+     "window": {
+      "visible": false,
+      "minimized": true,
+      "coverVisible": false
+     },
+     "target": {
+      "windowVisible": false,
+      "contentSize": [
+       1400,
+       1353
+      ],
+      "offscreen": false
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 10.6,
+      "rafPerSec": 1.3,
+      "ioPerSec": 0,
+      "paintsPerSec": 0,
+      "env": {
+       "innerWidth": 1400,
+       "innerHeight": 1353,
+       "dpr": 1,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 15,
+       "clickable": 13,
+       "minIdx": 1,
+       "maxIdx": 15,
+       "listClientHeight": 1213,
+       "scrollTop": 0
+      }
+     },
+     "clicks": {
+      "attempts": 200,
+      "ok": 200,
+      "notTrusted": 0,
+      "wrongTarget": 0,
+      "offBy": 0,
+      "timeouts": 0,
+      "maxCoordErrPx": 0.5,
+      "latencyMs": {
+       "p50": 1,
+       "p95": 1.6,
+       "max": 16.3
+      },
+      "totalMs": 330
+     },
+     "wheel": {
+      "wheelScrolledPx": 300,
+      "wheelScrollEvents": 1,
+      "scriptScrollEvents": 1
+     },
+     "keyboard": {
+      "focused": true,
+      "typedOk": true,
+      "enterSent": true,
+      "enterTrusted": true,
+      "inputTrusted": true
+     },
+     "seek": {
+      "ok": true,
+      "steps": 26,
+      "ms": 26577
+     }
+    },
+    {
+     "state": "minimized",
+     "mode": "C2-offscreen-5fps",
+     "window": {
+      "visible": false,
+      "minimized": true,
+      "coverVisible": false
+     },
+     "target": {
+      "windowVisible": false,
+      "contentSize": [
+       1400,
+       1392
+      ],
+      "offscreen": true,
+      "frameRate": 5
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 10,
+      "rafPerSec": 5.3,
+      "ioPerSec": 0,
+      "paintsPerSec": 5.3,
+      "env": {
+       "innerWidth": 1400,
+       "innerHeight": 1392,
+       "dpr": 1,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 16,
+       "clickable": 13,
+       "minIdx": 1,
+       "maxIdx": 16,
+       "listClientHeight": 1252,
+       "scrollTop": 0
+      }
+     },
+     "clicks": {
+      "attempts": 200,
+      "ok": 200,
+      "notTrusted": 0,
+      "wrongTarget": 0,
+      "offBy": 0,
+      "timeouts": 0,
+      "maxCoordErrPx": 0.5,
+      "latencyMs": {
+       "p50": 1,
+       "p95": 1.5,
+       "max": 21.5
+      },
+      "totalMs": 315
+     },
+     "wheel": {
+      "wheelScrolledPx": 300,
+      "wheelScrollEvents": 1,
+      "scriptScrollEvents": 1
+     },
+     "keyboard": {
+      "focused": true,
+      "typedOk": true,
+      "enterSent": true,
+      "enterTrusted": true,
+      "inputTrusted": true
+     },
+     "seek": {
+      "ok": true,
+      "steps": 26,
+      "ms": 6119
+     }
+    },
+    {
+     "state": "minimized",
+     "mode": "D2-hiddenBaseWindow-kick",
+     "window": {
+      "visible": false,
+      "minimized": true,
+      "coverVisible": false
+     },
+     "target": {
+      "windowVisible": false,
+      "bounds": {
+       "x": 0,
+       "y": 0,
+       "width": 1400,
+       "height": 6000
+      }
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 9.9,
+      "rafPerSec": 1.3,
+      "ioPerSec": 0,
+      "paintsPerSec": 0,
+      "env": {
+       "innerWidth": 1400,
+       "innerHeight": 6000,
+       "dpr": 1,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 50,
+       "clickable": 50,
+       "minIdx": 1,
+       "maxIdx": 50,
+       "listClientHeight": 5860,
+       "scrollTop": 0
+      }
+     },
+     "clicks": {
+      "attempts": 200,
+      "ok": 200,
+      "notTrusted": 0,
+      "wrongTarget": 0,
+      "offBy": 0,
+      "timeouts": 0,
+      "maxCoordErrPx": 0.5,
+      "latencyMs": {
+       "p50": 1.2,
+       "p95": 1.9,
+       "max": 5.4
+      },
+      "totalMs": 361
+     },
+     "wheel": {
+      "wheelScrolledPx": 300,
+      "wheelScrollEvents": 1,
+      "scriptScrollEvents": 1
+     },
+     "keyboard": {
+      "focused": true,
+      "typedOk": true,
+      "enterSent": true,
+      "enterTrusted": true,
+      "inputTrusted": true
+     },
+     "seek": {
+      "ok": true,
+      "steps": 26,
+      "ms": 26585
+     }
+    },
+    {
+     "state": "minimized",
+     "mode": "E-transparentWindow",
+     "window": {
+      "visible": false,
+      "minimized": true,
+      "coverVisible": false
+     },
+     "target": {
+      "windowVisible": true,
+      "contentSize": [
+       1400,
+       1392
+      ],
+      "offscreen": false
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 10,
+      "rafPerSec": 0,
+      "ioPerSec": 0,
+      "paintsPerSec": 0,
+      "env": {
+       "innerWidth": 1400,
+       "innerHeight": 1392,
+       "dpr": 1,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 16,
+       "clickable": 13,
+       "minIdx": 1,
+       "maxIdx": 16,
+       "listClientHeight": 1252,
+       "scrollTop": 0
+      }
+     },
+     "clicks": {
+      "attempts": 200,
+      "ok": 200,
+      "notTrusted": 0,
+      "wrongTarget": 0,
+      "offBy": 0,
+      "timeouts": 0,
+      "maxCoordErrPx": 0.5,
+      "latencyMs": {
+       "p50": 1.2,
+       "p95": 2.5,
+       "max": 26.6
+      },
+      "totalMs": 406
+     },
+     "wheel": {
+      "wheelScrolledPx": 0,
+      "wheelScrollEvents": 0,
+      "scriptScrollEvents": 0
+     },
+     "keyboard": {
+      "focused": true,
+      "typedOk": true,
+      "enterSent": true,
+      "enterTrusted": true,
+      "inputTrusted": true
+     },
+     "seek": {
+      "ok": false,
+      "steps": 2,
+      "ms": 4867,
+      "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+     }
+    },
+    {
+     "state": "minimized",
+     "user": true,
+     "window": {
+      "visible": false,
+      "minimized": true,
+      "coverVisible": false
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 9.9,
+      "rafPerSec": 0.7,
+      "ioPerSec": 0,
+      "env": {
+       "innerWidth": 884,
+       "innerHeight": 561,
+       "dpr": 1,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 10,
+       "clickable": 4,
+       "minIdx": 1,
+       "maxIdx": 10,
+       "listClientHeight": null,
+       "scrollTop": 0
+      }
+     }
+    },
+    {
+     "state": "hidden",
+     "mode": "A-under",
+     "window": {
+      "visible": false,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "target": {
+      "bounds": {
+       "x": 0,
+       "y": 0,
+       "width": 1400,
+       "height": 6000
+      },
+      "visible": true
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 9.9,
+      "rafPerSec": 4.6,
+      "ioPerSec": 3.3,
+      "paintsPerSec": 0,
+      "env": {
+       "innerWidth": 1400,
+       "innerHeight": 6000,
+       "dpr": 1,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 50,
+       "clickable": 50,
+       "minIdx": 1,
+       "maxIdx": 50,
+       "listClientHeight": 5860,
+       "scrollTop": 0
+      }
+     },
+     "clicks": {
+      "attempts": 200,
+      "ok": 200,
+      "notTrusted": 0,
+      "wrongTarget": 0,
+      "offBy": 0,
+      "timeouts": 0,
+      "maxCoordErrPx": 0.5,
+      "latencyMs": {
+       "p50": 1.2,
+       "p95": 2,
+       "max": 6.5
+      },
+      "totalMs": 374
+     },
+     "wheel": {
+      "wheelScrolledPx": 300,
+      "wheelScrollEvents": 1,
+      "scriptScrollEvents": 0
+     },
+     "keyboard": {
+      "focused": true,
+      "typedOk": true,
+      "enterSent": true,
+      "enterTrusted": true,
+      "inputTrusted": true
+     },
+     "seek": {
+      "ok": true,
+      "steps": 26,
+      "ms": 6157
+     }
+    },
+    {
+     "state": "hidden",
+     "mode": "B-hiddenWindow",
+     "window": {
+      "visible": false,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "target": {
+      "windowVisible": false,
+      "contentSize": [
+       1400,
+       1353
+      ],
+      "offscreen": false
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 10,
+      "rafPerSec": 1.3,
+      "ioPerSec": 0,
+      "paintsPerSec": 0,
+      "env": {
+       "innerWidth": 1400,
+       "innerHeight": 1353,
+       "dpr": 1,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 15,
+       "clickable": 13,
+       "minIdx": 1,
+       "maxIdx": 15,
+       "listClientHeight": 1213,
+       "scrollTop": 0
+      }
+     },
+     "clicks": {
+      "attempts": 200,
+      "ok": 200,
+      "notTrusted": 0,
+      "wrongTarget": 0,
+      "offBy": 0,
+      "timeouts": 0,
+      "maxCoordErrPx": 0.5,
+      "latencyMs": {
+       "p50": 1.1,
+       "p95": 1.9,
+       "max": 17.9
+      },
+      "totalMs": 384
+     },
+     "wheel": {
+      "wheelScrolledPx": 300,
+      "wheelScrollEvents": 1,
+      "scriptScrollEvents": 0
+     },
+     "keyboard": {
+      "focused": true,
+      "typedOk": true,
+      "enterSent": true,
+      "enterTrusted": true,
+      "inputTrusted": true
+     },
+     "seek": {
+      "ok": true,
+      "steps": 26,
+      "ms": 25741
+     }
+    },
+    {
+     "state": "hidden",
+     "mode": "C2-offscreen-5fps",
+     "window": {
+      "visible": false,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "target": {
+      "windowVisible": false,
+      "contentSize": [
+       1400,
+       1392
+      ],
+      "offscreen": true,
+      "frameRate": 5
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 10,
+      "rafPerSec": 5.3,
+      "ioPerSec": 0,
+      "paintsPerSec": 5.3,
+      "env": {
+       "innerWidth": 1400,
+       "innerHeight": 1392,
+       "dpr": 1,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 16,
+       "clickable": 13,
+       "minIdx": 1,
+       "maxIdx": 16,
+       "listClientHeight": 1252,
+       "scrollTop": 0
+      }
+     },
+     "clicks": {
+      "attempts": 200,
+      "ok": 200,
+      "notTrusted": 0,
+      "wrongTarget": 0,
+      "offBy": 0,
+      "timeouts": 0,
+      "maxCoordErrPx": 0.5,
+      "latencyMs": {
+       "p50": 1.2,
+       "p95": 1.8,
+       "max": 9.7
+      },
+      "totalMs": 358
+     },
+     "wheel": {
+      "wheelScrolledPx": 300,
+      "wheelScrollEvents": 1,
+      "scriptScrollEvents": 1
+     },
+     "keyboard": {
+      "focused": true,
+      "typedOk": true,
+      "enterSent": true,
+      "enterTrusted": true,
+      "inputTrusted": true
+     },
+     "seek": {
+      "ok": true,
+      "steps": 26,
+      "ms": 6216
+     }
+    },
+    {
+     "state": "hidden",
+     "mode": "D2-hiddenBaseWindow-kick",
+     "window": {
+      "visible": false,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "target": {
+      "windowVisible": false,
+      "bounds": {
+       "x": 0,
+       "y": 0,
+       "width": 1400,
+       "height": 6000
+      }
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 10,
+      "rafPerSec": 1.3,
+      "ioPerSec": 0,
+      "paintsPerSec": 0,
+      "env": {
+       "innerWidth": 1400,
+       "innerHeight": 6000,
+       "dpr": 1,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 50,
+       "clickable": 50,
+       "minIdx": 1,
+       "maxIdx": 50,
+       "listClientHeight": 5860,
+       "scrollTop": 0
+      }
+     },
+     "clicks": {
+      "attempts": 200,
+      "ok": 200,
+      "notTrusted": 0,
+      "wrongTarget": 0,
+      "offBy": 0,
+      "timeouts": 0,
+      "maxCoordErrPx": 0.5,
+      "latencyMs": {
+       "p50": 1.2,
+       "p95": 1.9,
+       "max": 6.8
+      },
+      "totalMs": 368
+     },
+     "wheel": {
+      "wheelScrolledPx": 300,
+      "wheelScrollEvents": 1,
+      "scriptScrollEvents": 1
+     },
+     "keyboard": {
+      "focused": true,
+      "typedOk": true,
+      "enterSent": true,
+      "enterTrusted": true,
+      "inputTrusted": true
+     },
+     "seek": {
+      "ok": true,
+      "steps": 26,
+      "ms": 26514
+     }
+    },
+    {
+     "state": "hidden",
+     "mode": "E-transparentWindow",
+     "window": {
+      "visible": false,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "target": {
+      "windowVisible": true,
+      "contentSize": [
+       1400,
+       1392
+      ],
+      "offscreen": false
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 10,
+      "rafPerSec": 0,
+      "ioPerSec": 0,
+      "paintsPerSec": 0,
+      "env": {
+       "innerWidth": 1400,
+       "innerHeight": 1392,
+       "dpr": 1,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 16,
+       "clickable": 13,
+       "minIdx": 1,
+       "maxIdx": 16,
+       "listClientHeight": 1252,
+       "scrollTop": 0
+      }
+     },
+     "clicks": {
+      "attempts": 200,
+      "ok": 200,
+      "notTrusted": 0,
+      "wrongTarget": 0,
+      "offBy": 0,
+      "timeouts": 0,
+      "maxCoordErrPx": 0.5,
+      "latencyMs": {
+       "p50": 1.1,
+       "p95": 2.2,
+       "max": 15.8
+      },
+      "totalMs": 389
+     },
+     "wheel": {
+      "wheelScrolledPx": 0,
+      "wheelScrollEvents": 0,
+      "scriptScrollEvents": 0
+     },
+     "keyboard": {
+      "focused": true,
+      "typedOk": true,
+      "enterSent": true,
+      "enterTrusted": true,
+      "inputTrusted": true
+     },
+     "seek": {
+      "ok": false,
+      "steps": 2,
+      "ms": 4860,
+      "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+     }
+    },
+    {
+     "state": "hidden",
+     "user": true,
+     "window": {
+      "visible": false,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 9.9,
+      "rafPerSec": 163.1,
+      "ioPerSec": 9.9,
+      "env": {
+       "innerWidth": 884,
+       "innerHeight": 561,
+       "dpr": 1,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 10,
+       "clickable": 4,
+       "minIdx": 1,
+       "maxIdx": 10,
+       "listClientHeight": null,
+       "scrollTop": 0
+      }
+     }
+    }
+   ]
+  },
+  "toggle": {
+   "tall": {
+    "width": 1400,
+    "height": 6000
+   },
+   "cycles": 8,
+   "results": [
+    {
+     "mode": "A-under",
+     "state": "fg",
+     "cycles": [
+      {
+       "reloaded": false,
+       "shownH": 535,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 535,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": 4377,
+        "got": null,
+        "ok": false
+       },
+       "hideLayoutMs": -1,
+       "sinceHide": 4322,
+       "innerHeight": 535,
+       "raf": 0,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": false,
+        "steps": 2,
+        "ms": 4867,
+        "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+       }
+      },
+      {
+       "reloaded": true,
+       "shownH": 535,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 535,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": 4377,
+        "got": null,
+        "ok": false
+       },
+       "hideLayoutMs": -1,
+       "sinceHide": 4323,
+       "innerHeight": 6000,
+       "raf": 0,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": false,
+        "steps": 2,
+        "ms": 4853,
+        "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+       }
+      },
+      {
+       "reloaded": false,
+       "shownH": 535,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 535,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": 4377,
+        "got": null,
+        "ok": false
+       },
+       "hideLayoutMs": -1,
+       "sinceHide": 4310,
+       "innerHeight": 535,
+       "raf": 0,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": false,
+        "steps": 2,
+        "ms": 4883,
+        "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+       }
+      },
+      {
+       "reloaded": true,
+       "shownH": 535,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 535,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": 4377,
+        "got": null,
+        "ok": false
+       },
+       "hideLayoutMs": -1,
+       "sinceHide": 4326,
+       "innerHeight": 6000,
+       "raf": 0,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": false,
+        "steps": 2,
+        "ms": 4845,
+        "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+       }
+      },
+      {
+       "reloaded": false,
+       "shownH": 535,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 535,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": 4377,
+        "got": null,
+        "ok": false
+       },
+       "hideLayoutMs": -1,
+       "sinceHide": 4320,
+       "innerHeight": 535,
+       "raf": 0,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": false,
+        "steps": 2,
+        "ms": 4847,
+        "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+       }
+      },
+      {
+       "reloaded": true,
+       "shownH": 535,
+       "shownLayoutMs": 1,
+       "shownInnerHeight": 535,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": 4377,
+        "got": null,
+        "ok": false
+       },
+       "hideLayoutMs": -1,
+       "sinceHide": 4321,
+       "innerHeight": 6000,
+       "raf": 0,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": false,
+        "steps": 2,
+        "ms": 4851,
+        "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+       }
+      },
+      {
+       "reloaded": false,
+       "shownH": 535,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 535,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": 4377,
+        "got": null,
+        "ok": false
+       },
+       "hideLayoutMs": -1,
+       "sinceHide": 4312,
+       "innerHeight": 535,
+       "raf": 0,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": false,
+        "steps": 2,
+        "ms": 4883,
+        "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+       }
+      },
+      {
+       "reloaded": true,
+       "shownH": 535,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 535,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": 4377,
+        "got": null,
+        "ok": false
+       },
+       "hideLayoutMs": -1,
+       "sinceHide": 4313,
+       "innerHeight": 6000,
+       "raf": 0,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": false,
+        "steps": 2,
+        "ms": 4871,
+        "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+       }
+      }
+     ]
+    },
+    {
+     "mode": "A-under",
+     "state": "minimized",
+     "cycles": [
+      {
+       "reloaded": false,
+       "shownH": 535,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 535,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": 4377,
+        "got": null,
+        "ok": false
+       },
+       "hideLayoutMs": -1,
+       "sinceHide": 4325,
+       "innerHeight": 535,
+       "raf": 0,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": false,
+        "steps": 2,
+        "ms": 4865,
+        "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+       }
+      },
+      {
+       "reloaded": true,
+       "shownH": 535,
+       "shownLayoutMs": 1,
+       "shownInnerHeight": 535,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 12,
+       "sinceHide": 16,
+       "innerHeight": 6000,
+       "raf": 0,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": false,
+        "steps": 2,
+        "ms": 4854,
+        "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+       }
+      },
+      {
+       "reloaded": false,
+       "shownH": 535,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 535,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 13,
+       "sinceHide": 17,
+       "innerHeight": 6000,
+       "raf": 1.2,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": true,
+        "steps": 21,
+        "ms": 21174
+       }
+      },
+      {
+       "reloaded": true,
+       "shownH": 535,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 535,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 13,
+       "sinceHide": 16,
+       "innerHeight": 6000,
+       "raf": 0,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": false,
+        "steps": 2,
+        "ms": 4841,
+        "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+       }
+      },
+      {
+       "reloaded": false,
+       "shownH": 535,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 535,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 11,
+       "sinceHide": 15,
+       "innerHeight": 6000,
+       "raf": 1.2,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": true,
+        "steps": 21,
+        "ms": 21128
+       }
+      },
+      {
+       "reloaded": true,
+       "shownH": 535,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 535,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 13,
+       "sinceHide": 16,
+       "innerHeight": 6000,
+       "raf": 0,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": false,
+        "steps": 2,
+        "ms": 4867,
+        "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+       }
+      },
+      {
+       "reloaded": false,
+       "shownH": 535,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 535,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 14,
+       "sinceHide": 16,
+       "innerHeight": 6000,
+       "raf": 1.2,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": true,
+        "steps": 21,
+        "ms": 21091
+       }
+      },
+      {
+       "reloaded": true,
+       "shownH": 535,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 535,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 13,
+       "sinceHide": 16,
+       "innerHeight": 6000,
+       "raf": 0,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": false,
+        "steps": 2,
+        "ms": 4845,
+        "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+       }
+      }
+     ]
+    },
+    {
+     "mode": "B-hiddenWindow",
+     "state": "fg",
+     "cycles": [
+      {
+       "reloaded": false,
+       "shownH": 760,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": 4377,
+        "got": 45,
+        "ok": true
+       },
+       "hideLayoutMs": 1,
+       "sinceHide": 326,
+       "innerHeight": 6000,
+       "raf": 0,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": true,
+        "steps": 21,
+        "ms": 21250
+       }
+      },
+      {
+       "reloaded": true,
+       "shownH": 760,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 27,
+       "sinceHide": 33,
+       "innerHeight": 6000,
+       "raf": 0,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": false,
+        "steps": 2,
+        "ms": 4867,
+        "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+       }
+      },
+      {
+       "reloaded": false,
+       "shownH": 760,
+       "shownLayoutMs": 2,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 28,
+       "sinceHide": 33,
+       "innerHeight": 6000,
+       "raf": 43.5,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": true,
+        "steps": 21,
+        "ms": 20644
+       }
+      },
+      {
+       "reloaded": true,
+       "shownH": 760,
+       "shownLayoutMs": 1,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": 4377,
+        "got": 45,
+        "ok": true
+       },
+       "hideLayoutMs": 1,
+       "sinceHide": 313,
+       "innerHeight": 6000,
+       "raf": 0,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": false,
+        "steps": 2,
+        "ms": 4883,
+        "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+       }
+      },
+      {
+       "reloaded": false,
+       "shownH": 760,
+       "shownLayoutMs": 3,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 30,
+       "sinceHide": 46,
+       "innerHeight": 6000,
+       "raf": 38.1,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": true,
+        "steps": 21,
+        "ms": 20623
+       }
+      },
+      {
+       "reloaded": true,
+       "shownH": 760,
+       "shownLayoutMs": 2,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": 4377,
+        "got": 45,
+        "ok": true
+       },
+       "hideLayoutMs": 1,
+       "sinceHide": 326,
+       "innerHeight": 6000,
+       "raf": 0,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": false,
+        "steps": 2,
+        "ms": 4857,
+        "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+       }
+      },
+      {
+       "reloaded": false,
+       "shownH": 760,
+       "shownLayoutMs": 3,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 28,
+       "sinceHide": 34,
+       "innerHeight": 6000,
+       "raf": 48.7,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": true,
+        "steps": 21,
+        "ms": 20665
+       }
+      },
+      {
+       "reloaded": true,
+       "shownH": 760,
+       "shownLayoutMs": 1,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": 4377,
+        "got": 45,
+        "ok": true
+       },
+       "hideLayoutMs": 1,
+       "sinceHide": 312,
+       "innerHeight": 6000,
+       "raf": 0,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": false,
+        "steps": 2,
+        "ms": 4865,
+        "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+       }
+      }
+     ]
+    },
+    {
+     "mode": "B-hiddenWindow",
+     "state": "minimized",
+     "cycles": [
+      {
+       "reloaded": false,
+       "shownH": 760,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": 4377,
+        "got": 45,
+        "ok": true
+       },
+       "hideLayoutMs": 1,
+       "sinceHide": 310,
+       "innerHeight": 6000,
+       "raf": 1.2,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": true,
+        "steps": 21,
+        "ms": 20772
+       }
+      },
+      {
+       "reloaded": true,
+       "shownH": 760,
+       "shownLayoutMs": 1,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 28,
+       "sinceHide": 34,
+       "innerHeight": 6000,
+       "raf": 0,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": false,
+        "steps": 2,
+        "ms": 4857,
+        "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+       }
+      },
+      {
+       "reloaded": false,
+       "shownH": 760,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 27,
+       "sinceHide": 33,
+       "innerHeight": 6000,
+       "raf": 1.2,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": true,
+        "steps": 21,
+        "ms": 21140
+       }
+      },
+      {
+       "reloaded": true,
+       "shownH": 760,
+       "shownLayoutMs": 1,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 28,
+       "sinceHide": 34,
+       "innerHeight": 6000,
+       "raf": 0,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": false,
+        "steps": 2,
+        "ms": 4845,
+        "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+       }
+      },
+      {
+       "reloaded": false,
+       "shownH": 760,
+       "shownLayoutMs": 3,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": 4377,
+        "got": 45,
+        "ok": true
+       },
+       "hideLayoutMs": 1,
+       "sinceHide": 323,
+       "innerHeight": 6000,
+       "raf": 1.2,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": true,
+        "steps": 21,
+        "ms": 20736
+       }
+      },
+      {
+       "reloaded": true,
+       "shownH": 760,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 27,
+       "sinceHide": 33,
+       "innerHeight": 6000,
+       "raf": 0,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": false,
+        "steps": 2,
+        "ms": 4859,
+        "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+       }
+      },
+      {
+       "reloaded": false,
+       "shownH": 760,
+       "shownLayoutMs": 3,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": 4377,
+        "got": 45,
+        "ok": true
+       },
+       "hideLayoutMs": 1,
+       "sinceHide": 313,
+       "innerHeight": 6000,
+       "raf": 1.2,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": true,
+        "steps": 21,
+        "ms": 20734
+       }
+      },
+      {
+       "reloaded": true,
+       "shownH": 760,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": 4377,
+        "got": 45,
+        "ok": true
+       },
+       "hideLayoutMs": 2,
+       "sinceHide": 326,
+       "innerHeight": 6000,
+       "raf": 0,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": false,
+        "steps": 2,
+        "ms": 4879,
+        "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+       }
+      }
+     ]
+    },
+    {
+     "mode": "D2-reparent",
+     "state": "fg",
+     "cycles": [
+      {
+       "reloaded": false,
+       "shownH": 535,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 535,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": 4377,
+        "got": null,
+        "ok": false
+       },
+       "hideLayoutMs": 1,
+       "sinceHide": 312,
+       "innerHeight": 6000,
+       "raf": 0,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": true,
+        "steps": 21,
+        "ms": 21295
+       }
+      },
+      {
+       "reloaded": true,
+       "shownH": 535,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 535,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 29,
+       "sinceHide": 35,
+       "innerHeight": 6000,
+       "raf": 0,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": false,
+        "steps": 2,
+        "ms": 4865,
+        "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+       }
+      },
+      {
+       "reloaded": false,
+       "shownH": 535,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 535,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": 4377,
+        "got": null,
+        "ok": false
+       },
+       "hideLayoutMs": 1,
+       "sinceHide": 312,
+       "innerHeight": 6000,
+       "raf": 0,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": true,
+        "steps": 21,
+        "ms": 21312
+       }
+      },
+      {
+       "reloaded": true,
+       "shownH": 535,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 535,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 25,
+       "sinceHide": 32,
+       "innerHeight": 6000,
+       "raf": 0,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": false,
+        "steps": 2,
+        "ms": 4892,
+        "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+       }
+      },
+      {
+       "reloaded": false,
+       "shownH": 535,
+       "shownLayoutMs": 1,
+       "shownInnerHeight": 535,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": 4377,
+        "got": null,
+        "ok": false
+       },
+       "hideLayoutMs": 1,
+       "sinceHide": 312,
+       "innerHeight": 6000,
+       "raf": 0,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": true,
+        "steps": 21,
+        "ms": 21268
+       }
+      },
+      {
+       "reloaded": true,
+       "shownH": 535,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 535,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": 4377,
+        "got": 45,
+        "ok": true
+       },
+       "hideLayoutMs": 1,
+       "sinceHide": 324,
+       "innerHeight": 6000,
+       "raf": 0,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": false,
+        "steps": 2,
+        "ms": 4849,
+        "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+       }
+      },
+      {
+       "reloaded": false,
+       "shownH": 535,
+       "shownLayoutMs": 1,
+       "shownInnerHeight": 535,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": 4377,
+        "got": null,
+        "ok": false
+       },
+       "hideLayoutMs": 1,
+       "sinceHide": 312,
+       "innerHeight": 6000,
+       "raf": 0,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": true,
+        "steps": 21,
+        "ms": 21292
+       }
+      },
+      {
+       "reloaded": true,
+       "shownH": 535,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 535,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 26,
+       "sinceHide": 34,
+       "innerHeight": 6000,
+       "raf": 0,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": false,
+        "steps": 2,
+        "ms": 4866,
+        "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+       }
+      }
+     ]
+    },
+    {
+     "mode": "D2-reparent",
+     "state": "minimized",
+     "cycles": [
+      {
+       "reloaded": false,
+       "shownH": 535,
+       "shownLayoutMs": 2,
+       "shownInnerHeight": 535,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": 4377,
+        "got": null,
+        "ok": false
+       },
+       "hideLayoutMs": 1,
+       "sinceHide": 310,
+       "innerHeight": 6000,
+       "raf": 1.2,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": true,
+        "steps": 21,
+        "ms": 20761
+       }
+      },
+      {
+       "reloaded": true,
+       "shownH": 535,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 535,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 27,
+       "sinceHide": 34,
+       "innerHeight": 6000,
+       "raf": 0,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": false,
+        "steps": 2,
+        "ms": 4845,
+        "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+       }
+      },
+      {
+       "reloaded": false,
+       "shownH": 535,
+       "shownLayoutMs": 1,
+       "shownInnerHeight": 535,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": 4377,
+        "got": null,
+        "ok": false
+       },
+       "hideLayoutMs": 2,
+       "sinceHide": 314,
+       "innerHeight": 6000,
+       "raf": 1.2,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": true,
+        "steps": 21,
+        "ms": 20791
+       }
+      },
+      {
+       "reloaded": true,
+       "shownH": 535,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 535,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": 4377,
+        "got": 45,
+        "ok": true
+       },
+       "hideLayoutMs": 1,
+       "sinceHide": 325,
+       "innerHeight": 6000,
+       "raf": 0,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": false,
+        "steps": 2,
+        "ms": 4874,
+        "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+       }
+      },
+      {
+       "reloaded": false,
+       "shownH": 535,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 535,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": 4377,
+        "got": null,
+        "ok": false
+       },
+       "hideLayoutMs": 1,
+       "sinceHide": 311,
+       "innerHeight": 6000,
+       "raf": 1.2,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": true,
+        "steps": 21,
+        "ms": 20841
+       }
+      },
+      {
+       "reloaded": true,
+       "shownH": 535,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 535,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 27,
+       "sinceHide": 33,
+       "innerHeight": 6000,
+       "raf": 0,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": false,
+        "steps": 2,
+        "ms": 4882,
+        "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+       }
+      },
+      {
+       "reloaded": false,
+       "shownH": 535,
+       "shownLayoutMs": 1,
+       "shownInnerHeight": 535,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": 4377,
+        "got": null,
+        "ok": false
+       },
+       "hideLayoutMs": 1,
+       "sinceHide": 313,
+       "innerHeight": 6000,
+       "raf": 1.2,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": true,
+        "steps": 21,
+        "ms": 20784
+       }
+      },
+      {
+       "reloaded": true,
+       "shownH": 535,
+       "shownLayoutMs": 1,
+       "shownInnerHeight": 535,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 25,
+       "sinceHide": 32,
+       "innerHeight": 6000,
+       "raf": 0,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": false,
+        "steps": 2,
+        "ms": 4926,
+        "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+       }
+      }
+     ]
+    },
+    {
+     "mode": "E-transparentWindow",
+     "state": "fg",
+     "cycles": [
+      {
+       "reloaded": false,
+       "shownH": 760,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": -1,
+       "sinceHide": 4016,
+       "innerHeight": 760,
+       "raf": 0,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": false,
+        "steps": 2,
+        "ms": 4862,
+        "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+       }
+      },
+      {
+       "reloaded": true,
+       "shownH": 760,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": -1,
+       "sinceHide": 4010,
+       "innerHeight": 6000,
+       "raf": 0,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": false,
+        "steps": 2,
+        "ms": 4840,
+        "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+       }
+      },
+      {
+       "reloaded": false,
+       "shownH": 760,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": 4377,
+        "got": null,
+        "ok": false
+       },
+       "hideLayoutMs": -1,
+       "sinceHide": 4320,
+       "innerHeight": 760,
+       "raf": 0,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": false,
+        "steps": 2,
+        "ms": 4825,
+        "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+       }
+      },
+      {
+       "reloaded": true,
+       "shownH": 760,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": 4377,
+        "got": null,
+        "ok": false
+       },
+       "hideLayoutMs": -1,
+       "sinceHide": 4314,
+       "innerHeight": 6000,
+       "raf": 0,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": false,
+        "steps": 2,
+        "ms": 4857,
+        "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+       }
+      },
+      {
+       "reloaded": false,
+       "shownH": 760,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": 4377,
+        "got": null,
+        "ok": false
+       },
+       "hideLayoutMs": -1,
+       "sinceHide": 4326,
+       "innerHeight": 760,
+       "raf": 0,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": false,
+        "steps": 2,
+        "ms": 4879,
+        "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+       }
+      },
+      {
+       "reloaded": true,
+       "shownH": 760,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": 4377,
+        "got": null,
+        "ok": false
+       },
+       "hideLayoutMs": -1,
+       "sinceHide": 4316,
+       "innerHeight": 6000,
+       "raf": 0,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": false,
+        "steps": 2,
+        "ms": 4885,
+        "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+       }
+      },
+      {
+       "reloaded": false,
+       "shownH": 760,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": 4377,
+        "got": null,
+        "ok": false
+       },
+       "hideLayoutMs": -1,
+       "sinceHide": 4327,
+       "innerHeight": 760,
+       "raf": 0,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": false,
+        "steps": 2,
+        "ms": 4881,
+        "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+       }
+      },
+      {
+       "reloaded": true,
+       "shownH": 760,
+       "shownLayoutMs": 1,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": 4377,
+        "got": null,
+        "ok": false
+       },
+       "hideLayoutMs": -1,
+       "sinceHide": 4320,
+       "innerHeight": 6000,
+       "raf": 0,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": true,
+        "steps": 22,
+        "ms": 6119
+       }
+      }
+     ]
+    },
+    {
+     "mode": "E-transparentWindow",
+     "state": "minimized",
+     "cycles": [
+      {
+       "reloaded": false,
+       "shownH": 760,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 38,
+       "sinceHide": 47,
+       "innerHeight": 6000,
+       "raf": 165.1,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": true,
+        "steps": 21,
+        "ms": 4594
+       }
+      },
+      {
+       "reloaded": true,
+       "shownH": 760,
+       "shownLayoutMs": 1,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 26,
+       "sinceHide": 33,
+       "innerHeight": 6000,
+       "raf": 164.6,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": true,
+        "steps": 21,
+        "ms": 4530
+       }
+      },
+      {
+       "reloaded": false,
+       "shownH": 760,
+       "shownLayoutMs": 2,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 28,
+       "sinceHide": 35,
+       "innerHeight": 6000,
+       "raf": 164.3,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": true,
+        "steps": 21,
+        "ms": 4590
+       }
+      },
+      {
+       "reloaded": true,
+       "shownH": 760,
+       "shownLayoutMs": 1,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 28,
+       "sinceHide": 35,
+       "innerHeight": 6000,
+       "raf": 165.5,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": true,
+        "steps": 21,
+        "ms": 4684
+       }
+      },
+      {
+       "reloaded": false,
+       "shownH": 760,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 26,
+       "sinceHide": 33,
+       "innerHeight": 6000,
+       "raf": 162.9,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": true,
+        "steps": 21,
+        "ms": 4498
+       }
+      },
+      {
+       "reloaded": true,
+       "shownH": 760,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 1,
+       "sinceHide": 12,
+       "innerHeight": 6000,
+       "raf": 161.4,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": true,
+        "steps": 21,
+        "ms": 4537
+       }
+      },
+      {
+       "reloaded": false,
+       "shownH": 760,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": 4377,
+        "got": 45,
+        "ok": true
+       },
+       "hideLayoutMs": 1,
+       "sinceHide": 312,
+       "innerHeight": 6000,
+       "raf": 164.1,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": true,
+        "steps": 21,
+        "ms": 4522
+       }
+      },
+      {
+       "reloaded": true,
+       "shownH": 760,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 27,
+       "sinceHide": 34,
+       "innerHeight": 6000,
+       "raf": 158.5,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": true,
+        "steps": 21,
+        "ms": 4497
+       }
+      }
+     ]
+    }
+   ]
+  }
+ },
+ "blocked": []
+}
