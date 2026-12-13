@@ -24,6 +24,10 @@ import {
 } from './update'
 import {
   ALLOW_PAGE_ACTIONS_CONFIRM,
+  PAGE_WINDOW_CONFIRM,
+  PAGE_WINDOW_NOTE,
+  confirmToEnable,
+  pageWindowText,
   appSettingsNeedAttention,
   appSettingsSummary,
   buildAsrKeyInput,
@@ -151,6 +155,24 @@ export function AppSettingsPanel() {
             <span className={status.pageActionsActive ? 'ok' : 'warn'}>{pageActionsText(status)}</span>
           </div>
           <p className="hint pc-indent">关着时软件在真实中控台上只读：只提示、不点击。打开后你点“确认”的动作才会真的在页面上执行。</p>
+
+          <div className="pc-row">
+            <label className="nowrap">
+              <input
+                type="checkbox"
+                disabled={busy}
+                checked={status.pageWindow === true}
+                onChange={(e) => {
+                  const next = e.target.checked
+                  if (!confirmToEnable(next, () => window.confirm(PAGE_WINDOW_CONFIRM))) return
+                  void save({ pageWindow: next }, next ? '已打开“百应页面放进独立窗口”' : '已关闭“百应页面放进独立窗口”')
+                }}
+              />{' '}
+              <b>百应页面放进独立窗口（试验）</b>
+            </label>
+            <span className="muted">{pageWindowText(status)}</span>
+          </div>
+          <p className="hint pc-indent">{PAGE_WINDOW_NOTE}</p>
 
           <div className="pc-row">
             <b className="nowrap">语音服务密钥（阿里云百炼）</b>
