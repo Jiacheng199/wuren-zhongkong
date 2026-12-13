@@ -30,7 +30,7 @@ export function updateStatusText(info: UpdateInfo, now: number): string {
       return `发现新版${v}，正在后台下载…`
     case 'ready':
     case 'postponed':
-      return `新版${v} 已下载好`
+      return info.liveNow ? `新版${v} 已下载好（直播中不会自己弹提示，可以点‘现在安装’，或者下播后再装）` : `新版${v} 已下载好`
     case 'prompting':
       return `新版${v} 已下载好，请在弹出的提示框里选择`
     case 'installing':
@@ -38,9 +38,27 @@ export function updateStatusText(info: UpdateInfo, now: number): string {
   }
 }
 
-export const BLOCKED_BY_LIVE_TEXT = '直播中和下播后 10 分钟内不检查、不安装'
+/** 正在直播时的警告（2026-12-13 起直播中也能检查和安装，只是要提醒） */
+export const LIVE_WARNING_TEXT = '正在直播：可以检查和下载；安装会让软件关掉约半分钟，重开后是已暂停。'
 
 export const INSTALL_CONFIRM_TEXT = '软件会关掉，大约半分钟后自己重开，重开后是已暂停。'
+export const INSTALL_CONFIRM_LIVE_TEXT =
+  '现在正在直播。安装会让软件关掉约半分钟，重开后是‘已暂停’，持续讲解、评论回复、语音播素材都会停，需要你手动恢复。确定现在安装吗？'
+
+export interface InstallConfirm {
+  text: string
+  /** 确认按钮上的字 */
+  confirmLabel: string
+  /** 用更重的告警样式，默认焦点放在“取消” */
+  danger: boolean
+}
+
+/** “现在安装”的二次确认：直播中写明后果、换按钮文字 */
+export function installConfirm(info: Pick<UpdateInfo, 'liveNow'> | null | undefined): InstallConfirm {
+  return info?.liveNow
+    ? { text: INSTALL_CONFIRM_LIVE_TEXT, confirmLabel: '直播中仍然安装', danger: true }
+    : { text: INSTALL_CONFIRM_TEXT, confirmLabel: '现在安装', danger: false }
+}
 
 export interface UpdateButtons {
   /** “检查更新”能不能点 */
@@ -51,14 +69,11 @@ export interface UpdateButtons {
   canInstall: boolean
 }
 
+/** 直播中不再禁用（blockedByLive 已废弃，不看它） */
 export function updateButtons(info: UpdateInfo): UpdateButtons {
   const busy = info.phase === 'checking' || info.phase === 'downloading' || info.phase === 'installing'
   const showInstall = info.phase === 'ready' || info.phase === 'postponed'
-  return {
-    canCheck: info.phase !== 'disabled' && !busy && !info.blockedByLive,
-    showInstall,
-    canInstall: showInstall && !info.blockedByLive
-  }
+  return { canCheck: info.phase !== 'disabled' && !busy, showInstall, canInstall: showInstall }
 }
 
 /** 摘要那一行里的版本 */
@@ -68,9 +83,13 @@ export function versionSummary(info: UpdateInfo | null): string {
   return `版本 ${info.currentVersion}${extra}`
 }
 
-/** 点“现在安装”：先二次确认，确认了才装。取消返回 null */
-export async function runInstall(ask: (text: string) => Promise<boolean>, install: () => Promise<{ ok: boolean; message?: string }>): Promise<{ ok: boolean; message?: string } | null> {
-  if (!(await ask(INSTALL_CONFIRM_TEXT))) return null
+/** 点“现在安装”：先二次确认（直播中用更重的那一版），确认了才装。取消返回 null */
+export async function runInstall(
+  ask: (confirm: InstallConfirm) => Promise<boolean>,
+  install: () => Promise<{ ok: boolean; message?: string }>,
+  info?: Pick<UpdateInfo, 'liveNow'> | null
+): Promise<{ ok: boolean; message?: string } | null> {
+  if (!(await ask(installConfirm(info)))) return null
   return install()
 }
 

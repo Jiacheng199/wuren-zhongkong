@@ -109,3 +109,7 @@ button.link { background: transparent; border: none; color: #8fb8f6; padding: 0 
 .pc-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-top: 8px; }
 .pc-indent { padding-left: 24px; }
 .pc-version { margin-top: 10px; padding-top: 8px; border-top: 1px dashed #3a3524; }
+.modal.danger-modal { border-color: #b4453c; background: #2a1717; }
+.modal.danger-modal h2 { color: #f47067; }
+button.danger-solid { background: #b4453c; border-color: #b4453c; color: #fff; }
+button.danger-solid:hover:not(:disabled) { background: #9a3a32; }

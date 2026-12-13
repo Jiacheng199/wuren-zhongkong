@@ -5,7 +5,7 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import type { AppSettingsStatus, UpdateInfo } from '@shared/types'
-import { BLOCKED_BY_LIVE_TEXT, INSTALL_CONFIRM_TEXT, createUpdatePoller, runInstall, updateButtons, updateStatusText, versionSummary } from './update'
+import { LIVE_WARNING_TEXT, createUpdatePoller, runInstall, updateButtons, updateStatusText, versionSummary, type InstallConfirm } from './update'
 import {
   ALLOW_PAGE_ACTIONS_CONFIRM,
   appSettingsNeedAttention,
@@ -33,7 +33,7 @@ export function AppSettingsPanel() {
   const [update, setUpdate] = useState<UpdateInfo | null>(null)
   const [updateNote, setUpdateNote] = useState<Note | null>(null)
   const [updateBusy, setUpdateBusy] = useState(false)
-  const [installAsk, setInstallAsk] = useState(false)
+  const [installAsk, setInstallAsk] = useState<InstallConfirm | null>(null)
   const installAnswer = useRef<((yes: boolean) => void) | null>(null)
   const [, setTick] = useState(0)
 
@@ -216,12 +216,13 @@ export function AppSettingsPanel() {
                       setUpdateBusy(true)
                       setUpdateNote(null)
                       void runInstall(
-                        () =>
+                        (confirm) =>
                           new Promise<boolean>((resolve) => {
                             installAnswer.current = resolve
-                            setInstallAsk(true)
+                            setInstallAsk(confirm)
                           }),
-                        () => window.wzk.installUpdate()
+                        () => window.wzk.installUpdate(),
+                        update
                       )
                         .then(
                           (r) => r && !r.ok && setUpdateNote({ kind: 'error', text: r.message ?? '没能安装' }),
@@ -234,7 +235,7 @@ export function AppSettingsPanel() {
                   </button>
                 )}
               </div>
-              {update.blockedByLive && <p className="warn pc-indent">{BLOCKED_BY_LIVE_TEXT}</p>}
+              {update.liveNow && <p className="warn pc-indent">⚠ {LIVE_WARNING_TEXT}</p>}
               {update.lastError && <p className="error pc-indent">⚠ {update.lastError}</p>}
               {updateNote && <p className={`${updateNote.kind} pc-indent`}>{updateNote.text}</p>}
             </div>
@@ -254,23 +255,27 @@ export function AppSettingsPanel() {
 
       {installAsk && (
         <div className="modal-mask">
-          <div className="modal" role="alertdialog" aria-label="现在安装新版">
-            <h2>现在安装新版{update?.newVersion ? ` ${update.newVersion}` : ''}？</h2>
-            <p>{INSTALL_CONFIRM_TEXT}</p>
+          <div className={installAsk.danger ? 'modal danger-modal' : 'modal'} role="alertdialog" aria-label="现在安装新版">
+            <h2>
+              {installAsk.danger ? '⚠ ' : ''}现在安装新版{update?.newVersion ? ` ${update.newVersion}` : ''}？
+            </h2>
+            <p>{installAsk.text}</p>
             <div className="row-actions">
               <button
-                className="primary"
+                className={installAsk.danger ? 'danger-solid' : 'primary'}
+                autoFocus={!installAsk.danger}
                 onClick={() => {
-                  setInstallAsk(false)
+                  setInstallAsk(null)
                   installAnswer.current?.(true)
                   installAnswer.current = null
                 }}
               >
-                现在安装
+                {installAsk.confirmLabel}
               </button>
               <button
+                autoFocus={installAsk.danger}
                 onClick={() => {
-                  setInstallAsk(false)
+                  setInstallAsk(null)
                   installAnswer.current?.(false)
                   installAnswer.current = null
                 }}
