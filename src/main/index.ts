@@ -5,7 +5,7 @@
 import { join } from 'node:path'
 import { app, globalShortcut, ipcMain, safeStorage } from 'electron'
 import { IPC, type WindowName } from '@shared/ipc'
-import type { EngineState, SessionConfig } from '@shared/types'
+import type { EngineState, SessionConfig, UpdateInfo } from '@shared/types'
 import { createCommentAssistant, createCommentRecorder, createReplyProposer, testReplyModel, wireCommentIpc, type CommentAssistant, type CommentRecorder } from './comments'
 import { createConfigStore } from './config'
 import { createModelApiStore, registerModelApiIpc } from './config/modelApi'
@@ -32,6 +32,14 @@ const useMock = !app.isPackaged && process.env['WZK_MOCK'] === '1'
  */
 const allowRealClicksEnv = !app.isPackaged && process.env['WZK_ALLOW_REAL_CLICKS'] === '1'
 /** 这台电脑上的软件设置。存储到用的时候才读写，所以 safeStorage 只会在 app ready 之后被调用 */
+/** 升级模块的句柄（等 M 路把 startUpdater 改成返回它） */
+interface UpdaterHandle {
+  getInfo(): Omit<UpdateInfo, 'currentVersion'>
+  checkNow(): Promise<{ ok: boolean; message?: string }>
+  installNow(): { ok: boolean; message?: string }
+}
+let updater: UpdaterHandle | undefined
+
 const appSettings = createAppSettingsStore({
   dir: () => app.getPath('userData'),
   safeStorage,
@@ -168,6 +176,18 @@ function start(): void {
       app.quit()
       return { ok: true }
     })
+    // 版本号和在线升级：升级模块（M 路）启动后把句柄放进 updater；没有句柄就是“不能在线升级”
+    ipcMain.handle(IPC.getUpdateInfo, (): UpdateInfo => ({
+      currentVersion: app.getVersion(),
+      ...(updater?.getInfo() ?? { phase: 'disabled' as const, disabledReason: app.isPackaged ? '在线升级还没启动' : '开发版不在线升级', blockedByLive: false })
+    }))
+    ipcMain.handle(IPC.checkForUpdate, async () => (updater ? updater.checkNow() : { ok: false, message: app.isPackaged ? '在线升级还没启动' : '开发版不在线升级' }))
+    ipcMain.handle(IPC.installUpdate, () => {
+      if (!updater) return { ok: false, message: app.isPackaged ? '在线升级还没启动' : '开发版不在线升级' }
+      const st = engine.getState()
+      if (st.pending.some((x) => x.status === 'executing' || x.status === 'pendingConfirm' || x.status === 'countdown')) return { ok: false, message: '还有卡片在等确认或正在执行，处理完再安装' }
+      return updater.installNow()
+    })
     ipcMain.handle(IPC.getConfig, () => config.get())
     ipcMain.handle(IPC.setConfig, (_e, next: SessionConfig) => config.set(next))
     ipcMain.handle(IPC.importProducts, () => config.importProducts())
@@ -280,6 +300,7 @@ function start(): void {
       })
       // 在线升级：只在安装版里、配了升级地址才启动；直播中绝不提示、不重启
       startUpdater({ isLive: () => engine.getState().liveStartedAt !== undefined, parent: () => main?.window })
+      // TODO（等 M 路交付）：updater = startUpdater(...)
 
       // 一键接管：全局快捷键，软件不在前台也生效。
       // 不抢前台的开发模式（WZK_WINDOW，自动化测试用）不注册：全局快捷键全系统只有一个程序能占，

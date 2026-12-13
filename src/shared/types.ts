@@ -382,3 +382,25 @@ export interface AppSettingsInput {
   /** 不传 = 不改；空字符串 = 清除 */
   asrKey?: string
 }
+
+/** 在线升级现在到哪一步了 */
+export type UpdatePhase = 'disabled' | 'idle' | 'checking' | 'downloading' | 'ready' | 'prompting' | 'postponed' | 'installing'
+
+/** 版本号和在线升级的状态（给“这台电脑的设置”显示）。不含升级地址 */
+export interface UpdateInfo {
+  /** 现在装的版本号，例如 0.1.63 */
+  currentVersion: string
+  /** phase 是 disabled 时：为什么不能在线升级（开发版 / 这个安装包没带升级地址） */
+  disabledReason?: string
+  phase: UpdatePhase
+  /** 发现的新版本号（downloading / ready / prompting / postponed / installing 时有） */
+  newVersion?: string
+  /** 上次查完的时间（毫秒时间戳）；还没查过就没有 */
+  lastCheckedAt?: number
+  /** 上次检查的结论是“已经是最新版本” */
+  upToDate?: boolean
+  /** 上次检查或下载失败的原因（中文，一句话）；下一次成功后清掉 */
+  lastError?: string
+  /** 正在直播或刚下播 10 分钟内：检查、下载、安装都被挡住 */
+  blockedByLive: boolean
+}

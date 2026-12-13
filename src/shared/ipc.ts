@@ -4,7 +4,7 @@
  */
 import type { CommentAssistantState } from '../main/comments/types'
 import type { SelfCheckReport } from '../main/selfcheck/types'
-import type { AppSettingsInput, AppSettingsStatus, EngineState, LogEntry, ModelApiInput, ModelApiStatus, ModelApiTestResult, SessionConfig } from './types'
+import type { AppSettingsInput, AppSettingsStatus, EngineState, LogEntry, ModelApiInput, ModelApiStatus, ModelApiTestResult, SessionConfig, UpdateInfo } from './types'
 
 export const IPC = {
   getState: 'engine:getState',
@@ -25,6 +25,9 @@ export const IPC = {
   getAppSettings: 'appSettings:get',
   setAppSettings: 'appSettings:set',
   relaunchApp: 'app:relaunch',
+  getUpdateInfo: 'update:info',
+  checkForUpdate: 'update:check',
+  installUpdate: 'update:install',
   getConfig: 'config:get',
   setConfig: 'config:set',
   configChanged: 'config:changed',
@@ -65,6 +68,12 @@ export interface WzkApi {
   setAppSettings(input: AppSettingsInput): Promise<AppSettingsStatus>
   /** 重开软件（直播中、有卡片在等确认或执行时会拒绝，返回原因）。开发版不会自动重开，返回说明 */
   relaunchApp(): Promise<{ ok: boolean; message?: string }>
+  /** 版本号和在线升级状态；界面打开时每隔几秒读一次 */
+  getUpdateInfo(): Promise<UpdateInfo>
+  /** 运营手动点“检查更新”：立刻查一次，有新版就在后台下载。直播中拒绝 */
+  checkForUpdate(): Promise<{ ok: boolean; message?: string }>
+  /** 新版已下载好（ready / postponed）时，运营点“现在安装”：关掉软件安装并重开。直播中、有待确认卡片时拒绝 */
+  installUpdate(): Promise<{ ok: boolean; message?: string }>
 
   getConfig(): Promise<SessionConfig>
   setConfig(config: SessionConfig): Promise<void>
