@@ -12,7 +12,7 @@ import { createConfigStore } from './config'
 import { createModelApiStore, registerModelApiIpc } from './config/modelApi'
 import { createAppSettingsStore } from './appSettings'
 import { createEngine } from './engine'
-import { BAIYING_RULES_DRAFT, MOCK_RULES, connectPageToEngine, createPageBridge, exportPageInventory, installPageAdapter, type PageBridgeEx } from './executor'
+import { BAIYING_RULES_DRAFT, MOCK_RULES, connectPageToEngine, createPageBridge, createRenderWatch, exportPageInventory, installPageAdapter, type PageBridgeEx, type RenderWatch, type SummonSignal } from './executor'
 import { asrStatusFromEnv, createSelfCheck, registerSelfCheckIpc } from './selfcheck'
 import { bootStability, installStability } from './stability'
 import { createLogStore } from './store'
@@ -116,7 +116,25 @@ function start(): void {
 
   // 开播自检：只读页面，不点。找不到元素的功能会被关掉（档位变成 off），重新检查找到了再恢复
   /** 百应页面的承载方式和现在的位置（独立窗口模式下可以收到后台） */
-  const pageWindowState = (): PageWindowState => ({ separate: main?.pageWindow !== undefined, summoned: main?.pageWindow ? main.pageWindow.isSummoned() : true })
+  let renderWatch: RenderWatch | undefined
+  const pageWindowState = (): PageWindowState => ({
+    separate: main?.pageWindow !== undefined,
+    summoned: main?.pageWindow ? main.pageWindow.isSummoned() : true,
+    rendering: renderWatch?.getStatus() ?? 'unknown'
+  })
+  /** 百应页面在独立窗口里、而且现在收在后台 */
+  const pageInBackground = (): boolean => main?.pageWindow !== undefined && !main.pageWindow.isSummoned()
+  /**
+   * 收在后台的页面出了软件处理不了的情况（不刷新了、登录失效、跳到别处、被弹窗挡住）：
+   * 先暂停，再把页面调出来给运营看；之后只能由运营手动恢复。页面本来就显示着时什么都不做。
+   */
+  const summonForOperator = (): boolean => {
+    const ctl = main?.pageWindow
+    if (!ctl || ctl.isSummoned()) return false
+    engine.takeover('pageSummoned')
+    ctl.summon()
+    return true
+  }
 
   const selfCheck = createSelfCheck({
     engine,
@@ -252,10 +270,18 @@ function start(): void {
 
   const installPage = (mainWindow: MainWindow): void => {
     const webContents = mainWindow.page.webContents
+    const onSummonNeeded = (signal: SummonSignal): void => {
+      if (!summonForOperator()) return
+      // 登录失效引擎自己会告警；其余两种在这里说明为什么把页面调出来了
+      if (signal.reason !== 'loginExpired') engine.raiseAlert({ code: 'other', message: `${signal.message}。已把百应页面调出来并暂停，处理好后点“收到后台”，再点“恢复”` })
+    }
     if (useMock || allowRealClicks) {
       const adapter = installPageAdapter({
         webContents,
         engine,
+        onSummonNeeded,
+        // 页面收在后台、没暂停、还在刷新时，空闲了慢慢把商品列表滚一遍，操作台上的列表才全
+        sweep: { isAllowed: () => pageInBackground() && engine.getState().mode === 'running' && renderWatch?.getStatus() === 'ok' },
         rules: useMock ? MOCK_RULES : BAIYING_RULES_DRAFT,
         // 改价前核对：页面上这个序号的商品标题，要和本场商品表里的是同一个（排品对不上就不改）
         executor: { expectedTitle: (record) => config.get().products.find((p) => (record.productId !== undefined ? p.id === record.productId : p.cartIndex === record.cartIndex))?.title }
@@ -265,7 +291,7 @@ function start(): void {
     } else {
       // 真实页面：只接“读”的一半（当前讲解、在线人数、登录是否失效），不接执行器，所以不可能点击
       const readOnly = createPageBridge(webContents, { rules: BAIYING_RULES_DRAFT })
-      const connection = connectPageToEngine(readOnly, engine)
+      const connection = connectPageToEngine(readOnly, engine, { onSummonNeeded })
       setLiveElapsed = (minutes) => void connection.setLiveElapsedMinutes(minutes)
       void readOnly.setRules(BAIYING_RULES_DRAFT).catch(() => undefined)
       bridge = readOnly
@@ -274,6 +300,16 @@ function start(): void {
     // 大模型没接（默认不发任何请求），建议回复只来自标准答案库。
     // 每场评论记成 CSV，只存在本机用户数据目录的 comments 文件夹，保留 90 天。
     const pageBridge = bridge
+    // 帧心跳：收在后台的页面不刷新了，软件就滚不动列表、点不准 —— 马上调出并暂停
+    renderWatch = createRenderWatch({
+      webContents,
+      bridge: pageBridge,
+      onStalled: (info) => {
+        if (!summonForOperator()) return
+        engine.raiseAlert({ code: 'pageStalled', message: `收在后台的百应页面已经 ${Math.round(info.sinceMs / 1000)} 秒没有刷新，软件没法在上面找商品和点击。已把页面调出来并暂停；看一下页面是否正常，再点“收到后台”和“恢复”` })
+      },
+      onRecovered: () => engine.clearAlert('pageStalled')
+    })
     const rec = createCommentRecorder({
       dir: join(app.getPath('userData'), 'comments'),
       onAlert: (message) => engine.raiseAlert({ code: 'other', feature: 'F4', message }),
