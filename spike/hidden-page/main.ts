@@ -475,13 +475,19 @@ async function seekTest(wc: WebContents, target = 150): Promise<Record<string, u
       }
       const env = await js<{ scrollTop: number; x: number; y: number; w: number; h: number; clientHeight: number; rowH: number; to: number }>(wc, '__probe.seekEnv()')
       sendWheel(wc, env.x + env.w / 2, env.y + env.h / 2, env.clientHeight - env.rowH)
-      // 等页面把新的行画出来
+      // 等页面把新的行画出来，而且滚动停稳（Windows 上滚轮带平滑滚动动画，没停稳就读会一路滚过头）
       let moved = false
       const sent = now()
-      while (now() - sent < 600) {
+      let last = env.scrollTop
+      let stableSince = now()
+      while (now() - sent < 1500) {
         await sleep(30)
         const e2 = await js<{ scrollTop: number; to: number }>(wc, '__probe.seekEnv()')
-        if (e2.scrollTop !== env.scrollTop && e2.to !== env.to) {
+        if (e2.scrollTop !== last) {
+          last = e2.scrollTop
+          stableSince = now()
+        }
+        if (e2.scrollTop !== env.scrollTop && e2.to !== env.to && now() - stableSince >= 150) {
           moved = true
           break
         }
