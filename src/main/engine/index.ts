@@ -25,6 +25,12 @@
  * 听到口令直接讲解（第 13 条）：config.voiceDirectExplain.enabled 打开时，语音触发、商品表里能确定是哪个商品、
  *   本来会出确认卡片的讲解，不进待确认、不倒数，直接排队执行（记录的 level 记成 auto，在“最近操作”里能看到）。
  *   暂停、限速、人工优先、去重照旧；连续 2 次没成功就告警，本场退回确认档。
+ *
+ * 操作台点讲解 explainByOperator（后台操作页第 1 步）：运营本人的操作，不出卡片、不倒数，直接排队交给执行器；
+ *   算“运营手动点过讲解”（10 秒内自动讲解让路）；照样限速、回读、记日志，成功后衔接持续讲解。
+ *
+ * 没有导入商品表时，口令和操作台都只能按页面序号认商品：口令一律出卡片（不直接执行），卡片上写明按页面第 N 号；
+ *   提出时页面上读到了这一行的商品编号，就把它钉在记录上，执行器点之前核对，这一行换了商品就不点。
  */
 import type { ActionExecutor, Engine, ExecResult, LogStore } from '@shared/engine'
 import {
@@ -67,6 +73,10 @@ const REPLY_AUTO_FALLBACK_KEY = 'commentReplyAuto'
 /** 直接讲解连续几次没成功就退回确认档 */
 export const DIRECT_EXPLAIN_MAX_FAILS = 2
 const DIRECT_NOTE = '听到口令直接执行（没有出确认卡片）'
+/** 页面商品列表多久没更新算旧：旧了就不拿它判断“页面上有没有这一行” */
+export const CART_STALE_MS = 30_000
+/** 商品列表内容没变时，cartUpdatedAt 至少隔这么久才往外通知一次（页面每零点几秒读一次，不必每次都广播） */
+export const CART_TOUCH_MS = 5_000
 /** 续弹连续几次没成功就停 */
 export const KEEP_EXPLAIN_MAX_FAILS = 2
 
@@ -111,6 +121,8 @@ export interface EngineExtras {
    * 条件和自动启动一样：已恢复运行、配置里开了、F2 是确认档、页面上有正在讲解的商品。启动了返回 true。
    */
   startKeepExplain(): boolean
+  /** 运营在操作台上点了某一行的“讲解”。@shared 的接口里现在是可选的，这里是必需 */
+  explainByOperator(cartIndex: number): { ok: boolean; message?: string }
 }
 
 type KeepState = NonNullable<EngineState['keepExplain']>
@@ -547,6 +559,9 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       record.cartIndex ??= product.cartIndex
       if (isFlash(record.kind)) record.fromPrice ??= product.price
     }
+    // 没有商品表的讲解：只能按页面序号认。页面上读到了这一行的商品编号就钉住，执行器点之前核对（换了商品就不点）
+    const pageRow = record.kind === 'explain' && !product && record.cartIndex !== undefined ? freshCartRow(record.cartIndex) : undefined
+    if (pageRow?.productId !== undefined) record.productId ??= pageRow.productId
 
     const verdict = evaluate(record, product)
     if ('block' in verdict) {
@@ -557,6 +572,9 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     }
 
     record.detail = verdict.note
+    if (record.kind === 'explain' && !product && verdict.level !== 'hint' && record.reason.type !== 'manual') {
+      record.detail = [noTableNote(record.cartIndex as number, pageRow), record.detail].filter(Boolean).join('；')
+    }
     // 记录里的 level 是实际走的档位（请求的档位可能被功能档位、护栏压低；直接讲解记 auto）
     record.level = verdict.level === 'direct' ? 'auto' : verdict.level
     const id = record.id
@@ -781,6 +799,111 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     halted.set(haltKey(record), detail)
     transition(record, 'failed', detail)
     addAlert({ code, feature: record.feature, message: `${record.summary}：${detail}` })
+  }
+
+  // ───────── 页面商品列表 ─────────
+  /** 页面商品列表是新的（CART_STALE_MS 内读到过）时，返回这一行；列表旧了、没读到过、没有这一行都返回 undefined */
+  function freshCartRow(cartIndex: number): NonNullable<EngineState['cart']>[number] | undefined {
+    if (!cartFresh()) return undefined
+    return state.cart?.find((c) => c.cartIndex === cartIndex)
+  }
+  function cartFresh(): boolean {
+    return state.cart !== undefined && state.cartUpdatedAt !== undefined && now() - state.cartUpdatedAt <= CART_STALE_MS
+  }
+  /** 没有商品表时卡片上的说明 */
+  function noTableNote(cartIndex: number, row: NonNullable<EngineState['cart']>[number] | undefined): string {
+    const seen = row
+      ? `页面上 ${cartIndex} 号是「${row.title}」`
+      : cartFresh()
+        ? `页面上暂时没读到 ${cartIndex} 号`
+        : state.cart === undefined
+          ? '页面商品列表还没读到'
+          : '页面商品列表已经有一阵没更新了'
+    return `没有导入商品表，按页面上的 ${cartIndex} 号操作（${seen}），确认前请看清商品`
+  }
+
+  /** 两个商品列表一样不一样（只比控制台用得到的字段） */
+  function sameCart(a: EngineState['cart'], b: EngineState['cart']): boolean {
+    if (a === b) return true
+    if (!a || !b || a.length !== b.length) return false
+    return a.every((x, i) => {
+      const y = b[i]!
+      return x.cartIndex === y.cartIndex && x.productId === y.productId && x.title === y.title && x.price === y.price && x.explaining === y.explaining
+    })
+  }
+  function sameExplain(a: EngineState['currentExplain'], b: EngineState['currentExplain']): boolean {
+    if (a === b) return true
+    if (!a || !b) return false
+    return a.cartIndex === b.cartIndex && a.productId === b.productId && a.title === b.title && a.unverifiedSince === b.unverifiedSince
+  }
+
+  /** reportPage 报上来的几项里真正变了的；cart 内容没变时 cartUpdatedAt 隔 CART_TOUCH_MS 才更新一次 */
+  function pagePatch(patch: Parameters<Engine['reportPage']>[0]): Partial<EngineState> {
+    const out: Partial<EngineState> = {}
+    const keys = ['onlineCount', 'liveStartedAt', 'liveStartSource'] as const
+    for (const key of keys) if (key in patch && patch[key] !== state[key]) (out as Record<string, unknown>)[key] = patch[key]
+    if ('currentExplain' in patch && !sameExplain(patch.currentExplain, state.currentExplain)) out.currentExplain = patch.currentExplain
+    const cartChanged = 'cart' in patch && !sameCart(patch.cart, state.cart)
+    if (cartChanged) out.cart = patch.cart
+    if ('cartUpdatedAt' in patch && patch.cartUpdatedAt !== state.cartUpdatedAt) {
+      const prev = state.cartUpdatedAt
+      const next = patch.cartUpdatedAt
+      if (cartChanged || next === undefined || prev === undefined || next < prev || next - prev >= CART_TOUCH_MS) out.cartUpdatedAt = next
+    }
+    return out
+  }
+
+  // ───────── 操作台点讲解 ─────────
+  function explainByOperator(cartIndex: number): { ok: boolean; message?: string } {
+    if (!Number.isInteger(cartIndex) || cartIndex < 1) return { ok: false, message: '商品序号不对' }
+    if (state.mode !== 'running') return { ok: false, message: '已暂停，先点恢复' }
+    if (!executor) return { ok: false, message: '现在是只读模式（没有打开“允许软件在百应页面上操作”），软件不会点页面' }
+    if (state.liveStartedAt === undefined) return { ok: false, message: '还没开播（页面上没看到直播中），不能点讲解' }
+    const sameItem = [...live.values()].filter((r) => (r.kind === 'explain' || r.kind === 'explainPop') && r.cartIndex === cartIndex)
+    if (sameItem.some((r) => r.status === 'executing')) return { ok: false, message: `${cartIndex} 号有动作正在执行，稍等一下` }
+    const explaining = state.currentExplain
+    if (explaining && explaining.unverifiedSince === undefined && explaining.cartIndex === cartIndex) return { ok: false, message: `${cartIndex} 号已经在讲解中` }
+    const fresh = cartFresh()
+    const row = freshCartRow(cartIndex)
+    if (fresh && !row && (state.cart?.length ?? 0) > 0) return { ok: false, message: `页面上没读到 ${cartIndex} 号，先在页面上确认一下有没有这个商品` }
+
+    let message: string | undefined
+    batch(() => {
+      const at = now()
+      // 运营本人点的讲解：和在页面上手动点一样，10 秒内的自动讲解让路；等着的口令卡片作废
+      lastManual.set('explain', at)
+      for (const record of [...live.values()]) {
+        if (record.kind !== 'explain' || running?.id === record.id) continue
+        if (record.status === 'pendingConfirm' && record.cartIndex === cartIndex) transition(record, 'cancelled', '运营已在操作台上点了讲解，这张卡片作废')
+        else if (record.status === 'countdown' || (record.status === 'executing' && fromCountdown.has(record.id))) transition(record, 'blocked', '运营已在操作台上点了讲解，自动执行取消')
+      }
+      const product = (config?.products ?? []).find((p) => p.cartIndex === cartIndex)
+      const title = product?.shortName ?? product?.title ?? row?.title
+      const record: ActionRecord = {
+        kind: 'explain',
+        feature: 'F2',
+        level: 'confirm',
+        reason: { type: 'manual', by: 'operator' },
+        cartIndex,
+        summary: title ? `操作台：讲解 ${cartIndex} 号（${title}）` : `操作台：讲解 ${cartIndex} 号`,
+        detail: '运营在操作台上点的，软件代点',
+        id: nextId('act'),
+        createdAt: at,
+        status: 'executing',
+        statusAt: at
+      }
+      // 商品编号：先用商品表的；没有商品表就钉住页面上这一行的，执行器点之前核对
+      const productId = product?.id ?? row?.productId
+      if (productId !== undefined) record.productId = productId
+      const ahead = queue.length + (running ? 1 : 0)
+      put(record)
+      queue.push(record.id)
+      pump()
+      if (live.get(record.id)?.status === 'executing' && running?.id !== record.id) {
+        message = ahead > 0 ? `已排队，前面还有 ${ahead} 个动作` : '稍等一下，两次点击至少隔 1 秒'
+      }
+    })
+    return message ? { ok: true, message } : { ok: true }
   }
 
   // ───────── 回复评论 ─────────
@@ -1122,8 +1245,11 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
         directFails = 0
       }
       const before = state
+      const changed = pagePatch(patch)
+      // 什么都没变就不通知订阅者（页面每零点几秒报一次）
+      if (Object.keys(changed).length === 0) return
       batch(() => {
-        touch(patch)
+        touch(changed)
         // 页面适配层每次都把几项一起报上来，所以只看“变没变”，不看有没有这个字段
         if (before.liveStartedAt !== undefined && state.liveStartedAt === undefined) stopKeep('已下播')
         const prev = before.currentExplain
@@ -1202,6 +1328,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     stopKeepExplain() {
       batch(() => stopKeep('运营点了停止'))
     },
+    explainByOperator,
     startKeepExplain() {
       let started = false
       batch(() => {
