@@ -164,9 +164,20 @@ describe('回复评论：档位看 config.commentReply', () => {
     expect(t.find(r.id)?.status).toBe('cancelled')
   })
 
-  it('自动档默认不开：配置里写了 auto 也降成人工确认', async () => {
+  it('自动档 2026-12-13 起放开：配置里选了 auto 就认，不看 allowAuto；请求自带的 level 仍不算数', async () => {
+    const t = setup({ commentReply: { level: 'auto' } }) // 没有 allowAuto
+    const r = t.engine.submit(reply('一段话', { level: 'confirm' }))
+    expect(r).toMatchObject({ status: 'countdown', level: 'auto', deadlineAt: T0 + COUNTDOWN_MS })
+    await tick(COUNTDOWN_MS)
+    expect(t.calls).toHaveLength(1)
+    expect(t.find(r.id)?.status).toBe('succeeded')
+  })
+
+  it('回复评论的自动档放开不影响别的功能：F2 配置成 auto 仍然降成确认', async () => {
     const t = setup({ commentReply: { level: 'auto' } })
-    const r = t.engine.submit(reply('一段话', { level: 'auto' }))
+    t.engine.setConfig({ ...makeConfig({ commentReply: { level: 'auto' } }), levels: { F1: 'auto', F2: 'auto', F3: 'auto' } })
+    expect(t.engine.getState().levels).toEqual({ F1: 'confirm', F2: 'confirm', F3: 'confirm' })
+    const r = t.engine.submit({ kind: 'explain', feature: 'F2', level: 'auto', cartIndex: 3, summary: '切到 3 号', reason: { type: 'timeline', ruleId: 'r1' } })
     expect(r.status).toBe('pendingConfirm')
     await tick(60_000)
     expect(t.calls).toHaveLength(0)
@@ -486,5 +497,143 @@ describe('回复评论：操作日志', () => {
     expect(all.find((l) => l.actionId === failed.id && l.status === 'failed')).toMatchObject({ detail: '回复内容：发不出去的；找不到回复框' })
     expect(all.find((l) => l.actionId === blocked.id)).toMatchObject({ status: 'blocked', replyText: '太快了' })
     expect(all.some((l) => l.kind === 'alert' && l.detail === 'pageActionFailed')).toBe(true)
+  })
+})
+
+describe('回复评论：自动档（不看 allowAuto）', () => {
+  const auto = (over: Partial<ReplyCfg> = {}): Over => ({ commentReply: { level: 'auto', minIntervalSec: 10, ...over } })
+
+  it('已暂停时不发；接管时倒数中的取消掉，之后 1 秒内以及更久都不发', async () => {
+    const paused = setup({ ...auto(), resume: false })
+    expect(paused.engine.submit(reply()).status).toBe('blocked')
+
+    const t = setup(auto())
+    const r = t.engine.submit(reply())
+    expect(r.status).toBe('countdown')
+    await tick(2_900)
+    t.engine.takeover('hotkey')
+    expect(t.find(r.id)).toMatchObject({ status: 'cancelled' })
+    expect(t.engine.getState().pending).toHaveLength(0)
+    await tick(1000)
+    expect(t.calls).toHaveLength(0)
+    await tick(600_000)
+    expect(t.calls).toHaveLength(0)
+  })
+
+  it('间隔和单场上限照旧', async () => {
+    const t = setup(auto({ maxPerSession: 2 }))
+    t.engine.submit(reply('第一段'))
+    await tick(COUNTDOWN_MS)
+    expect(t.calls).toHaveLength(1)
+    // 间隔从真正发出去那一刻算
+    await tick(9_999)
+    expect(t.engine.submit(reply('第二段'))).toMatchObject({ status: 'blocked', detail: expect.stringContaining('间隔') })
+    await tick(1)
+    t.engine.submit(reply('第二段'))
+    await tick(COUNTDOWN_MS + 10_000)
+    expect(t.calls).toHaveLength(2)
+    expect(t.engine.submit(reply('第三段'))).toMatchObject({ status: 'blocked', detail: expect.stringContaining('单场上限') })
+  })
+
+  it('倒数中运营在页面上手动回复了：这条自动回复作废', async () => {
+    const t = setup(auto())
+    const r = t.engine.submit(reply())
+    await tick(1000)
+    t.engine.noteManualAction('replyComment')
+    expect(t.find(r.id)).toMatchObject({ status: 'blocked', detail: expect.stringContaining('手动') })
+    await tick(60_000)
+    expect(t.calls).toHaveLength(0)
+  })
+
+  it('自动发连续 2 次回读对不上：告警、停用，本场退回确认后发送（接管再恢复后也是确认档）', async () => {
+    const t = setup(auto())
+    t.engine.reportPage({ liveStartedAt: T0 - 60_000 })
+    t.results.push(MISMATCH, MISMATCH)
+    t.engine.submit(reply('第一段'))
+    await tick(COUNTDOWN_MS + 10_000)
+    const second = t.engine.submit(reply('第二段'))
+    await tick(COUNTDOWN_MS)
+    expect(t.calls).toHaveLength(2)
+    expect(t.find(second.id)).toMatchObject({ status: 'failed', detail: expect.stringContaining('退回“确认后发送”') })
+    expect(t.engine.getState().alerts[0]).toMatchObject({ code: 'verifyMismatch', feature: 'F4', message: expect.stringContaining('退回“确认后发送”') })
+    expect(t.engine.getHalted()).toHaveProperty('replyComment')
+    expect(t.engine.getHalted()).toHaveProperty('commentReplyAuto')
+    // 停用期间拦下
+    await tick(60_000)
+    expect(t.engine.submit(reply('第三段')).status).toBe('blocked')
+
+    // 接管再恢复：重新打开，但这一场只走确认档
+    t.engine.takeover('button')
+    t.engine.resume()
+    expect(Object.keys(t.engine.getHalted())).toEqual(['commentReplyAuto'])
+    const third = t.engine.submit(reply('第三段'))
+    expect(third).toMatchObject({ status: 'pendingConfirm', level: 'confirm', detail: expect.stringContaining('退回确认后发送') })
+    await tick(COUNTDOWN_MS + 1000)
+    expect(t.calls).toHaveLength(2)
+    t.engine.confirm(third.id)
+    await tick(0)
+    expect(t.calls).toHaveLength(3)
+
+    // 配置重复下发（没变化）不解除
+    t.engine.setConfig(makeConfig(auto()))
+    await tick(60_000)
+    expect(t.engine.submit(reply('第四段')).status).toBe('pendingConfirm')
+  })
+
+  it('退回确认档只管本场：新的一场、或运营重新选“自动发送”后恢复自动', async () => {
+    for (const how of ['newSession', 'reselect'] as const) {
+      const t = setup(auto())
+      t.engine.reportPage({ liveStartedAt: T0 - 60_000 })
+      t.results.push(FAIL, FAIL)
+      t.engine.submit(reply('第一段'))
+      await tick(COUNTDOWN_MS + 10_000)
+      t.engine.submit(reply('第二段'))
+      await tick(COUNTDOWN_MS + 60_000)
+      t.engine.takeover('button')
+      t.engine.resume()
+      expect(t.engine.submit(reply('还在本场')).status).toBe('pendingConfirm')
+
+      if (how === 'newSession') {
+        t.engine.reportPage({ liveStartedAt: undefined })
+        t.engine.reportPage({ liveStartedAt: Date.now() })
+      } else {
+        t.engine.setConfig(makeConfig(auto({ level: 'confirm' })))
+        t.engine.setConfig(makeConfig(auto()))
+      }
+      expect(t.engine.getHalted()).toEqual({})
+      expect(t.engine.submit(reply('之后的')).status).toBe('countdown')
+    }
+  })
+
+  it('成功一次清零：失败、成功、失败不会停用也不会退回', async () => {
+    const t = setup(auto())
+    t.results.push(FAIL, OK, FAIL)
+    for (const text of ['第一段', '第二段', '第三段']) {
+      t.engine.submit(reply(text))
+      await tick(COUNTDOWN_MS + 10_000)
+    }
+    expect(t.calls).toHaveLength(3)
+    expect(t.engine.getHalted()).toEqual({})
+    expect(t.engine.submit(reply('第四段')).status).toBe('countdown')
+  })
+
+  it('确认档连续 2 次失败只是停用，不会留下“退回确认档”的标记', async () => {
+    const t = setup({ commentReply: { minIntervalSec: 10 } })
+    t.results.push(FAIL, FAIL)
+    await send(t, '第一段')
+    await tick(10_000)
+    await send(t, '第二段')
+    expect(Object.keys(t.engine.getHalted())).toEqual(['replyComment'])
+  })
+
+  it('自动发的日志里 level 是 auto，确认后发的是 confirm', async () => {
+    const t = setup(auto())
+    const a = t.engine.submit(reply('自动的'))
+    await tick(COUNTDOWN_MS + 10_000)
+    t.engine.setConfig(makeConfig(auto({ level: 'confirm' })))
+    const c = await send(t, '确认的')
+    const level = (id: string): unknown[] => t.logs().filter((l) => l.actionId === id).map((l) => (l as { level?: string }).level)
+    expect(level(a.id)).toEqual(['auto', 'auto', 'auto'])
+    expect(level(c.id)).toEqual(['confirm', 'confirm', 'confirm'])
   })
 })
