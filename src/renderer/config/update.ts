@@ -122,3 +122,32 @@ export function createUpdatePoller(options: { read: () => Promise<UpdateInfo>; o
     running: () => timer !== undefined
   }
 }
+
+// ---------- 警告可以点掉（只是不显示，不影响任何逻辑） ----------
+
+export interface WarningDismissals {
+  /** 这次“正在直播”的警告点掉了 */
+  live: boolean
+  /** 上一次看到的是不是在直播：从没在直播变成在直播时，警告重新出现 */
+  prevLive: boolean
+  /** 点掉的那条错误原文：同一条不再显示，出现不同的错误再显示 */
+  error?: string
+}
+
+export const INITIAL_DISMISSALS: WarningDismissals = { live: false, prevLive: false }
+
+/** 每读到一次升级状态调一次；没变化时返回原对象 */
+export function observeLive(d: WarningDismissals, liveNow: boolean | undefined): WarningDismissals {
+  const live = !!liveNow
+  if (live === d.prevLive) return d
+  // 从“没在直播”变成“正在直播”：警告可以再出现一次
+  return { ...d, prevLive: live, live: live ? false : d.live }
+}
+
+export const dismissLive = (d: WarningDismissals): WarningDismissals => ({ ...d, live: true })
+export const dismissError = (d: WarningDismissals, error: string): WarningDismissals => ({ ...d, error })
+/** 运营又点了“检查更新”：之前点掉的错误作废，这次失败（哪怕原文一样）会再显示 */
+export const resetErrorDismissal = (d: WarningDismissals): WarningDismissals => (d.error === undefined ? d : { ...d, error: undefined })
+
+export const showLiveWarning = (d: WarningDismissals, info: Pick<UpdateInfo, 'liveNow'>): boolean => !!info.liveNow && !d.live
+export const showUpdateError = (d: WarningDismissals, info: Pick<UpdateInfo, 'lastError'>): boolean => !!info.lastError && info.lastError !== d.error
