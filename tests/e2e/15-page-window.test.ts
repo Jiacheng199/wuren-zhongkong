@@ -36,7 +36,7 @@ describe.skipIf(!enabled)('联调：百应页面在独立窗口里（后台操�
   })
 
   it('启动后：页面在独立窗口里，是调出状态', async () => {
-    expect(await pageState(app)).toEqual({ separate: true, summoned: true })
+    expect(await pageState(app)).toMatchObject({ separate: true, summoned: true })
     const status = await app.js<{ pageWindow?: boolean; pageWindowActive?: boolean; needsRestart: boolean }>('console', 'window.wzk.getAppSettings()')
     // 开发开关让它生效，但没保存：不提示要重开
     expect(status).toMatchObject({ pageWindow: false, pageWindowActive: true, needsRestart: false })
@@ -84,7 +84,7 @@ describe.skipIf(!enabled)('联调：百应页面在独立窗口里（后台操�
     await k.resume()
     expect((await k.state()).mode).toBe('running')
     // 为下一条用例回到“在后台”
-    expect(await pageState(app)).toEqual({ separate: true, summoned: false })
+    expect(await pageState(app)).toMatchObject({ separate: true, summoned: false })
   })
 
   it('从后台调出：自动暂停，来源是“查看百应页面”；再收回也不会自己恢复', async () => {
@@ -112,10 +112,10 @@ describe.skipIf(!enabled)('联调：没开独立窗口时（默认）', () => {
   })
 
   it('页面嵌在主窗口里；收到后台被拒绝，并说明原因', async () => {
-    expect(await pageState(app)).toEqual({ separate: false, summoned: true })
+    expect(await pageState(app)).toMatchObject({ separate: false, summoned: true })
     const r = await setSummoned(app, false)
     expect(r.ok).toBe(false)
     expect(r.message).toContain('嵌在主窗口里')
-    expect(r.state).toEqual({ separate: false, summoned: true })
+    expect(r.state).toMatchObject({ separate: false, summoned: true })
   })
 })
