@@ -755,3 +755,45 @@ describe('空闲断开识别（识别按音频时长收费）', () => {
     await voice.stop()
   })
 })
+
+describe('onFinalSentence（话术记录用）', () => {
+  it('只给最终结果，同一句一次；素材播放中标 duringMedia；回调抛错不影响口令', async () => {
+    const engine = fakeEngine()
+    const p = manualProvider()
+    let playing = false
+    const got: Array<{ text: string; sentenceId: string; duringMedia: boolean }> = []
+    const events: VoiceEvent[] = []
+    const voice = createVoice({
+      engine,
+      getConfig: () => config,
+      provider: p.provider,
+      mic: fakeMic(),
+      timers,
+      shouldIgnoreCommands: () => playing,
+      onEvent: (e) => events.push(e),
+      onFinalSentence: (s) => {
+        got.push({ text: s.text, sentenceId: s.sentenceId, duringMedia: s.duringMedia })
+        if (s.text.includes('炸')) throw new Error('坏了')
+      }
+    })
+    await voice.start()
+    p.l.onResult({ sentenceId: 's1', text: '欢迎', isFinal: false, at: 0 })
+    p.l.onResult({ sentenceId: 's1', text: '欢迎来到直播间', isFinal: true, at: 100 })
+    p.l.onResult({ sentenceId: 's1', text: '欢迎来到直播间', isFinal: true, at: 200 })
+    p.l.onResult({ sentenceId: 's2', text: '   ', isFinal: true, at: 300 })
+    playing = true
+    p.l.onResult({ sentenceId: 's3', text: '讲解', isFinal: false, at: 400 })
+    playing = false
+    p.l.onResult({ sentenceId: 's3', text: '讲解3号链接', isFinal: true, at: 500 })
+    p.l.onResult({ sentenceId: 's4', text: '炸了，讲解5号链接', isFinal: true, at: 600 })
+    expect(got).toEqual([
+      { text: '欢迎来到直播间', sentenceId: 's1', duringMedia: false },
+      { text: '讲解3号链接', sentenceId: 's3', duringMedia: true },
+      { text: '炸了，讲解5号链接', sentenceId: 's4', duringMedia: false }
+    ])
+    expect(engine.submit).toHaveBeenCalledTimes(1)
+    expect(engine.submit).toHaveBeenCalledWith(expect.objectContaining({ cartIndex: 5 }))
+    expect(events).toContainEqual({ type: 'internalError', where: 'onFinalSentence', message: '坏了' })
+    await voice.stop()
+  })
+})
