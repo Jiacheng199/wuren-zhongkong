@@ -2,7 +2,8 @@
 import type { SessionConfig, VoiceCommandTemplate } from '@shared/types'
 import { DEFAULT_KEEP_EXPLAIN, KEEP_EXPLAIN_INTERVAL, LIMIT_RULES } from '../../main/config/sanitize'
 import { NumberInput, Section, WordList } from './fields'
-import { DIRECT_EXPLAIN_CONFIRM, confirmToEnable, directExplainHint } from './logic'
+import { useState } from 'react'
+import { DIRECT_EXPLAIN_CONFIRM, TRANSCRIPT_NOTE, confirmToEnable, directExplainHint, hasTranscriptApi, ipcErrorText, transcriptFolderError } from './logic'
 
 export function VoicePanel(props: {
   voice: VoiceCommandTemplate
@@ -51,6 +52,7 @@ export function VoicePanel(props: {
           {props.productCount === 0 && <p className="warn">{directExplainHint([])}</p>}
         </div>
       </div>
+      <TranscriptRow />
     </Section>
   )
 }
@@ -162,5 +164,36 @@ export function KeepExplainPanel(props: { value: KeepExplain | undefined; f2Leve
       </div>
       {!usable && <p className="warn">现在用不了：{why}。{v.enabled ? '已经打开的开关在 F2 改回确认档前不起作用。' : ''}</p>}
     </Section>
+  )
+}
+
+/** 话术记录：说明 + 打开文件夹 */
+function TranscriptRow() {
+  const [error, setError] = useState<string | null>(null)
+  const available = hasTranscriptApi(window)
+  return (
+    <div className="field">
+      <label>话术记录</label>
+      <div>
+        <p className="hint" style={{ marginTop: 5 }}>{TRANSCRIPT_NOTE}</p>
+        {available ? (
+          <button
+            style={{ marginTop: 6 }}
+            onClick={() => {
+              setError(null)
+              window.wzk.openTranscriptFolder().then(
+                (r) => setError(transcriptFolderError(r)),
+                (e) => setError(ipcErrorText(e))
+              )
+            }}
+          >
+            打开话术记录文件夹
+          </button>
+        ) : (
+          <p className="muted">这个环境里打不开文件夹，请在软件里打开开播配置。</p>
+        )}
+        {error && <p className="error">{error}</p>}
+      </div>
+    </div>
   )
 }
