@@ -278,3 +278,19 @@ export function buildAsrKeyInput(mode: KeyMode, keyText: string): AppSettingsInp
   if (mode === 'set' && keyText.trim()) return { asrKey: keyText.trim() }
   return null
 }
+
+// ---------- 话术记录（CLAUDE.md 第 15 条） ----------
+
+export const TRANSCRIPT_NOTE = '直播中主播说的每句话会记成文字，每场一个文件，只存在这台电脑上，保留 90 天。不保存录音。'
+
+/** 有没有 window.wzk.openTranscriptFolder（演示、单元测试里没有） */
+export function hasTranscriptApi(w: unknown = globalThis): boolean {
+  const api = (w as { wzk?: { openTranscriptFolder?: unknown } } | undefined)?.wzk
+  return !!api && typeof api.openTranscriptFolder === 'function'
+}
+
+/** 打开文件夹的结果 → 要显示的话；成功不显示 */
+export function transcriptFolderError(r: { ok: boolean; message?: string } | undefined): string | null {
+  if (r?.ok) return null
+  return r?.message || '没能打开话术记录文件夹'
+}

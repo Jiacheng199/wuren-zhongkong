@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Product, TimelineRule } from '@shared/types'
 import { defaultConfig } from '../../main/config/sanitize'
-import { ALLOW_PAGE_ACTIONS_CONFIRM, appSettingsNeedAttention, appSettingsSummary, buildAsrKeyInput, hasAppSettingsApi, pageActionsText, buildModelApiInput, hasModelApi, ipcErrorText, modelApiReady, KNOWLEDGE_PLACEHOLDER, unsavedOnClose, hasMediaApi, ANSWER_CATEGORIES, ANSWER_EXAMPLES, RULE_ACTIONS, applyTemplate, checkAnswer, newAnswer, AUTO_REPLY_CONFIRM, DIRECT_EXPLAIN_CONFIRM, directExplainHint, confirmToEnable, makeTemplate, moveProduct, nextCartIndex, parseOptionalNumber, parseTemplates, renumber, ruleProblem } from './logic'
+import { TRANSCRIPT_NOTE, hasTranscriptApi, transcriptFolderError, ALLOW_PAGE_ACTIONS_CONFIRM, appSettingsNeedAttention, appSettingsSummary, buildAsrKeyInput, hasAppSettingsApi, pageActionsText, buildModelApiInput, hasModelApi, ipcErrorText, modelApiReady, KNOWLEDGE_PLACEHOLDER, unsavedOnClose, hasMediaApi, ANSWER_CATEGORIES, ANSWER_EXAMPLES, RULE_ACTIONS, applyTemplate, checkAnswer, newAnswer, AUTO_REPLY_CONFIRM, DIRECT_EXPLAIN_CONFIRM, directExplainHint, confirmToEnable, makeTemplate, moveProduct, nextCartIndex, parseOptionalNumber, parseTemplates, renumber, ruleProblem } from './logic'
 
 const p = (id: string, cartIndex: number): Product => ({ id, cartIndex, title: id, aliases: [] })
 
@@ -212,5 +212,23 @@ describe('直接讲解和回复评论自动档', () => {
   it('商品表是空的时候提示', () => {
     expect(directExplainHint([])).toBe('商品表是空的，打开了也都会出确认卡片')
     expect(directExplainHint([{ id: 'a', cartIndex: 1, title: '鞋', aliases: [] }])).toBeNull()
+  })
+})
+
+describe('话术记录', () => {
+  it('说明写清楚只存本机、保留 90 天、不保存录音', () => {
+    expect(TRANSCRIPT_NOTE).toBe('直播中主播说的每句话会记成文字，每场一个文件，只存在这台电脑上，保留 90 天。不保存录音。')
+  })
+  it('没有 window.wzk.openTranscriptFolder 时不显示按钮', () => {
+    expect(hasTranscriptApi(undefined)).toBe(false)
+    expect(hasTranscriptApi({ wzk: {} })).toBe(false)
+    expect(hasTranscriptApi({ wzk: { openTranscriptFolder: () => 0 } })).toBe(true)
+    expect(hasTranscriptApi()).toBe(false)
+  })
+  it('成功不显示；失败显示返回的原因，没有原因时给一句默认的', () => {
+    expect(transcriptFolderError({ ok: true })).toBeNull()
+    expect(transcriptFolderError({ ok: false, message: '文件夹还没建好：还没有开过播' })).toBe('文件夹还没建好：还没有开过播')
+    expect(transcriptFolderError({ ok: false })).toBe('没能打开话术记录文件夹')
+    expect(transcriptFolderError(undefined)).toBe('没能打开话术记录文件夹')
   })
 })
