@@ -20,6 +20,11 @@
  * 回复评论 replyComment（CLAUDE.md 已定的第 9 条）：档位不看 levels，看 config.commentReply。
  *   没打开就拦下；确认档等运营确认才发；自动档（默认不开）倒数 3 秒可取消。
  *   文字 1–100 字、发送间隔、单场上限、同一段文字 60 秒内不重复；连续 2 次没发出去就停用，接管后再恢复才重新打开。
+ *   自动档（第 14 条，2026-12-13 起放开）：配置里选了 auto 就认，不看 allowAuto；连续 2 次没发出去，本场退回确认档。
+ *
+ * 听到口令直接讲解（第 13 条）：config.voiceDirectExplain.enabled 打开时，语音触发、商品表里能确定是哪个商品、
+ *   本来会出确认卡片的讲解，不进待确认、不倒数，直接排队执行（记录的 level 记成 auto，在“最近操作”里能看到）。
+ *   暂停、限速、人工优先、去重照旧；连续 2 次没成功就告警，本场退回确认档。
  */
 import type { ActionExecutor, Engine, ExecResult, LogStore } from '@shared/engine'
 import {
@@ -56,6 +61,12 @@ export const REPLY_SAME_TEXT_MS = 60_000
 /** 回复评论：连续几次没发出去就停用 */
 export const REPLY_MAX_FAILS = 2
 const REPLY_HALT_KEY = 'replyComment'
+/** 本场退回确认档的两项（getHalted() 里能查到；恢复不解除，新的一场或运营重新打开才解除） */
+const DIRECT_FALLBACK_KEY = 'voiceDirectExplain'
+const REPLY_AUTO_FALLBACK_KEY = 'commentReplyAuto'
+/** 直接讲解连续几次没成功就退回确认档 */
+export const DIRECT_EXPLAIN_MAX_FAILS = 2
+const DIRECT_NOTE = '听到口令直接执行（没有出确认卡片）'
 /** 续弹连续几次没成功就停 */
 export const KEEP_EXPLAIN_MAX_FAILS = 2
 
@@ -85,7 +96,11 @@ export interface EngineOptions {
 
 /** 接口约定之外多给的两个方法（集成时想不想进 @shared/engine 由集成会话定） */
 export interface EngineExtras {
-  /** 因为执行失败 / 回读对不上而被停掉自动执行的项：key → 原因 */
+  /**
+   * 因为执行失败 / 回读对不上而被停掉自动执行的项：key → 原因。
+   * 也包含“本场退回确认档”的两项：voiceDirectExplain（听到口令直接讲解）、commentReplyAuto（回复评论自动发送）；
+   * 这两项恢复时不解除，新的一场、或运营在配置里重新打开 / 重新选自动发送才解除。
+   */
   getHalted(): Record<string, string>
   /** 解除全部停用（resume() 也会解除） */
   clearHalted(): void
@@ -100,7 +115,8 @@ export interface EngineExtras {
 
 type KeepState = NonNullable<EngineState['keepExplain']>
 
-type Verdict = { block: string; alert?: Omit<Alert, 'id' | 'at'> } | { level: AutomationLevel; note?: string }
+/** direct：听到口令直接讲解，不进待确认、不倒数，直接排队执行 */
+type Verdict = { block: string; alert?: Omit<Alert, 'id' | 'at'> } | { level: AutomationLevel | 'direct'; note?: string }
 
 interface Run {
   id: string
@@ -114,6 +130,8 @@ type LogInput = Omit<StoreInput, 'kind'> & {
   kind: StoreInput['kind'] | 'skipUpcoming'
   /** 回复评论发出去的文字。@shared 的 LogEntry 里还没有这个字段，先在这里顶上 */
   replyText?: string
+  /** 这个动作实际走的档位（直接讲解记 auto）。@shared 的 LogEntry 里还没有这个字段 */
+  level?: AutomationLevel
 }
 
 const TAKEOVER_LABEL: Record<TakeoverSource, string> = {
@@ -228,8 +246,15 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
   /** 还没结束的动作：等确认、倒数中、执行中（含排队） */
   const live = new Map<string, ActionRecord>()
   const deadlineTimers = new Map<string, unknown>()
-  /** 从自动档倒数进来的（没有经过人确认） */
+  /** 没有经过人确认的：自动档倒数进来的、听到口令直接讲解的。执行前要再让一次人工优先 */
   const fromCountdown = new Set<string>()
+  /** 听到口令直接讲解的 */
+  const directIds = new Set<string>()
+  let voiceDirectEnabled = false
+  /** 直接讲解连续没成功的次数；成功一次清零 */
+  let directFails = 0
+  /** 本场退回确认档的项：key → 原因 */
+  const fallbacks = new Map<string, string>()
   /** 已经调用过几次执行器 */
   const attempts = new Map<string, number>()
   let queue: string[] = []
@@ -287,6 +312,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       reason: record.reason,
       summary: record.summary,
       status: record.status,
+      level: record.level,
       // 回复评论：日志里要能看到发出去的是哪段文字（触发它的评论在 reason 里）
       detail: record.kind === 'replyComment' && record.replyText ? [`回复内容：${record.replyText}`, record.detail].filter(Boolean).join('；') : record.detail,
       ...(record.kind === 'replyComment' && record.replyText !== undefined && { replyText: record.replyText }),
@@ -337,6 +363,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     live.delete(id)
     clearDeadline(id)
     fromCountdown.delete(id)
+    directIds.delete(id)
     attempts.delete(id)
     queue = queue.filter((q) => q !== id)
   }
@@ -432,14 +459,16 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     if (featureLevel === 'off') return { block: `${r.feature} 功能已关闭` }
     if (r.kind === 'explainPop') return { block: '“弹出讲解卡”只由持续讲解发起，不接受口令和脚本' }
     if (r.kind === 'replyComment') {
-      // 档位以配置为准，请求里自带的 level 不算；自动档没放开时一律人工确认
+      // 档位以配置为准，请求里自带的 level 不算。自动档 2026-12-13 起放开：配置里选了就认，不看 allowAuto
       const hard = hardCheck(r)
       if (hard) return hard
       const key = actionKey(r)
       for (const other of live.values()) if (actionKey(other) === key) return { block: '同一段文字已经在等确认或正在发送，不重复提' }
       const manual = manualBlock(r.kind, at)
       if (manual) return { block: manual }
-      return { level: replyCfg.level === 'auto' && allowAuto ? 'auto' : 'confirm' }
+      if (replyCfg.level !== 'auto') return { level: 'confirm' }
+      if (fallbacks.has(REPLY_AUTO_FALLBACK_KEY)) return { level: 'confirm', note: '自动发送连续没发出去，本场已退回确认后发送' }
+      return { level: 'auto' }
     }
     // 提词屏提醒不碰页面，只记一条
     if (r.kind === 'prompterNotice') return { level: 'hint' }
@@ -451,6 +480,12 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
 
     const key = actionKey(r)
     for (const other of live.values()) if (actionKey(other) === key) return { block: '相同的动作正在处理中，不重复触发' }
+
+    const baseLevel: AutomationLevel = featureLevel && LEVEL_RANK[featureLevel] < LEVEL_RANK[r.level] ? featureLevel : r.level
+    // 听到口令直接讲解：只管语音触发、商品表里能确定是哪个商品、本来会出确认卡片的讲解
+    const directWanted =
+      r.kind === 'explain' && r.reason.type === 'voice' && baseLevel === 'confirm' && voiceDirectEnabled && !fallbacks.has(DIRECT_FALLBACK_KEY) && product !== undefined
+    let manualFallback = false
 
     // 运营自己在控制台发起的不算“重复触发”，也不受“人工优先”限制
     if (r.reason.type !== 'manual') {
@@ -464,10 +499,14 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
         }
       }
       const manual = manualBlock(r.kind, at)
-      if (manual) return { block: manual }
+      if (manual) {
+        // 打开了直接讲解时：运营刚手动点过，这次不直接执行，退回出确认卡片
+        if (!directWanted) return { block: manual }
+        manualFallback = true
+      }
     }
 
-    let level: AutomationLevel = featureLevel && LEVEL_RANK[featureLevel] < LEVEL_RANK[r.level] ? featureLevel : r.level
+    let level: AutomationLevel = baseLevel
     let note: string | undefined
     if (level !== 'hint') {
       const haltReason = halted.get(haltKey(r))
@@ -487,6 +526,10 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
         level = 'confirm'
         note = `改价幅度超过 ${Math.round(limits.priceChangeConfirmRatio * 100)}%，必须人工确认`
       }
+    }
+    if (level === 'confirm' && directWanted) {
+      if (!manualFallback) return { level: 'direct', note: DIRECT_NOTE }
+      note = `运营刚手动点过讲解，${limits.manualPrioritySec} 秒内不直接执行，这次等确认`
     }
     return { level, note }
   }
@@ -513,7 +556,18 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     }
 
     record.detail = verdict.note
+    // 记录里的 level 是实际走的档位（请求的档位可能被功能档位、护栏压低；直接讲解记 auto）
+    record.level = verdict.level === 'direct' ? 'auto' : verdict.level
     const id = record.id
+    if (verdict.level === 'direct') {
+      record.status = 'executing'
+      directIds.add(id)
+      fromCountdown.add(id)
+      put(record)
+      queue.push(id)
+      pump()
+      return record
+    }
     if (verdict.level === 'hint') {
       record.status = 'hinted'
       // 提词提醒不参与去重，不记：每条文字都不一样，记了整场只增不减
@@ -690,8 +744,10 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       onReplyResult(record, res)
       return
     }
+    const direct = directIds.has(record.id)
     if (res.ok && res.verified) {
-      transition(record, 'succeeded', res.detail)
+      if (direct) directFails = 0
+      transition(record, 'succeeded', res.detail ?? (direct ? DIRECT_NOTE : undefined))
       // 讲解成功：从这个商品开始持续讲解（没开、或 F2 不是确认档时 startKeep 自己会不理）
       if (record.kind === 'explain' && record.cartIndex !== undefined) {
         startKeep({ cartIndex: record.cartIndex, productId: record.productId }, true)
@@ -700,6 +756,18 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     }
     const code = res.ok ? 'verifyMismatch' : 'pageActionFailed'
     const why = res.detail ?? (res.ok ? '执行后回读页面，结果对不上' : '页面操作失败')
+    if (direct) {
+      // 直接讲解没成功：告警；连续 2 次就在本场停掉直接讲解、退回确认档。不按商品停用（退回确认后有人把关）
+      directFails++
+      const stop = directFails >= DIRECT_EXPLAIN_MAX_FAILS
+      const detail = stop
+        ? `${why}；直接讲解连续 ${directFails} 次没成功，本场已停掉“听到口令直接讲解”，退回确认档（之后的口令会出确认卡片）`
+        : `${why}（${DIRECT_NOTE}）`
+      if (stop) fallbacks.set(DIRECT_FALLBACK_KEY, detail)
+      transition(record, 'failed', detail)
+      addAlert({ code, feature: 'F2', message: `${record.summary}：${detail}` })
+      return
+    }
     const tried = attempts.get(record.id) ?? 1
     // 改价类自动重试 1 次；福袋、券、讲解不重试
     if (mayRetry && isFlash(record.kind) && tried < 2) {
@@ -726,8 +794,13 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     const why = res.detail ?? (res.ok ? '发送后回读评论列表，没看到这条回复' : '页面操作失败')
     replyFails++
     const stop = replyFails >= REPLY_MAX_FAILS
-    const detail = stop ? `${why}；连续 ${replyFails} 次没发出去，回复评论已停用，接管处理后再恢复才会重新打开` : why
+    // 自动发送连续没发出去：除了停用，本场还退回“确认后发送”（恢复后也是确认档）
+    const dropAuto = stop && replyCfg.level === 'auto' && !fallbacks.has(REPLY_AUTO_FALLBACK_KEY)
+    const detail = stop
+      ? `${why}；连续 ${replyFails} 次没发出去，回复评论已停用，接管处理后再恢复才会重新打开${dropAuto || fallbacks.has(REPLY_AUTO_FALLBACK_KEY) ? '；自动发送本场退回“确认后发送”' : ''}`
+      : why
     if (stop) halted.set(REPLY_HALT_KEY, detail)
+    if (dropAuto) fallbacks.set(REPLY_AUTO_FALLBACK_KEY, detail)
     transition(record, 'failed', detail)
     addAlert({ code, feature: 'F4', message: `${record.summary}：${detail}` })
   }
@@ -1005,6 +1078,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
         const lifted = halted.size
         halted.clear()
         replyFails = 0
+        directFails = 0
         touch({
           mode: 'running',
           pausedBy: undefined,
@@ -1042,6 +1116,9 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       if (state.liveStartedAt === undefined && patch.liveStartedAt !== undefined) {
         grantCount.clear()
         replyCount = 0
+        // “本场退回确认档”的也只管到这一场
+        fallbacks.clear()
+        directFails = 0
       }
       const before = state
       batch(() => {
@@ -1084,10 +1161,18 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       keepCfg = { enabled: next.keepExplain?.enabled === true, intervalMs: Math.max(KEEP_EXPLAIN_MIN_INTERVAL_MS, Math.round(intervalSec * 1000)) }
       const num = (value: unknown, fallback: number): number => (typeof value === 'number' && Number.isFinite(value) ? value : fallback)
       const reply = next.commentReply
+      // 运营重新选了“自动发送”、重新打开了直接讲解：解除本场的退回
+      if (reply?.level === 'auto' && replyCfg.level !== 'auto') fallbacks.delete(REPLY_AUTO_FALLBACK_KEY)
+      const direct = next.voiceDirectExplain?.enabled === true
+      if (direct && !voiceDirectEnabled) {
+        fallbacks.delete(DIRECT_FALLBACK_KEY)
+        directFails = 0
+      }
+      voiceDirectEnabled = direct
       replyCfg = {
         enabled: reply?.enabled === true,
-        // 自动发送没放开时，配置里写了 auto 也按人工确认
-        level: reply?.level === 'auto' && allowAuto ? 'auto' : 'confirm',
+        // 自动发送 2026-12-13 起放开：配置里选了就认，不看 allowAuto
+        level: reply?.level === 'auto' ? 'auto' : 'confirm',
         minIntervalMs: Math.max(REPLY_MIN_INTERVAL_MS, Math.round(num(reply?.minIntervalSec, REPLY_DEFAULT_INTERVAL_SEC) * 1000)),
         maxPerSession: Math.max(0, Math.floor(num(reply?.maxPerSession, REPLY_DEFAULT_MAX_PER_SESSION)))
       }
@@ -1105,9 +1190,12 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       executor = next
     },
 
-    getHalted: () => Object.fromEntries(halted),
+    getHalted: () => ({ ...Object.fromEntries(halted), ...Object.fromEntries(fallbacks) }),
     clearHalted() {
       halted.clear()
+      fallbacks.clear()
+      replyFails = 0
+      directFails = 0
     },
 
     stopKeepExplain() {
