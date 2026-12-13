@@ -5,7 +5,9 @@
  * - 在说话：电平高于 speakingDb，并且保留 hangoverMs 的拖尾，免得字和字之间来回跳。
  * - 没信号：持续 silentAlertMs 收不到音频帧，或者音频是数字静音（低于 noSignalDb，比安静的房间底噪还低很多，
  *   一般是麦克风被静音、拔掉、或者选错了设备）。主播只是不说话不算没信号。
- *   没信号时 engine.raiseAlert({ code: 'micSilent' })，恢复后 clearAlert('micSilent')。
+ *   没信号时 engine.raiseAlert({ code: 'micSilent' })，只提一次；信号连续恢复 recoverMs（默认 2 秒，
+ *   中间断开不超过 500 毫秒）才 clearAlert('micSilent')，之后再次没信号才再提。
+ *   （12-13 实测：安静房间里偶尔一帧过阈值就清掉、10 秒后又提，一晚上记了 1627 次。）
  * - 上报：speaking / ok 一变马上 reportMic，其余每 reportIntervalMs 报一次电平。
  * 音频只在内存里算一下就丢，不落盘。
  */
@@ -48,7 +50,12 @@ export interface MicMonitorOptions {
   reportIntervalMs?: number
   /** 多久检查一次有没有帧，默认 1000 毫秒 */
   checkIntervalMs?: number
+  /** 告警后信号要连续恢复多久才收掉，默认 2000 毫秒 */
+  recoverMs?: number
 }
+
+/** 两帧有信号之间隔超过这个，就算信号断了，重新计恢复时间 */
+const SIGNAL_GAP_MS = 500
 
 export interface MicMonitor {
   start(): void
@@ -65,6 +72,7 @@ export function createMicMonitor(options: MicMonitorOptions): MicMonitor {
   const hangoverMs = options.hangoverMs ?? 400
   const reportIntervalMs = options.reportIntervalMs ?? 250
   const checkIntervalMs = options.checkIntervalMs ?? 1000
+  const recoverMs = options.recoverMs ?? 2000
 
   let running = false
   /** 最近一次有真实信号（不是数字静音）的时间 */
@@ -72,6 +80,8 @@ export function createMicMonitor(options: MicMonitorOptions): MicMonitor {
   let lastVoiceAt = -Infinity
   let lastReportAt = -Infinity
   let alerted = false
+  /** 这一段连续有信号是从什么时候开始的 */
+  let signalRunStart = 0
   let checkTimer: unknown = null
   let mic = { ok: false, level: 0, speaking: false }
 
@@ -107,6 +117,7 @@ export function createMicMonitor(options: MicMonitorOptions): MicMonitor {
       running = true
       alerted = false
       lastSignalAt = timers.now()
+      signalRunStart = lastSignalAt
       lastVoiceAt = -Infinity
       report({ ok: false, level: 0, speaking: false }, true)
       checkTimer = timers.setTimeout(check, checkIntervalMs)
@@ -117,8 +128,10 @@ export function createMicMonitor(options: MicMonitorOptions): MicMonitor {
       const { dbfs, level } = analyzeFrame(pcm)
       const hasSignal = dbfs > noSignalDb
       if (hasSignal) {
+        if (now - lastSignalAt > SIGNAL_GAP_MS) signalRunStart = now
         lastSignalAt = now
-        if (alerted) {
+        // 一帧 100 毫秒：这一帧本身也算进去
+        if (alerted && now - signalRunStart + pcm.length / 16 >= recoverMs) {
           alerted = false
           engine.clearAlert('micSilent')
         }

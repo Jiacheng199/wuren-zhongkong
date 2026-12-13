@@ -7,7 +7,7 @@ import { createReplayAsr } from './asr/replay'
 import type { AsrListeners, StreamingAsr, Timers } from './asr/types'
 import type { MicSource } from './channels'
 import { baseLabel, micErrorMessage, normalizeDevices, pickDevice } from './devices'
-import { createVoice } from './index'
+import { createVoice, type VoiceEvent } from './index'
 import { analyzeFrame, createMicMonitor } from './mic'
 
 const timers: Timers = {
@@ -109,6 +109,7 @@ function manualProvider() {
     needsAudio: true,
     start: async (listeners) => {
       l = listeners
+      listeners.onState('open')
     },
     sendAudio: (pcm) => audio.push(pcm),
     stop: async () => {
@@ -230,9 +231,46 @@ describe('createMicMonitor', () => {
     vi.advanceTimersByTime(10_000)
     expect(engine.raiseAlert).toHaveBeenCalledTimes(1)
     expect(engine.reportMic).toHaveBeenLastCalledWith({ ok: false, level: 0, speaking: false })
-    m.frame(tone(3000))
+    // 信号连续 2 秒才收掉
+    for (let i = 0; i < 20; i++) {
+      m.frame(tone(3000))
+      if (i < 19) expect(engine.clearAlert).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(100)
+    }
     expect(engine.clearAlert).toHaveBeenCalledWith('micSilent')
     expect(engine.reportMic).toHaveBeenLastCalledWith(expect.objectContaining({ ok: true }))
+  })
+
+  it('安静房间里偶尔一帧有信号：不清告警，也不重复提（12-13 一晚上记了 1627 次）', () => {
+    const engine = fakeEngine()
+    const m = createMicMonitor({ engine, timers, silentAlertMs: 10_000 })
+    m.start()
+    // 20 小时：大部分是数字静音，每 30 秒有一两帧过阈值
+    for (let t = 0; t < 2400; t++) {
+      for (let i = 0; i < 300; i++) {
+        m.frame(i === 0 || i === 1 ? tone(3000) : new Int16Array(1600))
+        vi.advanceTimersByTime(100)
+      }
+    }
+    expect(engine.raiseAlert).toHaveBeenCalledTimes(1)
+    expect(engine.clearAlert).not.toHaveBeenCalled()
+  })
+
+  it('恢复有声音后收掉，之后再次无声才再提', () => {
+    const engine = fakeEngine()
+    const m = createMicMonitor({ engine, timers, silentAlertMs: 5000 })
+    m.start()
+    vi.advanceTimersByTime(6000)
+    expect(engine.raiseAlert).toHaveBeenCalledTimes(1)
+    for (let i = 0; i < 30; i++) {
+      m.frame(tone(3000))
+      vi.advanceTimersByTime(100)
+    }
+    expect(engine.clearAlert).toHaveBeenCalledTimes(1)
+    vi.advanceTimersByTime(4000)
+    expect(engine.raiseAlert).toHaveBeenCalledTimes(1)
+    vi.advanceTimersByTime(2000)
+    expect(engine.raiseAlert).toHaveBeenCalledTimes(2)
   })
 
   it('完全收不到帧也告警', () => {
@@ -539,5 +577,181 @@ describe('素材播放期间不解析口令（shouldIgnoreCommands）', () => {
     p.l.onResult({ sentenceId: 's1', text: '讲解3号链接。', isFinal: true, at: 0 })
     expect(engine.submit).toHaveBeenCalledTimes(1)
     expect(events.some((e) => e.type === 'ignored')).toBe(false)
+  })
+})
+
+describe('空闲断开识别（识别按音频时长收费）', () => {
+  /** 能改暂停状态、能订阅的引擎 */
+  function pausableEngine(paused: boolean) {
+    const base = fakeEngine()
+    const listeners = new Set<(s: EngineState) => void>()
+    const state = { mode: paused ? 'paused' : 'running', pausedAt: paused ? Date.now() : undefined, levels: { F1: 'hint', F2: 'hint', F3: 'hint' } } as EngineState
+    vi.mocked(base.getState).mockImplementation(() => state)
+    return Object.assign(base, {
+      subscribe: (l: (s: EngineState) => void) => {
+        listeners.add(l)
+        return () => listeners.delete(l)
+      },
+      setPaused(p: boolean) {
+        state.mode = p ? 'paused' : 'running'
+        state.pausedAt = p ? Date.now() : undefined
+        listeners.forEach((l) => l(state))
+      }
+    })
+  }
+  /** 连接要 openDelayMs 才能收音频的识别 */
+  function slowProvider(openDelayMs = 300) {
+    let l: AsrListeners | null = null
+    const audio: Int16Array[] = []
+    const calls = { start: 0, stop: 0 }
+    const provider: StreamingAsr = {
+      name: 'slow',
+      needsAudio: true,
+      start: async (listeners) => {
+        calls.start++
+        l = listeners
+        listeners.onState('connecting')
+        setTimeout(() => l?.onState('open'), openDelayMs)
+      },
+      sendAudio: (pcm) => audio.push(pcm),
+      stop: async () => {
+        calls.stop++
+        l?.onState('closed')
+        l = null
+      }
+    }
+    return { provider, audio, calls, get l() { return l } }
+  }
+  const quiet = (): Int16Array => tone(30)
+  const loud = (marker = 8000): Int16Array => tone(marker)
+  /** 按 100 毫秒一帧喂 ms 毫秒 */
+  const feed = (mic: ReturnType<typeof fakeMic>, ms: number, frame: () => Int16Array = quiet) => {
+    for (let t = 0; t < ms; t += 100) {
+      mic.push(frame())
+      vi.advanceTimersByTime(100)
+    }
+  }
+
+  it('暂停超过 3 分钟断开、不再上传；点恢复后 1 秒内重连', async () => {
+    const engine = pausableEngine(true)
+    const p = slowProvider()
+    const mic = fakeMic()
+    const events: VoiceEvent[] = []
+    const voice = createVoice({ engine, getConfig: () => config, provider: p.provider, mic, timers, onEvent: (e) => events.push(e) })
+    await voice.start()
+    feed(mic, 2 * 60_000, () => loud())
+    expect(p.calls.stop).toBe(0)
+    feed(mic, 61_000, () => loud())
+    expect(p.calls.stop).toBe(1)
+    expect(events).toContainEqual({ type: 'idle', idle: true, reason: 'paused' })
+    const sent = p.audio.length
+    feed(mic, 60_000, () => loud()) // 暂停中有人说话也不连
+    expect(p.audio.length).toBe(sent)
+    expect(p.calls.start).toBe(1)
+    engine.setPaused(false)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(p.calls.start).toBe(2)
+    expect(events).toContainEqual({ type: 'idle', idle: false, reason: 'resume' })
+    feed(mic, 1000, () => loud())
+    expect(p.audio.length).toBeGreaterThan(sent)
+    await voice.stop()
+  })
+
+  it('连续 5 分钟没声音断开；有人说话马上重连，断开期间的开头补发', async () => {
+    const engine = pausableEngine(false)
+    const p = slowProvider(300)
+    const mic = fakeMic()
+    const voice = createVoice({ engine, getConfig: () => config, provider: p.provider, mic, timers })
+    await voice.start()
+    feed(mic, 4 * 60_000)
+    expect(p.calls.stop).toBe(0)
+    feed(mic, 61_000)
+    expect(p.calls.stop).toBe(1)
+    const before = p.audio.length
+    feed(mic, 3000) // 断开期间：不上传
+    expect(p.audio.length).toBe(before)
+    // 开口说话：第一帧就开始重连，连上之前的音频（含开口前 1.5 秒）补发
+    const first = loud(9001)
+    mic.push(first)
+    vi.advanceTimersByTime(100)
+    mic.push(loud(9002))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(p.calls.start).toBe(2)
+    expect(p.audio.length).toBe(before)
+    feed(mic, 400, () => loud())
+    const after = p.audio.slice(before)
+    expect(after).toContain(first)
+    expect(after.length).toBeGreaterThanOrEqual(15 + 2)
+    await voice.stop()
+  })
+
+  it('敲一下桌子（不到 200 毫秒）不重连', async () => {
+    const engine = pausableEngine(false)
+    const p = slowProvider()
+    const mic = fakeMic()
+    const voice = createVoice({ engine, getConfig: () => config, provider: p.provider, mic, timers })
+    await voice.start()
+    feed(mic, 5 * 60_000 + 1000)
+    expect(p.calls.stop).toBe(1)
+    mic.push(loud())
+    vi.advanceTimersByTime(100)
+    feed(mic, 5000)
+    expect(p.calls.start).toBe(1)
+    await voice.stop()
+  })
+
+  it('欠费 / 密钥无效：不重试，告警只提一次；点恢复后再试', async () => {
+    const engine = pausableEngine(false)
+    const p = slowProvider()
+    const mic = fakeMic()
+    const voice = createVoice({ engine, getConfig: () => config, provider: p.provider, mic, timers })
+    await voice.start()
+    feed(mic, 1000, () => loud())
+    p.l!.onError({ code: 'Arrearage', message: 'Access denied, please make sure your account is in good standing.', fatal: true })
+    p.l!.onState('closed')
+    feed(mic, 10 * 60_000, () => loud())
+    expect(p.calls.start).toBe(1)
+    const asrAlerts = engine.raiseAlert.mock.calls.filter((c) => c[0].code === 'asrError')
+    expect(asrAlerts).toHaveLength(1)
+    expect(asrAlerts[0]![0].message).toContain('账户欠费 / 密钥无效')
+    expect(asrAlerts[0]![0].message).toContain('点恢复')
+    engine.setPaused(true)
+    engine.setPaused(false)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(p.calls.start).toBe(2)
+    expect(engine.clearAlert).toHaveBeenCalledWith('asrError')
+    await voice.stop()
+  })
+
+  /** 异步版：每帧之间让 Promise 跑完（断开、连上都是异步的） */
+  const feedAsync = async (mic: ReturnType<typeof fakeMic>, ms: number, frame: () => Int16Array = quiet) => {
+    for (let t = 0; t < ms; t += 100) {
+      mic.push(frame())
+      await vi.advanceTimersByTimeAsync(100)
+    }
+  }
+
+  it('断开再连上不会重复提断线告警', async () => {
+    const engine = pausableEngine(false)
+    const p = slowProvider()
+    const mic = fakeMic()
+    const voice = createVoice({ engine, getConfig: () => config, provider: p.provider, mic, timers })
+    await voice.start()
+    for (let i = 0; i < 5; i++) {
+      await feedAsync(mic, 5 * 60_000 + 1000)
+      await feedAsync(mic, 2000, () => loud())
+    }
+    expect(p.calls.start).toBe(6)
+    expect(engine.raiseAlert.mock.calls.filter((c) => c[0].code === 'asrError')).toHaveLength(0)
+    await voice.stop()
+  })
+
+  it('回放识别不受影响（不要麦克风）', async () => {
+    const engine = pausableEngine(true)
+    const voice = createVoice({ engine, getConfig: () => config, provider: createReplayAsr({ script: '400 讲解3号链接', timers }), timers })
+    await voice.start()
+    await vi.advanceTimersByTimeAsync(400_000 + 5000)
+    expect(engine.submit).toHaveBeenCalledTimes(1)
+    await voice.stop()
   })
 })
