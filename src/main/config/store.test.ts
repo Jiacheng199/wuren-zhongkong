@@ -116,12 +116,23 @@ describe('sanitizeConfig：回复评论和标准答案', () => {
     const v = { enabled: true, level: 'confirm', minIntervalSec: 45, maxPerSession: 100 }
     expect(sanitizeConfig({ commentReply: v })).toMatchObject({ config: { commentReply: v }, problems: [] })
   })
-  it('自动发送：没开 allowAuto 时降成确认档并说明；开了就保留', () => {
-    const r = sanitizeConfig({ commentReply: { enabled: true, level: 'auto' } })
-    expect(r.config.commentReply).toMatchObject({ enabled: true, level: 'confirm' })
-    expect(r.problems).toEqual(['回复评论的自动发送上线版不开，已改成确认档'])
-    expect(sanitizeConfig({ commentReply: { enabled: true, level: 'auto' } }, { allowAuto: true })).toMatchObject({ config: { commentReply: { level: 'auto' } }, problems: [] })
+  it('自动发送：选了就认，不看 allowAuto（第 14 条）；F1–F3 的自动档照旧锁着', () => {
+    expect(sanitizeConfig({ commentReply: { enabled: true, level: 'auto' } })).toMatchObject({ config: { commentReply: { enabled: true, level: 'auto' } }, problems: [] })
+    expect(sanitizeConfig({ commentReply: { level: 'auto' } }, { allowAuto: false }).config.commentReply!.level).toBe('auto')
     expect(sanitizeConfig({ commentReply: { level: 'fast' } }).problems).toEqual(['「回复评论」档位格式不对，已改成确认档'])
+    expect(sanitizeConfig({ commentReply: { level: 'auto' }, levels: { F1: 'auto', F2: 'auto', F3: 'auto' } }).config.levels).toEqual({ F1: 'confirm', F2: 'confirm', F3: 'confirm' })
+  })
+  it('听到口令直接讲解：默认关、旧文件没有照常读；只认 true；格式不对按关闭并说明', () => {
+    expect(defaultConfig().voiceDirectExplain).toEqual({ enabled: false })
+    expect(sanitizeConfig({})).toEqual({ config: defaultConfig(), problems: [] })
+    expect(sanitizeConfig({ voiceDirectExplain: { enabled: true } })).toMatchObject({ config: { voiceDirectExplain: { enabled: true } }, problems: [] })
+    expect(sanitizeConfig({ voiceDirectExplain: { enabled: false } }).config.voiceDirectExplain).toEqual({ enabled: false })
+    expect(sanitizeConfig({ voiceDirectExplain: { enabled: 'yes' } })).toMatchObject({ config: { voiceDirectExplain: { enabled: false } }, problems: ['「听到口令直接讲解」开关格式不对，已改成关闭'] })
+    for (const bad of [true, 'on', null, []]) {
+      const r = sanitizeConfig({ voiceDirectExplain: bad })
+      expect(r.config.voiceDirectExplain).toEqual({ enabled: false })
+      expect(r.problems).toEqual(['「听到口令直接讲解」格式不对，已改成关闭'])
+    }
   })
   it('间隔夹在 10–600 秒、单场上限夹在 1–500 条', () => {
     for (const [given, fixed] of [

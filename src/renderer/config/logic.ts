@@ -173,9 +173,20 @@ export function checkAnswer(a: StandardAnswer, products: Product[], maxChars: nu
   return { errors, warnings }
 }
 
-/** 回复评论的“自动发送”一项只有 allowAuto 打开时才出现：上线版读配置时 auto 都会被降成 confirm，所以界面上看不到 */
-export function showAutoReplyOption(reply: SessionConfig['commentReply']): boolean {
-  return reply?.level === 'auto'
+/** 回复评论选“自动发送”前的二次确认（CLAUDE.md 第 14 条） */
+export const AUTO_REPLY_CONFIRM = '选了以后，软件按知识库 / 标准答案起草的回复会在倒数 3 秒后自己发出去，不再逐条确认。发送间隔和单场上限仍然生效。'
+
+/** 打开“听到口令直接讲解”前的二次确认（CLAUDE.md 第 13 条） */
+export const DIRECT_EXPLAIN_CONFIRM = '打开后，主播说到“N 号链接”时软件直接点讲解，不再出确认卡片。语音听错时会切到别的商品，再说一遍正确的序号可以切回来。'
+
+/** 商品表是空的时候，直接讲解打开了也不起作用 */
+export function directExplainHint(products: Product[]): string | null {
+  return products.length ? null : '商品表是空的，打开了也都会出确认卡片'
+}
+
+/** 打开要先确认，关掉直接关：返回要不要改 */
+export function confirmToEnable(next: boolean, ask: () => boolean): boolean {
+  return next ? ask() : true
 }
 
 // ---------- 语音播素材 ----------

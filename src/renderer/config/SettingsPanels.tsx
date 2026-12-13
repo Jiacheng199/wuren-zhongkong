@@ -2,8 +2,15 @@
 import type { SessionConfig, VoiceCommandTemplate } from '@shared/types'
 import { DEFAULT_KEEP_EXPLAIN, KEEP_EXPLAIN_INTERVAL, LIMIT_RULES } from '../../main/config/sanitize'
 import { NumberInput, Section, WordList } from './fields'
+import { DIRECT_EXPLAIN_CONFIRM, confirmToEnable, directExplainHint } from './logic'
 
-export function VoicePanel(props: { voice: VoiceCommandTemplate; onChange: (v: VoiceCommandTemplate) => void }) {
+export function VoicePanel(props: {
+  voice: VoiceCommandTemplate
+  onChange: (v: VoiceCommandTemplate) => void
+  directExplain: boolean
+  onDirectExplain: (enabled: boolean) => void
+  productCount: number
+}) {
   const { voice } = props
   const example = voice.explainVerbs[0] ?? '讲解'
   return (
@@ -11,7 +18,7 @@ export function VoicePanel(props: { voice: VoiceCommandTemplate; onChange: (v: V
       title="号码口令"
       hint={
         <>
-          第一版只认“动作词 + N 号链接”，例如主播说“{example} 3 号链接”就讲解 3 号商品。不按商品名识别。
+          主播说到“N 号链接”就认，不要求固定格式（“{example} 3 号链接”“我现在给大家介绍一下 3 号链接”都算）；只说“3 号”不带“链接”时要带下面的动作词。明确是否定、已经讲完、卖完的不算。不按商品名识别。
         </>
       }
     >
@@ -24,6 +31,24 @@ export function VoicePanel(props: { voice: VoiceCommandTemplate; onChange: (v: V
         <div>
           <WordList words={voice.stopWords} minCount={1} placeholder="输入后回车添加" onChange={(stopWords) => props.onChange({ ...voice, stopWords })} />
           <p className="hint">说出停止口令等同按“一键接管”：立刻停下全部自动操作。至少要留一个。</p>
+        </div>
+      </div>
+      <div className="field">
+        <label>直接讲解</label>
+        <div>
+          <label className="nowrap">
+            <input
+              type="checkbox"
+              checked={props.directExplain}
+              onChange={(e) => {
+                const next = e.target.checked
+                if (confirmToEnable(next, () => window.confirm(DIRECT_EXPLAIN_CONFIRM))) props.onDirectExplain(next)
+              }}
+            />{' '}
+            <b>听到口令直接讲解（不用点确认）</b>
+          </label>
+          <p className="hint">主播说到“N 号链接”，商品表里有这个序号时，软件直接点讲解；拿不准时仍然出卡片等确认。一键接管后不执行。</p>
+          {props.productCount === 0 && <p className="warn">{directExplainHint([])}</p>}
         </div>
       </div>
     </Section>

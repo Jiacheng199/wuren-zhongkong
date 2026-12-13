@@ -4,7 +4,7 @@ import { splitAliases } from '../../main/config/products'
 import { ANSWER_MAX_CHARS, COMMENT_REPLY_RANGES, DEFAULT_COMMENT_REPLY, KNOWLEDGE_MAX_CHARS } from '../../main/config/sanitize'
 import { NumberInput, Section, TextInput } from './fields'
 import { ModelApiPanel, useModelApiStatus } from './ModelApiPanel'
-import { ANSWER_CATEGORIES, ANSWER_EXAMPLES, KNOWLEDGE_PLACEHOLDER, checkAnswer, modelApiReady, newAnswer, showAutoReplyOption, type StandardAnswer } from './logic'
+import { ANSWER_CATEGORIES, ANSWER_EXAMPLES, KNOWLEDGE_PLACEHOLDER, checkAnswer, modelApiReady, newAnswer, AUTO_REPLY_CONFIRM, confirmToEnable, type StandardAnswer } from './logic'
 
 type Reply = NonNullable<SessionConfig['commentReply']>
 
@@ -158,14 +158,20 @@ export function CommentsPanel(props: { config: SessionConfig; onAnswers: (answer
               <input type="radio" name="replyLevel" checked={reply.level === 'confirm'} onChange={() => setReply({ level: 'confirm' })} />
               确认后发送
             </label>
-            {showAutoReplyOption(reply) && (
-              <label className="radio on">
-                <input type="radio" name="replyLevel" checked readOnly />
-                自动发送 <span className="muted">（开发版开关打开时才有）</span>
-              </label>
-            )}
+            <label className={reply.level === 'auto' ? 'radio on' : 'radio'}>
+              <input
+                type="radio"
+                name="replyLevel"
+                checked={reply.level === 'auto'}
+                onChange={() => {
+                  if (confirmToEnable(true, () => window.confirm(AUTO_REPLY_CONFIRM))) setReply({ level: 'auto' })
+                }}
+              />
+              自动发送（倒数 3 秒，可取消）
+            </label>
           </div>
         </div>
+        {reply.level === 'auto' && <p className="warn auto-banner">⚠ 现在是自动发送：起草的回复倒数 3 秒后自己发出去，倒数期间可以在控制台取消；一键接管后不发。</p>}
         <div className="reply-source">
           <span className="label">回复内容从哪来</span>
           <div className="radios">

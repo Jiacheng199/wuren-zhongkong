@@ -11,6 +11,7 @@ export function defaultConfig(): SessionConfig {
     timeline: [],
     levels: { F1: 'hint', F2: 'hint', F3: 'hint' },
     keepExplain: { ...DEFAULT_KEEP_EXPLAIN },
+    voiceDirectExplain: { enabled: false },
     commentReply: { ...DEFAULT_COMMENT_REPLY },
     limits: { ...DEFAULT_LIMITS }
   }
@@ -28,7 +29,7 @@ export const KNOWLEDGE_MAX_CHARS = 20000
 export const ANSWER_MAX_CHARS = 100
 export const answerLength = (s: string): number => Array.from(s).length
 
-function sanitizeCommentReply(raw: unknown, allowAuto: boolean, problems: string[]): NonNullable<SessionConfig['commentReply']> {
+function sanitizeCommentReply(raw: unknown, problems: string[]): NonNullable<SessionConfig['commentReply']> {
   const out = { ...DEFAULT_COMMENT_REPLY }
   if (raw === undefined) return out // 旧配置文件没有这个字段
   if (!isObj(raw)) {
@@ -37,10 +38,9 @@ function sanitizeCommentReply(raw: unknown, allowAuto: boolean, problems: string
   }
   if (typeof raw.enabled === 'boolean') out.enabled = raw.enabled
   else if (raw.enabled !== undefined) problems.push('「回复评论」开关格式不对，已改成关闭')
-  if (raw.level === 'auto') {
-    if (allowAuto) out.level = 'auto'
-    else problems.push('回复评论的自动发送上线版不开，已改成确认档')
-  } else if (raw.level !== undefined && raw.level !== 'confirm') problems.push('「回复评论」档位格式不对，已改成确认档')
+  // 自动发送 2026-12-13 起放开（CLAUDE.md 第 14 条）：运营在开播配置里选了就认，不看 allowAuto
+  if (raw.level === 'auto') out.level = 'auto'
+  else if (raw.level !== undefined && raw.level !== 'confirm') problems.push('「回复评论」档位格式不对，已改成确认档')
   // 回复内容从哪来：标准答案库原文，或模型按知识库起草；只认这两个值
   if (raw.source === 'model' || raw.source === 'answers') out.source = raw.source
   else if (raw.source !== undefined) problems.push('「回复内容从哪来」格式不对，已改成标准答案库')
@@ -62,6 +62,17 @@ function sanitizeCommentReply(raw: unknown, allowAuto: boolean, problems: string
 
 /** 持续讲解的间隔范围（秒）：不得低于 10 秒（CLAUDE.md 第 8 条） */
 export const KEEP_EXPLAIN_INTERVAL = { min: 10, max: 600 } as const
+
+/** 听到口令直接讲解（CLAUDE.md 第 13 条）：默认关；只认 true */
+function sanitizeVoiceDirectExplain(raw: unknown, problems: string[]): NonNullable<SessionConfig['voiceDirectExplain']> {
+  if (raw === undefined) return { enabled: false } // 旧配置文件没有这个字段
+  if (!isObj(raw)) {
+    problems.push('「听到口令直接讲解」格式不对，已改成关闭')
+    return { enabled: false }
+  }
+  if (raw.enabled !== undefined && typeof raw.enabled !== 'boolean') problems.push('「听到口令直接讲解」开关格式不对，已改成关闭')
+  return { enabled: raw.enabled === true }
+}
 
 function sanitizeKeepExplain(raw: unknown, problems: string[]): NonNullable<SessionConfig['keepExplain']> {
   const out = { ...DEFAULT_KEEP_EXPLAIN }
@@ -318,7 +329,8 @@ export function sanitizeConfig(raw: unknown, options: SanitizeOptions = {}): San
   }
 
   config.keepExplain = sanitizeKeepExplain(raw.keepExplain, problems)
-  config.commentReply = sanitizeCommentReply(raw.commentReply, options.allowAuto ?? false, problems)
+  config.voiceDirectExplain = sanitizeVoiceDirectExplain(raw.voiceDirectExplain, problems)
+  config.commentReply = sanitizeCommentReply(raw.commentReply, problems)
 
   if (isObj(raw.limits)) {
     for (const key of Object.keys(LIMIT_RULES) as LimitKey[]) {
