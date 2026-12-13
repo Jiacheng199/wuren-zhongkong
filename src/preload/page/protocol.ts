@@ -2,7 +2,7 @@
  * D 路自己加的约定（@shared/adapter 里还没有的部分）。集成时建议并进 src/shared/adapter.ts。
  * 这个文件不依赖 electron，主进程和预加载脚本都能引用。
  */
-import type { LocateTarget, PageRules, PageSnapshot, Rect } from '@shared/adapter'
+import type { LocateResult, LocateTarget, PageRules, PageSnapshot, Rect } from '@shared/adapter'
 import type { ActionKind } from '@shared/types'
 
 /** 主进程 → 页面的补充通道（和 PAGE_CHANNELS 一样是一问一答） */
@@ -25,6 +25,39 @@ export const PAGE_CHANNELS_EX = {
   /** 读评论列表（回复评论后回读用）。回答 { user, text }[]，旧的在前、新的在后 */
   readComments: 'page:readComments'
 } as const
+
+/** 页面 → 主进程的补充事件（单向上报，和 PAGE_EVENTS 一样） */
+export const PAGE_EVENTS_EX = {
+  /** 帧心跳：页面每隔约 2 秒报一次这段时间画了几帧。payload: FrameBeat */
+  frames: 'page:frames'
+} as const
+
+/**
+ * 帧心跳。页面数 requestAnimationFrame 的回调次数，定时报给主进程。
+ * 页面不再刷新（窗口收在后台时偶尔会这样）时 rAF 停了、定时器照跑，就会报 frames: 0；
+ * 页面的脚本整个卡死时连报都报不上来。两种情况主进程都算“没有新帧”。
+ */
+export interface FrameBeat {
+  /** 上次报到这次之间画了几帧 */
+  frames: number
+  /** 上次报到这次隔了多久，毫秒 */
+  ms: number
+  /** 页面自己认为可见吗（document.visibilityState === 'visible'） */
+  visible: boolean
+  /** 报的时刻（页面的时钟） */
+  at: number
+}
+
+/**
+ * 找元素的结果。比 @shared/adapter 的 LocateResult 多一个“为什么不可见”：
+ * covered = 在屏幕里、但上面压着别的东西（弹窗、浮层）——滚动也没用，要运营看一眼；
+ * offscreen = 不在屏幕里（或者只露出一部分）——滚动列表能解决。
+ */
+export interface LocateResultEx extends LocateResult {
+  hidden?: 'covered' | 'offscreen'
+  /** 挡在上面的东西的形状（标签、class、大小、字数；不带文字内容）。只有 covered 时才有 */
+  blocker?: string
+}
 
 /** 页面 → 主进程：一问一答的“答”。payload: PageReply */
 export const PAGE_REPLY_CHANNEL = 'page:reply'

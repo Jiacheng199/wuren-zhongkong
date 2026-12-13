@@ -20,9 +20,12 @@
  *   // 开播自检（J 路）：adapter.bridge.getSnapshot() 看 loggedIn / missing
  */
 import type { PageRules } from '@shared/adapter'
-import type { Engine } from '@shared/engine'
+import type { ActionExecutor, Engine } from '@shared/engine'
+import type { CartRow } from '@shared/types'
 import type { ManualActionPayload, PageSnapshotEx } from '../../preload/page/protocol'
 import { createPageBridge, type PageBridgeEx, type PageWebContents } from './bridge'
+import { createCartCatalog, type CartCatalog } from './cartCatalog'
+import { createCartSweeper, type CartSweeper, type CartSweepOptions } from './cartSweep'
 import { createExecutor, type ExecutorOptions } from './executor'
 
 export type EnginePort = Pick<Engine, 'reportPage' | 'noteManualAction' | 'raiseAlert' | 'clearAlert'>
@@ -212,6 +215,29 @@ export function createLiveClock(): LiveClock {
   }
 }
 
+/**
+ * 该把收在后台的百应页面调出来给运营看的情况（后台操作页）。由集成会话接到“自动调出 + 告警”：
+ * - loginExpired：登录失效了（快照 page 是 login，或者 loggedIn 是 false），要运营重新登录；
+ * - notConsole：页面不在直播中控台上（跳到了别处），连续 NOT_CONSOLE_GRACE_MS 才报，刷新、跳转回来的那几秒不算；
+ * - covered：执行动作时要点的按钮（或者整个商品列表）被弹窗、浮层压着，软件没点。
+ *   只是“不在屏幕内”的不算：执行器会先滚动列表去找，找不到才失败，那是普通的执行失败。
+ */
+export type SummonReason = 'loginExpired' | 'notConsole' | 'covered'
+
+export interface SummonSignal {
+  reason: SummonReason
+  /** 给运营看的一句话 */
+  message: string
+  at: number
+  /** 排查用的补充（挡在上面的东西的形状、页面网址的种类之类；不带页面上的文字内容） */
+  detail?: string
+}
+
+/** 页面不在中控台上要连续这么久才算“跳到别处了” */
+export const NOT_CONSOLE_GRACE_MS = 5000
+/** 商品列表没变时，cartUpdatedAt 至少隔这么久才重报一次（免得每份快照都触发一次广播） */
+export const CART_REFRESH_MS = 30_000
+
 export interface ConnectOptions {
   /** 登录失效、元素找不到时要不要由这里发告警（开播自检接手后可以关掉）。默认开 */
   alerts?: boolean
@@ -223,6 +249,12 @@ export interface ConnectOptions {
    * 排查“是不是把软件自己的点击记成了运营的”要看这里。
    */
   onManualAction?: (action: ManualActionPayload) => void
+  /** 要不要把商品列表（EngineState.cart / cartUpdatedAt）报给引擎。默认报 */
+  cart?: boolean
+  /** 该把页面调出来给运营看的情况（见 SummonSignal）。每次进入这种情况调一次 */
+  onSummonNeeded?: (signal: SummonSignal) => void
+  /** 上面那种情况过去了（重新登录了、回到中控台了）。covered 没有“过去了”，下一次点击成功就算过去 */
+  onSummonResolved?: (reason: SummonReason) => void
 }
 
 /** connectPageToEngine 的返回值：本身是“取消接线”的函数（老用法照旧），另外带两个方法 */
@@ -235,6 +267,12 @@ export interface PageConnection {
    * 没在直播（页面没读到“直播中”）或数字不合理时不起作用，返回 false。
    */
   setLiveElapsedMinutes(minutes: number): boolean
+  /**
+   * 额外喂一份快照（空闲时滚动列表的那边读到的），和页面自己报上来的一样处理：拼进商品列表、更新当前讲解。
+   */
+  ingest(snapshot: PageSnapshotEx): void
+  /** 拼起来的商品列表（给空闲滚动判断“还缺哪几行”用） */
+  readonly catalog: CartCatalog
 }
 
 /**
@@ -256,6 +294,66 @@ export function connectPageToEngine(bridge: Pick<PageBridgeEx, 'onSnapshot' | 'o
   let expiryTimer: ReturnType<typeof setTimeout> | undefined
   let loginAlert = false
   let missingAlert = ''
+  const reportCart = options.cart ?? true
+  const catalog = createCartCatalog()
+  let lastCartKey = ''
+  let lastCartUpdatedAt: number | undefined
+  /** 调出页面的信号：登录失效报过了没有；从什么时候起不在中控台、报过了没有 */
+  let loginSignaled = false
+  let notConsoleSince: number | undefined
+  let notConsoleSignaled = false
+  let notConsoleTimer: ReturnType<typeof setTimeout> | undefined
+  let lastNonConsoleKind = ''
+
+  const signal = (reason: SummonReason, message: string, detail?: string): void => {
+    try {
+      options.onSummonNeeded?.({ reason, message, at: Date.now(), ...(detail ? { detail } : {}) })
+    } catch (e) {
+      console.error('[page-wire] onSummonNeeded 出错:', e)
+    }
+  }
+  const resolved = (reason: SummonReason): void => {
+    try {
+      options.onSummonResolved?.(reason)
+    } catch (e) {
+      console.error('[page-wire] onSummonResolved 出错:', e)
+    }
+  }
+
+  /** 登录失效、跳到别处：报“该调出页面了”；恢复了报“过去了” */
+  function checkSummon(snap: PageSnapshotEx): void {
+    const expired = snap.page === 'login' || !snap.loggedIn
+    if (expired && !loginSignaled) signal('loginExpired', '百应登录已失效，请调出页面重新登录（登录好以后收回，再手动恢复）')
+    if (!expired && loginSignaled) resolved('loginExpired')
+    loginSignaled = expired
+
+    const elsewhere = !expired && snap.page !== 'liveConsole'
+    if (!elsewhere) {
+      if (notConsoleTimer !== undefined) clearTimeout(notConsoleTimer)
+      notConsoleTimer = undefined
+      notConsoleSince = undefined
+      if (notConsoleSignaled) resolved('notConsole')
+      notConsoleSignaled = false
+      return
+    }
+    lastNonConsoleKind = snap.page
+    notConsoleSince ??= Date.now()
+    checkNotConsole()
+  }
+
+  function checkNotConsole(): void {
+    if (notConsoleSince === undefined || notConsoleSignaled) return
+    const left = notConsoleSince + NOT_CONSOLE_GRACE_MS - Date.now()
+    if (left > 0) {
+      notConsoleTimer ??= setTimeout(() => {
+        notConsoleTimer = undefined
+        checkNotConsole()
+      }, left)
+      return
+    }
+    notConsoleSignaled = true
+    signal('notConsole', '百应页面不在直播中控台上了，请调出页面看一下，回到中控台后收回', lastNonConsoleKind === 'shopAdmin' ? '页面在抖店后台' : '页面在别的网址上')
+  }
 
   const onSnapshot = (snap: PageSnapshotEx): void => {
     if (alerts) {
@@ -267,8 +365,10 @@ export function connectPageToEngine(bridge: Pick<PageBridgeEx, 'onSnapshot' | 'o
       missingNames = snap.page === 'liveConsole' ? snap.missing : []
       checkMissing()
     }
+    checkSummon(snap)
 
     if (snap.page !== 'liveConsole') return
+    if (reportCart) catalog.ingest(snap)
     liveClock.update(snap)
     const currentExplain = explainTracker.update(snap, snap.live || liveClock.startedAt() !== undefined)
     lastPage = { onlineCount: snap.onlineCount, currentExplain }
@@ -304,16 +404,43 @@ export function connectPageToEngine(bridge: Pick<PageBridgeEx, 'onSnapshot' | 'o
     missingAlert = key
   }
 
-  /** 上报当前的页面状态和开播时间（和上次一样就不报） */
+  /** 拼好的商品列表，讲解中的那一行按当前讲解标（那一行滚出屏幕了也照样标） */
+  function cartRows(): CartRow[] {
+    const explaining = lastPage?.currentExplain?.cartIndex
+    return catalog.rows().map((r) => ({
+      cartIndex: r.cartIndex,
+      ...(r.productId !== undefined ? { productId: r.productId } : {}),
+      title: r.title,
+      ...(r.price !== undefined ? { price: r.price } : {}),
+      explaining: r.cartIndex === explaining
+    }))
+  }
+
+  /** 上报当前的页面状态、开播时间和商品列表（和上次一样就不报；几样一起变只报一次） */
   function report(): void {
     if (!lastPage) return
     const liveStartedAt = liveClock.startedAt()
     const liveStartSource = liveClock.source()
     const key = JSON.stringify([lastPage.onlineCount, lastPage.currentExplain, liveStartedAt, liveStartSource])
-    if (key === lastReported) return
-    lastReported = key
-    // 明确写出 undefined：没有人在讲解 / 没开播时，要把引擎里的旧值清掉
-    engine.reportPage({ onlineCount: lastPage.onlineCount, currentExplain: lastPage.currentExplain, liveStartedAt, liveStartSource })
+    const patch: Parameters<EnginePort['reportPage']>[0] = {}
+    if (key !== lastReported) {
+      lastReported = key
+      // 明确写出 undefined：没有人在讲解 / 没开播时，要把引擎里的旧值清掉
+      Object.assign(patch, { onlineCount: lastPage.onlineCount, currentExplain: lastPage.currentExplain, liveStartedAt, liveStartSource })
+    }
+    if (reportCart && catalog.rows().length > 0) {
+      const cart = cartRows()
+      const cartKey = JSON.stringify(cart)
+      const updatedAt = catalog.oldestSeenAt()
+      // 列表变了就报；没变的话“读到的时刻”往后挪了 CART_REFRESH_MS 以上才重报一次
+      const fresher = updatedAt !== undefined && (lastCartUpdatedAt === undefined || updatedAt - lastCartUpdatedAt >= CART_REFRESH_MS)
+      if (cartKey !== lastCartKey || fresher) {
+        lastCartKey = cartKey
+        lastCartUpdatedAt = updatedAt
+        Object.assign(patch, { cart, cartUpdatedAt: updatedAt })
+      }
+    }
+    if (Object.keys(patch).length > 0) engine.reportPage(patch)
   }
 
   /** 宽限期到点后再看一次：页面下播后可能不再有快照，得自己把开播时间清掉 */
@@ -345,9 +472,13 @@ export function connectPageToEngine(bridge: Pick<PageBridgeEx, 'onSnapshot' | 'o
     expiryTimer = undefined
     if (missingTimer !== undefined) clearTimeout(missingTimer)
     missingTimer = undefined
+    if (notConsoleTimer !== undefined) clearTimeout(notConsoleTimer)
+    notConsoleTimer = undefined
   }
   return Object.assign(() => dispose(), {
     dispose,
+    ingest: (snapshot: PageSnapshotEx) => onSnapshot(snapshot),
+    catalog,
     setLiveElapsedMinutes(minutes: number): boolean {
       if (!liveClock.setManualElapsed(minutes, Date.now())) return false
       report()
@@ -362,22 +493,92 @@ export interface InstallOptions {
   rules: PageRules
   executor?: Omit<ExecutorOptions, 'bridge'>
   connect?: ConnectOptions
+  /**
+   * 该把收在后台的页面调出来给运营看的情况：登录失效、跳到别处（来自页面快照），
+   * 执行动作时按钮或整个商品列表被弹窗挡住（来自执行器）。见 SummonSignal
+   */
+  onSummonNeeded?: (signal: SummonSignal) => void
+  onSummonResolved?: (reason: SummonReason) => void
+  /**
+   * 空闲时慢慢把商品列表滚一遍（见 ./cartSweep）。不传就不滚。
+   * isAllowed 由集成会话组合：页面在独立窗口里、收在后台（没调出）、没暂停、帧心跳正常。
+   */
+  sweep?: Pick<CartSweepOptions, 'isAllowed'> & Partial<Pick<CartSweepOptions, 'quietMs' | 'stepGapMs' | 'checkEveryMs' | 'refreshEveryMs' | 'retryMs' | 'idleAfterActionMs' | 'maxSteps' | 'onStep'>>
+}
+
+export interface PageAdapter {
+  bridge: PageBridgeEx
+  setLiveElapsedMinutes(minutes: number): boolean
+  /** 接线本身（拼好的商品列表在 connection.catalog） */
+  connection: PageConnection
+  /** 传了 sweep 才有 */
+  sweeper?: CartSweeper
+  /** 执行器现在在不在干活 */
+  isBusy(): boolean
+  dispose(): void
 }
 
 /** 一步到位：建页面桥、下发规则、建执行器并交给引擎、把页面上报接到引擎 */
-export function installPageAdapter(options: InstallOptions): { bridge: PageBridgeEx; setLiveElapsedMinutes(minutes: number): boolean; dispose(): void } {
+export function installPageAdapter(options: InstallOptions): PageAdapter {
   const bridge = createPageBridge(options.webContents, {
     rules: options.rules,
     onRuleErrors: (errors) => options.engine.raiseAlert({ code: 'other', message: `页面规则有 ${errors.length} 处写错了，已忽略：${errors.slice(0, 3).join('；')}` })
   })
-  options.engine.setExecutor(createExecutor({ ...options.executor, bridge }))
-  const connection = connectPageToEngine(bridge, options.engine, options.connect)
+  const onSummonNeeded = options.onSummonNeeded ?? options.connect?.onSummonNeeded
+  const onSummonResolved = options.onSummonResolved ?? options.connect?.onSummonResolved
+  const inner = createExecutor({
+    ...options.executor,
+    bridge,
+    onCovered: (info) => {
+      options.executor?.onCovered?.(info)
+      onSummonNeeded?.({
+        reason: 'covered',
+        message: `${info.label}被页面上的弹窗或浮层挡住了，软件没有点。请调出页面看一下，关掉弹窗后收回，再手动恢复`,
+        at: Date.now(),
+        ...(info.blocker ? { detail: `挡在上面的是 ${info.blocker}` } : {})
+      })
+    }
+  })
+  const connection = connectPageToEngine(bridge, options.engine, {
+    ...options.connect,
+    ...(onSummonNeeded ? { onSummonNeeded } : {}),
+    ...(onSummonResolved ? { onSummonResolved } : {})
+  })
+  let busy = 0
+  const sweeper = options.sweep
+    ? createCartSweeper({
+        ...options.sweep,
+        bridge,
+        catalog: connection.catalog,
+        ingest: (snap) => connection.ingest(snap),
+        isBusy: () => busy > 0
+      })
+    : undefined
+  // 执行器干活前先叫停空闲滚动，等它停稳；干完以后一阵子不滚（免得刚滚到的商品又被滚走）
+  const executor: ActionExecutor = {
+    async execute(record, signal) {
+      busy++
+      try {
+        await sweeper?.pause()
+        return await inner.execute(record, signal)
+      } finally {
+        busy--
+        sweeper?.noteAction()
+      }
+    }
+  }
+  options.engine.setExecutor(executor)
+  sweeper?.start()
   // 页面可能已经加载完了（ready 早就发过）：主动下发一次规则。页面还没准备好时会超时，等它 ready 后自动重发
   void bridge.setRules(options.rules).catch(() => undefined)
   return {
     bridge,
     setLiveElapsedMinutes: (minutes) => connection.setLiveElapsedMinutes(minutes),
+    connection,
+    ...(sweeper ? { sweeper } : {}),
+    isBusy: () => busy > 0,
     dispose() {
+      sweeper?.stop()
       connection.dispose()
       bridge.dispose()
     }

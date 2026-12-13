@@ -73,7 +73,7 @@ export type SeekResult =
   /** 没有这个号 */
   | { status: 'absent'; steps: number; detail: string }
   /** 没法滚（列表被遮住、滚轮没反应、读不到列表）或者超限 */
-  | { status: 'blocked'; steps: number; detail: string }
+  | { status: 'blocked'; steps: number; detail: string; /** 是被弹窗、浮层整个挡住了（不是不在屏幕里、也不是滚轮没反应） */ covered?: boolean }
   /** 一键接管 */
   | { status: 'aborted'; steps: number }
 
@@ -143,7 +143,11 @@ export async function seekCartRow(bridge: SeekBridge, cartIndex: number, signal:
   let stale = 0
 
   /** 没法滚 / 超限：说明后面带上诊断数字 */
-  const blocked = (detail: string): SeekResult => ({ status: 'blocked', steps, detail: `${detail}（${describeView(view, steps)}）` })
+  const blocked = (detail: string): SeekResult => {
+    const d = view.diag
+    const covered = !view.wheelPoint && !!d && d.covered > 0 && d.outside === 0
+    return { status: 'blocked', steps, detail: `${detail}（${describeView(view, steps)}）`, ...(covered ? { covered: true } : {}) }
+  }
   /** 找不到滚轮落点时，已经试过“把列表挪进屏幕再看一次”了 */
   let broughtIn = true
 

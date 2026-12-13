@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PageSnapshotEx, ManualActionPayload } from '../../preload/page/protocol'
 import { exportPageInventory } from './probe'
 import { MISSING_GRACE_MS, NOT_LIVE_GRACE_MS, connectPageToEngine, createExplainTracker, createLiveClock, type ConnectOptions } from './wire'
@@ -17,7 +17,8 @@ function setup(options?: ConnectOptions) {
       onManualAction: (l) => ((onManual = l), off.manual)
     },
     engine,
-    options
+    // 商品列表的上报在下面单独测；其余用例不看它，免得每个断言都要带上 cart
+    { cart: false, ...options }
   )
   const snap = (patch: Partial<PageSnapshotEx> = {}): PageSnapshotEx => ({
     at: 10_000_000,
@@ -487,5 +488,161 @@ describe('页面探查：导出到本地文件', () => {
 
   it('正式安装包里不能用', async () => {
     await expect(exportPageInventory(bridge, { dir: tmpdir(), isPackaged: true })).rejects.toThrow('只在开发时可用')
+  })
+})
+
+describe('商品列表上报（EngineState.cart）', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.setSystemTime(10_000_000)
+  })
+  afterEach(() => vi.useRealTimers())
+
+  const rows = (from: number, to: number, explaining?: number): PageSnapshotEx['cart'] =>
+    Array.from({ length: to - from + 1 }, (_, i) => ({ cartIndex: from + i, productId: `p${from + i}`, title: `商品${from + i}`, price: 10 + from + i, explaining: from + i === explaining }))
+  const cartOf = (engine: ReturnType<typeof setup>['engine']): { cartIndex: number; explaining: boolean }[] | undefined =>
+    [...engine.reportPage.mock.calls].reverse().map((c) => (c[0] as { cart?: { cartIndex: number; explaining: boolean }[] }).cart).find((c) => c !== undefined)
+
+  it('整份列表：和在线人数一起报一次；没变不重复报', () => {
+    const { engine, emit } = setup({ cart: true })
+    emit({ cart: rows(1, 3, 2), currentExplainCartIndex: 2 })
+    expect(engine.reportPage).toHaveBeenCalledTimes(1)
+    expect(engine.reportPage).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        cart: [
+          { cartIndex: 1, productId: 'p1', title: '商品1', price: 11, explaining: false },
+          { cartIndex: 2, productId: 'p2', title: '商品2', price: 12, explaining: true },
+          { cartIndex: 3, productId: 'p3', title: '商品3', price: 13, explaining: false }
+        ],
+        cartUpdatedAt: 10_000_000
+      })
+    )
+    emit({ cart: rows(1, 3, 2), currentExplainCartIndex: 2, at: 10_001_000 })
+    expect(engine.reportPage).toHaveBeenCalledTimes(1)
+  })
+
+  it('没变的列表：读到的时刻往后挪了 30 秒以上才重报 cartUpdatedAt（只报 cart 两项）', () => {
+    const { engine, emit } = setup({ cart: true })
+    emit({ cart: rows(1, 3) })
+    emit({ cart: rows(1, 3), at: 10_029_000 })
+    expect(engine.reportPage).toHaveBeenCalledTimes(1)
+    emit({ cart: rows(1, 3), at: 10_031_000 })
+    expect(engine.reportPage).toHaveBeenCalledTimes(2)
+    expect(engine.reportPage.mock.calls[1]![0]).toEqual({ cart: expect.any(Array), cartUpdatedAt: 10_031_000 })
+  })
+
+  it('虚拟列表：滚到哪拼到哪；cartUpdatedAt 是最旧的那一行读到的时刻', () => {
+    const { engine, emit, connection } = setup({ cart: true })
+    emit({ cart: rows(1, 6), cartPartial: true, cartTotalEstimate: 12 })
+    expect(cartOf(engine)?.map((r) => r.cartIndex)).toEqual([1, 2, 3, 4, 5, 6])
+    expect(connection.catalog.missing()).toEqual([7, 8, 9, 10, 11, 12])
+    emit({ cart: rows(5, 10), cartPartial: true, cartTotalEstimate: 12, at: 10_005_000 })
+    expect(cartOf(engine)?.map((r) => r.cartIndex)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+    expect(engine.reportPage).toHaveBeenLastCalledWith(expect.objectContaining({ cartUpdatedAt: 10_000_000 }))
+    expect(connection.catalog.missing()).toEqual([11, 12])
+  })
+
+  it('讲解中的那一行滚出屏幕了：拼好的列表里照样标着它在讲解', () => {
+    const { engine, emit } = setup({ cart: true })
+    emit({ cart: rows(1, 6, 2), cartPartial: true, cartTotalEstimate: 20, currentExplainCartIndex: 2 })
+    emit({ cart: rows(10, 15), cartPartial: true, cartTotalEstimate: 20, currentExplainCartIndex: undefined, at: 10_002_000 })
+    const cart = cartOf(engine)!
+    expect(cart.find((r) => r.cartIndex === 2)?.explaining).toBe(true)
+    expect(cart.filter((r) => r.explaining)).toHaveLength(1)
+  })
+
+  it('排品变了（同一个序号换了商品）：只留这次读到的几行，别处记下的作废', () => {
+    const { engine, emit } = setup({ cart: true })
+    emit({ cart: rows(1, 6), cartPartial: true, cartTotalEstimate: 12 })
+    emit({ cart: rows(5, 10), cartPartial: true, cartTotalEstimate: 12, at: 10_001_000 })
+    const changed = rows(5, 10).map((r) => (r.cartIndex === 6 ? { ...r, productId: 'pX', title: '新商品' } : r))
+    emit({ cart: changed, cartPartial: true, cartTotalEstimate: 12, at: 10_002_000 })
+    expect(cartOf(engine)?.map((r) => r.cartIndex)).toEqual([5, 6, 7, 8, 9, 10])
+  })
+
+  it('读到空列表（页面正在加载）：不动；离开中控台也不清', () => {
+    const { engine, emit } = setup({ cart: true })
+    emit({ cart: rows(1, 3) })
+    emit({ cart: [], at: 10_001_000 })
+    emit({ page: 'other', cart: [], at: 10_002_000 })
+    expect(cartOf(engine)?.map((r) => r.cartIndex)).toEqual([1, 2, 3])
+  })
+
+  it('cart: false 时不报', () => {
+    const { engine, emit } = setup({ cart: false })
+    emit({ cart: rows(1, 3) })
+    expect(cartOf(engine)).toBeUndefined()
+  })
+
+  it('ingest：空闲滚动那边读到的快照和页面报上来的一样处理', () => {
+    const { engine, emit, connection } = setup({ cart: true })
+    emit({ cart: rows(1, 6), cartPartial: true, cartTotalEstimate: 8 })
+    connection.ingest({ at: 10_003_000, url: 'file:///mock', page: 'liveConsole', loggedIn: true, live: true, cart: rows(3, 8), cartPartial: true, cartTotalEstimate: 8, grants: [], missing: [] })
+    expect(cartOf(engine)?.map((r) => r.cartIndex)).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
+    expect(connection.catalog.missing()).toEqual([])
+  })
+})
+
+describe('该把页面调出来的信号', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.setSystemTime(10_000_000)
+  })
+  afterEach(() => vi.useRealTimers())
+
+  const watch = () => {
+    const signals: { reason: string; message: string; detail?: string }[] = []
+    const resolved: string[] = []
+    const ctx = setup({ onSummonNeeded: (s) => signals.push(s), onSummonResolved: (r) => resolved.push(r) })
+    return { ...ctx, signals, resolved }
+  }
+
+  it('登录失效：立刻报一次；一直失效不重复；重新登录报“过去了”', () => {
+    const { emit, signals, resolved } = watch()
+    emit()
+    emit({ page: 'login', loggedIn: false })
+    emit({ page: 'login', loggedIn: false })
+    expect(signals).toEqual([{ reason: 'loginExpired', message: '百应登录已失效，请调出页面重新登录（登录好以后收回，再手动恢复）', at: 10_000_000 }])
+    emit()
+    expect(resolved).toEqual(['loginExpired'])
+    // 在中控台页面上但读成没登录，也算
+    emit({ loggedIn: false })
+    expect(signals).toHaveLength(2)
+  })
+
+  it('跳到别处：连续 5 秒才报（刷新、跳转回来的那几秒不算）', async () => {
+    const { emit, signals, resolved } = watch()
+    emit()
+    emit({ page: 'other', url: 'https://example.invalid/x' })
+    await vi.advanceTimersByTimeAsync(3000)
+    emit()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(signals).toEqual([])
+    expect(resolved).toEqual([])
+    emit({ page: 'shopAdmin' })
+    await vi.advanceTimersByTimeAsync(4999)
+    expect(signals).toEqual([])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(signals).toEqual([{ reason: 'notConsole', message: '百应页面不在直播中控台上了，请调出页面看一下，回到中控台后收回', at: 10_018_000, detail: '页面在抖店后台' }])
+    // 一直在别处：不重复报
+    emit({ page: 'shopAdmin' })
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(signals).toHaveLength(1)
+    emit()
+    expect(resolved).toEqual(['notConsole'])
+  })
+
+  it('登录页不算“跳到别处”（已经按登录失效报了）', async () => {
+    const { emit, signals } = watch()
+    emit({ page: 'login', loggedIn: false })
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(signals.map((s) => s.reason)).toEqual(['loginExpired'])
+  })
+
+  it('回调出错不影响别的', () => {
+    const ctx = setup({ onSummonNeeded: () => { throw new Error('坏了') } })
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    expect(() => ctx.emit({ page: 'login', loggedIn: false })).not.toThrow()
+    spy.mockRestore()
   })
 })

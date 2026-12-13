@@ -5,7 +5,7 @@
 import type { CartItem, GrantItem, LocateResult, PageRules, PageSnapshot } from '@shared/adapter'
 import { collectChunks, findByText, findHeading, isDisabled, regionOf, repeatedRows, rowsOf, type Chunk } from './dom'
 import { centerOf, type Geometry } from './geometry'
-import type { CartView, FormState, InputState, LocateTargetEx, ManualActionPayload, PageSnapshotEx, SetRulesResult } from './protocol'
+import type { CartView, FormState, InputState, LocateResultEx, LocateTargetEx, ManualActionPayload, PageSnapshotEx, SetRulesResult } from './protocol'
 import { CART_EDIT_PRICE, CART_EXPLAIN_POP, RULE_KEYS, parseRuleSet, type ElementRule, type FieldRule, type FlagCondition, type FormFieldRule, type FormRule, type InputRule, type ListRule, type RegionQuery, type Rule, type RuleSet } from './rules'
 import { capture, literalsOf, matchText, parseDuration, parseNumber, squash } from './text'
 
@@ -50,7 +50,7 @@ export interface PageReader {
   setRules(rules: PageRules): SetRulesResult
   hasRules(): boolean
   snapshot(): PageSnapshotEx
-  locate(target: LocateTargetEx): LocateResult
+  locate(target: LocateTargetEx): LocateResultEx
   /** 读一个表单 / 弹窗（改价窗口）的状态 */
   readForm(key: string): FormState
   /** 读一个单独的输入框（评论回复框）的状态 */
@@ -530,7 +530,7 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     const r = geometry.rect(el)
     const role = el.getAttribute('role')
     const cls = (el.getAttribute('class') ?? '').trim().split(/\s+/)[0] ?? ''
-    return `${el.tagName.toLowerCase()}${role ? `[role=${role}]` : ''}${cls ? `.${cls.slice(0, 24)}` : ''} ${Math.round(r.width)}×${Math.round(r.height)}，${squash(el.textContent).length} 个字，${relation}`
+    return `${el.tagName.toLowerCase()}${role ? `[role=${role}]` : ''}${cls ? `.${cls.slice(0, 24)}` : ''} ${Math.round(r.width)}×${Math.round(r.height)}，${squash(el.textContent).length} 个字${relation ? `，${relation}` : ''}`
   }
 
   function cartView(passive = false): CartView {
@@ -699,7 +699,7 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     return rule?.kind === 'element' ? findElement(s, rule) : undefined
   }
 
-  function locate(target: LocateTargetEx): LocateResult {
+  function locate(target: LocateTargetEx): LocateResultEx {
     if (!rules) return { found: false }
     const el = resolveTarget(scan(), target)
     if (!el) return { found: false }
@@ -731,7 +731,13 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
       rect = geometry.rect(el)
       visible = hittable(rect)
     }
-    return { found: true, rect, text, visible }
+    if (visible) return { found: true, rect, text, visible }
+    // 为什么不可见：中心点在屏幕里、但上面压着别的东西 = 被挡住；中心点不在屏幕里 = 不在屏幕内。
+    // 中心点露着、只是边上的点出了屏幕（卡在列表边上）也算不在屏幕内，滚一下就好
+    const c = centerOf(rect)
+    const top = inView(c) ? geometry.topElementAt(c.x, c.y) : null
+    const covered = !!top && top !== el && !el.contains(top) && !top.contains(el)
+    return { found: true, rect, text, visible, hidden: covered ? 'covered' : 'offscreen', ...(covered ? { blocker: shapeOf(top, '') } : {}) }
   }
 
   function readComments(): RawComment[] {
