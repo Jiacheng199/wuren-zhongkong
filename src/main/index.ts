@@ -16,7 +16,7 @@ import { asrStatusFromEnv, createSelfCheck, registerSelfCheckIpc } from './selfc
 import { bootStability, installStability } from './stability'
 import { createLogStore } from './store'
 import { createTimeline } from './timeline'
-import { startUpdater } from './updater'
+import { startUpdater, type UpdaterHandle } from './updater'
 import { startVoiceForApp } from './voice/app'
 import { installMediaCues, type MediaCues } from './media/app'
 import { allUiWebContents, createMainWindow, openWindow, windowMode, type MainWindow } from './windows'
@@ -32,12 +32,7 @@ const useMock = !app.isPackaged && process.env['WZK_MOCK'] === '1'
  */
 const allowRealClicksEnv = !app.isPackaged && process.env['WZK_ALLOW_REAL_CLICKS'] === '1'
 /** 这台电脑上的软件设置。存储到用的时候才读写，所以 safeStorage 只会在 app ready 之后被调用 */
-/** 升级模块的句柄（等 M 路把 startUpdater 改成返回它） */
-interface UpdaterHandle {
-  getInfo(): Omit<UpdateInfo, 'currentVersion'>
-  checkNow(): Promise<{ ok: boolean; message?: string }>
-  installNow(): { ok: boolean; message?: string }
-}
+/** 升级模块的句柄：app ready 之后才有 */
 let updater: UpdaterHandle | undefined
 
 const appSettings = createAppSettingsStore({
@@ -299,8 +294,7 @@ function start(): void {
         }
       })
       // 在线升级：只在安装版里、配了升级地址才启动；直播中绝不提示、不重启
-      startUpdater({ isLive: () => engine.getState().liveStartedAt !== undefined, parent: () => main?.window })
-      // TODO（等 M 路交付）：updater = startUpdater(...)
+      updater = startUpdater({ isLive: () => engine.getState().liveStartedAt !== undefined, parent: () => main?.window })
 
       // 一键接管：全局快捷键，软件不在前台也生效。
       // 不抢前台的开发模式（WZK_WINDOW，自动化测试用）不注册：全局快捷键全系统只有一个程序能占，
