@@ -28,6 +28,7 @@ export const IPC = {
   getUpdateInfo: 'update:info',
   checkForUpdate: 'update:check',
   installUpdate: 'update:install',
+  openTranscriptFolder: 'transcript:openFolder',
   getConfig: 'config:get',
   setConfig: 'config:set',
   configChanged: 'config:changed',
@@ -74,6 +75,8 @@ export interface WzkApi {
   checkForUpdate(): Promise<{ ok: boolean; message?: string }>
   /** 新版已下载好（ready / postponed）时，运营点“现在安装”：关掉软件安装并重开。直播中也可以（界面要二次确认并写明后果）；有待确认或正在执行的卡片时拒绝 */
   installUpdate(): Promise<{ ok: boolean; message?: string }>
+  /** 在资源管理器里打开话术记录文件夹（每场直播一个文件，主播说的每句话，只存在本机） */
+  openTranscriptFolder(): Promise<{ ok: boolean; message?: string }>
 
   getConfig(): Promise<SessionConfig>
   setConfig(config: SessionConfig): Promise<void>
