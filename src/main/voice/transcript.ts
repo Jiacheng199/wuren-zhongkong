@@ -1,5 +1,7 @@
 /**
  * 话术记录（CLAUDE.md 第 15 条，2026-12-13 定）：直播进行中，语音识别出来的每一句完整的话写进本机的 CSV。
+ * 每行记真实时间（本地）和开播时长（01:23:45），和直播大屏上的开播时间、开播时长对得上。
+ * 文件开头一行场次信息（开播时间和来源）；开播时间中途校正插一行说明，之后按新的算，前面的不改；下播写一行收尾（下播时间、总时长）。
  * 每场一个文件，放在用户数据目录的 transcripts 文件夹，保留 90 天，不上传。只记文字，不落任何音频。
  * 不依赖 Electron，形状照着评论记录（src/main/comments/recorder.ts）。
  *
@@ -108,7 +110,23 @@ export interface TranscriptRecorder {
   dispose(): Promise<void>
 }
 
-export const TRANSCRIPT_COLUMNS = ['时间', '开播后第几分钟', '内容', '备注'] as const
+export const TRANSCRIPT_COLUMNS = ['时间', '开播时长', '内容', '备注'] as const
+
+/** 开播时间从哪来，写在场次信息行里 */
+export const SOURCE_LABELS: Record<LiveStartSource, string> = {
+  page: '页面读到的开播时间',
+  manual: '运营校正的',
+  seen: '软件第一次看到开播的时间，可能比真实开播晚'
+}
+
+/** 开播时长 01:23:45（不到 0 按 0） */
+export function formatDuration(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000))
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const sec = total % 60
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`
+}
 export const TRANSCRIPT_FILE_PATTERN = /^话术-\d{8}-\d{4}(-\d+)?\.csv$/
 const MARKER_FILE = 'current-transcript.json'
 const DAY = 24 * 60 * 60 * 1000
@@ -131,6 +149,7 @@ export function gapNote(ms: number, where: 'between' | 'end' = 'between'): strin
 interface Marker {
   file: string
   liveStartedAt: number
+  source?: LiveStartSource
   lastActiveAt: number
   ended: boolean
 }
@@ -140,6 +159,10 @@ interface Session {
   path: string
   /** 开播时间 */
   baseline: number
+  /** 开播时间的来源（最新的） */
+  source: LiveStartSource
+  /** 文件里已经写下的行用的开播时间；校正行写进去后才换成新的 */
+  fileBaseline: number
   corrected: boolean
   opened: boolean
   /** 这一场的第几个文件（超过大小上限换文件时加一） */
@@ -154,7 +177,14 @@ interface Session {
 }
 
 /** 攒着的行：句子，或者“下播”（用来补下播前的空档行）。空档行在写的时候按文件里最后一行的时间算 */
-type Row = { kind: 'sentence'; at: number; text: string; duringMedia: boolean } | { kind: 'end'; at: number }
+type Row =
+  | { kind: 'sentence'; at: number; text: string; duringMedia: boolean }
+  /** 下播：写收尾行（前面空档太长先补空档行） */
+  | { kind: 'end'; at: number }
+  /** 场次信息：新文件开头、续写、换文件时写 */
+  | { kind: 'info'; at: number; note: 'start' | 'resume' }
+  /** 开播时间中途校正 */
+  | { kind: 'correct'; at: number; baseline: number; source: LiveStartSource }
 
 interface PendingRow {
   s: Session
@@ -213,7 +243,8 @@ export function createTranscriptRecorder(options: TranscriptRecorderOptions): Tr
       const m = JSON.parse(await fs.readFile(markerPath, 'utf8')) as Partial<Marker>
       if (typeof m.file !== 'string' || !TRANSCRIPT_FILE_PATTERN.test(m.file)) return undefined
       if (typeof m.liveStartedAt !== 'number' || typeof m.lastActiveAt !== 'number') return undefined
-      return { file: m.file, liveStartedAt: m.liveStartedAt, lastActiveAt: m.lastActiveAt, ended: m.ended === true }
+      const source = m.source === 'page' || m.source === 'manual' || m.source === 'seen' ? m.source : undefined
+      return { file: m.file, liveStartedAt: m.liveStartedAt, source, lastActiveAt: m.lastActiveAt, ended: m.ended === true }
     } catch {
       return undefined
     }
@@ -221,7 +252,7 @@ export function createTranscriptRecorder(options: TranscriptRecorderOptions): Tr
 
   const writeMarker = async (s: Session, ended: boolean): Promise<void> => {
     if (!s.opened) return
-    const marker: Marker = { file: s.file, liveStartedAt: s.baseline, lastActiveAt: now(), ended }
+    const marker: Marker = { file: s.file, liveStartedAt: s.fileBaseline, source: s.source, lastActiveAt: now(), ended }
     try {
       await fs.mkdir(dir, { recursive: true })
       await fs.writeFile(markerPath, JSON.stringify(marker))
@@ -273,14 +304,25 @@ export function createTranscriptRecorder(options: TranscriptRecorderOptions): Tr
       s.path = join(dir, marker.file)
       const m = /-(\d+)\.csv$/.exec(marker.file.replace(/^话术-\d{8}-\d{4}/, ''))
       s.part = m ? Number(m[1]) : 1
-      if (!s.corrected && source !== 'page') s.baseline = marker.liveStartedAt
-      s.lastAt = s.baseline
+      // 文件里已经写下的按上一场记的开播时间算；这次读到更准的（页面、运营校正）就插一行校正
+      s.fileBaseline = marker.liveStartedAt
+      const markerSource = marker.source ?? 'seen'
+      if (!s.corrected && source !== 'page') {
+        s.baseline = marker.liveStartedAt
+        s.source = markerSource
+      }
+      s.lastAt = s.fileBaseline
       await loadExisting(s)
+      const head: PendingRow[] = [{ s, row: { kind: 'info', at: now(), note: 'resume' } }]
+      if (s.baseline !== s.fileBaseline) head.push({ s, row: { kind: 'correct', at: now(), baseline: s.baseline, source: s.source } })
+      pending = [...head, ...pending]
     } else {
       const { file, part } = await nextFreeFile(s.baseline, 1)
       s.file = file
       s.part = part
       s.path = join(dir, file)
+      s.fileBaseline = s.baseline
+      pending = [{ s, row: { kind: 'info', at: s.baseline, note: 'start' } }, ...pending]
     }
     s.opened = true
     if (session === s) {
@@ -314,17 +356,33 @@ export function createTranscriptRecorder(options: TranscriptRecorderOptions): Tr
   }
 
   /** 把一批行变成 CSV 文字，前面该插空档行的插上；返回写成功后的“最后一行时间” */
-  const toLines = (s: Session, rows: Row[]): { text: string; lastAt: number } => {
+  const startNote = (baseline: number, source: LiveStartSource): string => `开播时间 ${formatLocalTime(baseline)}（${SOURCE_LABELS[source]}）`
+
+  /** 把一批行变成 CSV 文字，前面该插空档行的插上；返回写成功后的“最后一行时间”和开播时间 */
+  const toLines = (s: Session, rows: Row[]): { text: string; lastAt: number; baseline: number } => {
     let lastAt = s.lastAt
+    let baseline = s.fileBaseline
     let text = ''
     for (const row of rows) {
-      const minute = String(Math.max(1, Math.floor((row.at - s.baseline) / 60_000) + 1))
       const time = formatLocalTime(row.at)
-      if (row.at - lastAt > gapMs) text += csvLine([time, minute, '', gapNote(row.at - lastAt, row.kind === 'end' ? 'end' : 'between')])
+      if (row.kind === 'correct') {
+        if (row.baseline === baseline) continue
+        baseline = row.baseline
+        text += csvLine([time, formatDuration(row.at - baseline), '', `开播时间校正为 ${formatLocalTime(baseline)}（${SOURCE_LABELS[row.source]}），之后的开播时长按这个算`])
+        continue
+      }
+      if (row.kind === 'info') {
+        const note = row.note === 'resume' ? `软件重新打开，接着记这一场。${startNote(baseline, s.source)}` : startNote(baseline, s.source)
+        text += csvLine([time, formatDuration(row.at - baseline), '', note])
+        continue
+      }
+      if (row.at - lastAt > gapMs) text += csvLine([time, formatDuration(row.at - baseline), '', gapNote(row.at - lastAt, row.kind === 'end' ? 'end' : 'between')])
       lastAt = Math.max(lastAt, row.at)
-      if (row.kind === 'sentence') text += csvLine([time, minute, guardFormula(row.text), row.duringMedia ? '素材播放中' : ''])
+      const duration = formatDuration(row.at - baseline)
+      if (row.kind === 'sentence') text += csvLine([time, duration, guardFormula(row.text), row.duringMedia ? '素材播放中' : ''])
+      else text += csvLine([time, duration, '', `下播 ${time}，本场总时长 ${duration}`])
     }
-    return { text, lastAt }
+    return { text, lastAt, baseline }
   }
 
   /** 换到这一场的下一个文件 */
@@ -343,11 +401,17 @@ export function createTranscriptRecorder(options: TranscriptRecorderOptions): Tr
   }
 
   const writeSession = async (s: Session, rows: Row[]): Promise<boolean> => {
-    const { text: body, lastAt } = toLines(s, rows)
+    const lines = toLines(s, rows)
+    let body = lines.text
     if (!body) return true
     try {
       await fs.mkdir(dir, { recursive: true })
-      if (s.ready && s.bytes > 0 && s.bytes + Buffer.byteLength(body, 'utf8') > maxFileBytes) await rotate(s)
+      if (s.ready && s.bytes > 0 && s.bytes + Buffer.byteLength(body, 'utf8') > maxFileBytes) {
+        await rotate(s)
+        // 新文件开头也写一行场次信息
+        const at = rows[0]?.at ?? now()
+        body = csvLine([formatLocalTime(at), formatDuration(at - s.fileBaseline), '', `接上一个文件（超过大小上限）。${startNote(s.fileBaseline, s.source)}`]) + body
+      }
       let data = body
       if (!s.ready) {
         const size = await fs.stat(s.path).then(
@@ -361,7 +425,10 @@ export function createTranscriptRecorder(options: TranscriptRecorderOptions): Tr
       s.ready = true
       s.bytes += Buffer.byteLength(data, 'utf8')
       s.count += rows.filter((r) => r.kind === 'sentence').length
-      s.lastAt = lastAt
+      s.lastAt = lines.lastAt
+      const baselineChanged = s.fileBaseline !== lines.baseline
+      s.fileBaseline = lines.baseline
+      if (baselineChanged && session === s) await writeMarker(s, false)
       return true
     } catch (error) {
       pending = [...rows.map((row) => ({ s, row })), ...pending].slice(-maxPending)
@@ -460,6 +527,8 @@ export function createTranscriptRecorder(options: TranscriptRecorderOptions): Tr
           file: '',
           path: '',
           baseline: value,
+          source: source ?? 'seen',
+          fileBaseline: value,
           corrected: false,
           opened: false,
           part: 1,
@@ -478,7 +547,13 @@ export function createTranscriptRecorder(options: TranscriptRecorderOptions): Tr
       }
       const s = session
       s.baseline = value
+      s.source = source ?? 'manual'
       s.corrected = true
+      // 已经开了文件：插一行校正说明（前面写下的不改）；还没开文件：开文件时的场次信息直接用新的
+      if (s.opened) {
+        add(s, { kind: 'correct', at: now(), baseline: value, source: s.source })
+        scheduleFlush(flushMs)
+      }
       void enqueue(() => writeMarker(s, false))
     },
     getInfo() {

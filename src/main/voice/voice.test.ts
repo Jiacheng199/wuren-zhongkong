@@ -243,14 +243,15 @@ describe('createMicMonitor', () => {
 
   it('安静房间里偶尔一帧有信号：不清告警，也不重复提（12-13 一晚上记了 1627 次）', () => {
     const engine = fakeEngine()
-    const m = createMicMonitor({ engine, timers, silentAlertMs: 10_000 })
+    const m = createMicMonitor({ engine, timers, silentAlertMs: 10_000, checkIntervalMs: 5000 })
     m.start()
-    // 20 小时：大部分是数字静音，每 30 秒有一两帧过阈值
+    // 20 小时：大部分是数字静音（不送帧和送全零帧对监测是一样的，这里省掉），每 30 秒有一两帧过阈值
     for (let t = 0; t < 2400; t++) {
-      for (let i = 0; i < 300; i++) {
-        m.frame(i === 0 || i === 1 ? tone(3000) : new Int16Array(1600))
-        vi.advanceTimersByTime(100)
-      }
+      m.frame(tone(3000))
+      vi.advanceTimersByTime(100)
+      m.frame(tone(3000))
+      m.frame(new Int16Array(1600))
+      vi.advanceTimersByTime(29_900)
     }
     expect(engine.raiseAlert).toHaveBeenCalledTimes(1)
     expect(engine.clearAlert).not.toHaveBeenCalled()

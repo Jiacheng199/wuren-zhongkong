@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { parseCsv } from '../comments/csv'
-import { createTranscriptRecorder, transcriptFileName, type TranscriptFs, type TranscriptRecorderOptions } from './transcript'
+import { createTranscriptRecorder, formatDuration, transcriptFileName, type TranscriptFs, type TranscriptRecorderOptions } from './transcript'
 
 const MIN = 60_000
 /** 本地时间 2026-12-13 20:30:00 开播 */
@@ -20,6 +20,9 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }))
 const make = (extra: Partial<TranscriptRecorderOptions> = {}) =>
   createTranscriptRecorder({ dir, now: () => clock, heartbeatMs: 0, flushMs: 60_000, ...extra })
 const rowsOf = (file: string): string[][] => parseCsv(readFileSync(join(dir, file), 'utf8')).filter((r) => r.some((c) => c !== ''))
+/** 只要有内容的句子 */
+const sentencesOf = (file: string): string[] => rowsOf(file).slice(1).map((x) => x[2] ?? '').filter(Boolean)
+const SEEN = '软件第一次看到开播的时间，可能比真实开播晚'
 const csvFiles = (): string[] => readdirSync(dir).filter((n) => n.endsWith('.csv')).sort()
 
 describe('话术记录', () => {
@@ -35,10 +38,11 @@ describe('话术记录', () => {
     expect(csvFiles()).toEqual(['话术-20261213-2030.csv'])
     expect(transcriptFileName(T0, 2)).toBe('话术-20261213-2030-2.csv')
     const raw = readFileSync(join(dir, '话术-20261213-2030.csv'), 'utf8')
-    expect(raw.startsWith('﻿时间,开播后第几分钟,内容,备注\r\n')).toBe(true)
+    expect(raw.startsWith('﻿时间,开播时长,内容,备注\r\n')).toBe(true)
     expect(rowsOf('话术-20261213-2030.csv').slice(1)).toEqual([
-      ['2026-12-13 20:30:10', '1', '欢迎来到直播间', ''],
-      ['2026-12-13 20:32:00', '3', "'=1+1 讲解3号链接", '素材播放中']
+      ['2026-12-13 20:30:00', '00:00:00', '', '开播时间 2026-12-13 20:30:00（页面读到的开播时间）'],
+      ['2026-12-13 20:30:10', '00:00:10', '欢迎来到直播间', ''],
+      ['2026-12-13 20:32:00', '00:02:00', "'=1+1 讲解3号链接", '素材播放中']
     ])
     expect(r.getInfo()).toMatchObject({ count: 2, failing: false })
     await r.dispose()
@@ -56,32 +60,39 @@ describe('话术记录', () => {
       r.push({ at: T0 + 20_000, text: '第20句', sentenceId: 's19' })
       await vi.advanceTimersByTimeAsync(10)
       await r.flush()
-      expect(rowsOf(csvFiles()[0]!)).toHaveLength(21)
+      expect(sentencesOf(csvFiles()[0]!)).toHaveLength(20)
       r.push({ at: T0 + 21_000, text: '再来一句', sentenceId: 's20' })
       await vi.advanceTimersByTimeAsync(2100)
       // 定时器已经触发；文件读写是真的，等它做完
       vi.useRealTimers()
       await new Promise((resolve) => setTimeout(resolve, 100))
-      expect(rowsOf(csvFiles()[0]!)).toHaveLength(22)
+      expect(sentencesOf(csvFiles()[0]!)).toHaveLength(21)
       await r.dispose()
     } finally {
       vi.useRealTimers()
     }
   })
 
-  it('校正开播时间不换文件，分钟数按新时间算；下播后再开播换新文件', async () => {
+  it('校正开播时间不换文件，插一行说明，之后的开播时长按新的算，前面的不改；下播写收尾；再开播换新文件', async () => {
     const r = make()
     r.setLive(T0, 'seen')
     r.push({ at: T0 + 5 * 1000, text: '第一句', sentenceId: 'a' })
     await r.flush()
+    clock = T0 + 20_000
     r.setLive(T0 - 10 * MIN, 'manual')
     r.push({ at: T0 + 30_000, text: '第二句', sentenceId: 'b' })
     await r.flush()
     expect(csvFiles()).toEqual(['话术-20261213-2030.csv'])
-    expect(rowsOf('话术-20261213-2030.csv')[2]).toEqual(['2026-12-13 20:30:30', '11', '第二句', ''])
     clock = T0 + MIN
     r.setLive(undefined)
     await r.flush()
+    expect(rowsOf('话术-20261213-2030.csv').slice(1)).toEqual([
+      ['2026-12-13 20:30:00', '00:00:00', '', `开播时间 2026-12-13 20:30:00（${SEEN}）`],
+      ['2026-12-13 20:30:05', '00:00:05', '第一句', ''],
+      ['2026-12-13 20:30:20', '00:10:20', '', '开播时间校正为 2026-12-13 20:20:00（运营校正的），之后的开播时长按这个算'],
+      ['2026-12-13 20:30:30', '00:10:30', '第二句', ''],
+      ['2026-12-13 20:31:00', '00:11:00', '', '下播 2026-12-13 20:31:00，本场总时长 00:11:00']
+    ])
     expect(r.getInfo()).toBeNull()
     r.push({ at: clock, text: '下播后', sentenceId: 'c' })
     clock = T0 + 60 * MIN
@@ -89,7 +100,8 @@ describe('话术记录', () => {
     r.push({ at: clock + 1000, text: '新的一场', sentenceId: 'd' })
     await r.flush()
     expect(csvFiles()).toEqual(['话术-20261213-2030.csv', '话术-20261213-2130.csv'])
-    expect(rowsOf('话术-20261213-2130.csv').map((x) => x[2])).toEqual(['内容', '新的一场'])
+    expect(sentencesOf('话术-20261213-2130.csv')).toEqual(['新的一场'])
+    expect(rowsOf('话术-20261213-2130.csv')[1]![3]).toBe('开播时间 2026-12-13 21:30:00（页面读到的开播时间）')
     await r.dispose()
   })
 
@@ -108,9 +120,11 @@ describe('话术记录', () => {
     expect(rows.filter((x) => x[0] === '时间')).toHaveLength(1)
     // 沿用原来的开播时间；中间 10 分钟有空档行
     expect(rows.slice(1)).toEqual([
-      ['2026-12-13 20:30:01', '1', '重启前', ''],
-      ['2026-12-13 20:40:01', '11', '', '（中间 10 分钟没有识别到语音）'],
-      ['2026-12-13 20:40:01', '11', '重启后', '']
+      ['2026-12-13 20:30:00', '00:00:00', '', `开播时间 2026-12-13 20:30:00（${SEEN}）`],
+      ['2026-12-13 20:30:01', '00:00:01', '重启前', ''],
+      ['2026-12-13 20:40:00', '00:10:00', '', `软件重新打开，接着记这一场。开播时间 2026-12-13 20:30:00（${SEEN}）`],
+      ['2026-12-13 20:40:01', '00:10:01', '', '（中间 10 分钟没有识别到语音）'],
+      ['2026-12-13 20:40:01', '00:10:01', '重启后', '']
     ])
     expect(r2.getInfo()?.count).toBe(2)
     clock += MIN
@@ -123,6 +137,32 @@ describe('话术记录', () => {
     await r3.flush()
     expect(csvFiles()).toHaveLength(2)
     await r3.dispose()
+  })
+
+  it('重启后从页面读到更早的开播时间：续写，插一行校正', async () => {
+    const r1 = make()
+    r1.setLive(T0, 'seen')
+    r1.push({ at: T0 + 1000, text: '重启前', sentenceId: 'a' })
+    await r1.dispose()
+    clock = T0 + 5 * MIN
+    const r2 = make()
+    r2.setLive(T0 - 3 * MIN, 'page')
+    r2.push({ at: clock + 1000, text: '重启后', sentenceId: 'b' })
+    await r2.flush()
+    expect(csvFiles()).toEqual(['话术-20261213-2030.csv'])
+    const rows = rowsOf('话术-20261213-2030.csv').slice(1)
+    expect(rows[1]).toEqual(['2026-12-13 20:30:01', '00:00:01', '重启前', ''])
+    expect(rows[3]).toEqual(['2026-12-13 20:35:00', '00:08:00', '', '开播时间校正为 2026-12-13 20:27:00（页面读到的开播时间），之后的开播时长按这个算'])
+    expect(rows[4]).toEqual(['2026-12-13 20:35:01', '00:08:01', '', '（中间 5 分钟没有识别到语音）'])
+    expect(rows[5]).toEqual(['2026-12-13 20:35:01', '00:08:01', '重启后', ''])
+    await r2.dispose()
+  })
+
+  it('开播时长格式', () => {
+    expect(formatDuration(0)).toBe('00:00:00')
+    expect(formatDuration(-5000)).toBe('00:00:00')
+    expect(formatDuration((1 * 3600 + 23 * 60 + 45) * 1000 + 999)).toBe('01:23:45')
+    expect(formatDuration(100 * 3600 * 1000)).toBe('100:00:00')
   })
 
   it('超过 30 分钟再开：新文件', async () => {
@@ -149,12 +189,14 @@ describe('话术记录', () => {
     r.setLive(undefined)
     await r.flush()
     expect(rowsOf('话术-20261213-2030.csv').slice(1).map((x) => x[2] || x[3])).toEqual([
+      '开播时间 2026-12-13 20:30:00（页面读到的开播时间）',
       '（中间 4 分钟没有识别到语音）',
       '一',
       '二',
       '（中间 10 分钟没有识别到语音）',
       '三',
-      '（下播前 13 分钟没有识别到语音）'
+      '（下播前 13 分钟没有识别到语音）',
+      '下播 2026-12-13 21:00:00，本场总时长 00:30:00'
     ])
     await r.dispose()
   })
@@ -194,7 +236,7 @@ describe('话术记录', () => {
     await new Promise((resolve) => setTimeout(resolve, 120))
     await r.flush()
     expect(onRecovered).toHaveBeenCalledTimes(1)
-    expect(rowsOf('话术-20261213-2030.csv').slice(1).map((x) => x[2])).toEqual(['一', '二'])
+    expect(sentencesOf('话术-20261213-2030.csv')).toEqual(['一', '二'])
     expect(r.getInfo()?.failing).toBe(false)
     await r.dispose()
   })
@@ -240,7 +282,8 @@ describe('话术记录', () => {
       expect(readFileSync(join(dir, f), 'utf8').startsWith('﻿时间')).toBe(true)
       expect(readFileSync(join(dir, f)).length).toBeLessThanOrEqual(400)
     }
-    const all = files.flatMap((f) => rowsOf(f).slice(1).map((x) => x[2]))
+    expect(rowsOf('话术-20261213-2030-2.csv')[1]![3]).toContain('接上一个文件')
+    const all = files.flatMap((f) => sentencesOf(f))
     expect(all).toHaveLength(30)
     await r.dispose()
   })
