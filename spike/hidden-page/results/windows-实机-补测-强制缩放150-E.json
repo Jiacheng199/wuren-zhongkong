@@ -1,0 +1,253 @@
+{
+ "meta": {
+  "platform": "win32",
+  "arch": "x64",
+  "osRelease": "10.0.26200",
+  "electron": "45.7.0",
+  "chrome": "156.0.8078.129",
+  "display": {
+   "size": {
+    "width": 1138,
+    "height": 640
+   },
+   "workArea": {
+    "x": 0,
+    "y": 0,
+    "width": 1707,
+    "height": 928
+   },
+   "scaleFactor": 1.5
+  },
+  "forcedScale": "1.5",
+  "startHidden": false,
+  "clicks": 50,
+  "startedAt": "2026-12-13T16:40:27.827Z",
+  "finishedAt": "2026-12-13T16:40:58.612Z"
+ },
+ "suites": {
+  "clicks": {
+   "states": [
+    {
+     "id": "fg",
+     "note": "主窗口在屏幕上、没被挡（showInactive，不抢焦点）"
+    },
+    {
+     "id": "minimized",
+     "note": "主窗口最小化"
+    }
+   ],
+   "modes": [
+    {
+     "id": "E-transparentWindow",
+     "note": "显示出来但完全透明、不拦鼠标、不抢焦点、不进任务栏的 BrowserWindow（现有冒烟测试滚动那组的做法）"
+    }
+   ],
+   "clicksPerRun": 50,
+   "tallViewport": {
+    "width": 1400,
+    "height": 6000
+   },
+   "results": [
+    {
+     "state": "fg",
+     "mode": "E-transparentWindow",
+     "window": {
+      "visible": true,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "target": {
+      "windowVisible": true,
+      "contentSize": [
+       1402,
+       929
+      ],
+      "offscreen": false
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 10,
+      "rafPerSec": 164.7,
+      "ioPerSec": 10,
+      "paintsPerSec": 0,
+      "env": {
+       "innerWidth": 1402,
+       "innerHeight": 929,
+       "dpr": 1.5,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 11,
+       "clickable": 8,
+       "minIdx": 1,
+       "maxIdx": 11,
+       "listClientHeight": 789,
+       "scrollTop": 0
+      }
+     },
+     "clicks": {
+      "attempts": 50,
+      "ok": 50,
+      "notTrusted": 0,
+      "wrongTarget": 0,
+      "offBy": 0,
+      "timeouts": 0,
+      "maxCoordErrPx": 0.34,
+      "latencyMs": {
+       "p50": 0.7,
+       "p95": 1.8,
+       "max": 10.1
+      },
+      "totalMs": 73
+     },
+     "wheel": {
+      "wheelScrolledPx": 300,
+      "wheelScrollEvents": 1,
+      "scriptScrollEvents": 1
+     },
+     "keyboard": {
+      "focused": true,
+      "typedOk": true,
+      "enterSent": true,
+      "enterTrusted": true,
+      "inputTrusted": true
+     },
+     "seek": {
+      "ok": true,
+      "steps": 26,
+      "ms": 5333
+     }
+    },
+    {
+     "state": "fg",
+     "user": true,
+     "window": {
+      "visible": true,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 10.6,
+      "rafPerSec": 164.6,
+      "ioPerSec": 10,
+      "env": {
+       "innerWidth": 880,
+       "innerHeight": 506,
+       "dpr": 1.5,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 10,
+       "clickable": 4,
+       "minIdx": 1,
+       "maxIdx": 10,
+       "listClientHeight": null,
+       "scrollTop": 0
+      }
+     }
+    },
+    {
+     "state": "minimized",
+     "mode": "E-transparentWindow",
+     "window": {
+      "visible": false,
+      "minimized": true,
+      "coverVisible": false
+     },
+     "target": {
+      "windowVisible": true,
+      "contentSize": [
+       1402,
+       929
+      ],
+      "offscreen": false
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 10,
+      "rafPerSec": 165.2,
+      "ioPerSec": 10,
+      "paintsPerSec": 0,
+      "env": {
+       "innerWidth": 1402,
+       "innerHeight": 929,
+       "dpr": 1.5,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 11,
+       "clickable": 8,
+       "minIdx": 1,
+       "maxIdx": 11,
+       "listClientHeight": 789,
+       "scrollTop": 0
+      }
+     },
+     "clicks": {
+      "attempts": 50,
+      "ok": 50,
+      "notTrusted": 0,
+      "wrongTarget": 0,
+      "offBy": 0,
+      "timeouts": 0,
+      "maxCoordErrPx": 0.34,
+      "latencyMs": {
+       "p50": 0.6,
+       "p95": 1.6,
+       "max": 4
+      },
+      "totalMs": 51
+     },
+     "wheel": {
+      "wheelScrolledPx": 300,
+      "wheelScrollEvents": 1,
+      "scriptScrollEvents": 1
+     },
+     "keyboard": {
+      "focused": true,
+      "typedOk": true,
+      "enterSent": true,
+      "enterTrusted": true,
+      "inputTrusted": true
+     },
+     "seek": {
+      "ok": true,
+      "steps": 26,
+      "ms": 5404
+     }
+    },
+    {
+     "state": "minimized",
+     "user": true,
+     "window": {
+      "visible": false,
+      "minimized": true,
+      "coverVisible": false
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 10.6,
+      "rafPerSec": 0.7,
+      "ioPerSec": 0,
+      "env": {
+       "innerWidth": 880,
+       "innerHeight": 506,
+       "dpr": 1.5,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 10,
+       "clickable": 4,
+       "minIdx": 1,
+       "maxIdx": 10,
+       "listClientHeight": null,
+       "scrollTop": 0
+      }
+     }
+    }
+   ]
+  }
+ },
+ "blocked": []
+}

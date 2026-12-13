@@ -1,0 +1,228 @@
+{
+ "meta": {
+  "platform": "win32",
+  "arch": "x64",
+  "osRelease": "10.0.26200",
+  "electron": "45.7.0",
+  "chrome": "156.0.8078.129",
+  "display": {
+   "size": {
+    "width": 2560,
+    "height": 1440
+   },
+   "workArea": {
+    "x": 0,
+    "y": 0,
+    "width": 2560,
+    "height": 1392
+   },
+   "scaleFactor": 1
+  },
+  "forcedScale": null,
+  "startHidden": true,
+  "clicks": 200,
+  "startedAt": "2026-12-13T16:39:26.790Z",
+  "finishedAt": "2026-12-13T16:39:55.530Z"
+ },
+ "suites": {
+  "clicks": {
+   "states": [
+    {
+     "id": "neverShown",
+     "note": "主窗口从启动起就没显示过（WZK_WINDOW=hidden 那种）"
+    }
+   ],
+   "modes": [
+    {
+     "id": "E-transparentWindow",
+     "note": "显示出来但完全透明、不拦鼠标、不抢焦点、不进任务栏的 BrowserWindow（现有冒烟测试滚动那组的做法）"
+    }
+   ],
+   "clicksPerRun": 200,
+   "tallViewport": {
+    "width": 1400,
+    "height": 6000
+   },
+   "results": [
+    {
+     "state": "neverShown",
+     "mode": "E-transparentWindow",
+     "window": {
+      "visible": false,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "target": {
+      "windowVisible": true,
+      "contentSize": [
+       1400,
+       1392
+      ],
+      "offscreen": false
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 10,
+      "rafPerSec": 165,
+      "ioPerSec": 10,
+      "paintsPerSec": 0,
+      "env": {
+       "innerWidth": 1400,
+       "innerHeight": 1392,
+       "dpr": 1,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 16,
+       "clickable": 13,
+       "minIdx": 1,
+       "maxIdx": 16,
+       "listClientHeight": 1252,
+       "scrollTop": 0
+      }
+     },
+     "clicks": {
+      "attempts": 200,
+      "ok": 200,
+      "notTrusted": 0,
+      "wrongTarget": 0,
+      "offBy": 0,
+      "timeouts": 0,
+      "maxCoordErrPx": 0.5,
+      "latencyMs": {
+       "p50": 0.6,
+       "p95": 6.4,
+       "max": 17.9
+      },
+      "totalMs": 312
+     },
+     "wheel": {
+      "wheelScrolledPx": 300,
+      "wheelScrollEvents": 1,
+      "scriptScrollEvents": 1
+     },
+     "keyboard": {
+      "focused": true,
+      "typedOk": true,
+      "enterSent": true,
+      "enterTrusted": true,
+      "inputTrusted": true
+     },
+     "seek": {
+      "ok": true,
+      "steps": 26,
+      "ms": 5547
+     }
+    },
+    {
+     "state": "neverShown",
+     "user": true,
+     "window": {
+      "visible": false,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 10.6,
+      "rafPerSec": 0,
+      "ioPerSec": 0,
+      "env": {
+       "innerWidth": 884,
+       "innerHeight": 561,
+       "dpr": 1,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 10,
+       "clickable": 4,
+       "minIdx": 1,
+       "maxIdx": 10,
+       "listClientHeight": null,
+       "scrollTop": 0
+      }
+     }
+    }
+   ]
+  },
+  "executor": {
+   "viewport": {
+    "width": 1400,
+    "height": 11200
+   },
+   "results": [
+    {
+     "state": "neverShown",
+     "mode": "E-transparentWindow",
+     "window": {
+      "visible": false,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "tall": {
+      "ok": 5,
+      "of": 5,
+      "explains": [
+       {
+        "idx": 7,
+        "ok": true,
+        "ms": 591,
+        "detail": "已点击 7 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 23,
+        "ok": true,
+        "ms": 1022,
+        "detail": "已点击 23 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 41,
+        "ok": true,
+        "ms": 1002,
+        "detail": "已点击 41 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 50,
+        "ok": true,
+        "ms": 1005,
+        "detail": "已点击 50 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 2,
+        "ok": true,
+        "ms": 997,
+        "detail": "已点击 2 号“讲解”，页面显示讲解中"
+       }
+      ]
+     },
+     "fixed": {
+      "ok": 2,
+      "of": 2,
+      "seeks": [
+       {
+        "idx": 19,
+        "ok": true,
+        "ms": 711,
+        "scrollSteps": 3,
+        "detail": "已点击 19 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 45,
+        "ok": true,
+        "ms": 1003,
+        "scrollSteps": 3,
+        "detail": "已点击 45 号“讲解”，页面显示讲解中"
+       }
+      ]
+     },
+     "reply": {
+      "ok": true,
+      "ms": 1747,
+      "detail": "已发送评论“亲，有货的89”，评论列表里已出现"
+     }
+    }
+   ]
+  }
+ },
+ "blocked": []
+}

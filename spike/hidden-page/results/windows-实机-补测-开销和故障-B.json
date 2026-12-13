@@ -1,0 +1,340 @@
+{
+ "meta": {
+  "platform": "win32",
+  "arch": "x64",
+  "osRelease": "10.0.26200",
+  "electron": "45.7.0",
+  "chrome": "156.0.8078.129",
+  "display": {
+   "size": {
+    "width": 2560,
+    "height": 1440
+   },
+   "workArea": {
+    "x": 0,
+    "y": 0,
+    "width": 2560,
+    "height": 1392
+   },
+   "scaleFactor": 1
+  },
+  "forcedScale": null,
+  "startHidden": false,
+  "clicks": 200,
+  "startedAt": "2026-12-13T16:42:44.125Z",
+  "finishedAt": "2026-12-13T16:44:40.567Z"
+ },
+ "suites": {
+  "cost": {
+   "results": [
+    {
+     "label": "只有用户看的页面",
+     "seconds": 15,
+     "totalCpuPct": 0.5,
+     "totalMemMB": 535,
+     "byType": {
+      "Browser": {
+       "cpu": 0,
+       "memMB": 125,
+       "n": 1
+      },
+      "GPU": {
+       "cpu": 0.2,
+       "memMB": 129,
+       "n": 1
+      },
+      "Utility": {
+       "cpu": 0,
+       "memMB": 84,
+       "n": 1
+      },
+      "Tab": {
+       "cpu": 0.3,
+       "memMB": 197,
+       "n": 2
+      }
+     },
+     "userFrameGapMs": {
+      "p50": 6.1,
+      "p95": 6.2,
+      "max": 6.2,
+      "frames": 399
+     }
+    },
+    {
+     "mode": "B-hiddenWindow",
+     "height": 6000,
+     "idle": {
+      "label": "B-hiddenWindow 6000 高，后台页空闲",
+      "seconds": 15,
+      "totalCpuPct": 0.6,
+      "totalMemMB": 664,
+      "byType": {
+       "Browser": {
+        "cpu": 0,
+        "memMB": 127,
+        "n": 1
+       },
+       "GPU": {
+        "cpu": 0.2,
+        "memMB": 132,
+        "n": 1
+       },
+       "Utility": {
+        "cpu": 0,
+        "memMB": 84,
+        "n": 1
+       },
+       "Tab": {
+        "cpu": 0.4,
+        "memMB": 321,
+        "n": 3
+       }
+      },
+      "userFrameGapMs": {
+       "p50": 0,
+       "p95": 6.1,
+       "max": 6.3,
+       "frames": 399
+      }
+     },
+     "busy": {
+      "label": "B-hiddenWindow 6000 高，后台页每 2 秒读一次",
+      "seconds": 15,
+      "totalCpuPct": 0.7,
+      "totalMemMB": 685,
+      "byType": {
+       "Browser": {
+        "cpu": 0,
+        "memMB": 127,
+        "n": 1
+       },
+       "GPU": {
+        "cpu": 0.2,
+        "memMB": 133,
+        "n": 1
+       },
+       "Utility": {
+        "cpu": 0,
+        "memMB": 84,
+        "n": 1
+       },
+       "Tab": {
+        "cpu": 0.5,
+        "memMB": 341,
+        "n": 3
+       }
+      },
+      "userFrameGapMs": {
+       "p50": 0,
+       "p95": 6.1,
+       "max": 6.2,
+       "frames": 399
+      }
+     },
+     "reads": 8,
+     "readMs": {
+      "p50": 19.8,
+      "max": 21.7
+     },
+     "targetRendererMB": 141
+    },
+    {
+     "mode": "B-hiddenWindow",
+     "height": 1000,
+     "idle": {
+      "label": "B-hiddenWindow 1000 高，后台页空闲",
+      "seconds": 15,
+      "totalCpuPct": 0.7,
+      "totalMemMB": 663,
+      "byType": {
+       "Browser": {
+        "cpu": 0,
+        "memMB": 127,
+        "n": 1
+       },
+       "GPU": {
+        "cpu": 0.2,
+        "memMB": 132,
+        "n": 1
+       },
+       "Utility": {
+        "cpu": 0,
+        "memMB": 84,
+        "n": 1
+       },
+       "Tab": {
+        "cpu": 0.4,
+        "memMB": 320,
+        "n": 3
+       }
+      },
+      "userFrameGapMs": {
+       "p50": 0,
+       "p95": 6.1,
+       "max": 6.2,
+       "frames": 399
+      }
+     },
+     "busy": {
+      "label": "B-hiddenWindow 1000 高，后台页每 2 秒读一次",
+      "seconds": 15,
+      "totalCpuPct": 0.7,
+      "totalMemMB": 679,
+      "byType": {
+       "Browser": {
+        "cpu": 0,
+        "memMB": 127,
+        "n": 1
+       },
+       "GPU": {
+        "cpu": 0.2,
+        "memMB": 132,
+        "n": 1
+       },
+       "Utility": {
+        "cpu": 0,
+        "memMB": 84,
+        "n": 1
+       },
+       "Tab": {
+        "cpu": 0.5,
+        "memMB": 336,
+        "n": 3
+       }
+      },
+      "userFrameGapMs": {
+       "p50": 0,
+       "p95": 6.1,
+       "max": 6.3,
+       "frames": 399
+      }
+     },
+     "reads": 8,
+     "readMs": {
+      "p50": 17.9,
+      "max": 19.2
+     },
+     "targetRendererMB": 137
+    }
+   ]
+  },
+  "faults": {
+   "results": [
+    {
+     "mode": "B-hiddenWindow",
+     "normal": {
+      "page": "liveConsole",
+      "loggedIn": true,
+      "cart": 20,
+      "missing": []
+     },
+     "crash": {
+      "detectMs": 8,
+      "snapshotAfterCrash": {
+       "error": "页面 3000 毫秒内没有回答（page:snapshot）"
+      },
+      "reloadToReadyMs": 54,
+      "reloadTotalMs": 54,
+      "afterReload": {
+       "page": "liveConsole",
+       "loggedIn": true,
+       "cart": 20,
+       "missing": []
+      }
+     },
+     "hang": {
+      "snapshotDuringHang": {
+       "error": "页面 3000 毫秒内没有回答（page:snapshot）"
+      },
+      "failedAfterMs": 3001,
+      "afterHang": {
+       "page": "liveConsole",
+       "loggedIn": true,
+       "cart": 20,
+       "missing": []
+      }
+     },
+     "loadFail": {
+      "ms": 61,
+      "url": "no-such-page.html",
+      "snapshot": {
+       "page": "other",
+       "loggedIn": true,
+       "cart": 0,
+       "missing": []
+      }
+     },
+     "redirect": {
+      "url": "probe.html?vl=none&n=3",
+      "snapshot": {
+       "page": "other",
+       "loggedIn": true,
+       "cart": 0,
+       "missing": []
+      }
+     },
+     "blank": {
+      "snapshot": {
+       "page": "other",
+       "loggedIn": true,
+       "cart": 0,
+       "missing": []
+      }
+     },
+     "login": {
+      "snapshot": {
+       "page": "login",
+       "loggedIn": false,
+       "cart": 0,
+       "missing": []
+      }
+     },
+     "overlay": {
+      "result": {
+       "ok": false,
+       "verified": false,
+       "detail": "3 号商品的“讲解”按钮被遮住了或不在屏幕内，没有点"
+      },
+      "pageClicks": 0
+     },
+     "events": [
+      {
+       "at": 64,
+       "what": "did-navigate:zhongkong/index.html?variant=real&live=1&count=20&static=1"
+      },
+      {
+       "at": 659,
+       "what": "render-process-gone:crashed"
+      },
+      {
+       "at": 3705,
+       "what": "did-navigate:zhongkong/index.html?variant=real&live=1&count=20&static=1"
+      },
+      {
+       "at": 13473,
+       "what": "did-fail-load:-6:ERR_FILE_NOT_FOUND:pages/no-such-page.html"
+      },
+      {
+       "at": 13535,
+       "what": "did-navigate:pages/probe.html?vl=none&n=3"
+      },
+      {
+       "at": 14420,
+       "what": "did-navigate:body></html>"
+      },
+      {
+       "at": 15273,
+       "what": "did-navigate:zhongkong/index.html?variant=real&live=1&count=20&static=1&fault=login"
+      },
+      {
+       "at": 16115,
+       "what": "did-navigate:zhongkong/index.html?variant=real&live=1&count=20&static=1&fault=covered"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ "blocked": []
+}
