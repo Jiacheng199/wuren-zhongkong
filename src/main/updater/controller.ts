@@ -1,16 +1,19 @@
 /**
  * 在线升级的调度规则（不依赖 Electron，便于单元测试）。
  *
- * 自动：
- * - 直播进行中（引擎状态里有开播时间）：不检查、不下载、不弹提示、不重启；正在下载的立刻取消，正开着的提示框立刻关掉。
- * - 下播后再等一段安静期（默认 10 分钟）才继续，防止开播时间闪一下就弹框。
- * - 启动 1 分钟后查一次，之后每 4 小时查一次；有新版先在后台下载，下完、并且没开播时，才问“现在安装 / 以后再说”。
- * - 选“以后再说”：自动的不再问；下次启动软件、或运营手动点“检查更新”时再问。
- * - 点了“现在安装”的那一刻再查一次是否开播，开播了就不装。不在退出时偷偷安装。
+ * 规则（CLAUDE.md 第 12 条，2026-12-13 定：直播中也能检查和安装，但要带警告；警告和二次确认由界面做）：
  *
- * 手动（运营在“这台电脑的设置”里点的）：
- * - checkNow：不受“4 小时一次”“以后再说”的限制，立刻查；查完有没有新版就返回，下载在后台继续。直播中和下播 10 分钟内拒绝。
- * - installNow：只在新版已经下载好（ready / postponed）时可用；直播中拒绝。
+ * 自动：
+ * - 启动 1 分钟后查一次，之后每 4 小时查一次；有新版就在后台下载。检查和下载不分是否直播，开播也不取消下载。
+ * - 下载好以后，软件自己弹“现在安装 / 以后再说”的提示框：直播中不弹（不打断直播），状态停在 ready，
+ *   下播后再等一小段安静期（默认 10 分钟，防止开播时间闪一下就弹框）再弹。提示框开着时开播，自动关掉、回到 ready。
+ * - 在提示框里点了“现在安装”的那一刻正好在直播（提示框里没有直播警告），也不装，回到 ready。
+ * - 选“以后再说”：自动的不再问；下次启动软件、或运营手动点“检查更新”时再问。
+ * - 任何时候都不会不经运营点击就安装；不在退出时偷偷安装。
+ *
+ * 手动（运营在“这台电脑的设置”里点的，直播中也可以）：
+ * - checkNow：不受“4 小时一次”“以后再说”的限制，立刻查；查完有没有新版就返回，下载在后台继续。
+ * - installNow：只在新版已经下载好（ready / postponed）时可用；直播中也装（界面已经二次确认过）。
  */
 import type { UpdateInfo } from '@shared/types'
 import { describeUpdateError } from './errors'
@@ -71,7 +74,7 @@ export interface UpdateControllerOptions {
   checkIntervalMs?: number
   /** 软件启动后多久做第一次检查，默认 1 分钟 */
   firstCheckDelayMs?: number
-  /** 下播后多久才恢复升级相关动作，默认 10 分钟 */
+  /** 下播后多久才自己弹“新版已下载好”的提示框，默认 10 分钟 */
   quietAfterLiveMs?: number
   /** 检查或下载失败后多久重试，默认 30 分钟 */
   retryAfterErrorMs?: number
@@ -128,19 +131,13 @@ export function createUpdateController(options: UpdateControllerOptions): Update
     listeners.forEach((l) => l(status))
   }
 
-  /** 直播中或刚下播的安静期内 */
-  const blocked = (): boolean => {
+  /** 现在不该自己弹提示框：直播中，或刚下播的安静期内（只管弹框，不管检查、下载、手动安装） */
+  const promptHeld = (): boolean => {
     if (options.isLive()) {
       lastLiveAt = now()
       return true
     }
     return lastLiveAt !== null && now() - lastLiveAt < quietAfterLiveMs
-  }
-
-  const blockedMessage = (what: string): string => {
-    if (options.isLive()) return `正在直播，直播中不${what}`
-    const left = Math.max(1, Math.ceil((quietAfterLiveMs - (now() - (lastLiveAt ?? now()))) / MINUTE))
-    return `刚下播，${left} 分钟后才能${what}`
   }
 
   /** 查一次；成功清掉 lastError，失败记下原因 */
@@ -180,7 +177,7 @@ export function createUpdateController(options: UpdateControllerOptions): Update
         await options.backend.download(abort.signal)
       } catch (err) {
         if (abort.signal.aborted) {
-          log('开播了，停止下载新版')
+          log('升级模块停止，下载中断')
           nextCheckAt = now()
         } else {
           lastError = describeUpdateError(err, 'download')
@@ -199,7 +196,8 @@ export function createUpdateController(options: UpdateControllerOptions): Update
       lastError = undefined
       log(`新版 ${version} 下载好了`)
       set({ phase: 'ready', version })
-      if (!blocked()) await runPrompt(version)
+      if (promptHeld()) log('正在直播或刚下播，先不弹提示，下播后再问')
+      else await runPrompt(version)
     })().finally(() => {
       background = null
     })
@@ -227,16 +225,17 @@ export function createUpdateController(options: UpdateControllerOptions): Update
       set({ phase: 'postponed', version })
       return
     }
+    // 提示框里没有直播警告：点“现在安装”的那一刻正好在直播，就不装，回到 ready（运营可以在设置里确认后再装）
+    if (options.isLive()) {
+      lastLiveAt = now()
+      log('提示框里点了现在安装，但正在直播，不装；可以在设置里点“现在安装”')
+      set({ phase: 'ready', version })
+      return
+    }
     doInstall(version)
   }
 
   function doInstall(version: string): ActionResult {
-    // 点“现在安装”的那一刻再确认一次没在直播
-    if (blocked()) {
-      log('正在直播或刚下播，不安装新版')
-      set({ phase: 'ready', version })
-      return { ok: false, message: blockedMessage('安装新版') }
-    }
     log(`退出并安装新版 ${version}`)
     set({ phase: 'installing', version })
     options.backend.install()
@@ -244,12 +243,8 @@ export function createUpdateController(options: UpdateControllerOptions): Update
   }
 
   async function tick(): Promise<void> {
-    if (blocked()) {
-      // 开播了：正在下载的停掉，开着的提示关掉
-      downloadAbort?.abort()
-      promptAbort?.abort()
-      return
-    }
+    // 开播了：开着的提示框关掉（不打断直播）；检查和下载照常
+    if (promptHeld()) promptAbort?.abort()
     if (checking || background) return
     if (status.phase === 'idle' && now() >= nextCheckAt) {
       const found = await runCheck()
@@ -257,16 +252,10 @@ export function createUpdateController(options: UpdateControllerOptions): Update
         set({ phase: 'idle' })
         return
       }
-      // 查的这一会儿可能开播了：开播就不下载，下次再查
-      if (blocked()) {
-        nextCheckAt = now()
-        set({ phase: 'idle' })
-        return
-      }
       startDownload(found.version)
       return
     }
-    if (status.phase === 'ready') {
+    if (status.phase === 'ready' && !promptHeld()) {
       background = runPrompt(status.version).finally(() => {
         background = null
       })
@@ -275,7 +264,6 @@ export function createUpdateController(options: UpdateControllerOptions): Update
   }
 
   async function checkNow(): Promise<ActionResult> {
-    if (blocked()) return { ok: false, message: blockedMessage('检查更新') }
     switch (status.phase) {
       case 'checking':
         return { ok: true, message: '正在检查更新' }
@@ -287,8 +275,10 @@ export function createUpdateController(options: UpdateControllerOptions): Update
         return { ok: true, message: `正在安装新版 ${status.version}` }
       case 'ready':
       case 'postponed': {
-        // 之前选了“以后再说”的，手动点检查就重新问
         const version = status.version
+        // 直播中不弹提示框：告诉运营可以在设置里点“现在安装”（界面会带直播警告）
+        if (options.isLive()) return { ok: true, message: `新版 ${version} 已经下载好，可以点“现在安装”` }
+        // 之前选了“以后再说”的，手动点检查就重新问
         log(`运营手动检查：新版 ${version} 已下载好，重新提示`)
         background = runPrompt(version).finally(() => {
           background = null
@@ -308,11 +298,8 @@ export function createUpdateController(options: UpdateControllerOptions): Update
       set({ phase: 'idle' })
       return { ok: true, message: '已经是最新版本' }
     }
-    if (blocked()) {
-      set({ phase: 'idle' })
-      return { ok: false, message: `发现新版 ${found.version}，但${blockedMessage('下载')}` }
-    }
     startDownload(found.version)
+    if (options.isLive()) return { ok: true, message: `发现新版 ${found.version}，正在后台下载；直播中不弹提示，下载好后可以点“现在安装”` }
     return { ok: true, message: `发现新版 ${found.version}，正在后台下载，下载好会弹出提示` }
   }
 
@@ -324,7 +311,7 @@ export function createUpdateController(options: UpdateControllerOptions): Update
       case 'prompting':
         return { ok: false, message: '升级提示已经弹出来了，请在提示里选择' }
       case 'downloading':
-        return { ok: false, message: `新版 ${status.version} 还在下载，下载好会弹出提示` }
+        return { ok: false, message: `新版 ${status.version} 还在下载，下载好再装` }
       case 'checking':
         return { ok: false, message: '正在检查更新，稍等' }
       case 'installing':
@@ -335,7 +322,8 @@ export function createUpdateController(options: UpdateControllerOptions): Update
   }
 
   function getInfo(): UpdateInfoView {
-    const view: UpdateInfoView = { phase: status.phase, blockedByLive: blocked() }
+    // blockedByLive 已废弃（2026-12-13 起直播中也能检查和安装），恒为 false；界面看 liveNow
+    const view: UpdateInfoView = { phase: status.phase, liveNow: options.isLive(), blockedByLive: false }
     if ('version' in status) view.newVersion = status.version
     if (lastCheckedAt !== undefined) view.lastCheckedAt = lastCheckedAt
     if (upToDate !== undefined) view.upToDate = upToDate

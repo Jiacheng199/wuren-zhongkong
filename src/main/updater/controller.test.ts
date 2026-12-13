@@ -88,33 +88,39 @@ describe('自动升级', () => {
     expect(s.c.getStatus()).toEqual({ phase: 'installing', version: '0.2.0' })
   })
 
-  it('直播中：不检查、不下载、不提示', async () => {
-    const s = setup()
-    s.setLive(true)
-    s.advance(5 * 60 * MIN)
-    await s.c.tick()
-    expect(s.backend.check).not.toHaveBeenCalled()
-    expect(s.prompt).not.toHaveBeenCalled()
-    expect(s.c.getInfo().blockedByLive).toBe(true)
-  })
-
-  it('下播后等满安静期才动', async () => {
+  it('直播中：照常检查和下载，但不自己弹提示；下播满安静期后再弹', async () => {
     const s = setup()
     s.setLive(true)
     s.advance(MIN)
     await s.c.tick()
+    await s.c.settled()
+    expect(s.backend.check).toHaveBeenCalledTimes(1)
+    expect(s.backend.download).toHaveBeenCalledTimes(1)
+    expect(s.prompt).not.toHaveBeenCalled()
+    expect(s.c.getStatus()).toEqual({ phase: 'ready', version: '0.2.0' })
+    expect(s.c.getInfo()).toMatchObject({ phase: 'ready', newVersion: '0.2.0', liveNow: true, blockedByLive: false })
+
     s.setLive(false)
     s.advance(9 * MIN)
     await s.c.tick()
-    expect(s.backend.check).not.toHaveBeenCalled()
-    expect(s.c.getInfo().blockedByLive).toBe(true)
+    expect(s.prompt).not.toHaveBeenCalled()
+    expect(s.c.getInfo().liveNow).toBe(false)
+    s.advance(MIN)
+    await s.c.tick()
+    await s.c.settled()
+    expect(s.prompt).toHaveBeenCalledTimes(1)
+    expect(s.backend.install).toHaveBeenCalledTimes(1)
+  })
+  it('刚下播的安静期内也照常检查', async () => {
+    const s = setup({ found: null })
+    s.setLive(true)
+    await s.c.tick()
+    s.setLive(false)
     s.advance(MIN)
     await s.c.tick()
     expect(s.backend.check).toHaveBeenCalledTimes(1)
-    expect(s.c.getInfo().blockedByLive).toBe(false)
   })
-
-  it('下载中开播：立刻取消下载，不提示', async () => {
+  it('下载中开播：不取消下载，下完不弹提示，停在 ready', async () => {
     const s = setup()
     s.manualDownload()
     s.advance(MIN)
@@ -122,13 +128,13 @@ describe('自动升级', () => {
     expect(s.c.getStatus().phase).toBe('downloading')
     s.setLive(true)
     await s.c.tick()
-    expect(s.downloadSignal()?.aborted).toBe(true)
+    expect(s.downloadSignal()?.aborted).toBe(false)
+    s.finishDownload()
     await s.c.settled()
     expect(s.prompt).not.toHaveBeenCalled()
-    expect(s.c.getStatus()).toEqual({ phase: 'idle' })
-    expect(s.c.getInfo().lastError).toBeUndefined() // 开播取消不算失败
+    expect(s.c.getStatus()).toEqual({ phase: 'ready', version: '0.2.0' })
+    expect(s.c.getInfo().lastError).toBeUndefined()
   })
-
   it('提示框开着时开播：关掉提示，不安装，下播后再问', async () => {
     const s = setup()
     s.manualPrompt()
@@ -224,7 +230,7 @@ describe('自动升级', () => {
     expect(s.prompt).not.toHaveBeenCalled()
   })
 
-  it('查的时候开播：不下载', async () => {
+  it('查的时候开播：照常下载，下完不弹提示', async () => {
     const s = setup()
     s.backend.check.mockImplementationOnce(async () => {
       s.setLive(true)
@@ -232,10 +238,11 @@ describe('自动升级', () => {
     })
     s.advance(MIN)
     await s.c.tick()
-    expect(s.backend.download).not.toHaveBeenCalled()
-    expect(s.c.getStatus()).toEqual({ phase: 'idle' })
+    await s.c.settled()
+    expect(s.backend.download).toHaveBeenCalledTimes(1)
+    expect(s.prompt).not.toHaveBeenCalled()
+    expect(s.c.getStatus()).toEqual({ phase: 'ready', version: '0.2.0' })
   })
-
   it('状态变化会通知订阅者', async () => {
     const s = setup()
     const phases: string[] = []
@@ -280,18 +287,23 @@ describe('手动检查更新', () => {
     expect(s.backend.check).toHaveBeenCalledTimes(1)
   })
 
-  it('直播中拒绝，刚下播说明还要等几分钟', async () => {
+  it('直播中也能手动检查：发现新版后台下载，下完不弹提示', async () => {
     const s = setup()
     s.setLive(true)
-    expect(await s.c.checkNow()).toEqual({ ok: false, message: '正在直播，直播中不检查更新' })
-    s.setLive(false)
-    s.advance(3 * MIN)
-    expect(await s.c.checkNow()).toEqual({ ok: false, message: '刚下播，7 分钟后才能检查更新' })
-    expect(s.backend.check).not.toHaveBeenCalled()
-    s.advance(7 * MIN)
-    expect((await s.c.checkNow()).ok).toBe(true)
+    expect(await s.c.checkNow()).toEqual({ ok: true, message: '发现新版 0.2.0，正在后台下载；直播中不弹提示，下载好后可以点“现在安装”' })
+    await s.c.settled()
+    expect(s.prompt).not.toHaveBeenCalled()
+    expect(s.c.getStatus().phase).toBe('ready')
+    // 直播中再点检查：不弹提示，提示可以点“现在安装”
+    expect(await s.c.checkNow()).toEqual({ ok: true, message: '新版 0.2.0 已经下载好，可以点“现在安装”' })
+    expect(s.prompt).not.toHaveBeenCalled()
   })
 
+  it('直播中手动检查：已经是最新', async () => {
+    const s = setup({ found: null })
+    s.setLive(true)
+    expect(await s.c.checkNow()).toEqual({ ok: true, message: '已经是最新版本' })
+  })
   it('检查失败：返回原因，lastError 记下；下次成功清掉', async () => {
     const s = setup({ found: null })
     s.backend.check.mockRejectedValueOnce(Object.assign(new Error('HttpError: 403 Forbidden'), { statusCode: 403 }))
@@ -326,15 +338,20 @@ describe('手动检查更新', () => {
     expect(s.prompt).toHaveBeenCalledTimes(1)
   })
 
-  it('查完发现新版时正好开播：不下载', async () => {
+  it('刚下播的安静期内手动检查：照常检查，下完自己不弹提示', async () => {
     const s = setup()
-    s.backend.check.mockImplementationOnce(async () => {
-      s.setLive(true)
-      return { version: '0.2.0' }
-    })
-    const r = await s.c.checkNow()
-    expect(r).toEqual({ ok: false, message: '发现新版 0.2.0，但正在直播，直播中不下载' })
-    expect(s.backend.download).not.toHaveBeenCalled()
+    s.setLive(true)
+    await s.c.tick()
+    s.setLive(false)
+    s.advance(3 * MIN)
+    expect((await s.c.checkNow()).ok).toBe(true)
+    await s.c.settled()
+    expect(s.prompt).not.toHaveBeenCalled()
+    expect(s.c.getStatus().phase).toBe('ready')
+    // 运营在安静期内手动点检查：不是直播中，重新弹提示
+    await s.c.checkNow()
+    await s.c.settled()
+    expect(s.prompt).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -344,7 +361,7 @@ describe('手动安装', () => {
     expect(s.c.installNow()).toEqual({ ok: false, message: '还没有下载好的新版，先点“检查更新”' })
     s.manualDownload()
     await s.c.checkNow()
-    expect(s.c.installNow()).toEqual({ ok: false, message: '新版 0.2.0 还在下载，下载好会弹出提示' })
+    expect(s.c.installNow()).toEqual({ ok: false, message: '新版 0.2.0 还在下载，下载好再装' })
     expect(s.backend.install).not.toHaveBeenCalled()
   })
 
@@ -357,7 +374,7 @@ describe('手动安装', () => {
     expect(s.c.installNow()).toEqual({ ok: false, message: '已经在安装了' })
   })
 
-  it('ready（提示被开播关掉过）也可以装；直播中拒绝', async () => {
+  it('直播中手动安装：照装（界面已经二次确认过）', async () => {
     const s = setup()
     s.manualPrompt()
     await s.c.checkNow()
@@ -365,15 +382,10 @@ describe('手动安装', () => {
     s.setLive(true)
     await s.c.tick()
     await s.c.settled()
-    expect(s.c.getStatus().phase).toBe('ready')
-    expect(s.c.installNow()).toEqual({ ok: false, message: '正在直播，直播中不安装新版' })
-    expect(s.backend.install).not.toHaveBeenCalled()
-    s.setLive(false)
-    s.advance(10 * MIN)
-    expect(s.c.installNow().ok).toBe(true)
+    expect(s.c.getStatus().phase).toBe('ready') // 提示框因开播被关掉
+    expect(s.c.installNow()).toEqual({ ok: true, message: '正在退出并安装新版 0.2.0，大约半分钟后自动重新打开' })
     expect(s.backend.install).toHaveBeenCalledTimes(1)
   })
-
   it('提示框开着、正在检查时：说明原因', async () => {
     const s = setup()
     s.manualPrompt()
