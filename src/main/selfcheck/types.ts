@@ -12,6 +12,7 @@ export type CheckStatus = 'pass' | 'fail' | 'warn' | 'info' | 'skip'
 
 export type CheckId =
   | 'login' // 1 百应登录
+  | 'pageWindow' // 1 百应页面放进独立窗口时：在不在刷新
   | 'elements' // 2 页面元素
   | 'products' // 3 排品对应
   | 'grants' // 4 福袋和券
@@ -71,6 +72,16 @@ export interface SelfCheckReport {
 export interface AsrStatus {
   configured: boolean
   /** 没配置好的原因，给人看 */
+  detail?: string
+}
+
+/**
+ * 运营点“开播自检”时的语音识别连接测试结果。
+ * 没开播时软件不连识别服务（CLAUDE.md 第 16 条）；自检是运营明确要求的操作，可以连一下，测完必须断开
+ */
+export interface AsrTestResult {
+  ok: boolean
+  /** 给人看：连不上的原因，或“已连上并断开” */
   detail?: string
 }
 

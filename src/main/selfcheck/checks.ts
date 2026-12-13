@@ -5,9 +5,9 @@
  * 福袋和券找不到、麦克风没信号、快捷键没注册、有没处理的告警；另外两条提醒不拦开播。
  */
 import type { PageSnapshot } from '@shared/adapter'
-import type { Alert, AlertCode, EngineState, SessionConfig } from '@shared/types'
+import type { Alert, AlertCode, EngineState, PageWindowState, SessionConfig } from '@shared/types'
 import { titlesMatch } from '../executor/flash'
-import type { AsrStatus, CheckItem, CheckRow, CheckStatus, FeatureLevels, HotkeyStatus, LevelValue, LeveledFeature, SelfCheckReport } from './types'
+import type { AsrStatus, AsrTestResult, CheckItem, CheckRow, CheckStatus, FeatureLevels, HotkeyStatus, LevelValue, LeveledFeature, SelfCheckReport } from './types'
 
 export interface SelfCheckInput {
   now: number
@@ -18,6 +18,16 @@ export interface SelfCheckInput {
   engine: EngineState
   asr: AsrStatus
   hotkey: HotkeyStatus
+  /**
+   * 现在下发给页面的规则里有哪些 key（PageRules.rules 的 key）。
+   * 规则里根本没写的列表（例如真实页面的草稿规则还没有福袋、券），不会出现在 missing 里，
+   * 页面上读出来是空的；有了这个才分得清“规则还没写”和“页面上真没有”。不传 = 不知道，按规则都写了算
+   */
+  ruleKeys?: readonly string[]
+  /** 百应页面在哪（独立窗口 / 收在后台 / 还在不在刷新）。不传 = 嵌在主窗口左边，不出“百应页面窗口”这一项 */
+  pageWindow?: PageWindowState
+  /** 运营点“开播自检”时做的一次语音识别连接测试（测完就断开）。不传 = 没测，只看配置 */
+  asrTest?: AsrTestResult
 }
 
 export const FEATURE_NAMES: Record<LeveledFeature, string> = { F1: '秒杀改价', F2: '讲解', F3: '福袋和券' }
@@ -82,6 +92,12 @@ export function applyDisabled(levels: FeatureLevels, disabled: Partial<Record<Le
 }
 
 const squash = (s: string | undefined): string => (s ?? '').replace(/\s+/g, '')
+
+/** 页面在哪：嵌在主窗口时是“左边的页面”，放进独立窗口后是“百应页面” */
+export function pageWhere(pw: PageWindowState | undefined): { page: string; at: string; open: string; summonFirst: string } {
+  if (!pw?.separate) return { page: '左边的页面', at: '左边', open: '在左边', summonFirst: '' }
+  return { page: '百应页面', at: '百应页面窗口里', open: '在百应页面窗口里', summonFirst: pw.summoned ? '' : '先在控制台点“查看百应页面”把页面调出来，再' }
+}
 const onConsole = (snap: PageSnapshot | undefined): snap is PageSnapshot => !!snap && snap.page === 'liveConsole' && snap.loggedIn
 
 function rowsStatus(rows: CheckRow[]): CheckStatus {
@@ -91,36 +107,62 @@ function rowsStatus(rows: CheckRow[]): CheckStatus {
 
 // ───────────────────────── 1. 登录 ─────────────────────────
 
-export function checkLogin(input: Pick<SelfCheckInput, 'snapshot' | 'snapshotError'>): CheckItem {
+export function checkLogin(input: Pick<SelfCheckInput, 'snapshot' | 'snapshotError' | 'pageWindow'>): CheckItem {
   const base = { id: 'login', title: '百应登录' } as const
   const snap = input.snapshot
+  const w = pageWhere(input.pageWindow)
   if (!snap) {
     return {
       ...base,
       status: 'fail',
-      summary: '读不到左边的页面',
+      summary: `读不到${w.page}`,
       details: [input.snapshotError ? `原因：${input.snapshotError}` : '页面没有回应'],
-      advice: '等左边页面加载完再点“重新检查”；还不行就刷新左边的页面'
+      advice: `${w.summonFirst}等${w.page}加载完再点“重新检查”；还不行就刷新${w.page}`
     }
   }
   if (snap.page === 'login' || !snap.loggedIn) {
-    return { ...base, status: 'fail', summary: '百应登录已失效', details: [`页面地址：${snap.url}`], advice: '在左边的页面里扫码重新登录，登录后点“重新检查”' }
+    return { ...base, status: 'fail', summary: '百应登录已失效', details: [`页面地址：${snap.url}`], advice: `${w.summonFirst}${w.open}扫码重新登录，登录后点“重新检查”` }
   }
   if (snap.page !== 'liveConsole') {
     return {
       ...base,
       status: 'fail',
-      summary: snap.page === 'shopAdmin' ? '左边打开的是抖店后台，不是中控台' : '左边打开的不是直播中控台',
+      summary: snap.page === 'shopAdmin' ? `${w.at}打开的是抖店后台，不是中控台` : `${w.at}打开的不是直播中控台`,
       details: [`页面地址：${snap.url}`],
-      advice: '在左边打开巨量百应的直播中控台页面，再点“重新检查”'
+      advice: `${w.summonFirst}${w.open}打开巨量百应的直播中控台页面，再点“重新检查”`
     }
   }
   return { ...base, status: 'pass', summary: '已登录，中控台已打开', details: [] }
 }
 
+// ───────────────────────── 1b. 百应页面窗口（放进独立窗口时才有） ─────────────────────────
+
+export function checkPageWindow(pw: PageWindowState): CheckItem {
+  const base = { id: 'pageWindow', title: '百应页面窗口' } as const
+  if (!pw.separate) return { ...base, status: 'pass', summary: '嵌在主窗口左边', details: [] }
+  if (pw.rendering === 'stalled') {
+    return {
+      ...base,
+      status: 'fail',
+      summary: '百应页面停止刷新了',
+      details: ['页面不刷新时，软件读到的可能是旧内容，也滚不动列表、点不准'],
+      advice: '在控制台点“查看百应页面”把页面调出来，确认内容在动以后再收到后台，然后点“重新检查”。反复出现就让页面一直显示着'
+    }
+  }
+  if (pw.summoned) return { ...base, status: 'pass', summary: '在独立窗口里，正在显示', details: [] }
+  if (pw.rendering === 'ok') return { ...base, status: 'pass', summary: '收在后台，页面在正常刷新', details: ['收在后台时软件照常读页面和点击'] }
+  return {
+    ...base,
+    status: 'info',
+    summary: '收在后台，还没确认页面在刷新',
+    details: ['软件还没量到页面的刷新状态'],
+    advice: '开播前可以在控制台点“查看百应页面”看一眼页面是否正常，再收到后台'
+  }
+}
+
 // ───────────────────────── 2. 页面元素 ─────────────────────────
 
-export function checkElements(snapshot: PageSnapshot | undefined, configLevels: FeatureLevels): CheckItem {
+export function checkElements(snapshot: PageSnapshot | undefined, configLevels: FeatureLevels, pageWindow?: PageWindowState): CheckItem {
   const base = { id: 'elements', title: '页面元素' } as const
   if (!onConsole(snapshot)) return { ...base, status: 'skip', summary: '中控台没打开，没法检查', details: [], advice: '先处理“百应登录”这一项' }
   const missing = [...new Set(snapshot.missing)]
@@ -140,7 +182,7 @@ export function checkElements(snapshot: PageSnapshot | undefined, configLevels: 
     status: affects ? 'fail' : 'warn',
     summary: `有 ${missing.length} 个元素找不到${offs.length ? `，已关闭${offs.join('、')}` : ''}`,
     details,
-    advice: '可能是平台改版了，或者页面没加载完。先刷新左边的页面再点“重新检查”；还找不到就把这一项截图发给技术同事。关掉的功能请在中控台手动操作'
+    advice: `可能是平台改版了，或者页面没加载完。先刷新${pageWhere(pageWindow).page}再点“重新检查”；还找不到就把这一项截图发给技术同事。关掉的功能请在中控台手动操作`
   }
 }
 
@@ -230,7 +272,7 @@ export function grantTargets(config: SessionConfig): GrantTarget[] {
   return [...out.values()]
 }
 
-export function checkGrants(snapshot: PageSnapshot | undefined, config: SessionConfig): CheckItem {
+export function checkGrants(snapshot: PageSnapshot | undefined, config: SessionConfig, ruleKeys?: readonly string[]): CheckItem {
   const base = { id: 'grants', title: '福袋和券' } as const
   const targets = grantTargets(config)
   if (!targets.length) return { ...base, status: 'pass', summary: '直播脚本里没有用到福袋和券', details: [] }
@@ -246,6 +288,12 @@ export function checkGrants(snapshot: PageSnapshot | undefined, config: SessionC
       rows.push({ label, expected: used, problem: '脚本里没填名称，到点时没法发', severity: 'fail' })
       continue
     }
+    // 规则里还没写这个列表：页面上读出来一定是空的，不能说成“中控台里没有”（真实页面的草稿规则就是这样）
+    if (ruleKeys && !ruleKeys.includes(t.kind)) {
+      unverifiable++
+      rows.push({ label, expected: used, actual: '（还没有规则）', problem: `页面规则里还没有${kindName[t.kind]}列表，软件读不了，没法核对；到点时只会提示`, severity: 'warn' })
+      continue
+    }
     if (snapshot.missing.includes(t.kind) || snapshot.missing.includes(`${t.kind}.name`) || snapshot.missing.includes('rules')) {
       unverifiable++
       rows.push({ label, expected: used, actual: '（读不出列表）', problem: `中控台的${kindName[t.kind]}列表读不出来，没法核对`, severity: 'warn' })
@@ -259,7 +307,17 @@ export function checkGrants(snapshot: PageSnapshot | undefined, config: SessionC
     }
   }
 
-  if (unverifiable === targets.length) return { ...base, status: 'skip', summary: '读不出福袋和券的列表，没法核对', details: rows.map((r) => `${r.label}：${r.problem}`), rows, advice: '见“页面元素”这一项' }
+  if (unverifiable === targets.length) {
+    const noRules = rows.some((r) => r.actual === '（还没有规则）')
+    return {
+      ...base,
+      status: 'skip',
+      summary: noRules ? '页面规则里还没有福袋和券，没法核对' : '读不出福袋和券的列表，没法核对',
+      details: rows.map((r) => `${r.label}：${r.problem}`),
+      rows,
+      advice: noRules ? '软件现在不会替你发福袋和券，请在中控台手动发；到点时控制台会提示' : '见“页面元素”这一项'
+    }
+  }
   const status = rowsStatus(rows)
   const fails = rows.filter((r) => r.severity === 'fail').length
   return {
@@ -294,7 +352,7 @@ export function checkMic(mic: EngineState['mic'], asr: AsrStatus, f2: LevelValue
   }
 }
 
-export function checkAsr(asr: AsrStatus, alerts: readonly Alert[], f2: LevelValue): CheckItem {
+export function checkAsr(asr: AsrStatus, alerts: readonly Alert[], f2: LevelValue, test?: AsrTestResult): CheckItem {
   const base = { id: 'asr', title: '语音识别' } as const
   const soft = f2 === 'off'
   if (!asr.configured) {
@@ -310,7 +368,18 @@ export function checkAsr(asr: AsrStatus, alerts: readonly Alert[], f2: LevelValu
   if (error) {
     return { ...base, status: soft ? 'warn' : 'fail', summary: '语音识别出错了', details: [error.message], advice: '检查网络；还不行就重启软件。恢复前语音口令用不了，讲解请在中控台手动点' }
   }
-  return { ...base, status: 'pass', summary: '已配置，正在工作', details: [] }
+  if (test && !test.ok) {
+    return {
+      ...base,
+      status: soft ? 'warn' : 'fail',
+      summary: '语音识别连不上',
+      details: [test.detail ?? '连接测试没有通过'],
+      advice: '检查网络和语音识别的密钥是否有效（可能欠费或过期），改好后点“重新检查”。连上之前语音口令用不了，讲解请在中控台手动点'
+    }
+  }
+  if (test) return { ...base, status: 'pass', summary: '已配置，连接测试通过', details: test.detail ? [test.detail] : [] }
+  // 没开播时不连语音识别服务（CLAUDE.md 第 16 条），这里只看配置；开播后自动连上，连不上会告警
+  return { ...base, status: 'pass', summary: '已配置', details: ['没有测试连接：开播后会自动连上，连不上控制台会告警'] }
 }
 
 // ───────────────────────── 6. 快捷键和告警 ─────────────────────────
@@ -338,13 +407,17 @@ const MUST_HANDLE: Partial<Record<AlertCode, string>> = {
   verifyMismatch: '到中控台核对那次操作的结果',
   priceOutOfRange: '到“开播配置”里检查价格上下限和秒杀价',
   offline: '检查网络连接',
-  duplicateConsole: '关掉其他地方打开的中控台'
+  duplicateConsole: '关掉其他地方打开的中控台',
+  pageStalled: '百应页面已经自动调出来了：确认页面正常显示、内容在动，再收到后台；反复出现就让页面一直显示着'
 }
 
-export function checkAlerts(alerts: readonly Alert[], hotkey: HotkeyStatus): CheckItem {
+export function checkAlerts(alerts: readonly Alert[], hotkey: HotkeyStatus, pageWindow?: PageWindowState): CheckItem {
   const base = { id: 'alerts', title: '没处理的告警' } as const
-  // 快捷键被占用的告警归“一键接管快捷键”那一项
-  const rest = alerts.filter((a) => !COVERED.includes(a.code) && !(a.code === 'other' && a.message.includes(hotkey.key) && a.message.includes('快捷键')))
+  // 快捷键被占用的告警归“一键接管快捷键”那一项；页面现在还停着刷新时，归“百应页面窗口”那一项
+  const stalledNow = pageWindow?.separate === true && pageWindow.rendering === 'stalled'
+  const rest = alerts.filter(
+    (a) => !COVERED.includes(a.code) && !(a.code === 'other' && a.message.includes(hotkey.key) && a.message.includes('快捷键')) && !(stalledNow && a.code === 'pageStalled')
+  )
   if (!rest.length) return { ...base, status: 'pass', summary: '没有没处理的告警', details: [] }
   const serious = rest.filter((a) => MUST_HANDLE[a.code])
   const advice = [...new Set(serious.map((a) => MUST_HANDLE[a.code]!))]
@@ -366,7 +439,7 @@ export function remindOtherConsole(): CheckItem {
     status: 'info',
     summary: '请关掉其他浏览器、其他电脑上打开的百应中控台',
     details: ['两处同时操作同一个直播间，可能重复讲解、重复发福袋，软件也分不清是谁点的'],
-    advice: '只留本软件左边这一个中控台；场控要看数据请用只读的大屏'
+    advice: '只留本软件里这一个中控台；场控要看数据请用只读的大屏'
   }
 }
 
@@ -398,13 +471,14 @@ export function runChecks(input: SelfCheckInput): SelfCheckReport {
 
   const items: CheckItem[] = [
     checkLogin(input),
-    checkElements(snap, configLevels),
+    ...(input.pageWindow ? [checkPageWindow(input.pageWindow)] : []),
+    checkElements(snap, configLevels, input.pageWindow),
     checkProducts(snap, input.config),
-    checkGrants(snap, input.config),
+    checkGrants(snap, input.config, input.ruleKeys),
     checkMic(input.engine.mic, input.asr, levels.F2),
-    checkAsr(input.asr, input.engine.alerts, levels.F2),
+    checkAsr(input.asr, input.engine.alerts, levels.F2, input.asrTest),
     checkHotkey(input.hotkey),
-    checkAlerts(input.engine.alerts, input.hotkey),
+    checkAlerts(input.engine.alerts, input.hotkey, input.pageWindow),
     remindOtherConsole(),
     remindLevels(configLevels, disabled, input.engine.mode)
   ]
