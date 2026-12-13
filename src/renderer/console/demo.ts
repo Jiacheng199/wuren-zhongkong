@@ -2,7 +2,7 @@
  * 演示模式（网址带 ?demo=1）：不连引擎，用一份会自己变化的假状态。
  * 只给单独开发和截图用，正式运行时不会走到这里。时间全部由调用方传入，方便用假时钟测试。
  */
-import type { ActionRecord, ActionRequest, Alert, EngineState, LogEntry, PageWindowState, TakeoverSource, UpcomingItem } from '@shared/types'
+import type { ActionRecord, ActionRequest, Alert, CartRow, EngineState, LogEntry, PageWindowState, TakeoverSource, UpcomingItem } from '@shared/types'
 
 export interface ConsoleActions {
   takeover(): void
@@ -15,6 +15,8 @@ export interface ConsoleActions {
   setLiveElapsedMinutes(minutes: number): void
   /** 停止持续讲解（不再自动续弹“弹出讲解卡”） */
   stopKeepExplain(): void
+  /** 操作台：运营点某一行的“讲解”，软件代点（不出卡片）。结果之后出现在最近操作里 */
+  explainNow(cartIndex: number): Promise<{ ok: boolean; message?: string }>
 }
 
 export interface Demo {
@@ -101,7 +103,28 @@ const UPCOMING_SAMPLES = [
   { ruleId: 'r-coupon', summary: '发放优惠券「满 99 减 10」' }
 ]
 
-export function createDemo(start: number): Demo {
+/** 演示的商品表：56 个商品，模拟中控台购物车 */
+const DEMO_TITLES = ['小白鞋', '连衣裙', '防晒衣', '帆布包', '羊毛围巾', '运动袜', '保温杯', '遮阳帽', '加绒卫衣', '牛仔裤', '真丝睡衣', '羽绒马甲', '针织开衫', '老爹鞋', '双肩包', '冰丝袖套', '雪地靴', '围巾手套套装', '儿童外套', '情侣卫衣']
+export function demoCart(currentIndex: number | undefined): CartRow[] {
+  return Array.from({ length: 56 }, (_, i) => {
+    const n = i + 1
+    const base = DEMO_TITLES[i % DEMO_TITLES.length]!
+    return {
+      cartIndex: n,
+      productId: `p${n}`,
+      title: n === 37 ? '【爆款】加厚加绒连帽卫衣 男女同款宽松百搭秋冬外套' : i < DEMO_TITLES.length ? base : `${base} ${Math.floor(i / DEMO_TITLES.length) + 1} 代`,
+      price: [59, 79, 99, 129, 9.9, 199][n % 6],
+      explaining: n === currentIndex
+    }
+  })
+}
+
+export interface DemoOptions {
+  /** 商品列表一直不更新（演示“可能不是最新”） */
+  cartStale?: boolean
+}
+
+export function createDemo(start: number, options: DemoOptions = {}): Demo {
   let seq = 0
   const id = (p: string): string => `${p}-${++seq}`
   const listeners = new Set<(s: EngineState) => void>()
@@ -155,6 +178,8 @@ export function createDemo(start: number): Demo {
     liveStartSource: 'seen',
     levels: { F1: 'confirm', F2: 'confirm', F3: 'auto' },
     currentExplain: { cartIndex: 3, title: '小白鞋' },
+    cart: demoCart(3),
+    cartUpdatedAt: options.cartStale ? start - 40_000 : start,
     keepExplain: { cartIndex: 3, title: '小白鞋', since: start - 130_000, count: 3, lastPopAt: start - 10_000, nextPopAt: start + 20_000 },
     onlineCount: 1286,
     upcoming,
@@ -185,7 +210,29 @@ export function createDemo(start: number): Demo {
     state = { ...state, pending: state.pending.filter((p) => p.id !== pendingId), recent: toRecent([{ ...item, statusAt: at, deadlineAt: undefined, ...patch }]) }
   }
 
+  // 操作台点的讲解：0.9 秒后出结果（每 4 次里失败 1 次）
+  let operatorExplain: { cartIndex: number; at: number } | null = null
+  let operatorCount = 0
+
   const tick = (now: number): void => {
+    if (operatorExplain && now >= operatorExplain.at) {
+      const { cartIndex } = operatorExplain
+      operatorExplain = null
+      const row = state.cart?.find((r) => r.cartIndex === cartIndex)
+      const failed = ++operatorCount % 4 === 0
+      const r = record(
+        { kind: 'explain', feature: 'F2', level: 'confirm', cartIndex, summary: `讲解 ${cartIndex} 号 ${row?.title ?? ''}`.trim(), reason: { type: 'manual', by: 'operator' } },
+        now,
+        failed ? { status: 'failed', detail: '点完回读：没看到“讲解中”标记' } : { status: 'succeeded' }
+      )
+      state = {
+        ...state,
+        recent: toRecent([r]),
+        ...(failed ? {} : { currentExplain: { cartIndex, title: row?.title }, cart: demoCart(cartIndex), keepExplain: undefined })
+      }
+    }
+    if (!options.cartStale) state = { ...state, cartUpdatedAt: now }
+
     // 到期：等确认的作废，倒数的执行（偶尔失败）
     for (const p of state.pending) {
       if (p.deadlineAt === undefined || p.deadlineAt > now) continue
@@ -314,6 +361,13 @@ export function createDemo(start: number): Demo {
           state = { ...state, liveStartedAt: now() - minutes * 60_000, liveStartSource: 'manual' }
           emit()
         },
+        async explainNow(cartIndex) {
+          if (state.mode === 'paused') return { ok: false, message: '已暂停，点“恢复”后才能代点' }
+          if (!state.cart?.some((r) => r.cartIndex === cartIndex)) return { ok: false, message: `商品列表里没有 ${cartIndex} 号` }
+          if (operatorExplain) return { ok: false, message: `${operatorExplain.cartIndex} 号还没点完` }
+          operatorExplain = { cartIndex, at: now() + 900 }
+          return { ok: true }
+        },
         stopKeepExplain() {
           state = { ...state, keepExplain: undefined }
           emit()
@@ -354,8 +408,8 @@ export function demoMediaLogs(start: number): LogEntry[] {
 /**
  * 演示用的百应页面窗口（网址带 pagewin=1 时用）：开场收在后台；调出时按“调出百应页面”暂停，和主进程的做法一样。
  */
-export function createDemoPageWindow(demo: Pick<Demo, 'pause'>, now: () => number = Date.now) {
-  let state: PageWindowState = { separate: true, summoned: false }
+export function createDemoPageWindow(demo: Pick<Demo, 'pause'>, now: () => number = Date.now, rendering: PageWindowState['rendering'] = 'ok') {
+  let state: PageWindowState = { separate: true, summoned: false, rendering }
   return {
     getPageWindowState: async (): Promise<PageWindowState> => state,
     setPageSummoned: async (summoned: boolean): Promise<{ ok: boolean; message?: string; state: PageWindowState }> => {

@@ -24,10 +24,11 @@ import { foldRecent, keepExplainView } from './keepExplain'
 import { isReply, recentLines, replyCardView, sortPending } from './reply'
 import { mediaLogLines, mergeMediaRows } from './media'
 import { MediaSection } from './MediaSection'
+import { OperatorPanel } from './OperatorPanel'
 import { pageBarView } from './pageWindow'
 import type { PageWindowControl } from './source'
 import { cardMode, directExplainResult, isDirectExplain, modeBadges, type ModeConfig } from './direct'
-import { READ_ONLY_CONFIRM_LABEL, READ_ONLY_COUNTDOWN_NOTE, appModeBanner, confirmBlocked, type AppMode } from './readOnly'
+import { READ_ONLY_CONFIRM_LABEL, READ_ONLY_COUNTDOWN_NOTE, appModeBanner, confirmBlocked, isReadOnly, type AppMode } from './readOnly'
 import { liveClockView } from './liveClock'
 import { SelfCheckPanel } from './selfcheck/SelfCheckPanel'
 import type { SelfCheckSource } from './selfcheck/source'
@@ -57,6 +58,7 @@ export function ConsoleApp({ source, selfCheck, demo }: { source: ConsoleSource;
         <AlertsPanel alerts={state.alerts} now={now} />
       </div>
       <div className="wzk-scroll">
+        <OperatorPanel state={state} page={source.pageWindow.state} actions={actions} readOnly={isReadOnly(source.appSettings)} now={now} />
         <MediaSection />
         {showSelfCheck && <SelfCheckPanel source={selfCheck} onClose={() => setShowSelfCheck(false)} />}
         <UpcomingPanel items={state.upcoming} actions={actions} now={now} />

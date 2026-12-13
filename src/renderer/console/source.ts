@@ -193,7 +193,16 @@ export function createLiveActions(getApi: () => WzkApi): ConsoleActions {
     skipUpcoming: (id) => void getApi().skipUpcoming(id),
     openWindow: (name) => void getApi().openWindow(name),
     setLiveElapsedMinutes: (minutes) => void getApi().setLiveElapsedMinutes(minutes),
-    stopKeepExplain: () => void getApi().stopKeepExplain()
+    stopKeepExplain: () => void getApi().stopKeepExplain(),
+    explainNow: async (cartIndex) => {
+      const api = getApi()
+      if (typeof api?.explainNow !== 'function') return { ok: false, message: '这个版本还不支持操作台代点讲解' }
+      try {
+        return await api.explainNow(cartIndex)
+      } catch (e) {
+        return { ok: false, message: `没点成：${e instanceof Error ? e.message : String(e)}` }
+      }
+    }
   }
 }
 
@@ -204,7 +213,8 @@ export function useLiveSource(): ConsoleSource {
 }
 
 export function useDemoSource(): ConsoleSource {
-  const demo = useMemo(() => createDemo(Date.now()), [])
+  // 网址带 stale=1 时商品列表一直不更新，演示“可能不是最新”
+  const demo = useMemo(() => createDemo(Date.now(), { cartStale: new URLSearchParams(window.location.search).get('stale') === '1' }), [])
   const [state, setState] = useState<EngineState>(() => demo.getState())
   useEffect(() => {
     const off = demo.subscribe(setState)
@@ -218,8 +228,11 @@ export function useDemoSource(): ConsoleSource {
   const mediaLogs = useMemo(() => demoMediaLogs(Date.now()), [])
   const appSettings = useMemo(() => demoAppSettings(window.location.search), [])
   const config = useMemo(() => demoModeConfig(window.location.search), [])
-  // 网址带 pagewin=1 时模拟百应页面在独立窗口里
-  const demoPage = useMemo(() => (new URLSearchParams(window.location.search).get('pagewin') === '1' ? createDemoPageWindow(demo) : undefined), [demo])
+  // 演示默认模拟百应页面在独立窗口里（能看到操作台）；网址带 pagewin=0 时不模拟，stalled=1 时模拟后台页面停止刷新
+  const demoPage = useMemo(() => {
+    const q = new URLSearchParams(window.location.search)
+    return q.get('pagewin') === '0' ? undefined : createDemoPageWindow(demo, Date.now, q.get('stalled') === '1' ? 'stalled' : 'ok')
+  }, [demo])
   const getDemoPageApi = useCallback(() => demoPage, [demoPage])
   const pageWindow = usePageWindow(getDemoPageApi)
   return { state, actions, mediaLogs, appSettings, config, pageWindow }

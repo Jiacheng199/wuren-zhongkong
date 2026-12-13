@@ -1,0 +1,100 @@
+/**
+ * 操作台（后台操作页第 1 步）：百应页面收到后台后，运营在控制台上直接看商品、点讲解。
+ * 这里是纯函数：按序号 / 名称筛选、数据新不新、讲解按钮的状态、点了之后从最近操作里取结果。
+ */
+import type { ActionRecord, CartRow, PageWindowState } from '@shared/types'
+
+/** 超过这么久没更新，标成“可能不是最新” */
+export const CART_STALE_MS = 15_000
+/** 点了“讲解”以后最多等这么久的结果；等不到就恢复按钮，并说明没等到 */
+export const EXPLAIN_RESULT_TIMEOUT_MS = 10_000
+
+/** 操作台只在百应页面放在独立窗口时显示 */
+export function showOperator(page: PageWindowState | null | undefined): boolean {
+  return !!page?.separate
+}
+
+/**
+ * 按输入筛选。输入纯数字：序号正好等于它的排最前，其次是序号以它开头的（输入 3 时 3、30–39 都在）；
+ * 输入文字：标题里包含它的。空输入原样返回（按序号排好）。
+ */
+export function filterCart(rows: CartRow[], query: string): CartRow[] {
+  const sorted = [...rows].sort((a, b) => a.cartIndex - b.cartIndex)
+  const q = query.trim().replace(/号$/, '').trim()
+  if (!q) return sorted
+  if (/^\d+$/.test(q)) {
+    const n = Number(q)
+    const exact = sorted.filter((r) => r.cartIndex === n)
+    const prefix = sorted.filter((r) => r.cartIndex !== n && String(r.cartIndex).startsWith(q))
+    return [...exact, ...prefix]
+  }
+  const lower = q.toLowerCase()
+  return sorted.filter((r) => r.title.toLowerCase().includes(lower))
+}
+
+export interface Freshness {
+  /** “3 秒前更新” / “还没读到商品列表” */
+  text: string
+  stale: boolean
+}
+
+export function cartFreshness(cart: CartRow[] | undefined, cartUpdatedAt: number | undefined, now: number): Freshness {
+  if (!cart || cart.length === 0) return { text: '还没读到商品列表', stale: true }
+  if (cartUpdatedAt === undefined) return { text: '不知道是什么时候读到的，可能不是最新', stale: true }
+  const ms = Math.max(0, now - cartUpdatedAt)
+  const sec = Math.floor(ms / 1000)
+  const ago = sec < 60 ? `${sec} 秒前更新` : `${Math.floor(sec / 60)} 分钟前更新`
+  if (ms > CART_STALE_MS) return { text: `${ago}，可能不是最新`, stale: true }
+  return { text: ago, stale: false }
+}
+
+/** 点了“讲解”、还在等结果的那一行 */
+export interface Inflight {
+  cartIndex: number
+  startedAt: number
+}
+
+export interface ExplainButton {
+  label: string
+  disabled: boolean
+  /** 鼠标停上去的说明 */
+  title?: string
+}
+
+/**
+ * 讲解按钮的状态。优先级：已暂停 > 只读模式 > 这一行正在点 > 别的行正在点（防连点）> 可以点。
+ */
+export function explainButton(opts: { cartIndex: number; paused: boolean; readOnly: boolean; inflight: Inflight | null }): ExplainButton {
+  if (opts.paused) return { label: '已暂停', disabled: true, title: '软件已暂停，点上面的“恢复”后才能代点讲解' }
+  if (opts.readOnly) return { label: '只读模式', disabled: true, title: '只读模式：到开播配置里打开“允许软件在百应页面上操作”，再重开软件' }
+  if (opts.inflight?.cartIndex === opts.cartIndex) return { label: '正在点…', disabled: true }
+  if (opts.inflight) return { label: '讲解', disabled: true, title: `等 ${opts.inflight.cartIndex} 号点完` }
+  return { label: '讲解', disabled: false }
+}
+
+export type InflightOutcome =
+  | { done: false }
+  /** ok 为 false 时 message 显示在这一行旁边 */
+  | { done: true; ok: boolean; message?: string }
+
+const FINAL = new Set(['succeeded', 'failed', 'blocked', 'cancelled', 'expired', 'hinted'])
+
+/**
+ * 从最近操作里找这次点讲解的结果：同一序号、kind 为 explain、在点击之后才有结果的记录。
+ * 等太久没结果就结束等待，告诉运营去页面上看一眼。
+ */
+export function inflightOutcome(inflight: Inflight, recent: ActionRecord[], now: number): InflightOutcome {
+  const r = recent.find((x) => x.kind === 'explain' && x.cartIndex === inflight.cartIndex && x.statusAt >= inflight.startedAt && FINAL.has(x.status))
+  if (r) {
+    if (r.status === 'succeeded' || r.status === 'hinted') return { done: true, ok: true }
+    return { done: true, ok: false, message: r.detail || (r.status === 'blocked' ? '被拦下了' : r.status === 'cancelled' ? '被取消了' : '没点成') }
+  }
+  if (now - inflight.startedAt > EXPLAIN_RESULT_TIMEOUT_MS) return { done: true, ok: false, message: '等了 10 秒没等到结果，请看一眼百应页面' }
+  return { done: false }
+}
+
+/** 价格：整数不带小数，其余保留两位 */
+export function formatPrice(price: number | undefined): string {
+  if (price === undefined) return ''
+  return `¥${Number.isInteger(price) ? price : price.toFixed(2)}`
+}

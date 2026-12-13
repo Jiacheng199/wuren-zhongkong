@@ -70,7 +70,7 @@ describe('演示：百应页面窗口', () => {
   it('开场在后台；调出时按“调出百应页面”暂停；收回不自动恢复；运营直接关窗口也变回在后台', async () => {
     const demo = createDemo(T)
     const page = createDemoPageWindow(demo, () => T + 1000)
-    await expect(page.getPageWindowState()).resolves.toEqual({ separate: true, summoned: false })
+    await expect(page.getPageWindowState()).resolves.toEqual({ separate: true, summoned: false, rendering: 'ok' })
     await page.setPageSummoned(true)
     expect(demo.getState()).toMatchObject({ mode: 'paused', pausedBy: 'pageSummoned', pausedAt: T + 1000, pending: [] })
     await expect(page.getPageWindowState()).resolves.toMatchObject({ summoned: true })
