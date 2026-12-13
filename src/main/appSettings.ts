@@ -33,6 +33,7 @@ export interface AppSettingsStore {
   getAsrKey(): string | undefined
   /** 记下这次启动实际生效的状态（之后再改设置，界面上会提示“重开后生效”） */
   markStarted(active: { pageActions: boolean; asrKey: 'saved' | 'env' | 'none' }): void
+  // 注：pageActions 是这次启动实际会不会操作页面（开发开关、假页面也算）；“要不要重开”按保存的开关比
 }
 
 interface StoredFile {
@@ -47,7 +48,7 @@ export function createAppSettingsStore(options: AppSettingsOptions): AppSettings
   const dir = (): string => (typeof options.dir === 'function' ? options.dir() : options.dir)
   const file = (): string => join(dir(), options.fileName ?? 'app-settings.json')
   let cache: StoredFile | undefined
-  let started: { pageActions: boolean; asrKey: 'saved' | 'env' | 'none' } | undefined
+  let started: { pageActions: boolean; savedAllow: boolean; asrKey: 'saved' | 'env' | 'none' } | undefined
 
   const canStore = (): boolean => {
     try {
@@ -104,7 +105,7 @@ export function createAppSettingsStore(options: AppSettingsOptions): AppSettings
     const hasAsrKey = getAsrKey() !== undefined
     const asrKeySource: AppSettingsStatus['asrKeySource'] = hasAsrKey ? 'saved' : options.envHasAsrKey ? 'env' : 'none'
     const allowPageActions = stored.allowPageActions === true
-    const needsRestart = started !== undefined && (started.pageActions !== allowPageActions || started.asrKey !== asrKeySource)
+    const needsRestart = started !== undefined && (started.savedAllow !== allowPageActions || started.asrKey !== asrKeySource)
     return {
       allowPageActions,
       pageActionsActive: started?.pageActions ?? false,
@@ -140,7 +141,7 @@ export function createAppSettingsStore(options: AppSettingsOptions): AppSettings
     set,
     getAsrKey,
     markStarted: (active) => {
-      started = active
+      started = { ...active, savedAllow: load().allowPageActions === true }
     }
   }
 }

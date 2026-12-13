@@ -99,4 +99,11 @@ describe('这台电脑上的软件设置', () => {
     s.markStarted({ pageActions: false, asrKey: 'env' })
     expect(s.set({ asrKey: KEY })).toMatchObject({ asrKeySource: 'saved', needsRestart: true })
   })
+
+  it('开发开关或假页面让软件能操作页面时：不算“要重开”', () => {
+    const s = createAppSettingsStore({ dir, safeStorage: fakeSafe() })
+    s.markStarted({ pageActions: true, asrKey: 'none' })
+    expect(s.getStatus()).toMatchObject({ allowPageActions: false, pageActionsActive: true, needsRestart: false })
+    expect(s.set({ allowPageActions: true }).needsRestart).toBe(true)
+  })
 })
