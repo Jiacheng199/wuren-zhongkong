@@ -4,7 +4,7 @@
  */
 import type { CommentAssistantState } from '../main/comments/types'
 import type { SelfCheckReport } from '../main/selfcheck/types'
-import type { EngineState, LogEntry, ModelApiInput, ModelApiStatus, ModelApiTestResult, SessionConfig } from './types'
+import type { AppSettingsInput, AppSettingsStatus, EngineState, LogEntry, ModelApiInput, ModelApiStatus, ModelApiTestResult, SessionConfig } from './types'
 
 export const IPC = {
   getState: 'engine:getState',
@@ -21,6 +21,10 @@ export const IPC = {
   getModelApi: 'modelApi:get',
   setModelApi: 'modelApi:set',
   testModelApi: 'modelApi:test',
+  /** 这台电脑上的软件设置：允许在页面上操作、语音密钥（只写不读）；重开软件 */
+  getAppSettings: 'appSettings:get',
+  setAppSettings: 'appSettings:set',
+  relaunchApp: 'app:relaunch',
   getConfig: 'config:get',
   setConfig: 'config:set',
   configChanged: 'config:changed',
@@ -56,6 +60,11 @@ export interface WzkApi {
   setModelApi(input: ModelApiInput): Promise<ModelApiStatus>
   /** 用已保存的设置发一个很小的请求，看通不通 */
   testModelApi(): Promise<ModelApiTestResult>
+  /** 这台电脑上的软件设置。保存后要重开软件才生效 */
+  getAppSettings(): Promise<AppSettingsStatus>
+  setAppSettings(input: AppSettingsInput): Promise<AppSettingsStatus>
+  /** 重开软件（直播中、有卡片在等确认或执行时会拒绝，返回原因）。开发版不会自动重开，返回说明 */
+  relaunchApp(): Promise<{ ok: boolean; message?: string }>
 
   getConfig(): Promise<SessionConfig>
   setConfig(config: SessionConfig): Promise<void>

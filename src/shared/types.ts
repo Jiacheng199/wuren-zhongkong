@@ -357,3 +357,28 @@ export interface ModelApiTestResult {
   message: string
   ms?: number
 }
+
+/**
+ * 这台电脑上的软件设置（2026-12-13 用户定）。两项都是保存后重开软件才生效。
+ * 密钥只写不读：界面只知道“填没填”。
+ */
+export interface AppSettingsStatus {
+  /** 保存的开关：允许软件在百应页面上操作（点击、输入、发送）。默认 false */
+  allowPageActions: boolean
+  /** 这次启动实际生效的：true = 软件现在会在页面上操作；false = 只读，点确认也不会有动作 */
+  pageActionsActive: boolean
+  /** 有没有保存语音服务密钥（阿里云百炼，语音识别和文字合成共用） */
+  hasAsrKey: boolean
+  /** 现在的密钥从哪来：界面里填的 / 环境变量（开发用）/ 没有 */
+  asrKeySource: 'saved' | 'env' | 'none'
+  /** 这台电脑能不能加密保存密钥 */
+  canStoreKey: boolean
+  /** 保存的设置和这次启动生效的不一样：要重开软件 */
+  needsRestart: boolean
+}
+
+export interface AppSettingsInput {
+  allowPageActions?: boolean
+  /** 不传 = 不改；空字符串 = 清除 */
+  asrKey?: string
+}

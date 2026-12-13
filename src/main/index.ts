@@ -9,6 +9,7 @@ import type { EngineState, SessionConfig } from '@shared/types'
 import { createCommentAssistant, createCommentRecorder, createReplyProposer, testReplyModel, wireCommentIpc, type CommentAssistant, type CommentRecorder } from './comments'
 import { createConfigStore } from './config'
 import { createModelApiStore, registerModelApiIpc } from './config/modelApi'
+import { createAppSettingsStore } from './appSettings'
 import { createEngine } from './engine'
 import { BAIYING_RULES_DRAFT, MOCK_RULES, connectPageToEngine, createPageBridge, exportPageInventory, installPageAdapter, type PageBridgeEx } from './executor'
 import { asrStatusFromEnv, createSelfCheck, registerSelfCheckIpc } from './selfcheck'
@@ -24,10 +25,20 @@ const TAKEOVER_HOTKEY = 'F12'
 // 只该开发时生效的开关，在安装版里一律不认
 const useMock = !app.isPackaged && process.env['WZK_MOCK'] === '1'
 /**
- * 真实页面上默认只读、不点：页面规则还是草稿，真实页面上的点击只能由用户本人在测试号上试。
- * 用户要在测试号上试点击时，启动前设 WZK_ALLOW_REAL_CLICKS=1。假页面不受限制。
+ * 真实页面上默认只读、不点。要让软件在页面上操作（点击、输入、发送），有两条路：
+ * - 正式的：开播配置里打开“允许软件在百应页面上操作”（存在本机，重开后生效，见 appSettings.ts）。
+ * - 开发用：启动前设 WZK_ALLOW_REAL_CLICKS=1（安装版不认）。
+ * 假页面不受限制。
  */
-const allowRealClicks = process.env['WZK_ALLOW_REAL_CLICKS'] === '1'
+const allowRealClicksEnv = !app.isPackaged && process.env['WZK_ALLOW_REAL_CLICKS'] === '1'
+/** 这台电脑上的软件设置。存储到用的时候才读写，所以 safeStorage 只会在 app ready 之后被调用 */
+const appSettings = createAppSettingsStore({
+  dir: () => app.getPath('userData'),
+  safeStorage,
+  envHasAsrKey: Boolean(process.env['DASHSCOPE_API_KEY']?.trim())
+})
+/** 这次启动软件会不会在真实页面上操作；app ready 以后、装页面之前定下来 */
+let allowRealClicks = allowRealClicksEnv
 
 /**
  * 用户数据目录里有内置浏览器的登录状态。各路开发版默认共用这一份登录（用户同意的）。
@@ -134,6 +145,29 @@ function start(): void {
       }
     })
     getModelApi = () => modelApi.getEffective()
+    // 这台电脑上的软件设置：允许在页面上操作、语音密钥。保存后重开才生效
+    ipcMain.handle(IPC.getAppSettings, () => appSettings.getStatus())
+    ipcMain.handle(IPC.setAppSettings, (_e, input: unknown) => {
+      const raw = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>
+      const before = appSettings.getStatus().allowPageActions
+      const status = appSettings.set({
+        ...(typeof raw['allowPageActions'] === 'boolean' ? { allowPageActions: raw['allowPageActions'] } : {}),
+        ...(typeof raw['asrKey'] === 'string' ? { asrKey: raw['asrKey'] } : {})
+      })
+      // 开关改了要留痕（可追溯）；密钥的改动不记内容
+      if (status.allowPageActions !== before) {
+        engine.raiseAlert({ code: 'other', message: status.allowPageActions ? '已设为“允许软件在百应页面上操作”，重开软件后生效' : '已设为“不允许软件在百应页面上操作”，重开软件后生效' })
+      }
+      return status
+    })
+    ipcMain.handle(IPC.relaunchApp, () => {
+      const st = engine.getState()
+      if (st.pending.some((a) => a.status === 'executing' || a.status === 'pendingConfirm' || a.status === 'countdown')) return { ok: false, message: '还有卡片在等确认或正在执行，处理完再重开' }
+      if (!app.isPackaged) return { ok: false, message: '开发版不会自己重开，请手动关掉再启动' }
+      app.relaunch()
+      app.quit()
+      return { ok: true }
+    })
     ipcMain.handle(IPC.getConfig, () => config.get())
     ipcMain.handle(IPC.setConfig, (_e, next: SessionConfig) => config.set(next))
     ipcMain.handle(IPC.importProducts, () => config.importProducts())
@@ -209,6 +243,21 @@ function start(): void {
         engine.setConfig(selfCheck.withDisabled(next))
         broadcast(IPC.configChanged, next)
       })
+
+      // 这台电脑上的设置在这里定下来，之后这次运行不再变：
+      // 1. 允许在页面上操作 → 装页面时接执行器；否则真实页面只读
+      // 2. 保存的语音密钥 → 交给语音识别、文字合成、开播自检（它们都从环境变量里读这一项）
+      const saved = appSettings.getStatus()
+      if (!useMock && saved.allowPageActions) allowRealClicks = true
+      const savedAsrKey = appSettings.getAsrKey()
+      if (savedAsrKey) process.env['DASHSCOPE_API_KEY'] = savedAsrKey
+      appSettings.markStarted({
+        pageActions: useMock || allowRealClicks,
+        asrKey: savedAsrKey ? 'saved' : process.env['DASHSCOPE_API_KEY']?.trim() ? 'env' : 'none'
+      })
+      if (!useMock && !allowRealClicks) {
+        engine.raiseAlert({ code: 'other', message: '现在是只读模式：软件不会在百应页面上点击、输入或发送，点“确认”也不会有动作。要让它操作，到“开播配置”里打开“允许软件在百应页面上操作”，然后重开软件' })
+      }
 
       main = createMainWindow()
       main.window.on('closed', () => app.quit())

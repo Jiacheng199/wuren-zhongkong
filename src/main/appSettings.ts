@@ -1,0 +1,146 @@
+/**
+ * 这台电脑上的软件设置（2026-12-13 用户定）：
+ * - 允许软件在百应页面上操作：默认关。关着时真实页面只读，不接执行器，所以不可能点击、输入、发送。
+ * - 语音服务密钥（阿里云百炼，语音识别和文字合成共用）：用系统的加密存储保存在本机，只写不读。
+ *
+ * 两项都是“保存后重开软件才生效”：页面执行器和语音模块只在启动时接一次。
+ * 不进开播配置文件、不进日志；返回给界面的东西里没有密钥。
+ */
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import type { AppSettingsInput, AppSettingsStatus } from '@shared/types'
+
+export interface SafeStorageLike {
+  isEncryptionAvailable(): boolean
+  encryptString(plain: string): Buffer
+  decryptString(encrypted: Buffer): string
+}
+
+export interface AppSettingsOptions {
+  /** 存盘目录；传函数时到第一次读写才取 */
+  dir: string | (() => string)
+  safeStorage: SafeStorageLike
+  /** 这次启动时，环境变量里有没有语音密钥（开发用） */
+  envHasAsrKey?: boolean
+  fileName?: string
+}
+
+export interface AppSettingsStore {
+  getStatus(): AppSettingsStatus
+  /** 不合法时抛出一句给运营看的话（不含密钥） */
+  set(input: AppSettingsInput): AppSettingsStatus
+  /** 保存的语音密钥原文；只给主进程启动语音模块用，不要传给界面 */
+  getAsrKey(): string | undefined
+  /** 记下这次启动实际生效的状态（之后再改设置，界面上会提示“重开后生效”） */
+  markStarted(active: { pageActions: boolean; asrKey: 'saved' | 'env' | 'none' }): void
+}
+
+interface StoredFile {
+  allowPageActions?: boolean
+  /** safeStorage 加密后的 base64 */
+  asrKey?: string
+}
+
+const MAX_KEY = 500
+
+export function createAppSettingsStore(options: AppSettingsOptions): AppSettingsStore {
+  const dir = (): string => (typeof options.dir === 'function' ? options.dir() : options.dir)
+  const file = (): string => join(dir(), options.fileName ?? 'app-settings.json')
+  let cache: StoredFile | undefined
+  let started: { pageActions: boolean; asrKey: 'saved' | 'env' | 'none' } | undefined
+
+  const canStore = (): boolean => {
+    try {
+      return options.safeStorage.isEncryptionAvailable()
+    } catch {
+      return false
+    }
+  }
+
+  const load = (): StoredFile => {
+    if (cache) return cache
+    cache = {}
+    try {
+      if (existsSync(file())) {
+        const r = JSON.parse(readFileSync(file(), 'utf8')) as Record<string, unknown>
+        if (r && typeof r === 'object') {
+          if (r['allowPageActions'] === true) cache.allowPageActions = true
+          if (typeof r['asrKey'] === 'string' && r['asrKey']) cache.asrKey = r['asrKey']
+        }
+      }
+    } catch {
+      // 文件坏了当作没设置过：默认只读、没有密钥
+      cache = {}
+    }
+    return cache
+  }
+
+  const save = (next: StoredFile): void => {
+    cache = next
+    if (!next.allowPageActions && !next.asrKey) {
+      rmSync(file(), { force: true })
+      return
+    }
+    mkdirSync(dir(), { recursive: true })
+    const tmp = `${file()}.tmp`
+    writeFileSync(tmp, JSON.stringify(next, null, 2), { encoding: 'utf8', mode: 0o600 })
+    renameSync(tmp, file())
+  }
+
+  const getAsrKey = (): string | undefined => {
+    const stored = load().asrKey
+    if (!stored || !canStore()) return undefined
+    try {
+      const plain = options.safeStorage.decryptString(Buffer.from(stored, 'base64')).trim()
+      return plain || undefined
+    } catch {
+      // 换了电脑或系统账号，解不开：当作没填
+      return undefined
+    }
+  }
+
+  const getStatus = (): AppSettingsStatus => {
+    const stored = load()
+    const hasAsrKey = getAsrKey() !== undefined
+    const asrKeySource: AppSettingsStatus['asrKeySource'] = hasAsrKey ? 'saved' : options.envHasAsrKey ? 'env' : 'none'
+    const allowPageActions = stored.allowPageActions === true
+    const needsRestart = started !== undefined && (started.pageActions !== allowPageActions || started.asrKey !== asrKeySource)
+    return {
+      allowPageActions,
+      pageActionsActive: started?.pageActions ?? false,
+      hasAsrKey,
+      asrKeySource,
+      canStoreKey: canStore(),
+      needsRestart
+    }
+  }
+
+  const set = (input: AppSettingsInput): AppSettingsStatus => {
+    const next: StoredFile = { ...load() }
+    if (typeof input.allowPageActions === 'boolean') {
+      if (input.allowPageActions) next.allowPageActions = true
+      else delete next.allowPageActions
+    }
+    if (typeof input.asrKey === 'string') {
+      const key = input.asrKey.trim()
+      if (!key) delete next.asrKey
+      else {
+        if (key.length > MAX_KEY) throw new Error('密钥太长了，请检查是不是粘贴错了')
+        if (/\s/.test(key)) throw new Error('密钥里不能有空格或换行，请检查是不是粘贴错了')
+        if (!canStore()) throw new Error('这台电脑现在不能加密保存密钥，所以没有保存')
+        next.asrKey = options.safeStorage.encryptString(key).toString('base64')
+      }
+    }
+    save(next)
+    return getStatus()
+  }
+
+  return {
+    getStatus,
+    set,
+    getAsrKey,
+    markStarted: (active) => {
+      started = active
+    }
+  }
+}
