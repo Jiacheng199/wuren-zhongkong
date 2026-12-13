@@ -1,0 +1,1575 @@
+{
+ "meta": {
+  "platform": "darwin",
+  "arch": "arm64",
+  "osRelease": "27.2.0",
+  "electron": "45.7.0",
+  "chrome": "156.0.8078.129",
+  "display": {
+   "size": {
+    "width": 2560,
+    "height": 1440
+   },
+   "workArea": {
+    "x": 0,
+    "y": 30,
+    "width": 2560,
+    "height": 1321
+   },
+   "scaleFactor": 2
+  },
+  "forcedScale": null,
+  "startHidden": false,
+  "clicks": 200,
+  "startedAt": "2026-12-13T15:22:38.846Z",
+  "finishedAt": "2026-12-13T15:24:39.237Z"
+ },
+ "suites": {
+  "clicks": {
+   "states": [
+    {
+     "id": "fg",
+     "note": "主窗口在屏幕上、没被挡（showInactive，不抢焦点）"
+    },
+    {
+     "id": "hidden",
+     "note": "主窗口 hide()"
+    }
+   ],
+   "modes": [
+    {
+     "id": "A-offwin",
+     "note": "WebContentsView 加在主窗口里，放在窗口可见区域右边之外"
+    },
+    {
+     "id": "A-under",
+     "note": "WebContentsView 加在主窗口最底层，被用户看的页面完全盖住"
+    },
+    {
+     "id": "A-setVisibleFalse",
+     "note": "WebContentsView 加在主窗口里，setVisible(false)"
+    },
+    {
+     "id": "B-hiddenWindow",
+     "note": "单独的 BrowserWindow，show:false（paintWhenInitiallyHidden 默认 true）"
+    },
+    {
+     "id": "B2-hiddenWindow-noPaint",
+     "note": "单独的 BrowserWindow，show:false，paintWhenInitiallyHidden:false"
+    },
+    {
+     "id": "C-offscreen",
+     "note": "离屏渲染 offscreen:true，默认 60 帧"
+    },
+    {
+     "id": "C2-offscreen-5fps",
+     "note": "离屏渲染 offscreen:true，setFrameRate(5)"
+    },
+    {
+     "id": "D-hiddenBaseWindow",
+     "note": "单独的 BaseWindow（show:false，400×300）里放一个超大的 WebContentsView"
+    },
+    {
+     "id": "D2-hiddenBaseWindow-kick",
+     "note": "同 D，建好后再调一次 webContents.setBackgroundThrottling(false)（Electron 源码里这会让隐藏的页面按 kHiddenButPainting 出帧）"
+    },
+    {
+     "id": "E-transparentWindow",
+     "note": "显示出来但完全透明、不拦鼠标、不抢焦点、不进任务栏的 BrowserWindow（现有冒烟测试滚动那组的做法）"
+    }
+   ],
+   "clicksPerRun": 200,
+   "tallViewport": {
+    "width": 1400,
+    "height": 6000
+   },
+   "results": [
+    {
+     "state": "fg",
+     "mode": "A-offwin",
+     "window": {
+      "visible": true,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "target": {
+      "bounds": {
+       "x": 920,
+       "y": 0,
+       "width": 1400,
+       "height": 6000
+      },
+      "visible": true
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 6.7,
+      "rafPerSec": 0,
+      "ioPerSec": 0,
+      "paintsPerSec": 0,
+      "env": {
+       "innerWidth": 0,
+       "innerHeight": 0,
+       "dpr": 2,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 2,
+       "clickable": 0,
+       "minIdx": 1,
+       "maxIdx": 2,
+       "listClientHeight": 0,
+       "scrollTop": 0
+      }
+     },
+     "clicks": {
+      "attempts": 0,
+      "ok": 0,
+      "notTrusted": 0,
+      "wrongTarget": 0,
+      "offBy": 0,
+      "timeouts": 0,
+      "maxCoordErrPx": 0,
+      "latencyMs": {
+       "p50": null,
+       "p95": null,
+       "max": null
+      },
+      "totalMs": 0,
+      "firstError": "页面上没有能点到的按钮"
+     },
+     "wheel": {
+      "wheelScrolledPx": 0,
+      "wheelScrollEvents": 0,
+      "scriptScrollEvents": 0
+     },
+     "keyboard": {
+      "focused": false,
+      "typedOk": false,
+      "enterSent": false,
+      "enterTrusted": false,
+      "inputTrusted": true
+     },
+     "seek": {
+      "ok": false,
+      "steps": 2,
+      "ms": 2187,
+      "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+     }
+    },
+    {
+     "state": "fg",
+     "mode": "A-under",
+     "window": {
+      "visible": true,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "target": {
+      "bounds": {
+       "x": 0,
+       "y": 0,
+       "width": 1400,
+       "height": 6000
+      },
+      "visible": true
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 10,
+      "rafPerSec": 119.9,
+      "ioPerSec": 10,
+      "paintsPerSec": 0,
+      "env": {
+       "innerWidth": 1400,
+       "innerHeight": 6000,
+       "dpr": 2,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 50,
+       "clickable": 50,
+       "minIdx": 1,
+       "maxIdx": 50,
+       "listClientHeight": 5860,
+       "scrollTop": 0
+      }
+     },
+     "clicks": {
+      "attempts": 200,
+      "ok": 200,
+      "notTrusted": 0,
+      "wrongTarget": 0,
+      "offBy": 0,
+      "timeouts": 0,
+      "maxCoordErrPx": 0.5,
+      "latencyMs": {
+       "p50": 0.4,
+       "p95": 3.3,
+       "max": 24
+      },
+      "totalMs": 284
+     },
+     "wheel": {
+      "wheelScrolledPx": 300,
+      "wheelScrollEvents": 1,
+      "scriptScrollEvents": 1
+     },
+     "keyboard": {
+      "focused": true,
+      "typedOk": true,
+      "enterSent": true,
+      "enterTrusted": true,
+      "inputTrusted": true
+     },
+     "seek": {
+      "ok": true,
+      "steps": 26,
+      "ms": 1137
+     }
+    },
+    {
+     "state": "fg",
+     "mode": "A-setVisibleFalse",
+     "window": {
+      "visible": true,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "target": {
+      "bounds": {
+       "x": 920,
+       "y": 0,
+       "width": 1400,
+       "height": 6000
+      },
+      "visible": false
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 6.7,
+      "rafPerSec": 0,
+      "ioPerSec": 0,
+      "paintsPerSec": 0,
+      "env": {
+       "innerWidth": 0,
+       "innerHeight": 0,
+       "dpr": 2,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 2,
+       "clickable": 0,
+       "minIdx": 1,
+       "maxIdx": 2,
+       "listClientHeight": 0,
+       "scrollTop": 0
+      }
+     },
+     "clicks": {
+      "attempts": 0,
+      "ok": 0,
+      "notTrusted": 0,
+      "wrongTarget": 0,
+      "offBy": 0,
+      "timeouts": 0,
+      "maxCoordErrPx": 0,
+      "latencyMs": {
+       "p50": null,
+       "p95": null,
+       "max": null
+      },
+      "totalMs": 0,
+      "firstError": "页面上没有能点到的按钮"
+     },
+     "wheel": {
+      "wheelScrolledPx": 0,
+      "wheelScrollEvents": 0,
+      "scriptScrollEvents": 0
+     },
+     "keyboard": {
+      "focused": false,
+      "typedOk": false,
+      "enterSent": false,
+      "enterTrusted": false,
+      "inputTrusted": true
+     },
+     "seek": {
+      "ok": false,
+      "steps": 2,
+      "ms": 2156,
+      "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+     }
+    },
+    {
+     "state": "fg",
+     "mode": "B-hiddenWindow",
+     "window": {
+      "visible": true,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "target": {
+      "windowVisible": false,
+      "contentSize": [
+       1400,
+       6000
+      ],
+      "offscreen": false
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 10,
+      "rafPerSec": 119.8,
+      "ioPerSec": 10,
+      "paintsPerSec": 0,
+      "env": {
+       "innerWidth": 1400,
+       "innerHeight": 6000,
+       "dpr": 2,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 50,
+       "clickable": 50,
+       "minIdx": 1,
+       "maxIdx": 50,
+       "listClientHeight": 5860,
+       "scrollTop": 0
+      }
+     },
+     "clicks": {
+      "attempts": 200,
+      "ok": 200,
+      "notTrusted": 0,
+      "wrongTarget": 0,
+      "offBy": 0,
+      "timeouts": 0,
+      "maxCoordErrPx": 0.5,
+      "latencyMs": {
+       "p50": 0.3,
+       "p95": 2.6,
+       "max": 5.7
+      },
+      "totalMs": 146
+     },
+     "wheel": {
+      "wheelScrolledPx": 300,
+      "wheelScrollEvents": 1,
+      "scriptScrollEvents": 1
+     },
+     "keyboard": {
+      "focused": true,
+      "typedOk": true,
+      "enterSent": true,
+      "enterTrusted": true,
+      "inputTrusted": true
+     },
+     "seek": {
+      "ok": true,
+      "steps": 26,
+      "ms": 1164
+     }
+    },
+    {
+     "state": "fg",
+     "mode": "B2-hiddenWindow-noPaint",
+     "window": {
+      "visible": true,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "target": {
+      "windowVisible": false,
+      "contentSize": [
+       1400,
+       6000
+      ],
+      "offscreen": false
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 5.3,
+      "rafPerSec": 0,
+      "ioPerSec": 0,
+      "paintsPerSec": 0,
+      "env": {
+       "innerWidth": 1400,
+       "innerHeight": 6000,
+       "dpr": 2,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 50,
+       "clickable": 50,
+       "minIdx": 1,
+       "maxIdx": 50,
+       "listClientHeight": 5860,
+       "scrollTop": 0
+      }
+     },
+     "clicks": {
+      "attempts": 200,
+      "ok": 200,
+      "notTrusted": 0,
+      "wrongTarget": 0,
+      "offBy": 0,
+      "timeouts": 0,
+      "maxCoordErrPx": 0.5,
+      "latencyMs": {
+       "p50": 0.3,
+       "p95": 2.7,
+       "max": 10.8
+      },
+      "totalMs": 164
+     },
+     "wheel": {
+      "wheelScrolledPx": 0,
+      "wheelScrollEvents": 0,
+      "scriptScrollEvents": 0
+     },
+     "keyboard": {
+      "focused": true,
+      "typedOk": true,
+      "enterSent": true,
+      "enterTrusted": true,
+      "inputTrusted": true
+     },
+     "seek": {
+      "ok": false,
+      "steps": 2,
+      "ms": 2172,
+      "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+     }
+    },
+    {
+     "state": "fg",
+     "mode": "C-offscreen",
+     "window": {
+      "visible": true,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "target": {
+      "windowVisible": false,
+      "contentSize": [
+       1400,
+       6000
+      ],
+      "offscreen": true,
+      "frameRate": 60
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 10,
+      "rafPerSec": 60.6,
+      "ioPerSec": 10,
+      "paintsPerSec": 10,
+      "env": {
+       "innerWidth": 1400,
+       "innerHeight": 6000,
+       "dpr": 1,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 50,
+       "clickable": 50,
+       "minIdx": 1,
+       "maxIdx": 50,
+       "listClientHeight": 5860,
+       "scrollTop": 0
+      }
+     },
+     "clicks": {
+      "attempts": 200,
+      "ok": 200,
+      "notTrusted": 0,
+      "wrongTarget": 0,
+      "offBy": 0,
+      "timeouts": 0,
+      "maxCoordErrPx": 0.5,
+      "latencyMs": {
+       "p50": 0.2,
+       "p95": 5.6,
+       "max": 22.2
+      },
+      "totalMs": 191
+     },
+     "wheel": {
+      "wheelScrolledPx": 300,
+      "wheelScrollEvents": 1,
+      "scriptScrollEvents": 1
+     },
+     "keyboard": {
+      "focused": true,
+      "typedOk": true,
+      "enterSent": true,
+      "enterTrusted": true,
+      "inputTrusted": true
+     },
+     "seek": {
+      "ok": true,
+      "steps": 26,
+      "ms": 1138
+     }
+    },
+    {
+     "state": "fg",
+     "mode": "C2-offscreen-5fps",
+     "window": {
+      "visible": true,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "target": {
+      "windowVisible": false,
+      "contentSize": [
+       1400,
+       6000
+      ],
+      "offscreen": true,
+      "frameRate": 5
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 10,
+      "rafPerSec": 5.3,
+      "ioPerSec": 0,
+      "paintsPerSec": 5.3,
+      "env": {
+       "innerWidth": 1400,
+       "innerHeight": 6000,
+       "dpr": 1,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 50,
+       "clickable": 50,
+       "minIdx": 1,
+       "maxIdx": 50,
+       "listClientHeight": 5860,
+       "scrollTop": 0
+      }
+     },
+     "clicks": {
+      "attempts": 200,
+      "ok": 200,
+      "notTrusted": 0,
+      "wrongTarget": 0,
+      "offBy": 0,
+      "timeouts": 0,
+      "maxCoordErrPx": 0.5,
+      "latencyMs": {
+       "p50": 0.2,
+       "p95": 2.5,
+       "max": 7
+      },
+      "totalMs": 115
+     },
+     "wheel": {
+      "wheelScrolledPx": 300,
+      "wheelScrollEvents": 1,
+      "scriptScrollEvents": 1
+     },
+     "keyboard": {
+      "focused": true,
+      "typedOk": true,
+      "enterSent": true,
+      "enterTrusted": true,
+      "inputTrusted": true
+     },
+     "seek": {
+      "ok": true,
+      "steps": 26,
+      "ms": 1304
+     }
+    },
+    {
+     "state": "fg",
+     "mode": "D-hiddenBaseWindow",
+     "window": {
+      "visible": true,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "target": {
+      "windowVisible": false,
+      "bounds": {
+       "x": 0,
+       "y": 0,
+       "width": 1400,
+       "height": 6000
+      }
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 6.7,
+      "rafPerSec": 0,
+      "ioPerSec": 0,
+      "paintsPerSec": 0,
+      "env": {
+       "innerWidth": 1400,
+       "innerHeight": 6000,
+       "dpr": 2,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 50,
+       "clickable": 50,
+       "minIdx": 1,
+       "maxIdx": 50,
+       "listClientHeight": 5860,
+       "scrollTop": 0
+      }
+     },
+     "clicks": {
+      "attempts": 200,
+      "ok": 200,
+      "notTrusted": 0,
+      "wrongTarget": 0,
+      "offBy": 0,
+      "timeouts": 0,
+      "maxCoordErrPx": 0.5,
+      "latencyMs": {
+       "p50": 0.3,
+       "p95": 0.5,
+       "max": 5.5
+      },
+      "totalMs": 129
+     },
+     "wheel": {
+      "wheelScrolledPx": 0,
+      "wheelScrollEvents": 0,
+      "scriptScrollEvents": 0
+     },
+     "keyboard": {
+      "focused": true,
+      "typedOk": true,
+      "enterSent": true,
+      "enterTrusted": true,
+      "inputTrusted": true
+     },
+     "seek": {
+      "ok": false,
+      "steps": 2,
+      "ms": 2130,
+      "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+     }
+    },
+    {
+     "state": "fg",
+     "mode": "D2-hiddenBaseWindow-kick",
+     "window": {
+      "visible": true,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "target": {
+      "windowVisible": false,
+      "bounds": {
+       "x": 0,
+       "y": 0,
+       "width": 1400,
+       "height": 6000
+      }
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 10,
+      "rafPerSec": 119.8,
+      "ioPerSec": 10,
+      "paintsPerSec": 0,
+      "env": {
+       "innerWidth": 1400,
+       "innerHeight": 6000,
+       "dpr": 2,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 50,
+       "clickable": 50,
+       "minIdx": 1,
+       "maxIdx": 50,
+       "listClientHeight": 5860,
+       "scrollTop": 0
+      }
+     },
+     "clicks": {
+      "attempts": 200,
+      "ok": 200,
+      "notTrusted": 0,
+      "wrongTarget": 0,
+      "offBy": 0,
+      "timeouts": 0,
+      "maxCoordErrPx": 0.5,
+      "latencyMs": {
+       "p50": 0.3,
+       "p95": 2.6,
+       "max": 12.3
+      },
+      "totalMs": 188
+     },
+     "wheel": {
+      "wheelScrolledPx": 300,
+      "wheelScrollEvents": 1,
+      "scriptScrollEvents": 1
+     },
+     "keyboard": {
+      "focused": true,
+      "typedOk": true,
+      "enterSent": true,
+      "enterTrusted": true,
+      "inputTrusted": true
+     },
+     "seek": {
+      "ok": true,
+      "steps": 26,
+      "ms": 1144
+     }
+    },
+    {
+     "state": "fg",
+     "mode": "E-transparentWindow",
+     "window": {
+      "visible": true,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "target": {
+      "windowVisible": true,
+      "contentSize": [
+       1400,
+       6000
+      ],
+      "offscreen": false
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 10,
+      "rafPerSec": 119.8,
+      "ioPerSec": 10,
+      "paintsPerSec": 0,
+      "env": {
+       "innerWidth": 1400,
+       "innerHeight": 6000,
+       "dpr": 2,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 50,
+       "clickable": 50,
+       "minIdx": 1,
+       "maxIdx": 50,
+       "listClientHeight": 5860,
+       "scrollTop": 0
+      }
+     },
+     "clicks": {
+      "attempts": 200,
+      "ok": 200,
+      "notTrusted": 0,
+      "wrongTarget": 0,
+      "offBy": 0,
+      "timeouts": 0,
+      "maxCoordErrPx": 0.5,
+      "latencyMs": {
+       "p50": 0.3,
+       "p95": 2.5,
+       "max": 15.9
+      },
+      "totalMs": 142
+     },
+     "wheel": {
+      "wheelScrolledPx": 300,
+      "wheelScrollEvents": 1,
+      "scriptScrollEvents": 1
+     },
+     "keyboard": {
+      "focused": true,
+      "typedOk": true,
+      "enterSent": true,
+      "enterTrusted": true,
+      "inputTrusted": true
+     },
+     "seek": {
+      "ok": true,
+      "steps": 26,
+      "ms": 1180
+     }
+    },
+    {
+     "state": "fg",
+     "user": true,
+     "window": {
+      "visible": true,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 10.6,
+      "rafPerSec": 120.3,
+      "ioPerSec": 10,
+      "env": {
+       "innerWidth": 900,
+       "innerHeight": 568,
+       "dpr": 2,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 10,
+       "clickable": 5,
+       "minIdx": 1,
+       "maxIdx": 10,
+       "listClientHeight": null,
+       "scrollTop": 0
+      }
+     }
+    },
+    {
+     "state": "hidden",
+     "mode": "A-offwin",
+     "window": {
+      "visible": false,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "target": {
+      "bounds": {
+       "x": 920,
+       "y": 0,
+       "width": 1400,
+       "height": 6000
+      },
+      "visible": true
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 6.7,
+      "rafPerSec": 0,
+      "ioPerSec": 0,
+      "paintsPerSec": 0,
+      "env": {
+       "innerWidth": 0,
+       "innerHeight": 0,
+       "dpr": 2,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 2,
+       "clickable": 0,
+       "minIdx": 1,
+       "maxIdx": 2,
+       "listClientHeight": 0,
+       "scrollTop": 0
+      }
+     },
+     "clicks": {
+      "attempts": 0,
+      "ok": 0,
+      "notTrusted": 0,
+      "wrongTarget": 0,
+      "offBy": 0,
+      "timeouts": 0,
+      "maxCoordErrPx": 0,
+      "latencyMs": {
+       "p50": null,
+       "p95": null,
+       "max": null
+      },
+      "totalMs": 0,
+      "firstError": "页面上没有能点到的按钮"
+     },
+     "wheel": {
+      "wheelScrolledPx": 0,
+      "wheelScrollEvents": 0,
+      "scriptScrollEvents": 0
+     },
+     "keyboard": {
+      "focused": false,
+      "typedOk": false,
+      "enterSent": false,
+      "enterTrusted": false,
+      "inputTrusted": true
+     },
+     "seek": {
+      "ok": false,
+      "steps": 2,
+      "ms": 2160,
+      "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+     }
+    },
+    {
+     "state": "hidden",
+     "mode": "A-under",
+     "window": {
+      "visible": false,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "target": {
+      "bounds": {
+       "x": 0,
+       "y": 0,
+       "width": 1400,
+       "height": 6000
+      },
+      "visible": true
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 10,
+      "rafPerSec": 120.5,
+      "ioPerSec": 10,
+      "paintsPerSec": 0,
+      "env": {
+       "innerWidth": 1400,
+       "innerHeight": 6000,
+       "dpr": 2,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 50,
+       "clickable": 50,
+       "minIdx": 1,
+       "maxIdx": 50,
+       "listClientHeight": 5860,
+       "scrollTop": 0
+      }
+     },
+     "clicks": {
+      "attempts": 200,
+      "ok": 200,
+      "notTrusted": 0,
+      "wrongTarget": 0,
+      "offBy": 0,
+      "timeouts": 0,
+      "maxCoordErrPx": 0.5,
+      "latencyMs": {
+       "p50": 0.2,
+       "p95": 2.7,
+       "max": 8.2
+      },
+      "totalMs": 140
+     },
+     "wheel": {
+      "wheelScrolledPx": 300,
+      "wheelScrollEvents": 1,
+      "scriptScrollEvents": 1
+     },
+     "keyboard": {
+      "focused": true,
+      "typedOk": true,
+      "enterSent": true,
+      "enterTrusted": true,
+      "inputTrusted": true
+     },
+     "seek": {
+      "ok": true,
+      "steps": 26,
+      "ms": 1143
+     }
+    },
+    {
+     "state": "hidden",
+     "mode": "A-setVisibleFalse",
+     "window": {
+      "visible": false,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "target": {
+      "bounds": {
+       "x": 920,
+       "y": 0,
+       "width": 1400,
+       "height": 6000
+      },
+      "visible": false
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 5.3,
+      "rafPerSec": 0,
+      "ioPerSec": 0,
+      "paintsPerSec": 0,
+      "env": {
+       "innerWidth": 0,
+       "innerHeight": 0,
+       "dpr": 2,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 2,
+       "clickable": 0,
+       "minIdx": 1,
+       "maxIdx": 2,
+       "listClientHeight": 0,
+       "scrollTop": 0
+      }
+     },
+     "clicks": {
+      "attempts": 0,
+      "ok": 0,
+      "notTrusted": 0,
+      "wrongTarget": 0,
+      "offBy": 0,
+      "timeouts": 0,
+      "maxCoordErrPx": 0,
+      "latencyMs": {
+       "p50": null,
+       "p95": null,
+       "max": null
+      },
+      "totalMs": 0,
+      "firstError": "页面上没有能点到的按钮"
+     },
+     "wheel": {
+      "wheelScrolledPx": 0,
+      "wheelScrollEvents": 0,
+      "scriptScrollEvents": 0
+     },
+     "keyboard": {
+      "focused": false,
+      "typedOk": false,
+      "enterSent": false,
+      "enterTrusted": false,
+      "inputTrusted": true
+     },
+     "seek": {
+      "ok": false,
+      "steps": 2,
+      "ms": 2172,
+      "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+     }
+    },
+    {
+     "state": "hidden",
+     "mode": "B-hiddenWindow",
+     "window": {
+      "visible": false,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "target": {
+      "windowVisible": false,
+      "contentSize": [
+       1400,
+       6000
+      ],
+      "offscreen": false
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 10,
+      "rafPerSec": 119.8,
+      "ioPerSec": 10,
+      "paintsPerSec": 0,
+      "env": {
+       "innerWidth": 1400,
+       "innerHeight": 6000,
+       "dpr": 2,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 50,
+       "clickable": 50,
+       "minIdx": 1,
+       "maxIdx": 50,
+       "listClientHeight": 5860,
+       "scrollTop": 0
+      }
+     },
+     "clicks": {
+      "attempts": 200,
+      "ok": 200,
+      "notTrusted": 0,
+      "wrongTarget": 0,
+      "offBy": 0,
+      "timeouts": 0,
+      "maxCoordErrPx": 0.5,
+      "latencyMs": {
+       "p50": 0.3,
+       "p95": 2.9,
+       "max": 20.5
+      },
+      "totalMs": 206
+     },
+     "wheel": {
+      "wheelScrolledPx": 300,
+      "wheelScrollEvents": 1,
+      "scriptScrollEvents": 1
+     },
+     "keyboard": {
+      "focused": true,
+      "typedOk": true,
+      "enterSent": true,
+      "enterTrusted": true,
+      "inputTrusted": true
+     },
+     "seek": {
+      "ok": true,
+      "steps": 26,
+      "ms": 1160
+     }
+    },
+    {
+     "state": "hidden",
+     "mode": "B2-hiddenWindow-noPaint",
+     "window": {
+      "visible": false,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "target": {
+      "windowVisible": false,
+      "contentSize": [
+       1400,
+       6000
+      ],
+      "offscreen": false
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 6,
+      "rafPerSec": 0,
+      "ioPerSec": 0,
+      "paintsPerSec": 0,
+      "env": {
+       "innerWidth": 1400,
+       "innerHeight": 6000,
+       "dpr": 2,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 50,
+       "clickable": 50,
+       "minIdx": 1,
+       "maxIdx": 50,
+       "listClientHeight": 5860,
+       "scrollTop": 0
+      }
+     },
+     "clicks": {
+      "attempts": 200,
+      "ok": 200,
+      "notTrusted": 0,
+      "wrongTarget": 0,
+      "offBy": 0,
+      "timeouts": 0,
+      "maxCoordErrPx": 0.5,
+      "latencyMs": {
+       "p50": 0.3,
+       "p95": 2.8,
+       "max": 18.1
+      },
+      "totalMs": 183
+     },
+     "wheel": {
+      "wheelScrolledPx": 0,
+      "wheelScrollEvents": 0,
+      "scriptScrollEvents": 0
+     },
+     "keyboard": {
+      "focused": true,
+      "typedOk": true,
+      "enterSent": true,
+      "enterTrusted": true,
+      "inputTrusted": true
+     },
+     "seek": {
+      "ok": false,
+      "steps": 2,
+      "ms": 2164,
+      "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+     }
+    },
+    {
+     "state": "hidden",
+     "mode": "C-offscreen",
+     "window": {
+      "visible": false,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "target": {
+      "windowVisible": false,
+      "contentSize": [
+       1400,
+       6000
+      ],
+      "offscreen": true,
+      "frameRate": 60
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 10,
+      "rafPerSec": 59.9,
+      "ioPerSec": 10,
+      "paintsPerSec": 10,
+      "env": {
+       "innerWidth": 1400,
+       "innerHeight": 6000,
+       "dpr": 1,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 50,
+       "clickable": 50,
+       "minIdx": 1,
+       "maxIdx": 50,
+       "listClientHeight": 5860,
+       "scrollTop": 0
+      }
+     },
+     "clicks": {
+      "attempts": 200,
+      "ok": 200,
+      "notTrusted": 0,
+      "wrongTarget": 0,
+      "offBy": 0,
+      "timeouts": 0,
+      "maxCoordErrPx": 0.5,
+      "latencyMs": {
+       "p50": 0.3,
+       "p95": 5,
+       "max": 13.1
+      },
+      "totalMs": 187
+     },
+     "wheel": {
+      "wheelScrolledPx": 300,
+      "wheelScrollEvents": 1,
+      "scriptScrollEvents": 1
+     },
+     "keyboard": {
+      "focused": true,
+      "typedOk": true,
+      "enterSent": true,
+      "enterTrusted": true,
+      "inputTrusted": true
+     },
+     "seek": {
+      "ok": true,
+      "steps": 26,
+      "ms": 1193
+     }
+    },
+    {
+     "state": "hidden",
+     "mode": "C2-offscreen-5fps",
+     "window": {
+      "visible": false,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "target": {
+      "windowVisible": false,
+      "contentSize": [
+       1400,
+       6000
+      ],
+      "offscreen": true,
+      "frameRate": 5
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 10,
+      "rafPerSec": 59.9,
+      "ioPerSec": 10,
+      "paintsPerSec": 5.3,
+      "env": {
+       "innerWidth": 1400,
+       "innerHeight": 6000,
+       "dpr": 1,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 50,
+       "clickable": 50,
+       "minIdx": 1,
+       "maxIdx": 50,
+       "listClientHeight": 5860,
+       "scrollTop": 0
+      }
+     },
+     "clicks": {
+      "attempts": 200,
+      "ok": 200,
+      "notTrusted": 0,
+      "wrongTarget": 0,
+      "offBy": 0,
+      "timeouts": 0,
+      "maxCoordErrPx": 0.5,
+      "latencyMs": {
+       "p50": 0.2,
+       "p95": 2.6,
+       "max": 8.9
+      },
+      "totalMs": 135
+     },
+     "wheel": {
+      "wheelScrolledPx": 300,
+      "wheelScrollEvents": 1,
+      "scriptScrollEvents": 1
+     },
+     "keyboard": {
+      "focused": true,
+      "typedOk": true,
+      "enterSent": true,
+      "enterTrusted": true,
+      "inputTrusted": true
+     },
+     "seek": {
+      "ok": true,
+      "steps": 26,
+      "ms": 1189
+     }
+    },
+    {
+     "state": "hidden",
+     "mode": "D-hiddenBaseWindow",
+     "window": {
+      "visible": false,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "target": {
+      "windowVisible": false,
+      "bounds": {
+       "x": 0,
+       "y": 0,
+       "width": 1400,
+       "height": 6000
+      }
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 6,
+      "rafPerSec": 0,
+      "ioPerSec": 0,
+      "paintsPerSec": 0,
+      "env": {
+       "innerWidth": 1400,
+       "innerHeight": 6000,
+       "dpr": 2,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 50,
+       "clickable": 50,
+       "minIdx": 1,
+       "maxIdx": 50,
+       "listClientHeight": 5860,
+       "scrollTop": 0
+      }
+     },
+     "clicks": {
+      "attempts": 200,
+      "ok": 200,
+      "notTrusted": 0,
+      "wrongTarget": 0,
+      "offBy": 0,
+      "timeouts": 0,
+      "maxCoordErrPx": 0.5,
+      "latencyMs": {
+       "p50": 0.3,
+       "p95": 2.6,
+       "max": 2.8
+      },
+      "totalMs": 137
+     },
+     "wheel": {
+      "wheelScrolledPx": 0,
+      "wheelScrollEvents": 0,
+      "scriptScrollEvents": 0
+     },
+     "keyboard": {
+      "focused": true,
+      "typedOk": true,
+      "enterSent": true,
+      "enterTrusted": true,
+      "inputTrusted": true
+     },
+     "seek": {
+      "ok": false,
+      "steps": 2,
+      "ms": 2137,
+      "why": "滚轮没有反应（scrollTop=0，画到 8 行，scroll 事件 0 次）"
+     }
+    },
+    {
+     "state": "hidden",
+     "mode": "D2-hiddenBaseWindow-kick",
+     "window": {
+      "visible": false,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "target": {
+      "windowVisible": false,
+      "bounds": {
+       "x": 0,
+       "y": 0,
+       "width": 1400,
+       "height": 6000
+      }
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 10,
+      "rafPerSec": 119.9,
+      "ioPerSec": 10,
+      "paintsPerSec": 0,
+      "env": {
+       "innerWidth": 1400,
+       "innerHeight": 6000,
+       "dpr": 2,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 50,
+       "clickable": 50,
+       "minIdx": 1,
+       "maxIdx": 50,
+       "listClientHeight": 5860,
+       "scrollTop": 0
+      }
+     },
+     "clicks": {
+      "attempts": 200,
+      "ok": 200,
+      "notTrusted": 0,
+      "wrongTarget": 0,
+      "offBy": 0,
+      "timeouts": 0,
+      "maxCoordErrPx": 0.5,
+      "latencyMs": {
+       "p50": 0.2,
+       "p95": 2.6,
+       "max": 9.4
+      },
+      "totalMs": 163
+     },
+     "wheel": {
+      "wheelScrolledPx": 300,
+      "wheelScrollEvents": 1,
+      "scriptScrollEvents": 1
+     },
+     "keyboard": {
+      "focused": true,
+      "typedOk": true,
+      "enterSent": true,
+      "enterTrusted": true,
+      "inputTrusted": true
+     },
+     "seek": {
+      "ok": true,
+      "steps": 26,
+      "ms": 1164
+     }
+    },
+    {
+     "state": "hidden",
+     "mode": "E-transparentWindow",
+     "window": {
+      "visible": false,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "target": {
+      "windowVisible": true,
+      "contentSize": [
+       1400,
+       6000
+      ],
+      "offscreen": false
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 10,
+      "rafPerSec": 120.5,
+      "ioPerSec": 10,
+      "paintsPerSec": 0,
+      "env": {
+       "innerWidth": 1400,
+       "innerHeight": 6000,
+       "dpr": 2,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 50,
+       "clickable": 50,
+       "minIdx": 1,
+       "maxIdx": 50,
+       "listClientHeight": 5860,
+       "scrollTop": 0
+      }
+     },
+     "clicks": {
+      "attempts": 200,
+      "ok": 200,
+      "notTrusted": 0,
+      "wrongTarget": 0,
+      "offBy": 0,
+      "timeouts": 0,
+      "maxCoordErrPx": 0.5,
+      "latencyMs": {
+       "p50": 0.2,
+       "p95": 2.6,
+       "max": 9.9
+      },
+      "totalMs": 126
+     },
+     "wheel": {
+      "wheelScrolledPx": 300,
+      "wheelScrollEvents": 1,
+      "scriptScrollEvents": 1
+     },
+     "keyboard": {
+      "focused": true,
+      "typedOk": true,
+      "enterSent": true,
+      "enterTrusted": true,
+      "inputTrusted": true
+     },
+     "seek": {
+      "ok": true,
+      "steps": 26,
+      "ms": 1147
+     }
+    },
+    {
+     "state": "hidden",
+     "user": true,
+     "window": {
+      "visible": false,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "health": {
+      "ok": true,
+      "intervalPerSec": 10,
+      "rafPerSec": 119.8,
+      "ioPerSec": 10,
+      "env": {
+       "innerWidth": 900,
+       "innerHeight": 568,
+       "dpr": 2,
+       "visibilityState": "visible",
+       "hidden": false,
+       "hasFocus": false,
+       "rendered": 10,
+       "clickable": 5,
+       "minIdx": 1,
+       "maxIdx": 10,
+       "listClientHeight": null,
+       "scrollTop": 0
+      }
+     }
+    }
+   ]
+  }
+ },
+ "blocked": []
+}

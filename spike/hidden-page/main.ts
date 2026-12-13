@@ -17,17 +17,22 @@ import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { app, BaseWindow, BrowserWindow, screen, session, WebContentsView, type Session, type WebContents } from 'electron'
 import type { ActionKind, ActionRecord } from '@shared/types'
-import { createExecutor, createPageBridge, MOCK_RULES, type PageBridgeEx } from '../../src/main/executor'
+import { BAIYING_RULES, createExecutor, createPageBridge, MOCK_RULES, type PageBridgeEx } from '../../src/main/executor'
+
+// 假中控台的“贴近真实结构”（variant=real）用真实页面的规则读、假页面的网址规则认页面，和现有冒烟测试一样
+const REAL_RULES = { ...BAIYING_RULES, urlPatterns: MOCK_RULES.urlPatterns }
 
 const ROOT = process.env['WZK_SPIKE_ROOT'] ?? ''
 const OUT = process.env['WZK_SPIKE_OUT'] ?? ''
 const USER_DATA = process.env['WZK_SPIKE_USERDATA'] ?? ''
-const SUITES = new Set((process.env['WZK_SPIKE_SUITES'] || 'clicks,viewport,cost,faults,executor').split(',').map((s) => s.trim()))
+const SUITES = new Set((process.env['WZK_SPIKE_SUITES'] || 'clicks,viewport,toggle,cost,faults,executor').split(',').map((s) => s.trim()))
 const CLICKS = Math.max(1, Number(process.env['WZK_SPIKE_CLICKS']) || 200)
 const START_HIDDEN = process.env['WZK_SPIKE_START_HIDDEN'] === '1'
 const ONLY_MODES = (process.env['WZK_SPIKE_MODES'] || '').split(',').filter(Boolean)
 const ONLY_STATES = (process.env['WZK_SPIKE_STATES'] || '').split(',').filter(Boolean)
 const SCALE = process.env['WZK_SPIKE_SCALE']
+/** watch 组：一共看多少分钟（人在中间锁屏 / 让显示器休眠） */
+const WATCH_MINUTES = Math.max(1, Number(process.env['WZK_SPIKE_MINUTES']) || 6)
 const TALL = Math.max(1000, Number(process.env['WZK_SPIKE_TALL']) || 6000)
 const VIEWPORT_HEIGHTS = (process.env['WZK_SPIKE_HEIGHTS'] || '6000,12000,16384,24000,32768,45000').split(',').map(Number).filter((n) => n > 0)
 if (SCALE) app.commandLine.appendSwitch('force-device-scale-factor', SCALE)
@@ -99,8 +104,8 @@ function log(...args: unknown[]): void {
 }
 
 // ---------- 看不见的页面：几种做法 ----------
-type ModeId = 'A-offwin' | 'A-under' | 'A-setVisibleFalse' | 'B-hiddenWindow' | 'B2-hiddenWindow-noPaint' | 'C-offscreen' | 'C2-offscreen-5fps' | 'D-hiddenBaseWindow' | 'E-transparentWindow'
-const ALL_MODES: ModeId[] = ['A-offwin', 'A-under', 'A-setVisibleFalse', 'B-hiddenWindow', 'B2-hiddenWindow-noPaint', 'C-offscreen', 'C2-offscreen-5fps', 'D-hiddenBaseWindow', 'E-transparentWindow']
+type ModeId = 'A-offwin' | 'A-under' | 'A-setVisibleFalse' | 'B-hiddenWindow' | 'B2-hiddenWindow-noPaint' | 'C-offscreen' | 'C2-offscreen-5fps' | 'D-hiddenBaseWindow' | 'D2-hiddenBaseWindow-kick' | 'E-transparentWindow'
+const ALL_MODES: ModeId[] = ['A-offwin', 'A-under', 'A-setVisibleFalse', 'B-hiddenWindow', 'B2-hiddenWindow-noPaint', 'C-offscreen', 'C2-offscreen-5fps', 'D-hiddenBaseWindow', 'D2-hiddenBaseWindow-kick', 'E-transparentWindow']
 const MODE_NOTES: Record<ModeId, string> = {
   'A-offwin': 'WebContentsView 加在主窗口里，放在窗口可见区域右边之外',
   'A-under': 'WebContentsView 加在主窗口最底层，被用户看的页面完全盖住',
@@ -110,6 +115,7 @@ const MODE_NOTES: Record<ModeId, string> = {
   'C-offscreen': '离屏渲染 offscreen:true，默认 60 帧',
   'C2-offscreen-5fps': '离屏渲染 offscreen:true，setFrameRate(5)',
   'D-hiddenBaseWindow': '单独的 BaseWindow（show:false，400×300）里放一个超大的 WebContentsView',
+  'D2-hiddenBaseWindow-kick': '同 D，建好后再调一次 webContents.setBackgroundThrottling(false)（Electron 源码里这会让隐藏的页面按 kHiddenButPainting 出帧）',
   'E-transparentWindow': '显示出来但完全透明、不拦鼠标、不抢焦点、不进任务栏的 BrowserWindow（现有冒烟测试滚动那组的做法）'
 }
 
@@ -193,11 +199,13 @@ function createTarget(mode: ModeId, main: MainWin, size: { width: number; height
         dispose: () => win.destroy()
       }
     }
-    case 'D-hiddenBaseWindow': {
+    case 'D-hiddenBaseWindow':
+    case 'D2-hiddenBaseWindow-kick': {
       const win = new BaseWindow({ show: false, width: 400, height: 300 })
       const view = new WebContentsView({ webPreferences: webPrefs(withPreload) })
       win.contentView.addChildView(view)
       view.setBounds({ x: 0, y: 0, width, height })
+      if (mode === 'D2-hiddenBaseWindow-kick') view.webContents.setBackgroundThrottling(false)
       return {
         mode,
         wc: view.webContents,
@@ -266,8 +274,14 @@ async function applyState(main: MainWin, state: StateId): Promise<Record<string,
     w.minimize()
   } else if (state === 'hidden') {
     main.cover.hide()
-    if (w.isMinimized()) w.restore()
+    // restore() 在 macOS 上有动画：紧接着 hide() 会被动画结束时的“显示”盖掉，所以先等它恢复完
+    if (w.isMinimized()) {
+      w.restore()
+      await sleep(1200)
+    }
     w.hide()
+    await sleep(500)
+    if (w.isVisible()) w.hide()
   }
   // 系统和 Chromium 判断“被挡住 / 最小化”有延迟（Windows 的遮挡检测大约 1 秒内）
   await sleep(2500)
@@ -515,6 +529,7 @@ async function suiteClicks(): Promise<unknown> {
     const t = createTarget(mode, main, { width: 1400, height: TALL })
     try {
       await loadAndWait(t.wc, PROBE, `?vl=container&n=50&rowH=96&top=120`, '!!window.__probe')
+      if (mode === 'D2-hiddenBaseWindow-kick') t.wc.setBackgroundThrottling(false)
     } catch (e) {
       log(mode, '加载失败', errText(e))
     }
@@ -634,7 +649,7 @@ async function suiteCost(): Promise<unknown> {
   const mockLive = '?variant=real&live=1&count=50&rowHeight=208'
   const main = createMain({ file: MOCK, search: mockLive }, true)
   if (!START_HIDDEN) await applyState(main, 'fg')
-  const userBridge = createPageBridge(main.user.webContents, { rules: MOCK_RULES })
+  const userBridge = createPageBridge(main.user.webContents, { rules: REAL_RULES })
   await sleep(3000)
   const sample = async (label: string, seconds: number, during?: () => Promise<void>): Promise<Record<string, unknown>> => {
     // 用户页面的帧间隔：看后台页会不会拖慢用户眼前的页面
@@ -677,7 +692,7 @@ async function suiteCost(): Promise<unknown> {
   for (const mode of modes(['B-hiddenWindow', 'D-hiddenBaseWindow', 'A-offwin', 'C2-offscreen-5fps', 'C-offscreen'])) {
     for (const height of [TALL, 1000]) {
       const t = createTarget(mode, main, { width: 1400, height }, true)
-      const bridge = createPageBridge(t.wc, { rules: MOCK_RULES })
+      const bridge = createPageBridge(t.wc, { rules: REAL_RULES })
       try {
         await loadAndWait(t.wc, MOCK, mockLive, '!!window.__mock')
         await sleep(3000)
@@ -718,7 +733,7 @@ async function suiteFaults(): Promise<unknown> {
   for (const mode of modes(['B-hiddenWindow', 'D-hiddenBaseWindow', 'C2-offscreen-5fps'])) {
     const t = createTarget(mode, main, { width: 1400, height: TALL }, true)
     const wc = t.wc
-    const bridge = createPageBridge(wc, { rules: MOCK_RULES, requestTimeoutMs: 3000 })
+    const bridge = createPageBridge(wc, { rules: REAL_RULES, requestTimeoutMs: 3000 })
     const executor = createExecutor({ bridge })
     const events: { at: number; what: string }[] = []
     const t0 = now()
@@ -836,11 +851,12 @@ async function suiteExecutor(): Promise<unknown> {
   const fixedSearch = `?variant=real&live=1&count=50&rowHeight=208&listTop=400&listHeight=856&static=1`
   const results: unknown[] = []
   const targets = new Map<ModeId, { t: Target; bridge: PageBridgeEx }>()
-  for (const mode of modes(['A-offwin', 'A-under', 'B-hiddenWindow', 'C2-offscreen-5fps', 'D-hiddenBaseWindow', 'E-transparentWindow'])) {
+  for (const mode of modes(['A-offwin', 'A-under', 'B-hiddenWindow', 'C2-offscreen-5fps', 'D-hiddenBaseWindow', 'D2-hiddenBaseWindow-kick', 'E-transparentWindow'])) {
     const t = createTarget(mode, main, { width: 1400, height: H }, true)
-    const bridge = createPageBridge(t.wc, { rules: MOCK_RULES })
+    const bridge = createPageBridge(t.wc, { rules: REAL_RULES })
     targets.set(mode, { t, bridge })
     await loadAndWait(t.wc, MOCK, tallSearch, '!!window.__mock').catch((e: unknown) => log(mode, errText(e)))
+    if (mode === 'D2-hiddenBaseWindow-kick') t.wc.setBackgroundThrottling(false)
   }
   await sleep(1500)
   for (const state of stateList) {
@@ -897,6 +913,222 @@ async function suiteExecutor(): Promise<unknown> {
   return { viewport: { width: 1400, height: H }, results }
 }
 
+
+// ---------- 锁屏 / 显示器休眠：持续观察，人在中间锁屏 ----------
+async function suiteWatch(): Promise<unknown> {
+  const main = createMain({ file: PROBE, search: '?vl=none&n=10&role=user' })
+  if (!START_HIDDEN) await applyState(main, 'fg')
+  const targets = new Map<ModeId, Target>()
+  for (const mode of modes(['A-under', 'B-hiddenWindow', 'C2-offscreen-5fps', 'E-transparentWindow'])) {
+    const t = createTarget(mode, main, { width: 1400, height: TALL })
+    await loadAndWait(t.wc, PROBE, `?vl=container&n=50&rowH=96&top=120`, '!!window.__probe').catch((e: unknown) => log(mode, errText(e)))
+    targets.set(mode, t)
+  }
+  const { powerMonitor } = await import('electron')
+  const events: { at: string; what: string }[] = []
+  const ev = (what: string) => (): void => {
+    events.push({ at: new Date().toISOString(), what })
+    log('系统事件', what)
+  }
+  for (const name of ['lock-screen', 'unlock-screen', 'suspend', 'resume', 'user-did-become-active', 'user-did-resign-active'] as const) powerMonitor.on(name as 'lock-screen', ev(name))
+  const samples: unknown[] = []
+  const until = Date.now() + WATCH_MINUTES * 60_000
+  log(`开始观察 ${WATCH_MINUTES} 分钟：现在可以锁屏（Win+L）或等显示器休眠，记得在结束前解锁`)
+  while (Date.now() < until) {
+    const at = new Date().toISOString()
+    for (const [mode, t] of targets) {
+      const h = await health(t.wc, 1000, t.paints)
+      const clicks = await clickRun(t.wc, 10)
+      const seek = await seekTest(t.wc, 60)
+      samples.push({ at, mode, idleSec: powerMonitor.getSystemIdleTime(), locked: events.filter((e) => e.what === 'lock-screen').length > events.filter((e) => e.what === 'unlock-screen').length, raf: h.rafPerSec, interval: h.intervalPerSec, vis: h.env?.['visibilityState'], clicksOk: clicks.ok, clicksOf: clicks.attempts, seekOk: seek['ok'], seekWhy: seek['why'] })
+    }
+    log('观察', at, JSON.stringify(samples.slice(-targets.size).map((x) => { const r = x as Record<string, unknown>; return `${String(r['mode'])} rAF=${String(r['raf'])} 点击=${String(r['clicksOk'])}/${String(r['clicksOf'])} 滚动=${String(r['seekOk'])} 锁屏=${String(r['locked'])}` })))
+    await sleep(5000)
+  }
+  for (const t of targets.values()) t.dispose()
+  main.cover.destroy()
+  main.window.destroy()
+  return { minutes: WATCH_MINUTES, events, samples }
+}
+
+// ---------- 单页方案：同一个百应页面在“后台（超高视口）/ 调出给运营看 / 再收回”之间来回切 ----------
+interface Toggler {
+  mode: string
+  wc: WebContents
+  show(): Promise<void>
+  hide(): Promise<void>
+  dispose(): void
+}
+function createToggler(kind: 'A-under' | 'B-hiddenWindow' | 'D2-reparent', main: MainWin): Toggler {
+  const tallBounds = { x: 0, y: 0, width: 1400, height: TALL }
+  const content = (): { x: number; y: number; width: number; height: number } => {
+    const b = main.window.getContentBounds()
+    return { x: 0, y: 0, width: b.width, height: b.height }
+  }
+  if (kind === 'A-under') {
+    const view = new WebContentsView({ webPreferences: webPrefs(false) })
+    main.window.contentView.addChildView(view, 0)
+    view.setBounds(tallBounds)
+    return {
+      mode: kind,
+      wc: view.webContents,
+      // 调出：挪到最上层、尺寸改成窗口大小；收回：挪回最底层、尺寸改回超高
+      show: async () => {
+        main.window.contentView.addChildView(view)
+        view.setBounds(content())
+      },
+      hide: async () => {
+        main.window.contentView.addChildView(view, 0)
+        view.setBounds(tallBounds)
+      },
+      dispose: () => {
+        main.window.contentView.removeChildView(view)
+        view.webContents.close()
+      }
+    }
+  }
+  if (kind === 'B-hiddenWindow') {
+    const win = new BrowserWindow({ show: false, width: 1400, height: TALL, useContentSize: true, enableLargerThanScreen: true, webPreferences: webPrefs(false) })
+    return {
+      mode: kind,
+      wc: win.webContents,
+      // 调出：改成屏幕放得下的大小、显示（不抢焦点）；收回：hide()、尺寸改回超高
+      show: async () => {
+        const b = main.window.getBounds()
+        win.setContentSize(1200, 760)
+        win.setPosition(Math.max(0, b.x - 300), Math.max(0, b.y - 160))
+        win.showInactive()
+      },
+      hide: async () => {
+        win.hide()
+        win.setContentSize(1400, TALL)
+      },
+      dispose: () => win.destroy()
+    }
+  }
+  // D2-reparent：平时放在一个不显示的 BaseWindow 里；调出时把同一个 view 挪进主窗口最上层，收回时挪回去
+  const holder = new BaseWindow({ show: false, width: 400, height: 300 })
+  const view = new WebContentsView({ webPreferences: webPrefs(false) })
+  holder.contentView.addChildView(view)
+  view.setBounds(tallBounds)
+  view.webContents.setBackgroundThrottling(false)
+  return {
+    mode: kind,
+    wc: view.webContents,
+    show: async () => {
+      holder.contentView.removeChildView(view)
+      main.window.contentView.addChildView(view)
+      view.setBounds(content())
+    },
+    hide: async () => {
+      main.window.contentView.removeChildView(view)
+      holder.contentView.addChildView(view)
+      view.setBounds(tallBounds)
+      view.webContents.setBackgroundThrottling(false)
+    },
+    dispose: () => {
+      view.webContents.close()
+      holder.destroy()
+    }
+  }
+}
+
+/** 切换之后多久：视口变成目标高度、目标按钮都能点到。返回毫秒；超时返回 -1 */
+async function waitLayout(wc: WebContents, height: number, minClickable: number, ms = 4000): Promise<number> {
+  const t0 = now()
+  while (now() - t0 < ms) {
+    const env = await js<{ innerHeight: number; clickable: number }>(wc, '__probe.env()').catch(() => undefined)
+    if (env && env.innerHeight === height && env.clickable >= minClickable) return round(now() - t0, 0)
+    await sleep(10)
+  }
+  return -1
+}
+
+async function suiteToggle(): Promise<unknown> {
+  const main = createMain({ file: PROBE, search: '?vl=none&n=10&role=user' })
+  const stateList = START_HIDDEN ? states(['neverShown']) : states(['fg', 'minimized'])
+  if (!START_HIDDEN) await applyState(main, 'fg')
+  const results: unknown[] = []
+  const cycles = 8
+  for (const kind of ['A-under', 'B-hiddenWindow', 'D2-reparent'] as const) {
+    if (ONLY_MODES.length && !ONLY_MODES.includes(kind)) continue
+    for (const state of stateList) {
+      if (!START_HIDDEN) await applyState(main, state === 'minimized' ? 'fg' : state)
+      const tg = createToggler(kind, main)
+      const row: Record<string, unknown> = { mode: kind, state }
+      try {
+        await loadAndWait(tg.wc, PROBE, `?vl=container&n=50&rowH=96&top=120`, '!!window.__probe')
+        await sleep(500)
+        // “主窗口最小化”这一格：收回之后再把主窗口最小化，看收回后的页面在最小化时还能不能用
+        const cyclesOut: unknown[] = []
+        for (let i = 0; i < cycles; i++) {
+          if (!START_HIDDEN && state === 'minimized' && main.window.isMinimized()) {
+            main.window.restore()
+            await sleep(1200)
+          }
+          // 调出
+          await tg.show()
+          const shownH = await js<number>(tg.wc, 'window.innerHeight').catch(() => -1)
+          const s0 = now()
+          let shownLayoutMs = -1
+          while (now() - s0 < 4000) {
+            const h = await js<number>(tg.wc, 'window.innerHeight').catch(() => -1)
+            if (h > 0 && h < TALL) {
+              shownLayoutMs = round(now() - s0, 0)
+              break
+            }
+            await sleep(10)
+          }
+          const shownEnv: Record<string, unknown> = await js<Record<string, unknown>>(tg.wc, '__probe.env()').catch(() => ({}))
+          const shownClicks = await clickRun(tg.wc, 5)
+          await sleep(300)
+          // 收回
+          const h0 = now()
+          await tg.hide()
+          // 收回后马上（不等）点一次：看会不会点偏或点空
+          let immediate: Record<string, unknown> = {}
+          try {
+            const r = await js<{ x: number; y: number; w: number; h: number } | null>(tg.wc, '__probe.rectOf(45)')
+            const before = await js<number>(tg.wc, '__probe.clicks.length')
+            if (r) {
+              sendClick(tg.wc, r.x + r.w / 2, r.y + r.h / 2)
+              await sleep(300)
+              const clicks = await js<{ idx: number; isTrusted: boolean }[]>(tg.wc, '__probe.clicks')
+              const got = clicks.length > before ? clicks[clicks.length - 1] : undefined
+              immediate = { rectAt: round(r.y, 0), got: got ? got.idx : null, ok: got?.idx === 45 }
+            } else immediate = { rectAt: null, got: null, ok: false, why: '收回瞬间 45 号还没画出来' }
+          } catch (e) {
+            immediate = { error: errText(e) }
+          }
+          const hideLayoutMs = await waitLayout(tg.wc, TALL, 50)
+          const sinceHide = round(now() - h0, 0)
+          if (!START_HIDDEN && state === 'minimized') {
+            main.window.minimize()
+            await sleep(1500)
+          }
+          const h = await health(tg.wc, 800)
+          const clicks = await clickRun(tg.wc, 20)
+          const seek = i === 0 || i === cycles - 1 ? await seekTest(tg.wc, 120) : undefined
+          cyclesOut.push({ shownH, shownLayoutMs, shownInnerHeight: shownEnv['innerHeight'], shownClicks: `${shownClicks.ok}/${shownClicks.attempts}`, immediate, hideLayoutMs, sinceHide, innerHeight: h.env?.['innerHeight'], raf: h.rafPerSec, vis: h.env?.['visibilityState'], clicksOk: clicks.ok, clicksOf: clicks.attempts, maxCoordErrPx: clicks.maxCoordErrPx, seek })
+        }
+        row['cycles'] = cyclesOut
+      } catch (e) {
+        row['error'] = errText(e)
+      }
+      log('切换', kind, state, JSON.stringify((row['cycles'] as Record<string, unknown>[] | undefined)?.map((c) => `${String(c['hideLayoutMs'])}ms rAF=${String(c['raf'])} 点击=${String(c['clicksOk'])}/${String(c['clicksOf'])} 立即点=${String((c['immediate'] as Record<string, unknown>)['ok'])}`) ?? row['error']))
+      results.push(row)
+      tg.dispose()
+      if (main.window.isMinimized()) {
+        main.window.restore()
+        await sleep(1200)
+      }
+    }
+  }
+  main.cover.destroy()
+  main.window.destroy()
+  return { tall: { width: 1400, height: TALL }, cycles, results }
+}
+
 async function main(): Promise<void> {
   await app.whenReady()
   guard(session.defaultSession)
@@ -923,7 +1155,9 @@ async function main(): Promise<void> {
     ['viewport', suiteViewport],
     ['cost', suiteCost],
     ['faults', suiteFaults],
-    ['executor', suiteExecutor]
+    ['executor', suiteExecutor],
+    ['watch', suiteWatch],
+    ['toggle', suiteToggle]
   ] as const) {
     if (!SUITES.has(name)) continue
     const s = now()

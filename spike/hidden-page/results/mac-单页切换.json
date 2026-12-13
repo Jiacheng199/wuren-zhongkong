@@ -1,0 +1,1101 @@
+{
+ "meta": {
+  "platform": "darwin",
+  "arch": "arm64",
+  "osRelease": "27.2.0",
+  "electron": "45.7.0",
+  "chrome": "156.0.8078.129",
+  "display": {
+   "size": {
+    "width": 2560,
+    "height": 1440
+   },
+   "workArea": {
+    "x": 0,
+    "y": 30,
+    "width": 2560,
+    "height": 1321
+   },
+   "scaleFactor": 2
+  },
+  "forcedScale": null,
+  "startHidden": false,
+  "clicks": 200,
+  "startedAt": "2026-12-13T15:33:14.887Z",
+  "finishedAt": "2026-12-13T15:36:06.314Z"
+ },
+ "suites": {
+  "toggle": {
+   "tall": {
+    "width": 1400,
+    "height": 6000
+   },
+   "cycles": 8,
+   "results": [
+    {
+     "mode": "A-under",
+     "state": "fg",
+     "cycles": [
+      {
+       "shownH": 568,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 568,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 14,
+       "sinceHide": 16,
+       "innerHeight": 6000,
+       "raf": 120,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": true,
+        "steps": 21,
+        "ms": 977
+       }
+      },
+      {
+       "shownH": 568,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 568,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 2,
+       "sinceHide": 8,
+       "innerHeight": 6000,
+       "raf": 121,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5
+      },
+      {
+       "shownH": 568,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 568,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 14,
+       "sinceHide": 16,
+       "innerHeight": 6000,
+       "raf": 119.8,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5
+      },
+      {
+       "shownH": 568,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 568,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 4,
+       "sinceHide": 6,
+       "innerHeight": 6000,
+       "raf": 119.8,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5
+      },
+      {
+       "shownH": 568,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 568,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 13,
+       "sinceHide": 14,
+       "innerHeight": 6000,
+       "raf": 119.8,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5
+      },
+      {
+       "shownH": 568,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 568,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 13,
+       "sinceHide": 15,
+       "innerHeight": 6000,
+       "raf": 119.8,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5
+      },
+      {
+       "shownH": 568,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 568,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 13,
+       "sinceHide": 15,
+       "innerHeight": 6000,
+       "raf": 119.9,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5
+      },
+      {
+       "shownH": 568,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 568,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 12,
+       "sinceHide": 14,
+       "innerHeight": 6000,
+       "raf": 119.9,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": true,
+        "steps": 21,
+        "ms": 974
+       }
+      }
+     ]
+    },
+    {
+     "mode": "A-under",
+     "state": "minimized",
+     "cycles": [
+      {
+       "shownH": 568,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 568,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 13,
+       "sinceHide": 15,
+       "innerHeight": 6000,
+       "raf": 119.9,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": true,
+        "steps": 21,
+        "ms": 971
+       }
+      },
+      {
+       "shownH": 568,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 568,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 2,
+       "sinceHide": 8,
+       "innerHeight": 6000,
+       "raf": 119.9,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5
+      },
+      {
+       "shownH": 568,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 568,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 12,
+       "sinceHide": 13,
+       "innerHeight": 6000,
+       "raf": 119.8,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5
+      },
+      {
+       "shownH": 568,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 568,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 13,
+       "sinceHide": 15,
+       "innerHeight": 6000,
+       "raf": 119.8,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5
+      },
+      {
+       "shownH": 568,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 568,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 13,
+       "sinceHide": 15,
+       "innerHeight": 6000,
+       "raf": 120.9,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5
+      },
+      {
+       "shownH": 568,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 568,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 13,
+       "sinceHide": 15,
+       "innerHeight": 6000,
+       "raf": 119.9,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5
+      },
+      {
+       "shownH": 568,
+       "shownLayoutMs": 3,
+       "shownInnerHeight": 568,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 12,
+       "sinceHide": 13,
+       "innerHeight": 6000,
+       "raf": 119.9,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5
+      },
+      {
+       "shownH": 568,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 568,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 13,
+       "sinceHide": 15,
+       "innerHeight": 6000,
+       "raf": 119.8,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": true,
+        "steps": 21,
+        "ms": 978
+       }
+      }
+     ]
+    },
+    {
+     "mode": "B-hiddenWindow",
+     "state": "fg",
+     "cycles": [
+      {
+       "shownH": 760,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 0,
+       "sinceHide": 12,
+       "innerHeight": 6000,
+       "raf": 22.5,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": false,
+        "steps": 5,
+        "ms": 2978,
+        "why": "滚轮没有反应（scrollTop=1690，画到 36 行，scroll 事件 3 次）"
+       }
+      },
+      {
+       "shownH": 760,
+       "shownLayoutMs": 1,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": 4377,
+        "got": 45,
+        "ok": true
+       },
+       "hideLayoutMs": 2,
+       "sinceHide": 324,
+       "innerHeight": 6000,
+       "raf": 1.2,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5
+      },
+      {
+       "shownH": 760,
+       "shownLayoutMs": 1,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 0,
+       "sinceHide": 13,
+       "innerHeight": 6000,
+       "raf": 33.7,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5
+      },
+      {
+       "shownH": 760,
+       "shownLayoutMs": 2,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 12,
+       "sinceHide": 20,
+       "innerHeight": 6000,
+       "raf": 39.9,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5
+      },
+      {
+       "shownH": 760,
+       "shownLayoutMs": 1,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 0,
+       "sinceHide": 24,
+       "innerHeight": 6000,
+       "raf": 28.7,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5
+      },
+      {
+       "shownH": 760,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 1,
+       "sinceHide": 14,
+       "innerHeight": 6000,
+       "raf": 22.5,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5
+      },
+      {
+       "shownH": 760,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 1,
+       "sinceHide": 11,
+       "innerHeight": 6000,
+       "raf": 31.2,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5
+      },
+      {
+       "shownH": 760,
+       "shownLayoutMs": 1,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 1,
+       "sinceHide": 11,
+       "innerHeight": 6000,
+       "raf": 38.7,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": false,
+        "steps": 5,
+        "ms": 3093,
+        "why": "滚轮没有反应（scrollTop=1690，画到 36 行，scroll 事件 7 次）"
+       }
+      }
+     ]
+    },
+    {
+     "mode": "B-hiddenWindow",
+     "state": "minimized",
+     "cycles": [
+      {
+       "shownH": 760,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 0,
+       "sinceHide": 15,
+       "innerHeight": 6000,
+       "raf": 1.2,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": false,
+        "steps": 5,
+        "ms": 3504,
+        "why": "滚轮没有反应（scrollTop=1690，画到 36 行，scroll 事件 3 次）"
+       }
+      },
+      {
+       "shownH": 760,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 0,
+       "sinceHide": 11,
+       "innerHeight": 6000,
+       "raf": 1.2,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5
+      },
+      {
+       "shownH": 760,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 12,
+       "sinceHide": 13,
+       "innerHeight": 6000,
+       "raf": 1.2,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5
+      },
+      {
+       "shownH": 760,
+       "shownLayoutMs": 2,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 1,
+       "sinceHide": 19,
+       "innerHeight": 6000,
+       "raf": 1.2,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5
+      },
+      {
+       "shownH": 760,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 12,
+       "sinceHide": 15,
+       "innerHeight": 6000,
+       "raf": 1.2,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5
+      },
+      {
+       "shownH": 760,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 0,
+       "sinceHide": 16,
+       "innerHeight": 6000,
+       "raf": 1.2,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5
+      },
+      {
+       "shownH": 760,
+       "shownLayoutMs": 1,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 1,
+       "sinceHide": 14,
+       "innerHeight": 6000,
+       "raf": 1.2,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5
+      },
+      {
+       "shownH": 760,
+       "shownLayoutMs": 1,
+       "shownInnerHeight": 760,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 0,
+       "sinceHide": 14,
+       "innerHeight": 6000,
+       "raf": 0,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": false,
+        "steps": 4,
+        "ms": 2626,
+        "why": "滚轮没有反应（scrollTop=1352，画到 31 行，scroll 事件 6 次）"
+       }
+      }
+     ]
+    },
+    {
+     "mode": "D2-reparent",
+     "state": "fg",
+     "cycles": [
+      {
+       "shownH": 568,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 568,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 14,
+       "sinceHide": 17,
+       "innerHeight": 6000,
+       "raf": 26.2,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": false,
+        "steps": 5,
+        "ms": 2990,
+        "why": "滚轮没有反应（scrollTop=1690，画到 36 行，scroll 事件 3 次）"
+       }
+      },
+      {
+       "shownH": 568,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 568,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 14,
+       "sinceHide": 16,
+       "innerHeight": 6000,
+       "raf": 18.7,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5
+      },
+      {
+       "shownH": 568,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 568,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 12,
+       "sinceHide": 14,
+       "innerHeight": 6000,
+       "raf": 43.7,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5
+      },
+      {
+       "shownH": 568,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 568,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 12,
+       "sinceHide": 13,
+       "innerHeight": 6000,
+       "raf": 38.7,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5
+      },
+      {
+       "shownH": 568,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 568,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 12,
+       "sinceHide": 15,
+       "innerHeight": 6000,
+       "raf": 32.4,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5
+      },
+      {
+       "shownH": 568,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 568,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 1,
+       "sinceHide": 8,
+       "innerHeight": 6000,
+       "raf": 41.2,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5
+      },
+      {
+       "shownH": 568,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 568,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 13,
+       "sinceHide": 16,
+       "innerHeight": 6000,
+       "raf": 33.7,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5
+      },
+      {
+       "shownH": 568,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 568,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 13,
+       "sinceHide": 17,
+       "innerHeight": 6000,
+       "raf": 29.9,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": false,
+        "steps": 5,
+        "ms": 3030,
+        "why": "滚轮没有反应（scrollTop=1690，画到 36 行，scroll 事件 7 次）"
+       }
+      }
+     ]
+    },
+    {
+     "mode": "D2-reparent",
+     "state": "minimized",
+     "cycles": [
+      {
+       "shownH": 568,
+       "shownLayoutMs": 4,
+       "shownInnerHeight": 568,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 12,
+       "sinceHide": 14,
+       "innerHeight": 6000,
+       "raf": 1.2,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": false,
+        "steps": 5,
+        "ms": 3483,
+        "why": "滚轮没有反应（scrollTop=1690，画到 36 行，scroll 事件 3 次）"
+       }
+      },
+      {
+       "shownH": 568,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 568,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 12,
+       "sinceHide": 13,
+       "innerHeight": 6000,
+       "raf": 1.2,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5
+      },
+      {
+       "shownH": 568,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 568,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 12,
+       "sinceHide": 15,
+       "innerHeight": 6000,
+       "raf": 1.2,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5
+      },
+      {
+       "shownH": 568,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 568,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 13,
+       "sinceHide": 15,
+       "innerHeight": 6000,
+       "raf": 1.2,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5
+      },
+      {
+       "shownH": 568,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 568,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 12,
+       "sinceHide": 15,
+       "innerHeight": 6000,
+       "raf": 1.2,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5
+      },
+      {
+       "shownH": 568,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 568,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 12,
+       "sinceHide": 13,
+       "innerHeight": 6000,
+       "raf": 1.2,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5
+      },
+      {
+       "shownH": 568,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 568,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": 4377,
+        "got": 45,
+        "ok": true
+       },
+       "hideLayoutMs": 1,
+       "sinceHide": 312,
+       "innerHeight": 6000,
+       "raf": 1.2,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5
+      },
+      {
+       "shownH": 568,
+       "shownLayoutMs": 0,
+       "shownInnerHeight": 568,
+       "shownClicks": "5/5",
+       "immediate": {
+        "rectAt": null,
+        "got": null,
+        "ok": false,
+        "why": "收回瞬间 45 号还没画出来"
+       },
+       "hideLayoutMs": 13,
+       "sinceHide": 14,
+       "innerHeight": 6000,
+       "raf": 1.2,
+       "vis": "visible",
+       "clicksOk": 20,
+       "clicksOf": 20,
+       "maxCoordErrPx": 0.5,
+       "seek": {
+        "ok": false,
+        "steps": 5,
+        "ms": 3535,
+        "why": "滚轮没有反应（scrollTop=1690，画到 36 行，scroll 事件 7 次）"
+       }
+      }
+     ]
+    }
+   ]
+  }
+ },
+ "blocked": []
+}

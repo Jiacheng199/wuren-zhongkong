@@ -1,0 +1,2338 @@
+{
+ "meta": {
+  "platform": "darwin",
+  "arch": "arm64",
+  "osRelease": "27.2.0",
+  "electron": "45.7.0",
+  "chrome": "156.0.8078.129",
+  "display": {
+   "size": {
+    "width": 2560,
+    "height": 1440
+   },
+   "workArea": {
+    "x": 0,
+    "y": 30,
+    "width": 2560,
+    "height": 1321
+   },
+   "scaleFactor": 2
+  },
+  "forcedScale": null,
+  "startHidden": false,
+  "clicks": 200,
+  "startedAt": "2026-12-13T15:26:40.016Z",
+  "finishedAt": "2026-12-13T15:32:02.690Z"
+ },
+ "suites": {
+  "faults": {
+   "results": [
+    {
+     "mode": "B-hiddenWindow",
+     "normal": {
+      "page": "liveConsole",
+      "loggedIn": true,
+      "cart": 20,
+      "missing": []
+     },
+     "crash": {
+      "detectMs": 5,
+      "snapshotAfterCrash": {
+       "error": "页面 3000 毫秒内没有回答（page:snapshot）"
+      },
+      "reloadToReadyMs": 60,
+      "reloadTotalMs": 60,
+      "afterReload": {
+       "page": "liveConsole",
+       "loggedIn": true,
+       "cart": 20,
+       "missing": []
+      }
+     },
+     "hang": {
+      "snapshotDuringHang": {
+       "error": "页面 3000 毫秒内没有回答（page:snapshot）"
+      },
+      "failedAfterMs": 3000,
+      "afterHang": {
+       "page": "liveConsole",
+       "loggedIn": true,
+       "cart": 20,
+       "missing": []
+      }
+     },
+     "loadFail": {
+      "ms": 85,
+      "url": "no-such-page.html",
+      "snapshot": {
+       "page": "other",
+       "loggedIn": true,
+       "cart": 0,
+       "missing": []
+      }
+     },
+     "redirect": {
+      "url": "probe.html?vl=none&n=3",
+      "snapshot": {
+       "page": "other",
+       "loggedIn": true,
+       "cart": 0,
+       "missing": []
+      }
+     },
+     "blank": {
+      "snapshot": {
+       "page": "other",
+       "loggedIn": true,
+       "cart": 0,
+       "missing": []
+      }
+     },
+     "login": {
+      "snapshot": {
+       "page": "login",
+       "loggedIn": false,
+       "cart": 0,
+       "missing": []
+      }
+     },
+     "overlay": {
+      "result": {
+       "ok": false,
+       "verified": false,
+       "detail": "3 号商品的“讲解”按钮被遮住了或不在屏幕内，没有点"
+      },
+      "pageClicks": 0
+     },
+     "events": [
+      {
+       "at": 55,
+       "what": "did-navigate:zhongkong/index.html?variant=real&live=1&count=20&static=1"
+      },
+      {
+       "at": 590,
+       "what": "render-process-gone:killed"
+      },
+      {
+       "at": 3644,
+       "what": "did-navigate:zhongkong/index.html?variant=real&live=1&count=20&static=1"
+      },
+      {
+       "at": 13367,
+       "what": "did-fail-load:-6:ERR_FILE_NOT_FOUND:pages/no-such-page.html"
+      },
+      {
+       "at": 13417,
+       "what": "did-navigate:pages/probe.html?vl=none&n=3"
+      },
+      {
+       "at": 14295,
+       "what": "did-navigate:body></html>"
+      },
+      {
+       "at": 15179,
+       "what": "did-navigate:zhongkong/index.html?variant=real&live=1&count=20&static=1&fault=login"
+      },
+      {
+       "at": 16000,
+       "what": "did-navigate:zhongkong/index.html?variant=real&live=1&count=20&static=1&fault=covered"
+      }
+     ]
+    },
+    {
+     "mode": "D-hiddenBaseWindow",
+     "normal": {
+      "page": "liveConsole",
+      "loggedIn": true,
+      "cart": 20,
+      "missing": []
+     },
+     "crash": {
+      "detectMs": 10,
+      "snapshotAfterCrash": {
+       "error": "页面 3000 毫秒内没有回答（page:snapshot）"
+      },
+      "reloadToReadyMs": 51,
+      "reloadTotalMs": 51,
+      "afterReload": {
+       "page": "liveConsole",
+       "loggedIn": true,
+       "cart": 20,
+       "missing": []
+      }
+     },
+     "hang": {
+      "snapshotDuringHang": {
+       "error": "页面 3000 毫秒内没有回答（page:snapshot）"
+      },
+      "failedAfterMs": 3001,
+      "afterHang": {
+       "page": "liveConsole",
+       "loggedIn": true,
+       "cart": 20,
+       "missing": []
+      }
+     },
+     "loadFail": {
+      "ms": 68,
+      "url": "no-such-page.html",
+      "snapshot": {
+       "page": "other",
+       "loggedIn": true,
+       "cart": 0,
+       "missing": []
+      }
+     },
+     "redirect": {
+      "url": "probe.html?vl=none&n=3",
+      "snapshot": {
+       "page": "other",
+       "loggedIn": true,
+       "cart": 0,
+       "missing": []
+      }
+     },
+     "blank": {
+      "snapshot": {
+       "page": "other",
+       "loggedIn": true,
+       "cart": 0,
+       "missing": []
+      }
+     },
+     "login": {
+      "snapshot": {
+       "page": "login",
+       "loggedIn": false,
+       "cart": 0,
+       "missing": []
+      }
+     },
+     "overlay": {
+      "result": {
+       "ok": false,
+       "verified": false,
+       "detail": "3 号商品的“讲解”按钮被遮住了或不在屏幕内，没有点"
+      },
+      "pageClicks": 0
+     },
+     "events": [
+      {
+       "at": 49,
+       "what": "did-navigate:zhongkong/index.html?variant=real&live=1&count=20&static=1"
+      },
+      {
+       "at": 597,
+       "what": "render-process-gone:killed"
+      },
+      {
+       "at": 3645,
+       "what": "did-navigate:zhongkong/index.html?variant=real&live=1&count=20&static=1"
+      },
+      {
+       "at": 13354,
+       "what": "did-fail-load:-6:ERR_FILE_NOT_FOUND:pages/no-such-page.html"
+      },
+      {
+       "at": 13402,
+       "what": "did-navigate:pages/probe.html?vl=none&n=3"
+      },
+      {
+       "at": 14291,
+       "what": "did-navigate:body></html>"
+      },
+      {
+       "at": 15173,
+       "what": "did-navigate:zhongkong/index.html?variant=real&live=1&count=20&static=1&fault=login"
+      },
+      {
+       "at": 16000,
+       "what": "did-navigate:zhongkong/index.html?variant=real&live=1&count=20&static=1&fault=covered"
+      }
+     ]
+    },
+    {
+     "mode": "C2-offscreen-5fps",
+     "normal": {
+      "page": "liveConsole",
+      "loggedIn": true,
+      "cart": 20,
+      "missing": []
+     },
+     "crash": {
+      "detectMs": 12,
+      "snapshotAfterCrash": {
+       "error": "页面 3000 毫秒内没有回答（page:snapshot）"
+      },
+      "reloadToReadyMs": 106,
+      "reloadTotalMs": 106,
+      "afterReload": {
+       "page": "liveConsole",
+       "loggedIn": true,
+       "cart": 20,
+       "missing": []
+      }
+     },
+     "hang": {
+      "snapshotDuringHang": {
+       "error": "页面 3000 毫秒内没有回答（page:snapshot）"
+      },
+      "failedAfterMs": 3001,
+      "afterHang": {
+       "page": "liveConsole",
+       "loggedIn": true,
+       "cart": 20,
+       "missing": []
+      }
+     },
+     "loadFail": {
+      "ms": 110,
+      "url": "no-such-page.html",
+      "snapshot": {
+       "page": "other",
+       "loggedIn": true,
+       "cart": 0,
+       "missing": []
+      }
+     },
+     "redirect": {
+      "url": "probe.html?vl=none&n=3",
+      "snapshot": {
+       "page": "other",
+       "loggedIn": true,
+       "cart": 0,
+       "missing": []
+      }
+     },
+     "blank": {
+      "snapshot": {
+       "page": "other",
+       "loggedIn": true,
+       "cart": 0,
+       "missing": []
+      }
+     },
+     "login": {
+      "snapshot": {
+       "page": "login",
+       "loggedIn": false,
+       "cart": 0,
+       "missing": []
+      }
+     },
+     "overlay": {
+      "result": {
+       "ok": false,
+       "verified": false,
+       "detail": "3 号商品的“讲解”按钮被遮住了或不在屏幕内，没有点"
+      },
+      "pageClicks": 0
+     },
+     "events": [
+      {
+       "at": 58,
+       "what": "did-navigate:zhongkong/index.html?variant=real&live=1&count=20&static=1"
+      },
+      {
+       "at": 606,
+       "what": "render-process-gone:killed"
+      },
+      {
+       "at": 3705,
+       "what": "did-navigate:zhongkong/index.html?variant=real&live=1&count=20&static=1"
+      },
+      {
+       "at": 13452,
+       "what": "did-fail-load:-6:ERR_FILE_NOT_FOUND:pages/no-such-page.html"
+      },
+      {
+       "at": 13508,
+       "what": "did-navigate:pages/probe.html?vl=none&n=3"
+      },
+      {
+       "at": 14395,
+       "what": "did-navigate:body></html>"
+      },
+      {
+       "at": 15273,
+       "what": "did-navigate:zhongkong/index.html?variant=real&live=1&count=20&static=1&fault=login"
+      },
+      {
+       "at": 16101,
+       "what": "did-navigate:zhongkong/index.html?variant=real&live=1&count=20&static=1&fault=covered"
+      }
+     ]
+    }
+   ]
+  },
+  "executor": {
+   "viewport": {
+    "width": 1400,
+    "height": 11200
+   },
+   "results": [
+    {
+     "state": "fg",
+     "mode": "A-offwin",
+     "window": {
+      "visible": true,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "tall": {
+      "ok": 0,
+      "of": 5,
+      "explains": [
+       {
+        "idx": 7,
+        "ok": false,
+        "ms": 1092,
+        "detail": "7 号商品的“讲解”按钮被遮住了或不在屏幕内，没有点"
+       },
+       {
+        "idx": 23,
+        "ok": false,
+        "ms": 1071,
+        "detail": "23 号商品的“讲解”按钮被遮住了或不在屏幕内，没有点"
+       },
+       {
+        "idx": 41,
+        "ok": false,
+        "ms": 1074,
+        "detail": "41 号商品的“讲解”按钮被遮住了或不在屏幕内，没有点"
+       },
+       {
+        "idx": 50,
+        "ok": false,
+        "ms": 1052,
+        "detail": "50 号商品的“讲解”按钮被遮住了或不在屏幕内，没有点"
+       },
+       {
+        "idx": 2,
+        "ok": false,
+        "ms": 1192,
+        "detail": "2 号商品的“讲解”按钮被遮住了或不在屏幕内，没有点"
+       }
+      ]
+     },
+     "fixed": {
+      "ok": 0,
+      "of": 2,
+      "seeks": [
+       {
+        "idx": 19,
+        "ok": false,
+        "ms": 17,
+        "scrollSteps": 0,
+        "detail": "没找到 19 号商品：商品列表被遮住了或不在屏幕内，没法滚动（已滚 0 步；画出 6 行（1～6 号）；整行露出 0、露出一部分 0、看不到 6；滚轮落点试了 0 个：在屏幕外 0、被挡住 0，没有能用的；列表整个不在屏幕里；视口 0×0；到顶 否、到底 否），没有点"
+       },
+       {
+        "idx": 45,
+        "ok": false,
+        "ms": 9,
+        "scrollSteps": 0,
+        "detail": "没找到 45 号商品：商品列表被遮住了或不在屏幕内，没法滚动（已滚 0 步；画出 6 行（1～6 号）；整行露出 0、露出一部分 0、看不到 6；滚轮落点试了 0 个：在屏幕外 0、被挡住 0，没有能用的；列表整个不在屏幕里；视口 0×0；到顶 否、到底 否），没有点"
+       }
+      ]
+     },
+     "reply": {
+      "ok": false,
+      "ms": 7,
+      "detail": "评论回复框被遮住了或不在屏幕内，没有发"
+     }
+    },
+    {
+     "state": "fg",
+     "mode": "A-under",
+     "window": {
+      "visible": true,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "tall": {
+      "ok": 5,
+      "of": 5,
+      "explains": [
+       {
+        "idx": 7,
+        "ok": true,
+        "ms": 315,
+        "detail": "已点击 7 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 23,
+        "ok": true,
+        "ms": 998,
+        "detail": "已点击 23 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 41,
+        "ok": true,
+        "ms": 1018,
+        "detail": "已点击 41 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 50,
+        "ok": true,
+        "ms": 1002,
+        "detail": "已点击 50 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 2,
+        "ok": true,
+        "ms": 996,
+        "detail": "已点击 2 号“讲解”，页面显示讲解中"
+       }
+      ]
+     },
+     "fixed": {
+      "ok": 2,
+      "of": 2,
+      "seeks": [
+       {
+        "idx": 19,
+        "ok": true,
+        "ms": 704,
+        "scrollSteps": 3,
+        "detail": "已点击 19 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 45,
+        "ok": true,
+        "ms": 1003,
+        "scrollSteps": 3,
+        "detail": "已点击 45 号“讲解”，页面显示讲解中"
+       }
+      ]
+     },
+     "reply": {
+      "ok": true,
+      "ms": 1750,
+      "detail": "已发送评论“亲，有货的75”，评论列表里已出现"
+     }
+    },
+    {
+     "state": "fg",
+     "mode": "B-hiddenWindow",
+     "window": {
+      "visible": true,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "tall": {
+      "ok": 5,
+      "of": 5,
+      "explains": [
+       {
+        "idx": 7,
+        "ok": true,
+        "ms": 305,
+        "detail": "已点击 7 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 23,
+        "ok": true,
+        "ms": 1019,
+        "detail": "已点击 23 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 41,
+        "ok": true,
+        "ms": 1003,
+        "detail": "已点击 41 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 50,
+        "ok": true,
+        "ms": 996,
+        "detail": "已点击 50 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 2,
+        "ok": true,
+        "ms": 1005,
+        "detail": "已点击 2 号“讲解”，页面显示讲解中"
+       }
+      ]
+     },
+     "fixed": {
+      "ok": 2,
+      "of": 2,
+      "seeks": [
+       {
+        "idx": 19,
+        "ok": true,
+        "ms": 702,
+        "scrollSteps": 3,
+        "detail": "已点击 19 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 45,
+        "ok": true,
+        "ms": 1000,
+        "scrollSteps": 3,
+        "detail": "已点击 45 号“讲解”，页面显示讲解中"
+       }
+      ]
+     },
+     "reply": {
+      "ok": true,
+      "ms": 1755,
+      "detail": "已发送评论“亲，有货的95”，评论列表里已出现"
+     }
+    },
+    {
+     "state": "fg",
+     "mode": "C2-offscreen-5fps",
+     "window": {
+      "visible": true,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "tall": {
+      "ok": 5,
+      "of": 5,
+      "explains": [
+       {
+        "idx": 7,
+        "ok": true,
+        "ms": 319,
+        "detail": "已点击 7 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 23,
+        "ok": true,
+        "ms": 1005,
+        "detail": "已点击 23 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 41,
+        "ok": true,
+        "ms": 1004,
+        "detail": "已点击 41 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 50,
+        "ok": true,
+        "ms": 1007,
+        "detail": "已点击 50 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 2,
+        "ok": true,
+        "ms": 984,
+        "detail": "已点击 2 号“讲解”，页面显示讲解中"
+       }
+      ]
+     },
+     "fixed": {
+      "ok": 2,
+      "of": 2,
+      "seeks": [
+       {
+        "idx": 19,
+        "ok": true,
+        "ms": 688,
+        "scrollSteps": 3,
+        "detail": "已点击 19 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 45,
+        "ok": true,
+        "ms": 998,
+        "scrollSteps": 3,
+        "detail": "已点击 45 号“讲解”，页面显示讲解中"
+       }
+      ]
+     },
+     "reply": {
+      "ok": true,
+      "ms": 1754,
+      "detail": "已发送评论“亲，有货的26”，评论列表里已出现"
+     }
+    },
+    {
+     "state": "fg",
+     "mode": "D-hiddenBaseWindow",
+     "window": {
+      "visible": true,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "tall": {
+      "ok": 5,
+      "of": 5,
+      "explains": [
+       {
+        "idx": 7,
+        "ok": true,
+        "ms": 342,
+        "detail": "已点击 7 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 23,
+        "ok": true,
+        "ms": 997,
+        "detail": "已点击 23 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 41,
+        "ok": true,
+        "ms": 1002,
+        "detail": "已点击 41 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 50,
+        "ok": true,
+        "ms": 993,
+        "detail": "已点击 50 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 2,
+        "ok": true,
+        "ms": 1013,
+        "detail": "已点击 2 号“讲解”，页面显示讲解中"
+       }
+      ]
+     },
+     "fixed": {
+      "ok": 0,
+      "of": 2,
+      "seeks": [
+       {
+        "idx": 19,
+        "ok": false,
+        "ms": 2093,
+        "scrollSteps": 2,
+        "detail": "没找到 19 号商品：滚轮没有反应，商品列表没有动（软件窗口最小化或被挡住的时候滚不了，把窗口露出来再试）（已滚 1 步；画出 6 行（1～6 号）；整行露出 4、露出一部分 0、看不到 2；滚轮落点试了 1 个：在屏幕外 0、被挡住 0，选中的落点上是商品行；挡在上面的是 a 48×17，4 个字，不是商品列表里的东西；列表露在屏幕里的范围：从 400 起高 856；视口 1400×11200；到顶 是、到底 否），没有点"
+       },
+       {
+        "idx": 45,
+        "ok": false,
+        "ms": 2083,
+        "scrollSteps": 2,
+        "detail": "没找到 45 号商品：滚轮没有反应，商品列表没有动（软件窗口最小化或被挡住的时候滚不了，把窗口露出来再试）（已滚 1 步；画出 6 行（1～6 号）；整行露出 4、露出一部分 0、看不到 2；滚轮落点试了 1 个：在屏幕外 0、被挡住 0，选中的落点上是商品行；挡在上面的是 a 48×17，4 个字，不是商品列表里的东西；列表露在屏幕里的范围：从 400 起高 856；视口 1400×11200；到顶 是、到底 否），没有点"
+       }
+      ]
+     },
+     "reply": {
+      "ok": false,
+      "ms": 12,
+      "detail": "运营正在操作页面，没有输入，也没有发送"
+     }
+    },
+    {
+     "state": "fg",
+     "mode": "D2-hiddenBaseWindow-kick",
+     "window": {
+      "visible": true,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "tall": {
+      "ok": 5,
+      "of": 5,
+      "explains": [
+       {
+        "idx": 7,
+        "ok": true,
+        "ms": 327,
+        "detail": "已点击 7 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 23,
+        "ok": true,
+        "ms": 980,
+        "detail": "已点击 23 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 41,
+        "ok": true,
+        "ms": 1006,
+        "detail": "已点击 41 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 50,
+        "ok": true,
+        "ms": 1023,
+        "detail": "已点击 50 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 2,
+        "ok": true,
+        "ms": 995,
+        "detail": "已点击 2 号“讲解”，页面显示讲解中"
+       }
+      ]
+     },
+     "fixed": {
+      "ok": 0,
+      "of": 2,
+      "seeks": [
+       {
+        "idx": 19,
+        "ok": false,
+        "ms": 2132,
+        "scrollSteps": 2,
+        "detail": "没找到 19 号商品：滚轮没有反应，商品列表没有动（软件窗口最小化或被挡住的时候滚不了，把窗口露出来再试）（已滚 1 步；画出 6 行（1～6 号）；整行露出 4、露出一部分 0、看不到 2；滚轮落点试了 1 个：在屏幕外 0、被挡住 0，选中的落点上是商品行；挡在上面的是 a 48×17，4 个字，不是商品列表里的东西；列表露在屏幕里的范围：从 400 起高 856；视口 1400×11200；到顶 是、到底 否），没有点"
+       },
+       {
+        "idx": 45,
+        "ok": false,
+        "ms": 2134,
+        "scrollSteps": 2,
+        "detail": "没找到 45 号商品：滚轮没有反应，商品列表没有动（软件窗口最小化或被挡住的时候滚不了，把窗口露出来再试）（已滚 1 步；画出 6 行（1～6 号）；整行露出 4、露出一部分 0、看不到 2；滚轮落点试了 1 个：在屏幕外 0、被挡住 0，选中的落点上是商品行；挡在上面的是 a 48×17，4 个字，不是商品列表里的东西；列表露在屏幕里的范围：从 400 起高 856；视口 1400×11200；到顶 是、到底 否），没有点"
+       }
+      ]
+     },
+     "reply": {
+      "ok": false,
+      "ms": 11,
+      "detail": "运营正在操作页面，没有输入，也没有发送"
+     }
+    },
+    {
+     "state": "fg",
+     "mode": "E-transparentWindow",
+     "window": {
+      "visible": true,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "tall": {
+      "ok": 5,
+      "of": 5,
+      "explains": [
+       {
+        "idx": 7,
+        "ok": true,
+        "ms": 313,
+        "detail": "已点击 7 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 23,
+        "ok": true,
+        "ms": 1010,
+        "detail": "已点击 23 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 41,
+        "ok": true,
+        "ms": 1003,
+        "detail": "已点击 41 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 50,
+        "ok": true,
+        "ms": 1009,
+        "detail": "已点击 50 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 2,
+        "ok": true,
+        "ms": 1002,
+        "detail": "已点击 2 号“讲解”，页面显示讲解中"
+       }
+      ]
+     },
+     "fixed": {
+      "ok": 2,
+      "of": 2,
+      "seeks": [
+       {
+        "idx": 19,
+        "ok": true,
+        "ms": 707,
+        "scrollSteps": 3,
+        "detail": "已点击 19 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 45,
+        "ok": true,
+        "ms": 1001,
+        "scrollSteps": 3,
+        "detail": "已点击 45 号“讲解”，页面显示讲解中"
+       }
+      ]
+     },
+     "reply": {
+      "ok": true,
+      "ms": 1752,
+      "detail": "已发送评论“亲，有货的89”，评论列表里已出现"
+     }
+    },
+    {
+     "state": "minimized",
+     "mode": "A-offwin",
+     "window": {
+      "visible": false,
+      "minimized": true,
+      "coverVisible": false
+     },
+     "tall": {
+      "ok": 0,
+      "of": 5,
+      "explains": [
+       {
+        "idx": 7,
+        "ok": false,
+        "ms": 1077,
+        "detail": "7 号商品的“讲解”按钮被遮住了或不在屏幕内，没有点"
+       },
+       {
+        "idx": 23,
+        "ok": false,
+        "ms": 1065,
+        "detail": "23 号商品的“讲解”按钮被遮住了或不在屏幕内，没有点"
+       },
+       {
+        "idx": 41,
+        "ok": false,
+        "ms": 1092,
+        "detail": "41 号商品的“讲解”按钮被遮住了或不在屏幕内，没有点"
+       },
+       {
+        "idx": 50,
+        "ok": false,
+        "ms": 1045,
+        "detail": "50 号商品的“讲解”按钮被遮住了或不在屏幕内，没有点"
+       },
+       {
+        "idx": 2,
+        "ok": false,
+        "ms": 1067,
+        "detail": "2 号商品的“讲解”按钮被遮住了或不在屏幕内，没有点"
+       }
+      ]
+     },
+     "fixed": {
+      "ok": 0,
+      "of": 2,
+      "seeks": [
+       {
+        "idx": 19,
+        "ok": false,
+        "ms": 11,
+        "scrollSteps": 0,
+        "detail": "没找到 19 号商品：商品列表被遮住了或不在屏幕内，没法滚动（已滚 0 步；画出 6 行（1～6 号）；整行露出 0、露出一部分 0、看不到 6；滚轮落点试了 0 个：在屏幕外 0、被挡住 0，没有能用的；列表整个不在屏幕里；视口 0×0；到顶 否、到底 否），没有点"
+       },
+       {
+        "idx": 45,
+        "ok": false,
+        "ms": 7,
+        "scrollSteps": 0,
+        "detail": "没找到 45 号商品：商品列表被遮住了或不在屏幕内，没法滚动（已滚 0 步；画出 6 行（1～6 号）；整行露出 0、露出一部分 0、看不到 6；滚轮落点试了 0 个：在屏幕外 0、被挡住 0，没有能用的；列表整个不在屏幕里；视口 0×0；到顶 否、到底 否），没有点"
+       }
+      ]
+     },
+     "reply": {
+      "ok": false,
+      "ms": 4,
+      "detail": "评论回复框被遮住了或不在屏幕内，没有发"
+     }
+    },
+    {
+     "state": "minimized",
+     "mode": "A-under",
+     "window": {
+      "visible": false,
+      "minimized": true,
+      "coverVisible": false
+     },
+     "tall": {
+      "ok": 5,
+      "of": 5,
+      "explains": [
+       {
+        "idx": 7,
+        "ok": true,
+        "ms": 339,
+        "detail": "已点击 7 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 23,
+        "ok": true,
+        "ms": 1007,
+        "detail": "已点击 23 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 41,
+        "ok": true,
+        "ms": 989,
+        "detail": "已点击 41 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 50,
+        "ok": true,
+        "ms": 1009,
+        "detail": "已点击 50 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 2,
+        "ok": true,
+        "ms": 1001,
+        "detail": "已点击 2 号“讲解”，页面显示讲解中"
+       }
+      ]
+     },
+     "fixed": {
+      "ok": 0,
+      "of": 2,
+      "seeks": [
+       {
+        "idx": 19,
+        "ok": false,
+        "ms": 2125,
+        "scrollSteps": 2,
+        "detail": "没找到 19 号商品：滚轮没有反应，商品列表没有动（软件窗口最小化或被挡住的时候滚不了，把窗口露出来再试）（已滚 1 步；画出 6 行（1～6 号）；整行露出 4、露出一部分 0、看不到 2；滚轮落点试了 1 个：在屏幕外 0、被挡住 0，选中的落点上是商品行；挡在上面的是 a 48×17，4 个字，不是商品列表里的东西；列表露在屏幕里的范围：从 400 起高 856；视口 1400×11200；到顶 是、到底 否），没有点"
+       },
+       {
+        "idx": 45,
+        "ok": false,
+        "ms": 2138,
+        "scrollSteps": 2,
+        "detail": "没找到 45 号商品：滚轮没有反应，商品列表没有动（软件窗口最小化或被挡住的时候滚不了，把窗口露出来再试）（已滚 1 步；画出 6 行（1～6 号）；整行露出 4、露出一部分 0、看不到 2；滚轮落点试了 1 个：在屏幕外 0、被挡住 0，选中的落点上是商品行；挡在上面的是 a 48×17，4 个字，不是商品列表里的东西；列表露在屏幕里的范围：从 400 起高 856；视口 1400×11200；到顶 是、到底 否），没有点"
+       }
+      ]
+     },
+     "reply": {
+      "ok": false,
+      "ms": 11,
+      "detail": "运营正在操作页面，没有输入，也没有发送"
+     }
+    },
+    {
+     "state": "minimized",
+     "mode": "B-hiddenWindow",
+     "window": {
+      "visible": false,
+      "minimized": true,
+      "coverVisible": false
+     },
+     "tall": {
+      "ok": 5,
+      "of": 5,
+      "explains": [
+       {
+        "idx": 7,
+        "ok": true,
+        "ms": 315,
+        "detail": "已点击 7 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 23,
+        "ok": true,
+        "ms": 1016,
+        "detail": "已点击 23 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 41,
+        "ok": true,
+        "ms": 994,
+        "detail": "已点击 41 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 50,
+        "ok": true,
+        "ms": 1007,
+        "detail": "已点击 50 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 2,
+        "ok": true,
+        "ms": 992,
+        "detail": "已点击 2 号“讲解”，页面显示讲解中"
+       }
+      ]
+     },
+     "fixed": {
+      "ok": 2,
+      "of": 2,
+      "seeks": [
+       {
+        "idx": 19,
+        "ok": true,
+        "ms": 708,
+        "scrollSteps": 3,
+        "detail": "已点击 19 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 45,
+        "ok": true,
+        "ms": 1003,
+        "scrollSteps": 3,
+        "detail": "已点击 45 号“讲解”，页面显示讲解中"
+       }
+      ]
+     },
+     "reply": {
+      "ok": true,
+      "ms": 1753,
+      "detail": "已发送评论“亲，有货的74”，评论列表里已出现"
+     }
+    },
+    {
+     "state": "minimized",
+     "mode": "C2-offscreen-5fps",
+     "window": {
+      "visible": false,
+      "minimized": true,
+      "coverVisible": false
+     },
+     "tall": {
+      "ok": 5,
+      "of": 5,
+      "explains": [
+       {
+        "idx": 7,
+        "ok": true,
+        "ms": 314,
+        "detail": "已点击 7 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 23,
+        "ok": true,
+        "ms": 1010,
+        "detail": "已点击 23 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 41,
+        "ok": true,
+        "ms": 1006,
+        "detail": "已点击 41 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 50,
+        "ok": true,
+        "ms": 995,
+        "detail": "已点击 50 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 2,
+        "ok": true,
+        "ms": 991,
+        "detail": "已点击 2 号“讲解”，页面显示讲解中"
+       }
+      ]
+     },
+     "fixed": {
+      "ok": 2,
+      "of": 2,
+      "seeks": [
+       {
+        "idx": 19,
+        "ok": true,
+        "ms": 697,
+        "scrollSteps": 3,
+        "detail": "已点击 19 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 45,
+        "ok": true,
+        "ms": 999,
+        "scrollSteps": 3,
+        "detail": "已点击 45 号“讲解”，页面显示讲解中"
+       }
+      ]
+     },
+     "reply": {
+      "ok": true,
+      "ms": 2002,
+      "detail": "已发送评论“亲，有货的49”，评论列表里已出现"
+     }
+    },
+    {
+     "state": "minimized",
+     "mode": "D-hiddenBaseWindow",
+     "window": {
+      "visible": false,
+      "minimized": true,
+      "coverVisible": false
+     },
+     "tall": {
+      "ok": 5,
+      "of": 5,
+      "explains": [
+       {
+        "idx": 7,
+        "ok": true,
+        "ms": 330,
+        "detail": "已点击 7 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 23,
+        "ok": true,
+        "ms": 1005,
+        "detail": "已点击 23 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 41,
+        "ok": true,
+        "ms": 1004,
+        "detail": "已点击 41 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 50,
+        "ok": true,
+        "ms": 1008,
+        "detail": "已点击 50 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 2,
+        "ok": true,
+        "ms": 995,
+        "detail": "已点击 2 号“讲解”，页面显示讲解中"
+       }
+      ]
+     },
+     "fixed": {
+      "ok": 0,
+      "of": 2,
+      "seeks": [
+       {
+        "idx": 19,
+        "ok": false,
+        "ms": 2104,
+        "scrollSteps": 2,
+        "detail": "没找到 19 号商品：滚轮没有反应，商品列表没有动（软件窗口最小化或被挡住的时候滚不了，把窗口露出来再试）（已滚 1 步；画出 6 行（1～6 号）；整行露出 4、露出一部分 0、看不到 2；滚轮落点试了 1 个：在屏幕外 0、被挡住 0，选中的落点上是商品行；挡在上面的是 a 48×17，4 个字，不是商品列表里的东西；列表露在屏幕里的范围：从 400 起高 856；视口 1400×11200；到顶 是、到底 否），没有点"
+       },
+       {
+        "idx": 45,
+        "ok": false,
+        "ms": 2114,
+        "scrollSteps": 2,
+        "detail": "没找到 45 号商品：滚轮没有反应，商品列表没有动（软件窗口最小化或被挡住的时候滚不了，把窗口露出来再试）（已滚 1 步；画出 6 行（1～6 号）；整行露出 4、露出一部分 0、看不到 2；滚轮落点试了 1 个：在屏幕外 0、被挡住 0，选中的落点上是商品行；挡在上面的是 a 48×17，4 个字，不是商品列表里的东西；列表露在屏幕里的范围：从 400 起高 856；视口 1400×11200；到顶 是、到底 否），没有点"
+       }
+      ]
+     },
+     "reply": {
+      "ok": false,
+      "ms": 4,
+      "detail": "运营正在操作页面，没有输入，也没有发送"
+     }
+    },
+    {
+     "state": "minimized",
+     "mode": "D2-hiddenBaseWindow-kick",
+     "window": {
+      "visible": false,
+      "minimized": true,
+      "coverVisible": false
+     },
+     "tall": {
+      "ok": 5,
+      "of": 5,
+      "explains": [
+       {
+        "idx": 7,
+        "ok": true,
+        "ms": 348,
+        "detail": "已点击 7 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 23,
+        "ok": true,
+        "ms": 986,
+        "detail": "已点击 23 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 41,
+        "ok": true,
+        "ms": 1007,
+        "detail": "已点击 41 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 50,
+        "ok": true,
+        "ms": 1001,
+        "detail": "已点击 50 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 2,
+        "ok": true,
+        "ms": 990,
+        "detail": "已点击 2 号“讲解”，页面显示讲解中"
+       }
+      ]
+     },
+     "fixed": {
+      "ok": 0,
+      "of": 2,
+      "seeks": [
+       {
+        "idx": 19,
+        "ok": false,
+        "ms": 2128,
+        "scrollSteps": 2,
+        "detail": "没找到 19 号商品：滚轮没有反应，商品列表没有动（软件窗口最小化或被挡住的时候滚不了，把窗口露出来再试）（已滚 1 步；画出 6 行（1～6 号）；整行露出 4、露出一部分 0、看不到 2；滚轮落点试了 1 个：在屏幕外 0、被挡住 0，选中的落点上是商品行；挡在上面的是 a 48×17，4 个字，不是商品列表里的东西；列表露在屏幕里的范围：从 400 起高 856；视口 1400×11200；到顶 是、到底 否），没有点"
+       },
+       {
+        "idx": 45,
+        "ok": false,
+        "ms": 2103,
+        "scrollSteps": 2,
+        "detail": "没找到 45 号商品：滚轮没有反应，商品列表没有动（软件窗口最小化或被挡住的时候滚不了，把窗口露出来再试）（已滚 1 步；画出 6 行（1～6 号）；整行露出 4、露出一部分 0、看不到 2；滚轮落点试了 1 个：在屏幕外 0、被挡住 0，选中的落点上是商品行；挡在上面的是 a 48×17，4 个字，不是商品列表里的东西；列表露在屏幕里的范围：从 400 起高 856；视口 1400×11200；到顶 是、到底 否），没有点"
+       }
+      ]
+     },
+     "reply": {
+      "ok": false,
+      "ms": 8,
+      "detail": "运营正在操作页面，没有输入，也没有发送"
+     }
+    },
+    {
+     "state": "minimized",
+     "mode": "E-transparentWindow",
+     "window": {
+      "visible": false,
+      "minimized": true,
+      "coverVisible": false
+     },
+     "tall": {
+      "ok": 5,
+      "of": 5,
+      "explains": [
+       {
+        "idx": 7,
+        "ok": true,
+        "ms": 285,
+        "detail": "已点击 7 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 23,
+        "ok": true,
+        "ms": 998,
+        "detail": "已点击 23 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 41,
+        "ok": true,
+        "ms": 1002,
+        "detail": "已点击 41 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 50,
+        "ok": true,
+        "ms": 1010,
+        "detail": "已点击 50 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 2,
+        "ok": true,
+        "ms": 994,
+        "detail": "已点击 2 号“讲解”，页面显示讲解中"
+       }
+      ]
+     },
+     "fixed": {
+      "ok": 2,
+      "of": 2,
+      "seeks": [
+       {
+        "idx": 19,
+        "ok": true,
+        "ms": 689,
+        "scrollSteps": 3,
+        "detail": "已点击 19 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 45,
+        "ok": true,
+        "ms": 995,
+        "scrollSteps": 3,
+        "detail": "已点击 45 号“讲解”，页面显示讲解中"
+       }
+      ]
+     },
+     "reply": {
+      "ok": true,
+      "ms": 1752,
+      "detail": "已发送评论“亲，有货的9”，评论列表里已出现"
+     }
+    },
+    {
+     "state": "hidden",
+     "mode": "A-offwin",
+     "window": {
+      "visible": false,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "tall": {
+      "ok": 0,
+      "of": 5,
+      "explains": [
+       {
+        "idx": 7,
+        "ok": false,
+        "ms": 1034,
+        "detail": "7 号商品的“讲解”按钮被遮住了或不在屏幕内，没有点"
+       },
+       {
+        "idx": 23,
+        "ok": false,
+        "ms": 1139,
+        "detail": "23 号商品的“讲解”按钮被遮住了或不在屏幕内，没有点"
+       },
+       {
+        "idx": 41,
+        "ok": false,
+        "ms": 1044,
+        "detail": "41 号商品的“讲解”按钮被遮住了或不在屏幕内，没有点"
+       },
+       {
+        "idx": 50,
+        "ok": false,
+        "ms": 1172,
+        "detail": "50 号商品的“讲解”按钮被遮住了或不在屏幕内，没有点"
+       },
+       {
+        "idx": 2,
+        "ok": false,
+        "ms": 1120,
+        "detail": "2 号商品的“讲解”按钮被遮住了或不在屏幕内，没有点"
+       }
+      ]
+     },
+     "fixed": {
+      "ok": 0,
+      "of": 2,
+      "seeks": [
+       {
+        "idx": 19,
+        "ok": false,
+        "ms": 5,
+        "scrollSteps": 0,
+        "detail": "没找到 19 号商品：商品列表被遮住了或不在屏幕内，没法滚动（已滚 0 步；画出 6 行（1～6 号）；整行露出 0、露出一部分 0、看不到 6；滚轮落点试了 0 个：在屏幕外 0、被挡住 0，没有能用的；列表整个不在屏幕里；视口 0×0；到顶 否、到底 否），没有点"
+       },
+       {
+        "idx": 45,
+        "ok": false,
+        "ms": 4,
+        "scrollSteps": 0,
+        "detail": "没找到 45 号商品：商品列表被遮住了或不在屏幕内，没法滚动（已滚 0 步；画出 6 行（1～6 号）；整行露出 0、露出一部分 0、看不到 6；滚轮落点试了 0 个：在屏幕外 0、被挡住 0，没有能用的；列表整个不在屏幕里；视口 0×0；到顶 否、到底 否），没有点"
+       }
+      ]
+     },
+     "reply": {
+      "ok": false,
+      "ms": 2,
+      "detail": "评论回复框被遮住了或不在屏幕内，没有发"
+     }
+    },
+    {
+     "state": "hidden",
+     "mode": "A-under",
+     "window": {
+      "visible": false,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "tall": {
+      "ok": 5,
+      "of": 5,
+      "explains": [
+       {
+        "idx": 7,
+        "ok": true,
+        "ms": 294,
+        "detail": "已点击 7 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 23,
+        "ok": true,
+        "ms": 1006,
+        "detail": "已点击 23 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 41,
+        "ok": true,
+        "ms": 1012,
+        "detail": "已点击 41 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 50,
+        "ok": true,
+        "ms": 1012,
+        "detail": "已点击 50 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 2,
+        "ok": true,
+        "ms": 992,
+        "detail": "已点击 2 号“讲解”，页面显示讲解中"
+       }
+      ]
+     },
+     "fixed": {
+      "ok": 0,
+      "of": 2,
+      "seeks": [
+       {
+        "idx": 19,
+        "ok": false,
+        "ms": 2109,
+        "scrollSteps": 2,
+        "detail": "没找到 19 号商品：滚轮没有反应，商品列表没有动（软件窗口最小化或被挡住的时候滚不了，把窗口露出来再试）（已滚 1 步；画出 6 行（1～6 号）；整行露出 4、露出一部分 0、看不到 2；滚轮落点试了 1 个：在屏幕外 0、被挡住 0，选中的落点上是商品行；挡在上面的是 a 48×17，4 个字，不是商品列表里的东西；列表露在屏幕里的范围：从 400 起高 856；视口 1400×11200；到顶 是、到底 否），没有点"
+       },
+       {
+        "idx": 45,
+        "ok": false,
+        "ms": 2109,
+        "scrollSteps": 2,
+        "detail": "没找到 45 号商品：滚轮没有反应，商品列表没有动（软件窗口最小化或被挡住的时候滚不了，把窗口露出来再试）（已滚 1 步；画出 6 行（1～6 号）；整行露出 4、露出一部分 0、看不到 2；滚轮落点试了 1 个：在屏幕外 0、被挡住 0，选中的落点上是商品行；挡在上面的是 a 48×17，4 个字，不是商品列表里的东西；列表露在屏幕里的范围：从 400 起高 856；视口 1400×11200；到顶 是、到底 否），没有点"
+       }
+      ]
+     },
+     "reply": {
+      "ok": false,
+      "ms": 4,
+      "detail": "运营正在操作页面，没有输入，也没有发送"
+     }
+    },
+    {
+     "state": "hidden",
+     "mode": "B-hiddenWindow",
+     "window": {
+      "visible": false,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "tall": {
+      "ok": 5,
+      "of": 5,
+      "explains": [
+       {
+        "idx": 7,
+        "ok": true,
+        "ms": 315,
+        "detail": "已点击 7 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 23,
+        "ok": true,
+        "ms": 1000,
+        "detail": "已点击 23 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 41,
+        "ok": true,
+        "ms": 1005,
+        "detail": "已点击 41 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 50,
+        "ok": true,
+        "ms": 994,
+        "detail": "已点击 50 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 2,
+        "ok": true,
+        "ms": 1020,
+        "detail": "已点击 2 号“讲解”，页面显示讲解中"
+       }
+      ]
+     },
+     "fixed": {
+      "ok": 2,
+      "of": 2,
+      "seeks": [
+       {
+        "idx": 19,
+        "ok": true,
+        "ms": 699,
+        "scrollSteps": 3,
+        "detail": "已点击 19 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 45,
+        "ok": true,
+        "ms": 1002,
+        "scrollSteps": 3,
+        "detail": "已点击 45 号“讲解”，页面显示讲解中"
+       }
+      ]
+     },
+     "reply": {
+      "ok": true,
+      "ms": 1752,
+      "detail": "已发送评论“亲，有货的11”，评论列表里已出现"
+     }
+    },
+    {
+     "state": "hidden",
+     "mode": "C2-offscreen-5fps",
+     "window": {
+      "visible": false,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "tall": {
+      "ok": 5,
+      "of": 5,
+      "explains": [
+       {
+        "idx": 7,
+        "ok": true,
+        "ms": 281,
+        "detail": "已点击 7 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 23,
+        "ok": true,
+        "ms": 1002,
+        "detail": "已点击 23 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 41,
+        "ok": true,
+        "ms": 1021,
+        "detail": "已点击 41 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 50,
+        "ok": true,
+        "ms": 996,
+        "detail": "已点击 50 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 2,
+        "ok": true,
+        "ms": 994,
+        "detail": "已点击 2 号“讲解”，页面显示讲解中"
+       }
+      ]
+     },
+     "fixed": {
+      "ok": 2,
+      "of": 2,
+      "seeks": [
+       {
+        "idx": 19,
+        "ok": true,
+        "ms": 698,
+        "scrollSteps": 3,
+        "detail": "已点击 19 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 45,
+        "ok": true,
+        "ms": 995,
+        "scrollSteps": 3,
+        "detail": "已点击 45 号“讲解”，页面显示讲解中"
+       }
+      ]
+     },
+     "reply": {
+      "ok": true,
+      "ms": 1753,
+      "detail": "已发送评论“亲，有货的11”，评论列表里已出现"
+     }
+    },
+    {
+     "state": "hidden",
+     "mode": "D-hiddenBaseWindow",
+     "window": {
+      "visible": false,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "tall": {
+      "ok": 5,
+      "of": 5,
+      "explains": [
+       {
+        "idx": 7,
+        "ok": true,
+        "ms": 313,
+        "detail": "已点击 7 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 23,
+        "ok": true,
+        "ms": 999,
+        "detail": "已点击 23 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 41,
+        "ok": true,
+        "ms": 1003,
+        "detail": "已点击 41 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 50,
+        "ok": true,
+        "ms": 1003,
+        "detail": "已点击 50 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 2,
+        "ok": true,
+        "ms": 994,
+        "detail": "已点击 2 号“讲解”，页面显示讲解中"
+       }
+      ]
+     },
+     "fixed": {
+      "ok": 0,
+      "of": 2,
+      "seeks": [
+       {
+        "idx": 19,
+        "ok": false,
+        "ms": 2089,
+        "scrollSteps": 2,
+        "detail": "没找到 19 号商品：滚轮没有反应，商品列表没有动（软件窗口最小化或被挡住的时候滚不了，把窗口露出来再试）（已滚 1 步；画出 6 行（1～6 号）；整行露出 4、露出一部分 0、看不到 2；滚轮落点试了 1 个：在屏幕外 0、被挡住 0，选中的落点上是商品行；挡在上面的是 a 48×17，4 个字，不是商品列表里的东西；列表露在屏幕里的范围：从 400 起高 856；视口 1400×11200；到顶 是、到底 否），没有点"
+       },
+       {
+        "idx": 45,
+        "ok": false,
+        "ms": 2118,
+        "scrollSteps": 2,
+        "detail": "没找到 45 号商品：滚轮没有反应，商品列表没有动（软件窗口最小化或被挡住的时候滚不了，把窗口露出来再试）（已滚 1 步；画出 6 行（1～6 号）；整行露出 4、露出一部分 0、看不到 2；滚轮落点试了 1 个：在屏幕外 0、被挡住 0，选中的落点上是商品行；挡在上面的是 a 48×17，4 个字，不是商品列表里的东西；列表露在屏幕里的范围：从 400 起高 856；视口 1400×11200；到顶 是、到底 否），没有点"
+       }
+      ]
+     },
+     "reply": {
+      "ok": false,
+      "ms": 11,
+      "detail": "运营正在操作页面，没有输入，也没有发送"
+     }
+    },
+    {
+     "state": "hidden",
+     "mode": "D2-hiddenBaseWindow-kick",
+     "window": {
+      "visible": false,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "tall": {
+      "ok": 5,
+      "of": 5,
+      "explains": [
+       {
+        "idx": 7,
+        "ok": true,
+        "ms": 342,
+        "detail": "已点击 7 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 23,
+        "ok": true,
+        "ms": 1024,
+        "detail": "已点击 23 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 41,
+        "ok": true,
+        "ms": 985,
+        "detail": "已点击 41 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 50,
+        "ok": true,
+        "ms": 1010,
+        "detail": "已点击 50 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 2,
+        "ok": true,
+        "ms": 1004,
+        "detail": "已点击 2 号“讲解”，页面显示讲解中"
+       }
+      ]
+     },
+     "fixed": {
+      "ok": 0,
+      "of": 2,
+      "seeks": [
+       {
+        "idx": 19,
+        "ok": false,
+        "ms": 2125,
+        "scrollSteps": 2,
+        "detail": "没找到 19 号商品：滚轮没有反应，商品列表没有动（软件窗口最小化或被挡住的时候滚不了，把窗口露出来再试）（已滚 1 步；画出 6 行（1～6 号）；整行露出 4、露出一部分 0、看不到 2；滚轮落点试了 1 个：在屏幕外 0、被挡住 0，选中的落点上是商品行；挡在上面的是 a 48×17，4 个字，不是商品列表里的东西；列表露在屏幕里的范围：从 400 起高 856；视口 1400×11200；到顶 是、到底 否），没有点"
+       },
+       {
+        "idx": 45,
+        "ok": false,
+        "ms": 2100,
+        "scrollSteps": 2,
+        "detail": "没找到 45 号商品：滚轮没有反应，商品列表没有动（软件窗口最小化或被挡住的时候滚不了，把窗口露出来再试）（已滚 1 步；画出 6 行（1～6 号）；整行露出 4、露出一部分 0、看不到 2；滚轮落点试了 1 个：在屏幕外 0、被挡住 0，选中的落点上是商品行；挡在上面的是 a 48×17，4 个字，不是商品列表里的东西；列表露在屏幕里的范围：从 400 起高 856；视口 1400×11200；到顶 是、到底 否），没有点"
+       }
+      ]
+     },
+     "reply": {
+      "ok": false,
+      "ms": 258,
+      "detail": "运营正在操作页面，没有输入，也没有发送"
+     }
+    },
+    {
+     "state": "hidden",
+     "mode": "E-transparentWindow",
+     "window": {
+      "visible": false,
+      "minimized": false,
+      "coverVisible": false
+     },
+     "tall": {
+      "ok": 5,
+      "of": 5,
+      "explains": [
+       {
+        "idx": 7,
+        "ok": true,
+        "ms": 285,
+        "detail": "已点击 7 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 23,
+        "ok": true,
+        "ms": 1001,
+        "detail": "已点击 23 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 41,
+        "ok": true,
+        "ms": 1006,
+        "detail": "已点击 41 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 50,
+        "ok": true,
+        "ms": 998,
+        "detail": "已点击 50 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 2,
+        "ok": true,
+        "ms": 1019,
+        "detail": "已点击 2 号“讲解”，页面显示讲解中"
+       }
+      ]
+     },
+     "fixed": {
+      "ok": 2,
+      "of": 2,
+      "seeks": [
+       {
+        "idx": 19,
+        "ok": true,
+        "ms": 700,
+        "scrollSteps": 3,
+        "detail": "已点击 19 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 45,
+        "ok": true,
+        "ms": 998,
+        "scrollSteps": 3,
+        "detail": "已点击 45 号“讲解”，页面显示讲解中"
+       }
+      ]
+     },
+     "reply": {
+      "ok": true,
+      "ms": 1752,
+      "detail": "已发送评论“亲，有货的17”，评论列表里已出现"
+     }
+    },
+    {
+     "state": "covered",
+     "mode": "A-offwin",
+     "window": {
+      "visible": true,
+      "minimized": false,
+      "coverVisible": true
+     },
+     "tall": {
+      "ok": 0,
+      "of": 5,
+      "explains": [
+       {
+        "idx": 7,
+        "ok": false,
+        "ms": 1054,
+        "detail": "7 号商品的“讲解”按钮被遮住了或不在屏幕内，没有点"
+       },
+       {
+        "idx": 23,
+        "ok": false,
+        "ms": 1185,
+        "detail": "23 号商品的“讲解”按钮被遮住了或不在屏幕内，没有点"
+       },
+       {
+        "idx": 41,
+        "ok": false,
+        "ms": 1066,
+        "detail": "41 号商品的“讲解”按钮被遮住了或不在屏幕内，没有点"
+       },
+       {
+        "idx": 50,
+        "ok": false,
+        "ms": 1059,
+        "detail": "50 号商品的“讲解”按钮被遮住了或不在屏幕内，没有点"
+       },
+       {
+        "idx": 2,
+        "ok": false,
+        "ms": 1050,
+        "detail": "2 号商品的“讲解”按钮被遮住了或不在屏幕内，没有点"
+       }
+      ]
+     },
+     "fixed": {
+      "ok": 0,
+      "of": 2,
+      "seeks": [
+       {
+        "idx": 19,
+        "ok": false,
+        "ms": 5,
+        "scrollSteps": 0,
+        "detail": "没找到 19 号商品：商品列表被遮住了或不在屏幕内，没法滚动（已滚 0 步；画出 6 行（1～6 号）；整行露出 0、露出一部分 0、看不到 6；滚轮落点试了 0 个：在屏幕外 0、被挡住 0，没有能用的；列表整个不在屏幕里；视口 0×0；到顶 否、到底 否），没有点"
+       },
+       {
+        "idx": 45,
+        "ok": false,
+        "ms": 5,
+        "scrollSteps": 0,
+        "detail": "没找到 45 号商品：商品列表被遮住了或不在屏幕内，没法滚动（已滚 0 步；画出 6 行（1～6 号）；整行露出 0、露出一部分 0、看不到 6；滚轮落点试了 0 个：在屏幕外 0、被挡住 0，没有能用的；列表整个不在屏幕里；视口 0×0；到顶 否、到底 否），没有点"
+       }
+      ]
+     },
+     "reply": {
+      "ok": false,
+      "ms": 4,
+      "detail": "评论回复框被遮住了或不在屏幕内，没有发"
+     }
+    },
+    {
+     "state": "covered",
+     "mode": "A-under",
+     "window": {
+      "visible": true,
+      "minimized": false,
+      "coverVisible": true
+     },
+     "tall": {
+      "ok": 5,
+      "of": 5,
+      "explains": [
+       {
+        "idx": 7,
+        "ok": true,
+        "ms": 323,
+        "detail": "已点击 7 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 23,
+        "ok": true,
+        "ms": 1020,
+        "detail": "已点击 23 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 41,
+        "ok": true,
+        "ms": 1001,
+        "detail": "已点击 41 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 50,
+        "ok": true,
+        "ms": 973,
+        "detail": "已点击 50 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 2,
+        "ok": true,
+        "ms": 1015,
+        "detail": "已点击 2 号“讲解”，页面显示讲解中"
+       }
+      ]
+     },
+     "fixed": {
+      "ok": 0,
+      "of": 2,
+      "seeks": [
+       {
+        "idx": 19,
+        "ok": false,
+        "ms": 2069,
+        "scrollSteps": 2,
+        "detail": "没找到 19 号商品：滚轮没有反应，商品列表没有动（软件窗口最小化或被挡住的时候滚不了，把窗口露出来再试）（已滚 1 步；画出 6 行（1～6 号）；整行露出 4、露出一部分 0、看不到 2；滚轮落点试了 1 个：在屏幕外 0、被挡住 0，选中的落点上是商品行；挡在上面的是 a 48×17，4 个字，不是商品列表里的东西；列表露在屏幕里的范围：从 400 起高 856；视口 1400×11200；到顶 是、到底 否），没有点"
+       },
+       {
+        "idx": 45,
+        "ok": false,
+        "ms": 2078,
+        "scrollSteps": 2,
+        "detail": "没找到 45 号商品：滚轮没有反应，商品列表没有动（软件窗口最小化或被挡住的时候滚不了，把窗口露出来再试）（已滚 1 步；画出 6 行（1～6 号）；整行露出 4、露出一部分 0、看不到 2；滚轮落点试了 1 个：在屏幕外 0、被挡住 0，选中的落点上是商品行；挡在上面的是 a 48×17，4 个字，不是商品列表里的东西；列表露在屏幕里的范围：从 400 起高 856；视口 1400×11200；到顶 是、到底 否），没有点"
+       }
+      ]
+     },
+     "reply": {
+      "ok": false,
+      "ms": 4,
+      "detail": "运营正在操作页面，没有输入，也没有发送"
+     }
+    },
+    {
+     "state": "covered",
+     "mode": "B-hiddenWindow",
+     "window": {
+      "visible": true,
+      "minimized": false,
+      "coverVisible": true
+     },
+     "tall": {
+      "ok": 5,
+      "of": 5,
+      "explains": [
+       {
+        "idx": 7,
+        "ok": true,
+        "ms": 284,
+        "detail": "已点击 7 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 23,
+        "ok": true,
+        "ms": 1016,
+        "detail": "已点击 23 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 41,
+        "ok": true,
+        "ms": 983,
+        "detail": "已点击 41 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 50,
+        "ok": true,
+        "ms": 1000,
+        "detail": "已点击 50 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 2,
+        "ok": true,
+        "ms": 1004,
+        "detail": "已点击 2 号“讲解”，页面显示讲解中"
+       }
+      ]
+     },
+     "fixed": {
+      "ok": 2,
+      "of": 2,
+      "seeks": [
+       {
+        "idx": 19,
+        "ok": true,
+        "ms": 673,
+        "scrollSteps": 3,
+        "detail": "已点击 19 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 45,
+        "ok": true,
+        "ms": 1005,
+        "scrollSteps": 3,
+        "detail": "已点击 45 号“讲解”，页面显示讲解中"
+       }
+      ]
+     },
+     "reply": {
+      "ok": true,
+      "ms": 2000,
+      "detail": "已发送评论“亲，有货的73”，评论列表里已出现"
+     }
+    },
+    {
+     "state": "covered",
+     "mode": "C2-offscreen-5fps",
+     "window": {
+      "visible": true,
+      "minimized": false,
+      "coverVisible": true
+     },
+     "tall": {
+      "ok": 5,
+      "of": 5,
+      "explains": [
+       {
+        "idx": 7,
+        "ok": true,
+        "ms": 317,
+        "detail": "已点击 7 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 23,
+        "ok": true,
+        "ms": 987,
+        "detail": "已点击 23 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 41,
+        "ok": true,
+        "ms": 1004,
+        "detail": "已点击 41 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 50,
+        "ok": true,
+        "ms": 1019,
+        "detail": "已点击 50 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 2,
+        "ok": true,
+        "ms": 1002,
+        "detail": "已点击 2 号“讲解”，页面显示讲解中"
+       }
+      ]
+     },
+     "fixed": {
+      "ok": 2,
+      "of": 2,
+      "seeks": [
+       {
+        "idx": 19,
+        "ok": true,
+        "ms": 697,
+        "scrollSteps": 3,
+        "detail": "已点击 19 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 45,
+        "ok": true,
+        "ms": 1006,
+        "scrollSteps": 3,
+        "detail": "已点击 45 号“讲解”，页面显示讲解中"
+       }
+      ]
+     },
+     "reply": {
+      "ok": true,
+      "ms": 1999,
+      "detail": "已发送评论“亲，有货的81”，评论列表里已出现"
+     }
+    },
+    {
+     "state": "covered",
+     "mode": "D-hiddenBaseWindow",
+     "window": {
+      "visible": true,
+      "minimized": false,
+      "coverVisible": true
+     },
+     "tall": {
+      "ok": 5,
+      "of": 5,
+      "explains": [
+       {
+        "idx": 7,
+        "ok": true,
+        "ms": 346,
+        "detail": "已点击 7 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 23,
+        "ok": true,
+        "ms": 1003,
+        "detail": "已点击 23 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 41,
+        "ok": true,
+        "ms": 995,
+        "detail": "已点击 41 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 50,
+        "ok": true,
+        "ms": 1005,
+        "detail": "已点击 50 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 2,
+        "ok": true,
+        "ms": 998,
+        "detail": "已点击 2 号“讲解”，页面显示讲解中"
+       }
+      ]
+     },
+     "fixed": {
+      "ok": 0,
+      "of": 2,
+      "seeks": [
+       {
+        "idx": 19,
+        "ok": false,
+        "ms": 2125,
+        "scrollSteps": 2,
+        "detail": "没找到 19 号商品：滚轮没有反应，商品列表没有动（软件窗口最小化或被挡住的时候滚不了，把窗口露出来再试）（已滚 1 步；画出 6 行（1～6 号）；整行露出 4、露出一部分 0、看不到 2；滚轮落点试了 1 个：在屏幕外 0、被挡住 0，选中的落点上是商品行；挡在上面的是 a 48×17，4 个字，不是商品列表里的东西；列表露在屏幕里的范围：从 400 起高 856；视口 1400×11200；到顶 是、到底 否），没有点"
+       },
+       {
+        "idx": 45,
+        "ok": false,
+        "ms": 2128,
+        "scrollSteps": 2,
+        "detail": "没找到 45 号商品：滚轮没有反应，商品列表没有动（软件窗口最小化或被挡住的时候滚不了，把窗口露出来再试）（已滚 1 步；画出 6 行（1～6 号）；整行露出 4、露出一部分 0、看不到 2；滚轮落点试了 1 个：在屏幕外 0、被挡住 0，选中的落点上是商品行；挡在上面的是 a 48×17，4 个字，不是商品列表里的东西；列表露在屏幕里的范围：从 400 起高 856；视口 1400×11200；到顶 是、到底 否），没有点"
+       }
+      ]
+     },
+     "reply": {
+      "ok": false,
+      "ms": 263,
+      "detail": "运营正在操作页面，没有输入，也没有发送"
+     }
+    },
+    {
+     "state": "covered",
+     "mode": "D2-hiddenBaseWindow-kick",
+     "window": {
+      "visible": true,
+      "minimized": false,
+      "coverVisible": true
+     },
+     "tall": {
+      "ok": 5,
+      "of": 5,
+      "explains": [
+       {
+        "idx": 7,
+        "ok": true,
+        "ms": 296,
+        "detail": "已点击 7 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 23,
+        "ok": true,
+        "ms": 1017,
+        "detail": "已点击 23 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 41,
+        "ok": true,
+        "ms": 1013,
+        "detail": "已点击 41 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 50,
+        "ok": true,
+        "ms": 993,
+        "detail": "已点击 50 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 2,
+        "ok": true,
+        "ms": 1014,
+        "detail": "已点击 2 号“讲解”，页面显示讲解中"
+       }
+      ]
+     },
+     "fixed": {
+      "ok": 0,
+      "of": 2,
+      "seeks": [
+       {
+        "idx": 19,
+        "ok": false,
+        "ms": 2103,
+        "scrollSteps": 2,
+        "detail": "没找到 19 号商品：滚轮没有反应，商品列表没有动（软件窗口最小化或被挡住的时候滚不了，把窗口露出来再试）（已滚 1 步；画出 6 行（1～6 号）；整行露出 4、露出一部分 0、看不到 2；滚轮落点试了 1 个：在屏幕外 0、被挡住 0，选中的落点上是商品行；挡在上面的是 a 48×17，4 个字，不是商品列表里的东西；列表露在屏幕里的范围：从 400 起高 856；视口 1400×11200；到顶 是、到底 否），没有点"
+       },
+       {
+        "idx": 45,
+        "ok": false,
+        "ms": 2069,
+        "scrollSteps": 2,
+        "detail": "没找到 45 号商品：滚轮没有反应，商品列表没有动（软件窗口最小化或被挡住的时候滚不了，把窗口露出来再试）（已滚 1 步；画出 6 行（1～6 号）；整行露出 4、露出一部分 0、看不到 2；滚轮落点试了 1 个：在屏幕外 0、被挡住 0，选中的落点上是商品行；挡在上面的是 a 48×17，4 个字，不是商品列表里的东西；列表露在屏幕里的范围：从 400 起高 856；视口 1400×11200；到顶 是、到底 否），没有点"
+       }
+      ]
+     },
+     "reply": {
+      "ok": false,
+      "ms": 3,
+      "detail": "运营正在操作页面，没有输入，也没有发送"
+     }
+    },
+    {
+     "state": "covered",
+     "mode": "E-transparentWindow",
+     "window": {
+      "visible": true,
+      "minimized": false,
+      "coverVisible": true
+     },
+     "tall": {
+      "ok": 5,
+      "of": 5,
+      "explains": [
+       {
+        "idx": 7,
+        "ok": true,
+        "ms": 284,
+        "detail": "已点击 7 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 23,
+        "ok": true,
+        "ms": 1019,
+        "detail": "已点击 23 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 41,
+        "ok": true,
+        "ms": 989,
+        "detail": "已点击 41 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 50,
+        "ok": true,
+        "ms": 1000,
+        "detail": "已点击 50 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 2,
+        "ok": true,
+        "ms": 1010,
+        "detail": "已点击 2 号“讲解”，页面显示讲解中"
+       }
+      ]
+     },
+     "fixed": {
+      "ok": 2,
+      "of": 2,
+      "seeks": [
+       {
+        "idx": 19,
+        "ok": true,
+        "ms": 677,
+        "scrollSteps": 3,
+        "detail": "已点击 19 号“讲解”，页面显示讲解中"
+       },
+       {
+        "idx": 45,
+        "ok": true,
+        "ms": 1005,
+        "scrollSteps": 3,
+        "detail": "已点击 45 号“讲解”，页面显示讲解中"
+       }
+      ]
+     },
+     "reply": {
+      "ok": true,
+      "ms": 1756,
+      "detail": "已发送评论“亲，有货的84”，评论列表里已出现"
+     }
+    }
+   ]
+  }
+ },
+ "blocked": []
+}

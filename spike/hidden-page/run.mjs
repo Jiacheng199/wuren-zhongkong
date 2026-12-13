@@ -116,6 +116,28 @@ export function summarize(data) {
     }
     lines.push('')
   }
+  if (s.toggle?.results) {
+    lines.push(`#### 单页方案：同一个页面在“后台 ${s.toggle.tall?.width}×${s.toggle.tall?.height} / 调出给运营看 / 再收回”之间切换，每格 ${s.toggle.cycles} 次`)
+    lines.push('')
+    lines.push('| 做法 | 收回后主窗口 | 调出后视口高 | 调出时点击 | 收回瞬间就点 45 号 | 收回到能点 ms（每次） | 收回后 rAF | 收回后连点 20 次 | 收回后自己滚动找第 120 行 | 出错 |')
+    lines.push('|---|---|---|---|---|---|---|---|---|---|')
+    for (const r of s.toggle.results) {
+      const c = r.cycles ?? []
+      const sum = (f) => c.map(f).join(' ')
+      lines.push(`| ${r.mode} | ${r.state === 'minimized' ? '最小化' : r.state === 'fg' ? '在前台' : r.state} | ${fmt(c[0]?.shownInnerHeight)} | ${sum((x) => x.shownClicks)} | ${c.filter((x) => x.immediate?.ok).length}/${c.length} | ${sum((x) => x.hideLayoutMs)} | ${sum((x) => x.raf)} | ${c.reduce((a, x) => a + (x.clicksOk ?? 0), 0)}/${c.reduce((a, x) => a + (x.clicksOf ?? 0), 0)} | ${c.filter((x) => x.seek).map((x) => (x.seek.ok ? '成功' : '失败')).join(' ')} | ${r.error ?? ''} |`)
+    }
+    lines.push('')
+  }
+  if (s.watch?.samples) {
+    lines.push(`#### 锁屏 / 显示器休眠：持续观察 ${s.watch.minutes} 分钟`)
+    lines.push('')
+    lines.push(`系统事件：${(s.watch.events ?? []).map((e) => `${e.at.slice(11, 19)} ${e.what}`).join('，') || '没有'}`)
+    lines.push('')
+    lines.push('| 时间 | 做法 | 锁屏中 | 系统空闲秒 | rAF 次/秒 | 定时器 次/秒 | visibility | 点击 | 自己滚动找行 |')
+    lines.push('|---|---|---|---|---|---|---|---|---|')
+    for (const r of s.watch.samples) lines.push(`| ${r.at.slice(11, 19)} | ${r.mode} | ${fmt(r.locked)} | ${r.idleSec} | ${fmt(r.raf)} | ${fmt(r.interval)} | ${fmt(r.vis)} | ${r.clicksOk}/${r.clicksOf} | ${r.seekOk ? '成功' : `失败 ${String(r.seekWhy ?? '').slice(0, 30)}`} |`)
+    lines.push('')
+  }
   if (data.blocked?.length) lines.push(`被拦下的网络请求：${data.blocked.length} 个（${data.blocked.slice(0, 3).join(', ')}）`)
   else lines.push('被拦下的网络请求：0 个（没有往外发任何请求）')
   return lines.join('\n')
@@ -136,7 +158,7 @@ async function main() {
   const env = { ...process.env, WZK_SPIKE_ROOT: root, WZK_SPIKE_OUT: out, WZK_SPIKE_USERDATA: join(dir, 'user-data') }
   // 不带进任何会连外网的东西
   for (const k of ['DASHSCOPE_API_KEY', 'WZK_PAGE_URL', 'WZK_ALLOW_REAL_CLICKS', 'ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS', 'ELECTRON_RENDERER_URL']) delete env[k]
-  const map = { suites: 'WZK_SPIKE_SUITES', clicks: 'WZK_SPIKE_CLICKS', modes: 'WZK_SPIKE_MODES', states: 'WZK_SPIKE_STATES', scale: 'WZK_SPIKE_SCALE', tall: 'WZK_SPIKE_TALL', heights: 'WZK_SPIKE_HEIGHTS' }
+  const map = { suites: 'WZK_SPIKE_SUITES', clicks: 'WZK_SPIKE_CLICKS', modes: 'WZK_SPIKE_MODES', states: 'WZK_SPIKE_STATES', scale: 'WZK_SPIKE_SCALE', tall: 'WZK_SPIKE_TALL', heights: 'WZK_SPIKE_HEIGHTS', minutes: 'WZK_SPIKE_MINUTES' }
   for (const [k, e] of Object.entries(map)) if (opt(k)) env[e] = opt(k)
   if (opt('start-hidden')) env['WZK_SPIKE_START_HIDDEN'] = '1'
   const electron = createRequire(import.meta.url)('electron')
