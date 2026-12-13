@@ -223,3 +223,16 @@ button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 .reply-src { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 4px; font-size: 11px; line-height: 17px; vertical-align: 1px; border: 1px solid var(--line); color: var(--muted); }
 .reply-src-model { border-color: rgba(45, 212, 191, .6); color: #5eead4; background: rgba(45, 212, 191, .08); }
 .reply-hint { margin-top: 4px; font-size: 12px; color: #5eead4; }
+
+/* 只读模式提示条：常驻最上面，琥珀色，醒目但不抢红色接管按钮 */
+.appmode { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(245, 166, 35, .7); background: rgba(245, 166, 35, .13); }
+.appmode-restart { border-color: rgba(78, 161, 255, .6); background: rgba(78, 161, 255, .1); }
+.appmode-main { flex: 1; min-width: 0; }
+.appmode-title { font-weight: 700; color: #ffc76a; line-height: 1.4; }
+.appmode-restart .appmode-title { color: #9ccaff; }
+.appmode-detail { font-size: 12px; color: var(--sub); margin-top: 2px; line-height: 1.4; }
+.appmode-btn { flex: none; border-color: var(--warn); color: var(--warn); background: transparent; padding: 5px 10px; }
+/* 只读时页面动作的确认按钮：灰掉并写明原因，不能点 */
+.btn-confirm.is-blocked, .btn-confirm:disabled { background: #2b2f36; border-color: #3a3f48; color: #9aa0a8; font-size: 14px; cursor: not-allowed; letter-spacing: 0; }
+.btn-confirm:disabled:hover { filter: none; }
+.pcard-readonly { margin-top: 6px; font-size: 12px; color: #ffc76a; }

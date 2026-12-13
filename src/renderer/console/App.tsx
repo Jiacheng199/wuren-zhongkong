@@ -24,6 +24,7 @@ import { foldRecent, keepExplainView } from './keepExplain'
 import { isReply, recentLines, replyCardView, sortPending } from './reply'
 import { mediaLogLines, mergeMediaRows } from './media'
 import { MediaSection } from './MediaSection'
+import { READ_ONLY_CONFIRM_LABEL, READ_ONLY_COUNTDOWN_NOTE, appModeBanner, confirmBlocked, type AppMode } from './readOnly'
 import { liveClockView } from './liveClock'
 import { SelfCheckPanel } from './selfcheck/SelfCheckPanel'
 import type { SelfCheckSource } from './selfcheck/source'
@@ -46,9 +47,10 @@ export function ConsoleApp({ source, selfCheck, demo }: { source: ConsoleSource;
   return (
     <div className={`wzk ${state.mode === 'paused' ? 'is-paused' : ''}`}>
       <div className="wzk-fixed">
+        <AppModeBar mode={source.appSettings} actions={actions} />
         <StatusPanel state={state} now={now} demo={demo} actions={actions} />
         <TakeoverButton state={state} actions={actions} now={now} />
-        <PendingPanel pending={state.pending} actions={actions} now={now} />
+        <PendingPanel pending={state.pending} actions={actions} now={now} mode={source.appSettings} />
         <AlertsPanel alerts={state.alerts} now={now} />
       </div>
       <div className="wzk-scroll">
@@ -68,6 +70,25 @@ export function ConsoleApp({ source, selfCheck, demo }: { source: ConsoleSource;
           提词屏
         </button>
       </footer>
+    </div>
+  )
+}
+
+/** 只读模式 / 设置待重开：常驻在最上面，醒目但比红色接管按钮低一级 */
+function AppModeBar({ mode, actions }: { mode: AppMode | null; actions: ConsoleActions }) {
+  const banner = appModeBanner(mode)
+  if (!banner) return null
+  return (
+    <div className={`appmode appmode-${banner.kind}`} role="status">
+      <div className="appmode-main">
+        <div className="appmode-title">{banner.title}</div>
+        <div className="appmode-detail">{banner.detail}</div>
+      </div>
+      {banner.openConfig && (
+        <button className="btn btn-small appmode-btn" onClick={() => actions.openWindow('config')}>
+          打开开播配置
+        </button>
+      )}
     </div>
   )
 }
@@ -181,7 +202,7 @@ function TakeoverButton({ state, actions, now }: { state: EngineState; actions: 
   )
 }
 
-function PendingPanel({ pending, actions, now }: { pending: ActionRecord[]; actions: ConsoleActions; now: number }) {
+function PendingPanel({ pending, actions, now, mode }: { pending: ActionRecord[]; actions: ConsoleActions; now: number; mode: AppMode | null }) {
   const list = sortPending(pending)
   if (list.length === 0) return <div className="pending-empty">没有等你处理的动作</div>
   return (
@@ -191,15 +212,16 @@ function PendingPanel({ pending, actions, now }: { pending: ActionRecord[]; acti
       </h2>
       <div className="pending-list">
         {list.map((p) => (
-          <PendingCard key={p.id} record={p} actions={actions} now={now} />
+          <PendingCard key={p.id} record={p} actions={actions} now={now} mode={mode} />
         ))}
       </div>
     </section>
   )
 }
 
-function PendingCard({ record, actions, now }: { record: ActionRecord; actions: ConsoleActions; now: number }) {
-  if (isReply(record)) return <ReplyCard record={record} actions={actions} now={now} />
+function PendingCard({ record, actions, now, mode }: { record: ActionRecord; actions: ConsoleActions; now: number; mode: AppMode | null }) {
+  if (isReply(record)) return <ReplyCard record={record} actions={actions} now={now} mode={mode} />
+  const blocked = confirmBlocked(record.kind, mode)
   const sec = remainingSec(record.deadlineAt, now)
   const ratio = remainingRatio(record, now)
   const isCountdown = record.status === 'countdown'
@@ -219,6 +241,7 @@ function PendingCard({ record, actions, now }: { record: ActionRecord; actions: 
       <div className="bar">
         <i style={{ width: `${ratio * 100}%` }} />
       </div>
+      {blocked && record.status === 'countdown' && <div className="pcard-readonly">{READ_ONLY_COUNTDOWN_NOTE}</div>}
       <div className="pcard-actions">
         {isCountdown ? (
           <button className="btn btn-cancel btn-wide" onClick={() => actions.cancel(record.id)}>
@@ -226,8 +249,8 @@ function PendingCard({ record, actions, now }: { record: ActionRecord; actions: 
           </button>
         ) : (
           <>
-            <button className="btn btn-confirm" onClick={() => actions.confirm(record.id)}>
-              确认
+            <button className={`btn btn-confirm${blocked ? ' is-blocked' : ''}`} disabled={blocked} aria-label={blocked ? READ_ONLY_CONFIRM_LABEL : undefined} onClick={() => actions.confirm(record.id)} title={blocked ? '只读模式：到开播配置里打开“允许软件在百应页面上操作”，再重开软件' : undefined}>
+              {blocked ? READ_ONLY_CONFIRM_LABEL : '确认'}
             </button>
             <button className="btn btn-cancel" onClick={() => actions.cancel(record.id)}>
               取消
@@ -240,8 +263,9 @@ function PendingCard({ record, actions, now }: { record: ActionRecord; actions: 
 }
 
 /** 回复评论的待确认：和讲解区分开（紫色），观众原话和要发的全文都完整显示，按钮写全“确认发送” */
-function ReplyCard({ record, actions, now }: { record: ActionRecord; actions: ConsoleActions; now: number }) {
+function ReplyCard({ record, actions, now, mode }: { record: ActionRecord; actions: ConsoleActions; now: number; mode: AppMode | null }) {
   const v = replyCardView(record, now)
+  const blocked = confirmBlocked(record.kind, mode)
   const ratio = remainingRatio(record, now)
   return (
     <div className={`pcard pcard-reply${v.auto ? ' pcard-countdown' : ''}`}>
@@ -267,6 +291,7 @@ function ReplyCard({ record, actions, now }: { record: ActionRecord; actions: Co
       <div className="bar">
         <i style={{ width: `${ratio * 100}%` }} />
       </div>
+      {blocked && record.status === 'countdown' && <div className="pcard-readonly">{READ_ONLY_COUNTDOWN_NOTE}</div>}
       <div className="pcard-actions">
         {v.auto ? (
           <button className="btn btn-cancel btn-wide" onClick={() => actions.cancel(record.id)}>
@@ -274,8 +299,8 @@ function ReplyCard({ record, actions, now }: { record: ActionRecord; actions: Co
           </button>
         ) : (
           <>
-            <button className="btn btn-confirm btn-send" onClick={() => actions.confirm(record.id)}>
-              {v.confirmLabel}
+            <button className={`btn btn-confirm btn-send${blocked ? ' is-blocked' : ''}`} disabled={blocked} aria-label={blocked ? READ_ONLY_CONFIRM_LABEL : undefined} onClick={() => actions.confirm(record.id)} title={blocked ? '只读模式：到开播配置里打开“允许软件在百应页面上操作”，再重开软件' : undefined}>
+              {blocked ? READ_ONLY_CONFIRM_LABEL : v.confirmLabel}
             </button>
             <button className="btn btn-cancel" onClick={() => actions.cancel(record.id)}>
               取消

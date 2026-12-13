@@ -3,7 +3,7 @@
  */
 import { useEffect, useMemo, useState } from 'react'
 import type { WzkApi } from '@shared/ipc'
-import type { EngineState, LogEntry } from '@shared/types'
+import type { AppSettingsStatus, EngineState, LogEntry } from '@shared/types'
 import { useEngineState } from '../useEngineState'
 import { createDemo, demoMediaLogs, type ConsoleActions } from './demo'
 import { isMediaLog } from './media'
@@ -30,6 +30,50 @@ export interface ConsoleSource {
   actions: ConsoleActions
   /** 操作日志里的播放素材记录（kind 'mediaCue'）。它们不进引擎的 recent，要另外取 */
   mediaLogs: LogEntry[]
+  /** 本机设置（只读模式、要不要重开）。取不到（演示、没有接口）为 null，界面就不显示相关提示 */
+  appSettings: AppSettingsStatus | null
+}
+
+/** 取本机设置；没有 window.wzk、没有这个接口、调用出错都返回 null，不报错 */
+export async function loadAppSettings(api: Partial<Pick<WzkApi, 'getAppSettings'>> | undefined): Promise<AppSettingsStatus | null> {
+  if (!api || typeof api.getAppSettings !== 'function') return null
+  try {
+    return (await api.getAppSettings()) ?? null
+  } catch {
+    return null
+  }
+}
+
+/** 是不是只读一次运行内不变；“要不要重开”运营在开播配置里改了会变，所以隔一会儿、窗口回到前台时再取 */
+const APP_SETTINGS_POLL_MS = 5000
+
+function useAppSettings(): AppSettingsStatus | null {
+  const [status, setStatus] = useState<AppSettingsStatus | null>(null)
+  useEffect(() => {
+    let alive = true
+    const load = (): void => {
+      void loadAppSettings(window.wzk).then((s) => {
+        if (alive && s) setStatus(s)
+      })
+    }
+    load()
+    const timer = window.setInterval(load, APP_SETTINGS_POLL_MS)
+    window.addEventListener('focus', load)
+    return () => {
+      alive = false
+      window.clearInterval(timer)
+      window.removeEventListener('focus', load)
+    }
+  }, [])
+  return status
+}
+
+/** 演示模式：网址带 readonly=1（只读）或 readonly=restart（只读、已改设置待重开）时模拟，方便截图；默认不模拟 */
+export function demoAppSettings(search: string): AppSettingsStatus | null {
+  const v = new URLSearchParams(search).get('readonly')
+  if (!v) return null
+  const restart = v === 'restart'
+  return { allowPageActions: restart, pageActionsActive: false, hasAsrKey: false, asrKeySource: 'none', canStoreKey: true, needsRestart: restart }
 }
 
 const MEDIA_LOG_POLL_MS = 3000
@@ -76,7 +120,7 @@ export function createLiveActions(getApi: () => WzkApi): ConsoleActions {
 const liveActions = createLiveActions(() => window.wzk)
 
 export function useLiveSource(): ConsoleSource {
-  return { state: useEngineState(), actions: liveActions, mediaLogs: useMediaLogs() }
+  return { state: useEngineState(), actions: liveActions, mediaLogs: useMediaLogs(), appSettings: useAppSettings() }
 }
 
 export function useDemoSource(): ConsoleSource {
@@ -92,5 +136,6 @@ export function useDemoSource(): ConsoleSource {
   }, [demo])
   const actions = useMemo(() => demo.actions(Date.now), [demo])
   const mediaLogs = useMemo(() => demoMediaLogs(Date.now()), [])
-  return { state, actions, mediaLogs }
+  const appSettings = useMemo(() => demoAppSettings(window.location.search), [])
+  return { state, actions, mediaLogs, appSettings }
 }
