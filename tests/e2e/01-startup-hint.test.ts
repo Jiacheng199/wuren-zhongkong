@@ -68,12 +68,12 @@ describe.skipIf(!enabled)('联调：启动和提示档', () => {
   it('配置窗口和提词屏能打开，都不显示到前面', async () => {
     expect(await k.clickFooter('开播配置')).toBe(true)
     expect(await k.clickFooter('提词屏')).toBe(true)
-    await sleep(1500)
+    // 等两个窗口都画出内容（不靠固定等待：慢的时候配置窗口还停在“正在读取配置…”）
+    await until('配置窗口读到商品表', async () => (await app.js<string>('config', 'document.body.innerText').catch(() => '')).includes('商品与排品（12）'), 30_000)
+    await until('提词屏显示已暂停', async () => (await k.prompterText().catch(() => '')).includes('已暂停'), 30_000)
     const windows = await app.run<Array<{ title: string; visible: boolean; focused: boolean }>>('return h.windows()')
     expect(windows.map((w) => w.title).sort()).toEqual(['开播配置', '提词屏', '无人中控台', '素材播放'].sort())
     expect(windows.every((w) => !w.visible && !w.focused)).toBe(true)
-    expect(await app.js<string>('config', 'document.body.innerText')).toContain('商品与排品（12）')
-    expect(await k.prompterText()).toContain('已暂停')
   })
 
   it('运营点两下“恢复”后，说“讲解 3 号链接”：控制台和提词屏出现“该切到 3 号了”，页面没被点', async () => {
