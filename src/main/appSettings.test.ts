@@ -25,7 +25,7 @@ describe('这台电脑上的软件设置', () => {
 
   it('默认：不允许在页面上操作，没有密钥，不落盘', () => {
     const s = createAppSettingsStore({ dir, safeStorage: fakeSafe() })
-    expect(s.getStatus()).toEqual({ allowPageActions: false, pageActionsActive: false, hasAsrKey: false, asrKeySource: 'none', canStoreKey: true, needsRestart: false })
+    expect(s.getStatus()).toEqual({ allowPageActions: false, pageActionsActive: false, hasAsrKey: false, asrKeySource: 'none', canStoreKey: true, needsRestart: false, pageWindow: false, pageWindowActive: false })
     expect(existsSync(file())).toBe(false)
   })
 
@@ -105,5 +105,25 @@ describe('这台电脑上的软件设置', () => {
     s.markStarted({ pageActions: true, asrKey: 'none' })
     expect(s.getStatus()).toMatchObject({ allowPageActions: false, pageActionsActive: true, needsRestart: false })
     expect(s.set({ allowPageActions: true }).needsRestart).toBe(true)
+  })
+
+  it('独立窗口开关：默认关；打开后存下来、提示要重开；重开后生效；关掉后文件清掉', () => {
+    const s = createAppSettingsStore({ dir, safeStorage: fakeSafe() })
+    s.markStarted({ pageActions: false, asrKey: 'none', pageWindow: false })
+    const on = s.set({ pageWindow: true })
+    expect(on).toMatchObject({ pageWindow: true, pageWindowActive: false, needsRestart: true })
+    expect(JSON.parse(readFileSync(file(), 'utf8'))).toEqual({ pageWindow: true })
+
+    const again = createAppSettingsStore({ dir, safeStorage: fakeSafe() })
+    again.markStarted({ pageActions: false, asrKey: 'none', pageWindow: true })
+    expect(again.getStatus()).toMatchObject({ pageWindow: true, pageWindowActive: true, needsRestart: false })
+    expect(again.set({ pageWindow: false })).toMatchObject({ pageWindow: false, needsRestart: true })
+    expect(existsSync(file())).toBe(false)
+  })
+
+  it('开发开关让独立窗口生效、但没保存：不提示要重开', () => {
+    const s = createAppSettingsStore({ dir, safeStorage: fakeSafe() })
+    s.markStarted({ pageActions: true, asrKey: 'none', pageWindow: true })
+    expect(s.getStatus()).toMatchObject({ pageWindow: false, pageWindowActive: true, needsRestart: false })
   })
 })

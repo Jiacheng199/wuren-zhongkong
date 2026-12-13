@@ -139,7 +139,8 @@ export interface Alert {
 }
 
 export type EngineMode = 'running' | 'paused'
-export type TakeoverSource = 'hotkey' | 'button' | 'voice' | 'offline' | 'crashRecovery' | 'startup'
+/** pageSummoned：运营把收在后台的百应页面调出来查看（调出期间软件不操作，收回后手动恢复） */
+export type TakeoverSource = 'hotkey' | 'button' | 'voice' | 'offline' | 'crashRecovery' | 'startup' | 'pageSummoned'
 
 /** 未来 5 分钟内的脚本动作 */
 export interface UpcomingItem {
@@ -382,12 +383,17 @@ export interface AppSettingsStatus {
   canStoreKey: boolean
   /** 保存的设置和这次启动生效的不一样：要重开软件 */
   needsRestart: boolean
+  /** 保存的开关（试验，默认 false）：百应页面放进独立窗口，可以收到后台。重开后生效 */
+  pageWindow?: boolean
+  /** 这次启动百应页面是不是在独立窗口里 */
+  pageWindowActive?: boolean
 }
 
 export interface AppSettingsInput {
   allowPageActions?: boolean
   /** 不传 = 不改；空字符串 = 清除 */
   asrKey?: string
+  pageWindow?: boolean
 }
 
 /** 在线升级现在到哪一步了 */
@@ -412,4 +418,12 @@ export interface UpdateInfo {
   liveNow?: boolean
   /** 已废弃：2026-12-13 起直播中也能检查和安装，恒为 false。界面改用 liveNow */
   blockedByLive: boolean
+}
+
+/** 百应页面的承载方式和现在的位置（后台操作页，第 0 步） */
+export interface PageWindowState {
+  /** 百应页面在独立窗口里（false = 和以前一样嵌在主窗口左边，不能收到后台） */
+  separate: boolean
+  /** 页面现在显示在屏幕上；false = 收在后台（透明、不拦鼠标），软件照常读和点 */
+  summoned: boolean
 }

@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { mkdirSync } from 'node:fs'
 import { app, globalShortcut, ipcMain, safeStorage, shell } from 'electron'
 import { IPC, type WindowName } from '@shared/ipc'
-import type { EngineState, SessionConfig, UpdateInfo } from '@shared/types'
+import type { EngineState, PageWindowState, SessionConfig, UpdateInfo } from '@shared/types'
 import { createCommentAssistant, createCommentRecorder, createReplyProposer, testReplyModel, wireCommentIpc, type CommentAssistant, type CommentRecorder } from './comments'
 import { createConfigStore } from './config'
 import { createModelApiStore, registerModelApiIpc } from './config/modelApi'
@@ -157,15 +157,35 @@ function start(): void {
     ipcMain.handle(IPC.setAppSettings, (_e, input: unknown) => {
       const raw = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>
       const before = appSettings.getStatus().allowPageActions
+      const beforePageWindow = appSettings.getStatus().pageWindow === true
       const status = appSettings.set({
         ...(typeof raw['allowPageActions'] === 'boolean' ? { allowPageActions: raw['allowPageActions'] } : {}),
-        ...(typeof raw['asrKey'] === 'string' ? { asrKey: raw['asrKey'] } : {})
+        ...(typeof raw['asrKey'] === 'string' ? { asrKey: raw['asrKey'] } : {}),
+        ...(typeof raw['pageWindow'] === 'boolean' ? { pageWindow: raw['pageWindow'] } : {})
       })
       // 开关改了要留痕（可追溯）；密钥的改动不记内容
       if (status.allowPageActions !== before) {
         engine.raiseAlert({ code: 'other', message: status.allowPageActions ? '已设为“允许软件在百应页面上操作”，重开软件后生效' : '已设为“不允许软件在百应页面上操作”，重开软件后生效' })
       }
+      if ((status.pageWindow === true) !== beforePageWindow) {
+        engine.raiseAlert({ code: 'other', message: status.pageWindow ? '已设为“百应页面放进独立窗口（试验）”，重开软件后生效' : '已设为“百应页面嵌在主窗口里”，重开软件后生效' })
+      }
       return status
+    })
+    // 百应页面的独立窗口：调出 / 收到后台（后台操作页第 0 步）
+    const pageWindowState = (): PageWindowState => ({ separate: main?.pageWindow !== undefined, summoned: main?.pageWindow ? main.pageWindow.isSummoned() : true })
+    ipcMain.handle(IPC.getPageWindowState, () => pageWindowState())
+    ipcMain.handle(IPC.setPageSummoned, (_e, summoned: unknown) => {
+      const ctl = main?.pageWindow
+      if (!ctl) return { ok: false, message: '百应页面现在嵌在主窗口里，不能收到后台。先在“这台电脑的设置”里打开独立窗口，重开软件', state: pageWindowState() }
+      if (summoned === true) {
+        // 调出来就是运营要自己看、自己操作：先暂停，再调出；收回后由运营手动恢复
+        if (!ctl.isSummoned()) engine.takeover('pageSummoned')
+        ctl.summon()
+      } else {
+        ctl.dismiss()
+      }
+      return { ok: true, state: pageWindowState() }
     })
     ipcMain.handle(IPC.relaunchApp, () => {
       const st = engine.getState()
@@ -281,15 +301,18 @@ function start(): void {
       if (!useMock && saved.allowPageActions) allowRealClicks = true
       const savedAsrKey = appSettings.getAsrKey()
       if (savedAsrKey) process.env['DASHSCOPE_API_KEY'] = savedAsrKey
+      // 试验：百应页面放进独立窗口（开播配置里的开关；开发版也认 WZK_PAGE_WINDOW=1，联调用）
+      const separatePage = saved.pageWindow === true || (!app.isPackaged && process.env['WZK_PAGE_WINDOW'] === '1')
       appSettings.markStarted({
         pageActions: useMock || allowRealClicks,
-        asrKey: savedAsrKey ? 'saved' : process.env['DASHSCOPE_API_KEY']?.trim() ? 'env' : 'none'
+        asrKey: savedAsrKey ? 'saved' : process.env['DASHSCOPE_API_KEY']?.trim() ? 'env' : 'none',
+        pageWindow: separatePage
       })
       if (!useMock && !allowRealClicks) {
         engine.raiseAlert({ code: 'other', message: '现在是只读模式：软件不会在百应页面上点击、输入或发送，点“确认”也不会有动作。要让它操作，到“开播配置”里打开“允许软件在百应页面上操作”，然后重开软件' })
       }
 
-      main = createMainWindow()
+      main = createMainWindow(undefined, { separatePage })
       main.window.on('closed', () => app.quit())
       // Windows 关机 / 注销时不会走 will-quit，这次也算正常退出
       main.window.on('session-end', () => stability.markCleanExit())

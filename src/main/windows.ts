@@ -55,20 +55,46 @@ function loadRenderer(target: { loadURL(url: string): Promise<void>; loadFile(pa
 
 const uiPrefs = { preload: join(__dirname, '../preload/console.js'), contextIsolation: true, sandbox: true }
 
-export interface MainWindow {
-  window: BaseWindow
-  /** 内置浏览器：百应中控台 / 抖店后台 */
-  page: WebContentsView
-  /** 播中控制台 */
-  console: WebContentsView
+/**
+ * 百应页面放在独立窗口里时的控制（后台操作页第 0 步，见 docs/后台操作页-验证报告.md 的做法 E）。
+ * 收到后台 = 窗口照常“显示着”，但完全透明、不拦鼠标、不抢焦点、不进任务栏：页面照常渲染，软件照常读和点。
+ * 调出 = 变回普通窗口。窗口大小在两种状态下不变，所以页面不会重新排版。
+ */
+export interface PageWindowControl {
+  isSummoned(): boolean
+  /** 调出到屏幕上给运营看和操作 */
+  summon(): void
+  /** 收到后台 */
+  dismiss(): void
+  onChange(listener: (summoned: boolean) => void): void
 }
 
-export function createMainWindow(shopId = 'default'): MainWindow {
-  const window = new BaseWindow({ width: 1560, height: 940, minWidth: 1100, minHeight: 640, title: '无人中控台', show: windowMode === 'normal' })
+export interface MainWindow {
+  window: BaseWindow
+  /** 内置浏览器：百应中控台 / 抖店后台（嵌在主窗口里，或在独立窗口里） */
+  page: { webContents: Electron.WebContents }
+  /** 播中控制台 */
+  console: WebContentsView
+  /** 百应页面在独立窗口里时才有 */
+  pageWindow?: PageWindowControl
+}
+
+export interface MainWindowOptions {
+  /** 试验（默认 false）：百应页面放进独立窗口，可以收到后台 */
+  separatePage?: boolean
+}
+
+const PAGE_WINDOW_SIZE = { width: 1500, height: 900 }
+const CONSOLE_ONLY_SIZE = { width: 460, height: 940 }
+
+export function createMainWindow(shopId = 'default', options: MainWindowOptions = {}): MainWindow {
+  const separate = options.separatePage === true
+  const window = separate
+    ? new BaseWindow({ ...CONSOLE_ONLY_SIZE, minWidth: 380, minHeight: 640, title: '无人中控台', show: windowMode === 'normal' })
+    : new BaseWindow({ width: 1560, height: 940, minWidth: 1100, minHeight: 640, title: '无人中控台', show: windowMode === 'normal' })
   quietShow(window)
 
-  const page = new WebContentsView({
-    webPreferences: {
+  const pagePrefs: Electron.WebPreferences = {
       // 每个店铺一个独立会话，登录状态互不串用；只保留浏览器自己的登录状态，不接触账号密码
       partition: `persist:shop-${shopId}`,
       preload: join(__dirname, '../preload/page.js'),
@@ -78,22 +104,99 @@ export function createMainWindow(shopId = 'default'): MainWindow {
       // 页面上的开播时长、在线人数不再刷新，软件读到的就是旧数据（开播时间会被算错，直播脚本会重复触发）。
       // 中控台页面必须一直按前台的节奏跑。
       backgroundThrottling: false
-    }
-  })
-  const consoleView = new WebContentsView({ webPreferences: uiPrefs })
-  window.contentView.addChildView(page)
-  window.contentView.addChildView(consoleView)
-
-  const layout = (): void => {
-    const { width, height } = window.getContentBounds()
-    const pageWidth = Math.max(width - CONSOLE_WIDTH, 0)
-    page.setBounds({ x: 0, y: 0, width: pageWidth, height })
-    consoleView.setBounds({ x: pageWidth, y: 0, width: width - pageWidth, height })
   }
-  layout()
-  window.on('resize', layout)
+  const consoleView = new WebContentsView({ webPreferences: uiPrefs })
+  let wc: Electron.WebContents
+  let pageWindow: PageWindowControl | undefined
 
-  const wc = page.webContents
+  if (!separate) {
+    const page = new WebContentsView({ webPreferences: pagePrefs })
+    window.contentView.addChildView(page)
+    window.contentView.addChildView(consoleView)
+    const layout = (): void => {
+      const { width, height } = window.getContentBounds()
+      const pageWidth = Math.max(width - CONSOLE_WIDTH, 0)
+      page.setBounds({ x: 0, y: 0, width: pageWidth, height })
+      consoleView.setBounds({ x: pageWidth, y: 0, width: width - pageWidth, height })
+    }
+    layout()
+    window.on('resize', layout)
+    wc = page.webContents
+  } else {
+    // 主窗口只放控制台
+    window.contentView.addChildView(consoleView)
+    const layout = (): void => {
+      const { width, height } = window.getContentBounds()
+      consoleView.setBounds({ x: 0, y: 0, width, height })
+    }
+    layout()
+    window.on('resize', layout)
+
+    // 百应页面：独立窗口。启动时是调出状态（看得见，和以前一样能直接操作）
+    const pageWin = new BrowserWindow({ ...PAGE_WINDOW_SIZE, title: '百应中控台', show: windowMode === 'normal', webPreferences: pagePrefs })
+    quietShow(pageWin)
+    wc = pageWin.webContents
+    // 两个窗口并排：百应页面在左，控制台在右（放不下就由系统自己摆）
+    try {
+      const b = pageWin.getBounds()
+      window.setPosition(b.x + b.width, b.y)
+    } catch {
+      // 摆不了就算了
+    }
+    let summoned = true
+    let quitting = false
+    const listeners = new Set<(summoned: boolean) => void>()
+    const apply = (next: boolean): void => {
+      if (pageWin.isDestroyed()) return
+      if (next) {
+        pageWin.setOpacity(1)
+        pageWin.setIgnoreMouseEvents(false)
+        pageWin.setSkipTaskbar(false)
+        pageWin.setFocusable(true)
+        if (windowMode === 'normal') {
+          if (pageWin.isMinimized()) pageWin.restore()
+          pageWin.show()
+        }
+      } else {
+        // 最小化的窗口不渲染：先恢复，再变透明
+        if (pageWin.isMinimized()) pageWin.restore()
+        pageWin.setOpacity(0)
+        pageWin.setIgnoreMouseEvents(true)
+        pageWin.setSkipTaskbar(true)
+        pageWin.setFocusable(false)
+        if (windowMode !== 'hidden') pageWin.showInactive()
+        pageWin.blur()
+      }
+      if (summoned !== next) {
+        summoned = next
+        listeners.forEach((l) => l(summoned))
+      }
+    }
+    // 运营点窗口的关闭：不关页面（关了软件就读不到、点不了），改成收到后台
+    pageWin.on('close', (event) => {
+      if (quitting) return
+      event.preventDefault()
+      apply(false)
+    })
+    // 最小化的窗口不渲染，软件会滚不动列表：收到后台的状态下不让它停在最小化
+    pageWin.on('minimize', () => {
+      if (!summoned) pageWin.restore()
+    })
+    app.on('before-quit', () => {
+      quitting = true
+    })
+    window.on('closed', () => {
+      quitting = true
+      if (!pageWin.isDestroyed()) pageWin.destroy()
+    })
+    pageWindow = {
+      isSummoned: () => summoned,
+      summon: () => apply(true),
+      dismiss: () => apply(false),
+      onChange: (l) => void listeners.add(l)
+    }
+  }
+
   const guard = (event: Electron.Event, url: string): void => {
     if (isAllowedUrl(url)) return
     event.preventDefault()
@@ -125,7 +228,7 @@ export function createMainWindow(shopId = 'default'): MainWindow {
   else void wc.loadURL(pageUrl).catch(pageFailed)
 
   loadRenderer(consoleView.webContents, 'console')
-  return { window, page, console: consoleView }
+  return pageWindow ? { window, page: { webContents: wc }, console: consoleView, pageWindow } : { window, page: { webContents: wc }, console: consoleView }
 }
 
 const extraWindows = new Map<WindowName, BrowserWindow>()

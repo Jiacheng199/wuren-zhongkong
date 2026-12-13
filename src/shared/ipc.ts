@@ -4,7 +4,7 @@
  */
 import type { CommentAssistantState } from '../main/comments/types'
 import type { SelfCheckReport } from '../main/selfcheck/types'
-import type { AppSettingsInput, AppSettingsStatus, EngineState, LogEntry, ModelApiInput, ModelApiStatus, ModelApiTestResult, SessionConfig, UpdateInfo } from './types'
+import type { AppSettingsInput, AppSettingsStatus, EngineState, LogEntry, ModelApiInput, ModelApiStatus, ModelApiTestResult, PageWindowState, SessionConfig, UpdateInfo } from './types'
 
 export const IPC = {
   getState: 'engine:getState',
@@ -29,6 +29,8 @@ export const IPC = {
   checkForUpdate: 'update:check',
   installUpdate: 'update:install',
   openTranscriptFolder: 'transcript:openFolder',
+  getPageWindowState: 'pageWindow:get',
+  setPageSummoned: 'pageWindow:setSummoned',
   getConfig: 'config:get',
   setConfig: 'config:set',
   configChanged: 'config:changed',
@@ -77,6 +79,10 @@ export interface WzkApi {
   installUpdate(): Promise<{ ok: boolean; message?: string }>
   /** 在资源管理器里打开话术记录文件夹（每场直播一个文件，主播说的每句话，只存在本机） */
   openTranscriptFolder(): Promise<{ ok: boolean; message?: string }>
+  /** 百应页面是不是在独立窗口里、现在是显示着还是收在后台 */
+  getPageWindowState(): Promise<PageWindowState>
+  /** true = 把百应页面调出来（同时暂停，等于一键接管，要运营手动恢复）；false = 收到后台。页面不在独立窗口里时拒绝 */
+  setPageSummoned(summoned: boolean): Promise<{ ok: boolean; message?: string; state: PageWindowState }>
 
   getConfig(): Promise<SessionConfig>
   setConfig(config: SessionConfig): Promise<void>

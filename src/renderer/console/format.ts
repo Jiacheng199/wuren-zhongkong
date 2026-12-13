@@ -54,7 +54,8 @@ export const PAUSED_BY_LABEL: Record<TakeoverSource, string> = {
   voice: '口令“停一下”',
   offline: '断网',
   crashRecovery: '崩溃后重启',
-  startup: '刚启动'
+  startup: '刚启动',
+  pageSummoned: '调出了百应页面'
 }
 
 export function pausedByLabel(source: TakeoverSource | undefined): string {

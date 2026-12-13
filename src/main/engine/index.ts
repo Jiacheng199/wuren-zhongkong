@@ -140,7 +140,8 @@ const TAKEOVER_LABEL: Record<TakeoverSource, string> = {
   voice: '主播口令',
   offline: '断网',
   crashRecovery: '崩溃后重启',
-  startup: '启动'
+  startup: '启动',
+  pageSummoned: '查看百应页面'
 }
 
 const LEVEL_RANK: Record<AutomationLevel, number> = { hint: 0, confirm: 1, auto: 2 }

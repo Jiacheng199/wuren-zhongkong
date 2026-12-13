@@ -32,12 +32,14 @@ export interface AppSettingsStore {
   /** 保存的语音密钥原文；只给主进程启动语音模块用，不要传给界面 */
   getAsrKey(): string | undefined
   /** 记下这次启动实际生效的状态（之后再改设置，界面上会提示“重开后生效”） */
-  markStarted(active: { pageActions: boolean; asrKey: 'saved' | 'env' | 'none' }): void
+  markStarted(active: { pageActions: boolean; asrKey: 'saved' | 'env' | 'none'; pageWindow?: boolean }): void
   // 注：pageActions 是这次启动实际会不会操作页面（开发开关、假页面也算）；“要不要重开”按保存的开关比
 }
 
 interface StoredFile {
   allowPageActions?: boolean
+  /** 试验：百应页面放进独立窗口 */
+  pageWindow?: boolean
   /** safeStorage 加密后的 base64 */
   asrKey?: string
 }
@@ -48,7 +50,7 @@ export function createAppSettingsStore(options: AppSettingsOptions): AppSettings
   const dir = (): string => (typeof options.dir === 'function' ? options.dir() : options.dir)
   const file = (): string => join(dir(), options.fileName ?? 'app-settings.json')
   let cache: StoredFile | undefined
-  let started: { pageActions: boolean; savedAllow: boolean; asrKey: 'saved' | 'env' | 'none' } | undefined
+  let started: { pageActions: boolean; savedAllow: boolean; asrKey: 'saved' | 'env' | 'none'; pageWindow: boolean; savedPageWindow: boolean } | undefined
 
   const canStore = (): boolean => {
     try {
@@ -66,6 +68,7 @@ export function createAppSettingsStore(options: AppSettingsOptions): AppSettings
         const r = JSON.parse(readFileSync(file(), 'utf8')) as Record<string, unknown>
         if (r && typeof r === 'object') {
           if (r['allowPageActions'] === true) cache.allowPageActions = true
+          if (r['pageWindow'] === true) cache.pageWindow = true
           if (typeof r['asrKey'] === 'string' && r['asrKey']) cache.asrKey = r['asrKey']
         }
       }
@@ -78,7 +81,7 @@ export function createAppSettingsStore(options: AppSettingsOptions): AppSettings
 
   const save = (next: StoredFile): void => {
     cache = next
-    if (!next.allowPageActions && !next.asrKey) {
+    if (!next.allowPageActions && !next.asrKey && !next.pageWindow) {
       rmSync(file(), { force: true })
       return
     }
@@ -105,14 +108,17 @@ export function createAppSettingsStore(options: AppSettingsOptions): AppSettings
     const hasAsrKey = getAsrKey() !== undefined
     const asrKeySource: AppSettingsStatus['asrKeySource'] = hasAsrKey ? 'saved' : options.envHasAsrKey ? 'env' : 'none'
     const allowPageActions = stored.allowPageActions === true
-    const needsRestart = started !== undefined && (started.savedAllow !== allowPageActions || started.asrKey !== asrKeySource)
+    const pageWindow = stored.pageWindow === true
+    const needsRestart = started !== undefined && (started.savedAllow !== allowPageActions || started.asrKey !== asrKeySource || started.savedPageWindow !== pageWindow)
     return {
       allowPageActions,
       pageActionsActive: started?.pageActions ?? false,
       hasAsrKey,
       asrKeySource,
       canStoreKey: canStore(),
-      needsRestart
+      needsRestart,
+      pageWindow,
+      pageWindowActive: started?.pageWindow ?? false
     }
   }
 
@@ -121,6 +127,10 @@ export function createAppSettingsStore(options: AppSettingsOptions): AppSettings
     if (typeof input.allowPageActions === 'boolean') {
       if (input.allowPageActions) next.allowPageActions = true
       else delete next.allowPageActions
+    }
+    if (typeof input.pageWindow === 'boolean') {
+      if (input.pageWindow) next.pageWindow = true
+      else delete next.pageWindow
     }
     if (typeof input.asrKey === 'string') {
       const key = input.asrKey.trim()
@@ -141,7 +151,7 @@ export function createAppSettingsStore(options: AppSettingsOptions): AppSettings
     set,
     getAsrKey,
     markStarted: (active) => {
-      started = { ...active, savedAllow: load().allowPageActions === true }
+      started = { pageActions: active.pageActions, asrKey: active.asrKey, pageWindow: active.pageWindow ?? false, savedAllow: load().allowPageActions === true, savedPageWindow: load().pageWindow === true }
     }
   }
 }
