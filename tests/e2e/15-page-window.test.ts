@@ -64,6 +64,29 @@ describe.skipIf(!enabled)('联调：百应页面在独立窗口里（后台操�
     expect((await k.page()).clicks).toBe(2)
   })
 
+  it('控制台上有状态和按钮：点“查看百应页面”调出并暂停，点“收到后台”收回', async () => {
+    const clickButton = (label: string): Promise<boolean> =>
+      app.js('console', `(() => { const b = [...document.querySelectorAll('button')].find((x) => x.textContent.trim() === ${JSON.stringify(label)}); if (!b) return false; b.click(); return true })()`)
+    await until('控制台显示页面在后台', async () => (await k.consoleText()).includes('百应页面：在后台'))
+    expect(await clickButton('查看百应页面')).toBe(true)
+    await until('页面调出来了', async () => (await pageState(app)).summoned)
+    const paused = await until('引擎已暂停', async () => {
+      const st = await k.state()
+      return st.mode === 'paused' ? st : undefined
+    })
+    expect(paused.pausedBy).toBe('pageSummoned')
+    await until('控制台写明是调出页面导致的暂停', async () => (await k.consoleText()).includes('你调出了百应页面'))
+    await until('控制台显示页面显示中', async () => (await k.consoleText()).includes('百应页面：显示中'))
+    expect(await clickButton('收到后台')).toBe(true)
+    await until('页面收回去了', async () => !(await pageState(app)).summoned)
+    // 收回不会自己恢复
+    expect((await k.state()).mode).toBe('paused')
+    await k.resume()
+    expect((await k.state()).mode).toBe('running')
+    // 为下一条用例回到“在后台”
+    expect(await pageState(app)).toEqual({ separate: true, summoned: false })
+  })
+
   it('从后台调出：自动暂停，来源是“查看百应页面”；再收回也不会自己恢复', async () => {
     const r = await setSummoned(app, true)
     expect(r).toMatchObject({ ok: true, state: { separate: true, summoned: true } })
