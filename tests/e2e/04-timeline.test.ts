@@ -36,9 +36,23 @@ describe.skipIf(!enabled)('联调：直播脚本、福袋、秒杀改价', () =>
       }
     })
     k = kit(app)
+    // 假页面一加载就显示“已开播 12 分 34 秒”，离第 13 分钟只有 26 秒：机器慢的时候，启动加恢复就可能超过 26 秒。
+    // 所以由测试自己拨假页面的开播时间：先拨回“已开播 9 分钟”（界面只显示 5 分钟内的脚本动作，离第 13 分钟留 4 分钟），准备好了、看过“到点之前”，再拨到 12 分 55 秒。
+    await setElapsed(9 * 60)
     await k.resume()
-    liveStartedAt = (await k.state()).liveStartedAt
   })
+  /** 把假页面的“已开播时长”拨到 sec 秒，等软件认了这个开播时间（差 5 秒以内）再返回 */
+  async function setElapsed(sec: number): Promise<void> {
+    await until(
+      `软件读到开播时长 ${sec} 秒`,
+      async () => {
+        const want = await app.js<number>('page', `(() => { const m = window.__mock; if (!m.__e2eElapsed || m.__e2eElapsed.sec !== ${sec}) { m.state.startedAt = Date.now() - ${sec} * 1000; m.__e2eElapsed = { sec: ${sec} } } return m.state.startedAt })()`)
+        const got = (await k.state()).liveStartedAt
+        return got !== undefined && Math.abs(got - want) < 5000
+      },
+      30_000
+    )
+  }
   afterAll(async () => {
     await app?.close()
   })
@@ -60,6 +74,10 @@ describe.skipIf(!enabled)('联调：直播脚本、福袋、秒杀改价', () =>
   let flash5: ActionRecord
 
   it('第 13 分钟到点：福袋和 3 号秒杀进入待确认；4 号秒杀超出上下限，被拦下并告警', async () => {
+    // 还没到点：没有任何脚本动作触发过
+    expect(app.logs().filter((l) => (l['reason'] as { type?: string } | undefined)?.type === 'timeline')).toEqual([])
+    await setElapsed(12 * 60 + 55)
+    liveStartedAt = (await k.state()).liveStartedAt
     bag = await k.waitPending('开场福袋', (r) => r.kind === 'grantLuckyBag', 45_000)
     flash3 = await k.waitPending('3 号秒杀', (r) => r.kind === 'flashStart' && r.cartIndex === 3)
     flash5 = await k.waitPending('5 号秒杀', (r) => r.kind === 'flashStart' && r.cartIndex === 5)
