@@ -249,3 +249,15 @@ button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 .pcard-execnote { margin-top: 8px; font-size: 12px; color: var(--sub); line-height: 1.45; }
 /* 倒数中的“取消”是唯一的动作，要醒目 */
 .btn-cancel-auto { background: rgba(255, 77, 79, .16); border-color: var(--danger); color: #ffb3b4; font-weight: 700; font-size: 16px; }
+
+/* 百应页面在独立窗口时的状态和切换按钮：常驻在底栏上面 */
+.pagebar { flex: none; display: flex; align-items: center; gap: 8px; padding: 7px 12px; border-top: 1px solid var(--line); background: var(--panel); }
+.pagebar-main { flex: 1; min-width: 0; }
+.pagebar-status { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; }
+.pagebar-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.pagebar.is-summoned .pagebar-dot { background: var(--warn); }
+.pagebar.is-summoned .pagebar-status { color: #ffc76a; }
+.pagebar-hint { font-size: 12px; color: var(--muted); margin-top: 1px; }
+.pagebar-error { font-size: 12px; color: var(--danger); margin-top: 1px; word-break: break-all; }
+.pagebar-btn { flex: none; padding: 5px 12px; font-size: 13px; font-weight: 600; }
+.pagebar.is-summoned .pagebar-btn { border-color: var(--warn); color: var(--warn); background: transparent; }

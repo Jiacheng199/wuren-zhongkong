@@ -55,7 +55,7 @@ export const PAUSED_BY_LABEL: Record<TakeoverSource, string> = {
   offline: '断网',
   crashRecovery: '崩溃后重启',
   startup: '刚启动',
-  pageSummoned: '调出了百应页面'
+  pageSummoned: '调出百应页面'
 }
 
 export function pausedByLabel(source: TakeoverSource | undefined): string {
@@ -163,11 +163,15 @@ export function micLabel(mic: EngineState['mic']): { text: string; tone: Tone } 
   return { text: '麦克风正常 · 安静', tone: 'muted' }
 }
 
+/** 因为调出百应页面而暂停时的说明（百应页面放在独立窗口的试验模式） */
+export const PAGE_SUMMONED_PAUSE_DETAIL = '你调出了百应页面，软件已暂停。看完后点“收到后台”，再点“恢复”。'
+
 /** 顶部大状态：已暂停优先于告警，告警优先于运行中 */
 export function headline(state: Pick<EngineState, 'mode' | 'pausedBy' | 'alerts'>): { text: string; detail: string; tone: Tone } {
   const alertCount = state.alerts.length
   const alertTail = alertCount > 0 ? ` · ${alertCount} 条告警` : ''
   if (state.mode === 'paused') {
+    if (state.pausedBy === 'pageSummoned') return { text: '已暂停', detail: `${PAGE_SUMMONED_PAUSE_DETAIL}${alertTail}`, tone: 'warn' }
     return { text: '已暂停', detail: `由${pausedByLabel(state.pausedBy)}暂停，软件不会自动做任何操作${alertTail}`, tone: 'warn' }
   }
   if (alertCount > 0) return { text: '有告警', detail: `运行中，但有 ${alertCount} 条告警，请先看下面`, tone: 'danger' }

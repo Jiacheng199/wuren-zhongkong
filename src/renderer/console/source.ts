@@ -1,11 +1,12 @@
 /**
  * 控制台的数据来源：正式运行时读 window.wzk + 引擎状态；网址带 ?demo=1 时用演示模式的假状态。
  */
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { WzkApi } from '@shared/ipc'
-import type { AppSettingsStatus, EngineState, LogEntry } from '@shared/types'
+import type { AppSettingsStatus, EngineState, LogEntry, PageWindowState } from '@shared/types'
 import { useEngineState } from '../useEngineState'
-import { createDemo, demoMediaLogs, type ConsoleActions } from './demo'
+import { createDemo, createDemoPageWindow, demoMediaLogs, type ConsoleActions } from './demo'
+import { PAGE_WINDOW_POLL_MS, loadPageWindowState, togglePageWindow } from './pageWindow'
 import { isMediaLog } from './media'
 import type { ModeConfig } from './direct'
 import { hasMediaApi } from './MediaSection'
@@ -35,7 +36,54 @@ export interface ConsoleSource {
   appSettings: AppSettingsStatus | null
   /** 本场配置里跟“软件自己执行”有关的两项（直接讲解、评论自动发送），状态区据此常驻标记。取不到为 null */
   config: ModeConfig | null
+  /** 百应页面窗口（独立窗口试验模式）。页面嵌在主窗口里、没有接口时 state 为 null，界面不显示 */
+  pageWindow: PageWindowControl
 }
+
+export interface PageWindowControl {
+  state: PageWindowState | null
+  /** 上一次操作失败的说明；成功或重新读到状态后清空 */
+  error: string | null
+  busy: boolean
+  toggle(target: boolean): void
+}
+
+type PageWindowApi = Partial<Pick<WzkApi, 'getPageWindowState' | 'setPageSummoned'>>
+
+/** 每 2 秒读一次百应页面窗口的状态，按钮操作后立刻用返回的状态更新 */
+function usePageWindow(getApi: () => PageWindowApi | undefined): PageWindowControl {
+  const [state, setState] = useState<PageWindowState | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    let alive = true
+    const load = (): void => {
+      void loadPageWindowState(getApi()).then((s) => {
+        if (alive) setState(s)
+      })
+    }
+    load()
+    const timer = window.setInterval(load, PAGE_WINDOW_POLL_MS)
+    return () => {
+      alive = false
+      window.clearInterval(timer)
+    }
+  }, [getApi])
+  const toggle = useCallback(
+    (target: boolean): void => {
+      setBusy(true)
+      void togglePageWindow(getApi(), target).then((r) => {
+        if (r.state) setState(r.state)
+        setError(r.error ?? null)
+        setBusy(false)
+      })
+    },
+    [getApi]
+  )
+  return { state, error, busy, toggle }
+}
+
+const getLiveApi = (): PageWindowApi | undefined => window.wzk
 
 /** 订阅本场配置：启动时取一次，配置一变就更新；没有接口或出错为 null */
 function useModeConfig(): ModeConfig | null {
@@ -152,7 +200,7 @@ export function createLiveActions(getApi: () => WzkApi): ConsoleActions {
 const liveActions = createLiveActions(() => window.wzk)
 
 export function useLiveSource(): ConsoleSource {
-  return { state: useEngineState(), actions: liveActions, mediaLogs: useMediaLogs(), appSettings: useAppSettings(), config: useModeConfig() }
+  return { state: useEngineState(), actions: liveActions, mediaLogs: useMediaLogs(), appSettings: useAppSettings(), config: useModeConfig(), pageWindow: usePageWindow(getLiveApi) }
 }
 
 export function useDemoSource(): ConsoleSource {
@@ -170,5 +218,9 @@ export function useDemoSource(): ConsoleSource {
   const mediaLogs = useMemo(() => demoMediaLogs(Date.now()), [])
   const appSettings = useMemo(() => demoAppSettings(window.location.search), [])
   const config = useMemo(() => demoModeConfig(window.location.search), [])
-  return { state, actions, mediaLogs, appSettings, config }
+  // 网址带 pagewin=1 时模拟百应页面在独立窗口里
+  const demoPage = useMemo(() => (new URLSearchParams(window.location.search).get('pagewin') === '1' ? createDemoPageWindow(demo) : undefined), [demo])
+  const getDemoPageApi = useCallback(() => demoPage, [demoPage])
+  const pageWindow = usePageWindow(getDemoPageApi)
+  return { state, actions, mediaLogs, appSettings, config, pageWindow }
 }
