@@ -24,6 +24,7 @@ import { foldRecent, keepExplainView } from './keepExplain'
 import { isReply, recentLines, replyCardView, sortPending } from './reply'
 import { mediaLogLines, mergeMediaRows } from './media'
 import { MediaSection } from './MediaSection'
+import { cardMode, directExplainResult, isDirectExplain, modeBadges, type ModeConfig } from './direct'
 import { READ_ONLY_CONFIRM_LABEL, READ_ONLY_COUNTDOWN_NOTE, appModeBanner, confirmBlocked, type AppMode } from './readOnly'
 import { liveClockView } from './liveClock'
 import { SelfCheckPanel } from './selfcheck/SelfCheckPanel'
@@ -48,7 +49,7 @@ export function ConsoleApp({ source, selfCheck, demo }: { source: ConsoleSource;
     <div className={`wzk ${state.mode === 'paused' ? 'is-paused' : ''}`}>
       <div className="wzk-fixed">
         <AppModeBar mode={source.appSettings} actions={actions} />
-        <StatusPanel state={state} now={now} demo={demo} actions={actions} />
+        <StatusPanel state={state} now={now} demo={demo} actions={actions} config={source.config} />
         <TakeoverButton state={state} actions={actions} now={now} />
         <PendingPanel pending={state.pending} actions={actions} now={now} mode={source.appSettings} />
         <AlertsPanel alerts={state.alerts} now={now} />
@@ -93,7 +94,8 @@ function AppModeBar({ mode, actions }: { mode: AppMode | null; actions: ConsoleA
   )
 }
 
-function StatusPanel({ state, now, demo, actions }: { state: EngineState; now: number; demo: boolean; actions: ConsoleActions }) {
+function StatusPanel({ state, now, demo, actions, config }: { state: EngineState; now: number; demo: boolean; actions: ConsoleActions; config: ModeConfig | null }) {
+  const badges = modeBadges(config)
   const head = headline(state)
   const clock = liveClockView(state, now)
   const mic = micLabel(state.mic)
@@ -121,6 +123,15 @@ function StatusPanel({ state, now, demo, actions }: { state: EngineState; now: n
           )
         })}
       </div>
+      {badges.length > 0 && (
+        <div className="modes">
+          {badges.map((b) => (
+            <span key={b.key} className={`mode mode-${b.key}`} title={b.title}>
+              {b.text}
+            </span>
+          ))}
+        </div>
+      )}
       <div className="status-row">
         <div className={`mic tone-${mic.tone}`} title="麦克风">
           <span className="mic-bars" aria-hidden>
@@ -224,27 +235,39 @@ function PendingCard({ record, actions, now, mode }: { record: ActionRecord; act
   const blocked = confirmBlocked(record.kind, mode)
   const sec = remainingSec(record.deadlineAt, now)
   const ratio = remainingRatio(record, now)
-  const isCountdown = record.status === 'countdown'
+  const cm = cardMode(record)
+  const isCountdown = cm === 'countdown'
+  const direct = isDirectExplain(record)
   return (
-    <div className={`pcard ${isCountdown ? 'pcard-countdown' : 'pcard-confirm'}`}>
+    <div className={`pcard ${isCountdown ? 'pcard-countdown' : cm === 'executing' ? 'pcard-executing' : 'pcard-confirm'}`}>
       <div className="pcard-top">
         <span className="pcard-kind">
           {FEATURE_NAME[record.feature] === KIND_LABEL[record.kind] ? KIND_LABEL[record.kind] : `${FEATURE_NAME[record.feature]} · ${KIND_LABEL[record.kind]}`}
+          {direct && <span className="tag-direct">直接执行</span>}
         </span>
-        <span className="pcard-sec">
-          {record.deadlineAt === undefined ? '' : sec > 0 ? `${sec}` : '0'}
-          <small>{isCountdown ? ' 秒后执行' : ' 秒后作废'}</small>
-        </span>
+        {cm === 'executing' ? (
+          <span className="pcard-exec">执行中…</span>
+        ) : (
+          <span className="pcard-sec">
+            {record.deadlineAt === undefined ? '' : sec > 0 ? `${sec}` : '0'}
+            <small>{isCountdown ? ' 秒后执行' : ' 秒后作废'}</small>
+          </span>
+        )}
       </div>
       <div className="pcard-summary">{record.summary}</div>
       <div className="pcard-reason">{reasonLabel(record.reason)}</div>
-      <div className="bar">
-        <i style={{ width: `${ratio * 100}%` }} />
-      </div>
+      {cm !== 'executing' && (
+        <div className="bar">
+          <i style={{ width: `${ratio * 100}%` }} />
+        </div>
+      )}
       {blocked && record.status === 'countdown' && <div className="pcard-readonly">{READ_ONLY_COUNTDOWN_NOTE}</div>}
+      {cm === 'executing' ? (
+        <div className="pcard-execnote">{direct ? `${directExplainResult(record)}（没经过确认，听到口令直接执行；要停就点上面的一键接管）` : '正在页面上执行，等回读结果'}</div>
+      ) : (
       <div className="pcard-actions">
         {isCountdown ? (
-          <button className="btn btn-cancel btn-wide" onClick={() => actions.cancel(record.id)}>
+          <button className="btn btn-cancel btn-wide btn-cancel-auto" onClick={() => actions.cancel(record.id)}>
             取消
           </button>
         ) : (
@@ -258,6 +281,7 @@ function PendingCard({ record, actions, now, mode }: { record: ActionRecord; act
           </>
         )}
       </div>
+      )}
     </div>
   )
 }
@@ -294,8 +318,8 @@ function ReplyCard({ record, actions, now, mode }: { record: ActionRecord; actio
       {blocked && record.status === 'countdown' && <div className="pcard-readonly">{READ_ONLY_COUNTDOWN_NOTE}</div>}
       <div className="pcard-actions">
         {v.auto ? (
-          <button className="btn btn-cancel btn-wide" onClick={() => actions.cancel(record.id)}>
-            取消
+          <button className="btn btn-cancel btn-wide btn-cancel-auto" onClick={() => actions.cancel(record.id)}>
+            {v.cancelLabel}
           </button>
         ) : (
           <>
@@ -413,7 +437,7 @@ function RecentPanel({ records, mediaLogs, now }: { records: ActionRecord[]; med
             const st = actionStatusLabel(r.status)
             const lines = recentLines(r)
             return (
-              <li key={`${r.id}-${r.statusAt}`} className={`row row-recent${isReply(r) ? ' row-reply' : ''}`}>
+              <li key={`${r.id}-${r.statusAt}`} className={`row row-recent${isReply(r) ? ' row-reply' : ''}${isDirectExplain(r) ? ' row-direct' : ''}`}>
                 <span className="row-when" title={formatAgo(r.statusAt, now)}>
                   {formatClock(r.statusAt)}
                 </span>
@@ -424,6 +448,7 @@ function RecentPanel({ records, mediaLogs, now }: { records: ActionRecord[]; med
                     {r.detail && <span className={`row-detail tone-${st.tone}`}> · {r.detail}</span>}
                   </div>
                 </div>
+                {(isDirectExplain(r) || (isReply(r) && r.level === 'auto')) && <span className="tag-direct">{isReply(r) ? '自动发送' : '直接执行'}</span>}
                 <span className={`tag tag-fill tone-bg-${st.tone}`}>{st.text}</span>
               </li>
             )

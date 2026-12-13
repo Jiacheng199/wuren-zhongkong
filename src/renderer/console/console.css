@@ -236,3 +236,16 @@ button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 .btn-confirm.is-blocked, .btn-confirm:disabled { background: #2b2f36; border-color: #3a3f48; color: #9aa0a8; font-size: 14px; cursor: not-allowed; letter-spacing: 0; }
 .btn-confirm:disabled:hover { filter: none; }
 .pcard-readonly { margin-top: 6px; font-size: 12px; color: #ffc76a; }
+
+/* 软件自己执行的两样开着：状态区常驻小标，用提醒色（琥珀），不用告警红 */
+.modes { display: flex; flex-wrap: wrap; gap: 6px; }
+.mode { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 10px; color: #ffc76a; background: rgba(245, 166, 35, .12); border: 1px solid rgba(245, 166, 35, .5); cursor: help; }
+/* “直接执行”“自动发送”标签：卡片标题和最近操作里用 */
+.tag-direct { display: inline-block; margin-left: 6px; padding: 0 6px; font-size: 11px; line-height: 17px; border-radius: 4px; color: #ffc76a; border: 1px solid rgba(245, 166, 35, .55); vertical-align: 1px; white-space: nowrap; font-weight: 400; }
+.row .tag-direct { margin-left: 0; flex: none; align-self: flex-start; margin-top: 1px; }
+/* 正在执行的卡片（直接讲解点下去等回读）：不给确认按钮 */
+.pcard-executing { background: #1a2230; border: 2px solid var(--info); }
+.pcard-exec { font-size: 15px; font-weight: 700; color: var(--info); }
+.pcard-execnote { margin-top: 8px; font-size: 12px; color: var(--sub); line-height: 1.45; }
+/* 倒数中的“取消”是唯一的动作，要醒目 */
+.btn-cancel-auto { background: rgba(255, 77, 79, .16); border-color: var(--danger); color: #ffb3b4; font-weight: 700; font-size: 16px; }

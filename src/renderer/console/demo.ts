@@ -81,6 +81,12 @@ const REPLY_SAMPLES: ActionRequest[] = [
   }
 ]
 
+/** 听到口令直接讲解（第 13 条）：语音触发、档位 auto，不出确认卡片直接执行 */
+const DIRECT_SAMPLES: ActionRequest[] = [
+  { kind: 'explain', feature: 'F2', level: 'auto', cartIndex: 5, summary: '讲解 5 号 羊毛围巾', reason: { type: 'voice', text: '我现在给大家介绍一下 5 号链接', verb: '介绍', cartIndex: 5 } },
+  { kind: 'explain', feature: 'F2', level: 'auto', cartIndex: 2, summary: '讲解 2 号 运动袜', reason: { type: 'voice', text: '来看 2 号链接', verb: '来看', cartIndex: 2 } }
+]
+
 const COUNTDOWN_SAMPLES: ActionRequest[] = [
   { kind: 'grantLuckyBag', feature: 'F3', level: 'auto', targetName: '粉丝福袋', summary: '发放福袋「粉丝福袋」', reason: { type: 'timeline', ruleId: 'r-bag', ruleName: '每 10 分钟发福袋' } },
   { kind: 'grantCoupon', feature: 'F3', level: 'auto', targetName: '满 99 减 10', summary: '发放优惠券「满 99 减 10」', reason: { type: 'timeline', ruleId: 'r-coupon', ruleName: '在线超 500 人发券' } }
@@ -119,6 +125,8 @@ export function createDemo(start: number): Demo {
     pop(1, start - 100_000),
     record(REPLY_SAMPLES[1]!, start - 110_000, { status: 'succeeded' }),
     record(REPLY_SAMPLES[2]!, start - 115_000, { status: 'succeeded' }),
+    record(DIRECT_SAMPLES[0]!, start - 117_000, { status: 'succeeded' }),
+    record(DIRECT_SAMPLES[1]!, start - 118_000, { status: 'failed', detail: '点完回读：没看到 2 号的“讲解中”标记' }),
     record(REPLY_SAMPLES[0]!, start - 120_000, { status: 'failed', detail: '发送后回读评论列表，没找到这条回复' }),
     record(CONFIRM_SAMPLES[0]!, start - 130_000, { status: 'succeeded', level: 'confirm' }),
     record(CONFIRM_SAMPLES[0]!, old - 15_000, { status: 'succeeded', level: 'confirm' }),
@@ -161,6 +169,8 @@ export function createDemo(start: number): Demo {
   let nextConfirmAt = start + 14_000
   let nextCountdownAt = start + 21_000
   let nextReplyAt = start + 19_000
+  let nextDirectAt = start + 9_000
+  let directIdx = 0
   let replyIdx = 0
   let sampleIdx = 1
 
@@ -199,6 +209,12 @@ export function createDemo(start: number): Demo {
         const auto = req.level === 'auto'
         state = { ...state, pending: [...state.pending, record(req, now, auto ? { status: 'countdown', deadlineAt: now + COUNTDOWN_SEC * 1000 } : { status: 'pendingConfirm', deadlineAt: now + CONFIRM_SEC * 1000 })] }
         nextReplyAt = now + 19_000
+      }
+      if (now >= nextDirectAt) {
+        // 直接讲解：先显示“执行中”1.5 秒（点下去、等回读），然后进最近操作
+        const req = DIRECT_SAMPLES[directIdx++ % DIRECT_SAMPLES.length]!
+        state = { ...state, pending: [...state.pending, record(req, now, { status: 'executing', deadlineAt: now + 1_500 })] }
+        nextDirectAt = now + 27_000
       }
     }
 
@@ -269,6 +285,7 @@ export function createDemo(start: number): Demo {
           nextConfirmAt = at + 4_000
           nextCountdownAt = at + 9_000
           nextReplyAt = at + 6_000
+          nextDirectAt = at + 12_000
           emit()
         },
         confirm(pendingId) {

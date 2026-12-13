@@ -45,7 +45,8 @@ describe('回复评论的待确认卡片', () => {
       tooLong: false,
       auto: false,
       deadline: '9 秒后作废',
-      confirmLabel: '确认发送'
+      confirmLabel: '确认发送',
+      cancelLabel: '取消'
     })
   })
 
@@ -64,7 +65,7 @@ describe('回复评论的待确认卡片', () => {
 
   it('自动发送档倒数中：显示“N 秒后自动发送”', () => {
     const v = replyCardView(reply({ status: 'countdown', deadlineAt: T + 3_000 }), T)
-    expect(v).toMatchObject({ auto: true, deadline: '3 秒后自动发送' })
+    expect(v).toMatchObject({ auto: true, deadline: '3 秒后自动发送', cancelLabel: '取消自动发送' })
   })
 
   it('没有昵称写“观众”，没有原话也不出错', () => {

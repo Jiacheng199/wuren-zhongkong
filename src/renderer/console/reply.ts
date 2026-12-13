@@ -4,6 +4,7 @@
  */
 import type { ActionRecord } from '@shared/types'
 import { reasonLabel, remainingSec } from './format'
+import { directExplainLines, isDirectExplain } from './direct'
 
 /** 回复文字的上限（约定：1–100 字） */
 export const REPLY_MAX_CHARS = 100
@@ -47,6 +48,8 @@ export interface ReplyCardView {
   deadline: string
   /** 确认按钮的文字：写全“确认发送”，避免误点 */
   confirmLabel: string
+  /** 取消按钮的文字：自动发送倒数中写“取消自动发送” */
+  cancelLabel: string
 }
 
 export function isReply(record: Pick<ActionRecord, 'kind'>): boolean {
@@ -68,7 +71,8 @@ export function replyCardView(record: ActionRecord, now: number): ReplyCardView 
     tooLong: n > REPLY_MAX_CHARS,
     auto,
     deadline: auto ? `${sec} 秒后自动发送` : `${sec} 秒后作废`,
-    confirmLabel: '确认发送'
+    confirmLabel: '确认发送',
+    cancelLabel: auto ? '取消自动发送' : '取消'
   }
 }
 
@@ -86,11 +90,13 @@ export function recentLines(record: ActionRecord): { text: string; sub: string }
   if (isReply(record)) {
     const reason = record.reason.type === 'comment' ? record.reason : undefined
     const who = reason?.nickname?.trim() || '观众'
-    const source = replySource(record.reason).label
+    // 自动发送档发出去的（没经过逐条确认）前面标“自动发送”
+    const source = `${record.level === 'auto' ? '自动发送 · ' : ''}${replySource(record.reason).label}`
     return {
       text: `回复评论：${record.replyText ?? record.summary}`,
       sub: reason ? `${source} · 回复 ${who}：“${reason.text}”` : `${source} · ${reasonLabel(record.reason)}`
     }
   }
+  if (isDirectExplain(record)) return directExplainLines(record)
   return { text: record.summary, sub: reasonLabel(record.reason) }
 }

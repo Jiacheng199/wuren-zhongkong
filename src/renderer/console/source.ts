@@ -7,6 +7,7 @@ import type { AppSettingsStatus, EngineState, LogEntry } from '@shared/types'
 import { useEngineState } from '../useEngineState'
 import { createDemo, demoMediaLogs, type ConsoleActions } from './demo'
 import { isMediaLog } from './media'
+import type { ModeConfig } from './direct'
 import { hasMediaApi } from './MediaSection'
 
 export type { ConsoleActions } from './demo'
@@ -32,6 +33,37 @@ export interface ConsoleSource {
   mediaLogs: LogEntry[]
   /** 本机设置（只读模式、要不要重开）。取不到（演示、没有接口）为 null，界面就不显示相关提示 */
   appSettings: AppSettingsStatus | null
+  /** 本场配置里跟“软件自己执行”有关的两项（直接讲解、评论自动发送），状态区据此常驻标记。取不到为 null */
+  config: ModeConfig | null
+}
+
+/** 订阅本场配置：启动时取一次，配置一变就更新；没有接口或出错为 null */
+function useModeConfig(): ModeConfig | null {
+  const [config, setConfig] = useState<ModeConfig | null>(null)
+  useEffect(() => {
+    const api = window.wzk
+    if (!api || typeof api.getConfig !== 'function') return
+    let alive = true
+    void api
+      .getConfig()
+      .then((c) => alive && setConfig(c))
+      .catch(() => undefined)
+    const off = typeof api.onConfig === 'function' ? api.onConfig(setConfig) : undefined
+    return () => {
+      alive = false
+      off?.()
+    }
+  }, [])
+  return config
+}
+
+/** 演示模式：直接讲解和评论自动发送都开着，方便看标记；网址带 modes=off 时都关 */
+export function demoModeConfig(search: string): ModeConfig {
+  const off = new URLSearchParams(search).get('modes') === 'off'
+  return {
+    voiceDirectExplain: { enabled: !off },
+    commentReply: { enabled: true, level: off ? 'confirm' : 'auto', minIntervalSec: 30, maxPerSession: 60 }
+  }
 }
 
 /** 取本机设置；没有 window.wzk、没有这个接口、调用出错都返回 null，不报错 */
@@ -120,7 +152,7 @@ export function createLiveActions(getApi: () => WzkApi): ConsoleActions {
 const liveActions = createLiveActions(() => window.wzk)
 
 export function useLiveSource(): ConsoleSource {
-  return { state: useEngineState(), actions: liveActions, mediaLogs: useMediaLogs(), appSettings: useAppSettings() }
+  return { state: useEngineState(), actions: liveActions, mediaLogs: useMediaLogs(), appSettings: useAppSettings(), config: useModeConfig() }
 }
 
 export function useDemoSource(): ConsoleSource {
@@ -137,5 +169,6 @@ export function useDemoSource(): ConsoleSource {
   const actions = useMemo(() => demo.actions(Date.now), [demo])
   const mediaLogs = useMemo(() => demoMediaLogs(Date.now()), [])
   const appSettings = useMemo(() => demoAppSettings(window.location.search), [])
-  return { state, actions, mediaLogs, appSettings }
+  const config = useMemo(() => demoModeConfig(window.location.search), [])
+  return { state, actions, mediaLogs, appSettings, config }
 }
