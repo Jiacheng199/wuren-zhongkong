@@ -267,11 +267,18 @@ export interface SessionConfig {
   /** 持续讲解。不填等于 { enabled: false, intervalSec: 60 }；intervalSec 不得低于 10 */
   keepExplain?: { enabled: boolean; intervalSec: number }
   /**
+   * 听到口令直接讲解（2026-12-13 定，CLAUDE.md 第 13 条）。不填等于 { enabled: false }。
+   * 打开后：语音口令触发的讲解（reason.type 是 voice），商品表里能确定是哪一个商品时，不出确认卡片、不倒数，直接点“讲解”。
+   * 只管语音触发的 explain；时间轴、评论触发的讲解不受影响；和 levels.F2 是否为 auto 无关（F2 的 auto 仍然被锁）。
+   * 拿不准（商品表里没有这个序号、识别置信度低、待确认）时照旧出卡片等确认。
+   */
+  voiceDirectExplain?: { enabled: boolean }
+  /**
    * 回复评论（2026-12-12 定）。不填等于 { enabled: false, level: 'confirm', minIntervalSec: 30, maxPerSession: 60 }。
    * 评论助手匹配到标准答案时提出 replyComment 请求。
    * - level 'confirm'：运营点确认才发（上线版只有这一档）。
-   * - level 'auto'：倒数 3 秒后自动发，可取消。为以后全自动化保留；和其他功能的自动档一样，
-   *   只有 allowAuto 打开时才认，否则读配置时降成 'confirm'。
+   * - level 'auto'：倒数 3 秒后自动发，可取消。2026-12-13 起放开（CLAUDE.md 第 14 条）：运营在开播配置里选了就认，
+   *   不再看 allowAuto。默认仍是 'confirm'。
    * 间隔不得低于 10 秒。
    */
   commentReply?: {
