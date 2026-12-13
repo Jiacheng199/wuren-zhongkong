@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Product, TimelineRule } from '@shared/types'
 import { defaultConfig } from '../../main/config/sanitize'
-import { buildModelApiInput, hasModelApi, ipcErrorText, modelApiReady, KNOWLEDGE_PLACEHOLDER, unsavedOnClose, hasMediaApi, ANSWER_CATEGORIES, ANSWER_EXAMPLES, RULE_ACTIONS, applyTemplate, checkAnswer, newAnswer, showAutoReplyOption, makeTemplate, moveProduct, nextCartIndex, parseOptionalNumber, parseTemplates, renumber, ruleProblem } from './logic'
+import { ALLOW_PAGE_ACTIONS_CONFIRM, appSettingsNeedAttention, appSettingsSummary, buildAsrKeyInput, hasAppSettingsApi, pageActionsText, buildModelApiInput, hasModelApi, ipcErrorText, modelApiReady, KNOWLEDGE_PLACEHOLDER, unsavedOnClose, hasMediaApi, ANSWER_CATEGORIES, ANSWER_EXAMPLES, RULE_ACTIONS, applyTemplate, checkAnswer, newAnswer, showAutoReplyOption, makeTemplate, moveProduct, nextCartIndex, parseOptionalNumber, parseTemplates, renumber, ruleProblem } from './logic'
 
 const p = (id: string, cartIndex: number): Product => ({ id, cartIndex, title: id, aliases: [] })
 
@@ -164,5 +164,37 @@ describe('模型接口', () => {
   it('去掉 IPC 错误的前缀，只留给运营看的话', () => {
     expect(ipcErrorText(new Error("Error invoking remote method 'modelApi:set': Error: 没填模型名"))).toBe('没填模型名')
     expect(ipcErrorText('没填接口地址')).toBe('没填接口地址')
+  })
+})
+
+describe('这台电脑的设置', () => {
+  const st = (x: object = {}) => ({ allowPageActions: false, pageActionsActive: false, hasAsrKey: false, asrKeySource: 'none' as const, canStoreKey: true, needsRestart: false, ...x })
+  it('没有 window.wzk.getAppSettings 时不显示', () => {
+    expect(hasAppSettingsApi(undefined)).toBe(false)
+    expect(hasAppSettingsApi({ wzk: { getAppSettings: () => 0 } })).toBe(false)
+    expect(hasAppSettingsApi({ wzk: { getAppSettings: () => 0, setAppSettings: () => 0 } })).toBe(true)
+    expect(hasAppSettingsApi()).toBe(false)
+  })
+  it('显示这次运行的实际状态，不是保存的开关', () => {
+    expect(pageActionsText(st({ allowPageActions: true, pageActionsActive: false }))).toBe('现在：只读，点确认不会有动作')
+    expect(pageActionsText(st({ pageActionsActive: true }))).toBe('现在：会在页面上操作')
+  })
+  it('摘要和要不要提醒', () => {
+    expect(appSettingsSummary(st())).toBe('页面操作：只读（点确认不会有动作） · 语音服务密钥：没填')
+    expect(appSettingsSummary(st({ pageActionsActive: true, asrKeySource: 'saved', needsRestart: true }))).toBe('页面操作：会在页面上操作 · 语音服务密钥：已填写 · 改过的设置重开软件后生效')
+    expect(appSettingsSummary(st({ asrKeySource: 'env' }))).toContain('环境变量（开发用）')
+    expect(appSettingsNeedAttention(st({ pageActionsActive: true, asrKeySource: 'saved' }))).toBe(false)
+    expect(appSettingsNeedAttention(st({ pageActionsActive: true, asrKeySource: 'saved', needsRestart: true }))).toBe(true)
+    expect(appSettingsNeedAttention(st({ pageActionsActive: true }))).toBe(true)
+    expect(appSettingsNeedAttention(st({ asrKeySource: 'saved' }))).toBe(true)
+  })
+  it('语音密钥：不改、清除、新填；点了填写没填当作不改', () => {
+    expect(buildAsrKeyInput('keep', 'x')).toBeNull()
+    expect(buildAsrKeyInput('clear', 'x')).toEqual({ asrKey: '' })
+    expect(buildAsrKeyInput('set', ' sk-1 ')).toEqual({ asrKey: 'sk-1' })
+    expect(buildAsrKeyInput('set', '  ')).toBeNull()
+  })
+  it('二次确认的文字写清楚会真的点、能接管、只在自己账号上用', () => {
+    for (const w of ['真的点击、输入、发送', '持续讲解', 'F12 一键接管', '只在你自己的账号上用']) expect(ALLOW_PAGE_ACTIONS_CONFIRM).toContain(w)
   })
 })
