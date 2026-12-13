@@ -1,78 +1,102 @@
 /**
- * 在线升级（M 路）。只在正式包里工作；没配升级地址就完全不检查。
+ * 在线升级（M 路）。只在正式包里工作；没有升级地址就完全不检查。
  *
  * 集成会话在 src/main/index.ts 里这样接（app ready 之后）：
  *
- *   import { startUpdater } from './updater'
- *   startUpdater({ isLive: () => engine.getState().liveStartedAt !== undefined, parent: () => main?.window })
+ *   updater = startUpdater({ isLive: () => engine.getState().liveStartedAt !== undefined, parent: () => main?.window })
  *
- * 规则见 controller.ts：直播中绝不提示、不重启，有新版只在没开播时问。
+ * 总是返回一个句柄（UpdaterHandle）：开发版或没有升级地址时 phase 是 disabled，并说明原因。
+ * 规则见 controller.ts：直播中绝不提示、不重启，有新版只在没开播时问；运营可以手动检查、手动安装。
+ * 运行日志同时写进 userData\updater.log（最近约 200 行）。
  */
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { app, dialog, type BaseWindow } from 'electron'
 import { CancellationToken, autoUpdater } from 'electron-updater'
-import { resolveUpdateSource } from './config'
-import { createUpdateController, type UpdateController, type UpdaterBackend } from './controller'
+import { resolveUpdateSourceWithReason } from './config'
+import { createDisabledHandle, createUpdateController, type UpdaterBackend, type UpdaterHandle } from './controller'
+import { createUpdaterLog } from './logFile'
 
-export type { UpdateStatus } from './controller'
+export type { UpdateStatus, UpdaterHandle, UpdateInfoView } from './controller'
 
 export interface StartUpdaterOptions {
   /** 现在是不是在直播（引擎状态里有 liveStartedAt） */
   isLive: () => boolean
   /** 提示框挂在哪个窗口上；不给就是独立的提示框 */
   parent?: () => BaseWindow | undefined
+  /** 另外再打一份日志到哪（默认打到控制台） */
   log?: (message: string) => void
 }
 
-/** 返回 null 表示没启动升级（开发版，或者没配升级地址） */
-export function startUpdater(options: StartUpdaterOptions): UpdateController | null {
-  const log = options.log ?? ((m: string) => console.log('[updater]', m))
-  if (!app.isPackaged) return null
+function readOptional(file: string): string | null {
+  try {
+    return readFileSync(file, 'utf8')
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw err
+  }
+}
 
-  const source = resolveUpdateSource({
+export function startUpdater(options: StartUpdaterOptions): UpdaterHandle {
+  if (!app.isPackaged) return createDisabledHandle('开发版不在线升级')
+
+  let secrets: string[] = []
+  const logPath = join(app.getPath('userData'), 'updater.log')
+  const echo = options.log ?? ((line: string) => console.log('[updater]', line))
+  const log = createUpdaterLog({
+    fs: { read: () => readOptional(logPath), write: (text) => writeFileSync(logPath, text, 'utf8') },
+    secrets: () => secrets,
+    echo
+  })
+  log(`—— 启动，现在的版本 ${app.getVersion()}`)
+
+  const resolved = resolveUpdateSourceWithReason({
     env: process.env,
-    readConfigFile: () => {
-      try {
-        return readFileSync(join(app.getPath('userData'), 'update.json'), 'utf8')
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null
-        throw err
-      }
-    },
+    readConfigFile: () => readOptional(join(app.getPath('userData'), 'update.json')),
     // electron-builder 把打包时的 UPDATE_BASE_URL 写进这里（没配时是占位地址，当作没有）
-    readBakedConfig: () => {
-      try {
-        return readFileSync(join(process.resourcesPath, 'app-update.yml'), 'utf8')
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null
-        throw err
-      }
-    },
+    readBakedConfig: () => readOptional(join(process.resourcesPath, 'app-update.yml')),
     warn: log
   })
-  if (!source) {
-    log('没配升级地址，不检查升级')
-    return null
+  if (!('source' in resolved)) {
+    log(`不在线升级：${resolved.reason}`)
+    return createDisabledHandle(resolved.reason)
   }
+  const source = resolved.source
+  secrets = Object.values(source.headers ?? {})
 
   autoUpdater.autoDownload = false
   // 不在退出时偷偷安装：只有运营点了“现在安装”才装（防止直播中误关软件、重开时卡在安装）
   autoUpdater.autoInstallOnAppQuit = false
   autoUpdater.allowDowngrade = false
   autoUpdater.allowPrerelease = false
-  autoUpdater.logger = { info: (m) => log(String(m)), warn: (m) => log(String(m)), error: (m) => log(String(m)) }
+  // 不用网页安装包，关掉 electron-updater 每次下载都打的提醒
+  autoUpdater.disableWebInstaller = true
+  autoUpdater.logger = { info: (m) => log(String(m)), warn: (m) => log(`[警告] ${String(m)}`), error: (m) => log(`[错误] ${String(m)}`) }
+  // 一定要有 error 监听：electron-updater 出错时会 emit('error')
+  autoUpdater.on('error', (err) => log(`[错误] ${(err as Error)?.message ?? String(err)}`))
+  let lastPct = -1
+  autoUpdater.on('download-progress', (p) => {
+    const pct = Math.floor((p.percent ?? 0) / 25) * 25
+    if (pct !== lastPct) {
+      lastPct = pct
+      log(`下载进度 ${pct}%`)
+    }
+  })
   autoUpdater.setFeedURL({ provider: 'generic', url: source.url })
   if (source.headers) autoUpdater.requestHeaders = source.headers
 
   const backend: UpdaterBackend = {
     async check() {
       const result = await autoUpdater.checkForUpdates()
-      return result?.isUpdateAvailable ? { version: result.updateInfo.version } : null
+      // 返回 null 只有一种情况：electron-updater 认为这不是安装版（不该发生）；别当成“已经最新”
+      if (!result) throw Object.assign(new Error('升级模块没有在工作'), { code: 'ERR_UPDATER_INACTIVE' })
+      log(`升级清单里的版本 ${result.updateInfo.version}，现在 ${app.getVersion()}`)
+      return result.isUpdateAvailable ? { version: result.updateInfo.version } : null
     },
     async download(signal) {
       const token = new CancellationToken()
       signal.addEventListener('abort', () => token.cancel(), { once: true })
+      lastPct = -1
       await autoUpdater.downloadUpdate(token)
     },
     install() {
@@ -104,5 +128,9 @@ export function startUpdater(options: StartUpdaterOptions): UpdateController | n
   })
   controller.start()
   log(`升级地址（来自 ${source.from}）：${source.url}`)
-  return controller
+  return {
+    getInfo: () => controller.getInfo(),
+    checkNow: () => controller.checkNow(),
+    installNow: () => controller.installNow()
+  }
 }

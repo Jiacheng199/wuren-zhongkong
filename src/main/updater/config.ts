@@ -75,6 +75,17 @@ function safeRead(read: (() => string | null) | undefined, what: string, warn: (
 }
 
 export function resolveUpdateSource(deps: ResolveDeps): UpdateSource | null {
+  const r = resolveUpdateSourceWithReason(deps)
+  return 'source' in r ? r.source : null
+}
+
+/** 同 resolveUpdateSource，没有地址时说明原因（给界面显示“为什么不能在线升级”） */
+export function resolveUpdateSourceWithReason(deps: ResolveDeps): { source: UpdateSource } | { reason: string } {
+  const r = resolveInner(deps)
+  return r ? (typeof r === 'string' ? { reason: r } : { source: r }) : { reason: '这个安装包没带升级地址（打包时没配 UPDATE_BASE_URL），这台电脑也没有配 update.json' }
+}
+
+function resolveInner(deps: ResolveDeps): UpdateSource | string | null {
   const warn = deps.warn ?? (() => {})
 
   // 1. 环境变量
@@ -83,7 +94,7 @@ export function resolveUpdateSource(deps: ResolveDeps): UpdateSource | null {
     const url = normalizeUrl(fromEnv)
     if (url) return { url, from: 'env' }
     warn('WZK_UPDATE_URL 不是 https 地址，不检查升级')
-    return null
+    return '环境变量 WZK_UPDATE_URL 不是 https 地址'
   }
 
   // 2. update.json
@@ -100,7 +111,7 @@ export function resolveUpdateSource(deps: ResolveDeps): UpdateSource | null {
       const obj = parsed as { url?: unknown; headers?: unknown; disabled?: unknown }
       if (obj.disabled === true) {
         warn('update.json 里写了 disabled，这台电脑不检查升级')
-        return null
+        return '这台电脑的 update.json 里关掉了在线升级（disabled）'
       }
       headers = normalizeHeaders(obj.headers)
       if (obj.url !== undefined && obj.url !== '') {
