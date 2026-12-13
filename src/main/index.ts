@@ -19,6 +19,7 @@ import { createLogStore } from './store'
 import { createTimeline } from './timeline'
 import { startUpdater, type UpdaterHandle } from './updater'
 import { startVoiceForApp } from './voice/app'
+import { createTranscriptRecorder, type TranscriptRecorder } from './voice/transcript'
 import { installMediaCues, type MediaCues } from './media/app'
 import { allUiWebContents, createMainWindow, openWindow, windowMode, type MainWindow } from './windows'
 
@@ -103,6 +104,8 @@ function start(): void {
   let bridge: PageBridgeEx | undefined
   let comments: CommentAssistant | undefined
   let recorder: CommentRecorder | undefined
+  /** 话术记录（CLAUDE.md 第 15 条）：主播说的每句话，按场次写成 CSV，只存在本机 */
+  let transcript: TranscriptRecorder | undefined
   /** 回复模型现在生效的接口设置（地址、模型名、密钥）；只在主进程里用，不传给界面、不进日志 */
   let getModelApi: (() => { url: string; model: string; key: string } | undefined) | undefined
 
@@ -294,8 +297,18 @@ function start(): void {
       if (probeEnabled && bridge) startProbe(bridge, main.page.webContents)
       timeline.start()
       media = installMediaCues({ engine, logStore, userDataDir: app.getPath('userData') })
+      // 话术记录：只记识别出来的文字，不落音频；场次跟着引擎的开播时间走
+      const tr = createTranscriptRecorder({
+        dir: join(app.getPath('userData'), 'transcripts'),
+        onAlert: (message) => engine.raiseAlert({ code: 'other', feature: 'F2', message })
+      })
+      transcript = tr
+      const syncTranscriptLive = (st: EngineState): void => tr.setLive(st.liveStartedAt, st.liveStartSource)
+      syncTranscriptLive(engine.getState())
+      engine.subscribe(syncTranscriptLive)
       voice = startVoiceForApp({
         engine,
+        onFinalSentence: (sentence) => tr.push(sentence),
         getConfig: () => config.get(),
         // 素材正在播、以及刚播完的回声保护期内，麦克风收到的可能是素材自己的声音：不提交讲解口令（“停一下”照常生效）
         shouldIgnoreCommands: () => media?.isEchoWindow() ?? false,
@@ -305,7 +318,7 @@ function start(): void {
           else if (!app.isPackaged) console.log('[voice]', JSON.stringify(e))
         }
       })
-      // 在线升级：只在安装版里、配了升级地址才启动；直播中绝不提示、不重启
+      // 在线升级：只在安装版里、配了升级地址才启动；直播中也能检查和安装，但不自己弹提示框（CLAUDE.md 第 12 条）
       updater = startUpdater({ isLive: () => engine.getState().liveStartedAt !== undefined, parent: () => main?.window })
 
       // 一键接管：全局快捷键，软件不在前台也生效。
@@ -326,9 +339,7 @@ function start(): void {
     if (recorder && !recorderFlushed) {
       recorderFlushed = true
       event.preventDefault()
-      void Promise.resolve(recorder.stop())
-        .catch(() => undefined)
-        .finally(() => app.quit())
+      void Promise.all([Promise.resolve(recorder.stop()).catch(() => undefined), Promise.resolve(transcript?.dispose()).catch(() => undefined)]).finally(() => app.quit())
       return
     }
     timeline.stop()
