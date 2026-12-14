@@ -26,8 +26,8 @@ export function NowPlaying(props: { status: MediaStatus | null }) {
           </button>
         </>
       ) : status.last ? (
-        <span className={status.last.ok ? 'muted' : 'error'}>
-          上一条：{status.last.name} {status.last.ok ? '已播完' : `没播成（${status.last.detail ?? ''}）`}
+        <span className={status.last.ok || status.last.stopped ? 'muted' : 'error'}>
+          上一条：{status.last.name} {status.last.ok ? '已播完' : status.last.stopped ? `已停（${status.last.detail ?? ''}）` : `没播成（${status.last.detail ?? ''}）`}
         </span>
       ) : (
         <span className="muted">现在没在播放</span>

@@ -153,7 +153,7 @@ export function createPlayerWindow(options: PlayerWindowOptions): PlayerWindow {
 
   const open = (show = true): BrowserWindow => {
     if (win && !win.isDestroyed()) {
-      if (show && windowMode === 'normal') {
+      if (show && windowMode !== 'hidden') {
         if (options.getLook() === 'hidden') forcedVisible = true
         win.showInactive()
       }

@@ -192,7 +192,7 @@ export interface MediaStatus {
   /** 播放窗口开着没有 */
   playerOpen: boolean
   /** 最近一次播放的结果（给界面显示一行） */
-  last?: { name: string; ok: boolean; detail?: string; at: number }
+  last?: { name: string; ok: boolean; /** 中途被停掉（停止口令、点停止、接管、下播、到最长时长），不是出错 */ stopped?: boolean; detail?: string; at: number }
 }
 
 export interface SaveResult {

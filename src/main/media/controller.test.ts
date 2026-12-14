@@ -500,3 +500,17 @@ describe('下播', () => {
     expect(t.c.getStatus().playing).toBeDefined()
   })
 })
+
+describe('给界面看的“上一条”', () => {
+  it('被停掉的记成“已停”，不是出错', () => {
+    const t = setup({ settings: awaySettings() })
+    t.c.play('away')
+    t.say('我回来了')
+    expect(t.c.getStatus().last).toMatchObject({ name: '离开视频', ok: false, stopped: true })
+  })
+  it('出错的没有 stopped', () => {
+    const t = setup({ missing: ['tts-1.mp3'] })
+    t.c.play('jiaji')
+    expect(t.c.getStatus().last?.stopped).toBeUndefined()
+  })
+})

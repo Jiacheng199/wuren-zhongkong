@@ -172,7 +172,7 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
     current = undefined
     lastEndedAt = timers.now()
     log({ at: timers.now(), cueId: c.cue.id, name: c.cue.name, kind: c.cue.source.type, origin: c.origin, status, ...(detail ? { detail } : {}) })
-    last = { name: c.cue.name, ok: status === 'succeeded', ...(detail ? { detail } : {}), at: timers.now() }
+    last = { name: c.cue.name, ok: status === 'succeeded', ...(status === 'cancelled' ? { stopped: true } : {}), ...(detail ? { detail } : {}), at: timers.now() }
     notify()
   }
 
