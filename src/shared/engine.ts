@@ -38,6 +38,11 @@ export interface Engine {
    * 暂停中拒绝（先恢复）；两次页面点击间隔 ≥ 1 秒照旧。还没实现时为 undefined。
    */
   explainByOperator?(cartIndex: number): { ok: boolean; message?: string }
+  /**
+   * 运营在控制台点了某条告警的“×”：把这一条从 state.alerts 里拿掉，记一条日志。只是不再显示，
+   * 不改变任何状态（不恢复、不解除停用）；同样的问题再出现会重新告警。找不到这个 id 时什么都不做。还没实现时为 undefined。
+   */
+  dismissAlert?(id: string): void
   /** 运营在控制台点“停止持续讲解” */
   stopKeepExplain(): void
 

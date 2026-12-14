@@ -31,6 +31,7 @@ export const IPC = {
   openTranscriptFolder: 'transcript:openFolder',
   getPageWindowState: 'pageWindow:get',
   explainNow: 'operator:explain',
+  dismissAlert: 'alert:dismiss',
   setPageSummoned: 'pageWindow:setSummoned',
   getConfig: 'config:get',
   setConfig: 'config:set',
@@ -82,6 +83,8 @@ export interface WzkApi {
   openTranscriptFolder(): Promise<{ ok: boolean; message?: string }>
   /** 操作台：运营点某一行的“讲解”，软件代点（不出卡片）。失败时 message 是给运营看的一句话 */
   explainNow(cartIndex: number): Promise<{ ok: boolean; message?: string }>
+  /** 运营点某条告警的“×”：这一条不再显示（同样的问题再出现会重新告警） */
+  dismissAlert(id: string): Promise<{ ok: boolean; message?: string }>
   /** 百应页面是不是在独立窗口里、现在是显示着还是收在后台 */
   getPageWindowState(): Promise<PageWindowState>
   /** true = 把百应页面调出来（同时暂停，等于一键接管，要运营手动恢复）；false = 收到后台。页面不在独立窗口里时拒绝 */

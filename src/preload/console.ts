@@ -34,6 +34,7 @@ const api: WzkApi = {
   openTranscriptFolder: () => ipcRenderer.invoke(IPC.openTranscriptFolder),
   getPageWindowState: () => ipcRenderer.invoke(IPC.getPageWindowState),
   explainNow: (cartIndex) => ipcRenderer.invoke(IPC.explainNow, cartIndex),
+  dismissAlert: (id) => ipcRenderer.invoke(IPC.dismissAlert, id),
   setPageSummoned: (summoned) => ipcRenderer.invoke(IPC.setPageSummoned, summoned),
   getConfig: () => ipcRenderer.invoke(IPC.getConfig),
   setConfig: (config) => ipcRenderer.invoke(IPC.setConfig, config),

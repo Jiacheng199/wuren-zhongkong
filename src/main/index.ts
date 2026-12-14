@@ -202,6 +202,12 @@ function start(): void {
       if (!engine.explainByOperator) return { ok: false, message: '这个版本还不能在操作台上点讲解' }
       return engine.explainByOperator(cartIndex)
     })
+    ipcMain.handle(IPC.dismissAlert, (_e, id: unknown) => {
+      if (typeof id !== 'string' || !id) return { ok: false, message: '告警编号不对' }
+      if (!engine.dismissAlert) return { ok: false, message: '这个版本还不能关掉告警' }
+      engine.dismissAlert(id)
+      return { ok: true }
+    })
     ipcMain.handle(IPC.setPageSummoned, (_e, summoned: unknown) => {
       const ctl = main?.pageWindow
       if (!ctl) return { ok: false, message: '百应页面现在嵌在主窗口里，不能收到后台。先在“这台电脑的设置”里打开独立窗口，重开软件', state: pageWindowState() }
