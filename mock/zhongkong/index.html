@@ -21,7 +21,8 @@
                              只画出露在里面的行（上下各多画 1 行），滚出去的行连元素都没有——真实中控台就是这样
         &rowHeight=208       （只对虚拟列表）一行多高，默认 96。真实中控台一行 208
         &pageSize=20         （只对虚拟列表）“滚到底才加载下一页”：一开始只有前 20 个，滚到列表底部 300 毫秒后再加载 20 个，
-                             直到 count 个（static=1 时下一轮事件循环就加载；&loadDelay=毫秒 可以改）。不加就是一次全有
+                             直到 count 个（static=1 时下一轮事件循环就加载；&loadDelay=毫秒 可以改；
+                             &loadDelay=manual 时不自己加载，等测试调 __mock.flushLoad()）。不加就是一次全有
         &listTop=400         （只对虚拟列表）列表顶边离页面顶部多远。真实中控台在 1140×908 的窗口里，列表从 400 左右开始、
                              一直伸到屏幕下面，只露出 2 整行，页面本身也能滚
         ?fault=scrolllock    （只对虚拟列表）列表滚动时，商品行暂时“点不到”（pointer-events: none），停下 250 毫秒后恢复——
@@ -204,7 +205,10 @@
         const ROW_H = listHeight ? Math.max(40, Math.min(400, Number(params.get('rowHeight')) || 96)) : 96
         const listTop = Math.max(0, Number(params.get('listTop')) || 0)
         const pageSize = listHeight ? Math.max(0, Math.floor(Number(params.get('pageSize')) || 0)) : 0
-        const loadDelay = params.has('loadDelay') ? Math.max(0, Number(params.get('loadDelay')) || 0) : null
+        const manualLoad = params.get('loadDelay') === 'manual'
+        const loadDelay = params.has('loadDelay') && !manualLoad ? Math.max(0, Number(params.get('loadDelay')) || 0) : null
+        /** loadDelay=manual 时：滚到底以后等着的那次加载 */
+        let pendingLoad = null
         const OVERSCAN = 1
         const LABEL_EXPLAIN = faults.has('renamed') ? '弹讲解卡' : '讲解'
         const LABEL_CANCEL = faults.has('renamed') ? '收起讲解卡' : '取消讲解'
@@ -583,12 +587,14 @@
           if (!pageSize || !real.scroller || loadingMore || loadedCount() >= state.cart.length) return
           if (listScrollTop() + listHeight < loadedCount() * ROW_H - ROW_H / 2) return
           loadingMore = true
-          setTimeout(() => {
+          const load = () => {
             loadingMore = false
             loaded = Math.min(state.cart.length, loadedCount() + pageSize)
             real.rows.style.height = loaded * ROW_H + 'px'
             renderRealRows()
-          }, loadDelay ?? (isStatic ? 0 : 300))
+          }
+          if (manualLoad) pendingLoad = load
+          else setTimeout(load, loadDelay ?? (isStatic ? 0 : 300))
         }
 
         /** 画商品行。虚拟列表只画露出来的那几行（上下各多画 OVERSCAN 行），其余的行不存在 */
@@ -778,6 +784,14 @@
             return listScrollTop()
           },
           listScrollTop,
+          /** “滚到底才加载”（loadDelay=manual）：有没有等着的加载；让它现在加载（返回有没有加载） */
+          loadPending: () => pendingLoad !== null,
+          flushLoad() {
+            const load = pendingLoad
+            pendingLoad = null
+            if (load) load()
+            return !!load
+          },
           /** 虚拟列表的尺寸（测试用） */
           list: { rowHeight: ROW_H, height: listHeight, get count() { return loadedCount() }, total: state.cart.length },
           closeEdit

@@ -58,6 +58,9 @@ export interface MockApi {
   /** 虚拟列表：滚到指定位置（模拟运营自己滚动列表） */
   scrollListTo(px: number): number
   listScrollTop(): number
+  /** “滚到底才加载”的列表（loadDelay=manual）：有没有等着的加载、让它现在加载 */
+  loadPending(): boolean
+  flushLoad(): boolean
   /** count：现在加载了几个（“滚到底才加载”的列表会变多）；total：一共几个 */
   list: { rowHeight: number; height: number; count: number; total: number }
 }
@@ -142,21 +145,31 @@ export function loadMock(search = ''): MockPage {
     },
     viewport: () => VIEWPORT,
     topElementAt(x, y) {
+      // 测试里这个调用非常多（读列表视野一次要几十次），所以每样东西只查一遍
       const overlay = overlayOf()
-      for (const el of textareas()) {
-        if (inside(textareaRect(el)!, x, y)) return overlay && !overlay.contains(el) ? overlay : el
+      const areas = textareas()
+      for (let i = 0; i < areas.length; i++) {
+        const el = areas[i]!
+        if (inside({ x: TEXTAREA.x, y: TEXTAREA.y + i * TEXTAREA.gap, width: TEXTAREA.width, height: TEXTAREA.height }, x, y)) return overlay && !overlay.contains(el) ? overlay : el
       }
-      if (inList(x, y)) {
+      const box = scroller()
+      if (box && inList(x, y)) {
         if (overlay) return overlay
-        for (const row of Array.from(document.querySelectorAll(VLIST_ROW)) as HTMLElement[]) {
-          if (!inside(vRowRect(row), x, y)) continue
-          const hit = Array.from(row.querySelectorAll(PLACED)).find((el) => inside(vPlacedRect(row, el), x, y))
+        for (const row of Array.from(box.querySelectorAll('[role="button"][style]')) as HTMLElement[]) {
+          const r = vRowRect(row)
+          if (!inside(r, x, y)) continue
+          const placed = Array.from(row.querySelectorAll(PLACED))
+          const hit = placed.find((_el, i) => inside({ x: VLIST.x + 20 + i * 70, y: r.y + r.height / 2 - 15, width: 60, height: 30 }, x, y))
           return hit ? (hit.firstElementChild ?? hit) : row
         }
-        return scroller()
+        return box
       }
-      for (const el of outerPlaced()) {
-        const r = geometry.rect(el)
+      // 和 rect() 算的一样（第 i 个列表外的按钮在 40 + i × 行高），只是不再每个元素都重新查一遍列表
+      const outer = outerPlaced()
+      const left = box ? 100 : 800
+      for (let i = 0; i < outer.length; i++) {
+        const el = outer[i]!
+        const r = { x: left, y: 40 + i * ROW_HEIGHT - scrollY, width: 80, height: 30 }
         if (x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height) {
           // 有遮挡层时，只有层里面的元素点得到
           if (overlay && !overlay.contains(el)) return overlay
