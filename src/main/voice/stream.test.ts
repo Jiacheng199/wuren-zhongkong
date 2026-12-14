@@ -134,3 +134,53 @@ describe('宽松命中（没有动作词）只认最终结果', () => {
     expect(s.push(r('a', '来3号链接。', true))).toBeNull()
   })
 })
+
+describe('被识别切成两句的引子（只能否决，不能凑出口令）', () => {
+  it('“你问的是”｜“8 号链接”：后一句没有动作词不触发', () => {
+    const s = make()
+    expect(s.push(r('a', '你问的是', true, 1000))).toBeNull()
+    expect(s.push(r('b', '8号链接', false, 1800))).toBeNull()
+    expect(s.push(r('b', '8号链接。', true, 2500))).toBeNull()
+    expect(s.verdictOf('b')?.blocked).toEqual([{ cartIndex: 8, reason: 'leadIn' }])
+  })
+
+  it('“感谢张姐下单”｜“8 号链接”：不触发', () => {
+    const s = make()
+    s.push(r('a', '感谢张姐下单。', true, 1000))
+    expect(s.push(r('b', '8号链接。', true, 2600))).toBeNull()
+  })
+
+  it('后一句有动作词：照样触发，但标成拿不准，而且只认最终结果', () => {
+    const s = make()
+    s.push(r('a', '感谢张姐下单。', true, 1000))
+    expect(s.push(r('b', '讲解8号', false, 1500))).toBeNull()
+    expect(s.push(r('b', '讲解8号链', false, 1700))).toBeNull()
+    const fired = s.push(r('b', '讲解8号链接。', true, 2500))
+    expect(fired).toMatchObject({ command: { cartIndex: 8, uncertain: 'leadIn' }, early: false })
+    expect(fired!.command.confidence).toBeLessThan(0.8)
+  })
+
+  it('两句隔得久（超过 3 秒）：后一句照常', () => {
+    const s = make()
+    s.push(r('a', '你问的是', true, 1000))
+    expect(s.push(r('b', '8号链接。', true, 4500))).toMatchObject({ command: { cartIndex: 8 } })
+  })
+
+  it('前一句不是引子：后一句照常', () => {
+    const s = make()
+    s.push(r('a', '大家好。', true, 1000))
+    expect(s.push(r('b', '8号链接。', true, 1500))).toMatchObject({ command: { cartIndex: 8 } })
+  })
+
+  it('引子本身不能凑出口令：“你问的是”｜“讲完了”不触发任何东西', () => {
+    const s = make()
+    s.push(r('a', '你问的是', true, 1000))
+    expect(s.push(r('b', '讲完了。', true, 1500))).toBeNull()
+  })
+
+  it('停止口令不受引子影响', () => {
+    const s = make()
+    s.push(r('a', '谢谢宝宝', true, 1000))
+    expect(s.push(r('b', '停一下', true, 1500))).toMatchObject({ command: { type: 'stop' } })
+  })
+})

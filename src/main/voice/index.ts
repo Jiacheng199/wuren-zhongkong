@@ -20,6 +20,9 @@ import { createMicMonitor, type MicMonitorOptions } from './mic'
 import { analyzeFrame } from './mic'
 import { createAudioBuffer, DEFAULT_IDLE, type IdleOptions } from './idle'
 import { createCommandStream, type AsrResult, type FiredCommand } from './stream'
+import { AUTO_MIN_CONFIDENCE, BLOCK_REASON_TEXT, type BlockedMention, type ParsedVoiceCommand } from './parse'
+import { createIntentJudge, type IntentJudge, type IntentJudgeOutcome } from './intentJudge'
+import type { FetchLike, ModelApi } from '../comments/model'
 
 export { parseVoiceCommand, normalizeText } from './parse'
 export { createCommandStream } from './stream'
@@ -42,6 +45,25 @@ export type VoiceEvent =
    * 每句话最多发两次：第一次被判为忽略时一次，最终结果出来时再一次（带完整文字，final 为 true）。
    */
   | { type: 'ignored'; sentenceId: string; text: string; final: boolean; reason: 'mediaPlaying' }
+  /** 这句话提到了号码，但因为上下文没算讲解口令（感谢下单、复述观众的问题……），见 parse.ts 第 8 条 */
+  | { type: 'blocked'; sentenceId: string; text: string; mentions: Array<BlockedMention & { reasonText: string }> }
+  /**
+   * 口令复核模型复核了一句话（见 intentJudge.ts）。decidedBy：model 按模型，rule 按规则（模型出错、超时），
+   * dropped 没提交（被后一句取代，或者等模型时暂停了）。不含密钥
+   */
+  | {
+      type: 'judged'
+      sentenceId: string
+      text: string
+      candidates: number[]
+      rule: { explain: boolean; cartIndex?: number; reason?: string }
+      model?: { explain: boolean; cartIndex?: number; why: string }
+      error?: string
+      ms: number
+      decidedBy: 'model' | 'rule' | 'dropped'
+    }
+  /** 复核模型连续出错 / 恢复。ok 为 false 时接成告警，为 true 时清掉 */
+  | { type: 'judgeHealth'; ok: boolean; message: string }
   /** 回调里抛出的错误：已经接住，不会变成没人接的异常 */
   | { type: 'internalError'; where: string; message: string }
   /**
@@ -93,11 +115,28 @@ export const VOICE_STATUS_TEXT: Record<VoiceStatusCode, string> = {
   stopped: '语音没在运行'
 }
 
+export interface IntentJudgeOptions {
+  enabled: () => boolean
+  getModelApi: () => ModelApi | undefined
+  fetch?: FetchLike
+  /** 等模型最多多久，默认 1500 毫秒；超时按规则走 */
+  timeoutMs?: number
+  /** 连续失败几次报 judgeHealth，默认 3 */
+  failAlertAfter?: number
+  /** 之前几句的范围：默认 30 秒内、最多 5 句 */
+  contextMs?: number
+  contextMax?: number
+}
+
+export const JUDGE_DOWN_MESSAGE = '口令复核模型连不上，暂时只按规则判断'
+
 export interface FinalSentence {
   at: number
   text: string
   sentenceId: string
   duringMedia: boolean
+  /** 这句话和讲解口令的关系，给话术记录的备注用：触发了哪个号、拿不准、提到了但为什么没触发。没提到号码时没有 */
+  note?: string
 }
 
 export interface VoiceOptions {
@@ -135,6 +174,11 @@ export interface VoiceOptions {
    * 不传按一直在直播（和原来一样）。只对要麦克风的识别（真实识别）生效，回放识别不管。
    */
   isLive?: () => boolean
+  /**
+   * 口令复核模型（2026-12-14 用户定）：一句话的最终结果里有“N 号链接”这类候选号码时，问模型是不是真要讲。
+   * 不传就完全是原来的行为。开关关着、接口没填全、没在直播、已暂停时不问，按规则走。
+   */
+  intentJudge?: IntentJudgeOptions
   /** 空闲断开的阈值，见 idle.ts；只对要麦克风的识别（真实识别）生效 */
   idle?: Partial<IdleOptions>
 }
@@ -248,6 +292,16 @@ export function createVoice(options: VoiceOptions): Voice {
 
   const currentF2Level = (): AutomationLevel | 'off' => engine.getState().levels.F2 ?? getConfig().levels.F2
 
+  /** 每句话和讲解口令的关系（给话术记录写备注）；最终结果报出去时取走 */
+  const commandNotes = new Map<string, string>()
+  const setNote = (sentenceId: string, note: string): void => {
+    commandNotes.set(sentenceId, note)
+    if (commandNotes.size > 200) {
+      const oldest = commandNotes.keys().next().value
+      if (oldest !== undefined) commandNotes.delete(oldest)
+    }
+  }
+
   const handleCommand = (fired: FiredCommand): void => {
     const cmd = fired.command
     if (cmd.type === 'stop') {
@@ -258,13 +312,61 @@ export function createVoice(options: VoiceOptions): Voice {
     }
     const cartIndex = cmd.cartIndex
     if (cartIndex === undefined) return
-    const level = currentF2Level()
+    let level = currentF2Level()
     if (level === 'off') {
+      setNote(fired.sentenceId, `提到 ${cartIndex} 号链接，讲解功能关着`)
       emit({ type: 'command', fired, submitted: false, detail: 'F2 已关闭' })
       return
     }
+    // 没有动作词、只是提到正在讲解的这个号（“8 号链接是纯棉的”）：不用再切
+    if (cmd.loose && !cmd.modelConfirmed) {
+      let current: number | undefined
+      try {
+        current = engine.getState().currentExplain?.cartIndex
+      } catch {
+        current = undefined
+      }
+      if (current === cartIndex) {
+        setNote(fired.sentenceId, `提到 ${cartIndex} 号链接，没触发讲解（${BLOCK_REASON_TEXT.current}）`)
+        emit({ type: 'command', fired, submitted: false, detail: BLOCK_REASON_TEXT.current })
+        return
+      }
+    }
+    // 拿不准的（没有动作词、像在回应观众、把握分低）：不自动执行。
+    // 自动档改成确认；打开了“听到口令直接讲解”时改成提示（引擎的直接讲解只看档位，确认档会被直接执行）
+    // 模型确认过的不再按“拿不准”降档
+    const why = cmd.modelConfirmed
+      ? undefined
+      : cmd.uncertain
+        ? BLOCK_REASON_TEXT[cmd.uncertain]
+        : cmd.loose
+          ? '没有动作词'
+          : cmd.confidence < AUTO_MIN_CONFIDENCE
+            ? '把握分低'
+            : undefined
+    if (why) {
+      if (level === 'auto') level = 'confirm'
+      let direct = false
+      try {
+        direct = getConfig().voiceDirectExplain?.enabled === true
+      } catch {
+        direct = false
+      }
+      if (level === 'confirm' && direct) level = 'hint'
+    }
     const product = getConfig().products.find((p) => p.cartIndex === cartIndex)
     const name = product?.shortName ?? product?.title
+    const summary = name ? `该切到 ${cartIndex} 号了（${name}）` : `该切到 ${cartIndex} 号了`
+    // reason 里多带 confidence、uncertain：@shared 的 TriggerReason 还没有这两个字段，引擎以后可以据此判断（见汇报）
+    const reason = {
+      type: 'voice' as const,
+      text: cmd.text,
+      verb: cmd.verb,
+      cartIndex,
+      confidence: cmd.confidence,
+      ...(why ? { uncertain: why } : {}),
+      ...(cmd.modelConfirmed ? { judgedBy: 'model' as const } : {})
+    }
     engine.submit({
       kind: 'explain',
       feature: 'F2',
@@ -272,10 +374,14 @@ export function createVoice(options: VoiceOptions): Voice {
       cartIndex,
       // 配置里查不到也照样提交，由引擎 / 执行器按序号处理
       productId: product?.id,
-      summary: name ? `该切到 ${cartIndex} 号了（${name}）` : `该切到 ${cartIndex} 号了`,
-      reason: { type: 'voice', text: cmd.text, verb: cmd.verb, cartIndex }
+      summary: why ? `${summary}？（拿不准：${why}，请确认）` : summary,
+      reason
     })
-    emit({ type: 'command', fired, submitted: true })
+    setNote(
+      fired.sentenceId,
+      why ? `触发讲解 ${cartIndex} 号链接，拿不准（${why}），不自动执行` : `触发讲解 ${cartIndex} 号链接${cmd.modelConfirmed ? '（模型确认）' : ''}`
+    )
+    emit({ type: 'command', fired, submitted: true, ...(why ? { detail: `拿不准：${why}` } : {}) })
   }
 
   const clearOfflineTimer = (): void => {
@@ -345,14 +451,195 @@ export function createVoice(options: VoiceOptions): Voice {
 
   /** 已经报过最终结果的句子（识别偶尔会对同一句重复给最终结果） */
   const finalReported = new Set<string>()
-  const reportFinal = (result: AsrResult, duringMedia: boolean): void => {
+  /** 最终结果出来后：被挡掉的号码发事件，并拼出话术记录的备注 */
+  /** judgeNote：这句话复核过时，复核的说明（复核过就不再写规则的“提到了但没触发”） */
+  const finalNote = (result: AsrResult, judgeNote?: string): string | undefined => {
+    const notes: string[] = []
+    const own = commandNotes.get(result.sentenceId)
+    commandNotes.delete(result.sentenceId)
+    if (own) notes.push(own)
+    const verdict = stream.verdictOf(result.sentenceId)
+    const mentions = (verdict?.blocked ?? []).map((b) => ({ ...b, reasonText: BLOCK_REASON_TEXT[b.reason] }))
+    if (mentions.length > 0) {
+      emit({ type: 'blocked', sentenceId: result.sentenceId, text: result.text, mentions })
+      if (!judgeNote) {
+        const seen = new Set<number>()
+        for (const m of mentions) {
+          if (seen.has(m.cartIndex)) continue
+          seen.add(m.cartIndex)
+          notes.push(`提到 ${m.cartIndex} 号链接，没触发讲解（${m.reasonText}）`)
+        }
+      }
+    }
+    if (judgeNote) notes.push(judgeNote)
+    return notes.length > 0 ? notes.join('；') : undefined
+  }
+
+  // ───────── 口令复核模型 ─────────
+  const judgeCfg = options.intentJudge
+  const judge: IntentJudge | null = judgeCfg
+    ? createIntentJudge({ getModelApi: judgeCfg.getModelApi, fetch: judgeCfg.fetch, timeoutMs: judgeCfg.timeoutMs, timers })
+    : null
+  const failAlertAfter = judgeCfg?.failAlertAfter ?? 3
+  const contextMs = judgeCfg?.contextMs ?? 30_000
+  const contextMax = judgeCfg?.contextMax ?? 5
+  let judgeFails = 0
+  let judgeDown = false
+  /** 正在跑的复核：后一句带号码的来了就中止它（以后说的为准） */
+  let judging: { sentenceId: string; ctrl: AbortController } | null = null
+  /** 规则已经触发、等复核的讲解口令（按句） */
+  const held = new Map<string, FiredCommand>()
+  /** 最近说完的几句（给模型当上下文） */
+  const recent: Array<{ at: number; text: string }> = []
+
+  const engineMode = (): string | undefined => {
+    try {
+      return engine.getState().mode
+    } catch {
+      return undefined
+    }
+  }
+  const liveForJudge = (): boolean => {
+    if (!options.isLive) return true
+    try {
+      return options.isLive() === true
+    } catch {
+      return false
+    }
+  }
+  /** 现在该不该问模型 */
+  const judgeActive = (): boolean => {
+    if (!judge || !judgeCfg) return false
+    try {
+      if (judgeCfg.enabled() !== true) return false
+    } catch (err) {
+      emit({ type: 'internalError', where: 'intentJudge.enabled', message: errText(err) })
+      return false
+    }
+    return judge.configured() && liveForJudge() && engineMode() !== 'paused'
+  }
+
+  const noteJudgeHealth = (outcome: IntentJudgeOutcome): void => {
+    if (outcome.ok) {
+      judgeFails = 0
+      if (judgeDown) {
+        judgeDown = false
+        emit({ type: 'judgeHealth', ok: true, message: '口令复核模型恢复了' })
+      }
+      return
+    }
+    if (outcome.kind === 'aborted' || outcome.kind === 'notConfigured') return
+    judgeFails++
+    if (judgeFails >= failAlertAfter && !judgeDown) {
+      judgeDown = true
+      emit({ type: 'judgeHealth', ok: false, message: JUDGE_DOWN_MESSAGE })
+    }
+  }
+
+  /** 复核一句话；返回给话术记录的说明。不抛错 */
+  const runJudge = async (result: AsrResult, candidates: number[], ruleFired: FiredCommand | undefined): Promise<string | undefined> => {
+    judging?.ctrl.abort()
+    const ctrl = new AbortController()
+    const mine = { sentenceId: result.sentenceId, ctrl }
+    judging = mine
+    const verdict = stream.verdictOf(result.sentenceId)
+    const ruleCmd = ruleFired?.command
+    const firstBlocked = verdict?.blocked[0]
+    const rule: { explain: boolean; cartIndex?: number; reason?: string } = ruleCmd
+      ? { explain: true, cartIndex: ruleCmd.cartIndex, ...(ruleCmd.uncertain ? { reason: BLOCK_REASON_TEXT[ruleCmd.uncertain] } : {}) }
+      : { explain: false, ...(firstBlocked ? { reason: BLOCK_REASON_TEXT[firstBlocked.reason] } : {}) }
+    let current: number | undefined
+    try {
+      current = engine.getState().currentExplain?.cartIndex
+    } catch {
+      current = undefined
+    }
+    const since = result.at - contextMs
+    const context = recent.filter((r) => r.at >= since).slice(-contextMax).map((r) => r.text)
+    const outcome = await judge!.judge({ text: result.text, context, candidates, ...(current !== undefined ? { current } : {}), rule }, ctrl.signal)
+    if (judging === mine) judging = null
+    noteJudgeHealth(outcome)
+    const ruleText = rule.explain ? `规则：要讲 ${rule.cartIndex} 号` : `规则：不讲${rule.reason ? `（${rule.reason}）` : ''}`
+    const base = { type: 'judged' as const, sentenceId: result.sentenceId, text: result.text, candidates, rule, ms: outcome.ms }
+    // 被后一句取代，或者等模型时停了、暂停了：都不提交
+    if ((!outcome.ok && outcome.kind === 'aborted') || !running || engineMode() === 'paused') {
+      const why = !outcome.ok && outcome.kind === 'aborted' ? '被后一句取代' : '等模型时已暂停'
+      emit({ ...base, ...(outcome.ok ? { model: { explain: outcome.explain, cartIndex: outcome.cartIndex, why: outcome.why } } : { error: outcome.error }), decidedBy: 'dropped' })
+      return `模型复核：没提交（${why}）`
+    }
+    if (!outcome.ok) {
+      emit({ ...base, error: outcome.error, decidedBy: 'rule' })
+      if (ruleFired) handleCommand(ruleFired)
+      return `模型复核没成（${outcome.error}，${outcome.ms} 毫秒），按规则走；${ruleText}`
+    }
+    emit({ ...base, model: { explain: outcome.explain, cartIndex: outcome.cartIndex, why: outcome.why }, decidedBy: 'model' })
+    const modelText = outcome.explain ? `模型：要讲 ${outcome.cartIndex} 号（${outcome.why}）` : `模型：不讲（${outcome.why}）`
+    if (outcome.explain && outcome.cartIndex !== undefined) {
+      const sameAsRule = ruleCmd?.cartIndex === outcome.cartIndex
+      const command: ParsedVoiceCommand = {
+        type: 'explain',
+        text: result.text,
+        verb: sameAsRule && ruleCmd ? ruleCmd.verb : '模型判断',
+        cartIndex: outcome.cartIndex,
+        // 模型确认过：把握分给到自动执行门槛以上
+        confidence: Math.max(ruleCmd && sameAsRule ? ruleCmd.confidence : 0, 0.9),
+        modelConfirmed: true
+      }
+      handleCommand({ command, sentenceId: result.sentenceId, early: false, at: result.at })
+    }
+    return `${modelText}，${ruleText}，按模型（${outcome.ms} 毫秒）`
+  }
+
+  /** 话术记录按说话顺序报：前面还有句子在等模型时，后面的排队 */
+  let finalChain: Promise<void> = Promise.resolve()
+  let finalWaiting = 0
+
+  const onFinal = (result: AsrResult, duringMedia: boolean): void => {
+    const heldFired = held.get(result.sentenceId)
+    held.delete(result.sentenceId)
+    const candidates = stream.verdictOf(result.sentenceId)?.candidates ?? []
+    let judged: Promise<string | undefined> | undefined
+    if (!duringMedia && candidates.length > 0 && heldFired?.command.type !== 'stop' && judgeActive()) {
+      judged = runJudge(result, candidates, heldFired).catch((err: unknown) => {
+        emit({ type: 'internalError', where: 'intentJudge', message: errText(err) })
+        if (heldFired) handleCommand(heldFired)
+        return undefined
+      })
+    } else if (heldFired) {
+      handleCommand(heldFired)
+    }
+    recent.push({ at: result.at, text: result.text })
+    if (recent.length > 20) recent.shift()
+    if (!judged && finalWaiting === 0) {
+      reportFinal(result, duringMedia)
+      return
+    }
+    finalWaiting++
+    const wait = judged ?? Promise.resolve(undefined)
+    finalChain = finalChain
+      .then(() => wait)
+      .then((note) => {
+        if (note || !judged) reportFinal(result, duringMedia, note)
+        else reportFinal(result, duringMedia)
+      })
+      .catch((err: unknown) => emit({ type: 'internalError', where: 'reportFinal', message: errText(err) }))
+      .finally(() => {
+        finalWaiting--
+      })
+  }
+
+  const reportFinal = (result: AsrResult, duringMedia: boolean, judgeNote?: string): void => {
+    const note = finalNote(result, judgeNote)
+    if (!options.onFinalSentence) return
     if (finalReported.has(result.sentenceId) || result.text.trim() === '') return
     finalReported.add(result.sentenceId)
     if (finalReported.size > 500) {
       const oldest = finalReported.values().next().value
       if (oldest !== undefined) finalReported.delete(oldest)
     }
-    guard('onFinalSentence', () => options.onFinalSentence?.({ at: result.at, text: result.text, sentenceId: result.sentenceId, duringMedia }))()
+    guard('onFinalSentence', () =>
+      options.onFinalSentence?.({ at: result.at, text: result.text, sentenceId: result.sentenceId, duringMedia, ...(note ? { note } : {}) })
+    )()
   }
 
   const asrListeners = {
@@ -362,8 +649,12 @@ export function createVoice(options: VoiceOptions): Voice {
       const ignored = markIgnored(result)
       // 忽略的句子：讲解口令丢掉，停止口令照常接管
       const fired = stream.push(result, { onlyStop: ignored })
-      if (fired) handleCommand(fired)
-      if (result.isFinal && options.onFinalSentence) reportFinal(result, ignored)
+      if (fired) {
+        // 要复核时讲解口令先压着，等这句话说完、模型答了再定；停止口令永远马上执行
+        if (fired.command.type === 'explain' && judgeActive()) held.set(result.sentenceId, fired)
+        else handleCommand(fired)
+      }
+      if (result.isFinal) onFinal(result, ignored)
     }),
     onError: guard('onError', (e: AsrError) => onAsrError(e)),
     onState: guard('onState', (st: AsrState) => {
@@ -537,6 +828,9 @@ export function createVoice(options: VoiceOptions): Voice {
     safeEngine('raiseAlert', () => engine.raiseAlert({ code: 'micSilent', feature: 'F2', message }))
   }
   const cleanup = async (): Promise<void> => {
+    judging?.ctrl.abort()
+    judging = null
+    held.clear()
     if (idleTimer) timers.clearTimeout(idleTimer)
     idleTimer = null
     if (switching) await switching.catch(() => undefined)

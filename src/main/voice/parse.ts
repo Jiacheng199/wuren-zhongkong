@@ -21,7 +21,20 @@
  * 7. 号码前后有反话的不算（有没有动作词都一样，宁可漏报）：
  *    否定（不是 / 不要 / 别 / 没有 / 不讲 / 先不）、已经结束（讲完 / 讲过 / 刚才 / 之前那个）、
  *    库存和下架（卖完 / 没货 / 抢完 / 下架 / 拍完了 / 没有了）、已经拍过（拍了 / 买了）。
- * 8. 观众问答式的复述（“3 号链接多少钱”“有宝宝问 3 号链接”）：没有动作词的不算，有动作词的照算。
+ * 8. 回应观众的话（2026-12-14 用户直播时发现，宽松模式下生效）。判断时看整句里这个号码自己的那一段
+ *    （从前一个号码到后一个号码，不受逗号和 8 个字窗口的限制；别的号码的话不算到它头上）：
+ *    - 感谢、播报订单：感谢 / 谢谢 / 多谢 / 恭喜 … N 号链接，欢迎 … 下单 / 拍 …，又一单 N 号链接，
+ *      N 号链接又出单了 / 又拍了一单 / 被拍了，拍下 / 抢到 / 入手了 / 带走了 / 付款了 N 号链接。
+ *    - 确认、复述观众的问题：你问的是 / 你说的是 / 你是说 / 是不是 / 是问 / 想问 / 想要的是 / 有宝宝问 / 有人说 /
+ *      有人要 / 哪个 … N 号链接；N 号链接 吗 / 么 / 嘛 / 呢 / 是吧 / 对吧 / 对吗 / 是吗 / 对不对 / 多少钱 / 怎么样 …；
+ *      号码后面有问号。“好吗 / 好不好 / 行吗”是主播征求意见，不算提问。
+ *    处理：没有动作词的不算。有动作词时——
+ *    - 动作词在感谢、提问之后，而且是另起的话（中间有标点，或者前面是“我们 / 咱们 / 接下来 / 现在 …”）：
+ *      “感谢下单，我们来看 8 号链接”照算；
+ *    - 动作词的主语是观众（前面紧挨着“你 / 您”，“谢谢你来看 8 号链接”“你是想看看 8 号链接吗”）：不算；
+ *    - 其余拿不准：照样出，但标 uncertain、把握分压到 0.65（低于 AUTO_MIN_CONFIDENCE），语音那层据此不自动执行。
+ * 9. 被挡掉的号码写进 analyzeVoiceCommand 的 blocked（号码 + 原因），给日志和话术记录用。
+ *    一句话被识别切成两句（“你问的是”｜“8 号链接吗”）的情况由 stream.ts 用 isRespondLeadIn 处理。
  */
 import type { VoiceCommand, VoiceCommandTemplate } from '@shared/types'
 import { CN_NUMBER_CHARS, parseCnNumber, toHalfWidthDigits } from './cnNumber'
@@ -76,13 +89,94 @@ const BAD_BEFORE =
 /** 号码后面出现 = 不算 */
 const BAD_AFTER =
   /(不讲|不说|不看|不介绍|不上|先不|不要|不用|别|讲解完|讲完|说完|介绍完|看完|讲解过|讲过|说过|介绍过|已经讲|已经说|补货|卖完|没货|抢完|抢光|卖光|拍完|下架|没有了|没了|售罄|断货|空了|已经拍)/
-/** 问答式复述：没有动作词时不算 */
-const QUESTION_BEFORE = /(问|请问)/
-const QUESTION_AFTER = /(多少钱|什么价|价格|多少|吗|呢|有没有|怎么样|怎么卖|几码|什么码|什么颜色|能不能|可不可以|是什么|是啥|啥)/
+/** 反话分类：[原因, 号码前（窗口内）, 号码后（窗口内）] */
+const CONTEXT_RULES: Array<[BlockReason, RegExp | null, RegExp | null]> = [
+  // “是不是 8 号链接”是在确认，不算否定（下面按提问处理）
+  ['negation', /((?<!是)不是|不要|不用|不讲|不说|不看|不介绍|不上|先不|暂时不|别|没)/, /(不讲|不说|不看|不介绍|不上|先不|不要|不用|别)/],
+  [
+    'finished',
+    /(讲解完|讲完|说完|介绍完|看完|讲解过|讲过|说过|介绍过|看过|刚才|刚刚|之前|前面那|已经讲|已经说|已经介绍)/,
+    /(讲解完|讲完|说完|介绍完|看完|讲解过|讲过|说过|介绍过|已经讲|已经说)/
+  ],
+  ['stock', /(卖完|抢完|拍完|下架|售罄|断货|补货)/, /(补货|卖完|没货|抢完|抢光|卖光|拍完|下架|没有了|没了|售罄|断货|空了|已经拍)/],
+  ['bought', /(拍了|买了|下单了|拍过|买过)/, null],
+  ['later', /(明天|下次|下一场|改天|晚上|待会|等会|一会)/, null]
+]
 
-/** 解析结果：比共用的 VoiceCommand 多一个 loose（没有动作词、靠宽松模式命中的） */
+/** 感谢、恭喜（号码前面整段里有就算） */
+const THANKS = /(感谢|谢谢|多谢|恭喜)/g
+/** “欢迎 … 下单”这类：单说“欢迎”是打招呼，不算 */
+const WELCOME_ORDER = /欢迎.{0,8}?(下单|拍下|拍|购买|入手|带走|抢到|付款|支持)/g
+/** 号码前面的订单播报 */
+const ORDER_BEFORE = /(又一单|又出单|又拍|又下单|拍下|抢到|入手了|带走了|付款了)/g
+/** 号码后面的订单播报 */
+const ORDER_AFTER = /(又出单|出单了|又拍|又一单|拍了一单|下了一单|下单了|被拍|有人拍|又卖)/
+/** 确认、复述观众的问题（号码前面整段里有就算） */
+const CONFIRM_BEFORE =
+  /(你问的是|你说的是|你是说|你要的是|你想要的是|想要的是|你是要|你是想|你想看|你要看|你问|是不是|是问|想问|问的是|说的是|有宝宝问|有人问|宝宝问|姐妹问|家人问|有人说|有宝宝说|有人要|有宝宝要|请问|问一下|哪个|哪一个)/g
+/** 号码后面的提问语气、问价（先去掉“好吗 / 好不好”这类征求意见） */
+const QUESTION_AFTER =
+  /(吗|么|嘛|呢|是吧|对吧|对吗|是吗|对不对|是不是|有没有|多少钱|什么价|价格|多少|怎么样|怎么卖|几码|什么码|什么颜色|能不能|可不可以|是什么|是啥|啥)/
+const POLITE_PROPOSAL = /(好吗|好不好|行吗|行不行|可以吗|好吧|好嘛)/g
+/** 动作词前面是这些：另起的话，是主播自己要讲 */
+const TURN_MARKER = /(我们|咱们|接下来|下面|现在|今天|那么|然后|那|好|来)$/
+/** 动作词前面紧挨着这些：主语是观众 */
+const VIEWER_SUBJECT = /(你|您|你们)(是|也|就|再|先|去|来|想|要|还)?(想|要)?$/
+/** 拿不准的把握分：过默认门槛 0.6，低于 AUTO_MIN_CONFIDENCE */
+export const UNCERTAIN_CONFIDENCE = 0.65
+/** 把握分低于这个的讲解口令不自动执行（自动档改成确认，直接讲解改成提示），见 index.ts */
+export const AUTO_MIN_CONFIDENCE = 0.8
+
+/** 号码被挡掉 / 拿不准的原因 */
+export type BlockReason =
+  | 'negation'
+  | 'finished'
+  | 'stock'
+  | 'bought'
+  | 'later'
+  /** 感谢、播报订单 */
+  | 'thanks'
+  /** 确认、复述观众的问题，问价 */
+  | 'question'
+  /** 动作词的主语是观众（谢谢你来看 8 号链接） */
+  | 'viewer'
+  /** 前一句是没说完的感谢、提问引子（stream.ts 判断） */
+  | 'leadIn'
+  /** 正在讲解的就是这个号（index.ts 判断） */
+  | 'current'
+
+export const BLOCK_REASON_TEXT: Record<BlockReason, string> = {
+  negation: '前后有否定（不是 / 不要 / 先不 …）',
+  finished: '说的是已经讲过的',
+  stock: '说的是卖完、下架、补货',
+  bought: '说的是已经拍了、买了',
+  later: '说的是以后（明天、待会 …）',
+  thanks: '在感谢、播报订单',
+  question: '在确认、复述观众的问题',
+  viewer: '说的是观众要看、观众要买',
+  leadIn: '前一句是没说完的感谢、提问',
+  current: '正在讲解的就是这个商品'
+}
+
+/** 解析结果：比共用的 VoiceCommand 多一个 loose（没有动作词、靠宽松模式命中的）和 uncertain（拿不准的原因） */
 export interface ParsedVoiceCommand extends VoiceCommand {
   loose?: boolean
+  uncertain?: BlockReason
+  /** 口令复核模型确认过（见 intentJudge.ts）：不再按“拿不准”降档 */
+  modelConfirmed?: boolean
+}
+
+export interface BlockedMention {
+  cartIndex: number
+  reason: BlockReason
+}
+
+export interface VoiceAnalysis {
+  command: ParsedVoiceCommand | null
+  /** 提到了、但没算口令的号码（只记宽松模式下有“链接”说法、或者有动作词的） */
+  blocked: BlockedMention[]
+  /** 这句话里“N 号 + 链接说法”（链接 / 链 / 宝贝 / 商品 / 款）的号码，按出现顺序、不重复。给口令复核模型当候选 */
+  candidates: number[]
 }
 
 /** 分句的标点（不含空格：识别结果常在数字两边加空格，那不是分句） */
@@ -95,15 +189,19 @@ export interface NormalizeResult {
   corrected: boolean
   /** 去掉标点后，原来分句标点所在的位置（在 text 里的下标）。错字替换都是等长的，位置不会变 */
   breaks: number[]
+  /** 问号所在的位置（同上） */
+  questions: number[]
 }
 
 export function normalizeText(raw: string): NormalizeResult {
   const half = toHalfWidthDigits(raw).toLowerCase()
   const breaks: number[] = []
+  const questions: number[] = []
   let text = ''
   for (const ch of half) {
     if (PUNCT_CHAR.test(ch)) {
       if (CLAUSE_BREAK.test(ch) && breaks[breaks.length - 1] !== text.length) breaks.push(text.length)
+      if ((ch === '?' || ch === '？') && questions[questions.length - 1] !== text.length) questions.push(text.length)
       continue
     }
     text += ch
@@ -114,7 +212,7 @@ export function normalizeText(raw: string): NormalizeResult {
     if (next !== text) corrected = true
     text = next
   }
-  return { text, corrected, breaks }
+  return { text, corrected, breaks, questions }
 }
 
 interface NumberHit {
@@ -163,6 +261,8 @@ interface VerbHit {
   verb: string
   position: 'before' | 'after'
   gap: number
+  /** 动作词在 text 里的起点 */
+  at: number
 }
 
 function allIndexes(text: string, word: string): number[] {
@@ -201,11 +301,11 @@ function findVerb(text: string, hit: NumberHit, verbs: string[]): VerbHit | null
         // 中间又出现了“号”，说明动作词属于前一个号码
         if (gapText.includes('号')) continue
         if (verb.length === 1 && !FILLER.test(gapText)) continue
-        candidate = { verb, position: 'before', gap: gapText.length }
+        candidate = { verb, position: 'before', gap: gapText.length, at }
       } else if (at >= hit.end) {
         const gapText = text.slice(hit.end, at)
         if (gapText.length > MAX_GAP_AFTER || !FILLER.test(gapText)) continue
-        candidate = { verb, position: 'after', gap: gapText.length }
+        candidate = { verb, position: 'after', gap: gapText.length, at }
       }
       if (!candidate) continue
       if (
@@ -237,9 +337,46 @@ function contextOf(text: string, hits: NumberHit[], i: number, breaks: number[])
   }
 }
 
-export function parseVoiceCommand(raw: string, template: VoiceCommandTemplate): ParsedVoiceCommand | null {
-  const { text, corrected, breaks } = normalizeText(raw)
-  if (!text) return null
+/** 正则在字符串里最后一次出现的结束位置；没有返回 -1 */
+function lastMatchEnd(re: RegExp, text: string): number {
+  let end = -1
+  for (const m of text.matchAll(re)) end = (m.index ?? 0) + m[0].length
+  return end
+}
+
+interface Respond {
+  kind: 'thanks' | 'question'
+  /** 引子在 text 里结束的位置；引子在号码后面时为 -1 */
+  triggerEnd: number
+}
+
+/** 这个号码是不是在回应观众（感谢、播报订单、确认问题）。看它自己那一段：前一个号码之后到后一个号码之前 */
+function respondOf(text: string, hits: NumberHit[], i: number, questions: number[]): Respond | null {
+  const hit = hits[i]!
+  const segStart = i > 0 ? hits[i - 1]!.end : 0
+  const segEnd = i + 1 < hits.length ? hits[i + 1]!.start : text.length
+  const pre = text.slice(segStart, hit.start)
+  const post = text.slice(hit.end, segEnd)
+  const thanksEnd = Math.max(lastMatchEnd(THANKS, pre), lastMatchEnd(WELCOME_ORDER, pre), lastMatchEnd(ORDER_BEFORE, pre))
+  const confirmEnd = lastMatchEnd(CONFIRM_BEFORE, pre)
+  // 两种都有时，取离号码近的那个
+  if (thanksEnd >= 0 || confirmEnd >= 0) {
+    return thanksEnd > confirmEnd ? { kind: 'thanks', triggerEnd: segStart + thanksEnd } : { kind: 'question', triggerEnd: segStart + confirmEnd }
+  }
+  if (ORDER_AFTER.test(post)) return { kind: 'thanks', triggerEnd: -1 }
+  if (QUESTION_AFTER.test(post.replace(POLITE_PROPOSAL, ''))) return { kind: 'question', triggerEnd: -1 }
+  if (questions.some((q) => q >= hit.end && q <= segEnd)) return { kind: 'question', triggerEnd: -1 }
+  return null
+}
+
+/**
+ * 解析一句话，同时给出没算口令的号码和原因。
+ * 改动规则时同步改文件头的说明。
+ */
+export function analyzeVoiceCommand(raw: string, template: VoiceCommandTemplate): VoiceAnalysis {
+  const { text, corrected, breaks, questions } = normalizeText(raw)
+  const blocked: BlockedMention[] = []
+  if (!text) return { command: null, blocked, candidates: [] }
 
   // 停止口令优先：说了“停一下”就不管后面有没有号码
   for (const word of template.stopWords) {
@@ -248,7 +385,7 @@ export function parseVoiceCommand(raw: string, template: VoiceCommandTemplate): 
     const at = text.indexOf(w)
     if (NEGATION.test(text.slice(Math.max(0, at - 2), at))) continue
     const short = text.length <= Math.max(STOP_SHORT_LEN, w.length + 4)
-    return { type: 'stop', text: raw, verb: word, confidence: short ? 0.95 : 0.55 }
+    return { command: { type: 'stop', text: raw, verb: word, confidence: short ? 0.95 : 0.55 }, blocked, candidates: [] }
   }
 
   const loose = template.looseExplain !== false
@@ -256,10 +393,13 @@ export function parseVoiceCommand(raw: string, template: VoiceCommandTemplate): 
   const verbs = verbList.map((v) => normalizeText(v).text).filter(Boolean)
   const verbOriginal = new Map(verbList.map((v) => [normalizeText(v).text, v]))
   const hits = findNumberHits(text)
-  const matched: Array<{ hit: NumberHit; verb: VerbHit | null; inherited: boolean }> = []
+  const candidates = [...new Set(hits.filter((h) => !h.bad && h.link !== 'none').map((h) => h.cartIndex))]
+  const matched: Array<{ hit: NumberHit; verb: VerbHit | null; inherited: boolean; uncertain?: BlockReason }> = []
   let prev: { hit: NumberHit; verb: VerbHit | null } | null = null
   hits.forEach((hit, i) => {
     let verb = findVerb(text, hit, verbs)
+    // 宽松模式：号码后面的动作词不跨标点（“感谢下单 3 号链接，我们来看 5 号链接”里的“来看”是 5 号的）
+    if (loose && verb?.position === 'after' && breaks.some((b) => b >= hit.end && b <= verb!.at)) verb = null
     let inherited = false
     if (!verb && prev?.verb) {
       const between = text.slice(prev.hit.afterHao, hit.start)
@@ -274,18 +414,39 @@ export function parseVoiceCommand(raw: string, template: VoiceCommandTemplate): 
       if (verb) matched.push({ hit, verb, inherited })
       return
     }
-    const ctx = contextOf(text, hits, i, breaks)
-    if (BAD_BEFORE.test(ctx.before) || BAD_AFTER.test(ctx.after)) return
-    if (verb) {
-      matched.push({ hit, verb, inherited })
-    } else if (hit.link === 'strong' && !QUESTION_BEFORE.test(ctx.before) && !QUESTION_AFTER.test(ctx.after)) {
-      matched.push({ hit, verb: null, inherited: false })
+    // 宽松模式下只关心“有链接说法”或者“有动作词”的号码
+    const relevant = Boolean(verb) || hit.link === 'strong'
+    const block = (reason: BlockReason): void => {
+      if (relevant) blocked.push({ cartIndex: hit.cartIndex, reason })
     }
+    const ctx = contextOf(text, hits, i, breaks)
+    for (const [reason, before, after] of CONTEXT_RULES) {
+      if ((before && before.test(ctx.before)) || (after && after.test(ctx.after))) return block(reason)
+    }
+    const respond = respondOf(text, hits, i, questions)
+    if (!respond) {
+      if (verb) matched.push({ hit, verb, inherited })
+      else if (hit.link === 'strong') matched.push({ hit, verb: null, inherited: false })
+      return
+    }
+    if (!verb) return block(respond.kind)
+    // 有动作词：看是不是主播另起一句要讲
+    const beforeVerb = text.slice(0, verb.at)
+    if (VIEWER_SUBJECT.test(beforeVerb)) return block('viewer')
+    if (verb.position === 'before' && respond.triggerEnd >= 0 && verb.at >= respond.triggerEnd) {
+      const between = text.slice(respond.triggerEnd, verb.at)
+      const newClause = breaks.some((b) => b >= respond.triggerEnd && b <= verb.at) || TURN_MARKER.test(between)
+      if (newClause) {
+        matched.push({ hit, verb, inherited })
+        return
+      }
+    }
+    matched.push({ hit, verb, inherited, uncertain: respond.kind })
   })
   const last = matched[matched.length - 1]
-  if (!last) return null
+  if (!last) return { command: null, blocked, candidates }
 
-  const { hit, verb, inherited } = last
+  const { hit, verb, inherited, uncertain } = last
   let confidence: number
   if (!verb) {
     confidence = LOOSE_BASE_CONFIDENCE
@@ -301,13 +462,37 @@ export function parseVoiceCommand(raw: string, template: VoiceCommandTemplate): 
   if (corrected) confidence -= 0.05
   if (new Set(hits.map((h) => h.cartIndex)).size > 1) confidence -= 0.1
   if (text.length > 30) confidence -= 0.05
+  if (uncertain) confidence = Math.min(confidence, UNCERTAIN_CONFIDENCE)
+  // 后面又有号码被挡掉的，不算（只留比命中晚说的那些，前面的照记）
+  const blockedRest = blocked.filter((b) => b.cartIndex !== hit.cartIndex)
 
-  if (!verb) return { type: 'explain', text: raw, verb: LOOSE_EXPLAIN_VERB, cartIndex: hit.cartIndex, confidence: round2(confidence), loose: true }
-  return {
-    type: 'explain',
-    text: raw,
-    verb: verbOriginal.get(verb.verb) ?? verb.verb,
-    cartIndex: hit.cartIndex,
-    confidence: round2(confidence)
+  const command: ParsedVoiceCommand = !verb
+    ? { type: 'explain', text: raw, verb: LOOSE_EXPLAIN_VERB, cartIndex: hit.cartIndex, confidence: round2(confidence), loose: true }
+    : { type: 'explain', text: raw, verb: verbOriginal.get(verb.verb) ?? verb.verb, cartIndex: hit.cartIndex, confidence: round2(confidence) }
+  if (uncertain) command.uncertain = uncertain
+  return { command, blocked: blockedRest, candidates }
+}
+
+export function parseVoiceCommand(raw: string, template: VoiceCommandTemplate): ParsedVoiceCommand | null {
+  return analyzeVoiceCommand(raw, template).command
+}
+
+/** 一句话说到一半就被识别切开的引子（“你问的是”“感谢张姐下单”）：没有号码，最后一段是感谢、播报订单或确认问题 */
+const LEAD_IN_ORDER_END = /(下单|拍下|拍|买|入手|带走|抢到|付款|支持)了?$/
+const LEAD_IN_MAX_LEN = 10
+
+export function isRespondLeadIn(raw: string): boolean {
+  const { text, breaks } = normalizeText(raw)
+  if (!text) return false
+  if (findNumberHits(text).some((h) => !h.bad)) return false
+  const lastBreak = breaks.filter((b) => b < text.length).pop() ?? 0
+  const tail = text.slice(lastBreak)
+  if (tail.length > LEAD_IN_MAX_LEN) return false
+  if (CONFIRM_BEFORE.test(tail)) {
+    CONFIRM_BEFORE.lastIndex = 0
+    return true
   }
+  CONFIRM_BEFORE.lastIndex = 0
+  if (/(感谢|谢谢|多谢|恭喜)/.test(tail)) return true
+  return LEAD_IN_ORDER_END.test(tail) && /(欢迎|又)/.test(tail)
 }

@@ -37,6 +37,8 @@ export interface TranscriptEntry {
   sentenceId?: string
   /** 这句话落在素材播放（和回声保护期）里 */
   duringMedia?: boolean
+  /** 备注：这句话和讲解口令的关系（触发了哪个号、拿不准、提到了但为什么没触发），见 FinalSentence.note */
+  note?: string
 }
 
 export interface TranscriptFs {
@@ -178,7 +180,7 @@ interface Session {
 
 /** 攒着的行：句子，或者“下播”（用来补下播前的空档行）。空档行在写的时候按文件里最后一行的时间算 */
 type Row =
-  | { kind: 'sentence'; at: number; text: string; duringMedia: boolean }
+  | { kind: 'sentence'; at: number; text: string; duringMedia: boolean; note?: string }
   /** 下播：写收尾行（前面空档太长先补空档行） */
   | { kind: 'end'; at: number }
   /** 场次信息：新文件开头、续写、换文件时写 */
@@ -379,7 +381,10 @@ export function createTranscriptRecorder(options: TranscriptRecorderOptions): Tr
       if (row.at - lastAt > gapMs) text += csvLine([time, formatDuration(row.at - baseline), '', gapNote(row.at - lastAt, row.kind === 'end' ? 'end' : 'between')])
       lastAt = Math.max(lastAt, row.at)
       const duration = formatDuration(row.at - baseline)
-      if (row.kind === 'sentence') text += csvLine([time, duration, guardFormula(row.text), row.duringMedia ? '素材播放中' : ''])
+      if (row.kind === 'sentence') {
+        const remark = [row.duringMedia ? '素材播放中' : '', row.note ?? ''].filter(Boolean).join('；')
+        text += csvLine([time, duration, guardFormula(row.text), guardFormula(remark)])
+      }
       else text += csvLine([time, duration, '', `下播 ${time}，本场总时长 ${duration}`])
     }
     return { text, lastAt, baseline }
@@ -491,7 +496,8 @@ export function createTranscriptRecorder(options: TranscriptRecorderOptions): Tr
             if (oldest !== undefined) s.seen.delete(oldest)
           }
         }
-        add(s, { kind: 'sentence', at, text, duringMedia: entry.duringMedia === true })
+        const note = typeof entry.note === 'string' && entry.note.trim() ? entry.note.trim() : undefined
+        add(s, { kind: 'sentence', at, text, duringMedia: entry.duringMedia === true, ...(note ? { note } : {}) })
         if (!s.opened) return
         const queued = pending.filter((r) => r.s === s).length
         if (queued >= batchSize && !failing) {

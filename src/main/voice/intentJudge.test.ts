@@ -1,0 +1,95 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { FetchLike } from '../comments/model'
+import type { Timers } from './asr/types'
+import { buildIntentMessages, createIntentJudge, parseIntentOutput, type IntentJudgeInput } from './intentJudge'
+
+const timers: Timers = {
+  now: () => Date.now(),
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>)
+}
+const KEY = 'sk-test-ABCDEF123456'
+const API = { url: 'https://llm.example.test/v1', model: 'flash', key: KEY }
+const input: IntentJudgeInput = { text: '感谢下单，我们来看8号链接', context: ['欢迎来到直播间'], candidates: [8], current: 3, rule: { explain: true, cartIndex: 8 } }
+
+const reply = (content: string, status = 200): ReturnType<FetchLike> =>
+  Promise.resolve({ ok: status < 300, status, text: async () => (status < 300 ? JSON.stringify({ choices: [{ message: { content } }] }) : content) })
+
+beforeEach(() => vi.useFakeTimers())
+afterEach(() => vi.useRealTimers())
+
+describe('parseIntentOutput', () => {
+  it('合规的回答', () => {
+    expect(parseIntentOutput('{"explain": true, "cartIndex": 8, "why": "主播要讲"}', [8])).toEqual({ explain: true, cartIndex: 8, why: '主播要讲' })
+    expect(parseIntentOutput('```json\n{"explain": false, "why": "感谢下单"}\n```', [8])).toEqual({ explain: false, why: '感谢下单' })
+    expect(parseIntentOutput('{"explain": true, "cartIndex": "8", "why": ""}', [8])).toEqual({ explain: true, cartIndex: 8, why: '' })
+  })
+  it('不合规：号码不在候选里、explain 不是布尔、不是 JSON', () => {
+    expect(parseIntentOutput('{"explain": true, "cartIndex": 9, "why": "x"}', [8])).toBeUndefined()
+    expect(parseIntentOutput('{"explain": true, "why": "x"}', [8])).toBeUndefined()
+    expect(parseIntentOutput('{"explain": "true", "cartIndex": 8}', [8])).toBeUndefined()
+    expect(parseIntentOutput('要讲 8 号', [8])).toBeUndefined()
+    expect(parseIntentOutput('{explain: true', [8])).toBeUndefined()
+    expect(parseIntentOutput('{"explain": false, "cartIndex": 99}', [8])).toBeUndefined()
+  })
+})
+
+describe('createIntentJudge', () => {
+  it('请求：OpenAI 兼容、temperature 0、不流式；发的内容不带密钥以外的敏感信息，密钥只在请求头', async () => {
+    const fetch = vi.fn<FetchLike>(() => reply('{"explain": true, "cartIndex": 8, "why": "主播要讲"}'))
+    const j = createIntentJudge({ getModelApi: () => API, fetch, timers })
+    const out = await j.judge(input)
+    expect(out).toMatchObject({ ok: true, explain: true, cartIndex: 8 })
+    const [url, init] = fetch.mock.calls[0]!
+    expect(url).toBe('https://llm.example.test/v1/chat/completions')
+    expect(init.headers['Authorization']).toBe(`Bearer ${KEY}`)
+    const body = JSON.parse(init.body) as Record<string, unknown>
+    expect(body).toMatchObject({ model: 'flash', temperature: 0, stream: false, max_tokens: 80 })
+    expect(init.body).not.toContain(KEY)
+    expect(init.body).toContain('感谢下单，我们来看8号链接')
+    expect(init.body).toContain('候选号码：8')
+    expect(init.body).toContain('正在讲解：3 号')
+  })
+
+  it('提示词写明要区分的几种情况', () => {
+    const sys = buildIntentMessages(input)[0]!.content
+    for (const w of ['感谢下单', '确认或复述', '讲完、卖完', '顺口提到', '只输出一行 JSON']) expect(sys).toContain(w)
+  })
+
+  it('超时：到点中止，返回 timeout（请求不理会中止也不会一直等）', async () => {
+    const fetch = vi.fn<FetchLike>(() => new Promise(() => undefined))
+    const j = createIntentJudge({ getModelApi: () => API, fetch, timers, timeoutMs: 1500 })
+    const p = j.judge(input)
+    await vi.advanceTimersByTimeAsync(1500)
+    await expect(p).resolves.toMatchObject({ ok: false, kind: 'timeout' })
+  })
+
+  it('HTTP 出错、回显了密钥：报错文字里抹掉', async () => {
+    const fetch = vi.fn<FetchLike>(() => reply(`invalid key ${KEY}`, 401))
+    const out = await createIntentJudge({ getModelApi: () => API, fetch, timers }).judge(input)
+    expect(out).toMatchObject({ ok: false, kind: 'error' })
+    expect(JSON.stringify(out)).not.toContain(KEY)
+    expect(JSON.stringify(out)).toContain('401')
+  })
+
+  it('模型答得不合规：invalid', async () => {
+    const out = await createIntentJudge({ getModelApi: () => API, fetch: () => reply('{"explain": true, "cartIndex": 5}'), timers }).judge(input)
+    expect(out).toMatchObject({ ok: false, kind: 'invalid' })
+  })
+
+  it('接口没填全：不发请求', async () => {
+    const fetch = vi.fn<FetchLike>()
+    const j = createIntentJudge({ getModelApi: () => ({ url: 'http://not-https.test', model: 'x', key: 'k' }), fetch, timers })
+    expect(j.configured()).toBe(false)
+    expect(await j.judge(input)).toMatchObject({ ok: false, kind: 'notConfigured' })
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('被外面中止：aborted', async () => {
+    const ctrl = new AbortController()
+    const j = createIntentJudge({ getModelApi: () => API, fetch: () => new Promise(() => undefined), timers })
+    const p = j.judge(input, ctrl.signal)
+    ctrl.abort()
+    await expect(p).resolves.toMatchObject({ ok: false, kind: 'aborted' })
+  })
+})
