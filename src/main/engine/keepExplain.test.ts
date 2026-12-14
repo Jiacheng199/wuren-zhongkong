@@ -617,8 +617,9 @@ describe('持续讲解：一键接管', () => {
     expect(t.pops()).toHaveLength(0)
   })
 
-  it('恢复后不自己接着续：页面还在讲解同一个商品也不续，要重新讲解一次', async () => {
+  it('恢复后自动接上：页面上同一个商品还在讲解，等一个完整间隔再弹（细节见 repop.test.ts）', async () => {
     const t = setup()
+    t.engine.reportPage({ liveStartedAt: T0 - 600_000 })
     await explainOk(t, 3)
     t.engine.reportPage({ currentExplain: { cartIndex: 3 } })
     await tick(60_000)
@@ -626,27 +627,35 @@ describe('持续讲解：一键接管', () => {
     t.engine.takeover('hotkey')
     await tick(30_000)
     t.engine.resume()
-    expect(t.keep()).toBeUndefined()
-    t.engine.reportPage({ currentExplain: { cartIndex: 3 }, onlineCount: 50 })
-    await tick(600_000)
-    expect(t.keep()).toBeUndefined()
+    const at = Date.now()
+    expect(t.keep()).toMatchObject({ cartIndex: 3, count: 0, since: at, nextPopAt: at + 60_000 })
+    await tick(59_999)
     expect(t.pops()).toHaveLength(1)
-
-    // 重新讲解一次（这里是换到 2 号）才重新开始
-    await explainOk(t, 2)
-    expect(t.keep()).toMatchObject({ cartIndex: 2, count: 0 })
-    await tick(60_000)
+    await tick(1)
     expect(t.pops()).toHaveLength(2)
   })
 
-  it('暂停期间页面上换了品：恢复后也不会自己开始', async () => {
+  it('暂停期间页面上换了品：恢复后续新的那个', async () => {
     const t = setup()
+    t.engine.reportPage({ liveStartedAt: T0 - 600_000 })
     await explainOk(t, 3)
     t.engine.takeover('hotkey')
     t.engine.reportPage({ currentExplain: { cartIndex: 2 } })
-    t.engine.resume()
-    await tick(600_000)
     expect(t.keep()).toBeUndefined()
+    t.engine.resume()
+    expect(t.keep()).toMatchObject({ cartIndex: 2, count: 0 })
+    await tick(60_000)
+    expect(t.pops().map((c) => c.record.cartIndex)).toEqual([2])
+  })
+
+  it('没在直播（页面上没读到开播时间）：恢复后不接', async () => {
+    const t = setup()
+    await explainOk(t, 3)
+    t.engine.reportPage({ currentExplain: { cartIndex: 3 } })
+    t.engine.takeover('hotkey')
+    t.engine.resume()
+    expect(t.keep()).toBeUndefined()
+    await tick(600_000)
     expect(t.pops()).toHaveLength(0)
   })
 })

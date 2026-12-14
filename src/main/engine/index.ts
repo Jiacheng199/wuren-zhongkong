@@ -31,11 +31,13 @@
  *
  * 已经在讲解的商品，运营再点“讲解”（操作台，或确认了一张指向它的卡片）：页面上再点“讲解”会变成取消讲解，
  *   所以改成再弹一次讲解卡（explainPop），弹成后接上持续讲解（配置里开了的话）。
- * 因为“查看百应页面”（pageSummoned）暂停的，恢复时如果暂停前在持续讲解、页面上回读到同一个商品仍在讲解，
- *   自动接上持续讲解（等一个间隔再弹）。别的来源的接管恢复后不自己续。
+ * 暂停恢复后自动接上持续讲解（2026-12-14 用户定，所有接管来源都一样，包括启动、崩溃重启）：恢复时持续讲解开着、
+ *   还在直播、页面上回读到有商品正在讲解并且核对过，就接上它（等一个完整间隔再弹）；暂停期间运营点过“停止”的不接。
+ *   恢复本身仍然只能由运营手动点。
  *
- * 没有导入商品表时，口令和操作台都只能按页面序号认商品：口令一律出卡片（不直接执行），卡片上写明按页面第 N 号；
- *   提出时页面上读到了这一行的商品编号，就把它钉在记录上，执行器点之前核对，这一行换了商品就不点。
+ * 没有导入商品表时，只能按页面序号认商品：页面上读到的商品列表是新的、里面有这个序号，就算能确定是哪个商品，
+ *   自动档和听到口令直接讲解照常执行；列表旧了或没有这一行，照旧出卡片。说明里都写明按页面第 N 号；
+ *   页面上读到了这一行的商品编号就钉在记录上，执行器点之前核对，这一行换了商品就不点。
  */
 import type { ActionExecutor, Engine, ExecResult, LogStore } from '@shared/engine'
 import {
@@ -311,8 +313,8 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
   let keepRound = 0
   /** 运营要求的“再弹一次讲解卡”（不是持续讲解自己发的续弹）：结果单独处理 */
   const manualPops = new Set<string>()
-  /** 因为“查看百应页面”暂停时正在持续讲解的商品：恢复时页面上它还在讲解就接上 */
-  let summonedKeep: { cartIndex: number; productId?: string; title?: string } | undefined
+  /** 这次暂停期间运营点过“停止持续讲解”：恢复时不自动接上 */
+  let keepStoppedWhilePaused = false
 
   // ───────── 日志 ─────────
   let logBroken = false
@@ -477,7 +479,9 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     return Math.abs(r.toPrice - from) / from > limits.priceChangeConfirmRatio
   }
 
-  function evaluate(r: ActionRecord, product: Product | undefined): Verdict {
+  /** pageKnown：没有商品表，但页面上读到的商品列表是新的、里面有这个序号（算能确定是哪个商品） */
+  function evaluate(r: ActionRecord, product: Product | undefined, pageKnown = false): Verdict {
+    const known = product !== undefined || pageKnown
     const at = r.createdAt
     if (state.mode === 'paused') return { block: '已暂停，未执行' }
     const featureLevel = isLeveled(r.feature) ? state.levels[r.feature] : undefined
@@ -507,9 +511,9 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     for (const other of live.values()) if (actionKey(other) === key) return { block: '相同的动作正在处理中，不重复触发' }
 
     const baseLevel: AutomationLevel = featureLevel && LEVEL_RANK[featureLevel] < LEVEL_RANK[r.level] ? featureLevel : r.level
-    // 听到口令直接讲解：只管语音触发、商品表里能确定是哪个商品、本来会出确认卡片的讲解
+    // 听到口令直接讲解：只管语音触发、商品表或页面列表能确定是哪个商品、本来会出确认卡片的讲解
     const directWanted =
-      r.kind === 'explain' && r.reason.type === 'voice' && baseLevel === 'confirm' && voiceDirectEnabled && !fallbacks.has(DIRECT_FALLBACK_KEY) && product !== undefined
+      r.kind === 'explain' && r.reason.type === 'voice' && baseLevel === 'confirm' && voiceDirectEnabled && !fallbacks.has(DIRECT_FALLBACK_KEY) && known
     let manualFallback = false
 
     // 运营自己在控制台发起的不算“重复触发”，也不受“人工优先”限制
@@ -550,10 +554,10 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       } else if (isFlash(r.kind) && priceChangeTooBig(r)) {
         level = 'confirm'
         note = `改价幅度超过 ${Math.round(limits.priceChangeConfirmRatio * 100)}%，必须人工确认`
-      } else if (r.kind === 'explain' && product === undefined) {
-        // 和直接讲解一样：商品表里确定不了是哪个商品，就不自己点，出卡片等确认
+      } else if (r.kind === 'explain' && !known) {
+        // 和直接讲解一样：商品表和页面列表都确定不了是哪个商品，就不自己点，出卡片等确认
         level = 'confirm'
-        note = '商品表里确定不了是哪个商品，自动档这次不自己执行，等确认'
+        note = '商品表和页面商品列表都确定不了是哪个商品，自动档这次不自己执行，等确认'
       }
     }
     if (level === 'confirm' && directWanted) {
@@ -578,8 +582,10 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     // 没有商品表的讲解：只能按页面序号认。页面上读到了这一行的商品编号就钉住，执行器点之前核对（换了商品就不点）
     const pageRow = record.kind === 'explain' && !product && record.cartIndex !== undefined ? freshCartRow(record.cartIndex) : undefined
     if (pageRow?.productId !== undefined) record.productId ??= pageRow.productId
+    // 只有商品表是空的时候才拿页面列表来认（商品表里有东西却没有这个序号，照旧拦下）
+    const pageKnown = pageRow !== undefined && (config?.products.length ?? 0) === 0
 
-    const verdict = evaluate(record, product)
+    const verdict = evaluate(record, product, pageKnown)
     if ('block' in verdict) {
       record.detail = verdict.block
       put(record)
@@ -589,7 +595,10 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
 
     record.detail = verdict.note
     if (record.kind === 'explain' && !product && verdict.level !== 'hint' && record.reason.type !== 'manual') {
-      record.detail = [noTableNote(record.cartIndex as number, pageRow), record.detail].filter(Boolean).join('；')
+      // 自己执行的（直接讲解、自动档）只写按页面第几号；等确认的再提醒看清商品
+      const selfRun = verdict.level === 'direct' || verdict.level === 'auto'
+      const note = selfRun && pageRow ? `没有导入商品表，按页面第 ${record.cartIndex} 号（「${pageRow.title}」）` : noTableNote(record.cartIndex as number, pageRow)
+      record.detail = [note, record.detail].filter(Boolean).join('；')
     }
     // 记录里的 level 是实际走的档位（请求的档位可能被功能档位、护栏压低；直接讲解记 auto）
     record.level = verdict.level === 'direct' ? 'auto' : verdict.level
@@ -1226,19 +1235,30 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     scheduleKeep(at + keepCfg.intervalMs)
   }
 
-  /** “查看百应页面”暂停后恢复：暂停前在持续讲解、页面上回读到同一个商品仍在讲解，就接上（等一个间隔再弹） */
-  function resumeSummonedKeep(wasSummoned: boolean): void {
-    const target = summonedKeep
-    summonedKeep = undefined
-    if (!wasSummoned || !target) return
-    const n = target.cartIndex
+  /**
+   * 恢复后自动接上持续讲解（所有接管来源都一样）：持续讲解开着、还在直播、页面上回读到有商品正在讲解并且核对过，
+   * 就接上它，等一个完整间隔再弹。暂停期间运营点过“停止”的不接。持续讲解没开时什么都不做、不记日志。
+   */
+  function resumeKeep(): void {
+    const stopped = keepStoppedWhilePaused
+    keepStoppedWhilePaused = false
+    if (!keepCfg.enabled) return
+    const cur = state.currentExplain
     let why: string | undefined
-    if (state.liveStartedAt === undefined) why = '已经下播'
-    else if (!explainingVerified(n)) why = state.currentExplain?.cartIndex === n ? `页面上暂时核对不到 ${n} 号（讲解行不在屏幕上）` : `页面上 ${n} 号已经不在讲解`
-    else if (!keepAllowed()) why = '持续讲解已经关掉，或讲解改成了提示档'
-    else if (!startKeep(target)) why = '商品不在本场排品里'
+    if (stopped) why = '暂停期间运营点了“停止持续讲解”'
+    else if (!keepAllowed()) why = state.levels.F2 === 'off' ? 'F2 功能已关闭' : '讲解是提示档'
+    else if (state.liveStartedAt === undefined) why = '没在直播'
+    else if (!cur) why = '页面上没有正在讲解的商品'
+    else if (cur.unverifiedSince !== undefined) why = `页面上暂时核对不到 ${cur.cartIndex} 号（讲解行不在屏幕上）`
+    else if (!startKeep(cur)) why = `${cur.cartIndex} 号不在本场排品里`
     if (why) {
-      writeLog({ feature: 'F2', kind: 'explainPop', summary: `查看百应页面后恢复：没有接上 ${n} 号的持续讲解（${why}）`, detail: '要接上请在操作台上再点一次这个商品的“讲解”', cartIndex: n })
+      writeLog({
+        feature: 'F2',
+        kind: 'explainPop',
+        summary: `恢复后没有接上持续讲解（${why}）`,
+        detail: '要接上请在操作台上再点一次正在讲解的商品的“讲解”',
+        ...(cur && { cartIndex: cur.cartIndex })
+      })
     }
   }
 
@@ -1306,15 +1326,9 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
         const wasRunning = state.mode === 'running'
         // 第一件事：切到暂停。之后 pump / 倒数到点 / 确认都会直接返回，不会再调用执行器
         if (wasRunning) touch({ mode: 'paused', pausedBy: source, pausedAt: now() })
-        // 因为“查看百应页面”暂停：记下正在持续讲解的商品，恢复时页面上它还在讲解就接上
-        if (wasRunning) {
-          const k = state.keepExplain
-          summonedKeep =
-            source === 'pageSummoned' && k
-              ? { cartIndex: k.cartIndex, ...(k.productId !== undefined && { productId: k.productId }), ...(k.title !== undefined && { title: k.title }) }
-              : undefined
-        }
-        // 持续讲解立刻停；恢复后不会自己接着续（“查看百应页面”的例外见 resume）
+        // 新的一次暂停：“暂停期间点过停止”重新算
+        if (wasRunning) keepStoppedWhilePaused = false
+        // 持续讲解立刻停；恢复时页面上有核对过的讲解中商品就接上（见 resume）
         stopKeep(source === 'pageSummoned' ? '查看百应页面，已暂停' : '一键接管')
         stopRunning()
         if (wake !== undefined) {
@@ -1342,7 +1356,6 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
 
     resume() {
       if (state.mode === 'running') return
-      const wasSummoned = state.pausedBy === 'pageSummoned'
       batch(() => {
         const lifted = halted.size
         halted.clear()
@@ -1361,7 +1374,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
           summary: '运营恢复自动操作',
           detail: lifted > 0 ? `同时解除了 ${lifted} 项“失败后停止自动执行”` : undefined
         })
-        resumeSummonedKeep(wasSummoned)
+        resumeKeep()
       })
     },
 
@@ -1397,10 +1410,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       batch(() => {
         touch(changed)
         // 页面适配层每次都把几项一起报上来，所以只看“变没变”，不看有没有这个字段
-        if (before.liveStartedAt !== undefined && state.liveStartedAt === undefined) {
-          summonedKeep = undefined
-          stopKeep('已下播')
-        }
+        if (before.liveStartedAt !== undefined && state.liveStartedAt === undefined) stopKeep('已下播')
         const prev = before.currentExplain
         const cur = state.currentExplain
         if (cur === undefined) {
@@ -1484,7 +1494,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     },
 
     stopKeepExplain() {
-      summonedKeep = undefined
+      if (state.mode === 'paused') keepStoppedWhilePaused = true
       batch(() => stopKeep('运营点了停止'))
     },
     explainByOperator,

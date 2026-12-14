@@ -96,10 +96,11 @@ afterEach(() => {
 })
 
 describe('已在讲解的商品，操作台再点讲解：再弹一次讲解卡', () => {
-  it('暂停过一次（持续讲解断了）之后，点讲解：点的是“弹出讲解卡”不是“讲解”，弹成后持续讲解接上', async () => {
+  it('持续讲解断了（暂停期间点过停止）之后，点讲解：点的是“弹出讲解卡”不是“讲解”，弹成后持续讲解接上', async () => {
     const t = setup()
     await keeping(t)
     t.engine.takeover('button')
+    t.engine.stopKeepExplain() // 暂停期间点了停止：恢复时不自动接
     t.engine.resume()
     expect(t.keep()).toBeUndefined()
 
@@ -262,118 +263,148 @@ describe('已在讲解的商品，运营确认了一张指向它的讲解卡片'
   })
 })
 
-describe('查看百应页面暂停后恢复：自动接上持续讲解', () => {
-  it('暂停前在持续讲解、恢复时页面上同一个商品仍在讲解：接上，等一个间隔再弹，不一恢复就点', async () => {
-    const t = setup({ intervalSec: 30 })
-    await keeping(t)
-    await tick(10_000)
-    t.engine.takeover('pageSummoned')
-    expect(t.keep()).toBeUndefined()
-    await tick(120_000)
-    expect(t.calls).toHaveLength(0)
+describe('暂停恢复后自动接上持续讲解（所有接管来源）', () => {
+  const SOURCES: TakeoverSource[] = ['button', 'hotkey', 'voice', 'offline', 'pageSummoned', 'crashRecovery', 'startup']
 
+  it('每一种接管来源：恢复时页面上同一个商品仍在讲解，接上，等一个完整间隔再弹，不一恢复就点', async () => {
+    for (const source of SOURCES) {
+      const t = setup({ intervalSec: 30 })
+      await keeping(t)
+      await tick(10_000)
+      t.engine.takeover(source)
+      expect(t.keep()).toBeUndefined()
+      await tick(120_000)
+      expect(t.calls).toHaveLength(0)
+
+      t.engine.resume()
+      const at = Date.now()
+      expect(t.keep()).toMatchObject({ cartIndex: 3, count: 0, since: at, nextPopAt: at + 30_000 })
+      await tick(29_999)
+      expect(t.calls).toHaveLength(0)
+      await tick(1)
+      expect(t.kinds()).toEqual(['explainPop'])
+    }
+  })
+
+  it('不要求暂停前续的是同一个商品：恢复时页面上谁在讲解就续谁', async () => {
+    const t = setup()
+    await keeping(t, 3)
+    t.engine.takeover('button')
+    t.engine.reportPage({ currentExplain: { cartIndex: 1 } })
     t.engine.resume()
-    const resumedAt = Date.now()
-    expect(t.keep()).toMatchObject({ cartIndex: 3, count: 0, since: resumedAt, nextPopAt: resumedAt + 30_000 })
-    await tick(29_999)
+    expect(t.keep()).toMatchObject({ cartIndex: 1, productId: 'p1', count: 0 })
+  })
+
+  it('暂停前没有在持续讲解也照接（配置里开着就行）', async () => {
+    const t = setup({ keep: false })
+    t.engine.reportPage({ currentExplain: { cartIndex: 3 } })
+    t.engine.takeover('button')
+    t.engine.setConfig(makeConfig())
+    t.engine.resume()
+    expect(t.keep()).toMatchObject({ cartIndex: 3 })
+  })
+
+  it('启动后恢复：暂停前的状态没有也照接', async () => {
+    const t = setup({ resume: false })
+    expect(t.engine.getState()).toMatchObject({ mode: 'paused', pausedBy: 'startup' })
+    t.engine.reportPage({ currentExplain: { cartIndex: 2 } })
+    expect(t.keep()).toBeUndefined()
+    await tick(600_000)
     expect(t.calls).toHaveLength(0)
-    await tick(1)
+    t.engine.resume()
+    expect(t.keep()).toMatchObject({ cartIndex: 2, count: 0, nextPopAt: Date.now() + 60_000 })
+    await tick(60_000)
     expect(t.kinds()).toEqual(['explainPop'])
   })
 
-  it('页面上已经换了品、不在讲解、或讲解行不在屏幕上核对不到：不接，日志里写明', async () => {
-    const cases: Array<[string, EngineState['currentExplain']]> = [
-      ['已经不在讲解', { cartIndex: 2 }],
-      ['已经不在讲解', undefined],
-      ['核对不到', { cartIndex: 3, unverifiedSince: 1 }]
+  it('崩溃重启后恢复：照接', async () => {
+    const logStore = createMemoryLogStore()
+    const calls: string[] = []
+    const engine = createEngine({ logStore, initialPausedBy: 'crashRecovery' })
+    engine.setConfig(makeConfig())
+    engine.setExecutor({ execute: (r) => (calls.push(r.kind), Promise.resolve(OK)) })
+    engine.reportPage({ liveStartedAt: Date.now() - 600_000, currentExplain: { cartIndex: 3 } })
+    expect(engine.getState()).toMatchObject({ mode: 'paused', pausedBy: 'crashRecovery' })
+    expect(engine.getState().keepExplain).toBeUndefined()
+    engine.resume()
+    expect(engine.getState().keepExplain).toMatchObject({ cartIndex: 3, count: 0 })
+    await tick(60_000)
+    expect(calls).toEqual(['explainPop'])
+  })
+
+  it('暂停期间运营点了“停止持续讲解”：这次恢复不接，日志写明；下一次暂停恢复照常接', async () => {
+    const t = setup()
+    await keeping(t)
+    t.engine.takeover('button')
+    t.engine.stopKeepExplain()
+    t.engine.resume()
+    expect(t.keep()).toBeUndefined()
+    expect(t.logs().some((l) => l.summary === '恢复后没有接上持续讲解（暂停期间运营点了“停止持续讲解”）')).toBe(true)
+    await tick(600_000)
+    expect(t.calls).toHaveLength(0)
+
+    t.engine.takeover('hotkey')
+    t.engine.resume()
+    expect(t.keep()).toMatchObject({ cartIndex: 3 })
+  })
+
+  it('运行中点过停止、之后接管再恢复：照常接（只看暂停期间）', async () => {
+    const t = setup()
+    await keeping(t)
+    t.engine.stopKeepExplain()
+    t.engine.takeover('button')
+    t.engine.resume()
+    expect(t.keep()).toMatchObject({ cartIndex: 3 })
+  })
+
+  it('接不上的情况：页面上没在讲解、讲解行核对不到、没在直播、商品表里没有这个序号、讲解是提示档——不接，日志写明', async () => {
+    const cases: Array<[string, (t: T) => void]> = [
+      ['页面上没有正在讲解的商品', (t) => t.engine.reportPage({ currentExplain: undefined })],
+      ['核对不到 3 号', (t) => t.engine.reportPage({ currentExplain: { cartIndex: 3, unverifiedSince: 1 } })],
+      ['没在直播', (t) => t.engine.reportPage({ liveStartedAt: undefined })],
+      ['9 号不在本场排品里', (t) => t.engine.reportPage({ currentExplain: { cartIndex: 9 } })],
+      ['讲解是提示档', (t) => t.engine.setConfig(makeConfig({ levels: { F2: 'hint' } }))]
     ]
-    for (const [why, cur] of cases) {
+    for (const [why, change] of cases) {
       const t = setup()
       await keeping(t)
-      t.engine.takeover('pageSummoned')
-      t.engine.reportPage({ currentExplain: cur })
+      t.engine.takeover('button')
+      change(t)
       t.engine.resume()
       expect(t.keep()).toBeUndefined()
-      expect(t.logs().some((l) => l.summary.includes('没有接上 3 号的持续讲解') && l.summary.includes(why))).toBe(true)
+      expect(t.logs().some((l) => l.summary.startsWith('恢复后没有接上持续讲解') && l.summary.includes(why))).toBe(true)
       await tick(600_000)
       expect(t.kinds().filter((k) => k === 'explainPop')).toHaveLength(0)
     }
   })
 
-  it('暂停期间关了持续讲解、点了停止、或者下播了：不接', async () => {
-    const off = setup()
-    await keeping(off)
-    off.engine.takeover('pageSummoned')
-    off.engine.setConfig(makeConfig({ keep: false }))
-    off.engine.resume()
-    expect(off.keep()).toBeUndefined()
-
-    const stopped = setup()
-    await keeping(stopped)
-    stopped.engine.takeover('pageSummoned')
-    stopped.engine.stopKeepExplain()
-    stopped.engine.resume()
-    expect(stopped.keep()).toBeUndefined()
-
-    const ended = setup()
-    await keeping(ended)
-    ended.engine.takeover('pageSummoned')
-    ended.engine.reportPage({ liveStartedAt: undefined })
-    ended.engine.reportPage({ liveStartedAt: Date.now() })
-    ended.engine.resume()
-    expect(ended.keep()).toBeUndefined()
-  })
-
-  it('暂停前没有在持续讲解：恢复后不会自己开始', async () => {
+  it('持续讲解在配置里没开：恢复后不接，也不记“没接上”', async () => {
     const t = setup({ keep: false })
     t.engine.reportPage({ currentExplain: { cartIndex: 3 } })
-    t.engine.takeover('pageSummoned')
-    t.engine.setConfig(makeConfig())
-    t.engine.resume()
-    expect(t.keep()).toBeUndefined()
-    await tick(600_000)
-    expect(t.calls).toHaveLength(0)
-  })
-
-  it('其他来源的接管（按钮、快捷键、口令、断网、崩溃重启）恢复后照旧不自己续', async () => {
-    const sources: TakeoverSource[] = ['button', 'hotkey', 'voice', 'offline', 'crashRecovery']
-    for (const source of sources) {
-      const t = setup()
-      await keeping(t)
-      t.engine.takeover(source)
-      t.engine.resume()
-      expect(t.keep()).toBeUndefined()
-      await tick(600_000)
-      expect(t.calls).toHaveLength(0)
-    }
-  })
-
-  it('查看百应页面暂停中又按了一键接管（原因不变）：恢复时照样按查看百应页面处理', async () => {
-    const t = setup()
-    await keeping(t)
-    t.engine.takeover('pageSummoned')
-    t.engine.takeover('hotkey')
-    expect(t.engine.getState().pausedBy).toBe('pageSummoned')
-    t.engine.resume()
-    expect(t.keep()).toMatchObject({ cartIndex: 3 })
-  })
-
-  it('只接这一次：恢复后再按一键接管、再恢复，不会又自己接上', async () => {
-    const t = setup()
-    await keeping(t)
-    t.engine.takeover('pageSummoned')
-    t.engine.resume()
-    expect(t.keep()).toMatchObject({ cartIndex: 3 })
     t.engine.takeover('button')
     t.engine.resume()
     expect(t.keep()).toBeUndefined()
+    expect(t.logs().some((l) => l.summary.includes('没有接上'))).toBe(false)
   })
 
-  it('查看百应页面暂停后 1 秒内以及整个暂停期间，执行器不会被调用', async () => {
+  it('恢复只能由运营手动点：暂停期间页面上一直在讲解，也不会自己恢复、自己续弹', async () => {
+    const t = setup({ intervalSec: 10 })
+    await keeping(t)
+    t.engine.takeover('offline')
+    for (let i = 0; i < 10; i++) {
+      t.engine.reportPage({ currentExplain: { cartIndex: 3 }, onlineCount: i })
+      await tick(60_000)
+    }
+    expect(t.engine.getState().mode).toBe('paused')
+    expect(t.keep()).toBeUndefined()
+    expect(t.calls).toHaveLength(0)
+  })
+
+  it('一键接管后 1 秒内以及整个暂停期间，执行器不会被调用', async () => {
     const t = setup({ intervalSec: 10 })
     await keeping(t)
     await tick(9_900)
-    t.engine.takeover('pageSummoned')
+    t.engine.takeover('hotkey')
     await tick(1000)
     expect(t.calls).toHaveLength(0)
     await tick(600_000)

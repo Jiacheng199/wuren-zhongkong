@@ -324,13 +324,12 @@ describe('reportPage：页面商品列表', () => {
 })
 
 describe('没有导入商品表：口令按页面序号认商品', () => {
-  it('打开了直接讲解也不直接执行，一律出卡片，卡片上写明按页面上的第 N 号和页面上的商品名', async () => {
+  it('页面列表旧了或里面没有这个序号：打开了直接讲解也出卡片，写明按页面上的第 N 号（细节见 pageCart.test.ts）', async () => {
     const t = setup({ products: [], direct: true })
     t.engine.reportPage({ cart: cart([3, '防晒衣', 'x3']), cartUpdatedAt: T0 })
-    const r = t.engine.submit(voice(3))
+    const r = t.engine.submit(voice(2))
     expect(r).toMatchObject({ status: 'pendingConfirm', level: 'confirm' })
-    expect(r.detail).toContain('没有导入商品表，按页面上的 3 号操作')
-    expect(r.detail).toContain('页面上 3 号是「防晒衣」')
+    expect(r.detail).toContain('没有导入商品表，按页面上的 2 号操作')
     await tick(5000)
     expect(t.calls).toHaveLength(0)
   })
