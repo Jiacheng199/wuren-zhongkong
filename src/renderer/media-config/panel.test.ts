@@ -103,3 +103,18 @@ describe('快捷播放条', () => {
     expect(api.play).toHaveBeenCalledWith('a')
   })
 })
+
+describe('面板：播放窗口和停止', () => {
+  it('有四种“没在播时的样子”，选了算没保存的改动；停止口令默认“我回来了”；素材卡片上有“循环播放”', async () => {
+    window.wzkMedia = fakeApi(settingsWith([cue({ id: 'a', name: '离开视频' })]))
+    const changes: boolean[] = []
+    await render(h(MediaCuePanel, { onDirtyChange: (d: boolean) => void changes.push(d) }))
+    const radios = [...host.querySelectorAll<HTMLInputElement>('input[name="idleLook"]')]
+    expect(radios).toHaveLength(4)
+    expect(host.textContent).toMatch(/要在直播伴侣里试/)
+    expect([...host.querySelectorAll<HTMLInputElement>('input.mc-wide')].some((i) => i.value === '我回来了')).toBe(true)
+    expect(host.textContent).toMatch(/循环播放，直到停止/)
+    await act(async () => radios[3]!.click())
+    expect(changes.at(-1)).toBe(true)
+  })
+})

@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { triggerProblem } from '../../main/media/match'
 import { checkCue, checkSettings } from '../../main/media/settings'
-import { AUDIO_EXTS, CUE_LIMITS, TTS_VOICES, VIDEO_EXTS, type CueKind, type MediaCue, type MediaCueSettings, type MediaStatus, type OutputDevice, type TtsVoiceId } from '../../main/media/types'
+import { AUDIO_EXTS, CUE_LIMITS, IDLE_LOOKS, TTS_VOICES, VIDEO_EXTS, type CueKind, type MediaCue, type MediaCueSettings, type MediaStatus, type OutputDevice, type TtsVoiceId } from '../../main/media/types'
 import type { WzkMediaApi } from '../../main/media/preloadApi'
 import { KIND_LABEL, changeKind, formatTriggers, mediaApi, newCue, parseTriggers, playBlocker, sameJson } from './logic'
 import { NowPlaying } from './MediaQuickBar'
@@ -207,6 +207,62 @@ function MediaCuePanelInner(props: MediaCuePanelProps & { api: WzkMediaApi }) {
         {!tts.available && <p className="warn">文字合成用不了：{tts.reason}</p>}
       </section>
 
+      <section className="section">
+        <div className="section-head">
+          <div>
+            <h2>播放窗口和停止</h2>
+            <p className="hint">
+              主播离开时用：说一句话把直播画面换成预留视频，勾了“循环播放”的会一直循环，主播回来说停止口令就停。直播伴侣里用“窗口采集”采“素材播放”窗口，叠在摄像头上面。
+            </p>
+          </div>
+        </div>
+        <div className="mc-field">
+          <label>没在播时的样子</label>
+          <div className="mc-looks">
+            {IDLE_LOOKS.map((l) => (
+              <label key={l.id} className={draft.idleLook === l.id ? 'mc-look on' : 'mc-look'}>
+                <input type="radio" name="idleLook" checked={draft.idleLook === l.id} onChange={() => patch({ idleLook: l.id })} />
+                <span>
+                  <b>{l.label}</b>
+                  <span className="muted"> {l.desc}</span>
+                </span>
+              </label>
+            ))}
+            <p className="hint">
+              哪种能用要在直播伴侣里试：透明、隐藏这两种取决于直播伴侣的窗口采集怎么处理，在 Windows 上还没试过。最稳的是“绿幕”加直播伴侣的抠图。保存后马上换，不用重开软件（换成透明或从透明换回来时，播放窗口会重新打开一次，正在播的会停）。
+            </p>
+          </div>
+        </div>
+        <div className="mc-field">
+          <label>停止播放口令</label>
+          <div>
+            <StopWordsInput words={draft.stopWords} onChange={(stopWords) => patch({ stopWords })} />
+            <p className="hint">正在播放时主播说到其中一个就停（循环播放也停）。播放期间、一键接管期间都认。可以清空（清空后只能点“停止播放”或一键接管来停）。用顿号隔开。</p>
+          </div>
+        </div>
+        <div className="mc-field">
+          <label>循环最长</label>
+          <div className="mc-inline">
+            <input
+              type="number"
+              min={CUE_LIMITS.minLoopMinutes}
+              max={CUE_LIMITS.maxLoopMinutes}
+              value={draft.maxLoopMinutes}
+              style={{ width: 70 }}
+              onChange={(e) => patch({ maxLoopMinutes: Number(e.target.value || 0) })}
+            />
+            <span className="muted">分钟（1–60）。循环播放到这么久还没人停，就自动停下并在控制台告警。</span>
+          </div>
+        </div>
+        {issues.errors
+          .filter((e) => !e.cueId)
+          .map((e, i) => (
+            <p key={i} className="error">
+              {e.message}
+            </p>
+          ))}
+      </section>
+
       {draft.cues.map((cue, idx) => (
         <CueCard
           key={cue.id}
@@ -399,6 +455,22 @@ function CueCard(props: {
         </div>
       </div>
 
+      <div className="mc-field">
+        <label>循环</label>
+        <label className="mc-check" title="主播离开时用：播完自动从头再播，直到停止口令、点“停止播放”、一键接管、下播或到循环最长时长">
+          <input
+            type="checkbox"
+            checked={cue.loop === true}
+            onChange={(e) => {
+              const next: MediaCue = { ...cue, loop: e.target.checked }
+              if (!e.target.checked) delete next.loop
+              onChange(next)
+            }}
+          />
+          循环播放，直到停止（停止口令、点“停止播放”、一键接管、下播，或到循环最长时长）
+        </label>
+      </div>
+
       {shownPreview && (
         <div className="mc-preview">
           {shownPreview.video ? <video src={shownPreview.url} controls autoPlay /> : <audio src={shownPreview.url} controls autoPlay />}
@@ -416,5 +488,26 @@ function CueCard(props: {
         </p>
       ))}
     </section>
+  )
+}
+
+/** 停止口令输入框：用顿号隔开；边打字边解析，显示的原文留在本地，免得打到一半的顿号被吃掉 */
+function StopWordsInput(props: { words: string[]; onChange(words: string[]): void }) {
+  const [text, setText] = useState(formatTriggers(props.words))
+  useEffect(() => {
+    if (!sameJson(parseTriggers(text), props.words)) setText(formatTriggers(props.words))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.words])
+  const bad = props.words.filter((w) => triggerProblem(w))
+  return (
+    <input
+      className={bad.length ? 'mc-wide invalid' : 'mc-wide'}
+      placeholder="比如：我回来了、回来了宝宝们（可以不填）"
+      value={text}
+      onChange={(e) => {
+        setText(e.target.value)
+        props.onChange(parseTriggers(e.target.value))
+      }}
+    />
   )
 }

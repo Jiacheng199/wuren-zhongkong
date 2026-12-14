@@ -87,3 +87,40 @@ describe('保存前校验', () => {
     expect(r.warnings[0]?.message).toMatch(/重复/)
   })
 })
+
+describe('播放窗口和停止的设置', () => {
+  it('默认：黑屏、循环最长 15 分钟、停止口令“我回来了”；素材默认不循环', () => {
+    const d = defaultMediaSettings()
+    expect(d).toMatchObject({ idleLook: 'black', maxLoopMinutes: 15, stopWords: ['我回来了'] })
+    expect(d.cues[0]!.loop).toBeUndefined()
+  })
+  it('老配置没有这些字段：补默认值', () => {
+    expect(sanitizeSettings({ cues: [] })).toMatchObject({ idleLook: 'black', maxLoopMinutes: 15, stopWords: ['我回来了'] })
+  })
+  it('停止口令清空了就保持空；去重；样子认不出给黑屏；最长时长夹到 1–60', () => {
+    const s = sanitizeSettings({ stopWords: [], idleLook: 'neon', maxLoopMinutes: 999 })
+    expect(s.stopWords).toEqual([])
+    expect(s.idleLook).toBe('black')
+    expect(s.maxLoopMinutes).toBe(60)
+    expect(sanitizeSettings({ stopWords: ['我回来了', ' 我回来了 ', 3], maxLoopMinutes: 0 })).toMatchObject({ stopWords: ['我回来了'], maxLoopMinutes: 1 })
+    for (const look of ['black', 'transparent', 'hidden', 'greenscreen'] as const) expect(sanitizeSettings({ idleLook: look }).idleLook).toBe(look)
+  })
+  it('循环只认 true', () => {
+    const s = sanitizeSettings({ cues: [{ id: 'a', loop: true }, { id: 'b', loop: 'yes' }] })
+    expect(s.cues[0]!.loop).toBe(true)
+    expect(s.cues[1]).not.toHaveProperty('loop')
+  })
+  it('停止口令少于 2 个字不让保存', () => {
+    const r = checkSettings({ ...settingsWith([]), stopWords: ['回'] })
+    expect(r.errors[0]?.message).toMatch(/停止播放口令“回”.*至少 2 个字/)
+  })
+  it('素材里说的话包含停止口令：保存时提醒', () => {
+    const r = checkSettings({ ...settingsWith([cue({ id: 'v', name: '离开视频', echoText: '主播马上回来，我回来了再给大家讲' })]), stopWords: ['我回来了'] })
+    expect(r.errors).toEqual([])
+    expect(r.warnings.map((w) => w.message).join()).toMatch(/离开视频：素材里说的话包含停止口令“我回来了”/)
+  })
+  it('触发词和停止口令重叠：提醒', () => {
+    const r = checkSettings({ ...settingsWith([cue({ id: 'a', name: 'A', triggers: ['回来了'] })]), stopWords: ['我回来了'] })
+    expect(r.warnings.map((w) => w.message).join()).toMatch(/和停止口令“我回来了”重叠/)
+  })
+})

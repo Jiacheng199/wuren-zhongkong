@@ -1,8 +1,9 @@
 /**
  * 两个窗口：
- * - 播放窗口（src/renderer/player）：播视频时显示画面，播音频时显示一行“正在播放：xxx”，平时是黑的。
- *   运营把它摆到直播伴侣能“窗口采集”的地方。位置、大小、置顶都记住。右键弹出菜单（素材设置、停止播放、置顶），
- *   菜单是系统弹出的独立小窗口，窗口采集一般拍不到它（未在 Windows 的直播伴侣上实测）。
+ * - 播放窗口（src/renderer/player）：播视频时显示画面。没在播时的样子由设置决定（黑屏 / 透明 / 隐藏 / 绿幕，见 look.ts），
+ *   黑屏时播音频会显示一行“正在播放：xxx”。运营把它摆到直播伴侣能“窗口采集”的地方。位置、大小、置顶都记住。
+ *   右键弹出菜单（素材设置、停止播放、置顶、常用尺寸），菜单是系统弹出的独立小窗口，窗口采集一般拍不到它（未在 Windows 的直播伴侣上实测）。
+ *   换“没在播时的样子”时，透明和不透明之间要重建窗口（建好后改不了），直接重建，不用重开软件；正在播的会被停掉。
  * - 素材设置窗口（src/renderer/media-config）：临时入口。集成会话把面板挂进开播配置以后，这个窗口可以不用了。
  *
  * 播放窗口用单独的会话分区 persist:media-player：只给它“选输出设备”需要的权限，自动播放不需要点一下；
@@ -13,8 +14,9 @@
 import { join } from 'node:path'
 import { app, BrowserWindow, ipcMain, Menu, screen, session, type IpcMainEvent } from 'electron'
 import { windowMode } from '../windows'
+import { SIZE_PRESETS, hiddenModeVisible, needsRebuild, windowOptionsFor, type PlayerPhase } from './look'
 import { DEFAULT_PLAYER_SIZE, MIN_PLAYER_SIZE, loadWindowState, saveWindowState, visibleOn, type PlayerWindowState } from './windowState'
-import { MEDIA_IPC, type OutputDevice, type PlayCommand, type PlayerCommandMessage, type PlayerReport } from './types'
+import { MEDIA_IPC, type IdleLook, type OutputDevice, type PlayCommand, type PlayerCommandMessage, type PlayerReport } from './types'
 
 const PARTITION = 'persist:media-player'
 
@@ -41,6 +43,8 @@ export interface PlayerWindowOptions {
   openSettings(): void
   /** 右键菜单里的“停止播放” */
   stop(): void
+  /** 没在播时的样子（读设置） */
+  getLook(): IdleLook
 }
 
 export interface PlayerWindow {
@@ -49,6 +53,8 @@ export interface PlayerWindow {
   play(command: PlayCommand): void
   stop(playId?: string): void
   listOutputs(): Promise<OutputDevice[]>
+  /** 设置里的“没在播时的样子”改了：需要的话重建窗口 */
+  applyLook(): void
   webContents(): Electron.WebContents | undefined
   destroy(): void
 }
@@ -61,6 +67,28 @@ export function createPlayerWindow(options: PlayerWindowOptions): PlayerWindow {
   let reqSeq = 0
   const pendingOutputs = new Map<number, (d: OutputDevice[]) => void>()
   const mute = !app.isPackaged && process.env['WZK_MEDIA_MUTE'] === '1'
+  /** 当前窗口是按哪种样子建的 */
+  let builtLook: IdleLook = options.getLook()
+  /** 播放窗口里现在在放什么（hidden 模式决定显示 / 隐藏） */
+  let phase: PlayerPhase = 'idle'
+  let currentPlayId: string | undefined
+  /** hidden 模式下运营点了“打开播放窗口”：显示到下一次播完 */
+  let forcedVisible = false
+
+  /** hidden 模式：按现在在放什么显示或藏起窗口。显示一律 showInactive，不抢焦点 */
+  const syncVisibility = (): void => {
+    if (!win || win.isDestroyed() || windowMode === 'hidden') return
+    const want = hiddenModeVisible(options.getLook(), phase, forcedVisible)
+    if (want === undefined) return
+    if (want && !win.isVisible()) win.showInactive()
+    else if (!want && win.isVisible()) win.hide()
+  }
+  const toIdle = (): void => {
+    phase = 'idle'
+    currentPlayId = undefined
+    forcedVisible = false
+    syncVisibility()
+  }
 
   const fromWin = (e: IpcMainEvent): boolean => !!win && !win.isDestroyed() && e.sender === win.webContents
 
@@ -78,6 +106,11 @@ export function createPlayerWindow(options: PlayerWindowOptions): PlayerWindow {
   }
   const onReport = (e: IpcMainEvent, report: PlayerReport): void => {
     if (!fromWin(e) || !report || typeof report !== 'object') return
+    if (report.playId === currentPlayId) {
+      // 视频真的开始放了（第一帧已经有了）才把藏着的窗口显示出来，免得先露出一下黑底
+      if (report.type === 'started') syncVisibility()
+      else if (report.type === 'ended' || report.type === 'error') toIdle()
+    }
     options.onReport(report)
   }
   const onOutputs = (e: IpcMainEvent, reqId: number, devices: OutputDevice[]): void => {
@@ -102,7 +135,8 @@ export function createPlayerWindow(options: PlayerWindowOptions): PlayerWindow {
           saveWindowState(options.statePath, state)
         }
       },
-      { label: '恢复默认大小（竖屏 540×960）', click: () => w.setSize(DEFAULT_PLAYER_SIZE.width, DEFAULT_PLAYER_SIZE.height) }
+      { type: 'separator' },
+      ...SIZE_PRESETS.map((p) => ({ label: `大小：${p.label}`, click: () => w.setContentSize(p.width, p.height) }))
     ]).popup({ window: w })
   }
   ipcMain.on(MEDIA_IPC.playerReady, onReady)
@@ -119,19 +153,24 @@ export function createPlayerWindow(options: PlayerWindowOptions): PlayerWindow {
 
   const open = (show = true): BrowserWindow => {
     if (win && !win.isDestroyed()) {
-      if (show && windowMode === 'normal') win.show()
+      if (show && windowMode === 'normal') {
+        if (options.getLook() === 'hidden') forcedVisible = true
+        win.showInactive()
+      }
       return win
     }
     setupSession()
     const workAreas = screen.getAllDisplays().map((d) => d.workArea)
     const bounds = state.bounds && visibleOn(state.bounds, workAreas) ? state.bounds : undefined
     ready = false
+    builtLook = options.getLook()
+    const look = windowOptionsFor(builtLook)
     const w = new BrowserWindow({
       ...(bounds ?? DEFAULT_PLAYER_SIZE),
       minWidth: MIN_PLAYER_SIZE.width,
       minHeight: MIN_PLAYER_SIZE.height,
       title: '素材播放',
-      backgroundColor: '#000000',
+      ...look,
       autoHideMenuBar: true,
       alwaysOnTop: state.alwaysOnTop,
       show: false,
@@ -168,6 +207,9 @@ export function createPlayerWindow(options: PlayerWindowOptions): PlayerWindow {
       if (win === w) {
         win = null
         ready = false
+        phase = 'idle'
+        currentPlayId = undefined
+        forcedVisible = false
         // 窗口关了，排着的指令作废（控制器会把正在播的记成“窗口被关掉”）
         queue = []
         for (const [, resolve] of pendingOutputs) resolve([])
@@ -183,9 +225,11 @@ export function createPlayerWindow(options: PlayerWindowOptions): PlayerWindow {
     w.webContents.on('will-navigate', (e) => e.preventDefault())
     w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     load(w, 'player')
-    if (show) {
-      if (windowMode === 'normal') w.showInactive()
-      else if (windowMode === 'inactive') w.showInactive()
+    // 页面准备好后第一件事是告诉它样子（排在队首）
+    queue.unshift({ type: 'look', look: builtLook })
+    if (show && windowMode !== 'hidden') {
+      w.showInactive()
+      if (builtLook === 'hidden') forcedVisible = true
     }
     options.onOpenChanged()
     return w
@@ -195,10 +239,15 @@ export function createPlayerWindow(options: PlayerWindowOptions): PlayerWindow {
     open,
     isOpen: () => !!win && !win.isDestroyed(),
     play(command) {
-      if (!win || win.isDestroyed()) open(true)
+      // hidden 模式下开窗口先不显示，等视频开始放了再显示
+      if (!win || win.isDestroyed()) open(options.getLook() !== 'hidden')
+      phase = command.kind === 'video' ? 'video' : 'audio'
+      currentPlayId = command.playId
+      if (phase === 'audio') syncVisibility()
       send({ type: 'play', command })
     },
     stop(playId) {
+      if (!playId || playId === currentPlayId) toIdle()
       // 停止不需要开窗口；窗口没准备好时把排着的播放指令一起扔掉
       if (!win || win.isDestroyed()) return
       if (!ready) {
@@ -217,6 +266,24 @@ export function createPlayerWindow(options: PlayerWindowOptions): PlayerWindow {
           if (pendingOutputs.delete(reqId)) resolve([])
         }, 5000)
       })
+    },
+    applyLook() {
+      const look = options.getLook()
+      if (!win || win.isDestroyed()) {
+        builtLook = look
+        return
+      }
+      if (needsRebuild(builtLook, look)) {
+        const wasVisible = win.isVisible()
+        win.destroy()
+        open(wasVisible && look !== 'hidden')
+        return
+      }
+      builtLook = look
+      win.setBackgroundColor(windowOptionsFor(look).backgroundColor)
+      send({ type: 'look', look })
+      if (look === 'hidden') syncVisibility()
+      else if (!win.isVisible() && windowMode !== 'hidden') win.showInactive()
     },
     webContents: () => (win && !win.isDestroyed() ? win.webContents : undefined),
     destroy() {

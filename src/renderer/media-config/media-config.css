@@ -25,3 +25,9 @@
 .mc-quick-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
 .mc-quick-list { display: flex; flex-wrap: wrap; gap: 6px; }
 .mc-link { margin-left: auto; }
+.media-panel .mc-looks { display: flex; flex-direction: column; gap: 6px; }
+.media-panel .mc-look { display: flex; gap: 8px; align-items: flex-start; padding: 6px 8px; border: 1px solid #2a2e35; border-radius: 6px; cursor: pointer; line-height: 1.5; }
+.media-panel .mc-look.on { border-color: #2563eb; background: #1a2233; }
+.media-panel .mc-look input { margin-top: 4px; }
+.media-panel .mc-field { align-items: start; }
+.media-panel .mc-field > label { padding-top: 5px; }

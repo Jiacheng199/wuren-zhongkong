@@ -94,7 +94,8 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
     onClosed: () => controller.onPlayerClosed(),
     onOpenChanged: () => controller?.notify(),
     openSettings: () => settingsWindow.open(),
-    stop: () => controller.stop()
+    stop: () => controller.stop(),
+    getLook: () => store.get().idleLook
   })
 
   controller = createMediaController({
@@ -112,9 +113,20 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
     onStatus: (status) => push(MEDIA_IPC.status, status)
   })
 
-  controller.onEngineMode(engine.getState().mode)
-  const unsubscribeEngine = engine.subscribe((s) => controller.onEngineMode(s.mode))
+  const syncEngine = (s: ReturnType<typeof engine.getState>): void => {
+    controller.onEngineMode(s.mode)
+    // 下播（开播时间变成没有、并持续 10 秒）时停止播放，见 controller.onLive
+    controller.onLive(s.liveStartedAt !== undefined)
+  }
+  syncEngine(engine.getState())
+  const unsubscribeEngine = engine.subscribe(syncEngine)
+  let lookNow = store.get().idleLook
   const unsubscribeStore = store.subscribe((s) => {
+    // “没在播时的样子”改了：马上换（透明和不透明之间会重建播放窗口），不用重开软件
+    if (s.idleLook !== lookNow) {
+      lookNow = s.idleLook
+      player.applyLook()
+    }
     push(MEDIA_IPC.settingsChanged, s)
     controller.notify()
   })
@@ -192,7 +204,8 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
     })
   }
 
-  if (options.openPlayerOnStart !== false) player.open(true)
+  // 隐藏模式下启动时窗口建好但不显示（播视频时才显示）
+  if (options.openPlayerOnStart !== false) player.open(store.get().idleLook !== 'hidden')
 
   return {
     pushAsrResult: (result) => controller.pushAsr(result),

@@ -19,6 +19,7 @@ export function NowPlaying(props: { status: MediaStatus | null }) {
         <>
           <span className="mc-dot" />
           <b>正在播放：{status.playing.name}</b>
+          {status.playing.loop && <span className="warn">循环中，说停止口令或点停止才停</span>}
           <span className="muted">{originLabel(status.playing.origin)}</span>
           <button className="primary" onClick={() => void api.stop()}>
             ■ 停止播放

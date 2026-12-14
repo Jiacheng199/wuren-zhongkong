@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { matchCue, normalizeCueText, stripEchoes, triggerProblem } from './match'
+import { matchCue, matchStopWord, normalizeCueText, stripEchoes, triggerProblem } from './match'
 import { cue } from './testkit'
 
 const jiaji = cue({ id: 'jiaji', name: '已备注加急', triggers: ['备注加急', '加急'], source: { type: 'tts', text: '已备注加急', voice: 'longanwen_v3', file: 'tts-x.mp3' } })
@@ -63,5 +63,23 @@ describe('匹配', () => {
   })
   it('太短的触发词（坏配置）忽略', () => {
     expect(matchCue('急急急', [cue({ id: 'a', triggers: ['急'] })])).toBeNull()
+  })
+})
+
+describe('停止口令', () => {
+  it('包含停止口令就命中，标点空格不影响', () => {
+    expect(matchStopWord('好了宝宝们，我回来了！', ['我回来了'], [])).toBe('我回来了')
+    expect(matchStopWord('我 回 来 了', ['我回来了'], [])).toBe('我回来了')
+    expect(matchStopWord('我回来看看', ['我回来了'], [])).toBeNull()
+    expect(matchStopWord('我回来了', [], [])).toBeNull()
+  })
+  it('素材自己说的话里有停止口令：挖掉，不会把自己停掉', () => {
+    const v = cue({ id: 'v', echoText: '主播马上回来，我回来了再给大家讲' })
+    expect(matchStopWord('主播马上回来，我回来了再给大家讲', ['我回来了'], [v])).toBeNull()
+    expect(matchStopWord('好，我回来了', ['我回来了'], [v])).toBe('我回来了')
+  })
+  it('太短的口令（坏配置）忽略；命中多个取最长', () => {
+    expect(matchStopWord('回', ['回'], [])).toBeNull()
+    expect(matchStopWord('我回来了宝宝们', ['回来了', '我回来了宝宝们'], [])).toBe('我回来了宝宝们')
   })
 })
