@@ -346,7 +346,7 @@ describe('没有导入商品表：口令按页面序号认商品', () => {
     expect(t.calls[0]!.record).toMatchObject({ cartIndex: 3, productId: 'x3' })
   })
 
-  it('页面上没读到这一行、列表旧了、还没读到列表：卡片上分别说明，不钉商品编号', async () => {
+  it('页面上没读到这一行、列表旧了、还没读到列表：卡片上分别说明；列表旧了但行还在照样钉编号', async () => {
     const t = setup({ products: [] })
     expect(t.engine.submit(voice(1)).detail).toContain('页面商品列表还没读到')
     t.engine.reportPage({ cart: cart([3, '防晒衣', 'x3']), cartUpdatedAt: T0 })
@@ -354,9 +354,12 @@ describe('没有导入商品表：口令按页面序号认商品', () => {
     expect(missing.detail).toContain('页面上暂时没读到 2 号')
     expect(missing.productId).toBeUndefined()
     await tick(CART_STALE_MS + 1)
+    // 列表旧了，但 3 号那一行还在：照样钉住编号、写出页面上的商品名
     const stale = t.engine.submit(voice(3))
-    expect(stale.detail).toContain('有一阵没更新')
-    expect(stale.productId).toBeUndefined()
+    expect(stale.detail).toContain('页面上 3 号是「防晒衣」')
+    expect(stale.productId).toBe('x3')
+    // 列表旧了、也没有这一行：说明列表有一阵没更新
+    expect(t.engine.submit(voice(5)).detail).toContain('有一阵没更新')
   })
 
   it('有商品表时不加这段说明，直接讲解照常', () => {

@@ -35,9 +35,10 @@
  *   还在直播、页面上回读到有商品正在讲解并且核对过，就接上它（等一个完整间隔再弹）；暂停期间运营点过“停止”的不接。
  *   恢复本身仍然只能由运营手动点。
  *
- * 没有导入商品表时，只能按页面序号认商品：页面上读到的商品列表是新的、里面有这个序号，就算能确定是哪个商品，
- *   自动档和听到口令直接讲解照常执行；列表旧了或没有这一行，照旧出卡片。说明里都写明按页面第 N 号；
- *   页面上读到了这一行的商品编号就钉在记录上，执行器点之前核对，这一行换了商品就不点。
+ * 没有导入商品表时，只能按页面序号认商品：页面上读到过的商品列表里有这个序号、并且这一行有商品编号，就算能确定
+ *   是哪个商品（不管多久以前读到的：真实页面是虚拟列表，屏幕外的行都是很早读到的），自动档和听到口令直接讲解照常执行；
+ *   商品编号钉在记录上，执行器点之前滚到这一行重新读并核对，这一行换了商品就不点——这才是真正的保险。
+ *   这一行没有商品编号（执行器没法核对）、列表里没有这个序号、还没读到列表：照旧出卡片。说明里都写明按页面第 N 号。
  */
 import type { ActionExecutor, Engine, ExecResult, LogStore } from '@shared/engine'
 import {
@@ -579,11 +580,11 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       record.cartIndex ??= product.cartIndex
       if (isFlash(record.kind)) record.fromPrice ??= product.price
     }
-    // 没有商品表的讲解：只能按页面序号认。页面上读到了这一行的商品编号就钉住，执行器点之前核对（换了商品就不点）
-    const pageRow = record.kind === 'explain' && !product && record.cartIndex !== undefined ? freshCartRow(record.cartIndex) : undefined
+    // 没有商品表的讲解：只能按页面序号认。页面上读到过这一行的商品编号就钉住，执行器点之前核对（换了商品就不点）
+    const pageRow = record.kind === 'explain' && !product && record.cartIndex !== undefined ? cartRow(record.cartIndex) : undefined
     if (pageRow?.productId !== undefined) record.productId ??= pageRow.productId
-    // 只有商品表是空的时候才拿页面列表来认（商品表里有东西却没有这个序号，照旧拦下）
-    const pageKnown = pageRow !== undefined && (config?.products.length ?? 0) === 0
+    // 只有商品表是空的、并且这一行有商品编号（执行器能核对）才算能确定；商品表里有东西却没有这个序号，照旧拦下
+    const pageKnown = pageRow?.productId !== undefined && (config?.products.length ?? 0) === 0
 
     const verdict = evaluate(record, product, pageKnown)
     if ('block' in verdict) {
@@ -852,18 +853,18 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
   }
 
   // ───────── 页面商品列表 ─────────
-  /** 页面商品列表是新的（CART_STALE_MS 内读到过）时，返回这一行；列表旧了、没读到过、没有这一行都返回 undefined */
-  function freshCartRow(cartIndex: number): NonNullable<EngineState['cart']>[number] | undefined {
-    if (!cartFresh()) return undefined
+  /** 页面上读到过的这一行（不管多久以前读到的）；没读到过列表、没有这一行返回 undefined */
+  function cartRow(cartIndex: number): NonNullable<EngineState['cart']>[number] | undefined {
     return state.cart?.find((c) => c.cartIndex === cartIndex)
   }
+  /** 列表整体是不是新的：只用在说明文字里，不拿它挡执行 */
   function cartFresh(): boolean {
     return state.cart !== undefined && state.cartUpdatedAt !== undefined && now() - state.cartUpdatedAt <= CART_STALE_MS
   }
   /** 没有商品表时卡片上的说明 */
   function noTableNote(cartIndex: number, row: NonNullable<EngineState['cart']>[number] | undefined): string {
     const seen = row
-      ? `页面上 ${cartIndex} 号是「${row.title}」`
+      ? `页面上 ${cartIndex} 号是「${row.title}」${row.productId === undefined ? '，但没读到商品编号，点之前没法核对' : ''}`
       : cartFresh()
         ? `页面上暂时没读到 ${cartIndex} 号`
         : state.cart === undefined
@@ -914,7 +915,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
   function repopRecord(cartIndex: number, reason: ActionRecord['reason'], productId?: string): ActionRecord {
     const at = now()
     const product = (config?.products ?? []).find((p) => p.cartIndex === cartIndex)
-    const title = product?.shortName ?? product?.title ?? state.currentExplain?.title ?? freshCartRow(cartIndex)?.title
+    const title = product?.shortName ?? product?.title ?? state.currentExplain?.title ?? cartRow(cartIndex)?.title
     const record: ActionRecord = {
       kind: 'explainPop',
       feature: 'F2',
@@ -964,9 +965,9 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     const sameItem = [...live.values()].filter((r) => (r.kind === 'explain' || r.kind === 'explainPop') && r.cartIndex === cartIndex)
     if (sameItem.some((r) => r.status === 'executing')) return { ok: false, message: `${cartIndex} 号有动作正在执行，稍等一下` }
     if (explainingVerified(cartIndex)) return repopByOperator(cartIndex)
-    const fresh = cartFresh()
-    const row = freshCartRow(cartIndex)
-    if (fresh && !row && (state.cart?.length ?? 0) > 0) return { ok: false, message: `页面上没读到 ${cartIndex} 号，先在页面上确认一下有没有这个商品` }
+    const row = cartRow(cartIndex)
+    // 只在列表是新的、却没有这一行时拦（操作台上点的那一行本来就来自 state.cart，正常不会走到这里）
+    if (cartFresh() && !row && (state.cart?.length ?? 0) > 0) return { ok: false, message: `页面上没读到 ${cartIndex} 号，先在页面上确认一下有没有这个商品` }
 
     let message: string | undefined
     batch(() => {

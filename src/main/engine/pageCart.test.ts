@@ -1,7 +1,7 @@
 /**
  * 没有导入商品表时，按页面上读到的商品列表认商品（2026-12-14 用户定）：
- * 页面列表是新的、里面有这个序号 → 算能确定，自动档倒数后执行、听到口令直接讲解直接执行；
- * 列表旧了或没有这个序号 → 照旧出卡片；商品表不是空的但没有这个序号 → 照旧拦下。全部用假时钟。
+ * 列表里有这个序号、这一行有商品编号（不管多久以前读到的）→ 算能确定，自动档倒数后执行、听到口令直接讲解直接执行，钉住编号；
+ * 这一行没有商品编号、列表里没有这个序号、还没读到列表 → 照旧出卡片；商品表不是空的但没有这个序号 → 照旧拦下。全部用假时钟。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ActionExecutor, ExecResult } from '@shared/engine'
@@ -72,7 +72,7 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-describe('没有商品表、页面列表是新的、里面有这个序号', () => {
+describe('没有商品表、页面列表里有这个序号并且有商品编号', () => {
   it('F2 自动档：照常倒数后执行，钉住页面上的商品编号，说明里写明按页面第 N 号', async () => {
     const t = setup({ levels: { F2: 'auto' } })
     t.engine.reportPage({ cart: rows([3, '防晒衣', 'x3']), cartUpdatedAt: T0 })
@@ -98,12 +98,29 @@ describe('没有商品表、页面列表是新的、里面有这个序号', () =
     expect(t.find(r.id)?.status).toBe('succeeded')
   })
 
-  it('页面上这一行没读到商品编号：照样执行，只是不钉编号', async () => {
+  it('列表读到的时间很旧（10 分钟前），行还在、有商品编号：自动档照常倒数后执行，钉住编号', async () => {
+    const t = setup({ levels: { F2: 'auto' } })
+    t.engine.reportPage({ cart: rows([3, '防晒衣', 'x3']), cartUpdatedAt: T0 - 600_000 })
+    const r = t.engine.submit(explain(3, 'auto'))
+    expect(r).toMatchObject({ status: 'countdown', productId: 'x3' })
+    expect(r.detail).toBe('没有导入商品表，按页面第 3 号（「防晒衣」）')
+    await tick(COUNTDOWN_MS)
+    expect(t.calls[0]!.record).toMatchObject({ cartIndex: 3, productId: 'x3' })
+  })
+
+  it('列表读到的时间很旧（10 分钟前），行还在、有商品编号：直接讲解直接执行，钉住编号', async () => {
     const t = setup({ direct: true })
-    t.engine.reportPage({ cart: rows([3, '防晒衣']), cartUpdatedAt: T0 })
+    t.engine.reportPage({ cart: rows([3, '防晒衣', 'x3']), cartUpdatedAt: T0 - 600_000 })
     const r = t.engine.submit(explain(3, 'confirm'))
-    expect(r.status).toBe('executing')
-    expect(r.productId).toBeUndefined()
+    expect(r).toMatchObject({ status: 'executing', level: 'auto', productId: 'x3' })
+    expect(t.calls[0]!.record.productId).toBe('x3')
+  })
+
+  it('列表报上来之后又过了很久也一样（列表没变时页面适配层很少重报）', async () => {
+    const t = setup({ direct: true })
+    t.engine.reportPage({ cart: rows([3, '防晒衣', 'x3']), cartUpdatedAt: T0 })
+    await tick(CART_STALE_MS * 10)
+    expect(t.engine.submit(explain(3, 'confirm'))).toMatchObject({ status: 'executing', productId: 'x3' })
   })
 
   it('成功后照常衔接持续讲解', async () => {
@@ -137,14 +154,13 @@ describe('没有商品表、页面列表是新的、里面有这个序号', () =
 })
 
 describe('照旧出卡片的情况', () => {
-  it('页面列表旧了：自动档和直接讲解都出卡片', async () => {
+  it('这一行没有商品编号（执行器点之前没法核对）：自动档和直接讲解都出卡片，说明里写明', async () => {
     for (const over of [{ levels: { F2: 'auto' as const } }, { direct: true }]) {
       const t = setup(over)
-      t.engine.reportPage({ cart: rows([3, '防晒衣', 'x3']), cartUpdatedAt: T0 })
-      await tick(CART_STALE_MS + 1)
+      t.engine.reportPage({ cart: rows([3, '防晒衣']), cartUpdatedAt: T0 })
       const r = t.engine.submit(explain(3, over.levels ? 'auto' : 'confirm'))
       expect(r).toMatchObject({ status: 'pendingConfirm', level: 'confirm' })
-      expect(r.detail).toContain('有一阵没更新')
+      expect(r.detail).toContain('页面上 3 号是「防晒衣」，但没读到商品编号，点之前没法核对')
       expect(r.productId).toBeUndefined()
       await tick(COUNTDOWN_MS + 1000)
       expect(t.calls).toHaveLength(0)
