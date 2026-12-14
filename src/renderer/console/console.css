@@ -272,7 +272,7 @@ button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 .op-input { flex: 1; min-width: 0; padding: 6px 10px; border-radius: 6px; border: 1px solid #4a505a; background: var(--bg); color: var(--text); font: inherit; font-size: 14px; }
 .op-input:focus { outline: 2px solid var(--info); outline-offset: 0; border-color: transparent; }
 .op-search .btn-small { flex: none; padding: 4px 10px; }
-.op-list { list-style: none; margin: 0; padding: 0; max-height: 46vh; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; scrollbar-gutter: stable; }
+.op-list { list-style: none; margin: 0; padding: 0; max-height: min(40vh, 360px); overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; scrollbar-gutter: stable; }
 .op-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-bottom: 1px solid var(--line); }
 .op-row:last-child { border-bottom: 0; }
 .op-row.is-explaining { background: rgba(78, 161, 255, .14); box-shadow: inset 3px 0 0 var(--info); }
@@ -325,3 +325,19 @@ button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 .op-read-result.is-info { color: var(--sub); }
 .op-read-result.is-warn { color: #ffc76a; }
 .op-read-btn { flex: none; padding: 5px 10px; font-size: 13px; }
+
+/* 操作台折叠 */
+.op-title-row { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.op-fold { display: inline-flex; align-items: baseline; gap: 5px; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; border-radius: 4px; }
+.op-fold:hover .op-fold-label { color: var(--text); }
+.op-fold:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
+.op-fold-arrow { display: inline-block; width: 12px; color: var(--info); }
+.op-fold-label { font-size: 12px; font-weight: 400; color: var(--sub); padding: 0 6px; border: 1px solid var(--line); border-radius: 4px; }
+.op-summary { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; }
+.op-summary-main { flex: 1; min-width: 0; }
+.op-summary-line { display: flex; align-items: baseline; gap: 10px; min-width: 0; font-size: 13px; }
+.op-summary-explain { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #9ccaff; font-weight: 600; }
+.op-summary-explain.is-none { color: var(--muted); font-weight: 400; }
+.op-summary-count { flex: none; white-space: nowrap; font-size: 12px; color: var(--sub); font-family: var(--font-num); }
+.op-summary-count.is-warn { color: #ffc76a; }
+.op-summary .op-btn { min-width: 0; }

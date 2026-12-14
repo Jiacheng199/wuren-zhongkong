@@ -7,12 +7,30 @@ import type { EngineState, PageWindowState } from '@shared/types'
 import { afterExplainNow, cartFreshness, explainButton, filterCart, formatPrice, inflightOutcome, showOperator, type Inflight, type RowMessage } from './operator'
 import type { CartReadControl, ConsoleActions } from './source'
 import { cartReadLine, readAllButton } from './cartRead'
+import { foldToggle, loadFolded, operatorSections, operatorSummary, saveFolded, type FoldStorage } from './operatorFold'
+
+/** 这台电脑上的 localStorage；用不了（比如被禁了）就不记 */
+function foldStorage(): FoldStorage | null {
+  try {
+    return window.localStorage
+  } catch {
+    return null
+  }
+}
 
 export function OperatorPanel({ state, page, actions, readOnly, now, cartRead }: { state: EngineState; page: PageWindowState | null; actions: ConsoleActions; readOnly: boolean; now: number; cartRead: CartReadControl }) {
   const [query, setQuery] = useState('')
   const [inflight, setInflight] = useState<Inflight | null>(null)
   const [rowMsg, setRowMsg] = useState<RowMessage | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
+  // 折叠只是不显示：面板一直挂着，搜索框的字、等讲解结果都不丢；读商品列表的轮询在上层，不受影响
+  const [folded, setFolded] = useState(() => loadFolded(foldStorage()))
+  const toggleFold = (): void => {
+    setFolded((f) => {
+      saveFolded(foldStorage(), !f)
+      return !f
+    })
+  }
 
   // 点了讲解以后，从最近操作里等结果
   useEffect(() => {
@@ -31,6 +49,8 @@ export function OperatorPanel({ state, page, actions, readOnly, now, cartRead }:
   const rows = cart ? filterCart(cart, query) : []
   const explainingRow = cart?.find((r) => r.explaining)
   const paused = state.mode === 'paused'
+  const sections = operatorSections(folded)
+  const toggle = foldToggle(folded)
 
   const onExplain = (cartIndex: number, repop: boolean): void => {
     if (inflight) return // 防连点
@@ -47,18 +67,26 @@ export function OperatorPanel({ state, page, actions, readOnly, now, cartRead }:
   return (
     <section className="panel op">
       <div className="op-head">
-        <h2 className="section-title">
-          操作台 <span className="hint">直接在这里点讲解</span>
+        <h2 className="section-title op-title-row">
+          <button type="button" className="op-fold" aria-expanded={!folded} aria-label={toggle.aria} title={toggle.aria} onClick={toggleFold}>
+            <span className="op-fold-arrow" aria-hidden>
+              {toggle.arrow}
+            </span>
+            操作台
+            <span className="op-fold-label">{toggle.label}</span>
+          </button>
+          {!folded && <span className="hint">直接在这里点讲解</span>}
         </h2>
-        <span className={`op-fresh${fresh.stale ? ' is-stale' : ''}`}>{fresh.text}</span>
+        {!folded && <span className={`op-fresh${fresh.stale ? ' is-stale' : ''}`}>{fresh.text}</span>}
       </div>
-      {cartRead.available && <CartReadBar control={cartRead} now={now} />}
-      {page?.rendering === 'stalled' && (
+      {sections.summary && <FoldedSummary state={state} cartRead={cartRead} paused={paused} readOnly={readOnly} inflight={inflight} rowMsg={rowMsg} onExplain={onExplain} />}
+      {sections.readBar && cartRead.available && <CartReadBar control={cartRead} now={now} />}
+      {sections.stalledWarning && page?.rendering === 'stalled' && (
         <div className="op-stalled" role="alert">
           后台页面停止刷新了：列表可能不是最新，代点讲解可能点不准。点下面的“查看百应页面”看一眼。
         </div>
       )}
-      {cart && cart.length > 0 ? (
+      {!sections.list ? null : cart && cart.length > 0 ? (
         <>
           <div className="op-search">
             <input
@@ -115,6 +143,32 @@ export function OperatorPanel({ state, page, actions, readOnly, now, cartRead }:
         <p className="empty">还没读到商品列表：确认百应中控台已经打开、已登录，商品列表会自动读进来。</p>
       )}
     </section>
+  )
+}
+
+/** 折叠后的一行：正在讲解哪一个 + 商品读到多少；正在讲解的那一行在列表里时带“再弹一次” */
+function FoldedSummary({ state, cartRead, paused, readOnly, inflight, rowMsg, onExplain }: { state: EngineState; cartRead: CartReadControl; paused: boolean; readOnly: boolean; inflight: Inflight | null; rowMsg: RowMessage | null; onExplain: (cartIndex: number, repop: boolean) => void }) {
+  const sum = operatorSummary({ cart: state.cart, currentExplain: state.currentExplain, cartRead: cartRead.available ? cartRead.status : null })
+  const row = sum.explainingIndex === undefined ? undefined : state.cart?.find((r) => r.cartIndex === sum.explainingIndex)
+  const b = row ? explainButton({ cartIndex: row.cartIndex, paused, readOnly, inflight, explaining: true }) : null
+  const msg = row && rowMsg?.cartIndex === row.cartIndex ? rowMsg : null
+  return (
+    <div className="op-summary" role="status">
+      <div className="op-summary-main">
+        <div className="op-summary-line">
+          <span className={`op-summary-explain${sum.explainingIndex === undefined ? ' is-none' : ''}`} title={sum.explainTitle}>
+            {sum.explainText}
+          </span>
+          <span className={`op-summary-count${sum.countWarn ? ' is-warn' : ''}`}>{sum.countText}</span>
+        </div>
+        {msg && <div className={`op-msg${msg.tone === 'info' ? ' is-info' : ''}`}>{msg.text}</div>}
+      </div>
+      {row && b && (
+        <button className={`btn btn-small op-btn${b.disabled ? '' : ' op-btn-repop'}`} disabled={b.disabled} title={b.title} onClick={() => onExplain(row.cartIndex, true)}>
+          {b.label}
+        </button>
+      )}
+    </div>
   )
 }
 
