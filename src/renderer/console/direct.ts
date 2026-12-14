@@ -6,7 +6,7 @@
  */
 import type { ActionRecord, SessionConfig } from '@shared/types'
 
-export type ModeConfig = Pick<SessionConfig, 'voiceDirectExplain' | 'commentReply'>
+export type ModeConfig = Pick<SessionConfig, 'voiceDirectExplain' | 'commentReply' | 'keepExplain'>
 
 export interface ModeBadge {
   key: 'directExplain' | 'autoReply'

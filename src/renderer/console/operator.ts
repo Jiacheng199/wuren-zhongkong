@@ -52,6 +52,27 @@ export function cartFreshness(cart: CartRow[] | undefined, cartUpdatedAt: number
 export interface Inflight {
   cartIndex: number
   startedAt: number
+  /** 点的是正在讲解的那一行（再弹一次）：结果是续弹记录，explainNow 成功就算完成 */
+  repop?: boolean
+}
+
+/**
+ * explainNow 返回以后怎么办：
+ * - 失败：结束等待，红字显示 message；
+ * - 再弹一次成功：结束等待，用返回的说明（没有就给一句默认的）；
+ * - 讲解成功：继续从最近操作里等结果，有返回的说明就先显示出来。
+ */
+export function afterExplainNow(inflight: Inflight, r: { ok: boolean; message?: string }): { keepWaiting: boolean; msg: RowMessage | null } {
+  if (!r.ok) return { keepWaiting: false, msg: { cartIndex: inflight.cartIndex, text: r.message ?? '没点成', tone: 'error' } }
+  if (inflight.repop) return { keepWaiting: false, msg: { cartIndex: inflight.cartIndex, text: r.message ?? '已再弹一次讲解卡，持续讲解接上了', tone: 'info' } }
+  return { keepWaiting: true, msg: r.message ? { cartIndex: inflight.cartIndex, text: r.message, tone: 'info' } : null }
+}
+
+export interface RowMessage {
+  cartIndex: number
+  text: string
+  /** error 红字；info 灰字（成功时的说明） */
+  tone: 'error' | 'info'
 }
 
 export interface ExplainButton {
@@ -61,15 +82,20 @@ export interface ExplainButton {
   title?: string
 }
 
+export const REPOP_LABEL = '再弹一次'
+export const REPOP_TITLE = '再弹一次讲解卡，并接上持续讲解'
+
 /**
  * 讲解按钮的状态。优先级：已暂停 > 只读模式 > 这一行正在点 > 别的行正在点（防连点）> 可以点。
+ * 正在讲解的那一行按钮写“再弹一次”：再点 = 再弹一次讲解卡并接上持续讲解。
  */
-export function explainButton(opts: { cartIndex: number; paused: boolean; readOnly: boolean; inflight: Inflight | null }): ExplainButton {
+export function explainButton(opts: { cartIndex: number; paused: boolean; readOnly: boolean; inflight: Inflight | null; explaining?: boolean }): ExplainButton {
   if (opts.paused) return { label: '已暂停', disabled: true, title: '软件已暂停，点上面的“恢复”后才能代点讲解' }
   if (opts.readOnly) return { label: '只读模式', disabled: true, title: '只读模式：到开播配置里打开“允许软件在百应页面上操作”，再重开软件' }
   if (opts.inflight?.cartIndex === opts.cartIndex) return { label: '正在点…', disabled: true }
-  if (opts.inflight) return { label: '讲解', disabled: true, title: `等 ${opts.inflight.cartIndex} 号点完` }
-  return { label: '讲解', disabled: false }
+  const label = opts.explaining ? REPOP_LABEL : '讲解'
+  if (opts.inflight) return { label, disabled: true, title: `等 ${opts.inflight.cartIndex} 号点完` }
+  return opts.explaining ? { label, disabled: false, title: REPOP_TITLE } : { label, disabled: false }
 }
 
 export type InflightOutcome =

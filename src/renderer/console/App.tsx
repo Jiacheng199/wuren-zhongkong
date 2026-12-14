@@ -20,7 +20,8 @@ import {
   upcomingWithin
 } from './format'
 import { LiveClockNote } from './LiveClockNote'
-import { foldRecent, keepExplainView } from './keepExplain'
+import { foldRecent, keepExplainView, keepResumeEntry } from './keepExplain'
+import { showDismissAll, summarizeDismissAll, type DismissResult } from './alerts'
 import { isReply, recentLines, replyCardView, sortPending } from './reply'
 import { mediaLogLines, mergeMediaRows } from './media'
 import { MediaSection } from './MediaSection'
@@ -52,10 +53,10 @@ export function ConsoleApp({ source, selfCheck, demo }: { source: ConsoleSource;
     <div className={`wzk ${state.mode === 'paused' ? 'is-paused' : ''}`}>
       <div className="wzk-fixed">
         <AppModeBar mode={source.appSettings} actions={actions} />
-        <StatusPanel state={state} now={now} demo={demo} actions={actions} config={source.config} />
+        <StatusPanel state={state} now={now} demo={demo} actions={actions} config={source.config} readOnly={isReadOnly(source.appSettings)} />
         <TakeoverButton state={state} actions={actions} now={now} />
         <PendingPanel pending={state.pending} actions={actions} now={now} mode={source.appSettings} />
-        <AlertsPanel alerts={state.alerts} now={now} />
+        <AlertsPanel alerts={state.alerts} now={now} actions={actions} />
       </div>
       <div className="wzk-scroll">
         <OperatorPanel state={state} page={source.pageWindow.state} actions={actions} readOnly={isReadOnly(source.appSettings)} now={now} />
@@ -119,7 +120,7 @@ function PageBar({ control }: { control: PageWindowControl }) {
   )
 }
 
-function StatusPanel({ state, now, demo, actions, config }: { state: EngineState; now: number; demo: boolean; actions: ConsoleActions; config: ModeConfig | null }) {
+function StatusPanel({ state, now, demo, actions, config, readOnly }: { state: EngineState; now: number; demo: boolean; actions: ConsoleActions; config: ModeConfig | null; readOnly: boolean }) {
   const badges = modeBadges(config)
   const head = headline(state)
   const clock = liveClockView(state, now)
@@ -174,11 +175,48 @@ function StatusPanel({ state, now, demo, actions, config }: { state: EngineState
         )}
       </div>
       <KeepExplainBar state={state} now={now} onStop={actions.stopKeepExplain} />
+      <KeepResumeBar state={state} actions={actions} keepEnabled={config?.keepExplain?.enabled} readOnly={readOnly} />
     </section>
   )
 }
 
 /** 持续讲解：醒目但比接管按钮低一级（蓝色、单行），一键停止 */
+/** 有商品在讲解、但没在续弹时：一个明显的“接上持续讲解”（等于在操作台点这一行的“再弹一次”） */
+function KeepResumeBar({ state, actions, keepEnabled, readOnly }: { state: EngineState; actions: ConsoleActions; keepEnabled: boolean | undefined; readOnly: boolean }) {
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState<{ text: string; ok: boolean } | null>(null)
+  const row = state.cart?.find((r) => r.explaining)
+  const entry = keepResumeEntry({
+    keepExplain: state.keepExplain,
+    explainingIndex: row?.cartIndex ?? state.currentExplain?.cartIndex,
+    explainingTitle: row?.title ?? state.currentExplain?.title,
+    keepEnabled,
+    paused: state.mode === 'paused',
+    readOnly
+  })
+  // 接上以后入口就消失了，说明留在持续讲解条上意义不大，这里只在失败时留着
+  if (!entry) return msg && !msg.ok ? <div className="keep-resume-msg is-error">{msg.text}</div> : null
+  const onClick = (): void => {
+    setBusy(true)
+    setMsg(null)
+    void actions.explainNow(entry.cartIndex).then((r) => {
+      setBusy(false)
+      setMsg({ ok: r.ok, text: r.message ?? (r.ok ? '已接上' : '没接上') })
+    })
+  }
+  return (
+    <div className="keep-resume">
+      <div className="keep-resume-main">
+        <div className="keep-resume-text">{entry.text}</div>
+        {entry.disabledReason ? <div className="keep-resume-sub">{entry.disabledReason}</div> : msg && <div className={`keep-resume-sub${msg.ok ? '' : ' is-error'}`}>{msg.text}</div>}
+      </div>
+      <button className="btn keep-resume-btn" disabled={busy || !!entry.disabledReason} onClick={onClick} title="再弹一次讲解卡，并接上持续讲解">
+        {busy ? '正在接…' : entry.label}
+      </button>
+    </div>
+  )
+}
+
 function KeepExplainBar({ state, now, onStop }: { state: EngineState; now: number; onStop: () => void }) {
   const view = keepExplainView(state.keepExplain, now)
   if (!view) return null
@@ -361,10 +399,47 @@ function ReplyCard({ record, actions, now, mode }: { record: ActionRecord; actio
   )
 }
 
-function AlertsPanel({ alerts, now }: { alerts: Alert[]; now: number }) {
+/** 告警：每条右边一个“×”关掉（只是不再显示）；3 条以上多一个“全部关掉”。只读提示条不是告警，不受影响 */
+function AlertsPanel({ alerts, now, actions }: { alerts: Alert[]; now: number; actions: ConsoleActions }) {
+  const [busy, setBusy] = useState<Set<string>>(() => new Set())
+  const [errors, setErrors] = useState<Record<string, string>>({})
+  const [allError, setAllError] = useState<string | null>(null)
   if (alerts.length === 0) return null
+
+  const dismissOne = async (id: string): Promise<DismissResult> => {
+    setBusy((b) => new Set(b).add(id))
+    const r = await actions.dismissAlert(id)
+    setBusy((b) => {
+      const n = new Set(b)
+      n.delete(id)
+      return n
+    })
+    setErrors((e) => {
+      const n = { ...e }
+      if (r.ok) delete n[id]
+      else n[id] = r.message ?? '没能关掉这条告警'
+      return n
+    })
+    return r
+  }
+  const dismissAll = async (): Promise<void> => {
+    setAllError(null)
+    const results: DismissResult[] = []
+    for (const a of alerts) results.push(await dismissOne(a.id))
+    setAllError(summarizeDismissAll(results))
+  }
+
   return (
     <section className="alerts">
+      {showDismissAll(alerts.length) && (
+        <div className="alerts-head">
+          <span>{alerts.length} 条告警</span>
+          <button className="btn btn-small alerts-all" onClick={() => void dismissAll()} title="只是不再显示；同样的问题再出现会重新告警">
+            全部关掉
+          </button>
+        </div>
+      )}
+      {allError && <div className="alert-err">{allError}</div>}
       {alerts.map((a) => (
         <div key={a.id} className="alert">
           <span className="alert-icon" aria-hidden>
@@ -377,7 +452,17 @@ function AlertsPanel({ alerts, now }: { alerts: Alert[]; now: number }) {
               <span className="alert-time">{formatAgo(a.at, now)}</span>
             </div>
             <div className="alert-msg">{a.message}</div>
+            {errors[a.id] && <div className="alert-err">{errors[a.id]}</div>}
           </div>
+          <button
+            className="alert-x"
+            disabled={busy.has(a.id)}
+            onClick={() => void dismissOne(a.id)}
+            aria-label={`关掉这条告警：${ALERT_CODE_LABEL[a.code]}`}
+            title="关掉（只是不再显示；同样的问题再出现会重新告警）"
+          >
+            ×
+          </button>
         </div>
       ))}
     </section>

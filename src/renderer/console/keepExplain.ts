@@ -84,3 +84,30 @@ export function foldRecent(records: ActionRecord[]): RecentRow[] {
   flush()
   return rows
 }
+
+export interface KeepResumeEntry {
+  cartIndex: number
+  /** “现在讲解 3 号 小白鞋，没在自动续弹” */
+  text: string
+  label: string
+  /** 不能点时写原因 */
+  disabledReason?: string
+}
+
+/**
+ * “接上持续讲解”入口：页面上有商品在讲解、但没在续弹时显示（比如暂停又恢复以后，持续讲解不会自己接上）。
+ * 开播配置里明确关了持续讲解时不显示；配置取不到时照样显示（点了由引擎决定）。
+ */
+export function keepResumeEntry(opts: {
+  keepExplain: EngineState['keepExplain']
+  explainingIndex: number | undefined
+  explainingTitle?: string
+  keepEnabled: boolean | undefined
+  paused: boolean
+  readOnly: boolean
+}): KeepResumeEntry | null {
+  if (opts.keepExplain || opts.explainingIndex === undefined || opts.keepEnabled === false) return null
+  const text = `现在讲解 ${opts.explainingIndex} 号${opts.explainingTitle ? ` ${opts.explainingTitle}` : ''}，没在自动续弹`
+  const disabledReason = opts.paused ? '已暂停，先点“恢复”' : opts.readOnly ? '只读模式，不能在页面上操作' : undefined
+  return { cartIndex: opts.explainingIndex, text, label: '接上持续讲解', disabledReason }
+}
