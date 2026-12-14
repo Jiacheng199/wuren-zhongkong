@@ -25,7 +25,7 @@ import type { CartRow } from '@shared/types'
 import type { ManualActionPayload, PageSnapshotEx } from '../../preload/page/protocol'
 import { createPageBridge, type PageBridgeEx, type PageWebContents } from './bridge'
 import { createCartCatalog, type CartCatalog } from './cartCatalog'
-import { createCartSweeper, type CartSweeper, type CartSweepOptions } from './cartSweep'
+import { createCartSweeper, type CartSweepBridge, type CartSweeper, type CartSweepOptions } from './cartSweep'
 import { createExecutor, type ExecutorOptions } from './executor'
 
 export type EnginePort = Pick<Engine, 'reportPage' | 'noteManualAction' | 'raiseAlert' | 'clearAlert'>
@@ -500,10 +500,35 @@ export interface InstallOptions {
   onSummonNeeded?: (signal: SummonSignal) => void
   onSummonResolved?: (reason: SummonReason) => void
   /**
-   * 空闲时慢慢把商品列表滚一遍（见 ./cartSweep）。不传就不滚。
-   * isAllowed 由集成会话组合：页面在独立窗口里、收在后台（没调出）、没暂停、帧心跳正常。
+   * 读全部商品（见 ./cartSweep）。运营手动要求（adapter.sweeper.readAll()）总是可以用；
+   * 传了 sweep 才会空闲时自动读，whyNotAllowed / isAllowed 由集成会话组合（比如页面收在后台、页面在刷新）。
    */
-  sweep?: Pick<CartSweepOptions, 'isAllowed'> & Partial<Pick<CartSweepOptions, 'quietMs' | 'stepGapMs' | 'checkEveryMs' | 'refreshEveryMs' | 'retryMs' | 'idleAfterActionMs' | 'maxSteps' | 'onStep'>>
+  sweep?: CartSweepSettings
+}
+
+/** 读全部商品的设置（集成会话能调的部分） */
+export type CartSweepSettings = Partial<
+  Pick<CartSweepOptions, 'whyNotAllowed' | 'isAllowed' | 'onStatus' | 'quietMs' | 'stepGapMs' | 'checkEveryMs' | 'refreshEveryMs' | 'retryMs' | 'idleAfterActionMs' | 'maxSteps' | 'endWaitMs' | 'manualWaitMs' | 'onStep' | 'now' | 'sleep' | 'setInterval' | 'clearInterval'>
+>
+
+/**
+ * 给一条接线装上“读全部商品”。installPageAdapter 会自己装；只读模式（只接了 connectPageToEngine）这样装：
+ *
+ *   const sweeper = attachCartSweeper({ bridge: readOnly, connection, onStatus })
+ *   sweeper.readAll()          // 运营在操作台点“读全部商品”
+ *   sweeper.start()            // 要空闲时自动读的话（同时给 whyNotAllowed）
+ *
+ * 读的时候只发滚轮（主进程按坐标发），不点、不输入。isBusy 不给就当执行器永远不忙（只读模式没有执行器）。
+ */
+export function attachCartSweeper(options: { bridge: CartSweepBridge; connection: Pick<PageConnection, 'catalog' | 'ingest'>; isBusy?: () => boolean } & CartSweepSettings): CartSweeper {
+  const { bridge, connection, isBusy, ...settings } = options
+  return createCartSweeper({
+    ...settings,
+    bridge,
+    catalog: connection.catalog,
+    ingest: (snap) => connection.ingest(snap),
+    isBusy: isBusy ?? (() => false)
+  })
 }
 
 export interface PageAdapter {
@@ -511,8 +536,8 @@ export interface PageAdapter {
   setLiveElapsedMinutes(minutes: number): boolean
   /** 接线本身（拼好的商品列表在 connection.catalog） */
   connection: PageConnection
-  /** 传了 sweep 才有 */
-  sweeper?: CartSweeper
+  /** 读全部商品：sweeper.readAll()（运营手动要求）、sweeper.getStatus()（给操作台显示）。传了 sweep 才会自动读 */
+  sweeper: CartSweeper
   /** 执行器现在在不在干活 */
   isBusy(): boolean
   dispose(): void
@@ -545,40 +570,32 @@ export function installPageAdapter(options: InstallOptions): PageAdapter {
     ...(onSummonResolved ? { onSummonResolved } : {})
   })
   let busy = 0
-  const sweeper = options.sweep
-    ? createCartSweeper({
-        ...options.sweep,
-        bridge,
-        catalog: connection.catalog,
-        ingest: (snap) => connection.ingest(snap),
-        isBusy: () => busy > 0
-      })
-    : undefined
+  const sweeper = attachCartSweeper({ ...options.sweep, bridge, connection, isBusy: () => busy > 0 })
   // 执行器干活前先叫停空闲滚动，等它停稳；干完以后一阵子不滚（免得刚滚到的商品又被滚走）
   const executor: ActionExecutor = {
     async execute(record, signal) {
       busy++
       try {
-        await sweeper?.pause()
+        await sweeper.pause()
         return await inner.execute(record, signal)
       } finally {
         busy--
-        sweeper?.noteAction()
+        sweeper.noteAction()
       }
     }
   }
   options.engine.setExecutor(executor)
-  sweeper?.start()
+  if (options.sweep) sweeper.start()
   // 页面可能已经加载完了（ready 早就发过）：主动下发一次规则。页面还没准备好时会超时，等它 ready 后自动重发
   void bridge.setRules(options.rules).catch(() => undefined)
   return {
     bridge,
     setLiveElapsedMinutes: (minutes) => connection.setLiveElapsedMinutes(minutes),
     connection,
-    ...(sweeper ? { sweeper } : {}),
+    sweeper,
     isBusy: () => busy > 0,
     dispose() {
-      sweeper?.stop()
+      sweeper.stop()
       connection.dispose()
       bridge.dispose()
     }

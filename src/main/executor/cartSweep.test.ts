@@ -92,7 +92,7 @@ describe('空闲时滚一遍商品列表', () => {
 
   it('不是虚拟列表：不滚', async () => {
     const { sweeper, wheels } = open('variant=real&live=1&count=11')
-    expect(await sweeper.sweepNow()).toMatchObject({ status: 'skipped', reason: '不是虚拟列表，整份列表都在页面上' })
+    expect(await sweeper.sweepNow()).toMatchObject({ status: 'done', code: 'notVirtual', complete: true })
     expect(wheels).toEqual([])
   })
 
@@ -105,13 +105,13 @@ describe('空闲时滚一遍商品列表', () => {
 
     const b = open()
     b.state.busy = true
-    expect(await b.sweeper.sweepNow()).toMatchObject({ status: 'stopped', reason: '执行器正在干活' })
+    expect(await b.sweeper.sweepNow()).toMatchObject({ status: 'stopped', code: 'busy' })
     expect(b.wheels).toEqual([])
     b.page.close()
 
     const c = open()
     c.state.operatorAgo = 1000
-    expect(await c.sweeper.sweepNow()).toMatchObject({ status: 'stopped', reason: '运营刚动过页面' })
+    expect(await c.sweeper.sweepNow()).toMatchObject({ status: 'stopped', code: 'operator' })
     expect(c.wheels).toEqual([])
   })
 
@@ -119,7 +119,7 @@ describe('空闲时滚一遍商品列表', () => {
     const { sweeper, wheels, tick } = open()
     sweeper.noteAction()
     tick(10_000)
-    expect(await sweeper.sweepNow()).toMatchObject({ status: 'stopped', reason: '刚执行完动作' })
+    expect(await sweeper.sweepNow()).toMatchObject({ status: 'stopped', code: 'justActed' })
     expect(wheels).toEqual([])
     tick(6000)
     expect((await sweeper.sweepNow()).status).toBe('done')
@@ -171,7 +171,7 @@ describe('空闲时滚一遍商品列表', () => {
     p.mock.scrollListTo(0)
     p.wheel = () => 0
     const result = await sweeper.sweepNow()
-    expect(result).toMatchObject({ status: 'stopped', reason: '滚轮没有反应，商品列表没有动', steps: 2 })
+    expect(result).toMatchObject({ status: 'stopped', code: 'stuck', steps: 2 })
   })
 })
 
@@ -199,5 +199,196 @@ describe('空闲滚动：什么时候滚一遍', () => {
     await vi.waitFor(() => expect(ctx.sweeper.isSweeping()).toBe(false))
     expect(ctx.wheels.length).toBeGreaterThan(wheels)
     ctx.sweeper.stop()
+  })
+})
+
+describe('运营手动要求“读全部商品”', () => {
+  it('不看“页面在不在后台、有没有暂停”：页面显示着也读，读完滚回原位', async () => {
+    const { sweeper, state, catalog, page: p } = open()
+    state.allowed = false
+    p.mock.scrollListTo(500)
+    const before = p.mock.listScrollTop()
+    const result = await sweeper.readAll()
+    expect(result).toMatchObject({ status: 'done', manual: true, complete: true, known: 30, total: 30, missing: [] })
+    expect(catalog.rows()).toHaveLength(30)
+    expect(p.mock.listScrollTop()).toBe(before)
+  })
+
+  it('也不管刚执行完动作', async () => {
+    const { sweeper } = open()
+    sweeper.noteAction()
+    expect((await sweeper.readAll()).status).toBe('done')
+  })
+
+  it('执行器在干活：排在后面，等它干完再读', async () => {
+    const { sweeper, state, wheels, tick } = open(undefined, {
+      // 等执行器时每 200 毫秒看一次；第 3 次看的时候执行器干完了
+      sleep: async (ms) => {
+        tick(ms)
+        if (ms === 200 && ++waits === 3) state.busy = false
+      }
+    })
+    let waits = 0
+    state.busy = true
+    const statuses: string[] = []
+    const reading = sweeper.readAll()
+    statuses.push(sweeper.getStatus().state)
+    const result = await reading
+    expect(statuses).toEqual(['waiting'])
+    expect(result).toMatchObject({ status: 'done', complete: true })
+    expect(wheels.length).toBeGreaterThan(0)
+  })
+
+  it('执行器一直在干活：等 30 秒还没完就算了，说清楚原因，一下都没滚', async () => {
+    const { sweeper, state, wheels } = open()
+    state.busy = true
+    const result = await sweeper.readAll()
+    expect(result).toMatchObject({ status: 'stopped', code: 'busy', reason: '软件一直在执行动作，等了 30 秒还没做完，这次没读' })
+    expect(wheels).toEqual([])
+  })
+
+  it('读到一半执行器要干活：让给执行器（pause），它干完接着读，最后读全', async () => {
+    let paused = false
+    const ctx = open(undefined, {
+      sleep: async (ms) => {
+        ctx.tick(ms)
+        // 读到第 3 步时执行器开始干活；之后等执行器的时候它就干完了
+        if (!paused && ctx.wheels.length === 3) {
+          paused = true
+          ctx.state.busy = true
+          // 执行器那边：叫停并等它停稳（不能在这里等，这里就是它自己）
+          void ctx.sweeper.pause()
+        } else if (ms === 200) ctx.state.busy = false
+      }
+    })
+    const result = await ctx.sweeper.readAll()
+    expect(paused).toBe(true)
+    expect(result).toMatchObject({ status: 'done', complete: true, known: 30 })
+  })
+
+  it('读的过程中运营在页面上动了：停下让给运营', async () => {
+    const ctx = open()
+    let n = 0
+    const original = ctx.page.wheel.bind(ctx.page)
+    ctx.page.wheel = (point, delta) => {
+      const moved = original(point, delta)
+      // 第 2 下滚轮之后运营自己滚了一下（刚刚）
+      if (++n === 2) ctx.state.operatorAgo = 0
+      return moved
+    }
+    const result = await ctx.sweeper.readAll()
+    expect(result).toMatchObject({ status: 'stopped', code: 'operator', manual: true })
+  })
+
+  it('运营点之前动过页面（比如刚滚过）：照样读', async () => {
+    const ctx = open()
+    ctx.state.operatorAgo = 1000
+    // 读的过程中 operatorInputAgoMs 跟着时间变大，说明运营没再动
+    const cartView = ctx.bridge.cartView
+    let started = 0
+    ctx.bridge.cartView = async (o) => {
+      started++
+      ctx.state.operatorAgo = 1000 + started * 2000
+      return cartView(o)
+    }
+    expect((await ctx.sweeper.readAll()).status).toBe('done')
+  })
+
+  it('自动读正在进行时运营要求读：接着这一遍读，变成手动的（不再因为“不能动页面”停下）', async () => {
+    const ctx = open(undefined, {
+      sleep: async (ms) => {
+        ctx.tick(ms)
+        await new Promise((r) => setTimeout(r, 0))
+      }
+    })
+    const auto = ctx.sweeper.sweepNow()
+    await vi.waitFor(() => expect(ctx.wheels.length).toBeGreaterThan(0))
+    const manual = ctx.sweeper.readAll()
+    ctx.state.allowed = false
+    const [a, m] = await Promise.all([auto, manual])
+    expect(a).toBe(m)
+    expect(m).toMatchObject({ status: 'done', manual: true, complete: true })
+  })
+
+  it('页面不在中控台：不读，说清楚', async () => {
+    const ctx = open()
+    ctx.bridge.getSnapshot = async () => ({ ...ctx.reader.snapshot(), page: 'other' })
+    expect(await ctx.sweeper.readAll()).toMatchObject({ status: 'skipped', code: 'notConsole' })
+    expect(ctx.wheels).toEqual([])
+  })
+})
+
+describe('“滚到底才加载下一页”的列表', () => {
+  it('一开始只有 20 个：滚到底等它加载，接着往下，最后 50 个都读到，确数是 50', async () => {
+    let tickRef: (ms: number) => void = () => undefined
+    // 假页面滚到底 120 毫秒（真的时间）后才加载下一页；这边每等 100 毫秒（假的）真等 30 毫秒
+    const ctx = open('variant=real&live=1&count=50&listHeight=420&pageSize=20&loadDelay=120', {
+      sleep: async (ms) => {
+        tickRef(ms)
+        await new Promise((r) => setTimeout(r, Math.min(ms, 30)))
+      }
+    })
+    tickRef = ctx.tick
+    expect(ctx.catalog.total()).toBe(20)
+    const result = await ctx.sweeper.readAll()
+    expect(result).toMatchObject({ status: 'done', complete: true, known: 50, total: 50, missing: [] })
+    expect(ctx.catalog.totalConfirmed()).toBe(true)
+    expect(ctx.steps.some((s) => s.includes('到底以后页面又加载了一些商品'))).toBe(true)
+  })
+})
+
+describe('页面估的总数差一两个', () => {
+  it('估成 31、实际 30：滚到底按确数算，不会一直以为缺 31 号', async () => {
+    const ctx = open()
+    // 让页面多估一个
+    const getSnapshot = ctx.bridge.getSnapshot
+    ctx.bridge.getSnapshot = async () => ({ ...(await getSnapshot()), cartTotalEstimate: 31 })
+    ctx.catalog.ingest(await ctx.bridge.getSnapshot())
+    expect(ctx.catalog.missing()).toContain(31)
+    const result = await ctx.sweeper.readAll()
+    expect(result).toMatchObject({ status: 'done', complete: true, total: 30, missing: [] })
+    // 之后页面还是估 31，也不再算缺
+    ctx.catalog.ingest(await ctx.bridge.getSnapshot())
+    expect(ctx.catalog.missing()).toEqual([])
+  })
+})
+
+describe('读全部商品的状态（给操作台显示）', () => {
+  it('读之前：缺序号、为什么没在读；读的时候 reading；读完：齐了、上次读全的时间', async () => {
+    const statuses: { state: string; known: number; reason?: { code: string } }[] = []
+    const ctx = open(undefined, { onStatus: (s) => statuses.push(s) })
+    ctx.state.allowed = false
+    const before = ctx.sweeper.getStatus()
+    expect(before).toMatchObject({ state: 'idle', complete: false, totalConfirmed: false, manual: false, reason: { code: 'notAllowed', message: '现在不能动页面' } })
+    expect(before.known).toBeGreaterThan(0)
+    expect(before.total).toBe(30)
+    await ctx.sweeper.readAll()
+    const after = ctx.sweeper.getStatus()
+    expect(after).toMatchObject({ state: 'idle', known: 30, total: 30, totalConfirmed: true, missing: 0, complete: true, reason: { code: 'complete' } })
+    expect(after.lastCompleteAt).toBeDefined()
+    expect(statuses.some((s) => s.state === 'reading')).toBe(true)
+    // 读的过程中 known 一路变大
+    const knowns = statuses.filter((s) => s.state === 'reading').map((s) => s.known)
+    expect(knowns.at(-1)!).toBeGreaterThan(knowns[0]!)
+  })
+
+  it('whyNotAllowed 说的原因原样显示（页面显示着 / 页面不刷新）', () => {
+    const ctx = open(undefined, { whyNotAllowed: () => '页面调出来了，运营在看' })
+    expect(ctx.sweeper.getStatus().reason).toEqual({ code: 'notAllowed', message: '页面调出来了，运营在看' })
+  })
+
+  it('执行器在忙、滚不动：原因跟着变', async () => {
+    const ctx = open()
+    ctx.state.busy = true
+    expect(ctx.sweeper.getStatus().reason?.code).toBe('busy')
+    ctx.state.busy = false
+    ctx.page.wheel = () => 0
+    await ctx.sweeper.sweepNow()
+    expect(ctx.sweeper.getStatus().reason).toMatchObject({ code: 'stuck' })
+  })
+
+  it('不是虚拟列表：齐了，原因是“整份列表都在页面上”', async () => {
+    const ctx = open('variant=real&live=1&count=11')
+    expect(ctx.sweeper.getStatus()).toMatchObject({ complete: true, reason: { code: 'notVirtual' } })
   })
 })

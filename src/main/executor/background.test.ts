@@ -142,8 +142,8 @@ describe('installPageAdapter：执行器干活前叫停空闲滚动、被挡住�
     const engine = { reportPage: vi.fn(), noteManualAction: vi.fn(), raiseAlert: vi.fn(), clearAlert: vi.fn(), setExecutor: (e: typeof executor) => void (executor = e) }
     const signals: { reason: string; message: string; detail?: string }[] = []
     const adapter = installPageAdapter({ webContents: wc as never, engine: engine as never, rules: RULES, onSummonNeeded: (s) => signals.push(s), sweep: { isAllowed: () => false } })
-    const pause = vi.spyOn(adapter.sweeper!, 'pause')
-    const noteAction = vi.spyOn(adapter.sweeper!, 'noteAction')
+    const pause = vi.spyOn(adapter.sweeper, 'pause')
+    const noteAction = vi.spyOn(adapter.sweeper, 'noteAction')
     const result = await executor!.execute(record(2), new AbortController().signal)
     expect(result).toMatchObject({ ok: false, detail: '2 号商品的“讲解”按钮被页面上的弹窗或浮层挡住了，没有点' })
     expect(wc.sendInputEvent).not.toHaveBeenCalled()
@@ -154,5 +154,29 @@ describe('installPageAdapter：执行器干活前叫停空闲滚动、被挡住�
       { reason: 'covered', message: '2 号商品的“讲解”按钮被页面上的弹窗或浮层挡住了，软件没有点。请调出页面看一下，关掉弹窗后收回，再手动恢复', at: expect.any(Number), detail: '挡在上面的是 div.mask 800×600，12 个字' }
     ])
     adapter.dispose()
+  })
+})
+
+describe('只读模式也能“读全部商品”（attachCartSweeper + connectPageToEngine）', () => {
+  it('读完拼好的列表报给引擎；只发滚轮，不点', async () => {
+    const { attachCartSweeper, connectPageToEngine } = await import('./wire')
+    page = loadMock(VIRTUAL)
+    const p = page
+    const reader = createPageReader({ document: p.document, href: () => p.window.location.href, geometry: p.geometry, now: () => Date.now() })
+    reader.setRules(RULES)
+    const engine = { reportPage: vi.fn(), noteManualAction: vi.fn(), raiseAlert: vi.fn(), clearAlert: vi.fn() }
+    const connection = connectPageToEngine({ onSnapshot: () => () => undefined, onManualAction: () => () => undefined }, engine)
+    const clicks = vi.fn()
+    const sweeper = attachCartSweeper({
+      bridge: { getSnapshot: async () => reader.snapshot(), cartView: async (o) => reader.cartView(o?.passive === true), scrollAt: async (point, delta) => void p.wheel(point, delta) },
+      connection,
+      sleep: async () => undefined
+    })
+    const result = await sweeper.readAll()
+    expect(result).toMatchObject({ status: 'done', complete: true, known: 30 })
+    const last = [...engine.reportPage.mock.calls].reverse().find((c) => (c[0] as { cart?: unknown[] }).cart)![0] as { cart: { cartIndex: number }[] }
+    expect(last.cart.map((r) => r.cartIndex)).toEqual(Array.from({ length: 30 }, (_, i) => i + 1))
+    expect(clicks).not.toHaveBeenCalled()
+    connection.dispose()
   })
 })
