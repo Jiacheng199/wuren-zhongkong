@@ -13,12 +13,17 @@
  * - 回声保护期：正在播放、以及播完后 echoGuardMs 毫秒内收到的识别结果所在的整句话都不触发。
  * - 播放失败（文件被删、格式不支持、播放窗口 5 秒没开始）：告警、记日志、立刻释放，不卡后面的触发。
  * - 每次播放（以及语音命中但被拦下）记一条日志。
+ * - 循环播放（素材勾了“循环播放”）：播放窗口无缝重播，直到停止口令、运营点停止、一键接管、下播，
+ *   或者到了“循环最长时长”（到了就停并告警）。
+ * - 停止口令：正在播放时，识别结果（先挖掉素材自己说的话）里包含停止口令就停。回声保护期不挡它，暂停期间也认
+ *   （停比播安全）；中间结果一出现就停，不等一句话说完。每次因口令停止记一条日志，写明听到的是哪个词。
+ * - 下播：引擎的开播时间变成“没开播”并且持续 10 秒（页面刷新时会短暂读不到），停止正在播的。
  *
  * 错误处理：主进程里没人接的异常会触发一键接管，所以这里所有对外回调都包了 try/catch。
  */
 import { createCueTrigger, type CueAsrResult } from './trigger'
-import { isPlayable } from './match'
-import type { CueKind, MediaCue, MediaCueSettings, MediaStatus, PlayCommand, PlayOrigin, PlayerReport } from './types'
+import { isPlayable, matchStopWord } from './match'
+import { CUE_LIMITS, type CueKind, type MediaCue, type MediaCueSettings, type MediaStatus, type PlayCommand, type PlayOrigin, type PlayerReport } from './types'
 
 export interface Timers {
   now(): number
@@ -91,6 +96,8 @@ export interface MediaController {
   onPlayerClosed(): void
   /** 引擎状态每次变化都调；从运行变成暂停时停止播放 */
   onEngineMode(mode: 'running' | 'paused'): void
+  /** 引擎状态每次变化都调：在不在直播（liveStartedAt 有没有值）。从直播变成没直播并持续一会儿，停止播放 */
+  onLive(live: boolean): void
   getStatus(): MediaStatus
   /**
    * 现在是不是回声保护期：正在播放（包括已发出指令、还没开始响），或者播完后 echoGuardMs 之内。
@@ -113,6 +120,8 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
   let current: Current | undefined
   let lastEndedAt = -Infinity
   let lastMode: 'running' | 'paused' | undefined
+  let lastLive: boolean | undefined
+  let offlineTimer: unknown
   let last: MediaStatus['last']
   let seq = 0
 
@@ -139,7 +148,9 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
     })
     return {
       ...(current
-        ? { playing: { playId: current.playId, cueId: current.cue.id, name: current.cue.name, kind: current.cue.source.type, origin: current.origin, since: current.since, started: current.started } }
+        ? {
+            playing: { playId: current.playId, cueId: current.cue.id, name: current.cue.name, kind: current.cue.source.type, origin: current.origin, since: current.since, started: current.started, loop: current.cue.loop === true }
+          }
         : {}),
       paused,
       voiceTrigger,
@@ -161,7 +172,7 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
     current = undefined
     lastEndedAt = timers.now()
     log({ at: timers.now(), cueId: c.cue.id, name: c.cue.name, kind: c.cue.source.type, origin: c.origin, status, ...(detail ? { detail } : {}) })
-    last = { name: c.cue.name, ok: status === 'succeeded', ...(detail ? { detail } : {}), at: timers.now() }
+    last = { name: c.cue.name, ok: status === 'succeeded', ...(status === 'cancelled' ? { stopped: true } : {}), ...(detail ? { detail } : {}), at: timers.now() }
     notify()
   }
 
@@ -197,7 +208,8 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
         kind: cue.source.type === 'video' ? 'video' : 'audio',
         url: deps.urlFor(file),
         volume: Math.min(1, Math.max(0, cue.volume / 100)),
-        output: { ...settings.output }
+        output: { ...settings.output },
+        loop: cue.loop === true
       })
     } catch (e) {
       current = undefined
@@ -223,6 +235,16 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
       safe('处理识别结果', () => {
         if (!result || typeof result.text !== 'string' || typeof result.sentenceId !== 'string') return
         const settings = deps.getSettings()
+        // 停止口令：只在正在播放时认；不管语音触发开没开、引擎暂没暂停、在不在回声保护期
+        if (current) {
+          const word = matchStopWord(result.text, settings.stopWords, settings.cues)
+          if (word) {
+            stopCurrent(`听到停止口令“${word}”（主播说：“${result.text}”）`)
+            // 这句话剩下的结果不再拿去匹配触发词
+            trigger.push(result, settings.cues, { guarded: true, stableInterims: settings.stableInterims })
+            return
+          }
+        }
         if (!settings.voiceTrigger) return
         const now = timers.now()
         const guarded = inEchoWindow(now, settings)
@@ -267,13 +289,27 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
         if (report.type === 'started') {
           c.started = true
           clearTimer(c)
-          const d = report.durationMs
-          const wait = d !== undefined && Number.isFinite(d) && d > 0 ? Math.min(d + 3000, maxPlayMs) : maxPlayMs
-          c.timer = timers.setTimeout(() => {
-            if (current !== c) return
-            safe('停止播放', () => deps.player.stop(c.playId))
-            finish(c, 'succeeded', '没收到播放结束的消息，按时长算播完')
-          }, wait)
+          if (c.cue.loop) {
+            // 循环：到最长时长就停并告警
+            let minutes = 15
+            safe('读设置', () => {
+              minutes = deps.getSettings().maxLoopMinutes
+            })
+            c.timer = timers.setTimeout(() => {
+              if (current !== c) return
+              safe('停止播放', () => deps.player.stop(c.playId))
+              finish(c, 'cancelled', `循环播放到了最长时长（${minutes} 分钟），已停`)
+              alert(`素材“${c.cue.name}”循环播放到了最长时长（${minutes} 分钟），已停`)
+            }, minutes * 60_000)
+          } else {
+            const d = report.durationMs
+            const wait = d !== undefined && Number.isFinite(d) && d > 0 ? Math.min(d + 3000, maxPlayMs) : maxPlayMs
+            c.timer = timers.setTimeout(() => {
+              if (current !== c) return
+              safe('停止播放', () => deps.player.stop(c.playId))
+              finish(c, 'succeeded', '没收到播放结束的消息，按时长算播完')
+            }, wait)
+          }
           notify()
         } else if (report.type === 'ended') {
           finish(c, 'succeeded')
@@ -296,6 +332,21 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
       if (mode !== prev) notify()
     },
 
+    onLive(live) {
+      const prev = lastLive
+      lastLive = live
+      if (live) {
+        if (offlineTimer !== undefined) timers.clearTimeout(offlineTimer)
+        offlineTimer = undefined
+        return
+      }
+      if (prev !== true || offlineTimer !== undefined) return
+      offlineTimer = timers.setTimeout(() => {
+        offlineTimer = undefined
+        if (lastLive === false) stopCurrent('下播，停止播放')
+      }, CUE_LIMITS.offlineStopDelayMs)
+    },
+
     getStatus,
     notify,
 
@@ -309,6 +360,8 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
     },
 
     dispose() {
+      if (offlineTimer !== undefined) timers.clearTimeout(offlineTimer)
+      offlineTimer = undefined
       if (current) {
         safe('停止播放', () => deps.player.stop(current?.playId))
         clearTimer(current)

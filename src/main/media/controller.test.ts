@@ -348,3 +348,169 @@ describe('回声保护期（给语音口令用）', () => {
     expect(t.c.isEchoWindow()).toBe(false)
   })
 })
+
+const awaySettings = (patch: Partial<MediaCueSettings> = {}) =>
+  settingsWith(
+    [
+      cue({ id: 'away', name: '离开视频', triggers: ['去趟洗手间'], loop: true, source: { type: 'video', file: 'video-away.mp4', originalName: '离开.mp4' } }),
+      cue({ id: 'jiaji', name: '已备注加急', triggers: ['加急'], source: { type: 'tts', text: '已备注加急', voice: 'longanwen_v3', file: 'tts-1.mp3' } })
+    ],
+    patch
+  )
+
+describe('循环播放', () => {
+  it('勾了循环：指令里带 loop，播放窗口无缝重播；一直算正在播', () => {
+    const t = setup({ settings: awaySettings() })
+    t.say('我去趟洗手间马上回来')
+    expect(t.player.plays[0]).toMatchObject({ cueId: 'away', loop: true, kind: 'video' })
+    t.startLast(30_000)
+    t.timers.advance(10 * 60_000)
+    expect(t.c.getStatus().playing).toMatchObject({ cueId: 'away', loop: true })
+    expect(t.c.isEchoWindow()).toBe(true)
+  })
+  it('没勾循环：指令里 loop 为 false', () => {
+    const t = setup({ settings: awaySettings() })
+    t.say('帮她加急')
+    expect(t.player.plays[0]?.loop).toBe(false)
+  })
+  it('到最长时长（默认 15 分钟）就停，并告警', () => {
+    const t = setup({ settings: awaySettings() })
+    t.say('去趟洗手间')
+    const p = t.startLast(30_000)
+    t.timers.advance(15 * 60_000 - 1)
+    expect(t.c.getStatus().playing).toBeDefined()
+    t.timers.advance(1)
+    expect(t.c.getStatus().playing).toBeUndefined()
+    expect(t.player.stops).toEqual([p.playId])
+    expect(t.alerts).toEqual(['素材“离开视频”循环播放到了最长时长（15 分钟），已停'])
+    expect(t.logs[0]).toMatchObject({ status: 'cancelled', detail: expect.stringMatching(/最长时长/) })
+  })
+  it('最长时长可以改', () => {
+    const t = setup({ settings: awaySettings({ maxLoopMinutes: 1 }) })
+    t.c.play('away')
+    t.startLast(5000)
+    t.timers.advance(60_000)
+    expect(t.c.getStatus().playing).toBeUndefined()
+  })
+  it('一键接管立刻停循环', () => {
+    const t = setup({ settings: awaySettings() })
+    t.say('去趟洗手间')
+    t.startLast(5000)
+    t.c.onEngineMode('paused')
+    expect(t.c.getStatus().playing).toBeUndefined()
+    expect(t.player.stops).toHaveLength(1)
+  })
+  it('运营点停止播放就停', () => {
+    const t = setup({ settings: awaySettings() })
+    t.c.play('away')
+    t.startLast(5000)
+    t.c.stop()
+    expect(t.c.getStatus().playing).toBeUndefined()
+  })
+})
+
+describe('停止口令', () => {
+  it('正在播放时说“我回来了”就停：回声保护期不挡它，中间结果就停，日志写明口令', () => {
+    const t = setup({ settings: awaySettings() })
+    t.say('去趟洗手间')
+    const p = t.startLast(5000)
+    t.timers.advance(60_000)
+    t.c.pushAsr({ sentenceId: 'back', text: '好了我回来了', isFinal: false, at: 0 })
+    expect(t.c.getStatus().playing).toBeUndefined()
+    expect(t.player.stops).toEqual([p.playId])
+    expect(t.logs[0]).toMatchObject({ cueId: 'away', status: 'cancelled', detail: '听到停止口令“我回来了”（主播说：“好了我回来了”）' })
+    // 同一句话后面的结果不再触发别的
+    t.timers.advance(5000)
+    t.c.pushAsr({ sentenceId: 'back', text: '好了我回来了，帮她加急', isFinal: true, at: 0 })
+    expect(t.player.plays).toHaveLength(1)
+  })
+  it('一键接管暂停期间手动播的，停止口令也管用', () => {
+    const t = setup({ settings: awaySettings(), paused: true })
+    t.c.play('away')
+    t.startLast(5000)
+    t.say('我回来了')
+    expect(t.c.getStatus().playing).toBeUndefined()
+  })
+  it('语音触发总开关关了，停止口令照样管用', () => {
+    const t = setup({ settings: awaySettings({ voiceTrigger: false }) })
+    t.c.play('away')
+    t.say('我回来了')
+    expect(t.c.getStatus().playing).toBeUndefined()
+  })
+  it('素材自己说的话里有停止口令：不会把自己停掉', () => {
+    const s = awaySettings()
+    s.cues[0]!.echoText = '主播马上回来，我回来了再讲'
+    const t = setup({ settings: s })
+    t.c.play('away')
+    t.startLast(5000)
+    t.say('主播马上回来，我回来了再讲')
+    expect(t.c.getStatus().playing).toBeDefined()
+  })
+  it('没在播时说停止口令：什么都不做，也不记日志', () => {
+    const t = setup({ settings: awaySettings() })
+    t.say('我回来了')
+    expect(t.logs).toHaveLength(0)
+    expect(t.player.stops).toHaveLength(0)
+  })
+  it('停止口令清空了：不认', () => {
+    const t = setup({ settings: awaySettings({ stopWords: [] }) })
+    t.c.play('away')
+    t.say('我回来了')
+    expect(t.c.getStatus().playing).toBeDefined()
+  })
+  it('不循环的素材播放中也能用停止口令停', () => {
+    const t = setup({ settings: awaySettings() })
+    t.c.play('jiaji')
+    t.say('我回来了')
+    expect(t.c.getStatus().playing).toBeUndefined()
+  })
+})
+
+describe('下播', () => {
+  it('从直播变成没直播并持续 10 秒：停止播放', () => {
+    const t = setup({ settings: awaySettings() })
+    t.c.onLive(true)
+    t.c.play('away')
+    t.startLast(5000)
+    t.c.onLive(false)
+    t.timers.advance(9999)
+    expect(t.c.getStatus().playing).toBeDefined()
+    t.timers.advance(1)
+    expect(t.c.getStatus().playing).toBeUndefined()
+    expect(t.logs[0]).toMatchObject({ status: 'cancelled', detail: '下播，停止播放' })
+  })
+  it('页面刷新短暂读不到“直播中”（10 秒内恢复）：不停', () => {
+    const t = setup({ settings: awaySettings() })
+    t.c.onLive(true)
+    t.c.play('away')
+    t.startLast(5000)
+    t.c.onLive(false)
+    t.timers.advance(3000)
+    t.c.onLive(true)
+    t.timers.advance(60_000)
+    expect(t.c.getStatus().playing).toBeDefined()
+  })
+  it('一开始就没开播（运营在开播前试播）：不停', () => {
+    const t = setup({ settings: awaySettings() })
+    t.c.onLive(false)
+    t.c.play('away')
+    t.startLast(5000)
+    t.c.onLive(false)
+    t.timers.advance(60_000)
+    expect(t.c.getStatus().playing).toBeDefined()
+  })
+})
+
+describe('给界面看的“上一条”', () => {
+  it('被停掉的记成“已停”，不是出错', () => {
+    const t = setup({ settings: awaySettings() })
+    t.c.play('away')
+    t.say('我回来了')
+    expect(t.c.getStatus().last).toMatchObject({ name: '离开视频', ok: false, stopped: true })
+  })
+  it('出错的没有 stopped', () => {
+    const t = setup({ missing: ['tts-1.mp3'] })
+    t.c.play('jiaji')
+    expect(t.c.getStatus().last?.stopped).toBeUndefined()
+  })
+})

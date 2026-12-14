@@ -65,3 +65,18 @@ export function matchCue(text: string, cues: readonly MediaCue[]): CueMatch | nu
   }
   return best?.match ?? null
 }
+
+/**
+ * 停止口令：识别结果（先挖掉所有素材自己说的话）里包含其中一个就返回命中的口令（运营填的原文），否则 null。
+ * 素材自己的声音里如果有停止口令，挖掉以后就不会把自己停掉。
+ */
+export function matchStopWord(text: string, stopWords: readonly string[], cues: readonly MediaCue[]): string | null {
+  const cleaned = stripEchoes(normalizeCueText(text), cues)
+  let best: { word: string; len: number } | null = null
+  for (const w of stopWords) {
+    const n = normalizeCueText(w)
+    if (n.length < CUE_LIMITS.minTriggerChars) continue
+    if (cleaned.includes(n) && (!best || n.length > best.len)) best = { word: w, len: n.length }
+  }
+  return best?.word ?? null
+}

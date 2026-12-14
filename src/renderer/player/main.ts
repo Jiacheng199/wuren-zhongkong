@@ -2,22 +2,35 @@
  * 素材播放窗口：收主进程的指令播放 / 停止，播放结果报回去。
  * 音频和视频都用同一个 <video> 元素播（音频时隐藏画面，只显示一行字），所以同一时间只可能有一个在响。
  * 输出设备用 setSinkId 选；选的设备不在了退回系统默认并报给主进程告警。
+ * 没在播时的样子（黑屏 / 透明 / 隐藏 / 绿幕）由主进程发来，页面按 body 上的 look-* 类换底色；
+ * “正在播放：xxx”只在黑屏下显示。循环播放用 <video loop> 无缝重播，中间不闪黑、不报“播完”。
  */
 import './player.css'
 import { mediaErrorMessage, normalizeOutputs, pickSink } from './logic'
-import type { PlayCommand } from '../../main/media/types'
+import { showsCaption } from '../../main/media/look'
+import type { IdleLook, PlayCommand } from '../../main/media/types'
 
 const video = document.getElementById('video') as HTMLVideoElement
 const caption = document.getElementById('caption') as HTMLDivElement
 const api = window.wzkPlayer
 
 let currentId: string | undefined
+let look: IdleLook = 'black'
+
+const applyLook = (next: IdleLook): void => {
+  look = next
+  for (const c of [...document.body.classList]) if (c.startsWith('look-')) document.body.classList.remove(c)
+  document.body.classList.add(`look-${next}`)
+  if (!showsCaption(look)) caption.hidden = true
+}
+applyLook('black')
 
 const listOutputs = async () => normalizeOutputs(await navigator.mediaDevices.enumerateDevices())
 
 const reset = (): void => {
   currentId = undefined
   video.pause()
+  video.loop = false
   video.removeAttribute('src')
   video.load()
   video.classList.remove('on')
@@ -46,8 +59,9 @@ const play = async (cmd: PlayCommand): Promise<void> => {
   await applySink(cmd)
   if (currentId !== cmd.playId) return
   video.volume = Math.min(1, Math.max(0, cmd.volume))
+  video.loop = cmd.loop === true
   if (cmd.kind === 'video') video.classList.add('on')
-  else {
+  else if (showsCaption(look)) {
     caption.textContent = `正在播放：${cmd.name}`
     caption.hidden = false
   }
@@ -83,7 +97,8 @@ video.addEventListener('error', () => {
 })
 
 api.onCommand((msg) => {
-  if (msg.type === 'play') void play(msg.command)
+  if (msg.type === 'look') applyLook(msg.look)
+  else if (msg.type === 'play') void play(msg.command)
   else if (msg.type === 'stop') {
     if (!msg.playId || msg.playId === currentId) reset()
   } else if (msg.type === 'listOutputs') {

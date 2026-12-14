@@ -6,7 +6,7 @@
  * - checkSettings：保存前用。errors 有内容就不保存（触发词太短、没选文件……），warnings 只提醒。
  */
 import { echoPhraseOf, normalizeCueText, triggerProblem } from './match'
-import { CUE_LIMITS, TTS_VOICES, defaultMediaSettings, type CueIssue, type CueSource, type MediaCue, type MediaCueSettings, type TtsVoiceId } from './types'
+import { CUE_LIMITS, IDLE_LOOKS, TTS_VOICES, defaultMediaSettings, type CueIssue, type IdleLook, type CueSource, type MediaCue, type MediaCueSettings, type TtsVoiceId } from './types'
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 const str = (v: unknown, max = 200): string => (typeof v === 'string' ? v.trim().slice(0, max) : '')
@@ -18,6 +18,7 @@ const clampInt = (v: unknown, min: number, max: number, fallback: number): numbe
 export const isSafeFileName = (name: string): boolean => !!name && name.length <= 200 && !/[\\/]/.test(name) && name !== '.' && name !== '..' && !name.includes('\0')
 
 const VOICE_IDS = new Set<string>(TTS_VOICES.map((v) => v.id))
+const LOOK_IDS = new Set<string>(IDLE_LOOKS.map((l) => l.id))
 
 function sanitizeSource(raw: unknown): CueSource {
   const r = isObj(raw) ? raw : {}
@@ -56,6 +57,7 @@ function sanitizeCue(raw: unknown, seen: Set<string>): MediaCue {
   }
   const echo = str(r['echoText'], CUE_LIMITS.maxEchoChars)
   if (echo && cue.source.type !== 'tts') cue.echoText = echo
+  if (r['loop'] === true) cue.loop = true
   return cue
 }
 
@@ -72,6 +74,10 @@ export function sanitizeSettings(raw: unknown): MediaCueSettings {
     echoGuardMs: clampInt(raw['echoGuardMs'], 0, CUE_LIMITS.maxEchoGuardMs, d.echoGuardMs),
     stableInterims: clampInt(raw['stableInterims'], 0, CUE_LIMITS.maxStableInterims, d.stableInterims),
     output: { ...(deviceId && deviceId !== 'default' ? { deviceId } : {}), ...(label ? { label } : {}) },
+    idleLook: LOOK_IDS.has(raw['idleLook'] as string) ? (raw['idleLook'] as IdleLook) : d.idleLook,
+    maxLoopMinutes: clampInt(raw['maxLoopMinutes'], CUE_LIMITS.minLoopMinutes, CUE_LIMITS.maxLoopMinutes, d.maxLoopMinutes),
+    // 没有这个字段（老配置）给默认值；运营清空了（空数组）就保持空
+    stopWords: Array.isArray(raw['stopWords']) ? [...new Set(raw['stopWords'].map((t) => str(t, 40)).filter(Boolean))].slice(0, CUE_LIMITS.maxStopWords) : d.stopWords,
     cues: Array.isArray(raw['cues']) ? raw['cues'].slice(0, CUE_LIMITS.maxCues).map((c) => sanitizeCue(c, seen)) : d.cues
   }
 }
@@ -110,6 +116,38 @@ export function checkSettings(settings: MediaCueSettings): { errors: CueIssue[];
     const label = cue.name || '未命名'
     for (const m of r.errors) errors.push({ cueId: cue.id, message: `${label}：${m}` })
     for (const m of r.warnings) warnings.push({ cueId: cue.id, message: `${label}：${m}` })
+  }
+  // 停止口令
+  for (const w of settings.stopWords) {
+    const p = triggerProblem(w)
+    if (p) errors.push({ message: `停止播放口令“${w}”：${p.replace('触发词', '口令')}` })
+  }
+  // 素材自己说的话里包含停止口令：播放时这段话会先被当成回声去掉，所以不会把自己停掉；
+  // 但主播说的话如果整句就是这段话，也会被当成回声，停不下来
+  for (const cue of settings.cues) {
+    const echo = echoPhraseOf(cue)
+    if (!echo) continue
+    for (const w of settings.stopWords) {
+      const nw = normalizeCueText(w)
+      if (nw.length >= CUE_LIMITS.minTriggerChars && echo.includes(nw)) {
+        warnings.push({
+          cueId: cue.id,
+          message: `${cue.name || '未命名'}：素材里说的话包含停止口令“${w}”。播放时这句话不会把素材自己停掉；但主播如果说的正好是整句“${cue.source.type === 'tts' ? cue.source.text : cue.echoText}”，也会被当成素材的回声，停不下来，建议换个停止口令`
+        })
+      }
+    }
+  }
+  // 触发词和停止口令重叠：没在播时主播说停止口令，会把这条素材播起来
+  for (const cue of settings.cues) {
+    if (!cue.enabled) continue
+    for (const t of cue.triggers) {
+      const nt = normalizeCueText(t)
+      const w = settings.stopWords.find((x) => {
+        const nw = normalizeCueText(x)
+        return nw.length >= CUE_LIMITS.minTriggerChars && nt.length >= CUE_LIMITS.minTriggerChars && (nw.includes(nt) || nt.includes(nw))
+      })
+      if (w) warnings.push({ cueId: cue.id, message: `${cue.name || '未命名'}：触发词“${t}”和停止口令“${w}”重叠。正在播时说它会停止；没在播时说它会把这条播起来` })
+    }
   }
   // 两条开着的素材用了同一个触发词：只会播命中更长触发词 / 靠前的那条
   const owner = new Map<string, MediaCue>()

@@ -38,7 +38,36 @@ export interface MediaCue {
    * 识别结果里出现这段话时先把它去掉再匹配，防止素材的声音被麦克风收进去后触发自己或别的条目。
    */
   echoText?: string
+  /**
+   * 循环播放，直到停止（默认不勾）。勾了以后播完自动从头再播，直到：停止口令、运营点“停止播放”、
+   * 一键接管、下播、或到“循环最长时长”。用在主播离开时把画面换成预留视频。
+   */
+  loop?: boolean
 }
+
+/**
+ * 没在播时播放窗口的样子（直播伴侣“窗口采集”采它，叠在摄像头上面）：
+ * - black       黑屏（原来的做法，默认）：没在播时一直是黑的，会挡住摄像头，只适合不叠在摄像头上的用法
+ * - transparent 透明：无边框透明窗口，没在播时什么都没有；要看直播伴侣认不认窗口透明
+ * - hidden      隐藏窗口：没在播时把窗口藏起来，播视频时才显示（不抢焦点），播完再藏；要看直播伴侣采不到窗口时显示什么
+ * - greenscreen 绿幕：纯绿色 #00FF00，在直播伴侣里给这个来源加“抠图 / 色度键”把绿色抠掉
+ */
+export type IdleLook = 'black' | 'transparent' | 'hidden' | 'greenscreen'
+
+export const IDLE_LOOKS: ReadonlyArray<{ id: IdleLook; label: string; desc: string }> = [
+  { id: 'black', label: '黑屏（原来的做法）', desc: '没在播时窗口一直是黑的。叠在摄像头上面会一直挡住主播，只适合单独一个画面、手动切换的用法。' },
+  {
+    id: 'transparent',
+    label: '透明',
+    desc: '没在播时窗口是透明的，直播画面里应该能直接看到下面的摄像头；播视频时才盖上去。窗口没有边框，鼠标移到窗口最上面会出现一条拖动条。要在直播伴侣里试：有的采集方式不认透明，会显示成黑色。'
+  },
+  {
+    id: 'hidden',
+    label: '隐藏窗口',
+    desc: '没在播时把窗口藏起来，播视频时才显示（不抢键盘焦点），播完再藏。要在直播伴侣里试：窗口藏起来时直播伴侣可能显示黑屏、停在最后一帧，或者干脆采不到。'
+  },
+  { id: 'greenscreen', label: '绿幕', desc: '没在播时窗口是纯绿色（#00FF00）。在直播伴侣里给这个来源加“抠图 / 色度键”，把绿色抠掉，就能看到下面的摄像头。直播伴侣有抠色功能时最稳。' }
+]
 
 export interface MediaCueSettings {
   version: 1
@@ -50,6 +79,12 @@ export interface MediaCueSettings {
   stableInterims: number
   /** 声音从哪个输出设备出；都不填为系统默认 */
   output: { deviceId?: string; label?: string }
+  /** 没在播时播放窗口的样子，默认黑屏 */
+  idleLook: IdleLook
+  /** 循环播放最长多少分钟，默认 15，范围 1–60；到了就停并告警 */
+  maxLoopMinutes: number
+  /** 停止播放口令：正在播放时主播说到其中一个就停（播放期间、暂停期间都认）。默认“我回来了”，可以清空 */
+  stopWords: string[]
   cues: MediaCue[]
 }
 
@@ -69,6 +104,12 @@ export const CUE_LIMITS = {
   maxEchoGuardMs: 10_000,
   defaultStableInterims: 2,
   maxStableInterims: 5,
+  defaultMaxLoopMinutes: 15,
+  minLoopMinutes: 1,
+  maxLoopMinutes: 60,
+  maxStopWords: 10,
+  /** 看到“没在播”持续这么久才算下播（页面刷新时会短暂读不到“直播中”，不能因此停掉循环） */
+  offlineStopDelayMs: 10_000,
   /** 音频文件上限 20 MB：几十秒的提示音、口播远小于这个 */
   maxAudioBytes: 20 * 1024 * 1024,
   /** 视频文件上限 200 MB：1 分钟以内的 1080p 短视频一般在 10–100 MB */
@@ -95,6 +136,8 @@ export const EXAMPLE_CUE: MediaCue = {
   volume: CUE_LIMITS.defaultVolume
 }
 
+export const DEFAULT_STOP_WORDS: readonly string[] = ['我回来了']
+
 export function defaultMediaSettings(): MediaCueSettings {
   return {
     version: 1,
@@ -102,6 +145,9 @@ export function defaultMediaSettings(): MediaCueSettings {
     echoGuardMs: CUE_LIMITS.defaultEchoGuardMs,
     stableInterims: CUE_LIMITS.defaultStableInterims,
     output: {},
+    idleLook: 'black',
+    maxLoopMinutes: CUE_LIMITS.defaultMaxLoopMinutes,
+    stopWords: [...DEFAULT_STOP_WORDS],
     cues: [structuredClone(EXAMPLE_CUE)]
   }
 }
@@ -119,6 +165,8 @@ export interface PlayCommand {
   /** 0–1 */
   volume: number
   output: { deviceId?: string; label?: string }
+  /** 循环播放：播放窗口用 loop 无缝重播，不报“播完” */
+  loop: boolean
 }
 
 /** 播放窗口报回来的事 */
@@ -136,7 +184,7 @@ export interface OutputDevice {
 
 /** 给界面看的状态 */
 export interface MediaStatus {
-  playing?: { playId: string; cueId: string; name: string; kind: CueKind; origin: PlayOrigin; since: number; started: boolean }
+  playing?: { playId: string; cueId: string; name: string; kind: CueKind; origin: PlayOrigin; since: number; started: boolean; loop: boolean }
   /** 引擎是不是暂停（一键接管中）：暂停时语音不触发，手动播放照常 */
   paused: boolean
   voiceTrigger: boolean
@@ -144,7 +192,7 @@ export interface MediaStatus {
   /** 播放窗口开着没有 */
   playerOpen: boolean
   /** 最近一次播放的结果（给界面显示一行） */
-  last?: { name: string; ok: boolean; detail?: string; at: number }
+  last?: { name: string; ok: boolean; /** 中途被停掉（停止口令、点停止、接管、下播、到最长时长），不是出错 */ stopped?: boolean; detail?: string; at: number }
 }
 
 export interface SaveResult {
@@ -196,4 +244,9 @@ export const MEDIA_IPC = {
   playerContextMenu: 'media:player:contextMenu'
 } as const
 
-export type PlayerCommandMessage = { type: 'play'; command: PlayCommand } | { type: 'stop'; playId?: string } | { type: 'listOutputs'; reqId: number }
+export type PlayerCommandMessage =
+  | { type: 'play'; command: PlayCommand }
+  | { type: 'stop'; playId?: string }
+  | { type: 'listOutputs'; reqId: number }
+  /** 没在播时的样子（窗口一打开就发一次，改了设置再发） */
+  | { type: 'look'; look: IdleLook }
