@@ -9,7 +9,7 @@
 import type { Timers } from '../controller'
 import { realTimers } from '../controller'
 import type { ObsSettings, ObsStatusView, ObsTestResult, PlayCommand, PlayerReport } from '../types'
-import { createObsConnection, type ObsConnection, type ObsSocketFactory, type ObsStatus } from './connection'
+import { createObsConnection, withoutRetry, type ObsConnection, type ObsSocketFactory, type ObsStatus } from './connection'
 import type { ObsSecretStore } from './secret'
 import { createObsSwitcher, type ObsSwitchLog, type ObsSwitcher } from './switcher'
 
@@ -149,36 +149,29 @@ export function createObsService(options: ObsServiceOptions): ObsService {
     },
     async test(url) {
       const target = url?.trim() || options.getSettings().url
+      let settle: ((s: ObsStatus) => void) | undefined
       const temp = createObsConnection({
         getSettings: () => ({ enabled: true, url: target }),
         getPassword: () => options.secret.get(id),
         ...(options.socketFactory ? { socketFactory: options.socketFactory } : {}),
         timers,
-        // 测试只连一次，不重连
-        reconnectBaseMs: 60_000
+        // 测试只连一次：第一次失败就算结果，不重连
+        reconnectBaseMs: 60_000,
+        onStatus: (s) => {
+          if (s.state === 'connected' || s.state === 'authFailed' || s.state === 'reconnecting') settle?.(s)
+        }
       })
       try {
         const result = await new Promise<ObsStatus>((resolve) => {
-          const timer = timers.setTimeout(() => resolve({ state: 'reconnecting', url: target, message: `连 OBS 超过 6 秒没连上（${target}）` }), 6000)
-          let done = false
-          const check = (): void => {
-            const s = temp.status()
-            if (done) return
-            if (s.state === 'connected' || s.state === 'authFailed' || s.state === 'reconnecting') {
-              done = true
-              timers.clearTimeout(timer)
-              resolve(s)
-            }
-          }
-          temp.onConnected(check)
-          const poll = (): void => {
-            check()
-            if (!done) timers.setTimeout(poll, 50)
+          const timer = timers.setTimeout(() => settle?.({ state: 'reconnecting', url: target, message: `连 OBS 超过 6 秒没连上（${target}）` }), 6000)
+          settle = (s) => {
+            settle = undefined
+            timers.clearTimeout(timer)
+            resolve(s)
           }
           temp.start()
-          poll()
         })
-        if (result.state !== 'connected') return { ok: false, message: (result.message ?? '没连上').replace(/，\d+ 秒后重连$/, '') }
+        if (result.state !== 'connected') return { ok: false, message: withoutRetry(result.message ?? '没连上') }
         const version = await temp.request<{ obsVersion?: string; obsWebSocketVersion?: string }>('GetVersion').catch(() => ({}) as { obsVersion?: string; obsWebSocketVersion?: string })
         const list = await temp.request<SceneList>('GetSceneList')
         const names = sceneNames(list)

@@ -85,6 +85,10 @@ export interface ObsConnection {
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 
+/** 状态说明里“几秒后重连”前面的分隔；去掉它就是不带重连信息的原因（测试连接、告警里用） */
+export const RETRY_SEP = '；'
+export const withoutRetry = (message: string): string => message.replace(/；\d+ 秒后重连$/, '')
+
 export function createObsConnection(options: ObsConnectionOptions): ObsConnection {
   const timers = options.timers ?? realTimers
   const factory = options.socketFactory ?? defaultSocketFactory
@@ -143,7 +147,7 @@ export function createObsConnection(options: ObsConnectionOptions): ObsConnectio
     if (!settings.enabled) return
     const delay = Math.min(maxMs, baseMs * 2 ** attempt)
     attempt++
-    setStatus({ state: 'reconnecting', url: settings.url, message: `${message}，${Math.round(delay / 1000)} 秒后重连` })
+    setStatus({ state: 'reconnecting', url: settings.url, message: `${message}${RETRY_SEP}${Math.round(delay / 1000)} 秒后重连` })
     retryTimer = timers.setTimeout(() => {
       retryTimer = undefined
       connect()
@@ -264,7 +268,7 @@ export function createObsConnection(options: ObsConnectionOptions): ObsConnectio
             setStatus({ state: 'authFailed', url: settings.url, message: 'OBS 的 WebSocket 版本太旧，要 OBS 28 及以上' })
             return
           }
-          scheduleRetry(identified ? '和 OBS 的连接断了' : `连不上 OBS（${settings.url}）：OBS 开着没有？“工具 → WebSocket 服务器设置”里打开了没有？`)
+          scheduleRetry(identified ? '和 OBS 的连接断了' : `连不上 OBS（${settings.url}）。请确认 OBS 开着，并且在“工具 → WebSocket 服务器设置”里打开了服务`)
         })
       })
       .catch((e: unknown) => {

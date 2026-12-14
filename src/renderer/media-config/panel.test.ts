@@ -121,3 +121,40 @@ describe('面板：播放窗口和停止', () => {
     expect(changes.at(-1)).toBe(true)
   })
 })
+
+describe('面板：OBS', () => {
+  it('有 OBS 一块（测试连接显示版本和场景）；素材可以选“OBS 切场景”，选了以后不显示选文件，显示场景', async () => {
+    const api = fakeApi(settingsWith([cue({ id: 'a', name: '离开视频' })]))
+    window.wzkMedia = api
+    await render(h(MediaCuePanel, {}))
+    expect(host.textContent).toMatch(/连接 OBS/)
+    const testBtn = [...host.querySelectorAll('button')].find((b) => b.textContent === '测试连接')!
+    await act(async () => testBtn.click())
+    await act(async () => undefined)
+    expect(host.textContent).toMatch(/OBS 31\.0\.0.*场景：直播、离开画面/)
+    expect(host.querySelectorAll('#mc-obs-scenes option')).toHaveLength(2)
+    const mode = [...host.querySelectorAll<HTMLSelectElement>('select')].find((s) => s.title === '播放方式')!
+    await act(async () => {
+      mode.value = 'obs'
+      mode.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(host.textContent).toMatch(/切到场景/)
+    expect(host.textContent).not.toMatch(/选择文件/)
+    expect(host.textContent).toMatch(/多久切回/)
+  })
+  it('密码框只写：保存后清空输入框，界面上只有“已填 / 没填”', async () => {
+    const api = fakeApi(settingsWith([]))
+    window.wzkMedia = api
+    await render(h(MediaCuePanel, {}))
+    const pw = host.querySelector<HTMLInputElement>('input[type="password"]')!
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      setter.call(pw, 'obs-pw')
+      pw.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => [...host.querySelectorAll('button')].find((b) => b.textContent === '保存密码')!.click())
+    expect(api.obsSetPassword).toHaveBeenCalledWith('obs-pw')
+    expect(pw.value).toBe('')
+    expect(host.textContent).not.toContain('obs-pw')
+  })
+})

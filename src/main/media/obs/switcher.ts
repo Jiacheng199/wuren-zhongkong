@@ -16,7 +16,7 @@
 import type { Timers } from '../controller'
 import { realTimers } from '../controller'
 import type { PlayCommand, PlayerReport } from '../types'
-import type { ObsConnection } from './connection'
+import { withoutRetry, type ObsConnection } from './connection'
 import { MEDIA_RESTART, STATUS } from './protocol'
 
 export interface ObsSwitchLog {
@@ -136,7 +136,8 @@ export function createObsSwitcher(options: ObsSwitcherOptions): ObsSwitcher {
       report({ type: 'error', playId: c.playId, message })
     }
     if (connection.status().state !== 'connected') {
-      fail(`OBS 没连上，画面没切（${connection.status().message ?? '在素材设置里打开 OBS 连接并测试一下'}）`)
+      const why = connection.status().message
+      fail(`OBS 没连上，画面没切。${why ? withoutRetry(why) : '请在素材设置里打开 OBS 连接并点“测试连接”'}`)
       return
     }
     try {
