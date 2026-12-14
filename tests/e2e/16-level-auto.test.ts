@@ -3,7 +3,7 @@
  * - 配置里存的 auto 不再被降成确认：软件读进来仍是 auto。
  * - 商品表里有的号：进倒数（不是待确认），3 秒后软件自己在假页面上点一次“讲解”，回读成功。
  * - 倒数中点取消：不点。
- * - 商品表里没有的号：不倒数，出确认卡片，不点。
+ * - 商品表里没有的号：不倒数，不点。
  * - 一键接管后：不点。
  *
  * 不对“启动后第几秒”：回放脚本每 6 秒说一句，“商品表里有的号”和“20 号”（表里没有）交替着说。
@@ -96,15 +96,16 @@ describe.skipIf(!enabled)('联调：手动选的自动档（讲解）', { timeou
     expect((await mouseDowns()).length).toBe(before)
   })
 
-  it('商品表里没有的号：不倒数，出确认卡片，没人点就作废，不点页面', async () => {
+  // 商品表不是空的时候，表里没有的号引擎直接拦下（“本场排品里没有 N 号”）；商品表是空的才出确认卡片（单元测试里有）。这里只守住“不倒数、不点”。
+  it('商品表里没有的号：不倒数，不点页面', async () => {
     const said = await nextSaid(Date.now(), false)
-    const done = await k.waitRecent('这一句作废', (r) => r.id === said.id && r.status === 'expired', 20_000)
-    expect(done.level).toBe('confirm')
-    const logs = logsOf(done.id)
-    expect(logs.some((l) => l['status'] === 'pendingConfirm')).toBe(true)
-    expect(logs.some((l) => l['status'] === 'countdown')).toBe(false)
-    // 这一句从头到尾没点过页面（期间别的句子可能点，所以只看它作废之前、它出现之后有没有它自己的执行记录）
-    expect(logs.some((l) => l['status'] === 'executing' || l['status'] === 'succeeded')).toBe(false)
+    expect(['blocked', 'pendingConfirm']).toContain(said.status)
+    if (said.status === 'blocked') expect(said.detail).toContain(`本场排品里没有 ${UNKNOWN} 号`)
+    const again = await nextSaid(said.createdAt, false)
+    expect(again.status).not.toBe('countdown')
+    const logs = logsOf(said.id)
+    expect(logs.some((l) => l['status'] === 'countdown' || l['status'] === 'executing' || l['status'] === 'succeeded')).toBe(false)
+    expect((await k.page()).explaining).not.toBe(UNKNOWN)
   })
 
   it('一键接管后：倒数中的作废，之后说的也不点', async () => {
