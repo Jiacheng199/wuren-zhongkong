@@ -20,7 +20,7 @@ import { createMicMonitor, type MicMonitorOptions } from './mic'
 import { analyzeFrame } from './mic'
 import { createAudioBuffer, DEFAULT_IDLE, type IdleOptions } from './idle'
 import { createCommandStream, type AsrResult, type FiredCommand } from './stream'
-import { AUTO_MIN_CONFIDENCE, BLOCK_REASON_TEXT, type BlockedMention, type ParsedVoiceCommand } from './parse'
+import { BLOCK_REASON_TEXT, type BlockedMention, type ParsedVoiceCommand } from './parse'
 import { createIntentJudge, type IntentJudge, type IntentJudgeOutcome } from './intentJudge'
 import type { FetchLike, ModelApi } from '../comments/model'
 
@@ -332,18 +332,10 @@ export function createVoice(options: VoiceOptions): Voice {
         return
       }
     }
-    // 拿不准的（没有动作词、像在回应观众、把握分低）：不自动执行。
-    // 自动档改成确认；打开了“听到口令直接讲解”时改成提示（引擎的直接讲解只看档位，确认档会被直接执行）
-    // 模型确认过的不再按“拿不准”降档
-    const why = cmd.modelConfirmed
-      ? undefined
-      : cmd.uncertain
-        ? BLOCK_REASON_TEXT[cmd.uncertain]
-        : cmd.loose
-          ? '没有动作词'
-          : cmd.confidence < AUTO_MIN_CONFIDENCE
-            ? '把握分低'
-            : undefined
+    // 只有“像在回应观众、拿不准”（parse / stream 标的 uncertain）才不自动执行：
+    // 自动档改成确认；打开了“听到口令直接讲解”时改成提示（引擎的直接讲解只看档位，确认档会被直接执行）。
+    // 没有动作词的普通宽松命中、把握分在门槛以上的普通命中，照常按档位走。模型确认过的也不降档
+    const why = !cmd.modelConfirmed && cmd.uncertain ? BLOCK_REASON_TEXT[cmd.uncertain] : undefined
     if (why) {
       if (level === 'auto') level = 'confirm'
       let direct = false

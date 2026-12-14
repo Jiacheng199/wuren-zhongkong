@@ -1014,12 +1014,12 @@ describe('回应观众的话：拿不准的不自动执行，挡掉的看得出�
   }
   const levels = (engine: ReturnType<typeof fakeEngine>) => engine.submit.mock.calls.map((c) => (c[0] as ActionRequest).level)
 
-  it('自动档：有动作词的正常口令照旧自动；没有动作词、拿不准的改成确认', async () => {
+  it('自动档：正常口令照旧自动（包括没有动作词的、不带“链接”的）；只有拿不准的改成确认', async () => {
     const { engine, say, voice } = await setup({ level: 'auto' })
     say('讲解3号链接', 0)
     say('来5号链接', 10_000)
     say('感谢下单讲解8号链接', 20_000)
-    expect(levels(engine)).toEqual(['auto', 'confirm', 'confirm'])
+    expect(levels(engine)).toEqual(['auto', 'auto', 'confirm'])
     const last = engine.submit.mock.calls[2]![0] as ActionRequest
     expect(last.summary).toContain('拿不准')
     expect(last.reason).toMatchObject({ type: 'voice', uncertain: '在感谢、播报订单' })
@@ -1031,7 +1031,20 @@ describe('回应观众的话：拿不准的不自动执行，挡掉的看得出�
     say('讲解3号链接', 0)
     say('来5号链接', 10_000)
     say('讲解8号链接是吧', 20_000)
-    expect(levels(engine)).toEqual(['confirm', 'hint', 'hint'])
+    expect(levels(engine)).toEqual(['confirm', 'confirm', 'hint'])
+    await voice.stop()
+  })
+
+  it('钉住：模型复核关着时，自动档下“来 5 号链接”“讲解 3 号”仍然自动提交，不降档', async () => {
+    const { engine, finals, say, voice } = await setup({ level: 'auto' })
+    say('来5号链接', 0)
+    say('讲解3号', 10_000)
+    expect(engine.submit.mock.calls.map((c) => [(c[0] as ActionRequest).cartIndex, (c[0] as ActionRequest).level])).toEqual([
+      [5, 'auto'],
+      [3, 'auto']
+    ])
+    expect(engine.submit.mock.calls.every((c) => !(c[0] as ActionRequest).summary.includes('拿不准'))).toBe(true)
+    expect(finals.map((f) => f.note)).toEqual(['触发讲解 5 号链接', '触发讲解 3 号链接'])
     await voice.stop()
   })
 
