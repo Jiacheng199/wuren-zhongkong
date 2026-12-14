@@ -17,6 +17,8 @@ export interface ConsoleActions {
   stopKeepExplain(): void
   /** 操作台：运营点某一行的“讲解”，软件代点（不出卡片）。结果之后出现在最近操作里 */
   explainNow(cartIndex: number): Promise<{ ok: boolean; message?: string }>
+  /** 关掉一条告警（只是不再显示） */
+  dismissAlert(id: string): Promise<{ ok: boolean; message?: string }>
 }
 
 export interface Demo {
@@ -104,7 +106,7 @@ const UPCOMING_SAMPLES = [
 ]
 
 /** 演示的商品表：56 个商品，模拟中控台购物车 */
-const DEMO_TITLES = ['小白鞋', '连衣裙', '防晒衣', '帆布包', '羊毛围巾', '运动袜', '保温杯', '遮阳帽', '加绒卫衣', '牛仔裤', '真丝睡衣', '羽绒马甲', '针织开衫', '老爹鞋', '双肩包', '冰丝袖套', '雪地靴', '围巾手套套装', '儿童外套', '情侣卫衣']
+const DEMO_TITLES = ['连衣裙', '运动袜', '小白鞋', '帆布包', '羊毛围巾', '防晒衣', '遮阳帽', '保温杯', '加绒卫衣', '牛仔裤', '真丝睡衣', '羽绒马甲', '针织开衫', '老爹鞋', '双肩包', '冰丝袖套', '雪地靴', '围巾手套套装', '儿童外套', '情侣卫衣']
 export function demoCart(currentIndex: number | undefined): CartRow[] {
   return Array.from({ length: 56 }, (_, i) => {
     const n = i + 1
@@ -361,9 +363,29 @@ export function createDemo(start: number, options: DemoOptions = {}): Demo {
           state = { ...state, liveStartedAt: now() - minutes * 60_000, liveStartSource: 'manual' }
           emit()
         },
+        async dismissAlert(id) {
+          if (!state.alerts.some((a) => a.id === id)) return { ok: false, message: '这条告警已经没有了' }
+          state = { ...state, alerts: state.alerts.filter((a) => a.id !== id) }
+          emit()
+          return { ok: true }
+        },
         async explainNow(cartIndex) {
           if (state.mode === 'paused') return { ok: false, message: '已暂停，点“恢复”后才能代点' }
-          if (!state.cart?.some((r) => r.cartIndex === cartIndex)) return { ok: false, message: `商品列表里没有 ${cartIndex} 号` }
+          const row = state.cart?.find((r) => r.cartIndex === cartIndex)
+          if (!row) return { ok: false, message: `商品列表里没有 ${cartIndex} 号` }
+          if (row.explaining) {
+            // 正在讲解的再点：再弹一次讲解卡，并接上持续讲解（和 A 路的做法一样）
+            const at = now()
+            const ke = state.keepExplain
+            const round = (ke?.cartIndex === cartIndex ? ke.count : 0) + 1
+            state = {
+              ...state,
+              recent: toRecent([pop(round, at)].map((r) => ({ ...r, cartIndex, summary: `续弹讲解卡 ${cartIndex} 号 ${row.title}`, reason: { type: 'keepExplain' as const, cartIndex, round } }))),
+              keepExplain: { cartIndex, title: row.title, since: ke?.cartIndex === cartIndex ? ke.since : at, count: round, lastPopAt: at, nextPopAt: at + KEEP_INTERVAL_MS }
+            }
+            emit()
+            return { ok: true, message: ke ? '已再弹一次讲解卡' : '已再弹一次讲解卡，持续讲解接上了' }
+          }
           if (operatorExplain) return { ok: false, message: `${operatorExplain.cartIndex} 号还没点完` }
           operatorExplain = { cartIndex, at: now() + 900 }
           return { ok: true }

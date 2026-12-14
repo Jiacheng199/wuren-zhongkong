@@ -8,6 +8,7 @@ import { useEngineState } from '../useEngineState'
 import { createDemo, createDemoPageWindow, demoMediaLogs, type ConsoleActions } from './demo'
 import { PAGE_WINDOW_POLL_MS, loadPageWindowState, togglePageWindow } from './pageWindow'
 import { isMediaLog } from './media'
+import { dismissAlert as dismissAlertCall } from './alerts'
 import type { ModeConfig } from './direct'
 import { hasMediaApi } from './MediaSection'
 
@@ -110,6 +111,7 @@ export function demoModeConfig(search: string): ModeConfig {
   const off = new URLSearchParams(search).get('modes') === 'off'
   return {
     voiceDirectExplain: { enabled: !off },
+    keepExplain: { enabled: true, intervalSec: 30 },
     commentReply: { enabled: true, level: off ? 'confirm' : 'auto', minIntervalSec: 30, maxPerSession: 60 }
   }
 }
@@ -194,6 +196,7 @@ export function createLiveActions(getApi: () => WzkApi): ConsoleActions {
     openWindow: (name) => void getApi().openWindow(name),
     setLiveElapsedMinutes: (minutes) => void getApi().setLiveElapsedMinutes(minutes),
     stopKeepExplain: () => void getApi().stopKeepExplain(),
+    dismissAlert: (id) => dismissAlertCall(getApi(), id),
     explainNow: async (cartIndex) => {
       const api = getApi()
       if (typeof api?.explainNow !== 'function') return { ok: false, message: '这个版本还不支持操作台代点讲解' }
