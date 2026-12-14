@@ -51,10 +51,11 @@ describe('createVoice + 回放', () => {
     const script = readFileSync(join(__dirname, 'replay-sample.txt'), 'utf8')
     const voice = createVoice({ engine, getConfig: () => config, provider: createReplayAsr({ script, timers }), timers })
     await voice.start()
-    vi.advanceTimersByTime(60_000)
+    vi.advanceTimersByTime(90_000)
 
     const submitted = engine.submit.mock.calls.map((c) => c[0] as ActionRequest)
-    expect(submitted).toHaveLength(3)
+    // 后面几句回应观众的话只有“感谢小王下单，我们来看 12 号链接”算（另起一句要讲）
+    expect(submitted.map((r) => r.cartIndex)).toEqual([3, 12, 7, 12])
     expect(submitted[0]).toEqual({
       kind: 'explain',
       feature: 'F2',
@@ -62,7 +63,7 @@ describe('createVoice + 回放', () => {
       cartIndex: 3,
       productId: 'p3',
       summary: '该切到 3 号了（小白鞋）',
-      reason: { type: 'voice', text: '来，讲解3号链接', verb: '讲解', cartIndex: 3 }
+      reason: { type: 'voice', text: '来，讲解3号链接', verb: '讲解', cartIndex: 3, confidence: 1 }
     })
     expect(submitted[1]).toMatchObject({ cartIndex: 12, productId: 'p12', summary: '该切到 12 号了（羊毛大衣）' })
     // 配置里没有 7 号：照样提交，productId 为空
@@ -243,14 +244,17 @@ describe('createMicMonitor', () => {
 
   it('安静房间里偶尔一帧有信号：不清告警，也不重复提（12-13 一晚上记了 1627 次）', () => {
     const engine = fakeEngine()
-    const m = createMicMonitor({ engine, timers, silentAlertMs: 10_000, checkIntervalMs: 5000 })
+    const m = createMicMonitor({ engine, timers, silentAlertMs: 10_000, checkIntervalMs: 30_000 })
     m.start()
     // 20 小时：大部分是数字静音（不送帧和送全零帧对监测是一样的，这里省掉），每 30 秒有一两帧过阈值
+    // 帧先算好：每次现算 1600 个正弦值，4800 次就要几百毫秒
+    const blip = tone(3000)
+    const zero = new Int16Array(1600)
     for (let t = 0; t < 2400; t++) {
-      m.frame(tone(3000))
+      m.frame(blip)
       vi.advanceTimersByTime(100)
-      m.frame(tone(3000))
-      m.frame(new Int16Array(1600))
+      m.frame(blip)
+      m.frame(zero)
       vi.advanceTimersByTime(29_900)
     }
     expect(engine.raiseAlert).toHaveBeenCalledTimes(1)
@@ -724,11 +728,15 @@ describe('空闲断开识别（识别按音频时长收费）', () => {
     await voice.stop()
   })
 
-  /** 异步版：每帧之间让 Promise 跑完（断开、连上都是异步的） */
-  const feedAsync = async (mic: ReturnType<typeof fakeMic>, ms: number, frame: () => Int16Array = quiet) => {
-    for (let t = 0; t < ms; t += 100) {
+  /**
+   * 异步版：每帧之间让 Promise 跑完（断开、连上都是异步的）。
+   * stepMs：安静的时候不用逐帧送（空闲判断每秒一次），按秒送能少跑很多步——
+   * 原来逐帧异步推进 1.5 万多步，单独跑 1.1 秒，整套测试并行、机器忙时会超过 5 秒的超时。
+   */
+  const feedAsync = async (mic: ReturnType<typeof fakeMic>, ms: number, frame: () => Int16Array = quiet, stepMs = 100) => {
+    for (let t = 0; t < ms; t += stepMs) {
       mic.push(frame())
-      await vi.advanceTimersByTimeAsync(100)
+      await vi.advanceTimersByTimeAsync(stepMs)
     }
   }
 
@@ -739,7 +747,7 @@ describe('空闲断开识别（识别按音频时长收费）', () => {
     const voice = createVoice({ engine, getConfig: () => config, provider: p.provider, mic, timers })
     await voice.start()
     for (let i = 0; i < 5; i++) {
-      await feedAsync(mic, 5 * 60_000 + 1000)
+      await feedAsync(mic, 5 * 60_000 + 1000, quiet, 1000)
       await feedAsync(mic, 2000, () => loud())
     }
     expect(p.calls.start).toBe(6)
@@ -975,6 +983,93 @@ describe('没开播不用语音识别接口（省钱，用户 2026-12-14 要求�
     expect(voice.getStatus().code).toBe('replay')
     await vi.advanceTimersByTimeAsync(5000)
     expect(engine.submit).toHaveBeenCalledTimes(1)
+    await voice.stop()
+  })
+})
+
+describe('回应观众的话：拿不准的不自动执行，挡掉的看得出原因', () => {
+  const setup = async (opts: { level?: EngineState['levels']['F2']; direct?: boolean; current?: number } = {}) => {
+    const engine = fakeEngine(opts.level ?? 'auto')
+    if (opts.current !== undefined) {
+      const state = { levels: { F1: 'hint', F2: opts.level ?? 'auto', F3: 'hint' }, currentExplain: { cartIndex: opts.current } } as EngineState
+      vi.mocked(engine.getState).mockImplementation(() => state)
+    }
+    const p = manualProvider()
+    const events: VoiceEvent[] = []
+    const finals: Array<{ text: string; note?: string }> = []
+    const cfg = { ...config, voiceDirectExplain: { enabled: opts.direct === true } } as SessionConfig
+    const voice = createVoice({
+      engine,
+      getConfig: () => cfg,
+      provider: p.provider,
+      mic: fakeMic(),
+      timers,
+      onEvent: (e) => events.push(e),
+      onFinalSentence: (f) => finals.push({ text: f.text, note: f.note })
+    })
+    await voice.start()
+    let n = 0
+    const say = (text: string, at: number) => p.l.onResult({ sentenceId: `s${n++}`, text, isFinal: true, at })
+    return { engine, events, finals, say, voice }
+  }
+  const levels = (engine: ReturnType<typeof fakeEngine>) => engine.submit.mock.calls.map((c) => (c[0] as ActionRequest).level)
+
+  it('自动档：有动作词的正常口令照旧自动；没有动作词、拿不准的改成确认', async () => {
+    const { engine, say, voice } = await setup({ level: 'auto' })
+    say('讲解3号链接', 0)
+    say('来5号链接', 10_000)
+    say('感谢下单讲解8号链接', 20_000)
+    expect(levels(engine)).toEqual(['auto', 'confirm', 'confirm'])
+    const last = engine.submit.mock.calls[2]![0] as ActionRequest
+    expect(last.summary).toContain('拿不准')
+    expect(last.reason).toMatchObject({ type: 'voice', uncertain: '在感谢、播报订单' })
+    await voice.stop()
+  })
+
+  it('打开了“听到口令直接讲解”：拿不准的改成提示（不会被直接点）', async () => {
+    const { engine, say, voice } = await setup({ level: 'confirm', direct: true })
+    say('讲解3号链接', 0)
+    say('来5号链接', 10_000)
+    say('讲解8号链接是吧', 20_000)
+    expect(levels(engine)).toEqual(['confirm', 'hint', 'hint'])
+    await voice.stop()
+  })
+
+  it('挡掉的句子：不提交，发 blocked 事件，话术记录备注写明号码和原因', async () => {
+    const { engine, events, finals, say, voice } = await setup({ level: 'confirm' })
+    say('感谢张姐下单8号链接', 0)
+    say('你问的是，3号链接吗', 5000)
+    say('讲解12号链接', 10_000)
+    say('大家好', 15_000)
+    expect(engine.submit).toHaveBeenCalledTimes(1)
+    expect(events).toContainEqual({
+      type: 'blocked',
+      sentenceId: 's0',
+      text: '感谢张姐下单8号链接',
+      mentions: [{ cartIndex: 8, reason: 'thanks', reasonText: '在感谢、播报订单' }]
+    })
+    expect(finals).toEqual([
+      { text: '感谢张姐下单8号链接', note: '提到 8 号链接，没触发讲解（在感谢、播报订单）' },
+      { text: '你问的是，3号链接吗', note: '提到 3 号链接，没触发讲解（在确认、复述观众的问题）' },
+      { text: '讲解12号链接', note: '触发讲解 12 号链接' },
+      { text: '大家好', note: undefined }
+    ])
+    await voice.stop()
+  })
+
+  it('拿不准的在话术记录里写明', async () => {
+    const { finals, say, voice } = await setup({ level: 'confirm' })
+    say('感谢下单讲解8号链接', 0)
+    expect(finals[0]!.note).toBe('触发讲解 8 号链接，拿不准（在感谢、播报订单），不自动执行')
+    await voice.stop()
+  })
+
+  it('没有动作词、提到的就是正在讲解的号：不再切，备注写明', async () => {
+    const { engine, finals, say, voice } = await setup({ level: 'confirm', current: 8 })
+    say('8号链接是纯棉的', 0)
+    say('讲解8号链接', 10_000)
+    expect(engine.submit).toHaveBeenCalledTimes(1)
+    expect(finals[0]!.note).toBe('提到 8 号链接，没触发讲解（正在讲解的就是这个商品）')
     await voice.stop()
   })
 })

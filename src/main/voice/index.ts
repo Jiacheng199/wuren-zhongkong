@@ -20,6 +20,7 @@ import { createMicMonitor, type MicMonitorOptions } from './mic'
 import { analyzeFrame } from './mic'
 import { createAudioBuffer, DEFAULT_IDLE, type IdleOptions } from './idle'
 import { createCommandStream, type AsrResult, type FiredCommand } from './stream'
+import { AUTO_MIN_CONFIDENCE, BLOCK_REASON_TEXT, type BlockedMention } from './parse'
 
 export { parseVoiceCommand, normalizeText } from './parse'
 export { createCommandStream } from './stream'
@@ -42,6 +43,8 @@ export type VoiceEvent =
    * 每句话最多发两次：第一次被判为忽略时一次，最终结果出来时再一次（带完整文字，final 为 true）。
    */
   | { type: 'ignored'; sentenceId: string; text: string; final: boolean; reason: 'mediaPlaying' }
+  /** 这句话提到了号码，但因为上下文没算讲解口令（感谢下单、复述观众的问题……），见 parse.ts 第 8 条 */
+  | { type: 'blocked'; sentenceId: string; text: string; mentions: Array<BlockedMention & { reasonText: string }> }
   /** 回调里抛出的错误：已经接住，不会变成没人接的异常 */
   | { type: 'internalError'; where: string; message: string }
   /**
@@ -98,6 +101,8 @@ export interface FinalSentence {
   text: string
   sentenceId: string
   duringMedia: boolean
+  /** 这句话和讲解口令的关系，给话术记录的备注用：触发了哪个号、拿不准、提到了但为什么没触发。没提到号码时没有 */
+  note?: string
 }
 
 export interface VoiceOptions {
@@ -248,6 +253,16 @@ export function createVoice(options: VoiceOptions): Voice {
 
   const currentF2Level = (): AutomationLevel | 'off' => engine.getState().levels.F2 ?? getConfig().levels.F2
 
+  /** 每句话和讲解口令的关系（给话术记录写备注）；最终结果报出去时取走 */
+  const commandNotes = new Map<string, string>()
+  const setNote = (sentenceId: string, note: string): void => {
+    commandNotes.set(sentenceId, note)
+    if (commandNotes.size > 200) {
+      const oldest = commandNotes.keys().next().value
+      if (oldest !== undefined) commandNotes.delete(oldest)
+    }
+  }
+
   const handleCommand = (fired: FiredCommand): void => {
     const cmd = fired.command
     if (cmd.type === 'stop') {
@@ -258,13 +273,44 @@ export function createVoice(options: VoiceOptions): Voice {
     }
     const cartIndex = cmd.cartIndex
     if (cartIndex === undefined) return
-    const level = currentF2Level()
+    let level = currentF2Level()
     if (level === 'off') {
+      setNote(fired.sentenceId, `提到 ${cartIndex} 号链接，讲解功能关着`)
       emit({ type: 'command', fired, submitted: false, detail: 'F2 已关闭' })
       return
     }
+    // 没有动作词、只是提到正在讲解的这个号（“8 号链接是纯棉的”）：不用再切
+    if (cmd.loose) {
+      let current: number | undefined
+      try {
+        current = engine.getState().currentExplain?.cartIndex
+      } catch {
+        current = undefined
+      }
+      if (current === cartIndex) {
+        setNote(fired.sentenceId, `提到 ${cartIndex} 号链接，没触发讲解（${BLOCK_REASON_TEXT.current}）`)
+        emit({ type: 'command', fired, submitted: false, detail: BLOCK_REASON_TEXT.current })
+        return
+      }
+    }
+    // 拿不准的（没有动作词、像在回应观众、把握分低）：不自动执行。
+    // 自动档改成确认；打开了“听到口令直接讲解”时改成提示（引擎的直接讲解只看档位，确认档会被直接执行）
+    const why = cmd.uncertain ? BLOCK_REASON_TEXT[cmd.uncertain] : cmd.loose ? '没有动作词' : cmd.confidence < AUTO_MIN_CONFIDENCE ? '把握分低' : undefined
+    if (why) {
+      if (level === 'auto') level = 'confirm'
+      let direct = false
+      try {
+        direct = getConfig().voiceDirectExplain?.enabled === true
+      } catch {
+        direct = false
+      }
+      if (level === 'confirm' && direct) level = 'hint'
+    }
     const product = getConfig().products.find((p) => p.cartIndex === cartIndex)
     const name = product?.shortName ?? product?.title
+    const summary = name ? `该切到 ${cartIndex} 号了（${name}）` : `该切到 ${cartIndex} 号了`
+    // reason 里多带 confidence、uncertain：@shared 的 TriggerReason 还没有这两个字段，引擎以后可以据此判断（见汇报）
+    const reason = { type: 'voice' as const, text: cmd.text, verb: cmd.verb, cartIndex, confidence: cmd.confidence, ...(why ? { uncertain: why } : {}) }
     engine.submit({
       kind: 'explain',
       feature: 'F2',
@@ -272,10 +318,11 @@ export function createVoice(options: VoiceOptions): Voice {
       cartIndex,
       // 配置里查不到也照样提交，由引擎 / 执行器按序号处理
       productId: product?.id,
-      summary: name ? `该切到 ${cartIndex} 号了（${name}）` : `该切到 ${cartIndex} 号了`,
-      reason: { type: 'voice', text: cmd.text, verb: cmd.verb, cartIndex }
+      summary: why ? `${summary}？（拿不准：${why}，请确认）` : summary,
+      reason
     })
-    emit({ type: 'command', fired, submitted: true })
+    setNote(fired.sentenceId, why ? `触发讲解 ${cartIndex} 号链接，拿不准（${why}），不自动执行` : `触发讲解 ${cartIndex} 号链接`)
+    emit({ type: 'command', fired, submitted: true, ...(why ? { detail: `拿不准：${why}` } : {}) })
   }
 
   const clearOfflineTimer = (): void => {
@@ -345,14 +392,38 @@ export function createVoice(options: VoiceOptions): Voice {
 
   /** 已经报过最终结果的句子（识别偶尔会对同一句重复给最终结果） */
   const finalReported = new Set<string>()
+  /** 最终结果出来后：被挡掉的号码发事件，并拼出话术记录的备注 */
+  const finalNote = (result: AsrResult): string | undefined => {
+    const notes: string[] = []
+    const own = commandNotes.get(result.sentenceId)
+    commandNotes.delete(result.sentenceId)
+    if (own) notes.push(own)
+    const verdict = stream.verdictOf(result.sentenceId)
+    const mentions = (verdict?.blocked ?? []).map((b) => ({ ...b, reasonText: BLOCK_REASON_TEXT[b.reason] }))
+    if (mentions.length > 0) {
+      emit({ type: 'blocked', sentenceId: result.sentenceId, text: result.text, mentions })
+      const seen = new Set<number>()
+      for (const m of mentions) {
+        if (seen.has(m.cartIndex)) continue
+        seen.add(m.cartIndex)
+        notes.push(`提到 ${m.cartIndex} 号链接，没触发讲解（${m.reasonText}）`)
+      }
+    }
+    return notes.length > 0 ? notes.join('；') : undefined
+  }
+
   const reportFinal = (result: AsrResult, duringMedia: boolean): void => {
+    const note = finalNote(result)
+    if (!options.onFinalSentence) return
     if (finalReported.has(result.sentenceId) || result.text.trim() === '') return
     finalReported.add(result.sentenceId)
     if (finalReported.size > 500) {
       const oldest = finalReported.values().next().value
       if (oldest !== undefined) finalReported.delete(oldest)
     }
-    guard('onFinalSentence', () => options.onFinalSentence?.({ at: result.at, text: result.text, sentenceId: result.sentenceId, duringMedia }))()
+    guard('onFinalSentence', () =>
+      options.onFinalSentence?.({ at: result.at, text: result.text, sentenceId: result.sentenceId, duringMedia, ...(note ? { note } : {}) })
+    )()
   }
 
   const asrListeners = {
@@ -363,7 +434,7 @@ export function createVoice(options: VoiceOptions): Voice {
       // 忽略的句子：讲解口令丢掉，停止口令照常接管
       const fired = stream.push(result, { onlyStop: ignored })
       if (fired) handleCommand(fired)
-      if (result.isFinal && options.onFinalSentence) reportFinal(result, ignored)
+      if (result.isFinal) reportFinal(result, ignored)
     }),
     onError: guard('onError', (e: AsrError) => onAsrError(e)),
     onState: guard('onState', (st: AsrState) => {

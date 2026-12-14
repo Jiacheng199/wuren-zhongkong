@@ -288,3 +288,18 @@ describe('话术记录', () => {
     await r.dispose()
   })
 })
+
+describe('话术记录的备注', () => {
+  it('素材播放中和口令备注合在一起写', async () => {
+    const r = make()
+    r.setLive(T0, 'page')
+    r.push({ at: T0 + 1000, text: '感谢下单8号链接', sentenceId: 'a', note: '提到 8 号链接，没触发讲解（在感谢、播报订单）' })
+    r.push({ at: T0 + 2000, text: '讲解3号链接', sentenceId: 'b', duringMedia: true, note: '触发讲解 3 号链接' })
+    await r.flush()
+    expect(rowsOf('话术-20261213-2030.csv').slice(2).map((x) => x[3])).toEqual([
+      '提到 8 号链接，没触发讲解（在感谢、播报订单）',
+      '素材播放中；触发讲解 3 号链接'
+    ])
+    await r.dispose()
+  })
+})

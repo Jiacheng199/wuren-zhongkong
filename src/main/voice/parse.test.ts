@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_VOICE } from '@shared/types'
 import { parseCnNumber } from './cnNumber'
-import { LOOSE_EXPLAIN_VERB, normalizeText, parseVoiceCommand } from './parse'
+import { analyzeVoiceCommand, AUTO_MIN_CONFIDENCE, isRespondLeadIn, LOOSE_EXPLAIN_VERB, normalizeText, parseVoiceCommand, type BlockReason } from './parse'
 
 /** 默认模板：looseExplain 没写，按宽松模式 */
 const T = DEFAULT_VOICE
@@ -42,7 +42,7 @@ describe('normalizeText', () => {
     expect(normalizeText('讲解 ３ 号，链接！').text).toBe('讲解3号链接')
   })
   it('改常见错字并标记', () => {
-    expect(normalizeText('讲解3号连接')).toEqual({ text: '讲解3号链接', corrected: true, breaks: [] })
+    expect(normalizeText('讲解3号连接')).toEqual({ text: '讲解3号链接', corrected: true, breaks: [], questions: [] })
     expect(normalizeText('讲完了，来看 5 号').breaks).toEqual([3])
     expect(normalizeText('讲解3好链接').text).toBe('讲解3号链接')
     expect(normalizeText('讲解三号链节').text).toBe('讲解三号链接')
@@ -329,5 +329,114 @@ describe('停止口令', () => {
     expect(parseVoiceCommand('讲解4号链接', { ...custom, looseExplain: false })).toBeNull()
     // 宽松模式：说到“4 号链接”就算，动作词不在表里也一样
     expect(parseVoiceCommand('讲解4号链接', custom)).toMatchObject({ cartIndex: 4, verb: LOOSE_EXPLAIN_VERB, loose: true })
+  })
+})
+
+/**
+ * 回应观众的话（2026-12-14，用户直播时发现“感谢下单 N 号链接”“你问的是 8 号链接么”也会切品）。
+ * 每一条：[该挡的说法, 原因, 相近的正常说法, 正常说法命中的号码]
+ */
+const RESPOND_PAIRS: Array<[string, BlockReason, string, number]> = [
+  // 感谢、播报订单
+  ['感谢下单8号链接', 'thanks', '大家赶紧下单8号链接', 8],
+  ['谢谢张姐拍下8号链接', 'thanks', '想要的宝宝去拍8号链接', 8],
+  ['恭喜小王抢到8号链接', 'thanks', '赶紧去抢8号链接', 8],
+  ['多谢姐妹支持，8号链接', 'thanks', '姐妹们，8号链接', 8],
+  ['欢迎小李下单8号链接', 'thanks', '欢迎新来的宝宝，今天主推8号链接', 8],
+  ['又一单8号链接', 'thanks', '再来一个8号链接', 8],
+  ['8号链接又出单了', 'thanks', '8号链接今天特价', 8],
+  ['8号链接又拍了一单', 'thanks', '8号链接拍一件送一件', 8],
+  ['入手了8号链接的宝宝', 'thanks', '入手8号链接的宝宝今天有赠品', 8],
+  ['谢谢大家的支持，8号链接', 'thanks', '谢谢大家的支持，接下来我们讲解8号链接', 8],
+  // 确认、复述观众的问题
+  ['你问的是8号链接吗', 'question', '我们来看8号链接', 8],
+  ['你问的是，8号链接吗', 'question', '好，8号链接', 8],
+  ['你说的是8号链接么', 'question', '我说的就是这个，来8号链接', 8],
+  ['你是说8号链接', 'question', '我是说8号链接今天最划算', 8],
+  ['是不是8号链接', 'question', '是8号链接', 8],
+  ['8号链接是吧', 'question', '8号链接是纯棉的', 8],
+  ['8号链接对吧', 'question', '8号链接对标大牌', 8],
+  ['8号链接对不对', 'question', '8号链接给大家拉一下', 8],
+  ['8号链接嘛', 'question', '8号链接嘞', 8],
+  ['哪个？8号链接？', 'question', '好的，8号链接！', 8],
+  ['有宝宝问8号链接', 'question', '宝宝们看8号链接', 8],
+  ['有人说8号链接', 'question', '有8号链接', 8],
+  ['有人要8号链接', 'question', '人手一件8号链接', 8],
+  ['想问一下8号链接', 'question', '想要的宝宝看8号链接', 8],
+  ['想要的是8号链接吗', 'question', '想要的宝宝拍8号链接', 8],
+  ['8号链接多少钱', 'question', '8号链接只要九十九', 8],
+  ['你是想看看8号链接吗', 'viewer', '我们一起来看看8号链接好不好', 8],
+  ['谢谢你来看8号链接', 'viewer', '感谢下单，我们来看8号链接', 8]
+]
+
+describe('回应观众的话不触发（成对：该挡的挡住、相近的正常说法不挡）', () => {
+  it.each(RESPOND_PAIRS)('挡“%s”（%s），不挡“%s”', (bad, reason, good, cartIndex) => {
+    const a = analyzeVoiceCommand(bad, T)
+    expect(a.command).toBeNull()
+    expect(a.blocked).toContainEqual({ cartIndex: 8, reason })
+    const g = parseVoiceCommand(good, T)
+    expect(g).toMatchObject({ type: 'explain', cartIndex })
+    expect(g!.confidence).toBeGreaterThanOrEqual(THRESHOLD)
+    expect(g!.uncertain).toBeUndefined()
+  })
+
+  it('不受逗号和 8 个字窗口限制：引子离号码很远也看得到', () => {
+    expect(parseVoiceCommand('感谢刚刚进来的这位宝宝下单支持，8号链接', T)).toBeNull()
+    expect(parseVoiceCommand('你刚才在评论里问的那个是不是，那个，8号链接呀', T)).toBeNull()
+  })
+
+  it('别的号码的话不算到这个号码头上', () => {
+    const a = analyzeVoiceCommand('感谢下单3号链接，我们来看5号链接', T)
+    expect(a.command).toMatchObject({ cartIndex: 5 })
+    expect(a.command!.uncertain).toBeUndefined()
+    expect(a.blocked).toEqual([{ cartIndex: 3, reason: 'thanks' }])
+    expect(parseVoiceCommand('讲解5号链接，你问的是3号链接吗', T)).toMatchObject({ cartIndex: 5 })
+    expect(parseVoiceCommand('你问的是8号链接吗，那我们来看8号链接', T)).toMatchObject({ cartIndex: 8 })
+  })
+
+  it('带动作词但拿不准：照样出，标 uncertain，把握分低于自动执行门槛', () => {
+    for (const text of ['感谢下单讲解8号链接', '讲解8号链接是吧', '谢谢姐妹弹一下8号链接']) {
+      const c = parseVoiceCommand(text, T)
+      expect(c, text).toMatchObject({ type: 'explain', cartIndex: 8 })
+      expect(c!.uncertain, text).toBeDefined()
+      expect(c!.confidence).toBeGreaterThanOrEqual(THRESHOLD)
+      expect(c!.confidence).toBeLessThan(AUTO_MIN_CONFIDENCE)
+    }
+  })
+
+  it('原有正常口令全过，而且不是拿不准', () => {
+    for (const [text, n] of [
+      ['讲解3号链接', 3],
+      ['我现在给大家介绍一下3号链接', 3],
+      ['来5号链接', 5],
+      ['3号，不对，5号链接', 5],
+      ['讲完3号，我们来看5号', 5]
+    ] as Array<[string, number]>) {
+      const c = parseVoiceCommand(text, T)
+      expect(c, text).toMatchObject({ cartIndex: n })
+      expect(c!.uncertain, text).toBeUndefined()
+    }
+  })
+
+  it('原有的反话照样挡，并且写明原因', () => {
+    expect(analyzeVoiceCommand('3号链接卖完了', T).blocked).toEqual([{ cartIndex: 3, reason: 'stock' }])
+    expect(analyzeVoiceCommand('不是3号链接', T).blocked).toEqual([{ cartIndex: 3, reason: 'negation' }])
+    expect(analyzeVoiceCommand('刚才讲的3号链接', T).blocked).toEqual([{ cartIndex: 3, reason: 'finished' }])
+    // 没提到链接、也没有动作词的号码不记（“三号楼”这类本来就不相干）
+    expect(analyzeVoiceCommand('我家住三号楼', T).blocked).toEqual([])
+  })
+
+  it('严格模式（looseExplain: false）不受影响', () => {
+    expect(parseVoiceCommand('感谢下单，讲解8号链接', STRICT)).toMatchObject({ cartIndex: 8 })
+    expect(parseVoiceCommand('感谢下单，讲解8号链接', STRICT)!.uncertain).toBeUndefined()
+  })
+})
+
+describe('isRespondLeadIn：被识别切开的引子', () => {
+  it.each(['你问的是', '你说的是', '感谢张姐下单', '谢谢宝宝', '恭喜小王', '有宝宝问', '是不是', '好的，你是说'])('“%s”是引子', (t) => {
+    expect(isRespondLeadIn(t)).toBe(true)
+  })
+  it.each(['大家好', '欢迎来到直播间', '讲解3号链接', '感谢下单8号链接', '今天给大家带来一款羊毛大衣，特别保暖，感谢大家一直以来的支持和喜欢'])('“%s”不是', (t) => {
+    expect(isRespondLeadIn(t)).toBe(false)
   })
 })
