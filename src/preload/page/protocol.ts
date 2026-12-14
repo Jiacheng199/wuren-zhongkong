@@ -3,7 +3,7 @@
  * 这个文件不依赖 electron，主进程和预加载脚本都能引用。
  */
 import type { LocateResult, LocateTarget, PageRules, PageSnapshot, Rect } from '@shared/adapter'
-import type { ActionKind } from '@shared/types'
+import type { ActionKind, PageRowTarget } from '@shared/types'
 
 /** 主进程 → 页面的补充通道（和 PAGE_CHANNELS 一样是一问一答） */
 export const PAGE_CHANNELS_EX = {
@@ -178,7 +178,7 @@ export interface ManualActionPayload {
 export type LocateTargetEx =
   | LocateTarget
   /** 购物车某一行里的其他按钮，button 是规则 cart.buttons 里的名字（改价入口是 editPrice） */
-  | { type: 'cartButton'; cartIndex: number; button: string }
+  | { type: 'cartButton'; cartIndex: number; button: string; pageTarget?: PageRowTarget }
   /** 表单里的输入框 / 按钮，form 是表单规则的 key（改价窗口是 priceForm） */
   | { type: 'formField'; form: string; field: string }
   | { type: 'formButton'; form: string; button: string }

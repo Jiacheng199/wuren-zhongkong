@@ -117,16 +117,15 @@ export const MOCK_RULES: PageRules = {
  *     onlineCount: { kind: 'value', label: { equals: ['平均在线人数'] }, regex: '(\\d[\\d,.]*\\s*万?)' }
  * - liveElapsed（已开播时长）：页面上没有这一项（形状像 (00:00:00) 的文字是讲解片段的时间，不是开播时长）。
  *   开播时间只能靠软件自己从“第一次读到直播中”记起。
- * - cart 的 productId：行里只有“ID”两个字，数字不在页面文字里。行的 data-rbd-draggable-id 属性里是一个 19 位数字，
- *   像是商品 ID，但也可能是推广 ID，从形状分不出来。等用户拿一个商品的 ID 对一下，对得上再加：
- *     productId: { selector: '[data-rbd-draggable-id]', attr: 'data-rbd-draggable-id', regex: '^(\\d{15,})$' }
+ * - cart 的 productId：页面只显示“ID”标签。拖拽行的长数字可能是推广 ID，仅用作 pageRowId，
+ *   和这一行的标题一起核对，绝不与导入表的商品 ID 混用。
  * - cart.emptyText：没见过空列表的样子。所以一行都读不到时会报“找不到购物车”，不会悄悄当成空。
  * - 评论的类型：昵称前面的小标记看到过“潜在新客”，其他取值没见过；约定里评论也没有“类型”这一项，所以没读。
  * - 福袋、优惠券、改价：用户 2026-12-12 决定暂缓，不写。
  * 没有对应规则时，读出来就是“没有 / 找不到”，执行器会直接返回失败，不会点任何东西。
  */
 export const BAIYING_RULES: PageRules = {
-  version: 'baiying-3-live',
+  version: 'baiying-4-row-id',
   urlPatterns: {
     liveConsole: ['https://buyin.jinritemai.com/dashboard/live/control'],
     shopAdmin: ['https://fxg.jinritemai.com/'],
@@ -144,6 +143,7 @@ export const BAIYING_RULES: PageRules = {
         buttons: { explainPop: { text: { equals: ['弹出讲解卡'] } } },
       fields: {
         index: { selector: 'input[type="text"], input:not([type])', attr: 'value', regex: '^\\s*(\\d+)\\s*$' },
+        pageRowId: { selector: '[data-rbd-draggable-id]', attr: 'data-rbd-draggable-id', unique: true, regex: '^([1-9]\\d{14,21})$' },
         title: { pick: 'longest' },
         price: { regex: '[¥￥]\\s*([\\d,]+(?:\\.\\d+)?)' },
         // “3 /120”下面写着“售出/库存”：斜杠后面那个数是库存

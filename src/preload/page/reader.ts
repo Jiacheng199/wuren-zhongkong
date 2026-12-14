@@ -120,6 +120,7 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
         } catch {
           candidates = []
         }
+        if (f.unique && candidates.length !== 1) continue
         for (const el of candidates) {
           const raw = f.attr === 'value' ? String((el as HTMLInputElement).value ?? '') : f.attr ? (el.getAttribute(f.attr) ?? '') : (el.textContent ?? '')
           value = capture(raw.replace(/\s+/g, ' ').trim(), f.regex)
@@ -227,6 +228,22 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
       }
       out.rows.push({ row: rowEl, anchor, anchorText, fields, flags, buttons })
     })
+    // 同一屏虚拟列表过渡时可能同时出现两份行，重复的序号或行标识都不能用来自动讲解。
+    if (rule.fields['pageRowId']) {
+      const byId = new Map<string, number>()
+      const byIndex = new Map<number, number>()
+      for (const row of out.rows) {
+        const id = row.fields['pageRowId']
+        const index = cartIndexOf(row)
+        if (id) byId.set(id, (byId.get(id) ?? 0) + 1)
+        if (index !== undefined) byIndex.set(index, (byIndex.get(index) ?? 0) + 1)
+      }
+      for (const row of out.rows) {
+        const id = row.fields['pageRowId']
+        const index = cartIndexOf(row)
+        if (id && (byId.get(id) !== 1 || index === undefined || byIndex.get(index) !== 1)) delete row.fields['pageRowId']
+      }
+    }
     if (rule.newestFirst) out.rows.reverse()
     return out
   }
@@ -448,6 +465,7 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
       }
       const item: CartItem = { cartIndex, title: row.fields['title'] ?? '', explaining: row.flags['explaining'] === true }
       if (row.fields['productId']) item.productId = row.fields['productId']
+      if (row.fields['pageRowId']) item.pageRowId = row.fields['pageRowId']
       const price = parseNumber(row.fields['price'])
       if (price !== undefined) item.price = price
       const stock = parseNumber(row.fields['stock'])
@@ -675,9 +693,14 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
   }
 
   function resolveTarget(s: Scan, target: LocateTargetEx): Element | undefined {
-    if (target.type === 'cartButton') {
+    if (target.type === 'cartButton' || target.type === 'explainButton') {
       const rows = (readList(s, RULE_KEYS.cart)?.rows ?? []).filter((r) => cartIndexOf(r) === target.cartIndex)
-      return rows.length === 1 ? rows[0]?.buttons[target.button] : undefined
+      if (rows.length !== 1) return undefined
+      const row = rows[0]!
+      // 和按钮位置用同一次扫描，避免滚动、倒数或等待点击间隔时换品。
+      const expected = target.pageTarget
+      if (expected && (row.fields['pageRowId'] !== expected.rowId || row.fields['title'] !== expected.title)) return undefined
+      return target.type === 'cartButton' ? row.buttons[target.button] : row.anchor
     }
     if (target.type === 'input') {
       const hits = inputsOf(s, target.key)
@@ -685,11 +708,6 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     }
     if (target.type === 'formField') return readFormRule(s, target.form)?.fields[target.field]
     if (target.type === 'formButton') return readFormRule(s, target.form)?.buttons[target.button]
-    if (target.type === 'explainButton') {
-      const rows = (readList(s, RULE_KEYS.cart)?.rows ?? []).filter((r) => cartIndexOf(r) === target.cartIndex)
-      // 同一个序号出现两行：不知道该点哪个，就当没找到
-      return rows.length === 1 ? rows[0]?.anchor : undefined
-    }
     if (target.type === 'grantButton') {
       const key = target.kind === 'luckyBag' ? RULE_KEYS.luckyBag : RULE_KEYS.coupon
       const rows = (readList(s, key)?.rows ?? []).filter((r) => squash(r.fields['name']) === squash(target.name))

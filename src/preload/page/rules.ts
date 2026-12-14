@@ -36,6 +36,8 @@ export interface RegionQuery {
  */
 export interface FieldRule {
   selector?: string
+  /** 行内必须有且只有一个匹配元素，避免把嵌套列表的标识认成商品行。 */
+  unique?: boolean
   attr?: string
   pick?: 'first' | 'last' | 'longest' | 'match'
   regex?: string
@@ -153,7 +155,7 @@ export type Rule = ListRule | ValueRule | FlagRule | ElementRule | FormRule | In
  * - live         出现就算“正在直播”
  * - onlineCount  在线人数
  * - liveElapsed  已开播时长（时:分:秒）
- * - cart         购物车列表。字段 index、title、price、stock、productId；开关 explaining；按钮 editPrice（改价入口）
+ * - cart         购物车列表。字段 index、title、price、stock、productId、pageRowId；开关 explaining；按钮 editPrice（改价入口）
  * - priceForm    改价窗口（表单）。输入框 price、stock；按钮 save、cancel；信息 index、title
  * - luckyBag     福袋列表。字段 name；开关 available
  * - coupon       优惠券列表。字段 name；开关 available
@@ -197,6 +199,7 @@ function checkText(match: unknown, where: string, errors: string[]): void {
 }
 
 function checkField(field: FieldRule, where: string, errors: string[]): void {
+  if (field.unique !== undefined && typeof field.unique !== 'boolean') errors.push(`${where}.unique：必须是布尔值`)
   if (field.regex !== undefined && compileRegex(field.regex) === null) errors.push(`${where}.regex：正则写错了`)
   if (field.pick !== undefined && !['first', 'last', 'longest', 'match'].includes(field.pick)) errors.push(`${where}.pick：只能是 first / last / longest / match`)
   if (field.pick === 'match' && !field.regex) errors.push(`${where}：pick 是 match 时必须写 regex`)

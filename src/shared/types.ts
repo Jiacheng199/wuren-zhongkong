@@ -103,7 +103,14 @@ export type ActionStatus =
   | 'expired' // 确认请求 10 秒没人处理
   | 'blocked' // 被护栏拦下：超出价格上下限、重复触发、限频、人工优先等
 
+/** 百应商品行的稳定标识只在同一页面内比对，不能当作平台商品 ID。 */
+export interface PageRowTarget {
+  rowId: string
+  title: string
+}
+
 export interface ActionRecord extends ActionRequest {
+  pageTarget?: PageRowTarget
   id: string
   createdAt: number
   status: ActionStatus
@@ -157,6 +164,7 @@ export interface UpcomingItem {
 /** 操作台上的一行商品（来自页面） */
 export interface CartRow {
   cartIndex: number
+  pageRowId?: string
   productId?: string
   title: string
   price?: number
@@ -217,6 +225,7 @@ export interface EngineState {
    */
   keepExplain?: {
     cartIndex: number
+    pageTarget?: PageRowTarget
     productId?: string
     title?: string
     /** 从什么时候开始持续讲解 */

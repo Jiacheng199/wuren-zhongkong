@@ -638,6 +638,7 @@
               </div>
               <div><div></div><div class="rl-ops"></div></div>
             </div>`)
+          if (params.get('rowKeys') === '1') row.setAttribute('data-rbd-draggable-id', '18000000000000' + p.id)
           const ops = row.querySelector('.rl-ops')
           const slot = (child, depth) => {
             let node = child
