@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Product, TimelineRule } from '@shared/types'
 import { defaultConfig } from '../../main/config/sanitize'
-import { PAGE_WINDOW_CONFIRM, PAGE_WINDOW_NOTE, pageWindowText, TRANSCRIPT_NOTE, hasTranscriptApi, transcriptFolderError, ALLOW_PAGE_ACTIONS_CONFIRM, appSettingsNeedAttention, appSettingsSummary, buildAsrKeyInput, hasAppSettingsApi, pageActionsText, buildModelApiInput, hasModelApi, ipcErrorText, modelApiReady, KNOWLEDGE_PLACEHOLDER, unsavedOnClose, hasMediaApi, ANSWER_CATEGORIES, ANSWER_EXAMPLES, RULE_ACTIONS, applyTemplate, checkAnswer, newAnswer, AUTO_REPLY_CONFIRM, DIRECT_EXPLAIN_CONFIRM, autoLevelConfirm, directExplainHint, confirmToEnable, makeTemplate, moveProduct, nextCartIndex, parseOptionalNumber, parseTemplates, renumber, ruleProblem } from './logic'
+import { PAGE_WINDOW_CONFIRM, PAGE_WINDOW_NOTE, pageWindowText, TRANSCRIPT_NOTE, hasTranscriptApi, transcriptFolderError, ALLOW_PAGE_ACTIONS_CONFIRM, INTENT_MODEL_CONFIRM, appSettingsNeedAttention, appSettingsSummary, buildAsrKeyInput, hasAppSettingsApi, pageActionsText, buildModelApiInput, hasModelApi, ipcErrorText, modelApiReady, KNOWLEDGE_PLACEHOLDER, unsavedOnClose, hasMediaApi, ANSWER_CATEGORIES, ANSWER_EXAMPLES, RULE_ACTIONS, applyTemplate, checkAnswer, newAnswer, AUTO_REPLY_CONFIRM, DIRECT_EXPLAIN_CONFIRM, autoLevelConfirm, directExplainHint, confirmToEnable, makeTemplate, moveProduct, nextCartIndex, parseOptionalNumber, parseTemplates, renumber, ruleProblem } from './logic'
 
 const p = (id: string, cartIndex: number): Product => ({ id, cartIndex, title: id, aliases: [] })
 
@@ -206,6 +206,8 @@ describe('直接讲解和回复评论自动档', () => {
   })
   it('二次确认的文字写明后果', () => {
     expect(DIRECT_EXPLAIN_CONFIRM).toContain('语音听错时会切到别的商品，再说一遍正确的序号可以切回来')
+    expect(INTENT_MODEL_CONFIRM).toContain('不带音频、账号、店铺信息')
+    expect(INTENT_MODEL_CONFIRM).toContain('按原来的规则判断')
     expect(AUTO_REPLY_CONFIRM).toContain('倒数后自己发出去')
     expect(AUTO_REPLY_CONFIRM).toContain('发送间隔和单场上限仍然生效')
   })

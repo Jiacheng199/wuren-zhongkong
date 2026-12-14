@@ -134,6 +134,16 @@ describe('sanitizeConfig：回复评论和标准答案', () => {
       expect(r.problems).toEqual(['「听到口令直接讲解」格式不对，已改成关闭'])
     }
   })
+  it('口令用模型复核：默认关、旧文件没有照常读；只认 true；格式不对按关闭并说明', () => {
+    expect(defaultConfig().voiceIntentModel).toEqual({ enabled: false })
+    expect(sanitizeConfig({ voiceIntentModel: { enabled: true } })).toMatchObject({ config: { voiceIntentModel: { enabled: true } }, problems: [] })
+    expect(sanitizeConfig({ voiceIntentModel: { enabled: 'yes' } })).toMatchObject({ config: { voiceIntentModel: { enabled: false } }, problems: ['「口令用模型复核」开关格式不对，已改成关闭'] })
+    for (const bad of [true, 'on', null, []]) {
+      const r = sanitizeConfig({ voiceIntentModel: bad })
+      expect(r.config.voiceIntentModel).toEqual({ enabled: false })
+      expect(r.problems).toEqual(['「口令用模型复核」格式不对，已改成关闭'])
+    }
+  })
   it('间隔夹在 10–600 秒、单场上限夹在 1–500 条', () => {
     for (const [given, fixed] of [
       [{ minIntervalSec: 3 }, { minIntervalSec: 10 }],
