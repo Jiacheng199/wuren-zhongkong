@@ -137,6 +137,7 @@ export type AlertCode =
   | 'pageStalled' // 收在后台的百应页面停止刷新了（软件滚不动列表、点不准），已自动调出
   | 'mediaPlayFailed' // 语音播素材：播放失败、输出设备找不到、本机素材服务没起来
   | 'backupFailed' // 云端备份：连续传不上去，或者备份位置公开可读（不暂停，直播不受影响）
+  | 'voiceJudgeDown' // 口令复核模型连续出错或超时：暂时只按规则判断（不暂停；模型恢复后自动清掉）
   | 'other'
 
 export interface Alert {

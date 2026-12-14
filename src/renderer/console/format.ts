@@ -156,6 +156,7 @@ export const ALERT_CODE_LABEL: Record<AlertCode, string> = {
   asrError: '语音识别出错',
   mediaPlayFailed: '素材播放失败',
   backupFailed: '云端备份没传上去',
+  voiceJudgeDown: '口令复核模型连不上',
   other: '其他'
 }
 

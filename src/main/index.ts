@@ -433,10 +433,20 @@ function start(): void {
         getConfig: () => config.get(),
         // 素材正在播、以及刚播完的回声保护期内，麦克风收到的可能是素材自己的声音：不提交讲解口令（“停一下”照常生效）
         shouldIgnoreCommands: () => media?.isEchoWindow() ?? false,
+        // 口令用模型复核（CLAUDE.md 第 25 条）：开关在开播配置里，默认关；接口和回复评论共用同一套设置。
+        // 只有提到“N 号链接”的句子才问模型；没开播、暂停中不问；模型超时或出错按规则走
+        intentJudge: {
+          enabled: () => config.get().voiceIntentModel?.enabled === true,
+          getModelApi: () => getModelApi?.()
+        },
         onEvent: (e) => {
           // 识别出来的文字送给素材模块匹配触发词；其余事件照旧只在开发时打日志
           if (e.type === 'result') media?.pushAsrResult(e.result)
-          else if (!app.isPackaged) console.log('[voice]', JSON.stringify(e))
+          else if (e.type === 'judgeHealth') {
+            // 复核模型连续出错：只告警，不暂停，口令照常按规则判断；恢复后自动清掉
+            if (e.ok) engine.clearAlert('voiceJudgeDown')
+            else engine.raiseAlert({ code: 'voiceJudgeDown', feature: 'F2', message: e.message })
+          } else if (!app.isPackaged) console.log('[voice]', JSON.stringify(e))
         }
       })
       // 云端备份：只在真实页面 + 正在直播时上传；假页面模式和自动化测试里不传、不连网
