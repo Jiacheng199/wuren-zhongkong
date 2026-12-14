@@ -32,7 +32,8 @@
  *    - 动作词在感谢、提问之后，而且是另起的话（中间有标点，或者前面是“我们 / 咱们 / 接下来 / 现在 …”）：
  *      “感谢下单，我们来看 8 号链接”照算；
  *    - 动作词的主语是观众（前面紧挨着“你 / 您”，“谢谢你来看 8 号链接”“你是想看看 8 号链接吗”）：不算；
- *    - 其余拿不准：照样出，但标 uncertain、把握分压到 0.65（低于 AUTO_MIN_CONFIDENCE），语音那层据此不自动执行。
+ *    - 其余拿不准：照样出，但标 uncertain、把握分压到 0.65，语音那层（index.ts）据此不自动执行。
+ *      只有 uncertain 降档；没有动作词的普通宽松命中照常按档位走。
  * 9. 被挡掉的号码写进 analyzeVoiceCommand 的 blocked（号码 + 原因），给日志和话术记录用。
  *    一句话被识别切成两句（“你问的是”｜“8 号链接吗”）的情况由 stream.ts 用 isRespondLeadIn 处理。
  */
@@ -122,10 +123,8 @@ const POLITE_PROPOSAL = /(好吗|好不好|行吗|行不行|可以吗|好吧|好
 const TURN_MARKER = /(我们|咱们|接下来|下面|现在|今天|那么|然后|那|好|来)$/
 /** 动作词前面紧挨着这些：主语是观众 */
 const VIEWER_SUBJECT = /(你|您|你们)(是|也|就|再|先|去|来|想|要|还)?(想|要)?$/
-/** 拿不准的把握分：过默认门槛 0.6，低于 AUTO_MIN_CONFIDENCE */
+/** 拿不准的把握分：刚过默认门槛 0.6（降档靠 uncertain 标记，不靠这个分数） */
 export const UNCERTAIN_CONFIDENCE = 0.65
-/** 把握分低于这个的讲解口令不自动执行（自动档改成确认，直接讲解改成提示），见 index.ts */
-export const AUTO_MIN_CONFIDENCE = 0.8
 
 /** 号码被挡掉 / 拿不准的原因 */
 export type BlockReason =

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_VOICE } from '@shared/types'
 import { parseCnNumber } from './cnNumber'
-import { analyzeVoiceCommand, AUTO_MIN_CONFIDENCE, isRespondLeadIn, LOOSE_EXPLAIN_VERB, normalizeText, parseVoiceCommand, type BlockReason } from './parse'
+import { analyzeVoiceCommand, isRespondLeadIn, LOOSE_EXPLAIN_VERB, normalizeText, parseVoiceCommand, type BlockReason } from './parse'
 
 /** 默认模板：looseExplain 没写，按宽松模式 */
 const T = DEFAULT_VOICE
@@ -394,13 +394,13 @@ describe('回应观众的话不触发（成对：该挡的挡住、相近的正�
     expect(parseVoiceCommand('你问的是8号链接吗，那我们来看8号链接', T)).toMatchObject({ cartIndex: 8 })
   })
 
-  it('带动作词但拿不准：照样出，标 uncertain，把握分低于自动执行门槛', () => {
+  it('带动作词但拿不准：照样出，标 uncertain', () => {
     for (const text of ['感谢下单讲解8号链接', '讲解8号链接是吧', '谢谢姐妹弹一下8号链接']) {
       const c = parseVoiceCommand(text, T)
       expect(c, text).toMatchObject({ type: 'explain', cartIndex: 8 })
       expect(c!.uncertain, text).toBeDefined()
       expect(c!.confidence).toBeGreaterThanOrEqual(THRESHOLD)
-      expect(c!.confidence).toBeLessThan(AUTO_MIN_CONFIDENCE)
+      expect(c!.confidence).toBe(0.65)
     }
   })
 
