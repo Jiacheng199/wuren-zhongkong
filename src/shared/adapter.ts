@@ -8,6 +8,8 @@
  * - 找元素的规则（PageRules）从配置读取，平台改版后改配置即可，支持远程下发。
  */
 
+import type { PageRowTarget } from './types'
+
 export interface Rect {
   x: number
   y: number
@@ -17,6 +19,7 @@ export interface Rect {
 
 export interface CartItem {
   cartIndex: number
+  pageRowId?: string
   productId?: string
   title: string
   price?: number
@@ -54,7 +57,7 @@ export interface PageComment {
 
 /** 要找的页面元素 */
 export type LocateTarget =
-  | { type: 'explainButton'; cartIndex: number }
+  | { type: 'explainButton'; cartIndex: number; pageTarget?: PageRowTarget }
   | { type: 'grantButton'; kind: 'luckyBag' | 'coupon'; name: string }
   | { type: 'rule'; key: string }
 

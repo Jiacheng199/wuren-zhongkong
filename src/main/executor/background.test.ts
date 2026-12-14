@@ -8,7 +8,10 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { PageRules, Rect } from '@shared/adapter'
-import type { ActionRecord } from '@shared/types'
+import { DEFAULT_LIMITS, DEFAULT_VOICE, type ActionRecord } from '@shared/types'
+import { createEngine } from '../engine'
+import { createMemoryLogStore } from '../store'
+import { connectPageToEngine } from './wire'
 import { BAIYING_RULES, MOCK_RULES } from '../../preload/page/defaultRules'
 import { createPageReader } from '../../preload/page/reader'
 import { loadMock, type MockPage } from '../../preload/page/testkit'
@@ -60,6 +63,100 @@ function setup(search = VIRTUAL) {
   const drawnRow = (i: number) => reader.cartView(true).rows.find((r) => r.cartIndex === i)
   return { page: p, reader, executor, wheels, clicks, covered, drawnRow, run: (i: number) => executor.execute(record(i), new AbortController().signal) }
 }
+
+describe('百应无商品表时的语音讲解（真实规则 → 页面目录 → 引擎 → 执行器 → 回读）', () => {
+  afterEach(() => vi.useRealTimers())
+
+  function voiceSession(mode: 'auto' | 'confirm' | 'direct' = 'auto') {
+    vi.useFakeTimers()
+    const t = setup(VIRTUAL + '&rowKeys=1')
+    const engine = createEngine({ logStore: createMemoryLogStore(), allowAuto: true })
+    engine.setConfig({
+      products: [], voice: DEFAULT_VOICE, timeline: [],
+      levels: { F1: 'hint', F2: mode === 'auto' ? 'auto' : 'confirm', F3: 'hint' },
+      limits: { ...DEFAULT_LIMITS, autoCountdownSec: 1 },
+      keepExplain: { enabled: true, intervalSec: 10 },
+      voiceDirectExplain: { enabled: mode === 'direct' }
+    })
+    engine.setExecutor(t.executor)
+    engine.resume()
+    const connection = connectPageToEngine({ onSnapshot: () => () => {}, onManualAction: () => () => {} }, engine)
+    const scan = () => connection.ingest(t.reader.snapshot())
+    const submit = () => engine.submit({
+      feature: 'F2', kind: 'explain', level: mode === 'auto' ? 'auto' : 'confirm', cartIndex: 2,
+      reason: { type: 'voice', text: '讲解二号链接', cartIndex: 2, verb: '讲解' }, summary: '语音讲解 2 号'
+    })
+    scan()
+    const row = () => t.page.document.querySelectorAll('.rl-list [role="button"]')[1]!
+    return { ...t, engine, scan, submit, row }
+  }
+
+  it('没有可见 ID 数字，行标识以字符串保留，倒数 1 秒自动点一次，续弹也核对同一行', async () => {
+    const t = voiceSession()
+    const r = t.submit()
+    expect(r.status).toBe('countdown')
+    expect(r.productId).toBeUndefined()
+    expect(r.pageTarget).toEqual({ rowId: '1800000000000010002', title: t.page.mock.state.cart[1]!.title })
+    await vi.advanceTimersByTimeAsync(999)
+    expect(t.clicks).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(501)
+    expect(t.clicks).toHaveLength(1)
+    expect(t.page.mock.state.explaining).toBe(2)
+    expect(t.engine.getState().recent.find(a => a.id === r.id)?.status).toBe('succeeded')
+    expect(t.engine.getState().keepExplain?.pageTarget).toEqual(r.pageTarget)
+    t.row().setAttribute('data-rbd-draggable-id', '1800000000000010999')
+    await vi.advanceTimersByTimeAsync(11_000)
+    expect(t.clicks).toHaveLength(1)
+  })
+
+  it('确认档不升级；独立打开直接讲解才跳过倒数', async () => {
+    const t = voiceSession('confirm')
+    expect(t.submit().status).toBe('pendingConfirm')
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(t.clicks).toHaveLength(0)
+    t.page.close()
+    const immediate = voiceSession('direct')
+    expect(immediate.submit().status).toBe('executing')
+    await vi.advanceTimersByTimeAsync(500)
+    expect(immediate.clicks).toHaveLength(1)
+  })
+
+  it.each(['标识消失', '换成同名商品', '标题变化'])('倒数期间%s，不用旧位置点击', async (change) => {
+    const t = voiceSession()
+    expect(t.submit().status).toBe('countdown')
+    if (change === '标识消失') t.row().removeAttribute('data-rbd-draggable-id')
+    else if (change === '换成同名商品') t.row().setAttribute('data-rbd-draggable-id', '1800000000000010999')
+    else {
+      const title = Array.from(t.row().querySelectorAll('div')).find(el => el.textContent === t.page.mock.state.cart[1]!.title)!
+      title.textContent = '换成另一款完全不同的商品'
+    }
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(t.clicks).toHaveLength(0)
+  })
+
+  it.each(['重复标识', '缺失', '短序号', '行内有两个标识', '同一序号两行'])('%s，保留确认', async (problem) => {
+    const t = voiceSession()
+    const el = t.row()
+    if (problem === '缺失') el.removeAttribute('data-rbd-draggable-id')
+    if (problem === '短序号') el.setAttribute('data-rbd-draggable-id', '2')
+    if (problem === '重复标识') el.setAttribute('data-rbd-draggable-id', '1800000000000010001')
+    if (problem === '行内有两个标识') el.querySelector('span')!.setAttribute('data-rbd-draggable-id', '1800000000000010999')
+    if (problem === '同一序号两行') t.page.document.querySelector<HTMLInputElement>('.rl-list [role="button"] input[type="text"]')!.value = '2'
+    t.scan()
+    expect(t.submit().status).toBe('pendingConfirm')
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(t.clicks).toHaveLength(0)
+  })
+
+  it('快照之后重新定位仍核对行标识，标题不变也不能错点', () => {
+    const t = voiceSession()
+    const pageTarget = t.submit().pageTarget!
+    t.row().setAttribute('data-rbd-draggable-id', '1800000000000010999')
+    expect(t.reader.locate({ type: 'explainButton', cartIndex: 2, pageTarget })).toEqual({ found: false })
+    t.scan()
+    expect(t.engine.getState().cart?.find(c => c.cartIndex === 2)?.pageRowId).toBe('1800000000000010999')
+  })
+})
 
 describe('后台操作页：看不见的按钮', () => {
   it('2 号在屏幕外的缓冲行里（画出来了、看不到）：先滚动把它挪出来，再点，回读讲解中', async () => {

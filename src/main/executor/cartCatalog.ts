@@ -23,6 +23,7 @@ import type { PageSnapshotEx } from '../../preload/page/protocol'
 export interface CatalogRow {
   cartIndex: number
   productId?: string
+  pageRowId?: string
   title: string
   price?: number
   /** 最后一次在页面上读到这一行的时刻 */
@@ -49,8 +50,11 @@ export interface CartCatalog {
   clear(): void
 }
 
-const sameItem = (a: { productId?: string; title: string }, b: { productId?: string; title: string }): boolean =>
-  a.productId !== undefined && b.productId !== undefined ? a.productId === b.productId : a.title === b.title
+const sameItem = (a: CatalogRow, b: CartItem): boolean => {
+  if (a.productId && b.productId) return a.productId === b.productId
+  if (a.pageRowId && b.pageRowId) return a.pageRowId === b.pageRowId && a.title === b.title
+  return a.title === b.title
+}
 
 export function createCartCatalog(): CartCatalog {
   let byIndex = new Map<number, CatalogRow>()
@@ -63,10 +67,11 @@ export function createCartCatalog(): CartCatalog {
     cartIndex: c.cartIndex,
     title: c.title,
     ...(c.productId !== undefined ? { productId: c.productId } : {}),
+    ...(c.pageRowId !== undefined ? { pageRowId: c.pageRowId } : {}),
     ...(c.price !== undefined ? { price: c.price } : {}),
     seenAt: at
   })
-  const keyOf = (): string => JSON.stringify([...byIndex.values()].sort((a, b) => a.cartIndex - b.cartIndex).map((r) => [r.cartIndex, r.productId, r.title, r.price]))
+  const keyOf = (): string => JSON.stringify([...byIndex.values()].sort((a, b) => a.cartIndex - b.cartIndex).map((r) => [r.cartIndex, r.productId, r.pageRowId, r.title, r.price]))
 
   return {
     ingest(snap) {
@@ -87,7 +92,10 @@ export function createCartCatalog(): CartCatalog {
       const moved = drawn.some((c) => {
         const old = byIndex.get(c.cartIndex)
         if (old && !sameItem(old, c)) return true
-        return [...byIndex.values()].some((r) => r.cartIndex !== c.cartIndex && !drawnIndexes.has(r.cartIndex) && r.productId !== undefined && r.productId === c.productId)
+        return [...byIndex.values()].some((r) => !drawnIndexes.has(r.cartIndex) && (
+          (r.productId !== undefined && r.productId === c.productId) ||
+          (r.pageRowId !== undefined && r.pageRowId === c.pageRowId)
+        ))
       })
       if (moved) {
         byIndex = new Map([...byIndex].filter(([i]) => drawnIndexes.has(i)))

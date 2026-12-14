@@ -35,10 +35,10 @@
  *   还在直播、页面上回读到有商品正在讲解并且核对过，就接上它（等一个完整间隔再弹）；暂停期间运营点过“停止”的不接。
  *   恢复本身仍然只能由运营手动点。
  *
- * 没有导入商品表时，只能按页面序号认商品：页面上读到过的商品列表里有这个序号、并且这一行有商品编号，就算能确定
+ * 没有导入商品表时，只能按页面序号认商品：页面列表里有这个序号、并有商品编号或可核对的行标识和标题，就算能确定
  *   是哪个商品（不管多久以前读到的：真实页面是虚拟列表，屏幕外的行都是很早读到的），自动档和听到口令直接讲解照常执行；
  *   商品编号钉在记录上，执行器点之前滚到这一行重新读并核对，这一行换了商品就不点——这才是真正的保险。
- *   这一行没有商品编号（执行器没法核对）、列表里没有这个序号、还没读到列表：照旧出卡片。说明里都写明按页面第 N 号。
+ *   这一行缺少可核对的标识、列表里没有这个序号、还没读到列表：照旧出卡片。说明里都写明按页面第 N 号。
  */
 import type { ActionExecutor, Engine, ExecResult, LogStore } from '@shared/engine'
 import {
@@ -583,8 +583,14 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     // 没有商品表的讲解：只能按页面序号认。页面上读到过这一行的商品编号就钉住，执行器点之前核对（换了商品就不点）
     const pageRow = record.kind === 'explain' && !product && record.cartIndex !== undefined ? cartRow(record.cartIndex) : undefined
     if (pageRow?.productId !== undefined) record.productId ??= pageRow.productId
-    // 只有商品表是空的、并且这一行有商品编号（执行器能核对）才算能确定；商品表里有东西却没有这个序号，照旧拦下
-    const pageKnown = pageRow?.productId !== undefined && (config?.products.length ?? 0) === 0
+    // 百应页面常常只画“ID”两个字。用同一行的稳定标识和标题核对语音讲解，不冒充导入表的商品 ID。
+    const noProducts = (config?.products.length ?? 0) === 0
+    if (noProducts && record.reason.type === 'voice' && !record.productId && pageRow?.pageRowId && pageRow.title.trim()) {
+      const id = pageRow.pageRowId
+      const matching = state.cart?.filter((c) => c.pageRowId === id || c.cartIndex === pageRow.cartIndex)
+      if (matching?.length === 1) record.pageTarget = { rowId: id, title: pageRow.title }
+    }
+    const pageKnown = noProducts && (!!pageRow?.productId || !!record.pageTarget)
 
     const verdict = evaluate(record, product, pageKnown)
     if ('block' in verdict) {
@@ -699,6 +705,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       const n = record.cartIndex
       transition(record, 'blocked', `${n} 号已经在讲解中（再点“讲解”会变成取消讲解），改为再弹一次讲解卡`)
       const pop = repopRecord(n, record.reason, record.productId)
+      if (record.pageTarget) pop.pageTarget = record.pageTarget
       put(pop)
       start(pop.id)
       return
@@ -820,7 +827,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       transition(record, 'succeeded', res.detail ?? (direct ? DIRECT_NOTE : undefined))
       // 讲解成功：从这个商品开始持续讲解（没开、或 F2 不是确认档时 startKeep 自己会不理）
       if (record.kind === 'explain' && record.cartIndex !== undefined) {
-        startKeep({ cartIndex: record.cartIndex, productId: record.productId }, true)
+        startKeep({ cartIndex: record.cartIndex, productId: record.productId, pageTarget: record.pageTarget }, true)
       }
       return
     }
@@ -864,7 +871,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
   /** 没有商品表时卡片上的说明 */
   function noTableNote(cartIndex: number, row: NonNullable<EngineState['cart']>[number] | undefined): string {
     const seen = row
-      ? `页面上 ${cartIndex} 号是「${row.title}」${row.productId === undefined ? '，但没读到商品编号，点之前没法核对' : ''}`
+      ? `页面上 ${cartIndex} 号是「${row.title}」${!row.productId && !row.pageRowId ? '，但没读到商品编号，点之前没法核对' : ''}`
       : cartFresh()
         ? `页面上暂时没读到 ${cartIndex} 号`
         : state.cart === undefined
@@ -879,7 +886,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     if (!a || !b || a.length !== b.length) return false
     return a.every((x, i) => {
       const y = b[i]!
-      return x.cartIndex === y.cartIndex && x.productId === y.productId && x.title === y.title && x.price === y.price && x.explaining === y.explaining
+      return x.cartIndex === y.cartIndex && x.productId === y.productId && x.pageRowId === y.pageRowId && x.title === y.title && x.price === y.price && x.explaining === y.explaining
     })
   }
   function sameExplain(a: EngineState['currentExplain'], b: EngineState['currentExplain']): boolean {
@@ -944,7 +951,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     }
     if (res.ok && res.verified) {
       const keepWas = state.keepExplain?.cartIndex === n
-      const kept = startKeep({ cartIndex: n, ...(record.productId !== undefined && { productId: record.productId }) }, true)
+      const kept = startKeep({ cartIndex: n, productId: record.productId, pageTarget: record.pageTarget }, true)
       if (kept && keepWas) keepFails = 0
       const tail = kept ? (keepWas ? '，持续讲解照常，下一次从现在重新计时' : '，持续讲解已接上') : ''
       transition(record, 'succeeded', `${res.detail ?? `已再弹一次 ${n} 号的讲解卡`}${tail}`)
@@ -1097,11 +1104,12 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
   /**
    * 开始持续讲解某个商品。已经在持续这个商品时不重新开始；restartClock 为真（刚讲解成功、讲解卡刚弹过）时把下一次续弹从现在重新算。
    */
-  function startKeep(target: { cartIndex: number; productId?: string; title?: string }, restartClock = false): boolean {
+  function startKeep(target: Pick<KeepState, 'cartIndex' | 'productId' | 'title' | 'pageTarget'>, restartClock = false): boolean {
     if (!keepAllowed() || notInProducts(target.cartIndex)) return false
     const at = now()
     const current = state.keepExplain
     if (current && current.cartIndex === target.cartIndex) {
+      if (target.pageTarget) setKeep({ pageTarget: target.pageTarget })
       if (restartClock) scheduleKeep(at + keepCfg.intervalMs)
       return true
     }
@@ -1110,6 +1118,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     const next: KeepState = { cartIndex: target.cartIndex, since: at, count: 0, nextPopAt: at + keepCfg.intervalMs }
     const productId = target.productId ?? product?.id
     const title = target.title ?? product?.title
+    if (target.pageTarget) next.pageTarget = target.pageTarget
     if (productId !== undefined) next.productId = productId
     if (title !== undefined) next.title = title
     keepFails = 0
@@ -1188,6 +1197,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       statusAt: at
     }
     if (k.productId !== undefined) record.productId = k.productId
+    if (k.pageTarget) record.pageTarget = k.pageTarget
     put(record)
     start(record.id)
   }

@@ -410,6 +410,7 @@ export function connectPageToEngine(bridge: Pick<PageBridgeEx, 'onSnapshot' | 'o
     return catalog.rows().map((r) => ({
       cartIndex: r.cartIndex,
       ...(r.productId !== undefined ? { productId: r.productId } : {}),
+      ...(r.pageRowId !== undefined ? { pageRowId: r.pageRowId } : {}),
       title: r.title,
       ...(r.price !== undefined ? { price: r.price } : {}),
       explaining: r.cartIndex === explaining

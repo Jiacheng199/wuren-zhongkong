@@ -163,13 +163,16 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
   let queue: Promise<unknown> = Promise.resolve()
 
   function plan(record: ActionRecord): Plan | ExecResult {
+    const pin = record.pageTarget
+    const targetCheck = pin ? { pageTarget: pin } : {}
+    const matchesRow = (item: CartItem): boolean => !pin || (pin.rowId === item.pageRowId && pin.title === item.title)
     switch (record.kind) {
       case 'explain': {
         const cartIndex = record.cartIndex
         if (cartIndex === undefined) return fail('讲解动作没有带商品序号')
         const find = (snap: PageSnapshot): CartItem[] => snap.cart.filter((c) => c.cartIndex === cartIndex)
         return {
-          target: { type: 'explainButton', cartIndex },
+          target: { type: 'explainButton', cartIndex, ...targetCheck },
           cartIndex,
           label: `${cartIndex} 号商品的“讲解”按钮`,
           expectedText: explainText,
@@ -179,12 +182,13 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
             if (items.length === 0) return fail(`购物车里没有 ${cartIndex} 号商品`)
             if (items.length > 1) return fail(`购物车里有 ${items.length} 个 ${cartIndex} 号商品，不知道该点哪个`)
             const item = items[0]!
+            if (!matchesRow(item)) return fail(`${cartIndex} 号的页面标识或标题变了，无法确认还是同一件商品，没有点`)
             if (record.productId && item.productId && record.productId !== item.productId) return fail(`${cartIndex} 号现在是另一个商品（页面上的商品编号和配置的对不上），没有点`)
             // 已经在讲解：再点一下会变成“取消讲解”，所以不点
             if (item.explaining) return { ok: true, verified: true, detail: `${cartIndex} 号已经在讲解中，没有重复点击` }
             return undefined
           },
-          achieved: (snap) => find(snap).length === 1 && find(snap)[0]!.explaining,
+          achieved: (snap) => find(snap).length === 1 && find(snap)[0]!.explaining && matchesRow(find(snap)[0]!),
           successDetail: `已点击 ${cartIndex} 号“讲解”，页面显示讲解中`
         }
       }
@@ -192,9 +196,9 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
         const cartIndex = record.cartIndex
         if (cartIndex === undefined) return fail('续弹动作没有带商品序号')
         const find = (snap: PageSnapshot): CartItem[] => snap.cart.filter((c) => c.cartIndex === cartIndex)
-        const stillOn = (snap: PageSnapshot): boolean => find(snap).length === 1 && find(snap)[0]!.explaining
+        const stillOn = (snap: PageSnapshot): boolean => find(snap).length === 1 && find(snap)[0]!.explaining && matchesRow(find(snap)[0]!)
         return {
-          target: { type: 'cartButton', cartIndex, button: POP_BUTTON } as unknown as LocateTarget,
+          target: { type: 'cartButton', cartIndex, button: POP_BUTTON, ...targetCheck } as unknown as LocateTarget,
           cartIndex,
           label: `${cartIndex} 号商品的“弹出讲解卡”按钮`,
           expectedText: popText,
@@ -205,6 +209,7 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
             if (items.length === 0) return fail(`购物车里没有 ${cartIndex} 号商品`)
             if (items.length > 1) return fail(`购物车里有 ${items.length} 个 ${cartIndex} 号商品，不知道该点哪个`)
             const item = items[0]!
+            if (!matchesRow(item)) return fail(`${cartIndex} 号的页面标识或标题变了，无法确认还是同一件商品，没有点`)
             if (record.productId && item.productId && record.productId !== item.productId) return fail(`${cartIndex} 号现在是另一个商品（页面上的商品编号和配置的对不上），没有点`)
             // 不在讲解中的行没有“弹出讲解卡”；这时绝不能去点别的按钮
             if (!item.explaining) return fail(`${cartIndex} 号现在不在讲解中，没有点“弹出讲解卡”`)
@@ -429,6 +434,9 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
         }
       }
 
+      // 限速等待放在定位之前，以免等完还拿旧行的坐标点。
+      await sleep(lastClickAt + minClickIntervalMs - now(), signal)
+      if (signal.aborted) return aborted(clicks > 0)
       // 2. 找元素，核对文字
       let found: LocateResult = await bridge.locate(p.target)
       if (found.found && !found.visible && (sought || nudged) && clicks === 0) {
@@ -457,8 +465,6 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
       }
 
       // 3. 点击（和上一次点击至少隔 minClickIntervalMs）
-      await sleep(lastClickAt + minClickIntervalMs - now(), signal)
-      if (signal.aborted) return aborted(clicks > 0)
       try {
         await bridge.clickAt(found.rect, signal)
       } catch (error) {

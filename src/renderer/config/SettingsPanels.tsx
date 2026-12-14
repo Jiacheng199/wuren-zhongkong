@@ -48,7 +48,7 @@ export function VoicePanel(props: {
             />{' '}
             <b>听到口令直接讲解（不用点确认）</b>
           </label>
-          <p className="hint">主播说到“N 号链接”，商品表里有这个序号时，软件直接点讲解；拿不准时仍然出卡片等确认。一键接管后不执行。</p>
+          <p className="hint">主播说到“N 号链接”，能通过商品表或页面核对商品时，软件直接点讲解；拿不准时仍然出卡片等确认。一键接管后不执行。</p>
           {props.productCount === 0 && <p className="warn">{directExplainHint([])}</p>}
         </div>
       </div>

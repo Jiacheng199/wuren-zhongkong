@@ -179,7 +179,7 @@ export const AUTO_REPLY_CONFIRM = '选了以后，软件按知识库 / 标准答
 /** “各功能档位”里选“自动”前的二次确认（CLAUDE.md 第 17 条） */
 export function autoLevelConfirm(feature: 'F1' | 'F2' | 'F3'): string {
   const common = '倒数时可以在控制台点“取消”；一键接管后不执行；点完会回读，对不上就告警并停掉自动执行。'
-  if (feature === 'F2') return `选了以后，听到口令或直播脚本到点时，软件倒数后自己点“讲解”（默认 3 秒，可在“各项限制”里改成 0–3 秒，0 是不倒数直接点），不再等你点确认。商品表里确定不了是哪个商品时仍然出卡片。${common}`
+  if (feature === 'F2') return `选了以后，听到口令或直播脚本到点时，软件倒数后自己点“讲解”（默认 3 秒，可在“各项限制”里改成 0–3 秒，0 是不倒数直接点），不再等你点确认。商品表为空时会核对页面商品。无法确定时仍然出卡片。${common}`
   const what = feature === 'F1' ? '改价和秒杀' : '福袋和优惠券'
   return `选了以后，直播脚本到点时，软件倒数 3 秒后自己执行“${what}”，不再等你点确认。\n\n注意：${what}在真实的百应页面上还没有验证过（这一块目前暂缓），选了自动也可能点不成或点错，建议先不要在正式直播里用。${common}`
 }
@@ -187,9 +187,9 @@ export function autoLevelConfirm(feature: 'F1' | 'F2' | 'F3'): string {
 /** 打开“听到口令直接讲解”前的二次确认（CLAUDE.md 第 13 条） */
 export const DIRECT_EXPLAIN_CONFIRM = '打开后，主播说到“N 号链接”时软件直接点讲解，不再出确认卡片。语音听错时会切到别的商品，再说一遍正确的序号可以切回来。'
 
-/** 商品表是空的时候，直接讲解打开了也不起作用 */
+/** 空表也能通过页面核对语音讲解。 */
 export function directExplainHint(products: Product[]): string | null {
-  return products.length ? null : '商品表是空的，打开了也都会出确认卡片'
+  return products.length ? null : '未导入商品表。能核对页面商品编号或行标识和标题时可直接讲解，否则会出确认卡片。'
 }
 
 /** 打开要先确认，关掉直接关：返回要不要改 */
