@@ -3,9 +3,10 @@
  */
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { WzkApi } from '@shared/ipc'
-import type { AppSettingsStatus, EngineState, LogEntry, PageWindowState } from '@shared/types'
+import type { AppSettingsStatus, CartReadStatus, EngineState, LogEntry, PageWindowState } from '@shared/types'
 import { useEngineState } from '../useEngineState'
-import { createDemo, createDemoPageWindow, demoMediaLogs, type ConsoleActions } from './demo'
+import { createDemo, createDemoCartRead, createDemoPageWindow, demoMediaLogs, type ConsoleActions } from './demo'
+import { cartReadPollMs, hasCartReadApi, loadCartRead, readAllCart, readAllMessage } from './cartRead'
 import { PAGE_WINDOW_POLL_MS, loadPageWindowState, togglePageWindow } from './pageWindow'
 import { isMediaLog } from './media'
 import { dismissAlert as dismissAlertCall } from './alerts'
@@ -39,6 +40,54 @@ export interface ConsoleSource {
   config: ModeConfig | null
   /** 百应页面窗口（独立窗口试验模式）。页面嵌在主窗口里、没有接口时 state 为 null，界面不显示 */
   pageWindow: PageWindowControl
+  /** 操作台：商品列表读到哪了、读全部商品。没有接口（旧版本）时 available 为 false，整块不显示 */
+  cartRead: CartReadControl
+}
+
+export interface CartReadControl {
+  available: boolean
+  status: CartReadStatus | null
+  /** 运营点了“读全部商品”，还没返回 */
+  busy: boolean
+  /** 上一次“读全部商品”的结果 */
+  result: { text: string; tone: 'info' | 'warn' } | null
+  readAll(): void
+}
+
+type CartReadApi = Partial<Pick<WzkApi, 'getCartRead' | 'readAllCart'>>
+
+/** 平时每 2.5 秒读一次“商品列表读到哪了”；正在读时每 1 秒读一次 */
+function useCartRead(getApi: () => CartReadApi | undefined): CartReadControl {
+  const [status, setStatus] = useState<CartReadStatus | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [result, setResult] = useState<CartReadControl['result']>(null)
+  const available = hasCartReadApi(getApi())
+  const pollMs = cartReadPollMs(status, busy)
+  useEffect(() => {
+    if (!available) return
+    let alive = true
+    const load = (): void => {
+      void loadCartRead(getApi()).then((s) => {
+        if (alive) setStatus(s)
+      })
+    }
+    load()
+    const timer = window.setInterval(load, pollMs)
+    return () => {
+      alive = false
+      window.clearInterval(timer)
+    }
+  }, [getApi, available, pollMs])
+  const readAll = useCallback((): void => {
+    setBusy(true)
+    setResult(null)
+    void readAllCart(getApi()).then((r) => {
+      if (r.status) setStatus(r.status)
+      setResult(readAllMessage(r))
+      setBusy(false)
+    })
+  }, [getApi])
+  return { available, status, busy, result, readAll }
 }
 
 export interface PageWindowControl {
@@ -85,6 +134,7 @@ function usePageWindow(getApi: () => PageWindowApi | undefined): PageWindowContr
 }
 
 const getLiveApi = (): PageWindowApi | undefined => window.wzk
+const getLiveCartApi = (): CartReadApi | undefined => window.wzk
 
 /** 订阅本场配置：启动时取一次，配置一变就更新；没有接口或出错为 null */
 function useModeConfig(): ModeConfig | null {
@@ -212,7 +262,7 @@ export function createLiveActions(getApi: () => WzkApi): ConsoleActions {
 const liveActions = createLiveActions(() => window.wzk)
 
 export function useLiveSource(): ConsoleSource {
-  return { state: useEngineState(), actions: liveActions, mediaLogs: useMediaLogs(), appSettings: useAppSettings(), config: useModeConfig(), pageWindow: usePageWindow(getLiveApi) }
+  return { state: useEngineState(), actions: liveActions, mediaLogs: useMediaLogs(), appSettings: useAppSettings(), config: useModeConfig(), pageWindow: usePageWindow(getLiveApi), cartRead: useCartRead(getLiveCartApi) }
 }
 
 export function useDemoSource(): ConsoleSource {
@@ -238,5 +288,8 @@ export function useDemoSource(): ConsoleSource {
   }, [demo])
   const getDemoPageApi = useCallback(() => demoPage, [demoPage])
   const pageWindow = usePageWindow(getDemoPageApi)
-  return { state, actions, mediaLogs, appSettings, config, pageWindow }
+  const demoCartRead = useMemo(() => createDemoCartRead(demo), [demo])
+  const getDemoCartApi = useCallback(() => demoCartRead, [demoCartRead])
+  const cartRead = useCartRead(getDemoCartApi)
+  return { state, actions, mediaLogs, appSettings, config, pageWindow, cartRead }
 }

@@ -309,3 +309,19 @@ button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 /* 操作台：正在讲解那一行的“再弹一次”，成功说明用灰字 */
 .op-btn-repop { background: var(--info); border-color: var(--info); color: #001428; font-weight: 700; }
 .op-msg.is-info { color: var(--sub); }
+
+/* 操作台：商品列表读到哪了 + 读全部商品 */
+.op-read { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); }
+.op-read-warn { border-color: rgba(245, 166, 35, .6); background: rgba(245, 166, 35, .1); }
+.op-read-ok { border-color: rgba(52, 199, 123, .4); }
+.op-read-info { border-color: rgba(78, 161, 255, .5); }
+.op-read-main { flex: 1; min-width: 0; }
+.op-read-text { font-size: 13px; font-weight: 600; font-family: var(--font-num); }
+.op-read-warn .op-read-text { color: #ffc76a; }
+.op-read-ok .op-read-text { color: var(--ok); }
+.op-read-info .op-read-text { color: #9ccaff; }
+.op-read-sub { font-size: 12px; color: var(--sub); margin-top: 1px; line-height: 1.4; }
+.op-read-result { font-size: 12px; margin-top: 2px; line-height: 1.4; }
+.op-read-result.is-info { color: var(--sub); }
+.op-read-result.is-warn { color: #ffc76a; }
+.op-read-btn { flex: none; padding: 5px 10px; font-size: 13px; }

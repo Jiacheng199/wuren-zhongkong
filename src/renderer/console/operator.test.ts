@@ -130,9 +130,9 @@ describe('价格', () => {
 })
 
 describe('演示：操作台', () => {
-  it('有 56 个商品，3 号讲解中，列表随时间更新；stale 时不更新', () => {
+  it('开场读到 41 个商品（一共 56 个，演示没读全），3 号讲解中，列表随时间更新；stale 时不更新', () => {
     const demo = createDemo(T)
-    expect(demo.getState().cart).toHaveLength(56)
+    expect(demo.getState().cart).toHaveLength(41)
     expect(demo.getState().cart?.find((r) => r.explaining)?.cartIndex).toBe(3)
     demo.tick(T + 5000)
     expect(demo.getState().cartUpdatedAt).toBe(T + 5000)

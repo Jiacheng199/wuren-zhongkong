@@ -2,7 +2,7 @@
  * 演示模式（网址带 ?demo=1）：不连引擎，用一份会自己变化的假状态。
  * 只给单独开发和截图用，正式运行时不会走到这里。时间全部由调用方传入，方便用假时钟测试。
  */
-import type { ActionRecord, ActionRequest, Alert, CartRow, EngineState, LogEntry, PageWindowState, TakeoverSource, UpcomingItem } from '@shared/types'
+import type { ActionRecord, ActionRequest, Alert, CartReadStatus, CartRow, EngineState, LogEntry, PageWindowState, TakeoverSource, UpcomingItem } from '@shared/types'
 
 export interface ConsoleActions {
   takeover(): void
@@ -29,6 +29,9 @@ export interface Demo {
   actions(now: () => number): ConsoleActions
   /** 按指定来源暂停（演示“调出百应页面”自动暂停用） */
   pause(source: TakeoverSource, at: number): void
+  /** 操作台演示：商品列表读到了前几个（模拟没读全、读全部商品时一点点变长） */
+  setCartCount(count: number): void
+  getCartCount(): number
 }
 
 const CONFIRM_SEC = 10
@@ -121,6 +124,10 @@ export function demoCart(currentIndex: number | undefined): CartRow[] {
   })
 }
 
+/** 演示开场时商品列表只读到前 41 个（页面一共 56 个），用来演示“没读全”和“读全部商品” */
+export const DEMO_CART_TOTAL = 56
+export const DEMO_CART_INITIAL = 41
+
 export interface DemoOptions {
   /** 商品列表一直不更新（演示“可能不是最新”） */
   cartStale?: boolean
@@ -180,7 +187,7 @@ export function createDemo(start: number, options: DemoOptions = {}): Demo {
     liveStartSource: 'seen',
     levels: { F1: 'confirm', F2: 'confirm', F3: 'auto' },
     currentExplain: { cartIndex: 3, title: '小白鞋' },
-    cart: demoCart(3),
+    cart: demoCart(3).slice(0, DEMO_CART_INITIAL),
     cartUpdatedAt: options.cartStale ? start - 40_000 : start,
     keepExplain: { cartIndex: 3, title: '小白鞋', since: start - 130_000, count: 3, lastPopAt: start - 10_000, nextPopAt: start + 20_000 },
     onlineCount: 1286,
@@ -212,6 +219,7 @@ export function createDemo(start: number, options: DemoOptions = {}): Demo {
     state = { ...state, pending: state.pending.filter((p) => p.id !== pendingId), recent: toRecent([{ ...item, statusAt: at, deadlineAt: undefined, ...patch }]) }
   }
 
+  let cartCount = DEMO_CART_INITIAL
   // 操作台点的讲解：0.9 秒后出结果（每 4 次里失败 1 次）
   let operatorExplain: { cartIndex: number; at: number } | null = null
   let operatorCount = 0
@@ -230,7 +238,7 @@ export function createDemo(start: number, options: DemoOptions = {}): Demo {
       state = {
         ...state,
         recent: toRecent([r]),
-        ...(failed ? {} : { currentExplain: { cartIndex, title: row?.title }, cart: demoCart(cartIndex), keepExplain: undefined })
+        ...(failed ? {} : { currentExplain: { cartIndex, title: row?.title }, cart: demoCart(cartIndex).slice(0, cartCount), keepExplain: undefined })
       }
     }
     if (!options.cartStale) state = { ...state, cartUpdatedAt: now }
@@ -325,6 +333,13 @@ export function createDemo(start: number, options: DemoOptions = {}): Demo {
     getState: () => state,
     tick,
     pause: pauseWith,
+    setCartCount(count) {
+      cartCount = Math.max(0, Math.min(DEMO_CART_TOTAL, count))
+      const current = state.cart?.find((r) => r.explaining)?.cartIndex ?? state.currentExplain?.cartIndex
+      state = { ...state, cart: demoCart(current).slice(0, cartCount) }
+      emit()
+    },
+    getCartCount: () => cartCount,
     subscribe(listener) {
       listeners.add(listener)
       return () => listeners.delete(listener)
@@ -442,6 +457,45 @@ export function createDemoPageWindow(demo: Pick<Demo, 'pause'>, now: () => numbe
     /** 演示“运营直接点关闭页面窗口”：变回在后台 */
     closeByUser(): void {
       state = { ...state, summoned: false }
+    }
+  }
+}
+
+/**
+ * 演示用的“商品列表读到哪了 / 读全部商品”：开场只读到前 41 个、页面估计一共 56 个；
+ * 点“读全部商品”后每 200 毫秒多读到 1 个，读到 56 个后返回“读全了”。
+ */
+export function createDemoCartRead(demo: Pick<Demo, 'setCartCount' | 'getCartCount'>, now: () => number = Date.now) {
+  let state: CartReadStatus['state'] = 'idle'
+  let lastCompleteAt: number | undefined
+  let totalConfirmed = false
+  const status = (): CartReadStatus => {
+    const known = demo.getCartCount()
+    const complete = known >= DEMO_CART_TOTAL
+    return {
+      known,
+      total: DEMO_CART_TOTAL,
+      totalConfirmed,
+      missing: DEMO_CART_TOTAL - known,
+      complete,
+      lastCompleteAt,
+      state,
+      manual: state !== 'idle',
+      reason: state === 'idle' && !complete ? { code: 'notScrolled', message: '收在后台的页面只读到前面一部分，可以点“读全部商品”' } : undefined
+    }
+  }
+  return {
+    getCartRead: async (): Promise<CartReadStatus | null> => status(),
+    readAllCart: async (): Promise<{ ok: boolean; message?: string; status: CartReadStatus | null }> => {
+      state = 'reading'
+      while (demo.getCartCount() < DEMO_CART_TOTAL) {
+        await new Promise((r) => setTimeout(r, 200))
+        demo.setCartCount(demo.getCartCount() + 1)
+      }
+      state = 'idle'
+      totalConfirmed = true
+      lastCompleteAt = now()
+      return { ok: true, message: `读全了，一共 ${DEMO_CART_TOTAL} 个商品`, status: status() }
     }
   }
 }

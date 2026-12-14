@@ -61,7 +61,7 @@ export function ConsoleApp({ source, selfCheck, demo }: { source: ConsoleSource;
         <BackupStatusBadge onClick={() => actions.openWindow('config')} />
       </div>
       <div className="wzk-scroll">
-        <OperatorPanel state={state} page={source.pageWindow.state} actions={actions} readOnly={isReadOnly(source.appSettings)} now={now} />
+        <OperatorPanel state={state} page={source.pageWindow.state} actions={actions} readOnly={isReadOnly(source.appSettings)} now={now} cartRead={source.cartRead} />
         <MediaSection />
         {showSelfCheck && <SelfCheckPanel source={selfCheck} onClose={() => setShowSelfCheck(false)} />}
         <UpcomingPanel items={state.upcoming} actions={actions} now={now} />
