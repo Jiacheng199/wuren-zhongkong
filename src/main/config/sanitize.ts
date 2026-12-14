@@ -123,7 +123,7 @@ export function clampLimit(key: LimitKey, value: unknown): number {
 }
 
 export interface SanitizeOptions {
-  /** 自动档：上线版不开。为 false 时把 auto 降成 confirm。 */
+  /** 自动档：为 false 时把 auto 降成 confirm（软件里传 true，见 CLAUDE.md 第 17 条）。 */
   allowAuto?: boolean
 }
 
@@ -285,7 +285,7 @@ export function sanitizeConfig(raw: unknown, options: SanitizeOptions = {}): San
   if (isObj(raw.levels)) {
     for (const f of ['F1', 'F2', 'F3'] as const) {
       config.levels[f] = sanitizeLevel(raw.levels[f], options.allowAuto ?? false)
-      if (raw.levels[f] === 'auto' && config.levels[f] !== 'auto') problems.push(`${f} 的自动档上线版不开，已改成确认档`)
+      if (raw.levels[f] === 'auto' && config.levels[f] !== 'auto') problems.push(`${f} 的自动档没有放开，已改成确认档`)
     }
   }
 

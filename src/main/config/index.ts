@@ -40,6 +40,8 @@ async function reportImport(report: ImportReport): Promise<void> {
 export function createConfigStore(dir?: string): ConfigStore {
   return createFileConfigStore({
     dir: dir ?? (() => app.getPath('userData')),
+    // 自动档 2026-12-14 起放开（CLAUDE.md 第 17 条）：运营选了“自动”就照存，不再降成“确认”
+    allowAuto: true,
     pickProductFile,
     reportImport,
     onLoadProblems: (problems) => console.warn('[config] 读配置时修正了：\n' + problems.join('\n'))

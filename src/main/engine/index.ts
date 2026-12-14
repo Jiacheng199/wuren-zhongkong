@@ -94,8 +94,8 @@ export interface EngineOptions {
   logStore?: LogStore
   executor?: ActionExecutor
   /**
-   * 是否放开自动档（倒数后自动执行）。默认 false：上线版只有“提示”和“确认”，
-   * 配置或请求里写了 auto 也一律降成“确认”。
+   * 是否放开自动档（倒数后自动执行）。默认 false：配置或请求里写了 auto 也一律降成“确认”。
+   * 软件里传 true（CLAUDE.md 第 17 条，2026-12-14）：运营在开播配置里手动选了“自动”才会走自动档。
    */
   allowAuto?: boolean
   /** 执行器多久不返回算超时（叫停、告警、停掉后续自动执行）。默认 15 秒 */
@@ -538,6 +538,10 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       } else if (isFlash(r.kind) && priceChangeTooBig(r)) {
         level = 'confirm'
         note = `改价幅度超过 ${Math.round(limits.priceChangeConfirmRatio * 100)}%，必须人工确认`
+      } else if (r.kind === 'explain' && product === undefined) {
+        // 和直接讲解一样：商品表里确定不了是哪个商品，就不自己点，出卡片等确认
+        level = 'confirm'
+        note = '商品表里确定不了是哪个商品，自动档这次不自己执行，等确认'
       }
     }
     if (level === 'confirm' && directWanted) {

@@ -205,6 +205,23 @@ describe('档位', () => {
     expect(calls).toHaveLength(0)
   })
 
+  it('自动档的讲解：商品表里没有这个序号时不自己执行，出卡片等确认', async () => {
+    const { engine, calls } = setup({ allowAuto: true, levels: { F2: 'auto' } })
+    engine.setConfig({ ...makeConfig({ levels: { F2: 'auto' } }), products: [] })
+    const record = engine.submit(explain(7, 'auto'))
+    expect(record).toMatchObject({ status: 'pendingConfirm', level: 'confirm', detail: expect.stringContaining('等确认') })
+    await tick(COUNTDOWN_MS + 2000)
+    expect(calls).toHaveLength(0)
+  })
+
+  it('自动档的讲解：商品表里有这个序号，倒数 3 秒后执行', async () => {
+    const { engine, calls } = setup({ allowAuto: true, levels: { F2: 'auto' } })
+    const record = engine.submit(explain(3, 'auto'))
+    expect(record.status).toBe('countdown')
+    await tick(COUNTDOWN_MS + 2000)
+    expect(calls).toHaveLength(1)
+  })
+
   it('功能档位是 off 时拦下', () => {
     const { engine } = setup({ levels: { F2: 'off' } })
     expect(engine.submit(explain(3))).toMatchObject({ status: 'blocked', detail: expect.stringContaining('已关闭') })

@@ -90,8 +90,8 @@ else start()
 
 function start(): void {
   const logStore = createLogStore({ dir: join(app.getPath('userData'), 'logs') })
-  // 上线版只有“提示”和“确认”两档：allowAuto 保持默认的 false
-  const engine = createEngine({ logStore, initialPausedBy: boot.crashed ? 'crashRecovery' : 'startup' })
+  // 自动档 2026-12-14 起放开（CLAUDE.md 第 17 条）：默认仍是“确认”，运营在开播配置里手动选了“自动”才走倒数后自动执行
+  const engine = createEngine({ logStore, allowAuto: true, initialPausedBy: boot.crashed ? 'crashRecovery' : 'startup' })
   const config = createConfigStore()
   // 直播脚本：到点把动作交给引擎，并告诉引擎未来 5 分钟要做什么
   const timeline = createTimeline({ engine, getConfig: () => config.get(), log: (e) => logStore.append(e) })

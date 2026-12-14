@@ -3,7 +3,7 @@ import type { SessionConfig, VoiceCommandTemplate } from '@shared/types'
 import { DEFAULT_KEEP_EXPLAIN, KEEP_EXPLAIN_INTERVAL, LIMIT_RULES } from '../../main/config/sanitize'
 import { NumberInput, Section, WordList } from './fields'
 import { useState } from 'react'
-import { DIRECT_EXPLAIN_CONFIRM, TRANSCRIPT_NOTE, confirmToEnable, directExplainHint, hasTranscriptApi, ipcErrorText, transcriptFolderError } from './logic'
+import { DIRECT_EXPLAIN_CONFIRM, autoLevelConfirm, TRANSCRIPT_NOTE, confirmToEnable, directExplainHint, hasTranscriptApi, ipcErrorText, transcriptFolderError } from './logic'
 
 export function VoicePanel(props: {
   voice: VoiceCommandTemplate
@@ -65,7 +65,7 @@ const FEATURES: { key: 'F1' | 'F2' | 'F3'; name: string; desc: string }[] = [
 
 export function LevelsPanel(props: { levels: SessionConfig['levels']; onChange: (l: SessionConfig['levels']) => void }) {
   return (
-    <Section title="各功能档位" hint="提示档：软件只提醒，由人在中控台里点。确认档：软件准备好，由人一键确认后执行。">
+    <Section title="各功能档位" hint="提示档：软件只提醒，由人在中控台里点。确认档：软件准备好，由人一键确认后执行。自动档：倒数 3 秒后软件自己执行，倒数时可以取消；默认不选，要用自己选。">
       <table className="grid levels">
         <tbody>
           {FEATURES.map((f) => {
@@ -89,9 +89,16 @@ export function LevelsPanel(props: { levels: SessionConfig['levels']; onChange: 
                         {label}
                       </label>
                     ))}
-                    <label className="radio disabled" title="上线版不开">
-                      <input type="radio" disabled checked={cur === 'auto'} readOnly />
-                      自动 <span className="muted">（上线版不开）</span>
+                    <label className={cur === 'auto' ? 'radio on' : 'radio'} title="倒数 3 秒后自己执行，倒数时可以取消">
+                      <input
+                        type="radio"
+                        name={f.key}
+                        checked={cur === 'auto'}
+                        onChange={() => {
+                          if (cur !== 'auto' && confirmToEnable(true, () => window.confirm(autoLevelConfirm(f.key)))) props.onChange({ ...props.levels, [f.key]: 'auto' })
+                        }}
+                      />
+                      自动 <span className="muted">（倒数 3 秒后自己执行）</span>
                     </label>
                     {cur === 'off' && <span className="warn">开播自检把这个功能关了</span>}
                   </div>

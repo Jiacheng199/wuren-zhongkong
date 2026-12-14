@@ -9,7 +9,7 @@ export type FeatureId = 'F0' | 'F1' | 'F2' | 'F3' | 'F4' | 'F5'
  * 自动化档位。
  * hint    提示档：软件只提示，由人在中控台里点。
  * confirm 确认档：软件准备好操作，由人一键确认后执行。
- * auto    自动档：倒数 3 秒后自动执行，可取消。上线版（12-21）不开。
+ * auto    自动档：倒数 3 秒后自动执行，可取消。默认不选；2026-12-14 起运营可以在开播配置里手动选（CLAUDE.md 第 17 条）。
  */
 export type AutomationLevel = 'hint' | 'confirm' | 'auto'
 

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Product, TimelineRule } from '@shared/types'
 import { defaultConfig } from '../../main/config/sanitize'
-import { PAGE_WINDOW_CONFIRM, PAGE_WINDOW_NOTE, pageWindowText, TRANSCRIPT_NOTE, hasTranscriptApi, transcriptFolderError, ALLOW_PAGE_ACTIONS_CONFIRM, appSettingsNeedAttention, appSettingsSummary, buildAsrKeyInput, hasAppSettingsApi, pageActionsText, buildModelApiInput, hasModelApi, ipcErrorText, modelApiReady, KNOWLEDGE_PLACEHOLDER, unsavedOnClose, hasMediaApi, ANSWER_CATEGORIES, ANSWER_EXAMPLES, RULE_ACTIONS, applyTemplate, checkAnswer, newAnswer, AUTO_REPLY_CONFIRM, DIRECT_EXPLAIN_CONFIRM, directExplainHint, confirmToEnable, makeTemplate, moveProduct, nextCartIndex, parseOptionalNumber, parseTemplates, renumber, ruleProblem } from './logic'
+import { PAGE_WINDOW_CONFIRM, PAGE_WINDOW_NOTE, pageWindowText, TRANSCRIPT_NOTE, hasTranscriptApi, transcriptFolderError, ALLOW_PAGE_ACTIONS_CONFIRM, appSettingsNeedAttention, appSettingsSummary, buildAsrKeyInput, hasAppSettingsApi, pageActionsText, buildModelApiInput, hasModelApi, ipcErrorText, modelApiReady, KNOWLEDGE_PLACEHOLDER, unsavedOnClose, hasMediaApi, ANSWER_CATEGORIES, ANSWER_EXAMPLES, RULE_ACTIONS, applyTemplate, checkAnswer, newAnswer, AUTO_REPLY_CONFIRM, DIRECT_EXPLAIN_CONFIRM, autoLevelConfirm, directExplainHint, confirmToEnable, makeTemplate, moveProduct, nextCartIndex, parseOptionalNumber, parseTemplates, renumber, ruleProblem } from './logic'
 
 const p = (id: string, cartIndex: number): Product => ({ id, cartIndex, title: id, aliases: [] })
 
@@ -208,6 +208,16 @@ describe('直接讲解和回复评论自动档', () => {
     expect(DIRECT_EXPLAIN_CONFIRM).toContain('语音听错时会切到别的商品，再说一遍正确的序号可以切回来')
     expect(AUTO_REPLY_CONFIRM).toContain('倒数 3 秒后自己发出去')
     expect(AUTO_REPLY_CONFIRM).toContain('发送间隔和单场上限仍然生效')
+  })
+  it('各功能档位选“自动”前的确认：写明倒数后自己执行；改价、福袋和券写明真实页面没验证过', () => {
+    for (const f of ['F1', 'F2', 'F3'] as const) {
+      expect(autoLevelConfirm(f)).toContain('倒数 3 秒后自己')
+      expect(autoLevelConfirm(f)).toContain('一键接管后不执行')
+    }
+    expect(autoLevelConfirm('F2')).toContain('商品表里确定不了是哪个商品时仍然出卡片')
+    expect(autoLevelConfirm('F2')).not.toContain('还没有验证过')
+    expect(autoLevelConfirm('F1')).toContain('改价和秒杀在真实的百应页面上还没有验证过')
+    expect(autoLevelConfirm('F3')).toContain('福袋和优惠券在真实的百应页面上还没有验证过')
   })
   it('商品表是空的时候提示', () => {
     expect(directExplainHint([])).toBe('商品表是空的，打开了也都会出确认卡片')
