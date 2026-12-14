@@ -46,7 +46,8 @@ const h = vi.hoisted(() => {
     loadURL() {
       return Promise.resolve()
     }
-    loadFile() {
+    loadFile(_f: string, o?: { query?: unknown }) {
+      this.loadedQuery = o?.query
       return Promise.resolve()
     }
     showInactive() {
@@ -78,7 +79,12 @@ const h = vi.hoisted(() => {
       this.ignore = ignore
       this.forward = !!o?.forward
     }
-    setBackgroundColor() {}
+    bgCalls: string[] = []
+    setBackgroundColor(c: string) {
+      this.bgCalls.push(c)
+    }
+    loadedQuery: unknown
+
     isAlwaysOnTop() {
       return this.alwaysOnTop
     }
@@ -208,6 +214,29 @@ describe('透明模式：鼠标穿透', () => {
     vi.advanceTimersByTime(3 * 60_000)
     expect(player.isAdjusting()).toBe(false)
     expect(latest().ignore).toBe(true)
+  })
+  it('透明窗口：建窗口时就是 transparent + 无边框、不能最大化；页面地址带 look=transparent；从不调 setBackgroundColor', () => {
+    setup('transparent')
+    const w = latest()
+    expect(w.opts).toMatchObject({ transparent: true, frame: false, backgroundColor: '#00000000', maximizable: false, fullscreenable: false, resizable: false })
+    expect(w.loadedQuery).toEqual({ look: 'transparent' })
+    player.setAdjusting(true)
+    player.setAdjusting(false)
+    player.play(cmd('video'))
+    expect(w.bgCalls).toEqual([])
+  })
+  it('黑屏和绿幕之间换（不重建）会换底色；换成透明是重建，旧窗口销毁、不留不透明的窗口', () => {
+    setup('black')
+    const first = latest()
+    look = 'greenscreen'
+    player.applyLook()
+    expect(first.bgCalls).toEqual(['#00FF00'])
+    look = 'transparent'
+    player.applyLook()
+    expect(first.destroyed).toBe(true)
+    expect(h.windows.filter((w: any) => !w.destroyed)).toHaveLength(1)
+    expect(latest().opts.transparent).toBe(true)
+    expect(latest().bgCalls).toEqual([])
   })
   it('从黑屏换成透明：重建的窗口出现前就穿透', () => {
     setup('black')

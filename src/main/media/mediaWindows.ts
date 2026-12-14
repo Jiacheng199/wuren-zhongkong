@@ -27,9 +27,10 @@ function pageSource(name: 'player' | 'media-config'): { url: string } | { file: 
   return devUrl ? { url: `${devUrl}/${name}/index.html` } : { file: join(__dirname, `../renderer/${name}/index.html`) }
 }
 
-function load(win: BrowserWindow, name: 'player' | 'media-config'): void {
+function load(win: BrowserWindow, name: 'player' | 'media-config', query: Record<string, string> = {}): void {
   const src = pageSource(name)
-  const p = 'url' in src ? win.loadURL(src.url) : win.loadFile(src.file)
+  const qs = new URLSearchParams(query).toString()
+  const p = 'url' in src ? win.loadURL(qs ? `${src.url}?${qs}` : src.url) : win.loadFile(src.file, { query })
   p.catch((e: unknown) => console.warn(`[media] ${name} 页面加载失败:`, e instanceof Error ? e.message : e))
 }
 
@@ -268,7 +269,8 @@ export function createPlayerWindow(options: PlayerWindowOptions): PlayerWindow {
     // 播放窗口不许跳到别的网址、不许开新窗口
     w.webContents.on('will-navigate', (e) => e.preventDefault())
     w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-    load(w, 'player')
+    // 地址里带上样子：页面第一次画就是对的，透明窗口不会先黑一下
+    load(w, 'player', { look: builtLook })
     // 页面准备好后第一件事是告诉它样子（排在队首）
     queue.unshift({ type: 'look', look: builtLook })
     if (show && windowMode !== 'hidden') {
@@ -330,7 +332,9 @@ export function createPlayerWindow(options: PlayerWindowOptions): PlayerWindow {
         return
       }
       builtLook = look
-      win.setBackgroundColor(windowOptionsFor(look).backgroundColor)
+      // 只给不透明窗口换底色（黑 ↔ 绿）。透明窗口不调 setBackgroundColor：Windows 上可能把它变成不透明
+      const bg = windowOptionsFor(look)
+      if (!bg.transparent) win.setBackgroundColor(bg.backgroundColor)
       send({ type: 'look', look })
       applyMouse()
       if (look === 'hidden') syncVisibility()

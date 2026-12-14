@@ -1,6 +1,10 @@
-html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+/*
+ * 页面底色默认透明：黑屏、绿幕窗口本身有底色（#000 / #00FF00，建窗口时定），页面透明就露出窗口底色；
+ * 透明窗口在主进程发来“样子”之前也不会先画一层黑（以前默认黑底，透明窗口打开时会先黑一下）。
+ */
+html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
 body { font-family: 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', sans-serif; color: #fff; user-select: none; }
-#video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; display: none; }
+#video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: transparent; display: none; }
 #video.on { display: block; }
 #caption { position: absolute; left: 0; right: 0; top: 50%; transform: translateY(-50%); text-align: center; font-size: 22px; padding: 0 16px; line-height: 1.5; text-shadow: 0 1px 3px #000; }
 /* 提示只在黑屏样子下、鼠标停在窗口上、并且没在播放时出现（窗口采集会拍到它，所以平时不显示） */
@@ -8,6 +12,8 @@ body { font-family: 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', sans
 body.look-black.hover:not(.playing) #hint { opacity: 1; }
 
 /* 没在播时的样子。视频没铺满窗口的地方（上下或左右的空边）也用同样的底色，叠在摄像头上时不挡 */
+body.look-black, html:has(body.look-black) { background: #000; }
+body.look-black #video { background: #000; }
 body.look-transparent, html:has(body.look-transparent) { background: transparent; }
 body.look-transparent #video { background: transparent; }
 body.look-greenscreen, html:has(body.look-greenscreen) { background: #00ff00; }

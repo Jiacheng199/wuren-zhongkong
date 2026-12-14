@@ -232,6 +232,7 @@ function MediaCuePanelInner(props: MediaCuePanelProps & { api: WzkMediaApi }) {
                 <span>
                   <b>{l.label}</b>
                   <span className="muted"> {l.desc}</span>
+                  {l.id === 'transparent' && status?.transparencyProblem && <span className="warn"> {status.transparencyProblem}</span>}
                 </span>
               </label>
             ))}

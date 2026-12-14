@@ -59,7 +59,7 @@ export const IDLE_LOOKS: ReadonlyArray<{ id: IdleLook; label: string; desc: stri
   {
     id: 'transparent',
     label: '透明',
-    desc: '没在播时窗口是透明的，直播画面里应该能直接看到下面的摄像头；播视频时才盖上去。窗口没有边框，平时鼠标穿透（点不到它，不挡别的窗口）；要挪位置、改大小点“调整播放窗口”。要在直播伴侣里试：有的采集方式不认透明，会显示成黑色。'
+    desc: '没在播时窗口是透明的，直播画面里应该能直接看到下面的摄像头；播视频时才盖上去。窗口没有边框，平时鼠标穿透（点不到它，不挡别的窗口）；要挪位置、改大小点“调整播放窗口”。要在直播伴侣里试：直播伴侣里如果是黑块，说明它的窗口采集不认透明，请改用“绿幕”加抠色，或“隐藏窗口”；如果在桌面上看这个窗口就是黑的，说明这台电脑的透明窗口不工作（比如显卡加速没开），同样改用绿幕。'
   },
   {
     id: 'hidden',
@@ -193,6 +193,8 @@ export interface MediaStatus {
   playerOpen: boolean
   /** 播放窗口是不是在“调整”状态（可以拖动、右键；透明和隐藏模式平时是鼠标穿透的） */
   playerAdjusting?: boolean
+  /** 这台电脑上透明窗口可能是黑的原因（没用显卡合成等）；没问题时不填 */
+  transparencyProblem?: string
   /** 最近一次播放的结果（给界面显示一行） */
   last?: { name: string; ok: boolean; /** 中途被停掉（停止口令、点停止、接管、下播、到最长时长），不是出错 */ stopped?: boolean; detail?: string; at: number }
 }

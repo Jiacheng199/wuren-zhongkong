@@ -18,11 +18,28 @@ export interface LookWindowOptions {
   backgroundColor: string
   resizable: boolean
   hasShadow: boolean
+  maximizable: boolean
+  fullscreenable: boolean
 }
 
+/**
+ * Electron 文档写明的透明窗口限制（Windows 上会变黑或失去透明）：不能改大小（拖边）、不能最大化、不能全屏，
+ * 开着开发者工具时也不透明。所以透明窗口三样都关掉；改大小走右键菜单的 setContentSize。
+ */
 export function windowOptionsFor(look: IdleLook): LookWindowOptions {
-  if (look === 'transparent') return { transparent: true, frame: false, backgroundColor: '#00000000', resizable: false, hasShadow: false }
-  return { transparent: false, frame: true, backgroundColor: look === 'greenscreen' ? GREEN : '#000000', resizable: true, hasShadow: true }
+  if (look === 'transparent') return { transparent: true, frame: false, backgroundColor: '#00000000', resizable: false, hasShadow: false, maximizable: false, fullscreenable: false }
+  return { transparent: false, frame: true, backgroundColor: look === 'greenscreen' ? GREEN : '#000000', resizable: true, hasShadow: true, maximizable: true, fullscreenable: true }
+}
+
+/**
+ * 透明窗口在这台电脑上能不能真的透明。Chromium 在 Windows 上靠显卡合成画透明窗口；显卡加速被关、
+ * 显卡被列入黑名单、远程桌面这类情况会退回软件合成，透明窗口就是黑的。
+ * gpuCompositing 是 app.getGPUFeatureStatus().gpu_compositing（'enabled'、'enabled_on'、'disabled_software'、'unavailable_software' 等）。
+ */
+export function transparencyProblem(gpuCompositing: string | undefined): string | undefined {
+  if (!gpuCompositing) return undefined
+  if (gpuCompositing.startsWith('enabled')) return undefined
+  return `这台电脑没有用显卡合成画面（${gpuCompositing}），透明窗口很可能显示成黑的。请改用“绿幕”或“隐藏窗口”`
 }
 
 /** 换样子时要不要重建窗口：透明、边框这些建好后改不了 */
