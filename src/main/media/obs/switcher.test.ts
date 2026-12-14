@@ -1,0 +1,296 @@
+/**
+ * OBS 切场景，和调度接在一起测（假 OBS + 假时钟）：切过去、播完切回、到时长切回、循环、一键接管切回、
+ * 运营手动切走后不切回、场景不存在、没连上、断线、停止口令。
+ */
+import { describe, expect, it } from 'vitest'
+import { createMediaController, type MediaLogEntry } from '../controller'
+import { cue, fakePlayer, fakeTimers, settingsWith } from '../testkit'
+import type { MediaCue, MediaCueSettings } from '../types'
+import { FakeObs, flush } from './fakeObs'
+import { createObsSecretStore } from './secret'
+import { createObsService, sceneNames } from './service'
+import type { ObsSwitchLog } from './switcher'
+
+const memSecret = (password?: string) => {
+  let pw = password
+  return { canStore: () => true, has: () => !!pw, get: () => pw, set: (p: string) => void (pw = p || undefined) } as ReturnType<typeof createObsSecretStore>
+}
+
+const away = (patch: Partial<MediaCue> = {}): MediaCue =>
+  cue({ id: 'away', name: '离开视频', triggers: ['去趟洗手间'], playMode: 'obs', obs: { scene: '离开画面', mediaInput: '离开视频', durationSec: 30 }, source: { type: 'video', file: '', originalName: '' }, ...patch })
+
+async function setup(opts: { cues?: MediaCue[]; obs?: FakeObs; settings?: Partial<MediaCueSettings>; paused?: boolean; password?: string | null } = {}) {
+  const timers = fakeTimers()
+  const obs = opts.obs ?? new FakeObs()
+  const window = fakePlayer()
+  const logs: MediaLogEntry[] = []
+  const switchLogs: ObsSwitchLog[] = []
+  const alerts: string[] = []
+  const settings: MediaCueSettings = { ...settingsWith(opts.cues ?? [away()]), obs: { enabled: true, url: 'ws://127.0.0.1:4455' }, ...opts.settings }
+  let paused = opts.paused ?? false
+  // eslint-disable-next-line prefer-const
+  let controller: ReturnType<typeof createMediaController>
+  const service = createObsService({
+    getSettings: () => settings.obs,
+    secret: memSecret(opts.password === null ? undefined : (opts.password ?? obs.password)),
+    socketFactory: obs.factory,
+    timers,
+    onReport: (r) => controller.onPlayerReport(r),
+    onSwitchLog: (e) => switchLogs.push(e),
+    onAlert: (m) => alerts.push(m)
+  })
+  controller = createMediaController({
+    getSettings: () => settings,
+    isPaused: () => paused,
+    player: {
+      play: (c) => (c.obs ? service.play(c) : window.play(c)),
+      stop: (id) => {
+        service.stopPlay(id)
+        window.stop(id)
+      },
+      isOpen: () => true
+    },
+    resolveFile: () => '/x',
+    urlFor: (n) => n,
+    log: (e) => logs.push(e),
+    alert: (m) => alerts.push(m),
+    tts: () => ({ available: true }),
+    obsStatus: () => service.view(),
+    timers
+  })
+  controller.onEngineMode(paused ? 'paused' : 'running')
+  service.start()
+  await flush()
+  let n = 0
+  const say = async (text: string) => {
+    controller.pushAsr({ sentenceId: `s${++n}`, text, isFinal: true, at: timers.now() })
+    await flush()
+  }
+  return { controller, service, obs, timers, window, logs, switchLogs, alerts, settings, say, setPaused: (p: boolean) => (paused = p) }
+}
+
+describe('OBS 切场景', () => {
+  it('语音触发：记下“直播”→ 切到“离开画面”→ 让媒体来源从头播；不走播放窗口', async () => {
+    const t = await setup()
+    await t.say('宝宝们我去趟洗手间')
+    expect(t.obs.program).toBe('离开画面')
+    expect(t.obs.requests.map((r) => r.type)).toEqual(expect.arrayContaining(['GetCurrentProgramScene', 'SetCurrentProgramScene', 'TriggerMediaInputAction']))
+    expect(t.obs.requests.find((r) => r.type === 'TriggerMediaInputAction')?.data).toEqual({ inputName: '离开视频', mediaAction: 'OBS_WEBSOCKET_MEDIA_INPUT_ACTION_RESTART' })
+    expect(t.window.plays).toHaveLength(0)
+    expect(t.controller.getStatus().playing).toMatchObject({ cueId: 'away', started: true })
+    expect(t.switchLogs.map((l) => l.summary)).toEqual(['OBS 切场景“直播” → “离开画面”（播放素材“离开视频”）'])
+    expect(t.controller.isEchoWindow()).toBe(true)
+  })
+  it('不循环、填了媒体来源：OBS 报它播完就切回“直播”，记成播完', async () => {
+    const t = await setup()
+    await t.say('去趟洗手间')
+    t.timers.advance(2000)
+    t.obs.event('MediaInputPlaybackEnded', { inputName: '离开视频' })
+    await flush()
+    expect(t.obs.program).toBe('直播')
+    expect(t.logs[0]).toMatchObject({ status: 'succeeded', detail: '媒体来源“离开视频”播完，切回“直播”' })
+    expect(t.switchLogs.at(-1)).toMatchObject({ summary: 'OBS 切回场景“直播”（播完）', ok: true })
+  })
+  it('别的媒体来源播完不算', async () => {
+    const t = await setup()
+    await t.say('去趟洗手间')
+    t.timers.advance(2000)
+    t.obs.event('MediaInputPlaybackEnded', { inputName: '别的视频' })
+    await flush()
+    expect(t.obs.program).toBe('离开画面')
+  })
+  it('不循环、没填媒体来源：按设定秒数（默认 30）切回', async () => {
+    const t = await setup({ cues: [away({ obs: { scene: '离开画面', durationSec: 30 } })] })
+    await t.say('去趟洗手间')
+    t.timers.advance(29_999)
+    await flush()
+    expect(t.obs.program).toBe('离开画面')
+    t.timers.advance(1)
+    await flush()
+    expect(t.obs.program).toBe('直播')
+    expect(t.logs[0]).toMatchObject({ status: 'succeeded', detail: expect.stringMatching(/30 秒/) })
+  })
+  it('循环：媒体来源播完（OBS 里没勾循环）就再让它从头播，不切回；到最长时长切回并告警', async () => {
+    const t = await setup({ cues: [away({ loop: true })] })
+    await t.say('去趟洗手间')
+    t.timers.advance(5000)
+    t.obs.event('MediaInputPlaybackEnded', { inputName: '离开视频' })
+    await flush()
+    expect(t.obs.program).toBe('离开画面')
+    expect(t.obs.requests.filter((r) => r.type === 'TriggerMediaInputAction')).toHaveLength(2)
+    // 最长时长从开始播放算（前面已经过了 5 秒）
+    t.timers.advance(15 * 60_000 - 5000)
+    await flush()
+    expect(t.obs.program).toBe('直播')
+    expect(t.alerts).toEqual(['素材“离开视频”循环播放到了最长时长（15 分钟），已停'])
+  })
+  it('自己刚发了“从头播”，紧跟着的“播完”不算', async () => {
+    const t = await setup()
+    await t.say('去趟洗手间')
+    t.obs.event('MediaInputPlaybackEnded', { inputName: '离开视频' })
+    await flush()
+    expect(t.obs.program).toBe('离开画面')
+  })
+  it('一键接管：马上切回“直播”', async () => {
+    const t = await setup({ cues: [away({ loop: true })] })
+    await t.say('去趟洗手间')
+    t.setPaused(true)
+    t.controller.onEngineMode('paused')
+    await flush()
+    expect(t.obs.program).toBe('直播')
+    expect(t.logs[0]).toMatchObject({ status: 'cancelled', detail: '一键接管，停止播放' })
+  })
+  it('停止口令、点停止：切回', async () => {
+    const t = await setup({ cues: [away({ loop: true })] })
+    await t.say('去趟洗手间')
+    t.timers.advance(60_000)
+    await t.say('好了我回来了')
+    expect(t.obs.program).toBe('直播')
+    expect(t.logs[0]?.detail).toMatch(/停止口令“我回来了”/)
+    t.timers.advance(25_000)
+    await t.say('去趟洗手间')
+    expect(t.obs.program).toBe('离开画面')
+    t.controller.stop()
+    await flush()
+    expect(t.obs.program).toBe('直播')
+  })
+  it('播放中运营自己在 OBS 里切到别的场景：当作已停止，不切回去抢', async () => {
+    const t = await setup({ cues: [away({ loop: true })] })
+    await t.say('去趟洗手间')
+    t.obs.operatorSwitch('直播')
+    await flush()
+    expect(t.controller.getStatus().playing).toBeUndefined()
+    expect(t.logs[0]).toMatchObject({ status: 'cancelled', detail: expect.stringMatching(/运营在 OBS 里切到了“直播”/) })
+    // 之后一键接管也不会再切
+    const before = t.obs.requests.length
+    t.controller.onEngineMode('paused')
+    await flush()
+    expect(t.obs.requests.slice(before).filter((r) => r.type === 'SetCurrentProgramScene')).toHaveLength(0)
+  })
+  it('运营切到第三个场景后也不切回', async () => {
+    const t = await setup({ cues: [away({ loop: true })] })
+    t.obs.scenes.push('商品特写')
+    await t.say('去趟洗手间')
+    t.obs.operatorSwitch('商品特写')
+    await flush()
+    t.controller.stop()
+    await flush()
+    expect(t.obs.program).toBe('商品特写')
+  })
+  it('场景不存在：不切，告警一句人话，不退回播放窗口', async () => {
+    const t = await setup({ cues: [away({ obs: { scene: '没有这个场景', durationSec: 30 } })] })
+    await t.say('去趟洗手间')
+    expect(t.obs.program).toBe('直播')
+    expect(t.window.plays).toHaveLength(0)
+    expect(t.alerts).toEqual(['素材“离开视频”播放失败：OBS 里没有场景“没有这个场景”，画面没切'])
+    expect(t.logs[0]).toMatchObject({ status: 'failed' })
+    expect(t.controller.getStatus().playing).toBeUndefined()
+  })
+  it('OBS 没连上：不切，告警“OBS 没连上，画面没切”，不退回播放窗口', async () => {
+    const obs = new FakeObs()
+    obs.down = true
+    const t = await setup({ obs })
+    await t.say('去趟洗手间')
+    expect(t.window.plays).toHaveLength(0)
+    expect(t.alerts[0]).toMatch(/OBS 没连上，画面没切/)
+    expect(t.controller.getStatus().playing).toBeUndefined()
+  })
+  it('OBS 现在就在素材场景：不知道切回哪，不切，说清楚', async () => {
+    const obs = new FakeObs()
+    obs.program = '离开画面'
+    const t = await setup({ obs })
+    await t.say('去趟洗手间')
+    expect(t.alerts[0]).toMatch(/现在就在“离开画面”/)
+  })
+  it('媒体来源名填错：画面照样切过去，只告警', async () => {
+    const t = await setup({ cues: [away({ obs: { scene: '离开画面', mediaInput: '填错了', durationSec: 30 } })] })
+    await t.say('去趟洗手间')
+    expect(t.obs.program).toBe('离开画面')
+    expect(t.alerts[0]).toMatch(/媒体来源没能从头播.*没有叫“填错了”的来源/)
+    expect(t.controller.getStatus().playing).toBeDefined()
+  })
+  it('切的过程中被停止（OBS 还没回）：不切过去', async () => {
+    const t = await setup({ cues: [away({ loop: true })] })
+    t.obs.hold = true
+    t.controller.play('away')
+    await flush()
+    t.controller.stop()
+    t.obs.release()
+    await flush()
+    expect(t.obs.program).toBe('直播')
+  })
+  it('播放中和 OBS 断开：记中途停止，告警请运营手动切回', async () => {
+    const t = await setup({ cues: [away({ loop: true })] })
+    await t.say('去趟洗手间')
+    t.obs.sockets.find((s) => s.identified && !s.closed)!.drop(1006)
+    await flush()
+    expect(t.controller.getStatus().playing).toBeUndefined()
+    expect(t.logs[0]).toMatchObject({ status: 'cancelled', detail: '和 OBS 的连接断了' })
+    expect(t.alerts.join()).toMatch(/请在 OBS 里手动切回“直播”/)
+  })
+  it('切回时“直播”场景被删了：告警请手动切回', async () => {
+    const t = await setup({ cues: [away({ loop: true })] })
+    await t.say('去趟洗手间')
+    t.obs.scenes = t.obs.scenes.filter((s) => s !== '直播')
+    t.controller.stop()
+    await flush()
+    expect(t.alerts.join()).toMatch(/OBS 没切回“直播”.*已经没有场景“直播”/)
+    expect(t.switchLogs.at(-1)).toMatchObject({ ok: false })
+  })
+  it('暂停期间语音不触发（OBS 也不切）；手动播放照常切', async () => {
+    const t = await setup({ paused: true })
+    await t.say('去趟洗手间')
+    expect(t.obs.program).toBe('直播')
+    t.controller.play('away')
+    await flush()
+    expect(t.obs.program).toBe('离开画面')
+  })
+  it('冷却、回声保护照旧：播放中再说触发词不重复切', async () => {
+    const t = await setup({ cues: [away({ loop: true })] })
+    await t.say('去趟洗手间')
+    const sets = () => t.obs.requests.filter((r) => r.type === 'SetCurrentProgramScene').length
+    const before = sets()
+    await t.say('去趟洗手间')
+    expect(sets()).toBe(before)
+  })
+})
+
+describe('OBS 状态和场景列表', () => {
+  it('连上后读到场景列表（按 OBS 界面里的顺序）和当前场景；界面看得到连接状态和密码填没填', async () => {
+    const t = await setup()
+    expect(t.controller.getStatus().obs).toMatchObject({ enabled: true, state: 'connected', scenes: ['直播', '离开画面'], currentScene: '直播', hasPassword: false, obsVersion: '31.0.0' })
+    t.obs.scenes.push('新场景')
+    t.obs.event('SceneListChanged', { scenes: [] })
+    await flush()
+    expect(t.controller.getStatus().obs?.scenes).toContain('新场景')
+  })
+  it('sceneNames 按 sceneIndex 从大到小（OBS 界面从上到下）', () => {
+    expect(sceneNames({ scenes: [{ sceneName: 'a', sceneIndex: 0 }, { sceneName: 'b', sceneIndex: 2 }, { sceneName: 'c', sceneIndex: 1 }] })).toEqual(['b', 'c', 'a'])
+  })
+  it('测试连接：用填的地址另开一个连接，读到版本和场景后断开；密码不对说清楚', async () => {
+    const t = await setup()
+    const r = await t.service.test('ws://127.0.0.1:4455')
+    expect(r).toMatchObject({ ok: true, obsVersion: '31.0.0', scenes: ['直播', '离开画面'], currentScene: '直播' })
+    await flush()
+    expect(t.obs.sockets.filter((s) => !s.closed)).toHaveLength(1)
+    const locked = new FakeObs('pw')
+    const t2 = await setup({ obs: locked, password: null, settings: { obs: { enabled: false, url: 'ws://127.0.0.1:4455' } } })
+    const r2 = await t2.service.test()
+    expect(r2).toMatchObject({ ok: false, message: 'OBS 设了 WebSocket 密码，软件里还没填' })
+  })
+  it('测试连接：OBS 没开', async () => {
+    const obs = new FakeObs()
+    obs.down = true
+    const t = await setup({ obs, settings: { obs: { enabled: false, url: 'ws://127.0.0.1:4455' } } })
+    const r = await t.service.test()
+    expect(r.ok).toBe(false)
+    expect(r.message).toMatch(/连不上 OBS/)
+    expect(r.message).not.toMatch(/秒后重连/)
+  })
+  it('没打开 OBS：状态是 off，不连', async () => {
+    const obs = new FakeObs()
+    const t = await setup({ obs, settings: { obs: { enabled: false, url: 'ws://127.0.0.1:4455' } } })
+    expect(t.controller.getStatus().obs).toMatchObject({ enabled: false, state: 'off' })
+    expect(obs.sockets).toHaveLength(0)
+  })
+})

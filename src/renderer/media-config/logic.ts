@@ -1,7 +1,7 @@
 /** 素材配置面板里能单测的部分 */
 import type { WzkMediaApi } from '../../main/media/preloadApi'
 import { newCueId } from '../../main/media/settings'
-import { CUE_LIMITS, DEFAULT_TTS_VOICE, type CueKind, type CueSource, type MediaCue, type MediaCueSettings } from '../../main/media/types'
+import { CUE_LIMITS, DEFAULT_TTS_VOICE, type CueKind, type PlayMode, type CueSource, type MediaCue, type MediaCueSettings } from '../../main/media/types'
 
 /** 触发词输入框：用顿号、逗号、空格、换行隔开 */
 export function parseTriggers(text: string): string[] {
@@ -33,6 +33,16 @@ export function changeKind(cue: MediaCue, kind: CueKind): MediaCue {
   return next
 }
 
+/** 换播放方式：OBS 的设置留着（换回来不用重填） */
+export function changePlayMode(cue: MediaCue, mode: PlayMode): MediaCue {
+  const next: MediaCue = { ...cue }
+  if (mode === 'obs') {
+    next.playMode = 'obs'
+    next.obs = cue.obs ?? { scene: '', durationSec: CUE_LIMITS.defaultObsDurationSec }
+  } else delete next.playMode
+  return next
+}
+
 export const sameJson = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b)
 
 /**
@@ -44,6 +54,7 @@ export function playBlocker(cue: MediaCue, saved: MediaCueSettings | null): stri
   if (!s) return '先保存才能播放'
   const strip = (c: MediaCue) => ({ ...c, source: c.source.type === 'tts' ? { type: 'tts', text: c.source.text, voice: c.source.voice } : c.source })
   if (!sameJson(strip(s), strip(cue))) return '改过还没保存，先保存再播放'
+  if (s.playMode === 'obs') return s.obs?.scene ? null : '还没填 OBS 场景'
   if (!s.source.file) return s.source.type === 'tts' ? '文字还没合成成音频，保存时会合成' : '还没选文件'
   return null
 }

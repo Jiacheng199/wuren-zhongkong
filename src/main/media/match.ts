@@ -25,7 +25,7 @@ export function triggerProblem(raw: string): string | null {
 
 /** 这条素材播放时自己会说的话（规范化后；太短的不算，免得把正常的话挖空） */
 export function echoPhraseOf(cue: MediaCue): string | undefined {
-  const raw = cue.source.type === 'tts' ? cue.source.text : cue.echoText
+  const raw = cue.source.type === 'tts' && cue.playMode !== 'obs' ? cue.source.text : cue.echoText
   if (!raw) return undefined
   const n = normalizeCueText(raw)
   return n.length >= CUE_LIMITS.minTriggerChars ? n : undefined
@@ -47,7 +47,8 @@ export interface CueMatch {
 
 /** 能被语音触发的条目：开着、素材齐 */
 export function isPlayable(cue: MediaCue): boolean {
-  // 文字合成的素材要合成好了才有 file
+  // OBS 切场景：填了场景就行；其余要有文件（文字合成的素材要合成好了才有 file）
+  if (cue.playMode === 'obs') return !!cue.obs?.scene
   return !!cue.source.file
 }
 

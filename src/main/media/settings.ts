@@ -6,6 +6,7 @@
  * - checkSettings：保存前用。errors 有内容就不保存（触发词太短、没选文件……），warnings 只提醒。
  */
 import { echoPhraseOf, normalizeCueText, triggerProblem } from './match'
+import { obsUrlProblem } from './obs/url'
 import { CUE_LIMITS, IDLE_LOOKS, TTS_VOICES, defaultMediaSettings, type CueIssue, type IdleLook, type CueSource, type MediaCue, type MediaCueSettings, type TtsVoiceId } from './types'
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -55,10 +56,28 @@ function sanitizeCue(raw: unknown, seen: Set<string>): MediaCue {
     cooldownSec: clampInt(r['cooldownSec'], CUE_LIMITS.minCooldownSec, CUE_LIMITS.maxCooldownSec, CUE_LIMITS.defaultCooldownSec),
     volume: clampInt(r['volume'], 0, 100, CUE_LIMITS.defaultVolume)
   }
+  if (r['playMode'] === 'obs') cue.playMode = 'obs'
+  // OBS 切场景的设置：切回播放窗口时也留着，换回来不用重填
+  if (isObj(r['obs'])) {
+    const o = r['obs']
+    const mediaInput = str(o['mediaInput'], CUE_LIMITS.maxObsNameChars)
+    cue.obs = {
+      scene: str(o['scene'], CUE_LIMITS.maxObsNameChars),
+      ...(mediaInput ? { mediaInput } : {}),
+      durationSec: clampInt(o['durationSec'], CUE_LIMITS.minObsDurationSec, CUE_LIMITS.maxObsDurationSec, CUE_LIMITS.defaultObsDurationSec)
+    }
+  }
   const echo = str(r['echoText'], CUE_LIMITS.maxEchoChars)
-  if (echo && cue.source.type !== 'tts') cue.echoText = echo
+  // 文字合成的素材用它自己的文字防回声；OBS 切场景时素材声音来自 OBS，用“素材里说的话”
+  if (echo && (cue.source.type !== 'tts' || cue.playMode === 'obs')) cue.echoText = echo
   if (r['loop'] === true) cue.loop = true
   return cue
+}
+
+function sanitizeObsSettings(raw: unknown, d: MediaCueSettings['obs']): MediaCueSettings['obs'] {
+  if (!isObj(raw)) return { ...d }
+  const url = str(raw['url'], 300)
+  return { enabled: raw['enabled'] === true, url: url || d.url }
 }
 
 export function sanitizeSettings(raw: unknown): MediaCueSettings {
@@ -77,6 +96,7 @@ export function sanitizeSettings(raw: unknown): MediaCueSettings {
     idleLook: LOOK_IDS.has(raw['idleLook'] as string) ? (raw['idleLook'] as IdleLook) : d.idleLook,
     maxLoopMinutes: clampInt(raw['maxLoopMinutes'], CUE_LIMITS.minLoopMinutes, CUE_LIMITS.maxLoopMinutes, d.maxLoopMinutes),
     // 没有这个字段（老配置）给默认值；运营清空了（空数组）就保持空
+    obs: sanitizeObsSettings(raw['obs'], d.obs),
     stopWords: Array.isArray(raw['stopWords']) ? [...new Set(raw['stopWords'].map((t) => str(t, 40)).filter(Boolean))].slice(0, CUE_LIMITS.maxStopWords) : d.stopWords,
     cues: Array.isArray(raw['cues']) ? raw['cues'].slice(0, CUE_LIMITS.maxCues).map((c) => sanitizeCue(c, seen)) : d.cues
   }
@@ -93,7 +113,10 @@ export function checkCue(cue: MediaCue, all: readonly MediaCue[] = [cue]): { err
     if (p) errors.push(`“${t}”：${p}`)
   }
   const s = cue.source
-  if (s.type === 'tts') {
+  if (cue.playMode === 'obs') {
+    // 素材在 OBS 里，不用选文件
+    if (!cue.obs?.scene) errors.push('选了“OBS 切场景”，要填切到哪个场景')
+  } else if (s.type === 'tts') {
     if (!normalizeCueText(s.text)) errors.push('要合成的文字不能空')
   } else if (!s.file) {
     errors.push(s.type === 'audio' ? '还没选音频文件' : '还没选视频文件')
@@ -116,6 +139,14 @@ export function checkSettings(settings: MediaCueSettings): { errors: CueIssue[];
     const label = cue.name || '未命名'
     for (const m of r.errors) errors.push({ cueId: cue.id, message: `${label}：${m}` })
     for (const m of r.warnings) warnings.push({ cueId: cue.id, message: `${label}：${m}` })
+  }
+  // OBS
+  const urlProblem = obsUrlProblem(settings.obs.url)
+  if (settings.obs.enabled && urlProblem) errors.push({ message: urlProblem })
+  if (!settings.obs.enabled) {
+    for (const cue of settings.cues) {
+      if (cue.enabled && cue.playMode === 'obs') warnings.push({ cueId: cue.id, message: `${cue.name || '未命名'}：选了“OBS 切场景”，但上面的 OBS 连接没打开，触发时画面不会切` })
+    }
   }
   // 停止口令
   for (const w of settings.stopWords) {

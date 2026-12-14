@@ -65,7 +65,8 @@ export function createMediaStore(options: MediaStoreOptions): MediaStore {
     const tts = options.tts()
     for (const cue of next.cues) {
       const s = cue.source
-      if (s.type !== 'tts') continue
+      // OBS 切场景的条目不用合成（素材在 OBS 里）
+      if (s.type !== 'tts' || cue.playMode === 'obs') continue
       const key = ttsKey(tts.model, s.voice, s.text)
       if (s.key === key && s.file && options.files.resolve(s.file)) continue
       delete s.file

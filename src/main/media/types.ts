@@ -43,6 +43,30 @@ export interface MediaCue {
    * 一键接管、下播、或到“循环最长时长”。用在主播离开时把画面换成预留视频。
    */
   loop?: boolean
+  /**
+   * 播放方式：window 播放窗口（默认，原来的做法）；obs 让 OBS 切到一个场景（素材在 OBS 里，source 不用）。
+   * 不填等于 window。
+   */
+  playMode?: PlayMode
+  /** playMode 为 obs 时用 */
+  obs?: ObsCueTarget
+}
+
+export type PlayMode = 'window' | 'obs'
+
+export interface ObsCueTarget {
+  /** 切到 OBS 的哪个场景 */
+  scene: string
+  /** 可选：切过去时让这个媒体来源从头播；不循环的素材听它播完（MediaInputPlaybackEnded）就切回 */
+  mediaInput?: string
+  /** 不循环、又没填媒体来源时，过多少秒切回，默认 30 */
+  durationSec: number
+}
+
+/** 一个 OBS 连接的设置（以后多个直播间时每个一份）。密码不在这里，单独加密存本机 */
+export interface ObsSettings {
+  enabled: boolean
+  url: string
 }
 
 /**
@@ -85,6 +109,8 @@ export interface MediaCueSettings {
   maxLoopMinutes: number
   /** 停止播放口令：正在播放时主播说到其中一个就停（播放期间、暂停期间都认）。默认“我回来了”，可以清空 */
   stopWords: string[]
+  /** OBS 连接（默认关）。密码不在配置文件里 */
+  obs: ObsSettings
   cues: MediaCue[]
 }
 
@@ -108,6 +134,10 @@ export const CUE_LIMITS = {
   minLoopMinutes: 1,
   maxLoopMinutes: 60,
   maxStopWords: 10,
+  defaultObsDurationSec: 30,
+  minObsDurationSec: 3,
+  maxObsDurationSec: 3600,
+  maxObsNameChars: 100,
   /** 看到“没在播”持续这么久才算下播（页面刷新时会短暂读不到“直播中”，不能因此停掉循环） */
   offlineStopDelayMs: 10_000,
   /** 音频文件上限 20 MB：几十秒的提示音、口播远小于这个 */
@@ -148,6 +178,7 @@ export function defaultMediaSettings(): MediaCueSettings {
     idleLook: 'black',
     maxLoopMinutes: CUE_LIMITS.defaultMaxLoopMinutes,
     stopWords: [...DEFAULT_STOP_WORDS],
+    obs: { enabled: false, url: 'ws://127.0.0.1:4455' },
     cues: [structuredClone(EXAMPLE_CUE)]
   }
 }
@@ -167,15 +198,21 @@ export interface PlayCommand {
   output: { deviceId?: string; label?: string }
   /** 循环播放：播放窗口用 loop 无缝重播，不报“播完” */
   loop: boolean
+  /** 有这个就是让 OBS 切场景，不走播放窗口 */
+  obs?: ObsCueTarget
 }
 
 /** 播放窗口报回来的事 */
 export type PlayerReport =
   | { type: 'started'; playId: string; durationMs?: number }
-  | { type: 'ended'; playId: string }
+  | { type: 'ended'; playId: string; detail?: string }
   | { type: 'error'; playId: string; message: string }
   /** 选的输出设备找不到，已退回系统默认 */
   | { type: 'outputFallback'; playId: string; message: string }
+  /** 播放被外面停了（运营在 OBS 里自己切走了、OBS 断了）：记成中途停止，不再切回 */
+  | { type: 'interrupted'; playId: string; message: string }
+  /** 只告警、不影响播放（比如 OBS 里的媒体来源没能从头播） */
+  | { type: 'warn'; playId: string; message: string }
 
 export interface OutputDevice {
   deviceId: string
@@ -195,6 +232,8 @@ export interface MediaStatus {
   playerAdjusting?: boolean
   /** 这台电脑上透明窗口可能是黑的原因（没用显卡合成等）；没问题时不填 */
   transparencyProblem?: string
+  /** OBS 连接状态（没打开 OBS 时 state 为 off） */
+  obs?: ObsStatusView
   /** 最近一次播放的结果（给界面显示一行） */
   last?: { name: string; ok: boolean; /** 中途被停掉（停止口令、点停止、接管、下播、到最长时长），不是出错 */ stopped?: boolean; detail?: string; at: number }
 }
@@ -206,6 +245,30 @@ export interface SaveResult {
   errors: CueIssue[]
   /** 保存了，但要提醒的事（文字没合成成功、两条用了同一个触发词……） */
   warnings: CueIssue[]
+}
+
+export interface ObsStatusView {
+  enabled: boolean
+  state: 'off' | 'connecting' | 'connected' | 'reconnecting' | 'authFailed'
+  url: string
+  message?: string
+  obsVersion?: string
+  wsVersion?: string
+  /** 密码填了没有（只告诉有没有，不给原文） */
+  hasPassword: boolean
+  canStorePassword: boolean
+  /** 连上时读到的场景列表 */
+  scenes?: string[]
+  currentScene?: string
+}
+
+export interface ObsTestResult {
+  ok: boolean
+  message: string
+  obsVersion?: string
+  wsVersion?: string
+  scenes?: string[]
+  currentScene?: string
 }
 
 export interface CueIssue {
@@ -240,6 +303,8 @@ export const MEDIA_IPC = {
   openPlayer: 'media:openPlayer',
   openSettings: 'media:openSettings',
   adjustPlayer: 'media:adjustPlayer',
+  obsTest: 'media:obsTest',
+  obsSetPassword: 'media:obsSetPassword',
   // 播放窗口专用
   playerCommand: 'media:player:command',
   playerReport: 'media:player:report',

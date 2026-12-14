@@ -124,3 +124,34 @@ describe('播放窗口和停止的设置', () => {
     expect(r.warnings.map((w) => w.message).join()).toMatch(/和停止口令“我回来了”重叠/)
   })
 })
+
+describe('OBS 的设置', () => {
+  it('默认：OBS 连接关着，地址本机 4455；老配置没有这一项给默认', () => {
+    expect(defaultMediaSettings().obs).toEqual({ enabled: false, url: 'ws://127.0.0.1:4455' })
+    expect(sanitizeSettings({ cues: [] }).obs).toEqual({ enabled: false, url: 'ws://127.0.0.1:4455' })
+  })
+  it('配置文件里不会有密码字段', () => {
+    const s = sanitizeSettings({ obs: { enabled: true, url: 'ws://127.0.0.1:4456', password: 'x' } })
+    expect(s.obs).toEqual({ enabled: true, url: 'ws://127.0.0.1:4456' })
+  })
+  it('素材的播放方式：只认 obs，OBS 设置整理好（秒数夹到 3–3600）', () => {
+    const s = sanitizeSettings({ cues: [{ id: 'a', playMode: 'obs', obs: { scene: ' 离开画面 ', mediaInput: '', durationSec: 1 } }, { id: 'b', playMode: 'xx' }] })
+    expect(s.cues[0]).toMatchObject({ playMode: 'obs', obs: { scene: '离开画面', durationSec: 3 } })
+    expect(s.cues[0]!.obs).not.toHaveProperty('mediaInput')
+    expect(s.cues[1]).not.toHaveProperty('playMode')
+  })
+  it('OBS 切场景的素材：不用选文件，要填场景', () => {
+    const c = cue({ id: 'a', name: 'A', playMode: 'obs', obs: { scene: '', durationSec: 30 }, source: { type: 'video', file: '', originalName: '' } })
+    expect(checkCue(c).errors).toEqual(['选了“OBS 切场景”，要填切到哪个场景'])
+    expect(checkCue({ ...c, obs: { scene: '离开画面', durationSec: 30 } }).errors).toEqual([])
+  })
+  it('OBS 切场景的素材原来是文字合成：用“素材里说的话”防回声，不用合成的文字', () => {
+    const s = sanitizeSettings({ cues: [{ id: 'a', playMode: 'obs', obs: { scene: 'x' }, echoText: '主播马上回来', source: { type: 'tts', text: '已备注加急' } }] })
+    expect(s.cues[0]!.echoText).toBe('主播马上回来')
+  })
+  it('打开 OBS 时地址不对不让保存；素材选了 OBS 但没打开连接时提醒', () => {
+    expect(checkSettings({ ...settingsWith([]), obs: { enabled: true, url: 'http://x' } }).errors[0]?.message).toMatch(/ws:\/\//)
+    const r = checkSettings({ ...settingsWith([cue({ id: 'a', name: '离开', playMode: 'obs', obs: { scene: 'x', durationSec: 30 } })]), obs: { enabled: false, url: 'ws://127.0.0.1:4455' } })
+    expect(r.warnings.map((w) => w.message).join()).toMatch(/OBS 连接没打开/)
+  })
+})

@@ -71,6 +71,8 @@ export interface MediaControllerDeps {
   tts(): MediaStatus['tts']
   /** 透明窗口在这台电脑上可能是黑的原因；没问题返回 undefined */
   transparencyProblem?(): string | undefined
+  /** OBS 连接状态（给界面看） */
+  obsStatus?(): MediaStatus['obs']
   onStatus?(status: MediaStatus): void
   timers?: Timers
   /** 发出播放指令后多久还没开始就算失败，默认 5000 */
@@ -145,6 +147,7 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
     let playerOpen = false
     let playerAdjusting = false
     let transparencyProblem: string | undefined
+    let obs: MediaStatus['obs']
     let tts: MediaStatus['tts'] = { available: false }
     safe('读状态', () => {
       paused = deps.isPaused()
@@ -152,6 +155,7 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
       playerOpen = deps.player.isOpen()
       playerAdjusting = deps.player.isAdjusting?.() === true
       transparencyProblem = deps.transparencyProblem?.()
+      obs = deps.obsStatus?.()
       tts = deps.tts()
     })
     return {
@@ -166,6 +170,7 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
       playerOpen,
       ...(playerAdjusting ? { playerAdjusting } : {}),
       ...(transparencyProblem ? { transparencyProblem } : {}),
+      ...(obs ? { obs } : {}),
       ...(last ? { last } : {})
     }
   }
@@ -201,7 +206,42 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
     return { ok: false, message: detail }
   }
 
+  const startObs = (cue: MediaCue, origin: PlayOrigin): { ok: boolean; message?: string } => {
+    const target = cue.obs
+    if (!target?.scene) return fail(cue, origin, '选了“OBS 切场景”但没填场景，画面没切')
+    const c: Current = { playId: `play-${++seq}`, cue, origin, since: timers.now(), started: false }
+    current = c
+    lastPlayedAt.set(cue.id, c.since)
+    try {
+      deps.player.play({
+        playId: c.playId,
+        cueId: cue.id,
+        name: cue.name,
+        kind: 'video',
+        url: '',
+        volume: 1,
+        output: {},
+        loop: cue.loop === true,
+        obs: { ...target }
+      })
+    } catch (e) {
+      current = undefined
+      return fail(cue, origin, `OBS 切场景出错，画面没切：${errText(e)}`)
+    }
+    c.timer = timers.setTimeout(() => {
+      if (current === c && !c.started) {
+        safe('停止播放', () => deps.player.stop(c.playId))
+        finish(c, 'failed', `OBS ${startTimeoutMs / 1000} 秒没回应，画面可能没切`)
+        alert(`素材“${cue.name}”：OBS ${startTimeoutMs / 1000} 秒没回应，画面可能没切`)
+      }
+    }, startTimeoutMs)
+    notify()
+    return { ok: true }
+  }
+
   const start = (cue: MediaCue, origin: PlayOrigin): { ok: boolean; message?: string } => {
+    // OBS 切场景：素材在 OBS 里，不检查文件；OBS 没连上、场景不存在时由 OBS 那边报失败（告警），不会退回播放窗口
+    if (cue.playMode === 'obs') return startObs(cue, origin)
     const file = cue.source.file
     if (!file) return fail(cue, origin, cue.source.type === 'tts' ? '文字还没合成成音频（检查语音合成密钥和网络后重新保存）' : '没有选素材文件')
     const path = deps.resolveFile(file)
@@ -291,7 +331,7 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
     onPlayerReport(report) {
       safe('处理播放窗口消息', () => {
         const c = current
-        if (report.type === 'outputFallback') {
+        if (report.type === 'outputFallback' || report.type === 'warn') {
           alert(report.message)
           return
         }
@@ -322,7 +362,9 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
           }
           notify()
         } else if (report.type === 'ended') {
-          finish(c, 'succeeded')
+          finish(c, 'succeeded', report.detail)
+        } else if (report.type === 'interrupted') {
+          finish(c, 'cancelled', report.message)
         } else if (report.type === 'error') {
           finish(c, 'failed', report.message)
           alert(`素材“${c.cue.name}”播放失败：${report.message}`)

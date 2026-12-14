@@ -4,7 +4,7 @@
  * 集成会话在 src/preload/console.ts 里加一行就行：
  *   contextBridge.exposeInMainWorld('wzkMedia', createMediaApi(ipcRenderer))
  */
-import { MEDIA_IPC, type ImportResult, type MediaCueSettings, type MediaStatus, type OutputDevice, type PlayerCommandMessage, type PlayerReport, type SaveResult, type TtsVoiceId } from './types'
+import { MEDIA_IPC, type ImportResult, type ObsTestResult, type MediaCueSettings, type MediaStatus, type OutputDevice, type PlayerCommandMessage, type PlayerReport, type SaveResult, type TtsVoiceId } from './types'
 
 export interface IpcRendererLike {
   invoke(channel: string, ...args: unknown[]): Promise<unknown>
@@ -34,6 +34,10 @@ export interface WzkMediaApi {
   openSettings(): Promise<void>
   /** 调整播放窗口（透明、隐藏模式平时鼠标穿透，调整时才能拖动、右键）；false 锁回去 */
   adjustPlayer(on: boolean): Promise<void>
+  /** 测试连 OBS：url 不填用已保存的地址；密码用已存的 */
+  obsTest(url?: string): Promise<ObsTestResult>
+  /** 填 OBS 密码（空字符串清空）。只写不读 */
+  obsSetPassword(password: string): Promise<{ ok: boolean; message?: string }>
 }
 
 /** 播放窗口自己用的那一半 */
@@ -70,7 +74,9 @@ export function createMediaApi(ipc: IpcRendererLike): WzkMediaApi {
     previewFile: (file) => ipc.invoke(MEDIA_IPC.previewCue, file) as Promise<{ ok: boolean; url?: string; message?: string }>,
     openPlayer: () => ipc.invoke(MEDIA_IPC.openPlayer) as Promise<void>,
     openSettings: () => ipc.invoke(MEDIA_IPC.openSettings) as Promise<void>,
-    adjustPlayer: (on) => ipc.invoke(MEDIA_IPC.adjustPlayer, on === true) as Promise<void>
+    adjustPlayer: (on) => ipc.invoke(MEDIA_IPC.adjustPlayer, on === true) as Promise<void>,
+    obsTest: (url) => ipc.invoke(MEDIA_IPC.obsTest, url) as Promise<ObsTestResult>,
+    obsSetPassword: (password) => ipc.invoke(MEDIA_IPC.obsSetPassword, password) as Promise<{ ok: boolean; message?: string }>
   }
 }
 

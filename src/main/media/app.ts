@@ -13,11 +13,13 @@
  * 不录音：只处理识别出来的文字。
  */
 import { join } from 'node:path'
-import { app, BrowserWindow, dialog, ipcMain, type IpcMainInvokeEvent, type WebContents } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, safeStorage, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import type { Engine, LogStore } from '@shared/engine'
 import { createMediaController } from './controller'
 import { toLogInput } from './log'
 import { transparencyProblem } from './look'
+import { createObsSecretStore } from './obs/secret'
+import { createObsService } from './obs/service'
 import { createMediaFiles, MEDIA_DIR_NAME } from './files'
 import { createPlayerWindow, createSettingsWindowOpener } from './mediaWindows'
 import { startMediaServer, type MediaServer } from './server'
@@ -89,6 +91,18 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
   const settingsWindow = createSettingsWindowOpener()
   // eslint-disable-next-line prefer-const
   let controller: ReturnType<typeof createMediaController>
+
+  // OBS：一个连接对象 + 一份设置（以后每个直播间一份）。密码用系统加密存储单独存，不进 media-cues.json
+  const obsSecret = createObsSecretStore({ dir: options.userDataDir, safeStorage })
+  const obs = createObsService({
+    getSettings: () => store.get().obs,
+    secret: obsSecret,
+    onChange: () => controller?.notify(),
+    onReport: (r) => controller.onPlayerReport(r),
+    onSwitchLog: (e) =>
+      options.logStore?.append({ at: e.at, feature: 'F5', kind: 'mediaCue', summary: e.summary, status: e.ok ? 'succeeded' : 'failed', ...(e.detail ? { detail: e.detail } : {}) }),
+    onAlert: (message) => engine.raiseAlert({ code: 'mediaPlayFailed', feature: 'F5', message })
+  })
   const player = createPlayerWindow({
     statePath: join(options.userDataDir, 'media-player-window.json'),
     onReport: (r) => controller.onPlayerReport(r),
@@ -102,7 +116,17 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
   controller = createMediaController({
     getSettings: () => store.get(),
     isPaused: () => engine.getState().mode !== 'running',
-    player,
+    // 有 OBS 目标的走 OBS 切场景，其余走播放窗口。停止两边都发（只有正在播的那边会处理）
+    player: {
+      play: (command) => (command.obs ? obs.play(command) : player.play(command)),
+      stop: (playId) => {
+        obs.stopPlay(playId)
+        player.stop(playId)
+      },
+      isOpen: () => player.isOpen(),
+      isAdjusting: () => player.isAdjusting()
+    },
+    obsStatus: () => obs.view(),
     resolveFile: (name) => files.resolve(name),
     urlFor,
     log: (e) => options.logStore?.append(toLogInput(e)),
@@ -129,7 +153,13 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
   syncEngine(engine.getState())
   const unsubscribeEngine = engine.subscribe(syncEngine)
   let lookNow = store.get().idleLook
+  let obsNow = JSON.stringify(store.get().obs)
   const unsubscribeStore = store.subscribe((s) => {
+    // OBS 的开关、地址改了：重连
+    if (JSON.stringify(s.obs) !== obsNow) {
+      obsNow = JSON.stringify(s.obs)
+      obs.restart()
+    }
     // “没在播时的样子”改了：马上换（透明和不透明之间会重建播放窗口），不用重开软件
     if (s.idleLook !== lookNow) {
       lookNow = s.idleLook
@@ -201,6 +231,16 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
     },
     [MEDIA_IPC.adjustPlayer]: (_e, on) => {
       player.setAdjusting(on === true)
+    },
+    [MEDIA_IPC.obsTest]: (_e, url) => obs.test(typeof url === 'string' ? url : undefined),
+    // 只写不读：界面只能填或清空密码，拿不到原文
+    [MEDIA_IPC.obsSetPassword]: (_e, password) => {
+      try {
+        obs.setPassword(typeof password === 'string' ? password : '')
+        return { ok: true }
+      } catch (err) {
+        return { ok: false, message: errText(err) }
+      }
     }
   }
   for (const [channel, fn] of Object.entries(handlers)) {
@@ -215,6 +255,9 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
     })
   }
 
+  // OBS：设置里打开了就连（本机连接、不计费，开着软件就连）
+  obs.start()
+
   // 隐藏模式下启动时窗口建好但不显示（播视频时才显示）
   if (options.openPlayerOnStart !== false) player.open(store.get().idleLook !== 'hidden')
 
@@ -228,6 +271,7 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
       unsubscribeEngine()
       unsubscribeStore()
       controller.dispose()
+      obs.stop()
       for (const channel of Object.keys(handlers)) ipcMain.removeHandler(channel)
       player.destroy()
       settingsWindow.destroy()

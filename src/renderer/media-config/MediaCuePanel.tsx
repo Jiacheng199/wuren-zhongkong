@@ -5,9 +5,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { triggerProblem } from '../../main/media/match'
 import { checkCue, checkSettings } from '../../main/media/settings'
-import { AUDIO_EXTS, CUE_LIMITS, IDLE_LOOKS, TTS_VOICES, VIDEO_EXTS, type CueKind, type MediaCue, type MediaCueSettings, type MediaStatus, type OutputDevice, type TtsVoiceId } from '../../main/media/types'
+import { AUDIO_EXTS, CUE_LIMITS, IDLE_LOOKS, TTS_VOICES, type ObsSettings, type ObsStatusView, type ObsTestResult, type PlayMode, VIDEO_EXTS, type CueKind, type MediaCue, type MediaCueSettings, type MediaStatus, type OutputDevice, type TtsVoiceId } from '../../main/media/types'
 import type { WzkMediaApi } from '../../main/media/preloadApi'
-import { KIND_LABEL, changeKind, formatTriggers, mediaApi, newCue, parseTriggers, playBlocker, sameJson } from './logic'
+import { obsUrlProblem } from '../../main/media/obs/url'
+import { KIND_LABEL, changeKind, changePlayMode, formatTriggers, mediaApi, newCue, parseTriggers, playBlocker, sameJson } from './logic'
 import { NowPlaying } from './MediaQuickBar'
 import './media-config.css'
 
@@ -40,6 +41,8 @@ function MediaCuePanelInner(props: MediaCuePanelProps & { api: WzkMediaApi }) {
   const [saving, setSaving] = useState(false)
   const [preview, setPreview] = useState<{ key: string; url: string; video: boolean } | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
+  /** “测试连接”读到的场景（还没保存、没连上时也能选） */
+  const [testScenes, setTestScenes] = useState<string[]>([])
   const dirtyRef = useRef(false)
   const dirty = !!draft && !sameJson(draft, saved)
   dirtyRef.current = dirty
@@ -272,6 +275,13 @@ function MediaCuePanelInner(props: MediaCuePanelProps & { api: WzkMediaApi }) {
           ))}
       </section>
 
+      <ObsSection api={api} value={draft.obs} status={status?.obs} onChange={(obs) => patch({ obs })} onScenes={setTestScenes} />
+      <datalist id="mc-obs-scenes">
+        {[...new Set([...(status?.obs?.scenes ?? []), ...testScenes])].map((n) => (
+          <option key={n} value={n} />
+        ))}
+      </datalist>
+
       {draft.cues.map((cue, idx) => (
         <CueCard
           key={cue.id}
@@ -347,6 +357,7 @@ function CueCard(props: {
   const previewKeyVoice = `voice-${cue.id}`
   const previewKeyFile = `file-${cue.id}`
   const shownPreview = props.preview && (props.preview.key === previewKeyVoice || props.preview.key === previewKeyFile) ? props.preview : null
+  const isObs = cue.playMode === 'obs'
 
   return (
     <section className={`section mc-card${cue.enabled ? '' : ' off'}${props.playing ? ' playing' : ''}`}>
@@ -356,14 +367,20 @@ function CueCard(props: {
           启用
         </label>
         <input className={cue.name ? 'mc-name' : 'mc-name invalid'} placeholder="名称，比如：已备注加急" maxLength={CUE_LIMITS.maxNameChars} value={cue.name} onChange={(e) => onChange({ ...cue, name: e.target.value })} />
-        <select value={s.type} onChange={(e) => onChange(changeKind(cue, e.target.value as CueKind))}>
-          {(['tts', 'audio', 'video'] as const).map((k) => (
-            <option key={k} value={k} disabled={k === 'tts' && !props.ttsAvailable && s.type !== 'tts'}>
-              {KIND_LABEL[k]}
-              {k === 'tts' && !props.ttsAvailable ? '（没有密钥，不可用）' : ''}
-            </option>
-          ))}
+        <select value={isObs ? 'obs' : 'window'} title="播放方式" onChange={(e) => onChange(changePlayMode(cue, e.target.value as PlayMode))}>
+          <option value="window">播放窗口</option>
+          <option value="obs">OBS 切场景</option>
         </select>
+        {!isObs && (
+          <select value={s.type} onChange={(e) => onChange(changeKind(cue, e.target.value as CueKind))}>
+            {(['tts', 'audio', 'video'] as const).map((k) => (
+              <option key={k} value={k} disabled={k === 'tts' && !props.ttsAvailable && s.type !== 'tts'}>
+                {KIND_LABEL[k]}
+                {k === 'tts' && !props.ttsAvailable ? '（没有密钥，不可用）' : ''}
+              </option>
+            ))}
+          </select>
+        )}
         <span className="mc-spacer" />
         {props.playing ? (
           <button className="primary" onClick={props.onStop}>
@@ -400,7 +417,9 @@ function CueCard(props: {
         </div>
       </div>
 
-      {s.type === 'tts' ? (
+      {isObs ? (
+        <ObsCueFields cue={cue} onChange={onChange} />
+      ) : s.type === 'tts' ? (
         <div className="mc-field">
           <label>要说的话</label>
           <div className="mc-inline">
@@ -454,13 +473,17 @@ function CueCard(props: {
       )}
 
       <div className="mc-field">
-        <label>冷却、音量</label>
+        <label>{isObs ? '冷却' : '冷却、音量'}</label>
         <div className="mc-inline">
           <input type="number" min={CUE_LIMITS.minCooldownSec} max={CUE_LIMITS.maxCooldownSec} value={cue.cooldownSec} style={{ width: 70 }} onChange={(e) => onChange({ ...cue, cooldownSec: Number(e.target.value || 0) })} />
           <span className="muted">秒内不重复触发</span>
-          <span className="mc-spacer-s" />
-          <input type="range" min={0} max={100} value={cue.volume} onChange={(e) => onChange({ ...cue, volume: Number(e.target.value) })} />
-          <span className="nowrap">音量 {cue.volume}</span>
+          {!isObs && (
+            <>
+              <span className="mc-spacer-s" />
+              <input type="range" min={0} max={100} value={cue.volume} onChange={(e) => onChange({ ...cue, volume: Number(e.target.value) })} />
+              <span className="nowrap">音量 {cue.volume}</span>
+            </>
+          )}
         </div>
       </div>
 
@@ -518,5 +541,162 @@ function StopWordsInput(props: { words: string[]; onChange(words: string[]): voi
         props.onChange(parseTriggers(e.target.value))
       }}
     />
+  )
+}
+
+const OBS_STATE_LABEL: Record<ObsStatusView['state'], string> = {
+  off: '没打开',
+  connecting: '正在连接…',
+  connected: '已连上',
+  reconnecting: '没连上，正在重连',
+  authFailed: '没连上'
+}
+
+/** OBS 连接：开关、地址（随“保存素材”生效）；密码单独保存（只写不读）；测试连接 */
+function ObsSection(props: { api: WzkMediaApi; value: ObsSettings; status: ObsStatusView | undefined; onChange(v: ObsSettings): void; onScenes(scenes: string[]): void }) {
+  const { api, value, status } = props
+  const [password, setPassword] = useState('')
+  const [pwNote, setPwNote] = useState<{ ok: boolean; text: string } | null>(null)
+  const [testing, setTesting] = useState(false)
+  const [result, setResult] = useState<ObsTestResult | null>(null)
+  const urlProblem = obsUrlProblem(value.url)
+  const savePassword = async (pw: string): Promise<void> => {
+    const r = await api.obsSetPassword(pw)
+    setPwNote(r.ok ? { ok: true, text: pw ? '密码已保存（加密存在这台电脑上）' : '密码已清空' } : { ok: false, text: r.message ?? '没保存' })
+    if (r.ok) setPassword('')
+  }
+  const test = async (): Promise<void> => {
+    setTesting(true)
+    setResult(null)
+    try {
+      const r = await api.obsTest(value.url)
+      setResult(r)
+      if (r.scenes) props.onScenes(r.scenes)
+    } finally {
+      setTesting(false)
+    }
+  }
+  return (
+    <section className="section">
+      <div className="section-head">
+        <div>
+          <h2>OBS</h2>
+          <p className="hint">
+            直播画面是 OBS 出的时候用：素材的“播放方式”选“OBS 切场景”，触发时软件让 OBS 切到素材场景，停下时切回原来的场景。软件只读场景列表、切节目场景、让媒体来源从头播，不改推流设置、不开始或停止推流。这是本机连接，不收费。
+          </p>
+        </div>
+      </div>
+      <div className="mc-field">
+        <label>连接 OBS</label>
+        <label className="mc-check">
+          <input type="checkbox" checked={value.enabled} onChange={(e) => props.onChange({ ...value, enabled: e.target.checked })} />
+          打开（开关和地址点“保存素材”后生效）
+        </label>
+      </div>
+      <div className="mc-field">
+        <label>地址</label>
+        <div>
+          <input className={urlProblem ? 'mc-wide invalid' : 'mc-wide'} value={value.url} placeholder="ws://127.0.0.1:4455" onChange={(e) => props.onChange({ ...value, url: e.target.value.trim() })} />
+          <p className="hint">OBS 和软件在同一台电脑上就用 ws://127.0.0.1:4455（端口在 OBS 的“工具 → WebSocket 服务器设置”里看）。{urlProblem ? <span className="error"> {urlProblem}</span> : null}</p>
+        </div>
+      </div>
+      <div className="mc-field">
+        <label>密码</label>
+        <div>
+          <div className="mc-inline">
+            <span className={status?.hasPassword ? 'ok nowrap' : 'muted nowrap'}>{status?.hasPassword ? '已填' : '没填'}</span>
+            <input type="password" className="mc-wide" autoComplete="off" value={password} placeholder={status?.hasPassword ? '要换密码就在这里重新填' : 'OBS 里“启用身份验证”时填那里的密码'} onChange={(e) => setPassword(e.target.value)} />
+            <button disabled={!password || status?.canStorePassword === false} onClick={() => void savePassword(password)}>
+              保存密码
+            </button>
+            <button disabled={!status?.hasPassword} onClick={() => void savePassword('')}>
+              清空
+            </button>
+          </div>
+          <p className="hint">密码用系统的加密存储保存在这台电脑上，保存后谁都看不到原文（包括这里）；不进配置文件、不进日志。{status?.canStorePassword === false ? <span className="warn"> 这台电脑现在不能加密保存密码。</span> : null}</p>
+          {pwNote && <p className={pwNote.ok ? 'ok' : 'error'}>{pwNote.text}</p>}
+        </div>
+      </div>
+      <div className="mc-field">
+        <label>状态</label>
+        <div>
+          <div className="mc-inline">
+            <span className={status?.state === 'connected' ? 'ok' : status?.enabled ? 'warn' : 'muted'}>
+              {status ? OBS_STATE_LABEL[status.state] : '没打开'}
+              {status?.state === 'connected' && status.obsVersion ? `（OBS ${status.obsVersion}${status.wsVersion ? `，WebSocket ${status.wsVersion}` : ''}）` : ''}
+              {status?.state !== 'connected' && status?.message ? `：${status.message}` : ''}
+            </span>
+            <button disabled={testing || !!urlProblem} onClick={() => void test()}>
+              {testing ? '测试中…' : '测试连接'}
+            </button>
+          </div>
+          {result && (
+            <p className={result.ok ? 'ok' : 'error'}>
+              {result.message}
+              {result.obsVersion ? `；OBS ${result.obsVersion}` : ''}
+              {result.wsVersion ? `，WebSocket ${result.wsVersion}` : ''}
+              {result.scenes ? `；场景：${result.scenes.join('、') || '（没有）'}` : ''}
+              {result.currentScene ? `；现在在“${result.currentScene}”` : ''}
+            </p>
+          )}
+        </div>
+      </div>
+    </section>
+  )
+}
+
+/** 播放方式选“OBS 切场景”时的设置 */
+function ObsCueFields(props: { cue: MediaCue; onChange(c: MediaCue): void }) {
+  const { cue, onChange } = props
+  const target = cue.obs ?? { scene: '', durationSec: CUE_LIMITS.defaultObsDurationSec }
+  const set = (patch: Partial<typeof target>): void => {
+    const next = { ...target, ...patch }
+    if (!next.mediaInput) delete next.mediaInput
+    onChange({ ...cue, obs: next })
+  }
+  return (
+    <>
+      <div className="mc-field">
+        <label>切到场景</label>
+        <div>
+          <input className={target.scene ? 'mc-wide' : 'mc-wide invalid'} list="mc-obs-scenes" maxLength={CUE_LIMITS.maxObsNameChars} placeholder="从列表里选，也可以手填（和 OBS 里的场景名一字不差）" value={target.scene} onChange={(e) => set({ scene: e.target.value })} />
+          <p className="hint">列表是连上 OBS（或点“测试连接”）后读到的场景。停下时切回触发前 OBS 正在用的那个场景。</p>
+        </div>
+      </div>
+      <div className="mc-field">
+        <label>媒体来源（可选）</label>
+        <div>
+          <input className="mc-wide" maxLength={CUE_LIMITS.maxObsNameChars} placeholder="这个场景里放视频的“媒体源”的名字，比如：离开视频" value={target.mediaInput ?? ''} onChange={(e) => set({ mediaInput: e.target.value.trim() })} />
+          <p className="hint">
+            填了：切过去时让它从头播{cue.loop ? '' : '，它播完就切回'}。{cue.loop ? '勾了“循环播放”：请在 OBS 里给这个媒体源勾上“循环”，画面才会一直循环。' : ''}
+          </p>
+        </div>
+      </div>
+      {!cue.loop && !target.mediaInput && (
+        <div className="mc-field">
+          <label>多久切回</label>
+          <div className="mc-inline">
+            <input type="number" min={CUE_LIMITS.minObsDurationSec} max={CUE_LIMITS.maxObsDurationSec} value={target.durationSec} style={{ width: 80 }} onChange={(e) => set({ durationSec: Number(e.target.value || 0) })} />
+            <span className="muted">秒（没填媒体来源、又没勾循环时用，默认 30 秒）</span>
+          </div>
+        </div>
+      )}
+      <div className="mc-field">
+        <label>素材里说的话</label>
+        <div>
+          <input
+            className="mc-wide"
+            maxLength={CUE_LIMITS.maxEchoChars}
+            placeholder="可不填。素材视频里有人说话时填上，麦克风收到这段话不会触发任何素材（防回声）"
+            value={cue.echoText ?? ''}
+            onChange={(e) => {
+              const next: MediaCue = { ...cue, echoText: e.target.value }
+              if (!e.target.value) delete next.echoText
+              onChange(next)
+            }}
+          />
+        </div>
+      </div>
+    </>
   )
 }
