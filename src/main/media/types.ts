@@ -59,12 +59,12 @@ export const IDLE_LOOKS: ReadonlyArray<{ id: IdleLook; label: string; desc: stri
   {
     id: 'transparent',
     label: '透明',
-    desc: '没在播时窗口是透明的，直播画面里应该能直接看到下面的摄像头；播视频时才盖上去。窗口没有边框，鼠标移到窗口最上面会出现一条拖动条。要在直播伴侣里试：有的采集方式不认透明，会显示成黑色。'
+    desc: '没在播时窗口是透明的，直播画面里应该能直接看到下面的摄像头；播视频时才盖上去。窗口没有边框，平时鼠标穿透（点不到它，不挡别的窗口）；要挪位置、改大小点“调整播放窗口”。要在直播伴侣里试：直播伴侣里如果是黑块，说明它的窗口采集不认透明，请改用“绿幕”加抠色，或“隐藏窗口”；如果在桌面上看这个窗口就是黑的，说明这台电脑的透明窗口不工作（比如显卡加速没开），同样改用绿幕。'
   },
   {
     id: 'hidden',
     label: '隐藏窗口',
-    desc: '没在播时把窗口藏起来，播视频时才显示（不抢键盘焦点），播完再藏。要在直播伴侣里试：窗口藏起来时直播伴侣可能显示黑屏、停在最后一帧，或者干脆采不到。'
+    desc: '没在播时把窗口藏起来，播视频时才显示（不抢键盘焦点、鼠标穿透），播完再藏。要在直播伴侣里试：窗口藏起来时直播伴侣可能显示黑屏、停在最后一帧，或者干脆采不到。'
   },
   { id: 'greenscreen', label: '绿幕', desc: '没在播时窗口是纯绿色（#00FF00）。在直播伴侣里给这个来源加“抠图 / 色度键”，把绿色抠掉，就能看到下面的摄像头。直播伴侣有抠色功能时最稳。' }
 ]
@@ -191,6 +191,10 @@ export interface MediaStatus {
   tts: { available: boolean; reason?: string }
   /** 播放窗口开着没有 */
   playerOpen: boolean
+  /** 播放窗口是不是在“调整”状态（可以拖动、右键；透明和隐藏模式平时是鼠标穿透的） */
+  playerAdjusting?: boolean
+  /** 这台电脑上透明窗口可能是黑的原因（没用显卡合成等）；没问题时不填 */
+  transparencyProblem?: string
   /** 最近一次播放的结果（给界面显示一行） */
   last?: { name: string; ok: boolean; /** 中途被停掉（停止口令、点停止、接管、下播、到最长时长），不是出错 */ stopped?: boolean; detail?: string; at: number }
 }
@@ -235,6 +239,7 @@ export const MEDIA_IPC = {
   previewCue: 'media:previewCue',
   openPlayer: 'media:openPlayer',
   openSettings: 'media:openSettings',
+  adjustPlayer: 'media:adjustPlayer',
   // 播放窗口专用
   playerCommand: 'media:player:command',
   playerReport: 'media:player:report',
@@ -250,3 +255,5 @@ export type PlayerCommandMessage =
   | { type: 'listOutputs'; reqId: number }
   /** 没在播时的样子（窗口一打开就发一次，改了设置再发） */
   | { type: 'look'; look: IdleLook }
+  /** 调整模式：可以拖动、右键（显示虚线边框和说明）；关掉后透明 / 隐藏模式恢复鼠标穿透 */
+  | { type: 'adjust'; on: boolean }

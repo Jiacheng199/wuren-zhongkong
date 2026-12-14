@@ -54,6 +54,8 @@ export interface PlayerPort {
   play(command: PlayCommand): void
   stop(playId?: string): void
   isOpen(): boolean
+  /** 播放窗口是不是在“调整”状态 */
+  isAdjusting?(): boolean
 }
 
 export interface MediaControllerDeps {
@@ -67,6 +69,8 @@ export interface MediaControllerDeps {
   log(entry: MediaLogEntry): void
   alert(message: string): void
   tts(): MediaStatus['tts']
+  /** 透明窗口在这台电脑上可能是黑的原因；没问题返回 undefined */
+  transparencyProblem?(): string | undefined
   onStatus?(status: MediaStatus): void
   timers?: Timers
   /** 发出播放指令后多久还没开始就算失败，默认 5000 */
@@ -139,11 +143,15 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
     let paused = true
     let voiceTrigger = false
     let playerOpen = false
+    let playerAdjusting = false
+    let transparencyProblem: string | undefined
     let tts: MediaStatus['tts'] = { available: false }
     safe('读状态', () => {
       paused = deps.isPaused()
       voiceTrigger = deps.getSettings().voiceTrigger
       playerOpen = deps.player.isOpen()
+      playerAdjusting = deps.player.isAdjusting?.() === true
+      transparencyProblem = deps.transparencyProblem?.()
       tts = deps.tts()
     })
     return {
@@ -156,6 +164,8 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
       voiceTrigger,
       tts,
       playerOpen,
+      ...(playerAdjusting ? { playerAdjusting } : {}),
+      ...(transparencyProblem ? { transparencyProblem } : {}),
       ...(last ? { last } : {})
     }
   }

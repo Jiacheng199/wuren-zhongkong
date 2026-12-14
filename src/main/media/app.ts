@@ -13,10 +13,11 @@
  * 不录音：只处理识别出来的文字。
  */
 import { join } from 'node:path'
-import { BrowserWindow, dialog, ipcMain, type IpcMainInvokeEvent, type WebContents } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import type { Engine, LogStore } from '@shared/engine'
 import { createMediaController } from './controller'
 import { toLogInput } from './log'
+import { transparencyProblem } from './look'
 import { createMediaFiles, MEDIA_DIR_NAME } from './files'
 import { createPlayerWindow, createSettingsWindowOpener } from './mediaWindows'
 import { startMediaServer, type MediaServer } from './server'
@@ -106,6 +107,13 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
     urlFor,
     log: (e) => options.logStore?.append(toLogInput(e)),
     alert: (message) => engine.raiseAlert({ code: 'mediaPlayFailed', feature: 'F5', message }),
+    transparencyProblem: () => {
+      try {
+        return transparencyProblem((app.getGPUFeatureStatus() as unknown as Record<string, string>)['gpu_compositing'])
+      } catch {
+        return undefined
+      }
+    },
     tts: () => {
       const t = tts()
       return { available: t.available, ...(t.reason ? { reason: t.reason } : {}) }
@@ -190,6 +198,9 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
     },
     [MEDIA_IPC.openSettings]: () => {
       settingsWindow.open()
+    },
+    [MEDIA_IPC.adjustPlayer]: (_e, on) => {
+      player.setAdjusting(on === true)
     }
   }
   for (const [channel, fn] of Object.entries(handlers)) {

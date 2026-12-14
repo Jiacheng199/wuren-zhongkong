@@ -23,7 +23,11 @@ const applyLook = (next: IdleLook): void => {
   document.body.classList.add(`look-${next}`)
   if (!showsCaption(look)) caption.hidden = true
 }
-applyLook('black')
+{
+  // 建窗口时地址里带了样子（?look=transparent），第一次画就按它来，不等主进程的消息
+  const fromUrl = new URLSearchParams(location.search).get('look')
+  applyLook(fromUrl === 'transparent' || fromUrl === 'hidden' || fromUrl === 'greenscreen' ? fromUrl : 'black')
+}
 
 const listOutputs = async () => normalizeOutputs(await navigator.mediaDevices.enumerateDevices())
 
@@ -98,6 +102,7 @@ video.addEventListener('error', () => {
 
 api.onCommand((msg) => {
   if (msg.type === 'look') applyLook(msg.look)
+  else if (msg.type === 'adjust') document.body.classList.toggle('adjusting', msg.on)
   else if (msg.type === 'play') void play(msg.command)
   else if (msg.type === 'stop') {
     if (!msg.playId || msg.playId === currentId) reset()

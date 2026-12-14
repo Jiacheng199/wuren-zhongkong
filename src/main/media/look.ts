@@ -18,11 +18,28 @@ export interface LookWindowOptions {
   backgroundColor: string
   resizable: boolean
   hasShadow: boolean
+  maximizable: boolean
+  fullscreenable: boolean
 }
 
+/**
+ * Electron 文档写明的透明窗口限制（Windows 上会变黑或失去透明）：不能改大小（拖边）、不能最大化、不能全屏，
+ * 开着开发者工具时也不透明。所以透明窗口三样都关掉；改大小走右键菜单的 setContentSize。
+ */
 export function windowOptionsFor(look: IdleLook): LookWindowOptions {
-  if (look === 'transparent') return { transparent: true, frame: false, backgroundColor: '#00000000', resizable: false, hasShadow: false }
-  return { transparent: false, frame: true, backgroundColor: look === 'greenscreen' ? GREEN : '#000000', resizable: true, hasShadow: true }
+  if (look === 'transparent') return { transparent: true, frame: false, backgroundColor: '#00000000', resizable: false, hasShadow: false, maximizable: false, fullscreenable: false }
+  return { transparent: false, frame: true, backgroundColor: look === 'greenscreen' ? GREEN : '#000000', resizable: true, hasShadow: true, maximizable: true, fullscreenable: true }
+}
+
+/**
+ * 透明窗口在这台电脑上能不能真的透明。Chromium 在 Windows 上靠显卡合成画透明窗口；显卡加速被关、
+ * 显卡被列入黑名单、远程桌面这类情况会退回软件合成，透明窗口就是黑的。
+ * gpuCompositing 是 app.getGPUFeatureStatus().gpu_compositing（'enabled'、'enabled_on'、'disabled_software'、'unavailable_software' 等）。
+ */
+export function transparencyProblem(gpuCompositing: string | undefined): string | undefined {
+  if (!gpuCompositing) return undefined
+  if (gpuCompositing.startsWith('enabled')) return undefined
+  return `这台电脑没有用显卡合成画面（${gpuCompositing}），透明窗口很可能显示成黑的。请改用“绿幕”或“隐藏窗口”`
 }
 
 /** 换样子时要不要重建窗口：透明、边框这些建好后改不了 */
@@ -47,6 +64,25 @@ export function hiddenModeVisible(look: IdleLook, phase: PlayerPhase, forced: bo
   if (look !== 'hidden') return undefined
   return phase === 'video' || forced
 }
+
+/**
+ * 播放窗口这会儿要不要鼠标穿透（setIgnoreMouseEvents(true, { forward: true })）。
+ * 原则：窗口看不见、或者运营不需要点它的时候，一律穿透，绝不挡后面窗口（控制台、百应页面）的点击。
+ * - 透明：一直穿透（空闲时看不见；播放时画面给直播伴侣采集，运营不用点它）。只有运营在素材设置里
+ *   点了“调整播放窗口”（adjusting）时才能拖动、右键，调好点“锁定”或开始播放、3 分钟后自动锁回去。
+ * - 隐藏：空闲时窗口是真的 hide 了；播放时显示出来也穿透（就算勾了置顶盖在控制台上，点击也会落到控制台）。
+ *   运营点“打开播放窗口”或“调整播放窗口”时可以操作。
+ * - 黑屏、绿幕：窗口一直看得见（黑的、绿的），照常可以点、拖、右键。
+ */
+export function mouseThrough(look: IdleLook, state: { phase: PlayerPhase; forced: boolean; adjusting: boolean }): boolean {
+  if (state.adjusting) return false
+  if (look === 'transparent') return true
+  if (look === 'hidden') return !state.forced
+  return false
+}
+
+/** 调整模式多久没锁就自动锁回去 */
+export const ADJUST_AUTO_LOCK_MS = 3 * 60_000
 
 /** 右键菜单里的常用尺寸 */
 export const SIZE_PRESETS: ReadonlyArray<{ label: string; width: number; height: number }> = [

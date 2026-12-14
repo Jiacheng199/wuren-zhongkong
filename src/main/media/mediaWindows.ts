@@ -4,6 +4,8 @@
  *   黑屏时播音频会显示一行“正在播放：xxx”。运营把它摆到直播伴侣能“窗口采集”的地方。位置、大小、置顶都记住。
  *   右键弹出菜单（素材设置、停止播放、置顶、常用尺寸），菜单是系统弹出的独立小窗口，窗口采集一般拍不到它（未在 Windows 的直播伴侣上实测）。
  *   换“没在播时的样子”时，透明和不透明之间要重建窗口（建好后改不了），直接重建，不用重开软件；正在播的会被停掉。
+ * - 鼠标：透明模式一直鼠标穿透，隐藏模式播放时也穿透（见 look.ts 的 mouseThrough），绝不挡后面窗口的点击。
+ *   要拖动、右键时，在素材设置里点“调整播放窗口”，调好点“锁定”；开始播放或 3 分钟没锁会自动锁回去。
  * - 素材设置窗口（src/renderer/media-config）：临时入口。集成会话把面板挂进开播配置以后，这个窗口可以不用了。
  *
  * 播放窗口用单独的会话分区 persist:media-player：只给它“选输出设备”需要的权限，自动播放不需要点一下；
@@ -14,7 +16,7 @@
 import { join } from 'node:path'
 import { app, BrowserWindow, ipcMain, Menu, screen, session, type IpcMainEvent } from 'electron'
 import { windowMode } from '../windows'
-import { SIZE_PRESETS, hiddenModeVisible, needsRebuild, windowOptionsFor, type PlayerPhase } from './look'
+import { ADJUST_AUTO_LOCK_MS, SIZE_PRESETS, hiddenModeVisible, mouseThrough, needsRebuild, windowOptionsFor, type PlayerPhase } from './look'
 import { DEFAULT_PLAYER_SIZE, MIN_PLAYER_SIZE, loadWindowState, saveWindowState, visibleOn, type PlayerWindowState } from './windowState'
 import { MEDIA_IPC, type IdleLook, type OutputDevice, type PlayCommand, type PlayerCommandMessage, type PlayerReport } from './types'
 
@@ -25,9 +27,10 @@ function pageSource(name: 'player' | 'media-config'): { url: string } | { file: 
   return devUrl ? { url: `${devUrl}/${name}/index.html` } : { file: join(__dirname, `../renderer/${name}/index.html`) }
 }
 
-function load(win: BrowserWindow, name: 'player' | 'media-config'): void {
+function load(win: BrowserWindow, name: 'player' | 'media-config', query: Record<string, string> = {}): void {
   const src = pageSource(name)
-  const p = 'url' in src ? win.loadURL(src.url) : win.loadFile(src.file)
+  const qs = new URLSearchParams(query).toString()
+  const p = 'url' in src ? win.loadURL(qs ? `${src.url}?${qs}` : src.url) : win.loadFile(src.file, { query })
   p.catch((e: unknown) => console.warn(`[media] ${name} 页面加载失败:`, e instanceof Error ? e.message : e))
 }
 
@@ -55,6 +58,11 @@ export interface PlayerWindow {
   listOutputs(): Promise<OutputDevice[]>
   /** 设置里的“没在播时的样子”改了：需要的话重建窗口 */
   applyLook(): void
+  /** 调整模式：可以拖动、右键；false 锁回去（透明、隐藏模式恢复鼠标穿透） */
+  setAdjusting(on: boolean): void
+  isAdjusting(): boolean
+  /** 现在是不是鼠标穿透（测试、排查用） */
+  isMouseThrough(): boolean
   webContents(): Electron.WebContents | undefined
   destroy(): void
 }
@@ -74,9 +82,38 @@ export function createPlayerWindow(options: PlayerWindowOptions): PlayerWindow {
   let currentPlayId: string | undefined
   /** hidden 模式下运营点了“打开播放窗口”：显示到下一次播完 */
   let forcedVisible = false
+  /** 调整模式（可以拖动、右键） */
+  let adjusting = false
+  let adjustTimer: ReturnType<typeof setTimeout> | undefined
+  /** 最近一次设给窗口的鼠标穿透状态 */
+  let through = false
+
+  /** 按样子和状态设鼠标穿透。窗口一建好（显示之前）就调一次，之后状态一变就调 */
+  const applyMouse = (): void => {
+    if (!win || win.isDestroyed()) return
+    through = mouseThrough(options.getLook(), { phase, forced: forcedVisible, adjusting })
+    if (through) win.setIgnoreMouseEvents(true, { forward: true })
+    else win.setIgnoreMouseEvents(false)
+  }
+  const setAdjusting = (on: boolean): void => {
+    if (adjustTimer) clearTimeout(adjustTimer)
+    adjustTimer = undefined
+    adjusting = on
+    if (on) adjustTimer = setTimeout(() => setAdjusting(false), ADJUST_AUTO_LOCK_MS)
+    if (win && !win.isDestroyed()) {
+      send({ type: 'adjust', on })
+      // 隐藏模式下调整时要显示出来；锁回去时按播放状态藏起来
+      if (options.getLook() === 'hidden') forcedVisible = on
+      syncVisibility()
+      if (on && !win.isVisible() && windowMode !== 'hidden') win.showInactive()
+    }
+    applyMouse()
+    options.onOpenChanged()
+  }
 
   /** hidden 模式：按现在在放什么显示或藏起窗口。显示一律 showInactive，不抢焦点 */
   const syncVisibility = (): void => {
+    applyMouse()
     if (!win || win.isDestroyed() || windowMode === 'hidden') return
     const want = hiddenModeVisible(options.getLook(), phase, forcedVisible)
     if (want === undefined) return
@@ -122,6 +159,7 @@ export function createPlayerWindow(options: PlayerWindowOptions): PlayerWindow {
     if (!fromWin(e) || !win) return
     const w = win
     Menu.buildFromTemplate([
+      ...(adjusting ? [{ label: '调好了，锁定（鼠标穿透）', click: () => setAdjusting(false) }, { type: 'separator' as const }] : []),
       { label: '素材设置…', click: () => options.openSettings() },
       { label: '停止播放', click: () => options.stop() },
       { type: 'separator' },
@@ -155,6 +193,7 @@ export function createPlayerWindow(options: PlayerWindowOptions): PlayerWindow {
     if (win && !win.isDestroyed()) {
       if (show && windowMode !== 'hidden') {
         if (options.getLook() === 'hidden') forcedVisible = true
+        applyMouse()
         win.showInactive()
       }
       return win
@@ -185,6 +224,9 @@ export function createPlayerWindow(options: PlayerWindowOptions): PlayerWindow {
       }
     })
     win = w
+    adjusting = false
+    // 显示之前就把鼠标穿透设好：透明窗口一出现就不能挡点击
+    applyMouse()
     w.setMenuBarVisibility(false)
     if (mute) w.webContents.setAudioMuted(true)
     // 标题固定为“素材播放”，直播伴侣按窗口标题找它
@@ -210,6 +252,9 @@ export function createPlayerWindow(options: PlayerWindowOptions): PlayerWindow {
         phase = 'idle'
         currentPlayId = undefined
         forcedVisible = false
+        adjusting = false
+        if (adjustTimer) clearTimeout(adjustTimer)
+        adjustTimer = undefined
         // 窗口关了，排着的指令作废（控制器会把正在播的记成“窗口被关掉”）
         queue = []
         for (const [, resolve] of pendingOutputs) resolve([])
@@ -224,12 +269,14 @@ export function createPlayerWindow(options: PlayerWindowOptions): PlayerWindow {
     // 播放窗口不许跳到别的网址、不许开新窗口
     w.webContents.on('will-navigate', (e) => e.preventDefault())
     w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-    load(w, 'player')
+    // 地址里带上样子：页面第一次画就是对的，透明窗口不会先黑一下
+    load(w, 'player', { look: builtLook })
     // 页面准备好后第一件事是告诉它样子（排在队首）
     queue.unshift({ type: 'look', look: builtLook })
     if (show && windowMode !== 'hidden') {
-      w.showInactive()
       if (builtLook === 'hidden') forcedVisible = true
+      applyMouse()
+      w.showInactive()
     }
     options.onOpenChanged()
     return w
@@ -241,8 +288,13 @@ export function createPlayerWindow(options: PlayerWindowOptions): PlayerWindow {
     play(command) {
       // hidden 模式下开窗口先不显示，等视频开始放了再显示
       if (!win || win.isDestroyed()) open(options.getLook() !== 'hidden')
+      // 开始播放就锁回去：调整时的虚线边框不能进直播画面
+      if (adjusting) setAdjusting(false)
       phase = command.kind === 'video' ? 'video' : 'audio'
       currentPlayId = command.playId
+      // hidden 模式下运营点“打开播放窗口”显示出来的，开始播就交给播放状态管
+      forcedVisible = false
+      applyMouse()
       if (phase === 'audio') syncVisibility()
       send({ type: 'play', command })
     },
@@ -274,19 +326,26 @@ export function createPlayerWindow(options: PlayerWindowOptions): PlayerWindow {
         return
       }
       if (needsRebuild(builtLook, look)) {
-        const wasVisible = win.isVisible()
+        // 重建后除了“隐藏”都要显示出来（直播伴侣要采它），不管原来的窗口这会儿是不是藏着
         win.destroy()
-        open(wasVisible && look !== 'hidden')
+        open(look !== 'hidden')
         return
       }
       builtLook = look
-      win.setBackgroundColor(windowOptionsFor(look).backgroundColor)
+      // 只给不透明窗口换底色（黑 ↔ 绿）。透明窗口不调 setBackgroundColor：Windows 上可能把它变成不透明
+      const bg = windowOptionsFor(look)
+      if (!bg.transparent) win.setBackgroundColor(bg.backgroundColor)
       send({ type: 'look', look })
+      applyMouse()
       if (look === 'hidden') syncVisibility()
       else if (!win.isVisible() && windowMode !== 'hidden') win.showInactive()
     },
+    setAdjusting,
+    isAdjusting: () => adjusting,
+    isMouseThrough: () => through,
     webContents: () => (win && !win.isDestroyed() ? win.webContents : undefined),
     destroy() {
+      if (adjustTimer) clearTimeout(adjustTimer)
       ipcMain.removeListener(MEDIA_IPC.playerReady, onReady)
       ipcMain.removeListener(MEDIA_IPC.playerReport, onReport)
       ipcMain.removeListener(MEDIA_IPC.playerOutputs, onOutputs)
