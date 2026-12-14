@@ -187,6 +187,10 @@ export function autoLevelConfirm(feature: 'F1' | 'F2' | 'F3'): string {
 /** 打开“听到口令直接讲解”前的二次确认（CLAUDE.md 第 13 条） */
 export const DIRECT_EXPLAIN_CONFIRM = '打开后，主播说到“N 号链接”时软件直接点讲解，不再出确认卡片。语音听错时会切到别的商品，再说一遍正确的序号可以切回来。'
 
+/** 打开“口令用模型复核”前的二次确认（CLAUDE.md 第 25 条） */
+export const INTENT_MODEL_CONFIRM =
+  '打开后，主播的话里提到“N 号链接”时，软件把这句话和前面几句的文字发给你在“回复评论”里填的那个模型，让它判断是不是真要讲这个品（感谢下单、向观众确认这类不算）。\n\n要知道的：\n1. 每次复核会让讲解晚大约半秒到一秒；按调用次数向模型服务商付费，只有提到号码的句子才调用，没开播不调用。\n2. 发出去的只有主播说的话的文字和号码，不带音频、账号、店铺信息；主播口头念出的观众昵称会在这段文字里。\n3. 模型超时、出错或没填接口时，按原来的规则判断。'
+
 /** 空表也能通过页面核对语音讲解。 */
 export function directExplainHint(products: Product[]): string | null {
   return products.length ? null : '未导入商品表。能核对页面商品编号或行标识和标题时可直接讲解，否则会出确认卡片。'

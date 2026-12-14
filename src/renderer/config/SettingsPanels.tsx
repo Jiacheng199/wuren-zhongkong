@@ -3,13 +3,15 @@ import type { SessionConfig, VoiceCommandTemplate } from '@shared/types'
 import { DEFAULT_KEEP_EXPLAIN, KEEP_EXPLAIN_INTERVAL, LIMIT_RULES } from '../../main/config/sanitize'
 import { NumberInput, Section, WordList } from './fields'
 import { useState } from 'react'
-import { DIRECT_EXPLAIN_CONFIRM, autoLevelConfirm, TRANSCRIPT_NOTE, confirmToEnable, directExplainHint, hasTranscriptApi, ipcErrorText, transcriptFolderError } from './logic'
+import { DIRECT_EXPLAIN_CONFIRM, INTENT_MODEL_CONFIRM, autoLevelConfirm, TRANSCRIPT_NOTE, confirmToEnable, directExplainHint, hasTranscriptApi, ipcErrorText, transcriptFolderError } from './logic'
 
 export function VoicePanel(props: {
   voice: VoiceCommandTemplate
   onChange: (v: VoiceCommandTemplate) => void
   directExplain: boolean
   onDirectExplain: (enabled: boolean) => void
+  intentModel: boolean
+  onIntentModel: (enabled: boolean) => void
   productCount: number
 }) {
   const { voice } = props
@@ -50,6 +52,25 @@ export function VoicePanel(props: {
           </label>
           <p className="hint">主播说到“N 号链接”，能通过商品表或页面核对商品时，软件直接点讲解；拿不准时仍然出卡片等确认。一键接管后不执行。</p>
           {props.productCount === 0 && <p className="warn">{directExplainHint([])}</p>}
+        </div>
+      </div>
+      <div className="field">
+        <label>模型复核</label>
+        <div>
+          <label className="nowrap">
+            <input
+              type="checkbox"
+              checked={props.intentModel}
+              onChange={(e) => {
+                const next = e.target.checked
+                if (confirmToEnable(next, () => window.confirm(INTENT_MODEL_CONFIRM))) props.onIntentModel(next)
+              }}
+            />{' '}
+            <b>提到“N 号链接”时让模型判断是不是真要讲</b>
+          </label>
+          <p className="hint">
+            “感谢下单 8 号链接”“你问的是 8 号链接吗”这类不是要讲解的话，规则拿不准时由模型来判断。用的是“评论回复”里填的模型接口；模型超时或出错时按规则判断。每次复核大约多等半秒到一秒。
+          </p>
         </div>
       </div>
       <TranscriptRow />

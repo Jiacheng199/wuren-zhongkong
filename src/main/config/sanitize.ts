@@ -12,6 +12,7 @@ export function defaultConfig(): SessionConfig {
     levels: { F1: 'hint', F2: 'hint', F3: 'hint' },
     keepExplain: { ...DEFAULT_KEEP_EXPLAIN },
     voiceDirectExplain: { enabled: false },
+    voiceIntentModel: { enabled: false },
     commentReply: { ...DEFAULT_COMMENT_REPLY },
     limits: { ...DEFAULT_LIMITS }
   }
@@ -71,6 +72,17 @@ function sanitizeVoiceDirectExplain(raw: unknown, problems: string[]): NonNullab
     return { enabled: false }
   }
   if (raw.enabled !== undefined && typeof raw.enabled !== 'boolean') problems.push('「听到口令直接讲解」开关格式不对，已改成关闭')
+  return { enabled: raw.enabled === true }
+}
+
+/** 号码口令用模型复核（CLAUDE.md 第 25 条）：默认关；只认 true */
+function sanitizeVoiceIntentModel(raw: unknown, problems: string[]): NonNullable<SessionConfig['voiceIntentModel']> {
+  if (raw === undefined) return { enabled: false } // 旧配置文件没有这个字段
+  if (!isObj(raw)) {
+    problems.push('「口令用模型复核」格式不对，已改成关闭')
+    return { enabled: false }
+  }
+  if (raw.enabled !== undefined && typeof raw.enabled !== 'boolean') problems.push('「口令用模型复核」开关格式不对，已改成关闭')
   return { enabled: raw.enabled === true }
 }
 
@@ -331,6 +343,7 @@ export function sanitizeConfig(raw: unknown, options: SanitizeOptions = {}): San
 
   config.keepExplain = sanitizeKeepExplain(raw.keepExplain, problems)
   config.voiceDirectExplain = sanitizeVoiceDirectExplain(raw.voiceDirectExplain, problems)
+  config.voiceIntentModel = sanitizeVoiceIntentModel(raw.voiceIntentModel, problems)
   config.commentReply = sanitizeCommentReply(raw.commentReply, problems)
 
   if (isObj(raw.limits)) {

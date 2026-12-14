@@ -199,6 +199,8 @@ export function App() {
             onChange={(voice) => patch({ voice })}
             directExplain={draft.voiceDirectExplain?.enabled === true}
             onDirectExplain={(enabled) => patch({ voiceDirectExplain: { enabled } })}
+            intentModel={draft.voiceIntentModel?.enabled === true}
+            onIntentModel={(enabled) => patch({ voiceIntentModel: { enabled } })}
             productCount={draft.products.length}
           />
         )}

@@ -330,6 +330,13 @@ export interface SessionConfig {
    */
   voiceDirectExplain?: { enabled: boolean }
   /**
+   * 号码口令用模型复核（2026-12-14 定，CLAUDE.md 第 25 条）。不填等于 { enabled: false }。
+   * 打开后：主播的一句话里提到了“N 号链接”时，把这句话和前面几句的文字交给模型，判断是不是真要讲这个品
+   * （感谢下单、向观众确认、复述提问这类不算）。模型只能在规则找到的号码里选，只管“讲不讲”，不触发别的动作。
+   * 模型用回复评论的那一套接口设置；超时、出错、没填接口时按规则的结果走。没开播不调用。
+   */
+  voiceIntentModel?: { enabled: boolean }
+  /**
    * 回复评论（2026-12-12 定）。不填等于 { enabled: false, level: 'confirm', minIntervalSec: 30, maxPerSession: 60 }。
    * 评论助手匹配到标准答案时提出 replyComment 请求。
    * - level 'confirm'：运营点确认才发（上线版只有这一档）。
