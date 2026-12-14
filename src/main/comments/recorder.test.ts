@@ -236,12 +236,18 @@ describe('去重', () => {
 describe('写入', () => {
   function countingFs() {
     const state = { appends: 0, fail: undefined as string | undefined }
+    /** 等下一次追加写真正落盘（不靠等多少毫秒） */
+    let waiters: (() => void)[] = []
+    const nextAppend = (): Promise<void> => new Promise((resolve) => waiters.push(resolve))
     const fs: RecorderFs = {
       mkdir: (p, o) => fsp.mkdir(p, o),
       appendFile: async (p, d) => {
         if (state.fail) throw Object.assign(new Error('写失败'), { code: state.fail })
-        state.appends++
         await fsp.appendFile(p, d, 'utf8')
+        state.appends++
+        const done = waiters
+        waiters = []
+        for (const w of done) w()
       },
       writeFile: (p, d) => fsp.writeFile(p, d, 'utf8'),
       readFile: (p, e) => fsp.readFile(p, e),
@@ -249,24 +255,45 @@ describe('写入', () => {
       readdir: (p) => fsp.readdir(p),
       unlink: (p) => fsp.unlink(p)
     }
-    return { fs, state }
+    return { fs, state, nextAppend }
   }
 
   it('攒一批再写：到时间或攒够条数', async () => {
-    const { fs, state } = countingFs()
+    // 只假 setTimeout：攒批的定时器由测试推进；文件读写是真的，用“等写入完成”而不是“等几毫秒”来同步
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { fs, state, nextAppend } = countingFs()
     const r = make({ fs, flushMs: 30, batchSize: 5 })
-    r.setLive(START, 'seen')
-    await new Promise((res) => setTimeout(res, 10))
-    r.record(entry('测试用户A', '1'))
-    r.record(entry('测试用户A', '2'))
-    expect(state.appends).toBe(0)
-    await new Promise((res) => setTimeout(res, 80))
-    expect(state.appends).toBe(1)
-    for (let i = 0; i < 5; i++) r.record(entry(`测试用户${i}`, '凑够'))
-    await new Promise((res) => setTimeout(res, 10))
-    expect(state.appends).toBe(2)
-    expect(r.getInfo()?.count).toBe(7)
-    await r.stop()
+    try {
+      r.setLive(START, 'seen')
+      // 等场次打开（打开要读写文件，排在同一个队列里，flush 会等它做完）
+      await r.flush()
+      r.record(entry('测试用户A', '1'))
+      r.record(entry('测试用户A', '2'))
+      // 没到时间、没攒够：攒批定时器还挂着，没有写
+      vi.advanceTimersByTime(29)
+      expect(vi.getTimerCount()).toBe(1)
+      expect(state.appends).toBe(0)
+
+      // 到时间自己写：flushMs 一到，定时器把攒着的写掉（等这次写真正落盘）
+      const timed = nextAppend()
+      vi.advanceTimersByTime(1)
+      expect(vi.getTimerCount()).toBe(0)
+      await timed
+      expect(state.appends).toBe(1)
+
+      // 攒够 5 条立刻写，不等定时器
+      const batched = nextAppend()
+      for (let i = 0; i < 5; i++) r.record(entry(`测试用户${i}`, '凑够'))
+      await batched
+      expect(state.appends).toBe(2)
+      // 条数在写完之后才更新：等队列做完再看；这时没有攒着的了，不会再写
+      await r.flush()
+      expect(state.appends).toBe(2)
+      expect(r.getInfo()?.count).toBe(7)
+    } finally {
+      vi.useRealTimers()
+      await r.stop()
+    }
   })
 
   it('写失败（文件被占用）：只告警一次，评论留着，能写了接着写', async () => {
