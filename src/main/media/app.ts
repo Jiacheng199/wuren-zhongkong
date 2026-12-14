@@ -190,6 +190,9 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
     },
     [MEDIA_IPC.openSettings]: () => {
       settingsWindow.open()
+    },
+    [MEDIA_IPC.adjustPlayer]: (_e, on) => {
+      player.setAdjusting(on === true)
     }
   }
   for (const [channel, fn] of Object.entries(handlers)) {

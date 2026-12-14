@@ -98,6 +98,7 @@ video.addEventListener('error', () => {
 
 api.onCommand((msg) => {
   if (msg.type === 'look') applyLook(msg.look)
+  else if (msg.type === 'adjust') document.body.classList.toggle('adjusting', msg.on)
   else if (msg.type === 'play') void play(msg.command)
   else if (msg.type === 'stop') {
     if (!msg.playId || msg.playId === currentId) reset()

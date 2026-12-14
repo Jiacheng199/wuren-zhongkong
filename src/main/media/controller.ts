@@ -54,6 +54,8 @@ export interface PlayerPort {
   play(command: PlayCommand): void
   stop(playId?: string): void
   isOpen(): boolean
+  /** 播放窗口是不是在“调整”状态 */
+  isAdjusting?(): boolean
 }
 
 export interface MediaControllerDeps {
@@ -139,11 +141,13 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
     let paused = true
     let voiceTrigger = false
     let playerOpen = false
+    let playerAdjusting = false
     let tts: MediaStatus['tts'] = { available: false }
     safe('读状态', () => {
       paused = deps.isPaused()
       voiceTrigger = deps.getSettings().voiceTrigger
       playerOpen = deps.player.isOpen()
+      playerAdjusting = deps.player.isAdjusting?.() === true
       tts = deps.tts()
     })
     return {
@@ -156,6 +160,7 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
       voiceTrigger,
       tts,
       playerOpen,
+      ...(playerAdjusting ? { playerAdjusting } : {}),
       ...(last ? { last } : {})
     }
   }

@@ -29,7 +29,8 @@ function fakeApi(settings: MediaCueSettings): WzkMediaApi {
     previewVoice: vi.fn(async () => ({ ok: false })),
     previewFile: vi.fn(async () => ({ ok: false })),
     openPlayer: vi.fn(async () => undefined),
-    openSettings: vi.fn(async () => undefined)
+    openSettings: vi.fn(async () => undefined),
+    adjustPlayer: vi.fn(async () => undefined)
   }
 }
 

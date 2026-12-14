@@ -145,6 +145,13 @@ function MediaCuePanelInner(props: MediaCuePanelProps & { api: WzkMediaApi }) {
           </div>
           <div className="actions">
             <button onClick={() => void api.openPlayer()}>打开播放窗口</button>
+            <button
+              className={status?.playerAdjusting ? 'primary' : ''}
+              title="透明、隐藏这两种样子平时鼠标点不到播放窗口（不挡别的窗口）。要挪位置、改大小时点这里，调好再点“锁定”"
+              onClick={() => void api.adjustPlayer(!status?.playerAdjusting)}
+            >
+              {status?.playerAdjusting ? '锁定播放窗口' : '调整播放窗口'}
+            </button>
             <button disabled={!dirty} onClick={() => saved && setDraft(saved)}>
               放弃修改
             </button>
@@ -229,6 +236,7 @@ function MediaCuePanelInner(props: MediaCuePanelProps & { api: WzkMediaApi }) {
               </label>
             ))}
             <p className="hint">
+              透明、隐藏这两种，播放窗口平时“鼠标穿透”：点不到它，也不会挡住后面的控制台和百应页面。要挪位置、改大小时点上面的“调整播放窗口”，窗口出现蓝色虚线框，拖最上面的蓝条移动、右键选大小，调好点“锁定播放窗口”（开始播放或 3 分钟后也会自动锁回去）。
               哪种能用要在直播伴侣里试：透明、隐藏这两种取决于直播伴侣的窗口采集怎么处理，在 Windows 上还没试过。最稳的是“绿幕”加直播伴侣的抠图。保存后马上换，不用重开软件（换成透明或从透明换回来时，播放窗口会重新打开一次，正在播的会停）。
             </p>
           </div>

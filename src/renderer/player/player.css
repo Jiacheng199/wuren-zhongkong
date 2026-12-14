@@ -13,7 +13,12 @@ body.look-transparent #video { background: transparent; }
 body.look-greenscreen, html:has(body.look-greenscreen) { background: #00ff00; }
 body.look-greenscreen #video { background: #00ff00; }
 
-/* 透明样子的窗口没有边框：鼠标移到最上面出现一条拖动条（拖动时会被窗口采集拍到，开播前摆好位置） */
-#drag { display: none; position: absolute; left: 0; right: 0; top: 0; height: 28px; line-height: 28px; text-align: center; font-size: 12px; color: #fff; background: rgba(0, 0, 0, 0.55); -webkit-app-region: drag; opacity: 0; transition: opacity 0.2s; }
-body.look-transparent #drag { display: block; }
-body.look-transparent.hover #drag { opacity: 1; }
+/*
+ * 调整模式（素材设置里点“调整播放窗口”）：透明和隐藏模式平时鼠标穿透、点不到，调整时才能拖、右键。
+ * 显示虚线框和说明；最上面一条可以拖动窗口（透明窗口没有边框）。开始播放或点“锁定”就收起来。
+ */
+#drag { display: none; position: absolute; left: 0; right: 0; top: 0; height: 32px; line-height: 32px; text-align: center; font-size: 13px; color: #fff; background: rgba(37, 99, 235, 0.85); -webkit-app-region: drag; z-index: 2; }
+#adjust { display: none; position: absolute; inset: 0; border: 3px dashed #2563eb; box-sizing: border-box; pointer-events: none; z-index: 1; }
+#adjust p { position: absolute; left: 0; right: 0; top: 50%; transform: translateY(-50%); margin: 0; padding: 0 16px; text-align: center; font-size: 16px; line-height: 1.7; color: #fff; text-shadow: 0 1px 3px #000; }
+body.adjusting #drag, body.adjusting #adjust { display: block; }
+body.adjusting.look-transparent { background: rgba(0, 0, 0, 0.35); }

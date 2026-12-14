@@ -48,6 +48,25 @@ export function hiddenModeVisible(look: IdleLook, phase: PlayerPhase, forced: bo
   return phase === 'video' || forced
 }
 
+/**
+ * 播放窗口这会儿要不要鼠标穿透（setIgnoreMouseEvents(true, { forward: true })）。
+ * 原则：窗口看不见、或者运营不需要点它的时候，一律穿透，绝不挡后面窗口（控制台、百应页面）的点击。
+ * - 透明：一直穿透（空闲时看不见；播放时画面给直播伴侣采集，运营不用点它）。只有运营在素材设置里
+ *   点了“调整播放窗口”（adjusting）时才能拖动、右键，调好点“锁定”或开始播放、3 分钟后自动锁回去。
+ * - 隐藏：空闲时窗口是真的 hide 了；播放时显示出来也穿透（就算勾了置顶盖在控制台上，点击也会落到控制台）。
+ *   运营点“打开播放窗口”或“调整播放窗口”时可以操作。
+ * - 黑屏、绿幕：窗口一直看得见（黑的、绿的），照常可以点、拖、右键。
+ */
+export function mouseThrough(look: IdleLook, state: { phase: PlayerPhase; forced: boolean; adjusting: boolean }): boolean {
+  if (state.adjusting) return false
+  if (look === 'transparent') return true
+  if (look === 'hidden') return !state.forced
+  return false
+}
+
+/** 调整模式多久没锁就自动锁回去 */
+export const ADJUST_AUTO_LOCK_MS = 3 * 60_000
+
 /** 右键菜单里的常用尺寸 */
 export const SIZE_PRESETS: ReadonlyArray<{ label: string; width: number; height: number }> = [
   { label: '竖屏 540×960', width: 540, height: 960 },

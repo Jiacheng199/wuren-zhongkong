@@ -32,6 +32,8 @@ export interface WzkMediaApi {
   previewFile(file: string): Promise<{ ok: boolean; url?: string; message?: string }>
   openPlayer(): Promise<void>
   openSettings(): Promise<void>
+  /** 调整播放窗口（透明、隐藏模式平时鼠标穿透，调整时才能拖动、右键）；false 锁回去 */
+  adjustPlayer(on: boolean): Promise<void>
 }
 
 /** 播放窗口自己用的那一半 */
@@ -67,7 +69,8 @@ export function createMediaApi(ipc: IpcRendererLike): WzkMediaApi {
     previewVoice: (voice, text) => ipc.invoke(MEDIA_IPC.previewVoice, voice, text) as Promise<{ ok: boolean; url?: string; message?: string }>,
     previewFile: (file) => ipc.invoke(MEDIA_IPC.previewCue, file) as Promise<{ ok: boolean; url?: string; message?: string }>,
     openPlayer: () => ipc.invoke(MEDIA_IPC.openPlayer) as Promise<void>,
-    openSettings: () => ipc.invoke(MEDIA_IPC.openSettings) as Promise<void>
+    openSettings: () => ipc.invoke(MEDIA_IPC.openSettings) as Promise<void>,
+    adjustPlayer: (on) => ipc.invoke(MEDIA_IPC.adjustPlayer, on === true) as Promise<void>
   }
 }
 
