@@ -30,7 +30,9 @@ function fakeApi(settings: MediaCueSettings): WzkMediaApi {
     previewFile: vi.fn(async () => ({ ok: false })),
     openPlayer: vi.fn(async () => undefined),
     openSettings: vi.fn(async () => undefined),
-    adjustPlayer: vi.fn(async () => undefined)
+    adjustPlayer: vi.fn(async () => undefined),
+    obsTest: vi.fn(async () => ({ ok: true, message: '连上了，读到 2 个场景', obsVersion: '31.0.0', scenes: ['直播', '离开画面'] })),
+    obsSetPassword: vi.fn(async () => ({ ok: true }))
   }
 }
 

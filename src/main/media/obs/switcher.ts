@@ -1,0 +1,263 @@
+/**
+ * “OBS 切场景”这种播放方式：调度那边看来和播放窗口一样是一个播放端口（play / stop），播放结果用同样的报告回去。
+ *
+ * 播放：记下 OBS 现在的节目场景 → 切到素材的场景 →（填了媒体来源）让它从头播 → 报“开始了”。
+ * 停下：切回刚才记下的场景。停下的原因和播放窗口一样由调度决定（停止口令、点停止、一键接管、下播、到最长时长），
+ * 这里只负责切回。另外这几种情况由这里报给调度：
+ * - 不循环、填了媒体来源：OBS 报这个来源播完（MediaInputPlaybackEnded）→ 切回，报“播完”。
+ * - 不循环、没填媒体来源：到设定秒数 → 切回，报“播完”。
+ * - 循环：画面循环靠 OBS 里媒体来源自己勾“循环”。万一没勾、它播完了，这里再让它从头播一次，画面不会停在最后一帧。
+ * - 运营自己在 OBS 里切到了别的场景：当作已停止（报“中途停止”），不再切回去抢。
+ * - 播放中 OBS 断了：报“中途停止”并告警，请运营在 OBS 里手动切回。
+ * OBS 没连上、场景不存在：不切，报失败（调度会告警一句人话），不会悄悄退回播放窗口。
+ *
+ * 只做“读 / 切节目场景、重启媒体来源、读媒体时长、听事件”，不改推流设置、不开始或停止推流。
+ */
+import type { Timers } from '../controller'
+import { realTimers } from '../controller'
+import type { PlayCommand, PlayerReport } from '../types'
+import type { ObsConnection } from './connection'
+import { MEDIA_RESTART, STATUS } from './protocol'
+
+export interface ObsSwitchLog {
+  at: number
+  /** 给人看的一句话，比如：OBS 切场景“直播” → “离开画面”（语音触发） */
+  summary: string
+  ok: boolean
+  detail?: string
+}
+
+export interface ObsSwitcherOptions {
+  connection: ObsConnection
+  onReport(report: PlayerReport): void
+  /** 每次切换（切过去、切回来）记一条 */
+  onSwitchLog?(entry: ObsSwitchLog): void
+  /** 切回失败这类要运营处理的事 */
+  onAlert?(message: string): void
+  timers?: Timers
+}
+
+interface Current {
+  playId: string
+  name: string
+  scene: string
+  mediaInput?: string
+  loop: boolean
+  durationSec: number
+  /** 切过去之前的节目场景（停下时切回它） */
+  prev?: string
+  /** 已经切到素材场景了 */
+  switched: boolean
+  /** 切的过程中被叫停了：切完马上切回 */
+  stopRequested: boolean
+  timer?: unknown
+  /** 自己发了“从头播”以后一小会儿内的“播完”不算（OBS 重启媒体时可能报一次） */
+  ignoreEndedUntil: number
+}
+
+export interface ObsSwitcher {
+  play(command: PlayCommand): void
+  stop(playId?: string): void
+  /** 现在在不在用 OBS 播（给状态用） */
+  activePlayId(): string | undefined
+  /** 和 OBS 的连接断了（app 层在状态从“已连上”变成别的时调）：播放中就报“中途停止”并告警 */
+  connectionLost(): void
+  dispose(): void
+}
+
+const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e))
+const codeOf = (e: unknown): number => (typeof e === 'object' && e !== null && 'code' in e ? Number((e as { code: unknown }).code) : 0)
+
+export function createObsSwitcher(options: ObsSwitcherOptions): ObsSwitcher {
+  const { connection } = options
+  const timers = options.timers ?? realTimers
+  let current: Current | undefined
+
+  const report = (r: PlayerReport): void => {
+    try {
+      options.onReport(r)
+    } catch (e) {
+      console.error('[obs] 报告回调出错:', errText(e))
+    }
+  }
+  const log = (summary: string, ok: boolean, detail?: string): void => {
+    try {
+      options.onSwitchLog?.({ at: timers.now(), summary, ok, ...(detail ? { detail } : {}) })
+    } catch (e) {
+      console.error('[obs] 写日志出错:', errText(e))
+    }
+  }
+  const alert = (message: string): void => {
+    try {
+      options.onAlert?.(message)
+    } catch (e) {
+      console.error('[obs] 告警出错:', errText(e))
+    }
+  }
+  const clearTimer = (c: Current): void => {
+    if (c.timer !== undefined) timers.clearTimeout(c.timer)
+    c.timer = undefined
+  }
+
+  const programScene = async (): Promise<string | undefined> => {
+    const r = await connection.request<{ sceneName?: string; currentProgramSceneName?: string }>('GetCurrentProgramScene')
+    return r.sceneName ?? r.currentProgramSceneName
+  }
+
+  /** 切回记下的场景。reason 写进日志 */
+  const switchBack = (c: Current, reason: string): void => {
+    if (!c.switched || !c.prev) return
+    const prev = c.prev
+    c.switched = false
+    connection
+      .request('SetCurrentProgramScene', { sceneName: prev })
+      .then(() => log(`OBS 切回场景“${prev}”（${reason}）`, true))
+      .catch((e: unknown) => {
+        const why = codeOf(e) === STATUS.ResourceNotFound ? `OBS 里已经没有场景“${prev}”了` : errText(e)
+        log(`OBS 切回场景“${prev}”失败（${reason}）`, false, why)
+        alert(`OBS 没切回“${prev}”：${why}。画面可能还停在“${c.scene}”，请在 OBS 里手动切回`)
+      })
+  }
+
+  const finish = (c: Current, r: PlayerReport, backReason?: string): void => {
+    if (current !== c) return
+    clearTimer(c)
+    current = undefined
+    if (backReason) switchBack(c, backReason)
+    report(r)
+  }
+
+  const start = async (c: Current): Promise<void> => {
+    const fail = (message: string): void => {
+      if (current !== c) return
+      clearTimer(c)
+      current = undefined
+      log(`OBS 切到场景“${c.scene}”失败`, false, message)
+      report({ type: 'error', playId: c.playId, message })
+    }
+    if (connection.status().state !== 'connected') {
+      fail(`OBS 没连上，画面没切（${connection.status().message ?? '在素材设置里打开 OBS 连接并测试一下'}）`)
+      return
+    }
+    try {
+      const prev = await programScene()
+      if (current !== c) return
+      if (!prev) return fail('读不到 OBS 现在的场景，画面没切')
+      if (prev === c.scene) return fail(`OBS 现在就在“${c.scene}”这个场景，不知道播完该切回哪个场景，所以没切。请先在 OBS 里切回平时直播的场景`)
+      c.prev = prev
+      await connection.request('SetCurrentProgramScene', { sceneName: c.scene })
+      c.switched = true
+      log(`OBS 切场景“${prev}” → “${c.scene}”（播放素材“${c.name}”）`, true)
+      if (current !== c || c.stopRequested) {
+        // 切的过程中被叫停（一键接管等）：马上切回
+        switchBack(c, '切的过程中被停止')
+        return
+      }
+      let durationMs: number | undefined
+      if (c.mediaInput) {
+        try {
+          c.ignoreEndedUntil = timers.now() + 1000
+          await connection.request('TriggerMediaInputAction', { inputName: c.mediaInput, mediaAction: MEDIA_RESTART })
+        } catch (e) {
+          const why = codeOf(e) === STATUS.ResourceNotFound ? `OBS 里没有叫“${c.mediaInput}”的来源` : errText(e)
+          report({ type: 'warn', playId: c.playId, message: `素材“${c.name}”：媒体来源没能从头播（${why}），画面已经切过去了` })
+        }
+        if (current !== c) return
+        if (!c.loop) {
+          try {
+            const st = await connection.request<{ mediaDuration?: number | null }>('GetMediaInputStatus', { inputName: c.mediaInput })
+            if (typeof st.mediaDuration === 'number' && st.mediaDuration > 0) durationMs = st.mediaDuration
+          } catch {
+            // 读不到时长不要紧，等“播完”事件
+          }
+        }
+      } else if (!c.loop) {
+        durationMs = c.durationSec * 1000
+        c.timer = timers.setTimeout(() => finish(c, { type: 'ended', playId: c.playId, detail: `到了设定的 ${c.durationSec} 秒，切回“${c.prev}”` }, '到了设定时长'), durationMs)
+      }
+      if (current !== c) return
+      report({ type: 'started', playId: c.playId, ...(durationMs !== undefined ? { durationMs } : {}) })
+    } catch (e) {
+      if (codeOf(e) === STATUS.ResourceNotFound) fail(`OBS 里没有场景“${c.scene}”，画面没切`)
+      else fail(`OBS 切场景失败，画面没切：${errText(e)}`)
+    }
+  }
+
+  const offEvent = connection.onEvent((type, data) => {
+    const c = current
+    if (!c || !c.switched) return
+    if (type === 'CurrentProgramSceneChanged') {
+      const scene = String(data['sceneName'] ?? '')
+      if (scene && scene !== c.scene) {
+        // 运营自己在 OBS 里切走了：当作已停止，不再切回
+        c.switched = false
+        log(`OBS 里运营切到了“${scene}”，素材“${c.name}”当作已停止`, true)
+        finish(c, { type: 'interrupted', playId: c.playId, message: `运营在 OBS 里切到了“${scene}”，当作已停止，不再切回` })
+      }
+    } else if (type === 'MediaInputPlaybackEnded') {
+      if (!c.mediaInput || data['inputName'] !== c.mediaInput || timers.now() < c.ignoreEndedUntil) return
+      if (c.loop) {
+        // OBS 里没勾“循环”：自己让它再从头播，画面不停在最后一帧
+        c.ignoreEndedUntil = timers.now() + 1000
+        connection.request('TriggerMediaInputAction', { inputName: c.mediaInput, mediaAction: MEDIA_RESTART }).catch(() => undefined)
+        return
+      }
+      finish(c, { type: 'ended', playId: c.playId, detail: `媒体来源“${c.mediaInput}”播完，切回“${c.prev}”` }, '播完')
+    } else if (type === 'ExitStarted') {
+      c.switched = false
+      finish(c, { type: 'interrupted', playId: c.playId, message: 'OBS 正在退出' })
+    }
+  })
+
+  return {
+    play(command) {
+      const target = command.obs
+      if (!target) {
+        report({ type: 'error', playId: command.playId, message: '没有填 OBS 场景' })
+        return
+      }
+      if (current) {
+        // 调度保证同一时间只播一条；万一有残留，先按停止处理
+        const old = current
+        finish(old, { type: 'interrupted', playId: old.playId, message: '被新的一条替换' }, '换成另一条素材')
+      }
+      const c: Current = {
+        playId: command.playId,
+        name: command.name,
+        scene: target.scene,
+        ...(target.mediaInput ? { mediaInput: target.mediaInput } : {}),
+        loop: command.loop,
+        durationSec: target.durationSec,
+        switched: false,
+        stopRequested: false,
+        ignoreEndedUntil: 0
+      }
+      current = c
+      void start(c)
+    },
+    stop(playId) {
+      const c = current
+      if (!c || (playId && playId !== c.playId)) return
+      clearTimer(c)
+      current = undefined
+      if (c.switched) switchBack(c, '停止播放')
+      else c.stopRequested = true
+    },
+    activePlayId: () => current?.playId,
+    connectionLost() {
+      const c = current
+      if (!c) return
+      const wasSwitched = c.switched
+      c.switched = false
+      if (wasSwitched) alert(`播放素材“${c.name}”时和 OBS 断开了，画面可能还停在“${c.scene}”，请在 OBS 里手动切回“${c.prev}”`)
+      finish(c, { type: 'interrupted', playId: c.playId, message: '和 OBS 的连接断了' })
+    },
+    dispose() {
+      offEvent()
+      if (current) {
+        clearTimer(current)
+        current = undefined
+      }
+    }
+  }
+}

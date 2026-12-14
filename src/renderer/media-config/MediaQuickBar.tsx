@@ -6,6 +6,7 @@
 import { useEffect, useState } from 'react'
 import type { WzkMediaApi } from '../../main/media/preloadApi'
 import type { MediaCueSettings, MediaStatus } from '../../main/media/types'
+import { isPlayable } from '../../main/media/match'
 import { mediaApi, originLabel, quickBarCues } from './logic'
 import './media-config.css'
 
@@ -71,6 +72,11 @@ function MediaQuickBarInner(props: { showSettingsButton?: boolean; api: WzkMedia
       <div className="mc-quick-head">
         <b>素材</b>
         <NowPlaying status={status} />
+        {status?.obs?.enabled && (
+          <span className={status.obs.state === 'connected' ? 'muted' : 'warn'} title={status.obs.message ?? ''}>
+            OBS {status.obs.state === 'connected' ? '已连上' : status.obs.state === 'connecting' ? '正在连接' : `没连上${status.obs.message ? `（${status.obs.message}）` : ''}`}
+          </span>
+        )}
         {props.showSettingsButton && (
           <button className="mc-link" onClick={() => void api.openSettings()}>
             素材设置
@@ -84,8 +90,16 @@ function MediaQuickBarInner(props: { showSettingsButton?: boolean; api: WzkMedia
             <button
               key={c.id}
               className={playing ? 'primary' : ''}
-              disabled={!c.source.file}
-              title={!c.source.file ? (c.source.type === 'tts' ? '文字还没合成成音频' : '还没选文件') : c.triggers.length ? `触发词：${c.triggers.join('、')}` : '没有触发词，只能手动播放'}
+              disabled={!isPlayable(c)}
+              title={
+                !isPlayable(c)
+                  ? c.playMode === 'obs'
+                    ? '还没填 OBS 场景'
+                    : c.source.type === 'tts'
+                      ? '文字还没合成成音频'
+                      : '还没选文件'
+                  : `${c.playMode === 'obs' ? `OBS 切到“${c.obs?.scene}”；` : ''}${c.triggers.length ? `触发词：${c.triggers.join('、')}` : '没有触发词，只能手动播放'}`
+              }
               onClick={() =>
                 void (playing ? api.stop() : api.play(c.id)).then((r) => setError(r && !r.ok ? (r.message ?? '播放失败') : null))
               }
