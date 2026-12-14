@@ -59,12 +59,15 @@ interface SentenceState {
   firstAt?: number
   /** 最近一次解析里没算口令的号码 */
   blocked: BlockedMention[]
+  /** 最近一次解析里的候选号码（N 号 + 链接说法） */
+  candidates: number[]
 }
 
 /** 一句话的结论：触发了什么、哪些号码没算以及原因（给日志、话术记录用） */
 export interface SentenceVerdict {
   fired?: ParsedVoiceCommand
   blocked: BlockedMention[]
+  candidates: number[]
 }
 
 const MAX_TRACKED_SENTENCES = 50
@@ -97,7 +100,7 @@ export function createCommandStream(options: CommandStreamOptions): CommandStrea
   const stateOf = (id: string): SentenceState => {
     let s = sentences.get(id)
     if (!s) {
-      s = { stable: 0, blocked: [] }
+      s = { stable: 0, blocked: [], candidates: [] }
       sentences.set(id, s)
       if (sentences.size > MAX_TRACKED_SENTENCES) {
         const oldest = sentences.keys().next().value
@@ -114,6 +117,7 @@ export function createCommandStream(options: CommandStreamOptions): CommandStrea
       const analysis = analyzeVoiceCommand(result.text, options.getTemplate())
       let parsed = analysis.command
       s.blocked = analysis.blocked
+      s.candidates = analysis.candidates
       // 前一句是没说完的感谢、提问：这句的讲解口令没有动作词就不算，有动作词标成拿不准
       if (
         parsed?.type === 'explain' &&
@@ -169,7 +173,7 @@ export function createCommandStream(options: CommandStreamOptions): CommandStrea
     verdictOf(sentenceId) {
       const s = sentences.get(sentenceId)
       if (!s) return undefined
-      return { fired: s.fired, blocked: s.fired ? s.blocked.filter((b) => b.cartIndex !== s.fired?.cartIndex) : s.blocked }
+      return { fired: s.fired, blocked: s.fired ? s.blocked.filter((b) => b.cartIndex !== s.fired?.cartIndex) : s.blocked, candidates: s.candidates }
     },
     reset() {
       sentences.clear()

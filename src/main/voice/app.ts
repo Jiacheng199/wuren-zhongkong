@@ -19,7 +19,7 @@ import { createParaformerFromEnv } from './asr/paraformer'
 import { createReplayAsr } from './asr/replay'
 import { filterEnv } from './devEnv'
 import { createElectronMicSource } from './electronMic'
-import { createVoice, type FinalSentence, type Voice, type VoiceEvent } from './index'
+import { createVoice, type FinalSentence, type IntentJudgeOptions, type Voice, type VoiceEvent } from './index'
 
 export interface AppVoiceOptions {
   engine: Engine
@@ -35,6 +35,8 @@ export interface AppVoiceOptions {
    * 回放识别（WZK_VOICE_REPLAY）不管这个。不传按一直在直播
    */
   isLive?: () => boolean
+  /** 口令复核模型，见 VoiceOptions.intentJudge。不传就只按规则 */
+  intentJudge?: IntentJudgeOptions
   /** 每句话的最终结果（话术记录用），见 VoiceOptions.onFinalSentence */
   onFinalSentence?: (sentence: FinalSentence) => void
 }

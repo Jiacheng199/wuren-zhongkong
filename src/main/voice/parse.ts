@@ -162,6 +162,8 @@ export const BLOCK_REASON_TEXT: Record<BlockReason, string> = {
 export interface ParsedVoiceCommand extends VoiceCommand {
   loose?: boolean
   uncertain?: BlockReason
+  /** 口令复核模型确认过（见 intentJudge.ts）：不再按“拿不准”降档 */
+  modelConfirmed?: boolean
 }
 
 export interface BlockedMention {
@@ -173,6 +175,8 @@ export interface VoiceAnalysis {
   command: ParsedVoiceCommand | null
   /** 提到了、但没算口令的号码（只记宽松模式下有“链接”说法、或者有动作词的） */
   blocked: BlockedMention[]
+  /** 这句话里“N 号 + 链接说法”（链接 / 链 / 宝贝 / 商品 / 款）的号码，按出现顺序、不重复。给口令复核模型当候选 */
+  candidates: number[]
 }
 
 /** 分句的标点（不含空格：识别结果常在数字两边加空格，那不是分句） */
@@ -372,7 +376,7 @@ function respondOf(text: string, hits: NumberHit[], i: number, questions: number
 export function analyzeVoiceCommand(raw: string, template: VoiceCommandTemplate): VoiceAnalysis {
   const { text, corrected, breaks, questions } = normalizeText(raw)
   const blocked: BlockedMention[] = []
-  if (!text) return { command: null, blocked }
+  if (!text) return { command: null, blocked, candidates: [] }
 
   // 停止口令优先：说了“停一下”就不管后面有没有号码
   for (const word of template.stopWords) {
@@ -381,7 +385,7 @@ export function analyzeVoiceCommand(raw: string, template: VoiceCommandTemplate)
     const at = text.indexOf(w)
     if (NEGATION.test(text.slice(Math.max(0, at - 2), at))) continue
     const short = text.length <= Math.max(STOP_SHORT_LEN, w.length + 4)
-    return { command: { type: 'stop', text: raw, verb: word, confidence: short ? 0.95 : 0.55 }, blocked }
+    return { command: { type: 'stop', text: raw, verb: word, confidence: short ? 0.95 : 0.55 }, blocked, candidates: [] }
   }
 
   const loose = template.looseExplain !== false
@@ -389,6 +393,7 @@ export function analyzeVoiceCommand(raw: string, template: VoiceCommandTemplate)
   const verbs = verbList.map((v) => normalizeText(v).text).filter(Boolean)
   const verbOriginal = new Map(verbList.map((v) => [normalizeText(v).text, v]))
   const hits = findNumberHits(text)
+  const candidates = [...new Set(hits.filter((h) => !h.bad && h.link !== 'none').map((h) => h.cartIndex))]
   const matched: Array<{ hit: NumberHit; verb: VerbHit | null; inherited: boolean; uncertain?: BlockReason }> = []
   let prev: { hit: NumberHit; verb: VerbHit | null } | null = null
   hits.forEach((hit, i) => {
@@ -439,7 +444,7 @@ export function analyzeVoiceCommand(raw: string, template: VoiceCommandTemplate)
     matched.push({ hit, verb, inherited, uncertain: respond.kind })
   })
   const last = matched[matched.length - 1]
-  if (!last) return { command: null, blocked }
+  if (!last) return { command: null, blocked, candidates }
 
   const { hit, verb, inherited, uncertain } = last
   let confidence: number
@@ -465,7 +470,7 @@ export function analyzeVoiceCommand(raw: string, template: VoiceCommandTemplate)
     ? { type: 'explain', text: raw, verb: LOOSE_EXPLAIN_VERB, cartIndex: hit.cartIndex, confidence: round2(confidence), loose: true }
     : { type: 'explain', text: raw, verb: verbOriginal.get(verb.verb) ?? verb.verb, cartIndex: hit.cartIndex, confidence: round2(confidence) }
   if (uncertain) command.uncertain = uncertain
-  return { command, blocked: blockedRest }
+  return { command, blocked: blockedRest, candidates }
 }
 
 export function parseVoiceCommand(raw: string, template: VoiceCommandTemplate): ParsedVoiceCommand | null {

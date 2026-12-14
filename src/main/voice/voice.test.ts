@@ -1073,3 +1073,211 @@ describe('回应观众的话：拿不准的不自动执行，挡掉的看得出�
     await voice.stop()
   })
 })
+
+describe('口令复核模型（intentJudge）', () => {
+  const KEY = 'sk-secret-JUDGE-998877'
+  const API = { url: 'https://llm.example.test/v1', model: 'flash', key: KEY }
+  /** 假接口：每次请求排队，测试里按顺序答 */
+  function fakeModel() {
+    const pending: Array<(r: { ok: boolean; status: number; text: () => Promise<string> }) => void> = []
+    const bodies: string[] = []
+    const fetch = vi.fn((_url: string, init: { body: string; signal: AbortSignal }) => {
+      bodies.push(init.body)
+      return new Promise<{ ok: boolean; status: number; text: () => Promise<string> }>((resolve) => {
+        pending.push(resolve)
+        // 被中止的请求从队列里拿掉（真的 fetch 也会放弃）
+        init.signal.addEventListener('abort', () => {
+          const i = pending.indexOf(resolve)
+          if (i >= 0) pending.splice(i, 1)
+        })
+      })
+    })
+    const answer = async (content: string) => {
+      pending.shift()!({ ok: true, status: 200, text: async () => JSON.stringify({ choices: [{ message: { content } }] }) })
+      await vi.advanceTimersByTimeAsync(0)
+    }
+    const fail = async (status = 500) => {
+      pending.shift()!({ ok: false, status, text: async () => `server error, key=${KEY}` })
+      await vi.advanceTimersByTimeAsync(0)
+    }
+    return { fetch, answer, fail, bodies, get waiting() { return pending.length } }
+  }
+  const setup = async (opts: { level?: EngineState['levels']['F2']; enabled?: boolean; live?: boolean; paused?: boolean; noMic?: boolean } = {}) => {
+    const engine = fakeEngine(opts.level ?? 'auto')
+    const state = { mode: opts.paused ? 'paused' : 'running', levels: { F1: 'hint', F2: opts.level ?? 'auto', F3: 'hint' } } as EngineState
+    vi.mocked(engine.getState).mockImplementation(() => state)
+    const p = manualProvider()
+    const model = fakeModel()
+    const events: VoiceEvent[] = []
+    const finals: Array<{ text: string; note?: string }> = []
+    let enabled = opts.enabled ?? true
+    const voice = createVoice({
+      engine,
+      getConfig: () => config,
+      provider: p.provider,
+      // 没麦克风时识别不管开没开播都连着，用来单独测“没开播不问模型”
+      ...(opts.noMic ? {} : { mic: fakeMic() }),
+      timers,
+      isLive: () => opts.live ?? true,
+      onEvent: (e) => events.push(e),
+      onFinalSentence: (f) => finals.push({ text: f.text, note: f.note }),
+      intentJudge: { enabled: () => enabled, getModelApi: () => API, fetch: model.fetch as never, timeoutMs: 1500 }
+    })
+    await voice.start()
+    let n = 0
+    const say = (text: string) => p.l.onResult({ sentenceId: `s${n++}`, text, isFinal: true, at: Date.now() })
+    return { engine, state, p, model, events, finals, voice, say, setEnabled: (v: boolean) => (enabled = v) }
+  }
+  const judged = (events: VoiceEvent[]) => events.filter((e) => e.type === 'judged') as Array<Extract<VoiceEvent, { type: 'judged' }>>
+
+  it('模型确认：等模型答了才提交，按自动档走', async () => {
+    const { engine, model, events, finals, say, voice } = await setup({ level: 'auto' })
+    say('讲解8号链接')
+    expect(engine.submit).not.toHaveBeenCalled()
+    expect(finals).toHaveLength(0)
+    await model.answer('{"explain": true, "cartIndex": 8, "why": "主播要讲"}')
+    expect(engine.submit).toHaveBeenCalledTimes(1)
+    expect(engine.submit.mock.calls[0]![0]).toMatchObject({ level: 'auto', cartIndex: 8, reason: { verb: '讲解', judgedBy: 'model' } })
+    expect(judged(events)[0]).toMatchObject({ candidates: [8], rule: { explain: true, cartIndex: 8 }, model: { explain: true, cartIndex: 8 }, decidedBy: 'model' })
+    expect(finals[0]!.note).toContain('模型：要讲 8 号（主播要讲）')
+    expect(finals[0]!.note).toContain('按模型')
+    await voice.stop()
+  })
+
+  it('模型确认过的宽松命中（没有动作词）也能走自动档', async () => {
+    const { engine, model, say, voice } = await setup({ level: 'auto' })
+    say('来8号链接')
+    await model.answer('{"explain": true, "cartIndex": 8, "why": "要讲"}')
+    expect(engine.submit.mock.calls[0]![0]).toMatchObject({ level: 'auto', cartIndex: 8, summary: '该切到 8 号了' })
+    await voice.stop()
+  })
+
+  it('模型否决：不提交', async () => {
+    const { engine, model, events, finals, say, voice } = await setup()
+    say('讲解8号链接')
+    await model.answer('{"explain": false, "cartIndex": 8, "why": "只是顺口提到"}')
+    expect(engine.submit).not.toHaveBeenCalled()
+    expect(judged(events)[0]).toMatchObject({ decidedBy: 'model', model: { explain: false } })
+    expect(finals[0]!.note).toContain('模型：不讲（只是顺口提到）')
+    await voice.stop()
+  })
+
+  it('模型救回规则挡掉的句子', async () => {
+    const { engine, model, finals, say, voice } = await setup({ level: 'auto' })
+    say('感谢张姐下单8号链接')
+    expect(model.waiting).toBe(1)
+    await model.answer('{"explain": true, "cartIndex": 8, "why": "要讲"}')
+    expect(engine.submit.mock.calls[0]![0]).toMatchObject({ level: 'auto', cartIndex: 8, reason: { verb: '模型判断', judgedBy: 'model' } })
+    expect(finals[0]!.note).toContain('规则：不讲（在感谢、播报订单）')
+    expect(finals[0]!.note).not.toContain('没触发讲解')
+    await voice.stop()
+  })
+
+  it('号码不在候选里：当模型出错，按规则走', async () => {
+    const { engine, model, events, say, voice } = await setup({ level: 'confirm' })
+    say('讲解8号链接')
+    await model.answer('{"explain": true, "cartIndex": 9, "why": "x"}')
+    expect(engine.submit).toHaveBeenCalledTimes(1)
+    expect(engine.submit.mock.calls[0]![0]).toMatchObject({ cartIndex: 8 })
+    expect(judged(events)[0]).toMatchObject({ decidedBy: 'rule' })
+    await voice.stop()
+  })
+
+  it('JSON 坏了：按规则走（规则挡掉的照样不提交）', async () => {
+    const { engine, model, say, voice } = await setup()
+    say('感谢张姐下单8号链接')
+    await model.answer('要讲')
+    expect(engine.submit).not.toHaveBeenCalled()
+    await voice.stop()
+  })
+
+  it('超时：1.5 秒后按规则走', async () => {
+    const { engine, events, say, voice } = await setup({ level: 'confirm' })
+    say('讲解8号链接')
+    await vi.advanceTimersByTimeAsync(1400)
+    expect(engine.submit).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(200)
+    expect(engine.submit).toHaveBeenCalledTimes(1)
+    expect(judged(events)[0]).toMatchObject({ decidedBy: 'rule', error: expect.stringContaining('1500') })
+    await voice.stop()
+  })
+
+  it('连续失败 3 次报一次 judgeHealth，答对一次报恢复', async () => {
+    const { model, events, say, voice } = await setup()
+    for (let i = 0; i < 4; i++) {
+      say(`讲解${i + 1}号链接`)
+      await model.fail(500)
+    }
+    const health = () => events.filter((e) => e.type === 'judgeHealth')
+    expect(health()).toEqual([{ type: 'judgeHealth', ok: false, message: '口令复核模型连不上，暂时只按规则判断' }])
+    say('讲解9号链接')
+    await model.answer('{"explain": true, "cartIndex": 9, "why": "要讲"}')
+    expect(health()).toHaveLength(2)
+    expect(health()[1]).toMatchObject({ ok: true })
+    await voice.stop()
+  })
+
+  it('开关关着、没提到号码、停止口令、暂停、没开播：都不问模型', async () => {
+    const off = await setup({ enabled: false })
+    off.say('讲解8号链接')
+    expect(off.model.fetch).not.toHaveBeenCalled()
+    expect(off.engine.submit).toHaveBeenCalledTimes(1)
+    await off.voice.stop()
+
+    const on = await setup()
+    on.say('大家好，今天天气不错')
+    on.say('停一下')
+    expect(on.model.fetch).not.toHaveBeenCalled()
+    expect(on.engine.takeover).toHaveBeenCalledWith('voice')
+    await on.voice.stop()
+
+    const paused = await setup({ paused: true })
+    paused.say('讲解8号链接')
+    expect(paused.model.fetch).not.toHaveBeenCalled()
+    await paused.voice.stop()
+
+    const notLive = await setup({ live: false, noMic: true })
+    notLive.say('讲解8号链接')
+    expect(notLive.model.fetch).not.toHaveBeenCalled()
+    await notLive.voice.stop()
+  })
+
+  it('等模型时暂停了：不提交', async () => {
+    const { engine, state, model, events, say, voice } = await setup()
+    say('讲解8号链接')
+    state.mode = 'paused'
+    await model.answer('{"explain": true, "cartIndex": 8, "why": "要讲"}')
+    expect(engine.submit).not.toHaveBeenCalled()
+    expect(judged(events)[0]).toMatchObject({ decidedBy: 'dropped' })
+    await voice.stop()
+  })
+
+  it('改口：复核中又来一句带号码的，旧的丢掉，以后说的为准；话术记录按顺序', async () => {
+    const { engine, model, events, finals, say, voice } = await setup({ level: 'confirm' })
+    say('讲解3号链接')
+    say('大家好')
+    say('不对，讲解5号链接')
+    await vi.advanceTimersByTimeAsync(0)
+    await model.answer('{"explain": true, "cartIndex": 5, "why": "改口"}')
+    expect(engine.submit).toHaveBeenCalledTimes(1)
+    expect(engine.submit.mock.calls[0]![0]).toMatchObject({ cartIndex: 5 })
+    expect(judged(events).map((e) => [e.sentenceId, e.decidedBy])).toEqual([
+      ['s0', 'dropped'],
+      ['s2', 'model']
+    ])
+    expect(finals.map((f) => f.text)).toEqual(['讲解3号链接', '大家好', '不对，讲解5号链接'])
+    expect(finals[0]!.note).toContain('被后一句取代')
+    await voice.stop()
+  })
+
+  it('密钥不出现在任何输出里', async () => {
+    const { model, events, finals, say, voice } = await setup()
+    say('讲解8号链接')
+    await model.fail(401)
+    say('讲解3号链接')
+    await model.answer('{"explain": true, "cartIndex": 3, "why": "要讲"}')
+    const everything = JSON.stringify(events) + JSON.stringify(finals) + model.bodies.join('')
+    expect(everything).not.toContain(KEY)
+    await voice.stop()
+  })
+})
