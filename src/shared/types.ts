@@ -336,6 +336,11 @@ export interface SessionConfig {
     confirmExpireSec: number
     /** 改价幅度超过这个比例必须人工确认 */
     priceChangeConfirmRatio: number
+    /**
+     * 自动档执行前倒数几秒（0–3，默认 3；0 = 不倒数，直接执行）。只管讲解和回复评论；
+     * 改价、福袋和券固定倒数 3 秒（安全护栏第 3 条）。
+     */
+    autoCountdownSec: number
   }
 }
 
@@ -346,7 +351,8 @@ export const DEFAULT_LIMITS: SessionConfig['limits'] = {
   grantMaxPerSession: 10,
   manualPrioritySec: 10,
   confirmExpireSec: 10,
-  priceChangeConfirmRatio: 0.5
+  priceChangeConfirmRatio: 0.5,
+  autoCountdownSec: 3
 }
 
 export const DEFAULT_VOICE: VoiceCommandTemplate = {

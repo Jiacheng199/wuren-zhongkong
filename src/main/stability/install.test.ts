@@ -82,7 +82,7 @@ describe('断网', () => {
       voice: { explainVerbs: ['讲解'], stopWords: ['停一下'] },
       timeline: [],
       levels: { F1: 'confirm', F2: 'confirm', F3: 'confirm' },
-      limits: { minClickIntervalMs: 1000, explainDedupeSec: 60, grantMinIntervalMin: 5, grantMaxPerSession: 10, manualPrioritySec: 10, confirmExpireSec: 10, priceChangeConfirmRatio: 0.5 }
+      limits: { minClickIntervalMs: 1000, explainDedupeSec: 60, grantMinIntervalMin: 5, grantMaxPerSession: 10, manualPrioritySec: 10, confirmExpireSec: 10, priceChangeConfirmRatio: 0.5, autoCountdownSec: 3 }
     })
     t.engine.resume()
     t.fake.setOnline(false)

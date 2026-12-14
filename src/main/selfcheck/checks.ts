@@ -447,7 +447,7 @@ export function remindLevels(configLevels: FeatureLevels, disabled: Partial<Reco
   const details = FEATURES.map((f) => {
     const level = configLevels[f]
     if (disabled[f]) return `${FEATURE_NAMES[f]}：关闭（自检关掉的，原来是${LEVEL_NAMES[level]}；${disabled[f]}）`
-    if (level === 'auto') return `${FEATURE_NAMES[f]}：自动（倒数 3 秒后自己执行，倒数时可以取消）`
+    if (level === 'auto') return `${FEATURE_NAMES[f]}：自动（倒数后自己执行，倒数时可以取消）`
     return `${FEATURE_NAMES[f]}：${LEVEL_NAMES[level]}`
   })
   if (mode === 'paused') details.push('自动操作现在是“已暂停”，开播后在控制台点“恢复”才会开始')

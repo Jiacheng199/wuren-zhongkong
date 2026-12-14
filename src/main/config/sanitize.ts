@@ -112,6 +112,7 @@ export const LIMIT_RULES: Record<LimitKey, LimitRule> = {
   grantMaxPerSession: { label: '福袋和券单场发放上限', unit: '次', min: 1, max: 100, integer: true },
   manualPrioritySec: { label: '人工点过后不自动执行', unit: '秒', min: 10, max: 300, integer: true, note: '护栏：不得低于 10 秒' },
   confirmExpireSec: { label: '确认请求过期时间', unit: '秒', min: 5, max: 60, integer: true },
+  autoCountdownSec: { label: '自动档执行前倒数', unit: '秒', min: 0, max: 3, integer: true, note: '0 = 不倒数，直接执行。只管讲解和回复评论；改价、福袋和券固定倒数 3 秒' },
   priceChangeConfirmRatio: { label: '改价幅度超过多少必须人工确认', unit: '比例', min: 0.05, max: 0.5, integer: false, note: '护栏：不得高于 0.5（50%）' }
 }
 

@@ -174,12 +174,12 @@ export function checkAnswer(a: StandardAnswer, products: Product[], maxChars: nu
 }
 
 /** 回复评论选“自动发送”前的二次确认（CLAUDE.md 第 14 条） */
-export const AUTO_REPLY_CONFIRM = '选了以后，软件按知识库 / 标准答案起草的回复会在倒数 3 秒后自己发出去，不再逐条确认。发送间隔和单场上限仍然生效。'
+export const AUTO_REPLY_CONFIRM = '选了以后，软件按知识库 / 标准答案起草的回复会在倒数后自己发出去（默认 3 秒，可在“各项限制”里改成 0–3 秒），不再逐条确认。发送间隔和单场上限仍然生效。'
 
 /** “各功能档位”里选“自动”前的二次确认（CLAUDE.md 第 17 条） */
 export function autoLevelConfirm(feature: 'F1' | 'F2' | 'F3'): string {
   const common = '倒数时可以在控制台点“取消”；一键接管后不执行；点完会回读，对不上就告警并停掉自动执行。'
-  if (feature === 'F2') return `选了以后，听到口令或直播脚本到点时，软件倒数 3 秒后自己点“讲解”，不再等你点确认。商品表里确定不了是哪个商品时仍然出卡片。${common}`
+  if (feature === 'F2') return `选了以后，听到口令或直播脚本到点时，软件倒数后自己点“讲解”（默认 3 秒，可在“各项限制”里改成 0–3 秒，0 是不倒数直接点），不再等你点确认。商品表里确定不了是哪个商品时仍然出卡片。${common}`
   const what = feature === 'F1' ? '改价和秒杀' : '福袋和优惠券'
   return `选了以后，直播脚本到点时，软件倒数 3 秒后自己执行“${what}”，不再等你点确认。\n\n注意：${what}在真实的百应页面上还没有验证过（这一块目前暂缓），选了自动也可能点不成或点错，建议先不要在正式直播里用。${common}`
 }

@@ -65,7 +65,7 @@ const FEATURES: { key: 'F1' | 'F2' | 'F3'; name: string; desc: string }[] = [
 
 export function LevelsPanel(props: { levels: SessionConfig['levels']; onChange: (l: SessionConfig['levels']) => void }) {
   return (
-    <Section title="各功能档位" hint="提示档：软件只提醒，由人在中控台里点。确认档：软件准备好，由人一键确认后执行。自动档：倒数 3 秒后软件自己执行，倒数时可以取消；默认不选，要用自己选。">
+    <Section title="各功能档位" hint="提示档：软件只提醒，由人在中控台里点。确认档：软件准备好，由人一键确认后执行。自动档：倒数几秒后软件自己执行，倒数时可以取消；默认不选，要用自己选。倒数几秒在下面“各项限制”里改。">
       <table className="grid levels">
         <tbody>
           {FEATURES.map((f) => {
@@ -89,7 +89,7 @@ export function LevelsPanel(props: { levels: SessionConfig['levels']; onChange: 
                         {label}
                       </label>
                     ))}
-                    <label className={cur === 'auto' ? 'radio on' : 'radio'} title="倒数 3 秒后自己执行，倒数时可以取消">
+                    <label className={cur === 'auto' ? 'radio on' : 'radio'} title="倒数后自己执行，倒数时可以取消">
                       <input
                         type="radio"
                         name={f.key}
@@ -98,7 +98,7 @@ export function LevelsPanel(props: { levels: SessionConfig['levels']; onChange: 
                           if (cur !== 'auto' && confirmToEnable(true, () => window.confirm(autoLevelConfirm(f.key)))) props.onChange({ ...props.levels, [f.key]: 'auto' })
                         }}
                       />
-                      自动 <span className="muted">（倒数 3 秒后自己执行）</span>
+                      自动 <span className="muted">（倒数后自己执行）</span>
                     </label>
                     {cur === 'off' && <span className="warn">开播自检把这个功能关了</span>}
                   </div>
@@ -113,7 +113,7 @@ export function LevelsPanel(props: { levels: SessionConfig['levels']; onChange: 
 }
 
 type LimitKey = keyof SessionConfig['limits']
-const LIMIT_ORDER: LimitKey[] = ['grantMinIntervalMin', 'grantMaxPerSession', 'explainDedupeSec', 'priceChangeConfirmRatio', 'manualPrioritySec', 'confirmExpireSec', 'minClickIntervalMs']
+const LIMIT_ORDER: LimitKey[] = ['autoCountdownSec', 'grantMinIntervalMin', 'grantMaxPerSession', 'explainDedupeSec', 'priceChangeConfirmRatio', 'manualPrioritySec', 'confirmExpireSec', 'minClickIntervalMs']
 
 export function LimitsPanel(props: { limits: SessionConfig['limits']; onChange: (l: SessionConfig['limits']) => void }) {
   return (
@@ -149,14 +149,14 @@ type KeepExplain = NonNullable<SessionConfig['keepExplain']>
 /** 持续讲解：确认一次讲解后，自动续弹“弹出讲解卡”（CLAUDE.md 第 8 条，唯一的自动例外） */
 export function KeepExplainPanel(props: { value: KeepExplain | undefined; f2Level: SessionConfig['levels']['F2']; onChange: (v: KeepExplain) => void }) {
   const v = props.value ?? DEFAULT_KEEP_EXPLAIN
-  const usable = props.f2Level === 'confirm'
+  const usable = props.f2Level === 'confirm' || props.f2Level === 'auto'
   const { min, max } = KEEP_EXPLAIN_INTERVAL
   const out = !Number.isInteger(v.intervalSec) || v.intervalSec < min || v.intervalSec > max
-  const why = props.f2Level === 'off' ? '讲解（F2）被开播自检关掉了' : '讲解（F2）现在是提示档，要先在上面改成确认档'
+  const why = props.f2Level === 'off' ? '讲解（F2）被开播自检关掉了' : '讲解（F2）现在是提示档，要先在上面改成确认档或自动档'
   return (
     <Section
       title="持续讲解"
-      hint="讲解成功后，软件每隔这么多秒自动点一次“弹出讲解卡”，不再逐次确认；换品、手动取消讲解、一键接管、下播或点“停止”时结束。需要讲解（F2）在确认档。"
+      hint="讲解成功后，软件每隔这么多秒自动点一次“弹出讲解卡”，不再逐次确认；换品、手动取消讲解、一键接管、下播或点“停止”时结束。需要讲解（F2）在确认档或自动档。"
     >
       <div className={usable ? 'keep-explain' : 'keep-explain disabled'}>
         <label className="nowrap" title={usable ? undefined : why}>

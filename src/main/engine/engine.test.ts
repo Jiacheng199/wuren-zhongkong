@@ -222,6 +222,38 @@ describe('档位', () => {
     expect(calls).toHaveLength(1)
   })
 
+  it('自动档倒数几秒可以配：1 秒就 1 秒后执行', async () => {
+    const { engine, calls } = setup({ allowAuto: true, levels: { F2: 'auto' }, limits: { autoCountdownSec: 1 } })
+    const record = engine.submit(explain(3, 'auto'))
+    expect(record).toMatchObject({ status: 'countdown', deadlineAt: record.createdAt + 1000 })
+    await tick(900)
+    expect(calls).toHaveLength(0)
+    await tick(200)
+    expect(calls).toHaveLength(1)
+  })
+
+  it('自动档倒数配成 0 秒：不倒数，直接执行；暂停时照样不执行', async () => {
+    const { engine, calls } = setup({ allowAuto: true, levels: { F2: 'auto' }, limits: { autoCountdownSec: 0 } })
+    const record = engine.submit(explain(3, 'auto'))
+    expect(record.status).toBe('executing')
+    await tick(50)
+    expect(calls).toHaveLength(1)
+    engine.takeover('button')
+    expect(engine.submit(explain(2, 'auto')).status).toBe('blocked')
+    await tick(5000)
+    expect(calls).toHaveLength(1)
+  })
+
+  it('倒数秒数的设置不管福袋和券：配成 0 秒也固定倒数 3 秒', async () => {
+    const { engine, calls } = setup({ allowAuto: true, levels: { F3: 'auto' }, limits: { autoCountdownSec: 0 } })
+    const record = engine.submit(luckyBag('福袋A', 'auto'))
+    expect(record).toMatchObject({ status: 'countdown', deadlineAt: record.createdAt + COUNTDOWN_MS })
+    await tick(2900)
+    expect(calls).toHaveLength(0)
+    await tick(200)
+    expect(calls).toHaveLength(1)
+  })
+
   it('功能档位是 off 时拦下', () => {
     const { engine } = setup({ levels: { F2: 'off' } })
     expect(engine.submit(explain(3))).toMatchObject({ status: 'blocked', detail: expect.stringContaining('已关闭') })

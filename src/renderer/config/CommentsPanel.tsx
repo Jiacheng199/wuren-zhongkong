@@ -167,11 +167,11 @@ export function CommentsPanel(props: { config: SessionConfig; onAnswers: (answer
                   if (confirmToEnable(true, () => window.confirm(AUTO_REPLY_CONFIRM))) setReply({ level: 'auto' })
                 }}
               />
-              自动发送（倒数 3 秒，可取消）
+              自动发送（倒数后发，可取消）
             </label>
           </div>
         </div>
-        {reply.level === 'auto' && <p className="warn auto-banner">⚠ 现在是自动发送：起草的回复倒数 3 秒后自己发出去，倒数期间可以在控制台取消；一键接管后不发。</p>}
+        {reply.level === 'auto' && <p className="warn auto-banner">⚠ 现在是自动发送：起草的回复倒数后自己发出去（倒数几秒在“各项限制”里改），倒数期间可以在控制台取消；一键接管后不发。</p>}
         <div className="reply-source">
           <span className="label">回复内容从哪来</span>
           <div className="radios">

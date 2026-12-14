@@ -603,16 +603,32 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
         timers.setTimeout(() => expire(id), limits.confirmExpireSec * 1000)
       )
     } else {
-      record.status = 'countdown'
-      record.deadlineAt = at + COUNTDOWN_MS
+      // 倒数几秒：讲解和回复评论按配置（0–3 秒）；改价、福袋和券固定 3 秒（安全护栏第 3 条）
+      const countdownMs = record.kind === 'explain' || record.kind === 'replyComment' ? autoCountdownMs() : COUNTDOWN_MS
       fromCountdown.add(id)
+      if (countdownMs <= 0) {
+        // 配成 0 秒：不倒数，直接排队执行（执行前仍然会再让一次人工优先）
+        record.status = 'executing'
+        put(record)
+        queue.push(id)
+        pump()
+        return record
+      }
+      record.status = 'countdown'
+      record.deadlineAt = at + countdownMs
       deadlineTimers.set(
         id,
-        timers.setTimeout(() => countdownEnd(id), COUNTDOWN_MS)
+        timers.setTimeout(() => countdownEnd(id), countdownMs)
       )
     }
     put(record)
     return record
+  }
+
+  function autoCountdownMs(): number {
+    const sec = limits.autoCountdownSec
+    if (typeof sec !== 'number' || !Number.isFinite(sec)) return COUNTDOWN_MS
+    return Math.min(COUNTDOWN_MS, Math.max(0, Math.round(sec * 1000)))
   }
 
   function expire(id: string): void {

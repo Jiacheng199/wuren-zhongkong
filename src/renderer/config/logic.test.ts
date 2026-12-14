@@ -206,12 +206,12 @@ describe('直接讲解和回复评论自动档', () => {
   })
   it('二次确认的文字写明后果', () => {
     expect(DIRECT_EXPLAIN_CONFIRM).toContain('语音听错时会切到别的商品，再说一遍正确的序号可以切回来')
-    expect(AUTO_REPLY_CONFIRM).toContain('倒数 3 秒后自己发出去')
+    expect(AUTO_REPLY_CONFIRM).toContain('倒数后自己发出去')
     expect(AUTO_REPLY_CONFIRM).toContain('发送间隔和单场上限仍然生效')
   })
   it('各功能档位选“自动”前的确认：写明倒数后自己执行；改价、福袋和券写明真实页面没验证过', () => {
     for (const f of ['F1', 'F2', 'F3'] as const) {
-      expect(autoLevelConfirm(f)).toContain('倒数 3 秒后自己')
+      expect(autoLevelConfirm(f)).toMatch(/倒数( 3 秒)?后自己/)
       expect(autoLevelConfirm(f)).toContain('一键接管后不执行')
     }
     expect(autoLevelConfirm('F2')).toContain('商品表里确定不了是哪个商品时仍然出卡片')
