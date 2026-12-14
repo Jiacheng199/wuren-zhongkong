@@ -12,6 +12,10 @@
  *   别的序号上记下的东西多半也挪了，只留这次读到的几行；
  * - 页面估计的商品总数变少了：多出来的序号丢掉。
  * 读到空列表（页面正在加载）时不动。
+ *
+ * 一共几个：页面估的总数（滚动区域总高 ÷ 行高）会差一两个（真实页面上见过同一份列表估成 53 和 54），
+ * 而且“滚到底才加载下一页”的列表估出来的只是已经加载的。所以滚到底时由 ./cartSweep 调 confirmEnd 记下确数，
+ * 之后以确数为准；读到比确数还大的序号（加了商品、又加载了一页）或者排品变了，确数作废。
  */
 import type { CartItem } from '@shared/adapter'
 import type { PageSnapshotEx } from '../../preload/page/protocol'
@@ -32,8 +36,12 @@ export interface CartCatalog {
   rows(): CatalogRow[]
   /** 目录里最旧的一行是什么时候读到的（目录是空的就没有）。“这份列表至少是这么新的” */
   oldestSeenAt(): number | undefined
-  /** 页面估计一共有几个商品（读到过才有） */
+  /** 一共有几个商品：滚到底数过的确数，没有就用页面的估计（读到过才有） */
   total(): number | undefined
+  /** total() 是滚到底数出来的确数（不是估的） */
+  totalConfirmed(): boolean
+  /** 列表滚到了底，最后一行是 lastIndex 号：记下确数，丢掉比它大的序号 */
+  confirmEnd(lastIndex: number): void
   /** 1 到估计总数之间还没见过的序号（不知道总数时是空的） */
   missing(): number[]
   /** 是虚拟列表（快照里只有一部分）吗。没读到过就是 undefined */
@@ -47,6 +55,8 @@ const sameItem = (a: { productId?: string; title: string }, b: { productId?: str
 export function createCartCatalog(): CartCatalog {
   let byIndex = new Map<number, CatalogRow>()
   let estimate: number | undefined
+  /** 滚到底数过的确数 */
+  let confirmed: number | undefined
   let isPartial: boolean | undefined
 
   const toRow = (c: CartItem, at: number): CatalogRow => ({
@@ -67,6 +77,7 @@ export function createCartCatalog(): CartCatalog {
         // 整份列表都在快照里
         isPartial = false
         estimate = drawn.length
+        confirmed = drawn.length
         byIndex = new Map(drawn.map((c) => [c.cartIndex, toRow(c, snap.at)]))
         return keyOf() !== before
       }
@@ -78,12 +89,17 @@ export function createCartCatalog(): CartCatalog {
         if (old && !sameItem(old, c)) return true
         return [...byIndex.values()].some((r) => r.cartIndex !== c.cartIndex && !drawnIndexes.has(r.cartIndex) && r.productId !== undefined && r.productId === c.productId)
       })
-      if (moved) byIndex = new Map([...byIndex].filter(([i]) => drawnIndexes.has(i)))
-      for (const c of drawn) byIndex.set(c.cartIndex, toRow(c, snap.at))
-      if (snap.cartTotalEstimate !== undefined && snap.cartTotalEstimate > 0) {
-        estimate = Math.max(snap.cartTotalEstimate, ...drawn.map((c) => c.cartIndex))
-        for (const i of [...byIndex.keys()]) if (i > estimate) byIndex.delete(i)
+      if (moved) {
+        byIndex = new Map([...byIndex].filter(([i]) => drawnIndexes.has(i)))
+        confirmed = undefined
       }
+      for (const c of drawn) byIndex.set(c.cartIndex, toRow(c, snap.at))
+      const maxDrawn = Math.max(...drawn.map((c) => c.cartIndex))
+      // 读到比确数还大的序号：列表变长了（加了商品，或者又加载了一页），确数作废
+      if (confirmed !== undefined && maxDrawn > confirmed) confirmed = undefined
+      if (snap.cartTotalEstimate !== undefined && snap.cartTotalEstimate > 0) estimate = Math.max(snap.cartTotalEstimate, maxDrawn)
+      const limit = confirmed ?? estimate
+      if (limit !== undefined) for (const i of [...byIndex.keys()]) if (i > limit) byIndex.delete(i)
       return keyOf() !== before
     },
     rows: () => [...byIndex.values()].sort((a, b) => a.cartIndex - b.cartIndex),
@@ -92,17 +108,25 @@ export function createCartCatalog(): CartCatalog {
       for (const r of byIndex.values()) if (oldest === undefined || r.seenAt < oldest) oldest = r.seenAt
       return oldest
     },
-    total: () => estimate,
+    total: () => confirmed ?? estimate,
+    totalConfirmed: () => confirmed !== undefined,
+    confirmEnd(lastIndex) {
+      if (!Number.isInteger(lastIndex) || lastIndex <= 0) return
+      confirmed = lastIndex
+      for (const i of [...byIndex.keys()]) if (i > lastIndex) byIndex.delete(i)
+    },
     missing() {
-      if (estimate === undefined) return []
+      const total = confirmed ?? estimate
+      if (total === undefined) return []
       const out: number[] = []
-      for (let i = 1; i <= estimate; i++) if (!byIndex.has(i)) out.push(i)
+      for (let i = 1; i <= total; i++) if (!byIndex.has(i)) out.push(i)
       return out
     },
     partial: () => isPartial,
     clear() {
       byIndex = new Map()
       estimate = undefined
+      confirmed = undefined
       isPartial = undefined
     }
   }

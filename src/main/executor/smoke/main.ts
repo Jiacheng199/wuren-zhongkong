@@ -11,7 +11,7 @@ import { BaseWindow, WebContentsView, app, screen } from 'electron'
 import type { PageComment } from '@shared/adapter'
 import type { ExecResult } from '@shared/engine'
 import type { ActionKind, ActionRecord } from '@shared/types'
-import { BAIYING_RULES, MOCK_RULES, connectPageToEngine, createCartCatalog, createCartSweeper, createExecutor, createPageBridge, createRenderWatch, type CurrentExplainEx, type FrameBeat, type ManualActionPayload, type PageSnapshotEx } from '..'
+import { BAIYING_RULES, MOCK_RULES, attachCartSweeper, connectPageToEngine, createCartCatalog, createCartSweeper, createExecutor, createPageBridge, createRenderWatch, type CurrentExplainEx, type FrameBeat, type ManualActionPayload, type PageSnapshotEx } from '..'
 
 const MOCK = process.env['WZK_SMOKE_MOCK'] ?? ''
 const OUT = process.env['WZK_SMOKE_OUT'] ?? ''
@@ -518,6 +518,19 @@ async function main(): Promise<SmokeCase[]> {
       const startedAt = Date.now()
       const swept = await sweeper.sweepNow()
       cases.push(await finish('后台操作页：空闲时滚一遍商品列表', undefined, { swept, missingBefore, rows: catalog.rows().map((r) => r.cartIndex), topBefore, topAfter: (await list()).top, ms: Date.now() - startedAt, sweepSteps, manual: [...manual] }))
+
+      // 只读模式：运营点“读全部商品”，列表是“滚到底才加载下一页”（一页 20 个，滚到底 300 毫秒后加载）
+      await open('variant=real&live=1&count=50&listHeight=420&pageSize=20')
+      const reports: { cart?: { cartIndex: number }[] }[] = []
+      const readOnlyConnection = connectPageToEngine(bridge, { reportPage: (patch) => void reports.push(patch as { cart?: { cartIndex: number }[] }), noteManualAction: () => undefined, raiseAlert: () => undefined, clearAlert: () => undefined })
+      const readStatuses: string[] = []
+      const manualSweeper = attachCartSweeper({ bridge, connection: readOnlyConnection, stepGapMs: 150, whyNotAllowed: () => '页面显示着', onStatus: (s) => void readStatuses.push(`${s.state}:${s.known}/${s.total ?? '?'}`) })
+      const clicksBefore = await pageClicks()
+      const readStartedAt = Date.now()
+      const readAll = await manualSweeper.readAll()
+      const lastCart = [...reports].reverse().find((r) => r.cart)?.cart?.map((c) => c.cartIndex) ?? []
+      cases.push(await finish('后台操作页：只读模式运营点“读全部商品”（滚到底才加载）', undefined, { readAll, lastCart, status: manualSweeper.getStatus(), statuses: readStatuses, clicks: (await pageClicks()) - clicksBefore, ms: Date.now() - readStartedAt }))
+      readOnlyConnection.dispose()
       watch.dispose()
       offBeats()
     }

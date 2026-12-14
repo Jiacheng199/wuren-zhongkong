@@ -20,6 +20,8 @@
         &listHeight=420      （只对 variant=real）商品列表做成虚拟列表：列表区域高 420 像素、自己能滚动，
                              只画出露在里面的行（上下各多画 1 行），滚出去的行连元素都没有——真实中控台就是这样
         &rowHeight=208       （只对虚拟列表）一行多高，默认 96。真实中控台一行 208
+        &pageSize=20         （只对虚拟列表）“滚到底才加载下一页”：一开始只有前 20 个，滚到列表底部 300 毫秒后再加载 20 个，
+                             直到 count 个（static=1 时下一轮事件循环就加载；&loadDelay=毫秒 可以改）。不加就是一次全有
         &listTop=400         （只对虚拟列表）列表顶边离页面顶部多远。真实中控台在 1140×908 的窗口里，列表从 400 左右开始、
                              一直伸到屏幕下面，只露出 2 整行，页面本身也能滚
         ?fault=scrolllock    （只对虚拟列表）列表滚动时，商品行暂时“点不到”（pointer-events: none），停下 250 毫秒后恢复——
@@ -201,6 +203,8 @@
         const listHeight = Math.max(0, Number(params.get('listHeight')) || 0)
         const ROW_H = listHeight ? Math.max(40, Math.min(400, Number(params.get('rowHeight')) || 96)) : 96
         const listTop = Math.max(0, Number(params.get('listTop')) || 0)
+        const pageSize = listHeight ? Math.max(0, Math.floor(Number(params.get('pageSize')) || 0)) : 0
+        const loadDelay = params.has('loadDelay') ? Math.max(0, Number(params.get('loadDelay')) || 0) : null
         const OVERSCAN = 1
         const LABEL_EXPLAIN = faults.has('renamed') ? '弹讲解卡' : '讲解'
         const LABEL_CANCEL = faults.has('renamed') ? '收起讲解卡' : '取消讲解'
@@ -503,7 +507,7 @@
                     <div class="rl-cards">${[['成交金额', '¥', '0.00', ''], ['平均在线人数', '', String(state.online), ''], ['观看成交率', '', '0.00', '%'], ['UV 价值', '¥', '0.00', ''], ['新增粉丝数', '', '3', '']].map(([label, pre, value, post]) => `<div><div><div>${label}</div><div><div><div>${pre}</div><div>${value}</div><div>${post}</div></div></div><div>环比<div>-</div></div></div></div>`).join('')}</div>` : `<div class="rl-title"><div>直播中控</div></div>`}
                     <div class="rl-tabs2"><div>直播商品</div><div>待上架商品</div></div>
                     <div class="rl-tools"><label><span><input type="checkbox" /></span><span>全选</span></label><span><input type="text" placeholder="请输入商品名称或ID" /></span></div>
-                    <div><div${listHeight ? ` class="rl-vscroll" style="height:${listHeight}px;overflow-y:auto;position:relative"` : ''}><div data-k="realRows"${listHeight ? ` style="position:relative;height:${realCount * ROW_H}px"` : ''}></div></div></div>
+                    <div><div${listHeight ? ` class="rl-vscroll" style="height:${listHeight}px;overflow-y:auto;position:relative"` : ''}><div data-k="realRows"${listHeight ? ` style="position:relative;height:${(pageSize ? Math.min(pageSize, realCount) : realCount) * ROW_H}px"` : ''}></div></div></div>
                     <div class="rl-bottom" data-k="realBottom"></div>
                   </div>
                 </div>
@@ -563,7 +567,28 @@
         /** 虚拟列表现在滚到哪了（不会超出能滚的范围） */
         function listScrollTop() {
           if (!real.scroller) return 0
-          return Math.min(Math.max(0, state.cart.length * ROW_H - listHeight), Math.max(0, real.scroller.scrollTop))
+          return Math.min(Math.max(0, loadedCount() * ROW_H - listHeight), Math.max(0, real.scroller.scrollTop))
+        }
+
+        /** “滚到底才加载”的列表现在加载了几个（没开 pageSize 就是全部） */
+        let loaded = 0
+        function loadedCount() {
+          if (!pageSize) return state.cart.length
+          if (loaded === 0) loaded = Math.min(pageSize, state.cart.length)
+          return Math.min(loaded, state.cart.length)
+        }
+        let loadingMore = false
+        /** 滚到了已加载部分的底部：过一会儿再加载一页 */
+        function maybeLoadMore() {
+          if (!pageSize || !real.scroller || loadingMore || loadedCount() >= state.cart.length) return
+          if (listScrollTop() + listHeight < loadedCount() * ROW_H - ROW_H / 2) return
+          loadingMore = true
+          setTimeout(() => {
+            loadingMore = false
+            loaded = Math.min(state.cart.length, loadedCount() + pageSize)
+            real.rows.style.height = loaded * ROW_H + 'px'
+            renderRealRows()
+          }, loadDelay ?? (isStatic ? 0 : 300))
         }
 
         /** 画商品行。虚拟列表只画露出来的那几行（上下各多画 OVERSCAN 行），其余的行不存在 */
@@ -575,13 +600,14 @@
           if (real.scroller) {
             const top = listScrollTop()
             from = Math.max(0, Math.floor(top / ROW_H) - OVERSCAN)
-            to = Math.min(state.cart.length - 1, Math.ceil((top + listHeight) / ROW_H) - 1 + OVERSCAN)
+            to = Math.min(loadedCount() - 1, Math.ceil((top + listHeight) / ROW_H) - 1 + OVERSCAN)
           }
           for (let i = from; i <= to; i++) {
             const row = makeRealRow(state.cart[i], i)
             if (real.scroller) row.style.cssText = `position:absolute;left:0;right:0;top:${i * ROW_H}px;height:${ROW_H}px;box-sizing:border-box;overflow:hidden`
             real.rows.appendChild(row)
           }
+          maybeLoadMore()
         }
 
         function makeRealRow(p, i) {
@@ -753,7 +779,7 @@
           },
           listScrollTop,
           /** 虚拟列表的尺寸（测试用） */
-          list: { rowHeight: ROW_H, height: listHeight, count: state.cart.length },
+          list: { rowHeight: ROW_H, height: listHeight, get count() { return loadedCount() }, total: state.cart.length },
           closeEdit
         }
       })()

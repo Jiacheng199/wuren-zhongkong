@@ -58,7 +58,8 @@ export interface MockApi {
   /** 虚拟列表：滚到指定位置（模拟运营自己滚动列表） */
   scrollListTo(px: number): number
   listScrollTop(): number
-  list: { rowHeight: number; height: number; count: number }
+  /** count：现在加载了几个（“滚到底才加载”的列表会变多）；total：一共几个 */
+  list: { rowHeight: number; height: number; count: number; total: number }
 }
 
 export interface MockPage {

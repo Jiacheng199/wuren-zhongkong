@@ -12,7 +12,7 @@ export { createPageBridge, ClickAbortedError, type PageBridgeEx, type PageBridge
 export { createExecutor, type CoveredInfo, type ExecStep, type ExecutorBridge, type ExecutorOptions } from './executor'
 export { RENDER_STALL_MS, createRenderWatch, type RenderRecoverInfo, type RenderStallInfo, type RenderStatus, type RenderWatch, type RenderWatchContents, type RenderWatchOptions } from './renderWatch'
 export { createCartCatalog, type CartCatalog, type CatalogRow } from './cartCatalog'
-export { SWEEP_DEFAULTS, createCartSweeper, type CartSweeper, type CartSweepOptions, type SweepResult } from './cartSweep'
+export { SWEEP_DEFAULTS, createCartSweeper, type CartReadCode, type CartReadStatus, type CartSweepBridge, type CartSweeper, type CartSweepOptions, type SweepResult } from './cartSweep'
 export { priceText, titlesMatch, type FlashBridge } from './flash'
 export { COMMENT_INPUT, HOST_MESSAGE_INPUT, REPLY_MAX_CHARS, newComments, replyTextProblem, type ReplyBridge } from './reply'
 export { SEEK_DEFAULTS, seekCartRow, type SeekBridge, type SeekOptions, type SeekResult } from './seek'
@@ -21,10 +21,12 @@ export {
   MISSING_GRACE_MS,
   NOT_CONSOLE_GRACE_MS,
   NOT_LIVE_GRACE_MS,
+  attachCartSweeper,
   connectPageToEngine,
   createExplainTracker,
   createLiveClock,
   installPageAdapter,
+  type CartSweepSettings,
   type ConnectOptions,
   type CurrentExplainEx,
   type EnginePort,

@@ -371,6 +371,17 @@ describe.skipIf(!enabled)('冒烟测试：Electron + 假中控台页面，真点
         expect(c.manualActions).toEqual([])
       })
 
+      it('只读模式运营点“读全部商品”：滚到底等页面加载下一页，50 个都报给引擎，一下都没点', () => {
+        const c = get('后台操作页：只读模式运营点“读全部商品”（滚到底才加载）')
+        const extra = c.extra as { readAll: { status: string; complete: boolean; known: number; total?: number; manual: boolean }; lastCart: number[]; status: { totalConfirmed: boolean; complete: boolean }; statuses: string[]; clicks: number; ms: number }
+        expect(extra.readAll).toMatchObject({ status: 'done', complete: true, known: 50, total: 50, manual: true })
+        expect(extra.lastCart).toEqual(Array.from({ length: 50 }, (_, i) => i + 1))
+        expect(extra.status).toMatchObject({ totalConfirmed: true, complete: true })
+        expect(extra.clicks).toBe(0)
+        expect(c.manualActions).toEqual([])
+        console.log(`只读模式读全部：${extra.ms} 毫秒；状态 ${extra.statuses.join(' → ')}`)
+      })
+
       it('空闲时滚一遍：30 个商品都拼进目录，滚完回到原来的位置，不算运营操作', () => {
         const c = get('后台操作页：空闲时滚一遍商品列表')
         const extra = c.extra as { swept: { status: string; steps: number; missing: number[] }; missingBefore: number; rows: number[]; topBefore: number; topAfter: number; ms: number; sweepSteps: string[]; manual: unknown[] }
