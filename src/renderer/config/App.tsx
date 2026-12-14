@@ -4,6 +4,7 @@ import type { SessionConfig } from '@shared/types'
 import { checkProductList } from '../../main/config/products'
 import { checkAnswer, hasMediaApi, ruleProblem, unsavedOnClose } from './logic'
 import { MediaCuePanel } from '../media-config/MediaCuePanel'
+import { BackupPanel } from '../backup-config/BackupPanel'
 import { ANSWER_MAX_CHARS } from '../../main/config/sanitize'
 import { AppSettingsPanel } from './AppSettingsPanel'
 import { CommentsPanel } from './CommentsPanel'
@@ -178,6 +179,7 @@ export function App() {
         </div>
       </header>
       <AppSettingsPanel />
+      <BackupPanel />
       <main className="content">
         {tab === 'products' && (
           <ProductsPanel

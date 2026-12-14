@@ -129,6 +129,7 @@ export type AlertCode =
   | 'asrError' // 语音识别出错或断线
   | 'pageStalled' // 收在后台的百应页面停止刷新了（软件滚不动列表、点不准），已自动调出
   | 'mediaPlayFailed' // 语音播素材：播放失败、输出设备找不到、本机素材服务没起来
+  | 'backupFailed' // 云端备份：连续传不上去，或者备份位置公开可读（不暂停，直播不受影响）
   | 'other'
 
 export interface Alert {
@@ -161,6 +162,33 @@ export interface CartRow {
   price?: number
   /** 页面上这一行是不是“讲解中” */
   explaining: boolean
+}
+
+/**
+ * 操作台上“商品列表读到哪了”（页面适配层的 cartSweep 报上来的）。
+ * 真实百应的商品列表一屏只画几行，要软件滚一遍才读得全。
+ */
+export interface CartReadStatus {
+  /** 商品列表里有几个 */
+  known: number
+  /** 页面上一共几个（滚到底数过的确数，或者页面估的）；不知道就没有 */
+  total?: number
+  /** total 是滚到底数出来的（不是估的） */
+  totalConfirmed: boolean
+  /** 还缺几个序号 */
+  missing: number
+  /** 齐了：是整份列表，或者 1 到 total 都有 */
+  complete: boolean
+  /** 列表里最旧的那一行是什么时候读到的 */
+  updatedAt?: number
+  /** 上一次读全（滚到底、一个不缺）是什么时候 */
+  lastCompleteAt?: number
+  /** reading = 正在滚着读；waiting = 运营要求读了，在等执行器干完；idle = 没在读 */
+  state: 'reading' | 'waiting' | 'idle'
+  /** 正在读的（或者在等的）是运营手动要求的 */
+  manual: boolean
+  /** 没在读的时候：为什么（给运营看的一句话 + 代码） */
+  reason?: { code: string; message: string }
 }
 
 export interface EngineState {

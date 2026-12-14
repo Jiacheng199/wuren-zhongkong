@@ -4,7 +4,7 @@
  */
 import type { CommentAssistantState } from '../main/comments/types'
 import type { SelfCheckReport } from '../main/selfcheck/types'
-import type { AppSettingsInput, AppSettingsStatus, EngineState, LogEntry, ModelApiInput, ModelApiStatus, ModelApiTestResult, PageWindowState, SessionConfig, UpdateInfo } from './types'
+import type { AppSettingsInput, AppSettingsStatus, CartReadStatus, EngineState, LogEntry, ModelApiInput, ModelApiStatus, ModelApiTestResult, PageWindowState, SessionConfig, UpdateInfo } from './types'
 
 export const IPC = {
   getState: 'engine:getState',
@@ -32,6 +32,8 @@ export const IPC = {
   getPageWindowState: 'pageWindow:get',
   explainNow: 'operator:explain',
   dismissAlert: 'alert:dismiss',
+  getCartRead: 'cart:readStatus',
+  readAllCart: 'cart:readAll',
   setPageSummoned: 'pageWindow:setSummoned',
   getConfig: 'config:get',
   setConfig: 'config:set',
@@ -83,6 +85,13 @@ export interface WzkApi {
   openTranscriptFolder(): Promise<{ ok: boolean; message?: string }>
   /** 操作台：运营点某一行的“讲解”，软件代点（不出卡片）。失败时 message 是给运营看的一句话 */
   explainNow(cartIndex: number): Promise<{ ok: boolean; message?: string }>
+  /** 操作台：商品列表读到哪了（读到几个 / 一共几个、在不在读、为什么没在读）。页面还没接上时是 null */
+  getCartRead(): Promise<CartReadStatus | null>
+  /**
+   * 操作台：运营点“读全部商品”。软件把百应的商品列表滚一遍读全（只发滚轮，不点、不输入），读完滚回原位；
+   * 页面显示着、暂停中、只读模式下都可以。要等读完才返回（几十个商品约半分钟）。
+   */
+  readAllCart(): Promise<{ ok: boolean; message?: string; status: CartReadStatus | null }>
   /** 运营点某条告警的“×”：这一条不再显示（同样的问题再出现会重新告警） */
   dismissAlert(id: string): Promise<{ ok: boolean; message?: string }>
   /** 百应页面是不是在独立窗口里、现在是显示着还是收在后台 */

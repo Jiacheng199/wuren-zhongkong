@@ -29,6 +29,7 @@ import { OperatorPanel } from './OperatorPanel'
 import { pageBarView } from './pageWindow'
 import type { PageWindowControl } from './source'
 import { cardMode, directExplainResult, isDirectExplain, modeBadges, type ModeConfig } from './direct'
+import { BackupStatusBadge } from '../backup-config/BackupStatusBadge'
 import { READ_ONLY_CONFIRM_LABEL, READ_ONLY_COUNTDOWN_NOTE, appModeBanner, confirmBlocked, isReadOnly, type AppMode } from './readOnly'
 import { liveClockView } from './liveClock'
 import { SelfCheckPanel } from './selfcheck/SelfCheckPanel'
@@ -57,6 +58,7 @@ export function ConsoleApp({ source, selfCheck, demo }: { source: ConsoleSource;
         <TakeoverButton state={state} actions={actions} now={now} />
         <PendingPanel pending={state.pending} actions={actions} now={now} mode={source.appSettings} />
         <AlertsPanel alerts={state.alerts} now={now} actions={actions} />
+        <BackupStatusBadge onClick={() => actions.openWindow('config')} />
       </div>
       <div className="wzk-scroll">
         <OperatorPanel state={state} page={source.pageWindow.state} actions={actions} readOnly={isReadOnly(source.appSettings)} now={now} />

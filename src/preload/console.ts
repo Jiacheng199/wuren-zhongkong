@@ -5,6 +5,7 @@ import type { EngineState, SessionConfig } from '@shared/types'
 import type { CommentAssistantState } from '../main/comments/types'
 import type { SelfCheckReport } from '../main/selfcheck/types'
 import { createMediaApi } from '../main/media/preloadApi'
+import { createBackupApi } from '../main/backup/preloadApi'
 
 function on<T>(channel: string, listener: (payload: T) => void): () => void {
   const handler = (_e: IpcRendererEvent, payload: T): void => listener(payload)
@@ -35,6 +36,8 @@ const api: WzkApi = {
   getPageWindowState: () => ipcRenderer.invoke(IPC.getPageWindowState),
   explainNow: (cartIndex) => ipcRenderer.invoke(IPC.explainNow, cartIndex),
   dismissAlert: (id) => ipcRenderer.invoke(IPC.dismissAlert, id),
+  getCartRead: () => ipcRenderer.invoke(IPC.getCartRead),
+  readAllCart: () => ipcRenderer.invoke(IPC.readAllCart),
   setPageSummoned: (summoned) => ipcRenderer.invoke(IPC.setPageSummoned, summoned),
   getConfig: () => ipcRenderer.invoke(IPC.getConfig),
   setConfig: (config) => ipcRenderer.invoke(IPC.setConfig, config),
@@ -52,3 +55,5 @@ const api: WzkApi = {
 contextBridge.exposeInMainWorld('wzk', api)
 // 语音播素材：配置面板和快捷播放条用（播放、停止、读写素材条目）
 contextBridge.exposeInMainWorld('wzkMedia', createMediaApi(ipcRenderer))
+// 云端备份：设置面板和状态小组件用（密钥只写不读）
+contextBridge.exposeInMainWorld('wzkBackup', createBackupApi(ipcRenderer))

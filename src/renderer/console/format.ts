@@ -155,6 +155,7 @@ export const ALERT_CODE_LABEL: Record<AlertCode, string> = {
   priceOutOfRange: '价格超出上下限',
   asrError: '语音识别出错',
   mediaPlayFailed: '素材播放失败',
+  backupFailed: '云端备份没传上去',
   other: '其他'
 }
 

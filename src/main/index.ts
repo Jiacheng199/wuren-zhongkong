@@ -12,7 +12,7 @@ import { createConfigStore } from './config'
 import { createModelApiStore, registerModelApiIpc } from './config/modelApi'
 import { createAppSettingsStore } from './appSettings'
 import { createEngine } from './engine'
-import { BAIYING_RULES_DRAFT, MOCK_RULES, connectPageToEngine, createPageBridge, createRenderWatch, exportPageInventory, installPageAdapter, type PageBridgeEx, type RenderWatch, type SummonSignal } from './executor'
+import { BAIYING_RULES_DRAFT, MOCK_RULES, attachCartSweeper, connectPageToEngine, createPageBridge, createRenderWatch, exportPageInventory, installPageAdapter, type CartSweeper, type PageBridgeEx, type RenderWatch, type SummonSignal } from './executor'
 import { asrStatusFromEnv, createSelfCheck, registerSelfCheckIpc } from './selfcheck'
 import { bootStability, installStability } from './stability'
 import { createLogStore } from './store'
@@ -21,6 +21,7 @@ import { startUpdater, type UpdaterHandle } from './updater'
 import { startVoiceForApp } from './voice/app'
 import { createTranscriptRecorder, type TranscriptRecorder } from './voice/transcript'
 import { installMediaCues, type MediaCues } from './media/app'
+import { installCloudBackup, type CloudBackupHandle } from './backup/electron'
 import { allUiWebContents, createMainWindow, openWindow, windowMode, type MainWindow } from './windows'
 
 const TAKEOVER_HOTKEY = 'F12'
@@ -100,6 +101,8 @@ function start(): void {
   let voice: ReturnType<typeof startVoiceForApp> = null
   /** 语音触发播放预留素材（只在本机播放，不碰百应页面） */
   let media: MediaCues | undefined
+  /** 云端备份（CLAUDE.md 第 19 条）：真实开播期间把运行记录传到运营自己的阿里云 OSS */
+  let cloud: CloudBackupHandle | undefined
   /** 页面桥：窗口建好以后才有。自检读页面、评论助手听评论都靠它 */
   let bridge: PageBridgeEx | undefined
   let comments: CommentAssistant | undefined
@@ -117,6 +120,18 @@ function start(): void {
   // 开播自检：只读页面，不点。找不到元素的功能会被关掉（档位变成 off），重新检查找到了再恢复
   /** 百应页面的承载方式和现在的位置（独立窗口模式下可以收到后台） */
   let renderWatch: RenderWatch | undefined
+  /** 读全部商品（页面适配层的 cartSweep）：窗口建好以后才有 */
+  let cartSweeper: CartSweeper | undefined
+  /** 现在为什么不能自动滚列表去读全（可以滚就返回 undefined）。运营手动点“读全部商品”不看这个 */
+  const sweepWhyNot = (): string | undefined => {
+    if (main?.pageWindow === undefined) return '百应页面嵌在主窗口里，不自动读，可以点“读全部商品”'
+    if (main.pageWindow.isSummoned()) return '百应页面显示着，不自动读，可以点“读全部商品”'
+    if (renderWatch?.getStatus() !== 'ok') return '页面没在刷新'
+    const s = engine.getState()
+    // 刚接管的一分钟里运营多半要自己操作页面，先不滚
+    if (s.mode === 'paused' && s.pausedAt !== undefined && Date.now() - s.pausedAt < 60_000) return '刚暂停，一分钟后再自动读'
+    return undefined
+  }
   const pageWindowState = (): PageWindowState => ({
     separate: main?.pageWindow !== undefined,
     summoned: main?.pageWindow ? main.pageWindow.isSummoned() : true,
@@ -202,6 +217,19 @@ function start(): void {
       if (!engine.explainByOperator) return { ok: false, message: '这个版本还不能在操作台上点讲解' }
       return engine.explainByOperator(cartIndex)
     })
+    ipcMain.handle(IPC.getCartRead, () => cartSweeper?.getStatus() ?? null)
+    ipcMain.handle(IPC.readAllCart, async () => {
+      const sweeper = cartSweeper
+      if (!sweeper) return { ok: false, message: '百应页面还没接上，稍等一下再点', status: null }
+      try {
+        const result = await sweeper.readAll()
+        const status = sweeper.getStatus()
+        if (result.complete) return { ok: true, message: `读全了，一共 ${result.known} 个商品`, status }
+        return { ok: false, message: `读到 ${result.known} 个${result.total !== undefined ? `（页面上约 ${result.total} 个）` : ''}，没读全${result.reason ? `：${result.reason}` : ''}`, status }
+      } catch (e) {
+        return { ok: false, message: `没读成：${e instanceof Error ? e.message : String(e)}`, status: sweeper.getStatus() }
+      }
+    })
     ipcMain.handle(IPC.dismissAlert, (_e, id: unknown) => {
       if (typeof id !== 'string' || !id) return { ok: false, message: '告警编号不对' }
       if (!engine.dismissAlert) return { ok: false, message: '这个版本还不能关掉告警' }
@@ -286,18 +314,21 @@ function start(): void {
         webContents,
         engine,
         onSummonNeeded,
-        // 页面收在后台、没暂停、还在刷新时，空闲了慢慢把商品列表滚一遍，操作台上的列表才全
-        sweep: { isAllowed: () => pageInBackground() && engine.getState().mode === 'running' && renderWatch?.getStatus() === 'ok' },
+        // 页面收在后台、还在刷新时，空闲了慢慢把商品列表滚一遍，操作台上的列表才全（刚暂停的一分钟内不滚）
+        sweep: { whyNotAllowed: sweepWhyNot },
         rules: useMock ? MOCK_RULES : BAIYING_RULES_DRAFT,
         // 改价前核对：页面上这个序号的商品标题，要和本场商品表里的是同一个（排品对不上就不改）
         executor: { expectedTitle: (record) => config.get().products.find((p) => (record.productId !== undefined ? p.id === record.productId : p.cartIndex === record.cartIndex))?.title }
       })
       bridge = adapter.bridge
+      cartSweeper = adapter.sweeper
       setLiveElapsed = (minutes) => void adapter.setLiveElapsedMinutes(minutes)
     } else {
       // 真实页面：只接“读”的一半（当前讲解、在线人数、登录是否失效），不接执行器，所以不可能点击
       const readOnly = createPageBridge(webContents, { rules: BAIYING_RULES_DRAFT })
       const connection = connectPageToEngine(readOnly, engine, { onSummonNeeded })
+      // 只读模式：不自动滚列表，只有运营在操作台点“读全部商品”时才滚一遍（只发滚轮，不点、不输入）
+      cartSweeper = attachCartSweeper({ bridge: readOnly, connection })
       setLiveElapsed = (minutes) => void connection.setLiveElapsedMinutes(minutes)
       void readOnly.setRules(BAIYING_RULES_DRAFT).catch(() => undefined)
       bridge = readOnly
@@ -408,6 +439,30 @@ function start(): void {
           else if (!app.isPackaged) console.log('[voice]', JSON.stringify(e))
         }
       })
+      // 云端备份：只在真实页面 + 正在直播时上传；假页面模式和自动化测试里不传、不连网
+      cloud = installCloudBackup({
+        engine,
+        logStore,
+        useMock,
+        logDir: join(app.getPath('userData'), 'logs'),
+        transcriptFile: () => transcript?.getInfo()?.path,
+        commentFile: () => recorder?.getInfo()?.path,
+        getConfig: () => config.get(),
+        // 每分钟记一次的各模块状态
+        getModules: () => ({
+          readOnly: !useMock && !allowRealClicks,
+          page: pageWindowState(),
+          voice: voice ? voice.getStatus() : { code: 'off', text: '语音没启动' },
+          takeoverHotkey: globalShortcut.isRegistered(TAKEOVER_HOTKEY),
+          update: updater?.getInfo().phase ?? 'disabled'
+        }),
+        // 别的模块的密钥：上传前从文字里抹掉
+        extraSecrets: () => [process.env['DASHSCOPE_API_KEY'], getModelApi?.()?.key].filter((x): x is string => typeof x === 'string' && x.length > 0),
+        broadcast,
+        raiseAlert: (message) => engine.raiseAlert({ code: 'backupFailed', feature: 'F5', message }),
+        clearAlert: () => engine.clearAlert('backupFailed')
+      })
+      config.subscribe(() => cloud?.backup.noteConfigChanged())
       // 在线升级：只在安装版里、配了升级地址才启动；直播中也能检查和安装，但不自己弹提示框（CLAUDE.md 第 12 条）
       updater = startUpdater({ isLive: () => engine.getState().liveStartedAt !== undefined, parent: () => main?.window })
 
@@ -431,6 +486,13 @@ function start(): void {
     // 否则软件会变成“没有窗口、但还占着位置”，再打开也出不来，只能去任务管理器结束
     if (!quitWatchdog) quitWatchdog = setTimeout(() => app.exit(0), 5000)
     quitWatchdog.unref()
+    // 云端备份：把攒着的同步落到本机队列（不等上传），下次启动接着传
+    try {
+      cloud?.dispose()
+    } catch {
+      // 收尾失败不能挡住退出
+    }
+    cloud = undefined
     if (recorder && !recorderFlushed) {
       recorderFlushed = true
       event.preventDefault()
