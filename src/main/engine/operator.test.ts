@@ -186,12 +186,16 @@ describe('操作台点讲解：什么时候拒绝', () => {
     expect(t.engine.explainByOperator(2)).toMatchObject({ ok: true, message: expect.stringContaining('排队') })
   })
 
-  it('页面上这个商品已经在讲解中：不点；滚出屏幕没法核对时（unverifiedSince）照样交给执行器', () => {
+  it('页面上这个商品已经在讲解中：不点“讲解”，改成再弹一次讲解卡（细节见 repop.test.ts）；滚出屏幕没法核对时照样点“讲解”', async () => {
     const t = setup()
     t.engine.reportPage({ currentExplain: { cartIndex: 3 } })
-    expect(t.engine.explainByOperator(3)).toEqual({ ok: false, message: '3 号已经在讲解中' })
-    t.engine.reportPage({ currentExplain: { cartIndex: 3, unverifiedSince: T0 } })
+    expect(t.engine.explainByOperator(3)).toMatchObject({ ok: true, message: expect.stringContaining('再弹一次讲解卡') })
+    expect(t.calls[0]!.record.kind).toBe('explainPop')
+    await tick(5000)
+    t.engine.reportPage({ currentExplain: { cartIndex: 3, unverifiedSince: Date.now() } })
     expect(t.engine.explainByOperator(3).ok).toBe(true)
+    await tick(0)
+    expect(t.calls.map((c) => c.record.kind)).toEqual(['explainPop', 'explain'])
   })
 
   it('页面商品列表是新的、里面没有这一行：拒绝；列表旧了就不拿它判断', async () => {

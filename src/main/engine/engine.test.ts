@@ -381,14 +381,14 @@ describe('护栏：讲解去重', () => {
     expect(engine.submit(explain(2)).status).toBe('pendingConfirm')
   })
 
-  it('确认前页面已经切到该商品：执行前再查一次，拦下不点', async () => {
+  it('确认前页面已经切到该商品：不点“讲解”（那样会取消讲解），改成再弹一次讲解卡', async () => {
     const { engine, calls, find } = setup()
     const a = engine.submit(explain(3))
     engine.reportPage({ currentExplain: { cartIndex: 3 } })
     engine.confirm(a.id)
     await tick(5000)
-    expect(calls).toHaveLength(0)
-    expect(find(a.id)?.status).toBe('blocked')
+    expect(calls.map((c) => c.record.kind)).toEqual(['explainPop'])
+    expect(find(a.id)).toMatchObject({ status: 'blocked', detail: expect.stringContaining('改为再弹一次讲解卡') })
   })
 
   it('排品里没有的序号、缺序号的请求被拦下', () => {
