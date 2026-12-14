@@ -1,5 +1,7 @@
 /**
- * 空闲时滚一遍商品列表：对着假页面的虚拟列表测（真的读取代码 + 测试工具模拟滚轮），时间是假的。
+ * 读全部商品：对着假页面的虚拟列表测（真的读取代码 + 测试工具模拟滚轮）。
+ * 时间全是假的：now / sleep 注入，定时器不用真的（不依赖机器快慢）；要等异步的地方只让出事件循环（setImmediate），不按毫秒等。
+ * 假页面每读一次都要扫一遍 DOM（jsdom 很慢），所以大部分用例用短列表（N 个）。
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { PageRules } from '@shared/adapter'
@@ -19,7 +21,17 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-function open(search = 'variant=real&live=1&count=30&listHeight=420', extra: Partial<CartSweepOptions> = {}) {
+/** 大部分用例的列表长度：一屏画 6 行，滚三四步就到底 */
+const N = 16
+const SHORT = `variant=real&live=1&count=${N}&listHeight=420`
+
+/** 让出事件循环直到 cond 成立（不按毫秒等，和机器快慢无关） */
+async function until(cond: () => boolean, max = 20_000): Promise<void> {
+  for (let i = 0; i < max && !cond(); i++) await new Promise((r) => setImmediate(r))
+  expect(cond()).toBe(true)
+}
+
+function open(search = SHORT, extra: Partial<CartSweepOptions> = {}) {
   page = loadMock(search)
   const p = page
   const reader = createPageReader({ document: p.document, href: () => p.window.location.href, geometry: p.geometry, now: () => clock })
@@ -47,6 +59,9 @@ function open(search = 'variant=real&live=1&count=30&listHeight=420', extra: Par
     now: () => clock,
     sleep: async (ms) => void (clock += ms),
     onStep: (s) => steps.push(s),
+    // 看门的定时器（每 200 毫秒查一次能不能读）不用真的；能不能读在每一步里照样会查
+    setInterval: () => 0,
+    clearInterval: () => undefined,
     ...extra
   })
   catalog.ingest(reader.snapshot())
@@ -55,7 +70,7 @@ function open(search = 'variant=real&live=1&count=30&listHeight=420', extra: Par
 
 describe('空闲时滚一遍商品列表', () => {
   it('30 个商品、一屏只画 6 行：滚一遍后 1～30 号都有了，滚回原来的位置', async () => {
-    const { sweeper, catalog, page: p } = open()
+    const { sweeper, catalog, page: p } = open('variant=real&live=1&count=30&listHeight=420')
     p.mock.scrollListTo(960)
     const before = p.mock.listScrollTop()
     expect(catalog.missing().length).toBeGreaterThan(0)
@@ -82,12 +97,12 @@ describe('空闲时滚一遍商品列表', () => {
     }
   })
 
-  it('商品更多（120 个）也能滚完', async () => {
-    const { sweeper, catalog } = open('variant=real&live=1&count=120&listHeight=420')
+  it('商品更多（60 个）也能滚完', async () => {
+    const { sweeper, catalog } = open('variant=real&live=1&count=60&listHeight=420')
     const result = await sweeper.sweepNow()
     expect(result.status).toBe('done')
     expect(catalog.missing()).toEqual([])
-    expect(catalog.rows()).toHaveLength(120)
+    expect(catalog.rows()).toHaveLength(60)
   })
 
   it('不是虚拟列表：不滚', async () => {
@@ -150,7 +165,7 @@ describe('空闲时滚一遍商品列表', () => {
       }
     })
     const running = ctx.sweeper.sweepNow()
-    await vi.waitFor(() => expect(ctx.wheels.length).toBeGreaterThan(0))
+    await until(() => ctx.wheels.length > 0)
     expect(ctx.sweeper.isSweeping()).toBe(true)
     const count = ctx.wheels.length
     await ctx.sweeper.pause()
@@ -161,7 +176,7 @@ describe('空闲时滚一遍商品列表', () => {
   })
 
   it('列表被弹窗挡住：不滚', async () => {
-    const { sweeper, wheels } = open('variant=real&live=1&count=30&listHeight=420&fault=covered')
+    const { sweeper, wheels } = open(`${SHORT}&fault=covered`)
     expect(await sweeper.sweepNow()).toMatchObject({ status: 'skipped' })
     expect(wheels).toEqual([])
   })
@@ -177,9 +192,8 @@ describe('空闲时滚一遍商品列表', () => {
 
 describe('空闲滚动：什么时候滚一遍', () => {
   it('缺序号就滚；滚齐以后 5 分钟内不再滚；运营不在后台（不允许）时不滚', async () => {
-    vi.useFakeTimers()
     let interval: (() => void) | undefined
-    const ctx = open(undefined, { setInterval: (fn, ms) => (ms === 10_000 ? (interval = fn) : setInterval(fn, ms)), clearInterval: (h) => clearInterval(h as ReturnType<typeof setInterval>) })
+    const ctx = open(undefined, { setInterval: (fn, ms) => (ms === 10_000 ? (interval = fn) : 0), clearInterval: () => undefined })
     ctx.sweeper.start()
     ctx.state.allowed = false
     interval!()
@@ -187,7 +201,7 @@ describe('空闲滚动：什么时候滚一遍', () => {
     ctx.state.allowed = true
     interval!()
     expect(ctx.sweeper.isSweeping()).toBe(true)
-    await vi.waitFor(() => expect(ctx.sweeper.isSweeping()).toBe(false))
+    await until(() => !ctx.sweeper.isSweeping())
     expect(ctx.sweeper.lastResult()).toMatchObject({ status: 'done', missing: [] })
     const wheels = ctx.wheels.length
     ctx.tick(4 * 60_000)
@@ -196,7 +210,7 @@ describe('空闲滚动：什么时候滚一遍', () => {
     ctx.tick(61_000)
     interval!()
     expect(ctx.sweeper.isSweeping()).toBe(true)
-    await vi.waitFor(() => expect(ctx.sweeper.isSweeping()).toBe(false))
+    await until(() => !ctx.sweeper.isSweeping())
     expect(ctx.wheels.length).toBeGreaterThan(wheels)
     ctx.sweeper.stop()
   })
@@ -209,8 +223,8 @@ describe('运营手动要求“读全部商品”', () => {
     p.mock.scrollListTo(500)
     const before = p.mock.listScrollTop()
     const result = await sweeper.readAll()
-    expect(result).toMatchObject({ status: 'done', manual: true, complete: true, known: 30, total: 30, missing: [] })
-    expect(catalog.rows()).toHaveLength(30)
+    expect(result).toMatchObject({ status: 'done', manual: true, complete: true, known: N, total: N, missing: [] })
+    expect(catalog.rows()).toHaveLength(N)
     expect(p.mock.listScrollTop()).toBe(before)
   })
 
@@ -263,7 +277,7 @@ describe('运营手动要求“读全部商品”', () => {
     })
     const result = await ctx.sweeper.readAll()
     expect(paused).toBe(true)
-    expect(result).toMatchObject({ status: 'done', complete: true, known: 30 })
+    expect(result).toMatchObject({ status: 'done', complete: true, known: N })
   })
 
   it('读的过程中运营在页面上动了：停下让给运营', async () => {
@@ -298,11 +312,11 @@ describe('运营手动要求“读全部商品”', () => {
     const ctx = open(undefined, {
       sleep: async (ms) => {
         ctx.tick(ms)
-        await new Promise((r) => setTimeout(r, 0))
+        await new Promise((r) => setImmediate(r))
       }
     })
     const auto = ctx.sweeper.sweepNow()
-    await vi.waitFor(() => expect(ctx.wheels.length).toBeGreaterThan(0))
+    await until(() => ctx.wheels.length > 0)
     const manual = ctx.sweeper.readAll()
     ctx.state.allowed = false
     const [a, m] = await Promise.all([auto, manual])
@@ -319,34 +333,41 @@ describe('运营手动要求“读全部商品”', () => {
 })
 
 describe('“滚到底才加载下一页”的列表', () => {
-  it('一开始只有 20 个：滚到底等它加载，接着往下，最后 50 个都读到，确数是 50', async () => {
-    let tickRef: (ms: number) => void = () => undefined
-    // 假页面滚到底 120 毫秒（真的时间）后才加载下一页；这边每等 100 毫秒（假的）真等 30 毫秒
-    const ctx = open('variant=real&live=1&count=50&listHeight=420&pageSize=20&loadDelay=120', {
+  it('一开始只有 12 个：滚到底等它加载，接着往下，最后 30 个都读到，确数是 30', async () => {
+    // 假页面滚到底以后要等 300 毫秒（假时钟）才加载下一页：由这边的 sleep 按假时钟放行，不用真的等
+    let ctx: ReturnType<typeof open> | undefined
+    let clock = 0
+    let pendingSince: number | undefined
+    ctx = open('variant=real&live=1&count=30&listHeight=420&pageSize=12&loadDelay=manual', {
       sleep: async (ms) => {
-        tickRef(ms)
-        await new Promise((r) => setTimeout(r, Math.min(ms, 30)))
+        ctx!.tick(ms)
+        clock += ms
+        if (!ctx!.page.mock.loadPending()) return
+        pendingSince ??= clock
+        if (clock - pendingSince >= 300) {
+          pendingSince = undefined
+          ctx!.page.mock.flushLoad()
+        }
       }
     })
-    tickRef = ctx.tick
-    expect(ctx.catalog.total()).toBe(20)
+    expect(ctx.catalog.total()).toBe(12)
     const result = await ctx.sweeper.readAll()
-    expect(result).toMatchObject({ status: 'done', complete: true, known: 50, total: 50, missing: [] })
+    expect(result).toMatchObject({ status: 'done', complete: true, known: 30, total: 30, missing: [] })
     expect(ctx.catalog.totalConfirmed()).toBe(true)
     expect(ctx.steps.some((s) => s.includes('到底以后页面又加载了一些商品'))).toBe(true)
   })
 })
 
 describe('页面估的总数差一两个', () => {
-  it('估成 31、实际 30：滚到底按确数算，不会一直以为缺 31 号', async () => {
+  it('估成 N+1、实际 N：滚到底按确数算，不会一直以为缺最后那个号', async () => {
     const ctx = open()
     // 让页面多估一个
     const getSnapshot = ctx.bridge.getSnapshot
-    ctx.bridge.getSnapshot = async () => ({ ...(await getSnapshot()), cartTotalEstimate: 31 })
+    ctx.bridge.getSnapshot = async () => ({ ...(await getSnapshot()), cartTotalEstimate: N + 1 })
     ctx.catalog.ingest(await ctx.bridge.getSnapshot())
-    expect(ctx.catalog.missing()).toContain(31)
+    expect(ctx.catalog.missing()).toContain(N + 1)
     const result = await ctx.sweeper.readAll()
-    expect(result).toMatchObject({ status: 'done', complete: true, total: 30, missing: [] })
+    expect(result).toMatchObject({ status: 'done', complete: true, total: N, missing: [] })
     // 之后页面还是估 31，也不再算缺
     ctx.catalog.ingest(await ctx.bridge.getSnapshot())
     expect(ctx.catalog.missing()).toEqual([])
@@ -361,10 +382,10 @@ describe('读全部商品的状态（给操作台显示）', () => {
     const before = ctx.sweeper.getStatus()
     expect(before).toMatchObject({ state: 'idle', complete: false, totalConfirmed: false, manual: false, reason: { code: 'notAllowed', message: '现在不能动页面' } })
     expect(before.known).toBeGreaterThan(0)
-    expect(before.total).toBe(30)
+    expect(before.total).toBe(N)
     await ctx.sweeper.readAll()
     const after = ctx.sweeper.getStatus()
-    expect(after).toMatchObject({ state: 'idle', known: 30, total: 30, totalConfirmed: true, missing: 0, complete: true, reason: { code: 'complete' } })
+    expect(after).toMatchObject({ state: 'idle', known: N, total: N, totalConfirmed: true, missing: 0, complete: true, reason: { code: 'complete' } })
     expect(after.lastCompleteAt).toBeDefined()
     expect(statuses.some((s) => s.state === 'reading')).toBe(true)
     // 读的过程中 known 一路变大
