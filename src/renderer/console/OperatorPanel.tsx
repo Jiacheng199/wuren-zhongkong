@@ -5,9 +5,10 @@
 import { useEffect, useRef, useState } from 'react'
 import type { EngineState, PageWindowState } from '@shared/types'
 import { afterExplainNow, cartFreshness, explainButton, filterCart, formatPrice, inflightOutcome, showOperator, type Inflight, type RowMessage } from './operator'
-import type { ConsoleActions } from './source'
+import type { CartReadControl, ConsoleActions } from './source'
+import { cartReadLine, readAllButton } from './cartRead'
 
-export function OperatorPanel({ state, page, actions, readOnly, now }: { state: EngineState; page: PageWindowState | null; actions: ConsoleActions; readOnly: boolean; now: number }) {
+export function OperatorPanel({ state, page, actions, readOnly, now, cartRead }: { state: EngineState; page: PageWindowState | null; actions: ConsoleActions; readOnly: boolean; now: number; cartRead: CartReadControl }) {
   const [query, setQuery] = useState('')
   const [inflight, setInflight] = useState<Inflight | null>(null)
   const [rowMsg, setRowMsg] = useState<RowMessage | null>(null)
@@ -51,6 +52,7 @@ export function OperatorPanel({ state, page, actions, readOnly, now }: { state: 
         </h2>
         <span className={`op-fresh${fresh.stale ? ' is-stale' : ''}`}>{fresh.text}</span>
       </div>
+      {cartRead.available && <CartReadBar control={cartRead} now={now} />}
       {page?.rendering === 'stalled' && (
         <div className="op-stalled" role="alert">
           后台页面停止刷新了：列表可能不是最新，代点讲解可能点不准。点下面的“查看百应页面”看一眼。
@@ -113,5 +115,23 @@ export function OperatorPanel({ state, page, actions, readOnly, now }: { state: 
         <p className="empty">还没读到商品列表：确认百应中控台已经打开、已登录，商品列表会自动读进来。</p>
       )}
     </section>
+  )
+}
+
+/** 商品列表读到哪了 + “读全部商品”。读的时候列表会自己变长，搜索框里的字不动 */
+function CartReadBar({ control, now }: { control: CartReadControl; now: number }) {
+  const line = cartReadLine(control.status, now)
+  const btn = readAllButton(control.busy)
+  return (
+    <div className={`op-read op-read-${line?.tone ?? 'info'}`}>
+      <div className="op-read-main">
+        <div className="op-read-text">{line ? line.text : '还不知道商品列表读到哪了'}</div>
+        {line?.sub && <div className="op-read-sub">{line.sub}</div>}
+        {control.result && <div className={`op-read-result is-${control.result.tone}`}>{control.result.text}</div>}
+      </div>
+      <button className="btn btn-small op-read-btn" disabled={btn.disabled} title={btn.title} onClick={control.readAll}>
+        {btn.label}
+      </button>
+    </div>
   )
 }
