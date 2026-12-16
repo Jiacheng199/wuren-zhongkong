@@ -8,6 +8,7 @@ import { MEDIA_INTENT_CONFIRM, nextIntent, purposeReady } from './aiLogic'
 import { Section, Toggle } from './fields'
 import { INTENT_MODEL_CONFIRM, confirmToEnable } from './logic'
 import { ModelApiPanel, useModelApiStatus } from './ModelApiPanel'
+import { UsagePanel } from './UsagePanel'
 import './ai.css'
 
 export interface AiPanelProps {
@@ -42,6 +43,7 @@ export function AiPanel({ config, onIntent, active = true, onDirtyChange }: AiPa
 
   return (
     <>
+      <UsagePanel active={active} />
       <ModelApiPanel status={status} onStatus={setStatus} active={active} onDirtyChange={onDirtyChange} />
       <Section title="让模型判断主播的真实意思" hint="改了这两个开关，要点顶上的“保存”才生效。模型没答上来时，按原来的规则走。">
         <Toggle

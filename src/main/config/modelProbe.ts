@@ -145,7 +145,7 @@ const INTENT_SAMPLE: IntentJudgeInput = {
 const FALLBACK = '直播时答不上来会按规则走'
 
 export async function testIntentModel(api: ModelApi, options: { fetch?: FetchLike } = {}): Promise<ModelApiTestResult> {
-  const judge = createIntentJudge({ getModelApi: () => api, timeoutMs: INTENT_TIMEOUT_MS, ...(options.fetch ? { fetch: options.fetch } : {}) })
+  const judge = createIntentJudge({ getModelApi: () => ({ ...api, testing: true }), timeoutMs: INTENT_TIMEOUT_MS, ...(options.fetch ? { fetch: options.fetch } : {}) })
   const r = await judge.judge(INTENT_SAMPLE)
   const { ms } = r
   const limit = `${INTENT_TIMEOUT_MS / 1000} 秒`

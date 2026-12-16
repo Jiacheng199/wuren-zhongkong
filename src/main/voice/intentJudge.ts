@@ -153,7 +153,7 @@ export function createIntentJudge(options: IntentJudgeOptions): IntentJudge {
         } catch {
           return { ok: false, kind: 'invalid', error: '接口返回的不是 JSON', ms: ms() }
         }
-        recordUsage(api, body)
+        recordUsage(api, body, 'explain')
         const content = body.choices?.[0]?.message?.content
         if (typeof content !== 'string') return { ok: false, kind: 'invalid', error: '接口返回的格式不对（没有 choices[0].message.content）', ms: ms() }
         const parsed = parseIntentOutput(content, input.candidates)

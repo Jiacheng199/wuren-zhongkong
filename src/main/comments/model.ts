@@ -163,9 +163,9 @@ export function thinkingOptions(api: ModelApi) {
   return isDeepSeek(api.url) ? { thinking: { type: api.thinking === true ? 'enabled' : 'disabled' } } : {}
 }
 
-export function recordUsage(api: ModelApi, body: unknown): void {
+export function recordUsage(api: ModelApi, body: unknown, feature: 'reply' | 'explain' | 'media'): void {
   try {
-    api.onUsage?.(api.model, (body as { usage?: unknown } | null)?.usage)
+    api.onUsage?.(api.model, (body as { usage?: unknown } | null)?.usage, api.testing ? 'test' : feature, api.url)
   } catch {
     // 统计失败不能影响直播
   }
@@ -230,7 +230,7 @@ async function chat(doFetch: FetchLike, api: ModelApi & { endpoint: string }, me
   } catch {
     throw new Error('接口返回的不是 JSON，不像 OpenAI 兼容接口')
   }
-  recordUsage(api, body)
+  recordUsage(api, body, 'reply')
   const content = body.choices?.[0]?.message?.content
   if (typeof content !== 'string') throw new Error('接口返回的格式不对（没有 choices[0].message.content），不像 OpenAI 兼容接口')
   return content
@@ -287,7 +287,7 @@ export async function testReplyModel(
   if (!chatCompletionsUrl(api.url)) return { ok: false, message: '接口地址要以 https:// 开头' }
   if (!api.model?.trim()) return { ok: false, message: '没填模型名' }
   if (!api.key?.trim()) return { ok: false, message: '没填密钥' }
-  const usable = usableApi(api)!
+  const usable = usableApi({ ...api, testing: true })!
   const doFetch: FetchLike = options.fetch ?? ((url, init) => fetch(url, init))
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)

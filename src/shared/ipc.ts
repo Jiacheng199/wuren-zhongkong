@@ -2,6 +2,7 @@
  * 我们自己的三个界面（控制台、配置页、提词屏）↔ 主进程的约定。
  * 界面里通过 window.wzk 调用（src/preload/console.ts 暴露）。
  */
+import type { UsageSnapshot } from '../main/admin/usage'
 import type { CommentAssistantState } from '../main/comments/types'
 import type { SelfCheckReport } from '../main/selfcheck/types'
 import type { RecapReport, RecapSession } from './recap'
@@ -24,6 +25,7 @@ export const IPC = {
   setModelApi: 'modelApi:set',
   testModelApi: 'modelApi:test',
   listModels: 'modelApi:list',
+  getModelUsage: 'modelApi:usage',
   /** 这台电脑上的软件设置：允许在页面上操作、语音密钥（只写不读）；重开软件 */
   getAppSettings: 'appSettings:get',
   setAppSettings: 'appSettings:set',
@@ -86,6 +88,7 @@ export interface WzkApi {
   testModelApi(purpose?: ModelPurpose): Promise<ModelApiTestResult>
   /** 用已保存的地址和密钥读可用的模型名 */
   listModels(): Promise<ModelListResult>
+  getModelUsage(): Promise<UsageSnapshot>
   /** 这台电脑上的软件设置。保存后要重开软件才生效 */
   getAppSettings(): Promise<AppSettingsStatus>
   setAppSettings(input: AppSettingsInput): Promise<AppSettingsStatus>

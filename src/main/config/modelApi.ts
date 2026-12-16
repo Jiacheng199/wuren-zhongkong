@@ -14,6 +14,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { IPC } from '@shared/ipc'
+import type { UsageFeature } from '../admin/usage'
 import type { ModelApiInput, ModelApiStatus, ModelApiTestResult, ModelListResult, ModelPurpose } from '@shared/types'
 
 /** Electron safeStorage 用到的那几个方法；单元测试传假的 */
@@ -40,7 +41,8 @@ export interface ModelApiStoreOptions {
 
 export interface ModelApiEffective {
   thinking?: boolean
-  onUsage?: (model: string, usage: unknown) => void
+  testing?: boolean
+  onUsage?: (model: string, usage: unknown, feature: UsageFeature, url: string) => void
   url: string
   model: string
   key: string

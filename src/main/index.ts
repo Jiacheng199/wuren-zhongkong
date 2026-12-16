@@ -191,6 +191,7 @@ function start(): void {
     // AI 模型的接口设置：运营自己填地址、模型名和密钥。密钥加密保存在本机，只写不读
     // 存储到用的时候才读写，所以 safeStorage 只会在 app ready 之后被调用
     const meter = usageMeter(app.getPath('userData'))
+    ipcMain.handle(IPC.getModelUsage, meter.recent)
     const modelApi = createModelApiStore({
       onUsage: meter.add,
       dir: () => app.getPath('userData'),

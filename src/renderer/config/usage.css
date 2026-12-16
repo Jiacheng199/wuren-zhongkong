@@ -1,0 +1,30 @@
+.usage { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.usage .ui-fold-head small { color: #b8c6db; }
+.usage-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
+.usage-line > :first-child { margin-right: auto; }
+.usage-line button + button { margin-left: 4px; }
+.usage button[aria-pressed=true] { background: #172b48; color: #a9ccff; border-color: #5487cc; }
+.usage .grid :is(th, td) { text-align: right; color: #d6dce5; white-space: nowrap; padding: 6px; }
+.usage .grid th { text-align: left; }
+.usage .grid thead th { color: #aab0ba; }
+.usage .grid thead th:not(:first-child) { text-align: right; }
+.usage .grid tbody th { max-width: 270px; white-space: normal; }
+.usage .grid tbody tr:first-child { font-weight: 600; }
+.usage .grid button { font-size: 13px; text-align: left; max-width: 100%; background: transparent; border-color: transparent; color: #a9ccff; padding: 4px 8px; }
+.usage .grid tr:has([aria-pressed=true]) { background: #172b48; }
+.usage .grid tr:has([aria-pressed=true]) th { box-shadow: inset 3px 0 #8fb8f6; }
+.usage-trend { padding: 4px 0 12px; font-size: 13px; }
+.usage-chart { display: flex; overflow-x: auto; }
+.usage-axis, .usage-days button { display: grid; grid-template-rows: 52px 52px 20px; align-items: center; gap: 6px; }
+.usage-axis { padding: 0 12px 0 2px; white-space: nowrap; color: #8fb8f6; }
+.usage-axis span + span { color: #62d7bd; }
+.usage-days { display: flex; min-width: 380px; flex: 1; padding: 0 14px; }
+.usage-days button { flex: 1; min-width: 0; background: transparent; border: none; padding: 0; border-radius: 2px; outline-offset: -2px; }
+.usage-days button.current { background: #252f3e; }
+.usage-days span { height: 100%; display: flex; justify-content: center; align-items: end; border-bottom: 1px solid #383f4b; color: #aab0ba; }
+.usage-days i { width: min(68%, 26px); min-height: 1px; border-radius: 2px 2px 0 0; background: #8fb8f6; }
+.usage-days span + span i { background: #62d7bd; }
+.usage-days small { color: #aab0ba; width: 0; justify-self: center; display: flex; justify-content: center; white-space: nowrap; }
+.usage .hint { color: #aab0ba; }
+.usage details { margin-top: 6px; }
+.usage summary { cursor: pointer; color: #a9ccff; }

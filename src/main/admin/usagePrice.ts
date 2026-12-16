@@ -1,0 +1,39 @@
+import { isDeepSeek } from '@shared/deepseek'
+
+export interface ReportedUsage {
+  prompt_tokens?: unknown
+  completion_tokens?: unknown
+  prompt_cache_hit_tokens?: unknown
+  prompt_cache_miss_tokens?: unknown
+  prompt_tokens_details?: { cached_tokens?: unknown }
+}
+
+export const count = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0
+
+// 2026-12-17 官方人民币刊例价。每百万 Token 的分数正好是每个 Token 的 10⁻⁸ 元，逐次用整数入账。
+export function estimateCost(model: string, url: string, u: ReportedUsage, beijing: Date): number | undefined {
+  const input = u.prompt_tokens
+  const output = u.completion_tokens
+  if (!count(input) || !count(output)) return
+  const cached = u.prompt_tokens_details?.cached_tokens
+  let cost: number
+  if (isDeepSeek(url)) {
+    // https://api-docs.deepseek.com/zh-cn/quick_start/pricing/
+    const pro = model === 'deepseek-v4-pro'
+    if (!pro && !['deepseek-flash', 'deepseek-v4-flash', 'deepseek-v4-flash-vision-exp'].includes(model)) return
+    const miss = u.prompt_cache_miss_tokens
+    const hit = u.prompt_cache_hit_tokens ?? cached ?? (count(miss) ? input - miss : undefined)
+    if (!count(hit) || hit > input || (miss !== undefined && miss !== input - hit) || (cached !== undefined && cached !== hit)) return
+    const weekday = beijing.getUTCDay()
+    const hour = beijing.getUTCHours()
+    // shortcut: 按周一至周五估算峰价，需精确核账时接入服务商账单校正节假日和跨时段请求。
+    const peak = weekday >= 1 && weekday <= 5 && ((hour >= 9 && hour < 12) || (hour >= 14 && hour < 18))
+    cost = (hit * (pro ? 15 : 2) + (input - hit) * (pro ? 450 : 100) + output * (pro ? 1350 : 400)) * (peak ? 2 : 1)
+  } else if (/^https:\/\/dashscope\.aliyuncs\.com\/compatible-mode\/v1(?:\/chat\/completions)?\/*$/.test(url) && model === 'qwen-flash') {
+    // https://help.aliyun.com/zh/model-studio/model-pricing 和 https://help.aliyun.com/zh/model-studio/context-cache
+    if (!count(cached) || cached > input || !input || input > 1_000_000) return
+    const rate = input <= 128_000 ? 15 : input <= 256_000 ? 60 : 120
+    cost = (input - cached) * rate + cached * (rate / 5) + output * rate * 10
+  } else return
+  return count(cost) ? cost : undefined
+}

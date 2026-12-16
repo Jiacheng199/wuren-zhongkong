@@ -29,6 +29,7 @@ const api: WzkApi = {
   setModelApi: (input) => ipcRenderer.invoke(IPC.setModelApi, input),
   testModelApi: (purpose) => ipcRenderer.invoke(IPC.testModelApi, purpose),
   listModels: () => ipcRenderer.invoke(IPC.listModels),
+  getModelUsage: () => ipcRenderer.invoke(IPC.getModelUsage),
   getAppSettings: () => ipcRenderer.invoke(IPC.getAppSettings),
   setAppSettings: (input) => ipcRenderer.invoke(IPC.setAppSettings, input),
   relaunchApp: () => ipcRenderer.invoke(IPC.relaunchApp),

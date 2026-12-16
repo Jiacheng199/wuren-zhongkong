@@ -263,6 +263,7 @@ describe('限流和超时', () => {
 
 it('DeepSeek 官方接口默认关闭思考，起草、试连接和两路判断都遵守开关', async () => {
   const { testIntentModel } = await import('../config/modelProbe')
+  const { createIntentJudge } = await import('../voice/intentJudge')
   const { createMediaJudge } = await import('../media/intentJudge')
   const sent: unknown[] = []
   const usage = vi.fn()
@@ -274,12 +275,13 @@ it('DeepSeek 官方接口默认关闭思考，起草、试连接和两路判断�
   await testReplyModel(api, { fetch })
   await createOpenAiCompatibleModel({ getApi: () => api, fetch }).draft(INPUT, new AbortController().signal)
   await testIntentModel(api, { fetch })
+  await createIntentJudge({ getModelApi: () => api, fetch }).judge({ text: '讲解 3 号', candidates: [3], context: [], rule: { explain: true, cartIndex: 3 } })
   await createMediaJudge({ getModelApi: () => api, fetch }).judge({ text: '播放', partial: false, context: [], trigger: '播放', cueName: '视频' })
   api.thinking = true
   await testReplyModel(api, { fetch })
   api.url = 'https://api.deepseek.com.example.org'
   await testReplyModel(api, { fetch })
-  expect(sent).toEqual(['disabled', 'disabled', 'disabled', 'disabled', 'enabled', undefined])
-  expect(usage).toHaveBeenCalledTimes(6)
-  expect(usage).toHaveBeenCalledWith('deepseek-flash', { prompt_tokens: 100, completion_tokens: 20 })
+  expect(sent).toEqual(['disabled', 'disabled', 'disabled', 'disabled', 'disabled', 'enabled', undefined])
+  expect(usage.mock.calls.map(c => c[2])).toEqual(['test', 'reply', 'test', 'explain', 'media', 'test', 'test'])
+  expect(usage).toHaveBeenCalledWith('deepseek-flash', { prompt_tokens: 100, completion_tokens: 20 }, 'reply', 'https://api.deepseek.com/v1')
 })
