@@ -514,3 +514,147 @@ describe('给界面看的“上一条”', () => {
     expect(t.c.getStatus().last?.stopped).toBeUndefined()
   })
 })
+
+describe('模型判断是不是真要播（第 28 条）', () => {
+  type Pending = { input: import('./intentJudge').MediaJudgeInput; signal?: AbortSignal; resolve: (r: import('./intentJudge').MediaJudgeOutcome) => void }
+  function judgeSetup(opts: { enabled?: boolean; configured?: boolean; live?: boolean; paused?: boolean } = {}) {
+    const calls: Pending[] = []
+    const state = { enabled: opts.enabled ?? true, configured: opts.configured ?? true }
+    const timers = fakeTimers()
+    const player = fakePlayer()
+    const logs: MediaLogEntry[] = []
+    const paused = { v: opts.paused ?? false }
+    const settings = settingsWith([
+      cue({ id: 'jiaji', name: '已备注加急', triggers: ['备注加急'], source: { type: 'tts', text: '已备注加急', voice: 'longanwen_v3', file: 'tts-1.mp3' } }),
+      cue({ id: 'xiadan', name: '感谢下单', triggers: ['感谢下单'] })
+    ])
+    const c = createMediaController({
+      getSettings: () => settings,
+      isPaused: () => paused.v,
+      player,
+      resolveFile: (n) => `/media/${n}`,
+      urlFor: (n) => n,
+      log: (e) => logs.push(e),
+      alert: () => undefined,
+      tts: () => ({ available: true }),
+      timers,
+      judge: {
+        enabled: () => state.enabled,
+        configured: () => state.configured,
+        judge: (input, signal) => new Promise((resolve) => calls.push({ input, ...(signal ? { signal } : {}), resolve }))
+      }
+    })
+    c.onEngineMode(paused.v ? 'paused' : 'running')
+    c.onLive(opts.live ?? true)
+    let n = 0
+    const say = (text: string, isFinal = true, id?: string) => c.pushAsr({ sentenceId: id ?? `s${++n}`, text, isFinal, at: timers.now() })
+    const flushJudge = async () => {
+      for (let i = 0; i < 5; i++) await Promise.resolve()
+    }
+    return { c, calls, state, timers, player, logs, paused, say, flushJudge }
+  }
+
+  it('命中触发词才问；模型说播就播，记一条判断日志（模型怎么判、用时、按谁走）', async () => {
+    const t = judgeSetup()
+    t.say('欢迎宝宝们')
+    expect(t.calls).toHaveLength(0)
+    t.say('帮这位宝宝备注加急')
+    expect(t.calls).toHaveLength(1)
+    expect(t.player.plays).toHaveLength(0)
+    expect(t.c.getStatus().judging).toEqual({ cueId: 'jiaji', name: '已备注加急' })
+    expect(t.calls[0]!.input).toEqual({ text: '帮这位宝宝备注加急', partial: false, context: ['欢迎宝宝们'], cueName: '已备注加急', trigger: '备注加急' })
+    t.calls[0]!.resolve({ ok: true, play: true, why: '在吩咐备注', ms: 320 })
+    await t.flushJudge()
+    expect(t.player.plays).toHaveLength(1)
+    expect(t.logs[0]).toMatchObject({ status: 'succeeded', judge: { play: true, by: 'model', ms: 320, why: '在吩咐备注' } })
+  })
+  it('模型说不播：不播，记“不播”；也不算冷却', async () => {
+    const t = judgeSetup()
+    t.say('有宝宝问能不能备注加急')
+    t.calls[0]!.resolve({ ok: true, play: false, why: '在复述观众问题', ms: 400 })
+    await t.flushJudge()
+    expect(t.player.plays).toHaveLength(0)
+    expect(t.logs[0]).toMatchObject({ status: 'blocked', judge: { play: false, by: 'model' } })
+    t.say('好，帮她备注加急')
+    t.calls[1]!.resolve({ ok: true, play: true, why: '', ms: 300 })
+    await t.flushJudge()
+    expect(t.player.plays).toHaveLength(1)
+  })
+  it('超时、出错：按规则直接播，判断日志写“按规则”', async () => {
+    const t = judgeSetup()
+    t.say('帮她备注加急')
+    t.calls[0]!.resolve({ ok: false, kind: 'timeout', error: '超过 1500 毫秒没答', ms: 1500 })
+    await t.flushJudge()
+    expect(t.player.plays).toHaveLength(1)
+    expect(t.logs[0]).toMatchObject({ judge: { play: true, by: 'rule', error: '超过 1500 毫秒没答' } })
+  })
+  it('开关关着、没填接口、没开播：不问，直接播', () => {
+    for (const o of [{ enabled: false }, { configured: false }, { live: false }]) {
+      const t = judgeSetup(o)
+      t.say('帮她备注加急')
+      expect(t.calls).toHaveLength(0)
+      expect(t.player.plays).toHaveLength(1)
+    }
+  })
+  it('暂停中：语音不触发，也不问模型；手动播放不问模型', () => {
+    const t = judgeSetup({ paused: true })
+    t.say('帮她备注加急')
+    expect(t.calls).toHaveLength(0)
+    t.c.play('jiaji')
+    expect(t.calls).toHaveLength(0)
+    expect(t.player.plays).toHaveLength(1)
+  })
+  it('停止口令不问模型', () => {
+    const t = judgeSetup({ enabled: false })
+    t.c.play('xiadan')
+    t.state.enabled = true
+    t.say('我回来了')
+    expect(t.calls).toHaveLength(0)
+    expect(t.c.getStatus().playing).toBeUndefined()
+  })
+  it('等模型时被一键接管：模型说播也不再播，记“等模型判断时一键接管”', async () => {
+    const t = judgeSetup()
+    t.say('帮她备注加急')
+    t.paused.v = true
+    t.c.onEngineMode('paused')
+    expect(t.calls[0]!.signal?.aborted).toBe(true)
+    t.calls[0]!.resolve({ ok: true, play: true, why: '', ms: 300 })
+    await t.flushJudge()
+    expect(t.player.plays).toHaveLength(0)
+    expect(t.logs[0]).toMatchObject({ status: 'cancelled', detail: expect.stringMatching(/等模型判断时一键接管/) })
+  })
+  it('等模型时点停止、说停止口令、手动播了别的：这一条不再播', async () => {
+    for (const act of ['stop', 'word', 'manual'] as const) {
+      const t = judgeSetup()
+      t.say('帮她备注加急')
+      if (act === 'stop') t.c.stop()
+      else if (act === 'word') t.say('我回来了')
+      else t.c.play('xiadan')
+      t.calls[0]!.resolve({ ok: true, play: true, why: '', ms: 300 })
+      await t.flushJudge()
+      expect(t.player.plays.filter((p) => p.cueId === 'jiaji')).toHaveLength(0)
+    }
+  })
+  it('等模型时别的触发词不排队', () => {
+    const t = judgeSetup()
+    t.say('帮她备注加急')
+    t.say('感谢下单')
+    expect(t.calls).toHaveLength(1)
+    expect(t.logs[0]).toMatchObject({ cueId: 'xiadan', status: 'blocked', detail: expect.stringMatching(/正在等模型判断“已备注加急”/) })
+  })
+  it('说到触发词就播（中间结果提前触发）：拿半句去问，标明还没说完', () => {
+    const t = judgeSetup()
+    t.say('帮她备注加急', false, 'x')
+    t.say('帮她备注加急一下', false, 'x')
+    expect(t.calls).toHaveLength(1)
+    expect(t.calls[0]!.input).toMatchObject({ partial: true, text: '帮她备注加急一下' })
+  })
+  it('上下文：30 秒内最多 5 句，不含这句话自己', () => {
+    const t = judgeSetup()
+    t.say('第一句')
+    t.timers.advance(31_000)
+    for (const s of ['二', '三', '四', '五', '六', '七']) t.say(s)
+    t.say('帮她备注加急')
+    expect(t.calls[0]!.input.context).toEqual(['三', '四', '五', '六', '七'])
+  })
+})

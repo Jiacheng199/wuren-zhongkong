@@ -4,6 +4,7 @@ import type { MediaLogEntry } from './controller'
 
 /** 操作日志：LogEntry.kind 现在没有“播放素材”，先用 'mediaCue'（已在交接里提出要加进 src/shared/types.ts） */
 export function toLogInput(e: MediaLogEntry): Omit<LogEntry, 'id' | 'at'> & { at: number } {
+  if (e.judge) return judgeLogInput(e, e.judge)
   const how = e.origin.type === 'voice' ? `语音“${e.origin.text}”命中“${e.origin.trigger}”` : '手动'
   const result = { succeeded: '播完', failed: '失败', blocked: '没播', cancelled: '中途停止' }[e.status]
   return {
@@ -17,3 +18,22 @@ export function toLogInput(e: MediaLogEntry): Omit<LogEntry, 'id' | 'at'> & { at
   }
 }
 
+
+/** 模型判断的那一条：模型怎么判、用时、最后按谁走 */
+function judgeLogInput(e: MediaLogEntry, j: NonNullable<MediaLogEntry['judge']>): Omit<LogEntry, 'id' | 'at'> & { at: number } {
+  const text = e.origin.type === 'voice' ? e.origin.text : ''
+  const trigger = e.origin.type === 'voice' ? e.origin.trigger : ''
+  const decision =
+    j.by === 'model'
+      ? `模型判断${j.play ? '要播' : '不播'}${j.why ? `（${j.why}）` : ''}，用时 ${j.ms} 毫秒，按模型${j.play ? '播' : '不播'}`
+      : `模型没给出判断（${j.error ?? '出错'}，用时 ${j.ms} 毫秒），按规则直接播`
+  return {
+    at: e.at,
+    feature: 'F5',
+    kind: 'mediaCue',
+    reason: { type: 'voice', text, verb: trigger },
+    summary: `素材“${e.name}”要不要播：${decision}`,
+    status: e.status,
+    detail: `主播说：“${text}”，命中触发词“${trigger}”`
+  }
+}
