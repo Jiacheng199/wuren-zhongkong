@@ -19,7 +19,7 @@ describe('只读模式提示条', () => {
     expect(appModeBanner(mode(false))).toEqual({
       kind: 'readOnly',
       title: '只读模式：软件不会在百应页面上操作，点“确认”不会有动作。',
-      detail: '到“开播配置 → 这台电脑的设置”里打开，再重开软件。',
+      detail: '到“开播配置 → 这台电脑”里打开，再重开软件。',
       openConfig: true
     })
   })

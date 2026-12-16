@@ -20,9 +20,9 @@ export function formatCountdown(sec: number): string {
 export interface KeepExplainView {
   /** “正在持续讲解 3 号 小白鞋” */
   title: string
-  /** “已续弹 4 次” */
+  /** “已再弹 4 次” */
   count: string
-  /** “下一次 00:42 后” / “马上续弹” / 没有下一次的时间时为 undefined */
+  /** “下一次 00:42 后” / “马上再弹” / 没有下一次的时间时为 undefined */
   next?: string
   /** 整行文字，给无障碍和测试用 */
   line: string
@@ -31,11 +31,11 @@ export interface KeepExplainView {
 export function keepExplainView(ke: KeepExplain | undefined, now: number): KeepExplainView | null {
   if (!ke) return null
   const title = `正在持续讲解 ${ke.cartIndex} 号${ke.title ? ` ${ke.title}` : ''}`
-  const count = `已续弹 ${ke.count} 次`
+  const count = `已再弹 ${ke.count} 次`
   let next: string | undefined
   if (ke.nextPopAt !== undefined) {
     const sec = remainingSec(ke.nextPopAt, now)
-    next = sec > 0 ? `下一次 ${formatCountdown(sec)} 后` : '马上续弹'
+    next = sec > 0 ? `下一次 ${formatCountdown(sec)} 后` : '马上再弹'
   }
   return { title, count, next, line: [title, count, next].filter(Boolean).join(' · ') }
 }
@@ -48,7 +48,7 @@ export type RecentRow =
       cartIndex: number
       /** 组里的记录，新的在前；records[0] 是最近一次 */
       records: ActionRecord[]
-      /** “续弹讲解卡 3 号 ×5，最近一次 14:03:09” */
+      /** “再弹讲解卡 3 号 ×5，最近一次 14:03:09” */
       text: string
     }
 
@@ -68,7 +68,7 @@ export function foldRecent(records: ActionRecord[]): RecentRow[] {
     if (group.length === 1) rows.push({ type: 'single', record: group[0]! })
     else if (group.length > 1) {
       const latest = group[0]!
-      rows.push({ type: 'popGroup', cartIndex: latest.cartIndex!, records: group, text: `续弹讲解卡 ${latest.cartIndex} 号 ×${group.length}，最近一次 ${formatClock(latest.statusAt)}` })
+      rows.push({ type: 'popGroup', cartIndex: latest.cartIndex!, records: group, text: `再弹讲解卡 ${latest.cartIndex} 号 ×${group.length}，最近一次 ${formatClock(latest.statusAt)}` })
     }
     group = []
   }
@@ -87,7 +87,7 @@ export function foldRecent(records: ActionRecord[]): RecentRow[] {
 
 export interface KeepResumeEntry {
   cartIndex: number
-  /** “现在讲解 3 号 小白鞋，没在自动续弹” */
+  /** “现在讲解 3 号 小白鞋，没在持续讲解” */
   text: string
   label: string
   /** 不能点时写原因 */
@@ -107,7 +107,7 @@ export function keepResumeEntry(opts: {
   readOnly: boolean
 }): KeepResumeEntry | null {
   if (opts.keepExplain || opts.explainingIndex === undefined || opts.keepEnabled === false) return null
-  const text = `现在讲解 ${opts.explainingIndex} 号${opts.explainingTitle ? ` ${opts.explainingTitle}` : ''}，没在自动续弹`
+  const text = `现在讲解 ${opts.explainingIndex} 号${opts.explainingTitle ? ` ${opts.explainingTitle}` : ''}，没在持续讲解`
   const disabledReason = opts.paused ? '已暂停，先点“恢复”' : opts.readOnly ? '只读模式，不能在页面上操作' : undefined
   return { cartIndex: opts.explainingIndex, text, label: '接上持续讲解', disabledReason }
 }

@@ -3,15 +3,16 @@
  */
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { WzkApi } from '@shared/ipc'
+import type { MediaCue, MediaCueSettings, MediaStatus } from '../../main/media/types'
 import type { AppSettingsStatus, CartReadStatus, EngineState, LogEntry, PageWindowState } from '@shared/types'
 import { useEngineState } from '../useEngineState'
-import { createDemo, createDemoCartRead, createDemoPageWindow, demoMediaLogs, type ConsoleActions } from './demo'
+import { createDemo, createDemoCartRead, createDemoPageWindow, demoMediaLogs, type ConsoleActions, type DemoOptions } from './demo'
 import { cartReadPollMs, hasCartReadApi, loadCartRead, readAllCart, readAllMessage } from './cartRead'
 import { PAGE_WINDOW_POLL_MS, loadPageWindowState, togglePageWindow } from './pageWindow'
 import { isMediaLog } from './media'
 import { dismissAlert as dismissAlertCall } from './alerts'
-import type { ModeConfig } from './direct'
-import { hasMediaApi } from './MediaSection'
+import type { ModeConfig } from './tiles'
+import { hasMediaApi } from './media'
 
 export type { ConsoleActions } from './demo'
 
@@ -36,12 +37,19 @@ export interface ConsoleSource {
   mediaLogs: LogEntry[]
   /** 本机设置（只读模式、要不要重开）。取不到（演示、没有接口）为 null，界面就不显示相关提示 */
   appSettings: AppSettingsStatus | null
-  /** 本场配置里跟“软件自己执行”有关的两项（直接讲解、评论自动发送），状态区据此常驻标记。取不到为 null */
+  /** 本场配置：状态区的格子据此显示每个功能现在的方式。取不到为 null */
   config: ModeConfig | null
+  /** 语音播素材的设置和状态。没有接口（旧版本）时都是 null */
+  media: MediaSource
   /** 百应页面窗口（独立窗口试验模式）。页面嵌在主窗口里、没有接口时 state 为 null，界面不显示 */
   pageWindow: PageWindowControl
   /** 操作台：商品列表读到哪了、读全部商品。没有接口（旧版本）时 available 为 false，整块不显示 */
   cartRead: CartReadControl
+}
+
+export interface MediaSource {
+  settings: Pick<MediaCueSettings, 'cues' | 'voiceTrigger'> | null
+  status: Pick<MediaStatus, 'playing' | 'judging'> | null
 }
 
 export interface CartReadControl {
@@ -156,14 +164,22 @@ function useModeConfig(): ModeConfig | null {
   return config
 }
 
-/** 演示模式：直接讲解和评论自动发送都开着，方便看标记；网址带 modes=off 时都关 */
+/** 演示模式：直接讲解和评论自动发送都开着，方便看状态区；网址带 modes=off 时都关，modes=countdown 时讲解是倒数自动 */
 export function demoModeConfig(search: string): ModeConfig {
-  const off = new URLSearchParams(search).get('modes') === 'off'
+  const modes = new URLSearchParams(search).get('modes')
+  const off = modes === 'off'
   return {
-    voiceDirectExplain: { enabled: !off },
+    voiceDirectExplain: { enabled: modes === null },
     keepExplain: { enabled: true, intervalSec: 30 },
     commentReply: { enabled: true, level: off ? 'confirm' : 'auto', minIntervalSec: 30, maxPerSession: 60 }
   }
+}
+
+/** 演示模式：两条启用的素材；网址带 modes=off 时没启用 */
+export function demoMedia(search: string): MediaSource {
+  const enabled = new URLSearchParams(search).get('modes') !== 'off'
+  const cue = (id: string, name: string, trigger: string): MediaCue => ({ id, name, enabled, triggers: [trigger], source: { type: 'audio', file: `${id}.mp3`, originalName: `${name}.mp3` }, cooldownSec: 20, volume: 100 })
+  return { settings: { voiceTrigger: true, cues: [cue('demo-open', '开场音效', '欢迎来到'), cue('demo-order', '下单提示', '怎么下单')] }, status: null }
 }
 
 /** 取本机设置；没有 window.wzk、没有这个接口、调用出错都返回 null，不报错 */
@@ -208,6 +224,33 @@ export function demoAppSettings(search: string): AppSettingsStatus | null {
   return { allowPageActions: restart, pageActionsActive: false, hasAsrKey: false, asrKeySource: 'none', canStoreKey: true, needsRestart: restart }
 }
 
+/** 订阅素材的设置和播放状态；没有接口时都是 null */
+function useMedia(): MediaSource {
+  const [settings, setSettings] = useState<MediaCueSettings | null>(null)
+  const [status, setStatus] = useState<MediaStatus | null>(null)
+  useEffect(() => {
+    if (!hasMediaApi()) return
+    const api = window.wzkMedia
+    let alive = true
+    void api
+      .getSettings()
+      .then((s) => alive && setSettings(s))
+      .catch(() => undefined)
+    void api
+      .getStatus()
+      .then((s) => alive && setStatus(s))
+      .catch(() => undefined)
+    const off1 = api.onSettings(setSettings)
+    const off2 = api.onStatus(setStatus)
+    return () => {
+      alive = false
+      off1()
+      off2()
+    }
+  }, [])
+  return { settings, status }
+}
+
 const MEDIA_LOG_POLL_MS = 3000
 
 /** 定时取操作日志里的播放记录；素材播放状态一变也马上取一次 */
@@ -243,7 +286,7 @@ export function createLiveActions(getApi: () => WzkApi): ConsoleActions {
     confirm: (id) => void getApi().confirm(id),
     cancel: (id) => void getApi().cancel(id),
     skipUpcoming: (id) => void getApi().skipUpcoming(id),
-    openWindow: (name) => void getApi().openWindow(name),
+    openWindow: (name, section) => void getApi().openWindow(name, section),
     setLiveElapsedMinutes: (minutes) => void getApi().setLiveElapsedMinutes(minutes),
     stopKeepExplain: () => void getApi().stopKeepExplain(),
     dismissAlert: (id) => dismissAlertCall(getApi(), id),
@@ -262,12 +305,19 @@ export function createLiveActions(getApi: () => WzkApi): ConsoleActions {
 const liveActions = createLiveActions(() => window.wzk)
 
 export function useLiveSource(): ConsoleSource {
-  return { state: useEngineState(), actions: liveActions, mediaLogs: useMediaLogs(), appSettings: useAppSettings(), config: useModeConfig(), pageWindow: usePageWindow(getLiveApi), cartRead: useCartRead(getLiveCartApi) }
+  return { state: useEngineState(), actions: liveActions, mediaLogs: useMediaLogs(), appSettings: useAppSettings(), config: useModeConfig(), media: useMedia(), pageWindow: usePageWindow(getLiveApi), cartRead: useCartRead(getLiveCartApi) }
+}
+
+export function demoOptions(search: string): DemoOptions {
+  const q = new URLSearchParams(search)
+  const alerts = q.get('alerts')
+  return { cartStale: q.get('stale') === '1', alerts: alerts === 'many' || alerts === 'none' ? alerts : undefined, usual: q.get('usual') === '1', explainAuto: q.get('modes') === 'countdown' }
 }
 
 export function useDemoSource(): ConsoleSource {
-  // 网址带 stale=1 时商品列表一直不更新，演示“可能不是最新”
-  const demo = useMemo(() => createDemo(Date.now(), { cartStale: new URLSearchParams(window.location.search).get('stale') === '1' }), [])
+  // 网址带 stale=1：商品列表一直不更新，演示“可能不是最新”；alerts=many / alerts=none：告警很多 / 没有；
+  // usual=1：改价、福袋和券只提示、脚本也没用到（平时的样子）；modes=countdown：讲解是倒数自动
+  const demo = useMemo(() => createDemo(Date.now(), demoOptions(window.location.search)), [])
   const [state, setState] = useState<EngineState>(() => demo.getState())
   useEffect(() => {
     const off = demo.subscribe(setState)
@@ -281,6 +331,7 @@ export function useDemoSource(): ConsoleSource {
   const mediaLogs = useMemo(() => demoMediaLogs(Date.now()), [])
   const appSettings = useMemo(() => demoAppSettings(window.location.search), [])
   const config = useMemo(() => demoModeConfig(window.location.search), [])
+  const media = useMemo(() => demoMedia(window.location.search), [])
   // 演示默认模拟百应页面在独立窗口里（能看到操作台）；网址带 pagewin=0 时不模拟，stalled=1 时模拟后台页面停止刷新
   const demoPage = useMemo(() => {
     const q = new URLSearchParams(window.location.search)
@@ -291,5 +342,5 @@ export function useDemoSource(): ConsoleSource {
   const demoCartRead = useMemo(() => createDemoCartRead(demo), [demo])
   const getDemoCartApi = useCallback(() => demoCartRead, [demoCartRead])
   const cartRead = useCartRead(getDemoCartApi)
-  return { state, actions, mediaLogs, appSettings, config, pageWindow, cartRead }
+  return { state, actions, mediaLogs, appSettings, config, media, pageWindow, cartRead }
 }

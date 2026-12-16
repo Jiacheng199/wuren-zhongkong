@@ -122,7 +122,7 @@ describe('asrStatusFromEnv', () => {
     expect(asrStatusFromEnv({ WZK_VOICE_REPLAY: '/a.txt' }).configured).toBe(true)
   })
   it('没有密钥：没配置', () => {
-    expect(asrStatusFromEnv({})).toEqual({ configured: false, detail: '没有配置语音识别密钥（DASHSCOPE_API_KEY）' })
+    expect(asrStatusFromEnv({})).toEqual({ configured: false, detail: '还没填语音服务的密钥，到“开播配置 → 这台电脑”里填' })
   })
   it('有密钥但语音模块没启动：没配置', () => {
     expect(asrStatusFromEnv({ DASHSCOPE_API_KEY: 'k' }, false).configured).toBe(false)
