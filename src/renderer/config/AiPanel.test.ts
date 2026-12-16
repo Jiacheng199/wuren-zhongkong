@@ -1,0 +1,166 @@
+// @vitest-environment jsdom
+/** “AI 模型”页在真实 DOM 里渲染：没保存时先存再试、密钥只写不读、两个开关各自确认 */
+import { act, createElement as h } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ModelApiInput, ModelApiStatus, ModelApiTestResult, ModelListResult, SessionConfig } from '@shared/types'
+import { defaultConfig } from '../../main/config/sanitize'
+import { AiPanel } from './AiPanel'
+import { BAILIAN_URL, MEDIA_INTENT_CONFIRM } from './aiLogic'
+import { INTENT_MODEL_CONFIRM } from './logic'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+const NONE: ModelApiStatus = { url: '', model: '', hasKey: false, canStoreKey: true, source: 'none' }
+const SAVED: ModelApiStatus = { url: 'https://llm.example.test/v1', model: 'm1', hasKey: true, canStoreKey: true, source: 'saved' }
+
+let host: HTMLDivElement
+let root: Root
+let calls: string[]
+let sent: ModelApiInput[]
+let onIntent: ReturnType<typeof vi.fn<(next: NonNullable<SessionConfig['voiceIntentModel']>) => void>>
+
+async function open(status: ModelApiStatus, o: { hasAsrKey?: boolean; test?: ModelApiTestResult; list?: ModelListResult; saveError?: string; intent?: SessionConfig['voiceIntentModel'] } = {}) {
+  ;(window as { wzk?: unknown }).wzk = {
+    getModelApi: async () => status,
+    setModelApi: async (input: ModelApiInput) => {
+      calls.push('save')
+      sent.push(input)
+      if (o.saveError) throw new Error(`Error invoking remote method 'modelApi:set': Error: ${o.saveError}`)
+      return { ...SAVED, url: input.url, model: input.model, intentModel: input.intentModel || undefined, useAsrKey: input.useAsrKey }
+    },
+    testModelApi: async (purpose: string) => {
+      calls.push(`test:${purpose}`)
+      return o.test ?? { ok: true, message: '通了', ms: 300 }
+    },
+    listModels: async () => {
+      calls.push('list')
+      return o.list ?? { ok: true, models: ['m1', 'm2'] }
+    },
+    getAppSettings: async () => ({ hasAsrKey: o.hasAsrKey === true }),
+    setAppSettings: async () => undefined
+  }
+  await act(async () => root.render(h(AiPanel, { config: { ...defaultConfig(), voiceIntentModel: o.intent ?? { enabled: false } }, onIntent })))
+  await act(async () => undefined)
+}
+const button = (text: string, nth = 0): HTMLButtonElement => [...host.querySelectorAll('button')].filter((b) => b.textContent === text)[nth]!
+const click = (el: HTMLElement): Promise<void> => act(async () => el.click())
+const type = (el: HTMLInputElement, value: string): Promise<void> =>
+  act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(el, value)
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+
+beforeEach(() => {
+  host = document.createElement('div')
+  document.body.appendChild(host)
+  root = createRoot(host)
+  calls = []
+  sent = []
+  onIntent = vi.fn()
+})
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+  delete (window as { wzk?: unknown }).wzk
+  vi.restoreAllMocks()
+})
+
+describe('接口和模型', () => {
+  it('第一次用、语音密钥填过：不用填东西，点一下先存再试', async () => {
+    await open(NONE, { hasAsrKey: true })
+    await click(button('保存并试一下'))
+    expect(calls).toEqual(['save', 'test:reply'])
+    expect(sent[0]).toEqual({ url: BAILIAN_URL, model: 'qwen-flash', intentModel: '', useAsrKey: true })
+    expect(host.textContent).toMatch(/通了（用了 300 毫秒）/)
+    expect(button('试一下')).toBeTruthy()
+  })
+  it('没填密钥：试不了，说清原因，语音密钥那项选不了', async () => {
+    await open(NONE)
+    expect(button('保存并试一下').disabled).toBe(true)
+    expect(host.textContent).toMatch(/还没填密钥，模型用不了/)
+    expect(host.textContent).toMatch(/先到“这台电脑”页填/)
+    expect(host.querySelector<HTMLInputElement>('input[name="ai-key-source"]')!.disabled).toBe(true)
+  })
+  it('已保存：直接试，不再存；没通的说明显示出来', async () => {
+    await open(SAVED, { test: { ok: false, message: '密钥不对', ms: 80 } })
+    await click(button('试一下', 1))
+    expect(calls).toEqual(['test:intent'])
+    expect(host.textContent).toMatch(/密钥不对/)
+  })
+  it('没存成就不试', async () => {
+    await open(SAVED, { saveError: '接口地址格式不对' })
+    await type(host.querySelector('input[aria-label="接口地址"]')!, 'https://llm.example.test/v2')
+    await click(button('保存并试一下'))
+    expect(calls).toEqual(['save'])
+    expect(host.textContent).toMatch(/没保存：接口地址格式不对/)
+  })
+  it('更换密钥：存完回到“已填”，页面上没有原文', async () => {
+    await open(SAVED)
+    await click(button('更换'))
+    await type(host.querySelector('input[type="password"]')!, 'fake-key-for-test')
+    await click(button('保存接口和模型'))
+    expect(sent[0]!.key).toBe('fake-key-for-test')
+    expect(host.querySelector('input[type="password"]')).toBeNull()
+    expect(host.innerHTML).not.toContain('fake-key-for-test')
+    expect(host.textContent).toMatch(/已填/)
+  })
+  it('读到的模型能选；读不到说明可以手填', async () => {
+    await open(SAVED)
+    await click(button('读取可选模型'))
+    await click(button('▾'))
+    const options = [...host.querySelectorAll<HTMLElement>('[role="option"]')]
+    expect(options.map((x) => x.textContent)).toEqual(['m1', 'm2'])
+    await click(options[1]!)
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="回复评论用的模型"]')!.value).toBe('m2')
+    expect(host.textContent).toMatch(/有没保存的修改/)
+  })
+  it('模型名空着也能存、能读列表；试不了，提示还没选模型', async () => {
+    await open(SAVED)
+    await type(host.querySelector('input[aria-label="回复评论用的模型"]')!, '')
+    expect(host.textContent).toMatch(/还没选模型，评论回复用不了模型起草/)
+    expect(button('保存并试一下').disabled).toBe(true)
+    await click(button('保存并读取可选模型'))
+    expect(calls).toEqual(['save', 'list'])
+    expect(sent[0]!.model).toBe('')
+  })
+  it('选了借用、语音密钥后来没了：说去“这台电脑”页填', async () => {
+    await open({ ...SAVED, url: BAILIAN_URL, useAsrKey: true, canUseAsrKey: false, hasKey: false })
+    expect(host.textContent).toMatch(/语音服务的密钥还没填。先到“这台电脑”页填/)
+    expect(button('试一下').disabled).toBe(true)
+  })
+  it('读不到列表：说原因', async () => {
+    await open(SAVED, { list: { ok: false, models: [], message: '这家不提供列表' } })
+    await click(button('读取可选模型'))
+    expect(host.textContent).toMatch(/这家不提供列表。可以直接手填/)
+  })
+})
+
+describe('两个开关', () => {
+  const switches = (): HTMLInputElement[] => [...host.querySelectorAll<HTMLInputElement>('input[role="switch"]')]
+  it('打开各自确认，另一个开关的值保留', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await open(SAVED, { intent: { enabled: true } })
+    await click(switches()[1]!)
+    expect(confirm).toHaveBeenLastCalledWith(MEDIA_INTENT_CONFIRM)
+    expect(onIntent).toHaveBeenLastCalledWith({ enabled: true, media: true })
+    await open(SAVED, { intent: { enabled: false, media: true } })
+    await click(switches()[0]!)
+    expect(confirm).toHaveBeenLastCalledWith(INTENT_MODEL_CONFIRM)
+    expect(onIntent).toHaveBeenLastCalledWith({ enabled: true, media: true })
+  })
+  it('确认框点了取消就不改；关掉不用确认', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    await open(SAVED, { intent: { enabled: true, media: false } })
+    await click(switches()[1]!)
+    expect(onIntent).not.toHaveBeenCalled()
+    await click(switches()[0]!)
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(onIntent).toHaveBeenLastCalledWith({ enabled: false })
+  })
+  it('接口没配好：两个开关旁都提示不会生效', async () => {
+    await open(NONE, { intent: { enabled: true } })
+    expect(host.textContent).toMatch(/接口或模型还没配好，现在不会生效/)
+    expect(host.textContent).toMatch(/接口或模型还没配好，打开了也不会生效/)
+  })
+})
