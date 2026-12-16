@@ -33,6 +33,8 @@ export interface TileInput {
   keepExplain?: EngineState['keepExplain']
   config: ModeConfig | null | undefined
   media: Pick<MediaCueSettings, 'cues' | 'voiceTrigger'> | null | undefined
+  /** 正在问模型要不要播的那一条（最多 1.5 秒）；只换这一格里的字，格子不增不减 */
+  judging?: { name: string }
 }
 
 /** 改价、福袋和券各对应脚本里的哪些动作 */
@@ -92,7 +94,7 @@ function mediaTile(input: TileInput): StatusTile | null {
   return {
     key: 'media',
     name: '播素材',
-    value: judged ? '判断后播' : '听到就播',
+    value: input.judging ? '正在判断' : judged ? '判断后播' : '听到就播',
     tone: 'warn',
     auto: true,
     note: `${on} 条`,

@@ -7,7 +7,6 @@ import {
   formatDuration,
   formatUntil,
   headline,
-  levelLabel,
   micLabel,
   pausedByLabel,
   reasonLabel,
@@ -62,13 +61,6 @@ describe('状态文案', () => {
     expect(pausedByLabel('offline')).toBe('断网')
     expect(pausedByLabel('startup')).toBe('刚启动')
     expect(pausedByLabel(undefined)).toBe('未知原因')
-  })
-
-  it('档位', () => {
-    expect(levelLabel('hint').text).toBe('提示')
-    expect(levelLabel('confirm').text).toBe('确认')
-    expect(levelLabel('auto')).toEqual({ text: '自动', tone: 'warn' })
-    expect(levelLabel('off')).toEqual({ text: '已关闭', tone: 'muted' })
   })
 
   it('动作结果', () => {

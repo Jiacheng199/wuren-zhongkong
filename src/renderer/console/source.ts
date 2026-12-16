@@ -49,7 +49,7 @@ export interface ConsoleSource {
 
 export interface MediaSource {
   settings: Pick<MediaCueSettings, 'cues' | 'voiceTrigger'> | null
-  status: Pick<MediaStatus, 'playing'> | null
+  status: Pick<MediaStatus, 'playing' | 'judging'> | null
 }
 
 export interface CartReadControl {

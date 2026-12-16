@@ -35,14 +35,14 @@ button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 .wzk-loading { padding: 24px 16px; color: var(--sub); }
 
 .wzk { height: 100vh; display: flex; flex-direction: column; min-width: 0; }
-.wzk-fixed { flex: 0 1 auto; min-height: 0; overflow: hidden; display: flex; flex-direction: column; gap: 10px; padding: 12px 12px 10px; border-bottom: 1px solid var(--line); background: var(--bg); }
+.wzk-fixed { flex: 0 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 12px 12px 10px; border-bottom: 1px solid var(--line); background: var(--bg); }
 .wzk-scroll { flex: 1 1 0; min-height: 0; overflow-y: auto; padding: 4px 12px 12px; }
 .wzk-footer { flex: none; display: flex; gap: 6px; padding: 10px 12px; border-top: 1px solid var(--line); background: var(--bg); }
 .wzk-footer .btn { flex: 1 1 auto; padding-inline: 6px; white-space: nowrap; }
 
 /* 窗口矮的时候固定区只压缩待处理和告警（里面自己滚动，各留一张、一条的高度），接管按钮和底部入口不会被挤出去 */
 .wzk-fixed > * { flex: none; }
-.wzk-fixed > .pending { flex: 0 1 auto; min-height: 170px; }
+.wzk-fixed > .pending { flex: 0 1 auto; min-height: 190px; }
 .wzk-fixed > .alerts { flex: 0 1 auto; min-height: 54px; }
 
 /* 色调 */
@@ -71,7 +71,7 @@ button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 .status-title { font-size: 20px; font-weight: 700; letter-spacing: 1px; }
 .status-meta { margin-left: auto; color: var(--sub); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .status-detail { margin: 0; color: var(--sub); font-size: 13px; line-height: 1.4; }
-.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 6px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 6px; }
 /* 每格：左上是功能名，右上是小字（持续讲解、几条素材），下面是现在的方式。点了去设置 */
 .tile { display: grid; grid-template-columns: 1fr auto; gap: 1px 6px; align-items: baseline; padding: 5px 8px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); text-align: left; min-width: 0; }
 .tile:hover { background: var(--panel-2); }
@@ -80,7 +80,7 @@ button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 .tile-value { grid-area: 2 / 1 / 3 / 3; font-weight: 700; font-size: 15px; line-height: 1.3; }
 /* 暂停时这些方式都没在起作用，压暗一点 */
 .is-paused .tile-value { opacity: .7; }
-.status-row { display: flex; align-items: center; gap: 10px; font-size: 13px; }
+.status-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 13px; }
 .mic { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
 .mic-bars { display: inline-flex; align-items: flex-end; gap: 2px; height: 14px; }
 .mic-bars i { display: block; width: 3px; background: #3a3f48; border-radius: 1px; }
@@ -93,7 +93,7 @@ button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 .mic-problem { padding: 2px 8px; margin: -2px 0 -2px -8px; border: 0; border-radius: 6px; background: transparent; font: inherit; font-family: var(--font-num); font-weight: 600; }
 .mic-problem:hover { background: rgba(255, 77, 79, .12); }
 .mic-go, .alert-go { font-size: 12px; font-weight: 400; text-decoration: underline; text-underline-offset: 3px; }
-.explaining { margin-left: auto; color: var(--sub); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.explaining { margin-left: auto; min-width: 0; max-width: 100%; color: var(--sub); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .explaining b { color: var(--text); }
 
 /* 一键接管 / 恢复 */
@@ -172,8 +172,9 @@ button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 /* 开播自检入口：上一次有没通过的项时变成警示色 */
 .btn-selfcheck.has-problem { color: #d4380d; border-color: #d4380d; }
 
-/* 已开播时长的说明和校正：不刺眼但看得见，放在状态标题下面、靠右 */
-.liveclock { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; margin-top: -4px; }
+/* 已开播时长的说明和校正：不刺眼但看得见，和麦克风同一行、靠右；点开校正时占满一行 */
+.liveclock { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; margin-left: auto; }
+.liveclock:has(.liveclock-box) { flex: 1 1 100%; }
 .liveclock-row { display: flex; align-items: center; gap: 6px; font-size: 12px; }
 .liveclock-note { color: var(--sub); }
 .liveclock-warn { color: #d9b36a; }
@@ -368,3 +369,12 @@ button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 .bk-notice-error b { color: #ff8a8c; }
 .bk-notice-main { flex: 1; min-width: 0; word-break: break-word; }
 .bk-notice .btn { flex: none; }
+
+/* 窗口矮（最矮 640）：状态区压紧，把地方留给待处理和告警；接管按钮不变。还放不下时整个固定区能滚 */
+@media (max-height: 760px) {
+  .wzk-fixed { gap: 8px; padding-block: 8px; }
+  .status { gap: 6px; }
+  .wzk:not(.is-paused) .status-detail { display: none; }
+  .tile { padding-block: 3px; }
+  .keep { padding-block: 4px; }
+}

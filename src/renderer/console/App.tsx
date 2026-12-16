@@ -21,7 +21,7 @@ import { LiveClockNote } from './LiveClockNote'
 import { foldRecent, keepExplainView, keepResumeEntry, type KeepResumeEntry } from './keepExplain'
 import { showDismissAll, summarizeDismissAll, type DismissResult } from './alerts'
 import { isReply, recentLines, replyCardView, sortPending } from './reply'
-import { mediaLogLines, mergeMediaRows } from './media'
+import { mediaLogLabel, mediaLogLines, mergeMediaRows } from './media'
 import { MediaSection } from './MediaSection'
 import { OperatorPanel } from './OperatorPanel'
 import { pageBarView } from './pageWindow'
@@ -130,7 +130,7 @@ function PageBar({ control }: { control: PageWindowControl }) {
 }
 
 function StatusPanel({ state, now, demo, actions, config, media, readOnly }: { state: EngineState; now: number; demo: boolean; actions: ConsoleActions; config: ModeConfig | null; media: MediaSource; readOnly: boolean }) {
-  const tiles = statusTiles({ levels: state.levels, keepExplain: state.keepExplain, config, media: media.settings })
+  const tiles = statusTiles({ levels: state.levels, keepExplain: state.keepExplain, config, media: media.settings, judging: media.status?.judging })
   const head = headline(state, runningDetail(tiles, readOnly))
   const clock = liveClockView(state, now)
   const mic = micLabel(state.mic)
@@ -157,7 +157,6 @@ function StatusPanel({ state, now, demo, actions, config, media, readOnly }: { s
         </span>
         <BackupStatusBadge dotOnly onClick={() => actions.openWindow('config', 'computer')} />
       </div>
-      <LiveClockNote view={clock} liveStartedAt={state.liveStartedAt} now={now} onCorrect={actions.setLiveElapsedMinutes} />
       <p className="status-detail">{head.detail}</p>
       <div className="tiles">
         {tiles.map((t) => (
@@ -179,6 +178,7 @@ function StatusPanel({ state, now, demo, actions, config, media, readOnly }: { s
             <span className="mic-go">去设置</span>
           </button>
         )}
+        <LiveClockNote view={clock} liveStartedAt={state.liveStartedAt} now={now} onCorrect={actions.setLiveElapsedMinutes} />
         {/* 下面的持续讲解条、“接上持续讲解”已经写了是哪个商品，就不再重复 */}
         {state.currentExplain && !resumeEntry && state.keepExplain?.cartIndex !== state.currentExplain.cartIndex && (
           <div className="explaining">
@@ -322,7 +322,7 @@ function PendingCard({ record, actions, now, mode }: { record: ActionRecord; act
       <div className="pcard-top">
         <span className="pcard-kind">
           {FEATURE_NAME[record.feature] === KIND_LABEL[record.kind] ? KIND_LABEL[record.kind] : `${FEATURE_NAME[record.feature]} · ${KIND_LABEL[record.kind]}`}
-          {direct && <span className="tag-direct">直接执行</span>}
+          {direct && <span className="tag-direct">{isCountdown ? '自动' : '直接执行'}</span>}
         </span>
         {cm === 'executing' ? (
           <span className="pcard-exec">执行中…</span>
@@ -532,7 +532,7 @@ function RecentPanel({ records, mediaLogs, now }: { records: ActionRecord[]; med
           {rows.map((row) => {
             if (row.type === 'media') {
               const e = row.entry
-              const st = e.status ? actionStatusLabel(e.status) : { text: '已记录', tone: 'muted' as const }
+              const st = mediaLogLabel(e)
               const lines = mediaLogLines(e)
               return (
                 <li key={`m-${e.id}`} className="row row-recent row-media">

@@ -55,6 +55,15 @@ describe('评论回复、播素材：开着才有一格', () => {
     expect(find(tiles({ config: { ...reply(true, 'auto'), limits: limits(0) } }), 'comments')?.value).toBe('直接自动发')
   })
 
+  it('正在问模型：只换字，别的不变，布局不跳', () => {
+    const { settings } = demoMedia('')
+    const config = { levels: HINT, voiceIntentModel: { enabled: false, media: true } }
+    const before = tiles({ media: settings, config })
+    const during = tiles({ media: settings, config, judging: { name: '开场音效' } })
+    expect(find(during, 'media')?.value).toBe('正在判断')
+    expect(during.map((t) => ({ ...t, value: '' }))).toEqual(before.map((t) => ({ ...t, value: '' })))
+  })
+
   it('播素材：语音触发开着、有启用的素材才显示；模型判断开着写出来', () => {
     const { settings } = demoMedia('')
     expect(find(tiles({ media: settings }), 'media')).toMatchObject({ value: '听到就播', note: '2 条', section: 'media', auto: true })

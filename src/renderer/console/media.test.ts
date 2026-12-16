@@ -3,7 +3,7 @@ import type { ActionRecord, LogEntry } from '@shared/types'
 import type { MediaCue } from '../../main/media/types'
 import { foldRecent } from './keepExplain'
 import { ALERT_CODE_LABEL, actionStatusLabel } from './format'
-import { isMediaLog, mediaBarMode, mediaCompactText, mediaLogLines, mergeMediaRows } from './media'
+import { isMediaLog, mediaBarMode, mediaCompactText, mediaLogLabel, mediaLogLines, mergeMediaRows } from './media'
 
 const T = 1_765_000_000_000
 
@@ -91,6 +91,12 @@ describe('操作日志里的播放记录', () => {
       'act@60',
       'media@90'
     ])
+  })
+
+  it('模型判断：要播的不显示（和播放记录重复），没播的、按规则播的照常显示', () => {
+    const rows = mergeMediaRows([], [log(T, { mediaJudge: 'play' }), log(T - 1, { mediaJudge: 'skip', status: 'blocked' }), log(T - 2, { mediaJudge: 'cancelled' }), log(T - 3, { mediaJudge: 'rule' }), log(T - 4)])
+    expect(rows.map((r) => r.type === 'media' && mediaLogLabel(r.entry).text)).toEqual(['没播', '没播', '按规则播', '成功'])
+    expect(mediaLogLines(log(T, { mediaJudge: 'skip' })).sub).toBe('要不要播素材 · 语音“欢迎来到直播间”')
   })
 
   it('同一条日志不重复，最多 limit 行', () => {

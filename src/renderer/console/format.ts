@@ -1,7 +1,7 @@
 /**
  * 控制台用到的纯函数：时间格式化、状态文案、列表筛选。不碰 React、不碰 window，方便单元测试。
  */
-import type { ActionKind, ActionRecord, ActionStatus, AlertCode, AutomationLevel, EngineState, FeatureId, TakeoverSource, TriggerReason, UpcomingItem } from '@shared/types'
+import type { ActionKind, ActionRecord, ActionStatus, AlertCode, EngineState, FeatureId, TakeoverSource, TriggerReason, UpcomingItem } from '@shared/types'
 
 /** 色调：界面上只用这几种颜色表达状态 */
 export type Tone = 'ok' | 'warn' | 'danger' | 'info' | 'muted'
@@ -62,12 +62,6 @@ export function pausedByLabel(source: TakeoverSource | undefined): string {
   return source ? PAUSED_BY_LABEL[source] : '未知原因'
 }
 
-export const FEATURE_LABEL: Record<'F1' | 'F2' | 'F3', string> = {
-  F1: '改价',
-  F2: '讲解',
-  F3: '福袋和券'
-}
-
 export const FEATURE_NAME: Record<FeatureId, string> = {
   F0: '配置',
   F1: '改价',
@@ -75,19 +69,6 @@ export const FEATURE_NAME: Record<FeatureId, string> = {
   F3: '福袋和券',
   F4: '评论回复',
   F5: '控制台'
-}
-
-export function levelLabel(level: AutomationLevel | 'off'): { text: string; tone: Tone } {
-  switch (level) {
-    case 'hint':
-      return { text: '提示', tone: 'info' }
-    case 'confirm':
-      return { text: '确认', tone: 'ok' }
-    case 'auto':
-      return { text: '自动', tone: 'warn' }
-    case 'off':
-      return { text: '已关闭', tone: 'muted' }
-  }
 }
 
 export const KIND_LABEL: Record<ActionKind, string> = {

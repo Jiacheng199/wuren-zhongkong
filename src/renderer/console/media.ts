@@ -7,6 +7,7 @@
  */
 import type { LogEntry } from '@shared/types'
 import type { MediaCueSettings, MediaStatus } from '../../main/media/types'
+import { actionStatusLabel, type Tone } from './format'
 import type { RecentRow } from './keepExplain'
 
 export function hasMediaApi(): boolean {
@@ -44,7 +45,14 @@ export function isMediaLog(entry: Pick<LogEntry, 'kind'>): boolean {
 /** 最近操作里一条播放记录的两行文字。summary 已经写了素材名、怎么触发的、结果 */
 export function mediaLogLines(entry: LogEntry): { text: string; sub: string } {
   const how = entry.reason?.type === 'voice' ? `语音“${entry.reason.text}”` : '运营手动'
-  return { text: entry.summary, sub: `语音播素材 · ${how}` }
+  return { text: entry.summary, sub: `${entry.mediaJudge ? '要不要播素材' : '语音播素材'} · ${how}` }
+}
+
+/** 右边的结果标签。模型判断的那几条不是播放，不写“成功”“被拦下” */
+export function mediaLogLabel(entry: Pick<LogEntry, 'status' | 'mediaJudge'>): { text: string; tone: Tone } {
+  if (entry.mediaJudge === 'rule') return { text: '按规则播', tone: 'info' }
+  if (entry.mediaJudge) return { text: '没播', tone: 'muted' }
+  return entry.status ? actionStatusLabel(entry.status) : { text: '已记录', tone: 'muted' }
 }
 
 /** 最近操作里的一行：动作记录（可能是折叠后的续弹）或者一条播放记录 */
@@ -58,13 +66,14 @@ function rowTime(row: MergedRow): number {
 
 /**
  * 把动作记录行和播放记录按时间合在一起，新的在前，最多 limit 行。
+ * 模型判断“要播”的不显示：紧接着就有一条播放记录，会重复。
  * 同一时间的，动作记录排前面（顺序稳定）。播放记录只取 mediaCue，同一 id 只出现一次。
  */
 export function mergeMediaRows(rows: RecentRow[], logs: LogEntry[], limit = 25): MergedRow[] {
   const seen = new Set<string>()
   const media: MergedRow[] = []
   for (const e of logs) {
-    if (!isMediaLog(e) || seen.has(e.id)) continue
+    if (!isMediaLog(e) || e.mediaJudge === 'play' || seen.has(e.id)) continue
     seen.add(e.id)
     media.push({ type: 'media', entry: e })
   }
