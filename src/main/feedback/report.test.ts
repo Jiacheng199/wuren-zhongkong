@@ -87,6 +87,13 @@ describe('过滤', () => {
     for (const leaked of ['bucketSecret', 'abcdefghijklmnop', '5tAbCdEf', 'abc.def', 'sid=', '0f9e8d7c', '444455556666']) expect(out).not.toContain(leaked)
   })
 
+  it('播素材的模型判断：模型写的原因可能带昵称，不带出去', () => {
+    const e = log({ kind: 'mediaCue', mediaJudge: 'skip', reason: { type: 'voice', text: '感谢小鱼（老粉）加急下单', verb: '加急' }, summary: '素材“加急”要不要播：模型判断不播（在感谢小鱼（老粉）下单），用时 420 毫秒，按模型不播', detail: '主播说：“感谢小鱼（老粉）加急下单”，命中触发词“加急”' })
+    const out = createRedactor([e], []).entry(e)
+    expect(JSON.stringify(out)).not.toContain('小鱼')
+    expect(out.summary).toBe('素材“加急”要不要播：模型判断不播，用时 420 毫秒，按模型不播')
+  })
+
   it('账号和店铺：网址只留域名，长数字、邮箱、用户名、长串标识抹掉；普通文字不动', () => {
     const r = createRedactor([], [])
     expect(r.text('页面地址：https://buyin.example.com/live/control?shop_id=123&uid=9，已打开')).toBe('页面地址：https://buyin.example.com/…，已打开')

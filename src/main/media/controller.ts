@@ -56,6 +56,8 @@ export interface MediaLogEntry {
   detail?: string
   /** 有这个就是一条“模型判断”的日志：模型怎么判、用时、最后按谁走 */
   judge?: { play: boolean; by: 'model' | 'rule'; ms: number; why?: string; error?: string }
+  /** 等模型时就被接管、停止了：没播过，别和“播到一半停了”混在一起 */
+  judgeCancelled?: boolean
 }
 
 /** 模型判断（app 层把开关和模型接进来） */
@@ -308,7 +310,7 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
     if (!p) return
     pending = undefined
     p.ctrl.abort()
-    log({ at: timers.now(), cueId: p.cue.id, name: p.cue.name, kind: p.cue.source.type, origin: p.origin, status: 'cancelled', detail: `等模型判断时${detail}，这一条不播` })
+    log({ at: timers.now(), cueId: p.cue.id, name: p.cue.name, kind: p.cue.source.type, origin: p.origin, status: 'cancelled', judgeCancelled: true, detail: `等模型判断时${detail}，这一条不播` })
     notify()
   }
 

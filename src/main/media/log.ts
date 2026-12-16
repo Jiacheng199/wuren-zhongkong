@@ -2,11 +2,10 @@
 import type { LogEntry } from '@shared/types'
 import type { MediaLogEntry } from './controller'
 
-/** 操作日志：LogEntry.kind 现在没有“播放素材”，先用 'mediaCue'（已在交接里提出要加进 src/shared/types.ts） */
 export function toLogInput(e: MediaLogEntry): Omit<LogEntry, 'id' | 'at'> & { at: number } {
   if (e.judge) return judgeLogInput(e, e.judge)
   const how = e.origin.type === 'voice' ? `语音“${e.origin.text}”命中“${e.origin.trigger}”` : '手动'
-  const result = { succeeded: '播完', failed: '失败', blocked: '没播', cancelled: '中途停止' }[e.status]
+  const result = e.judgeCancelled ? '没播' : { succeeded: '播完', failed: '失败', blocked: '没播', cancelled: '中途停止' }[e.status]
   return {
     at: e.at,
     feature: 'F5',
@@ -14,10 +13,10 @@ export function toLogInput(e: MediaLogEntry): Omit<LogEntry, 'id' | 'at'> & { at
     reason: e.origin.type === 'voice' ? { type: 'voice', text: e.origin.text, verb: e.origin.trigger } : { type: 'manual', by: 'operator' },
     summary: `播放素材“${e.name}”（${how}）：${result}`,
     status: e.status,
-    ...(e.detail ? { detail: e.detail } : {})
+    ...(e.detail ? { detail: e.detail } : {}),
+    ...(e.judgeCancelled ? { mediaJudge: 'cancelled' as const } : {})
   }
 }
-
 
 /** 模型判断的那一条：模型怎么判、用时、最后按谁走 */
 function judgeLogInput(e: MediaLogEntry, j: NonNullable<MediaLogEntry['judge']>): Omit<LogEntry, 'id' | 'at'> & { at: number } {
@@ -34,6 +33,7 @@ function judgeLogInput(e: MediaLogEntry, j: NonNullable<MediaLogEntry['judge']>)
     reason: { type: 'voice', text, verb: trigger },
     summary: `素材“${e.name}”要不要播：${decision}`,
     status: e.status,
-    detail: `主播说：“${text}”，命中触发词“${trigger}”`
+    detail: `主播说：“${text}”，命中触发词“${trigger}”`,
+    mediaJudge: j.by === 'rule' ? 'rule' : j.play ? 'play' : 'skip'
   }
 }
