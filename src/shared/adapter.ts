@@ -49,7 +49,12 @@ export interface PageSnapshot {
 }
 
 export interface PageComment {
+  /** 本次上报的编号，刷新页面后会变 */
   id: string
+  /** 仅在评论行明确给出消息编号时有值 */
+  messageId?: string
+  /** 首屏或整屏重读时的行号（从 0 起），正常追加不设 */
+  snapshotIndex?: number
   at: number
   user: string
   text: string

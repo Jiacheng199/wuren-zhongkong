@@ -4,7 +4,7 @@
  * 硬性规则：
  * - 评论只读。这里没有任何“发评论、回复、拉黑、点页面”的能力，只产出给人看的状态。
  * - 隐私：分析用的评论只在内存里，只留最近 retentionMs；不写操作日志、不打印。
- *   每场的评论记录交给 recorder（本机 CSV，保存 90 天，不上传）。
+ *   每场的评论记录交给 recorder（本机 CSV，保存 90 天，沿用已有的备份设置）。
  * - 建议回复先查标准答案库，命中了就只用标准答案；没命中才问大模型，大模型的建议一律标“需人工核对”。
  */
 import type { PageComment } from '@shared/adapter'
@@ -462,7 +462,9 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
     if (options.recorder) {
       try {
         options.recorder.record({
-          at: stored.at,
+          at: Number.isFinite(comment.at) ? comment.at : stored.at,
+          ...(comment.messageId ? { messageId: comment.messageId } : {}),
+          ...(comment.snapshotIndex !== undefined ? { snapshotIndex: comment.snapshotIndex } : {}),
           user,
           text,
           ...(typeof comment.type === 'string' && comment.type.trim() !== '' ? { type: comment.type.trim() } : {}),

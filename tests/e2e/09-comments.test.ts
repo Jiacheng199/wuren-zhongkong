@@ -8,6 +8,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { CommentAssistantState } from '../../src/main/comments/types'
+import type { CommentHistory } from '@shared/recap'
 import { launchApp, sleep, until, type App } from './app'
 import { enabled, kit, mockConfig, requireBuild } from './kit'
 
@@ -90,7 +91,7 @@ describe.skipIf(!enabled)('联调：评论助手', () => {
     expect((await k.problems()).blocked).toEqual([])
   })
 
-  it('评论只读：页面没有收到任何点击和键盘输入；引擎里没有任何动作；评论原话不落盘', async () => {
+  it('评论只读：页面没有收到任何点击和键盘输入；引擎里没有任何动作；评论原话不进操作日志', async () => {
     await sleep(1500)
     expect(await k.inputs()).toEqual([])
     expect((await k.page()).clicks).toBe(0)
@@ -106,5 +107,56 @@ describe.skipIf(!enabled)('联调：评论助手', () => {
     const p = await k.problems()
     expect(p.mainErrors).toEqual([])
     expect(p.uiErrors).toEqual([])
+  })
+
+  it('开播首屏、同文连发、刷新重连、下播收尾都在同一场，复盘能逐条回看', { timeout: 120_000 }, async () => {
+    const history = (): Promise<CommentHistory> => app.js('console', 'window.wzk.getCommentHistory()')
+    // 关闭假页面定时发言，确保两次读取之间仅增加下面明确发送的评论。
+    await k.switchPage('static=1')
+    await until('开始采集首屏', async () => (await history()).rows.length >= 5)
+    for (let i = 0; i < 4; i++) await viewerSays('测试观众', '连续发言')
+    const first = await until('四次发言均已记录', async () => {
+      const h = await history()
+      return h.rows.filter((r) => r.text === '连续发言').length === 4 ? h : undefined
+    })
+    expect(first.rows[0]?.text).toBe('3 号链接多少钱')
+    await k.switchPage('static=1')
+    const before = (await comments()).recentCount
+    for (let start = 0; start < 100; start += 20) {
+      await app.js('page', `for (let i = ${start}; i < ${start + 20}; i++) window.__mock.addComment('测试观众', '滚动评论' + i)`)
+    }
+    await viewerSays('末位观众', '最后一条可见评论')
+    await until('收到最后一条', async () => (await comments()).recentCount >= before + 101)
+    // 在原页面下播，保留末屏，验证状态变化本身能结束记录。
+    await app.js('page', `[...document.querySelectorAll('span')].find((e) => e.textContent === '直播中').textContent = '已下播'`)
+    await until('下播', async () => (await k.state()).liveStartedAt === undefined, 40_000)
+    await viewerSays('末位观众', '下播后不记录')
+    const ended = await history()
+    expect(ended.files).toEqual([first.selected])
+    expect(ended.rows.slice(0, -101)).toEqual(first.rows)
+    expect(ended.rows.slice(-101, -1).map((r) => r.text)).toEqual(Array.from({ length: 100 }, (_, i) => '滚动评论' + i))
+    expect(ended.rows.at(-1)?.text).toBe('最后一条可见评论')
+    expect(await k.clickFooter('复盘')).toBe(true)
+    await until('进入评论回看', () => app.js('recap', `(() => {
+      const button = [...document.querySelectorAll('button')].find((b) => b.textContent === '评论回看')
+      if (!button || button.disabled) return false
+      button.click()
+      return true
+    })()`).catch(() => false), 30_000)
+    const firstPage = await until('显示开播首屏', async () => {
+      const body = await app.js<string>('recap', 'document.body.innerText')
+      return body.includes('返回复盘') && !body.includes('正在读') ? body : undefined
+    })
+    expect(firstPage).toContain('3 号链接多少钱')
+    expect(firstPage).toContain('下一页')
+    await app.js('recap', `document.querySelector('[aria-label="评论翻页"] button:last-child').click()`)
+    const text = await until('翻页看到下播前的评论', async () => {
+      const body = await app.js<string>('recap', 'document.body.innerText')
+      return body.includes('最后一条可见评论') ? body : undefined
+    }, 30_000)
+    expect(text).toContain('滚动评论99')
+    expect(text).not.toContain('末位观众')
+    expect((await k.problems()).uiErrors).toEqual([])
+    expect((await k.problems()).blocked).toEqual([])
   })
 })

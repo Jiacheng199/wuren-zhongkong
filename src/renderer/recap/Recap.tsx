@@ -1,14 +1,16 @@
 /** 下播复盘（CLAUDE.md 第 26 条）：选一场，看这一场的数字和要留意的地方。只读 */
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { RecapReport, RecapSession, RecapSuspect } from '@shared/recap'
+import type { CommentHistory, RecapReport, RecapSession, RecapSuspect } from '@shared/recap'
 import { clockSec, elapsedText, headline, plainText, sections, sessionLabel, subtitle } from './view'
 
 export interface RecapSource {
   listRecaps(): Promise<RecapSession[]>
   getRecap(id: string): Promise<RecapReport | null>
+  getCommentHistory(file?: string): Promise<CommentHistory>
 }
 
 export function RecapApp({ source }: { source: RecapSource }) {
+  const [showComments, setShowComments] = useState(false)
   const [sessions, setSessions] = useState<RecapSession[] | null>(null)
   const [picked, setPicked] = useState<string | null>(null)
   const [report, setReport] = useState<RecapReport | null>(null)
@@ -39,10 +41,12 @@ export function RecapApp({ source }: { source: RecapSource }) {
   )
   useEffect(() => void load(null), [load])
 
+  if (showComments) return <CommentReview source={source} recap={picked} back={() => setShowComments(false)} />
   return (
     <div className="recap">
       <header className="rc-top">
         <h1>下播复盘</h1>
+        <button disabled={busy} onClick={() => setShowComments(true)}>评论回看</button>
         {sessions && sessions.length > 0 && (
           <select aria-label="选择场次" value={picked ?? ''} onChange={(e) => void load(e.target.value)}>
             {sessions.map((s) => (
@@ -59,6 +63,83 @@ export function RecapApp({ source }: { source: RecapSource }) {
       </header>
       {error && <p className="rc-error">{error}</p>}
       {report ? <Report report={report} /> : sessions && !busy && !error && <p className="rc-empty">还没有播过的场次。开播以后软件会自动记录，保留 90 天。</p>}
+    </div>
+  )
+}
+
+const PAGE_SIZE = 100
+
+function commentSessionLabel(file: string): string {
+  const [, date, hour, minute, n] = /^评论-(\d{4}-\d{2}-\d{2})-(\d{2})(\d{2})(?:-(\d+))?\.csv$/.exec(file)!
+  return `${date} ${hour}:${minute}${n ? ` · 第 ${n} 场` : ''}`
+}
+
+function CommentReview({ source, recap, back }: { source: RecapSource; recap: string | null; back: () => void }) {
+  const [history, setHistory] = useState<CommentHistory | null>(null)
+  const [busy, setBusy] = useState(true)
+  const [error, setError] = useState(false)
+  const [page, setPage] = useState(0)
+  const match = /^话术-(\d{4})(\d{2})(\d{2})-(\d{4})$/.exec(recap ?? '')
+  const initial = match ? `评论-${match[1]}-${match[2]}-${match[3]}-${match[4]}.csv` : undefined
+  const load = useCallback(async (file?: string) => {
+    setBusy(true)
+    setError(false)
+    try {
+      const data = await source.getCommentHistory(file)
+      setHistory(data)
+      setPage(0)
+    } catch {
+      setError(true)
+    } finally {
+      setBusy(false)
+    }
+  }, [source])
+  useEffect(() => void load(initial), [load, initial])
+  useEffect(() => { window.scrollTo(0, 0) }, [page, history?.selected])
+
+  const rows = history?.rows ?? []
+  const pages = Math.ceil(rows.length / PAGE_SIZE)
+  return (
+    <div className="recap">
+      <header className="rc-top">
+        <button onClick={back}>返回复盘</button>
+        <h1>评论回看</h1>
+        {history && history.files.length > 0 && (
+          <select aria-label="选择评论场次" disabled={busy} value={history.selected ?? ''} onChange={(e) => void load(e.target.value)}>
+            {!history.selected && <option disabled value="">本场暂无记录，可选择其他场次</option>}
+            {history.files.map((file) => (
+              <option key={file} value={file}>{commentSessionLabel(file)}</option>
+            ))}
+          </select>
+        )}
+        <button disabled={busy} onClick={() => void load(history?.selected ?? initial)}>{busy ? '正在读…' : '刷新'}</button>
+      </header>
+      {error ? <p className="rc-error" role="alert">读取评论失败，请刷新重试。</p> : !busy && !rows.length ? (
+        <p className="rc-empty">还没有评论记录。开播后会自动记录中控台可见的评论，本机保留 90 天。</p>
+      ) : history && (
+        <main>
+          <p className="rc-sub">共 {rows.length} 条，按采集时间排列。仅记录中控台显示的评论，本机保留 90 天。</p>
+          {pages > 1 && (
+            <nav className="rc-top rc-pages" aria-label="评论翻页">
+              <button disabled={page === 0} onClick={() => setPage(page - 1)}>上一页</button>
+              <select aria-label="按时间跳转" value={page} onChange={(e) => setPage(Number(e.target.value))}>
+                {Array.from({ length: pages }, (_, i) => (
+                  <option key={i} value={i}>第 {i + 1} 页 · {rows[i * PAGE_SIZE]!.time} 起</option>
+                ))}
+              </select>
+              <button disabled={page === pages - 1} onClick={() => setPage(page + 1)}>下一页</button>
+            </nav>
+          )}
+          <ul aria-label="整场评论">
+            {rows.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE).map((row, i) => (
+              <li key={i}>
+                <span className="rc-when">{row.time}<small>开播第 {row.minute} 分钟</small></span>
+                <div className="rc-comment">{row.text}</div>
+              </li>
+            ))}
+          </ul>
+        </main>
+      )}
     </div>
   )
 }

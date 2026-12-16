@@ -21,6 +21,7 @@ import { createTimeline } from './timeline'
 import { startUpdater, type UpdaterHandle } from './updater'
 import { startVoiceForApp } from './voice/app'
 import { createRecapService } from './recap'
+import { readCommentHistory } from './comments/history'
 import { createTranscriptRecorder, type TranscriptRecorder } from './voice/transcript'
 import { createProductCatalog } from './catalog'
 import { installMediaCues, type MediaCues } from './media/app'
@@ -321,7 +322,7 @@ function start(): void {
     ipcMain.handle(IPC.setConfig, (_e, next: SessionConfig) => config.set(next))
     ipcMain.handle(IPC.importProducts, () => config.importProducts())
     ipcMain.handle(IPC.recentLogs, (_e, limit: number) => logStore.recent(Math.min(Math.max(Number(limit) || 20, 1), 500)))
-    // 下播复盘（CLAUDE.md 第 26 条）：只读本机的操作日志和话术记录
+    // 下播复盘：按需读本机记录，评论不进入复盘摘要和复制内容。
     const recap = createRecapService({
       transcriptDir: join(app.getPath('userData'), 'transcripts'),
       logDir: join(app.getPath('userData'), 'logs'),
@@ -330,6 +331,10 @@ function start(): void {
     })
     ipcMain.handle(IPC.listRecaps, () => recap.list())
     ipcMain.handle(IPC.getRecap, (_e, id: unknown) => (typeof id === 'string' ? recap.get(id) : null))
+    ipcMain.handle(IPC.getCommentHistory, async (_e, file: unknown) => {
+      await recorder?.flush()
+      return readCommentHistory(join(app.getPath('userData'), 'comments'), file)
+    })
     ipcMain.handle(IPC.openWindow, (_e, name: WindowName, section: unknown) => {
       openWindow(name, CONFIG_SECTIONS.includes(section as ConfigSection) ? (section as ConfigSection) : undefined)
     })
@@ -369,7 +374,7 @@ function start(): void {
     }
     // 评论助手：只读评论（归类、高频问题、建议回复），不往页面上做任何操作，所以真实页面的只读模式也接。
     // 大模型没接（默认不发任何请求），建议回复只来自标准答案库。
-    // 每场评论记成 CSV，只存在本机用户数据目录的 comments 文件夹，保留 90 天。
+    // 每场评论记成 CSV，本机用户数据目录的 comments 文件夹保留 90 天。
     const pageBridge = bridge
     // 帧心跳：收在后台的页面不刷新了，软件就滚不动列表、点不准 —— 马上调出并暂停
     renderWatch = createRenderWatch({
