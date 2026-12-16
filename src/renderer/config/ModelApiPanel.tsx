@@ -7,8 +7,10 @@ import type { ModelApiStatus, ModelPurpose } from '@shared/types'
 import { Choice, Row, Section } from './fields'
 import {
   BAILIAN_MODEL,
+  asrKeyAllowed,
   asrKeyUsable,
   buildAiInput,
+  changeUrl,
   formDirty,
   formFromStatus,
   formProblem,
@@ -17,6 +19,7 @@ import {
   modelOptions,
   needsSave,
   ownKeyKept,
+  refreshForm,
   switchProvider,
   testNote,
   willHaveKey,
@@ -46,20 +49,21 @@ export function useModelApiStatus(): [ModelApiStatus | null | 'unavailable', (s:
   return [available ? status : 'unavailable', setStatus]
 }
 
-/** 语音服务的密钥填了没有；还没读到是 null */
-function useHasAsrKey(): boolean | null {
+/** 语音服务的密钥填了没有；还没读到是 null。每次切到这一页都重新读 */
+function useHasAsrKey(active: boolean): boolean | null {
   const [has, setHas] = useState<boolean | null>(null)
   useEffect(() => {
+    if (!active) return
     if (!hasAppSettingsApi(window)) return setHas(false)
     let alive = true
     window.wzk.getAppSettings().then(
       (s) => alive && setHas(s.hasAsrKey),
-      () => alive && setHas(false)
+      () => alive && setHas((h) => h ?? false)
     )
     return () => {
       alive = false
     }
-  }, [])
+  }, [active])
   return has
 }
 
@@ -163,8 +167,18 @@ function ModelBox(props: { label: string; value: string; models: string[]; provi
 
 type Busy = 'save' | 'list' | ModelPurpose
 
-export function ModelApiPanel(props: { status: ModelApiStatus | null | 'unavailable'; onStatus: (s: ModelApiStatus) => void }) {
-  const hasAsrKey = useHasAsrKey()
+export interface ModelApiPanelProps {
+  status: ModelApiStatus | null | 'unavailable'
+  onStatus: (s: ModelApiStatus) => void
+  /** 这一页现在看不看得见（默认看得见）。重新看见时再读一次语音密钥填没填 */
+  active?: boolean
+  /** 接口和模型有没有没保存的修改；变了才回调，卸载时回调 false */
+  onDirtyChange?: (dirty: boolean) => void
+}
+
+export function ModelApiPanel(props: ModelApiPanelProps) {
+  const active = props.active !== false
+  const hasAsrKey = useHasAsrKey(active)
   if (props.status === 'unavailable') {
     return (
       <Section title="接口">
@@ -179,12 +193,18 @@ export function ModelApiPanel(props: { status: ModelApiStatus | null | 'unavaila
       </Section>
     )
   }
-  return <ModelApiForm status={props.status} hasAsrKey={hasAsrKey} onStatus={props.onStatus} />
+  return <ModelApiForm status={props.status} hasAsrKey={hasAsrKey} onStatus={props.onStatus} active={active} onDirtyChange={props.onDirtyChange} />
 }
 
-function ModelApiForm(props: { status: ModelApiStatus; hasAsrKey: boolean; onStatus: (s: ModelApiStatus) => void }) {
+function ModelApiForm(props: { status: ModelApiStatus; hasAsrKey: boolean; onStatus: (s: ModelApiStatus) => void; active: boolean; onDirtyChange?: (dirty: boolean) => void }) {
   const { status, hasAsrKey } = props
   const [form, setForm] = useState<AiForm>(() => formFromStatus(status, hasAsrKey))
+  // 切回这一页时状态会重新读：没改过的表单跟着更新，改了没保存的留着
+  const [seen, setSeen] = useState({ status, hasAsrKey })
+  if (seen.status !== status || seen.hasAsrKey !== hasAsrKey) {
+    setSeen({ status, hasAsrKey })
+    setForm(refreshForm(form, seen, { status, hasAsrKey }))
+  }
   const [busy, setBusy] = useState<Busy | null>(null)
   const [saveNote, setSaveNote] = useState<ResultNote | null>(null)
   const [listNote, setListNote] = useState<ResultNote | null>(null)
@@ -204,6 +224,28 @@ function ModelApiForm(props: { status: ModelApiStatus; hasAsrKey: boolean; onSta
 
   const unsaved = needsSave(form, status, hasAsrKey)
   const dirty = formDirty(form, status, hasAsrKey)
+  const { active } = props
+  // 离开过这一页，密钥可能在别处换过：以前试出来的结果不再算数
+  useEffect(() => {
+    if (!active) setResults({})
+  }, [active])
+
+  const onDirtyRef = useRef(props.onDirtyChange)
+  onDirtyRef.current = props.onDirtyChange
+  const reported = useRef(false)
+  useEffect(() => {
+    if (dirty === reported.current) return
+    reported.current = dirty
+    onDirtyRef.current?.(dirty)
+  }, [dirty])
+  useEffect(
+    () => () => {
+      reported.current = false
+      onDirtyRef.current?.(false)
+    },
+    []
+  )
+
   const problem = formProblem(form, status, hasAsrKey)
   const keyReady = willHaveKey(form, status, hasAsrKey)
   const canStoreKey = status.canStoreKey !== false
@@ -307,10 +349,10 @@ function ModelApiForm(props: { status: ModelApiStatus; hasAsrKey: boolean; onSta
         />
         {form.provider === 'other' && (
           <Row label="接口地址" desc="照服务商给的填，以 https:// 开头">
-            <input className="ai-wide" aria-label="接口地址" value={form.otherUrl} placeholder="https://服务商给的地址/v1" spellCheck={false} onChange={(e) => set({ otherUrl: e.target.value })} />
+            <input className="ai-wide" aria-label="接口地址" value={form.otherUrl} placeholder="https://服务商给的地址/v1" spellCheck={false} onChange={(e) => change(changeUrl(form, e.target.value, status))} />
           </Row>
         )}
-        {form.provider === 'bailian' && (
+        {asrKeyAllowed(form, status) && (
           <div className="ai-key-source">
             <Choice<KeySource>
               name="ai-key-source"
@@ -423,6 +465,11 @@ function ModelApiForm(props: { status: ModelApiStatus; hasAsrKey: boolean; onSta
             <span className="muted">接口和模型已保存</span>
           )}
         </span>
+        {dirty && (
+          <button disabled={busy !== null} onClick={() => change(formFromStatus(status, hasAsrKey))}>
+            取消修改
+          </button>
+        )}
         <button className="primary" disabled={busy !== null || !unsaved || problem !== null} onClick={() => void run('save')}>
           保存接口和模型
         </button>

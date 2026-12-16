@@ -33,6 +33,12 @@ function parseUrl(raw: string): URL | undefined {
   }
 }
 
+/** 能不能把语音服务的密钥发到这个地址：只认百炼（含国际站）的主机名，和主进程 config/modelApi.ts 的判断一致 */
+export function isBailianHost(raw: string): boolean {
+  const u = parseUrl(raw)
+  return !!u && u.protocol === 'https:' && ['dashscope.aliyuncs.com', 'dashscope-intl.aliyuncs.com'].includes(u.hostname)
+}
+
 /** 是不是百炼的 OpenAI 兼容地址（填到 /v1 或填完整都算） */
 export function isBailianUrl(raw: string): boolean {
   const u = parseUrl(raw)
@@ -41,9 +47,16 @@ export function isBailianUrl(raw: string): boolean {
 
 const savedOf = (status: ModelApiStatus | null): ModelApiStatus | null => (status?.source === 'saved' ? status : null)
 
-/** 语音服务的密钥能不能借来用：只有百炼可以，并且那把密钥已经填了 */
-export function asrKeyUsable(form: Pick<AiForm, 'provider'>, status: ModelApiStatus | null, hasAsrKey: boolean): boolean {
-  return form.provider === 'bailian' && (hasAsrKey || status?.canUseAsrKey === true)
+type Target = Pick<AiForm, 'provider' | 'otherUrl'>
+
+/** 现在这个地址可不可以借用语音服务的密钥（不管那把密钥填没填） */
+export function asrKeyAllowed(form: Target, status: ModelApiStatus | null): boolean {
+  return isBailianHost(formUrl(form, status))
+}
+
+/** 语音服务的密钥能不能借来用：地址是百炼的，并且那把密钥已经填了 */
+export function asrKeyUsable(form: Target, status: ModelApiStatus | null, hasAsrKey: boolean): boolean {
+  return asrKeyAllowed(form, status) && (hasAsrKey || status?.canUseAsrKey === true)
 }
 
 /** 已保存的设置 → 表单。没填过的先选百炼和推荐模型；环境变量里的（开发用）不填进来 */
@@ -53,7 +66,7 @@ export function formFromStatus(status: ModelApiStatus | null, hasAsrKey: boolean
     return {
       provider: 'bailian',
       otherUrl: '',
-      keySource: asrKeyUsable({ provider: 'bailian' }, status, hasAsrKey) ? 'asr' : 'own',
+      keySource: asrKeyUsable({ provider: 'bailian', otherUrl: '' }, status, hasAsrKey) ? 'asr' : 'own',
       keyMode: 'keep',
       keyText: '',
       model: BAILIAN_MODEL,
@@ -65,7 +78,7 @@ export function formFromStatus(status: ModelApiStatus | null, hasAsrKey: boolean
   return {
     provider,
     otherUrl: provider === 'other' ? saved.url : '',
-    keySource: saved.useAsrKey === true && provider === 'bailian' ? 'asr' : 'own',
+    keySource: saved.useAsrKey === true ? 'asr' : 'own',
     keyMode: 'keep',
     keyText: '',
     model: saved.model,
@@ -75,13 +88,13 @@ export function formFromStatus(status: ModelApiStatus | null, hasAsrKey: boolean
 }
 
 /** 表单现在指向的地址。已保存的就是百炼地址时原样留着，不改写法 */
-export function formUrl(form: AiForm, status: ModelApiStatus | null): string {
+export function formUrl(form: Target, status: ModelApiStatus | null): string {
   if (form.provider === 'other') return form.otherUrl.trim()
   const saved = savedOf(status)
   return saved && isBailianUrl(saved.url) ? saved.url : BAILIAN_URL
 }
 
-/** 换服务商。模型名各家不通用，不带过去：切回已保存的那家用存过的，切到百炼先填推荐值。借用语音服务的密钥只有百炼能用 */
+/** 换服务商。模型名各家不通用，不带过去：切回已保存的那家用存过的，切到百炼先填推荐值。填了一半的密钥也不带 */
 export function switchProvider(form: AiForm, provider: Provider, status: ModelApiStatus | null, hasAsrKey: boolean): AiForm {
   if (form.provider === provider) return form
   const base = formFromStatus(status, hasAsrKey)
@@ -89,13 +102,25 @@ export function switchProvider(form: AiForm, provider: Provider, status: ModelAp
   return {
     provider,
     otherUrl: form.otherUrl,
-    keySource: asrKeyUsable({ provider }, status, hasAsrKey) ? 'asr' : 'own',
+    keySource: asrKeyUsable({ provider, otherUrl: form.otherUrl }, status, hasAsrKey) ? 'asr' : 'own',
     keyMode: 'keep',
     keyText: '',
     model: provider === 'bailian' ? BAILIAN_MODEL : '',
     intentSame: true,
     intentModel: ''
   }
+}
+
+/** 改接口地址。改成不是百炼的，就不能再借用语音服务的密钥 */
+export function changeUrl(form: AiForm, otherUrl: string, status: ModelApiStatus | null): AiForm {
+  const next: AiForm = { ...form, otherUrl }
+  return next.keySource === 'asr' && !asrKeyAllowed(next, status) ? { ...next, keySource: 'own' } : next
+}
+
+/** 重新读到状态后表单怎么办：没改过的跟着新状态走，有没保存的修改就原样留着 */
+export function refreshForm(form: AiForm, before: { status: ModelApiStatus; hasAsrKey: boolean }, after: { status: ModelApiStatus; hasAsrKey: boolean }): AiForm {
+  const untouched = !formDirty(form, before.status, before.hasAsrKey)
+  return untouched && formDirty(form, after.status, after.hasAsrKey) ? formFromStatus(after.status, after.hasAsrKey) : form
 }
 
 function sameServer(x: string, y: string): boolean {
