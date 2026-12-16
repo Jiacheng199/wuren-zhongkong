@@ -119,7 +119,7 @@ describe('sanitizeConfig：回复评论和标准答案', () => {
   it('自动发送：选了就认，不看 allowAuto（第 14 条）；F1–F3 的自动档照旧锁着', () => {
     expect(sanitizeConfig({ commentReply: { enabled: true, level: 'auto' } })).toMatchObject({ config: { commentReply: { enabled: true, level: 'auto' } }, problems: [] })
     expect(sanitizeConfig({ commentReply: { level: 'auto' } }, { allowAuto: false }).config.commentReply!.level).toBe('auto')
-    expect(sanitizeConfig({ commentReply: { level: 'fast' } }).problems).toEqual(['「回复评论」档位格式不对，已改成确认档'])
+    expect(sanitizeConfig({ commentReply: { level: 'fast' } }).problems).toEqual(['「回复评论」怎么发出去填得不对，已改成先确认'])
     expect(sanitizeConfig({ commentReply: { level: 'auto' }, levels: { F1: 'auto', F2: 'auto', F3: 'auto' } }).config.levels).toEqual({ F1: 'confirm', F2: 'confirm', F3: 'confirm' })
   })
   it('听到口令直接讲解：默认关、旧文件没有照常读；只认 true；格式不对按关闭并说明', () => {
