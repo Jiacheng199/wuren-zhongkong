@@ -1,0 +1,95 @@
+/**
+ * 下播复盘（CLAUDE.md 第 26 条）的数据约定：主进程按操作日志和话术记录现算，复盘窗口只负责显示。
+ * 里面不带观众昵称、账号、店铺 ID。
+ */
+
+/** 一场直播（来自一份话术记录：开播就会建这个文件） */
+export interface RecapSession {
+  /** 话术记录的文件名，读某一场时传回来 */
+  id: string
+  startedAt: number
+  /** 下播时间；还在播、或者没看到下播时是最后一条记录的时间 */
+  endedAt: number
+  /** live = 正在播；ended = 记到了下播；cut = 没记到下播（软件中途关了），按最后一条记录算 */
+  state: 'live' | 'ended' | 'cut'
+}
+
+/** 一句口令最后怎么样了 */
+export type VoiceOutcome =
+  | 'succeeded' // 讲解切过去了，页面回读确认
+  | 'hinted' // 只提示，没有要软件点
+  | 'expired' // 出了卡片，没人点，作废
+  | 'cancelled' // 运营点了取消
+  | 'takenOver' // 接管时一起取消
+  | 'yielded' // 运营自己先点了，让路
+  | 'blocked' // 被护栏拦下
+  | 'failed' // 点了没成功，或回读对不上
+  | 'unfinished' // 日志里没有结果（软件中途关了）
+
+export interface LatencyStat {
+  count: number
+  /** 毫秒 */
+  p50: number
+  p90: number
+  max: number
+}
+
+/** 疑似漏触发、疑似误触发的一条：要运营自己看一眼 */
+export interface RecapSuspect {
+  at: number
+  /** 开播后多少毫秒 */
+  elapsedMs: number
+  cartIndex?: number
+  /** 主播说的那句话 */
+  text: string
+  why: string
+}
+
+export interface CountItem {
+  label: string
+  count: number
+}
+
+export interface RecapReport {
+  session: RecapSession
+  durationMs: number
+  /** 软件没在自动工作的时间：已暂停，或者软件还没打开 */
+  pausedMs: number
+  /** 话术记录里一共多少句 */
+  sentences: number
+  voice: {
+    /** 听成讲解口令、交给引擎的次数 */
+    total: number
+    outcomes: Partial<Record<VoiceOutcome, number>>
+    /** 被拦下的原因 */
+    blockedReasons: CountItem[]
+    /** 不用人点的那些：从听到口令到页面确认 */
+    latencyDirect?: LatencyStat
+    /** 出卡片等人点的那些：包含等人点的时间 */
+    latencyConfirmed?: LatencyStat
+    /** 提到了“N 号链接”、软件判断不是要讲的次数 */
+    ignoredMentions: number
+    /** 模型复核：一共问了几次、模型和规则不一致的次数、没答上来按规则走的次数 */
+    judge?: { total: number; vetoed: number; rescued: number; failed: number }
+  }
+  suspects: { missed: RecapSuspect[]; wrong: RecapSuspect[] }
+  operator: {
+    /** 确认 + 取消 + 接管（需求文档里“人工干预次数”的口径） */
+    interventions: number
+    confirms: number
+    cancels: number
+    takeovers: CountItem[]
+    /** 断网、崩溃这类软件自己的暂停，不算人工干预 */
+    autoPauses: CountItem[]
+    manualOnPage: number
+    manualOnPanel: number
+  }
+  keepExplain: { succeeded: number; failed: number }
+  /** 各商品讲解成功的次数（只有经软件点的；运营在页面上点的日志里没有序号） */
+  products: { cartIndex: number; count: number }[]
+  replies: { proposed: number; sent: number; expired: number; cancelled: number; blocked: number; failed: number }
+  media: { played: number; blocked: number; failed: number }
+  /** 点了没成功的动作 */
+  failures: { at: number; elapsedMs: number; summary: string; detail?: string }[]
+  alerts: { message: string; count: number; firstAt: number; elapsedMs: number }[]
+}

@@ -4,6 +4,7 @@
  * 只用 node 自带的 fs，没有需要编译的原生依赖。目录由调用方传入（主进程里是 app.getPath('userData') 下的 logs）。
  */
 import { appendFileSync, mkdirSync, readFileSync, readdirSync, unlinkSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { LogStore } from '@shared/engine'
 import type { LogEntry } from '@shared/types'
@@ -48,6 +49,19 @@ function parseLines(text: string): StoredLogEntry[] {
     }
   }
   return out
+}
+
+/** 读一段时间（含两端）的日志，按时间先后。给下播复盘用，异步读，不卡主进程 */
+export async function readLogRange(dir: string, from: number, to: number): Promise<StoredLogEntry[]> {
+  const out: StoredLogEntry[] = []
+  const day = new Date(from)
+  day.setHours(12, 0, 0, 0)
+  const lastDay = dayKey(to)
+  for (; dayKey(day.getTime()) <= lastDay; day.setDate(day.getDate() + 1)) {
+    const text = await readFile(join(dir, `${dayKey(day.getTime())}.jsonl`), 'utf8').catch(() => '')
+    for (const entry of parseLines(text)) if (entry.at >= from && entry.at <= to) out.push(entry)
+  }
+  return out.sort((a, b) => a.at - b.at)
 }
 
 export function createLogStore(options: LogStoreOptions): LogStore {

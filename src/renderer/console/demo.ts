@@ -2,6 +2,7 @@
  * 演示模式（网址带 ?demo=1）：不连引擎，用一份会自己变化的假状态。
  * 只给单独开发和截图用，正式运行时不会走到这里。时间全部由调用方传入，方便用假时钟测试。
  */
+import type { WindowName } from '@shared/ipc'
 import type { ActionRecord, ActionRequest, Alert, CartReadStatus, CartRow, EngineState, LogEntry, PageWindowState, TakeoverSource, UpcomingItem } from '@shared/types'
 
 export interface ConsoleActions {
@@ -10,7 +11,7 @@ export interface ConsoleActions {
   confirm(id: string): void
   cancel(id: string): void
   skipUpcoming(id: string): void
-  openWindow(name: 'config' | 'prompter'): void
+  openWindow(name: WindowName): void
   /** 手动校正开播时间：现在已经播了多少分钟（0–1440） */
   setLiveElapsedMinutes(minutes: number): void
   /** 停止持续讲解（不再自动续弹“弹出讲解卡”） */
@@ -410,7 +411,7 @@ export function createDemo(start: number, options: DemoOptions = {}): Demo {
           emit()
         },
         openWindow(name) {
-          window.alert(`演示模式：这里会打开“${name === 'config' ? '开播配置' : '提词屏'}”窗口`)
+          window.alert(`演示模式：这里会打开“${{ config: '开播配置', prompter: '提词屏', recap: '下播复盘' }[name]}”窗口`)
         }
       }
     }

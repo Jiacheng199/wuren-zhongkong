@@ -4,6 +4,7 @@
  */
 import type { CommentAssistantState } from '../main/comments/types'
 import type { SelfCheckReport } from '../main/selfcheck/types'
+import type { RecapReport, RecapSession } from './recap'
 import type { AppSettingsInput, AppSettingsStatus, CartReadStatus, EngineState, LogEntry, ModelApiInput, ModelApiStatus, ModelApiTestResult, PageWindowState, SessionConfig, UpdateInfo } from './types'
 
 export const IPC = {
@@ -41,6 +42,9 @@ export const IPC = {
   importProducts: 'config:importProducts',
   recentLogs: 'log:recent',
   openWindow: 'app:openWindow',
+  /** 下播复盘：列场次、取一场 */
+  listRecaps: 'recap:list',
+  getRecap: 'recap:get',
   // 开播自检（和 src/main/selfcheck/types.ts 的 SELF_CHECK_IPC 是同一组通道，tests/ipc-contract.test.ts 核对）
   selfCheckRun: 'selfCheck:run',
   selfCheckLast: 'selfCheck:last',
@@ -50,7 +54,7 @@ export const IPC = {
   commentsChanged: 'comments:stateChanged'
 } as const
 
-export type WindowName = 'config' | 'prompter'
+export type WindowName = 'config' | 'prompter' | 'recap'
 
 export interface WzkApi {
   getState(): Promise<EngineState>
@@ -107,6 +111,11 @@ export interface WzkApi {
 
   recentLogs(limit: number): Promise<LogEntry[]>
   openWindow(name: WindowName): Promise<void>
+
+  /** 下播复盘：本机有记录的场次，新的在前（正在播的也在里面） */
+  listRecaps(): Promise<RecapSession[]>
+  /** 某一场的复盘，从本机的操作日志和话术记录现算；没有这一场为 null */
+  getRecap(id: string): Promise<RecapReport | null>
 
   /** 开播自检：跑一次，返回结果（不会抛错） */
   runSelfCheck(): Promise<SelfCheckReport>

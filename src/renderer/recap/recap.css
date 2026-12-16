@@ -1,0 +1,31 @@
+.recap { max-width: 920px; margin: 0 auto; padding: 0 20px 32px; line-height: 1.6; }
+.rc-top { position: sticky; top: 0; display: flex; align-items: center; gap: 10px; padding: 14px 0 12px; background: #14161a; border-bottom: 1px solid #262a31; }
+.rc-top h1 { margin: 0 6px 0 0; font-size: 18px; white-space: nowrap; }
+.rc-top select { flex: 1; min-width: 0; font: inherit; padding: 6px 8px; border-radius: 6px; background: #101215; color: #e8eaed; border: 1px solid #343a43; }
+.rc-top button { padding: 6px 14px; border-radius: 6px; background: #2a2f37; color: #e8eaed; border: 1px solid #3a404a; white-space: nowrap; }
+.rc-top button:hover:not(:disabled) { background: #333943; }
+.rc-top button:disabled { opacity: .5; cursor: default; }
+.rc-sub { margin: 12px 0; color: #9aa0a8; }
+.rc-error { color: #f47067; }
+.rc-empty { padding: 60px 0; text-align: center; color: #9aa0a8; }
+
+.rc-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; }
+.rc-stat { padding: 12px 14px; border-radius: 8px; background: #1c1f25; border: 1px solid #2e333c; }
+.rc-stat-label { color: #9aa0a8; font-size: 13px; }
+.rc-stat-value { font-size: 26px; font-weight: 700; font-family: 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif; }
+.rc-stat-note { color: #8b929d; font-size: 12px; min-height: 1.6em; }
+.rc-stat.is-ok .rc-stat-value { color: #34c77b; }
+.rc-stat.is-warn .rc-stat-value { color: #f5a623; }
+
+.recap section { margin-top: 20px; }
+.recap h2 { margin: 0 0 6px; font-size: 15px; }
+.rc-hint { margin: 0 0 8px; color: #9aa0a8; font-size: 13px; }
+.recap dl, .recap ul { margin: 0; padding: 0; list-style: none; border-radius: 8px; background: #1c1f25; border: 1px solid #2e333c; }
+.recap dl > div, .recap li { display: grid; grid-template-columns: 170px 1fr; gap: 12px; padding: 8px 14px; }
+.recap dl > div + div, .recap li + li { border-top: 1px solid #262a31; }
+.recap dt { color: #9aa0a8; }
+.recap dd { margin: 0; }
+.recap li > div { min-width: 0; overflow-wrap: anywhere; }
+.recap li small { display: block; color: #9aa0a8; font-size: 12px; }
+.rc-suspects ul { border-color: #6b4d16; }
+.rc-when { font-family: 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif; font-variant-numeric: tabular-nums; }
