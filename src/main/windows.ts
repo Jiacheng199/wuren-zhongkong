@@ -275,7 +275,8 @@ const extraWindows = new Map<WindowName, BrowserWindow>()
 const WINDOW_LOOK: Record<WindowName, { width: number; height: number; title: string }> = {
   config: { width: 1100, height: 800, title: '开播配置' },
   prompter: { width: 720, height: 900, title: '提词屏' },
-  recap: { width: 960, height: 860, title: '下播复盘' }
+  recap: { width: 960, height: 860, title: '下播复盘' },
+  feedback: { width: 820, height: 860, title: '反馈' }
 }
 
 export function openWindow(name: WindowName): BrowserWindow {

@@ -1,0 +1,129 @@
+/** 自动带上的内容：过滤是不是有效，时间段、合并、默认带哪几块 */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DEFAULT_LIMITS, DEFAULT_VOICE, type EngineState, type LogEntry, type SessionConfig } from '@shared/types'
+import type { FeedbackSectionId } from '@shared/feedback'
+import { createEngine } from '../engine'
+import { toLogInput } from '../media/log'
+import { createMemoryLogStore } from '../store'
+import { createRedactor } from './redact'
+import { buildSections, fullText, type ReportInput } from './report'
+
+const NOW = new Date(2026, 11, 16, 21, 0, 0).getTime()
+const MIN = 60_000
+const config: SessionConfig = { products: [], voice: DEFAULT_VOICE, timeline: [], levels: { F1: 'confirm', F2: 'confirm', F3: 'confirm' }, limits: { ...DEFAULT_LIMITS } }
+const state: EngineState = { mode: 'paused', pausedBy: 'button', liveStartedAt: NOW - 65 * MIN, levels: { F1: 'confirm', F2: 'auto', F3: 'off' }, upcoming: [], pending: [], recent: [], alerts: [], mic: { ok: true, level: 0, speaking: false } }
+
+let seq = 0
+const log = (e: Partial<LogEntry> & { summary: string }): LogEntry => ({ id: `l${seq++}`, at: NOW - MIN, feature: 'F2', kind: 'alert', ...e })
+const input = (over: Partial<ReportInput> = {}): ReportInput => ({ now: NOW, version: '0.1.100', system: 'Windows 11', device: '直播一号机', readOnly: false, state, config, extra: [], logs: [], errors: [], secrets: [], ...over })
+const texts = (over: Partial<ReportInput> = {}): Record<FeedbackSectionId, string> => Object.fromEntries(buildSections(input(over)).map((s) => [s.id, s.text])) as Record<FeedbackSectionId, string>
+/** 默认会带上的全部文字 */
+const byDefault = (over: Partial<ReportInput>): string => fullText({ id: 'x', kind: 'bug', createdAt: NOW, description: '问题', imageCount: 0, version: '1' }, buildSections(input(over)).filter((s) => s.defaultOn))
+
+describe('过滤', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.setSystemTime(NOW)
+  })
+  afterEach(() => vi.useRealTimers())
+
+  it('引擎真的记下来的回复评论：评论、回复、@昵称一个字都不带，失败原因留着', async () => {
+    const logStore = createMemoryLogStore()
+    const engine = createEngine({ logStore })
+    engine.setConfig({ ...config, commentReply: { enabled: true, level: 'confirm', minIntervalSec: 30, maxPerSession: 60 } })
+    engine.setExecutor({ execute: () => Promise.resolve({ ok: false, verified: false, detail: '回复框里留着“@小鹿爱吃糖 亲，48 小时；内发货”，请手动删掉' }) })
+    engine.resume()
+    const r = engine.submit({
+      kind: 'replyComment',
+      feature: 'F4',
+      level: 'confirm',
+      replyText: '@小鹿爱吃糖 亲，48 小时；内发货',
+      summary: '回复“我身高一六零穿几码”：亲，48 小时；内发货',
+      reason: { type: 'comment', text: '我身高一六零穿几码' }
+    })
+    engine.confirm(r.id)
+    await vi.advanceTimersByTimeAsync(2000)
+    const logs = logStore.recent(100).reverse()
+    // 先确认原始日志里确实有，测试才有意义
+    expect(JSON.stringify(logs)).toContain('小鹿爱吃糖')
+    expect(logs.some((e) => e.kind === 'alert' && e.summary.includes('一六零'))).toBe(true)
+
+    const out = buildSections(input({ now: Date.now(), logs, state: { ...state, alerts: engine.getState().alerts } }))
+    const all = JSON.stringify(out)
+    for (const leaked of ['小鹿爱吃糖', '一六零', '内发货', '48 小时']) expect(all).not.toContain(leaked)
+    expect(out.find((s) => s.id === 'log')!.text).toContain('回复评论｜失败')
+    expect(out.find((s) => s.id === 'log')!.text).toContain('请手动删掉')
+    expect(out.find((s) => s.id === 'alerts')!.text).toContain('回复评论')
+  })
+
+  it('触发那条日志已经找不到的告警，也认得出是回复评论', () => {
+    const alerts = [{ id: 'a', code: 'pageActionFailed' as const, at: NOW, message: '回复“这个“真皮”的吗”：是真皮哦：没发出去' }]
+    expect(texts({ state: { ...state, alerts } }).alerts).toBe('21:00:00 还在：回复评论（内容没带）')
+    const dismissed = log({ summary: '运营在控制台关掉了告警：回复“有没有黑色”：有的：没发出去' })
+    expect(texts({ logs: [dismissed] }).alerts).not.toContain('黑色')
+  })
+
+  it('口令原话（可能念到昵称）默认不带，勾上才有；日志里只写“口令触发”', () => {
+    const said = '欢迎大橙子小姐姐讲解3号链接'
+    const media = { id: 'm', ...toLogInput({ at: NOW - MIN, cueId: 'c', name: '欢迎', kind: 'tts', origin: { type: 'voice', text: said, trigger: '欢迎' }, status: 'succeeded' }) } as LogEntry
+    const logs = [
+      log({ kind: 'explain', actionId: 'a1', cartIndex: 3, status: 'pendingConfirm', summary: '该切到 3 号了', reason: { type: 'voice', text: said, verb: '讲解', cartIndex: 3 } }),
+      log({ kind: 'explain', actionId: 'a1', cartIndex: 3, status: 'succeeded', summary: '该切到 3 号了', reason: { type: 'voice', text: said, verb: '讲解', cartIndex: 3 } }),
+      media
+    ]
+    expect(byDefault({ logs })).not.toContain('大橙子')
+    const t = texts({ logs })
+    expect(t.log).toContain('该切到 3 号了｜成功｜口令触发')
+    expect(t.speech.split('\n')).toEqual([`20:59:00 “${said}”，3 号`, `20:59:00 “${said}”`])
+    expect(buildSections(input({ logs })).find((s) => s.id === 'speech')!.defaultOn).toBe(false)
+  })
+
+  it('密钥：已知原文、长得像密钥的、飞书地址都抹掉', () => {
+    const secrets = ['bucketSecretValue01']
+    const hook = 'https://open.feishu.cn/open-apis/bot/v2/hook/0f9e8d7c-1111-2222-3333-444455556666'
+    const raw = `bucketSecretValue01 sk-abcdefghijklmnop1234 LTAI5tAbCdEfGhIjKlMn Bearer abc.def.ghi123 Cookie: sid=abcdef123456 ${hook}`
+    const errors = [{ at: NOW, where: '主进程', message: raw }]
+    const out = byDefault({ secrets, errors, logs: [log({ summary: raw, detail: raw }), log({ kind: 'selfCheck', summary: raw, detail: raw })] })
+    for (const leaked of ['bucketSecret', 'abcdefghijklmnop', '5tAbCdEf', 'abc.def', 'sid=', '0f9e8d7c', '444455556666']) expect(out).not.toContain(leaked)
+  })
+
+  it('账号和店铺：网址只留域名，长数字、邮箱、用户名、长串标识抹掉；普通文字不动', () => {
+    const r = createRedactor([], [])
+    expect(r.text('页面地址：https://buyin.example.com/live/control?shop_id=123&uid=9，已打开')).toBe('页面地址：https://buyin.example.com/…，已打开')
+    expect(r.text('店铺 7301234567890123456 手机 13800001111')).toBe('店铺 （编号） 手机 （编号）')
+    expect(r.text('someone@example.com 在 C:\\Users\\张 三\\AppData\\x.json')).toBe('（邮箱） 在 C:\\Users\\***\\AppData\\x.json')
+    expect(r.text('at f (file:///C:/Users/zhang/app/out/main/index.js:12:3)')).toBe('at f (file:///C:/Users/***/app/out/main/index.js:12:3)')
+    expect(r.text('用户 MS4wLjABAAAAabcdefghijk1234567')).toBe('用户 （长串）')
+    expect(r.text('3 号小白鞋 199 → 99 元，createSimulatedVerificationProvider')).toBe('3 号小白鞋 199 → 99 元，createSimulatedVerificationProvider')
+  })
+})
+
+describe('带上哪些内容', () => {
+  it('软件和运行状态写得清楚', () => {
+    const t = texts({ readOnly: true, extra: ['语音：没启动'] }).basic
+    expect(t).toContain('软件版本：0.1.100')
+    expect(t).toContain('只读')
+    expect(t).toContain('直播中，开播 65 分钟')
+    expect(t).toContain('已暂停（控制台按钮）')
+    expect(t).toContain('讲解 自动，改价 确认，福袋和券 已关闭，回复评论 关')
+    expect(t).toContain('语音：没启动')
+  })
+
+  it('只带发生时间前 30 分钟到后 10 分钟的；太多时留最后 300 条', () => {
+    const at = (m: number, summary: string): LogEntry => log({ at: NOW - m * MIN, kind: 'takeover', summary })
+    const logs = [at(95, '太早'), at(85, '前面'), at(55, '后面'), at(45, '太晚')]
+    const t = texts({ happenedAt: NOW - 60 * MIN, logs, errors: [{ at: NOW, where: '主进程', message: '后来的报错' }] })
+    expect(t.log).toContain('前面')
+    expect(t.log).toContain('后面')
+    expect(t.log).not.toMatch(/太早|太晚/)
+    expect(t.errors).toBe('')
+    const many = Array.from({ length: 350 }, (_, i) => log({ kind: 'takeover', summary: `第${i}条` }))
+    expect(texts({ logs: many }).log.split('\n')).toHaveLength(300)
+    expect(texts({ logs: many }).log).toContain('第349条')
+  })
+
+  it('同样的告警合成一行', () => {
+    const logs = [1, 2, 3].map(() => log({ summary: '断网了' }))
+    expect(texts({ logs }).alerts).toBe('20:59:00 断网了（这段时间共 3 次，这是最后一次）')
+  })
+})

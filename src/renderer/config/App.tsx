@@ -5,6 +5,7 @@ import { checkProductList } from '../../main/config/products'
 import { checkAnswer, hasMediaApi, ruleProblem, unsavedOnClose } from './logic'
 import { MediaCuePanel } from '../media-config/MediaCuePanel'
 import { BackupPanel } from '../backup-config/BackupPanel'
+import { FeedbackSettings } from '../feedback/FeedbackSettings'
 import { ANSWER_MAX_CHARS } from '../../main/config/sanitize'
 import { AppSettingsPanel } from './AppSettingsPanel'
 import { CommentsPanel } from './CommentsPanel'
@@ -180,6 +181,7 @@ export function App() {
       </header>
       <AppSettingsPanel />
       <BackupPanel />
+      <FeedbackSettings />
       <main className="content">
         {tab === 'products' && (
           <ProductsPanel

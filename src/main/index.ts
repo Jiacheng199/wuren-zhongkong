@@ -23,6 +23,7 @@ import { createRecapService } from './recap'
 import { createTranscriptRecorder, type TranscriptRecorder } from './voice/transcript'
 import { installMediaCues, type MediaCues } from './media/app'
 import { installCloudBackup, type CloudBackupHandle } from './backup/electron'
+import { installFeedback, type FeedbackHandle } from './feedback'
 import { allUiWebContents, createMainWindow, openWindow, windowMode, type MainWindow } from './windows'
 
 const TAKEOVER_HOTKEY = 'F12'
@@ -104,6 +105,8 @@ function start(): void {
   let media: MediaCues | undefined
   /** 云端备份（CLAUDE.md 第 19 条）：真实开播期间把运行记录传到运营自己的阿里云 OSS */
   let cloud: CloudBackupHandle | undefined
+  /** 反馈（CLAUDE.md 第 27 条）：运营点“提交”才往外发 */
+  let feedback: FeedbackHandle | undefined
   /** 页面桥：窗口建好以后才有。自检读页面、评论助手听评论都靠它 */
   let bridge: PageBridgeEx | undefined
   let comments: CommentAssistant | undefined
@@ -485,6 +488,23 @@ function start(): void {
         clearAlert: () => engine.clearAlert('backupFailed')
       })
       config.subscribe(() => cloud?.backup.noteConfigChanged())
+      feedback = installFeedback({
+        useMock,
+        readOnly: () => !useMock && !allowRealClicks,
+        getState: () => engine.getState(),
+        getConfig: () => config.get(),
+        getExtra: () => {
+          const page = pageWindowState()
+          return [
+            `语音：${voice ? voice.getStatus().text : '没启动'}`,
+            `百应页面：${page.separate ? `独立窗口，${page.summoned ? '显示着' : '收在后台'}` : '嵌在主窗口里'}，${{ ok: '在正常刷新', stalled: '没在刷新', unknown: '还没量到刷新状态' }[page.rendering ?? 'unknown']}`,
+            `接管快捷键：${globalShortcut.isRegistered(TAKEOVER_HOTKEY) ? '可用' : '没注册上'}`
+          ]
+        },
+        backupSettings: () => cloud?.settings,
+        extraSecrets: () => [process.env['DASHSCOPE_API_KEY'], getModelApi?.()?.key].filter((x): x is string => typeof x === 'string' && x.length > 0),
+        broadcast
+      })
       // 在线升级：只在安装版里、配了升级地址才启动；直播中也能检查和安装，但不自己弹提示框（CLAUDE.md 第 12 条）
       updater = startUpdater({ isLive: () => engine.getState().liveStartedAt !== undefined, parent: () => main?.window })
 
@@ -515,6 +535,7 @@ function start(): void {
       // 收尾失败不能挡住退出
     }
     cloud = undefined
+    feedback?.dispose()
     if (recorder && !recorderFlushed) {
       recorderFlushed = true
       event.preventDefault()

@@ -6,6 +6,7 @@ import type { CommentAssistantState } from '../main/comments/types'
 import type { SelfCheckReport } from '../main/selfcheck/types'
 import { createMediaApi } from '../main/media/preloadApi'
 import { createBackupApi } from '../main/backup/preloadApi'
+import { createFeedbackApi } from '../main/feedback/preloadApi'
 
 function on<T>(channel: string, listener: (payload: T) => void): () => void {
   const handler = (_e: IpcRendererEvent, payload: T): void => listener(payload)
@@ -59,3 +60,5 @@ contextBridge.exposeInMainWorld('wzk', api)
 contextBridge.exposeInMainWorld('wzkMedia', createMediaApi(ipcRenderer))
 // 云端备份：设置面板和状态小组件用（密钥只写不读）
 contextBridge.exposeInMainWorld('wzkBackup', createBackupApi(ipcRenderer))
+// 反馈：反馈窗口和开播配置里的设置用（飞书群机器人地址只写不读）
+contextBridge.exposeInMainWorld('wzkFeedback', createFeedbackApi(ipcRenderer))
