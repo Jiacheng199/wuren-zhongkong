@@ -1,23 +1,52 @@
-/* 语音播素材面板。挂进开播配置时沿用 config.css 的 .section / button / input 样式，这里只补自己的 */
-.media-panel .mc-settings { display: flex; flex-wrap: wrap; gap: 10px 24px; align-items: center; margin: 10px 0 8px; }
-.media-panel .mc-settings label { display: flex; align-items: center; gap: 6px; }
-.mc-check { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
-.media-panel .mc-card.off { opacity: 0.75; }
-.media-panel .mc-card.playing { border-color: #2563eb; }
-.media-panel .mc-row { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
-.media-panel .mc-name { width: 200px; }
-.mc-spacer { flex: 1; }
-.mc-spacer-s { width: 16px; }
-.media-panel .mc-field { display: grid; grid-template-columns: 96px 1fr; gap: 8px; align-items: center; margin: 6px 0; }
-.media-panel .mc-field > label { color: #8b929d; font-size: 13px; }
+/* 播素材页。沿用 config.css 的 .section / button / input 和 ui.css 的共用组件，这里只补自己的 */
+.mc-check { display: inline-flex; align-items: center; gap: 6px; }
+.media-panel p { margin: 6px 0 0; }
+.media-panel .mc-note { margin: 0 0 10px; }
+.media-panel .mc-savebar { position: sticky; top: -16px; z-index: 5; display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin: -16px 0 12px; padding: 10px 0; background: #14161a; }
+.media-panel .mc-inline-button { margin-left: 8px; padding: 1px 8px; font-size: 13px; }
+.media-panel button:focus-visible, .media-panel input[type='checkbox']:focus-visible, .media-panel input[type='radio']:focus-visible, .media-panel input[type='range']:focus-visible { outline: 2px solid #8fb8f6; outline-offset: 2px; }
+
+/* 素材列表：一条一行 */
+.media-panel .mc-cues { list-style: none; margin: 10px 0 0; padding: 0; }
+.media-panel .mc-cue { border: 1px solid #2a2e35; border-radius: 8px; margin-bottom: 6px; background: #15181c; }
+.media-panel .mc-cue.playing { border-color: #2563eb; }
+.media-panel .mc-cue-head { display: flex; align-items: center; gap: 8px; padding: 5px 10px; }
+.media-panel .mc-cue-head > button { flex: none; white-space: nowrap; }
+.media-panel .mc-cue-head > button.mc-cue-main { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 5px 6px; border: none; background: transparent; text-align: left; }
+.media-panel .mc-cue-main:hover { background: #1c2026; }
+.media-panel .mc-cue-main b { flex: 0 0 132px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.media-panel .mc-cue-triggers { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #aab0ba; }
+.media-panel .mc-cue-tags { flex: none; display: flex; gap: 4px; }
+.media-panel .mc-cue-mode { flex: 0 0 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #8b929d; font-size: 13px; }
+.media-panel .mc-cue.off .mc-cue-main b, .media-panel .mc-cue.off .mc-cue-triggers { color: #8b929d; }
+.media-panel .mc-cue.open .ui-fold-arrow { transform: rotate(90deg); }
+.mc-tag { padding: 0 7px; border: 1px solid #3a404a; border-radius: 9px; font-size: 12px; line-height: 18px; white-space: nowrap; color: #8b929d; }
+.mc-tag.warn { border-color: #5c4a1c; color: #e3b341; }
+.mc-tag.error { border-color: #5c2b29; color: #f47067; }
+.media-panel .mc-cue-note { margin: 0; padding: 0 12px 8px 56px; }
+.media-panel .mc-cue-body { padding: 8px 14px 12px; border-top: 1px solid #22262c; }
+.media-panel .mc-empty { margin-top: 10px; padding: 16px; border: 1px dashed #343a43; border-radius: 8px; text-align: center; }
+.media-panel .mc-empty button { margin-top: 10px; }
+
+/* 一项设置：左边名字，右边输入 */
+.media-panel .mc-field { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 10px; align-items: start; margin: 10px 0; }
+.media-panel .mc-field > label, .media-panel .mc-label { padding-top: 5px; color: #aab0ba; font-size: 13px; }
+.media-panel .mc-field > div > .mc-check { padding-top: 5px; }
+.media-panel .mc-field .hint { margin-top: 4px; }
+.media-panel .mc-name { width: 240px; }
 .media-panel .mc-wide { width: 100%; }
-.media-panel .mc-inline { display: flex; align-items: center; gap: 8px; }
-.media-panel .mc-inline .mc-wide { flex: 1; }
-.media-panel .mc-file { color: #e8eaed; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 420px; }
+.media-panel .mc-inline { display: flex; align-items: center; gap: 8px; min-height: 30px; }
+.media-panel .mc-inline .mc-wide { flex: 1; min-width: 0; }
+.media-panel .mc-inline button { flex: none; white-space: nowrap; }
+.media-panel .mc-file { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .media-panel .mc-preview { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
 .media-panel .mc-preview video { max-width: 320px; max-height: 240px; background: #000; }
-.media-panel .mc-add { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 24px; }
-.media-panel p { margin: 6px 0 0; }
+.media-panel .mc-block { padding: 12px 0 4px; }
+.media-panel .mc-block .ui-choice, .media-panel .mc-block .chips { margin-top: 8px; }
+.media-panel .mc-output { width: 230px; }
+.media-panel .mc-tips { margin: 10px 0 0; padding-left: 20px; color: #8b929d; font-size: 13px; line-height: 1.7; }
+
+/* 正在播放、控制台上的快捷播放条（MediaQuickBar，控制台也用） */
 .mc-now { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-height: 30px; }
 .mc-dot { width: 8px; height: 8px; border-radius: 50%; background: #e5534b; animation: mc-blink 1s infinite; }
 @keyframes mc-blink { 50% { opacity: 0.2; } }
@@ -25,9 +54,3 @@
 .mc-quick-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
 .mc-quick-list { display: flex; flex-wrap: wrap; gap: 6px; }
 .mc-link { margin-left: auto; }
-.media-panel .mc-looks { display: flex; flex-direction: column; gap: 6px; }
-.media-panel .mc-look { display: flex; gap: 8px; align-items: flex-start; padding: 6px 8px; border: 1px solid #2a2e35; border-radius: 6px; cursor: pointer; line-height: 1.5; }
-.media-panel .mc-look.on { border-color: #2563eb; background: #1a2233; }
-.media-panel .mc-look input { margin-top: 4px; }
-.media-panel .mc-field { align-items: start; }
-.media-panel .mc-field > label { padding-top: 5px; }

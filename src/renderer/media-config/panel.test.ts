@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WzkMediaApi } from '../../main/media/preloadApi'
 import { cue, settingsWith } from '../../main/media/testkit'
 import type { MediaCueSettings, MediaStatus } from '../../main/media/types'
-import { MediaCuePanel } from './MediaCuePanel'
+import { MediaCuePanel, type MediaPanelHandle } from './MediaCuePanel'
 import { MediaQuickBar } from './MediaQuickBar'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -27,7 +27,7 @@ function fakeApi(settings: MediaCueSettings): WzkMediaApi {
     },
     listOutputs: vi.fn(async () => []),
     previewVoice: vi.fn(async () => ({ ok: false })),
-    previewFile: vi.fn(async () => ({ ok: false })),
+    previewFile: vi.fn(async () => ({ ok: true, url: 'http://127.0.0.1/x' })),
     openPlayer: vi.fn(async () => undefined),
     openSettings: vi.fn(async () => undefined),
     adjustPlayer: vi.fn(async () => undefined),
@@ -55,6 +55,21 @@ const render = async (el: ReactElement) => {
   await act(async () => undefined)
 }
 
+const buttonOf = (text: string): HTMLButtonElement | undefined => [...host.querySelectorAll('button')].find((b) => b.textContent === text)
+const click = async (el: HTMLElement | null | undefined): Promise<void> => {
+  await act(async () => el!.click())
+  await act(async () => undefined)
+}
+const type = async (el: HTMLInputElement, text: string): Promise<void> =>
+  act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(el, text)
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+/** 点开第几条素材 */
+const openCue = (i = 0): Promise<void> => click(host.querySelectorAll<HTMLElement>('.mc-cue-main')[i])
+/** 点开标题是这个的折叠块 */
+const openFold = (title: string): Promise<void> => click([...host.querySelectorAll<HTMLElement>('.ui-fold-head')].find((b) => b.querySelector('b')!.textContent === title))
+
 describe('没有 window.wzkMedia', () => {
   it('面板不报错，显示一句说明', async () => {
     await render(h(MediaCuePanel, {}))
@@ -72,17 +87,15 @@ describe('面板：没保存的改动通知外面', () => {
     const changes: boolean[] = []
     await render(h(MediaCuePanel, { onDirtyChange: (d: boolean) => void changes.push(d) }))
     expect(changes.at(-1)).toBe(false)
+    await openCue()
     const name = host.querySelector<HTMLInputElement>('input.mc-name')!
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
-      setter.call(name, '新名字')
-      name.dispatchEvent(new Event('input', { bubbles: true }))
-    })
+    await type(name, '新名字')
     expect(changes.at(-1)).toBe(true)
     const discard = [...host.querySelectorAll('button')].find((b) => b.textContent === '放弃修改')!
     await act(async () => discard.click())
     expect(changes.at(-1)).toBe(false)
-    await act(async () => name.dispatchEvent(new Event('input', { bubbles: true })))
+    await type(name, '又改了')
+    expect(changes.at(-1)).toBe(true)
     act(() => root.unmount())
     root = createRoot(host)
     expect(changes.at(-1)).toBe(false)
@@ -107,54 +120,263 @@ describe('快捷播放条', () => {
   })
 })
 
-describe('面板：播放窗口和停止', () => {
-  it('有四种“没在播时的样子”，选了算没保存的改动；停止口令默认“我回来了”；素材卡片上有“循环播放”', async () => {
+describe('素材列表', () => {
+  it('素材排在最前面；收起时看得到名字、触发词、播放方式和问题，点开才有编辑框', async () => {
+    const api = fakeApi(settingsWith([cue({ id: 'a', name: '加急', triggers: ['备注加急', '加急'] }), cue({ id: 'b', name: '离开', enabled: false, playMode: 'obs' })]))
+    window.wzkMedia = api
+    await render(h(MediaCuePanel, {}))
+    expect([...host.querySelectorAll('h2')].map((x) => x.textContent)).toEqual(['素材', '触发和停止', '声音和画面'])
+    const rows = [...host.querySelectorAll('.mc-cue')].map((x) => x.textContent!)
+    expect(rows[0]).toMatch(/加急.*备注加急、加急.*音频文件.*播放.*删除/)
+    expect(host.querySelector('.mc-cue .mc-tag')!.closest('.mc-cue')!.getAttribute('data-cue')).toBe('b')
+    expect(rows[1]).toMatch(/没启用.*没有触发词.*没选场景.*OBS 没打开/)
+    expect(host.querySelector('input.mc-name')).toBeNull()
+    await openCue()
+    expect(host.querySelector<HTMLInputElement>('input.mc-name')!.value).toBe('加急')
+    await openCue()
+    expect(host.querySelector('input.mc-name')).toBeNull()
+    await click(host.querySelector<HTMLElement>('[aria-label="播放“加急”"]'))
+    expect(api.play).toHaveBeenCalledWith('a')
+  })
+  it('文件在这台电脑上找不到：收起时就标出来', async () => {
+    const api = fakeApi(settingsWith([cue({ id: 'a', triggers: ['加急'] }), cue({ id: 'b', triggers: ['感谢下单'] })]))
+    api.previewFile = vi.fn(async (f: string) => (f === 'audio-a.mp3' ? { ok: false, message: '文件找不到了' } : { ok: true, url: 'x' }))
+    window.wzkMedia = api
+    await render(h(MediaCuePanel, {}))
+    expect([...host.querySelectorAll('.mc-tag')].map((t) => t.textContent)).toEqual(['文件找不到'])
+  })
+  it('没有素材：给一个例子，点一下加进来并点开', async () => {
+    window.wzkMedia = fakeApi(settingsWith([]))
+    await render(h(MediaCuePanel, {}))
+    expect(host.textContent).toMatch(/举个例子/)
+    await click(buttonOf('用这个例子'))
+    expect(host.querySelector<HTMLInputElement>('input.mc-name')!.value).toBe('已备注加急')
+    expect(host.querySelector<HTMLInputElement>('.mc-cue .ui-switch')!.checked).toBe(false)
+  })
+  it('删掉可以撤销，放回原来的位置', async () => {
+    window.wzkMedia = fakeApi(settingsWith([cue({ id: 'a' }), cue({ id: 'b' })]))
+    await render(h(MediaCuePanel, {}))
+    await click(host.querySelector<HTMLElement>('[aria-label="删除“a”"]'))
+    expect(host.querySelectorAll('.mc-cue')).toHaveLength(1)
+    await click(buttonOf('撤销'))
+    expect([...host.querySelectorAll('.mc-cue')].map((x) => x.getAttribute('data-cue'))).toEqual(['a', 'b'])
+    expect(buttonOf('保存素材')!.disabled).toBe(true)
+  })
+  it('播放失败写在那条素材下面', async () => {
+    const api = fakeApi(settingsWith([cue({ id: 'a' }), cue({ id: 'b' })]))
+    api.play = vi.fn(async () => ({ ok: false, message: '文件坏了' }))
+    window.wzkMedia = api
+    await render(h(MediaCuePanel, {}))
+    await click(host.querySelector<HTMLElement>('[aria-label="播放“b”"]'))
+    expect(host.querySelector('[data-cue="b"]')!.textContent).toMatch(/播放失败：文件坏了/)
+    expect(host.querySelector('[data-cue="a"]')!.textContent).not.toMatch(/播放失败/)
+  })
+  it('没有语音密钥：说人话，指到“这台电脑”页，不出现环境变量名', async () => {
+    const api = fakeApi(settingsWith([cue({ id: 't', source: { type: 'tts', text: '好的呀', voice: 'longanwen_v3' } })]))
+    api.onStatus = (l) => {
+      l({ paused: false, voiceTrigger: true, playerOpen: true, tts: { available: false, reason: '没有配置语音服务密钥（DASHSCOPE_API_KEY），不能把文字合成成音频；音频、视频素材照常可用' } })
+      return () => undefined
+    }
+    window.wzkMedia = api
+    await render(h(MediaCuePanel, {}))
+    await openCue()
+    expect(host.textContent).toMatch(/文字合成现在用不了：还没填语音服务密钥，到开播配置的“这台电脑”页/)
+    expect(host.innerHTML).not.toMatch(/DASHSCOPE/)
+  })
+  it('文字上次没合成成功：没有别的改动也能点“重新合成”', async () => {
+    const api = fakeApi(settingsWith([cue({ id: 't', source: { type: 'tts', text: '好的呀', voice: 'longanwen_v3' } })]))
+    window.wzkMedia = api
+    await render(h(MediaCuePanel, {}))
+    await openCue()
+    await click(buttonOf('重新合成'))
+    expect(api.saveSettings).toHaveBeenCalledTimes(1)
+  })
+  it('extra 放在素材列表和“触发和停止”中间', async () => {
+    window.wzkMedia = fakeApi(settingsWith([]))
+    await render(h(MediaCuePanel, { extra: h('h2', null, '按商品找素材') }))
+    expect([...host.querySelectorAll('h2')].map((x) => x.textContent)).toEqual(['素材', '按商品找素材', '触发和停止', '声音和画面'])
+  })
+})
+
+describe('由外面的顶栏保存（onHandle）', () => {
+  const setup = async (cues = [cue({ id: 'a', name: '原名', triggers: ['加急'] })]) => {
+    const api = fakeApi(settingsWith(cues))
+    window.wzkMedia = api
+    const handles: (MediaPanelHandle | null)[] = []
+    const el = (): ReactElement => h(MediaCuePanel, { onHandle: (x: MediaPanelHandle | null) => void handles.push(x) })
+    await render(el())
+    return { api, handles, el }
+  }
+
+  it('面板里没有自己的保存按钮，提醒说点顶上的“保存”', async () => {
+    await setup()
+    expect(buttonOf('保存素材')).toBeUndefined()
+    expect(buttonOf('放弃修改')).toBeUndefined()
+    await openCue()
+    await type(host.querySelector<HTMLInputElement>('input.mc-name')!, '新名字')
+    expect(host.textContent).toMatch(/点顶上的“保存”后才生效/)
+  })
+  it('只在 dirty、saving 变化时回调，重复渲染、接着打字都不回调；卸载回调 null', async () => {
+    const { handles, el } = await setup()
+    expect(handles.map((x) => x?.dirty)).toEqual([false])
+    await render(el())
+    await render(el())
+    expect(handles).toHaveLength(1)
+    await openCue()
+    const name = host.querySelector<HTMLInputElement>('input.mc-name')!
+    await type(name, '新')
+    await type(name, '新名')
+    await type(name, '新名字')
+    expect(handles.map((x) => x?.dirty)).toEqual([false, true])
+    act(() => root.unmount())
+    root = createRoot(host)
+    expect(handles.at(-1)).toBeNull()
+  })
+  it('早先拿到的 save 也存最新的草稿；没有改动时直接 ok、不调保存', async () => {
+    const { api, handles } = await setup()
+    const first = handles[0]!
+    expect(await first.save()).toEqual({ ok: true })
+    expect(api.saveSettings).not.toHaveBeenCalled()
+    await openCue()
+    const name = host.querySelector<HTMLInputElement>('input.mc-name')!
+    await type(name, '改一次')
+    await type(name, '改两次')
+    let r: unknown
+    await act(async () => {
+      r = await first.save()
+    })
+    expect(r).toEqual({ ok: true })
+    expect(vi.mocked(api.saveSettings).mock.calls.map(([s]) => s.cues[0]!.name)).toEqual(['改两次'])
+    expect(handles.at(-1)).toMatchObject({ dirty: false, saving: false })
+  })
+  it('保存没通过：一句话说清哪条素材的什么问题，并把那条点开；改动还在', async () => {
+    const { api, handles } = await setup([cue({ id: 'a', name: '好的' }), cue({ id: 'b', name: '坏的' })])
+    api.saveSettings = vi.fn(async (s) => ({ ok: false, settings: s, errors: [{ cueId: 'b', message: '坏的：还没选音频文件' }], warnings: [] }))
+    await click(host.querySelector<HTMLElement>('[aria-label="启用“好的”"]'))
+    let r: unknown
+    await act(async () => {
+      r = await handles.at(-1)!.save()
+    })
+    expect(r).toEqual({ ok: false, message: '素材没保存：“坏的”：还没选音频文件' })
+    expect(host.querySelector('[data-cue="b"] .mc-cue-main')!.getAttribute('aria-expanded')).toBe('true')
+    expect(handles.at(-1)).toMatchObject({ dirty: true, saving: false })
+  })
+  it('保存报错（不是校验）：也返回一句话，不抛出来', async () => {
+    const { api, handles } = await setup()
+    api.saveSettings = vi.fn(async () => Promise.reject(new Error('磁盘满了')))
+    await click(host.querySelector<HTMLElement>('.mc-cue .ui-switch'))
+    let r: unknown
+    await act(async () => {
+      r = await handles.at(-1)!.save()
+    })
+    expect(r).toEqual({ ok: false, message: '素材没保存成功：磁盘满了' })
+  })
+  it('保存途中又改了东西：新改的留着，仍算没保存', async () => {
+    const { api, handles } = await setup()
+    let finish = (): void => undefined
+    api.saveSettings = vi.fn((s) => new Promise<Awaited<ReturnType<WzkMediaApi['saveSettings']>>>((res) => (finish = () => res({ ok: true, settings: s, errors: [], warnings: [] }))))
+    await openCue()
+    const name = (): HTMLInputElement => host.querySelector<HTMLInputElement>('input.mc-name')!
+    await type(name(), '第一版')
+    let saving!: Promise<unknown>
+    await act(async () => {
+      saving = handles.at(-1)!.save()
+    })
+    expect(handles.at(-1)!.saving).toBe(true)
+    await type(name(), '第二版')
+    await act(async () => {
+      finish()
+      await saving
+    })
+    expect(name().value).toBe('第二版')
+    expect(handles.at(-1)).toMatchObject({ dirty: true, saving: false })
+  })
+  it('discard 放弃修改', async () => {
+    const { handles } = await setup()
+    await openCue()
+    await type(host.querySelector<HTMLInputElement>('input.mc-name')!, '新名字')
+    await act(async () => handles[0]!.discard())
+    expect(host.querySelector<HTMLInputElement>('input.mc-name')!.value).toBe('原名')
+    expect(handles.at(-1)!.dirty).toBe(false)
+  })
+})
+
+describe('面板：触发和停止、播放窗口', () => {
+  it('停止口令默认“我回来了”；四种“没在播时的样子”收起来、标题上写现在的值，选了算没保存的改动', async () => {
     window.wzkMedia = fakeApi(settingsWith([cue({ id: 'a', name: '离开视频' })]))
     const changes: boolean[] = []
     await render(h(MediaCuePanel, { onDirtyChange: (d: boolean) => void changes.push(d) }))
+    expect(host.querySelector('.chip')!.textContent).toMatch(/我回来了/)
+    expect(host.querySelectorAll('input[name="idleLook"]')).toHaveLength(0)
+    expect(host.textContent).toMatch(/播放窗口没在播时的样子黑屏/)
+    await openFold('播放窗口没在播时的样子')
     const radios = [...host.querySelectorAll<HTMLInputElement>('input[name="idleLook"]')]
     expect(radios).toHaveLength(4)
     expect(host.textContent).toMatch(/要在直播伴侣里试/)
-    expect([...host.querySelectorAll<HTMLInputElement>('input.mc-wide')].some((i) => i.value === '我回来了')).toBe(true)
-    expect(host.textContent).toMatch(/循环播放，直到停止/)
-    await act(async () => radios[3]!.click())
+    await click(radios[3])
     expect(changes.at(-1)).toBe(true)
+    expect(host.textContent).toMatch(/播放窗口没在播时的样子绿幕/)
+  })
+  it('数字超出范围夹到边上，清空恢复原值', async () => {
+    window.wzkMedia = fakeApi(settingsWith([]))
+    await render(h(MediaCuePanel, {}))
+    await openFold('间隔和时长')
+    const input = (): HTMLInputElement => host.querySelector<HTMLInputElement>('input[title="循环最长几分钟"]')!
+    const commit = async (v: string): Promise<void> => {
+      await type(input(), v)
+      await act(async () => void input().dispatchEvent(new FocusEvent('focusout', { bubbles: true })))
+    }
+    await commit('')
+    expect(input().value).toBe('15')
+    await commit('99')
+    expect(input().value).toBe('60')
+    expect(host.textContent).toMatch(/循环最长 60 分钟/)
   })
 })
 
 describe('面板：OBS', () => {
-  it('有 OBS 一块（测试连接显示版本和场景）；素材可以选“OBS 切场景”，选了以后不显示选文件，显示场景', async () => {
+  it('画面选“用 OBS”只改连接开关，不动每条素材；折叠标题写连没连上', async () => {
     const api = fakeApi(settingsWith([cue({ id: 'a', name: '离开视频' })]))
     window.wzkMedia = api
     await render(h(MediaCuePanel, {}))
-    expect(host.textContent).toMatch(/连接 OBS/)
-    const testBtn = [...host.querySelectorAll('button')].find((b) => b.textContent === '测试连接')!
-    await act(async () => testBtn.click())
-    await act(async () => undefined)
+    expect(host.textContent).toMatch(/OBS 连接没打开/)
+    await click(host.querySelectorAll<HTMLElement>('input[name="mc-route"]')[1])
+    expect(host.textContent).toMatch(/OBS 连接保存后连接/)
+    expect(host.textContent).toMatch(/还没有素材用 OBS/)
+    await click(buttonOf('保存素材'))
+    const sent = vi.mocked(api.saveSettings).mock.calls[0]![0]
+    expect(sent.obs.enabled).toBe(true)
+    expect(sent.cues[0]).toEqual(cue({ id: 'a', name: '离开视频' }))
+  })
+  it('测试连接显示版本和场景；素材选“OBS 切场景”后不显示选文件，显示场景', async () => {
+    window.wzkMedia = fakeApi(settingsWith([cue({ id: 'a', name: '离开视频' })]))
+    await render(h(MediaCuePanel, {}))
+    await openFold('OBS 连接')
+    await click(buttonOf('测试连接'))
     expect(host.textContent).toMatch(/OBS 31\.0\.0.*场景：直播、离开画面/)
     expect(host.querySelectorAll('#mc-obs-scenes option')).toHaveLength(2)
-    const mode = [...host.querySelectorAll<HTMLSelectElement>('select')].find((s) => s.title === '播放方式')!
+    await openCue()
+    const mode = host.querySelector<HTMLSelectElement>('select[title="播放方式"]')!
     await act(async () => {
       mode.value = 'obs'
       mode.dispatchEvent(new Event('change', { bubbles: true }))
     })
     expect(host.textContent).toMatch(/切到场景/)
-    expect(host.textContent).not.toMatch(/选择文件/)
+    expect(host.textContent).not.toMatch(/换一个文件/)
     expect(host.textContent).toMatch(/多久切回/)
   })
-  it('密码框只写：保存后清空输入框，界面上只有“已填 / 没填”', async () => {
+  it('密码框只写：点了就存，保存后清空输入框，不算没保存的素材改动', async () => {
     const api = fakeApi(settingsWith([]))
     window.wzkMedia = api
     await render(h(MediaCuePanel, {}))
+    await openFold('OBS 连接')
+    expect(host.textContent).toMatch(/密码点了就存/)
     const pw = host.querySelector<HTMLInputElement>('input[type="password"]')!
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
-      setter.call(pw, 'obs-pw')
-      pw.dispatchEvent(new Event('input', { bubbles: true }))
-    })
-    await act(async () => [...host.querySelectorAll('button')].find((b) => b.textContent === '保存密码')!.click())
+    await type(pw, 'obs-pw')
+    await click(buttonOf('保存密码'))
     expect(api.obsSetPassword).toHaveBeenCalledWith('obs-pw')
     expect(pw.value).toBe('')
     expect(host.textContent).not.toContain('obs-pw')
+    expect(buttonOf('保存素材')!.disabled).toBe(true)
   })
 })
