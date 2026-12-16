@@ -7,6 +7,7 @@ import type { EngineState, PageWindowState } from '@shared/types'
 import { afterExplainNow, cartFreshness, explainButton, filterCart, formatPrice, inflightOutcome, showOperator, type Inflight, type RowMessage } from './operator'
 import type { CartReadControl, ConsoleActions } from './source'
 import { cartReadLine, readAllButton } from './cartRead'
+import { plainText } from './notices'
 import { foldToggle, loadFolded, operatorSections, operatorSummary, saveFolded, type FoldStorage } from './operatorFold'
 
 /** 这台电脑上的 localStorage；用不了（比如被禁了）就不记 */
@@ -129,7 +130,7 @@ export function OperatorPanel({ state, page, actions, readOnly, now, cartRead }:
                       {formatPrice(r.price)}
                       {r.explaining && <span className="op-tag">讲解中</span>}
                     </div>
-                    {msg && <div className={`op-msg${msg.tone === 'info' ? ' is-info' : ''}`}>{msg.text}</div>}
+                    {msg && <div className={`op-msg${msg.tone === 'info' ? ' is-info' : ''}`}>{plainText(msg.text)}</div>}
                   </div>
                   <button className={`btn op-btn${b.disabled ? '' : r.explaining ? ' op-btn-repop' : ' op-btn-go'}`} disabled={b.disabled} title={b.title} onClick={() => onExplain(r.cartIndex, r.explaining)}>
                     {b.label}
@@ -161,7 +162,7 @@ function FoldedSummary({ state, cartRead, paused, readOnly, inflight, rowMsg, on
           </span>
           <span className={`op-summary-count${sum.countWarn ? ' is-warn' : ''}`}>{sum.countText}</span>
         </div>
-        {msg && <div className={`op-msg${msg.tone === 'info' ? ' is-info' : ''}`}>{msg.text}</div>}
+        {msg && <div className={`op-msg${msg.tone === 'info' ? ' is-info' : ''}`}>{plainText(msg.text)}</div>}
       </div>
       {row && b && (
         <button className={`btn btn-small op-btn${b.disabled ? '' : ' op-btn-repop'}`} disabled={b.disabled} title={b.title} onClick={() => onExplain(row.cartIndex, true)}>

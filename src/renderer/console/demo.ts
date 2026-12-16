@@ -2,7 +2,7 @@
  * 演示模式（网址带 ?demo=1）：不连引擎，用一份会自己变化的假状态。
  * 只给单独开发和截图用，正式运行时不会走到这里。时间全部由调用方传入，方便用假时钟测试。
  */
-import type { WindowName } from '@shared/ipc'
+import type { ConfigSection, WindowName } from '@shared/ipc'
 import type { ActionRecord, ActionRequest, Alert, CartReadStatus, CartRow, EngineState, LogEntry, PageWindowState, TakeoverSource, UpcomingItem } from '@shared/types'
 
 export interface ConsoleActions {
@@ -11,7 +11,8 @@ export interface ConsoleActions {
   confirm(id: string): void
   cancel(id: string): void
   skipUpcoming(id: string): void
-  openWindow(name: WindowName): void
+  /** section 只对 config 有用：打开后停在哪一页 */
+  openWindow(name: WindowName, section?: ConfigSection): void
   /** 手动校正开播时间：现在已经播了多少分钟（0–1440） */
   setLiveElapsedMinutes(minutes: number): void
   /** 停止持续讲解（不再自动续弹“弹出讲解卡”） */
@@ -34,6 +35,8 @@ export interface Demo {
   setCartCount(count: number): void
   getCartCount(): number
 }
+
+const SECTION_NAME: Record<ConfigSection, string> = { products: '商品', explain: '讲解', comments: '评论回复', media: '播素材', script: '直播脚本', ai: 'AI 模型', computer: '这台电脑' }
 
 const CONFIRM_SEC = 10
 /** 演示里续弹间隔取短一点，方便看倒计时走完（正式默认是配置里的间隔，不低于 10 秒） */
@@ -102,6 +105,12 @@ const COUNTDOWN_SAMPLES: ActionRequest[] = [
   { kind: 'grantCoupon', feature: 'F3', level: 'auto', targetName: '满 99 减 10', summary: '发放优惠券「满 99 减 10」', reason: { type: 'timeline', ruleId: 'r-coupon', ruleName: '在线超 500 人发券' } }
 ]
 
+/** 讲解选了倒数自动（第 17 条） */
+const AUTO_EXPLAIN_SAMPLES: ActionRequest[] = [
+  { kind: 'explain', feature: 'F2', level: 'auto', cartIndex: 5, summary: '讲解 5 号 羊毛围巾', reason: { type: 'voice', text: '来看 5 号链接', verb: '来看', cartIndex: 5 } },
+  { kind: 'explain', feature: 'F2', level: 'auto', cartIndex: 8, summary: '讲解 8 号 保温杯', reason: { type: 'voice', text: '讲解 8 号链接', verb: '讲解', cartIndex: 8 } }
+]
+
 const UPCOMING_SAMPLES = [
   { ruleId: 'r-bag', summary: '发放福袋「粉丝福袋」' },
   { ruleId: 'r-notice', summary: '提词：提醒主播讲售后政策' },
@@ -132,7 +141,21 @@ export const DEMO_CART_INITIAL = 41
 export interface DemoOptions {
   /** 商品列表一直不更新（演示“可能不是最新”） */
   cartStale?: boolean
+  /** many：告警很多，看会不会把别的挤没；none：没有告警 */
+  alerts?: 'many' | 'none'
+  /** 改价、福袋和券只提示，脚本里也没有它们（平时的样子） */
+  usual?: boolean
+  /** 讲解是倒数自动（默认是确认，另外开着直接讲） */
+  explainAuto?: boolean
 }
+
+/** 演示“告警很多”时另外加的几条 */
+const MORE_ALERTS: Pick<Alert, 'code' | 'feature' | 'message'>[] = [
+  { code: 'verifyMismatch', feature: 'F2', message: '讲解 2 号 运动袜：点完回读页面，对不上；已停止这个商品后续的自动执行' },
+  { code: 'asrError', feature: 'F2', message: '语音识别断开了，正在重连，口令暂时听不到' },
+  { code: 'voiceJudgeDown', feature: 'F2', message: 'AI 模型连续 3 次没答上来，暂时只按规则判断口令' },
+  { code: 'mediaPlayFailed', feature: 'F5', message: '素材“下单提示”没播成：输出设备找不到' }
+]
 
 export function createDemo(start: number, options: DemoOptions = {}): Demo {
   let seq = 0
@@ -174,19 +197,23 @@ export function createDemo(start: number, options: DemoOptions = {}): Demo {
     record({ kind: 'explain', feature: 'F2', level: 'hint', cartIndex: 2, summary: '讲解 2 号 运动袜', reason: { type: 'manual', by: 'operator' } }, old - 260_000, { status: 'succeeded' })
   ]
 
-  const alerts: Alert[] = [
+  const alerts: Alert[] = options.alerts === 'none' ? [] : [
     { id: id('alert'), code: 'elementMissing', feature: 'F3', message: '找不到“发放福袋”按钮，福袋自动发放已关闭', at: start - 30_000 },
     { id: id('alert'), code: 'loginExpired', message: '抖店后台登录已失效，请在左侧页面重新扫码登录', at: start - 5_000 }
   ]
 
-  const upcoming: UpcomingItem[] = UPCOMING_SAMPLES.map((s, i) => ({ id: id('up'), ruleId: s.ruleId, summary: s.summary, dueAt: start + 25_000 + i * 70_000, skipped: false }))
+  if (options.alerts === 'many') alerts.push(...MORE_ALERTS.map((a, i) => ({ ...a, id: id('alert'), at: start - (i + 2) * 40_000 })))
+
+  const countdownSamples = options.explainAuto ? AUTO_EXPLAIN_SAMPLES : COUNTDOWN_SAMPLES
+  const confirmSamples = options.usual ? CONFIRM_SAMPLES.filter((r) => r.feature !== 'F1') : CONFIRM_SAMPLES
+  const upcoming: UpcomingItem[] = UPCOMING_SAMPLES.filter((s) => !options.usual || s.ruleId === 'r-notice').map((s, i) => ({ id: id('up'), ruleId: s.ruleId, summary: s.summary, dueAt: start + 25_000 + i * 70_000, skipped: false }))
 
   let state: EngineState = {
     mode: 'running',
     liveStartedAt: start - 47 * 60_000,
     // 演示“从打开软件时起算”的情况，方便看校正入口
     liveStartSource: 'seen',
-    levels: { F1: 'confirm', F2: 'confirm', F3: 'auto' },
+    levels: { F1: options.usual ? 'hint' : 'confirm', F2: options.explainAuto ? 'auto' : 'confirm', F3: options.usual ? 'hint' : 'auto' },
     currentExplain: { cartIndex: 3, title: '小白鞋' },
     cart: demoCart(3).slice(0, DEMO_CART_INITIAL),
     cartUpdatedAt: options.cartStale ? start - 40_000 : start,
@@ -195,7 +222,7 @@ export function createDemo(start: number, options: DemoOptions = {}): Demo {
     upcoming,
     pending: [
       record(CONFIRM_SAMPLES[0]!, start, { status: 'pendingConfirm', deadlineAt: start + CONFIRM_SEC * 1000 }),
-      record(COUNTDOWN_SAMPLES[0]!, start, { status: 'countdown', deadlineAt: start + COUNTDOWN_SEC * 1000 + 2000 }),
+      ...(options.usual && !options.explainAuto ? [] : [record(countdownSamples[0]!, start, { status: 'countdown', deadlineAt: start + COUNTDOWN_SEC * 1000 + 2000 })]),
       record(REPLY_SAMPLES[1]!, start, { status: 'pendingConfirm', deadlineAt: start + 14_000 })
     ],
     recent: history,
@@ -254,12 +281,12 @@ export function createDemo(start: number, options: DemoOptions = {}): Demo {
     // 运行中才会生成新的待确认和倒数
     if (state.mode === 'running') {
       if (now >= nextConfirmAt) {
-        const req = CONFIRM_SAMPLES[sampleIdx++ % CONFIRM_SAMPLES.length]!
+        const req = confirmSamples[sampleIdx++ % confirmSamples.length]!
         state = { ...state, pending: [...state.pending, record(req, now, { status: 'pendingConfirm', deadlineAt: now + CONFIRM_SEC * 1000 })] }
         nextConfirmAt = now + 16_000
       }
-      if (now >= nextCountdownAt) {
-        const req = COUNTDOWN_SAMPLES[sampleIdx % COUNTDOWN_SAMPLES.length]!
+      if (now >= nextCountdownAt && (!options.usual || options.explainAuto)) {
+        const req = countdownSamples[sampleIdx % countdownSamples.length]!
         state = { ...state, pending: [...state.pending, record(req, now, { status: 'countdown', deadlineAt: now + COUNTDOWN_SEC * 1000 })] }
         nextCountdownAt = now + 23_000
       }
@@ -410,8 +437,9 @@ export function createDemo(start: number, options: DemoOptions = {}): Demo {
           state = { ...state, keepExplain: undefined }
           emit()
         },
-        openWindow(name) {
-          window.alert(`演示模式：这里会打开“${{ config: '开播配置', prompter: '提词屏', recap: '下播复盘', feedback: '反馈' }[name]}”窗口`)
+        openWindow(name, section) {
+          const page = name === 'config' && section ? `，停在“${SECTION_NAME[section]}”` : ''
+          window.alert(`演示模式：这里会打开“${{ config: '开播配置', prompter: '提词屏', recap: '下播复盘', feedback: '反馈' }[name]}”窗口${page}`)
         }
       }
     }

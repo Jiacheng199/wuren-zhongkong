@@ -73,7 +73,7 @@ export const FEATURE_NAME: Record<FeatureId, string> = {
   F1: '改价',
   F2: '讲解',
   F3: '福袋和券',
-  F4: '提词屏',
+  F4: '评论回复',
   F5: '控制台'
 }
 
@@ -92,7 +92,7 @@ export function levelLabel(level: AutomationLevel | 'off'): { text: string; tone
 
 export const KIND_LABEL: Record<ActionKind, string> = {
   explain: '讲解',
-  explainPop: '续弹讲解卡',
+  explainPop: '再弹讲解卡',
   flashStart: '改秒杀价',
   flashEnd: '恢复原价',
   grantLuckyBag: '发福袋',
@@ -136,7 +136,7 @@ export function reasonLabel(reason: TriggerReason): string {
     case 'comment':
       return `评论“${reason.text}”（${reason.byModel ? '模型起草' : '标准答案'}）`
     case 'keepExplain':
-      return `持续讲解 ${reason.cartIndex} 号，第 ${reason.round} 次续弹`
+      return `持续讲解 ${reason.cartIndex} 号，第 ${reason.round} 次再弹讲解卡`
   }
 }
 
@@ -144,7 +144,7 @@ export const ALERT_CODE_LABEL: Record<AlertCode, string> = {
   loginExpired: '登录失效',
   elementMissing: '页面元素找不到',
   pageActionFailed: '页面操作失败',
-  verifyMismatch: '回查对不上',
+  verifyMismatch: '页面结果对不上',
   micSilent: '麦克风无信号',
   offline: '断网',
   duplicateConsole: '中控台开了多个',
@@ -156,7 +156,7 @@ export const ALERT_CODE_LABEL: Record<AlertCode, string> = {
   asrError: '语音识别出错',
   mediaPlayFailed: '素材播放失败',
   backupFailed: '云端备份没传上去',
-  voiceJudgeDown: '口令复核模型连不上',
+  voiceJudgeDown: 'AI 模型连不上，按规则判断',
   other: '其他'
 }
 
@@ -169,16 +169,21 @@ export function micLabel(mic: EngineState['mic']): { text: string; tone: Tone } 
 /** 因为调出百应页面而暂停时的说明（百应页面放在独立窗口的试验模式） */
 export const PAGE_SUMMONED_PAUSE_DETAIL = '你调出了百应页面，软件已暂停。看完后点“收到后台”，再点“恢复”。'
 
-/** 顶部大状态：已暂停优先于告警，告警优先于运行中 */
-export function headline(state: Pick<EngineState, 'mode' | 'pausedBy' | 'alerts'>): { text: string; detail: string; tone: Tone } {
+/** 为什么暂停着，写成一句话的开头 */
+export function pausedReason(source: TakeoverSource | undefined): string {
+  return source === 'startup' ? '软件刚启动' : `由${pausedByLabel(source)}暂停`
+}
+
+/** 顶部大状态：已暂停优先于告警；有告警时仍写明在运行。running 是运行中那一行小字（tiles.ts 的 runningDetail） */
+export function headline(state: Pick<EngineState, 'mode' | 'pausedBy' | 'alerts'>, running = '运行中'): { text: string; detail: string; tone: Tone } {
   const alertCount = state.alerts.length
   const alertTail = alertCount > 0 ? ` · ${alertCount} 条告警` : ''
   if (state.mode === 'paused') {
     if (state.pausedBy === 'pageSummoned') return { text: '已暂停', detail: `${PAGE_SUMMONED_PAUSE_DETAIL}${alertTail}`, tone: 'warn' }
-    return { text: '已暂停', detail: `由${pausedByLabel(state.pausedBy)}暂停，软件不会自动做任何操作${alertTail}`, tone: 'warn' }
+    return { text: '已暂停', detail: `${pausedReason(state.pausedBy)}，不会自己做任何操作${alertTail}`, tone: 'warn' }
   }
-  if (alertCount > 0) return { text: '有告警', detail: `运行中，但有 ${alertCount} 条告警，请先看下面`, tone: 'danger' }
-  return { text: '运行中', detail: '按各功能档位工作', tone: 'ok' }
+  if (alertCount > 0) return { text: '运行中 · 有告警', detail: `先看下面的 ${alertCount} 条告警。${running}`, tone: 'danger' }
+  return { text: '运行中', detail: running, tone: 'ok' }
 }
 
 /** 未来 windowMs 内的脚本动作，按时间排序；已过点超过 30 秒的不再显示 */

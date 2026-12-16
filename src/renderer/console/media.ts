@@ -1,6 +1,6 @@
 /**
  * 语音播素材（CLAUDE.md 第 10 条）在控制台上的显示：快捷播放条要不要收起、操作日志里的播放记录。
- * 纯函数，不碰 React、不碰 window。
+ * 纯函数（除了 hasMediaApi 看接口在不在），不碰 React。
  *
  * 播放记录只写进操作日志（LogStore，kind 'mediaCue'），不进引擎的 recent，
  * 所以控制台另外取 recentLogs 里的 mediaCue，按时间和动作记录合在一起显示。
@@ -9,6 +9,10 @@ import type { LogEntry } from '@shared/types'
 import type { MediaCueSettings, MediaStatus } from '../../main/media/types'
 import type { RecentRow } from './keepExplain'
 
+export function hasMediaApi(): boolean {
+  return typeof window !== 'undefined' && 'wzkMedia' in window && !!window.wzkMedia
+}
+
 export type MediaBarMode = 'hidden' | 'compact' | 'full'
 
 /**
@@ -16,19 +20,20 @@ export type MediaBarMode = 'hidden' | 'compact' | 'full'
  * - 还没拿到素材设置（或没有 window.wzkMedia）：不显示；
  * - 正在播放：完整显示，“停止播放”必须够得着；
  * - 有启用了语音触发的素材，或运营点了“展开”：完整显示；
- * - 其余（没有素材、素材都没启用）：收成一行，不占地方。
+ * - 一条素材都没有：不显示，不占地方；
+ * - 有素材但都没启用：收成一行。
  */
 export function mediaBarMode(settings: Pick<MediaCueSettings, 'cues'> | null, status: Pick<MediaStatus, 'playing'> | null, expanded: boolean): MediaBarMode {
   if (!settings) return 'hidden'
   if (status?.playing) return 'full'
+  if (settings.cues.length === 0) return 'hidden'
   if (settings.cues.some((c) => c.enabled)) return 'full'
-  if (expanded && settings.cues.length > 0) return 'full'
+  if (expanded) return 'full'
   return 'compact'
 }
 
 /** 收起时那一行的文字 */
 export function mediaCompactText(settings: Pick<MediaCueSettings, 'cues'>): string {
-  if (settings.cues.length === 0) return '还没有素材'
   return `${settings.cues.length} 条素材，都没启用语音触发`
 }
 

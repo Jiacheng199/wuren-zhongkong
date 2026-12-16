@@ -22,10 +22,9 @@ describe('快捷播放条显示方式', () => {
     expect(mediaBarMode(null, null, false)).toBe('hidden')
   })
 
-  it('没有素材：收成一行', () => {
-    expect(mediaBarMode({ cues: [] }, null, false)).toBe('compact')
-    expect(mediaBarMode({ cues: [] }, null, true)).toBe('compact')
-    expect(mediaCompactText({ cues: [] })).toBe('还没有素材')
+  it('一条素材都没有：不占位置', () => {
+    expect(mediaBarMode({ cues: [] }, null, false)).toBe('hidden')
+    expect(mediaBarMode({ cues: [] }, null, true)).toBe('hidden')
   })
 
   it('素材都没启用：收成一行，点展开后完整显示', () => {
