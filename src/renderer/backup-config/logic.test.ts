@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { BackupSettingsStatus, BackupStatus } from '../../main/backup/types'
-import { backupApi, changedFields, clockText, fieldsFrom, formatBytes, ipcErrorText, needsAttention, pathExample, settingsSummary, statusView } from './logic'
+import { backupApi, changedFields, clockText, fieldsFrom, formatBytes, ipcErrorText, connectionSummary, panelStatus, pathExample, statusView } from './logic'
 
 const NOW = new Date(2026, 11, 14, 20, 31, 30).getTime()
 const status = (patch: Partial<BackupStatus> = {}): BackupStatus => ({ phase: 'idle', live: false, queuedBytes: 0, queuedChunks: 0, failures: 0, droppedBytes: 0, ...patch })
@@ -73,17 +73,28 @@ describe('备份状态怎么显示', () => {
 })
 
 describe('面板', () => {
-  it('收起时的一句话', () => {
-    expect(settingsSummary(settings({ enabled: false, configured: false }), status({ phase: 'off' }), NOW)).toEqual({ tone: 'muted', text: '没开' })
-    expect(settingsSummary(settings({ enabled: false }), status({ phase: 'off' }), NOW).text).toBe('没开（已填好，可以打开）')
-    expect(settingsSummary(settings(), status({ phase: 'failed', lastError: 'x' }), NOW)).toEqual({ tone: 'error', text: '失败' })
+  it('开关下面：没开', () => {
+    expect(panelStatus(settings({ enabled: false, configured: false }), status({ phase: 'off' }), NOW)).toEqual({ tone: 'muted', state: '没开' })
+    expect(panelStatus(settings({ enabled: false }), status({ phase: 'off', queuedBytes: 2048, queuedChunks: 1 }), NOW)).toMatchObject({ state: '没开，连接已经填好，可以打开', queue: '2.0 KB 还在这台电脑上，打开后会补传' })
   })
 
-  it('开着但有问题时默认展开', () => {
-    expect(needsAttention(settings({ enabled: false }), status({ phase: 'off' }))).toBe(false)
-    expect(needsAttention(settings(), status({ phase: 'backingUp' }))).toBe(false)
-    expect(needsAttention(settings(), status({ phase: 'failed' }))).toBe(true)
-    expect(needsAttention(settings({ configured: false }), null)).toBe(true)
+  it('开关下面：开着时写状态、上次成功、出错原因', () => {
+    expect(panelStatus(settings(), status({ phase: 'backingUp', live: true, lastSuccessAt: NOW - 25_000 }), NOW)).toMatchObject({ tone: 'ok', state: '正在备份这场直播', last: '20:31:05' })
+    expect(panelStatus(settings(), status(), NOW)).toMatchObject({ tone: 'ok', last: '还没成功传过' })
+    const bad = panelStatus(settings(), status({ phase: 'failed', lastError: '备份位置是公开可读的', queuedBytes: 2048, queuedChunks: 1, droppedBytes: 5 * 1024 * 1024 }), NOW)
+    expect(bad).toMatchObject({ tone: 'error', error: '备份位置是公开可读的' })
+    // 位置公开可读时已经停了，不能说“会自动补传”
+    expect(bad.queue).toContain('修好后会补传')
+    expect(bad.queue).toContain('已丢掉最旧的 5.0 MB')
+    expect(panelStatus(settings(), status({ phase: 'failed' }), NOW).error).toContain('测试上传')
+    expect(panelStatus(settings(), status({ phase: 'notConfigured' }), NOW)).toMatchObject({ tone: 'warn', state: '没在备份' })
+    expect(panelStatus(settings(), status({ phase: 'unavailable' }), NOW).state).toContain('假页面')
+    expect(panelStatus(settings(), null, NOW).tone).toBe('muted')
+  })
+
+  it('连接设置：没填全写还差什么，填好写传到哪', () => {
+    expect(connectionSummary(settings())).toBe('已填好：test-bucket（cn-test）')
+    expect(connectionSummary(settings({ bucket: '', hasAccessKeySecret: false }))).toBe('还没填：桶名、AccessKey Secret')
   })
 
   it('只提交改过的项', () => {
