@@ -7,9 +7,10 @@ import { mkdirSync } from 'node:fs'
 import { app, BaseWindow, BrowserWindow, globalShortcut, ipcMain, safeStorage, shell } from 'electron'
 import { CONFIG_SECTIONS, IPC, type ConfigSection, type WindowName } from '@shared/ipc'
 import type { EngineState, ModelPurpose, PageWindowState, SessionConfig, UpdateInfo } from '@shared/types'
-import { createCommentAssistant, createCommentRecorder, createReplyProposer, testReplyModel, wireCommentIpc, type CommentAssistant, type CommentRecorder } from './comments'
+import { createCommentAssistant, createCommentRecorder, createReplyProposer, wireCommentIpc, type CommentAssistant, type CommentRecorder } from './comments'
 import { createConfigStore } from './config'
 import { createModelApiStore, registerModelApiIpc } from './config/modelApi'
+import { createModelProbe } from './config/modelProbe'
 import { createAppSettingsStore } from './appSettings'
 import { createEngine } from './engine'
 import { BAIYING_RULES_DRAFT, MOCK_RULES, attachCartSweeper, connectPageToEngine, createPageBridge, createRenderWatch, exportPageInventory, installPageAdapter, type CartSweeper, type PageBridgeEx, type RenderWatch, type SummonSignal } from './executor'
@@ -113,8 +114,11 @@ function start(): void {
   let recorder: CommentRecorder | undefined
   /** 话术记录（CLAUDE.md 第 15 条）：主播说的每句话，按场次写成 CSV，只存在本机 */
   let transcript: TranscriptRecorder | undefined
-  /** 回复模型现在生效的接口设置（地址、模型名、密钥）；只在主进程里用，不传给界面、不进日志 */
+  /** 各用途的模型现在生效的接口设置（地址、模型名、密钥）；只在主进程里用，不传给界面、不进日志 */
   let getModelApi: ((purpose?: ModelPurpose) => { url: string; model: string; key: string } | undefined) | undefined
+  let getModelSecrets: (() => string[]) | undefined
+  /** 语音服务和模型接口的密钥：云端备份、反馈往外送之前从文字里抹掉 */
+  const extraSecrets = (): string[] => [process.env['DASHSCOPE_API_KEY'], ...(getModelSecrets?.() ?? [])].filter((x): x is string => typeof x === 'string' && x.length > 0)
 
   const broadcast = (channel: string, payload: unknown): void => {
     if (!main) return
@@ -181,19 +185,20 @@ function start(): void {
       if (typeof minutes !== 'number' || !Number.isFinite(minutes) || minutes < 0 || minutes > 1440) return
       setLiveElapsed?.(minutes)
     })
-    // 回复模型的接口设置：运营自己填地址、模型名和密钥。密钥加密保存在本机，只写不读
+    // AI 模型的接口设置：运营自己填地址、模型名和密钥。密钥加密保存在本机，只写不读
     // 存储到用的时候才读写，所以 safeStorage 只会在 app ready 之后被调用
-    const modelApi = createModelApiStore({ dir: () => app.getPath('userData'), safeStorage, env: process.env, isPackaged: app.isPackaged })
-    registerModelApiIpc({
-      ipcMain,
-      store: modelApi,
-      test: async () => {
-        const api = modelApi.getEffective()
-        if (!api) return { ok: false, message: '还没填好接口地址、模型名和密钥，先保存再测试' }
-        return testReplyModel(api)
-      }
+    const modelApi = createModelApiStore({
+      dir: () => app.getPath('userData'),
+      safeStorage,
+      env: process.env,
+      isPackaged: app.isPackaged,
+      // 先看界面里存的：刚填好的语音密钥不用重开软件就能借用；没存过再看环境变量
+      getAsrKey: () => appSettings.getAsrKey() ?? process.env['DASHSCOPE_API_KEY']
     })
+    const modelProbe = createModelProbe({ store: modelApi })
+    registerModelApiIpc({ ipcMain, store: modelApi, test: modelProbe.test, list: modelProbe.list })
     getModelApi = (purpose) => modelApi.getEffective(purpose)
+    getModelSecrets = () => modelApi.getSecrets()
     // 这台电脑上的软件设置：允许在页面上操作、语音密钥。保存后重开才生效
     ipcMain.handle(IPC.getAppSettings, () => appSettings.getStatus())
     ipcMain.handle(IPC.setAppSettings, (_e, input: unknown) => {
@@ -490,7 +495,7 @@ function start(): void {
           update: updater?.getInfo().phase ?? 'disabled'
         }),
         // 别的模块的密钥：上传前从文字里抹掉
-        extraSecrets: () => [process.env['DASHSCOPE_API_KEY'], getModelApi?.()?.key].filter((x): x is string => typeof x === 'string' && x.length > 0),
+        extraSecrets,
         broadcast,
         raiseAlert: (message) => engine.raiseAlert({ code: 'backupFailed', feature: 'F5', message }),
         clearAlert: () => engine.clearAlert('backupFailed')
@@ -510,7 +515,7 @@ function start(): void {
           ]
         },
         backupSettings: () => cloud?.settings,
-        extraSecrets: () => [process.env['DASHSCOPE_API_KEY'], getModelApi?.()?.key].filter((x): x is string => typeof x === 'string' && x.length > 0),
+        extraSecrets,
         broadcast
       })
       // 在线升级：只在安装版里、配了升级地址才启动；直播中也能检查和安装，但不自己弹提示框（CLAUDE.md 第 12 条）

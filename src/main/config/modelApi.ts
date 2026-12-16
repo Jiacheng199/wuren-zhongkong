@@ -1,9 +1,14 @@
 /**
- * 回复模型的接口设置：地址、模型名明文存，密钥用系统加密存储（Electron safeStorage）加密后存，
+ * AI 模型的接口设置：接口只有一份（地址、密钥），“回复评论”和“判断主播意思”各有各的模型名（CLAUDE.md 第 28 条）。
+ * 地址、模型名明文存，密钥用系统加密存储（Electron safeStorage）加密后存，
  * 单独一个文件（默认 <userData>/model-api.json），不进 session-config.json。
  *
- * 密钥只写不读：getStatus、set 的返回值、抛出的错误、日志里都没有密钥；只有 getEffective 给主进程里发请求的模型客户端用。
- * 界面没填时退回环境变量（开发用）：WZK_LLM_URL、WZK_LLM_MODEL、WZK_LLM_KEY（密钥再退回 DASHSCOPE_API_KEY）。
+ * 密钥只写不读：getStatus、set 的返回值、抛出的错误、日志里都没有密钥；只有 getEffective、getConnection、getSecrets 带密钥，
+ * 只给主进程用（发请求，和从文字里抹掉密钥）。
+ *
+ * 密钥可以借用“语音服务密钥”（阿里云百炼），但只借给百炼自己的地址：每次取用都重新核对主机名，不是就不借。
+ *
+ * 界面没填时退回环境变量（开发用）：WZK_LLM_URL、WZK_LLM_MODEL、WZK_LLM_KEY（地址是百炼的，密钥再退回 DASHSCOPE_API_KEY）。
  * 安装版不认这些环境变量：环境变量谁都能设，认了就可能把评论文字和密钥发到别处。
  */
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
@@ -25,6 +30,8 @@ export interface ModelApiStoreOptions {
   dir: string | (() => string)
   safeStorage: SafeStorageLike
   env?: Env
+  /** 取“语音服务密钥”。每次要用时才调，不缓存；没有返回 undefined */
+  getAsrKey?: () => string | undefined
   /** 安装版：不认环境变量，也不允许 http 地址 */
   isPackaged?: boolean
   fileName?: string
@@ -36,13 +43,22 @@ export interface ModelApiEffective {
   key: string
 }
 
+/** 接口的地址和密钥，不管模型名填没填（读模型列表用） */
+export type ModelApiConnection = Omit<ModelApiEffective, 'model'>
+
 export interface ModelApiStore {
   getStatus(): ModelApiStatus
   /** 不合法时抛出一句给运营看的话（不含密钥） */
   set(input: ModelApiInput): ModelApiStatus
-  /** 现在生效的地址、模型名和密钥；没配好返回 undefined。只给主进程里的模型客户端用，不要传给界面 */
-  /** 这个用途该用的地址、模型名、密钥；没填好是 undefined。不传按 reply */
+  /**
+   * 这个用途现在该用的地址、模型名和密钥；没配好返回 undefined。不传按 reply；intent 没填模型名就用回复的。
+   * 只给主进程里的模型客户端用，不要传给界面
+   */
   getEffective(purpose?: ModelPurpose): ModelApiEffective | undefined
+  /** 现在的地址和密钥；缺一样就是 undefined。不要传给界面 */
+  getConnection(): ModelApiConnection | undefined
+  /** 手上所有可能被用到的密钥原文（自己填的、语音服务的、环境变量里的），只用来从文字里抹掉它们 */
+  getSecrets(): string[]
   subscribe(listener: (status: ModelApiStatus) => void): () => void
 }
 
@@ -50,11 +66,16 @@ export interface ModelApiStore {
 interface StoredFile {
   url: string
   model: string
+  /** 判断主播意思用的模型；旧文件没有这一项 */
+  intentModel?: string
+  /** 借用语音服务密钥；旧文件没有这一项 */
+  useAsrKey?: true
   key?: string
 }
 
 const MAX_URL = 500
-const MAX_MODEL = 100
+/** 模型名最长多少个字；读模型列表时也按这个过滤 */
+export const MAX_MODEL = 100
 const MAX_KEY = 500
 
 /** 地址校验：https；开发版另外允许 http://localhost、http://127.0.0.1。不合法时返回给运营看的话 */
@@ -73,6 +94,19 @@ export function checkModelApiUrl(raw: string, isPackaged: boolean): string | und
   const local = u.hostname === 'localhost' || u.hostname === '127.0.0.1'
   if (u.protocol === 'http:' && local && !isPackaged) return undefined
   return '接口地址要以 https:// 开头（开发时可以用 http://localhost 或 http://127.0.0.1）'
+}
+
+/** 阿里云百炼的接口主机名。只认这两个，多一个字都不算 */
+const BAILIAN_HOSTS: readonly string[] = ['dashscope.aliyuncs.com', 'dashscope-intl.aliyuncs.com']
+
+/** 这个地址是不是阿里云百炼的（https，主机名正好对上）。只有是，才可以把语音服务密钥发过去 */
+export function isBailianUrl(raw: string): boolean {
+  try {
+    const u = new URL(raw.trim())
+    return u.protocol === 'https:' && BAILIAN_HOSTS.includes(u.hostname)
+  } catch {
+    return false
+  }
 }
 
 export function createModelApiStore(options: ModelApiStoreOptions): ModelApiStore {
@@ -101,7 +135,14 @@ export function createModelApiStore(options: ModelApiStoreOptions): ModelApiStor
       if (raw && typeof raw === 'object') {
         const r = raw as Record<string, unknown>
         if (typeof r.url === 'string' && typeof r.model === 'string') {
-          cache = { url: r.url, model: r.model, ...(typeof r.key === 'string' && r.key ? { key: r.key } : {}) }
+          const intentModel = typeof r.intentModel === 'string' ? r.intentModel.trim() : ''
+          cache = {
+            url: r.url,
+            model: r.model,
+            ...(intentModel ? { intentModel } : {}),
+            ...(r.useAsrKey === true ? { useAsrKey: true } : {}),
+            ...(typeof r.key === 'string' && r.key ? { key: r.key } : {})
+          }
         }
       }
     } catch {
@@ -156,15 +197,55 @@ export function createModelApiStore(options: ModelApiStoreOptions): ModelApiStor
 
   const envUrl = (): string => (env['WZK_LLM_URL'] ?? '').trim()
   const envModel = (): string => (env['WZK_LLM_MODEL'] ?? '').trim()
-  const envKey = (): string => (env['WZK_LLM_KEY'] || env['DASHSCOPE_API_KEY'] || '').trim()
+  // 语音服务密钥只发给百炼：开发时用环境变量填的地址也一样
+  const envKey = (): string => (env['WZK_LLM_KEY'] || (isBailianUrl(envUrl()) ? env['DASHSCOPE_API_KEY'] : '') || '').trim()
+
+  const asrKey = (): string | undefined => {
+    try {
+      return options.getAsrKey?.()?.trim() || undefined
+    } catch {
+      return undefined
+    }
+  }
+  /** 现在是不是在借语音服务密钥：选了借用，而且此刻的地址就是百炼的 */
+  const borrowing = (stored: StoredFile): boolean => stored.useAsrKey === true && isBailianUrl(stored.url)
+  // 选了借用、但语音密钥没填：就是没有密钥，不悄悄换成以前自己填的那一份
+  const savedKey = (stored: StoredFile): string | undefined => (borrowing(stored) ? asrKey() : decryptKey(stored))
 
   function getStatus(): ModelApiStatus {
     const stored = load()
-    if (stored && stored.url && stored.model) {
-      return { url: stored.url, model: stored.model, hasKey: !!decryptKey(stored), canStoreKey: canStoreKey(), source: 'saved' }
+    const canUseAsrKey = (url: string): boolean => isBailianUrl(url) && asrKey() !== undefined
+    if (stored?.url) {
+      return {
+        url: stored.url,
+        model: stored.model,
+        ...(stored.intentModel ? { intentModel: stored.intentModel } : {}),
+        useAsrKey: borrowing(stored),
+        canUseAsrKey: canUseAsrKey(stored.url),
+        hasKey: !!savedKey(stored),
+        canStoreKey: canStoreKey(),
+        source: 'saved'
+      }
     }
-    if (envUrl() && envModel()) return { url: envUrl(), model: envModel(), hasKey: !!envKey(), canStoreKey: canStoreKey(), source: 'env' }
-    return { url: '', model: '', hasKey: false, canStoreKey: canStoreKey(), source: 'none' }
+    const fromEnv = !!envUrl() && !!envModel()
+    return {
+      url: fromEnv ? envUrl() : '',
+      model: fromEnv ? envModel() : '',
+      useAsrKey: false,
+      canUseAsrKey: fromEnv && canUseAsrKey(envUrl()),
+      hasKey: fromEnv && !!envKey(),
+      canStoreKey: canStoreKey(),
+      source: fromEnv ? 'env' : 'none'
+    }
+  }
+
+  function getConnection(): ModelApiConnection | undefined {
+    const stored = load()
+    if (stored?.url) {
+      const key = savedKey(stored)
+      return key ? { url: stored.url, key } : undefined
+    }
+    return envUrl() && envModel() && envKey() ? { url: envUrl(), key: envKey() } : undefined
   }
 
   return {
@@ -174,18 +255,24 @@ export function createModelApiStore(options: ModelApiStoreOptions): ModelApiStor
       const model = typeof input?.model === 'string' ? input.model.trim() : ''
       const key = typeof input?.key === 'string' ? input.key.trim() : undefined
       if (input?.key !== undefined && typeof input.key !== 'string') throw new Error('API Key 格式不对')
+      if (input?.intentModel !== undefined && typeof input.intentModel !== 'string') throw new Error('模型名格式不对')
+      if (input?.useAsrKey !== undefined && typeof input.useAsrKey !== 'boolean') throw new Error('接口设置格式不对')
 
       // 地址、模型名、密钥都清空：清除界面里的设置（退回环境变量或没配）
-      if (!url && !model && (key === undefined || key === '')) {
+      if (!url && !model && !key && !input?.intentModel?.trim() && !input?.useAsrKey) {
         save(null)
       } else {
         const urlProblem = checkModelApiUrl(url, isPackaged)
         if (urlProblem) throw new Error(urlProblem)
-        if (!model) throw new Error('没填模型名')
-        if (model.length > MAX_MODEL) throw new Error('模型名太长了')
-        if (key && key.length > MAX_KEY) throw new Error('API Key 太长了，请检查有没有多粘贴了别的内容')
+        // 模型名可以先空着：要先存地址和密钥，才读得到可用的模型列表
         const prev = load()
-        const next: StoredFile = { url, model }
+        const intentModel = (input.intentModel ?? prev?.intentModel ?? '').trim() // 不传 = 不改，空字符串 = 清除
+        if (model.length > MAX_MODEL || intentModel.length > MAX_MODEL) throw new Error('模型名太长了')
+        if (key && key.length > MAX_KEY) throw new Error('API Key 太长了，请检查有没有多粘贴了别的内容')
+        if (input.useAsrKey && !isBailianUrl(url)) throw new Error('接口地址不是阿里云百炼的，不能用语音服务密钥，请另外填 API Key')
+        // 没说要改时沿用原来的；但地址换成了别家就不再借用
+        const useAsrKey = input.useAsrKey ?? (prev?.useAsrKey === true && isBailianUrl(url))
+        const next: StoredFile = { url, model, ...(intentModel ? { intentModel } : {}), ...(useAsrKey ? { useAsrKey: true } : {}) }
         if (key === undefined) {
           if (prev?.key) next.key = prev.key // 不传 = 不改
         } else if (key && canStoreKey()) {
@@ -198,14 +285,19 @@ export function createModelApiStore(options: ModelApiStoreOptions): ModelApiStor
       listeners.forEach((l) => l(status))
       return status
     },
-    getEffective() {
+    getEffective(purpose = 'reply') {
+      const conn = getConnection()
+      if (!conn) return undefined
       const stored = load()
-      if (stored && stored.url && stored.model) {
-        const key = decryptKey(stored)
-        return key ? { url: stored.url, model: stored.model, key } : undefined
-      }
-      if (envUrl() && envModel() && envKey()) return { url: envUrl(), model: envModel(), key: envKey() }
-      return undefined
+      const models = stored?.url ? stored : { model: envModel(), intentModel: undefined }
+      const model = (purpose === 'intent' && models.intentModel) || models.model
+      return model ? { url: conn.url, model, key: conn.key } : undefined
+    },
+    getConnection,
+    getSecrets() {
+      const stored = load()
+      const all = [stored ? decryptKey(stored) : undefined, asrKey(), env['WZK_LLM_KEY']?.trim(), env['DASHSCOPE_API_KEY']?.trim()]
+      return [...new Set(all.filter((k): k is string => !!k))]
     },
     subscribe(listener) {
       listeners.add(listener)
@@ -220,34 +312,56 @@ export interface IpcMainLike {
 }
 
 /**
- * 注册三个通道：读状态、保存、测试连接。test 由外面注入（真正发请求的是模型客户端）。
- * 返回给界面的只有状态，没有密钥。
+ * 注册四个通道：读状态、保存、按用途测试、读模型列表。test、list 由外面注入（见 modelProbe.ts）。
+ * 返回给界面的东西里没有密钥。
  */
-export function registerModelApiIpc(options: { ipcMain: IpcMainLike; store: ModelApiStore; test: () => Promise<ModelApiTestResult> }): void {
-  const { ipcMain, store, test } = options
+export function registerModelApiIpc(options: {
+  ipcMain: IpcMainLike
+  store: ModelApiStore
+  test: (purpose: ModelPurpose) => Promise<ModelApiTestResult>
+  list: () => Promise<ModelListResult>
+}): void {
+  const { ipcMain, store, test, list } = options
   ipcMain.handle(IPC.getModelApi, () => store.getStatus())
   ipcMain.handle(IPC.setModelApi, (_e, input: unknown) => {
     if (!input || typeof input !== 'object') throw new Error('接口设置格式不对')
     const r = input as Record<string, unknown>
     const clean: ModelApiInput = { url: typeof r.url === 'string' ? r.url : '', model: typeof r.model === 'string' ? r.model : '' }
-    if (r.key !== undefined) {
-      if (typeof r.key !== 'string') throw new Error('API Key 格式不对')
-      clean.key = r.key
-    }
+    // 这几项类型不对时由 set 抛错
+    if (r.intentModel !== undefined) clean.intentModel = r.intentModel as string
+    if (r.useAsrKey !== undefined) clean.useAsrKey = r.useAsrKey as boolean
+    if (r.key !== undefined) clean.key = r.key as string
     return store.set(clean)
   })
-  // 返回的说明文字万一带上了密钥原文（比如服务商把请求头回显在报错里），换成 ***
-  const scrub = (text: string): string => {
-    const key = store.getEffective()?.key
-    return key && key.length >= 4 ? text.split(key).join('***') : text
+  /**
+   * 返回的文字万一带上了密钥原文（比如服务商把请求头回显在报错里），换成 ***。
+   * 请求途中密钥可能被改掉，所以发请求前后的密钥都要抹。
+   */
+  const scrubber = (): ((text: string) => string) => {
+    const before = store.getSecrets()
+    return (text) => {
+      // 长的先换：一个密钥正好是另一个的一部分时，不留下半截
+      const keys = [...new Set([...before, ...store.getSecrets()])].filter((k) => k.length >= 4).sort((a, b) => b.length - a.length)
+      return keys.reduce((t, k) => t.split(k).join('***'), text)
+    }
   }
-  ipcMain.handle(IPC.listModels, (): ModelListResult => ({ ok: false, models: [], message: '还没做好' }))
-  ipcMain.handle(IPC.testModelApi, async (): Promise<ModelApiTestResult> => {
+  const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e))
+  ipcMain.handle(IPC.listModels, async (): Promise<ModelListResult> => {
+    const scrub = scrubber()
     try {
-      const r = await test()
+      const r = await list()
+      return { ok: r.ok, models: r.models.map(scrub), ...(r.message !== undefined ? { message: scrub(r.message) } : {}) }
+    } catch (e) {
+      return { ok: false, models: [], message: scrub(`没读到模型列表：${errorText(e)}`) }
+    }
+  })
+  ipcMain.handle(IPC.testModelApi, async (_e, purpose: unknown): Promise<ModelApiTestResult> => {
+    const scrub = scrubber()
+    try {
+      const r = await test(purpose === 'intent' ? 'intent' : 'reply')
       return { ...r, message: scrub(String(r.message ?? '')) }
     } catch (e) {
-      return { ok: false, message: scrub(`测试没做成：${e instanceof Error ? e.message : String(e)}`) }
+      return { ok: false, message: scrub(`测试没做成：${errorText(e)}`) }
     }
   })
 }
