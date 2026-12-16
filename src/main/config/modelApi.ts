@@ -9,7 +9,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { IPC } from '@shared/ipc'
-import type { ModelApiInput, ModelApiStatus, ModelApiTestResult } from '@shared/types'
+import type { ModelApiInput, ModelApiStatus, ModelApiTestResult, ModelListResult } from '@shared/types'
 
 /** Electron safeStorage 用到的那几个方法；单元测试传假的 */
 export interface SafeStorageLike {
@@ -240,6 +240,7 @@ export function registerModelApiIpc(options: { ipcMain: IpcMainLike; store: Mode
     const key = store.getEffective()?.key
     return key && key.length >= 4 ? text.split(key).join('***') : text
   }
+  ipcMain.handle(IPC.listModels, (): ModelListResult => ({ ok: false, models: [], message: '还没做好' }))
   ipcMain.handle(IPC.testModelApi, async (): Promise<ModelApiTestResult> => {
     try {
       const r = await test()

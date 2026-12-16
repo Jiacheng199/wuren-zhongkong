@@ -21,7 +21,7 @@ import { transparencyProblem } from './look'
 import { createObsSecretStore } from './obs/secret'
 import { createObsService } from './obs/service'
 import { createMediaFiles, MEDIA_DIR_NAME } from './files'
-import { createPlayerWindow, createSettingsWindowOpener } from './mediaWindows'
+import { createPlayerWindow } from './mediaWindows'
 import { startMediaServer, type MediaServer } from './server'
 import { isSafeFileName } from './settings'
 import { createMediaStore } from './store'
@@ -34,6 +34,8 @@ export interface InstallMediaOptions {
   logStore?: Pick<LogStore, 'append'>
   userDataDir: string
   env?: Record<string, string | undefined>
+  /** 打开素材设置：开播配置的“播素材”那一页 */
+  openSettings: () => void
   /** 启动时就打开播放窗口（直播伴侣要采集它），默认 true */
   openPlayerOnStart?: boolean
 }
@@ -88,7 +90,6 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
     }
   }
 
-  const settingsWindow = createSettingsWindowOpener()
   // eslint-disable-next-line prefer-const
   let controller: ReturnType<typeof createMediaController>
 
@@ -108,7 +109,7 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
     onReport: (r) => controller.onPlayerReport(r),
     onClosed: () => controller.onPlayerClosed(),
     onOpenChanged: () => controller?.notify(),
-    openSettings: () => settingsWindow.open(),
+    openSettings: () => options.openSettings(),
     stop: () => controller.stop(),
     getLook: () => store.get().idleLook
   })
@@ -227,7 +228,7 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
       player.open(true)
     },
     [MEDIA_IPC.openSettings]: () => {
-      settingsWindow.open()
+      options.openSettings()
     },
     [MEDIA_IPC.adjustPlayer]: (_e, on) => {
       player.setAdjusting(on === true)
@@ -264,7 +265,7 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
   return {
     pushAsrResult: (result) => controller.pushAsr(result),
     openPlayer: () => void player.open(true),
-    openSettings: () => void settingsWindow.open(),
+    openSettings: () => options.openSettings(),
     getStatus: () => controller.getStatus(),
     isEchoWindow: () => controller.isEchoWindow(),
     async stop() {
@@ -274,7 +275,6 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
       obs.stop()
       for (const channel of Object.keys(handlers)) ipcMain.removeHandler(channel)
       player.destroy()
-      settingsWindow.destroy()
       await serverReady
       await server?.close()
     }

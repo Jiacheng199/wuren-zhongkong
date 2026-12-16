@@ -5,7 +5,7 @@
 import { join } from 'node:path'
 import { mkdirSync } from 'node:fs'
 import { app, BaseWindow, BrowserWindow, globalShortcut, ipcMain, safeStorage, shell } from 'electron'
-import { IPC, type WindowName } from '@shared/ipc'
+import { CONFIG_SECTIONS, IPC, type ConfigSection, type WindowName } from '@shared/ipc'
 import type { EngineState, PageWindowState, SessionConfig, UpdateInfo } from '@shared/types'
 import { createCommentAssistant, createCommentRecorder, createReplyProposer, testReplyModel, wireCommentIpc, type CommentAssistant, type CommentRecorder } from './comments'
 import { createConfigStore } from './config'
@@ -24,7 +24,7 @@ import { createTranscriptRecorder, type TranscriptRecorder } from './voice/trans
 import { installMediaCues, type MediaCues } from './media/app'
 import { installCloudBackup, type CloudBackupHandle } from './backup/electron'
 import { installFeedback, type FeedbackHandle } from './feedback'
-import { allUiWebContents, createMainWindow, openWindow, windowMode, type MainWindow } from './windows'
+import { allUiWebContents, createMainWindow, openWindow, takeConfigSection, windowMode, type MainWindow } from './windows'
 
 const TAKEOVER_HOTKEY = 'F12'
 // 只该开发时生效的开关，在安装版里一律不认
@@ -310,9 +310,10 @@ function start(): void {
     })
     ipcMain.handle(IPC.listRecaps, () => recap.list())
     ipcMain.handle(IPC.getRecap, (_e, id: unknown) => (typeof id === 'string' ? recap.get(id) : null))
-    ipcMain.handle(IPC.openWindow, (_e, name: WindowName) => {
-      openWindow(name)
+    ipcMain.handle(IPC.openWindow, (_e, name: WindowName, section: unknown) => {
+      openWindow(name, CONFIG_SECTIONS.includes(section as ConfigSection) ? (section as ConfigSection) : undefined)
     })
+    ipcMain.handle(IPC.takeConfigSection, () => takeConfigSection())
   }
 
   const installPage = (mainWindow: MainWindow): void => {
@@ -430,7 +431,7 @@ function start(): void {
       installPage(main)
       if (probeEnabled && bridge) startProbe(bridge, main.page.webContents)
       timeline.start()
-      media = installMediaCues({ engine, logStore, userDataDir: app.getPath('userData') })
+      media = installMediaCues({ engine, logStore, userDataDir: app.getPath('userData'), openSettings: () => void openWindow('config', 'media') })
       // 话术记录：只记识别出来的文字，不落音频；场次跟着引擎的开播时间走
       const tr = createTranscriptRecorder({
         dir: join(app.getPath('userData'), 'transcripts'),

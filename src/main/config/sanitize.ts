@@ -83,7 +83,8 @@ function sanitizeVoiceIntentModel(raw: unknown, problems: string[]): NonNullable
     return { enabled: false }
   }
   if (raw.enabled !== undefined && typeof raw.enabled !== 'boolean') problems.push('「口令用模型复核」开关格式不对，已改成关闭')
-  return { enabled: raw.enabled === true }
+  if (raw.media !== undefined && typeof raw.media !== 'boolean') problems.push('「播素材用模型复核」开关格式不对，已改成关闭')
+  return { enabled: raw.enabled === true, ...(raw.media === true ? { media: true } : {}) }
 }
 
 function sanitizeKeepExplain(raw: unknown, problems: string[]): NonNullable<SessionConfig['keepExplain']> {

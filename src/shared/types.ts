@@ -336,7 +336,15 @@ export interface SessionConfig {
    * （感谢下单、向观众确认、复述提问这类不算）。模型只能在规则找到的号码里选，只管“讲不讲”，不触发别的动作。
    * 模型用回复评论的那一套接口设置；超时、出错、没填接口时按规则的结果走。没开播不调用。
    */
-  voiceIntentModel?: { enabled: boolean }
+  voiceIntentModel?: {
+    /** 讲解口令：提到“N 号链接”时问模型是不是真要讲 */
+    enabled: boolean
+    /**
+     * 播素材（2026-12-16 定，CLAUDE.md 第 28 条）：主播的话命中触发词时，问模型是不是真要播这条素材。
+     * 不写等于 false，和 enabled 各管各的。模型只能决定命中的这一条播还是不播；超时、出错、没填接口按原来的规则播。
+     */
+    media?: boolean
+  }
   /**
    * 回复评论（2026-12-12 定）。不填等于 { enabled: false, level: 'confirm', minIntervalSec: 30, maxPerSession: 60 }。
    * 评论助手匹配到标准答案时提出 replyComment 请求。
@@ -409,11 +417,21 @@ export const DEFAULT_VOICE: VoiceCommandTemplate = {
  * 回复模型的接口设置（2026-12-12 用户定：自己填 API 地址和 API Key）。
  * 密钥只写不读：保存后界面只知道“填没填”，拿不回原文；密钥用系统的加密存储保存在本机，不进配置文件、不进日志。
  */
+/** 模型用在哪：reply 起草评论回复；intent 判断主播的真实意思（讲几号链接、是不是真要播素材） */
+export type ModelPurpose = 'reply' | 'intent'
+
 export interface ModelApiStatus {
   /** OpenAI 兼容接口的地址，可以填到 /v1，也可以填完整的 /chat/completions */
   url: string
-  /** 模型名，照服务商的写法填 */
+  /** 回复评论用的模型名，照服务商的写法填 */
   model: string
+  /** 判断主播意思用的模型名；没填 = 和回复评论用同一个 */
+  intentModel?: string
+  /** 密钥用“语音服务密钥”（阿里云百炼）那一份，不另外填。只有接口地址是百炼的才允许 */
+  useAsrKey?: boolean
+  /** 现在能不能选 useAsrKey：语音服务密钥填了，并且接口地址是百炼的 */
+  canUseAsrKey?: boolean
+  /** 现在有没有能用的密钥（自己填的，或者借用语音服务的） */
   hasKey: boolean
   /** 这台电脑能不能加密保存密钥；不能的话不保存密钥，并在界面上说明 */
   canStoreKey: boolean
@@ -424,8 +442,20 @@ export interface ModelApiStatus {
 export interface ModelApiInput {
   url: string
   model: string
+  /** 不传 = 不改；空字符串 = 和回复评论用同一个 */
+  intentModel?: string
+  /** 不传 = 不改 */
+  useAsrKey?: boolean
   /** 不传 = 不改已保存的密钥；空字符串 = 清除 */
   key?: string
+}
+
+/** 向接口要来的可用模型名（GET {地址}/models） */
+export interface ModelListResult {
+  ok: boolean
+  models: string[]
+  /** 没读到的原因，给运营看 */
+  message?: string
 }
 
 export interface ModelApiTestResult {

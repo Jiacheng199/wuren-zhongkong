@@ -5,7 +5,7 @@
 import type { CommentAssistantState } from '../main/comments/types'
 import type { SelfCheckReport } from '../main/selfcheck/types'
 import type { RecapReport, RecapSession } from './recap'
-import type { AppSettingsInput, AppSettingsStatus, CartReadStatus, EngineState, LogEntry, ModelApiInput, ModelApiStatus, ModelApiTestResult, PageWindowState, SessionConfig, UpdateInfo } from './types'
+import type { AppSettingsInput, AppSettingsStatus, CartReadStatus, EngineState, LogEntry, ModelApiInput, ModelApiStatus, ModelApiTestResult, ModelListResult, ModelPurpose, PageWindowState, SessionConfig, UpdateInfo } from './types'
 
 export const IPC = {
   getState: 'engine:getState',
@@ -22,6 +22,7 @@ export const IPC = {
   getModelApi: 'modelApi:get',
   setModelApi: 'modelApi:set',
   testModelApi: 'modelApi:test',
+  listModels: 'modelApi:list',
   /** 这台电脑上的软件设置：允许在页面上操作、语音密钥（只写不读）；重开软件 */
   getAppSettings: 'appSettings:get',
   setAppSettings: 'appSettings:set',
@@ -42,6 +43,9 @@ export const IPC = {
   importProducts: 'config:importProducts',
   recentLogs: 'log:recent',
   openWindow: 'app:openWindow',
+  /** 开播配置打开时该停在哪一页：界面一加载就取一次（取完就清）；窗口已经开着时走 gotoConfigSection */
+  takeConfigSection: 'config:takeSection',
+  gotoConfigSection: 'config:gotoSection',
   /** 下播复盘：列场次、取一场 */
   listRecaps: 'recap:list',
   getRecap: 'recap:get',
@@ -53,6 +57,10 @@ export const IPC = {
   commentsGetState: 'comments:getState',
   commentsChanged: 'comments:stateChanged'
 } as const
+
+/** 开播配置的几页（左边的菜单） */
+export const CONFIG_SECTIONS = ['products', 'explain', 'comments', 'media', 'script', 'ai', 'computer'] as const
+export type ConfigSection = (typeof CONFIG_SECTIONS)[number]
 
 export type WindowName = 'config' | 'prompter' | 'recap' | 'feedback'
 
@@ -72,8 +80,10 @@ export interface WzkApi {
   /** 回复模型的接口设置。密钥只写不读 */
   getModelApi(): Promise<ModelApiStatus>
   setModelApi(input: ModelApiInput): Promise<ModelApiStatus>
-  /** 用已保存的设置发一个很小的请求，看通不通 */
-  testModelApi(): Promise<ModelApiTestResult>
+  /** 用已保存的设置、按真实用法发一个小请求，看通不通、多快。不传按 reply */
+  testModelApi(purpose?: ModelPurpose): Promise<ModelApiTestResult>
+  /** 用已保存的地址和密钥读可用的模型名 */
+  listModels(): Promise<ModelListResult>
   /** 这台电脑上的软件设置。保存后要重开软件才生效 */
   getAppSettings(): Promise<AppSettingsStatus>
   setAppSettings(input: AppSettingsInput): Promise<AppSettingsStatus>
@@ -110,7 +120,10 @@ export interface WzkApi {
   importProducts(): Promise<SessionConfig | null>
 
   recentLogs(limit: number): Promise<LogEntry[]>
-  openWindow(name: WindowName): Promise<void>
+  /** section 只对 config 有用：打开后停在哪一页 */
+  openWindow(name: WindowName, section?: ConfigSection): Promise<void>
+  takeConfigSection(): Promise<ConfigSection | null>
+  onConfigSection(listener: (section: ConfigSection) => void): () => void
 
   /** 下播复盘：本机有记录的场次，新的在前（正在播的也在里面） */
   listRecaps(): Promise<RecapSession[]>
