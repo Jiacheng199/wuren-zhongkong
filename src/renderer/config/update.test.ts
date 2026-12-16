@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { UpdateInfo } from '@shared/types'
-import { agoText, createUpdatePoller, dismissError, dismissLive, INITIAL_DISMISSALS, observeLive, resetErrorDismissal, showLiveWarning, showUpdateError, INSTALL_CONFIRM_LIVE_TEXT, INSTALL_CONFIRM_TEXT, installConfirm, LIVE_WARNING_TEXT, runInstall, updateButtons, updateStatusText, versionSummary } from './update'
+import { agoText, createUpdatePoller, dismissError, dismissLive, INITIAL_DISMISSALS, observeLive, resetErrorDismissal, showLiveWarning, showUpdateError, INSTALL_CONFIRM_LIVE_TEXT, INSTALL_CONFIRM_TEXT, installConfirm, LIVE_WARNING_TEXT, runInstall, updateButtons, updateStatusText, isDevBuild, versionText } from './update'
 
 const NOW = Date.UTC(2026, 11, 13, 6, 0, 0)
 const info = (x: Partial<UpdateInfo> = {}): UpdateInfo => ({ currentVersion: '0.1.63', phase: 'idle', blockedByLive: false, ...x })
@@ -27,10 +27,13 @@ describe('状态文案', () => {
     expect(agoText(NOW - 59 * 60_000, NOW)).toBe('59 分钟前')
     expect(agoText(NOW - 3 * 24 * 3_600_000, NOW)).toMatch(/^\d+-\d+ \d\d:\d\d$/)
   })
-  it('摘要里的版本', () => {
-    expect(versionSummary(null)).toBe('')
-    expect(versionSummary(info())).toBe('版本 0.1.63')
-    expect(versionSummary(info({ phase: 'ready', newVersion: '0.1.64' }))).toBe('版本 0.1.63（新版 0.1.64 已下载好）')
+  it('版本号：开发版不显示数字（报上来的可能是 Electron 的版本号）；安装版照实显示，哪怕不能在线升级', () => {
+    const dev = info({ currentVersion: '45.7.0', phase: 'disabled', disabledReason: '开发版不在线升级' })
+    expect(isDevBuild(dev)).toBe(true)
+    expect(versionText(dev)).toBe('开发版')
+    expect(versionText(info())).toBe('0.1.63')
+    expect(versionText(info({ phase: 'disabled', disabledReason: '在线升级还没启动' }))).toBe('0.1.63')
+    expect(isDevBuild(null)).toBe(false)
   })
 })
 

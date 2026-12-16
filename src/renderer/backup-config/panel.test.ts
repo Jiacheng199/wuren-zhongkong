@@ -101,7 +101,11 @@ const type = async (input: HTMLInputElement, value: string): Promise<void> => {
     input.dispatchEvent(new Event('input', { bubbles: true }))
   })
 }
-const open = async (): Promise<void> => click(button('展开设置'))
+/** “连接设置”折叠块：没填全时本来就开着，填全了要点开 */
+const open = async (): Promise<void> => {
+  const head = host.querySelector('.ui-fold-head')!
+  if (head.getAttribute('aria-expanded') !== 'true') await click(head)
+}
 
 describe('没有 window.wzkBackup', () => {
   it('面板和小组件都不显示、不报错', async () => {
@@ -111,18 +115,24 @@ describe('没有 window.wzkBackup', () => {
 })
 
 describe('云端备份面板', () => {
-  it('默认收起，一句话说明状态；展开后有说明、建议和各项设置', async () => {
+  it('没填全：只说“没开”，连接设置默认展开，写着还差什么；有建议', async () => {
     window.wzkBackup = fakeApi(baseSettings)
     await render(h(BackupPanel))
-    expect(host.textContent).toContain('云端备份')
     expect(host.textContent).toContain('没开')
-    expect(host.querySelector('input')).toBeNull()
-    await open()
-    expect(host.textContent).toContain('没开播不传')
+    expect(host.querySelector('.ui-fold-head')!.getAttribute('aria-expanded')).toBe('true')
+    expect(host.textContent).toContain('还没填：地域、桶名、AccessKey ID、AccessKey Secret')
     expect(host.textContent).toContain('单独建一个私有的桶')
     expect(host.textContent).toContain('RAM 子账号')
     expect(host.textContent).toContain('wzk-backup/日期/DESKTOP-TEST/开播时间/')
     expect(button('测试上传').disabled).toBe(true)
+  })
+
+  it('填全了：连接设置收起来，开关、状态、上次成功时间和出错原因一直看得到', async () => {
+    window.wzkBackup = fakeApi({ ...filled, enabled: true }, { ...baseStatus, phase: 'catchingUp', live: true, lastSuccessAt: new Date().setHours(0, 0, 5, 0), queuedBytes: 4096, queuedChunks: 2, lastError: '连不上阿里云 OSS' })
+    await render(h(BackupPanel))
+    expect(host.querySelector('.ui-fold-head')!.getAttribute('aria-expanded')).toBe('false')
+    expect(host.querySelector('#backup-bucket')).toBeNull()
+    for (const t of ['已填好：test-bucket（cn-test）', '上次成功00:00:05', '出错原因连不上阿里云 OSS', '4.0 KB 还在这台电脑上']) expect(host.textContent).toContain(t)
   })
 
   it('没填全时勾开关：不保存，提示先填', async () => {
@@ -132,7 +142,8 @@ describe('云端备份面板', () => {
     await open()
     await click(host.querySelector('input[type="checkbox"]')!)
     expect(api.saved).toEqual([])
-    expect(host.textContent).toContain('先把下面的地域、桶名')
+    expect(host.textContent).toContain('先填好下面的连接设置')
+    expect(host.querySelector('[role="alertdialog"]')).toBeNull()
   })
 
   it('填地域和桶名：只提交改过的项；主进程说不对就显示原因', async () => {
@@ -140,16 +151,16 @@ describe('云端备份面板', () => {
     window.wzkBackup = api
     await render(h(BackupPanel))
     await open()
-    await type(host.querySelector('input[aria-label="endpoint"]')!, 'cn-test')
-    await type(host.querySelector('input[aria-label="bucket"]')!, 'test-bucket')
-    expect(host.textContent).toContain('有没保存的修改')
-    await click(button('保存'))
+    await type(host.querySelector('#backup-endpoint')!, 'cn-test')
+    await type(host.querySelector('#backup-bucket')!, 'test-bucket')
+    expect(host.textContent).toContain('改了还没保存')
+    await click(button('保存这几项'))
     expect(api.saved).toEqual([{ endpoint: 'cn-test', bucket: 'test-bucket' }])
     expect(host.textContent).toContain('已保存')
     expect(host.textContent).toContain('访问域名 oss-cn-test.aliyuncs.com')
 
-    await type(host.querySelector('input[aria-label="bucket"]')!, 'Bad_Bucket')
-    await click(button('保存'))
+    await type(host.querySelector('#backup-bucket')!, 'Bad_Bucket')
+    await click(button('保存这几项'))
     expect(host.textContent).toContain('桶名不对：只能有小写字母、数字和短横线')
     expect(host.textContent).not.toContain('Error invoking')
   })
@@ -163,12 +174,12 @@ describe('云端备份面板', () => {
     const input = host.querySelector('input[aria-label="AccessKey Secret"]') as HTMLInputElement
     expect(input.type).toBe('password')
     await type(input, `  ${SECRET} `)
-    await click([...host.querySelectorAll('button')].filter((b) => b.textContent?.trim() === '保存').at(-1)!)
+    await click(button('保存密钥'))
     expect(api.saved).toEqual([{ accessKeySecret: SECRET }])
     expect(host.querySelector('input[type="password"]')).toBeNull()
     expect(host.innerHTML).not.toContain(SECRET)
     expect(host.textContent).toContain('已保存 AccessKey Secret')
-    expect([...host.querySelectorAll('.bk-ok')].filter((e) => e.textContent === '已填写（不显示）').length).toBe(2)
+    expect([...host.querySelectorAll('.cp-ok')].filter((e) => e.textContent === '已填写').length).toBe(2)
   })
 
   it('打开开关要二次确认，写明会上传什么、不会上传什么；取消就不开', async () => {
@@ -213,15 +224,37 @@ describe('云端备份面板', () => {
     expect(host.textContent).toContain('测试通过：在桶 test-bucket 的 wzk-backup/连接测试/DESKTOP-TEST.txt 里写了一行。（用了 120 毫秒）')
   })
 
-  it('开着但失败：默认展开，显示原因；状态变了跟着变', async () => {
-    const api = fakeApi({ ...filled, enabled: true }, { ...baseStatus, phase: 'failed', live: true, failures: 4, lastError: 'AccessKey Secret 不对（签名没通过）' })
+  it('开着但失败：不用展开就看得到原因（包括桶公开可读）；状态变了跟着变', async () => {
+    const api = fakeApi({ ...filled, enabled: true }, { ...baseStatus, phase: 'failed', live: true, failures: 4, lastError: '备份位置是公开可读的：不用密钥也能读到里面的文件。已经停止上传。' })
     window.wzkBackup = api
     await render(h(BackupPanel))
-    expect(host.querySelector('.bk-panel.attention')).not.toBeNull()
-    expect(host.textContent).toContain('AccessKey Secret 不对（签名没通过）')
+    expect(host.querySelector('dd.cp-error')).not.toBeNull()
+    expect(host.textContent).toContain('备份位置是公开可读的')
     await act(async () => api.push({ ...baseStatus, phase: 'backingUp', live: true, lastSuccessAt: Date.now() }))
     expect(host.textContent).toContain('正在备份')
-    expect(host.querySelector('.bk-panel.attention')).toBeNull()
+    expect(host.querySelector('dd.cp-error')).toBeNull()
+  })
+
+  it('测试上传发现桶公开可读：原因照实显示成错误', async () => {
+    const api = fakeApi(filled)
+    api.testUpload = vi.fn(async () => ({ ok: false, message: '传上去了，但是这个位置公开可读' }))
+    window.wzkBackup = api
+    await render(h(BackupPanel))
+    await open()
+    await click(button('测试上传'))
+    expect(host.querySelector('p.cp-error')!.textContent).toContain('公开可读')
+  })
+
+  it('存密钥时，地域和桶名里没保存的修改还在；存完告诉外面一声', async () => {
+    window.wzkBackup = fakeApi(baseSettings)
+    const onSaved = vi.fn()
+    await render(h(BackupPanel, { onSaved }))
+    await type(host.querySelector('#backup-bucket')!, 'half-typed')
+    await click(button('填写'))
+    await type(host.querySelector('input[type="password"]')!, SECRET)
+    await click(button('保存密钥'))
+    expect((host.querySelector('#backup-bucket') as HTMLInputElement).value).toBe('half-typed')
+    expect(onSaved).toHaveBeenCalledTimes(1)
   })
 
   it('这台电脑不能加密保存：不给填密钥，说明原因', async () => {
