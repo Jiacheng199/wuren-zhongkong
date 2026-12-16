@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Product, TimelineRule } from '@shared/types'
 import { defaultConfig } from '../../main/config/sanitize'
-import { PAGE_WINDOW_CONFIRM, PAGE_WINDOW_NOTE, pageWindowText, TRANSCRIPT_NOTE, hasTranscriptApi, transcriptFolderError, ALLOW_PAGE_ACTIONS_CONFIRM, INTENT_MODEL_CONFIRM, appSettingsNeedAttention, appSettingsSummary, buildAsrKeyInput, hasAppSettingsApi, pageActionsText, buildModelApiInput, hasModelApi, ipcErrorText, modelApiReady, KNOWLEDGE_PLACEHOLDER, unsavedOnClose, hasMediaApi, ANSWER_CATEGORIES, ANSWER_EXAMPLES, RULE_ACTIONS, applyTemplate, checkAnswer, newAnswer, AUTO_REPLY_CONFIRM, DIRECT_EXPLAIN_CONFIRM, autoLevelConfirm, directExplainHint, confirmToEnable, makeTemplate, moveProduct, nextCartIndex, parseOptionalNumber, parseTemplates, renumber, ruleProblem } from './logic'
+import { adjustedOnSave, dirtySections, modelApiLine, pausedRuleCount, sameValue, sectionNames, PAGE_WINDOW_CONFIRM, PAGE_WINDOW_NOTE, pageWindowText, TRANSCRIPT_NOTE, hasTranscriptApi, transcriptFolderError, ALLOW_PAGE_ACTIONS_CONFIRM, INTENT_MODEL_CONFIRM, appSettingsNeedAttention, appSettingsSummary, buildAsrKeyInput, hasAppSettingsApi, pageActionsText, buildModelApiInput, hasModelApi, ipcErrorText, modelApiReady, KNOWLEDGE_PLACEHOLDER, unsavedOnClose, hasMediaApi, ANSWER_CATEGORIES, ANSWER_EXAMPLES, RULE_ACTIONS, applyTemplate, checkAnswer, newAnswer, AUTO_REPLY_CONFIRM, DIRECT_EXPLAIN_CONFIRM, autoLevelConfirm, directExplainHint, confirmToEnable, makeTemplate, moveProduct, nextCartIndex, parseOptionalNumber, parseTemplates, renumber, ruleProblem } from './logic'
 
 const p = (id: string, cartIndex: number): Product => ({ id, cartIndex, title: id, aliases: [] })
 
@@ -119,14 +119,9 @@ it('没有 window.wzkMedia 时不渲染素材面板', () => {
   expect(hasMediaApi()).toBe(false)
 })
 
-it('关窗口前的提醒：说清楚是哪一边没保存', () => {
-  expect(unsavedOnClose(false, false)).toBeNull()
-  expect(unsavedOnClose(true, false)).toContain('开播配置有没保存的修改')
-  expect(unsavedOnClose(false, true)).toContain('语音播素材有没保存的修改')
-  const both = unsavedOnClose(true, true)!
-  expect(both).toContain('开播配置')
-  expect(both).toContain('语音播素材')
-  expect(both).toContain('都有没保存的修改')
+it('关窗口前的提醒：说清楚是哪几页没保存', () => {
+  expect(unsavedOnClose(null)).toBeNull()
+  expect(unsavedOnClose(sectionNames(['explain', 'media']))).toBe('“讲解”、“播素材”有没保存的修改（点右上角的“保存”），现在关掉会全部丢掉。')
 })
 
 it('知识库占位示例只是示例：以“例如”开头，没有联系方式', () => {
@@ -148,6 +143,22 @@ describe('模型接口', () => {
     expect(modelApiReady(st({ source: 'env' }))).toBe(true)
     expect(modelApiReady(st({ hasKey: false }))).toBe(false)
     expect(modelApiReady(st({ source: 'none', url: '', model: '' }))).toBe(false)
+  })
+  it('按用途看：判断主播意思单独填了模型就看那个，没单独填就看回复评论的', () => {
+    expect(modelApiReady(st({}), 'intent')).toBe(true)
+    expect(modelApiReady(st({ model: '', intentModel: 'x' }), 'intent')).toBe(true)
+    expect(modelApiReady(st({ model: '', intentModel: 'x' }), 'reply')).toBe(false)
+    expect(modelApiReady(st({ model: '', intentModel: '' }), 'intent')).toBe(false)
+  })
+  it('别的页上的一行状态：填好了说用的哪个，没填好说缺什么', () => {
+    expect(modelApiLine(null)).toBeNull()
+    expect(modelApiLine('unavailable')?.ready).toBe(false)
+    expect(modelApiLine(st({}))).toEqual({ ready: true, text: '已经填好，用的是 m' })
+    expect(modelApiLine(st({ intentModel: 'x' }), 'intent')).toEqual({ ready: true, text: '已经填好，用的是 x' })
+    expect(modelApiLine(st({ intentModel: 'x' }), 'reply')?.text).toContain('用的是 m')
+    expect(modelApiLine(st({ source: 'none', url: '', model: '', hasKey: false }))).toEqual({ ready: false, text: '还没填模型接口' })
+    expect(modelApiLine(st({ hasKey: false }))).toEqual({ ready: false, text: '模型接口还没填密钥' })
+    expect(modelApiLine(st({ model: '' }))).toEqual({ ready: false, text: '还没选用哪个模型' })
   })
   it('表单变成保存请求：不改、清除、新填', () => {
     expect(buildModelApiInput(' https://a/v1 ', ' m ', 'keep', '')).toEqual({ url: 'https://a/v1', model: 'm' })
@@ -222,14 +233,14 @@ describe('直接讲解和回复评论自动档', () => {
     expect(autoLevelConfirm('F3')).toContain('福袋和优惠券在真实的百应页面上还没有验证过')
   })
   it('商品表是空的时候提示', () => {
-    expect(directExplainHint([])).toContain('能核对页面商品编号或行标识和标题时可直接讲解')
+    expect(directExplainHint([])).toContain('认不准就出确认卡片')
     expect(directExplainHint([{ id: 'a', cartIndex: 1, title: '鞋', aliases: [] }])).toBeNull()
   })
 })
 
 describe('话术记录', () => {
-  it('说明写清楚只存本机、保留 90 天、不保存录音', () => {
-    expect(TRANSCRIPT_NOTE).toBe('直播中主播说的每句话会记成文字，每场一个文件，只存在这台电脑上，保留 90 天。不保存录音。')
+  it('说明写清楚每场一个文件、保留 90 天、不录音', () => {
+    expect(TRANSCRIPT_NOTE).toBe('直播时说的每句话记成文字，每场一个文件，保留 90 天，不录音。')
   })
   it('没有 window.wzk.openTranscriptFolder 时不显示按钮', () => {
     expect(hasTranscriptApi(undefined)).toBe(false)
@@ -263,5 +274,48 @@ describe('百应页面放进独立窗口（试验）', () => {
     // 打开要确认，关闭不用（沿用 confirmToEnable）
     expect(confirmToEnable(true, () => false)).toBe(false)
     expect(confirmToEnable(false, () => false)).toBe(true)
+  })
+})
+
+describe('有没有改动、在哪几页', () => {
+  it('比较配置不看键的先后，值是 undefined 的键当作没有', () => {
+    expect(sameValue({ a: 1, b: [1, { c: 2 }] }, { b: [1, { c: 2 }], a: 1 })).toBe(true)
+    expect(sameValue({ a: 1, b: undefined }, { a: 1 })).toBe(true)
+    expect(sameValue({ a: 1 }, { a: 1, b: false })).toBe(false)
+    expect(sameValue([1, 2], [2, 1])).toBe(false)
+    expect(sameValue([], {})).toBe(false)
+    expect(sameValue(null, {})).toBe(false)
+  })
+  it('每一项设置改了，都算在它自己那一页', () => {
+    const saved = { ...defaultConfig(), comments: { answers: [] } }
+    const at = (patch: object, media = false): string[] => dirtySections({ ...saved, ...patch }, saved, media)
+    expect(at({})).toEqual([])
+    expect(at({ products: [p('a', 1)] })).toEqual(['products'])
+    expect(at({ voice: { ...saved.voice, stopWords: ['停'] } })).toEqual(['explain'])
+    expect(at({ levels: { ...saved.levels, F2: 'confirm' } })).toEqual(['explain'])
+    expect(at({ voiceDirectExplain: { enabled: true } })).toEqual(['explain'])
+    expect(at({ keepExplain: { enabled: true, intervalSec: 60 } })).toEqual(['explain'])
+    expect(at({ commentReply: { ...saved.commentReply!, enabled: true } })).toEqual(['comments'])
+    expect(at({ comments: { answers: [], knowledge: { text: 'x' } } })).toEqual(['comments'])
+    expect(at({}, true)).toEqual(['media'])
+    expect(at({ levels: { ...saved.levels, F1: 'confirm', F3: 'confirm' } })).toEqual(['script'])
+    expect(at({ voiceIntentModel: { enabled: true } })).toEqual(['ai'])
+    // 每一个限制都有归属，一个不漏；倒数秒数两页共用，两页都算
+    for (const key of Object.keys(saved.limits) as (keyof typeof saved.limits)[]) {
+      const pages = at({ limits: { ...saved.limits, [key]: saved.limits[key] + 1 } })
+      expect(pages, key).toEqual(key === 'autoCountdownSec' ? ['explain', 'comments'] : /^grant|^price/.test(key) ? ['script'] : ['explain'])
+    }
+  })
+  it('存完提不提“自动改好了”：超范围的提；只去掉空白、没填的项不提', () => {
+    const base = defaultConfig()
+    const answer = { id: 'x', answer: ' 好 ', keywords: [], category: 'other' as const }
+    expect(adjustedOnSave({ ...base, comments: { answers: [answer], knowledge: { text: 'a\n' } } }, { ...base, comments: { answers: [{ id: 'x', answer: '好', category: 'other' }], knowledge: { text: 'a' } } })).toBe(false)
+    expect(adjustedOnSave({ ...base, comments: { answers: [], knowledge: { text: ' ' } } }, { ...base, comments: { answers: [] } })).toBe(false)
+    expect(adjustedOnSave({ ...base, limits: { ...base.limits, autoCountdownSec: 9 } }, base)).toBe(true)
+    expect(adjustedOnSave({ ...base, comments: { answers: [{ ...answer, answer: ' ' }] } }, { ...base, comments: { answers: [] } })).toBe(true)
+  })
+  it('暂缓的动作在脚本里用了几条：只数启用的', () => {
+    const r = (kind: TimelineRule['action']['kind'], enabled = true): TimelineRule => ({ id: kind, name: kind, enabled, trigger: { type: 'atMinute', minute: 1 }, action: { kind } })
+    expect(pausedRuleCount([r('explain'), r('prompterNotice'), r('grantLuckyBag'), r('flashStart'), r('grantCoupon', false)])).toBe(2)
   })
 })
