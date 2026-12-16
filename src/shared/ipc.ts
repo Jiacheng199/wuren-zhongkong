@@ -5,7 +5,7 @@
 import type { UsageSnapshot } from '../main/admin/usage'
 import type { CommentAssistantState } from '../main/comments/types'
 import type { SelfCheckReport } from '../main/selfcheck/types'
-import type { RecapReport, RecapSession } from './recap'
+import type { CommentHistory, RecapReport, RecapSession } from './recap'
 import type { AppSettingsInput, AppSettingsStatus, CartReadStatus, EngineState, LogEntry, ModelApiInput, ModelApiStatus, ModelApiTestResult, ModelListResult, ModelPurpose, PageWindowState, SessionConfig, UpdateInfo } from './types'
 
 export const IPC = {
@@ -52,6 +52,7 @@ export const IPC = {
   /** 下播复盘：列场次、取一场 */
   listRecaps: 'recap:list',
   getRecap: 'recap:get',
+  getCommentHistory: 'recap:comments',
   // 开播自检（和 src/main/selfcheck/types.ts 的 SELF_CHECK_IPC 是同一组通道，tests/ipc-contract.test.ts 核对）
   selfCheckRun: 'selfCheck:run',
   selfCheckLast: 'selfCheck:last',
@@ -134,6 +135,7 @@ export interface WzkApi {
   listRecaps(): Promise<RecapSession[]>
   /** 某一场的复盘，从本机的操作日志和话术记录现算；没有这一场为 null */
   getRecap(id: string): Promise<RecapReport | null>
+  getCommentHistory(file?: string): Promise<CommentHistory>
 
   /** 开播自检：跑一次，返回结果（不会抛错） */
   runSelfCheck(): Promise<SelfCheckReport>

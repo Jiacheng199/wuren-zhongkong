@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CSV_BOM, csvLine, escapeCell, formatLocalTime, guardFormula, parseCsv, parseLocalTime, recordFileName } from './csv'
 import { createCommentRecorder, type CommentRecorderOptions, type RecordEntry, type RecorderFs } from './recorder'
+import { readCommentHistory } from './history'
 import * as fsp from 'node:fs/promises'
 
 const MIN = 60_000
@@ -80,12 +81,12 @@ describe('分场', () => {
     await r.flush()
     expect(await csvFiles()).toEqual(['评论-2026-12-12-1326.csv'])
     const raw = await readFile(join(dir, '评论-2026-12-12-1326.csv'), 'utf8')
-    expect(raw.startsWith(CSV_BOM + '时间,开播后第几分钟,昵称,内容,类型,归类,是否标红,标红原因,软件回复,回复状态\r\n')).toBe(true)
+    expect(raw.startsWith(CSV_BOM + '时间,开播后第几分钟,昵称,内容,类型,归类,是否标红,标红原因,软件回复,回复状态,评论标识\r\n')).toBe(true)
     expect(raw.endsWith('\r\n')).toBe(true)
     expect(raw.replace(/\r\n/g, '')).not.toContain('\n')
     expect((await rows('评论-2026-12-12-1326.csv')).slice(1)).toEqual([
-      ['2026-12-12 13:27:30', '2', '测试用户A', '偏码吗', '', '尺码', '', '', '', ''],
-      ['2026-12-12 13:27:30', '2', '测试用户B', '骗子', '问询', '其他', '是', '敏感词：骗子', '', '']
+      ['2026-12-12 13:27:30', '2', '测试用户A', '偏码吗', '', '尺码', '', '', '', '', ''],
+      ['2026-12-12 13:27:30', '2', '测试用户B', '骗子', '问询', '其他', '是', '敏感词：骗子', '', '', '']
     ])
     expect(r.getInfo()).toEqual({ path: join(dir, '评论-2026-12-12-1326.csv'), count: 2, failing: false })
   })
@@ -128,6 +129,38 @@ describe('分场', () => {
   })
 })
 
+describe('按场回看', () => {
+  it('不用话术记录也能分场，按时间升序，同秒保留采集顺序，只读评论正文', async () => {
+    const r = make()
+    r.setLive(START, 'seen')
+    r.record(entry('昵称', '跨天', { at: START + 12 * 60 * MIN }))
+    r.record(entry('昵称', '@同秒第一条', { messageId: '123' }))
+    r.record(entry('昵称', '第二条,"内容"\n换行'))
+    r.setLive(undefined)
+    r.setLive(START + 10_000, 'seen')
+    r.record(entry('昵称', '第二场'))
+    r.setLive(undefined)
+    await r.flush()
+    const latest = await readCommentHistory(dir)
+    expect(latest.files).toEqual([recordFileName(START, 1), recordFileName(START)])
+    expect(latest.rows.map((row) => row.text)).toEqual(['第二场'])
+    expect((await readCommentHistory(dir, recordFileName(START - MIN))).rows).toEqual([])
+    const first = await readCommentHistory(dir, recordFileName(START))
+    expect(first.rows).toEqual([
+      { time: '2026-12-12 13:26:00', minute: 1, text: '@同秒第一条' },
+      { time: '2026-12-12 13:26:00', minute: 1, text: '第二条,"内容"\n换行' },
+      { time: '2026-12-13 01:26:00', minute: 721, text: '跨天' }
+    ])
+  })
+
+  it('没有评论时为空，忽略其他文件，不接受路径或非字符串', async () => {
+    await writeFile(join(dir, '其他.csv'), '与本场无关')
+    expect(await readCommentHistory(dir)).toEqual({ files: [], selected: null, rows: [] })
+    await expect(readCommentHistory(dir, '../' + recordFileName(START))).rejects.toThrow('评论场次无效')
+    await expect(readCommentHistory(dir, {})).rejects.toThrow('评论场次无效')
+  })
+})
+
 describe('重启续写', () => {
   async function firstRun() {
     const r = make()
@@ -148,7 +181,7 @@ describe('重启续写', () => {
     expect(r.getInfo()?.count).toBe(1)
     r.record(entry('测试用户B', '重启后'))
     // 重启前那条又从页面上读到了，不重复写
-    r.record(entry('测试用户A', '重启前'))
+    r.record(entry('测试用户A', '重启前', { snapshotIndex: 0 }))
     await r.flush()
     expect(await csvFiles()).toEqual(['评论-2026-12-12-1316.csv'])
     const all = await rows('评论-2026-12-12-1316.csv')
@@ -201,13 +234,70 @@ describe('去重', () => {
     r.setLive(START, 'seen')
     r.record(entry('测试用户A', '已拍'))
     r.record(entry('测试用户B', '已拍'))
-    r.record(entry('测试用户A', '已拍'))
+    r.record(entry('测试用户A', '已拍', { snapshotIndex: 0 }))
     await r.flush()
     t += 10 * MIN
-    r.record(entry('测试用户A', ' 已拍 '))
+    r.record(entry('测试用户A', ' 已拍 ', { snapshotIndex: 0 }))
     r.record(entry('测试用户C', '已拍'))
     await r.flush()
     expect((await rows('评论-2026-12-12-1326.csv')).slice(1).map((x) => x[2])).toEqual(['测试用户A', '测试用户B', '测试用户C'])
+  })
+
+  it('没有编号时，同一个人连续的两次发言都记；重启后分批重放旧列表，只追加新的一次', async () => {
+    const a = make()
+    a.setLive(START, 'seen')
+    a.record(entry('甲', '好', { snapshotIndex: 0 }))
+    a.record(entry('甲', '好'))
+    a.record(entry('乙', '有货吗'))
+    t += 50 * MIN
+    await a.stop()
+    const b = make()
+    b.setLive(t, 'seen')
+    b.record(entry('甲', '好', { snapshotIndex: 0 }))
+    await b.flush()
+    b.record(entry('甲', '好'))
+    b.record(entry('乙', '有货吗'))
+    b.record(entry('甲', '好'))
+    b.setLive(undefined)
+    await b.flush()
+    expect((await rows(recordFileName(START))).slice(1).map((r) => r[3])).toEqual(['好', '好', '有货吗', '好'])
+  })
+
+  it('重连整屏重读时补上新出现的行，后面的旧行仍要去重', async () => {
+    const r = make()
+    r.setLive(START, 'seen')
+    r.record(entry('甲', '第一条'))
+    r.record(entry('乙', '第三条'))
+    for (const [snapshotIndex, text] of ['第一条', '第二条', '第三条', '第三条'].entries()) {
+      r.record(entry(snapshotIndex === 0 ? '甲' : '乙', text, { snapshotIndex }))
+    }
+    await r.flush()
+    expect((await rows(recordFileName(START))).slice(1).map((r) => r[3])).toEqual(['第一条', '第三条', '第二条', '第三条'])
+  })
+
+  it('整场按消息编号去重，续写时不依赖首屏顺序，不把原始编号写入文件，不跨场去重', async () => {
+    const a = make()
+    const first = { messageId: 'message-001' }
+    const second = { messageId: 'message-002' }
+    a.setLive(START, 'seen')
+    a.record(entry('甲', '好', first))
+    a.record(entry('甲', '好', second))
+    a.record(entry('甲', '好', first))
+    t += 60 * MIN
+    await a.stop()
+    const b = make()
+    b.setLive(t, 'seen')
+    b.record(entry('甲', '好', second))
+    b.record(entry('乙', '新消息'))
+    b.record(entry('甲', '好', first))
+    b.setLive(undefined)
+    b.setLive(t + MIN, 'seen')
+    b.record(entry('甲', '好', first))
+    await b.flush()
+    const all = await rows(recordFileName(START))
+    expect(all.slice(1).map((r) => r[3])).toEqual(['好', '好', '新消息'])
+    expect(JSON.stringify(all)).not.toContain('message-')
+    expect((await rows(recordFileName(t + MIN))).slice(1).map((r) => r[3])).toEqual(['好'])
   })
 
   it('超过 30 分钟，同一个人同样的话再记一次', async () => {
@@ -226,7 +316,7 @@ describe('去重', () => {
     r.setLive(START, 'seen')
     r.record(entry('=测试', '-1'))
     await r.flush()
-    r.record(entry('=测试', '-1'))
+    r.record(entry('=测试', '-1', { snapshotIndex: 0 }))
     await r.flush()
     expect((await rows('评论-2026-12-12-1326.csv')).slice(1)[0]!.slice(2, 4)).toEqual(["'=测试", "'-1"])
     expect(r.getInfo()?.count).toBe(1)
@@ -417,7 +507,7 @@ describe('软件回复列', () => {
     expect(r.getInfo()?.count).toBe(0)
     t += 31_000
     await r.flush()
-    expect((await rows('评论-2026-12-12-1326.csv')).slice(1)[0]!.slice(8)).toEqual(['两天到', '等运营确认'])
+    expect((await rows('评论-2026-12-12-1326.csv')).slice(1)[0]!.slice(8, 10)).toEqual(['两天到', '等运营确认'])
   })
 
   it('下播时不再等', async () => {
@@ -426,7 +516,7 @@ describe('软件回复列', () => {
     r.record(entry('测试用户A', '几天到？', { reply: { text: '两天到', getStatus: () => undefined } }))
     r.setLive(undefined)
     await r.flush()
-    expect((await rows('评论-2026-12-12-1326.csv')).slice(1)[0]!.slice(8)).toEqual(['两天到', '已提出'])
+    expect((await rows('评论-2026-12-12-1326.csv')).slice(1)[0]!.slice(8, 10)).toEqual(['两天到', '已提出'])
   })
 
   it('软件自己发出去的回复读回来时标出来', async () => {
@@ -434,7 +524,7 @@ describe('软件回复列', () => {
     r.setLive(START, 'seen')
     r.record(entry('测试主播号', '两天到', { own: true }))
     await r.flush()
-    expect((await rows('评论-2026-12-12-1326.csv')).slice(1)[0]!.slice(8)).toEqual(['', '这条是软件发出的回复'])
+    expect((await rows('评论-2026-12-12-1326.csv')).slice(1)[0]!.slice(8, 10)).toEqual(['', '这条是软件发出的回复'])
   })
 
   it('续写旧版本的文件（没有新加的列）：按旧表头写，不破坏格式', async () => {
@@ -450,5 +540,6 @@ describe('软件回复列', () => {
     const all = await rows(file)
     expect(all.map((x) => x.length)).toEqual([8, 8, 8])
     expect(all[2]!.slice(2, 4)).toEqual(['测试用户B', '新的'])
+    expect((await readCommentHistory(dir, file)).rows.map((r) => r.text)).toEqual(['旧的', '新的'])
   })
 })

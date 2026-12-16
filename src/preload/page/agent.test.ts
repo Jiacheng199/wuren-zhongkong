@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PAGE_CHANNELS, PAGE_EVENTS, type PageComment, type PageSnapshot } from '@shared/adapter'
 import { createPageAgent, firstNewComment, type PageAgent } from './agent'
-import { MOCK_RULES } from './defaultRules'
+import { BAIYING_RULES, MOCK_RULES } from './defaultRules'
 import { PAGE_CHANNELS_EX, PAGE_EVENTS_EX, type CartView, type FrameBeat, type InputState, type ManualActionPayload } from './protocol'
 import { loadMock, userClick, type MockPage } from './testkit'
 
@@ -139,6 +139,76 @@ describe('页面代理：上报', () => {
     await settle()
     expect(comments()).toHaveLength(66)
     expect(comments().at(-1)).toMatchObject({ user: '用户59', text: '第 59 条' })
+  })
+
+  it('直播状态出现后才读首屏，评论滚出列表前上报，不等整页节流结束', async () => {
+    const { page } = start()
+    const live = [...page.document.querySelectorAll('*')].find((e) => e.textContent === '直播中')!
+    live.textContent = '未开播'
+    await settle()
+    expect(comments()).toHaveLength(0)
+    live.textContent = '直播中'
+    await settle()
+    expect(comments()[0]?.snapshotIndex).toBe(0)
+    for (let i = 0; i < 6; i++) {
+      for (let j = 0; j < 10; j++) page.mock.addComment('甲', String(i * 10 + j))
+      await settle(10)
+    }
+    expect(comments().slice(5).map((c) => c.text)).toEqual(Array.from({ length: 60 }, (_, i) => String(i)))
+    expect(comments().filter((c) => c.snapshotIndex !== undefined)).toHaveLength(5)
+  })
+
+  it('百应结构的模拟页整屏重绘时只上报新评论，隐藏行不采集', async () => {
+    const { page, agent } = start('variant=real&live=1', { rules: false })
+    agent.handle(PAGE_CHANNELS.setRules, { ...BAIYING_RULES, urlPatterns: MOCK_RULES.urlPatterns })
+    await settle()
+    expect(comments()).toHaveLength(5)
+    page.mock.addComment('甲', '可见')
+    page.mock.addComment('乙', '隐藏')
+    const rows = page.document.querySelectorAll<HTMLElement>('section > div > div > div[data-type]')
+    rows[6]!.style.display = 'none'
+    await settle()
+    expect(comments().slice(5).map((c) => c.text)).toEqual(['可见'])
+  })
+
+  it('从顶部插入的评论按先后顺序上报，不重复上报原有行', async () => {
+    const { page } = start()
+    await settle()
+    const box = page.document.querySelector('.cl_w8')!
+    for (const text of ['先发', '后发']) {
+      const row = box.firstElementChild!.cloneNode(true) as Element
+      row.lastElementChild!.textContent = text
+      box.prepend(row)
+    }
+    await settle()
+    expect(comments().slice(5).map((c) => c.text)).toEqual(['先发', '后发'])
+  })
+
+  it('满屏同名同文，列表向前滚动后仍能看出新增加的行', async () => {
+    const { page } = start()
+    await settle()
+    for (let i = 0; i < 50; i++) page.mock.addComment('甲', '好')
+    await settle()
+    page.mock.addComment('甲', '好')
+    await settle()
+    expect(comments().filter((c) => c.text === '好')).toHaveLength(51)
+  })
+
+  it('用页面的消息编号区分同一昵称相同正文，列表重建时标明首行', async () => {
+    const { page, agent } = start()
+    const box = page.document.querySelector('.cl_w8')!
+    box.lastElementChild!.setAttribute('data-msg-id', 'm1')
+    await settle()
+    expect(comments().at(-1)?.messageId).toBe('m1')
+    const row = box.lastElementChild!.cloneNode(true) as Element
+    row.setAttribute('data-msg-id', 'm2')
+    box.appendChild(row)
+    await settle()
+    expect(comments().at(-1)?.messageId).toBe('m2')
+    expect(comments()).toHaveLength(6)
+    agent.handle(PAGE_CHANNELS.setRules, MOCK_RULES)
+    await settle()
+    expect(comments()[6]?.snapshotIndex).toBe(0)
   })
 
   it('登录失效时上报 login，不上报评论', async () => {

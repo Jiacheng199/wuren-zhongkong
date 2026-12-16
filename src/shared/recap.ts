@@ -3,6 +3,13 @@
  * 里面不带观众昵称、账号、店铺 ID。
  */
 
+/** 评论有独立的分场文件，即使没有话术记录也能回看。 */
+export interface CommentHistory {
+  files: string[]
+  selected: string | null
+  rows: { time: string; minute: number; text: string }[]
+}
+
 /** 一场直播（来自一份话术记录：开播就会建这个文件） */
 export interface RecapSession {
   /** 话术记录的文件名，读某一场时传回来 */

@@ -44,6 +44,7 @@ interface ListRead {
 export interface RawComment {
   user: string
   text: string
+  messageId?: string
 }
 
 export interface PageReader {
@@ -58,7 +59,7 @@ export interface PageReader {
   /** 这个元素是不是某个输入框规则找到的那个输入框 */
   isInput(target: Element, key: string): boolean
   /** 评论列表，旧的在前、新的在后 */
-  readComments(): RawComment[]
+  readComments(onRows?: (rows: Element[]) => void): RawComment[]
   /** 这个元素（一次点击的目标）是不是购物车 / 福袋 / 券的按钮 */
   classify(target: Element): Omit<ManualActionPayload, 'at'> | null
   /**
@@ -789,10 +790,19 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     return { found: true, rect, text, visible, hidden, ...(disabled ? { disabled } : {}), ...(covered ? { blocker: shapeOf(top, '') } : {}), diag }
   }
 
-  function readComments(): RawComment[] {
+  function readComments(onRows?: (rows: Element[]) => void): RawComment[] {
     if (!rules) return []
-    const read = readList(scan(), RULE_KEYS.comments)
-    return (read?.rows ?? []).map((r) => ({ user: r.fields['user'] ?? '', text: r.fields['text'] ?? '' })).filter((c) => c.text !== '')
+    const rule = ruleSet[RULE_KEYS.comments]
+    if (rule?.kind !== 'list') return []
+    // 百应评论行可直接按选择器定位，评论滚动时不反复扫描商品区的全部文字。
+    const direct = rule.row?.selector && !rule.row.text && !rule.within && !rule.anchor && !rule.emptyText
+    const { rows } = readListRule(direct ? { chunks: [], headings: new Map() } : scan(), rule)
+    onRows?.(rows.map((r) => r.row))
+    return rows.map(({ row, fields }) => {
+      // 只认消息本身的编号，不能拿用户、行号或虚拟列表的节点编号去重。
+      const messageId = row.getAttribute('data-comment-id') || row.getAttribute('data-message-id') || row.getAttribute('data-msg-id')
+      return { user: fields['user'] ?? '', text: fields['text'] ?? '', ...(messageId?.trim() ? { messageId: messageId.trim() } : {}) }
+    }).filter((c) => c.text !== '')
   }
 
   function classify(target: Element): Omit<ManualActionPayload, 'at'> | null {

@@ -89,6 +89,8 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
   let lastFlushAt = -Infinity
   let lastSnapshotKey: string | undefined
   let lastComments: string[] = []
+  let commentList: Element | undefined
+  let lastCommentRow: Element | undefined
   let commentSeq = 0
   let expected: (ExpectClick & { until: number })[] = []
   /** 软件登记过的滚轮：这个位置、这段时间里的滚轮事件是软件发的 */
@@ -127,7 +129,34 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
     beatTimer = timers.setTimeout(beat, frameReportMs)
   }
 
-  const commentKey = (c: RawComment): string => `${c.user}\u0000${c.text}`
+  const commentKey = (c: RawComment): string => c.messageId ? `id:${c.messageId}` : `${c.user}\u0000${c.text}`
+
+  function readComments(): void {
+    let tail = -1
+    const comments = reader.readComments((rows) => {
+      if (lastCommentRow) tail = rows.indexOf(lastCommentRow)
+      lastCommentRow = rows.at(-1)
+      if (lastCommentRow) commentList = lastCommentRow.parentElement ?? undefined
+    })
+    const keys = comments.map(commentKey)
+    let from = firstNewComment(lastComments, keys)
+    // 页面也可能从顶部插入评论；只在反方向的重合更长时按从下到上读取新增部分。
+    const top = from < Math.min(keys.length, lastComments.length) ? firstNewComment(keys, lastComments) : 0
+    // 满屏都是相同的发言时，列表前移了几行只能靠上一屏末行的位置辨认。
+    if (tail >= 0 && tail + 1 < from && keys[tail] === lastComments.at(-1)) from = tail + 1
+    const fresh = top > from ? comments.slice(0, comments.length - top).reverse() : comments.slice(from)
+    lastComments = keys
+    for (const [i, row] of fresh.entries()) {
+      const at = timers.now()
+      const comment: PageComment = {
+        id: `${at.toString(36)}-${(commentSeq++).toString(36)}`,
+        at,
+        ...row,
+        ...(from === 0 && top === 0 ? { snapshotIndex: i } : {})
+      }
+      send(PAGE_EVENTS.comment, comment)
+    }
+  }
 
   function flush(): void {
     if (timer !== undefined) {
@@ -145,19 +174,13 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
       send(PAGE_EVENTS.snapshotChanged, snap)
     }
 
-    if (snap.page !== 'liveConsole') {
+    if (snap.page !== 'liveConsole' || !snap.live) {
+      commentList = undefined
+      lastCommentRow = undefined
       lastComments = []
       return
     }
-    const comments = reader.readComments()
-    const keys = comments.map(commentKey)
-    const from = firstNewComment(lastComments, keys)
-    lastComments = keys
-    for (const c of comments.slice(from)) {
-      const at = timers.now()
-      const comment: PageComment = { id: `${at.toString(36)}-${(commentSeq++).toString(36)}`, at, user: c.user, text: c.text }
-      send(PAGE_EVENTS.comment, comment)
-    }
+    readComments()
   }
 
   /** 节流：一阵连续的页面变化只检查一次；两次检查至少隔 throttleMs */
@@ -246,6 +269,8 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
         case PAGE_CHANNELS.setRules: {
           const result = reader.setRules(payload as PageRules)
           lastSnapshotKey = undefined
+          commentList = undefined
+          lastCommentRow = undefined
           lastComments = []
           if (started) schedule()
           return result
@@ -289,8 +314,13 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
     start() {
       if (started) return
       started = true
-      observer = new (win as Window & typeof globalThis).MutationObserver(() => schedule())
-      observer.observe(doc, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class', 'style', 'hidden', 'disabled', 'aria-disabled', 'value'] })
+      observer = new (win as Window & typeof globalThis).MutationObserver((changes) => {
+        schedule()
+        // 评论滚出列表就读不到了，列表有新内容时不等下一次全页快照。
+        const list = commentList
+        if (list?.isConnected && changes.some((m) => m.type !== 'attributes' && list.contains(m.target))) readComments()
+      })
+      observer.observe(doc, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class', 'style', 'hidden', 'disabled', 'aria-disabled', 'value', 'data-comment-id', 'data-message-id', 'data-msg-id'] })
       // 捕获阶段、挂在 window 上：比页面自己的处理先收到，这时页面还没因为这次点击而变化
       win.addEventListener('click', onClick, true)
       for (const type of OPERATOR_INPUT_EVENTS) win.addEventListener(type, onOperatorInput, { capture: true, passive: true })

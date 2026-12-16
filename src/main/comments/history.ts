@@ -1,0 +1,33 @@
+import { readdir, readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import type { CommentHistory } from '@shared/recap'
+import { parseCsv, parseLocalTime, RECORD_FILE_PATTERN } from './csv'
+
+/** 只从本机评论目录的普通文件中选一场，不向复盘窗口传昵称、编号或回复。 */
+export async function readCommentHistory(dir: string, file?: unknown): Promise<CommentHistory> {
+  const entries = await readdir(dir, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return []
+    throw error
+  })
+  const files = entries.filter((e) => e.isFile() && RECORD_FILE_PATTERN.test(e.name)).map((e) => e.name)
+  files.sort((a, b) => b.slice(0, -4).localeCompare(a.slice(0, -4), 'zh-CN', { numeric: true }))
+  if (file !== undefined && (typeof file !== 'string' || !RECORD_FILE_PATTERN.test(file))) throw new Error('评论场次无效')
+  const selected = file === undefined ? files[0] ?? null : files.includes(file) ? file : null
+  if (!selected) return { files, selected, rows: [] }
+
+  const [header, ...data] = parseCsv(await readFile(join(dir, selected), 'utf8'))
+  const time = header?.indexOf('时间') ?? -1
+  const minute = header?.indexOf('开播后第几分钟') ?? -1
+  const text = header?.indexOf('内容') ?? -1
+  if (time < 0 || minute < 0 || text < 0) throw new Error('评论文件缺少必要的列')
+  const rows: CommentHistory['rows'] = []
+  for (const row of data) {
+    const at = row[time]
+    const body = row[text]
+    if (!at || parseLocalTime(at) === undefined || !body) continue
+    // 去掉 CSV 为防止表格软件执行公式而加的前缀。只作纯文本展示。
+    rows.push({ time: at, minute: Number(row[minute]), text: body.replace(/^'(?=[=+\-@\t\r])/, '') })
+  }
+  rows.sort((a, b) => a.time.localeCompare(b.time))
+  return { files, selected, rows }
+}

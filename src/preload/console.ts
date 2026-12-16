@@ -53,6 +53,7 @@ const api: WzkApi = {
   onConfigSection: (listener) => on<ConfigSection>(IPC.gotoConfigSection, listener),
   listRecaps: () => ipcRenderer.invoke(IPC.listRecaps),
   getRecap: (id) => ipcRenderer.invoke(IPC.getRecap, id),
+  getCommentHistory: (file) => ipcRenderer.invoke(IPC.getCommentHistory, file),
   runSelfCheck: () => ipcRenderer.invoke(IPC.selfCheckRun),
   lastSelfCheck: () => ipcRenderer.invoke(IPC.selfCheckLast),
   onSelfCheck: (listener) => on<SelfCheckReport>(IPC.selfCheckChanged, listener),
