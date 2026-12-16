@@ -31,7 +31,7 @@ export interface StreamingAsr {
   readonly name: string
   /** 要不要喂真实音频。回放实现不需要，组装时就不开麦克风 */
   readonly needsAudio: boolean
-  start(listeners: AsrListeners): Promise<void>
+  start(listeners: AsrListeners, model?: string): Promise<void>
   sendAudio(pcm: Int16Array): void
   stop(): Promise<void>
 }

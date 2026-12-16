@@ -7,7 +7,7 @@
  *
  * 选哪个识别：
  * - 环境变量 WZK_VOICE_REPLAY=<回放脚本路径>：用回放识别（不开麦克风），联调和录播回放用。
- * - 否则有 DASHSCOPE_API_KEY：阿里云 Paraformer 实时识别 + 麦克风。可选 WZK_ASR_URL、WZK_ASR_VOCABULARY_ID、WZK_ASR_MODEL、WZK_MIC_DEVICE、WZK_MIC_LABEL（麦克风设备名，例如“麦克风 (USB Audio Device)”）。
+ * - 否则有 DASHSCOPE_API_KEY：百炼实时识别 + 麦克风。可选 WZK_ASR_URL、WZK_ASR_VOCABULARY_ID、WZK_ASR_MODEL、WZK_MIC_DEVICE、WZK_MIC_LABEL（麦克风设备名，例如“麦克风 (USB Audio Device)”）。
  * - 都没有：不启动语音，控制台出一条告警，其他功能照常。
  * 安装版不认 WZK_VOICE_REPLAY，WZK_ASR_URL 只认阿里云地址（见 devEnv.ts）。
  */
@@ -23,6 +23,7 @@ import { createVoice, type FinalSentence, type IntentJudgeOptions, type Voice, t
 
 export interface AppVoiceOptions {
   engine: Engine
+  asrModel?: string
   getConfig: () => SessionConfig
   env?: Record<string, string | undefined>
   onEvent?: (event: VoiceEvent) => void

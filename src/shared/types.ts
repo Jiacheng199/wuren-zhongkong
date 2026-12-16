@@ -480,8 +480,11 @@ export interface ModelApiTestResult {
   ms?: number
 }
 
+export const DEFAULT_ASR_MODEL = 'paraformer-realtime-v2'
+export const ASR_MODELS: readonly string[] = [DEFAULT_ASR_MODEL, 'fun-asr-realtime']
+
 /**
- * 这台电脑上的软件设置（2026-12-13 用户定）。两项都是保存后重开软件才生效。
+ * 这台电脑上的软件设置。语音识别模型保存后生效，密钥和页面开关重开软件后生效。
  * 密钥只写不读：界面只知道“填没填”。
  */
 export interface AppSettingsStatus {
@@ -493,6 +496,8 @@ export interface AppSettingsStatus {
   hasAsrKey: boolean
   /** 现在的密钥从哪来：界面里填的 / 环境变量（开发用）/ 没有 */
   asrKeySource: 'saved' | 'env' | 'none'
+  /** 实时语音识别选用的模型，含环境变量或内置默认值 */
+  asrModel?: string
   /** 这台电脑能不能加密保存密钥 */
   canStoreKey: boolean
   /** 保存的设置和这次启动生效的不一样：要重开软件 */
@@ -505,6 +510,7 @@ export interface AppSettingsStatus {
 
 export interface AppSettingsInput {
   allowPageActions?: boolean
+  asrModel?: string
   /** 不传 = 不改；空字符串 = 清除 */
   asrKey?: string
   pageWindow?: boolean

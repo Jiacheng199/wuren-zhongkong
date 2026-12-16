@@ -7,7 +7,8 @@
 .ai-model { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 16px; align-items: start; padding: 12px 0; border-bottom: 1px solid #22262c; }
 .ai-model:last-child { border-bottom: none; }
 .ai-model-name b { font-weight: 600; }
-.ai-model-name small { display: block; margin-top: 2px; color: #8b929d; font-size: 13px; line-height: 1.5; }
+.ai-model-name small { display: block; margin-top: 2px; color: #8b929d; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.ai-model-ctl select { width: 320px; max-width: 100%; }
 .ai-model-ctl { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .ai-same { flex-basis: 100%; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
 .ai-same input { margin: 0; }
@@ -28,7 +29,7 @@ button.ai-combo-btn { position: absolute; right: 1px; top: 1px; bottom: 1px; wid
 .ai-save { position: sticky; bottom: -16px; z-index: 10; display: flex; align-items: center; justify-content: flex-end; gap: 12px; margin: -12px 0 24px; padding: 10px 16px; background: #181b20; border: 1px solid #262a31; border-radius: 8px; }
 .ai-inactive { display: block; }
 
-.ai-api button:focus-visible, .ai-api input:focus-visible { outline: 2px solid #8fb8f6; outline-offset: 1px; }
+.ai-api button:focus-visible, .ai-api input:focus-visible, .ai-api select:focus-visible { outline: 2px solid #8fb8f6; outline-offset: 1px; }
 
 @media (max-width: 1000px) {
   .ai-model { grid-template-columns: 1fr; gap: 8px; }

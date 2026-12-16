@@ -1,9 +1,9 @@
 /**
- * “AI 模型”页的前两块：接口（服务商、地址、密钥）和用哪个模型。两块一起用“保存接口和模型”保存，和顶上的“保存”分开。
+ * “保存接口和模型”分别保存语音识别和文字模型设置。读列表和试用只涉及文字接口。
  * 密钥只写不读：界面上只知道“填没填”，从来拿不到原文。
  */
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import type { ModelApiStatus, ModelPurpose } from '@shared/types'
+import { ASR_MODELS, type AppSettingsStatus, type ModelApiStatus, type ModelPurpose } from '@shared/types'
 import { isDeepSeek } from '@shared/deepseek'
 import { Choice, Row, Section, Toggle } from './fields'
 import {
@@ -51,22 +51,22 @@ export function useModelApiStatus(): [ModelApiStatus | null | 'unavailable', (s:
   return [available ? status : 'unavailable', setStatus]
 }
 
-/** 语音服务的密钥填了没有；还没读到是 null。每次切到这一页都重新读 */
-function useHasAsrKey(active: boolean): boolean | null {
-  const [has, setHas] = useState<boolean | null>(null)
+/** 每次切回这一页重新读语音模型和密钥状态 */
+function useSpeechSettings(active: boolean) {
+  const [settings, setSettings] = useState<AppSettingsStatus | null | 'unavailable'>(null)
   useEffect(() => {
     if (!active) return
-    if (!hasAppSettingsApi(window)) return setHas(false)
+    if (!hasAppSettingsApi(window)) return setSettings('unavailable')
     let alive = true
     window.wzk.getAppSettings().then(
-      (s) => alive && setHas(s.hasAsrKey),
-      () => alive && setHas((h) => h ?? false)
+      (s) => alive && setSettings(s),
+      () => alive && setSettings((s) => s ?? 'unavailable')
     )
     return () => {
       alive = false
     }
   }, [active])
-  return has
+  return [settings, setSettings] as const
 }
 
 /** 能选也能手填的模型框。箭头键选、回车定、Esc 收起 */
@@ -180,7 +180,7 @@ export interface ModelApiPanelProps {
 
 export function ModelApiPanel(props: ModelApiPanelProps) {
   const active = props.active !== false
-  const hasAsrKey = useHasAsrKey(active)
+  const [settings, setSettings] = useSpeechSettings(active)
   if (props.status === 'unavailable') {
     return (
       <Section title="接口">
@@ -188,18 +188,21 @@ export function ModelApiPanel(props: ModelApiPanelProps) {
       </Section>
     )
   }
-  if (!props.status || hasAsrKey === null) {
+  if (!props.status || settings === null) {
     return (
       <Section title="接口">
         <p className="muted">正在读取…</p>
       </Section>
     )
   }
-  return <ModelApiForm status={props.status} hasAsrKey={hasAsrKey} onStatus={props.onStatus} active={active} onDirtyChange={props.onDirtyChange} />
+  return <ModelApiForm {...props} status={props.status} active={active} speech={settings === 'unavailable' ? undefined : settings} onSpeech={setSettings} />
 }
 
-function ModelApiForm(props: { status: ModelApiStatus; hasAsrKey: boolean; onStatus: (s: ModelApiStatus) => void; active: boolean; onDirtyChange?: (dirty: boolean) => void }) {
-  const { status, hasAsrKey } = props
+function ModelApiForm(props: ModelApiPanelProps & { status: ModelApiStatus; active: boolean; speech?: AppSettingsStatus; onSpeech: (s: AppSettingsStatus) => void }) {
+  const { status, speech } = props
+  const hasAsrKey = speech?.hasAsrKey === true
+  const [asrDraft, setAsrDraft] = useState<string>()
+  const asrDirty = asrDraft !== undefined && asrDraft !== speech?.asrModel
   const [form, setForm] = useState<AiForm>(() => formFromStatus(status, hasAsrKey))
   // 切回这一页时状态会重新读：没改过的表单跟着更新，改了没保存的留着
   const [seen, setSeen] = useState({ status, hasAsrKey })
@@ -225,7 +228,10 @@ function ModelApiForm(props: { status: ModelApiStatus; hasAsrKey: boolean; onSta
   const set = (p: Partial<AiForm>): void => change({ ...form, ...p })
 
   const unsaved = needsSave(form, status, hasAsrKey)
-  const dirty = formDirty(form, status, hasAsrKey)
+  const apiDirty = formDirty(form, status, hasAsrKey)
+  const dirty = apiDirty || asrDirty
+  // 只改语音时不能把未保存的推荐值写入评论接口，尤其是从环境变量读取的配置。
+  const speechOnly = asrDirty && !apiDirty
   const { active } = props
   // 离开过这一页，密钥可能在别处换过：以前试出来的结果不再算数
   useEffect(() => {
@@ -257,7 +263,7 @@ function ModelApiForm(props: { status: ModelApiStatus; hasAsrKey: boolean; onSta
   const readBlocked = busy !== null || (unsaved && problem !== null) || !keyReady
 
   /** 保存；成功返回 true */
-  const save = async (): Promise<boolean> => {
+  const saveApi = async (): Promise<boolean> => {
     setSaveNote(null)
     const v = version.current
     try {
@@ -279,7 +285,17 @@ function ModelApiForm(props: { status: ModelApiStatus; hasAsrKey: boolean; onSta
     setBusy(what)
     const v = version.current
     try {
-      if ((what === 'save' || unsaved) && !(await save())) return
+      const writeApi = what === 'save' ? !speechOnly : unsaved
+      if (writeApi && !(await saveApi())) return
+      if (what === 'save' && asrDirty) {
+        try {
+          props.onSpeech(await window.wzk.setAppSettings({ asrModel: asrDraft }))
+          setAsrDraft(undefined)
+          if (speechOnly) setSaveNote({ kind: 'ok', text: '语音识别模型已保存' })
+        } catch (e) {
+          setSaveNote({ kind: 'error', text: `${apiDirty ? '评论接口已保存，' : ''}语音识别模型没保存：${ipcErrorText(e)}` })
+        }
+      }
       await job?.(() => version.current !== v)
     } finally {
       setBusy(null)
@@ -305,8 +321,8 @@ function ModelApiForm(props: { status: ModelApiStatus; hasAsrKey: boolean; onSta
       let got: string[] = []
       try {
         const r = await window.wzk.listModels()
-        got = r.ok ? r.models : []
-        note = listResultNote(r)
+        got = r.ok ? r.models.filter((name) => !ASR_MODELS.includes(name)) : []
+        note = listResultNote({ ...r, models: got })
       } catch (e) {
         note = { kind: 'warn', text: `没读到：${ipcErrorText(e)}。可以直接手填` }
       }
@@ -335,8 +351,81 @@ function ModelApiForm(props: { status: ModelApiStatus; hasAsrKey: boolean; onSta
 
   return (
     <div className="ai-api">
-      <Section title="接口" hint="评论回复和判断主播意思共用这一个接口。">
-        {status.source === 'env' && <p className="warn">现在用的是开发用的设置（{status.model}）。在下面保存后，改用这里填的。</p>}
+      <Section title="语音识别" hint="直播中切换模型会短暂重连。未开播时只保存选择。">
+        {speech?.asrModel ? (
+          <div className="ai-model">
+            <div className="ai-model-name">
+              <b>阿里云百炼</b>
+              <small>当前模型：{speech.asrModel}</small>
+            </div>
+            <div className="ai-model-ctl">
+              <select
+                aria-label="语音识别用的模型"
+                value={asrDraft ?? speech.asrModel}
+                disabled={busy !== null}
+                onChange={(e) => {
+                  setAsrDraft(e.target.value === speech.asrModel ? undefined : e.target.value)
+                  setSaveNote(null)
+                }}
+              >
+                {!ASR_MODELS.includes(speech.asrModel) && <option>{speech.asrModel}</option>}
+                {ASR_MODELS.map((name) => <option key={name}>{name}</option>)}
+              </select>
+              {speech.asrKeySource === 'none' && <span className="warn">还没填语音密钥，可在“这台电脑”里设置</span>}
+            </div>
+          </div>
+        ) : <p className="warn">未能读取语音识别设置</p>}
+      </Section>
+
+      <Section
+        title="文字模型"
+        hint="评论回复选“让模型起草”后使用。可从接口读取模型列表，也可以手填。"
+        actions={
+          <button disabled={readBlocked} onClick={() => void readModels()}>
+            {busy === 'list' ? '正在读…' : unsaved ? '保存并读取可选模型' : '读取可选模型'}
+          </button>
+        }
+      >
+        {listNote && (
+          <p className={`ai-list-note ${listNote.kind}`} role="status">
+            {listNote.text}
+          </p>
+        )}
+        {isDeepSeek(formUrl(form, status)) && (
+          <Toggle label="深度思考" desc="DeepSeek 回复评论、判断口令和测试连接共用。默认关闭，开启后可能更慢、消耗更多 Token。" checked={!!form.thinking} disabled={busy !== null} onChange={(thinking) => set({ thinking })} />
+        )}
+        <div className="ai-model">
+          <div className="ai-model-name">
+            <b>评论回复</b>
+            <small>当前模型：{status.model || '未设置'}{status.model && !status.hasKey && '（缺少密钥）'}</small>
+          </div>
+          <div className="ai-model-ctl">
+            <ModelBox label="回复评论用的模型" value={form.model} models={models} provider={form.provider} onChange={(model) => set({ model })} />
+            {tryRow('reply')}
+          </div>
+        </div>
+        <div className="ai-model">
+          <div className="ai-model-name">
+            <b>判断主播意思</b>
+            <small>判断超时（1.5 秒）时按原规则处理</small>
+          </div>
+          <div className="ai-model-ctl">
+            <label className="ai-same">
+              <input type="checkbox" checked={form.intentSame} onChange={(e) => set({ intentSame: e.target.checked, intentModel: !e.target.checked && !form.intentModel ? form.model : form.intentModel })} />
+              和回复评论用同一个
+            </label>
+            {form.intentSame ? (
+              <span className="ai-combo ai-same-name muted">{form.model.trim() || '还没选'}</span>
+            ) : (
+              <ModelBox label="判断主播意思用的模型" placeholder="没选就用回复评论的那个" value={form.intentModel} models={models} provider={form.provider} onChange={(intentModel) => set({ intentModel })} />
+            )}
+            {tryRow('intent')}
+          </div>
+        </div>
+      </Section>
+
+      <Section title="文字模型接口" hint="评论回复和判断主播意思共用这个接口。">
+        {status.source === 'env' && <p className="warn">现在用的是开发用的设置（{status.model}）。保存文字模型设置后，改用这里填的。</p>}
         <Choice<Provider>
           name="ai-provider"
           value={form.provider}
@@ -405,63 +494,18 @@ function ModelApiForm(props: { status: ModelApiStatus; hasAsrKey: boolean; onSta
         )}
       </Section>
 
-      <Section
-        title="用哪个模型"
-        hint="要选不带思考过程的快模型。判断主播意思超过 1.5 秒，就按原来的规则走。"
-        actions={
-          <button disabled={readBlocked} onClick={() => void readModels()}>
-            {busy === 'list' ? '正在读…' : unsaved ? '保存并读取可选模型' : '读取可选模型'}
-          </button>
-        }
-      >
-        {listNote && (
-          <p className={`ai-list-note ${listNote.kind}`} role="status">
-            {listNote.text}
-          </p>
-        )}
-        {isDeepSeek(formUrl(form, status)) && (
-          <Toggle label="深度思考" desc="DeepSeek 回复评论、判断口令和测试连接共用。默认关闭，开启后可能更慢、消耗更多 Token。" checked={!!form.thinking} disabled={busy !== null} onChange={(thinking) => set({ thinking })} />
-        )}
-        <div className="ai-model">
-          <div className="ai-model-name">
-            <b>回复评论</b>
-            <small>看评论、查知识库、写回复</small>
-          </div>
-          <div className="ai-model-ctl">
-            <ModelBox label="回复评论用的模型" value={form.model} models={models} provider={form.provider} onChange={(model) => set({ model })} />
-            {tryRow('reply')}
-          </div>
-        </div>
-        <div className="ai-model">
-          <div className="ai-model-name">
-            <b>判断主播意思</b>
-            <small>看主播是不是真要讲、真要播</small>
-          </div>
-          <div className="ai-model-ctl">
-            <label className="ai-same">
-              <input type="checkbox" checked={form.intentSame} onChange={(e) => set({ intentSame: e.target.checked, intentModel: !e.target.checked && !form.intentModel ? form.model : form.intentModel })} />
-              和回复评论用同一个
-            </label>
-            {form.intentSame ? (
-              <span className="ai-combo ai-same-name muted">{form.model.trim() || '还没选'}</span>
-            ) : (
-              <ModelBox label="判断主播意思用的模型" placeholder="没选就用回复评论的那个" value={form.intentModel} models={models} provider={form.provider} onChange={(intentModel) => set({ intentModel })} />
-            )}
-            {tryRow('intent')}
-          </div>
-        </div>
-      </Section>
-
       <div className="ai-save">
         <span role="status">
           {busy === 'save' ? (
             <span className="muted">正在保存…</span>
-          ) : unsaved && problem ? (
+          ) : !speechOnly && unsaved && problem ? (
             <span className="warn">{problem}</span>
+          ) : asrDirty && saveNote?.kind !== 'error' ? (
+            <span className="warn">语音识别模型还没保存</span>
           ) : saveNote ? (
             <span className={saveNote.kind}>{saveNote.text}</span>
           ) : !keyReady ? (
-            <span className="warn">还没填密钥，模型用不了</span>
+            <span className="warn">文字接口还没填密钥，模型用不了</span>
           ) : dirty ? (
             <span className="warn">接口和模型有没保存的修改</span>
           ) : unsaved ? (
@@ -471,11 +515,14 @@ function ModelApiForm(props: { status: ModelApiStatus; hasAsrKey: boolean; onSta
           )}
         </span>
         {dirty && (
-          <button disabled={busy !== null} onClick={() => change(formFromStatus(status, hasAsrKey))}>
+          <button disabled={busy !== null} onClick={() => {
+            setAsrDraft(undefined)
+            change(formFromStatus(status, hasAsrKey))
+          }}>
             取消修改
           </button>
         )}
-        <button className="primary" disabled={busy !== null || !unsaved || problem !== null} onClick={() => void run('save')}>
+        <button className="primary" disabled={busy !== null || (!speechOnly && (!unsaved || problem !== null))} onClick={() => void run('save')}>
           保存接口和模型
         </button>
       </div>

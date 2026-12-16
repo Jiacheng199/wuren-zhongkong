@@ -91,17 +91,24 @@ describe.skipIf(!enabled)('联调：回复模型的接口设置', () => {
     expect(s.hasKey).toBe(false)
   })
 
-  it('两个用途各存各的模型，重启以后还在；没密钥时测试和读列表说清缺什么', async () => {
+  it('语音识别、评论回复和判断意思各存各的模型，重启以后还在', async () => {
+    const speech = (): Promise<string> => app.js('console', 'window.wzk.getAppSettings().then(s => s.asrModel)')
     const s = (await save({ url: URL, model: 'reply-model', intentModel: 'intent-model' })) as ModelApiStatus
     expect(s).toMatchObject({ model: 'reply-model', intentModel: 'intent-model' })
+    expect(await speech()).toBe('paraformer-realtime-v2')
+    expect(await app.js('console', "window.wzk.setAppSettings({ asrModel: 'fun-asr-realtime' })")).toMatchObject({ asrModel: 'fun-asr-realtime', needsRestart: false })
+    expect(await status()).toEqual(s)
+    expect(await app.js('console', "window.wzk.setAppSettings({ asrModel: 'reply-model' }).then(() => false, () => true)")).toBe(true)
     // 只改回复的模型，判断意思的不动
     expect(await save({ url: URL, model: 'reply-model-2' })).toMatchObject({ model: 'reply-model-2', intentModel: 'intent-model' })
+    expect(await speech()).toBe('fun-asr-realtime')
     // 不是百炼的地址，不能借语音服务密钥
     expect(await save({ url: URL, model: 'reply-model-2', useAsrKey: true })).toHaveProperty('error')
     const dataRoot = app.dataRoot
     await app.close({ keepData: true })
     app = await launchApp({ config: mockConfig(), dataRoot })
     expect(await status()).toMatchObject({ url: URL, model: 'reply-model-2', intentModel: 'intent-model', useAsrKey: false, canUseAsrKey: false, hasKey: false })
+    expect(await speech()).toBe('fun-asr-realtime')
     // 没有密钥，下面两个都不会发请求
     expect(await app.js('console', "window.wzk.testModelApi('intent')")).toMatchObject({ ok: false, message: expect.stringContaining('还没填 API Key') })
     expect(await app.js('console', 'window.wzk.listModels()')).toMatchObject({ ok: false, models: [], message: expect.stringContaining('还没填 API Key') })

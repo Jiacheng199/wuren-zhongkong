@@ -1,5 +1,5 @@
 /**
- * 阿里云百炼 Paraformer 实时语音识别（paraformer-realtime-v2），WebSocket 接口。
+ * 阿里云百炼 Paraformer 和 Fun-ASR 实时语音识别，WebSocket 接口。
  * 选型理由见 docs/语音识别选型.md。
  *
  * 协议（按官方文档“Paraformer 实时语音识别 WebSocket API”）：
@@ -17,6 +17,7 @@
  * 重连失败只会再排下一次重连，不会抛出去。
  */
 import { randomUUID } from 'node:crypto'
+import { DEFAULT_ASR_MODEL } from '@shared/types'
 import { realTimers, type AsrError, type AsrListeners, type AsrState, type StreamingAsr, type Timers } from './types'
 
 /** ws 库的 WebSocket 刚好满足这个形状；测试里换成假的 */
@@ -69,6 +70,8 @@ async function defaultSocketFactory(url: string, headers: Record<string, string>
 export function createParaformerAsr(options: ParaformerOptions): StreamingAsr {
   const timers = options.timers ?? realTimers
   const url = options.url ?? DEFAULT_PARAFORMER_URL
+  const baseModel = options.model?.trim() || DEFAULT_ASR_MODEL
+  let model = baseModel
   const baseMs = options.reconnectBaseMs ?? 1000
   const maxMs = options.reconnectMaxMs ?? 15000
 
@@ -124,17 +127,16 @@ export function createParaformerAsr(options: ParaformerOptions): StreamingAsr {
         task_group: 'audio',
         task: 'asr',
         function: 'recognition',
-        model: options.model ?? 'paraformer-realtime-v2',
+        model,
         parameters: {
           format: 'pcm',
           sample_rate: options.sampleRate ?? 16000,
           language_hints: ['zh'],
-          // 口令里的数字要转成阿拉伯数字，解析更稳（默认就是开的，这里写明）
-          inverse_text_normalization_enabled: true,
-          punctuation_prediction_enabled: true,
+          ...(model.startsWith('fun-asr-') ? {} : { inverse_text_normalization_enabled: true, punctuation_prediction_enabled: true }),
           max_sentence_silence: options.maxSentenceSilenceMs ?? 800,
           heartbeat: true,
-          ...(options.vocabularyId ? { vocabulary_id: options.vocabularyId } : {})
+          // 百炼热词表绑定创建时的模型，不能带到另一款模型
+          ...(options.vocabularyId && model === baseModel ? { vocabulary_id: options.vocabularyId } : {})
         },
         input: {}
       }
@@ -178,6 +180,7 @@ export function createParaformerAsr(options: ParaformerOptions): StreamingAsr {
       listeners?.onResult({ sentenceId: `${taskId}-${sentenceSeq}`, text, isFinal, at: timers.now() })
       if (isFinal) sentenceSeq++
     } else if (event === 'task-failed') {
+      if (stopping) return socket?.close()
       const code = msg.header?.error_code ?? 'TaskFailed'
       const fatal = FATAL_CODE.test(code)
       emitError({ code, message: msg.header?.error_message ?? '识别任务失败', fatal })
@@ -198,6 +201,7 @@ export function createParaformerAsr(options: ParaformerOptions): StreamingAsr {
     if (stopping) return
     setState(attempt === 0 ? 'connecting' : 'reconnecting')
     taskId = randomUUID().replace(/-/g, '')
+    const connectingTask = taskId
     sentenceSeq = 0
     started = false
     let ws: MiniSocket
@@ -205,11 +209,20 @@ export function createParaformerAsr(options: ParaformerOptions): StreamingAsr {
       const headers = { Authorization: `Bearer ${options.apiKey}` }
       ws = options.socketFactory ? options.socketFactory(url, headers) : await defaultSocketFactory(url, headers)
     } catch (err) {
+      if (stopping || taskId !== connectingTask) return
       emitError({ code: 'ConnectFailed', message: String(err), fatal: false })
       scheduleReconnect()
       return
     }
-    if (stopping) {
+    // ws 在握手完成前关闭也会发 error，先接住事件再检查任务是否已被替换。
+    ws.on('error', guarded((err: Error) => {
+      if (socket !== ws || stopping) return
+      const message = err?.message ?? String(err)
+      const fatal = /\b(401|403)\b/.test(message)
+      emitError({ code: fatal ? 'Unauthorized' : 'SocketError', message, fatal })
+      if (fatal) stopping = true
+    }))
+    if (stopping || taskId !== connectingTask) {
       // 建连接的时候被 stop 了
       try {
         ws.close()
@@ -219,14 +232,11 @@ export function createParaformerAsr(options: ParaformerOptions): StreamingAsr {
       return
     }
     socket = ws
-    ws.on('open', guarded(() => safeSend(ws, runTask())))
-    ws.on('message', guarded((data: unknown, isBinary: boolean) => handleMessage(data, isBinary)))
-    // ws 库要求一定有 error 监听，否则错误会变成没人接的异常
-    ws.on('error', guarded((err: Error) => {
-      const message = err?.message ?? String(err)
-      const fatal = /\b(401|403)\b/.test(message)
-      emitError({ code: fatal ? 'Unauthorized' : 'SocketError', message, fatal })
-      if (fatal) stopping = true
+    ws.on('open', guarded(() => {
+      if (socket === ws && !stopping) safeSend(ws, runTask())
+    }))
+    ws.on('message', guarded((data: unknown, isBinary: boolean) => {
+      if (socket === ws) handleMessage(data, isBinary)
     }))
     ws.on('close', guarded(() => {
       if (socket !== ws) return
@@ -240,7 +250,8 @@ export function createParaformerAsr(options: ParaformerOptions): StreamingAsr {
   return {
     name: 'paraformer',
     needsAudio: true,
-    async start(l) {
+    async start(l, selectedModel) {
+      model = selectedModel ?? baseModel
       listeners = l
       stopping = false
       attempt = 0
