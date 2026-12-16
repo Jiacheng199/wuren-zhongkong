@@ -2,6 +2,7 @@
  * “AI 模型”一页：接口（地址、密钥）、每件事用哪个模型、让模型判断主播意思的两个开关。
  * 接口和模型名自己保存；两个开关在本场配置里，跟着顶上的“保存”走。
  */
+import { useEffect, useRef } from 'react'
 import type { SessionConfig } from '@shared/types'
 import { MEDIA_INTENT_CONFIRM, nextIntent, purposeReady } from './aiLogic'
 import { Section, Toggle } from './fields'
@@ -12,17 +13,36 @@ import './ai.css'
 export interface AiPanelProps {
   config: SessionConfig
   onIntent: (next: NonNullable<SessionConfig['voiceIntentModel']>) => void
+  /** 这一页现在看不看得见，默认看得见。外面一直挂着、只是隐藏时用：重新看见会再读一次状态，不动没保存的修改 */
+  active?: boolean
+  /** 接口和模型有没有没保存的修改；变了才回调，卸载时回调 false。两个开关不算，它们跟着顶上的“保存”走 */
+  onDirtyChange?: (dirty: boolean) => void
 }
 
-export function AiPanel({ config, onIntent }: AiPanelProps) {
+export function AiPanel({ config, onIntent, active = true, onDirtyChange }: AiPanelProps) {
   const [status, setStatus] = useModelApiStatus()
+  const available = status !== 'unavailable'
+  const wasActive = useRef(true) // 第一次由 useModelApiStatus 自己读
+  useEffect(() => {
+    const back = active && !wasActive.current
+    wasActive.current = active
+    if (!back || !available) return
+    let alive = true
+    window.wzk.getModelApi().then(
+      (s) => alive && setStatus(s),
+      () => undefined
+    )
+    return () => {
+      alive = false
+    }
+  }, [active, available, setStatus])
   const intent = config.voiceIntentModel
   const notReady = status !== null && status !== 'unavailable' && !purposeReady(status, 'intent')
   const inactive = (on: boolean) => notReady && <span className={on ? 'ai-inactive warn' : 'ai-inactive'}>{on ? '接口或模型还没配好，现在不会生效' : '接口或模型还没配好，打开了也不会生效'}</span>
 
   return (
     <>
-      <ModelApiPanel status={status} onStatus={setStatus} />
+      <ModelApiPanel status={status} onStatus={setStatus} active={active} onDirtyChange={onDirtyChange} />
       <Section title="让模型判断主播的真实意思" hint="改了这两个开关，要点顶上的“保存”才生效。模型没答上来时，按原来的规则走。">
         <Toggle
           label="讲解口令"

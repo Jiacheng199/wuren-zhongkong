@@ -5,11 +5,13 @@ import {
   BAILIAN_URL,
   MEDIA_INTENT_CONFIRM,
   asrKeyUsable,
+  changeUrl,
   buildAiInput,
   formDirty,
   formFromStatus,
   formProblem,
   formUrl,
+  isBailianHost,
   isBailianUrl,
   listNote,
   modelFor,
@@ -18,12 +20,14 @@ import {
   nextIntent,
   ownKeyKept,
   purposeReady,
+  refreshForm,
   switchProvider,
   testNote,
   willHaveKey
 } from './aiLogic'
 
 const OTHER = 'https://llm.example.test/v1'
+const INTL = 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1'
 const none: ModelApiStatus = { url: '', model: '', hasKey: false, canStoreKey: true, source: 'none' }
 const saved = (x: Partial<ModelApiStatus> = {}): ModelApiStatus => ({ url: OTHER, model: 'm1', hasKey: true, canStoreKey: true, source: 'saved', ...x })
 
@@ -38,10 +42,24 @@ describe('认服务商', () => {
     expect(isBailianUrl('乱写')).toBe(false)
   })
   it('借用语音密钥：要是百炼，并且那把密钥填了', () => {
-    expect(asrKeyUsable({ provider: 'bailian' }, none, true)).toBe(true)
-    expect(asrKeyUsable({ provider: 'bailian' }, saved({ canUseAsrKey: true }), false)).toBe(true)
-    expect(asrKeyUsable({ provider: 'bailian' }, none, false)).toBe(false)
-    expect(asrKeyUsable({ provider: 'other' }, saved({ canUseAsrKey: true }), true)).toBe(false)
+    expect(asrKeyUsable({ provider: 'bailian', otherUrl: '' }, none, true)).toBe(true)
+    expect(asrKeyUsable({ provider: 'bailian', otherUrl: '' }, saved({ canUseAsrKey: true }), false)).toBe(true)
+    expect(asrKeyUsable({ provider: 'bailian', otherUrl: '' }, none, false)).toBe(false)
+    expect(asrKeyUsable({ provider: 'other', otherUrl: OTHER }, saved({ canUseAsrKey: true }), true)).toBe(false)
+  })
+  it('百炼国际站归到“其他”，也可以借用；改成别家地址就不再借用', () => {
+    expect(isBailianHost(INTL)).toBe(true)
+    expect(isBailianHost('https://dashscope-intl.aliyuncs.com.evil.test/v1')).toBe(false)
+    expect(isBailianHost(INTL.replace('https', 'http'))).toBe(false)
+    const s = saved({ url: INTL, useAsrKey: true, canUseAsrKey: true })
+    const f = formFromStatus(s, true)
+    expect(f).toMatchObject({ provider: 'other', keySource: 'asr' })
+    expect(buildAiInput(f, s)).toEqual({ url: INTL, model: 'm1', intentModel: '', useAsrKey: true })
+    expect(changeUrl(f, `${INTL}/chat/completions`, s).keySource).toBe('asr')
+    const moved = changeUrl(f, OTHER, s)
+    expect(moved.keySource).toBe('own')
+    expect(formProblem(moved, s, true)).toMatch(/填上密钥/)
+    expect(buildAiInput(moved, s)).toMatchObject({ useAsrKey: false, key: '' })
   })
 })
 
@@ -75,6 +93,20 @@ describe('已保存的设置和表单', () => {
     expect(formDirty({ ...f, keyMode: 'set', keyText: ' ' }, s, true)).toBe(false)
     expect(formDirty({ ...f, keyMode: 'set', keyText: 'fake' }, s, true)).toBe(true)
     expect(formDirty(switchProvider(f, 'bailian', s, true), s, true)).toBe(true)
+  })
+})
+
+describe('重新读到状态', () => {
+  it('没改过的跟着走；有没保存的修改就原样留着', () => {
+    const before = { status: none, hasAsrKey: false }
+    const after = { status: none, hasAsrKey: true }
+    expect(refreshForm(formFromStatus(none, false), before, after).keySource).toBe('asr')
+    const draft = { ...formFromStatus(none, false), keyMode: 'set' as const, keyText: 'fake' }
+    expect(refreshForm(draft, before, after)).toBe(draft)
+  })
+  it('状态没变：表单还是同一份', () => {
+    const f = formFromStatus(saved(), false)
+    expect(refreshForm(f, { status: saved(), hasAsrKey: false }, { status: saved(), hasAsrKey: false })).toBe(f)
   })
 })
 

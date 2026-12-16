@@ -136,6 +136,90 @@ describe('接口和模型', () => {
   })
 })
 
+describe('一直挂着、切走再切回来', () => {
+  let dirty: boolean[]
+  let live: { status: ModelApiStatus; hasAsrKey: boolean }
+  const key = (): HTMLInputElement | null => host.querySelector('input[type="password"]')
+  const show = (active: boolean): Promise<void> =>
+    act(async () => root.render(h(AiPanel, { config: defaultConfig(), onIntent, active, onDirtyChange: (d: boolean) => void dirty.push(d) })))
+  /** 先打开一次；之后 live 里的值就是主进程现在的状态 */
+  const start = async (status: ModelApiStatus, hasAsrKey = false): Promise<void> => {
+    await open(status, { hasAsrKey })
+    act(() => root.unmount())
+    root = createRoot(host)
+    live = { status, hasAsrKey }
+    const wzk = (window as unknown as { wzk: Record<string, unknown> }).wzk
+    wzk['getModelApi'] = vi.fn(async () => ({ ...live.status }))
+    wzk['getAppSettings'] = vi.fn(async () => ({ hasAsrKey: live.hasAsrKey }))
+    dirty = []
+    await show(true)
+  }
+
+  it('没改过：切回来按新状态显示，不报成有修改', async () => {
+    await start(NONE)
+    await show(false)
+    live.hasAsrKey = true
+    await show(true)
+    const own = host.querySelectorAll<HTMLInputElement>('input[name="ai-key-source"]')
+    expect(own[0]!.checked).toBe(true)
+    expect(own[0]!.disabled).toBe(false)
+    expect(dirty).toEqual([])
+  })
+  it('有没保存的修改：草稿和填了一半的密钥都留着，状态照样更新', async () => {
+    await start(NONE)
+    await type(key()!, 'fake-key-draft')
+    expect(dirty).toEqual([true])
+    await show(false)
+    live.hasAsrKey = true
+    await show(true)
+    expect(key()!.value).toBe('fake-key-draft')
+    expect(host.querySelector<HTMLInputElement>('input[name="ai-key-source"]')!.disabled).toBe(false)
+    expect(dirty).toEqual([true])
+  })
+  it('只在重新看见时读，隐藏时不读', async () => {
+    await start(SAVED)
+    const wzk = (window as unknown as { wzk: Record<string, ReturnType<typeof vi.fn>> }).wzk
+    await show(false)
+    expect([wzk['getModelApi']!.mock.calls.length, wzk['getAppSettings']!.mock.calls.length]).toEqual([1, 1])
+    await show(true)
+    expect([wzk['getModelApi']!.mock.calls.length, wzk['getAppSettings']!.mock.calls.length]).toEqual([2, 2])
+  })
+  it('保存成功后清空密钥、回调 false；点“取消修改”也一样', async () => {
+    await start(SAVED)
+    await click(button('更换'))
+    await type(key()!, 'fake-key-1')
+    await click(button('保存接口和模型'))
+    expect(key()).toBeNull()
+    expect(dirty).toEqual([true, false])
+    await click(button('更换'))
+    await type(key()!, 'fake-key-2')
+    await click(button('取消修改'))
+    expect(key()).toBeNull()
+    expect(sent).toHaveLength(1)
+    expect(dirty).toEqual([true, false, true, false])
+    await click(button('更换'))
+    expect(key()!.value).toBe('')
+  })
+  it('没存成：密钥和修改都留着', async () => {
+    await start(SAVED)
+    ;(window as unknown as { wzk: Record<string, unknown> }).wzk['setModelApi'] = async () => {
+      throw new Error('存不了')
+    }
+    await click(button('更换'))
+    await type(key()!, 'fake-key-1')
+    await click(button('保存接口和模型'))
+    expect(key()!.value).toBe('fake-key-1')
+    expect(dirty).toEqual([true])
+  })
+  it('卸载时回调 false', async () => {
+    await start(SAVED)
+    await type(host.querySelector('input[aria-label="回复评论用的模型"]')!, 'm9')
+    act(() => root.unmount())
+    root = createRoot(host)
+    expect(dirty).toEqual([true, false])
+  })
+})
+
 describe('两个开关', () => {
   const switches = (): HTMLInputElement[] => [...host.querySelectorAll<HTMLInputElement>('input[role="switch"]')]
   it('打开各自确认，另一个开关的值保留', async () => {
