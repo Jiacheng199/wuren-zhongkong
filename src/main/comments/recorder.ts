@@ -96,7 +96,7 @@ export interface CommentRecorderOptions {
 
 export interface CommentRecorder {
   /** 引擎的开播时间变了就调（engine.subscribe 里） */
-  setLive(liveStartedAt: number | undefined, source?: LiveStartSource): void
+  setLive(liveStartedAt: number | undefined, source?: LiveStartSource): void | Promise<{ file: string | null; comments: number | null }>
   record(entry: RecordEntry): void
   /** 当前这一场的文件和已写入条数；没在记录时为 null */
   getInfo(): CommentRecordInfo | null
@@ -125,6 +125,7 @@ interface Session {
   corrected: boolean
   opened: boolean
   count: number
+  ownCount: number
   ids: Set<string>
   history: string[]
   replay?: { next: number; end: number }
@@ -259,6 +260,8 @@ export function createCommentRecorder(options: CommentRecorderOptions): CommentR
     const iText = header.indexOf('内容')
     const body = rows.slice(1).filter((r) => r.length > 1 || (r[0] ?? '') !== '')
     s.count = body.length
+    const status = header.indexOf('回复状态')
+    s.ownCount = body.filter((r) => r[status] === '这条是软件发出的回复').length
     for (const r of body) {
       const id = r[iId]
       if (id) s.ids.add(id)
@@ -398,6 +401,7 @@ export function createCommentRecorder(options: CommentRecorderOptions): CommentR
     }
     s.ready = true
     s.count += rows.length
+    s.ownCount += rows.filter((row) => row.own).length
     return true
   }
 
@@ -452,15 +456,19 @@ export function createCommentRecorder(options: CommentRecorderOptions): CommentR
         stopHeartbeat()
         if (flushTimer) clearTimeout(flushTimer)
         flushTimer = undefined
-        void enqueue(async () => {
+        const done = enqueue(async () => {
           await writePending(true)
           if (s) await writeMarker(s, true)
         })
         safe(options.onChange)
-        return
+        // 没有采集记录时无法断言观众没有发言。只收到软件自己的回复时，观众留言确为零条。
+        return done.then(() => ({
+          file: s?.ready ? s.file : null,
+          comments: s?.ready && !pending.some((r) => r.s === s) ? s.count - s.ownCount : null
+        }))
       }
       if (prev === undefined || !session) {
-        const s: Session = { file: '', path: '', baseline: value, corrected: false, opened: false, count: 0, ids: new Set(), history: [], ready: false, columns: RECORD_COLUMNS }
+        const s: Session = { file: '', path: '', baseline: value, corrected: false, opened: false, count: 0, ownCount: 0, ids: new Set(), history: [], ready: false, columns: RECORD_COLUMNS }
         session = s
         void enqueue(() => openSession(s, source)).then(() => {
           if (pending.length > 0) scheduleFlush(0)

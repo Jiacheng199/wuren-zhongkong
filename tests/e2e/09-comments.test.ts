@@ -136,6 +136,8 @@ describe.skipIf(!enabled)('联调：评论助手', () => {
     expect(ended.rows.slice(0, -101)).toEqual(first.rows)
     expect(ended.rows.slice(-101, -1).map((r) => r.text)).toEqual(Array.from({ length: 100 }, (_, i) => '滚动评论' + i))
     expect(ended.rows.at(-1)?.text).toBe('最后一条可见评论')
+    const saved = await app.js<{comments: number; commentFile: string}>('console', '(async () => (await window.wzk.getRecap((await window.wzk.listRecaps())[0].id)).saved)()')
+    expect(saved).toMatchObject({ comments: ended.rows.length, commentFile: first.selected })
     expect(await k.clickFooter('复盘')).toBe(true)
     await until('进入评论回看', () => app.js('recap', `(() => {
       const button = [...document.querySelectorAll('button')].find((b) => b.textContent === '评论回看')

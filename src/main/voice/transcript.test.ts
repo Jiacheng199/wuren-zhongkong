@@ -253,9 +253,11 @@ describe('话术记录', () => {
   it('启动时清掉 90 天前的文件，别的文件不动', async () => {
     const old = '话术-20260901-2000.csv'
     const recent = '话术-20261201-2000.csv'
-    for (const name of [old, recent, 'other.csv']) writeFileSync(join(dir, name), 'x')
+    const report = '话术-20260901-2000-2.json'
+    for (const name of [old, report, recent, 'other.csv']) writeFileSync(join(dir, name), 'x')
     const oldTime = (T0 - 91 * 24 * 60 * MIN) / 1000
     utimesSync(join(dir, old), oldTime, oldTime)
+    utimesSync(join(dir, report), oldTime, oldTime)
     utimesSync(join(dir, 'other.csv'), oldTime, oldTime)
     const r = make()
     await r.flush()

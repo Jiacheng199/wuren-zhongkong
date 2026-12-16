@@ -135,7 +135,7 @@ export interface WzkApi {
   listRecaps(): Promise<RecapSession[]>
   /** 某一场的复盘，从本机的操作日志和话术记录现算；没有这一场为 null */
   getRecap(id: string): Promise<RecapReport | null>
-  getCommentHistory(file?: string): Promise<CommentHistory>
+  getCommentHistory(file?: string | null): Promise<CommentHistory>
 
   /** 开播自检：跑一次，返回结果（不会抛错） */
   runSelfCheck(): Promise<SelfCheckReport>

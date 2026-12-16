@@ -1,12 +1,12 @@
 /** 下播复盘（CLAUDE.md 第 26 条）：选一场，看这一场的数字和要留意的地方。只读 */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CommentHistory, RecapReport, RecapSession, RecapSuspect } from '@shared/recap'
-import { clockSec, elapsedText, headline, plainText, sections, sessionLabel, subtitle } from './view'
+import { clockSec, elapsedText, headline, plainText, reportTime, sections, sessionLabel, subtitle } from './view'
 
 export interface RecapSource {
   listRecaps(): Promise<RecapSession[]>
   getRecap(id: string): Promise<RecapReport | null>
-  getCommentHistory(file?: string): Promise<CommentHistory>
+  getCommentHistory(file?: string | null): Promise<CommentHistory>
 }
 
 export function RecapApp({ source }: { source: RecapSource }) {
@@ -41,7 +41,7 @@ export function RecapApp({ source }: { source: RecapSource }) {
   )
   useEffect(() => void load(null), [load])
 
-  if (showComments) return <CommentReview source={source} recap={picked} back={() => setShowComments(false)} />
+  if (showComments) return <CommentReview source={source} report={report} back={() => setShowComments(false)} />
   return (
     <div className="recap">
       <header className="rc-top">
@@ -74,14 +74,14 @@ function commentSessionLabel(file: string): string {
   return `${date} ${hour}:${minute}${n ? ` · 第 ${n} 场` : ''}`
 }
 
-function CommentReview({ source, recap, back }: { source: RecapSource; recap: string | null; back: () => void }) {
+function CommentReview({ source, report, back }: { source: RecapSource; report: RecapReport | null; back: () => void }) {
   const [history, setHistory] = useState<CommentHistory | null>(null)
   const [busy, setBusy] = useState(true)
   const [error, setError] = useState(false)
   const [page, setPage] = useState(0)
-  const match = /^话术-(\d{4})(\d{2})(\d{2})-(\d{4})$/.exec(recap ?? '')
-  const initial = match ? `评论-${match[1]}-${match[2]}-${match[3]}-${match[4]}.csv` : undefined
-  const load = useCallback(async (file?: string) => {
+  const match = /^话术-(\d{4})(\d{2})(\d{2})-(\d{4})(-\d+)?$/.exec(report?.session.id ?? '')
+  const initial = report?.saved ? report.saved.commentFile : match ? `评论-${match[1]}-${match[2]}-${match[3]}-${match[4]}${match[5] ?? ''}.csv` : undefined
+  const load = useCallback(async (file?: string | null) => {
     setBusy(true)
     setError(false)
     try {
@@ -115,7 +115,7 @@ function CommentReview({ source, recap, back }: { source: RecapSource; recap: st
         <button disabled={busy} onClick={() => void load(history?.selected ?? initial)}>{busy ? '正在读…' : '刷新'}</button>
       </header>
       {error ? <p className="rc-error" role="alert">读取评论失败，请刷新重试。</p> : !busy && !rows.length ? (
-        <p className="rc-empty">还没有评论记录。开播后会自动记录中控台可见的评论，本机保留 90 天。</p>
+        <p className="rc-empty">本场暂无评论记录。仅记录中控台可见的评论，本机保留 90 天。</p>
       ) : history && (
         <main>
           <p className="rc-sub">共 {rows.length} 条，按采集时间排列。仅记录中控台显示的评论，本机保留 90 天。</p>
@@ -162,6 +162,13 @@ function CopyButton({ text }: { text: () => string }) {
 function Report({ report }: { report: RecapReport }) {
   return (
     <main>
+      {report.saved && (
+        <section>
+          <h2>下播报表</h2>
+          <p className="rc-hint">{reportTime(report.saved)}</p>
+          <p>{report.saved.summary}</p>
+        </section>
+      )}
       <p className="rc-sub">{subtitle(report)}</p>
       <div className="rc-stats">
         {headline(report).map((s) => (

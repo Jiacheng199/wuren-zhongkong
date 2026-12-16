@@ -20,6 +20,16 @@ const base: RecapReport = {
 }
 
 describe('复盘的文字', () => {
+  it('下播报表在文字版区分零值、缺失和估计时间，不虚报操作', () => {
+    const saved = { session: base.session, source: 'seen' as const, comments: 0, commentFile: null, replies: null, explains: null, products: null, summary: '本场时长 01:05:00。' }
+    const text = plainText({ ...base, saved, logsMissing: true })
+    expect(text).toContain('时长可能偏短')
+    expect(text).toContain(saved.summary)
+    expect(text).toContain('可见观众评论：0 条')
+    expect(text).toContain('成功讲解：暂无数据')
+    expect(text).not.toMatch(/人工干预|自动续弹|操作台 0 次/)
+  })
+
   it('场次名写清楚是不是还在播、有没有记到下播', () => {
     expect(sessionLabel(base.session)).toBe('12 月 13 日 20:00 – 21:05')
     expect(sessionLabel({ ...base.session, state: 'live' })).toContain('正在播')

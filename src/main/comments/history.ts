@@ -11,6 +11,8 @@ export async function readCommentHistory(dir: string, file?: unknown): Promise<C
   })
   const files = entries.filter((e) => e.isFile() && RECORD_FILE_PATTERN.test(e.name)).map((e) => e.name)
   files.sort((a, b) => b.slice(0, -4).localeCompare(a.slice(0, -4), 'zh-CN', { numeric: true }))
+  // 已选报表明确没有评论文件，不能默认显示另一场。
+  if (file === null) return { files, selected: null, rows: [] }
   if (file !== undefined && (typeof file !== 'string' || !RECORD_FILE_PATTERN.test(file))) throw new Error('评论场次无效')
   const selected = file === undefined ? files[0] ?? null : files.includes(file) ? file : null
   if (!selected) return { files, selected, rows: [] }

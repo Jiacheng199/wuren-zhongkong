@@ -1,5 +1,5 @@
 /** 复盘窗口的文字（纯函数）：窗口里显示的和“复制文字版”用的是同一份 */
-import type { CountItem, LatencyStat, RecapReport, RecapSession, RecapSuspect, VoiceOutcome } from '@shared/recap'
+import type { CountItem, LatencyStat, RecapReport, RecapSession, RecapSuspect, SessionReport, VoiceOutcome } from '@shared/recap'
 
 /** 需求文档里定的目标 */
 export const TARGET_LATENCY_MS = 3000
@@ -34,7 +34,17 @@ export const secText = (ms: number): string => `${(ms / 1000).toFixed(1)} 秒`
 export function sessionLabel(s: RecapSession): string {
   const d = new Date(s.startedAt)
   const end = s.state === 'live' ? '现在（正在播）' : `${clock(s.endedAt)}${s.state === 'cut' ? '（没记到下播）' : ''}`
-  return `${d.getMonth() + 1} 月 ${d.getDate()} 日 ${clock(s.startedAt)} – ${end}`
+  const n = /^话术-\d{8}-\d{4}-(\d+)$/.exec(s.id)?.[1]
+  return `${d.getMonth() + 1} 月 ${d.getDate()} 日 ${clock(s.startedAt)} – ${end}${n ? ' · 记录 ' + n : ''}`
+}
+
+export function reportTime({ session, source }: SessionReport): string {
+  const time = (at: number) => {
+    const d = new Date(at)
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${clockSec(at)}`
+  }
+  const start = { page: '页面开播时间', manual: '运营校正时间', seen: '首次检测到开播，时长可能偏短' }[source]
+  return `${time(session.startedAt)} – ${time(session.endedAt)} · ${start}`
 }
 
 const OUTCOMES: [VoiceOutcome, string][] = [
@@ -61,6 +71,15 @@ const counts = (items: readonly CountItem[]): string => items.map((i) => `${i.la
 /** 最上面几个大数字 */
 export function headline(r: RecapReport): Stat[] {
   const { voice, operator, suspects } = r
+  const saved = r.saved
+  const count = (n: number | null, unit: string) => n === null ? '暂无数据' : `${n} ${unit}`
+  const stats: Stat[] = saved ? [
+    { label: '可见观众评论', value: count(saved.comments, '条'), note: '不含软件自己的回复' },
+    { label: '软件已回复', value: count(saved.replies, '条') },
+    { label: '成功讲解', value: count(saved.explains, '次'), note: '仅计软件切换成功，不含续弹' },
+    { label: '讲解商品', value: count(saved.products, '个'), note: '按购物车序号去重' }
+  ] : []
+  if (r.logsMissing) return stats
   const latency: Stat = voice.latencyDirect
     ? {
         label: '听到口令到讲过去',
@@ -72,6 +91,7 @@ export function headline(r: RecapReport): Stat[] {
       ? { label: '听到口令到讲过去', value: secText(voice.latencyConfirmed.p50), note: `从识别出口令算起，${voice.latencyConfirmed.count} 次的中位数；包含等人点确认的时间` }
       : { label: '听到口令到讲过去', value: '—', note: '这一场没有口令讲成' }
   return [
+    ...stats,
     latency,
     {
       label: '人工干预',
@@ -88,6 +108,7 @@ const latencyLine = (l: LatencyStat): string => `${l.count} 次，一半在 ${se
 
 /** 下面的明细：一组一组的“名称：内容”，没有内容的行不出现 */
 export function sections(r: RecapReport): { title: string; rows: [string, string][] }[] {
+  if (r.logsMissing) return []
   const { voice, operator, keepExplain, replies, media } = r
   const rows = (...list: [string, string | false | undefined][]): [string, string][] => list.filter((x): x is [string, string] => !!x[1])
   const outcomes = OUTCOMES.flatMap(([key, label]) => (voice.outcomes[key] ? [`${label} ${voice.outcomes[key]}`] : [])).join('，')
@@ -124,7 +145,9 @@ export function sections(r: RecapReport): { title: string; rows: [string, string
 }
 
 export function subtitle(r: RecapReport): string {
-  return [`播了 ${spanText(r.durationMs)}`, `其中 ${spanText(r.pausedMs)}软件没在自动工作（已暂停，或还没打开）`, r.sentences > 0 ? `话术 ${r.sentences} 句` : '没有话术记录（没填语音密钥，或没听到声音）'].join('；')
+  const duration = r.saved ? '' : `播了 ${spanText(r.durationMs)}`
+  const pause = r.logsMissing ? '本场暂无操作日志，无法查看操作明细' : `${spanText(r.pausedMs)}软件没在自动工作（已暂停，或还没打开）`
+  return [duration, pause, r.sentences > 0 ? `话术 ${r.sentences} 句` : '暂无话术记录'].filter(Boolean).join('；')
 }
 
 export function suspectLine(s: RecapSuspect): string {
@@ -133,7 +156,8 @@ export function suspectLine(s: RecapSuspect): string {
 
 /** 复制到微信、飞书里用的文字版 */
 export function plainText(r: RecapReport): string {
-  const out = [`直播复盘 ${sessionLabel(r.session)}`, subtitle(r), '']
+  const out = r.saved ? [`下播报表 ${reportTime(r.saved)}`, r.saved.summary] : [`直播复盘 ${sessionLabel(r.session)}`]
+  out.push(subtitle(r), '')
   for (const s of headline(r)) out.push(`${s.label}：${s.value}${s.note ? `（${s.note}）` : ''}`)
   const list = (title: string, lines: string[]): void => {
     if (lines.length > 0) out.push('', `【${title}】`, ...lines)

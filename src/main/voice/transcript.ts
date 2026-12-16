@@ -101,7 +101,7 @@ export interface TranscriptRecorder {
   /** 收一句识别的最终结果 */
   push(entry: TranscriptEntry): void
   /** 引擎的开播时间变了就调（engine.subscribe 里） */
-  setLive(liveStartedAt: number | undefined, source?: LiveStartSource): void
+  setLive(liveStartedAt: number | undefined, source?: LiveStartSource): void | Promise<EndedTranscript>
   /** 当前这一场的文件；没在记录时为 null */
   getInfo(): TranscriptInfo | null
   /** 把攒着的写掉，等所有文件操作做完 */
@@ -110,6 +110,13 @@ export interface TranscriptRecorder {
   prune(): Promise<number>
   /** 写完攒着的、停掉定时器。不标“已下播”，下次启动还能续写 */
   dispose(): Promise<void>
+}
+
+export interface EndedTranscript {
+  file: string
+  startedAt: number
+  endedAt: number
+  source: LiveStartSource
 }
 
 export const TRANSCRIPT_COLUMNS = ['时间', '开播时长', '内容', '备注'] as const
@@ -130,6 +137,7 @@ export function formatDuration(ms: number): string {
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`
 }
 export const TRANSCRIPT_FILE_PATTERN = /^话术-\d{8}-\d{4}(-\d+)?\.csv$/
+export const REPORT_FILE_PATTERN = /^话术-\d{8}-\d{4}(-\d+)?\.json$/
 const MARKER_FILE = 'current-transcript.json'
 const DAY = 24 * 60 * 60 * 1000
 const MAX_SEEN = 2000
@@ -283,14 +291,13 @@ export function createTranscriptRecorder(options: TranscriptRecorderOptions): Tr
   }
 
   /** 这一场下一个还没有的文件名 */
-  const nextFreeFile = async (startedAt: number, from: number): Promise<{ file: string; part: number }> => {
+  const nextFreeFile = async (base: string, from: number): Promise<{ file: string; part: number }> => {
     let part = from
-    let file = transcriptFileName(startedAt, part)
-    while (part < 1000 && (await exists(join(dir, file)))) {
+    for (;;) {
+      const file = part === 1 ? base : base.replace('.csv', `-${part}.csv`)
+      if (!(await exists(join(dir, file))) && !(await exists(join(dir, file.replace('.csv', '.json'))))) return { file, part }
       part++
-      file = transcriptFileName(startedAt, part)
     }
-    return { file, part }
   }
 
   const openSession = async (s: Session, source: LiveStartSource | undefined): Promise<void> => {
@@ -319,7 +326,7 @@ export function createTranscriptRecorder(options: TranscriptRecorderOptions): Tr
       if (s.baseline !== s.fileBaseline) head.push({ s, row: { kind: 'correct', at: now(), baseline: s.baseline, source: s.source } })
       pending = [...head, ...pending]
     } else {
-      const { file, part } = await nextFreeFile(s.baseline, 1)
+      const { file, part } = await nextFreeFile(transcriptFileName(s.baseline), 1)
       s.file = file
       s.part = part
       s.path = join(dir, file)
@@ -392,7 +399,9 @@ export function createTranscriptRecorder(options: TranscriptRecorderOptions): Tr
 
   /** 换到这一场的下一个文件 */
   const rotate = async (s: Session): Promise<void> => {
-    const { file, part } = await nextFreeFile(s.baseline, s.part + 1)
+    // 校正时间之后分卷，仍沿用本场首个文件的前缀。
+    const base = s.part === 1 ? s.file : s.file.replace(/-\d+\.csv$/, '.csv')
+    const { file, part } = await nextFreeFile(base, s.part + 1)
     s.file = file
     s.part = part
     s.path = join(dir, file)
@@ -521,12 +530,13 @@ export function createTranscriptRecorder(options: TranscriptRecorderOptions): Tr
         stopHeartbeat()
         if (flushTimer) clearTimeout(flushTimer)
         flushTimer = undefined
-        if (s) add(s, { kind: 'end', at: now() })
-        void enqueue(async () => {
+        if (!s) return
+        const endedAt = now()
+        add(s, { kind: 'end', at: endedAt })
+        return enqueue(async () => {
           await writePending()
-          if (s) await writeMarker(s, true)
-        })
-        return
+          await writeMarker(s, true)
+        }).then(() => ({ file: s.file, startedAt: s.baseline, endedAt, source: s.source }))
       }
       if (prev === undefined || !session) {
         const s: Session = {
@@ -582,7 +592,7 @@ export function createTranscriptRecorder(options: TranscriptRecorderOptions): Tr
         }
         const cutoff = now() - retentionMs
         for (const name of names) {
-          if (!TRANSCRIPT_FILE_PATTERN.test(name) || name === session?.file) continue
+          if ((!TRANSCRIPT_FILE_PATTERN.test(name) && !REPORT_FILE_PATTERN.test(name)) || name === session?.file) continue
           try {
             const st = await fs.stat(join(dir, name))
             if (st.mtimeMs < cutoff) {

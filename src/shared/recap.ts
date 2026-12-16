@@ -1,5 +1,5 @@
 /**
- * 下播复盘（CLAUDE.md 第 26 条）的数据约定：主进程按操作日志和话术记录现算，复盘窗口只负责显示。
+ * 下播复盘的数据约定：下播保存本场汇总，明细按操作日志和话术记录现算。
  * 里面不带观众昵称、账号、店铺 ID。
  */
 
@@ -12,7 +12,7 @@ export interface CommentHistory {
 
 /** 一场直播（来自一份话术记录：开播就会建这个文件） */
 export interface RecapSession {
-  /** 话术记录的文件名，读某一场时传回来 */
+  /** 首份话术记录的文件名（不含扩展名），读某一场时传回来 */
   id: string
   startedAt: number
   /** 下播时间；还在播、或者没看到下播时是最后一条记录的时间 */
@@ -57,7 +57,21 @@ export interface CountItem {
   count: number
 }
 
+/** 下播自动保存的本机报表，只留汇总，不含评论、话术或操作原文。 */
+export interface SessionReport {
+  session: RecapSession
+  source: 'page' | 'seen' | 'manual'
+  commentFile: string | null
+  comments: number | null
+  replies: number | null
+  explains: number | null
+  products: number | null
+  summary: string
+}
+
 export interface RecapReport {
+  saved?: SessionReport
+  logsMissing?: boolean
   session: RecapSession
   durationMs: number
   /** 软件没在自动工作的时间：已暂停，或者软件还没打开 */

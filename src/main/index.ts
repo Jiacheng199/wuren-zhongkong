@@ -119,6 +119,12 @@ function start(): void {
   let recorder: CommentRecorder | undefined
   /** 话术记录（CLAUDE.md 第 15 条）：主播说的每句话，按场次写成 CSV，只存在本机 */
   let transcript: TranscriptRecorder | undefined
+  const recap = createRecapService({
+    transcriptDir: join(app.getPath('userData'), 'transcripts'),
+    logDir: join(app.getPath('userData'), 'logs'),
+    liveFile: () => transcript?.getInfo()?.path,
+    flush: async () => transcript?.flush()
+  })
   /** 各用途的模型现在生效的接口设置（地址、模型名、密钥）；只在主进程里用，不传给界面、不进日志 */
   let getModelApi: ((purpose?: ModelPurpose) => ModelApiEffective | undefined) | undefined
   let getModelSecrets: (() => string[]) | undefined
@@ -326,13 +332,7 @@ function start(): void {
     ipcMain.handle(IPC.setConfig, (_e, next: SessionConfig) => config.set(next))
     ipcMain.handle(IPC.importProducts, () => config.importProducts())
     ipcMain.handle(IPC.recentLogs, (_e, limit: number) => logStore.recent(Math.min(Math.max(Number(limit) || 20, 1), 500)))
-    // 下播复盘：按需读本机记录，评论不进入复盘摘要和复制内容。
-    const recap = createRecapService({
-      transcriptDir: join(app.getPath('userData'), 'transcripts'),
-      logDir: join(app.getPath('userData'), 'logs'),
-      liveFile: () => transcript?.getInfo()?.path,
-      flush: async () => transcript?.flush()
-    })
+    // 复盘只汇总评论条数，原文仅在评论回看中显示。
     ipcMain.handle(IPC.listRecaps, () => recap.list())
     ipcMain.handle(IPC.getRecap, (_e, id: unknown) => (typeof id === 'string' ? recap.get(id) : null))
     ipcMain.handle(IPC.getCommentHistory, async (_e, file: unknown) => {
@@ -397,9 +397,6 @@ function start(): void {
       onChange: () => comments?.refresh()
     })
     recorder = rec
-    const syncLive = (s: EngineState): void => rec.setLive(s.liveStartedAt, s.liveStartSource)
-    syncLive(engine.getState())
-    engine.subscribe(syncLive)
     // 匹配到标准答案时向引擎提“建议回复”；发不发、什么档位由引擎按配置和运营确认决定
     const replier = createReplyProposer({
       engine,
@@ -476,7 +473,13 @@ function start(): void {
         onAlert: (message) => engine.raiseAlert({ code: 'other', feature: 'F2', message })
       })
       transcript = tr
-      const syncTranscriptLive = (st: EngineState): void => tr.setLive(st.liveStartedAt, st.liveStartSource)
+      const syncTranscriptLive = (st: EngineState): void => {
+        const comments = recorder?.setLive(st.liveStartedAt, st.liveStartSource)
+        const ended = tr.setLive(st.liveStartedAt, st.liveStartSource)
+        if (ended) void recap.finish(ended, comments).catch(() => {
+          engine.raiseAlert({ code: 'other', message: '本场下播报表未能保存，请检查本机磁盘空间。仍可在复盘中查看已有记录。' })
+        })
+      }
       syncTranscriptLive(engine.getState())
       engine.subscribe(syncTranscriptLive)
       voice = startVoiceForApp({
@@ -579,7 +582,7 @@ function start(): void {
     if (recorder && !recorderFlushed) {
       recorderFlushed = true
       event.preventDefault()
-      void Promise.all([Promise.resolve(recorder.stop()).catch(() => undefined), Promise.resolve(transcript?.dispose()).catch(() => undefined)]).finally(() => app.quit())
+      void Promise.allSettled([recorder.stop(), transcript?.dispose(), recap.pending()]).finally(() => app.quit())
       return
     }
     timeline.stop()

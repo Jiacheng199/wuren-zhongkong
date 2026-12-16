@@ -135,7 +135,6 @@ export function pausedRanges(logs: readonly LogEntry[], restarts: readonly numbe
 export function buildRecap(session: RecapSession, allLogs: readonly LogEntry[], transcript: TranscriptData): RecapReport {
   const { startedAt, endedAt } = session
   const sorted = [...allLogs].sort((a, b) => a.at - b.at)
-  // 话术记录里的时间只到秒，结尾放宽一秒
   const logs = sorted.filter((e) => e.at >= startedAt && e.at <= endedAt + 999)
   const elapsed = (at: number): number => Math.max(0, at - startedAt)
   const paused = pausedRanges(sorted, transcript.restarts, startedAt, endedAt)
@@ -268,6 +267,7 @@ export function buildRecap(session: RecapSession, allLogs: readonly LogEntry[], 
   const latencyConfirmed = latencyOf(confirmed)
   return {
     session,
+    logsMissing: !logs.length,
     durationMs: Math.max(0, endedAt - startedAt),
     pausedMs: paused.reduce((sum, [a, b]) => sum + (b - a), 0),
     sentences: transcript.sentences,

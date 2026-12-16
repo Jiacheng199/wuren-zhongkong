@@ -3,6 +3,8 @@
  * 直播中：一句口令讲成、一句“感谢下单”没触发、运营在页面上点了讲解、一键接管 → 打开复盘窗口能看到这些；
  * 下播后刷新，场次变成已下播。复盘只读：打开、刷新都不往假页面上点。
  */
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { RecapReport, RecapSession } from '@shared/recap'
 import { launchApp, until, type App } from './app'
@@ -67,6 +69,11 @@ describe.skipIf(!enabled)('联调：下播复盘', { timeout: 120_000 }, () => {
   it('下播后刷新：场次变成已下播', async () => {
     await k.switchPage('variant=real', { waitRead: false })
     await until('软件认定已下播', async () => (await k.state()).liveStartedAt === undefined, 30_000)
+    // 不调用任何复盘查询也要自动生成。
+    const dir = join(app.userData, 'transcripts')
+    const file = await until('自动生成下播报表', async () => readdirSync(dir).find((f) => /^话术-.*\.json$/.test(f)))
+    const saved = JSON.parse(readFileSync(join(dir, file), 'utf8'))
+    expect(saved.explains).toBeGreaterThan(0)
     await until('场次记到下播', async () => (await list())[0]?.state === 'ended', 20_000)
     await app.js('recap', `[...document.querySelectorAll('button')].find((b) => b.textContent === '刷新').click()`)
     await until('窗口里不再是正在播', async () => {
@@ -74,6 +81,8 @@ describe.skipIf(!enabled)('联调：下播复盘', { timeout: 120_000 }, () => {
       return !t.includes('正在播')
     })
     expect(await list()).toHaveLength(1)
+    expect(await windowText()).toContain(saved.summary)
+    expect((await latest())?.saved).toEqual(saved)
   })
 
   it('主进程和界面没有报错，全程没有往外发请求', async () => {

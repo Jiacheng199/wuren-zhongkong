@@ -1,5 +1,5 @@
 /** 复盘的汇总：操作日志用真的引擎跑出来，话术记录用真的记录器写出来，这样那两边改了说法这里会报错 */
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -7,6 +7,8 @@ import type { ExecResult } from '@shared/engine'
 import type { RecapSession } from '@shared/recap'
 import { DEFAULT_LIMITS, DEFAULT_VOICE, type AutomationLevel, type LogEntry, type Product, type SessionConfig } from '@shared/types'
 import { createEngine } from '../engine'
+import { createCommentRecorder } from '../comments/recorder'
+import { readCommentHistory } from '../comments/history'
 import { createLogStore, createMemoryLogStore } from '../store'
 import { createTranscriptRecorder } from '../voice/transcript'
 import { createRecapService } from './index'
@@ -205,6 +207,97 @@ describe('读话术记录', () => {
   it('没有记录：列表是空的，乱传的场次返回 null', async () => {
     expect(await createRecapService({ transcriptDir: join(dir, 'none'), logDir: dir, liveFile: () => undefined }).list()).toEqual([])
     expect(await service().get('../../x')).toBeNull()
+  })
+
+  it('同一分钟连续两场，重复通知不重写，按实际评论文件和毫秒边界隔离，重启后可查', async () => {
+    const s = service()
+    const tr = recorder()
+    const comments = createCommentRecorder({ dir, now: () => clock, heartbeatMs: 0 })
+    const store = createLogStore({ dir: join(dir, 'logs') })
+    const say = (own = false) => comments.record({ at: clock, text: '评论原文', user: '观众昵称', own, category: 'other', reasons: [] })
+    tr.setLive(clock, 'seen')
+    comments.setLive(clock, 'seen')
+    clock += 1000
+    tr.push({ at: clock, text: '话术原文' })
+    say()
+    say(true)
+    store.append({ at: clock, feature: 'F2', kind: 'explain', actionId: 'a', status: 'succeeded', summary: '讲解', cartIndex: 7 })
+    store.append({ at: clock, feature: 'F4', kind: 'replyComment', actionId: 'b', status: 'succeeded', summary: '软件回复原文' })
+    const ended = tr.setLive(undefined)!
+    const first = s.finish(ended, comments.setLive(undefined))
+    expect(tr.setLive(undefined)).toBeUndefined()
+    const duplicate = s.finish(ended, undefined)
+    clock += 100
+    tr.setLive(clock, 'page')
+    comments.setLive(clock, 'page')
+    say(true)
+    store.append({ at: clock, feature: 'F5', kind: 'resume', summary: '恢复' })
+    clock += 500
+    await s.finish(tr.setLive(undefined)!, comments.setLive(undefined))
+    await Promise.all([first, duplicate, tr.dispose(), comments.stop()])
+    const files = readdirSync(dir).filter((f) => /^话术-.*\.json$/.test(f))
+    expect(files).toHaveLength(2)
+    const [b, a] = await service().list()
+    expect(a!.id).not.toBe(b!.id)
+    const report = await service().get(a!.id)
+    expect(report).toMatchObject({ durationMs: 1000, sentences: 1, saved: { comments: 1, replies: 1, explains: 1, products: 1, commentFile: '评论-2026-12-13-2000.csv' } })
+    expect(report!.saved!.summary).toContain('7 号')
+    expect(JSON.stringify(report!.saved)).not.toMatch(/原文|昵称|成交|消耗|投产/)
+    expect(await service().get(b!.id)).toMatchObject({ durationMs: 500, sentences: 0, saved: { comments: 0, replies: 0, explains: 0, products: 0, commentFile: '评论-2026-12-13-2000-2.csv' } })
+    rmSync(join(dir, 'logs'), { recursive: true })
+    rmSync(join(dir, a!.id + '.csv'))
+    await service().finish(ended, undefined)
+    expect((await service().get(a!.id))?.saved).toEqual(report!.saved)
+    expect(await readCommentHistory(dir, null)).toMatchObject({ selected: null, rows: [] })
+  })
+
+  it('第一场没有评论文件，第二场续写首份评论文件，回看不串场也不重复计数', async () => {
+    const s = service()
+    const tr = recorder()
+    const newRecorder = () => createCommentRecorder({ dir, now: () => clock, heartbeatMs: 0 })
+    const rec = newRecorder()
+    tr.setLive(clock, 'page')
+    rec.setLive(clock, 'page')
+    clock += SEC
+    await s.finish(tr.setLive(undefined)!, rec.setLive(undefined))
+    const start = ++clock
+    tr.setLive(start, 'page')
+    rec.setLive(start, 'page')
+    const row = { at: clock, user: '甲', text: '你好', reasons: [], category: 'other' as const, messageId: '1' }
+    rec.record(row)
+    rec.record({ ...row, own: true, messageId: '2' })
+    await rec.stop()
+    const again = newRecorder()
+    again.setLive(start, 'page')
+    again.record(row)
+    clock += SEC
+    await s.finish(tr.setLive(undefined)!, again.setLive(undefined))
+    await Promise.all([again.stop(), tr.dispose()])
+    const [second, first] = await s.list()
+    expect((await s.get(first!.id))?.saved).toMatchObject({ comments: null, commentFile: null })
+    expect((await s.get(second!.id))?.saved).toMatchObject({ comments: 1, commentFile: '评论-2026-12-13-2000.csv' })
+  })
+
+  it('校正后分卷仍算同场，缺失数据留空，报表损坏时保留原复盘', async () => {
+    const tr = createTranscriptRecorder({ dir, now: () => clock, heartbeatMs: 0, maxFileBytes: 100 })
+    tr.setLive(T0, 'seen')
+    await tr.flush()
+    tr.setLive(T0 - MIN, 'manual')
+    tr.push({ at: clock, text: '第一句' })
+    await tr.flush()
+    clock += MIN
+    await service().finish(tr.setLive(undefined)!, undefined)
+    await tr.dispose()
+    const list = await service().list()
+    expect(list).toHaveLength(1)
+    const id = list[0]!.id
+    const report = await service().get(id)
+    expect(report).toMatchObject({ durationMs: 2 * MIN, sentences: 1, logsMissing: true, saved: { source: 'manual', comments: null, replies: null, explains: null, products: null } })
+    expect(report!.saved!.summary).not.toMatch(/0 条|0 次/)
+    const path = join(dir, id + '.json')
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual(report!.saved)
+    writeFileSync(path, '{')
+    expect(await service().get(id)).toMatchObject({ durationMs: 2 * MIN, sentences: 1, session: { state: 'ended' } })
   })
 
   it('一场播完：时间、句数、没触发的原因、模型复核都读得出来，日志按场次取', async () => {
