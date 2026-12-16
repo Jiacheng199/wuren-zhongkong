@@ -1,0 +1,129 @@
+/**
+ * 链路 18：反馈（CLAUDE.md 第 27 条）。
+ * 控制台点“反馈”打开窗口 → 看得到自动带上的内容 → 没配去处时提交只存本机 → 配了飞书群机器人以后重新发送、再提交一条带截图的。
+ * 请求都转到本机的假服务器（WZK_FEEDBACK_SINK），不连外网；飞书地址是这里现编的。全程不往假页面上点，不影响运行状态。
+ */
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import type { FeedbackRecord, FeedbackSettingsStatus } from '@shared/feedback'
+import { launchApp, until, type App } from './app'
+import { cycleScript, enabled, kit, mockConfig, requireBuild } from './kit'
+
+const TOKEN = 'e2efake0-1111-2222-3333-444455556666'
+const HOOK = `https://open.feishu.cn/open-apis/bot/v2/hook/${TOKEN}`
+
+describe.skipIf(!enabled)('联调：反馈', { timeout: 120_000 }, () => {
+  let app: App
+  let k: ReturnType<typeof kit>
+  let server: Server
+  const received: Array<{ to: string; body: string }> = []
+
+  beforeAll(async () => {
+    requireBuild()
+    server = createServer((req, res) => {
+      let body = ''
+      req.setEncoding('utf8')
+      req.on('data', (c: string) => (body += c))
+      req.on('end', () => {
+        received.push({ to: new URL(req.url ?? '', 'http://x').searchParams.get('to') ?? '', body })
+        res.end('{"code":0,"msg":"success"}')
+      })
+    })
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+    const base = mockConfig()
+    app = await launchApp({
+      config: { ...base, levels: { ...base.levels, F2: 'auto' } },
+      replay: cycleScript(['欢迎大橙子，讲解3号链接'], 8),
+      env: { WZK_FEEDBACK_SINK: `http://127.0.0.1:${(server.address() as AddressInfo).port}` }
+    })
+    k = kit(app)
+  })
+  afterAll(async () => {
+    await app?.close()
+    server?.close()
+  })
+
+  const ui = <T>(code: string): Promise<T> => app.js<T>('feedback', code)
+  const text = (): Promise<string> => ui<string>('document.body.innerText').catch(() => '')
+  const click = (label: string): Promise<boolean> =>
+    ui(`(() => { const b = [...document.querySelectorAll('button')].find((x) => !x.disabled && x.textContent.trim() === ${JSON.stringify(label)}); if (!b) return false; b.click(); return true })()`)
+  const write = (value: string): Promise<void> =>
+    ui(`(() => { const t = document.querySelector('textarea'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, ${JSON.stringify(value)}); t.dispatchEvent(new Event('input', { bubbles: true })) })()`)
+  const records = (): Promise<FeedbackRecord[]> => ui('window.wzkFeedback.list()')
+
+  it('直播中打开，看得到会带上的内容；口令原话默认不带', async () => {
+    await k.resume()
+    await k.waitRecent('讲解 3 号', (r) => r.kind === 'explain' && r.status === 'succeeded', 60_000)
+    expect(await k.clickFooter('反馈')).toBe(true)
+    await until('窗口读出日志', async () => (await text()).includes('操作日志') && !(await text()).includes('正在读'), 20_000)
+    const p = await ui<{ sections: Array<{ id: string; text: string; defaultOn: boolean }> }>('window.wzkFeedback.preview()')
+    const by = Object.fromEntries(p.sections.map((s) => [s.id, s]))
+    expect(by['basic']!.text).toContain('直播中')
+    expect(by['basic']!.text).toContain('讲解 自动')
+    expect(by['log']!.text).toContain('口令触发')
+    expect(p.sections.filter((s) => s.defaultOn).map((s) => s.text).join()).not.toContain('大橙子')
+    expect(by['speech']!.text).toContain('大橙子')
+    expect(by['speech']!.defaultOn).toBe(false)
+  })
+
+  it('没配去处：提交后只存本机，说得清楚，一个请求都没发', async () => {
+    expect(await text()).toContain('还没配置送到哪里')
+    await write('主播说了 3 号链接，没有出卡片')
+    await until('能点提交', () => click('提交'))
+    await until('存好了', async () => (await text()).includes('只存在这台电脑上（提交时还没配置送到哪里）'))
+    const [r] = await records()
+    expect(r!.attached).toEqual(expect.arrayContaining(['软件和运行状态', '操作日志']))
+    expect(r!.attached).not.toContain('口令原话')
+    expect(readFileSync(join(app.userData, 'feedback', r!.id, '反馈.txt'), 'utf8')).toContain('没有出卡片')
+    expect(received).toEqual([])
+  })
+
+  it('配了飞书群：重新发送能送到；再提交一条带截图的；地址哪里都没有明文', async () => {
+    const s = await ui<FeedbackSettingsStatus | { error: string }>(`window.wzkFeedback.setWebhook(${JSON.stringify(HOOK)}).catch((e) => ({ error: String(e.message) }))`)
+    if ('error' in s) {
+      // 这台机器不能加密保存：必须拒绝保存，不能存明文
+      expect(s.error).toContain('没有保存')
+      return
+    }
+    expect(s.hasWebhook).toBe(true)
+    expect(await click('重新发送')).toBe(true)
+    await until('送到了', async () => (await text()).includes('已送到飞书群'))
+    expect(received).toHaveLength(1)
+    expect(received[0]!.to).toBe(HOOK)
+    expect(received[0]!.body).toContain('没有出卡片')
+    expect(received[0]!.body).toContain('操作日志')
+    expect(received[0]!.body).not.toContain('大橙子')
+
+    // 选图框换成直接返回一张图
+    const png = join(app.dataRoot, '张三的截图.png')
+    writeFileSync(png, Buffer.from(await app.run<string>(`return h.electron.nativeImage.createFromBitmap(Buffer.alloc(40 * 30 * 4, 200), { width: 40, height: 30 }).toPNG().toString('base64')`), 'base64'))
+    await app.run('h.electron.dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [arg] })', png)
+    await click('提需求')
+    await write('希望讲解卡弹出时有提示音')
+    await click('选图片')
+    await until('出现小图', () => ui('!!document.querySelector(".fb-image img") && document.querySelector(".fb-image img").naturalWidth > 0'))
+    await until('能点提交', () => click('提交'))
+    await until('第二条送到', async () => received.length === 2)
+    expect(received[1]!.body).toContain('提示音')
+    expect(received[1]!.body).not.toContain('操作日志')
+    expect(received[1]!.body).not.toContain('张三')
+    const [r] = await records()
+    expect(existsSync(join(app.userData, 'feedback', r!.id, '截图1.jpg'))).toBe(true)
+
+    const files = (dir: string): string[] => readdirSync(dir).flatMap((n) => (statSync(join(dir, n)).isDirectory() ? files(join(dir, n)) : [join(dir, n)]))
+    const ours = [...files(join(app.userData, 'feedback')), ...files(join(app.userData, 'logs')), join(app.userData, 'feedback-settings.json')]
+    expect(ours.map((f) => readFileSync(f, 'utf8')).join()).not.toContain(TOKEN)
+    expect(app.output()).not.toContain(TOKEN)
+  })
+
+  it('全程没打断直播：还在运行中，没报错，没往外网发', async () => {
+    expect((await k.state()).mode).toBe('running')
+    const p = await k.problems()
+    expect(p.blocked).toEqual([])
+    expect(p.mainErrors).toEqual([])
+    expect(p.uiErrors).toEqual([])
+  })
+})

@@ -81,6 +81,9 @@ export function ConsoleApp({ source, selfCheck, demo }: { source: ConsoleSource;
         <button className="btn btn-ghost" onClick={() => actions.openWindow('recap')} title="看每一场的口令、漏触发、误触发、人工干预和告警；直播中也能看">
           复盘
         </button>
+        <button className="btn btn-ghost" onClick={() => actions.openWindow('feedback')} title="上报 bug、提需求；直播中也能用，不影响自动功能">
+          反馈
+        </button>
       </footer>
     </div>
   )

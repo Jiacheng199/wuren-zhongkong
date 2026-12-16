@@ -54,7 +54,7 @@ export const IPC = {
   commentsChanged: 'comments:stateChanged'
 } as const
 
-export type WindowName = 'config' | 'prompter' | 'recap'
+export type WindowName = 'config' | 'prompter' | 'recap' | 'feedback'
 
 export interface WzkApi {
   getState(): Promise<EngineState>

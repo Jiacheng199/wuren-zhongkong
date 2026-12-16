@@ -1,0 +1,56 @@
+.fb { max-width: 800px; margin: 0 auto; padding: 0 20px 24px; line-height: 1.6; }
+.fb button { padding: 6px 14px; border-radius: 6px; background: #2a2f37; color: #e8eaed; border: 1px solid #3a404a; white-space: nowrap; }
+.fb button:hover:not(:disabled) { background: #333943; }
+.fb button:disabled { opacity: .45; cursor: default; }
+.fb button.fb-link { padding: 0 4px; background: none; border: none; color: #6ea8fe; font-size: 13px; }
+.fb button.fb-primary { background: #2563eb; border-color: #2563eb; padding: 8px 28px; font-weight: 600; }
+.fb input:not([type='checkbox']), .fb select, .fb textarea { width: 100%; font: inherit; padding: 7px 9px; border-radius: 6px; background: #101215; color: #e8eaed; border: 1px solid #343a43; }
+.fb textarea { resize: vertical; line-height: 1.6; }
+.fb small { display: block; color: #9aa0a8; font-size: 12px; }
+.fb p { margin: 0; }
+.fb-top { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 8px; padding: 14px 0 12px; background: #14161a; border-bottom: 1px solid #262a31; }
+.fb-top h1 { margin: 0 8px 0 0; font-size: 18px; }
+.fb .fb-tab { background: none; border-color: transparent; color: #aab0ba; }
+.fb .fb-tab.on { background: #2a2f37; border-color: #3a404a; color: #e8eaed; }
+.fb main { display: grid; gap: 16px; margin-top: 16px; }
+
+.fb-kinds { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.fb .fb-kinds button { padding: 10px; font-weight: 600; }
+.fb .fb-kinds button.on { border-color: #2563eb; background: #172340; }
+.fb-field { display: grid; gap: 6px; align-content: start; }
+.fb-field > span { color: #c9ced6; font-weight: 600; }
+.fb-two { display: grid; grid-template-columns: 210px 1fr; gap: 16px; }
+.fb-images { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.fb-image { position: relative; height: 84px; }
+.fb-image img { height: 84px; max-width: 170px; object-fit: cover; border-radius: 6px; border: 1px solid #343a43; }
+.fb .fb-image button { position: absolute; top: 4px; right: 4px; padding: 0 7px; line-height: 20px; background: rgba(0, 0, 0, .75); }
+
+.fb-auto { border: 1px solid #2e333c; border-radius: 8px; background: #1c1f25; padding: 12px 14px; }
+.fb-auto-head { display: flex; align-items: center; gap: 10px; }
+.fb-auto h2 { margin: 0; font-size: 14px; }
+.fb-auto-head span { margin-left: auto; color: #9aa0a8; font-size: 12px; }
+.fb .fb-auto-head button { padding: 2px 10px; font-size: 12px; }
+.fb-auto > p, .fb-hint { color: #9aa0a8; font-size: 13px; }
+.fb-section { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; align-items: center; padding: 8px 0; border-top: 1px solid #2a2e35; }
+.fb-auto > p { margin-bottom: 8px; }
+.fb-section label { display: grid; grid-template-columns: auto 8.5em 1fr; align-items: baseline; gap: 8px; min-width: 0; }
+.fb-section label span { color: #9aa0a8; font-size: 12px; }
+.fb-none { color: #6f7680; font-size: 13px; padding-right: 4px; }
+.fb-section pre { grid-column: 1 / -1; margin: 4px 0; max-height: 240px; overflow: auto; padding: 8px 10px; border-radius: 6px; background: #101215; font: 12px/1.7 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.fb-submit { position: sticky; bottom: 0; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 0; background: #14161a; border-top: 1px solid #262a31; font-size: 13px; }
+.fb-ok { color: #34c77b; }
+.fb-warn { color: #f5a623; }
+.fb-error { color: #f47067; }
+.fb-muted { color: #9aa0a8; }
+.fb-done { margin-top: 14px; padding: 12px 14px; border-radius: 8px; background: #1c1f25; border: 1px solid #2f5a43; }
+.fb-delivery > div { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.fb .fb-delivery button { padding: 3px 10px; font-size: 13px; }
+.fb-delivery span { color: #9aa0a8; font-size: 13px; overflow-wrap: anywhere; }
+.fb-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 10px; }
+.fb-list li { padding: 12px 14px; border-radius: 8px; background: #1c1f25; border: 1px solid #2e333c; }
+.fb-item-head { display: flex; flex-wrap: wrap; gap: 12px; align-items: baseline; }
+.fb-item-head span { color: #9aa0a8; font-size: 12px; }
+.fb-desc { margin: 6px 0 !important; white-space: pre-wrap; overflow-wrap: anywhere; }
+.fb-list .fb-delivery { margin-top: 8px; padding-top: 8px; border-top: 1px solid #2a2e35; }
+.fb-empty { padding: 60px 0; text-align: center; color: #9aa0a8; }

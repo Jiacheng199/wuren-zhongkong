@@ -411,7 +411,7 @@ export function createDemo(start: number, options: DemoOptions = {}): Demo {
           emit()
         },
         openWindow(name) {
-          window.alert(`演示模式：这里会打开“${{ config: '开播配置', prompter: '提词屏', recap: '下播复盘' }[name]}”窗口`)
+          window.alert(`演示模式：这里会打开“${{ config: '开播配置', prompter: '提词屏', recap: '下播复盘', feedback: '反馈' }[name]}”窗口`)
         }
       }
     }

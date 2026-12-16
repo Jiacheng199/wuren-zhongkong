@@ -37,8 +37,8 @@ button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 .wzk { height: 100vh; display: flex; flex-direction: column; min-width: 0; }
 .wzk-fixed { flex: none; display: flex; flex-direction: column; gap: 10px; padding: 12px 12px 10px; border-bottom: 1px solid var(--line); background: var(--bg); }
 .wzk-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 4px 12px 12px; }
-.wzk-footer { flex: none; display: flex; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--line); background: var(--bg); }
-.wzk-footer .btn { flex: 1; }
+.wzk-footer { flex: none; display: flex; gap: 6px; padding: 10px 12px; border-top: 1px solid var(--line); background: var(--bg); }
+.wzk-footer .btn { flex: 1 1 auto; padding-inline: 6px; white-space: nowrap; }
 
 /* 色调 */
 .tone-ok { color: var(--ok); }
