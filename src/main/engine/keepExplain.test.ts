@@ -692,10 +692,10 @@ describe('持续讲解：和页面适配层对接（skipped、unverifiedSince）
     expect(t.keep()).toMatchObject({ cartIndex: 3, count: 0, nextPopAt: T0 + 240_000 })
     expect(t.keep()?.lastPopAt).toBeUndefined()
     expect(t.engine.getState().alerts).toHaveLength(0)
-    expect(t.find(t.pops()[2]!.record.id)).toMatchObject({ status: 'blocked', detail: expect.stringContaining('运营正在操作页面，这次没有续弹') })
+    expect(t.find(t.pops()[2]!.record.id)).toMatchObject({ status: 'blocked', detail: expect.stringContaining('这次没有续弹：运营刚动过页面') })
     const skips = t.logs().filter((l) => l.kind === 'explainPop' && l.status === 'blocked')
     expect(skips).toHaveLength(3)
-    expect(skips[0]).toMatchObject({ cartIndex: 3, detail: expect.stringContaining('运营正在操作页面，这次没有续弹'), reason: { type: 'keepExplain', round: 1 } })
+    expect(skips[0]).toMatchObject({ cartIndex: 3, detail: expect.stringContaining('这次没有续弹：运营刚动过页面'), reason: { type: 'keepExplain', round: 1 } })
     // “最近操作”里跳过的续弹也只留最新一条
     expect(t.engine.getState().recent.filter((r) => r.kind === 'explainPop')).toHaveLength(1)
     // 之后照常
