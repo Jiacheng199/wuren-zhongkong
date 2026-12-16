@@ -1,4 +1,5 @@
 /** “这台电脑”一页：页面操作、语音服务密钥、云端备份、反馈、软件版本。都不归顶上的“保存”管。 */
+import { AdminPanel } from './AdminPanel'
 import { useCallback, useState } from 'react'
 import { BackupPanel } from '../backup-config/BackupPanel'
 import { FeedbackSettings } from '../feedback/FeedbackSettings'
@@ -16,6 +17,7 @@ export function ComputerPanel() {
       <p className="cp-intro">这一页的设置只存在这台电脑上，不用点顶上的“保存”：开关改了就存，密钥和地址填完点旁边的保存。</p>
       <AppSettingsPanel update={update} />
       <BackupPanel onSaved={onBackupSaved} />
+      <AdminPanel />
       <FeedbackSettings reloadKey={backupSaves} />
       {update && <VersionPanel update={update} refresh={refresh} />}
     </>

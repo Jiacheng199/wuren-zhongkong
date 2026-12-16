@@ -9,7 +9,7 @@ import { CONFIG_SECTIONS, IPC, type ConfigSection, type WindowName } from '@shar
 import type { EngineState, ModelPurpose, PageWindowState, SessionConfig, UpdateInfo } from '@shared/types'
 import { createCommentAssistant, createCommentRecorder, createReplyProposer, wireCommentIpc, type CommentAssistant, type CommentRecorder } from './comments'
 import { createConfigStore } from './config'
-import { createModelApiStore, registerModelApiIpc } from './config/modelApi'
+import { createModelApiStore, registerModelApiIpc, type ModelApiEffective } from './config/modelApi'
 import { createModelProbe } from './config/modelProbe'
 import { createAppSettingsStore } from './appSettings'
 import { createEngine } from './engine'
@@ -26,7 +26,9 @@ import { createProductCatalog } from './catalog'
 import { installMediaCues, type MediaCues } from './media/app'
 import { installCloudBackup, type CloudBackupHandle } from './backup/electron'
 import { installFeedback, type FeedbackHandle } from './feedback'
-import { allUiWebContents, createMainWindow, openWindow, takeConfigSection, windowMode, type MainWindow } from './windows'
+import { createDevice } from './admin/device'
+import { usageMeter } from './admin/usage'
+import { allUiWebContents, configWindowOpen, createMainWindow, openWindow, takeConfigSection, windowMode, type MainWindow } from './windows'
 
 const TAKEOVER_HOTKEY = 'F12'
 // 只该开发时生效的开关，在安装版里一律不认
@@ -116,7 +118,7 @@ function start(): void {
   /** 话术记录（CLAUDE.md 第 15 条）：主播说的每句话，按场次写成 CSV，只存在本机 */
   let transcript: TranscriptRecorder | undefined
   /** 各用途的模型现在生效的接口设置（地址、模型名、密钥）；只在主进程里用，不传给界面、不进日志 */
-  let getModelApi: ((purpose?: ModelPurpose) => { url: string; model: string; key: string } | undefined) | undefined
+  let getModelApi: ((purpose?: ModelPurpose) => ModelApiEffective | undefined) | undefined
   let getModelSecrets: (() => string[]) | undefined
   /** 语音服务和模型接口的密钥：云端备份、反馈往外送之前从文字里抹掉 */
   const extraSecrets = (): string[] => [process.env['DASHSCOPE_API_KEY'], ...(getModelSecrets?.() ?? [])].filter((x): x is string => typeof x === 'string' && x.length > 0)
@@ -188,7 +190,9 @@ function start(): void {
     })
     // AI 模型的接口设置：运营自己填地址、模型名和密钥。密钥加密保存在本机，只写不读
     // 存储到用的时候才读写，所以 safeStorage 只会在 app ready 之后被调用
+    const meter = usageMeter(app.getPath('userData'))
     const modelApi = createModelApiStore({
+      onUsage: meter.add,
       dir: () => app.getPath('userData'),
       safeStorage,
       env: process.env,
@@ -200,6 +204,15 @@ function start(): void {
     registerModelApiIpc({ ipcMain, store: modelApi, test: modelProbe.test, list: modelProbe.list })
     getModelApi = (purpose) => modelApi.getEffective(purpose)
     getModelSecrets = () => modelApi.getSecrets()
+    const device = createDevice({
+      dir: app.getPath('userData'), version: app.getVersion(), config, modelApi, storage: safeStorage,
+      state: () => engine.getState(), editing: configWindowOpen, secrets: extraSecrets, usage: meter.read
+    })
+    ipcMain.handle(IPC.adminPair, (_e, code?: string) => device.manage(code))
+    app.once('before-quit', () => {
+      device.stop()
+      meter.flush()
+    })
     // 这台电脑上的软件设置：允许在页面上操作、语音密钥。保存后重开才生效
     ipcMain.handle(IPC.getAppSettings, () => appSettings.getStatus())
     ipcMain.handle(IPC.setAppSettings, (_e, input: unknown) => {

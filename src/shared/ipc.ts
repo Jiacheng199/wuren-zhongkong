@@ -19,6 +19,7 @@ export const IPC = {
   // 手动校正开播时间：运营填“已经播了 N 分钟”
   setLiveElapsed: 'page:setLiveElapsed',
   /** 回复模型的接口设置：读状态、保存、测试连接（密钥只写不读） */
+  adminPair: 'admin:pair',
   getModelApi: 'modelApi:get',
   setModelApi: 'modelApi:set',
   testModelApi: 'modelApi:test',
@@ -78,6 +79,7 @@ export interface WzkApi {
   /** 手动校正开播时间：现在已经播了多少分钟（0 到 1440）。没在直播时调用不起作用 */
   setLiveElapsedMinutes(minutes: number): Promise<void>
   /** 回复模型的接口设置。密钥只写不读 */
+  adminPair?(code?: string): Promise<{ address: string; online: boolean }>
   getModelApi(): Promise<ModelApiStatus>
   setModelApi(input: ModelApiInput): Promise<ModelApiStatus>
   /** 用已保存的设置、按真实用法发一个小请求，看通不通、多快。不传按 reply */

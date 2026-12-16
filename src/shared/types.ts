@@ -438,6 +438,8 @@ export interface ModelApiStatus {
   model: string
   /** 判断主播意思用的模型名；没填 = 和回复评论用同一个 */
   intentModel?: string
+  /** DeepSeek 官方接口，未指定时关闭 */
+  thinking?: boolean
   /** 密钥用“语音服务密钥”（阿里云百炼）那一份，不另外填。只有接口地址是百炼的才允许 */
   useAsrKey?: boolean
   /** 现在能不能选 useAsrKey：语音服务密钥填了，并且接口地址是百炼的 */
@@ -455,6 +457,8 @@ export interface ModelApiInput {
   model: string
   /** 不传 = 不改；空字符串 = 和回复评论用同一个 */
   intentModel?: string
+  /** DeepSeek 官方接口，未指定时关闭 */
+  thinking?: boolean
   /** 不传 = 不改 */
   useAsrKey?: boolean
   /** 不传 = 不改已保存的密钥；空字符串 = 清除 */

@@ -1,4 +1,5 @@
 /** “AI 模型”一页的逻辑：表单和保存请求互转、能不能试、试完怎么说、两个开关怎么合并。不碰界面 */
+import { isDeepSeek } from '@shared/deepseek'
 import type { ModelApiInput, ModelApiStatus, ModelApiTestResult, ModelListResult, ModelPurpose, SessionConfig } from '@shared/types'
 import { buildModelApiInput, type KeyMode } from './logic'
 
@@ -21,6 +22,7 @@ export interface AiForm {
   keyText: string
   model: string
   /** 判断主播意思和回复评论用同一个模型 */
+  thinking?: boolean
   intentSame: boolean
   intentModel: string
 }
@@ -82,6 +84,7 @@ export function formFromStatus(status: ModelApiStatus | null, hasAsrKey: boolean
     keyMode: 'keep',
     keyText: '',
     model: saved.model,
+    thinking: saved.thinking === true,
     intentSame: !saved.intentModel,
     intentModel: saved.intentModel ?? ''
   }
@@ -175,6 +178,7 @@ export function buildAiInput(form: AiForm, status: ModelApiStatus | null): Model
   if (!asr && input.key === undefined && saved && (saved.useAsrKey || !sameServer(saved.url, input.url))) input.key = ''
   return {
     ...input,
+    ...(isDeepSeek(input.url) ? { thinking: form.thinking === true } : {}),
     intentModel: form.intentSame ? '' : form.intentModel.trim(),
     useAsrKey: asr
   }
@@ -186,6 +190,7 @@ export function formDirty(form: AiForm, status: ModelApiStatus | null, hasAsrKey
   const keyChanged = form.keySource === 'own' && (form.keyMode === 'clear' || (form.keyMode === 'set' && !!form.keyText.trim()))
   return (
     keyChanged ||
+    (isDeepSeek(formUrl(form, status)) && !!form.thinking !== !!base.thinking) ||
     form.keySource !== base.keySource ||
     formUrl(form, status) !== formUrl(base, status) ||
     form.model.trim() !== base.model ||

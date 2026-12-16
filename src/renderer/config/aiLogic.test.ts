@@ -238,3 +238,15 @@ describe('两个开关各管各的', () => {
     for (const re of [/5 句/, /1\.5 秒/, /付费/, /直接播/, /昵称/, /没开播不调用/]) expect(MEDIA_INTENT_CONFIRM).toMatch(re)
   })
 })
+
+it('旧 DeepSeek 配置默认关闭思考，切换能保存并恢复', () => {
+  const s = saved({ url: 'https://api.deepseek.com' })
+  const f = formFromStatus(s, false)
+  expect(f.thinking).toBe(false)
+  f.thinking = true
+  expect(formDirty(f, s, false)).toBe(true)
+  expect(buildAiInput(f, s).thinking).toBe(true)
+  const on = saved({ ...s, thinking: true })
+  expect(formFromStatus(on, false).thinking).toBe(true)
+  expect(buildAiInput({ ...f, thinking: false }, on).thinking).toBe(false)
+})

@@ -27,7 +27,7 @@ async function open(status: ModelApiStatus, o: { hasAsrKey?: boolean; test?: Mod
       calls.push('save')
       sent.push(input)
       if (o.saveError) throw new Error(`Error invoking remote method 'modelApi:set': Error: ${o.saveError}`)
-      return { ...SAVED, url: input.url, model: input.model, intentModel: input.intentModel || undefined, useAsrKey: input.useAsrKey }
+      return { ...SAVED, url: input.url, model: input.model, intentModel: input.intentModel || undefined, useAsrKey: input.useAsrKey, thinking: input.thinking }
     },
     testModelApi: async (purpose: string) => {
       calls.push(`test:${purpose}`)
@@ -247,4 +247,17 @@ describe('两个开关', () => {
     expect(host.textContent).toMatch(/接口或模型还没配好，现在不会生效/)
     expect(host.textContent).toMatch(/接口或模型还没配好，打开了也不会生效/)
   })
+})
+
+it('DeepSeek 开关默认关闭，手动切换保存生效', async () => {
+  await open({ ...SAVED, url: 'https://api.deepseek.com', model: 'deepseek-flash' })
+  const toggle = [...host.querySelectorAll('label')].find(l => l.textContent?.includes('深度思考'))!.querySelector('input')!
+  expect(toggle.checked).toBe(false)
+  await click(toggle)
+  await click(button('保存接口和模型'))
+  expect(sent[0]).toMatchObject({ thinking: true })
+  expect(toggle.checked).toBe(true)
+  await click(toggle)
+  await click(button('保存接口和模型'))
+  expect(sent[1]).toMatchObject({ thinking: false })
 })

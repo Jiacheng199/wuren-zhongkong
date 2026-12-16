@@ -1,0 +1,151 @@
+'use strict'
+const $ = id => document.getElementById(id)
+const text = (id, value) => { $(id).textContent = value }
+const el = (tag, value) => Object.assign(document.createElement(tag), { textContent: value })
+const number = n => n.toLocaleString('zh-CN')
+const clock = n => new Date(n).toLocaleString('zh-CN', { hour12: false })
+if (location.hash) {
+  sessionStorage.setItem('access', location.hash.slice(1))
+  history.replaceState(null, '', '/')
+}
+let selected, device, revision, dirty, sequence = 0
+async function api(action, fields = {}) {
+  const res = await fetch('/api', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + sessionStorage.getItem('access'), 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action, ...fields })
+  })
+  if (!res.ok) throw Error('请从 Mac 的启动文件重新打开后台')
+  const data = await res.json()
+  if (data.error) throw Error(data.error)
+  return data
+}
+function showUsage(rows) {
+  const table = el('table', '')
+  const head = table.insertRow()
+  for (const h of ['模型', '响应次数', '输入 Token', '输出 Token', '缺用量']) head.append(el('th', h))
+  for (const r of rows) {
+    const tr = table.insertRow()
+    for (const v of [r.model, r.calls, r.input, r.output, r.missing]) tr.insertCell().textContent = number(v)
+  }
+  $('usage').replaceChildren(rows.length ? table : el('p', '暂未收到模型响应'))
+}
+function read(s) {
+  revision = s.revision
+  dirty = false
+  $('model').value = s.deepseek ? s.model : 'deepseek-flash'
+  $('intent').value = s.deepseek ? s.intentModel : ''
+  $('key').value = ''
+  $('key').required = !(s.deepseek && s.hasKey)
+  $('clear').disabled = $('key').required
+  $('thinking').checked = s.deepseek && s.thinking
+  $('source').value = s.source
+  $('interval').value = s.minIntervalSec
+  $('maximum').value = s.maxPerSession
+  $('knowledge').value = s.knowledge
+}
+function reset(id) {
+  $('models').reset()
+  $('comments').reset()
+  selected = id
+  revision = null
+  dirty = false
+}
+async function refresh() {
+  const n = ++sequence
+  try {
+    const { devices, ip } = await api('list')
+    if (n !== sequence) return
+    text('network', '局域网　' + ip + '　·　' + devices.filter(d => d.online).length + ' 台在线')
+    device = devices.find(d => d.id === selected) ?? devices[0]
+    if (selected !== device?.id) reset(device?.id)
+    $('devices').replaceChildren(...devices.map(d => {
+      const button = el('button', d.name)
+      if (d.id === selected) button.className = 'selected'
+      const state = el('small', (d.online ? '● 在线' : d.seen ? '○ 离线' : '○ 等待连接') + (d.data ? '　v' + d.data.version : ''))
+      if (d.online) state.className = 'ok'
+      button.append(state)
+      button.onclick = () => {
+        if (selected !== d.id && (!dirty || confirm('放弃本页尚未下发的修改？'))) { reset(d.id); refresh() }
+      }
+      return button
+    }))
+    $('welcome').hidden = !!device
+    $('detail').hidden = !device
+    if (!device) return
+    text('name', device.name)
+    text('status', device.seen ? (device.online ? '在线' : '离线') + '　最近同步 ' + clock(device.seen) : '等待 Windows 连接，配对码遗失可移除此设备后重新添加。')
+    text('result', device.pending ? '正在等待 Windows 确认…' : device.result || '')
+    const s = device.data
+    $('report').hidden = !s
+    if (!s) return
+    if (!dirty && revision !== s.revision) read(s)
+    const lock = !device.online ? '离线时仅供查看' : device.pending ? '等待设备回执' : s.live ? '正在直播，暂停下发' : s.editing ? '请先关闭 Windows 开播配置窗口' : revision !== s.revision ? '配置已变化，请重新读取' : ''
+    $('controls').disabled = !!lock
+    text('lock', lock)
+    const stats = [['版本',s.version],['直播',s.live ? '直播中' : '未开播'],['控制台',s.mode === 'paused' ? '暂停' : '运行中'],['当前告警',s.alerts.length]]
+    $('stats').replaceChildren(...stats.map(([k,v]) => { const box = el('div',k); box.append(el('b',v)); return box }))
+    showUsage(s.usage)
+    $('alerts').replaceChildren(...(s.alerts.length ? s.alerts.map(a => el('p', clock(a.at) + '　' + a.code + '　' + a.message)) : [el('p','暂无告警')]))
+    text('provider', '当前模型 ' + (s.model || '未配置') + ' · ' + (s.hasKey ? '已有密钥' : '未设置密钥') + (s.deepseek ? '' : ' · 下发将切换到 DeepSeek，影响评论和口令判断'))
+    text('reply', (s.enabled ? '已开启' : '未开启') + ' · ' + (s.level === 'auto' ? '倒数后自动发' : '我确认后再发'))
+  } catch { text('network', '后台连接中断，请重新打开启动文件'); $('controls').disabled = true }
+}
+$('controls').oninput = () => { dirty = true }
+$('add').onclick = () => {
+  if (dirty && !confirm('放弃尚未下发的修改？')) return
+  $('create').hidden = false
+  $('created').hidden = true
+  $('label').value = ''
+  text('copy','复制配对码')
+  $('pair').showModal()
+}
+$('create').onsubmit = async e => {
+  e.preventDefault()
+  try {
+    const r = await api('pair', { name: $('label').value })
+    $('create').hidden = true
+    $('created').hidden = false
+    $('code').value = r.code
+    reset(r.id)
+    await refresh()
+  } catch (err) { alert(err.message) }
+}
+$('close').onclick = () => $('pair').close()
+$('pair').onclose = () => { $('code').value = '' }
+for (const [button, id] of [['copy','code'],['copyKnowledge','knowledge']]) {
+  $(button).onclick = async () => {
+    try { await navigator.clipboard.writeText($(id).value); text(button,'已复制') }
+    catch { $(id).select(); alert('请按 ⌘C 复制') }
+  }
+}
+$('refresh').onclick = () => { if (!dirty || confirm('放弃本页尚未下发的修改？')) { reset(selected); refresh() } }
+$('remove').onclick = async () => {
+  if (!confirm('移除 ' + device.name + ' 并作废配对码？设备上的原配置仍保留。')) return
+  try { await api('remove', { id: selected }); reset(); refresh() } catch (err) { alert(err.message) }
+}
+async function send(kind, message, values) {
+  if (!confirm(device.name + ' · ' + message)) return
+  try {
+    await api('change', { id: selected, change: { kind, revision, ...values } })
+    $('key').value = ''
+    dirty = false
+    revision = null
+  } catch (err) { alert(err.message) }
+  refresh()
+}
+$('models').onsubmit = e => {
+  e.preventDefault()
+  send('model', '将覆盖此设备的模型设置，并重新读取本页其他字段。确认下发？', {
+    key: $('key').value.trim() || undefined, model: $('model').value.trim(), intentModel: $('intent').value.trim(), thinking: $('thinking').checked
+  })
+}
+$('clear').onclick = () => send('clearKey', '确认清除此设备上的 DeepSeek 密钥？', {})
+$('comments').onsubmit = e => {
+  e.preventDefault()
+  if (Array.from($('knowledge').value).length > 20000) return alert('知识库超过 2 万字')
+  send('comments', '将替换评论配置和知识库正文，并重新读取本页其他字段。确认下发？', {
+    source: $('source').value, knowledge: $('knowledge').value, minIntervalSec: Number($('interval').value), maxPerSession: Number($('maximum').value)
+  })
+}
+refresh()
+setInterval(refresh, 5000)

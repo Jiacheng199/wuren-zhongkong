@@ -11,7 +11,7 @@
  *   temperature 0、max_tokens 小、不开流式。密钥只放请求头，不进返回值和报错文字。
  * 照 src/main/voice/intentJudge.ts（讲解口令的复核）的做法写，两边各管各的。
  */
-import { ModelHttpError, usableApi, type FetchLike, type ModelApi } from '../comments/model'
+import { ModelHttpError, recordUsage, thinkingOptions, usableApi, type FetchLike, type ModelApi } from '../comments/model'
 import { realTimers, type Timers } from './controller'
 
 export interface MediaJudgeInput {
@@ -131,7 +131,7 @@ export function createMediaJudge(options: MediaJudgeOptions): MediaJudge {
           doFetch(api.endpoint, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${api.key}` },
-            body: JSON.stringify({ model: api.model, messages: buildMediaJudgeMessages(input), temperature: 0, max_tokens: maxTokens, stream: false }),
+            body: JSON.stringify({ model: api.model, ...thinkingOptions(api), messages: buildMediaJudgeMessages(input), temperature: 0, max_tokens: maxTokens, stream: false }),
             signal: ctrl.signal
           })
         )
@@ -144,6 +144,7 @@ export function createMediaJudge(options: MediaJudgeOptions): MediaJudge {
         } catch {
           return { ok: false, kind: 'invalid', error: '接口返回的不是 JSON', ms: ms() }
         }
+        recordUsage(api, body)
         const content = body.choices?.[0]?.message?.content
         if (typeof content !== 'string') return { ok: false, kind: 'invalid', error: '接口返回的格式不对（没有 choices[0].message.content）', ms: ms() }
         const parsed = parseMediaJudgeOutput(content)

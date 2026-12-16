@@ -106,4 +106,17 @@ describe.skipIf(!enabled)('联调：回复模型的接口设置', () => {
     expect(await app.js('console', "window.wzk.testModelApi('intent')")).toMatchObject({ ok: false, message: expect.stringContaining('还没填 API Key') })
     expect(await app.js('console', 'window.wzk.listModels()')).toMatchObject({ ok: false, models: [], message: expect.stringContaining('还没填 API Key') })
   })
+
+  it('DeepSeek 思考开关和后台配对在主进程可用，默认不连接', async () => {
+    expect(await app.js('console', 'window.wzk.adminPair()')).toEqual({ address: '', online: false })
+    const ds = { url: 'https://api.deepseek.com', model: 'deepseek-flash' }
+    expect(await save({ ...ds, thinking: 'yes' })).toHaveProperty('error')
+    expect(await save({ ...ds, thinking: true })).toMatchObject({ thinking: true })
+    const dataRoot = app.dataRoot
+    await app.close({ keepData: true })
+    app = await launchApp({ config: mockConfig(), dataRoot })
+    expect((await status()).thinking).toBe(true)
+    await save({ ...ds, thinking: false })
+    expect((await status()).thinking).toBeFalsy()
+  })
 })

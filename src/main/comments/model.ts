@@ -7,6 +7,8 @@
  * - 发给模型的只有评论文字和资料（知识库、标准答案、本场商品表、当前讲解）：不带昵称、账号、店铺 ID。
  * - 结构化输出靠提示词要求只输出 JSON，自己解析；不传各家不一定支持的参数（response_format、temperature、max_tokens 之类）。
  */
+import type { ModelApiEffective as ModelApi } from '../config/modelApi'
+import { isDeepSeek } from '@shared/deepseek'
 import type { ModelApiTestResult, ProductKnowledge } from '@shared/types'
 
 
@@ -155,10 +157,18 @@ export interface FetchResponseLike {
 export type FetchLike = (url: string, init: { method: string; headers: Record<string, string>; body: string; signal: AbortSignal }) => Promise<FetchResponseLike>
 
 /** 运营在界面里填的接口：OpenAI 兼容的 chat completions */
-export interface ModelApi {
-  url: string
-  model: string
-  key: string
+export type { ModelApiEffective as ModelApi } from '../config/modelApi'
+
+export function thinkingOptions(api: ModelApi) {
+  return isDeepSeek(api.url) ? { thinking: { type: api.thinking === true ? 'enabled' : 'disabled' } } : {}
+}
+
+export function recordUsage(api: ModelApi, body: unknown): void {
+  try {
+    api.onUsage?.(api.model, (body as { usage?: unknown } | null)?.usage)
+  } catch {
+    // 统计失败不能影响直播
+  }
 }
 
 export function isHttpsUrl(url: string): boolean {
@@ -183,7 +193,7 @@ export function usableApi(api: ModelApi | undefined): (ModelApi & { endpoint: st
   const model = typeof api.model === 'string' ? api.model.trim() : ''
   const key = typeof api.key === 'string' ? api.key.trim() : ''
   if (!endpoint || !model || !key) return undefined
-  return { url: api.url, model, key, endpoint }
+  return { ...api, model, key, endpoint }
 }
 
 const MAX_ERROR_CHARS = 160
@@ -204,12 +214,12 @@ export class ModelHttpError extends Error {
   }
 }
 
-/** 发一次 chat completions，返回 choices[0].message.content。只带 model 和 messages 这两个各家都认的字段 */
+/** 发一次 chat completions，返回 choices[0].message.content */
 async function chat(doFetch: FetchLike, api: ModelApi & { endpoint: string }, messages: { role: string; content: string }[], signal: AbortSignal): Promise<string> {
   const res = await doFetch(api.endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${api.key}` },
-    body: JSON.stringify({ model: api.model, messages }),
+    body: JSON.stringify({ model: api.model, messages, ...thinkingOptions(api) }),
     signal
   })
   const raw = await res.text()
@@ -220,6 +230,7 @@ async function chat(doFetch: FetchLike, api: ModelApi & { endpoint: string }, me
   } catch {
     throw new Error('接口返回的不是 JSON，不像 OpenAI 兼容接口')
   }
+  recordUsage(api, body)
   const content = body.choices?.[0]?.message?.content
   if (typeof content !== 'string') throw new Error('接口返回的格式不对（没有 choices[0].message.content），不像 OpenAI 兼容接口')
   return content

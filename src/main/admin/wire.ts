@@ -1,0 +1,30 @@
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
+import { isIPv4 } from 'node:net'
+
+export const PORT = 18641
+export const LIMIT = 512 * 1024
+export function privateIP(ip: string) {
+  return isIPv4(ip) && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip)
+}
+export function pair(code: string) {
+  const [ip, secret, extra] = code.trim().split('/')
+  if (!ip || !privateIP(ip) || !secret || !/^[\w-]{43}$/.test(secret) || extra !== undefined) throw new Error('请粘贴 Mac 后台生成的完整配对码')
+  const key = Buffer.from(secret, 'base64url')
+  return { ip, key, id: createHash('sha256').update(key).digest('hex').slice(0, 32) }
+}
+
+// 每台电脑独立的 256 位密钥。双向认证消息绑定一次性挑战和方向，阻止重放与反射。
+export function seal(key: Buffer, context: string, data: unknown) {
+  const iv = randomBytes(12)
+  const cipher = createCipheriv('aes-256-gcm', key, iv)
+  cipher.setAAD(Buffer.from(context))
+  const out = Buffer.concat([cipher.update(JSON.stringify(data)), cipher.final()])
+  return Buffer.concat([iv, cipher.getAuthTag(), out]).toString('base64url')
+}
+export function unseal(key: Buffer, context: string, data: string) {
+  const buf = Buffer.from(data, 'base64url')
+  const decipher = createDecipheriv('aes-256-gcm', key, buf.subarray(0, 12))
+  decipher.setAuthTag(buf.subarray(12, 28))
+  decipher.setAAD(Buffer.from(context))
+  return JSON.parse(Buffer.concat([decipher.update(buf.subarray(28)), decipher.final()]).toString())
+}

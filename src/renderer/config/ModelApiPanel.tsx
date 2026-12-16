@@ -4,7 +4,8 @@
  */
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import type { ModelApiStatus, ModelPurpose } from '@shared/types'
-import { Choice, Row, Section } from './fields'
+import { isDeepSeek } from '@shared/deepseek'
+import { Choice, Row, Section, Toggle } from './fields'
 import {
   BAILIAN_MODEL,
   asrKeyAllowed,
@@ -14,6 +15,7 @@ import {
   formDirty,
   formFromStatus,
   formProblem,
+  formUrl,
   listNote as listResultNote,
   modelFor,
   modelOptions,
@@ -416,6 +418,9 @@ function ModelApiForm(props: { status: ModelApiStatus; hasAsrKey: boolean; onSta
           <p className={`ai-list-note ${listNote.kind}`} role="status">
             {listNote.text}
           </p>
+        )}
+        {isDeepSeek(formUrl(form, status)) && (
+          <Toggle label="深度思考" desc="DeepSeek 回复评论、判断口令和测试连接共用。默认关闭，开启后可能更慢、消耗更多 Token。" checked={!!form.thinking} disabled={busy !== null} onChange={(thinking) => set({ thinking })} />
         )}
         <div className="ai-model">
           <div className="ai-model-name">

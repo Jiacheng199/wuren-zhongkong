@@ -24,6 +24,7 @@ const api: WzkApi = {
   skipUpcoming: (id) => ipcRenderer.invoke(IPC.skipUpcoming, id),
   stopKeepExplain: () => ipcRenderer.invoke(IPC.stopKeepExplain),
   setLiveElapsedMinutes: (minutes) => ipcRenderer.invoke(IPC.setLiveElapsed, minutes),
+  adminPair: (code) => ipcRenderer.invoke(IPC.adminPair, code),
   getModelApi: () => ipcRenderer.invoke(IPC.getModelApi),
   setModelApi: (input) => ipcRenderer.invoke(IPC.setModelApi, input),
   testModelApi: (purpose) => ipcRenderer.invoke(IPC.testModelApi, purpose),

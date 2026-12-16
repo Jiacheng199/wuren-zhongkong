@@ -10,7 +10,7 @@
  *   temperature 0、max_tokens 小、不开流式。密钥只放在请求头里，不进返回值、事件和报错文字。
  * - 超时（默认 1500 毫秒）用注入的定时器，到点中止请求。
  */
-import { ModelHttpError, usableApi, type FetchLike, type ModelApi } from '../comments/model'
+import { ModelHttpError, recordUsage, thinkingOptions, usableApi, type FetchLike, type ModelApi } from '../comments/model'
 import { realTimers, type Timers } from './asr/types'
 
 export interface IntentJudgeInput {
@@ -141,7 +141,7 @@ export function createIntentJudge(options: IntentJudgeOptions): IntentJudge {
         const res = await race(doFetch(api.endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${api.key}` },
-          body: JSON.stringify({ model: api.model, messages: buildIntentMessages(input), temperature: 0, max_tokens: maxTokens, stream: false }),
+          body: JSON.stringify({ model: api.model, ...thinkingOptions(api), messages: buildIntentMessages(input), temperature: 0, max_tokens: maxTokens, stream: false }),
           signal: ctrl.signal
         }))
         const raw = await race(res.text())
@@ -153,6 +153,7 @@ export function createIntentJudge(options: IntentJudgeOptions): IntentJudge {
         } catch {
           return { ok: false, kind: 'invalid', error: '接口返回的不是 JSON', ms: ms() }
         }
+        recordUsage(api, body)
         const content = body.choices?.[0]?.message?.content
         if (typeof content !== 'string') return { ok: false, kind: 'invalid', error: '接口返回的格式不对（没有 choices[0].message.content）', ms: ms() }
         const parsed = parseIntentOutput(content, input.candidates)

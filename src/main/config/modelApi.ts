@@ -35,16 +35,19 @@ export interface ModelApiStoreOptions {
   /** 安装版：不认环境变量，也不允许 http 地址 */
   isPackaged?: boolean
   fileName?: string
+  onUsage?: ModelApiEffective['onUsage']
 }
 
 export interface ModelApiEffective {
+  thinking?: boolean
+  onUsage?: (model: string, usage: unknown) => void
   url: string
   model: string
   key: string
 }
 
 /** 接口的地址和密钥，不管模型名填没填（读模型列表用） */
-export type ModelApiConnection = Omit<ModelApiEffective, 'model'>
+export type ModelApiConnection = Pick<ModelApiEffective, 'url' | 'key'>
 
 export interface ModelApiStore {
   getStatus(): ModelApiStatus
@@ -68,6 +71,7 @@ interface StoredFile {
   model: string
   /** 判断主播意思用的模型；旧文件没有这一项 */
   intentModel?: string
+  thinking?: true
   /** 借用语音服务密钥；旧文件没有这一项 */
   useAsrKey?: true
   key?: string
@@ -140,6 +144,7 @@ export function createModelApiStore(options: ModelApiStoreOptions): ModelApiStor
             url: r.url,
             model: r.model,
             ...(intentModel ? { intentModel } : {}),
+            ...(r.thinking === true ? { thinking: true } : {}),
             ...(r.useAsrKey === true ? { useAsrKey: true } : {}),
             ...(typeof r.key === 'string' && r.key ? { key: r.key } : {})
           }
@@ -220,6 +225,7 @@ export function createModelApiStore(options: ModelApiStoreOptions): ModelApiStor
         url: stored.url,
         model: stored.model,
         ...(stored.intentModel ? { intentModel: stored.intentModel } : {}),
+        ...(stored.thinking ? { thinking: true } : {}),
         useAsrKey: borrowing(stored),
         canUseAsrKey: canUseAsrKey(stored.url),
         hasKey: !!savedKey(stored),
@@ -256,6 +262,7 @@ export function createModelApiStore(options: ModelApiStoreOptions): ModelApiStor
       const key = typeof input?.key === 'string' ? input.key.trim() : undefined
       if (input?.key !== undefined && typeof input.key !== 'string') throw new Error('API Key 格式不对')
       if (input?.intentModel !== undefined && typeof input.intentModel !== 'string') throw new Error('模型名格式不对')
+      if (input?.thinking !== undefined && typeof input.thinking !== 'boolean') throw new Error('深度思考设置格式不对')
       if (input?.useAsrKey !== undefined && typeof input.useAsrKey !== 'boolean') throw new Error('接口设置格式不对')
 
       // 地址、模型名、密钥都清空：清除界面里的设置（退回环境变量或没配）
@@ -273,6 +280,7 @@ export function createModelApiStore(options: ModelApiStoreOptions): ModelApiStor
         // 没说要改时沿用原来的；但地址换成了别家就不再借用
         const useAsrKey = input.useAsrKey ?? (prev?.useAsrKey === true && isBailianUrl(url))
         const next: StoredFile = { url, model, ...(intentModel ? { intentModel } : {}), ...(useAsrKey ? { useAsrKey: true } : {}) }
+        if (input.thinking ?? (prev?.url === url && prev.thinking)) next.thinking = true
         if (key === undefined) {
           if (prev?.key) next.key = prev.key // 不传 = 不改
         } else if (key && canStoreKey()) {
@@ -291,7 +299,11 @@ export function createModelApiStore(options: ModelApiStoreOptions): ModelApiStor
       const stored = load()
       const models = stored?.url ? stored : { model: envModel(), intentModel: undefined }
       const model = (purpose === 'intent' && models.intentModel) || models.model
-      return model ? { url: conn.url, model, key: conn.key } : undefined
+      if (!model) return undefined
+      const api: ModelApiEffective = { ...conn, model }
+      if (stored?.thinking) api.thinking = true
+      if (options.onUsage) api.onUsage = options.onUsage
+      return api
     },
     getConnection,
     getSecrets() {
@@ -329,6 +341,7 @@ export function registerModelApiIpc(options: {
     const clean: ModelApiInput = { url: typeof r.url === 'string' ? r.url : '', model: typeof r.model === 'string' ? r.model : '' }
     // 这几项类型不对时由 set 抛错
     if (r.intentModel !== undefined) clean.intentModel = r.intentModel as string
+    if (r.thinking !== undefined) clean.thinking = r.thinking as boolean
     if (r.useAsrKey !== undefined) clean.useAsrKey = r.useAsrKey as boolean
     if (r.key !== undefined) clean.key = r.key as string
     return store.set(clean)

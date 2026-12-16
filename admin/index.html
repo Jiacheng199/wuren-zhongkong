@@ -1,0 +1,43 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>无人中控台管理</title><link rel="stylesheet" href="/style.css"><script defer src="/admin.js"></script></head>
+<body>
+<header><div><b>无人中控台</b>　/　设备管理</div><span id="network"></span></header>
+<main>
+<aside><div class="row"><h2>直播电脑</h2><button id="add" class="primary">＋ 添加</button></div>
+<div id="devices"></div><small>每 5 秒刷新 · 仅本机管理</small></aside>
+<section>
+<div id="welcome" class="card"><h1>连接第一台直播电脑</h1>
+<p>Mac 和 Windows 需要连接同一个局域网。请保持后台运行。</p>
+<ol><li>点击左侧「添加」，为直播电脑取名并生成配对码。</li><li>在 Windows 打开「开播配置 → 这台电脑 → Mac 管理后台」。</li><li>粘贴配对码，点「配对」。连接后关闭开播配置窗口即可下发。</li></ol>
+<p>配对码相当于管理密钥，每台电脑使用独立的配对码。请勿分享或截图。</p></div>
+<div id="detail" hidden>
+<div class="row"><h1 id="name"></h1><button id="remove">移除设备</button></div>
+<p id="status"></p><p id="result" role="status"></p>
+<div id="report" hidden>
+<div id="stats"></div>
+<div class="card"><h2>模型用量</h2><div id="usage"></div><small>累计收到的模型响应，含连接测试。未返回用量的响应单列，费用以服务商账单为准。</small></div>
+<div class="card"><h2>当前告警</h2><div id="alerts"></div></div>
+<div class="row"><h2>远程配置</h2><button id="refresh">重新读取</button></div><p id="lock"></p>
+<fieldset id="controls">
+<form id="models" class="card" autocomplete="off">
+<h2>DeepSeek 官方接口</h2><p id="provider"></p>
+<div class="two"><label>回复评论<input id="model" required pattern="deepseek-[a-z0-9.\-]+" maxlength="79"></label><label>判断主播意思<input id="intent" placeholder="留空则与回复评论相同" pattern="deepseek-[a-z0-9.\-]+" maxlength="79"></label></div>
+<label>API 密钥<input type="password" autocomplete="new-password" maxlength="500" id="key" placeholder="已配置 DeepSeek 时留空保留原密钥"></label>
+<label class="check"><input type="checkbox" id="thinking">深度思考</label>
+<div class="row"><button type="button" id="clear">清除设备密钥</button><button class="primary">下发模型设置</button></div>
+</form>
+<form id="comments" class="card">
+<h2>评论回复</h2><p id="reply"></p>
+<label>回复内容来源<select id="source"><option value="answers">标准答案库</option><option value="model">让模型起草</option></select></label>
+<div class="two"><label>最小间隔（秒）<input id="interval" type="number" min="10" max="600" required></label><label>每场上限（条）<input id="maximum" type="number" min="1" max="500" required></label></div>
+<label>店铺知识库<textarea id="knowledge" rows="8" placeholder="填写全店适用的政策、话术和回复要求"></textarea></label>
+<p>最多 2 万字。下发会替换本机知识库正文，保留商品资料、标准答案、启用开关和发送方式。</p>
+<div class="row"><button type="button" id="copyKnowledge">复制正文</button><button class="primary">下发评论配置</button></div>
+</form></fieldset>
+</div></div>
+</section></main>
+<dialog id="pair"><h2>添加直播电脑</h2>
+<form id="create"><label>设备名称<input id="label" required maxlength="40" placeholder="例如 1 号直播间"></label><button class="primary">生成配对码</button></form>
+<div id="created" hidden><p>在 Windows 的「开播配置 → 这台电脑 → Mac 管理后台」粘贴配对码。</p><input readonly id="code" aria-label="配对码"><p>只显示一次，请妥善保管。配对成功后关闭 Windows 开播配置窗口。</p><button id="copy" class="primary">复制配对码</button></div>
+<button id="close">关闭</button></dialog>
+</body></html>
