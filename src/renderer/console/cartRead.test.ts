@@ -23,9 +23,13 @@ describe('商品列表读到哪了', () => {
     expect(cartReadLine(undefined, T)).toBeNull()
   })
 
-  it('没读全：“已读到 41 个 / 共约 56 个，还缺 15 个”，醒目，带上没在读的原因', () => {
+  it('行高估出 54 个，实际读到 51 个：不把估计当总数或缺口', () => {
+    expect(cartReadLine(st({ known: 51, total: 54, missing: 3 }), T)?.text).toBe('已读到 51 个')
+  })
+
+  it('没读全：只显示读到的数量，带上没在读的原因', () => {
     expect(cartReadLine(st({ reason: { code: 'summoned', message: '百应页面显示着，不自动读，可以点“读全部商品”' } }), T)).toEqual({
-      text: '已读到 41 个 / 共约 56 个，还缺 15 个',
+      text: '已读到 41 个',
       tone: 'warn',
       sub: '百应页面显示着，不自动读，可以点“读全部商品”'
     })
@@ -42,11 +46,11 @@ describe('商品列表读到哪了', () => {
   })
 
   it('正在读：写“正在读…”，数字跟着变', () => {
-    expect(cartReadLine(st({ state: 'reading', known: 48 }), T)).toEqual({ text: '正在读… 已读到 48 个 / 共约 56 个', tone: 'info' })
+    expect(cartReadLine(st({ state: 'reading', known: 48 }), T)).toEqual({ text: '正在读… 已读到 48 个', tone: 'info' })
   })
 
   it('在等：写明等软件手上的动作做完再读', () => {
-    expect(cartReadLine(st({ state: 'waiting' }), T)).toEqual({ text: '已读到 41 个 / 共约 56 个', tone: 'info', sub: '等软件手上的动作做完再读' })
+    expect(cartReadLine(st({ state: 'waiting' }), T)).toEqual({ text: '已读到 41 个', tone: 'info', sub: '等软件手上的动作做完再读' })
   })
 })
 

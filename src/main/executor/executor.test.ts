@@ -545,6 +545,26 @@ describe('执行器：续弹（持续讲解，点“弹出讲解卡”）', () =
     expect(bridge.clicks).toHaveLength(0)
   })
 
+  it('续弹时连续两轮读不到列表：跳过，恢复后仍核对原商品再点', async () => {
+    const { bridge, run } = setup()
+    const snapshot = await bridge.getSnapshot()
+    const read = vi.spyOn(bridge, 'getSnapshot')
+      .mockResolvedValueOnce({ ...snapshot, cart: [], missing: ['cart'] })
+      .mockResolvedValueOnce({ ...snapshot, missing: ['cart.index'] })
+    for (const round of [38, 39]) {
+      const result = await run(pop(9, { reason: { type: 'keepExplain', cartIndex: 9, round } }))
+      expect(result).toMatchObject({ ok: false, skipped: true, detail: expect.stringContaining('读不到商品列表') })
+    }
+    expect(bridge.calls).not.toContain('locate')
+    read.mockRestore()
+    bridge.state.cart = [{ ...snapshot.cart[0]!, cartIndex: 9, productId: 'new', explaining: true }]
+    expect((await run(pop(9, { productId: 'p9' }))).detail).toContain('另一个商品')
+    expect(bridge.clicks).toHaveLength(0)
+    bridge.state.cart[0]!.productId = 'p9'
+    expect((await run(pop(9, { productId: 'p9' }))).verified).toBe(true)
+    expect(bridge.hits).toEqual(['pop:9'])
+  })
+
   it('按钮上的字不是“弹出讲解卡”（比如定位到了“取消讲解”“下架”）：不点', async () => {
     for (const text of ['取消讲解', '下架', '弹出讲解卡片']) {
       const { bridge, run } = setup()
@@ -624,6 +644,18 @@ describe('执行器：续弹（持续讲解，点“弹出讲解卡”）', () =
       s.bridge.state.window = { top, size: 6 }
       return s
     }
+
+    it('滚动途中列表消失：不拿原来的位置点击，下一轮重新找', async () => {
+      const { bridge, run } = away()
+      const cart = bridge.state.cart
+      bridge.hooks.beforeScroll = () => { bridge.state.cart = [] }
+      expect(await run(pop(20))).toMatchObject({ ok: false, skipped: true, detail: expect.stringContaining('读不到商品列表') })
+      expect(bridge.clicks).toHaveLength(0)
+      delete bridge.hooks.beforeScroll
+      bridge.state.cart = cart
+      expect((await run(pop(20))).verified).toBe(true)
+      expect(bridge.hits).toEqual(['pop:20'])
+    })
 
     it('滚过去、点“弹出讲解卡”、回读，再滚回原来的位置', async () => {
       const steps: string[] = []

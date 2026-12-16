@@ -7,7 +7,7 @@ import type { MediaCue, MediaCueSettings, MediaStatus } from '../../main/media/t
 import type { AppSettingsStatus, CartReadStatus, EngineState, LogEntry, PageWindowState } from '@shared/types'
 import { useEngineState } from '../useEngineState'
 import { createDemo, createDemoCartRead, createDemoPageWindow, demoMediaLogs, type ConsoleActions, type DemoOptions } from './demo'
-import { cartReadPollMs, hasCartReadApi, loadCartRead, readAllCart, readAllMessage } from './cartRead'
+import { cartReadPollMs, hasCartReadApi, loadCartRead, readAllCart, readAllMessage, type ReadAllResult } from './cartRead'
 import { PAGE_WINDOW_POLL_MS, loadPageWindowState, togglePageWindow } from './pageWindow'
 import { isMediaLog } from './media'
 import { dismissAlert as dismissAlertCall } from './alerts'
@@ -68,7 +68,7 @@ type CartReadApi = Partial<Pick<WzkApi, 'getCartRead' | 'readAllCart'>>
 function useCartRead(getApi: () => CartReadApi | undefined): CartReadControl {
   const [status, setStatus] = useState<CartReadStatus | null>(null)
   const [busy, setBusy] = useState(false)
-  const [result, setResult] = useState<CartReadControl['result']>(null)
+  const [result, setResult] = useState<ReadAllResult | null>(null)
   const available = hasCartReadApi(getApi())
   const pollMs = cartReadPollMs(status, busy)
   useEffect(() => {
@@ -76,7 +76,10 @@ function useCartRead(getApi: () => CartReadApi | undefined): CartReadControl {
     let alive = true
     const load = (): void => {
       void loadCartRead(getApi()).then((s) => {
-        if (alive) setStatus(s)
+        if (!alive) return
+        setStatus(s)
+        // 上下架后，别在新数量下面继续显示上一次手动读取的旧数量。
+        if (s) setResult((prev) => prev?.status && (prev.status.known !== s.known || prev.status.complete !== s.complete) ? null : prev)
       })
     }
     load()
@@ -91,11 +94,11 @@ function useCartRead(getApi: () => CartReadApi | undefined): CartReadControl {
     setResult(null)
     void readAllCart(getApi()).then((r) => {
       if (r.status) setStatus(r.status)
-      setResult(readAllMessage(r))
+      setResult(r)
       setBusy(false)
     })
   }, [getApi])
-  return { available, status, busy, result, readAll }
+  return { available, status, busy, result: result && readAllMessage(result), readAll }
 }
 
 export interface PageWindowControl {

@@ -5,6 +5,7 @@
  * 折叠状态记在这台电脑上（localStorage），不进开播配置。纯函数，不碰 React、不碰 window。
  */
 import type { CartReadStatus, CartRow, EngineState } from '@shared/types'
+import { cartCountText } from './cartRead'
 
 export const OPERATOR_FOLD_KEY = 'wzk.console.operatorFolded'
 
@@ -62,7 +63,7 @@ export interface OperatorSummary {
   explainingIndex?: number
   /** 讲解的完整标题，鼠标放上去看 */
   explainTitle?: string
-  /** “已读到 41 个 / 共约 56 个” / “已读全 56 个” / “正在读… 已读到 46 个” */
+  /** “已读到 41 个” / “已读全 56 个” / “正在读… 已读到 46 个” */
   countText: string
   /** 没读全时醒目一点 */
   countWarn: boolean
@@ -70,10 +71,9 @@ export interface OperatorSummary {
 
 function countText(status: CartReadStatus | null | undefined, cart: CartRow[] | undefined): { text: string; warn: boolean } {
   if (status) {
-    const of = status.total === undefined ? '' : ` / 共${status.totalConfirmed ? '' : '约'} ${status.total} 个`
-    if (status.state === 'reading') return { text: `正在读… 已读到 ${status.known} 个${of}`, warn: false }
+    if (status.state === 'reading') return { text: `正在读… ${cartCountText(status)}`, warn: false }
     if (status.complete) return { text: `已读全 ${status.known} 个`, warn: false }
-    return { text: `已读到 ${status.known} 个${of}`, warn: status.state !== 'waiting' }
+    return { text: cartCountText(status), warn: status.state !== 'waiting' }
   }
   if (!cart || cart.length === 0) return { text: '还没读到商品', warn: true }
   return { text: `已读到 ${cart.length} 个`, warn: false }

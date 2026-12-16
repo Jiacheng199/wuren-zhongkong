@@ -132,7 +132,7 @@ describe.skipIf(!enabled)('冒烟测试：Electron + 假中控台页面，真点
   it('按钮被弹窗遮住：不点', () => {
     const c = get('按钮被遮住：讲解 2 号')
     expect(c.result).toMatchObject({ ok: false, verified: false })
-    expect(c.result?.detail).toContain('被遮住')
+    expect(c.result?.detail).toContain('2 号商品的“讲解”按钮被页面上的弹窗或浮层挡住了，没有点')
     expect(c.pageClicks).toBe(0)
   })
 

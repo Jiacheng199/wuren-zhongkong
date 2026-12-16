@@ -317,6 +317,12 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
     if ('ok' in planned) return planned
     const p: Plan = planned
 
+    // 列表读取异常由页面监测单独告警，续弹等下一轮重新核对商品。
+    const unreadableCart = (reason = '暂时读不到商品列表'): ExecResult => ({
+      ...fail(`${reason}，无法核对 ${p.cartIndex} 号商品，没有点`),
+      skipped: record.reason.type === 'keepExplain'
+    })
+
     let clicks = 0
     /** 被挡住了：告诉外面（后台操作页要把页面调出来），回调出错不影响执行结果 */
     const covered = (info: Omit<CoveredInfo, 'recordId'>): void => {
@@ -405,6 +411,9 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
       // 1.5 目标商品没画出来（虚拟列表只画屏幕附近的行）：滚动列表去找，找到了从头再读一次
       const seekable = p.cartIndex !== undefined && clicks === 0 && !!bridge.cartView && !!bridge.scrollAt && snap.cart.length > 0
       const present = p.cartIndex !== undefined && snap.cart.some((c) => c.cartIndex === p.cartIndex)
+      if (p.cartIndex !== undefined && clicks === 0 && !present && (snap.missing.includes('cart') || snap.missing.includes('cart.index'))) {
+        return unreadableCart()
+      }
       if (seekable && !present && !sought) {
         sought = true
         const ready = await beforeScroll(p.cartIndex!)
@@ -413,6 +422,7 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
         if (seek.status === 'aborted' || signal.aborted) return fail(seek.steps > 0 ? '已中止（一键接管），列表滚到一半停下了，没有点击' : '已中止（一键接管），没有点击')
         if (seek.status === 'absent') return fail(`购物车里没有 ${p.cartIndex} 号商品（${seek.detail}）`)
         if (seek.status === 'blocked') {
+          if (seek.unreadable) return unreadableCart(seek.detail)
           if (seek.covered) covered({ label: '商品列表', cartIndex: p.cartIndex! })
           return fail(`没找到 ${p.cartIndex} 号商品：${seek.detail}，没有点`)
         }
@@ -434,6 +444,7 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
         if (ready === 'go') {
           const seek = await seekRow(p.cartIndex!)
           if (seek.status === 'aborted' || signal.aborted) return fail(seek.steps > 0 ? '已中止（一键接管），列表滚到一半停下了，没有点击' : '已中止（一键接管），没有点击')
+          if (seek.status === 'blocked' && seek.unreadable) return unreadableCart(seek.detail)
           // 挪过了：位置变了，从头再读一次。挪不了（列表被遮住等）就照常往下走，由下面的“找元素”如实报告
           if (seek.steps > 0) {
             attempt--

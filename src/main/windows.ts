@@ -113,13 +113,18 @@ export function placeSideBySide(area: Rect, page: Rect, consoleWin: Rect): { pag
     console: { x: total <= area.width ? left + pw : area.x + area.width - cw, y: top(ch), width: cw, height: ch }
   }
 }
-const CONSOLE_ONLY_SIZE = { width: 460, height: 940 }
 
 export function createMainWindow(shopId = 'default', options: MainWindowOptions = {}): MainWindow {
   const separate = options.separatePage === true
-  const window = separate
-    ? new BaseWindow({ ...CONSOLE_ONLY_SIZE, minWidth: 380, minHeight: 640, title: '无人中控台', show: windowMode === 'normal' })
-    : new BaseWindow({ width: 1560, height: 940, minWidth: 1100, minHeight: 640, title: '无人中控台', show: windowMode === 'normal' })
+  const area = screen.getPrimaryDisplay().workArea
+  const window = new BaseWindow({
+    width: Math.min(separate ? 460 : 1560, area.width),
+    height: Math.min(940, area.height),
+    minWidth: Math.min(separate ? 380 : 1100, area.width),
+    minHeight: Math.min(640, area.height),
+    title: '无人中控台',
+    show: windowMode === 'normal'
+  })
   quietShow(window)
 
   const pagePrefs: Electron.WebPreferences = {
@@ -142,7 +147,7 @@ export function createMainWindow(shopId = 'default', options: MainWindowOptions 
     window.contentView.addChildView(page)
     window.contentView.addChildView(consoleView)
     const layout = (): void => {
-      const { width, height } = window.getContentBounds()
+      const { width, height } = window.contentView.getBounds()
       const pageWidth = Math.max(width - CONSOLE_WIDTH, 0)
       page.setBounds({ x: 0, y: 0, width: pageWidth, height })
       consoleView.setBounds({ x: pageWidth, y: 0, width: width - pageWidth, height })
@@ -154,7 +159,7 @@ export function createMainWindow(shopId = 'default', options: MainWindowOptions 
     // 主窗口只放控制台
     window.contentView.addChildView(consoleView)
     const layout = (): void => {
-      const { width, height } = window.getContentBounds()
+      const { width, height } = window.contentView.getBounds()
       consoleView.setBounds({ x: 0, y: 0, width, height })
     }
     layout()

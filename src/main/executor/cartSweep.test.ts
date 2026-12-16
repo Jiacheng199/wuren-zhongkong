@@ -10,6 +10,7 @@ import { createPageReader } from '../../preload/page/reader'
 import { loadMock, type MockPage } from '../../preload/page/testkit'
 import { createCartCatalog } from './cartCatalog'
 import { createCartSweeper, type CartSweepOptions } from './cartSweep'
+import { createFakeBridge } from './fakeBridge'
 
 vi.setConfig({ testTimeout: 30_000 })
 
@@ -69,6 +70,14 @@ function open(search = SHORT, extra: Partial<CartSweepOptions> = {}) {
 }
 
 describe('空闲时滚一遍商品列表', () => {
+  it('估计总数恰好和已读行数一样也不能判定读全，读到底后才确认', async () => {
+    const { catalog, sweeper, reader } = open()
+    const snap = reader.snapshot()
+    catalog.ingest({ ...snap, cartTotalEstimate: snap.cart.length })
+    expect(sweeper.getStatus().complete).toBe(false)
+    expect((await sweeper.readAll()).complete).toBe(true)
+  })
+
   it('30 个商品、一屏只画 6 行：滚一遍后 1～30 号都有了，滚回原来的位置', async () => {
     const { sweeper, catalog, page: p } = open('variant=real&live=1&count=30&listHeight=420')
     p.mock.scrollListTo(960)
@@ -330,6 +339,13 @@ describe('运营手动要求“读全部商品”', () => {
     expect(await ctx.sweeper.readAll()).toMatchObject({ status: 'skipped', code: 'notConsole' })
     expect(ctx.wheels).toEqual([])
   })
+
+  it('重新读取时页面丢失了商品列表，不能把上次缓存报成本次读全', async () => {
+    const ctx = open('variant=real&live=1&count=11')
+    expect((await ctx.sweeper.readAll()).complete).toBe(true)
+    ctx.bridge.getSnapshot = async () => ({ ...ctx.reader.snapshot(), cart: [], missing: ['cart'] })
+    expect(await ctx.sweeper.readAll()).toMatchObject({ status: 'skipped', code: 'noList', complete: false })
+  })
 })
 
 describe('“滚到底才加载下一页”的列表', () => {
@@ -359,6 +375,25 @@ describe('“滚到底才加载下一页”的列表', () => {
 })
 
 describe('页面估的总数差一两个', () => {
+  it('页面一直估成 54：下架到 51 再上架到 52，刷新按实际读到的行更新', async () => {
+    let clock = 0
+    const bridge = createFakeBridge(() => clock)
+    const catalog = createCartCatalog()
+    bridge.state.window = { top: 0, size: 6 }
+    const sweeper = createCartSweeper({
+      bridge, catalog, isBusy: () => false,
+      ingest: (snap) => { catalog.ingest({ ...snap, cartTotalEstimate: 54 }) },
+      now: () => clock,
+      sleep: async (ms) => { clock += ms }
+    })
+    for (const count of [54, 51, 52]) {
+      bridge.state.cart = Array.from({ length: count }, (_, i) => ({ cartIndex: i + 1, title: `商品 ${i + 1}`, explaining: false }))
+      await sweeper.readAll()
+      expect(sweeper.getStatus()).toMatchObject({ known: count, total: count, missing: 0, complete: true, totalConfirmed: true })
+      expect(catalog.rows().at(-1)?.cartIndex).toBe(count)
+    }
+  })
+
   it('估成 N+1、实际 N：滚到底按确数算，不会一直以为缺最后那个号', async () => {
     const ctx = open()
     // 让页面多估一个

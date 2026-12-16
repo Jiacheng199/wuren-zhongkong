@@ -74,7 +74,7 @@ describe('折叠后的摘要', () => {
       explainText: '讲解中 5 号 羊毛围巾',
       explainingIndex: 5,
       explainTitle: '羊毛围巾',
-      countText: '已读到 41 个 / 共约 56 个',
+      countText: '已读到 41 个',
       countWarn: true
     })
   })
@@ -102,8 +102,8 @@ describe('折叠后的摘要', () => {
     const sum = (r: CartReadStatus | null, c: CartRow[] | undefined = cart) => operatorSummary({ cart: c, currentExplain: undefined, cartRead: r })
     expect(sum(st({ known: 56, missing: 0, complete: true, totalConfirmed: true }))).toMatchObject({ countText: '已读全 56 个', countWarn: false })
     expect(sum(st({ totalConfirmed: true }))).toMatchObject({ countText: '已读到 41 个 / 共 56 个', countWarn: true })
-    expect(sum(st({ state: 'reading', known: 46 }))).toMatchObject({ countText: '正在读… 已读到 46 个 / 共约 56 个', countWarn: false })
-    expect(sum(st({ state: 'waiting' }))).toMatchObject({ countText: '已读到 41 个 / 共约 56 个', countWarn: false })
+    expect(sum(st({ state: 'reading', known: 46 }))).toMatchObject({ countText: '正在读… 已读到 46 个', countWarn: false })
+    expect(sum(st({ state: 'waiting' }))).toMatchObject({ countText: '已读到 41 个', countWarn: false })
     expect(sum(st({ total: undefined }))).toMatchObject({ countText: '已读到 41 个' })
     expect(sum(null)).toMatchObject({ countText: '已读到 3 个', countWarn: false })
     expect(sum(null, [])).toMatchObject({ countText: '还没读到商品', countWarn: true })

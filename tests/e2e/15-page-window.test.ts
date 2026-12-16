@@ -43,6 +43,30 @@ describe.skipIf(!enabled)('联调：百应页面在独立窗口里（后台操�
     expect(status).toMatchObject({ pageWindow: false, pageWindowActive: true, needsRestart: false })
   })
 
+  it('小窗口放大底栏字号再恢复：底部五个入口都完整露出，中心可点', async ({ onTestFinished }) => {
+    // 联调时窗口一直隐藏，需要让渲染进程处理连续的缩放。
+    await app.run("h.need('console').setBackgroundThrottling(false)")
+    onTestFinished(async () => {
+      await app.run("h.need('console').setBackgroundThrottling(true)")
+    })
+    for (const [width, height, fontSize] of [[380, 640, '150%'], [420, 680, '125%'], [460, 800, '']] as const) {
+      const size = await app.run<{ width: number; height: number }>(`
+        const wc = h.need('console')
+        const win = h.electron.BaseWindow.getAllWindows().find(w => w.contentView.children.some(v => v.webContents === wc))
+        win.setSize(arg.width, arg.height)
+        return win.contentView.getBounds()
+      `, { width, height })
+      await until(`控制台随窗口更新到 ${size.width}×${size.height}`, () => app.js('console', `Math.abs(innerWidth - ${size.width}) <= 2 && Math.abs(innerHeight - ${size.height}) <= 2`))
+      await app.js('console', `document.querySelector('.wzk-footer').style.fontSize = '${fontSize}'`)
+      const visible = await app.js('console', `Array.from(document.querySelectorAll('.wzk-footer button'), b => {
+        const r = b.getBoundingClientRect()
+        return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight &&
+          document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === b
+      })`)
+      expect(visible).toEqual([true, true, true, true, true])
+    }
+  })
+
   it('调出状态下：讲解 3 号 → 确认 → 页面被点一次 → 回读成功', async () => {
     await k.resume()
     const done = await k.sayAndConfirm(3, Date.now())
@@ -95,6 +119,15 @@ describe.skipIf(!enabled)('联调：百应页面在独立窗口里（后台操�
     expect(paused.pausedBy).toBe('pageSummoned')
     await setSummoned(app, false)
     expect((await k.state()).mode).toBe('paused')
+  })
+
+  it('手动读全后下架一件商品：当前数量更新，原来的读全提示消失', async () => {
+    const count = await app.js<number>('page', 'window.__mock.state.cart.length')
+    await app.js('console', "document.querySelector('.op-read-btn').click()")
+    await until('显示手动读取结果', () => app.js('console', `document.querySelector('.op-read-result')?.textContent.includes('一共 ${count} 个商品')`))
+    await app.js('page', 'window.__mock.state.cart.pop(); window.__mock.enablePop()')
+    await until('商品数量跟随页面变化', () => app.js('console', `document.querySelector('.op-read-text')?.textContent.includes('已读全，${count - 1} 个')`))
+    expect(await app.js('console', "!!document.querySelector('.op-read-result')")).toBe(false)
   })
 })
 

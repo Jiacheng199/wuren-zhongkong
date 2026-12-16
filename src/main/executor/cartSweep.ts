@@ -249,10 +249,10 @@ export function createCartSweeper(options: CartSweepOptions): CartSweeper {
     return undefined
   }
 
-  const isComplete = (): boolean => catalog.partial() === false || (catalog.rows().length > 0 && catalog.missing().length === 0 && catalog.total() !== undefined)
+  const isComplete = (): boolean => catalog.partial() === false || (catalog.totalConfirmed() && catalog.missing().length === 0)
 
   const resultOf = (status: SweepStatus, steps: number, manual: boolean, stop?: Stop): SweepResult => {
-    const total = catalog.total()
+    const total = catalog.totalConfirmed() ? catalog.total() : undefined
     return {
       status,
       steps,
@@ -260,7 +260,7 @@ export function createCartSweeper(options: CartSweepOptions): CartSweeper {
       known: catalog.rows().length,
       ...(total !== undefined ? { total } : {}),
       missing: catalog.missing(),
-      complete: isComplete(),
+      complete: status === 'done' && isComplete(),
       manual
     }
   }
@@ -368,6 +368,7 @@ export function createCartSweeper(options: CartSweepOptions): CartSweeper {
       check()
       const snap = await bridge.getSnapshot()
       if (snap.page !== 'liveConsole') return resultOf('skipped', steps, run.mode.manual, new Stop('notConsole'))
+      if (snap.cart.length === 0) return resultOf('skipped', steps, run.mode.manual, new Stop('noList'))
       options.ingest(snap)
       emitStatus()
       if (catalog.partial() === false) return resultOf('done', steps, run.mode.manual, new Stop('notVirtual'))
@@ -481,7 +482,7 @@ export function createCartSweeper(options: CartSweepOptions): CartSweeper {
     if (running || waitingManual || blocker(false)) return
     if (catalog.partial() !== true) return
     const at = now()
-    const incomplete = !isComplete() || !catalog.totalConfirmed()
+    const incomplete = !isComplete()
     if (lastAttemptAt !== undefined && at - lastAttemptAt < o.retryMs) return
     if (!incomplete && lastDoneAt !== undefined && at - lastDoneAt < o.refreshEveryMs) return
     void begin(false).done

@@ -24,21 +24,21 @@ export interface CartReadLine {
   sub?: string
 }
 
-function countText(s: CartReadStatus): string {
-  if (s.total === undefined) return `已读到 ${s.known} 个`
-  return `已读到 ${s.known} 个 / 共${s.totalConfirmed ? '' : '约'} ${s.total} 个`
+export function cartCountText(s: CartReadStatus): string {
+  const total = s.totalConfirmed && s.total !== undefined ? ` / 共 ${s.total} 个` : ''
+  return `已读到 ${s.known} 个${total}`
 }
 
 export function cartReadLine(status: CartReadStatus | null | undefined, now: number): CartReadLine | null {
   if (!status) return null
-  if (status.state === 'reading') return { text: `正在读… ${countText(status)}`, tone: 'info' }
-  if (status.state === 'waiting') return { text: countText(status), tone: 'info', sub: '等软件手上的动作做完再读' }
+  if (status.state === 'reading') return { text: `正在读… ${cartCountText(status)}`, tone: 'info' }
+  if (status.state === 'waiting') return { text: cartCountText(status), tone: 'info', sub: '等软件手上的动作做完再读' }
   if (status.complete) {
     const when = status.lastCompleteAt !== undefined ? `，${formatAgo(status.lastCompleteAt, now)}读全的` : ''
     return { text: `已读全，${status.known} 个${when}`, tone: 'ok' }
   }
-  const missing = status.missing > 0 ? `，还缺 ${status.missing} 个` : ''
-  return { text: `${countText(status)}${missing}`, tone: 'warn', sub: status.reason?.message }
+  const missing = status.totalConfirmed && status.missing > 0 ? `，还缺 ${status.missing} 个` : ''
+  return { text: `${cartCountText(status)}${missing}`, tone: 'warn', sub: status.reason?.message }
 }
 
 export interface ReadAllButton {
