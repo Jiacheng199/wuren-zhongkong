@@ -543,6 +543,28 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     return { totalEstimate: Math.max(rows.length, Math.round(box.contentHeight / rowHeight)) }
   }
 
+  /** 按钮的 pointer-events 是 none（点不到它，点到的是外面那层） */
+  const pointerEventsNone = (el: Element): boolean => {
+    const view = el.ownerDocument?.defaultView
+    try {
+      return !!view && view.getComputedStyle(el).pointerEvents === 'none'
+    } catch {
+      return false
+    }
+  }
+  /**
+   * 按钮是灰的：自己或者所在的按钮（button / role=button）有 disabled、aria-disabled="true"。
+   * 不看 class 名（真实页面的 class 是打包生成的，看名字容易把正常按钮认成灰的，那样就一个都不点了）。
+   */
+  const isDisabled = (el: Element): boolean => {
+    const button = el.matches('button, [role="button"], input') ? el : (el.closest('button, [role="button"]') ?? el.querySelector('button, [role="button"]'))
+    for (const node of [el, button].filter((n): n is Element => !!n)) {
+      if ((node as HTMLButtonElement).disabled === true) return true
+      if (node.getAttribute('aria-disabled') === 'true') return true
+    }
+    return false
+  }
+
   /** 给诊断用：一个元素的形状（标签、role、大小、里面有多少个字），不带任何文字内容 */
   const shapeOf = (el: Element, relation: string): string => {
     const r = geometry.rect(el)
@@ -749,13 +771,22 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
       rect = geometry.rect(el)
       visible = hittable(rect)
     }
-    if (visible) return { found: true, rect, text, visible }
-    // 为什么不可见：中心点在屏幕里、但上面压着别的东西 = 被挡住；中心点不在屏幕里 = 不在屏幕内。
-    // 中心点露着、只是边上的点出了屏幕（卡在列表边上）也算不在屏幕内，滚一下就好
+    const disabled = isDisabled(el)
+    if (visible) return { found: true, rect, text, visible, ...(disabled ? { disabled } : {}) }
+    // 为什么不可见：
+    // - 中心点不在屏幕里（或者只露出一部分，边上的点出了屏幕）= 不在屏幕内，滚一下就好；
+    // - 中心点上是按钮外面那一层（按钮本身 pointer-events: none）= 点不到，多半是按钮变灰了或者页面正在刷新；
+    // - 中心点上是不相干的东西 = 被挡住（弹窗、浮层）
     const c = centerOf(rect)
+    const v = geometry.viewport()
     const top = inView(c) ? geometry.topElementAt(c.x, c.y) : null
     const covered = !!top && top !== el && !el.contains(top) && !top.contains(el)
-    return { found: true, rect, text, visible, hidden: covered ? 'covered' : 'offscreen', ...(covered ? { blocker: shapeOf(top, '') } : {}) }
+    const blocked = !!top && top !== el && !el.contains(top) && top.contains(el)
+    const allIn = [c, { x: rect.x + 1, y: rect.y + 1 }, { x: rect.x + rect.width - 1, y: rect.y + rect.height - 1 }].every(inView)
+    const hidden = covered ? 'covered' : blocked && allIn ? 'blocked' : 'offscreen'
+    const r = (n: number): number => Math.round(n)
+    const diag = `按钮在 (${r(rect.x)}, ${r(rect.y)}) 宽 ${r(rect.width)} 高 ${r(rect.height)}，视口 ${r(v.width)}×${r(v.height)}，中心点${!inView(c) ? '不在视口里' : top ? `上是 ${shapeOf(top, top === el || el.contains(top) ? '是按钮自己' : top.contains(el) ? '是按钮外面那层' : '不相干')}` : '上什么都没有'}${pointerEventsNone(el) ? '，按钮本身 pointer-events: none' : ''}${disabled ? '，按钮是灰的' : ''}`
+    return { found: true, rect, text, visible, hidden, ...(disabled ? { disabled } : {}), ...(covered ? { blocker: shapeOf(top, '') } : {}), diag }
   }
 
   function readComments(): RawComment[] {

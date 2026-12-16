@@ -961,7 +961,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
   function onRepopResult(record: ActionRecord, res: ExecResult): void {
     const n = record.cartIndex as number
     if (res.skipped) {
-      transition(record, 'failed', `运营正在操作页面，这次没有再弹讲解卡${res.detail ? `（${res.detail}）` : ''}`)
+      transition(record, 'failed', `这次没有再弹讲解卡：${res.detail ?? '运营正在操作页面'}`)
       return
     }
     if (res.ok && res.verified) {
@@ -1227,8 +1227,8 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     const mine = k !== undefined && k.cartIndex === record.cartIndex
     const at = now()
     if (res.skipped) {
-      // 让着运营没有点：不算成功，也不计入连续失败，下一个间隔再试
-      transition(record, 'blocked', `运营正在操作页面，这次没有续弹${res.detail ? `（${res.detail}）` : ''}`)
+      // 让着运营、或者按钮暂时是灰的，没有点：不算成功，也不计入连续失败，下一个间隔再试
+      transition(record, 'blocked', `这次没有续弹：${res.detail ?? '运营正在操作页面'}`)
       if (mine) scheduleKeep(at + keepCfg.intervalMs)
       return
     }

@@ -54,9 +54,19 @@ export interface FrameBeat {
  * offscreen = 不在屏幕里（或者只露出一部分）——滚动列表能解决。
  */
 export interface LocateResultEx extends LocateResult {
-  hidden?: 'covered' | 'offscreen'
+  /**
+   * 为什么不可见：
+   * - covered：中心点上压着不相干的东西（弹窗、浮层）——滚动也没用，要运营看一眼；
+   * - offscreen：中心点不在屏幕里（或者只露出一部分）——滚动列表能解决；
+   * - blocked：中心点在屏幕里，但点到的是按钮外面那一层（按钮本身 pointer-events: none，常见于按钮变灰、页面正在刷新）。
+   */
+  hidden?: 'covered' | 'offscreen' | 'blocked'
+  /** 按钮是灰的（disabled、aria-disabled="true"）。看得见也不该点 */
+  disabled?: boolean
   /** 挡在上面的东西的形状（标签、class、大小、字数；不带文字内容）。只有 covered 时才有 */
   blocker?: string
+  /** 看不见的时候：按钮在哪、视口多大、中心点上是什么（只有数字和形状，不带文字内容），写进失败说明里排查用 */
+  diag?: string
 }
 
 /** 页面 → 主进程：一问一答的“答”。payload: PageReply */

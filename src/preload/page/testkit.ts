@@ -58,6 +58,8 @@ export interface MockApi {
   /** 虚拟列表：滚到指定位置（模拟运营自己滚动列表） */
   scrollListTo(px: number): number
   listScrollTop(): number
+  /** fault=popdisabled：让变灰的“弹出讲解卡”恢复 */
+  enablePop(): void
   /** “滚到底才加载”的列表（loadDelay=manual）：有没有等着的加载、让它现在加载 */
   loadPending(): boolean
   flushLoad(): boolean
@@ -118,6 +120,11 @@ export function loadMock(search = ''): MockPage {
     const i = owner ? outerPlaced().indexOf(owner) : -1
     return i < 0 ? undefined : 40 + i * ROW_HEIGHT
   }
+  /** 点到的元素：pointer-events: none 的点不到，点到的是外面那层（和浏览器一样） */
+  const pointable = (el: Element): Element => {
+    if ((el as HTMLElement).style?.pointerEvents === 'none') return el.parentElement ?? el
+    return el.firstElementChild ?? el
+  }
   const textareas = (): Element[] => Array.from(document.querySelectorAll('textarea'))
   const textareaRect = (el: Element): { x: number; y: number; width: number; height: number } | undefined => {
     const i = textareas().indexOf(el)
@@ -160,7 +167,7 @@ export function loadMock(search = ''): MockPage {
           if (!inside(r, x, y)) continue
           const placed = Array.from(row.querySelectorAll(PLACED))
           const hit = placed.find((_el, i) => inside({ x: VLIST.x + 20 + i * 70, y: r.y + r.height / 2 - 15, width: 60, height: 30 }, x, y))
-          return hit ? (hit.firstElementChild ?? hit) : row
+          return hit ? pointable(hit) : row
         }
         return box
       }
@@ -173,7 +180,7 @@ export function loadMock(search = ''): MockPage {
         if (x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height) {
           // 有遮挡层时，只有层里面的元素点得到
           if (overlay && !overlay.contains(el)) return overlay
-          return el.firstElementChild ?? el
+          return pointable(el)
         }
       }
       return overlay ?? document.body
