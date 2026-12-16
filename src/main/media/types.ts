@@ -4,6 +4,9 @@
  * 这个文件不引用 node / electron，界面（src/renderer/media-config、src/renderer/player）也直接用它。
  * 配置现在单独存在用户数据目录的 media-cues.json（见 config.ts），以后并进 SessionConfig 时字段原样搬过去。
  */
+import type { ProductHint, ProductMediaView } from './product/types'
+
+export type { ProductHint, ProductMediaSettings, ProductMediaView } from './product/types'
 
 /** 素材种类 */
 export type CueKind = 'audio' | 'video' | 'tts'
@@ -48,6 +51,8 @@ export interface MediaCue {
    * 不填等于 window。
    */
   playMode?: PlayMode
+  /** 临时货号素材的播放窗口读不到时长时，按这个秒数停。普通条目仍用调度的上限。 */
+  unknownDurationSec?: number
   /** playMode 为 obs 时用 */
   obs?: ObsCueTarget
 }
@@ -61,6 +66,11 @@ export interface ObsCueTarget {
   mediaInput?: string
   /** 不循环、又没填媒体来源时，过多少秒切回，默认 30 */
   durationSec: number
+  /**
+   * 货号素材用：切过去之前把 mediaInput 这个媒体源的文件换成它（SetInputSettings 的 local_file），停下切回后换回原来的。
+   * 运营配的素材条目不用这个（sanitize 时丢掉）。
+   */
+  localFile?: string
 }
 
 /** 一个 OBS 连接的设置（以后多个直播间时每个一份）。密码不在这里，单独加密存本机 */
@@ -236,6 +246,13 @@ export interface MediaStatus {
   judging?: { cueId: string; name: string }
   /** OBS 连接状态（没打开 OBS 时 state 为 off） */
   obs?: ObsStatusView
+  /** 货号素材：产品信息表、素材文件夹扫描的概况 */
+  product?: ProductMediaView
+  /**
+   * 货号素材“没有素材”的提示（给提词屏）：比如“3 号链接（ABC123）没有上脚效果的素材”。
+   * 有这个字段并且现在还没到 until 就显示 text；到时间后主进程会把它去掉并再推一次状态。id 每条不同。
+   */
+  productHint?: ProductHint
   /** 最近一次播放的结果（给界面显示一行） */
   last?: { name: string; ok: boolean; /** 中途被停掉（停止口令、点停止、接管、下播、到最长时长），不是出错 */ stopped?: boolean; detail?: string; at: number }
 }
@@ -307,6 +324,14 @@ export const MEDIA_IPC = {
   adjustPlayer: 'media:adjustPlayer',
   obsTest: 'media:obsTest',
   obsSetPassword: 'media:obsSetPassword',
+  // 货号素材（S 路）：设置单独存一份（media-product.json），由“按商品找素材”面板自己读写
+  productGetSettings: 'media:product:getSettings',
+  productSaveSettings: 'media:product:saveSettings',
+  productSettingsChanged: 'media:product:settingsChanged',
+  productImportCatalog: 'media:product:importCatalog',
+  productChooseFolder: 'media:product:chooseFolder',
+  productRescan: 'media:product:rescan',
+  productTest: 'media:product:test',
   // 播放窗口专用
   playerCommand: 'media:player:command',
   playerReport: 'media:player:report',

@@ -54,3 +54,12 @@
 .mc-quick-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
 .mc-quick-list { display: flex; flex-wrap: wrap; gap: 6px; }
 .mc-link { margin-left: auto; }
+
+/* 按商品找素材（货号素材，S 路） */
+.media-panel .mc-folder { max-width: 360px; }
+.media-panel .mc-type { margin: 8px 0 10px; padding: 8px 10px; border: 1px solid #2a2e35; border-radius: 8px; }
+.media-panel .mc-type-name { width: 120px; flex: none; }
+.media-panel .mc-files { margin: 2px 0 6px; padding-left: 20px; }
+.media-panel .mc-files li { line-height: 1.6; }
+.media-panel .mc-test-result { margin-top: 8px; padding: 6px 10px; border: 1px solid #2a2e35; border-radius: 6px; }
+.media-panel code { font-family: Consolas, 'Microsoft YaHei', monospace; background: #22262d; padding: 0 4px; border-radius: 3px; }

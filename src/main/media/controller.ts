@@ -28,7 +28,7 @@
  * 错误处理：主进程里没人接的异常会触发一键接管，所以这里所有对外回调都包了 try/catch。
  */
 import { createCueTrigger, type CueAsrResult } from './trigger'
-import { isPlayable, matchStopWord } from './match'
+import { isPlayable, matchStopWord, type CueMatch } from './match'
 import type { MediaJudgeInput, MediaJudgeOutcome } from './intentJudge'
 import { CUE_LIMITS, type CueKind, type MediaCue, type MediaCueSettings, type MediaStatus, type PlayCommand, type PlayOrigin, type PlayerReport } from './types'
 
@@ -77,6 +77,11 @@ export interface PlayerPort {
   isAdjusting?(): boolean
 }
 
+export interface VoiceMatch extends CueMatch {
+  /** 只有动态挑选的素材才需要等模型后再核对。 */
+  stillCurrent?(): boolean
+}
+
 export interface MediaControllerDeps {
   getSettings(): MediaCueSettings
   isPaused(): boolean
@@ -100,6 +105,11 @@ export interface MediaControllerDeps {
   maxPlayMs?: number
   /** 模型判断“是不是真要播”；不传就不问 */
   judge?: ControllerJudge
+  /**
+   * 货号素材（S 路，见 product/voice.ts）：每条识别结果在素材触发词处理完以后都问一下，taken 是这句话已经命中了素材。
+   * 返回一条现做的素材条目时，和命中触发词的素材走同一条路（暂停、模型判断、冷却、开始播放）。
+   */
+  voiceExtra?(result: CueAsrResult, info: { guarded: boolean; taken: boolean }): VoiceMatch | null
 }
 
 interface Current {
@@ -237,6 +247,10 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
   const startObs = (cue: MediaCue, origin: PlayOrigin): { ok: boolean; message?: string } => {
     const target = cue.obs
     if (!target?.scene) return fail(cue, origin, '选了“OBS 切场景”但没填场景，画面没切')
+    // 只有按货号换文件才用本机路径。和播放窗口一样，在交给 OBS 前重新核对扫描令牌。
+    if (target.localFile && (!cue.source.file || deps.resolveFile(cue.source.file) !== target.localFile)) {
+      return fail(cue, origin, '货号素材文件已变化或无法读取，请重新扫描，画面没切')
+    }
     const c: Current = { playId: `play-${++seq}`, cue, origin, since: timers.now(), started: false }
     current = c
     lastPlayedAt.set(cue.id, c.since)
@@ -268,7 +282,7 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
   }
 
   const start = (cue: MediaCue, origin: PlayOrigin): { ok: boolean; message?: string } => {
-    // OBS 切场景：素材在 OBS 里，不检查文件；OBS 没连上、场景不存在时由 OBS 那边报失败（告警），不会退回播放窗口
+    // OBS 没连上或场景不存在时由 OBS 那边报失败，不会退回播放窗口
     if (cue.playMode === 'obs') return startObs(cue, origin)
     const file = cue.source.file
     if (!file) return fail(cue, origin, cue.source.type === 'tts' ? '文字还没合成成音频（检查语音合成密钥和网络后重新保存）' : '没有选素材文件')
@@ -321,7 +335,7 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
       .map((h) => h.text)
 
   /** 语音命中、规则都过了：要不要先问模型 */
-  const voiceStart = (cue: MediaCue, origin: PlayOrigin & { type: 'voice' }, result: CueAsrResult): void => {
+  const voiceStart = ({ cue, stillCurrent }: VoiceMatch, origin: PlayOrigin & { type: 'voice' }, result: CueAsrResult): void => {
     const judge = deps.judge
     let ask = false
     safe('读模型判断开关', () => {
@@ -336,35 +350,37 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
     pending = p
     notify()
     const input: MediaJudgeInput = { text: result.text, partial: !result.isFinal, context: contextFor(result.sentenceId, timers.now()), cueName: cue.name, trigger: origin.trigger }
-    judge
-      .judge(input, p.ctrl.signal)
-      .then((r) => {
-        if (pending !== p) return // 等的时候被接管、停止、换了，已经记过
-        pending = undefined
-        const base = { at: timers.now(), cueId: cue.id, name: cue.name, kind: cue.source.type, origin }
-        if (r.ok) {
-          log({ ...base, status: r.play ? 'succeeded' : 'blocked', judge: { play: r.play, by: 'model', ms: r.ms, ...(r.why ? { why: r.why } : {}) } })
-          if (!r.play) {
-            notify()
-            return
-          }
-        } else {
-          log({ ...base, status: 'succeeded', judge: { play: true, by: 'rule', ms: r.ms, error: r.error } })
-        }
-        if (deps.isPaused()) {
-          log({ ...base, status: 'blocked', detail: '模型判断完时已经暂停（一键接管中），不播' })
+    const run = async (): Promise<void> => {
+      const since = timers.now()
+      let r: MediaJudgeOutcome
+      try {
+        r = await judge.judge(input, p.ctrl.signal)
+      } catch {
+        // 接口异常和超时共用同一条回退路径，不能跳过接管和商品核对。
+        r = { ok: false, kind: 'error', error: '模型判断出错', ms: timers.now() - since }
+      }
+      if (pending !== p) return // 等的时候被接管、停止、换了，已经记过
+      if (!r.ok && r.kind === 'aborted') return cancelPending('判断被取消')
+      if (deps.isPaused()) return cancelPending('一键接管')
+      if (!deps.getSettings().voiceTrigger) return cancelPending('已关闭语音触发')
+      if (stillCurrent && (!lastLive || !stillCurrent())) return cancelPending('讲解商品或可用素材已变化')
+      pending = undefined
+      const base = { at: timers.now(), cueId: cue.id, name: cue.name, kind: cue.source.type, origin }
+      if (r.ok) {
+        log({ ...base, status: r.play ? 'succeeded' : 'blocked', judge: { play: r.play, by: 'model', ms: r.ms, ...(r.why ? { why: r.why } : {}) } })
+        if (!r.play) {
           notify()
           return
         }
-        start(cue, origin)
-      })
-      .catch((e: unknown) => {
-        console.error('[media] 模型判断出错:', e)
-        if (pending === p) {
-          pending = undefined
-          start(cue, origin)
-        }
-      })
+      } else {
+        log({ ...base, status: 'succeeded', judge: { play: true, by: 'rule', ms: r.ms, error: r.error } })
+      }
+      start(cue, origin)
+    }
+    void run().catch((e: unknown) => {
+      if (pending === p) cancelPending('无法核对播放条件')
+      console.error('[media] 核对或播放素材出错:', e)
+    })
   }
 
   const inEchoWindow = (now: number, settings: MediaCueSettings): boolean => current !== undefined || now - lastEndedAt < settings.echoGuardMs
@@ -388,13 +404,16 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
             stopCurrent(`听到停止口令“${word}”（主播说：“${result.text}”）`)
             // 这句话剩下的结果不再拿去匹配触发词
             trigger.push(result, settings.cues, { guarded: true, stableInterims: settings.stableInterims })
+            deps.voiceExtra?.(result, { guarded: true, taken: true })
             return
           }
         }
         if (!settings.voiceTrigger) return
         const now = timers.now()
         const guarded = inEchoWindow(now, settings)
-        const hit = trigger.push(result, settings.cues, { guarded, stableInterims: settings.stableInterims })
+        const own = trigger.push(result, settings.cues, { guarded, stableInterims: settings.stableInterims })
+        const extra = deps.voiceExtra?.(result, { guarded, taken: !!own }) ?? null
+        const hit = own ?? extra
         if (!hit) return
         const origin: PlayOrigin = { type: 'voice', text: result.text, trigger: hit.trigger }
         const base = { at: now, cueId: hit.cue.id, name: hit.cue.name, kind: hit.cue.source.type, origin, status: 'blocked' as const }
@@ -413,7 +432,7 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
           return
         }
         if (!isPlayable(hit.cue)) return
-        voiceStart(hit.cue, origin as PlayOrigin & { type: 'voice' }, result)
+        voiceStart(hit, origin as PlayOrigin & { type: 'voice' }, result)
       })
     },
 
@@ -455,7 +474,8 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
             }, minutes * 60_000)
           } else {
             const d = report.durationMs
-            const wait = d !== undefined && Number.isFinite(d) && d > 0 ? Math.min(d + 3000, maxPlayMs) : maxPlayMs
+            const fallback = c.cue.unknownDurationSec ? Math.min(c.cue.unknownDurationSec * 1000, maxPlayMs) : maxPlayMs
+            const wait = d !== undefined && Number.isFinite(d) && d > 0 ? Math.min(d + 3000, maxPlayMs) : fallback
             c.timer = timers.setTimeout(() => {
               if (current !== c) return
               safe('停止播放', () => deps.player.stop(c.playId))

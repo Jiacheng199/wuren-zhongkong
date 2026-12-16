@@ -1,5 +1,5 @@
 /**
- * 右上角那个“保存”：同时存开播配置和素材。两边各存各的，一边没存成不影响另一边；
+ * 右上角那个“保存”：分别存开播配置、普通素材和货号素材。一项没存成不影响其余项。
  * 最后合成一句话，并说出该跳到哪一页去改。纯逻辑，不碰界面。
  */
 import type { ConfigSection } from '@shared/ipc'
@@ -24,15 +24,18 @@ const run = async (side: () => Promise<SideResult>): Promise<SideResult> => {
   }
 }
 
-/** 一边的结果说成一句话。只在要分开说的时候用 */
+/** 把每一项的结果说成一句话。只在要分开说的时候用 */
 const sentence = (name: string, r: SideResult): string => (r.ok ? (r.warn ?? `${name}已保存${r.note ? `（${r.note}）` : ''}`) : `${name}没存成：${r.message}`)
 
-/** 没改动的那一边传 null。两边都没改动返回 null，什么都不做 */
-export async function saveBoth(sides: { config: (() => Promise<SideResult>) | null; media: (() => Promise<SideResult>) | null }, time: () => string): Promise<SaveOutcome | null> {
-  const [config, media] = await Promise.all([sides.config && run(sides.config), sides.media && run(sides.media)])
+type SaveSide = (() => Promise<SideResult>) | null
+
+/** 没改动的项传 null。全部没改动返回 null。 */
+export async function saveSections(sides: { config: SaveSide; media: SaveSide; product?: SaveSide }, time: () => string): Promise<SaveOutcome | null> {
+  const [config, media, product] = await Promise.all([sides.config && run(sides.config), sides.media && run(sides.media), sides.product && run(sides.product)])
   const done = [
     ...(config ? [{ name: '开播配置', r: config }] : []),
-    ...(media ? [{ name: '素材', r: media }] : [])
+    ...(media ? [{ name: '素材', r: media }] : []),
+    ...(product ? [{ name: '货号素材', r: product }] : [])
   ]
   if (!done.length) return null
   const failed = done.flatMap(({ r }) => (r.ok ? [] : [r]))

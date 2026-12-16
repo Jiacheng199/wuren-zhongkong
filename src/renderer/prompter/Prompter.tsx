@@ -1,6 +1,7 @@
 /** 提词屏的界面：只负责显示，数据由 main.tsx 传进来（真实状态或演示状态）。 */
 import { useRef } from 'react'
 import type { EngineState, SessionConfig } from '@shared/types'
+import type { ProductHint } from '../../main/media/product/types'
 import { AudienceQuestions } from './comments/AudienceQuestions'
 import type { CommentAssistantState } from './comments/types'
 import {
@@ -22,11 +23,12 @@ export interface PrompterProps {
   config: SessionConfig | null
   /** 评论助手的状态（高频问题、建议回复、标红评论）；还没拿到为 null */
   comments: CommentAssistantState | null
+  productHint?: ProductHint
   now: number
   demo?: boolean
 }
 
-export function Prompter({ state, config, comments, now, demo }: PrompterProps) {
+export function Prompter({ state, config, comments, productHint, now, demo }: PrompterProps) {
   const samples = useRef<OnlineSample[]>([])
   if (!state) {
     return (
@@ -41,7 +43,8 @@ export function Prompter({ state, config, comments, now, demo }: PrompterProps) 
   const current = currentProduct(state, config)
   const next = nextUpcoming(state.upcoming, now)
   const pending = pendingViews(state.pending, now)
-  const notices = activeNotices(state, config, now).slice(0, 2)
+  const hint = productHint && now < productHint.until ? productHint : null
+  const notices = activeNotices(state, config, now).slice(0, hint ? 1 : 2)
   const trend = onlineTrend(samples.current, now)
 
   return (
@@ -100,6 +103,7 @@ export function Prompter({ state, config, comments, now, demo }: PrompterProps) 
       </section>
 
       <section className="pp-notices" aria-label="提醒" aria-live="polite">
+        {hint && <div key={hint.id} className="pp-notice pp-notice-product">{hint.text}</div>}
         {notices.map((n) => (
           <div key={n.id} className={`pp-notice pp-notice-${n.type}`} style={{ opacity: n.opacity }}>
             {n.text}

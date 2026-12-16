@@ -4,6 +4,7 @@ import { act, createElement as h, type ReactElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WzkMediaApi } from '../../main/media/preloadApi'
+import { defaultProductMediaSettings } from '../../main/media/product/types'
 import { cue, settingsWith } from '../../main/media/testkit'
 import type { MediaCueSettings, MediaStatus } from '../../main/media/types'
 import { MediaCuePanel, type MediaPanelHandle } from './MediaCuePanel'
@@ -32,7 +33,14 @@ function fakeApi(settings: MediaCueSettings): WzkMediaApi {
     openSettings: vi.fn(async () => undefined),
     adjustPlayer: vi.fn(async () => undefined),
     obsTest: vi.fn(async () => ({ ok: true, message: '连上了，读到 2 个场景', obsVersion: '31.0.0', scenes: ['直播', '离开画面'] })),
-    obsSetPassword: vi.fn(async () => ({ ok: true }))
+    obsSetPassword: vi.fn(async () => ({ ok: true })),
+    productGetSettings: vi.fn(async () => defaultProductMediaSettings()),
+    productSaveSettings: vi.fn(async (s) => ({ ok: true, settings: s, errors: [], warnings: [] })),
+    onProductSettings: () => () => undefined,
+    productImportCatalog: vi.fn(async () => true),
+    productChooseFolder: vi.fn(async () => ({ ok: false })),
+    productRescan: vi.fn(async () => ({ folder: '', scanning: false, codes: 0, files: 0 })),
+    productTest: vi.fn(async () => ({ ok: false, message: '产品信息表还没接上' }))
   }
 }
 

@@ -1,19 +1,29 @@
 /** 播放记录 → 操作日志（LogStore）。安全护栏第 5 条“可追溯” */
 import type { LogEntry } from '@shared/types'
 import type { MediaLogEntry } from './controller'
+import type { ProductLogInfo } from './product/types'
 
-export function toLogInput(e: MediaLogEntry): Omit<LogEntry, 'id' | 'at'> & { at: number } {
+/** product：货号素材的那几条带上哪号链接、商品 ID、货号、文件（app 层补上） */
+export function toLogInput(e: MediaLogEntry & { product?: ProductLogInfo }): Omit<LogEntry, 'id' | 'at'> & { at: number } {
   if (e.judge) return judgeLogInput(e, e.judge)
   const how = e.origin.type === 'voice' ? `语音“${e.origin.text}”命中“${e.origin.trigger}”` : '手动'
   const result = e.judgeCancelled ? '没播' : { succeeded: '播完', failed: '失败', blocked: '没播', cancelled: '中途停止' }[e.status]
+  const p = e.product
+  // 货号素材：写明哪号链接、商品 ID、货号、文件
+  const productDetail = p
+    ? [p.productId ? `商品 ID ${p.productId}` : '', p.code ? `货号 ${p.code}` : '', p.type ? `类型 ${p.type}` : '', p.file ? `文件 ${p.file}` : ''].filter(Boolean).join('，')
+    : ''
+  const detail = [productDetail, e.detail ?? ''].filter(Boolean).join('；')
   return {
     at: e.at,
     feature: 'F5',
     kind: 'mediaCue',
     reason: e.origin.type === 'voice' ? { type: 'voice', text: e.origin.text, verb: e.origin.trigger } : { type: 'manual', by: 'operator' },
-    summary: `播放素材“${e.name}”（${how}）：${result}`,
+    summary: `${p ? '播放货号素材' : '播放素材'}“${e.name}”（${how}）：${result}`,
     status: e.status,
-    ...(e.detail ? { detail: e.detail } : {}),
+    ...(detail ? { detail } : {}),
+    ...(p?.productId ? { productId: p.productId } : {}),
+    ...(p?.cartIndex !== undefined ? { cartIndex: p.cartIndex } : {}),
     ...(e.judgeCancelled ? { mediaJudge: 'cancelled' as const } : {})
   }
 }

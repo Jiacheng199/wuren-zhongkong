@@ -8,17 +8,28 @@ import type { SessionConfig } from '@shared/types'
 import { checkProductList } from '../../main/config/products'
 import { ANSWER_MAX_CHARS } from '../../main/config/sanitize'
 import { MediaCuePanel, type MediaPanelHandle } from '../media-config/MediaCuePanel'
+import { ProductMediaPanel } from '../media-config/ProductMediaPanel'
 import { AiPanel } from './AiPanel'
 import { CommentsPanel } from './CommentsPanel'
 import { ComputerPanel } from './ComputerPanel'
 import { ExplainPanel } from './ExplainPanel'
 import { SECTION_LABEL, adjustedOnSave, checkAnswer, dirtySections, hasMediaApi, ipcErrorText, ruleProblem, sameValue, sectionNames, unsavedOnClose } from './logic'
 import { ProductsPanel } from './ProductsPanel'
-import { saveBoth, type SideResult } from './save'
+import { saveSections, type SideResult } from './save'
 import { TimelinePanel } from './TimelinePanel'
 
 /** 这几页自己留着没保存的内容（素材草稿、填了一半的密钥和地址）：第一次打开后一直挂着，只是隐藏 */
 const KEEP_MOUNTED: readonly ConfigSection[] = ['media', 'ai', 'computer']
+
+function useMediaHandle() {
+  const ref = useRef<MediaPanelHandle | null>(null)
+  const [dirty, setDirty] = useState(false)
+  const onHandle = useCallback((handle: MediaPanelHandle | null) => {
+    ref.current = handle
+    setDirty(handle?.dirty === true)
+  }, [])
+  return { ref, dirty, onHandle }
+}
 
 export function App() {
   const [saved, setSaved] = useState<SessionConfig | null>(null)
@@ -32,13 +43,9 @@ export function App() {
   const mediaAvailable = hasMediaApi(window)
 
   // 素材面板的“保存、放弃、有没有改动”。没打开过素材页就是 null：没有草稿，也不挡住保存
-  const [media, setMedia] = useState<MediaPanelHandle | null>(null)
-  const mediaRef = useRef<MediaPanelHandle | null>(null)
-  const onMediaHandle = useCallback((h: MediaPanelHandle | null) => {
-    mediaRef.current = h
-    setMedia(h)
-  }, [])
-  const mediaDirty = media?.dirty === true
+  const media = useMediaHandle()
+  const productMedia = useMediaHandle()
+  const mediaDirty = media.dirty || productMedia.dirty
   // “AI 模型”页的接口和模型由那一页自己的按钮保存，这里只用来标记和提醒
   const [aiDirty, setAiDirty] = useState(false)
   const aiDirtyRef = useRef(false)
@@ -98,10 +105,8 @@ export function App() {
     })
   }, [])
 
-  // 素材又有了新改动：上一次的“已保存”不再显示
-  useEffect(() => {
-    if (mediaDirty) setStatus((s) => (s?.kind === 'ok' ? null : s))
-  }, [mediaDirty])
+  // 保存期间又改过素材时，上一份草稿的成功消息不能盖住新的未保存提示。
+  const visibleStatus = mediaDirty && status?.kind === 'ok' ? null : status
 
   const productIssues = draft ? checkProductList(draft.products) : []
   const ruleIssues = draft ? draft.timeline.filter((r) => r.enabled && ruleProblem(r, draft)).length : 0
@@ -124,22 +129,24 @@ export function App() {
     const r = await handle.save()
     // ok 也可能带一句提醒：素材存下了，但有文字没合成好
     if (r.ok) return { ok: true, ...(r.message ? { warn: r.message } : {}) }
-    return { ok: false, section: 'media', message: (r.message ?? '标红的地方改好才能保存').replace(/^素材没保存(成功)?：/, '') }
+    return { ok: false, section: 'media', message: (r.message ?? '标红的地方改好才能保存').replace(/^(?:货号)?素材没保存(?:成功)?：/, '') }
   }
 
   const savingRef = useRef(false)
   const save = async (): Promise<void> => {
     if (savingRef.current) return
     const snapshot = draftRef.current
-    const handle = mediaRef.current
+    const handle = media.ref.current
+    const productHandle = productMedia.ref.current
     const config = snapshot && !sameValue(snapshot, savedRef.current) ? () => saveConfig(snapshot) : null
     const mediaSide = handle?.dirty ? () => saveMedia(handle) : null
-    if (!config && !mediaSide) return
+    const productSide = productHandle?.dirty ? () => saveMedia(productHandle) : null
+    if (!config && !mediaSide && !productSide) return
     savingRef.current = true
     setSaving(true)
     setStatus(null)
     try {
-      const outcome = await saveBoth({ config, media: mediaSide }, () => new Date().toLocaleTimeString('zh-CN', { hour12: false }))
+      const outcome = await saveSections({ config, media: mediaSide, product: productSide }, () => new Date().toLocaleTimeString('zh-CN', { hour12: false }))
       if (!outcome) return
       setStatus({ kind: outcome.kind, text: outcome.text })
       if (outcome.goto) go(outcome.goto)
@@ -171,7 +178,8 @@ export function App() {
   const discard = (): void => {
     if (!saved || !window.confirm(`${changedRef.current}有没保存的修改，放弃后回到上次保存的样子，找不回来。确定放弃？`)) return
     setDraft(saved)
-    mediaRef.current?.discard()
+    media.ref.current?.discard()
+    productMedia.ref.current?.discard()
     setStatus(null)
   }
 
@@ -229,7 +237,11 @@ export function App() {
           />
         )
       case 'media':
-        return mediaAvailable ? <MediaCuePanel onHandle={onMediaHandle} /> : <p className="empty">这个环境里不能播素材，请在软件里打开开播配置。</p>
+        return mediaAvailable ? (
+          <MediaCuePanel onHandle={media.onHandle} extra={<ProductMediaPanel onHandle={productMedia.onHandle} />} />
+        ) : (
+          <p className="empty">这个环境里不能播素材，请在软件里打开开播配置。</p>
+        )
       case 'script':
         return <TimelinePanel config={draft} onChange={(timeline) => patch({ timeline })} onPatch={patch} onGo={go} />
       case 'ai':
@@ -268,8 +280,8 @@ export function App() {
         <div className="save-state" role="status">
           {saving ? (
             <span className="muted">正在保存…</span>
-          ) : status ? (
-            <span className={status.kind}>{status.text}</span>
+          ) : visibleStatus ? (
+            <span className={visibleStatus.kind}>{visibleStatus.text}</span>
           ) : dirty ? (
             <span className="warn">有没保存的修改</span>
           ) : aiDirty ? (

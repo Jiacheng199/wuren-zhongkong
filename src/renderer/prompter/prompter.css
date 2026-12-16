@@ -245,6 +245,10 @@
   border-left-color: var(--accent);
 }
 
+.pp-notice-product {
+  border-left-color: var(--amber);
+}
+
 /* 第二条提醒小一号 */
 .pp-notice + .pp-notice {
   font-size: clamp(16px, 3.6vmin, 60px);

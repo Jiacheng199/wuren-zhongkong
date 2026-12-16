@@ -4,6 +4,7 @@
  * 集成会话在 src/preload/console.ts 里加一行就行：
  *   contextBridge.exposeInMainWorld('wzkMedia', createMediaApi(ipcRenderer))
  */
+import type { ProductMediaSettings, ProductSaveResult, ProductScanView, ProductTestRequest, ProductTestResult } from './product/types'
 import { MEDIA_IPC, type ImportResult, type ObsTestResult, type MediaCueSettings, type MediaStatus, type OutputDevice, type PlayerCommandMessage, type PlayerReport, type SaveResult, type TtsVoiceId } from './types'
 
 export interface IpcRendererLike {
@@ -38,6 +39,20 @@ export interface WzkMediaApi {
   obsTest(url?: string): Promise<ObsTestResult>
   /** 填 OBS 密码（空字符串清空）。只写不读 */
   obsSetPassword(password: string): Promise<{ ok: boolean; message?: string }>
+  // ---- 货号素材 ----
+  /** 货号素材的设置（单独一份，不在 getSettings 里） */
+  productGetSettings(): Promise<ProductMediaSettings>
+  productSaveSettings(settings: ProductMediaSettings): Promise<ProductSaveResult>
+  /** 货号素材的设置在别处保存了（要先 onStatus 订阅过才收得到） */
+  onProductSettings(listener: (settings: ProductMediaSettings) => void): () => void
+  /** 只导入运营从本机对话框选择的表，取消返回 false */
+  productImportCatalog(): Promise<boolean>
+  /** 弹出文件夹选择框；只返回路径，保存后才生效 */
+  productChooseFolder(): Promise<{ ok: boolean; folder?: string }>
+  /** 重新扫描已保存的素材总文件夹 */
+  productRescan(): Promise<ProductScanView>
+  /** 测试：查到什么货号、找到哪些素材（不播） */
+  productTest(req: ProductTestRequest): Promise<ProductTestResult>
 }
 
 /** 播放窗口自己用的那一半 */
@@ -76,7 +91,14 @@ export function createMediaApi(ipc: IpcRendererLike): WzkMediaApi {
     openSettings: () => ipc.invoke(MEDIA_IPC.openSettings) as Promise<void>,
     adjustPlayer: (on) => ipc.invoke(MEDIA_IPC.adjustPlayer, on === true) as Promise<void>,
     obsTest: (url) => ipc.invoke(MEDIA_IPC.obsTest, url) as Promise<ObsTestResult>,
-    obsSetPassword: (password) => ipc.invoke(MEDIA_IPC.obsSetPassword, password) as Promise<{ ok: boolean; message?: string }>
+    obsSetPassword: (password) => ipc.invoke(MEDIA_IPC.obsSetPassword, password) as Promise<{ ok: boolean; message?: string }>,
+    productGetSettings: () => ipc.invoke(MEDIA_IPC.productGetSettings) as Promise<ProductMediaSettings>,
+    productSaveSettings: (s) => ipc.invoke(MEDIA_IPC.productSaveSettings, s) as Promise<ProductSaveResult>,
+    onProductSettings: (l) => on(ipc, MEDIA_IPC.productSettingsChanged, l),
+    productImportCatalog: () => ipc.invoke(MEDIA_IPC.productImportCatalog) as Promise<boolean>,
+    productChooseFolder: () => ipc.invoke(MEDIA_IPC.productChooseFolder) as Promise<{ ok: boolean; folder?: string }>,
+    productRescan: () => ipc.invoke(MEDIA_IPC.productRescan) as Promise<ProductScanView>,
+    productTest: (req) => ipc.invoke(MEDIA_IPC.productTest, req) as Promise<ProductTestResult>
   }
 }
 

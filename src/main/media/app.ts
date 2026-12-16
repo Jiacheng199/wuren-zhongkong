@@ -9,6 +9,9 @@
  *   // 退出时：
  *   app.on('will-quit', () => void media.stop())
  *
+ * 货号素材（S 路）：查货号用 options.catalog（L 路的产品信息表）。没接上时一律按“没有相关素材”处理。
+ * 设置单独存在 media-product.json，由“按商品找素材”面板（src/renderer/media-config/ProductMediaPanel.tsx）读写。
+ *
  * 这个功能不碰百应页面，只在本机播放，所以不走确认档；但跟着引擎的暂停走（见 controller.ts）。
  * 不录音：只处理识别出来的文字。
  */
@@ -27,6 +30,10 @@ import { createMediaFiles, MEDIA_DIR_NAME } from './files'
 import { createPlayerWindow } from './mediaWindows'
 import { startMediaServer, type MediaServer } from './server'
 import { isSafeFileName } from './settings'
+import { createProductMediaService } from './product/service'
+import { createProductSettingsStore } from './product/store'
+import type { ProductLogInfo } from './product/types'
+import { createProductVoice } from './product/voice'
 import { createMediaStore } from './store'
 import type { CueAsrResult } from './trigger'
 import { PREVIEW_TEXT, synthesizeSpeech, ttsConfigFromEnv, ttsKey } from './tts'
@@ -45,7 +52,7 @@ export interface InstallMediaOptions {
    */
   intentJudge?: { enabled: () => boolean; getModelApi: () => ModelApi | undefined }
   /** 产品信息表（L 路做）：商品 → 货号。没接上时是 undefined */
-  catalog?: ProductCatalog
+  catalog?: ProductCatalog & { importFile?(file: string): Promise<void> }
   /** 启动时就打开播放窗口（直播伴侣要采集它），默认 true */
   openPlayerOnStart?: boolean
 }
@@ -79,7 +86,9 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
   const store = createMediaStore({ dir: options.userDataDir, files, tts, synthesize })
 
   let server: MediaServer | undefined
-  const serverReady = startMediaServer((name) => files.resolve(name))
+  // 本机素材服务：media 文件夹里的文件，加上货号素材文件夹里扫描到的文件（只认扫描时起的随机名字，取的时候再核对一遍路径）
+  const resolveFile = (name: string) => name.startsWith('pm-') ? product.resolveToken(name) : files.resolve(name)
+  const serverReady = startMediaServer(resolveFile)
     .then((s) => {
       server = s
     })
@@ -102,6 +111,40 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
 
   // eslint-disable-next-line prefer-const
   let controller: ReturnType<typeof createMediaController>
+
+  // 货号素材：设置单独一份；产品信息表用 L 路的 catalog；素材文件夹索引
+  const productStore = createProductSettingsStore({ dir: options.userDataDir, context: () => ({ stopWords: store.get().stopWords, obsEnabled: store.get().obs.enabled }) })
+  const product = createProductMediaService({
+    getSettings: () => productStore.get(),
+    getCues: () => store.get().cues,
+    getCatalog: () => options.catalog,
+    getContext: () => {
+      const st = engine.getState()
+      const ex = st.currentExplain?.unverifiedSince === undefined ? st.currentExplain : undefined
+      return {
+        explain: ex ? { cartIndex: ex.cartIndex, ...(ex.productId ? { productId: ex.productId } : {}), ...(ex.title ? { title: ex.title } : {}) } : undefined,
+        ...(st.cart ? { cart: st.cart } : {})
+      }
+    },
+    onChange: () => controller?.notify()
+  })
+  const writeLog = (e: Parameters<typeof toLogInput>[0]): void => {
+    options.logStore?.append(toLogInput(e))
+  }
+  const productVoice = createProductVoice({
+    getSettings: () => productStore.get(),
+    getCueSettings: () => store.get(),
+    isPaused: () => engine.getState().mode !== 'running',
+    resolve: (type) => product.resolve(type),
+    log: writeLog,
+    onChange: () => controller?.notify()
+  })
+  const unsubscribeCatalog = options.catalog?.subscribe(() => product.catalogChanged())
+  /** 状态里加上货号素材的概况和主播大屏的提示 */
+  const withProduct = (s: MediaStatus): MediaStatus => {
+    const hint = productVoice.hint()
+    return { ...s, product: product.view(), ...(hint ? { productHint: hint } : {}) }
+  }
 
   // OBS：一个连接对象 + 一份设置（以后每个直播间一份）。密码用系统加密存储单独存，不进 media-cues.json
   const obsSecret = createObsSecretStore({ dir: options.userDataDir, safeStorage })
@@ -148,9 +191,16 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
       isAdjusting: () => player.isAdjusting()
     },
     obsStatus: () => obs.view(),
-    resolveFile: (name) => files.resolve(name),
+    // 货号素材的语音命中：和素材触发词走同一条路（暂停、模型判断、冷却、开始播放）
+    voiceExtra: (result, info) => productVoice.match(result, info),
+    // 货号素材的文件名是扫描时起的名字（只认扫描到的文件）
+    resolveFile,
     urlFor,
-    log: (e) => options.logStore?.append(toLogInput(e)),
+    log: (e) => {
+      const info: ProductLogInfo | undefined = productVoice.infoFor(e.cueId)
+      productVoice.onLog(e)
+      writeLog(info ? { ...e, product: info } : e)
+    },
     alert: (message) => engine.raiseAlert({ code: 'mediaPlayFailed', feature: 'F5', message }),
     transparencyProblem: () => {
       try {
@@ -163,7 +213,7 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
       const t = tts()
       return { available: t.available, ...(t.reason ? { reason: t.reason } : {}) }
     },
-    onStatus: (status) => push(MEDIA_IPC.status, status)
+    onStatus: (status) => push(MEDIA_IPC.status, withProduct(status))
   })
 
   const syncEngine = (s: ReturnType<typeof engine.getState>): void => {
@@ -175,6 +225,12 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
   const unsubscribeEngine = engine.subscribe(syncEngine)
   let lookNow = store.get().idleLook
   let obsNow = JSON.stringify(store.get().obs)
+  // 货号素材的设置保存了：文件夹换了就重新扫描，并通知打开着的面板
+  const unsubscribeProduct = productStore.subscribe((s) => {
+    product.settingsChanged()
+    push(MEDIA_IPC.productSettingsChanged, s)
+    controller.notify()
+  })
   const unsubscribeStore = store.subscribe((s) => {
     // OBS 的开关、地址改了：重连
     if (JSON.stringify(s.obs) !== obsNow) {
@@ -210,14 +266,14 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
     },
     [MEDIA_IPC.play]: (_e, cueId) => (typeof cueId === 'string' ? controller.play(cueId) : { ok: false, message: '参数不对' }),
     [MEDIA_IPC.stop]: () => controller.stop(),
-    [MEDIA_IPC.getStatus]: () => controller.getStatus(),
+    [MEDIA_IPC.getStatus]: () => withProduct(controller.getStatus()),
     [MEDIA_IPC.subscribe]: (e) => {
       const wc = e.sender
       if (!subscribers.has(wc)) {
         subscribers.add(wc)
         wc.once('destroyed', () => subscribers.delete(wc))
       }
-      return controller.getStatus()
+      return withProduct(controller.getStatus())
     },
     [MEDIA_IPC.listOutputs]: () => player.listOutputs(),
     [MEDIA_IPC.previewVoice]: async (_e, voice, text) => {
@@ -254,6 +310,34 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
       player.setAdjusting(on === true)
     },
     [MEDIA_IPC.obsTest]: (_e, url) => obs.test(typeof url === 'string' ? url : undefined),
+    // 货号素材：设置（单独一份）、选文件夹、扫描、测试
+    [MEDIA_IPC.productGetSettings]: () => productStore.get(),
+    [MEDIA_IPC.productSaveSettings]: (_e, raw) => productStore.save(raw),
+    [MEDIA_IPC.productImportCatalog]: async (e) => {
+      const catalog = options.catalog
+      if (!catalog?.importFile) throw new Error('产品信息表还没接上')
+      const parent = parentOf(e)
+      const opts = { title: '导入产品信息表', properties: ['openFile' as const], filters: [{ name: '产品信息表', extensions: ['xlsx', 'csv', 'txt'] }] }
+      const picked = parent ? await dialog.showOpenDialog(parent, opts) : await dialog.showOpenDialog(opts)
+      if (picked.canceled || !picked.filePaths[0]) return false
+      await catalog.importFile(picked.filePaths[0])
+      return true
+    },
+    [MEDIA_IPC.productChooseFolder]: async (e) => {
+      const parent = parentOf(e)
+      const opts = { properties: ['openDirectory' as const], title: '选货号素材总文件夹' }
+      const picked = parent ? await dialog.showOpenDialog(parent, opts) : await dialog.showOpenDialog(opts)
+      if (picked.canceled || !picked.filePaths[0]) return { ok: false }
+      return { ok: true, folder: picked.filePaths[0] }
+    },
+    [MEDIA_IPC.productRescan]: () => product.rescan(),
+    [MEDIA_IPC.productTest]: (_e, raw) => {
+      const r = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>) : {}
+      return product.test({
+        ...(typeof r['productId'] === 'string' ? { productId: r['productId'].slice(0, 64) } : {}),
+        ...(typeof r['text'] === 'string' ? { text: r['text'].slice(0, 200) } : {})
+      })
+    },
     // 只写不读：界面只能填或清空密码，拿不到原文
     [MEDIA_IPC.obsSetPassword]: (_e, password) => {
       try {
@@ -278,6 +362,8 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
 
   // OBS：设置里打开了就连（本机连接、不计费，开着软件就连）
   obs.start()
+  // 货号素材：选了文件夹就扫描一遍（异步，不卡启动）
+  product.start()
 
   // 隐藏模式下启动时窗口建好但不显示（播视频时才显示）
   if (options.openPlayerOnStart !== false) player.open(store.get().idleLook !== 'hidden')
@@ -286,11 +372,14 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
     pushAsrResult: (result) => controller.pushAsr(result),
     openPlayer: () => void player.open(true),
     openSettings: () => options.openSettings(),
-    getStatus: () => controller.getStatus(),
+    getStatus: () => withProduct(controller.getStatus()),
     isEchoWindow: () => controller.isEchoWindow(),
     async stop() {
       unsubscribeEngine()
       unsubscribeStore()
+      unsubscribeProduct()
+      unsubscribeCatalog?.()
+      productVoice.dispose()
       controller.dispose()
       obs.stop()
       for (const channel of Object.keys(handlers)) ipcMain.removeHandler(channel)

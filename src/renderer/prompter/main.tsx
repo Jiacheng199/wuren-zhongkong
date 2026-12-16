@@ -1,10 +1,11 @@
 /**
  * 提词屏（F4）：给主播看的独立窗口，会拖到主播面前的显示器上。
- * 数据只来自 window.wzk（引擎状态 + 本场配置）。网址带 ?demo=1 时用会自己变化的假状态。
+ * 引擎状态、本场配置来自 window.wzk，货号素材提醒来自 window.wzkMedia。网址带 ?demo=1 时用会自己变化的假状态。
  */
 import { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { SessionConfig } from '@shared/types'
+import type { ProductHint } from '../../main/media/product/types'
 import '../shared.css'
 import './prompter.css'
 import './comments/comments.css'
@@ -39,8 +40,10 @@ function LiveApp() {
   const state = useEngineState()
   const config = useSessionConfig()
   const comments = useCommentState()
+  const [productHint, setProductHint] = useState<ProductHint>()
+  useEffect(() => window.wzkMedia?.onStatus((status) => setProductHint(status.productHint)), [])
   const now = useNow()
-  return <Prompter state={state} config={config} comments={comments} now={now} />
+  return <Prompter state={state} config={config} comments={comments} productHint={productHint} now={now} />
 }
 
 function DemoApp() {

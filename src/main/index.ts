@@ -22,6 +22,7 @@ import { startUpdater, type UpdaterHandle } from './updater'
 import { startVoiceForApp } from './voice/app'
 import { createRecapService } from './recap'
 import { createTranscriptRecorder, type TranscriptRecorder } from './voice/transcript'
+import { createProductCatalog } from './catalog'
 import { installMediaCues, type MediaCues } from './media/app'
 import { installCloudBackup, type CloudBackupHandle } from './backup/electron'
 import { installFeedback, type FeedbackHandle } from './feedback'
@@ -436,8 +437,10 @@ function start(): void {
       installPage(main)
       if (probeEnabled && bridge) startProbe(bridge, main.page.webContents)
       timeline.start()
+      const catalog = createProductCatalog(app.getPath('userData'), () => config.get().products)
       media = installMediaCues({
         engine,
+        catalog,
         logStore,
         userDataDir: app.getPath('userData'),
         openSettings: () => void openWindow('config', 'media'),

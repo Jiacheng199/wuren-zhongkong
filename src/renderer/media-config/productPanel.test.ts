@@ -1,0 +1,117 @@
+// @vitest-environment jsdom
+/** “按商品找素材”面板：顶栏统一保存（onHandle）、选文件夹改草稿、产品信息表没接上时说清楚、测试结果 */
+import { act, createElement as h } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { WzkMediaApi } from '../../main/media/preloadApi'
+import { defaultProductMediaSettings, type ProductMediaSettings } from '../../main/media/product/types'
+import type { MediaStatus } from '../../main/media/types'
+import { ProductMediaPanel } from './ProductMediaPanel'
+import { describeCatalog, describeScan } from './productLogic'
+import type { MediaPanelHandle } from './useMediaSettings'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+let host: HTMLDivElement
+let root: Root
+beforeEach(() => {
+  host = document.createElement('div')
+  document.body.appendChild(host)
+  root = createRoot(host)
+})
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+  delete (window as { wzkMedia?: unknown }).wzkMedia
+})
+
+const button = (text: string) => [...host.querySelectorAll('button')].find((b) => b.textContent?.includes(text))!
+
+function fakeApi(status: Partial<MediaStatus> = {}) {
+  const saved: ProductMediaSettings[] = []
+  const api = {
+    getStatus: vi.fn(),
+    onStatus: (l: (s: MediaStatus) => void) => {
+      l({ paused: false, voiceTrigger: true, tts: { available: true }, playerOpen: true, ...status })
+      return () => undefined
+    },
+    productGetSettings: vi.fn(async () => defaultProductMediaSettings()),
+    productSaveSettings: vi.fn(async (s: ProductMediaSettings) => {
+      saved.push(s)
+      return { ok: true, settings: s, errors: [], warnings: [] }
+    }),
+    onProductSettings: () => () => undefined,
+    productImportCatalog: vi.fn(async () => true),
+    productChooseFolder: vi.fn(async () => ({ ok: true, folder: 'D:\\货号素材' })),
+    productRescan: vi.fn(async () => ({ folder: '', scanning: false, codes: 0, files: 0 })),
+    productTest: vi.fn(async () => ({
+      ok: true,
+      message: '会播“ABC123/上脚.mp4”',
+      cartIndex: 3,
+      title: '男款跑鞋',
+      matchedBy: 'title' as const,
+      styleNo: 'ABC123',
+      skus: [],
+      groups: [{ code: 'ABC123', kind: 'spu' as const, files: [{ name: 'ABC123/上脚.mp4', types: ['上脚效果'] }] }],
+      chosen: 'ABC123/上脚.mp4'
+    }))
+  }
+  window.wzkMedia = api as unknown as WzkMediaApi
+  return { api, saved }
+}
+
+async function render(props: Parameters<typeof ProductMediaPanel>[0] = {}) {
+  await act(async () => {
+    root.render(h(ProductMediaPanel, props))
+  })
+  await act(async () => undefined)
+}
+
+describe('按商品找素材面板', () => {
+  it('没有 window.wzkMedia 不报错', async () => {
+    await render()
+    expect(host.textContent).toContain('接口没接上')
+  })
+  it('传了 onHandle：不显示自己的保存按钮；改了以后 handle 是 dirty，顶栏点保存就存这一份', async () => {
+    const { saved } = fakeApi()
+    let handle: MediaPanelHandle | null = null
+    await render({ onHandle: (x) => (handle = x) })
+    expect([...host.querySelectorAll('button')].some((b) => b.textContent === '保存')).toBe(false)
+    expect(handle!.dirty).toBe(false)
+    await act(async () => button('选文件夹').click())
+    expect(handle!.dirty).toBe(true)
+    expect(host.textContent).toContain('保存后扫描新文件夹')
+    await act(async () => void (await handle!.save()))
+    expect(saved.at(-1)!.folder).toBe('D:\\货号素材')
+    expect(handle!.dirty).toBe(false)
+  })
+  it('没传 onHandle：自己有保存按钮', async () => {
+    const { saved } = fakeApi()
+    await render()
+    const toggle = host.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    await act(async () => toggle.click())
+    await act(async () => button('保存').click())
+    expect(saved.at(-1)!.enabled).toBe(true)
+  })
+  it('产品信息表没接上时写明会提示“没有相关素材”；接上了显示款数', async () => {
+    fakeApi()
+    await render()
+    expect(host.textContent).toContain('产品信息表还没接上')
+    expect(describeCatalog({ connected: true, count: 12, source: '商品.xlsx' }).text).toContain('12 款（商品.xlsx）')
+    expect(describeCatalog({ connected: true, count: 0 }).ok).toBe(false)
+  })
+  it('测试：显示查到的货号、素材和会播哪个', async () => {
+    const { api } = fakeApi()
+    await render()
+    await act(async () => button('查一下').click())
+    expect(api.productTest).toHaveBeenCalledWith({ text: '给大家看一下上脚效果' })
+    expect(host.textContent).toContain('会播“ABC123/上脚.mp4”')
+    expect(host.textContent).toContain('按标题在产品信息表里对上了')
+    expect(host.textContent).toContain('← 会播这个')
+  })
+  it('扫描概况的说法', () => {
+    expect(describeScan(undefined)).toBe('还没选文件夹')
+    expect(describeScan({ folder: '/x', scanning: true, codes: 0, files: 0 })).toBe('正在扫描…')
+    expect(describeScan({ folder: '/x', scanning: false, at: 0, codes: 2, files: 5, productsWithMedia: 1 })).toContain('扫到 2 个货号、5 个文件；产品信息表里有 1 款有素材')
+  })
+})

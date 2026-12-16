@@ -32,9 +32,14 @@ if (pipePath) {
     const blocked = []
     const allowed = (url) =>
       url.startsWith('file:') || url.startsWith('devtools:') || url.startsWith('data:') || url.startsWith('blob:') || url.startsWith('chrome-extension:') || (devOrigin !== undefined && (url.startsWith(devOrigin) || url.startsWith(devWs)))
+    // 仅货号联调在播放窗口里取静音 WAV，限定本机随机端口、服务口令和扫描令牌。
+    const localFixture = (details) =>
+      process.env['WZK_E2E_MEDIA'] === '1' && details.resourceType === 'media' &&
+      /^http:\/\/127\.0\.0\.1:\d+\/[a-f0-9]{32}\/pm-[a-f0-9]{24}\.wav$/.test(details.url) &&
+      /\/player\/index\.html(?:\?|$)/.test(details.webContents?.getURL() ?? '')
     const guard = (ses) => {
       ses.webRequest.onBeforeRequest((details, callback) => {
-        const ok = allowed(details.url)
+        const ok = allowed(details.url) || localFixture(details)
         if (!ok) blocked.push(details.url)
         callback({ cancel: !ok })
       })
