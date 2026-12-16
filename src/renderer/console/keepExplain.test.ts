@@ -17,22 +17,22 @@ describe('持续讲解状态条', () => {
   it('显示商品、续弹次数和下一次倒计时', () => {
     expect(keepExplainView(ke, T)).toEqual({
       title: '正在持续讲解 3 号 小白鞋',
-      count: '已续弹 4 次',
+      count: '已再弹 4 次',
       next: '下一次 00:42 后',
-      line: '正在持续讲解 3 号 小白鞋 · 已续弹 4 次 · 下一次 00:42 后'
+      line: '正在持续讲解 3 号 小白鞋 · 已再弹 4 次 · 下一次 00:42 后'
     })
   })
 
-  it('倒计时每秒走，向上取整，到点显示“马上续弹”', () => {
+  it('倒计时每秒走，向上取整，到点显示“马上再弹”', () => {
     expect(keepExplainView(ke, T + 1_000)?.next).toBe('下一次 00:41 后')
     expect(keepExplainView(ke, T + 1_500)?.next).toBe('下一次 00:41 后')
     expect(keepExplainView(ke, T + 41_100)?.next).toBe('下一次 00:01 后')
-    expect(keepExplainView(ke, T + 42_000)?.next).toBe('马上续弹')
-    expect(keepExplainView(ke, T + 60_000)?.next).toBe('马上续弹')
+    expect(keepExplainView(ke, T + 42_000)?.next).toBe('马上再弹')
+    expect(keepExplainView(ke, T + 60_000)?.next).toBe('马上再弹')
   })
 
   it('没有商品名、没有下一次时间时省掉这两段', () => {
-    expect(keepExplainView({ cartIndex: 8, since: T, count: 0 }, T)?.line).toBe('正在持续讲解 8 号 · 已续弹 0 次')
+    expect(keepExplainView({ cartIndex: 8, since: T, count: 0 }, T)?.line).toBe('正在持续讲解 8 号 · 已再弹 0 次')
   })
 
   it('倒计时格式', () => {
@@ -70,7 +70,7 @@ describe('最近操作折叠续弹记录', () => {
   it('同一商品相邻的成功续弹折叠成一行，写次数和最近一次的时间', () => {
     const rows = foldRecent([pop(3, T), pop(3, T - 60_000), pop(3, T - 120_000), rec('explain', 3, T - 130_000)])
     expect(rows).toHaveLength(2)
-    expect(rows[0]).toMatchObject({ type: 'popGroup', cartIndex: 3, text: `续弹讲解卡 3 号 ×3，最近一次 ${formatClock(T)}` })
+    expect(rows[0]).toMatchObject({ type: 'popGroup', cartIndex: 3, text: `再弹讲解卡 3 号 ×3，最近一次 ${formatClock(T)}` })
     expect(rows[0]?.type === 'popGroup' && rows[0].records).toHaveLength(3)
     expect(rows[1]).toMatchObject({ type: 'single', record: { kind: 'explain' } })
   })

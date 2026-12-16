@@ -41,7 +41,7 @@ function sanitizeCommentReply(raw: unknown, problems: string[]): NonNullable<Ses
   else if (raw.enabled !== undefined) problems.push('「回复评论」开关格式不对，已改成关闭')
   // 自动发送 2026-12-13 起放开（CLAUDE.md 第 14 条）：运营在开播配置里选了就认，不看 allowAuto
   if (raw.level === 'auto') out.level = 'auto'
-  else if (raw.level !== undefined && raw.level !== 'confirm') problems.push('「回复评论」档位格式不对，已改成确认档')
+  else if (raw.level !== undefined && raw.level !== 'confirm') problems.push('「回复评论」怎么发出去填得不对，已改成先确认')
   // 回复内容从哪来：标准答案库原文，或模型按知识库起草；只认这两个值
   if (raw.source === 'model' || raw.source === 'answers') out.source = raw.source
   else if (raw.source !== undefined) problems.push('「回复内容从哪来」格式不对，已改成标准答案库')
@@ -83,7 +83,8 @@ function sanitizeVoiceIntentModel(raw: unknown, problems: string[]): NonNullable
     return { enabled: false }
   }
   if (raw.enabled !== undefined && typeof raw.enabled !== 'boolean') problems.push('「口令用模型复核」开关格式不对，已改成关闭')
-  return { enabled: raw.enabled === true }
+  if (raw.media !== undefined && typeof raw.media !== 'boolean') problems.push('「播素材用模型复核」开关格式不对，已改成关闭')
+  return { enabled: raw.enabled === true, ...(raw.media === true ? { media: true } : {}) }
 }
 
 function sanitizeKeepExplain(raw: unknown, problems: string[]): NonNullable<SessionConfig['keepExplain']> {
@@ -124,7 +125,7 @@ export const LIMIT_RULES: Record<LimitKey, LimitRule> = {
   grantMaxPerSession: { label: '福袋和券单场发放上限', unit: '次', min: 1, max: 100, integer: true },
   manualPrioritySec: { label: '人工点过后不自动执行', unit: '秒', min: 10, max: 300, integer: true, note: '护栏：不得低于 10 秒' },
   confirmExpireSec: { label: '确认请求过期时间', unit: '秒', min: 5, max: 60, integer: true },
-  autoCountdownSec: { label: '自动档执行前倒数', unit: '秒', min: 0, max: 3, integer: true, note: '0 = 不倒数，直接执行。只管讲解和回复评论；改价、福袋和券固定倒数 3 秒' },
+  autoCountdownSec: { label: '自动执行前倒数', unit: '秒', min: 0, max: 3, integer: true, note: '0 = 不倒数，直接执行。只管讲解和回复评论；改价、福袋和券固定倒数 3 秒' },
   priceChangeConfirmRatio: { label: '改价幅度超过多少必须人工确认', unit: '比例', min: 0.05, max: 0.5, integer: false, note: '护栏：不得高于 0.5（50%）' }
 }
 
@@ -146,6 +147,8 @@ export interface SanitizeResult {
   problems: string[]
 }
 
+/** 告警、日志里写给运营看的功能名 */
+const FEATURE_LABEL = { F1: '改价', F2: '讲解', F3: '福袋和券' } as const
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 const optNum = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
 const optStr = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
@@ -298,7 +301,7 @@ export function sanitizeConfig(raw: unknown, options: SanitizeOptions = {}): San
   if (isObj(raw.levels)) {
     for (const f of ['F1', 'F2', 'F3'] as const) {
       config.levels[f] = sanitizeLevel(raw.levels[f], options.allowAuto ?? false)
-      if (raw.levels[f] === 'auto' && config.levels[f] !== 'auto') problems.push(`${f} 的自动档没有放开，已改成确认档`)
+      if (raw.levels[f] === 'auto' && config.levels[f] !== 'auto') problems.push(`${FEATURE_LABEL[f]}的自动执行没有放开，已改成先确认`)
     }
   }
 

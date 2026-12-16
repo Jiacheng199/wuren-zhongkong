@@ -1,44 +1,74 @@
-/** 开播配置（F0）：商品表与排品、号码口令、直播脚本、档位与限制。改完点“保存”才生效。 */
+/**
+ * 开播配置（F0）：左边菜单七页，右上角一个“保存”，同时管本场配置和素材（CLAUDE.md 第 29 条）。
+ * 密钥、这台电脑的开关是各自那一块自己存的，不归这个“保存”管。
+ */
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { CONFIG_SECTIONS, type ConfigSection } from '@shared/ipc'
 import type { SessionConfig } from '@shared/types'
 import { checkProductList } from '../../main/config/products'
-import { checkAnswer, hasMediaApi, ruleProblem, unsavedOnClose } from './logic'
-import { MediaCuePanel } from '../media-config/MediaCuePanel'
-import { BackupPanel } from '../backup-config/BackupPanel'
-import { FeedbackSettings } from '../feedback/FeedbackSettings'
 import { ANSWER_MAX_CHARS } from '../../main/config/sanitize'
-import { AppSettingsPanel } from './AppSettingsPanel'
+import { MediaCuePanel, type MediaPanelHandle } from '../media-config/MediaCuePanel'
+import { AiPanel } from './AiPanel'
 import { CommentsPanel } from './CommentsPanel'
+import { ComputerPanel } from './ComputerPanel'
+import { ExplainPanel } from './ExplainPanel'
+import { SECTION_LABEL, adjustedOnSave, checkAnswer, dirtySections, hasMediaApi, ipcErrorText, ruleProblem, sameValue, sectionNames, unsavedOnClose } from './logic'
 import { ProductsPanel } from './ProductsPanel'
-import { KeepExplainPanel, LevelsPanel, LimitsPanel, VoicePanel } from './SettingsPanels'
+import { saveBoth, type SideResult } from './save'
 import { TimelinePanel } from './TimelinePanel'
 
-type Tab = 'products' | 'voice' | 'timeline' | 'comments' | 'media' | 'levels'
-
-const sameConfig = (a: SessionConfig | null, b: SessionConfig | null): boolean => JSON.stringify(a) === JSON.stringify(b)
+/** 这几页自己留着没保存的内容（素材草稿、填了一半的密钥和地址）：第一次打开后一直挂着，只是隐藏 */
+const KEEP_MOUNTED: readonly ConfigSection[] = ['media', 'ai', 'computer']
 
 export function App() {
   const [saved, setSaved] = useState<SessionConfig | null>(null)
   const [draft, setDraft] = useState<SessionConfig | null>(null)
-  const [tab, setTab] = useState<Tab>('products')
-  const [status, setStatus] = useState<{ text: string; kind: 'ok' | 'error' } | null>(null)
+  const [section, setSection] = useState<ConfigSection>('products')
+  const [visited, setVisited] = useState<ReadonlySet<ConfigSection>>(new Set())
+  const [status, setStatus] = useState<{ text: string; kind: 'ok' | 'warn' | 'error' } | null>(null)
   const [importing, setImporting] = useState(false)
-  // 素材面板第一次打开后就一直挂着（只是隐藏），切到别的标签时没保存的素材改动不会丢
-  const [mediaMounted, setMediaMounted] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const content = useRef<HTMLElement>(null)
   const mediaAvailable = hasMediaApi(window)
-  useEffect(() => {
-    if (tab === 'media') setMediaMounted(true)
-  }, [tab])
-  const dirtyRef = useRef(false)
-  const dirty = !!draft && !sameConfig(draft, saved)
-  dirtyRef.current = dirty
-  // 素材面板报来的“有没保存的素材改动”。面板卸载时会再报一次 false，所以关窗口前看的是 ref 里最后一次的值
-  const [mediaDirty, setMediaDirty] = useState(false)
-  const mediaDirtyRef = useRef(false)
-  const onMediaDirty = useCallback((d: boolean) => {
-    mediaDirtyRef.current = d
-    setMediaDirty(d)
+
+  // 素材面板的“保存、放弃、有没有改动”。没打开过素材页就是 null：没有草稿，也不挡住保存
+  const [media, setMedia] = useState<MediaPanelHandle | null>(null)
+  const mediaRef = useRef<MediaPanelHandle | null>(null)
+  const onMediaHandle = useCallback((h: MediaPanelHandle | null) => {
+    mediaRef.current = h
+    setMedia(h)
   }, [])
+  const mediaDirty = media?.dirty === true
+  // “AI 模型”页的接口和模型由那一页自己的按钮保存，这里只用来标记和提醒
+  const [aiDirty, setAiDirty] = useState(false)
+  const aiDirtyRef = useRef(false)
+  aiDirtyRef.current = aiDirty
+
+  const draftRef = useRef<SessionConfig | null>(null)
+  const savedRef = useRef<SessionConfig | null>(null)
+  draftRef.current = draft
+  savedRef.current = saved
+  const configDirty = !!draft && !sameValue(draft, saved)
+  const dirtyRef = useRef(false)
+  dirtyRef.current = configDirty
+  const dirty = configDirty || mediaDirty
+  const changed = draft && saved ? dirtySections(draft, saved, mediaDirty) : []
+  const changedRef = useRef('')
+  changedRef.current = dirty ? sectionNames(changed) || '开播配置' : ''
+
+  const go = useCallback((s: ConfigSection): void => {
+    setSection(s)
+    setVisited((v) => (v.has(s) ? v : new Set([...v, s])))
+    content.current?.scrollTo(0, 0)
+  }, [])
+  useEffect(() => {
+    const open = (s: ConfigSection | null): void => {
+      if (s && CONFIG_SECTIONS.includes(s)) go(s)
+    }
+    void window.wzk.takeConfigSection().then(open, () => undefined)
+    return window.wzk.onConfigSection(open)
+  }, [go])
+
   /** 关窗口前发现有没保存的改动时弹的提醒 */
   const [closeAsk, setCloseAsk] = useState<string | null>(null)
   const allowCloseRef = useRef(false)
@@ -46,7 +76,7 @@ export function App() {
     // Electron 里 beforeunload 拦下关闭不会自己弹框，所以拦下后在页面里弹提醒，运营选“不保存，直接关闭”再关
     const onBeforeUnload = (e: BeforeUnloadEvent): void => {
       if (allowCloseRef.current) return
-      const msg = unsavedOnClose(dirtyRef.current, mediaDirtyRef.current)
+      const msg = unsavedOnClose(changedRef.current || null, aiDirtyRef.current)
       if (!msg) return
       e.preventDefault()
       e.returnValue = ''
@@ -68,42 +98,82 @@ export function App() {
     })
   }, [])
 
+  // 素材又有了新改动：上一次的“已保存”不再显示
+  useEffect(() => {
+    if (mediaDirty) setStatus((s) => (s?.kind === 'ok' ? null : s))
+  }, [mediaDirty])
+
   const productIssues = draft ? checkProductList(draft.products) : []
   const ruleIssues = draft ? draft.timeline.filter((r) => r.enabled && ruleProblem(r, draft)).length : 0
   const answerIssues = draft ? (draft.comments?.answers ?? []).filter((a) => checkAnswer(a, draft.products, ANSWER_MAX_CHARS).errors.length).length : 0
 
-  const save = useCallback(async () => {
-    if (!draft) return
-    if (checkProductList(draft.products).length) {
-      setTab('products')
-      setStatus({ kind: 'error', text: '商品表还有错，改好才能保存（错的格子标红了，下面有说明）' })
-      return
-    }
+  const saveConfig = async (snapshot: SessionConfig): Promise<SideResult> => {
+    if (checkProductList(snapshot.products).length) return { ok: false, section: 'products', message: '商品表还有错，标红的格子改好才能保存' }
     try {
-      await window.wzk.setConfig(draft)
+      await window.wzk.setConfig(snapshot)
       const fresh = await window.wzk.getConfig()
       setSaved(fresh)
-      setDraft(fresh)
-      const adjusted = !sameConfig(fresh, draft)
-      setStatus({ kind: 'ok', text: `已保存 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })}${adjusted ? '（有几项超出范围，已自动改到范围内）' : ''}` })
+      // 保存的这一会儿又改了的，留着不覆盖
+      setDraft((d) => (d === snapshot ? fresh : d))
+      return { ok: true, ...(adjustedOnSave(snapshot, fresh) ? { note: '有几项超出范围或没填完，已经自动改好' } : {}) }
     } catch (e) {
-      setStatus({ kind: 'error', text: `保存失败：${e instanceof Error ? e.message : String(e)}` })
+      return { ok: false, message: ipcErrorText(e) }
     }
-  }, [draft])
+  }
+  const saveMedia = async (handle: MediaPanelHandle): Promise<SideResult> => {
+    const r = await handle.save()
+    // ok 也可能带一句提醒：素材存下了，但有文字没合成好
+    if (r.ok) return { ok: true, ...(r.message ? { warn: r.message } : {}) }
+    return { ok: false, section: 'media', message: (r.message ?? '标红的地方改好才能保存').replace(/^素材没保存(成功)?：/, '') }
+  }
+
+  const savingRef = useRef(false)
+  const save = async (): Promise<void> => {
+    if (savingRef.current) return
+    const snapshot = draftRef.current
+    const handle = mediaRef.current
+    const config = snapshot && !sameValue(snapshot, savedRef.current) ? () => saveConfig(snapshot) : null
+    const mediaSide = handle?.dirty ? () => saveMedia(handle) : null
+    if (!config && !mediaSide) return
+    savingRef.current = true
+    setSaving(true)
+    setStatus(null)
+    try {
+      const outcome = await saveBoth({ config, media: mediaSide }, () => new Date().toLocaleTimeString('zh-CN', { hour12: false }))
+      if (!outcome) return
+      setStatus({ kind: outcome.kind, text: outcome.text })
+      if (outcome.goto) go(outcome.goto)
+    } finally {
+      savingRef.current = false
+      setSaving(false)
+    }
+  }
+  const saveRef = useRef(save)
+  saveRef.current = save
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
-      if ((e.metaKey || e.ctrlKey) && e.key === 's') {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 's') {
         e.preventDefault()
-        // 语音播素材页上不响应：免得以为存了素材，其实存的是开播配置
-        if (tab === 'media') return
-        ;(document.activeElement as HTMLElement | null)?.blur()
-        setTimeout(() => void save(), 0)
+        // 先离开输入框，让正在打的字交上来，再存
+        const el = document.activeElement as HTMLElement | null
+        el?.blur()
+        setTimeout(() => {
+          void saveRef.current()
+          el?.focus()
+        }, 0)
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [save, tab])
+  }, [])
+
+  const discard = (): void => {
+    if (!saved || !window.confirm(`${changedRef.current}有没保存的修改，放弃后回到上次保存的样子，找不回来。确定放弃？`)) return
+    setDraft(saved)
+    mediaRef.current?.discard()
+    setStatus(null)
+  }
 
   const importProducts = async (): Promise<void> => {
     setImporting(true)
@@ -114,6 +184,8 @@ export function App() {
         setDraft((d) => (d ? { ...d, products: result.products } : result))
         setStatus({ kind: 'ok', text: `已导入并保存 ${result.products.length} 个商品` })
       }
+    } catch (e) {
+      setStatus({ kind: 'error', text: `没有导入：${ipcErrorText(e)}` })
     } finally {
       setImporting(false)
     }
@@ -121,18 +193,51 @@ export function App() {
 
   if (!draft) return <p style={{ padding: 16 }}>正在读取配置…</p>
   const patch = (p: Partial<SessionConfig>): void => {
-    setDraft({ ...draft, ...p })
+    setDraft((d) => (d ? { ...d, ...p } : d))
     setStatus(null)
   }
 
-  const tabs: { key: Tab; label: string; badge?: number }[] = [
-    { key: 'products', label: `商品与排品（${draft.products.length}）`, badge: productIssues.length },
-    { key: 'voice', label: '号码口令' },
-    { key: 'timeline', label: `直播脚本（${draft.timeline.length}）`, badge: ruleIssues },
-    { key: 'comments', label: `评论回复（${draft.comments?.answers.length ?? 0}）`, badge: answerIssues },
-    { key: 'media', label: mediaDirty ? '语音播素材 ●' : '语音播素材' },
-    { key: 'levels', label: '档位与限制' }
-  ]
+  const counts: Partial<Record<ConfigSection, number>> = { products: draft.products.length, comments: draft.comments?.answers.length ?? 0, script: draft.timeline.length }
+  const problems: Partial<Record<ConfigSection, number>> = { products: productIssues.length, comments: answerIssues, script: ruleIssues }
+
+  const page = (s: ConfigSection) => {
+    switch (s) {
+      case 'products':
+        return (
+          <ProductsPanel
+            config={draft}
+            importing={importing}
+            onImport={() => void importProducts()}
+            onChange={(products) => patch({ products })}
+            onKnowledgeImport={(next, message) => {
+              setDraft(next)
+              setStatus({ kind: 'ok', text: message })
+            }}
+          />
+        )
+      case 'explain':
+        return <ExplainPanel config={draft} onPatch={patch} onGo={go} />
+      case 'comments':
+        return (
+          <CommentsPanel
+            config={draft}
+            onAnswers={(answers) => patch({ comments: { ...(draft.comments ?? {}), answers } })}
+            onKnowledge={(text) => patch({ comments: { ...(draft.comments ?? {}), answers: draft.comments?.answers ?? [], knowledge: { text } } })}
+            onReply={(commentReply) => patch({ commentReply })}
+            onLimits={(limits) => patch({ limits })}
+            onGo={go}
+          />
+        )
+      case 'media':
+        return mediaAvailable ? <MediaCuePanel onHandle={onMediaHandle} /> : <p className="empty">这个环境里不能播素材，请在软件里打开开播配置。</p>
+      case 'script':
+        return <TimelinePanel config={draft} onChange={(timeline) => patch({ timeline })} onPatch={patch} onGo={go} />
+      case 'ai':
+        return <AiPanel config={draft} active={section === 'ai'} onDirtyChange={setAiDirty} onIntent={(voiceIntentModel) => patch({ voiceIntentModel })} />
+      case 'computer':
+        return <ComputerPanel />
+    }
+  }
 
   return (
     <div className="app">
@@ -142,7 +247,7 @@ export function App() {
             <h2>还有没保存的修改</h2>
             <p>{closeAsk}</p>
             <div className="row-actions">
-              <button className="primary" onClick={() => setCloseAsk(null)}>
+              <button className="primary" autoFocus onClick={() => setCloseAsk(null)}>
                 回去保存
               </button>
               <button
@@ -160,75 +265,60 @@ export function App() {
       )}
       <header className="topbar">
         <h1>开播配置</h1>
-        <nav className="tabs">
-          {tabs.map((t) => (
-            <button key={t.key} className={tab === t.key ? 'tab on' : 'tab'} onClick={() => setTab(t.key)}>
-              <span title={t.key === 'media' && mediaDirty ? '素材有没保存的修改，到这一页点“保存素材”' : undefined}>{t.label}</span>
-              {!!t.badge && <span className="badge">{t.badge}</span>}
-            </button>
-          ))}
-        </nav>
-        <div className={tab === 'media' ? 'save muted-save' : 'save'}>
-          {tab === 'media' && <span className="muted save-note" title="素材在下面用“保存素材”单独保存，和这里的“保存”互不相干">素材用下面的“保存素材”单独存</span>}
-          {status ? <span className={status.kind === 'ok' ? 'ok' : 'error'}>{status.text}</span> : dirty ? <span className="warn">有未保存的修改</span> : <span className="muted">已是最新</span>}
-          <button disabled={!dirty} onClick={() => saved && setDraft(saved)}>
+        <div className="save-state" role="status">
+          {saving ? (
+            <span className="muted">正在保存…</span>
+          ) : status ? (
+            <span className={status.kind}>{status.text}</span>
+          ) : dirty ? (
+            <span className="warn">有没保存的修改</span>
+          ) : aiDirty ? (
+            <span className="warn">“AI 模型”页的接口和模型还没保存</span>
+          ) : (
+            <span className="muted">都已保存</span>
+          )}
+        </div>
+        <div className="save">
+          <button disabled={!dirty || saving} onClick={discard}>
             放弃修改
           </button>
-          <button className={tab === 'media' ? undefined : 'primary'} disabled={!dirty} onClick={() => void save()} title="保存开播配置（Ctrl + S），不包括语音播素材">
-            {tab === 'media' ? '保存开播配置' : '保存'}
+          {/* 不用 disabled：正在打的字要离开输入框才算改动，点“保存”正好是离开的那一下，按钮灰着就点空了 */}
+          <button className={dirty && !saving ? 'primary' : 'primary is-idle'} aria-disabled={!dirty || saving} onClick={() => void saveRef.current()} title="保存（Ctrl + S）">
+            保存
           </button>
         </div>
       </header>
-      <AppSettingsPanel />
-      <BackupPanel />
-      <FeedbackSettings />
-      <main className="content">
-        {tab === 'products' && (
-          <ProductsPanel
-            config={draft}
-            importing={importing}
-            onImport={() => void importProducts()}
-            onChange={(products) => patch({ products })}
-            onKnowledgeImport={(next, message) => {
-              setDraft(next)
-              setStatus({ kind: 'ok', text: message })
-            }}
-          />
-        )}
-        {tab === 'voice' && (
-          <VoicePanel
-            voice={draft.voice}
-            onChange={(voice) => patch({ voice })}
-            directExplain={draft.voiceDirectExplain?.enabled === true}
-            onDirectExplain={(enabled) => patch({ voiceDirectExplain: { enabled } })}
-            intentModel={draft.voiceIntentModel?.enabled === true}
-            onIntentModel={(enabled) => patch({ voiceIntentModel: { enabled } })}
-            productCount={draft.products.length}
-          />
-        )}
-        {tab === 'timeline' && <TimelinePanel config={draft} onChange={(timeline) => patch({ timeline })} />}
-        {tab === 'comments' && (
-          <CommentsPanel
-            config={draft}
-            onAnswers={(answers) => patch({ comments: { ...(draft.comments ?? {}), answers } })}
-            onKnowledge={(text) => patch({ comments: { ...(draft.comments ?? {}), answers: draft.comments?.answers ?? [], knowledge: { text } } })}
-            onReply={(commentReply) => patch({ commentReply })}
-          />
-        )}
-        {tab === 'media' && !mediaAvailable && <p className="empty">这个环境里没有语音播素材功能（缺少播放模块），请在软件里打开开播配置。</p>}
-        {mediaAvailable && mediaMounted && (
-          <div style={{ display: tab === 'media' ? undefined : 'none' }}>
-            <MediaCuePanel onDirtyChange={onMediaDirty} />
-          </div>
-        )}
-        {tab === 'levels' && (
-          <>
-            <LevelsPanel levels={draft.levels} onChange={(levels) => patch({ levels })} />
-            <KeepExplainPanel value={draft.keepExplain} f2Level={draft.levels.F2} onChange={(keepExplain) => patch({ keepExplain })} />
-            <LimitsPanel limits={draft.limits} onChange={(limits) => patch({ limits })} />
-          </>
-        )}
-      </main>
+      <div className="shell">
+        <nav className="side" aria-label="开播配置的几页">
+          {CONFIG_SECTIONS.map((s) => (
+            <button key={s} data-tab={s} className={section === s ? 'on' : undefined} aria-current={section === s ? 'page' : undefined} onClick={() => go(s)}>
+              <span className="side-name">{SECTION_LABEL[s]}</span>
+              {(changed.includes(s) || (s === 'ai' && aiDirty)) && (
+                <span className="dot" title="这一页有没保存的修改" role="img" aria-label="有没保存的修改">
+                  ●
+                </span>
+              )}
+              {counts[s] !== undefined && <span className="count">{counts[s]}</span>}
+              {!!problems[s] && (
+                <span className="badge" title={`有 ${problems[s]} 处要改`}>
+                  {problems[s]}
+                </span>
+              )}
+            </button>
+          ))}
+        </nav>
+        <main className="content" ref={content}>
+          {CONFIG_SECTIONS.map((s) => {
+            const on = s === section
+            if (!on && !(KEEP_MOUNTED.includes(s) && visited.has(s))) return null
+            return (
+              <div key={s} data-page={s} hidden={!on}>
+                {page(s)}
+              </div>
+            )
+          })}
+        </main>
+      </div>
     </div>
   )
 }

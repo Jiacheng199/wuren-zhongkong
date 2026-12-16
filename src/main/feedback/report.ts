@@ -100,8 +100,8 @@ function basicText(i: ReportInput): string {
     `页面操作：${i.readOnly ? '只读（软件不在百应页面上点击）' : '可操作'}`,
     `直播：${s.liveStartedAt === undefined ? '没开播' : `直播中，开播 ${Math.max(0, Math.floor((i.now - s.liveStartedAt) / 60_000))} 分钟`}`,
     `运行：${s.mode === 'running' ? '运行中' : `已暂停${s.pausedBy ? `（${PAUSED_BY[s.pausedBy]}）` : ''}`}`,
-    `档位：讲解 ${LEVEL[s.levels.F2]}，改价 ${LEVEL[s.levels.F1]}，福袋和券 ${LEVEL[s.levels.F3]}，回复评论 ${reply?.enabled ? LEVEL[reply.level] : '关'}`,
-    `开关：听到口令直接讲解 ${onOff(c.voiceDirectExplain?.enabled)}，口令模型复核 ${onOff(c.voiceIntentModel?.enabled)}，持续讲解 ${onOff(c.keepExplain?.enabled)}`,
+    `怎么执行：讲解 ${LEVEL[s.levels.F2]}，改价 ${LEVEL[s.levels.F1]}，福袋和券 ${LEVEL[s.levels.F3]}，回复评论 ${reply?.enabled ? LEVEL[reply.level] : '关'}`,
+    `开关：听到口令直接讲解 ${onOff(c.voiceDirectExplain?.enabled)}，讲解口令用模型判断 ${onOff(c.voiceIntentModel?.enabled)}，播素材用模型判断 ${onOff(c.voiceIntentModel?.media)}，持续讲解 ${onOff(c.keepExplain?.enabled)}`,
     `商品：商品表 ${c.products.length} 个，页面上读到 ${s.cart?.length ?? 0} 个`,
     ...i.extra
   ].join('\n')
@@ -146,7 +146,7 @@ export function buildSections(i: ReportInput): FeedbackSection[] {
   }
 
   return [
-    { id: 'basic', title: '软件和运行状态', note: '版本、系统、只读或可操作、档位、是否在直播', text: redact.text(basicText(i)), defaultOn: true },
+    { id: 'basic', title: '软件和运行状态', note: '版本、系统、只读或可操作、各功能怎么执行、是否在直播', text: redact.text(basicText(i)), defaultOn: true },
     { id: 'alerts', title: '告警', note: `现在还在的，和 ${span} 出现过的`, text: alertText(i.state.alerts, inRange, redact.text), defaultOn: true },
     { id: 'log', title: '操作日志', note: `${span}${actions.length > MAX_LOG ? `，太多了，只带最后 ${MAX_LOG} 条` : ''}`, text: lines.join('\n'), defaultOn: true },
     { id: 'errors', title: '软件报错', note: '这次打开软件以后的程序报错，给开发看的', text: errors.join('\n'), defaultOn: true },

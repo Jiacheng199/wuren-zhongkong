@@ -558,6 +558,7 @@ describe('回复评论：自动档（不看 allowAuto）', () => {
     expect(t.engine.getState().alerts[0]).toMatchObject({ code: 'verifyMismatch', feature: 'F4', message: expect.stringContaining('退回“确认后发送”') })
     expect(t.engine.getHalted()).toHaveProperty('replyComment')
     expect(t.engine.getHalted()).toHaveProperty('commentReplyAuto')
+    expect(t.engine.getState().degraded).toEqual({ replyAuto: true, reply: true })
     // 停用期间拦下
     await tick(60_000)
     expect(t.engine.submit(reply('第三段')).status).toBe('blocked')
@@ -566,6 +567,7 @@ describe('回复评论：自动档（不看 allowAuto）', () => {
     t.engine.takeover('button')
     t.engine.resume()
     expect(Object.keys(t.engine.getHalted())).toEqual(['commentReplyAuto'])
+    expect(t.engine.getState().degraded).toEqual({ replyAuto: true })
     const third = t.engine.submit(reply('第三段'))
     expect(third).toMatchObject({ status: 'pendingConfirm', level: 'confirm', detail: expect.stringContaining('退回确认后发送') })
     await tick(COUNTDOWN_MS + 1000)

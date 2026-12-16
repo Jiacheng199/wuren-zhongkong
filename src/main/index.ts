@@ -5,11 +5,12 @@
 import { join } from 'node:path'
 import { mkdirSync } from 'node:fs'
 import { app, BaseWindow, BrowserWindow, globalShortcut, ipcMain, safeStorage, shell } from 'electron'
-import { IPC, type WindowName } from '@shared/ipc'
-import type { EngineState, PageWindowState, SessionConfig, UpdateInfo } from '@shared/types'
-import { createCommentAssistant, createCommentRecorder, createReplyProposer, testReplyModel, wireCommentIpc, type CommentAssistant, type CommentRecorder } from './comments'
+import { CONFIG_SECTIONS, IPC, type ConfigSection, type WindowName } from '@shared/ipc'
+import type { EngineState, ModelPurpose, PageWindowState, SessionConfig, UpdateInfo } from '@shared/types'
+import { createCommentAssistant, createCommentRecorder, createReplyProposer, wireCommentIpc, type CommentAssistant, type CommentRecorder } from './comments'
 import { createConfigStore } from './config'
 import { createModelApiStore, registerModelApiIpc } from './config/modelApi'
+import { createModelProbe } from './config/modelProbe'
 import { createAppSettingsStore } from './appSettings'
 import { createEngine } from './engine'
 import { BAIYING_RULES_DRAFT, MOCK_RULES, attachCartSweeper, connectPageToEngine, createPageBridge, createRenderWatch, exportPageInventory, installPageAdapter, type CartSweeper, type PageBridgeEx, type RenderWatch, type SummonSignal } from './executor'
@@ -24,7 +25,7 @@ import { createTranscriptRecorder, type TranscriptRecorder } from './voice/trans
 import { installMediaCues, type MediaCues } from './media/app'
 import { installCloudBackup, type CloudBackupHandle } from './backup/electron'
 import { installFeedback, type FeedbackHandle } from './feedback'
-import { allUiWebContents, createMainWindow, openWindow, windowMode, type MainWindow } from './windows'
+import { allUiWebContents, createMainWindow, openWindow, takeConfigSection, windowMode, type MainWindow } from './windows'
 
 const TAKEOVER_HOTKEY = 'F12'
 // 只该开发时生效的开关，在安装版里一律不认
@@ -113,8 +114,11 @@ function start(): void {
   let recorder: CommentRecorder | undefined
   /** 话术记录（CLAUDE.md 第 15 条）：主播说的每句话，按场次写成 CSV，只存在本机 */
   let transcript: TranscriptRecorder | undefined
-  /** 回复模型现在生效的接口设置（地址、模型名、密钥）；只在主进程里用，不传给界面、不进日志 */
-  let getModelApi: (() => { url: string; model: string; key: string } | undefined) | undefined
+  /** 各用途的模型现在生效的接口设置（地址、模型名、密钥）；只在主进程里用，不传给界面、不进日志 */
+  let getModelApi: ((purpose?: ModelPurpose) => { url: string; model: string; key: string } | undefined) | undefined
+  let getModelSecrets: (() => string[]) | undefined
+  /** 语音服务和模型接口的密钥：云端备份、反馈往外送之前从文字里抹掉 */
+  const extraSecrets = (): string[] => [process.env['DASHSCOPE_API_KEY'], ...(getModelSecrets?.() ?? [])].filter((x): x is string => typeof x === 'string' && x.length > 0)
 
   const broadcast = (channel: string, payload: unknown): void => {
     if (!main) return
@@ -181,19 +185,20 @@ function start(): void {
       if (typeof minutes !== 'number' || !Number.isFinite(minutes) || minutes < 0 || minutes > 1440) return
       setLiveElapsed?.(minutes)
     })
-    // 回复模型的接口设置：运营自己填地址、模型名和密钥。密钥加密保存在本机，只写不读
+    // AI 模型的接口设置：运营自己填地址、模型名和密钥。密钥加密保存在本机，只写不读
     // 存储到用的时候才读写，所以 safeStorage 只会在 app ready 之后被调用
-    const modelApi = createModelApiStore({ dir: () => app.getPath('userData'), safeStorage, env: process.env, isPackaged: app.isPackaged })
-    registerModelApiIpc({
-      ipcMain,
-      store: modelApi,
-      test: async () => {
-        const api = modelApi.getEffective()
-        if (!api) return { ok: false, message: '还没填好接口地址、模型名和密钥，先保存再测试' }
-        return testReplyModel(api)
-      }
+    const modelApi = createModelApiStore({
+      dir: () => app.getPath('userData'),
+      safeStorage,
+      env: process.env,
+      isPackaged: app.isPackaged,
+      // 先看界面里存的：刚填好的语音密钥不用重开软件就能借用；没存过再看环境变量
+      getAsrKey: () => appSettings.getAsrKey() ?? process.env['DASHSCOPE_API_KEY']
     })
-    getModelApi = () => modelApi.getEffective()
+    const modelProbe = createModelProbe({ store: modelApi })
+    registerModelApiIpc({ ipcMain, store: modelApi, test: modelProbe.test, list: modelProbe.list })
+    getModelApi = (purpose) => modelApi.getEffective(purpose)
+    getModelSecrets = () => modelApi.getSecrets()
     // 这台电脑上的软件设置：允许在页面上操作、语音密钥。保存后重开才生效
     ipcMain.handle(IPC.getAppSettings, () => appSettings.getStatus())
     ipcMain.handle(IPC.setAppSettings, (_e, input: unknown) => {
@@ -242,7 +247,7 @@ function start(): void {
     })
     ipcMain.handle(IPC.setPageSummoned, (_e, summoned: unknown) => {
       const ctl = main?.pageWindow
-      if (!ctl) return { ok: false, message: '百应页面现在嵌在主窗口里，不能收到后台。先在“这台电脑的设置”里打开独立窗口，重开软件', state: pageWindowState() }
+      if (!ctl) return { ok: false, message: '百应页面现在嵌在主窗口里，不能收到后台。先在“开播配置 → 这台电脑”里打开独立窗口，重开软件', state: pageWindowState() }
       if (summoned === true) {
         // 调出来就是运营要自己看、自己操作：先暂停，再调出；收回后由运营手动恢复
         if (!ctl.isSummoned()) engine.takeover('pageSummoned')
@@ -310,9 +315,10 @@ function start(): void {
     })
     ipcMain.handle(IPC.listRecaps, () => recap.list())
     ipcMain.handle(IPC.getRecap, (_e, id: unknown) => (typeof id === 'string' ? recap.get(id) : null))
-    ipcMain.handle(IPC.openWindow, (_e, name: WindowName) => {
-      openWindow(name)
+    ipcMain.handle(IPC.openWindow, (_e, name: WindowName, section: unknown) => {
+      openWindow(name, CONFIG_SECTIONS.includes(section as ConfigSection) ? (section as ConfigSection) : undefined)
     })
+    ipcMain.handle(IPC.takeConfigSection, () => takeConfigSection())
   }
 
   const installPage = (mainWindow: MainWindow): void => {
@@ -375,7 +381,7 @@ function start(): void {
       engine,
       getConfig: () => config.get().commentReply,
       // 模型接口由运营在开播配置里填；没配好就一个请求都不发
-      getModelApi: () => getModelApi?.(),
+      getModelApi: () => getModelApi?.('reply'),
       modelLimits: { onAlert: (message) => engine.raiseAlert({ code: 'other', feature: 'F4', message }) },
       // 给模型的只有知识库和商品表（连同评论文字），不带昵称、账号、店铺 ID
       getContext: () => ({ knowledge: config.get().comments?.knowledge?.text, products: config.get().products })
@@ -430,7 +436,14 @@ function start(): void {
       installPage(main)
       if (probeEnabled && bridge) startProbe(bridge, main.page.webContents)
       timeline.start()
-      media = installMediaCues({ engine, logStore, userDataDir: app.getPath('userData') })
+      media = installMediaCues({
+        engine,
+        logStore,
+        userDataDir: app.getPath('userData'),
+        openSettings: () => void openWindow('config', 'media'),
+        // 命中触发词后由模型判断是不是真要播（CLAUDE.md 第 28 条）：默认关
+        intentJudge: { enabled: () => config.get().voiceIntentModel?.media === true, getModelApi: () => getModelApi?.('intent') }
+      })
       // 话术记录：只记识别出来的文字，不落音频；场次跟着引擎的开播时间走
       const tr = createTranscriptRecorder({
         dir: join(app.getPath('userData'), 'transcripts'),
@@ -452,7 +465,7 @@ function start(): void {
         // 只有提到“N 号链接”的句子才问模型；没开播、暂停中不问；模型超时或出错按规则走
         intentJudge: {
           enabled: () => config.get().voiceIntentModel?.enabled === true,
-          getModelApi: () => getModelApi?.()
+          getModelApi: () => getModelApi?.('intent')
         },
         onEvent: (e) => {
           // 识别出来的文字送给素材模块匹配触发词；其余事件照旧只在开发时打日志
@@ -482,7 +495,7 @@ function start(): void {
           update: updater?.getInfo().phase ?? 'disabled'
         }),
         // 别的模块的密钥：上传前从文字里抹掉
-        extraSecrets: () => [process.env['DASHSCOPE_API_KEY'], getModelApi?.()?.key].filter((x): x is string => typeof x === 'string' && x.length > 0),
+        extraSecrets,
         broadcast,
         raiseAlert: (message) => engine.raiseAlert({ code: 'backupFailed', feature: 'F5', message }),
         clearAlert: () => engine.clearAlert('backupFailed')
@@ -502,7 +515,7 @@ function start(): void {
           ]
         },
         backupSettings: () => cloud?.settings,
-        extraSecrets: () => [process.env['DASHSCOPE_API_KEY'], getModelApi?.()?.key].filter((x): x is string => typeof x === 'string' && x.length > 0),
+        extraSecrets,
         broadcast
       })
       // 在线升级：只在安装版里、配了升级地址才启动；直播中也能检查和安装，但不自己弹提示框（CLAUDE.md 第 12 条）

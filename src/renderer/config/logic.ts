@@ -1,7 +1,8 @@
 /**
  * 配置界面的纯逻辑：排品、规则默认值、脚本模板。不碰 DOM，方便测试。
  */
-import type { ActionKind, AppSettingsInput, AppSettingsStatus, ModelApiInput, ModelApiStatus, Product, SessionConfig, TimelineRule } from '@shared/types'
+import type { ConfigSection } from '@shared/ipc'
+import type { ActionKind, ModelApiInput, ModelApiStatus, Product, SessionConfig, TimelineRule } from '@shared/types'
 import { buildRequest } from '../../main/timeline/schedule'
 
 export const byCart = (a: Product, b: Product): number => a.cartIndex - b.cartIndex
@@ -174,12 +175,12 @@ export function checkAnswer(a: StandardAnswer, products: Product[], maxChars: nu
 }
 
 /** 回复评论选“自动发送”前的二次确认（CLAUDE.md 第 14 条） */
-export const AUTO_REPLY_CONFIRM = '选了以后，软件按知识库 / 标准答案起草的回复会在倒数后自己发出去（默认 3 秒，可在“各项限制”里改成 0–3 秒），不再逐条确认。发送间隔和单场上限仍然生效。'
+export const AUTO_REPLY_CONFIRM = '选了以后，软件按知识库 / 标准答案起草的回复会在倒数后自己发出去（默认 3 秒，可以在选项下面改成 0–3 秒），不再逐条确认。发送间隔和单场上限仍然生效。'
 
-/** “各功能档位”里选“自动”前的二次确认（CLAUDE.md 第 17 条） */
+/** 讲解、改价和秒杀、福袋和优惠券选“自动”前的二次确认（CLAUDE.md 第 17 条） */
 export function autoLevelConfirm(feature: 'F1' | 'F2' | 'F3'): string {
-  const common = '倒数时可以在控制台点“取消”；一键接管后不执行；点完会回读，对不上就告警并停掉自动执行。'
-  if (feature === 'F2') return `选了以后，听到口令或直播脚本到点时，软件倒数后自己点“讲解”（默认 3 秒，可在“各项限制”里改成 0–3 秒，0 是不倒数直接点），不再等你点确认。商品表为空时会核对页面商品。无法确定时仍然出卡片。${common}`
+  const common = '倒数时可以在控制台点“取消”；一键接管后不执行；点完会再看一遍页面，对不上就告警并停掉自动执行。'
+  if (feature === 'F2') return `选了以后，听到口令或直播脚本到点时，软件倒数后自己点“讲解”（默认 3 秒，可以在选项下面改成 0–3 秒，0 是不倒数直接点），不再等你点确认。商品表为空时会核对页面商品。无法确定时仍然出卡片。${common}`
   const what = feature === 'F1' ? '改价和秒杀' : '福袋和优惠券'
   return `选了以后，直播脚本到点时，软件倒数 3 秒后自己执行“${what}”，不再等你点确认。\n\n注意：${what}在真实的百应页面上还没有验证过（这一块目前暂缓），选了自动也可能点不成或点错，建议先不要在正式直播里用。${common}`
 }
@@ -189,17 +190,121 @@ export const DIRECT_EXPLAIN_CONFIRM = '打开后，主播说到“N 号链接”
 
 /** 打开“口令用模型复核”前的二次确认（CLAUDE.md 第 25 条） */
 export const INTENT_MODEL_CONFIRM =
-  '打开后，主播的话里提到“N 号链接”时，软件把这句话和前面几句的文字发给你在“回复评论”里填的那个模型，让它判断是不是真要讲这个品（感谢下单、向观众确认这类不算）。\n\n要知道的：\n1. 每次复核会让讲解晚大约半秒到一秒；按调用次数向模型服务商付费，只有提到号码的句子才调用，没开播不调用。\n2. 发出去的只有主播说的话的文字和号码，不带音频、账号、店铺信息；主播口头念出的观众昵称会在这段文字里。\n3. 模型超时、出错或没填接口时，按原来的规则判断。'
+  '打开后，主播的话里提到“N 号链接”时，软件把这句话和前面几句的文字发给你在“AI 模型”页里选的那个模型，让它判断是不是真要讲这个品（感谢下单、向观众确认这类不算）。\n\n要知道的：\n1. 每次复核会让讲解晚大约半秒到一秒；按调用次数向模型服务商付费，只有提到号码的句子才调用，没开播不调用。\n2. 发出去的只有主播说的话的文字和号码，不带音频、账号、店铺信息；主播口头念出的观众昵称会在这段文字里。\n3. 模型超时、出错或没填接口时，按原来的规则判断。'
 
 /** 空表也能通过页面核对语音讲解。 */
 export function directExplainHint(products: Product[]): string | null {
-  return products.length ? null : '未导入商品表。能核对页面商品编号或行标识和标题时可直接讲解，否则会出确认卡片。'
+  return products.length ? null : '还没有商品表：能在百应页面上认准是哪个商品时自己讲，认不准就出确认卡片。'
 }
 
 /** 打开要先确认，关掉直接关：返回要不要改 */
 export function confirmToEnable(next: boolean, ask: () => boolean): boolean {
   return next ? ask() : true
 }
+
+// ---------- 整个窗口：几页、有没有改动 ----------
+
+export const SECTION_LABEL: Record<ConfigSection, string> = {
+  products: '商品',
+  explain: '讲解',
+  comments: '评论回复',
+  media: '播素材',
+  script: '直播脚本',
+  ai: 'AI 模型',
+  computer: '这台电脑'
+}
+
+/** 两份配置内容一不一样。不看键的先后；值是 undefined 的键当作没有 */
+export function sameValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
+  if (Array.isArray(a) !== Array.isArray(b)) return false
+  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => sameValue(x, b[i]))
+  const x = a as Record<string, unknown>
+  const y = b as Record<string, unknown>
+  return [...new Set([...Object.keys(x), ...Object.keys(y)])].every((k) => sameValue(x[k], y[k]))
+}
+
+/**
+ * 存进去再读回来，有没有被改过（超出范围、没填完的会自动改好）。
+ * 只是去掉首尾空白、清掉没填的项，不算：运营没填错什么，不用提。
+ */
+export function adjustedOnSave(sent: SessionConfig, stored: SessionConfig): boolean {
+  const tidy = (c: SessionConfig): unknown => ({
+    ...c,
+    comments: {
+      ...c.comments,
+      answers: (c.comments?.answers ?? []).map((a) => ({ ...a, answer: a.answer.trim(), keywords: a.keywords?.length ? a.keywords : undefined })),
+      knowledge: c.comments?.knowledge?.text.trim() || undefined
+    }
+  })
+  return !sameValue(tidy(sent), tidy(stored))
+}
+
+/** 没保存的改动在哪几页（按菜单的顺序）。倒数秒数讲解和评论回复两页都显示，改了两页都算 */
+export function dirtySections(draft: SessionConfig, saved: SessionConfig, mediaDirty: boolean): ConfigSection[] {
+  const diff = (pick: (c: SessionConfig) => unknown): boolean => !sameValue(pick(draft), pick(saved))
+  const out: ConfigSection[] = []
+  if (diff((c) => c.products)) out.push('products')
+  if (diff((c) => [c.voice, c.levels.F2, c.voiceDirectExplain, c.keepExplain, EXPLAIN_LIMITS.map((k) => c.limits[k])])) out.push('explain')
+  if (diff((c) => [c.comments, c.commentReply, c.limits.autoCountdownSec])) out.push('comments')
+  if (mediaDirty) out.push('media')
+  if (diff((c) => [c.timeline, c.levels.F1, c.levels.F3, PAUSED_LIMITS.map((k) => c.limits[k])])) out.push('script')
+  if (diff((c) => c.voiceIntentModel)) out.push('ai')
+  return out
+}
+
+export const sectionNames = (sections: readonly ConfigSection[]): string => sections.map((s) => `“${SECTION_LABEL[s]}”`).join('、')
+
+// ---------- 各项限制分到哪一页 ----------
+
+type LimitKey = keyof SessionConfig['limits']
+/** “讲解”页：第一个紧跟在“倒数后自动讲”下面，其余在“间隔和限制”里 */
+export const EXPLAIN_LIMITS: readonly LimitKey[] = ['autoCountdownSec', 'explainDedupeSec', 'confirmExpireSec', 'manualPrioritySec', 'minClickIntervalMs']
+/** “直播脚本”页的暂缓折叠块 */
+export const PAUSED_LIMITS: readonly LimitKey[] = ['priceChangeConfirmRatio', 'grantMinIntervalMin', 'grantMaxPerSession']
+
+// ---------- 听到“N 号链接”以后 ----------
+
+export type ExplainMode = 'hint' | 'confirm' | 'auto' | 'direct'
+type ExplainConfig = Pick<SessionConfig, 'levels' | 'voiceDirectExplain'>
+
+/**
+ * 配置里的两项（levels.F2、voiceDirectExplain）合起来，主播说“N 号链接”时实际会怎样。照引擎的真实行为：
+ * - 直接讲解只在讲解是“确认”时起作用（引擎只把“本来会出确认卡片的”改成直接执行）；
+ * - 讲解是“只提示”时，直接讲解开着也只提示；是“倒数后自动”时，走倒数，不走直接；
+ * - 'off'（老配置文件里可能有）：什么都不做，界面上四个都不选中。
+ */
+export function explainMode(c: ExplainConfig): ExplainMode | 'off' {
+  if (c.levels.F2 === 'confirm' && c.voiceDirectExplain?.enabled === true) return 'direct'
+  return c.levels.F2
+}
+
+/** 选了一项以后要改的字段。直接讲解要生效，讲解必须是“确认” */
+export function explainModePatch(c: ExplainConfig, mode: ExplainMode): Required<ExplainConfig> {
+  return { levels: { ...c.levels, F2: mode === 'direct' ? 'confirm' : mode }, voiceDirectExplain: { enabled: mode === 'direct' } }
+}
+
+/** 选之前要不要二次确认；要的话返回确认框的文字 */
+export function explainModeConfirm(mode: ExplainMode): string | null {
+  return mode === 'auto' ? autoLevelConfirm('F2') : mode === 'direct' ? DIRECT_EXPLAIN_CONFIRM : null
+}
+
+/** 以前打开过“直接讲”、但另一项设置让它没起作用：说一句，免得运营以为它开着 */
+export function directExplainUnused(c: ExplainConfig): boolean {
+  return c.voiceDirectExplain?.enabled === true && explainMode(c) !== 'direct'
+}
+
+// ---------- 暂缓的几项（改价、秒杀、福袋、优惠券） ----------
+
+const PAUSED_ACTIONS: readonly ActionKind[] = ['flashStart', 'flashEnd', 'grantLuckyBag', 'grantCoupon']
+
+/** 脚本里有几条启用的规则用到了暂缓的动作 */
+export function pausedRuleCount(rules: TimelineRule[]): number {
+  return rules.filter((r) => r.enabled && PAUSED_ACTIONS.includes(r.action.kind)).length
+}
+
+export const LEVEL_LABEL: Record<SessionConfig['levels']['F1'], string> = { off: '关着', hint: '只提示', confirm: '我确认后再做', auto: '倒数后自动做' }
 
 // ---------- 语音播素材 ----------
 
@@ -209,12 +314,15 @@ export function hasMediaApi(w: unknown = globalThis): boolean {
   return !!api && typeof api.getSettings === 'function'
 }
 
-/** 关配置窗口前的提醒文字：说清楚是哪一边没保存；都保存了返回 null */
-export function unsavedOnClose(configDirty: boolean, mediaDirty: boolean): string | null {
-  if (configDirty && mediaDirty) return '开播配置（顶上的“保存”）和语音播素材（“语音播素材”页里的“保存素材”）都有没保存的修改，现在关掉会全部丢掉。'
-  if (configDirty) return '开播配置有没保存的修改（点顶上的“保存”），现在关掉会丢掉。'
-  if (mediaDirty) return '语音播素材有没保存的修改（到“语音播素材”页点“保存素材”），现在关掉会丢掉。'
-  return null
+/**
+ * 关配置窗口前的提醒文字：哪几页没保存、去哪里保存；都保存了返回 null。
+ * pages：归右上角“保存”管的几页；aiDirty：“AI 模型”页的接口和模型，由那一页自己的按钮保存。
+ */
+export function unsavedOnClose(pages: string | null, aiDirty: boolean): string | null {
+  const parts: string[] = []
+  if (pages) parts.push(`${pages}有没保存的修改，点右上角的“保存”`)
+  if (aiDirty) parts.push('“AI 模型”页的接口和模型还没保存，到那一页点“保存接口和模型”')
+  return parts.length ? `${parts.join('；')}。现在关掉会全部丢掉。` : null
 }
 
 /** 知识库文本框的占位示例（灰色，不会保存） */
@@ -240,7 +348,7 @@ export function ipcErrorText(e: unknown): string {
   return raw.replace(/^Error invoking remote method '[^']*':\s*/, '').replace(/^Error:\s*/, '')
 }
 
-/** 模型接口配好了没有：有地址、模型名和密钥 */
+/** 回复评论的模型接口配好了没有：有地址、模型名和密钥。判断主播意思看 aiLogic.ts 的 purposeReady */
 export function modelApiReady(status: ModelApiStatus | null | undefined): boolean {
   return !!status && status.source !== 'none' && !!status.url && !!status.model && status.hasKey
 }
@@ -263,37 +371,13 @@ export function hasAppSettingsApi(w: unknown = globalThis): boolean {
   return !!api && typeof api.getAppSettings === 'function' && typeof api.setAppSettings === 'function'
 }
 
-/** 这次运行实际是不是会在页面上操作 */
-export function pageActionsText(s: AppSettingsStatus): string {
-  return s.pageActionsActive ? '现在：会在页面上操作' : '现在：只读，点确认不会有动作'
-}
-
 /** 打开“允许软件在百应页面上操作”前的二次确认文字 */
 export const ALLOW_PAGE_ACTIONS_CONFIRM =
-  '打开后，你点“确认”的讲解、弹讲解卡、回复评论，软件会在中控台页面上真的点击、输入、发送；持续讲解打开时会自动续弹。随时可以按 F12 一键接管。只在你自己的账号上用。'
-
-/** 需不需要运营注意（摘要那一行标黄、默认展开） */
-export function appSettingsNeedAttention(s: AppSettingsStatus): boolean {
-  return !s.pageActionsActive || s.asrKeySource === 'none' || s.needsRestart
-}
-
-/** 摘要那一行 */
-export function appSettingsSummary(s: AppSettingsStatus): string {
-  const page = s.pageActionsActive ? '会在页面上操作' : '只读（点确认不会有动作）'
-  const key = s.asrKeySource === 'saved' ? '已填写' : s.asrKeySource === 'env' ? '用的环境变量（开发用）' : '没填'
-  return `页面操作：${page}${s.pageWindowActive ? ' · 独立窗口' : ''} · 语音服务密钥：${key}${s.needsRestart ? ' · 改过的设置重开软件后生效' : ''}`
-}
-
-/** 语音密钥表单 → 保存请求：keep 不传（不改），clear 空字符串（清除），set 新填的 */
-export function buildAsrKeyInput(mode: KeyMode, keyText: string): AppSettingsInput | null {
-  if (mode === 'clear') return { asrKey: '' }
-  if (mode === 'set' && keyText.trim()) return { asrKey: keyText.trim() }
-  return null
-}
+  '打开后，你点“确认”的讲解、弹讲解卡、回复评论，软件会在百应页面上真的点击、输入、发送；持续讲解打开时会自动续弹。随时可以按 F12 一键接管。只在你自己的账号上用。'
 
 // ---------- 话术记录（CLAUDE.md 第 15 条） ----------
 
-export const TRANSCRIPT_NOTE = '直播中主播说的每句话会记成文字，每场一个文件，只存在这台电脑上，保留 90 天。不保存录音。'
+export const TRANSCRIPT_NOTE = '直播时说的每句话记成文字，每场一个文件，保留 90 天，不录音。'
 
 /** 有没有 window.wzk.openTranscriptFolder（演示、单元测试里没有） */
 export function hasTranscriptApi(w: unknown = globalThis): boolean {
@@ -309,12 +393,4 @@ export function transcriptFolderError(r: { ok: boolean; message?: string } | und
 
 // ---------- 百应页面放进独立窗口（试验） ----------
 
-export const PAGE_WINDOW_NOTE =
-  '打开后，百应页面不再嵌在左边，而是单独一个窗口，可以收到后台：收到后台后软件照常读页面、照常点，你看到的是控制台。在控制台上点‘查看百应页面’可以随时调出来，调出时软件会自动暂停。重开软件后生效。'
-
 export const PAGE_WINDOW_CONFIRM = '这是试验功能。打开并重开后，软件会变成两个窗口。发现任何不对，回到这里关掉并重开，就恢复成原来的样子。'
-
-/** 这次启动百应页面在哪 */
-export function pageWindowText(s: AppSettingsStatus): string {
-  return s.pageWindowActive ? '现在：独立窗口' : '现在：嵌在左边'
-}

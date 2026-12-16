@@ -301,12 +301,13 @@ describe('听到口令直接讲解：回读', () => {
     const second = t.engine.submit(voice(2))
     await tick(1000)
     expect(t.calls).toHaveLength(2)
-    expect(t.find(second.id)).toMatchObject({ status: 'failed', detail: expect.stringContaining('退回确认档') })
+    expect(t.find(second.id)).toMatchObject({ status: 'failed', detail: expect.stringContaining('先出卡片等你确认') })
     const alert = t.engine.getState().alerts[0]!
     expect(alert).toMatchObject({ code: 'verifyMismatch', feature: 'F2' })
     expect(alert.message).toContain('听到口令直接讲解')
-    expect(alert.message).toContain('退回确认档')
+    expect(alert.message).toContain('先出卡片等你确认')
     expect(Object.keys(t.engine.getHalted())).toEqual(['voiceDirectExplain'])
+    expect(t.engine.getState().degraded).toEqual({ directExplain: true })
 
     // 之后的口令出确认卡片，确认了才执行
     const third = t.engine.submit(voice(3))
@@ -343,6 +344,7 @@ describe('听到口令直接讲解：回读', () => {
         t.engine.setConfig(makeConfig())
       }
       expect(t.engine.getHalted()).toEqual({})
+      expect(t.engine.getState().degraded).toBeUndefined()
       expect(t.engine.submit(voice(4)).status).toBe('executing')
     }
   })

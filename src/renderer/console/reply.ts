@@ -5,6 +5,7 @@
 import type { ActionRecord } from '@shared/types'
 import { reasonLabel, remainingSec } from './format'
 import { directExplainLines, isDirectExplain } from './direct'
+import { plainText } from './notices'
 
 /** 回复文字的上限（约定：1–100 字） */
 export const REPLY_MAX_CHARS = 100
@@ -76,7 +77,7 @@ export function replyCardView(record: ActionRecord, now: number): ReplyCardView 
   }
 }
 
-/** 待处理列表里的先后：讲解（包括续弹）更急排上面，回复评论排下面；同一档里快到期的在前 */
+/** 待处理列表里的先后：讲解（包括再弹）更急排上面，回复评论排下面；同一档里快到期的在前 */
 function urgency(record: Pick<ActionRecord, 'kind'>): number {
   return isReply(record) ? 1 : 0
 }
@@ -98,5 +99,6 @@ export function recentLines(record: ActionRecord): { text: string; sub: string }
     }
   }
   if (isDirectExplain(record)) return directExplainLines(record)
-  return { text: record.summary, sub: reasonLabel(record.reason) }
+  // 再弹讲解卡的 summary 里没有别的话，只换叫法
+  return { text: record.kind === 'explainPop' ? plainText(record.summary) : record.summary, sub: reasonLabel(record.reason) }
 }

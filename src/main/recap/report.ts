@@ -245,7 +245,10 @@ export function buildRecap(session: RecapSession, allLogs: readonly LogEntry[], 
   const pops = actions.filter((a) => a.kind === 'explainPop' && a.reason?.type === 'keepExplain')
   const replies = actions.filter((a) => a.kind === 'replyComment')
   const replyCount = (status: LogEntry['status']): number => replies.filter((a) => a.last.status === status).length
-  const media = logs.filter((e) => e.kind === 'mediaCue')
+  // “模型判断要不要播”的记录不是播放：判成不播、等模型时被停掉的算没播，其余不计（真播了另有一条）
+  const media = logs
+    .filter((e) => e.kind === 'mediaCue' && e.mediaJudge !== 'play' && e.mediaJudge !== 'rule')
+    .map((e) => (e.mediaJudge ? { ...e, status: 'blocked' as const } : e))
 
   const explained = new Map<number, number>()
   for (const a of actions) {

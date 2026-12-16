@@ -1,22 +1,5 @@
-/* 云端备份：设置面板和状态小组件。挂进开播配置时沿用 config.css 的 .pc-* / button / input 样式，这里只补自己的；
+/* 云端备份：二次确认框和状态小组件。设置页的其余样式在 config/computer.css；
    状态小组件要挂进控制台（console.css 没有这些类），所以颜色都自己带 */
-.bk-panel { padding: 8px 16px; border-bottom: 1px solid #2a2e35; background: #171a1f; }
-.bk-panel.attention { background: #2a2414; border-bottom-color: #5c4a1c; }
-.bk-summary { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.bk-body { padding: 6px 0 4px; }
-.bk-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 8px; }
-.bk-row > b, .bk-row > label > b { white-space: nowrap; }
-.bk-grid { display: grid; grid-template-columns: max-content minmax(160px, 320px) 1fr; gap: 8px 12px; align-items: center; margin-top: 10px; }
-.bk-grid input { width: 100%; box-sizing: border-box; }
-.bk-grid .bk-tip { color: #8b929d; font-size: 13px; }
-.bk-hint { color: #8b929d; font-size: 13px; margin: 6px 0 0; line-height: 1.6; }
-.bk-indent { padding-left: 24px; }
-.bk-advice { margin: 8px 0 0; padding-left: 20px; color: #c9ced6; font-size: 13px; line-height: 1.7; }
-.bk-box { margin-top: 10px; padding-top: 8px; border-top: 1px dashed #3a3524; }
-.bk-ok { color: #57ab5a; }
-.bk-warn { color: #e3b341; }
-.bk-error { color: #f47067; }
-.bk-muted { color: #8b929d; }
 .bk-mask { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.55); display: flex; align-items: center; justify-content: center; z-index: 100; }
 .bk-modal { background: #1c1f24; border: 1px solid #3a404a; border-radius: 8px; padding: 18px 20px; width: min(560px, 92vw); max-height: 86vh; overflow: auto; color: #e8eaed; }
 .bk-modal h2 { font-size: 16px; margin: 0 0 8px; }

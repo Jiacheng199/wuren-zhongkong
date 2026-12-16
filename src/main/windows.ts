@@ -6,7 +6,7 @@
  */
 import { join } from 'node:path'
 import { app, BaseWindow, BrowserWindow, WebContentsView, screen, shell } from 'electron'
-import type { WindowName } from '@shared/ipc'
+import { IPC, type ConfigSection, type WindowName } from '@shared/ipc'
 
 const CONSOLE_WIDTH = 420
 const DEFAULT_PAGE_URL = 'https://buyin.jinritemai.com/dashboard/live/control'
@@ -279,8 +279,21 @@ const WINDOW_LOOK: Record<WindowName, { width: number; height: number; title: st
   feedback: { width: 820, height: 860, title: '反馈' }
 }
 
-export function openWindow(name: WindowName): BrowserWindow {
+let configSection: ConfigSection | null = null
+/** 开播配置一加载就来取：该停在哪一页。取完就清 */
+export function takeConfigSection(): ConfigSection | null {
+  const s = configSection
+  configSection = null
+  return s
+}
+
+export function openWindow(name: WindowName, section?: ConfigSection): BrowserWindow {
   const existing = extraWindows.get(name)
+  if (name === 'config' && section) {
+    // 界面还没加载好时由它自己来取；已经加载好的推过去
+    if (existing && !existing.isDestroyed() && !existing.webContents.isLoading()) existing.webContents.send(IPC.gotoConfigSection, section)
+    else configSection = section
+  }
   if (existing && !existing.isDestroyed()) {
     if (windowMode === 'normal') existing.focus()
     return existing

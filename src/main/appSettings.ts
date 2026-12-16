@@ -50,7 +50,7 @@ export function createAppSettingsStore(options: AppSettingsOptions): AppSettings
   const dir = (): string => (typeof options.dir === 'function' ? options.dir() : options.dir)
   const file = (): string => join(dir(), options.fileName ?? 'app-settings.json')
   let cache: StoredFile | undefined
-  let started: { pageActions: boolean; savedAllow: boolean; asrKey: 'saved' | 'env' | 'none'; pageWindow: boolean; savedPageWindow: boolean } | undefined
+  let started: { pageActions: boolean; savedAllow: boolean; asrKey: 'saved' | 'env' | 'none'; pageWindow: boolean; savedPageWindow: boolean; savedKey: string | undefined } | undefined
 
   const canStore = (): boolean => {
     try {
@@ -109,7 +109,7 @@ export function createAppSettingsStore(options: AppSettingsOptions): AppSettings
     const asrKeySource: AppSettingsStatus['asrKeySource'] = hasAsrKey ? 'saved' : options.envHasAsrKey ? 'env' : 'none'
     const allowPageActions = stored.allowPageActions === true
     const pageWindow = stored.pageWindow === true
-    const needsRestart = started !== undefined && (started.savedAllow !== allowPageActions || started.asrKey !== asrKeySource || started.savedPageWindow !== pageWindow)
+    const needsRestart = started !== undefined && (started.savedAllow !== allowPageActions || started.asrKey !== asrKeySource || started.savedKey !== getAsrKey() || started.savedPageWindow !== pageWindow)
     return {
       allowPageActions,
       pageActionsActive: started?.pageActions ?? false,
@@ -151,7 +151,7 @@ export function createAppSettingsStore(options: AppSettingsOptions): AppSettings
     set,
     getAsrKey,
     markStarted: (active) => {
-      started = { pageActions: active.pageActions, asrKey: active.asrKey, pageWindow: active.pageWindow ?? false, savedAllow: load().allowPageActions === true, savedPageWindow: load().pageWindow === true }
+      started = { pageActions: active.pageActions, asrKey: active.asrKey, pageWindow: active.pageWindow ?? false, savedAllow: load().allowPageActions === true, savedPageWindow: load().pageWindow === true, savedKey: getAsrKey() }
     }
   }
 }

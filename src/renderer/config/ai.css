@@ -1,0 +1,36 @@
+/* “AI 模型”一页 */
+.ai-key-source { margin-top: 12px; }
+.ai-key-source > p { margin: 8px 0 0; }
+.ai-api input.ai-wide { width: 420px; }
+.ai-api input.ai-key { width: 280px; }
+.ai-list-note { margin: 0 0 8px; font-size: 13px; }
+.ai-model { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 16px; align-items: start; padding: 12px 0; border-bottom: 1px solid #22262c; }
+.ai-model:last-child { border-bottom: none; }
+.ai-model-name b { font-weight: 600; }
+.ai-model-name small { display: block; margin-top: 2px; color: #8b929d; font-size: 13px; line-height: 1.5; }
+.ai-model-ctl { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ai-same { flex-basis: 100%; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.ai-same input { margin: 0; }
+.ai-result { flex-basis: 100%; margin: 0; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+
+.ai-combo { position: relative; display: inline-flex; width: 320px; max-width: 100%; }
+.ai-combo > input { width: 100%; padding-right: 34px; }
+button.ai-combo-btn { position: absolute; right: 1px; top: 1px; bottom: 1px; width: 30px; padding: 0; border: none; background: transparent; color: #aab0ba; }
+.ai-same-name { padding: 4px 6px; border: 1px dashed #343a43; border-radius: 5px; overflow-wrap: anywhere; }
+.ai-combo-list { position: absolute; z-index: 20; top: calc(100% + 4px); left: 0; right: 0; margin: 0; padding: 4px; list-style: none; max-height: 240px; overflow: auto; background: #1c1f24; border: 1px solid #3a404a; border-radius: 6px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); }
+.ai-combo-list li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; border-radius: 4px; cursor: pointer; overflow-wrap: anywhere; }
+.ai-combo-list li small { color: #57ab5a; flex: none; }
+.ai-combo-list li:hover, .ai-combo-list li.at { background: #2a2f37; }
+.ai-combo-list li[aria-selected='true'] { color: #8fb8f6; }
+.ai-combo-list li.ai-combo-empty { color: #8b929d; cursor: default; background: transparent; }
+
+/* 接口和模型共用的保存条：滚动时留在底部看得见 */
+.ai-save { position: sticky; bottom: -16px; z-index: 10; display: flex; align-items: center; justify-content: flex-end; gap: 12px; margin: -12px 0 24px; padding: 10px 16px; background: #181b20; border: 1px solid #262a31; border-radius: 8px; }
+.ai-inactive { display: block; }
+
+.ai-api button:focus-visible, .ai-api input:focus-visible { outline: 2px solid #8fb8f6; outline-offset: 1px; }
+
+@media (max-width: 1000px) {
+  .ai-model { grid-template-columns: 1fr; gap: 8px; }
+  .ai-api input.ai-wide { width: 340px; }
+}

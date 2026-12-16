@@ -363,7 +363,7 @@ describe('暂停恢复后自动接上持续讲解（所有接管来源）', () =
       ['核对不到 3 号', (t) => t.engine.reportPage({ currentExplain: { cartIndex: 3, unverifiedSince: 1 } })],
       ['没在直播', (t) => t.engine.reportPage({ liveStartedAt: undefined })],
       ['9 号不在本场排品里', (t) => t.engine.reportPage({ currentExplain: { cartIndex: 9 } })],
-      ['讲解是提示档', (t) => t.engine.setConfig(makeConfig({ levels: { F2: 'hint' } }))]
+      ['讲解选的是只提示', (t) => t.engine.setConfig(makeConfig({ levels: { F2: 'hint' } }))]
     ]
     for (const [why, change] of cases) {
       const t = setup()

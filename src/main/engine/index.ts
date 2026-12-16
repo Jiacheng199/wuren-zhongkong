@@ -75,6 +75,8 @@ export const REPLY_SAME_TEXT_MS = 60_000
 /** 回复评论：连续几次没发出去就停用 */
 export const REPLY_MAX_FAILS = 2
 const REPLY_HALT_KEY = 'replyComment'
+/** 告警、日志里写给运营看的功能名 */
+const FEATURE_LABEL = { F1: '改价', F2: '讲解', F3: '福袋和券' } as const
 /** 本场退回确认档的两项（getHalted() 里能查到；恢复不解除，新的一场或运营重新打开才解除） */
 const DIRECT_FALLBACK_KEY = 'voiceDirectExplain'
 const REPLY_AUTO_FALLBACK_KEY = 'commentReplyAuto'
@@ -317,6 +319,18 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
   /** 这次暂停期间运营点过“停止持续讲解”：恢复时不自动接上 */
   let keepStoppedWhilePaused = false
 
+  /** 停用、退回变了以后告诉控制台；没变就不通知 */
+  function syncDegraded(): void {
+    const next: NonNullable<EngineState['degraded']> = {
+      ...(fallbacks.has(DIRECT_FALLBACK_KEY) && { directExplain: true as const }),
+      ...(fallbacks.has(REPLY_AUTO_FALLBACK_KEY) && { replyAuto: true as const }),
+      ...(halted.has(REPLY_HALT_KEY) && { reply: true as const })
+    }
+    const old = state.degraded
+    if (old?.directExplain === next.directExplain && old?.replyAuto === next.replyAuto && old?.reply === next.reply) return
+    touch({ degraded: Object.keys(next).length > 0 ? next : undefined })
+  }
+
   // ───────── 日志 ─────────
   let logBroken = false
   const writeLog = (entry: LogInput): void => {
@@ -486,7 +500,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     const at = r.createdAt
     if (state.mode === 'paused') return { block: '已暂停，未执行' }
     const featureLevel = isLeveled(r.feature) ? state.levels[r.feature] : undefined
-    if (featureLevel === 'off') return { block: `${r.feature} 功能已关闭` }
+    if (featureLevel === 'off') return { block: `${FEATURE_LABEL[r.feature as 'F1' | 'F2' | 'F3']}已关闭` }
     if (r.kind === 'explainPop') return { block: '“弹出讲解卡”只由持续讲解发起，不接受口令和脚本' }
     if (r.kind === 'replyComment') {
       // 档位以配置为准，请求里自带的 level 不算。自动档 2026-12-13 起放开：配置里选了就认，不看 allowAuto
@@ -551,14 +565,14 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     if (level === 'auto') {
       if (!allowAuto) {
         level = 'confirm'
-        note = '自动档未开启，改为人工确认'
+        note = '自动执行没打开，改为人工确认'
       } else if (isFlash(r.kind) && priceChangeTooBig(r)) {
         level = 'confirm'
         note = `改价幅度超过 ${Math.round(limits.priceChangeConfirmRatio * 100)}%，必须人工确认`
       } else if (r.kind === 'explain' && !known) {
         // 和直接讲解一样：商品表和页面列表都确定不了是哪个商品，就不自己点，出卡片等确认
         level = 'confirm'
-        note = '商品表和页面商品列表都确定不了是哪个商品，自动档这次不自己执行，等确认'
+        note = '商品表和页面商品列表都确定不了是哪个商品，这次不自己执行，等确认'
       }
     }
     if (level === 'confirm' && directWanted) {
@@ -838,9 +852,10 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       directFails++
       const stop = directFails >= DIRECT_EXPLAIN_MAX_FAILS
       const detail = stop
-        ? `${why}；直接讲解连续 ${directFails} 次没成功，本场已停掉“听到口令直接讲解”，退回确认档（之后的口令会出确认卡片）`
+        ? `${why}；直接讲解连续 ${directFails} 次没成功，本场已停掉“听到口令直接讲解”，之后的口令会先出卡片等你确认`
         : `${why}（${DIRECT_NOTE}）`
       if (stop) fallbacks.set(DIRECT_FALLBACK_KEY, detail)
+      syncDegraded()
       transition(record, 'failed', detail)
       addAlert({ code, feature: 'F2', message: `${record.summary}：${detail}` })
       return
@@ -1058,6 +1073,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       : why
     if (stop) halted.set(REPLY_HALT_KEY, detail)
     if (dropAuto) fallbacks.set(REPLY_AUTO_FALLBACK_KEY, detail)
+    syncDegraded()
     transition(record, 'failed', detail)
     addAlert({ code, feature: 'F4', message: `${record.summary}：${detail}` })
   }
@@ -1257,7 +1273,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     const cur = state.currentExplain
     let why: string | undefined
     if (stopped) why = '暂停期间运营点了“停止持续讲解”'
-    else if (!keepAllowed()) why = state.levels.F2 === 'off' ? 'F2 功能已关闭' : '讲解是提示档'
+    else if (!keepAllowed()) why = state.levels.F2 === 'off' ? '讲解已关闭' : '讲解选的是只提示'
     else if (state.liveStartedAt === undefined) why = '没在直播'
     else if (!cur) why = '页面上没有正在讲解的商品'
     else if (cur.unverifiedSince !== undefined) why = `页面上暂时核对不到 ${cur.cartIndex} 号（讲解行不在屏幕上）`
@@ -1370,6 +1386,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       batch(() => {
         const lifted = halted.size
         halted.clear()
+        syncDegraded()
         replyFails = 0
         directFails = 0
         touch({
@@ -1413,6 +1430,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
         // “本场退回确认档”的也只管到这一场
         fallbacks.clear()
         directFails = 0
+        syncDegraded()
       }
       const before = state
       const changed = pagePatch(patch)
@@ -1475,6 +1493,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
         directFails = 0
       }
       voiceDirectEnabled = direct
+      syncDegraded()
       replyCfg = {
         enabled: reply?.enabled === true,
         // 自动发送 2026-12-13 起放开：配置里选了就认，不看 allowAuto
@@ -1487,7 +1506,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
         const k = state.keepExplain
         if (!k) return
         if (!keepCfg.enabled) stopKeep('配置里关掉了持续讲解')
-        else if (!keepAllowed()) stopKeep(state.levels.F2 === 'off' ? 'F2 功能已关闭' : 'F2 改成了提示档')
+        else if (!keepAllowed()) stopKeep(state.levels.F2 === 'off' ? '讲解已关闭' : '讲解改成了只提示')
         else if (notInProducts(k.cartIndex)) stopKeep('商品不在本场排品里')
         else if (keepCfg.intervalMs !== oldIntervalMs) scheduleKeep(Math.max(now(), (k.lastPopAt ?? k.since) + keepCfg.intervalMs))
       })
@@ -1502,6 +1521,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       fallbacks.clear()
       replyFails = 0
       directFails = 0
+      syncDegraded()
     },
 
     stopKeepExplain() {

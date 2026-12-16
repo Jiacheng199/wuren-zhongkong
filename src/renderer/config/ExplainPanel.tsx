@@ -1,0 +1,208 @@
+/** “讲解”一页：听到“N 号链接”以后怎么做、持续讲解、口令词、让模型判断（只显示状态）、话术记录 */
+import { useState } from 'react'
+import type { ConfigSection } from '@shared/ipc'
+import type { SessionConfig } from '@shared/types'
+import { DEFAULT_KEEP_EXPLAIN, KEEP_EXPLAIN_INTERVAL } from '../../main/config/sanitize'
+import { Choice, Fold, NumberInput, Row, Section, Toggle, WordList } from './fields'
+import { LimitRow, limitText } from './limits'
+import {
+  EXPLAIN_LIMITS,
+  TRANSCRIPT_NOTE,
+  confirmToEnable,
+  directExplainHint,
+  directExplainUnused,
+  explainMode,
+  explainModeConfirm,
+  explainModePatch,
+  hasTranscriptApi,
+  ipcErrorText,
+  transcriptFolderError,
+  type ExplainMode
+} from './logic'
+import { useModelApiStatus } from './ModelApiPanel'
+import { modelApiLine } from './modelLine'
+
+interface Props {
+  config: SessionConfig
+  onPatch: (p: Partial<SessionConfig>) => void
+  onGo: (section: ConfigSection) => void
+}
+
+export function ExplainPanel({ config, onPatch, onGo }: Props) {
+  return (
+    <>
+      <ModeSection config={config} onPatch={onPatch} />
+      <KeepSection config={config} onPatch={onPatch} />
+      <WordsSection config={config} onPatch={onPatch} onGo={onGo} />
+      <TranscriptSection />
+    </>
+  )
+}
+
+function ModeSection({ config, onPatch }: Pick<Props, 'config' | 'onPatch'>) {
+  const mode = explainMode(config)
+  const { limits } = config
+  const sec = limits.autoCountdownSec
+  const scriptExplains = config.timeline.some((r) => r.enabled && r.action.kind === 'explain')
+  const setLimits = (next: SessionConfig['limits']): void => onPatch({ limits: next })
+  // 倒数秒数紧跟在“倒数后自动讲”下面；没选它的时候收在“间隔和限制”里，照样能改
+  const folded = EXPLAIN_LIMITS.filter((k) => mode !== 'auto' || k !== 'autoCountdownSec')
+  const countdownDesc = '填 0 就是不倒数，直接讲。评论回复也用这个数。'
+  return (
+    <Section title="听到“N 号链接”以后">
+      <Choice<ExplainMode>
+        name="explainMode"
+        label="听到“N 号链接”以后"
+        value={mode === 'off' ? undefined : mode}
+        options={[
+          { value: 'hint', label: '只提示', desc: '控制台提醒该讲几号，你自己去点。' },
+          { value: 'confirm', label: '我确认后再讲', desc: '控制台弹出卡片，你点确认，软件去点讲解。' },
+          { value: 'auto', label: '倒数后自动讲', desc: sec > 0 ? `倒数 ${sec} 秒后自己讲，倒数时可以取消。` : '现在倒数填的是 0 秒，会直接讲。' },
+          { value: 'direct', label: '听到就直接讲', desc: '马上讲，不倒数，也不用你确认。' }
+        ]}
+        onChange={(next) => {
+          const text = explainModeConfirm(next)
+          if (confirmToEnable(text !== null, () => window.confirm(text ?? ''))) onPatch(explainModePatch(config, next))
+        }}
+      />
+      {mode === 'off' && <p className="warn note">讲解现在是关着的，听到口令什么都不做。选上面一项就会打开。</p>}
+      {mode === 'auto' && <LimitRow limitKey="autoCountdownSec" limits={limits} onChange={setLimits} desc={countdownDesc} />}
+      {(mode === 'auto' || mode === 'direct') && (
+        <p className="hint note">
+          认不准是哪个商品时，仍然弹出卡片等你确认。{mode === 'direct' && '听着像在回应观众的话，只提示。'}
+          {mode === 'direct' && scriptExplains && '直播脚本里的讲解，也等你确认。'}
+        </p>
+      )}
+      {(mode === 'auto' || mode === 'direct') && directExplainHint(config.products) && <p className="warn note">{directExplainHint(config.products)}</p>}
+      {directExplainUnused(config) && mode !== 'off' && <p className="hint note">以前打开过“听到就直接讲”，但没有起作用，现在按上面选中的来。想直接讲，选最后一项。</p>}
+      <Fold
+        title="间隔和限制"
+        summary={`同一个商品 ${limitText(limits, 'explainDedupeSec')}内不重复 · 卡片 ${limitText(limits, 'confirmExpireSec')}作废 · 你点过后让 ${limitText(limits, 'manualPrioritySec')} · 点击隔 ${limitText(limits, 'minClickIntervalMs')}`}
+      >
+        {folded.map((k) => (
+          <LimitRow key={k} limitKey={k} limits={limits} onChange={setLimits} desc={k === 'autoCountdownSec' ? `自动讲解、自动发评论回复时用。填 0 就是不倒数。` : undefined} />
+        ))}
+      </Fold>
+    </Section>
+  )
+}
+
+/** 持续讲解：讲解成功后自动续弹讲解卡（CLAUDE.md 第 8 条） */
+function KeepSection({ config, onPatch }: Pick<Props, 'config' | 'onPatch'>) {
+  const keep = config.keepExplain ?? DEFAULT_KEEP_EXPLAIN
+  const { min, max } = KEEP_EXPLAIN_INTERVAL
+  const out = !Number.isInteger(keep.intervalSec) || keep.intervalSec < min || keep.intervalSec > max
+  const mode = explainMode(config)
+  const usable = mode !== 'hint' && mode !== 'off'
+  return (
+    <Section title="持续讲解">
+      <Toggle
+        label="隔一会儿自动再弹一次讲解卡"
+        desc="讲解成功后开始，换商品、取消讲解、一键接管或下播就停。"
+        checked={keep.enabled}
+        disabled={!usable}
+        onChange={(enabled) => onPatch({ keepExplain: { ...keep, enabled } })}
+      />
+      <Row label="隔多久弹一次" desc={out ? <span className="warn">超出能填的范围，保存时会自动改到范围内。</span> : undefined}>
+        <NumberInput
+          ariaLabel="隔多久弹一次讲解卡"
+          value={keep.intervalSec}
+          width={72}
+          invalid={out}
+          disabled={!usable}
+          onCommit={(n) => n !== undefined && onPatch({ keepExplain: { ...keep, intervalSec: n } })}
+        />
+        <span className="unit">秒</span>
+        <span className="range">
+          {min}–{max}
+        </span>
+      </Row>
+      {!usable && (
+        <p className="warn note">
+          现在用不了：上面选的是{mode === 'off' ? '关着' : '“只提示”'}，要先换成另外三项之一。{keep.enabled && '开关还留着，换了以后就起作用。'}
+        </p>
+      )}
+    </Section>
+  )
+}
+
+function WordsSection({ config, onPatch, onGo }: Props) {
+  const { voice } = config
+  const example = voice.explainVerbs[0] ?? '讲解'
+  const judging = config.voiceIntentModel?.enabled === true
+  const [status] = useModelApiStatus()
+  const line = modelApiLine(status, 'intent')
+  return (
+    <Section title="口令">
+      <div className="ui-row">
+        <div className="ui-row-text">
+          <b>讲解的口令词</b>
+          <small>只说“3 号”、不带“链接”时，要有这些词才算。至少留一个。</small>
+        </div>
+        <div className="ui-row-extra">
+          <WordList words={voice.explainVerbs} minCount={1} ariaLabel="添加讲解的口令词" placeholder="输入后回车添加" onChange={(explainVerbs) => onPatch({ voice: { ...voice, explainVerbs } })} />
+        </div>
+      </div>
+      <div className="ui-row">
+        <div className="ui-row-text">
+          <b>停止口令</b>
+          <small>说出来等同按“一键接管”，马上停下全部自动操作。至少留一个。</small>
+        </div>
+        <div className="ui-row-extra">
+          <WordList words={voice.stopWords} minCount={1} ariaLabel="添加停止口令" placeholder="输入后回车添加" onChange={(stopWords) => onPatch({ voice: { ...voice, stopWords } })} />
+        </div>
+      </div>
+      <Row
+        label="让模型判断是不是真要讲"
+        desc={
+          judging && line && !line.ready ? (
+            <span className="warn">{line.text}，现在还是按原来的规则判断。</span>
+          ) : (
+            '提到“N 号链接”时，分清是要讲，还是在回应观众。'
+          )
+        }
+      >
+        <span className={judging ? 'ok' : 'muted'}>{judging ? '开着' : '关着'}</span>
+        <button className="link" onClick={() => onGo('ai')}>
+          去“AI 模型”页改
+        </button>
+      </Row>
+      <Fold title="哪些话算口令" summary="说到“N 号链接”就算">
+        <ul className="tips">
+          <li>说到“N 号链接”就算，不要求固定说法，比如“{example} 3 号链接”“我现在给大家介绍一下 3 号链接”。</li>
+          <li>说“不讲”“讲完了”“卖完了”这类的不算。</li>
+          <li>感谢下单、向观众确认、复述观众提问的不算。</li>
+          <li>只认号码，不认商品名。</li>
+        </ul>
+      </Fold>
+    </Section>
+  )
+}
+
+/** 话术记录：说明 + 打开文件夹 */
+function TranscriptSection() {
+  const [error, setError] = useState<string | null>(null)
+  const available = hasTranscriptApi(window)
+  return (
+    <Section title="话术记录">
+      <Row label="主播说过的话" desc={TRANSCRIPT_NOTE}>
+        {available ? (
+          <button
+            onClick={() => {
+              setError(null)
+              window.wzk.openTranscriptFolder().then(
+                (r) => setError(transcriptFolderError(r)),
+                (e) => setError(ipcErrorText(e))
+              )
+            }}
+          >
+            打开文件夹
+          </button>
+        ) : (
+          <span className="muted">请在软件里打开</span>
+        )}
+      </Row>
+      {error && <p className="error">{error}</p>}
+    </Section>
+  )
+}
