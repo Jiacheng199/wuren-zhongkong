@@ -76,12 +76,11 @@ export function updateButtons(info: UpdateInfo): UpdateButtons {
   return { canCheck: info.phase !== 'disabled' && !busy, showInstall, canInstall: showInstall }
 }
 
-/** 摘要那一行里的版本 */
-export function versionSummary(info: UpdateInfo | null): string {
-  if (!info) return ''
-  const extra = info.phase === 'ready' || info.phase === 'postponed' || info.phase === 'prompting' ? `（新版 ${info.newVersion ?? ''} 已下载好）` : ''
-  return `版本 ${info.currentVersion}${extra}`
-}
+/** 是不是开发版：开发版的升级模块一律报“开发版不在线升级” */
+export const isDevBuild = (info: UpdateInfo | null | undefined): boolean => info?.phase === 'disabled' && !!info.disabledReason?.startsWith('开发版')
+
+/** 版本号。开发版报上来的可能是 Electron 自己的版本号，不显示 */
+export const versionText = (info: UpdateInfo): string => (isDevBuild(info) ? '开发版' : info.currentVersion)
 
 /** 点“现在安装”：先二次确认（直播中用更重的那一版），确认了才装。取消返回 null */
 export async function runInstall(

@@ -247,7 +247,7 @@ function start(): void {
     })
     ipcMain.handle(IPC.setPageSummoned, (_e, summoned: unknown) => {
       const ctl = main?.pageWindow
-      if (!ctl) return { ok: false, message: '百应页面现在嵌在主窗口里，不能收到后台。先在“这台电脑的设置”里打开独立窗口，重开软件', state: pageWindowState() }
+      if (!ctl) return { ok: false, message: '百应页面现在嵌在主窗口里，不能收到后台。先在“开播配置 → 这台电脑”里打开独立窗口，重开软件', state: pageWindowState() }
       if (summoned === true) {
         // 调出来就是运营要自己看、自己操作：先暂停，再调出；收回后由运营手动恢复
         if (!ctl.isSummoned()) engine.takeover('pageSummoned')
