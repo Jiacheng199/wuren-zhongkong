@@ -16,11 +16,11 @@ import {
   explainModePatch,
   hasTranscriptApi,
   ipcErrorText,
-  modelApiLine,
   transcriptFolderError,
   type ExplainMode
 } from './logic'
 import { useModelApiStatus } from './ModelApiPanel'
+import { modelApiLine } from './modelLine'
 
 interface Props {
   config: SessionConfig

@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Product, TimelineRule } from '@shared/types'
 import { defaultConfig } from '../../main/config/sanitize'
-import { adjustedOnSave, dirtySections, modelApiLine, pausedRuleCount, sameValue, sectionNames, PAGE_WINDOW_CONFIRM, PAGE_WINDOW_NOTE, pageWindowText, TRANSCRIPT_NOTE, hasTranscriptApi, transcriptFolderError, ALLOW_PAGE_ACTIONS_CONFIRM, INTENT_MODEL_CONFIRM, appSettingsNeedAttention, appSettingsSummary, buildAsrKeyInput, hasAppSettingsApi, pageActionsText, buildModelApiInput, hasModelApi, ipcErrorText, modelApiReady, KNOWLEDGE_PLACEHOLDER, unsavedOnClose, hasMediaApi, ANSWER_CATEGORIES, ANSWER_EXAMPLES, RULE_ACTIONS, applyTemplate, checkAnswer, newAnswer, AUTO_REPLY_CONFIRM, DIRECT_EXPLAIN_CONFIRM, autoLevelConfirm, directExplainHint, confirmToEnable, makeTemplate, moveProduct, nextCartIndex, parseOptionalNumber, parseTemplates, renumber, ruleProblem } from './logic'
+import { adjustedOnSave, dirtySections, pausedRuleCount, sameValue, sectionNames, PAGE_WINDOW_CONFIRM, TRANSCRIPT_NOTE, hasTranscriptApi, transcriptFolderError, ALLOW_PAGE_ACTIONS_CONFIRM, INTENT_MODEL_CONFIRM, hasAppSettingsApi, buildModelApiInput, hasModelApi, ipcErrorText, modelApiReady, KNOWLEDGE_PLACEHOLDER, unsavedOnClose, hasMediaApi, ANSWER_CATEGORIES, ANSWER_EXAMPLES, RULE_ACTIONS, applyTemplate, checkAnswer, newAnswer, AUTO_REPLY_CONFIRM, DIRECT_EXPLAIN_CONFIRM, autoLevelConfirm, directExplainHint, confirmToEnable, makeTemplate, moveProduct, nextCartIndex, parseOptionalNumber, parseTemplates, renumber, ruleProblem } from './logic'
+import { modelApiLine } from './modelLine'
 
 const p = (id: string, cartIndex: number): Product => ({ id, cartIndex, title: id, aliases: [] })
 
@@ -120,8 +121,13 @@ it('没有 window.wzkMedia 时不渲染素材面板', () => {
 })
 
 it('关窗口前的提醒：说清楚是哪几页没保存', () => {
-  expect(unsavedOnClose(null)).toBeNull()
-  expect(unsavedOnClose(sectionNames(['explain', 'media']))).toBe('“讲解”、“播素材”有没保存的修改（点右上角的“保存”），现在关掉会全部丢掉。')
+  expect(unsavedOnClose(null, false)).toBeNull()
+  expect(unsavedOnClose(sectionNames(['explain', 'media']), false)).toBe('“讲解”、“播素材”有没保存的修改，点右上角的“保存”。现在关掉会全部丢掉。')
+  // “AI 模型”页的接口不归右上角管：说清楚去哪里存
+  expect(unsavedOnClose(null, true)).toBe('“AI 模型”页的接口和模型还没保存，到那一页点“保存接口和模型”。现在关掉会全部丢掉。')
+  const both = unsavedOnClose(sectionNames(['products']), true)!
+  expect(both).toContain('“商品”有没保存的修改')
+  expect(both).toContain('保存接口和模型')
 })
 
 it('知识库占位示例只是示例：以“例如”开头，没有联系方式', () => {
@@ -144,21 +150,15 @@ describe('模型接口', () => {
     expect(modelApiReady(st({ hasKey: false }))).toBe(false)
     expect(modelApiReady(st({ source: 'none', url: '', model: '' }))).toBe(false)
   })
-  it('按用途看：判断主播意思单独填了模型就看那个，没单独填就看回复评论的', () => {
-    expect(modelApiReady(st({}), 'intent')).toBe(true)
-    expect(modelApiReady(st({ model: '', intentModel: 'x' }), 'intent')).toBe(true)
-    expect(modelApiReady(st({ model: '', intentModel: 'x' }), 'reply')).toBe(false)
-    expect(modelApiReady(st({ model: '', intentModel: '' }), 'intent')).toBe(false)
-  })
   it('别的页上的一行状态：填好了说用的哪个，没填好说缺什么', () => {
-    expect(modelApiLine(null)).toBeNull()
-    expect(modelApiLine('unavailable')?.ready).toBe(false)
-    expect(modelApiLine(st({}))).toEqual({ ready: true, text: '已经填好，用的是 m' })
+    expect(modelApiLine(null, 'reply')).toBeNull()
+    expect(modelApiLine('unavailable', 'reply')?.ready).toBe(false)
+    expect(modelApiLine(st({}), 'reply')).toEqual({ ready: true, text: '已经填好，用的是 m' })
     expect(modelApiLine(st({ intentModel: 'x' }), 'intent')).toEqual({ ready: true, text: '已经填好，用的是 x' })
     expect(modelApiLine(st({ intentModel: 'x' }), 'reply')?.text).toContain('用的是 m')
-    expect(modelApiLine(st({ source: 'none', url: '', model: '', hasKey: false }))).toEqual({ ready: false, text: '还没填模型接口' })
-    expect(modelApiLine(st({ hasKey: false }))).toEqual({ ready: false, text: '模型接口还没填密钥' })
-    expect(modelApiLine(st({ model: '' }))).toEqual({ ready: false, text: '还没选用哪个模型' })
+    expect(modelApiLine(st({ source: 'none', url: '', model: '', hasKey: false }), 'reply')).toEqual({ ready: false, text: '还没填模型接口' })
+    expect(modelApiLine(st({ hasKey: false }), 'intent')).toEqual({ ready: false, text: '模型接口还没填密钥' })
+    expect(modelApiLine(st({ model: '' }), 'intent')).toEqual({ ready: false, text: '还没选用哪个模型' })
   })
   it('表单变成保存请求：不改、清除、新填', () => {
     expect(buildModelApiInput(' https://a/v1 ', ' m ', 'keep', '')).toEqual({ url: 'https://a/v1', model: 'm' })
@@ -174,31 +174,11 @@ describe('模型接口', () => {
 })
 
 describe('这台电脑的设置', () => {
-  const st = (x: object = {}) => ({ allowPageActions: false, pageActionsActive: false, hasAsrKey: false, asrKeySource: 'none' as const, canStoreKey: true, needsRestart: false, ...x })
   it('没有 window.wzk.getAppSettings 时不显示', () => {
     expect(hasAppSettingsApi(undefined)).toBe(false)
     expect(hasAppSettingsApi({ wzk: { getAppSettings: () => 0 } })).toBe(false)
     expect(hasAppSettingsApi({ wzk: { getAppSettings: () => 0, setAppSettings: () => 0 } })).toBe(true)
     expect(hasAppSettingsApi()).toBe(false)
-  })
-  it('显示这次运行的实际状态，不是保存的开关', () => {
-    expect(pageActionsText(st({ allowPageActions: true, pageActionsActive: false }))).toBe('现在：只读，点确认不会有动作')
-    expect(pageActionsText(st({ pageActionsActive: true }))).toBe('现在：会在页面上操作')
-  })
-  it('摘要和要不要提醒', () => {
-    expect(appSettingsSummary(st())).toBe('页面操作：只读（点确认不会有动作） · 语音服务密钥：没填')
-    expect(appSettingsSummary(st({ pageActionsActive: true, asrKeySource: 'saved', needsRestart: true }))).toBe('页面操作：会在页面上操作 · 语音服务密钥：已填写 · 改过的设置重开软件后生效')
-    expect(appSettingsSummary(st({ asrKeySource: 'env' }))).toContain('环境变量（开发用）')
-    expect(appSettingsNeedAttention(st({ pageActionsActive: true, asrKeySource: 'saved' }))).toBe(false)
-    expect(appSettingsNeedAttention(st({ pageActionsActive: true, asrKeySource: 'saved', needsRestart: true }))).toBe(true)
-    expect(appSettingsNeedAttention(st({ pageActionsActive: true }))).toBe(true)
-    expect(appSettingsNeedAttention(st({ asrKeySource: 'saved' }))).toBe(true)
-  })
-  it('语音密钥：不改、清除、新填；点了填写没填当作不改', () => {
-    expect(buildAsrKeyInput('keep', 'x')).toBeNull()
-    expect(buildAsrKeyInput('clear', 'x')).toEqual({ asrKey: '' })
-    expect(buildAsrKeyInput('set', ' sk-1 ')).toEqual({ asrKey: 'sk-1' })
-    expect(buildAsrKeyInput('set', '  ')).toBeNull()
   })
   it('二次确认的文字写清楚会真的点、能接管、只在自己账号上用', () => {
     for (const w of ['真的点击、输入、发送', '持续讲解', 'F12 一键接管', '只在你自己的账号上用']) expect(ALLOW_PAGE_ACTIONS_CONFIRM).toContain(w)
@@ -219,6 +199,8 @@ describe('直接讲解和回复评论自动档', () => {
     expect(DIRECT_EXPLAIN_CONFIRM).toContain('语音听错时会切到别的商品，再说一遍正确的序号可以切回来')
     expect(INTENT_MODEL_CONFIRM).toContain('不带音频、账号、店铺信息')
     expect(INTENT_MODEL_CONFIRM).toContain('按原来的规则判断')
+    expect(INTENT_MODEL_CONFIRM).toContain('“AI 模型”页里选的那个模型')
+    expect(INTENT_MODEL_CONFIRM).not.toContain('回复评论')
     expect(AUTO_REPLY_CONFIRM).toContain('倒数后自己发出去')
     expect(AUTO_REPLY_CONFIRM).toContain('发送间隔和单场上限仍然生效')
   })
@@ -256,25 +238,8 @@ describe('话术记录', () => {
   })
 })
 
-describe('百应页面放进独立窗口（试验）', () => {
-  const st = (x: object = {}) => ({ allowPageActions: true, pageActionsActive: true, hasAsrKey: true, asrKeySource: 'saved' as const, canStoreKey: true, needsRestart: false, ...x })
-  it('摘要：这次启动是独立窗口才带上', () => {
-    expect(appSettingsSummary(st({ pageWindow: true, pageWindowActive: true }))).toBe('页面操作：会在页面上操作 · 独立窗口 · 语音服务密钥：已填写')
-    // 保存了但还没重开：不带“独立窗口”，提示重开后生效
-    expect(appSettingsSummary(st({ pageWindow: true, pageWindowActive: false, needsRestart: true }))).toBe('页面操作：会在页面上操作 · 语音服务密钥：已填写 · 改过的设置重开软件后生效')
-    expect(appSettingsSummary(st())).not.toContain('独立窗口')
-  })
-  it('这次启动页面在哪', () => {
-    expect(pageWindowText(st({ pageWindowActive: true }))).toBe('现在：独立窗口')
-    expect(pageWindowText(st({ pageWindow: true }))).toBe('现在：嵌在左边')
-  })
-  it('说明和二次确认', () => {
-    for (const w of ['收到后台', '照常读页面、照常点', '查看百应页面', '自动暂停', '重开软件后生效']) expect(PAGE_WINDOW_NOTE).toContain(w)
-    expect(PAGE_WINDOW_CONFIRM).toBe('这是试验功能。打开并重开后，软件会变成两个窗口。发现任何不对，回到这里关掉并重开，就恢复成原来的样子。')
-    // 打开要确认，关闭不用（沿用 confirmToEnable）
-    expect(confirmToEnable(true, () => false)).toBe(false)
-    expect(confirmToEnable(false, () => false)).toBe(true)
-  })
+it('百应页面放进独立窗口：二次确认写明是试验功能、怎么恢复', () => {
+  expect(PAGE_WINDOW_CONFIRM).toBe('这是试验功能。打开并重开后，软件会变成两个窗口。发现任何不对，回到这里关掉并重开，就恢复成原来的样子。')
 })
 
 describe('有没有改动、在哪几页', () => {

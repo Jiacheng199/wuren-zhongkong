@@ -3,19 +3,22 @@
  * 对照的是真的引擎：每一种组合都提交一次口令，看它实际怎么走，界面上显示的必须是同一件事。
  */
 import { describe, expect, it, vi } from 'vitest'
+import type { LogStore } from '@shared/engine'
 import type { ActionRequest, ActionStatus, Product, SessionConfig } from '@shared/types'
 import { defaultConfig, sanitizeConfig } from '../../main/config/sanitize'
 import { createEngine } from '../../main/engine'
-import { createMemoryLogStore } from '../../main/store'
 import { DIRECT_EXPLAIN_CONFIRM, autoLevelConfirm, directExplainUnused, explainMode, explainModeConfirm, explainModePatch, type ExplainMode } from './logic'
 
 type F2 = SessionConfig['levels']['F2']
 const products: Product[] = [{ id: 'p3', cartIndex: 3, title: '袜子', aliases: [] }]
 const config = (F2: F2, direct: boolean): SessionConfig => ({ ...defaultConfig(), products, levels: { F1: 'hint', F2, F3: 'hint' }, voiceDirectExplain: { enabled: direct } })
 
+// 日志这里用不到
+const logStore: LogStore = { append: (e) => ({ ...e, id: 'x', at: 0 }), recent: () => [], prune: () => undefined }
+
 /** 主播说“讲解 3 号链接”（或脚本到点讲解 3 号），引擎实际怎么走。和软件里一样：自动档放开，请求带的是讲解现在的档位 */
 function engineDoes(c: SessionConfig, by: 'voice' | 'timeline'): ActionStatus {
-  const engine = createEngine({ logStore: createMemoryLogStore(), allowAuto: true })
+  const engine = createEngine({ logStore, allowAuto: true })
   engine.setConfig(c)
   engine.setExecutor({ execute: () => new Promise(() => undefined) })
   engine.resume()

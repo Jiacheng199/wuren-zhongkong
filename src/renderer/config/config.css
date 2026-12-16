@@ -98,23 +98,14 @@ textarea.knowledge { min-height: 220px; line-height: 1.6; }
 .skipped { color: #8b929d; font-size: 13px; line-height: 1.7; }
 button.tag { padding: 1px 8px; font-size: 12px; border-radius: 10px; background: #1d3a2a; border-color: #2f6b47; color: #8fd1a6; }
 button.link { background: transparent; border: none; color: #8fb8f6; padding: 0 4px; text-decoration: underline; }
-.small-inline { font-size: 12px; }
 .knowledge-row td { background: #12161b; }
 .knowledge-view { display: grid; grid-template-columns: 80px 1fr; gap: 4px 12px; margin: 6px 4px; }
 .knowledge-view dt { color: #8b929d; }
 .knowledge-view dd { margin: 0; white-space: pre-wrap; line-height: 1.6; }
-.pc-settings { padding: 8px 16px; border-bottom: 1px solid #2a2e35; background: #171a1f; }
-.pc-settings.attention { background: #2a2414; border-bottom-color: #5c4a1c; }
-.pc-summary { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.pc-body { padding: 6px 0 4px; }
-.pc-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-top: 8px; }
-.pc-indent { padding-left: 24px; }
-.pc-version { margin-top: 10px; padding-top: 8px; border-top: 1px dashed #3a3524; }
 .modal.danger-modal { border-color: #b4453c; background: #2a1717; }
 .modal.danger-modal h2 { color: #f47067; }
 button.danger-solid { background: #b4453c; border-color: #b4453c; color: #fff; }
 button.danger-solid:hover:not(:disabled) { background: #9a3a32; }
-.dismissable button.link { margin-left: 10px; font-size: 12px; }
 .auto-banner { margin: 8px 0 0; padding: 6px 10px; border: 1px solid #5c4a1c; border-radius: 6px; background: #2a2414; }
 .note { margin: 10px 0 0; font-size: 13px; line-height: 1.6; }
 .unit { color: #c9ced6; min-width: 2em; }

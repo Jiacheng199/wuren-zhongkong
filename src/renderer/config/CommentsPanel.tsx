@@ -6,7 +6,8 @@ import { ANSWER_MAX_CHARS, COMMENT_REPLY_RANGES, DEFAULT_COMMENT_REPLY, KNOWLEDG
 import { Choice, Fold, NumberInput, Row, Section, TextInput, Toggle } from './fields'
 import { LimitRow } from './limits'
 import { useModelApiStatus } from './ModelApiPanel'
-import { ANSWER_CATEGORIES, ANSWER_EXAMPLES, AUTO_REPLY_CONFIRM, KNOWLEDGE_PLACEHOLDER, checkAnswer, confirmToEnable, modelApiLine, newAnswer, type StandardAnswer } from './logic'
+import { modelApiLine } from './modelLine'
+import { ANSWER_CATEGORIES, ANSWER_EXAMPLES, AUTO_REPLY_CONFIRM, KNOWLEDGE_PLACEHOLDER, checkAnswer, confirmToEnable, newAnswer, type StandardAnswer } from './logic'
 
 type Reply = NonNullable<SessionConfig['commentReply']>
 
@@ -87,7 +88,7 @@ export function CommentsPanel(props: {
   const auto = reply.level === 'auto'
   const sec = config.limits.autoCountdownSec
   const [modelStatus] = useModelApiStatus()
-  const line = modelApiLine(modelStatus)
+  const line = modelApiLine(modelStatus, 'reply')
   const knowledge = config.comments?.knowledge?.text ?? ''
   const knowledgeLen = Array.from(knowledge.trim()).length
   const knowledgeOver = knowledgeLen > KNOWLEDGE_MAX_CHARS

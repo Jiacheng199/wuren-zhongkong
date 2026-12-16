@@ -2,7 +2,7 @@
  * 配置界面的纯逻辑：排品、规则默认值、脚本模板。不碰 DOM，方便测试。
  */
 import type { ConfigSection } from '@shared/ipc'
-import type { ActionKind, AppSettingsInput, AppSettingsStatus, ModelApiInput, ModelApiStatus, ModelPurpose, Product, SessionConfig, TimelineRule } from '@shared/types'
+import type { ActionKind, ModelApiInput, ModelApiStatus, Product, SessionConfig, TimelineRule } from '@shared/types'
 import { buildRequest } from '../../main/timeline/schedule'
 
 export const byCart = (a: Product, b: Product): number => a.cartIndex - b.cartIndex
@@ -190,7 +190,7 @@ export const DIRECT_EXPLAIN_CONFIRM = '打开后，主播说到“N 号链接”
 
 /** 打开“口令用模型复核”前的二次确认（CLAUDE.md 第 25 条） */
 export const INTENT_MODEL_CONFIRM =
-  '打开后，主播的话里提到“N 号链接”时，软件把这句话和前面几句的文字发给你在“AI 模型”页里填的那个模型，让它判断是不是真要讲这个品（感谢下单、向观众确认这类不算）。\n\n要知道的：\n1. 每次复核会让讲解晚大约半秒到一秒；按调用次数向模型服务商付费，只有提到号码的句子才调用，没开播不调用。\n2. 发出去的只有主播说的话的文字和号码，不带音频、账号、店铺信息；主播口头念出的观众昵称会在这段文字里。\n3. 模型超时、出错或没填接口时，按原来的规则判断。'
+  '打开后，主播的话里提到“N 号链接”时，软件把这句话和前面几句的文字发给你在“AI 模型”页里选的那个模型，让它判断是不是真要讲这个品（感谢下单、向观众确认这类不算）。\n\n要知道的：\n1. 每次复核会让讲解晚大约半秒到一秒；按调用次数向模型服务商付费，只有提到号码的句子才调用，没开播不调用。\n2. 发出去的只有主播说的话的文字和号码，不带音频、账号、店铺信息；主播口头念出的观众昵称会在这段文字里。\n3. 模型超时、出错或没填接口时，按原来的规则判断。'
 
 /** 空表也能通过页面核对语音讲解。 */
 export function directExplainHint(products: Product[]): string | null {
@@ -314,9 +314,15 @@ export function hasMediaApi(w: unknown = globalThis): boolean {
   return !!api && typeof api.getSettings === 'function'
 }
 
-/** 关配置窗口前的提醒文字：说清楚是哪几页没保存；都保存了返回 null */
-export function unsavedOnClose(dirtyPages: string | null): string | null {
-  return dirtyPages ? `${dirtyPages}有没保存的修改（点右上角的“保存”），现在关掉会全部丢掉。` : null
+/**
+ * 关配置窗口前的提醒文字：哪几页没保存、去哪里保存；都保存了返回 null。
+ * pages：归右上角“保存”管的几页；aiDirty：“AI 模型”页的接口和模型，由那一页自己的按钮保存。
+ */
+export function unsavedOnClose(pages: string | null, aiDirty: boolean): string | null {
+  const parts: string[] = []
+  if (pages) parts.push(`${pages}有没保存的修改，点右上角的“保存”`)
+  if (aiDirty) parts.push('“AI 模型”页的接口和模型还没保存，到那一页点“保存接口和模型”')
+  return parts.length ? `${parts.join('；')}。现在关掉会全部丢掉。` : null
 }
 
 /** 知识库文本框的占位示例（灰色，不会保存） */
@@ -342,20 +348,9 @@ export function ipcErrorText(e: unknown): string {
   return raw.replace(/^Error invoking remote method '[^']*':\s*/, '').replace(/^Error:\s*/, '')
 }
 
-/** 模型接口配好了没有：有地址、密钥，和这件事要用的模型名（判断主播意思没单独填模型时，用回复评论的那个） */
-export function modelApiReady(status: ModelApiStatus | null | undefined, purpose: ModelPurpose = 'reply'): boolean {
-  const model = purpose === 'intent' ? status?.intentModel || status?.model : status?.model
-  return !!status && status.source !== 'none' && !!status.url && !!model && status.hasKey
-}
-
-/** 别的页上显示的一行接口状态：缺什么说什么。null：还没读到 */
-export function modelApiLine(status: ModelApiStatus | null | 'unavailable', purpose: ModelPurpose = 'reply'): { ready: boolean; text: string } | null {
-  if (status === null) return null
-  if (status === 'unavailable') return { ready: false, text: '这个环境里读不到模型设置，请在软件里打开开播配置' }
-  if (modelApiReady(status, purpose)) return { ready: true, text: `已经填好，用的是 ${(purpose === 'intent' && status.intentModel) || status.model}` }
-  if (status.source === 'none' || !status.url) return { ready: false, text: '还没填模型接口' }
-  if (!status.hasKey) return { ready: false, text: '模型接口还没填密钥' }
-  return { ready: false, text: '还没选用哪个模型' }
+/** 回复评论的模型接口配好了没有：有地址、模型名和密钥。判断主播意思看 aiLogic.ts 的 purposeReady */
+export function modelApiReady(status: ModelApiStatus | null | undefined): boolean {
+  return !!status && status.source !== 'none' && !!status.url && !!status.model && status.hasKey
 }
 
 export type KeyMode = 'keep' | 'set' | 'clear'
@@ -376,33 +371,9 @@ export function hasAppSettingsApi(w: unknown = globalThis): boolean {
   return !!api && typeof api.getAppSettings === 'function' && typeof api.setAppSettings === 'function'
 }
 
-/** 这次运行实际是不是会在页面上操作 */
-export function pageActionsText(s: AppSettingsStatus): string {
-  return s.pageActionsActive ? '现在：会在页面上操作' : '现在：只读，点确认不会有动作'
-}
-
 /** 打开“允许软件在百应页面上操作”前的二次确认文字 */
 export const ALLOW_PAGE_ACTIONS_CONFIRM =
   '打开后，你点“确认”的讲解、弹讲解卡、回复评论，软件会在中控台页面上真的点击、输入、发送；持续讲解打开时会自动续弹。随时可以按 F12 一键接管。只在你自己的账号上用。'
-
-/** 需不需要运营注意（摘要那一行标黄、默认展开） */
-export function appSettingsNeedAttention(s: AppSettingsStatus): boolean {
-  return !s.pageActionsActive || s.asrKeySource === 'none' || s.needsRestart
-}
-
-/** 摘要那一行 */
-export function appSettingsSummary(s: AppSettingsStatus): string {
-  const page = s.pageActionsActive ? '会在页面上操作' : '只读（点确认不会有动作）'
-  const key = s.asrKeySource === 'saved' ? '已填写' : s.asrKeySource === 'env' ? '用的环境变量（开发用）' : '没填'
-  return `页面操作：${page}${s.pageWindowActive ? ' · 独立窗口' : ''} · 语音服务密钥：${key}${s.needsRestart ? ' · 改过的设置重开软件后生效' : ''}`
-}
-
-/** 语音密钥表单 → 保存请求：keep 不传（不改），clear 空字符串（清除），set 新填的 */
-export function buildAsrKeyInput(mode: KeyMode, keyText: string): AppSettingsInput | null {
-  if (mode === 'clear') return { asrKey: '' }
-  if (mode === 'set' && keyText.trim()) return { asrKey: keyText.trim() }
-  return null
-}
 
 // ---------- 话术记录（CLAUDE.md 第 15 条） ----------
 
@@ -422,12 +393,4 @@ export function transcriptFolderError(r: { ok: boolean; message?: string } | und
 
 // ---------- 百应页面放进独立窗口（试验） ----------
 
-export const PAGE_WINDOW_NOTE =
-  '打开后，百应页面不再嵌在左边，而是单独一个窗口，可以收到后台：收到后台后软件照常读页面、照常点，你看到的是控制台。在控制台上点‘查看百应页面’可以随时调出来，调出时软件会自动暂停。重开软件后生效。'
-
 export const PAGE_WINDOW_CONFIRM = '这是试验功能。打开并重开后，软件会变成两个窗口。发现任何不对，回到这里关掉并重开，就恢复成原来的样子。'
-
-/** 这次启动百应页面在哪 */
-export function pageWindowText(s: AppSettingsStatus): string {
-  return s.pageWindowActive ? '现在：独立窗口' : '现在：嵌在左边'
-}

@@ -25,7 +25,7 @@ export function App() {
   const [draft, setDraft] = useState<SessionConfig | null>(null)
   const [section, setSection] = useState<ConfigSection>('products')
   const [visited, setVisited] = useState<ReadonlySet<ConfigSection>>(new Set())
-  const [status, setStatus] = useState<{ text: string; kind: 'ok' | 'error' } | null>(null)
+  const [status, setStatus] = useState<{ text: string; kind: 'ok' | 'warn' | 'error' } | null>(null)
   const [importing, setImporting] = useState(false)
   const [saving, setSaving] = useState(false)
   const content = useRef<HTMLElement>(null)
@@ -39,6 +39,10 @@ export function App() {
     setMedia(h)
   }, [])
   const mediaDirty = media?.dirty === true
+  // “AI 模型”页的接口和模型由那一页自己的按钮保存，这里只用来标记和提醒
+  const [aiDirty, setAiDirty] = useState(false)
+  const aiDirtyRef = useRef(false)
+  aiDirtyRef.current = aiDirty
 
   const draftRef = useRef<SessionConfig | null>(null)
   const savedRef = useRef<SessionConfig | null>(null)
@@ -72,7 +76,7 @@ export function App() {
     // Electron 里 beforeunload 拦下关闭不会自己弹框，所以拦下后在页面里弹提醒，运营选“不保存，直接关闭”再关
     const onBeforeUnload = (e: BeforeUnloadEvent): void => {
       if (allowCloseRef.current) return
-      const msg = unsavedOnClose(changedRef.current || null)
+      const msg = unsavedOnClose(changedRef.current || null, aiDirtyRef.current)
       if (!msg) return
       e.preventDefault()
       e.returnValue = ''
@@ -118,7 +122,9 @@ export function App() {
   }
   const saveMedia = async (handle: MediaPanelHandle): Promise<SideResult> => {
     const r = await handle.save()
-    return r.ok ? { ok: true } : { ok: false, section: 'media', message: r.message ?? '这一页里标出来的地方改好才能保存' }
+    // ok 也可能带一句提醒：素材存下了，但有文字没合成好
+    if (r.ok) return { ok: true, ...(r.message ? { warn: r.message } : {}) }
+    return { ok: false, section: 'media', message: (r.message ?? '标红的地方改好才能保存').replace(/^素材没保存(成功)?：/, '') }
   }
 
   const savingRef = useRef(false)
@@ -227,7 +233,7 @@ export function App() {
       case 'script':
         return <TimelinePanel config={draft} onChange={(timeline) => patch({ timeline })} onPatch={patch} onGo={go} />
       case 'ai':
-        return <AiPanel config={draft} onIntent={(voiceIntentModel) => patch({ voiceIntentModel })} />
+        return <AiPanel config={draft} active={section === 'ai'} onDirtyChange={setAiDirty} onIntent={(voiceIntentModel) => patch({ voiceIntentModel })} />
       case 'computer':
         return <ComputerPanel />
     }
@@ -266,6 +272,8 @@ export function App() {
             <span className={status.kind}>{status.text}</span>
           ) : dirty ? (
             <span className="warn">有没保存的修改</span>
+          ) : aiDirty ? (
+            <span className="warn">“AI 模型”页的接口和模型还没保存</span>
           ) : (
             <span className="muted">都已保存</span>
           )}
@@ -285,7 +293,7 @@ export function App() {
           {CONFIG_SECTIONS.map((s) => (
             <button key={s} data-tab={s} className={section === s ? 'on' : undefined} aria-current={section === s ? 'page' : undefined} onClick={() => go(s)}>
               <span className="side-name">{SECTION_LABEL[s]}</span>
-              {changed.includes(s) && (
+              {(changed.includes(s) || (s === 'ai' && aiDirty)) && (
                 <span className="dot" title="这一页有没保存的修改" role="img" aria-label="有没保存的修改">
                   ●
                 </span>
