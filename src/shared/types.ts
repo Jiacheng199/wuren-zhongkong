@@ -503,7 +503,7 @@ export interface AppSettingsInput {
 /** 在线升级现在到哪一步了 */
 export type UpdatePhase = 'disabled' | 'idle' | 'checking' | 'downloading' | 'ready' | 'prompting' | 'postponed' | 'installing'
 
-/** 版本号和在线升级的状态（给“这台电脑的设置”显示）。不含升级地址 */
+/** 版本号和在线升级的状态（给“这台电脑”一页显示）。不含升级地址 */
 export interface UpdateInfo {
   /** 现在装的版本号，例如 0.1.63 */
   currentVersion: string
