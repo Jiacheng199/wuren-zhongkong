@@ -7,6 +7,7 @@ import type { SelfCheckReport } from '../main/selfcheck/types'
 import { createMediaApi } from '../main/media/preloadApi'
 import { createBackupApi } from '../main/backup/preloadApi'
 import { createFeedbackApi } from '../main/feedback/preloadApi'
+import { ACCOUNT_CHANNEL } from '../main/qianchuan/types'
 
 function on<T>(channel: string, listener: (payload: T) => void): () => void {
   const handler = (_e: IpcRendererEvent, payload: T): void => listener(payload)
@@ -68,3 +69,6 @@ contextBridge.exposeInMainWorld('wzkMedia', createMediaApi(ipcRenderer))
 contextBridge.exposeInMainWorld('wzkBackup', createBackupApi(ipcRenderer))
 // 反馈：反馈窗口和开播配置里的设置用（飞书群机器人地址只写不读）
 contextBridge.exposeInMainWorld('wzkFeedback', createFeedbackApi(ipcRenderer))
+if (process.env['WZK_MOCK'] === '1' && location.pathname.endsWith('/config/index.html')) {
+  contextBridge.exposeInMainWorld('queryQianchuanAccounts', (page: number) => ipcRenderer.invoke(ACCOUNT_CHANNEL, page))
+}

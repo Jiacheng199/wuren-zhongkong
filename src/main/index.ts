@@ -12,6 +12,7 @@ import { createConfigStore } from './config'
 import { createModelApiStore, registerModelApiIpc, type ModelApiEffective } from './config/modelApi'
 import { createModelProbe } from './config/modelProbe'
 import { createAppSettingsStore } from './appSettings'
+import { registerTestAccounts } from './qianchuan/ipc'
 import { createEngine } from './engine'
 import { BAIYING_RULES_DRAFT, MOCK_RULES, attachCartSweeper, connectPageToEngine, createPageBridge, createRenderWatch, exportPageInventory, installPageAdapter, type CartSweeper, type PageBridgeEx, type RenderWatch, type SummonSignal } from './executor'
 import { asrStatusFromEnv, createSelfCheck, registerSelfCheckIpc } from './selfcheck'
@@ -34,6 +35,7 @@ import { allUiWebContents, configWindowOpen, createMainWindow, openWindow, takeC
 const TAKEOVER_HOTKEY = 'F12'
 // 只该开发时生效的开关，在安装版里一律不认
 const useMock = !app.isPackaged && process.env['WZK_MOCK'] === '1'
+if (useMock) registerTestAccounts()
 /**
  * 真实页面上默认只读、不点。要让软件在页面上操作（点击、输入、发送），有两条路：
  * - 正式的：开播配置里打开“允许软件在百应页面上操作”（存在本机，重开后生效，见 appSettings.ts）。
