@@ -151,6 +151,30 @@ describe('createParaformerAsr', () => {
     expect((s.sent[1] as Uint8Array).byteLength).toBe(320)
   })
 
+  it('切换和断线重连都用所选模型，不串用热词表，旧连接迟到的消息不影响新任务', async () => {
+    const { asr, sockets } = makeParaformer({ vocabularyId: 'vocab-x' })
+    const l = collect()
+    await asr.start(l, 'paraformer-realtime-v2')
+    const old = sockets[0]!
+    old.emit('open')
+    await asr.stop()
+    await asr.start(l, 'fun-asr-realtime')
+    sockets[1]!.emit('open')
+    const run = sockets[1]!.json(0)
+    expect(run.payload).toMatchObject({ model: 'fun-asr-realtime', parameters: { sample_rate: 16000, format: 'pcm' } })
+    expect(run.payload.parameters).not.toHaveProperty('vocabulary_id')
+    expect(run.payload.parameters).not.toHaveProperty('punctuation_prediction_enabled')
+    old.server('task-finished')
+    old.sentence('旧结果', true)
+    expect(sockets[1]!.closed).toBe(false)
+    expect(l.results).toHaveLength(0)
+    sockets[1]!.close()
+    await vi.advanceTimersByTimeAsync(1000)
+    sockets[2]!.emit('open')
+    expect(sockets[2]!.json(0).payload.model).toBe('fun-asr-realtime')
+    await asr.stop()
+  })
+
   it('中间结果和最终结果同一个 sentenceId，最终结果后换新 id，心跳忽略', async () => {
     const { asr, sockets } = makeParaformer()
     const l = collect()

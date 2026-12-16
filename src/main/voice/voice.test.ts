@@ -637,6 +637,46 @@ describe('空闲断开识别（识别按音频时长收费）', () => {
     }
   }
 
+  it('未开播切模型不会连接，开播后用所选模型，直播中切换只重连识别', async () => {
+    let live = false
+    const engine = pausableEngine(false)
+    const p = slowProvider()
+    const start = vi.spyOn(p.provider, 'start')
+    const mic = fakeMic()
+    const voice = createVoice({ engine, getConfig: () => config, provider: p.provider, mic, timers, isLive: () => live, asrModel: 'paraformer-realtime-v2' })
+    await voice.start()
+    voice.setAsrModel('fun-asr-realtime')
+    expect(p.calls).toEqual({ start: 0, stop: 0 })
+    live = true
+    engine.setPaused(false)
+    await vi.advanceTimersByTimeAsync(350)
+    expect(start).toHaveBeenLastCalledWith(expect.anything(), 'fun-asr-realtime')
+    voice.setAsrModel('fun-asr-realtime')
+    expect(p.calls).toEqual({ start: 1, stop: 0 })
+    voice.setAsrModel('paraformer-realtime-v2')
+    await vi.advanceTimersByTimeAsync(350)
+    expect(p.calls).toEqual({ start: 2, stop: 1 })
+    expect(start).toHaveBeenLastCalledWith(expect.anything(), 'paraformer-realtime-v2')
+    mic.push(loud())
+    expect(p.audio).toHaveLength(1)
+    await voice.stop()
+  })
+
+  it('所选模型不可用时告警，切回可用模型后恢复识别', async () => {
+    const engine = pausableEngine(false)
+    const p = slowProvider()
+    const voice = createVoice({ engine, getConfig: () => config, provider: p.provider, mic: fakeMic(), timers, asrModel: 'fun-asr-realtime' })
+    await voice.start()
+    await vi.advanceTimersByTimeAsync(350)
+    p.l!.onError({ code: 'ModelNotFound', message: '', fatal: true })
+    expect(voice.getStatus().code).toBe('fatal')
+    expect(engine.raiseAlert).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('切换语音识别模型') }))
+    voice.setAsrModel('paraformer-realtime-v2')
+    await vi.advanceTimersByTimeAsync(350)
+    expect(voice.getStatus().code).toBe('listening')
+    await voice.stop()
+  })
+
   it('暂停超过 3 分钟断开、不再上传；点恢复后 1 秒内重连', async () => {
     const engine = pausableEngine(true)
     const p = slowProvider()

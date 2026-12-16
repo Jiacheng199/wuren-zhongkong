@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, existsSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, existsSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -25,8 +25,30 @@ describe('这台电脑上的软件设置', () => {
 
   it('默认：不允许在页面上操作，没有密钥，不落盘', () => {
     const s = createAppSettingsStore({ dir, safeStorage: fakeSafe() })
-    expect(s.getStatus()).toEqual({ allowPageActions: false, pageActionsActive: false, hasAsrKey: false, asrKeySource: 'none', canStoreKey: true, needsRestart: false, pageWindow: false, pageWindowActive: false })
+    expect(s.getStatus()).toEqual({ allowPageActions: false, pageActionsActive: false, hasAsrKey: false, asrKeySource: 'none', asrModel: 'paraformer-realtime-v2', canStoreKey: true, needsRestart: false, pageWindow: false, pageWindowActive: false })
     expect(existsSync(file())).toBe(false)
+  })
+
+  it('语音模型覆盖环境变量，重开仍生效，不改密钥和开关，清空密钥仍保留模型', () => {
+    const options = { dir, safeStorage: fakeSafe(), envAsrModel: 'custom-realtime' }
+    const s = createAppSettingsStore(options)
+    expect(s.getStatus().asrModel).toBe('custom-realtime')
+    s.set({ asrKey: KEY, pageWindow: true })
+    s.markStarted({ pageActions: false, asrKey: 'saved', pageWindow: true })
+    const before = s.getStatus()
+    expect(s.set({ asrModel: 'fun-asr-realtime' })).toEqual({ ...before, asrModel: 'fun-asr-realtime', needsRestart: false })
+    expect(createAppSettingsStore(options).getAsrKey()).toBe(KEY)
+    s.set({ asrKey: '', pageWindow: false })
+    expect(createAppSettingsStore(options).getStatus().asrModel).toBe('fun-asr-realtime')
+  })
+
+  it('不支持的模型或写盘失败，保留上次成功保存的模型', () => {
+    const s = createAppSettingsStore({ dir, safeStorage: fakeSafe() })
+    s.set({ asrModel: 'fun-asr-realtime' })
+    expect(() => s.set({ asrModel: 'qwen-flash' })).toThrow('语音识别模型')
+    mkdirSync(file() + '.tmp')
+    expect(() => s.set({ asrModel: 'paraformer-realtime-v2' })).toThrow()
+    expect(s.getStatus().asrModel).toBe('fun-asr-realtime')
   })
 
   it('打开开关：存下来，但这次启动没生效，提示要重开', () => {

@@ -110,7 +110,7 @@ export const VOICE_STATUS_TEXT: Record<VoiceStatusCode, string> = {
   connecting: '正在连接语音识别',
   listening: '语音识别已连接，正在听',
   reconnecting: '语音识别断线，正在重连',
-  fatal: '语音识别停了：账户欠费 / 密钥无效，充值或换密钥后点恢复或重开软件',
+  fatal: '语音识别已停止，请查看告警并检查模型和语音服务设置',
   replay: '回放识别（联调用），不连语音服务',
   stopped: '语音没在运行'
 }
@@ -143,6 +143,7 @@ export interface VoiceOptions {
   engine: Engine
   getConfig: () => SessionConfig
   provider: StreamingAsr
+  asrModel?: string
   /** 麦克风；回放识别不需要 */
   mic?: MicSource
   /** 选的麦克风：deviceId 加设备名（Windows 上换 USB 口后 deviceId 可能变，按名字找回来） */
@@ -186,6 +187,7 @@ export interface VoiceOptions {
 export interface Voice {
   start(): Promise<void>
   stop(): Promise<void>
+  setAsrModel(model: string): void
   /** 换麦克风；正在运行就立刻切过去 */
   setDevice(device: MicChoice | undefined): Promise<void>
   listDevices(): Promise<MicDevice[]>
@@ -226,6 +228,8 @@ export function createVoice(options: VoiceOptions): Voice {
   let offlineAlerted = false
   const idleCfg: IdleOptions = { ...DEFAULT_IDLE, ...options.idle }
   const useIdle = Boolean(mic && provider.needsAudio)
+  let asrModel = options.asrModel
+  let activeModel: string | undefined
   /** 识别连着（或正在连）；空闲断开时为 false */
   let asrActive = false
   /** 识别能收音频了 */
@@ -417,7 +421,11 @@ export function createVoice(options: VoiceOptions): Voice {
     asrOpen = false
     clearOfflineTimer()
     emit({ type: 'idle', idle: true, reason: 'fatal' })
-    raiseAsrAlert(`语音识别停了：账户欠费 / 密钥无效（${error.code}），充值或换密钥后重开软件（或点恢复）`)
+    if (/ModelNotFound|InvalidParameter|NoPermission|AccessDenied/i.test(error.code)) {
+      raiseAsrAlert(`语音识别停了（${error.code}），请检查模型权限和参数，或到“AI 模型”切换语音识别模型`)
+    } else {
+      raiseAsrAlert(`语音识别停了：账户欠费 / 密钥无效（${error.code}），充值或换密钥后重开软件（或点恢复）`)
+    }
     updateStatus()
   }
 
@@ -711,14 +719,15 @@ export function createVoice(options: VoiceOptions): Voice {
     return null
   }
 
-  const goIdle = (reason: 'notLive' | 'paused' | 'silent'): void => {
+  // 换模型时只结束旧识别任务，保留麦克风和直播状态。断开后再按最新设置决定是否连接。
+  const disconnect = (reason: 'notLive' | 'paused' | 'silent' | null): void => {
     if (switching || !asrActive) return
     idleReason = reason
     asrActive = false
     asrOpen = false
     clearOfflineTimer()
     offlineAlerted = false
-    emit({ type: 'idle', idle: true, reason })
+    if (reason) emit({ type: 'idle', idle: true, reason })
     updateStatus()
     switching = (async () => {
       try {
@@ -734,6 +743,11 @@ export function createVoice(options: VoiceOptions): Voice {
     })
   }
 
+  const startAsr = (): Promise<void> => {
+    activeModel = asrModel
+    return provider.start(asrListeners, activeModel)
+  }
+
   const wake = (reason: 'live' | 'resume' | 'sound'): void => {
     if (switching || asrActive || fatalStopped || !running) return
     asrActive = true
@@ -742,7 +756,7 @@ export function createVoice(options: VoiceOptions): Voice {
     updateStatus()
     switching = (async () => {
       try {
-        await provider.start(asrListeners)
+        await startAsr()
       } catch (err) {
         asrActive = false
         idleReason = null
@@ -763,7 +777,7 @@ export function createVoice(options: VoiceOptions): Voice {
     const now = timers.now()
     const before = idleReason
     const idle = wantIdle(now)
-    if (idle && asrActive) goIdle(idle)
+    if (asrActive && (idle || activeModel !== asrModel)) disconnect(idle)
     else if (idle && !asrActive && !switching && idle !== idleReason) {
       // 已经断开，只是原因变了（比如下播后又暂停）：更新显示
       idleReason = idle
@@ -876,6 +890,7 @@ export function createVoice(options: VoiceOptions): Voice {
       // 一开始就该断开（没开播、暂停太久）：不连识别，只开麦克风看电平
       const initialIdle = useIdle ? wantIdle(timers.now()) : null
       asrActive = initialIdle === null
+      activeModel = asrModel
       idleReason = initialIdle
       if (useIdle && typeof engine.subscribe === 'function') {
         try {
@@ -886,7 +901,7 @@ export function createVoice(options: VoiceOptions): Voice {
       }
       if (asrActive) {
         try {
-          await provider.start(asrListeners)
+          await startAsr()
         } catch (err) {
           running = false
           await cleanup()
@@ -907,6 +922,12 @@ export function createVoice(options: VoiceOptions): Voice {
       running = false
       await cleanup()
       updateStatus()
+    },
+    setAsrModel(model) {
+      if (!useIdle || model === asrModel) return
+      asrModel = model
+      fatalStopped = false
+      evaluate()
     },
     async setDevice(next) {
       device = next

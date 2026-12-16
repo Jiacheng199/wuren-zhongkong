@@ -47,7 +47,8 @@ let updater: UpdaterHandle | undefined
 const appSettings = createAppSettingsStore({
   dir: () => app.getPath('userData'),
   safeStorage,
-  envHasAsrKey: Boolean(process.env['DASHSCOPE_API_KEY']?.trim())
+  envHasAsrKey: Boolean(process.env['DASHSCOPE_API_KEY']?.trim()),
+  envAsrModel: process.env['WZK_ASR_MODEL']
 })
 /** 这次启动软件会不会在真实页面上操作；app ready 以后、装页面之前定下来 */
 let allowRealClicks = allowRealClicksEnv
@@ -214,22 +215,24 @@ function start(): void {
       device.stop()
       meter.flush()
     })
-    // 这台电脑上的软件设置：允许在页面上操作、语音密钥。保存后重开才生效
+    // 模型保存后单独切换识别连接，页面开关和密钥仍在重开后生效
     ipcMain.handle(IPC.getAppSettings, () => appSettings.getStatus())
     ipcMain.handle(IPC.setAppSettings, (_e, input: unknown) => {
       const raw = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>
-      const before = appSettings.getStatus().allowPageActions
-      const beforePageWindow = appSettings.getStatus().pageWindow === true
+      const before = appSettings.getStatus()
+      if (raw['asrModel'] !== undefined && typeof raw['asrModel'] !== 'string') throw new Error('语音识别模型格式不对')
       const status = appSettings.set({
+        asrModel: raw['asrModel'],
         ...(typeof raw['allowPageActions'] === 'boolean' ? { allowPageActions: raw['allowPageActions'] } : {}),
         ...(typeof raw['asrKey'] === 'string' ? { asrKey: raw['asrKey'] } : {}),
         ...(typeof raw['pageWindow'] === 'boolean' ? { pageWindow: raw['pageWindow'] } : {})
       })
+      if (status.asrModel && status.asrModel !== before.asrModel) voice?.setAsrModel(status.asrModel)
       // 开关改了要留痕（可追溯）；密钥的改动不记内容
-      if (status.allowPageActions !== before) {
+      if (status.allowPageActions !== before.allowPageActions) {
         engine.raiseAlert({ code: 'other', message: status.allowPageActions ? '已设为“允许软件在百应页面上操作”，重开软件后生效' : '已设为“不允许软件在百应页面上操作”，重开软件后生效' })
       }
-      if ((status.pageWindow === true) !== beforePageWindow) {
+      if (status.pageWindow !== before.pageWindow) {
         engine.raiseAlert({ code: 'other', message: status.pageWindow ? '已设为“百应页面放进独立窗口（试验）”，重开软件后生效' : '已设为“百应页面嵌在主窗口里”，重开软件后生效' })
       }
       return status
@@ -472,6 +475,7 @@ function start(): void {
       engine.subscribe(syncTranscriptLive)
       voice = startVoiceForApp({
         engine,
+        asrModel: saved.asrModel,
         // 没开播不连语音识别服务、不上传音频（CLAUDE.md 第 16 条）
         isLive: () => engine.getState().liveStartedAt !== undefined,
         onFinalSentence: (sentence) => tr.push(sentence),

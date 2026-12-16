@@ -3,12 +3,12 @@
  * - 允许软件在百应页面上操作：默认关。关着时真实页面只读，不接执行器，所以不可能点击、输入、发送。
  * - 语音服务密钥（阿里云百炼，语音识别和文字合成共用）：用系统的加密存储保存在本机，只写不读。
  *
- * 两项都是“保存后重开软件才生效”：页面执行器和语音模块只在启动时接一次。
+ * 页面开关和语音密钥重开生效，识别模型可在运行中单独切换。
  * 不进开播配置文件、不进日志；返回给界面的东西里没有密钥。
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { AppSettingsInput, AppSettingsStatus } from '@shared/types'
+import { ASR_MODELS, DEFAULT_ASR_MODEL, type AppSettingsInput, type AppSettingsStatus } from '@shared/types'
 
 export interface SafeStorageLike {
   isEncryptionAvailable(): boolean
@@ -22,6 +22,7 @@ export interface AppSettingsOptions {
   safeStorage: SafeStorageLike
   /** 这次启动时，环境变量里有没有语音密钥（开发用） */
   envHasAsrKey?: boolean
+  envAsrModel?: string
   fileName?: string
 }
 
@@ -37,6 +38,7 @@ export interface AppSettingsStore {
 }
 
 interface StoredFile {
+  asrModel?: string
   allowPageActions?: boolean
   /** 试验：百应页面放进独立窗口 */
   pageWindow?: boolean
@@ -69,6 +71,7 @@ export function createAppSettingsStore(options: AppSettingsOptions): AppSettings
         if (r && typeof r === 'object') {
           if (r['allowPageActions'] === true) cache.allowPageActions = true
           if (r['pageWindow'] === true) cache.pageWindow = true
+          if (typeof r['asrModel'] === 'string' && ASR_MODELS.includes(r['asrModel'])) cache.asrModel = r['asrModel']
           if (typeof r['asrKey'] === 'string' && r['asrKey']) cache.asrKey = r['asrKey']
         }
       }
@@ -80,15 +83,16 @@ export function createAppSettingsStore(options: AppSettingsOptions): AppSettings
   }
 
   const save = (next: StoredFile): void => {
-    cache = next
-    if (!next.allowPageActions && !next.asrKey && !next.pageWindow) {
+    if (!next.allowPageActions && !next.asrKey && !next.pageWindow && !next.asrModel) {
       rmSync(file(), { force: true })
+      cache = next
       return
     }
     mkdirSync(dir(), { recursive: true })
     const tmp = `${file()}.tmp`
     writeFileSync(tmp, JSON.stringify(next, null, 2), { encoding: 'utf8', mode: 0o600 })
     renameSync(tmp, file())
+    cache = next
   }
 
   const getAsrKey = (): string | undefined => {
@@ -115,6 +119,7 @@ export function createAppSettingsStore(options: AppSettingsOptions): AppSettings
       pageActionsActive: started?.pageActions ?? false,
       hasAsrKey,
       asrKeySource,
+      asrModel: stored.asrModel || options.envAsrModel?.trim() || DEFAULT_ASR_MODEL,
       canStoreKey: canStore(),
       needsRestart,
       pageWindow,
@@ -124,6 +129,10 @@ export function createAppSettingsStore(options: AppSettingsOptions): AppSettings
 
   const set = (input: AppSettingsInput): AppSettingsStatus => {
     const next: StoredFile = { ...load() }
+    if (input.asrModel !== undefined) {
+      if (!ASR_MODELS.includes(input.asrModel)) throw new Error('请选择支持的实时语音识别模型')
+      next.asrModel = input.asrModel
+    }
     if (typeof input.allowPageActions === 'boolean') {
       if (input.allowPageActions) next.allowPageActions = true
       else delete next.allowPageActions

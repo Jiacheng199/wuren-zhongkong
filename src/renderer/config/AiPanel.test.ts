@@ -37,8 +37,8 @@ async function open(status: ModelApiStatus, o: { hasAsrKey?: boolean; test?: Mod
       calls.push('list')
       return o.list ?? { ok: true, models: ['m1', 'm2'] }
     },
-    getAppSettings: async () => ({ hasAsrKey: o.hasAsrKey === true }),
-    setAppSettings: async () => undefined
+    getAppSettings: async () => ({ hasAsrKey: o.hasAsrKey === true, asrModel: 'paraformer-realtime-v2' }),
+    setAppSettings: vi.fn(async (input) => ({ hasAsrKey: o.hasAsrKey === true, ...input }))
   }
   await act(async () => root.render(h(AiPanel, { config: { ...defaultConfig(), voiceIntentModel: o.intent ?? { enabled: false } }, onIntent })))
   await act(async () => undefined)
@@ -67,6 +67,56 @@ afterEach(() => {
 })
 
 describe('接口和模型', () => {
+  const speech = () => host.querySelector<HTMLSelectElement>('select[aria-label="语音识别用的模型"]')!
+  const selectSpeech = (value: string) => act(async () => {
+    speech().value = value
+    speech().dispatchEvent(new Event('change', { bubbles: true }))
+  })
+
+  it('语音和评论分别显示当前模型，改一项只保存一项，取消不改变已保存的值', async () => {
+    await open({ ...SAVED, intentModel: 'judge' }, { hasAsrKey: true })
+    expect(speech().value).toBe('paraformer-realtime-v2')
+    expect(host.textContent).toContain('当前模型：m1')
+    await selectSpeech('fun-asr-realtime')
+    expect(host.textContent).toContain('当前模型：paraformer-realtime-v2')
+    await click(button('保存接口和模型'))
+    expect(window.wzk.setAppSettings).toHaveBeenCalledWith({ asrModel: 'fun-asr-realtime' })
+    expect(sent).toEqual([])
+    expect(host.textContent).toContain('当前模型：fun-asr-realtime')
+    await type(host.querySelector('input[aria-label="回复评论用的模型"]')!, 'm2')
+    await click(button('保存接口和模型'))
+    expect(sent).toEqual([{ url: SAVED.url, model: 'm2', intentModel: 'judge', useAsrKey: false }])
+    expect(host.textContent).toContain('当前模型：m2')
+    expect(speech().value).toBe('fun-asr-realtime')
+    await selectSpeech('paraformer-realtime-v2')
+    await click(button('取消修改'))
+    expect(speech().value).toBe('fun-asr-realtime')
+    expect(window.wzk.setAppSettings).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([NONE, { ...SAVED, source: 'env' as const }])('只存语音不能覆盖 $source 的评论配置', async (status) => {
+    await open(status)
+    await selectSpeech('fun-asr-realtime')
+    await click(button('保存接口和模型'))
+    expect(sent).toEqual([])
+    expect(window.wzk.setAppSettings).toHaveBeenCalledWith({ asrModel: 'fun-asr-realtime' })
+    expect(host.textContent).toContain('当前模型：fun-asr-realtime')
+  })
+
+  it('两项一起保存时语音写入失败，显示实际结果，重试时只保存语音', async () => {
+    await open(SAVED)
+    vi.mocked(window.wzk.setAppSettings).mockRejectedValueOnce(new Error('写入失败'))
+    await selectSpeech('fun-asr-realtime')
+    await type(host.querySelector('input[aria-label="回复评论用的模型"]')!, 'm2')
+    await click(button('保存接口和模型'))
+    expect(host.textContent).toContain('当前模型：m2')
+    expect(host.textContent).toContain('当前模型：paraformer-realtime-v2')
+    expect(host.textContent).toContain('语音识别模型没保存')
+    await click(button('保存接口和模型'))
+    expect(host.textContent).toContain('当前模型：fun-asr-realtime')
+    expect(sent).toHaveLength(1)
+  })
+
   it('第一次用、语音密钥填过：不用填东西，点一下先存再试', async () => {
     await open(NONE, { hasAsrKey: true })
     await click(button('保存并试一下'))
@@ -105,8 +155,8 @@ describe('接口和模型', () => {
     expect(host.innerHTML).not.toContain('fake-key-for-test')
     expect(host.textContent).toMatch(/已填/)
   })
-  it('读到的模型能选；读不到说明可以手填', async () => {
-    await open(SAVED)
+  it('评论模型列表不混入语音识别模型，选中的文字模型填入回复框', async () => {
+    await open(SAVED, { list: { ok: true, models: ['m1', 'fun-asr-realtime', 'paraformer-realtime-v2', 'm2'] } })
     await click(button('读取可选模型'))
     await click(button('▾'))
     const options = [...host.querySelectorAll<HTMLElement>('[role="option"]')]
