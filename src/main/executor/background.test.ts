@@ -15,6 +15,8 @@ import { connectPageToEngine } from './wire'
 import { BAIYING_RULES, MOCK_RULES } from '../../preload/page/defaultRules'
 import { createPageReader } from '../../preload/page/reader'
 import { loadMock, type MockPage } from '../../preload/page/testkit'
+import type { ExecResult } from '@shared/engine'
+import type { LocateResultEx } from '../../preload/page/protocol'
 import { createExecutor, type CoveredInfo } from './executor'
 
 vi.setConfig({ testTimeout: 30_000 })
@@ -199,7 +201,8 @@ describe('后台操作页：看不见的按钮', () => {
   it('目标那一行画着、按钮被弹窗压着：不点，说“被弹窗或浮层挡住了”，回调 onCovered（带挡住它的东西的形状）', async () => {
     const { run, clicks, covered } = setup('variant=real&live=1&fault=covered')
     const result = await run(2)
-    expect(result).toEqual({ ok: false, verified: false, detail: '2 号商品的“讲解”按钮被页面上的弹窗或浮层挡住了，没有点' })
+    expect(result).toMatchObject({ ok: false, verified: false })
+    expect(result.detail).toMatch(/^2 号商品的“讲解”按钮被页面上的弹窗或浮层挡住了，没有点（按钮在 \(\d+, \d+\) 宽 \d+ 高 \d+，视口 \d+×\d+，中心点上是 div\.mask_J7 .*不相干）$/)
     expect(clicks).toEqual([])
     expect(covered).toHaveLength(1)
     expect(covered[0]).toMatchObject({ recordId: 'act-2', label: '2 号商品的“讲解”按钮', cartIndex: 2 })
@@ -275,5 +278,91 @@ describe('只读模式也能“读全部商品”（attachCartSweeper + connectP
     expect(last.cart.map((r) => r.cartIndex)).toEqual(Array.from({ length: 30 }, (_, i) => i + 1))
     expect(clicks).not.toHaveBeenCalled()
     connection.dispose()
+  })
+})
+
+describe('持续讲解：“弹出讲解卡”变灰（2026-12-16 用户反馈：讲了十分钟突然停了，说按钮“不在屏幕内”）', () => {
+  // 这一组按假时钟跑：点击间隔 1 秒、等页面变化都不用真的等
+  const popRecord = (cartIndex: number, round: number): ActionRecord => ({
+    id: `pop-${round}`,
+    kind: 'explainPop',
+    feature: 'F2',
+    level: 'confirm',
+    cartIndex,
+    reason: { type: 'keepExplain', cartIndex, round },
+    summary: '测试',
+    createdAt: 0,
+    status: 'executing',
+    statusAt: 0
+  })
+
+  async function withPage(search: string, body: (ctx: ReturnType<typeof setup> & { exec: (r: ActionRecord) => Promise<ExecResult> }) => Promise<void>): Promise<void> {
+    vi.useFakeTimers()
+    try {
+      const ctx = setup(search)
+      const exec = async (r: ActionRecord): Promise<ExecResult> => {
+        const running = ctx.executor.execute(r, new AbortController().signal)
+        await vi.advanceTimersByTimeAsync(20_000)
+        return running
+      }
+      await body({ ...ctx, exec })
+    } finally {
+      vi.useRealTimers()
+    }
+  }
+
+  it('找按钮：变灰的“弹出讲解卡”认成“灰的 / 点不到”，不是“不在屏幕内”；诊断里写着点到的是外面那层', async () => {
+    await withPage('variant=real&live=1&fault=popdisabled', async ({ reader, exec }) => {
+      await exec(record(3))
+      await exec(popRecord(3, 1))
+      await exec(popRecord(3, 2))
+      const located = reader.locate({ type: 'cartButton', cartIndex: 3, button: 'explainPop' } as never) as LocateResultEx
+      expect(located).toMatchObject({ found: true, visible: false, hidden: 'blocked', disabled: true })
+      expect(located.diag).toContain('是按钮外面那层')
+      expect(located.diag).toContain('pointer-events: none')
+      expect(located.diag).toContain('按钮是灰的')
+    })
+  })
+
+  it('弹了 2 次以后按钮变灰：这次不点，记成“跳过”（不算失败）；恢复以后接着弹', async () => {
+    await withPage('variant=real&live=1&fault=popdisabled', async ({ page: p, exec, clicks }) => {
+      expect(await exec(record(3))).toMatchObject({ ok: true, verified: true })
+      expect(await exec(popRecord(3, 1))).toMatchObject({ ok: true, verified: true })
+      expect(await exec(popRecord(3, 2))).toMatchObject({ ok: true, verified: true })
+      expect(p.mock.state.pops).toEqual([3, 3])
+      const clicksBefore = clicks.length
+      const third = await exec(popRecord(3, 3))
+      expect(third).toMatchObject({ ok: false, skipped: true, detail: '3 号商品的“弹出讲解卡”按钮现在是灰的（页面暂时不让弹），这次没点，下一轮再试（连着第 1 次）' })
+      expect(clicks.length).toBe(clicksBefore)
+      // 页面又让弹了
+      p.mock.enablePop()
+      expect(await exec(popRecord(3, 4))).toMatchObject({ ok: true, verified: true })
+      expect(p.mock.state.pops).toEqual([3, 3, 3])
+    })
+  })
+
+  it('一直是灰的：前 6 次跳过，第 7 次起算失败（引擎连着 2 次失败就停掉持续讲解并告警）', async () => {
+    await withPage('variant=real&live=1&fault=popdisabled', async ({ exec, clicks }) => {
+      await exec(record(3))
+      await exec(popRecord(3, 1))
+      await exec(popRecord(3, 2))
+      const results: ExecResult[] = []
+      for (let i = 0; i < 7; i++) results.push(await exec(popRecord(3, 3 + i)))
+      expect(results.slice(0, 6).every((r) => r.skipped === true && r.ok === false)).toBe(true)
+      expect(results[6]).toEqual({ ok: false, verified: false, detail: '3 号商品的“弹出讲解卡”按钮连着 7 次都是灰的（页面一直不让弹），没有点' })
+      // 灰的时候一下都没点
+      expect(clicks).toHaveLength(3)
+    })
+  })
+
+  it('讲解按钮是灰的：不点，说“是灰的”', async () => {
+    await withPage('variant=real&live=1', async ({ page: p, exec, clicks }) => {
+      // 把 2 号的“讲解”按钮弄成灰的
+      const button = [...p.document.querySelectorAll('button')].find((b) => b.textContent === '讲解' && b.closest('[role="button"]')?.querySelector('input')?.getAttribute('value') === '2')
+      button?.setAttribute('disabled', '')
+      const result = await exec(record(2))
+      expect(result).toEqual({ ok: false, verified: false, detail: '2 号商品的“讲解”按钮是灰的（页面现在不让点），没有点' })
+      expect(clicks).toEqual([])
+    })
   })
 })

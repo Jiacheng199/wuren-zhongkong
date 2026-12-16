@@ -65,6 +65,11 @@ export interface ExecutorOptions {
     quietMaxWaitMs?: number
     /** 滚动找行最多花多久，毫秒，默认 6000（引擎等执行结果只等 15 秒，要留出点击、回读、滚回去的时间） */
     seekMaxTotalMs?: number
+    /**
+     * “弹出讲解卡”是灰的（页面暂时不让弹）时：这次不点，记成“跳过”（不算失败，持续讲解照常往下走）。
+     * 同一个商品连着灰这么多次以后改成失败（引擎连续 2 次失败就停掉持续讲解并告警），默认 6 次
+     */
+    disabledSkipLimit?: number
   }
   /**
    * 改价前核对标题用：返回配置里这个商品的标题（集成时从本场配置的商品表里按 productId / cartIndex 查）。
@@ -157,6 +162,9 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
   const popQuietMs = Math.max(0, options.pop?.quietMs ?? DEFAULTS.popQuietMs)
   const popQuietMaxWaitMs = Math.max(0, options.pop?.quietMaxWaitMs ?? DEFAULTS.popQuietMaxWaitMs)
   const popSeekMaxTotalMs = options.pop?.seekMaxTotalMs ?? DEFAULTS.popSeekMaxTotalMs
+  const disabledSkipLimit = Math.max(0, options.pop?.disabledSkipLimit ?? 6)
+  /** 每个商品的“弹出讲解卡”连着灰了几次（点成功或者按钮恢复了就清零） */
+  const disabledStreak = new Map<number, number>()
 
   let lastClickAt = -Infinity
   /** 一次只做一个动作 */
@@ -438,29 +446,42 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
       await sleep(lastClickAt + minClickIntervalMs - now(), signal)
       if (signal.aborted) return aborted(clicks > 0)
       // 2. 找元素，核对文字
-      let found: LocateResult = await bridge.locate(p.target)
-      if (found.found && !found.visible && (sought || nudged) && clicks === 0) {
-        // 刚滚完列表：有的页面滚动后一小会儿行还点不到。等一等再看，最多 1 秒
-        const deadline = now() + 1000
-        while (found.found && !found.visible && now() < deadline && !signal.aborted) {
+      let found: LocateResultEx = await bridge.locate(p.target)
+      // 点不到（不在屏幕内、点到的是按钮外面那层）：刚滚完列表、页面正在刷新时常有，等一等再看，最多 1.5 秒。
+      // 被弹窗挡住、按钮是灰的不等（等也没用，按下面的规矩处理）
+      const transient = (f: LocateResultEx): boolean => f.found && !f.visible && !f.disabled && f.hidden !== 'covered'
+      if (transient(found) && clicks === 0) {
+        const deadline = now() + 1500
+        while (transient(found) && now() < deadline && !signal.aborted) {
           await sleep(150, signal)
           if (signal.aborted) break
           found = await bridge.locate(p.target)
         }
       }
       if (signal.aborted) return aborted(clicks > 0)
-      step('locate', `found=${found.found} text=${found.text ?? ''} visible=${String(found.visible)}`)
+      step('locate', `found=${found.found} text=${found.text ?? ''} visible=${String(found.visible)}${found.hidden ? ` hidden=${found.hidden}` : ''}${found.disabled ? ' disabled' : ''}${found.diag ? `（${found.diag}）` : ''}`)
       if (!found.found || !found.rect) return fail(`页面上找不到${p.label}`)
       const text = squash(found.text)
       if (!p.expectedText.includes(text)) return fail(`${p.label}上的文字是“${found.text ?? ''}”，和预期的“${p.expectedText.join(' / ')}”不一致，没有点`)
-      if (!found.visible) {
-        const hidden = (found as LocateResultEx).hidden
-        if (hidden === 'covered') {
-          const blocker = (found as LocateResultEx).blocker
-          covered({ label: p.label, ...(p.cartIndex !== undefined ? { cartIndex: p.cartIndex } : {}), ...(blocker ? { blocker } : {}) })
-          return fail(`${p.label}被页面上的弹窗或浮层挡住了，没有点`)
+      const why = found.diag ? `（${found.diag}）` : ''
+      if (found.disabled) {
+        // 按钮是灰的：点了也没反应（续弹回读只看“还在讲解中”，会被当成成功），所以不点
+        if (p.courteous && p.cartIndex !== undefined) {
+          const n = (disabledStreak.get(p.cartIndex) ?? 0) + 1
+          disabledStreak.set(p.cartIndex, n)
+          if (n <= disabledSkipLimit) return { ...fail(`${p.label}现在是灰的（页面暂时不让弹），这次没点，下一轮再试（连着第 ${n} 次）`), skipped: true } as ExecResult
+          return fail(`${p.label}连着 ${n} 次都是灰的（页面一直不让弹），没有点`)
         }
-        if (hidden === 'offscreen') return fail(`${p.label}不在屏幕内，滚动之后也没露出来，没有点`)
+        return fail(`${p.label}是灰的（页面现在不让点），没有点`)
+      }
+      if (p.cartIndex !== undefined) disabledStreak.delete(p.cartIndex)
+      if (!found.visible) {
+        if (found.hidden === 'covered') {
+          covered({ label: p.label, ...(p.cartIndex !== undefined ? { cartIndex: p.cartIndex } : {}), ...(found.blocker ? { blocker: found.blocker } : {}) })
+          return fail(`${p.label}被页面上的弹窗或浮层挡住了，没有点${why}`)
+        }
+        if (found.hidden === 'blocked') return fail(`${p.label}点不到（点到的是按钮外面那一层，按钮可能暂时不能点），没有点${why}`)
+        if (found.hidden === 'offscreen') return fail(`${p.label}不在屏幕内，滚动之后也没露出来，没有点${why}`)
         return fail(`${p.label}被遮住了或不在屏幕内，没有点`)
       }
 
