@@ -15,6 +15,8 @@
 import { join } from 'node:path'
 import { app, BrowserWindow, dialog, ipcMain, safeStorage, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import type { Engine, LogStore } from '@shared/engine'
+import type { ProductCatalog } from '@shared/productCatalog'
+import type { ModelApi } from '../comments/model'
 import { createMediaController } from './controller'
 import { toLogInput } from './log'
 import { transparencyProblem } from './look'
@@ -36,6 +38,13 @@ export interface InstallMediaOptions {
   env?: Record<string, string | undefined>
   /** 打开素材设置：开播配置的“播素材”那一页 */
   openSettings: () => void
+  /**
+   * 命中触发词以后，让模型判断是不是真要播（CLAUDE.md 第 28 条，P 路做）。
+   * enabled 每次现读，是开播配置里的开关；getModelApi 给的是“判断主播意思”用的模型，没填好是 undefined。
+   */
+  intentJudge?: { enabled: () => boolean; getModelApi: () => ModelApi | undefined }
+  /** 产品信息表（L 路做）：商品 → 货号。没接上时是 undefined */
+  catalog?: ProductCatalog
   /** 启动时就打开播放窗口（直播伴侣要采集它），默认 true */
   openPlayerOnStart?: boolean
 }

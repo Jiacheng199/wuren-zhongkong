@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { mkdirSync } from 'node:fs'
 import { app, BaseWindow, BrowserWindow, globalShortcut, ipcMain, safeStorage, shell } from 'electron'
 import { CONFIG_SECTIONS, IPC, type ConfigSection, type WindowName } from '@shared/ipc'
-import type { EngineState, PageWindowState, SessionConfig, UpdateInfo } from '@shared/types'
+import type { EngineState, ModelPurpose, PageWindowState, SessionConfig, UpdateInfo } from '@shared/types'
 import { createCommentAssistant, createCommentRecorder, createReplyProposer, testReplyModel, wireCommentIpc, type CommentAssistant, type CommentRecorder } from './comments'
 import { createConfigStore } from './config'
 import { createModelApiStore, registerModelApiIpc } from './config/modelApi'
@@ -114,7 +114,7 @@ function start(): void {
   /** 话术记录（CLAUDE.md 第 15 条）：主播说的每句话，按场次写成 CSV，只存在本机 */
   let transcript: TranscriptRecorder | undefined
   /** 回复模型现在生效的接口设置（地址、模型名、密钥）；只在主进程里用，不传给界面、不进日志 */
-  let getModelApi: (() => { url: string; model: string; key: string } | undefined) | undefined
+  let getModelApi: ((purpose?: ModelPurpose) => { url: string; model: string; key: string } | undefined) | undefined
 
   const broadcast = (channel: string, payload: unknown): void => {
     if (!main) return
@@ -193,7 +193,7 @@ function start(): void {
         return testReplyModel(api)
       }
     })
-    getModelApi = () => modelApi.getEffective()
+    getModelApi = (purpose) => modelApi.getEffective(purpose)
     // 这台电脑上的软件设置：允许在页面上操作、语音密钥。保存后重开才生效
     ipcMain.handle(IPC.getAppSettings, () => appSettings.getStatus())
     ipcMain.handle(IPC.setAppSettings, (_e, input: unknown) => {
@@ -376,7 +376,7 @@ function start(): void {
       engine,
       getConfig: () => config.get().commentReply,
       // 模型接口由运营在开播配置里填；没配好就一个请求都不发
-      getModelApi: () => getModelApi?.(),
+      getModelApi: () => getModelApi?.('reply'),
       modelLimits: { onAlert: (message) => engine.raiseAlert({ code: 'other', feature: 'F4', message }) },
       // 给模型的只有知识库和商品表（连同评论文字），不带昵称、账号、店铺 ID
       getContext: () => ({ knowledge: config.get().comments?.knowledge?.text, products: config.get().products })
@@ -431,7 +431,14 @@ function start(): void {
       installPage(main)
       if (probeEnabled && bridge) startProbe(bridge, main.page.webContents)
       timeline.start()
-      media = installMediaCues({ engine, logStore, userDataDir: app.getPath('userData'), openSettings: () => void openWindow('config', 'media') })
+      media = installMediaCues({
+        engine,
+        logStore,
+        userDataDir: app.getPath('userData'),
+        openSettings: () => void openWindow('config', 'media'),
+        // 命中触发词后由模型判断是不是真要播（CLAUDE.md 第 28 条）：默认关
+        intentJudge: { enabled: () => config.get().voiceIntentModel?.media === true, getModelApi: () => getModelApi?.('intent') }
+      })
       // 话术记录：只记识别出来的文字，不落音频；场次跟着引擎的开播时间走
       const tr = createTranscriptRecorder({
         dir: join(app.getPath('userData'), 'transcripts'),
@@ -453,7 +460,7 @@ function start(): void {
         // 只有提到“N 号链接”的句子才问模型；没开播、暂停中不问；模型超时或出错按规则走
         intentJudge: {
           enabled: () => config.get().voiceIntentModel?.enabled === true,
-          getModelApi: () => getModelApi?.()
+          getModelApi: () => getModelApi?.('intent')
         },
         onEvent: (e) => {
           // 识别出来的文字送给素材模块匹配触发词；其余事件照旧只在开发时打日志

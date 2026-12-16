@@ -9,7 +9,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { IPC } from '@shared/ipc'
-import type { ModelApiInput, ModelApiStatus, ModelApiTestResult, ModelListResult } from '@shared/types'
+import type { ModelApiInput, ModelApiStatus, ModelApiTestResult, ModelListResult, ModelPurpose } from '@shared/types'
 
 /** Electron safeStorage 用到的那几个方法；单元测试传假的 */
 export interface SafeStorageLike {
@@ -41,7 +41,8 @@ export interface ModelApiStore {
   /** 不合法时抛出一句给运营看的话（不含密钥） */
   set(input: ModelApiInput): ModelApiStatus
   /** 现在生效的地址、模型名和密钥；没配好返回 undefined。只给主进程里的模型客户端用，不要传给界面 */
-  getEffective(): ModelApiEffective | undefined
+  /** 这个用途该用的地址、模型名、密钥；没填好是 undefined。不传按 reply */
+  getEffective(purpose?: ModelPurpose): ModelApiEffective | undefined
   subscribe(listener: (status: ModelApiStatus) => void): () => void
 }
 

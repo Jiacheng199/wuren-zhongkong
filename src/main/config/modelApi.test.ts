@@ -172,9 +172,9 @@ describe('registerModelApiIpc', () => {
     return { store, call, handlers }
   }
 
-  it('三个通道：读状态、保存、测试；返回给界面的东西里没有密钥', async () => {
+  it('四个通道：读状态、保存、测试、读模型列表；返回给界面的东西里没有密钥', async () => {
     const { call, handlers } = setup(async () => ({ ok: true, message: '通了', ms: 320 }))
-    expect([...handlers.keys()].sort()).toEqual([IPC.getModelApi, IPC.setModelApi, IPC.testModelApi].sort())
+    expect([...handlers.keys()].sort()).toEqual([IPC.getModelApi, IPC.setModelApi, IPC.testModelApi, IPC.listModels].sort())
     const saved = call(IPC.setModelApi, { url: 'https://a.example.com/v1', model: 'm', key: KEY })
     expect(JSON.stringify(saved)).not.toContain(KEY)
     expect(JSON.stringify(call(IPC.getModelApi))).not.toContain(KEY)
