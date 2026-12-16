@@ -1,8 +1,11 @@
 /**
  * 货号素材（S 路）的类型和常量。
  *
- * 主播说“给大家看一下这双鞋的上脚效果”→ 看现在讲解的是哪号链接 → 拿到商品 ID → 查产品信息表得到 SPU / SKU 货号
- * → 在“货号素材总文件夹”里找这个货号的素材 → 有就播（播放窗口或 OBS），没有就在提词屏上提示一句。
+ * 主播说“给大家看一下这双鞋的上脚效果”→ 看现在讲解的是哪号链接 → 用商品 ID、序号、标题去产品信息表
+ *（L 路做的 ProductCatalog，src/shared/productCatalog.ts）查出货号和 SKU 货号 → 在“货号素材总文件夹”里找这个货号的素材
+ * → 有就播（播放窗口或 OBS），没有就在主播大屏上提示一句。
+ *
+ * 设置单独存在用户数据目录的 media-product.json（不和素材条目放一份：两个面板各自有草稿，放一份会互相覆盖）。
  *
  * 这个文件不引用 node / electron，界面（src/renderer/media-config）也直接用它。
  */
@@ -17,6 +20,7 @@ export interface ProductMediaType {
 export type ProductPlayMode = 'window' | 'obs'
 
 export interface ProductMediaSettings {
+  version: 1
   /** 总开关，默认关 */
   enabled: boolean
   /** 货号素材总文件夹（绝对路径）。软件只读，不改、不搬里面的文件 */
@@ -54,8 +58,6 @@ export const PRODUCT_LIMITS = {
   minPlaySec: 5,
   maxPlaySec: 600,
   defaultPlaySec: 60,
-  /** 产品信息表文件最大 20 MB */
-  maxTableBytes: 20 * 1024 * 1024,
   /** 扫描上限：总文件夹下的文件数（防止误选了整个磁盘） */
   maxScanFiles: 20_000,
   /** 货号子文件夹里往下最多找几层 */
@@ -74,6 +76,7 @@ export const DEFAULT_PRODUCT_TYPES: readonly ProductMediaType[] = [
 
 export function defaultProductMediaSettings(): ProductMediaSettings {
   return {
+    version: 1,
     enabled: false,
     folder: '',
     actionWords: [...DEFAULT_ACTION_WORDS],
@@ -88,52 +91,6 @@ export function defaultProductMediaSettings(): ProductMediaSettings {
   }
 }
 
-/** 产品信息表的几列 */
-export type ProductColumnField = 'productId' | 'spu' | 'sku' | 'title'
-
-export const PRODUCT_COLUMN_LABEL: Record<ProductColumnField, string> = {
-  productId: '商品 ID',
-  spu: 'SPU 货号',
-  sku: 'SKU 货号',
-  title: '商品名称'
-}
-
-/** 运营指定的列：字段 → 表头原文 */
-export type ProductColumnMap = Partial<Record<ProductColumnField, string>>
-
-/** 产品信息表里的一个商品 */
-export interface ProductInfoEntry {
-  productId: string
-  spu?: string
-  skus: string[]
-  title?: string
-}
-
-/** 导入后的概况（给界面看） */
-export interface ProductTableMeta {
-  /** 运营选的文件名（不含目录） */
-  originalName: string
-  /** 原文件的路径（点“重新导入”时从这里再读一次） */
-  sourcePath: string
-  importedAt: number
-  /** 数据行数（不算表头和空行） */
-  rowCount: number
-  productCount: number
-  skuCount: number
-  /** 实际用的列（表头原文） */
-  columns: ProductColumnMap
-  /** 导入时的提醒（最多 20 条） */
-  warnings: string[]
-}
-
-export interface ProductImportResult {
-  ok: boolean
-  message?: string
-  meta?: ProductTableMeta
-  /** 列名认不出来：让运营在界面上指定哪一列是什么 */
-  needsMapping?: { fileName: string; headers: string[]; detected: ProductColumnMap; missing: string }
-}
-
 /** 扫描结果概况 */
 export interface ProductScanView {
   folder: string
@@ -142,7 +99,7 @@ export interface ProductScanView {
   /** 扫到多少个货号（按顶层子文件夹名 / 文件名前缀算） */
   codes: number
   files: number
-  /** 产品信息表里有素材的商品数（两样都有时才算） */
+  /** 产品信息表里有素材的款数（两样都有时才算） */
   productsWithMedia?: number
   /** 文件太多，只扫了前面一部分 */
   truncated?: boolean
@@ -158,18 +115,47 @@ export interface ProductHint {
   reason: ProductMissReason
 }
 
-export type ProductMissReason = 'notExplaining' | 'noProductId' | 'noTable' | 'notInTable' | 'noFolder' | 'noMedia'
+/**
+ * noCatalog：产品信息表没接上或是空的；notFound：表里没有这个商品；ambiguous：对上不止一条（不猜）；
+ * noFolder：没选素材文件夹或还没扫描好；noMedia：这个货号没有（这一类的）素材
+ */
+export type ProductMissReason = 'notExplaining' | 'noCatalog' | 'notFound' | 'ambiguous' | 'noFolder' | 'noMedia'
+
+/** 产品信息表的概况（L 路的 ProductCatalog.getStatus） */
+export interface ProductCatalogView {
+  connected: boolean
+  count: number
+  updatedAt?: number
+  source?: string
+  error?: string
+}
 
 export interface ProductMediaView {
   enabled: boolean
-  table?: ProductTableMeta
-  /** 启动时产品信息表的缓存读不了的原因 */
-  tableProblem?: string
+  catalog: ProductCatalogView
   scan?: ProductScanView
 }
 
+/** 货号素材写进操作日志的信息 */
+export interface ProductLogInfo {
+  cartIndex?: number
+  productId?: string
+  /** 货号（命中的 SKU 货号或款号） */
+  code?: string
+  /** 相对素材总文件夹的路径 */
+  file?: string
+  type?: string
+}
+
+export interface ProductSaveResult {
+  ok: boolean
+  settings: ProductMediaSettings
+  errors: Array<{ message: string }>
+  warnings: Array<{ message: string }>
+}
+
 export interface ProductTestRequest {
-  /** 不填用现在讲解的商品 */
+  /** 不填用现在讲解的商品（商品 ID、序号、标题一起去查） */
   productId?: string
   /** 主播的话（不填只看能找到哪些素材） */
   text?: string
@@ -186,11 +172,11 @@ export interface ProductTestResult {
   /** 一句话结论 */
   message: string
   productId?: string
-  /** 商品 ID 是从哪来的 */
-  productIdFrom?: string
   cartIndex?: number
   title?: string
-  spu?: string
+  /** 产品信息表是按什么对上的 */
+  matchedBy?: 'productId' | 'cartIndex' | 'title'
+  styleNo?: string
   skus?: string[]
   /** 按货号列出的素材（先 SKU 后 SPU） */
   groups?: Array<{ code: string; kind: 'sku' | 'spu'; files: ProductTestFile[] }>

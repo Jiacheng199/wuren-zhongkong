@@ -1,13 +1,15 @@
-/** 货号素材的服务层：导入、扫描、测试入口、兜底查询超时；本机素材服务只放行扫描到的、还在总文件夹里的文件 */
+/** 货号素材的服务层：扫描、产品信息表概况、测试入口；本机素材服务只放行扫描到的、还在总文件夹里的文件 */
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { startMediaServer } from '../server'
 import { fakeTimers } from '../testkit'
+import { catalogItem, fakeCatalog } from './fakeCatalog'
 import { createProductMediaService, type ProductContext } from './service'
-import { defaultProductMediaSettings, type ProductInfoEntry, type ProductMediaSettings } from './types'
+import { defaultProductMediaSettings, type ProductMediaSettings } from './types'
 import { filesForCode } from './mediaIndex'
+import type { ProductCatalog } from '@shared/productCatalog'
 
 let userData: string
 let root: string
@@ -27,43 +29,40 @@ afterEach(() => {
   for (const d of [userData, root, outside]) rmSync(d, { recursive: true, force: true })
 })
 
-function setup(opts: { ctx?: ProductContext; pm?: Partial<ProductMediaSettings>; fallback?: (id: string) => Promise<ProductInfoEntry | null>; live?: boolean } = {}) {
+function setup(opts: { ctx?: ProductContext; pm?: Partial<ProductMediaSettings>; catalog?: ProductCatalog | null } = {}) {
   const timers = fakeTimers()
   let settings: ProductMediaSettings = { ...defaultProductMediaSettings(), enabled: true, folder: root, ...opts.pm }
-  let ctx: ProductContext = opts.ctx ?? { explain: { cartIndex: 3 }, products: [{ id: '1001', cartIndex: 3 }] }
+  const ctx: ProductContext = opts.ctx ?? { explain: { cartIndex: 3, title: '男款跑鞋' } }
+  const catalog = opts.catalog === null ? undefined : (opts.catalog ?? fakeCatalog([catalogItem('ABC123', ['ABC123-BLK'], { title: '男款跑鞋', productIds: ['1001'] }), catalogItem('NOPE', [], { title: '没素材的' })]))
   let changes = 0
   const svc = createProductMediaService({
-    dir: join(userData, 'product-media'),
     getSettings: () => settings,
     getContext: () => ctx,
-    urlForToken: (t) => `http://x/${t}`,
+    getCatalog: () => catalog,
     timers,
-    isLive: () => opts.live ?? true,
-    onChange: () => changes++,
-    ...(opts.fallback ? { fallback: { enabled: true, name: '假的', lookupSkus: opts.fallback } } : {})
+    onChange: () => changes++
   })
-  return { svc, timers, setSettings: (p: Partial<ProductMediaSettings>) => (settings = { ...settings, ...p }), setCtx: (c: ProductContext) => (ctx = c), changes: () => changes }
-}
-
-const csv = (body: string): string => {
-  const p = join(outside, 'info.csv')
-  writeFileSync(p, body)
-  return p
+  return { svc, timers, catalog, setSettings: (p: Partial<ProductMediaSettings>) => (settings = { ...settings, ...p }), changes: () => changes }
 }
 
 describe('服务层', () => {
-  it('导入表、扫描文件夹以后能查到素材；概况里有行数、货号数、文件数、有素材的商品数', async () => {
+  it('扫描文件夹以后能查到素材；概况里有产品信息表、货号数、文件数、有素材的款数', async () => {
     put('ABC123/上脚效果.mp4')
     put('XY900-细节.mp4')
     const t = setup()
-    await t.svc.importTable(csv('商品ID,货号\n1001,ABC123\n1002,NOPE\n'))
     await t.svc.rescan()
     const v = t.svc.view()
-    expect(v.table).toMatchObject({ productCount: 2, rowCount: 2 })
+    expect(v.catalog).toEqual({ connected: true, count: 2, source: '假表.xlsx', updatedAt: 1 })
     expect(v.scan).toMatchObject({ codes: 2, files: 2, productsWithMedia: 1, scanning: false })
-    const r = t.svc.resolve(undefined)
-    expect(r instanceof Promise).toBe(false)
-    expect(r).toMatchObject({ ok: true, code: 'ABC123', productId: '1001' })
+    expect(t.svc.resolve(undefined)).toMatchObject({ ok: true, code: 'ABC123' })
+  })
+  it('产品信息表没接上：概况写明，查的时候都是没有相关素材', async () => {
+    put('ABC123/上脚效果.mp4')
+    const t = setup({ catalog: null })
+    await t.svc.rescan()
+    expect(t.svc.view().catalog).toEqual({ connected: false, count: 0 })
+    expect(t.svc.resolve(undefined)).toMatchObject({ ok: false, reason: 'noCatalog' })
+    expect(t.svc.test({}).message).toContain('还没接上')
   })
   it('设置里的文件夹换了才重新扫描', async () => {
     put('A/1.mp4')
@@ -84,18 +83,17 @@ describe('服务层', () => {
     await t.svc.rescan()
     expect(t.svc.view().scan?.error).toContain('读不了')
   })
-  it('测试入口：用当前讲解的商品，列出 SKU / SPU 各自的素材和类型，说出这句话会播哪个', async () => {
+  it('测试入口：用当前讲解的商品（序号 + 标题），列出 SKU / SPU 各自的素材和类型，说出这句话会播哪个', async () => {
     put('ABC123/上脚1.mp4')
     put('ABC123/上脚2.mp4')
     put('ABC123-BLK/细节.mp4')
     const t = setup()
-    await t.svc.importTable(csv('商品ID,货号,SKU\n1001,ABC123,ABC123-BLK\n'))
     await t.svc.rescan()
     const r = t.svc.test({ text: '给大家看一下上脚效果' })
-    expect(r).toMatchObject({ ok: true, productId: '1001', productIdFrom: '开播配置的商品表', cartIndex: 3, spu: 'ABC123', skus: ['ABC123-BLK'], chosen: 'ABC123/上脚1.mp4' })
+    expect(r).toMatchObject({ ok: true, cartIndex: 3, title: '男款跑鞋', matchedBy: 'title', styleNo: 'ABC123', skus: ['ABC123-BLK'], chosen: 'ABC123/上脚1.mp4' })
     expect(r.groups).toEqual([
       { code: 'ABC123-BLK', kind: 'sku', files: [{ name: 'ABC123-BLK/细节.mp4', types: ['细节'] }] },
-      // SPU 货号也认“ABC123-BLK/”这种以它开头、后面跟分隔符的文件夹
+      // 款号也认“ABC123-BLK/”这种以它开头、后面跟分隔符的文件夹
       {
         code: 'ABC123',
         kind: 'spu',
@@ -107,28 +105,21 @@ describe('服务层', () => {
       }
     ])
     expect(r.message).toContain('轮着播')
-    expect(t.svc.test({ productId: '9999' }).message).toContain('没有商品 ID 9999')
+    expect(t.svc.test({ productId: '1001' })).toMatchObject({ ok: true, matchedBy: 'productId' })
+    expect(t.svc.test({ productId: '9999' }).message).toContain('找不到')
     expect(t.svc.test({ text: '你好' }).intent).toContain('不会触发')
     expect(t.svc.test({ text: '看一下整体' }).message).toContain('没有整体的素材')
   })
-  it('兜底查询：表里没有、直播中才查，最多等 1.5 秒；超时按查不到', async () => {
-    put('ZZ/上脚.mp4')
-    const t = setup({ fallback: async () => ({ productId: '1001', spu: 'ZZ', skus: [] }) })
-    await t.svc.importTable(csv('商品ID,货号\n2002,ABC\n'))
+  it('产品信息表更新了：重算有素材的款数', async () => {
+    put('ABC123/上脚.mp4')
+    put('NEW1/上脚.mp4')
+    const t = setup()
     await t.svc.rescan()
-    const r = t.svc.resolve(undefined)
-    expect(r instanceof Promise).toBe(true)
-    expect(await r).toMatchObject({ ok: true, code: 'ZZ' })
-
-    const slow = setup({ fallback: () => new Promise(() => undefined) })
-    await slow.svc.importTable(csv('商品ID,货号\n2002,ABC\n'))
-    const p = slow.svc.resolve(undefined) as Promise<unknown>
-    slow.timers.advance(1500)
-    expect(await p).toMatchObject({ ok: false, reason: 'notInTable' })
-
-    const offline = setup({ fallback: async () => null, live: false })
-    await offline.svc.importTable(csv('商品ID,货号\n2002,ABC\n'))
-    expect(offline.svc.resolve(undefined) instanceof Promise).toBe(false)
+    expect(t.svc.view().scan?.productsWithMedia).toBe(1)
+    const cat = t.catalog as ReturnType<typeof fakeCatalog>
+    cat.items.push(catalogItem('NEW1'))
+    t.svc.catalogChanged()
+    expect(t.svc.view().scan?.productsWithMedia).toBe(2)
   })
 })
 

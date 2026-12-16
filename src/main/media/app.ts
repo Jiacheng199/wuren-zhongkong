@@ -9,9 +9,8 @@
  *   // 退出时：
  *   app.on('will-quit', () => void media.stop())
  *
- * 货号素材（S 路）：要拿开播配置的商品表来对“几号链接是哪个商品 ID”（真实百应页面上常读不到商品 ID），所以入口最好再传
- *   getProducts: () => config.get().products
- * 不传也能用，只是只认页面上读到的商品 ID 和产品信息表里的商品名称。
+ * 货号素材（S 路）：查货号用 options.catalog（L 路的产品信息表）。没接上时一律按“没有相关素材”处理。
+ * 设置单独存在 media-product.json，由“按商品找素材”面板（src/renderer/media-config/ProductMediaPanel.tsx）读写。
  *
  * 这个功能不碰百应页面，只在本机播放，所以不走确认档；但跟着引擎的暂停走（见 controller.ts）。
  * 不录音：只处理识别出来的文字。
@@ -19,19 +18,22 @@
 import { join } from 'node:path'
 import { app, BrowserWindow, dialog, ipcMain, safeStorage, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import type { Engine, LogStore } from '@shared/engine'
+import type { ProductCatalog } from '@shared/productCatalog'
+import type { ModelApi } from '../comments/model'
 import { createMediaController } from './controller'
+import { createMediaJudge } from './intentJudge'
 import { toLogInput } from './log'
 import { transparencyProblem } from './look'
 import { createObsSecretStore } from './obs/secret'
 import { createObsService } from './obs/service'
 import { createMediaFiles, MEDIA_DIR_NAME } from './files'
-import { createPlayerWindow, createSettingsWindowOpener } from './mediaWindows'
+import { createPlayerWindow } from './mediaWindows'
 import { startMediaServer, type MediaServer } from './server'
 import { isSafeFileName } from './settings'
-import type { SkuFallback } from './product/lookup'
 import { createProductMediaService } from './product/service'
-import { PRODUCT_DIR_NAME } from './product/tableStore'
-import type { ProductColumnMap, ProductColumnField } from './product/types'
+import { createProductSettingsStore } from './product/store'
+import type { ProductLogInfo } from './product/types'
+import { createProductVoice } from './product/voice'
 import { createMediaStore } from './store'
 import type { CueAsrResult } from './trigger'
 import { PREVIEW_TEXT, synthesizeSpeech, ttsConfigFromEnv, ttsKey } from './tts'
@@ -42,12 +44,17 @@ export interface InstallMediaOptions {
   logStore?: Pick<LogStore, 'append'>
   userDataDir: string
   env?: Record<string, string | undefined>
+  /** 打开素材设置：开播配置的“播素材”那一页 */
+  openSettings: () => void
+  /**
+   * 命中触发词以后，让模型判断是不是真要播（CLAUDE.md 第 28 条，P 路做）。
+   * enabled 每次现读，是开播配置里的开关；getModelApi 给的是“判断主播意思”用的模型，没填好是 undefined。
+   */
+  intentJudge?: { enabled: () => boolean; getModelApi: () => ModelApi | undefined }
+  /** 产品信息表（L 路做）：商品 → 货号。没接上时是 undefined */
+  catalog?: ProductCatalog
   /** 启动时就打开播放窗口（直播伴侣要采集它），默认 true */
   openPlayerOnStart?: boolean
-  /** 开播配置的商品表（货号素材用它把“几号链接”对到商品 ID）。建议传 () => config.get().products */
-  getProducts?: () => ReadonlyArray<{ id: string; cartIndex: number }>
-  /** 产品信息表里查不到时的兜底查询（以后接万里牛）；不传就是没有 */
-  productFallback?: SkuFallback
 }
 
 export interface MediaCues {
@@ -101,39 +108,41 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
     }
   }
 
-  const settingsWindow = createSettingsWindowOpener()
   // eslint-disable-next-line prefer-const
   let controller: ReturnType<typeof createMediaController>
 
-  // 货号素材：产品信息表（启动时从缓存读进内存）、素材文件夹索引
+  // 货号素材：设置单独一份；产品信息表用 L 路的 catalog；素材文件夹索引
+  const productStore = createProductSettingsStore({ dir: options.userDataDir, context: () => ({ stopWords: store.get().stopWords, obsEnabled: store.get().obs.enabled }) })
   const product = createProductMediaService({
-    dir: join(options.userDataDir, PRODUCT_DIR_NAME),
-    getSettings: () => store.get().productMedia,
+    getSettings: () => productStore.get(),
     getCues: () => store.get().cues,
+    getCatalog: () => options.catalog,
     getContext: () => {
       const st = engine.getState()
       const ex = st.currentExplain
       return {
         explain: ex ? { cartIndex: ex.cartIndex, ...(ex.productId ? { productId: ex.productId } : {}), ...(ex.title ? { title: ex.title } : {}) } : undefined,
-        ...(st.cart ? { cart: st.cart } : {}),
-        ...(options.getProducts ? { products: options.getProducts() } : {})
+        ...(st.cart ? { cart: st.cart } : {})
       }
     },
-    urlForToken: (token) => urlFor(token),
-    ...(options.productFallback ? { fallback: options.productFallback } : {}),
-    isLive: () => engine.getState().liveStartedAt !== undefined,
     onChange: () => controller?.notify()
   })
-  /** 产品信息表列名认不出来时，等运营指定列的那个文件（只记主进程自己弹框选到的路径，界面传不进路径） */
-  let pendingTable: string | undefined
-  const columnsFrom = (raw: unknown): ProductColumnMap | undefined => {
-    if (typeof raw !== 'object' || raw === null) return undefined
-    const out: ProductColumnMap = {}
-    for (const f of ['productId', 'spu', 'sku', 'title'] as ProductColumnField[]) {
-      const v = (raw as Record<string, unknown>)[f]
-      if (typeof v === 'string') out[f] = v.slice(0, 200)
-    }
-    return out
+  const writeLog = (e: Parameters<typeof toLogInput>[0]): void => {
+    options.logStore?.append(toLogInput(e))
+  }
+  const productVoice = createProductVoice({
+    getSettings: () => productStore.get(),
+    getCueSettings: () => store.get(),
+    isPaused: () => engine.getState().mode !== 'running',
+    resolve: (type) => product.resolve(type),
+    log: writeLog,
+    onChange: () => controller?.notify()
+  })
+  const unsubscribeCatalog = options.catalog?.subscribe(() => product.catalogChanged())
+  /** 状态里加上货号素材的概况和主播大屏的提示 */
+  const withProduct = (s: MediaStatus): MediaStatus => {
+    const hint = productVoice.hint()
+    return { ...s, product: product.view(), ...(hint ? { productHint: hint } : {}) }
   }
 
   // OBS：一个连接对象 + 一份设置（以后每个直播间一份）。密码用系统加密存储单独存，不进 media-cues.json
@@ -152,12 +161,22 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
     onReport: (r) => controller.onPlayerReport(r),
     onClosed: () => controller.onPlayerClosed(),
     onOpenChanged: () => controller?.notify(),
-    openSettings: () => settingsWindow.open(),
+    openSettings: () => options.openSettings(),
     stop: () => controller.stop(),
     getLook: () => store.get().idleLook
   })
 
+  // 模型判断“是不是真要播”（CLAUDE.md 第 28 条）：开关和模型由集成会话传进来，默认关
+  const judge = options.intentJudge
+    ? (() => {
+        const ij = options.intentJudge
+        const mj = createMediaJudge({ getModelApi: () => ij.getModelApi() })
+        return { enabled: () => ij.enabled(), configured: () => mj.configured(), judge: mj.judge }
+      })()
+    : undefined
+
   controller = createMediaController({
+    ...(judge ? { judge } : {}),
     getSettings: () => store.get(),
     isPaused: () => engine.getState().mode !== 'running',
     // 有 OBS 目标的走 OBS 切场景，其余走播放窗口。停止两边都发（只有正在播的那边会处理）
@@ -171,14 +190,16 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
       isAdjusting: () => player.isAdjusting()
     },
     obsStatus: () => obs.view(),
-    product: {
-      resolve: (type) => product.resolve(type),
-      urlFor: (file) => product.urlFor(file),
-      view: () => product.view()
-    },
-    resolveFile: (name) => files.resolve(name),
+    // 货号素材的语音命中：和素材触发词走同一条路（暂停、模型判断、冷却、开始播放）
+    voiceExtra: (result, info) => productVoice.match(result, info),
+    // 货号素材的文件名是扫描时起的名字（只认扫描到的文件）
+    resolveFile: (name) => files.resolve(name) ?? product.resolveToken(name),
     urlFor,
-    log: (e) => options.logStore?.append(toLogInput(e)),
+    log: (e) => {
+      const info: ProductLogInfo | undefined = productVoice.infoFor(e.cueId)
+      productVoice.onLog(e)
+      writeLog(info ? { ...e, product: info } : e)
+    },
     alert: (message) => engine.raiseAlert({ code: 'mediaPlayFailed', feature: 'F5', message }),
     transparencyProblem: () => {
       try {
@@ -191,7 +212,7 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
       const t = tts()
       return { available: t.available, ...(t.reason ? { reason: t.reason } : {}) }
     },
-    onStatus: (status) => push(MEDIA_IPC.status, status)
+    onStatus: (status) => push(MEDIA_IPC.status, withProduct(status))
   })
 
   const syncEngine = (s: ReturnType<typeof engine.getState>): void => {
@@ -203,6 +224,12 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
   const unsubscribeEngine = engine.subscribe(syncEngine)
   let lookNow = store.get().idleLook
   let obsNow = JSON.stringify(store.get().obs)
+  // 货号素材的设置保存了：文件夹换了就重新扫描，并通知打开着的面板
+  const unsubscribeProduct = productStore.subscribe((s) => {
+    product.settingsChanged()
+    push(MEDIA_IPC.productSettingsChanged, s)
+    controller.notify()
+  })
   const unsubscribeStore = store.subscribe((s) => {
     // OBS 的开关、地址改了：重连
     if (JSON.stringify(s.obs) !== obsNow) {
@@ -214,8 +241,6 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
       lookNow = s.idleLook
       player.applyLook()
     }
-    // 货号素材文件夹换了：重新扫描
-    product.settingsChanged()
     push(MEDIA_IPC.settingsChanged, s)
     controller.notify()
   })
@@ -240,14 +265,14 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
     },
     [MEDIA_IPC.play]: (_e, cueId) => (typeof cueId === 'string' ? controller.play(cueId) : { ok: false, message: '参数不对' }),
     [MEDIA_IPC.stop]: () => controller.stop(),
-    [MEDIA_IPC.getStatus]: () => controller.getStatus(),
+    [MEDIA_IPC.getStatus]: () => withProduct(controller.getStatus()),
     [MEDIA_IPC.subscribe]: (e) => {
       const wc = e.sender
       if (!subscribers.has(wc)) {
         subscribers.add(wc)
         wc.once('destroyed', () => subscribers.delete(wc))
       }
-      return controller.getStatus()
+      return withProduct(controller.getStatus())
     },
     [MEDIA_IPC.listOutputs]: () => player.listOutputs(),
     [MEDIA_IPC.previewVoice]: async (_e, voice, text) => {
@@ -278,33 +303,15 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
       player.open(true)
     },
     [MEDIA_IPC.openSettings]: () => {
-      settingsWindow.open()
+      options.openSettings()
     },
     [MEDIA_IPC.adjustPlayer]: (_e, on) => {
       player.setAdjusting(on === true)
     },
     [MEDIA_IPC.obsTest]: (_e, url) => obs.test(typeof url === 'string' ? url : undefined),
-    // 货号素材：产品信息表
-    [MEDIA_IPC.productChooseTable]: async (e) => {
-      const filters = [{ name: '表格（xlsx / csv）', extensions: ['xlsx', 'csv', 'txt'] }]
-      const parent = parentOf(e)
-      const picked = parent ? await dialog.showOpenDialog(parent, { properties: ['openFile'], filters }) : await dialog.showOpenDialog({ properties: ['openFile'], filters })
-      if (picked.canceled || !picked.filePaths[0]) return { ok: false }
-      const r = await product.importTable(picked.filePaths[0])
-      pendingTable = r.needsMapping ? picked.filePaths[0] : undefined
-      return r
-    },
-    [MEDIA_IPC.productApplyColumns]: async (_e, raw) => {
-      const columns = columnsFrom(raw)
-      if (!columns) return { ok: false, message: '参数不对' }
-      if (pendingTable) {
-        const r = await product.importTable(pendingTable, columns)
-        if (r.ok) pendingTable = undefined
-        return r
-      }
-      return product.reimport(columns)
-    },
-    [MEDIA_IPC.productReimport]: () => product.reimport(),
+    // 货号素材：设置（单独一份）、选文件夹、扫描、测试
+    [MEDIA_IPC.productGetSettings]: () => productStore.get(),
+    [MEDIA_IPC.productSaveSettings]: (_e, raw) => productStore.save(raw),
     [MEDIA_IPC.productChooseFolder]: async (e) => {
       const parent = parentOf(e)
       const opts = { properties: ['openDirectory' as const], title: '选货号素材总文件夹' }
@@ -353,17 +360,19 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
   return {
     pushAsrResult: (result) => controller.pushAsr(result),
     openPlayer: () => void player.open(true),
-    openSettings: () => void settingsWindow.open(),
-    getStatus: () => controller.getStatus(),
+    openSettings: () => options.openSettings(),
+    getStatus: () => withProduct(controller.getStatus()),
     isEchoWindow: () => controller.isEchoWindow(),
     async stop() {
       unsubscribeEngine()
       unsubscribeStore()
+      unsubscribeProduct()
+      unsubscribeCatalog?.()
+      productVoice.dispose()
       controller.dispose()
       obs.stop()
       for (const channel of Object.keys(handlers)) ipcMain.removeHandler(channel)
       player.destroy()
-      settingsWindow.destroy()
       await serverReady
       await server?.close()
     }

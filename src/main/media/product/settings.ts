@@ -1,6 +1,5 @@
 /** 货号素材设置的整理和校验（纯函数，界面里也用） */
 import { normalizeCueText } from '../match'
-import type { CueIssue, MediaCueSettings } from '../types'
 import { PRODUCT_LIMITS, defaultProductMediaSettings, type ProductMediaSettings, type ProductMediaType } from './types'
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -30,6 +29,7 @@ export function sanitizeProductMedia(raw: unknown): ProductMediaSettings {
     : d.types
   const obs = isObj(raw['obs']) ? raw['obs'] : {}
   return {
+    version: 1,
     enabled: raw['enabled'] === true,
     folder: str(raw['folder'], 1000),
     actionWords: words(raw['actionWords'], d.actionWords),
@@ -52,10 +52,18 @@ export function productWordProblem(w: string): string | null {
   return null
 }
 
-export function checkProductMedia(settings: MediaCueSettings): { errors: CueIssue[]; warnings: CueIssue[] } {
-  const pm = settings.productMedia
-  const errors: CueIssue[] = []
-  const warnings: CueIssue[] = []
+export interface ProductCheckContext {
+  /** 素材那边的停止口令（动作词和它重叠时提醒） */
+  stopWords: readonly string[]
+  /** OBS 连接开着没有 */
+  obsEnabled: boolean
+}
+
+type Issue = { message: string }
+
+export function checkProductMedia(pm: ProductMediaSettings, ctx: ProductCheckContext = { stopWords: [], obsEnabled: true }): { errors: Issue[]; warnings: Issue[] } {
+  const errors: Issue[] = []
+  const warnings: Issue[] = []
   const P = '货号素材'
   for (const w of pm.actionWords) {
     const p = productWordProblem(w)
@@ -84,11 +92,11 @@ export function checkProductMedia(settings: MediaCueSettings): { errors: CueIssu
   if (pm.enabled) {
     if (!pm.folder) warnings.push({ message: `${P}：还没选素材总文件夹，触发时都会提示“没有素材”` })
     if (!pm.actionWords.length) warnings.push({ message: `${P}：没有动作词，语音不会触发` })
-    if (pm.playMode === 'obs' && !settings.obs.enabled) warnings.push({ message: `${P}：播放方式选了 OBS，但上面的 OBS 连接没打开，触发时画面不会切` })
+    if (pm.playMode === 'obs' && !ctx.obsEnabled) warnings.push({ message: `${P}：播放方式选了 OBS，但“画面怎么进直播间”没选 OBS（OBS 连接没打开），触发时画面不会切` })
     // 动作词和停止口令重叠：正在播时说它会停，没在播时说它可能播起货号素材
     for (const w of pm.actionWords) {
       const nw = normalizeCueText(w)
-      const stop = settings.stopWords.find((x) => {
+      const stop = ctx.stopWords.find((x) => {
         const ns = normalizeCueText(x)
         return ns.length >= 2 && nw.length >= 2 && (ns.includes(nw) || nw.includes(ns))
       })

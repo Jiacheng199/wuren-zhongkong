@@ -1,0 +1,272 @@
+/**
+ * “按商品找素材”（货号素材，S 路）的设置面板：素材总文件夹、重新扫描、素材类型和口令、动作词、播放方式（播放窗口 / OBS 场景和媒体源）、测试。
+ * 挂到开播配置的“播素材”页（比如放进 MediaCuePanel 的 extra）。设置单独存一份，所以和素材列表一样：
+ * 传 onHandle 就由顶上的“保存”来存（顶栏要同时存素材列表和这一份）；不传就显示自己的保存按钮。依赖 window.wzkMedia。
+ * 产品信息表由 L 路做、大家共用，这里只显示它的概况。
+ */
+import { useEffect, useState } from 'react'
+import type { WzkMediaApi } from '../../main/media/preloadApi'
+import { checkProductMedia, productWordProblem } from '../../main/media/product/settings'
+import { PRODUCT_LIMITS, type ProductMediaSettings, type ProductMediaType, type ProductTestResult } from '../../main/media/product/types'
+import type { MediaStatus } from '../../main/media/types'
+import { Choice, Fold, Row, Section, Toggle, WordList } from '../config/fields'
+import { LimitedNumber } from './LimitedNumber'
+import { mediaApi } from './logic'
+import { describeCatalog, describeScan, newProductType } from './productLogic'
+import { useProductSettings } from './useProductSettings'
+import type { MediaPanelHandle } from './useMediaSettings'
+import './media-config.css'
+
+export interface ProductMediaPanelProps {
+  /** 有没有没保存的改动，变了就回调；卸载时回调一次 false */
+  onDirtyChange?: (dirty: boolean) => void
+  /** 保存和放弃由外面的顶栏来点。dirty、saving 变了就回调最新的一份；卸载时回调 null。传了这个就不显示自己的保存按钮 */
+  onHandle?: (handle: MediaPanelHandle | null) => void
+}
+
+export function ProductMediaPanel(props: ProductMediaPanelProps) {
+  const api = mediaApi()
+  if (!api) return <p className="muted">播素材的接口没接上，暂时不能设置按商品找素材。请重开软件再试。</p>
+  return <Inner {...props} api={api} />
+}
+
+function TestResultView({ r }: { r: ProductTestResult }) {
+  const by = r.matchedBy ? { productId: '商品 ID', cartIndex: '序号', title: '标题' }[r.matchedBy] : undefined
+  return (
+    <div className="mc-test-result">
+      <p className={r.ok ? 'ok' : 'warn'}>{r.message}</p>
+      <p className="muted">
+        {r.cartIndex !== undefined ? `现在讲解：${r.cartIndex} 号链接${r.title ? `（${r.title}）` : ''}` : r.productId ? `商品 ID ${r.productId}` : ''}
+        {by ? `；按${by}在产品信息表里对上了` : ''}
+        {r.styleNo ? `；货号 ${r.styleNo}` : ''}
+        {r.skus?.length ? `；SKU 货号 ${r.skus.join('、')}` : ''}
+      </p>
+      {r.intent && <p className="muted">这句话认成：{r.intent}</p>}
+      {r.groups?.map((g) => (
+        <div key={`${g.kind}-${g.code}`}>
+          <p className="muted">
+            {g.kind === 'sku' ? 'SKU 货号' : '货号'} {g.code}：{g.files.length ? `${g.files.length} 个` : '没有素材'}
+          </p>
+          <ul className="mc-files">
+            {g.files.map((f) => (
+              <li key={f.name} className={f.name === r.chosen ? 'ok' : ''}>
+                {f.name}
+                <span className="muted">（{f.types.length ? f.types.join('、') : '没归到哪一类'}）</span>
+                {f.name === r.chosen ? ' ← 会播这个' : ''}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function TypeRow(props: { type: ProductMediaType; onChange(t: ProductMediaType): void; onRemove(): void }) {
+  const { type: t } = props
+  const [name, setName] = useState(t.name)
+  useEffect(() => setName(t.name), [t.name])
+  const bad = !t.name || !!productWordProblem(t.name)
+  return (
+    <div className="mc-type">
+      <div className="mc-inline">
+        <input
+          className={bad ? 'mc-type-name invalid' : 'mc-type-name'}
+          aria-label="类型名"
+          maxLength={PRODUCT_LIMITS.maxTypeNameChars}
+          placeholder="类型名"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          onBlur={() => name.trim() !== t.name && props.onChange({ ...t, name: name.trim() })}
+        />
+        <span className="muted mc-wide">文件名里有类型名或下面的口令词，就归到这一类</span>
+        <button onClick={props.onRemove}>删掉这一类</button>
+      </div>
+      <WordList words={t.words} placeholder="口令词，比如：上脚、试穿（输入后按回车添加）" onChange={(words) => props.onChange({ ...t, words: words.slice(0, PRODUCT_LIMITS.maxWords) })} />
+    </div>
+  )
+}
+
+function Inner(props: ProductMediaPanelProps & { api: WzkMediaApi }) {
+  const { api } = props
+  const managed = !!props.onHandle
+  const { saved, draft, dirty, saving, notes, patch, save, discard } = useProductSettings(api, {
+    ...(props.onDirtyChange ? { onDirtyChange: props.onDirtyChange } : {}),
+    ...(props.onHandle ? { onHandle: props.onHandle } : {})
+  })
+  const [status, setStatus] = useState<MediaStatus | null>(null)
+  const [busy, setBusy] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [testId, setTestId] = useState('')
+  const [testText, setTestText] = useState('给大家看一下上脚效果')
+  const [test, setTest] = useState<ProductTestResult | null>(null)
+  useEffect(() => api.onStatus(setStatus), [api])
+
+  if (!draft) return <p className="muted">正在读取按商品找素材的设置…</p>
+
+  const run = async <T,>(key: string, fn: () => Promise<T>): Promise<T | undefined> => {
+    setBusy(key)
+    setError(null)
+    try {
+      return await fn()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+      return undefined
+    } finally {
+      setBusy(null)
+    }
+  }
+  const obsEnabled = status?.obs?.enabled === true
+  const issues = checkProductMedia(draft, { stopWords: [], obsEnabled })
+  const catalog = describeCatalog(status?.product?.catalog)
+  const scan = status?.product?.scan
+  const folderDirty = draft.folder !== (saved?.folder ?? '')
+  const setType = (id: string, next: ProductMediaType): void => patch({ types: draft.types.map((t) => (t.id === id ? next : t)) })
+
+  return (
+    <div className="media-panel product-media-panel">
+      <Section
+        title="按商品找素材"
+        hint="主播说“给大家看一下这双鞋的上脚效果”时，软件看现在讲解的是几号链接，去产品信息表查出货号，在素材文件夹里找这个货号的“上脚效果”素材直接播；没有就在主播大屏上提示“没有相关素材”，几秒后消失，不算故障。和上面的素材共用停止口令和一键接管，同一时间只播一条。"
+        actions={
+          !managed ? (
+            <>
+              <button disabled={!dirty || saving} onClick={discard}>
+                放弃修改
+              </button>
+              <button className="primary" disabled={!dirty || saving} onClick={() => void save()}>
+                {saving ? '保存中…' : '保存'}
+              </button>
+            </>
+          ) : undefined
+        }
+      >
+        {dirty && !saving && <p className="warn">有没保存的修改，{managed ? '点顶上的“保存”' : '点“保存”'}后才生效。</p>}
+        {notes.map((n, i) => (
+          <p key={i} className={n.kind === 'ok' ? 'ok' : n.kind === 'warn' ? 'warn' : 'error'}>
+            {n.text}
+          </p>
+        ))}
+        {error && <p className="error">{error}</p>}
+        <Toggle label="按商品找素材" desc="打开后，听到“动作词 + 类型”就播现在讲解商品的素材。默认关。" checked={draft.enabled} onChange={(enabled) => patch({ enabled })} />
+        <p className={catalog.ok ? 'muted' : 'warn'}>{catalog.text}</p>
+
+        <Row label="素材总文件夹" desc={folderDirty ? '换了文件夹，保存后扫描新文件夹。' : describeScan(scan)}>
+          <span className={draft.folder ? 'mc-file mc-folder' : 'muted'} title={draft.folder}>
+            {draft.folder || '还没选'}
+          </span>
+          <button
+            disabled={!!busy}
+            onClick={() =>
+              void run('folder', () => api.productChooseFolder()).then((r) => {
+                if (r?.ok && r.folder) patch({ folder: r.folder })
+              })
+            }
+          >
+            选文件夹
+          </button>
+          <button disabled={!saved?.folder || folderDirty || !!busy || scan?.scanning} onClick={() => void run('scan', () => api.productRescan())}>
+            {scan?.scanning ? '扫描中…' : '重新扫描'}
+          </button>
+        </Row>
+        {scan?.error && !folderDirty && <p className="error">{scan.error}</p>}
+        <p className="hint">
+          不用一条条配：在这个文件夹里按货号建子文件夹（比如 <code>ABC123/上脚效果.mp4</code>），或者文件名以货号开头（<code>ABC123-上脚效果.mp4</code>、<code>ABC123_细节.mp4</code>）。
+          先找 SKU 货号的，再找货号（款号）的；不分大小写。支持 {PRODUCT_LIMITS.exts.join(' ')}。软件只读文件，不改、不搬。加了新素材点“重新扫描”。
+        </p>
+
+        <div className="mc-block">
+          <b>素材类型</b>
+          <p className="hint">主播的话里同时有动作词和某一类的类型名或口令词，就播这一类。同一类有多个文件按文件名顺序轮着播。每个词至少 2 个字。</p>
+          {draft.types.map((t) => (
+            <TypeRow key={t.id} type={t} onChange={(next) => setType(t.id, next)} onRemove={() => patch({ types: draft.types.filter((x) => x.id !== t.id) })} />
+          ))}
+          <button disabled={draft.types.length >= PRODUCT_LIMITS.maxTypes} onClick={() => patch({ types: [...draft.types, newProductType()] })}>
+            + 添加一类
+          </button>
+        </div>
+        <div className="mc-block">
+          <b>动作词</b>
+          <p className="hint">主播说到动作词，才看是哪一类。</p>
+          <WordList words={draft.actionWords} placeholder="比如：看一下、给大家看（输入后按回车添加）" onChange={(actionWords) => patch({ actionWords: actionWords.slice(0, PRODUCT_LIMITS.maxWords) })} />
+        </div>
+        <Toggle
+          label="只说动作词也播"
+          desc="主播只说“给大家看一下”、没说哪一类时：这个货号只有一个素材就播它，有多个就播文件名排第一的。“给大家看一下”在直播里很常见，嫌播得太多就关掉。"
+          checked={draft.playWithoutType}
+          onChange={(playWithoutType) => patch({ playWithoutType })}
+        />
+
+        <div className="mc-block" role="group" aria-label="播放方式">
+          <b>播放方式</b>
+          <Choice
+            name="pm-play-mode"
+            value={draft.playMode}
+            options={[
+              { value: 'window', label: '播放窗口', desc: '用“素材播放”窗口播（直播伴侣采集这个窗口）。' },
+              { value: 'obs', label: 'OBS', desc: '换掉 OBS 里一个媒体源的文件，切到它所在的场景播，播完切回。' }
+            ]}
+            onChange={(playMode) => patch({ playMode })}
+          />
+        </div>
+        {draft.playMode === 'obs' ? (
+          <>
+            <Row label="切到场景" desc="OBS 里放货号素材的场景，比如“货号素材”。">
+              <input className={draft.obs.scene ? 'mc-wide' : 'mc-wide invalid'} list="pm-obs-scenes" maxLength={100} placeholder="场景名，和 OBS 里一字不差" value={draft.obs.scene} onChange={(e) => patch({ obs: { ...draft.obs, scene: e.target.value } })} />
+              <datalist id="pm-obs-scenes">
+                {(status?.obs?.scenes ?? []).map((n) => (
+                  <option key={n} value={n} />
+                ))}
+              </datalist>
+            </Row>
+            <Row label="媒体源" desc="这个场景里一个“媒体源”的名字（文件随便选一个占位）。软件只改它的“本地文件”和“循环”两项，切回后换回原来的。">
+              <input className={draft.obs.mediaInput ? 'mc-wide' : 'mc-wide invalid'} maxLength={100} placeholder="比如：货号视频" value={draft.obs.mediaInput} onChange={(e) => patch({ obs: { ...draft.obs, mediaInput: e.target.value.trim() } })} />
+            </Row>
+            {!obsEnabled && <p className="warn">OBS 连接没打开（在“画面怎么进直播间”里选 OBS），触发时画面不会切。</p>}
+          </>
+        ) : (
+          <Row label="音量" desc="只对播放窗口有用；OBS 的音量在 OBS 里调。">
+            <input type="range" min={0} max={100} value={draft.volume} aria-label="音量" onChange={(e) => patch({ volume: Number(e.target.value) })} />
+            <span className="nowrap">{draft.volume}</span>
+          </Row>
+        )}
+
+        <Fold title="间隔和时长" summary={`同一货号同一类 ${draft.cooldownSec} 秒内不重复，提示显示 ${draft.hintSec} 秒，最长播 ${draft.maxPlaySec} 秒`}>
+          <Row label="不重复的间隔" desc="同一个货号的同一类素材，播过以后这么久之内不再语音触发。">
+            <LimitedNumber title="几秒内不重复" value={draft.cooldownSec} min={PRODUCT_LIMITS.minCooldownSec} max={PRODUCT_LIMITS.maxCooldownSec} onCommit={(v) => patch({ cooldownSec: Math.round(v) })} />秒
+          </Row>
+          <Row label="提示显示多久" desc="“没有相关素材”在主播大屏上显示几秒。">
+            <LimitedNumber title="提示显示几秒" value={draft.hintSec} min={PRODUCT_LIMITS.minHintSec} max={PRODUCT_LIMITS.maxHintSec} onCommit={(v) => patch({ hintSec: Math.round(v) })} />秒
+          </Row>
+          <Row label="最长播多久" desc="拿不到素材时长时，到这么久就停（OBS 就切回）。">
+            <LimitedNumber title="最长播几秒" value={draft.maxPlaySec} min={PRODUCT_LIMITS.minPlaySec} max={PRODUCT_LIMITS.maxPlaySec} onCommit={(v) => patch({ maxPlaySec: Math.round(v) })} />秒
+          </Row>
+        </Fold>
+
+        {issues.errors.map((e, i) => (
+          <p key={`e${i}`} className="error">
+            {e.message.replace(/^货号素材：/, '')}
+          </p>
+        ))}
+        {issues.warnings.map((w, i) => (
+          <p key={`w${i}`} className="warn">
+            {w.message.replace(/^货号素材：/, '')}
+          </p>
+        ))}
+
+        <div className="mc-block">
+          <b>测试</b>
+          <p className="hint">只查不播：看看会查到什么货号、找到哪些素材、这句话会播哪个。按已保存的设置查。</p>
+          <div className="mc-inline">
+            <input style={{ width: 200 }} placeholder="商品 ID（不填用现在讲解的）" value={testId} onChange={(e) => setTestId(e.target.value.trim())} />
+            <input className="mc-wide" placeholder="主播的话（可以不填）" value={testText} onChange={(e) => setTestText(e.target.value)} />
+            <button disabled={!!busy} onClick={() => void run('test', () => api.productTest({ ...(testId ? { productId: testId } : {}), ...(testText.trim() ? { text: testText } : {}) })).then((r) => r && setTest(r))}>
+              {busy === 'test' ? '查询中…' : '查一下'}
+            </button>
+          </div>
+          {test && <TestResultView r={test} />}
+        </div>
+      </Section>
+    </div>
+  )
+}

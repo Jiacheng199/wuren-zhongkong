@@ -100,6 +100,15 @@ describe('这台电脑上的软件设置', () => {
     expect(s.set({ asrKey: KEY })).toMatchObject({ asrKeySource: 'saved', needsRestart: true })
   })
 
+  it('换了另一份密钥：提示要重开；换回启动时那一份就不用', () => {
+    const s = createAppSettingsStore({ dir, safeStorage: fakeSafe() })
+    s.set({ asrKey: KEY })
+    s.markStarted({ pageActions: false, asrKey: 'saved' })
+    expect(s.getStatus().needsRestart).toBe(false)
+    expect(s.set({ asrKey: `${KEY}-2` })).toMatchObject({ asrKeySource: 'saved', needsRestart: true })
+    expect(s.set({ asrKey: KEY }).needsRestart).toBe(false)
+  })
+
   it('开发开关或假页面让软件能操作页面时：不算“要重开”', () => {
     const s = createAppSettingsStore({ dir, safeStorage: fakeSafe() })
     s.markStarted({ pageActions: true, asrKey: 'none' })

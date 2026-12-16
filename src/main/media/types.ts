@@ -4,7 +4,7 @@
  * 这个文件不引用 node / electron，界面（src/renderer/media-config、src/renderer/player）也直接用它。
  * 配置现在单独存在用户数据目录的 media-cues.json（见 config.ts），以后并进 SessionConfig 时字段原样搬过去。
  */
-import { defaultProductMediaSettings, type ProductHint, type ProductMediaSettings, type ProductMediaView } from './product/types'
+import type { ProductHint, ProductMediaView } from './product/types'
 
 export type { ProductHint, ProductMediaSettings, ProductMediaView } from './product/types'
 
@@ -120,8 +120,6 @@ export interface MediaCueSettings {
   /** OBS 连接（默认关）。密码不在配置文件里 */
   obs: ObsSettings
   cues: MediaCue[]
-  /** 货号素材（S 路，默认关）：主播说“给大家看一下上脚效果”时播现在讲解商品的素材 */
-  productMedia: ProductMediaSettings
 }
 
 export const CUE_LIMITS = {
@@ -189,8 +187,7 @@ export function defaultMediaSettings(): MediaCueSettings {
     maxLoopMinutes: CUE_LIMITS.defaultMaxLoopMinutes,
     stopWords: [...DEFAULT_STOP_WORDS],
     obs: { enabled: false, url: 'ws://127.0.0.1:4455' },
-    cues: [structuredClone(EXAMPLE_CUE)],
-    productMedia: defaultProductMediaSettings()
+    cues: [structuredClone(EXAMPLE_CUE)]
   }
 }
 
@@ -243,6 +240,8 @@ export interface MediaStatus {
   playerAdjusting?: boolean
   /** 这台电脑上透明窗口可能是黑的原因（没用显卡合成等）；没问题时不填 */
   transparencyProblem?: string
+  /** 正在问模型“是不是真要播”的那一条 */
+  judging?: { cueId: string; name: string }
   /** OBS 连接状态（没打开 OBS 时 state 为 off） */
   obs?: ObsStatusView
   /** 货号素材：产品信息表、素材文件夹扫描的概况 */
@@ -323,10 +322,10 @@ export const MEDIA_IPC = {
   adjustPlayer: 'media:adjustPlayer',
   obsTest: 'media:obsTest',
   obsSetPassword: 'media:obsSetPassword',
-  // 货号素材
-  productChooseTable: 'media:product:chooseTable',
-  productApplyColumns: 'media:product:applyColumns',
-  productReimport: 'media:product:reimport',
+  // 货号素材（S 路）：设置单独存一份（media-product.json），由“按商品找素材”面板自己读写
+  productGetSettings: 'media:product:getSettings',
+  productSaveSettings: 'media:product:saveSettings',
+  productSettingsChanged: 'media:product:settingsChanged',
   productChooseFolder: 'media:product:chooseFolder',
   productRescan: 'media:product:rescan',
   productTest: 'media:product:test',

@@ -253,6 +253,11 @@ export function createObsSwitcher(options: ObsSwitcherOptions): ObsSwitcher {
             }
           }
         }
+        // 货号素材（换了文件）读不到时长：按设置的最长秒数切回，不等调度那边的 10 分钟兜底
+        if (c.localFile && !c.loop && durationMs === undefined && current === c) {
+          durationMs = c.durationSec * 1000
+          c.timer = timers.setTimeout(() => finish(c, { type: 'ended', playId: c.playId, detail: `读不到素材时长，到了设定的 ${c.durationSec} 秒，切回“${c.prev}”` }, '到了设定时长'), durationMs)
+        }
       } else if (!c.loop) {
         durationMs = c.durationSec * 1000
         c.timer = timers.setTimeout(() => finish(c, { type: 'ended', playId: c.playId, detail: `到了设定的 ${c.durationSec} 秒，切回“${c.prev}”` }, '到了设定时长'), durationMs)

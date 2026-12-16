@@ -18,21 +18,18 @@
  * - 停止口令：正在播放时，识别结果（先挖掉素材自己说的话）里包含停止口令就停。回声保护期不挡它，暂停期间也认
  *   （停比播安全）；中间结果一出现就停，不等一句话说完。每次因口令停止记一条日志，写明听到的是哪个词。
  * - 下播：引擎的开播时间变成“没开播”并且持续 10 秒（页面刷新时会短暂读不到），停止正在播的。
- * - 货号素材（S 路，deps.product）：识别结果没命中任何素材的触发词时，再看是不是“动作词 + 类型口令词”（见 product/intent.ts）。
- *   命中就查现在讲解的商品有没有这一类的素材：有就播（和普通素材共用“同一时间只播一条”、回声保护、暂停、停止口令、一键接管），
- *   冷却按“同一货号同一类”算（默认 20 秒）；同一类有多个文件按文件名顺序轮着播。
- *   没有素材（没在讲解、读不到商品 ID、表里查不到、没有这一类的素材）时不播，在状态里放一条 productHint 给提词屏显示几秒，
- *   记一条日志，不告警（这不是故障）。
+ * - 模型判断（CLAUDE.md 第 28 条，开关默认关）：语音命中触发词、过了暂停和冷却这些规则以后，问模型“是不是真要播”，
+ *   模型说不播就不播；超时（1.5 秒）、出错按原来的规则直接播；没填接口、没开播不问，直接播。停止口令、手动播放不问。
+ *   等模型的时候算“忙”：别的触发词不排队；被接管、点停止、手动播放、说停止口令的，这一条不再播。
+ *   说到触发词就播（中间结果提前触发）时，拿已经说出来的半句去问、并告诉模型“还没说完”，不等这句话说完：
+ *   等说完要多等约 0.8 秒，再加上模型最多 1.5 秒就太慢了；而“不用”“有人问”这类决定播不播的话大多在触发词前面或就在半句里。
+ *   每次问模型记一条操作日志（模型怎么判、用时、按谁走）。
  *
  * 错误处理：主进程里没人接的异常会触发一键接管，所以这里所有对外回调都包了 try/catch。
  */
 import { createCueTrigger, type CueAsrResult } from './trigger'
-import { isPlayable, matchStopWord } from './match'
-import { intentLabel, matchProductIntent, type ProductIntent } from './product/intent'
-import { linkLabel, type ProductResolution } from './product/resolver'
-import type { ProductMediaFile } from './product/mediaIndex'
-import { createProductTrigger } from './product/trigger'
-import type { ProductHint, ProductMediaType, ProductMediaView } from './product/types'
+import { isPlayable, matchStopWord, type CueMatch } from './match'
+import type { MediaJudgeInput, MediaJudgeOutcome } from './intentJudge'
 import { CUE_LIMITS, type CueKind, type MediaCue, type MediaCueSettings, type MediaStatus, type PlayCommand, type PlayOrigin, type PlayerReport } from './types'
 
 export interface Timers {
@@ -57,27 +54,18 @@ export interface MediaLogEntry {
   origin: PlayOrigin
   status: MediaLogStatus
   detail?: string
-  /** 货号素材：哪号链接、商品 ID、货号、文件、哪一类 */
-  product?: ProductLogInfo
+  /** 有这个就是一条“模型判断”的日志：模型怎么判、用时、最后按谁走 */
+  judge?: { play: boolean; by: 'model' | 'rule'; ms: number; why?: string; error?: string }
+  /** 等模型时就被接管、停止了：没播过，别和“播到一半停了”混在一起 */
+  judgeCancelled?: boolean
 }
 
-export interface ProductLogInfo {
-  cartIndex?: number
-  productId?: string
-  code?: string
-  /** 相对素材总文件夹的路径 */
-  file?: string
-  type?: string
-}
-
-/** 货号素材要的东西（app 层给）：查现在讲解的商品有什么素材、文件怎么播 */
-export interface ProductCuePort {
-  /** 查表、找文件是同步的；产品信息表里没有、要走兜底查询时返回 Promise */
-  resolve(type: ProductMediaType | undefined): ProductResolution | Promise<ProductResolution>
-  /** 播放窗口取这个文件的地址（只放行扫描到的文件） */
-  urlFor(file: ProductMediaFile): string
-  /** 给界面看的概况（产品信息表、扫描结果） */
-  view?(): ProductMediaView
+/** 模型判断（app 层把开关和模型接进来） */
+export interface ControllerJudge {
+  /** 开播配置里“判断主播意思 · 播素材”开着没有（每次现读） */
+  enabled(): boolean
+  configured(): boolean
+  judge(input: MediaJudgeInput, signal?: AbortSignal): Promise<MediaJudgeOutcome>
 }
 
 export interface PlayerPort {
@@ -110,8 +98,13 @@ export interface MediaControllerDeps {
   startTimeoutMs?: number
   /** 拿不到时长时最多等多久算播完，默认 10 分钟 */
   maxPlayMs?: number
-  /** 货号素材（不传就没有这个功能） */
-  product?: ProductCuePort
+  /** 模型判断“是不是真要播”；不传就不问 */
+  judge?: ControllerJudge
+  /**
+   * 货号素材（S 路，见 product/voice.ts）：每条识别结果在素材触发词处理完以后都问一下，taken 是这句话已经命中了素材。
+   * 返回一条现做的素材条目时，和命中触发词的素材走同一条路（暂停、模型判断、冷却、开始播放）。
+   */
+  voiceExtra?(result: CueAsrResult, info: { guarded: boolean; taken: boolean }): CueMatch | null
 }
 
 interface Current {
@@ -121,17 +114,6 @@ interface Current {
   since: number
   started: boolean
   timer?: unknown
-  /** 货号素材的信息（写日志用） */
-  product?: ProductLogInfo
-  /** 拿不到时长时最多播多久（货号素材按设置） */
-  maxMs?: number
-}
-
-/** 播一个不在素材列表里的文件（货号素材） */
-interface ExternalPlay {
-  url?: string
-  product: ProductLogInfo
-  maxMs: number
 }
 
 export interface MediaController {
@@ -166,22 +148,18 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
   const startTimeoutMs = deps.startTimeoutMs ?? 5000
   const maxPlayMs = deps.maxPlayMs ?? 10 * 60_000
   const trigger = createCueTrigger()
-  const productTrigger = createProductTrigger()
   const lastPlayedAt = new Map<string, number>()
-  /** 货号素材的冷却：货号|类型 → 上次开始播放的时间 */
-  const productPlayedAt = new Map<string, number>()
-  /** 货号素材轮播：货号|类型 → 下一次播第几个 */
-  const rotation = new Map<string, number>()
-  let hint: ProductHint | undefined
-  let hintTimer: unknown
-  let hintSeq = 0
-  /** 正在等兜底查询的那次语音触发（等回来时如果已经变了就作废） */
-  let pendingProduct = 0
   let current: Current | undefined
   let lastEndedAt = -Infinity
   let lastMode: 'running' | 'paused' | undefined
   let lastLive: boolean | undefined
   let offlineTimer: unknown
+  /** 正在等模型判断的那一条 */
+  let pending: { cue: MediaCue; origin: PlayOrigin; ctrl: AbortController; sentenceId: string } | undefined
+  /** 最近说完的几句（给模型当上下文） */
+  const history: Array<{ sentenceId: string; text: string; at: number }> = []
+  const HISTORY_MS = 30_000
+  const HISTORY_MAX = 5
   let last: MediaStatus['last']
   let seq = 0
 
@@ -202,10 +180,8 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
     let playerAdjusting = false
     let transparencyProblem: string | undefined
     let obs: MediaStatus['obs']
-    let product: MediaStatus['product']
     let tts: MediaStatus['tts'] = { available: false }
     safe('读状态', () => {
-      product = deps.product?.view?.()
       paused = deps.isPaused()
       voiceTrigger = deps.getSettings().voiceTrigger
       playerOpen = deps.player.isOpen()
@@ -227,8 +203,7 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
       ...(playerAdjusting ? { playerAdjusting } : {}),
       ...(transparencyProblem ? { transparencyProblem } : {}),
       ...(obs ? { obs } : {}),
-      ...(product ? { product } : {}),
-      ...(hint ? { productHint: hint } : {}),
+      ...(pending ? { judging: { cueId: pending.cue.id, name: pending.cue.name } } : {}),
       ...(last ? { last } : {})
     }
   }
@@ -244,7 +219,7 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
     clearTimer(c)
     current = undefined
     lastEndedAt = timers.now()
-    log({ at: timers.now(), cueId: c.cue.id, name: c.cue.name, kind: c.cue.source.type, origin: c.origin, status, ...(detail ? { detail } : {}), ...(c.product ? { product: c.product } : {}) })
+    log({ at: timers.now(), cueId: c.cue.id, name: c.cue.name, kind: c.cue.source.type, origin: c.origin, status, ...(detail ? { detail } : {}) })
     last = { name: c.cue.name, ok: status === 'succeeded', ...(status === 'cancelled' ? { stopped: true } : {}), ...(detail ? { detail } : {}), at: timers.now() }
     notify()
   }
@@ -256,18 +231,18 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
     finish(c, 'cancelled', detail)
   }
 
-  const fail = (cue: MediaCue, origin: PlayOrigin, detail: string, product?: ProductLogInfo): { ok: false; message: string } => {
+  const fail = (cue: MediaCue, origin: PlayOrigin, detail: string): { ok: false; message: string } => {
     alert(`素材“${cue.name}”播放失败：${detail}`)
-    log({ at: timers.now(), cueId: cue.id, name: cue.name, kind: cue.source.type, origin, status: 'failed', detail, ...(product ? { product } : {}) })
+    log({ at: timers.now(), cueId: cue.id, name: cue.name, kind: cue.source.type, origin, status: 'failed', detail })
     last = { name: cue.name, ok: false, detail, at: timers.now() }
     notify()
     return { ok: false, message: detail }
   }
 
-  const startObs = (cue: MediaCue, origin: PlayOrigin, ext?: ExternalPlay): { ok: boolean; message?: string } => {
+  const startObs = (cue: MediaCue, origin: PlayOrigin): { ok: boolean; message?: string } => {
     const target = cue.obs
-    if (!target?.scene) return fail(cue, origin, '选了“OBS 切场景”但没填场景，画面没切', ext?.product)
-    const c: Current = { playId: `play-${++seq}`, cue, origin, since: timers.now(), started: false, ...(ext ? { product: ext.product, maxMs: ext.maxMs } : {}) }
+    if (!target?.scene) return fail(cue, origin, '选了“OBS 切场景”但没填场景，画面没切')
+    const c: Current = { playId: `play-${++seq}`, cue, origin, since: timers.now(), started: false }
     current = c
     lastPlayedAt.set(cue.id, c.since)
     try {
@@ -284,7 +259,7 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
       })
     } catch (e) {
       current = undefined
-      return fail(cue, origin, `OBS 切场景出错，画面没切：${errText(e)}`, ext?.product)
+      return fail(cue, origin, `OBS 切场景出错，画面没切：${errText(e)}`)
     }
     c.timer = timers.setTimeout(() => {
       if (current === c && !c.started) {
@@ -297,27 +272,15 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
     return { ok: true }
   }
 
-  /** ext：播一个不在素材列表里的文件（货号素材），地址由外面给，不查 media 文件夹 */
-  const start = (cue: MediaCue, origin: PlayOrigin, ext?: ExternalPlay): { ok: boolean; message?: string } => {
+  const start = (cue: MediaCue, origin: PlayOrigin): { ok: boolean; message?: string } => {
     // OBS 切场景：素材在 OBS 里，不检查文件；OBS 没连上、场景不存在时由 OBS 那边报失败（告警），不会退回播放窗口
-    if (cue.playMode === 'obs') return startObs(cue, origin, ext)
+    if (cue.playMode === 'obs') return startObs(cue, origin)
     const file = cue.source.file
-    let url: string
-    if (ext) {
-      if (!ext.url) return fail(cue, origin, '素材文件的播放地址拿不到', ext.product)
-      url = ext.url
-    } else {
-      if (!file) return fail(cue, origin, cue.source.type === 'tts' ? '文字还没合成成音频（检查语音合成密钥和网络后重新保存）' : '没有选素材文件')
-      const path = deps.resolveFile(file)
-      if (!path) return fail(cue, origin, `素材文件找不到了（${cue.source.type === 'tts' ? '合成的音频' : cue.source.originalName || file}），请重新选择或重新保存`)
-      try {
-        url = deps.urlFor(file)
-      } catch (e) {
-        return fail(cue, origin, `播放窗口打不开：${errText(e)}`)
-      }
-    }
+    if (!file) return fail(cue, origin, cue.source.type === 'tts' ? '文字还没合成成音频（检查语音合成密钥和网络后重新保存）' : '没有选素材文件')
+    const path = deps.resolveFile(file)
+    if (!path) return fail(cue, origin, `素材文件找不到了（${cue.source.type === 'tts' ? '合成的音频' : cue.source.originalName || file}），请重新选择或重新保存`)
     const settings = deps.getSettings()
-    const c: Current = { playId: `play-${++seq}`, cue, origin, since: timers.now(), started: false, ...(ext ? { product: ext.product, maxMs: ext.maxMs } : {}) }
+    const c: Current = { playId: `play-${++seq}`, cue, origin, since: timers.now(), started: false }
     current = c
     lastPlayedAt.set(cue.id, c.since)
     try {
@@ -326,14 +289,14 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
         cueId: cue.id,
         name: cue.name,
         kind: cue.source.type === 'video' ? 'video' : 'audio',
-        url,
+        url: deps.urlFor(file),
         volume: Math.min(1, Math.max(0, cue.volume / 100)),
         output: { ...settings.output },
         loop: cue.loop === true
       })
     } catch (e) {
       current = undefined
-      return fail(cue, origin, `播放窗口打不开：${errText(e)}`, ext?.product)
+      return fail(cue, origin, `播放窗口打不开：${errText(e)}`)
     }
     c.timer = timers.setTimeout(() => {
       if (current === c && !c.started) {
@@ -346,149 +309,108 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
     return { ok: true }
   }
 
-  const inEchoWindow = (now: number, settings: MediaCueSettings): boolean => current !== undefined || now - lastEndedAt < settings.echoGuardMs
-
-  const findCue = (id: string): MediaCue | undefined => deps.getSettings().cues.find((c) => c.id === id)
-
-  // ---------- 货号素材 ----------
-
-  const clearHint = (): void => {
-    if (hintTimer !== undefined) timers.clearTimeout(hintTimer)
-    hintTimer = undefined
-    hint = undefined
-  }
-
-  /** 在提词屏上显示几秒“没有素材”（放进状态，提词屏订阅状态显示） */
-  const showHint = (text: string, reason: ProductHint['reason'], seconds: number): void => {
-    clearHint()
-    const now = timers.now()
-    const h: ProductHint = { id: ++hintSeq, text, at: now, until: now + seconds * 1000, reason }
-    hint = h
-    hintTimer = timers.setTimeout(() => {
-      if (hint !== h) return
-      hint = undefined
-      hintTimer = undefined
-      notify()
-    }, seconds * 1000)
+  /** 不再等模型：这一条不播，记一条日志 */
+  const cancelPending = (detail: string): void => {
+    const p = pending
+    if (!p) return
+    pending = undefined
+    p.ctrl.abort()
+    log({ at: timers.now(), cueId: p.cue.id, name: p.cue.name, kind: p.cue.source.type, origin: p.origin, status: 'cancelled', judgeCancelled: true, detail: `等模型判断时${detail}，这一条不播` })
     notify()
   }
 
-  const productName = (cartIndex: number | undefined, type: ProductMediaType | undefined): string => `${cartIndex !== undefined ? linkLabel(cartIndex) : '货号素材'}${type ? ` · ${type.name}` : ''}`
+  const contextFor = (sentenceId: string, now: number): string[] =>
+    history
+      .filter((h) => h.sentenceId !== sentenceId && now - h.at <= HISTORY_MS)
+      .slice(-HISTORY_MAX)
+      .map((h) => h.text)
 
-  const applyProduct = (intent: ProductIntent, origin: PlayOrigin, res: ProductResolution, at: number): void => {
-    const settings = deps.getSettings()
-    const pm = settings.productMedia
-    const type = intent.type
-    if (!res.ok) {
-      const product: ProductLogInfo = {
-        ...(res.cartIndex !== undefined ? { cartIndex: res.cartIndex } : {}),
-        ...(res.productId ? { productId: res.productId } : {}),
-        ...(res.code ? { code: res.code } : {}),
-        ...(type ? { type: type.name } : {})
-      }
-      log({ at, cueId: 'product', name: productName(res.cartIndex, type), kind: 'video', origin, status: 'blocked', detail: `没有素材：${res.detail}`, product })
-      showHint(res.hint, res.reason, pm.hintSec)
+  /** 语音命中、规则都过了：要不要先问模型 */
+  const voiceStart = (cue: MediaCue, origin: PlayOrigin & { type: 'voice' }, result: CueAsrResult): void => {
+    const judge = deps.judge
+    let ask = false
+    safe('读模型判断开关', () => {
+      // 没开播不问（CLAUDE.md 第 16、28 条）；没填接口不问，直接按规则播
+      ask = !!judge && judge.enabled() && judge.configured() && lastLive === true
+    })
+    if (!ask || !judge) {
+      start(cue, origin)
       return
     }
-    const key = `${res.code.toLowerCase()}|${type?.id ?? '*'}`
-    const product: ProductLogInfo = { cartIndex: res.cartIndex, productId: res.productId, code: res.code, ...(type ? { type: type.name } : {}) }
-    const name = productName(res.cartIndex, type)
-    const prev = productPlayedAt.get(key)
-    const cooldownMs = pm.cooldownSec * 1000
-    if (prev !== undefined && at - prev < cooldownMs) {
-      log({ at, cueId: 'product', name, kind: 'video', origin, status: 'blocked', detail: `冷却中（同一货号同一类 ${pm.cooldownSec} 秒内不重复），还要 ${Math.ceil((cooldownMs - (at - prev)) / 1000)} 秒`, product })
-      return
-    }
-    // 说了哪一类：同一类有多个文件按文件名顺序轮着播；没说哪一类：播文件名排第一的
-    const n = type ? (rotation.get(key) ?? 0) : 0
-    const file = res.files[n % res.files.length]!
-    if (type) rotation.set(key, (n + 1) % res.files.length)
-    product.file = file.rel
-    const cue: MediaCue = {
-      id: `product:${key}`,
-      name,
-      enabled: true,
-      triggers: [],
-      source: { type: file.kind, file: file.token, originalName: file.rel },
-      cooldownSec: pm.cooldownSec,
-      volume: pm.volume,
-      ...(pm.playMode === 'obs' ? { playMode: 'obs' as const, obs: { scene: pm.obs.scene, mediaInput: pm.obs.mediaInput, durationSec: pm.maxPlaySec, localFile: file.path } } : {})
-    }
-    let url: string | undefined
-    if (pm.playMode !== 'obs') {
-      try {
-        url = deps.product?.urlFor(file)
-      } catch (e) {
-        fail(cue, origin, `素材文件的播放地址拿不到：${errText(e)}`, product)
-        return
-      }
-    }
-    productPlayedAt.set(key, at)
-    start(cue, origin, { ...(url ? { url } : {}), product, maxMs: pm.maxPlaySec * 1000 })
+    const p = { cue, origin, ctrl: new AbortController(), sentenceId: result.sentenceId }
+    pending = p
+    notify()
+    const input: MediaJudgeInput = { text: result.text, partial: !result.isFinal, context: contextFor(result.sentenceId, timers.now()), cueName: cue.name, trigger: origin.trigger }
+    judge
+      .judge(input, p.ctrl.signal)
+      .then((r) => {
+        if (pending !== p) return // 等的时候被接管、停止、换了，已经记过
+        pending = undefined
+        const base = { at: timers.now(), cueId: cue.id, name: cue.name, kind: cue.source.type, origin }
+        if (r.ok) {
+          log({ ...base, status: r.play ? 'succeeded' : 'blocked', judge: { play: r.play, by: 'model', ms: r.ms, ...(r.why ? { why: r.why } : {}) } })
+          if (!r.play) {
+            notify()
+            return
+          }
+        } else {
+          log({ ...base, status: 'succeeded', judge: { play: true, by: 'rule', ms: r.ms, error: r.error } })
+        }
+        if (deps.isPaused()) {
+          log({ ...base, status: 'blocked', detail: '模型判断完时已经暂停（一键接管中），不播' })
+          notify()
+          return
+        }
+        start(cue, origin)
+      })
+      .catch((e: unknown) => {
+        console.error('[media] 模型判断出错:', e)
+        if (pending === p) {
+          pending = undefined
+          start(cue, origin)
+        }
+      })
   }
 
-  const handleProductVoice = (intent: ProductIntent, text: string, at: number): void => {
-    const port = deps.product
-    if (!port) return
-    const origin: PlayOrigin = { type: 'voice', text, trigger: intent.type ? `${intent.actionWord}+${intent.typeWord}` : intent.actionWord }
-    const blocked = (detail: string): void => log({ at, cueId: 'product', name: productName(undefined, intent.type), kind: 'video', origin, status: 'blocked', detail: `${intentLabel(intent)}：${detail}` })
-    if (deps.isPaused()) {
-      blocked('已暂停（一键接管中），语音不触发')
-      return
-    }
-    const r = port.resolve(intent.type)
-    if (!(r instanceof Promise)) {
-      applyProduct(intent, origin, r, at)
-      return
-    }
-    // 产品信息表里没有，在等兜底查询：等回来时如果暂停了、已经在播别的、或者又来了一次新的触发，就作废
-    const ticket = ++pendingProduct
-    r.then(
-      (res) => {
-        safe('处理货号素材', () => {
-          if (ticket !== pendingProduct) return
-          if (deps.isPaused()) return blocked('查货号期间暂停了（一键接管），没播')
-          if (current) return blocked('查货号期间开始播别的素材了，没播')
-          applyProduct(intent, origin, res, timers.now())
-        })
-      },
-      (e: unknown) => safe('处理货号素材', () => blocked(`查货号出错：${errText(e)}`))
-    )
-  }
+  const inEchoWindow = (now: number, settings: MediaCueSettings): boolean => current !== undefined || now - lastEndedAt < settings.echoGuardMs
+
+  const findCue = (id: string): MediaCue | undefined => deps.getSettings().cues.find((c) => c.id === id)
 
   return {
     pushAsr(result) {
       safe('处理识别结果', () => {
         if (!result || typeof result.text !== 'string' || typeof result.sentenceId !== 'string') return
         const settings = deps.getSettings()
-        // 停止口令：只在正在播放时认；不管语音触发开没开、引擎暂没暂停、在不在回声保护期
-        if (current) {
+        if (result.isFinal && result.text.trim()) {
+          history.push({ sentenceId: result.sentenceId, text: result.text, at: timers.now() })
+          if (history.length > 20) history.splice(0, history.length - 20)
+        }
+        // 停止口令：只在正在播放（或在等模型判断）时认；不管语音触发开没开、引擎暂没暂停、在不在回声保护期
+        if (current || pending) {
           const word = matchStopWord(result.text, settings.stopWords, settings.cues)
           if (word) {
+            cancelPending(`听到停止口令“${word}”`)
             stopCurrent(`听到停止口令“${word}”（主播说：“${result.text}”）`)
             // 这句话剩下的结果不再拿去匹配触发词
             trigger.push(result, settings.cues, { guarded: true, stableInterims: settings.stableInterims })
-            productTrigger.taint(result.sentenceId)
             return
           }
         }
         if (!settings.voiceTrigger) return
         const now = timers.now()
         const guarded = inEchoWindow(now, settings)
-        const hit = trigger.push(result, settings.cues, { guarded, stableInterims: settings.stableInterims })
-        if (!hit) {
-          // 没命中素材的触发词：看是不是要播货号素材
-          if (!deps.product || !settings.productMedia.enabled) return
-          const ph = productTrigger.push(result, (text) => matchProductIntent(text, settings.productMedia, settings.cues), { guarded, stableInterims: settings.stableInterims })
-          if (ph) handleProductVoice(ph, result.text, now)
-          return
-        }
-        // 这句话已经触发了一条素材，不再拿去播货号素材
-        productTrigger.taint(result.sentenceId)
+        const own = trigger.push(result, settings.cues, { guarded, stableInterims: settings.stableInterims })
+        const extra = deps.voiceExtra?.(result, { guarded, taken: !!own }) ?? null
+        const hit = own ?? extra
+        if (!hit) return
         const origin: PlayOrigin = { type: 'voice', text: result.text, trigger: hit.trigger }
         const base = { at: now, cueId: hit.cue.id, name: hit.cue.name, kind: hit.cue.source.type, origin, status: 'blocked' as const }
         if (deps.isPaused()) {
           log({ ...base, detail: '已暂停（一键接管中），语音不触发' })
+          return
+        }
+        if (pending) {
+          log({ ...base, detail: `正在等模型判断“${pending.cue.name}”，这一条不排队` })
           return
         }
         const prev = lastPlayedAt.get(hit.cue.id)
@@ -498,18 +420,20 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
           return
         }
         if (!isPlayable(hit.cue)) return
-        start(hit.cue, origin)
+        voiceStart(hit.cue, origin as PlayOrigin & { type: 'voice' }, result)
       })
     },
 
     play(cueId) {
       const cue = findCue(cueId)
       if (!cue) return { ok: false, message: '找不到这条素材（可能还没保存）' }
+      cancelPending('运营手动播放了另一条')
       stopCurrent('被手动播放的另一条打断')
       return start(cue, { type: 'manual' })
     },
 
     stop() {
+      cancelPending('运营点了停止播放')
       stopCurrent('运营点了停止播放')
     },
 
@@ -538,8 +462,7 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
             }, minutes * 60_000)
           } else {
             const d = report.durationMs
-            const cap = c.maxMs ?? maxPlayMs
-            const wait = d !== undefined && Number.isFinite(d) && d > 0 ? Math.min(d + 3000, cap) : cap
+            const wait = d !== undefined && Number.isFinite(d) && d > 0 ? Math.min(d + 3000, maxPlayMs) : maxPlayMs
             c.timer = timers.setTimeout(() => {
               if (current !== c) return
               safe('停止播放', () => deps.player.stop(c.playId))
@@ -566,7 +489,10 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
     onEngineMode(mode) {
       const prev = lastMode
       lastMode = mode
-      if (mode === 'paused' && prev !== 'paused') stopCurrent('一键接管，停止播放')
+      if (mode === 'paused' && prev !== 'paused') {
+        cancelPending('一键接管')
+        stopCurrent('一键接管，停止播放')
+      }
       if (mode !== prev) notify()
     },
 
@@ -581,7 +507,10 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
       if (prev !== true || offlineTimer !== undefined) return
       offlineTimer = timers.setTimeout(() => {
         offlineTimer = undefined
-        if (lastLive === false) stopCurrent('下播，停止播放')
+        if (lastLive === false) {
+          cancelPending('下播')
+          stopCurrent('下播，停止播放')
+        }
       }, CUE_LIMITS.offlineStopDelayMs)
     },
 
@@ -598,11 +527,12 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
     },
 
     dispose() {
+      if (pending) {
+        pending.ctrl.abort()
+        pending = undefined
+      }
       if (offlineTimer !== undefined) timers.clearTimeout(offlineTimer)
       offlineTimer = undefined
-      clearHint()
-      pendingProduct++
-      productTrigger.reset()
       if (current) {
         safe('停止播放', () => deps.player.stop(current?.playId))
         clearTimer(current)

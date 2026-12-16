@@ -317,6 +317,18 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
   /** 这次暂停期间运营点过“停止持续讲解”：恢复时不自动接上 */
   let keepStoppedWhilePaused = false
 
+  /** 停用、退回变了以后告诉控制台；没变就不通知 */
+  function syncDegraded(): void {
+    const next: NonNullable<EngineState['degraded']> = {
+      ...(fallbacks.has(DIRECT_FALLBACK_KEY) && { directExplain: true as const }),
+      ...(fallbacks.has(REPLY_AUTO_FALLBACK_KEY) && { replyAuto: true as const }),
+      ...(halted.has(REPLY_HALT_KEY) && { reply: true as const })
+    }
+    const old = state.degraded
+    if (old?.directExplain === next.directExplain && old?.replyAuto === next.replyAuto && old?.reply === next.reply) return
+    touch({ degraded: Object.keys(next).length > 0 ? next : undefined })
+  }
+
   // ───────── 日志 ─────────
   let logBroken = false
   const writeLog = (entry: LogInput): void => {
@@ -838,9 +850,10 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       directFails++
       const stop = directFails >= DIRECT_EXPLAIN_MAX_FAILS
       const detail = stop
-        ? `${why}；直接讲解连续 ${directFails} 次没成功，本场已停掉“听到口令直接讲解”，退回确认档（之后的口令会出确认卡片）`
+        ? `${why}；直接讲解连续 ${directFails} 次没成功，本场已停掉“听到口令直接讲解”，之后的口令会先出卡片等你确认`
         : `${why}（${DIRECT_NOTE}）`
       if (stop) fallbacks.set(DIRECT_FALLBACK_KEY, detail)
+      syncDegraded()
       transition(record, 'failed', detail)
       addAlert({ code, feature: 'F2', message: `${record.summary}：${detail}` })
       return
@@ -1058,6 +1071,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       : why
     if (stop) halted.set(REPLY_HALT_KEY, detail)
     if (dropAuto) fallbacks.set(REPLY_AUTO_FALLBACK_KEY, detail)
+    syncDegraded()
     transition(record, 'failed', detail)
     addAlert({ code, feature: 'F4', message: `${record.summary}：${detail}` })
   }
@@ -1370,6 +1384,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       batch(() => {
         const lifted = halted.size
         halted.clear()
+        syncDegraded()
         replyFails = 0
         directFails = 0
         touch({
@@ -1413,6 +1428,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
         // “本场退回确认档”的也只管到这一场
         fallbacks.clear()
         directFails = 0
+        syncDegraded()
       }
       const before = state
       const changed = pagePatch(patch)
@@ -1475,6 +1491,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
         directFails = 0
       }
       voiceDirectEnabled = direct
+      syncDegraded()
       replyCfg = {
         enabled: reply?.enabled === true,
         // 自动发送 2026-12-13 起放开：配置里选了就认，不看 allowAuto
@@ -1502,6 +1519,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       fallbacks.clear()
       replyFails = 0
       directFails = 0
+      syncDegraded()
     },
 
     stopKeepExplain() {

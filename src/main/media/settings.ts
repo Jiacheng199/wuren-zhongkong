@@ -7,7 +7,6 @@
  */
 import { echoPhraseOf, normalizeCueText, triggerProblem } from './match'
 import { obsUrlProblem } from './obs/url'
-import { checkProductMedia, sanitizeProductMedia } from './product/settings'
 import { CUE_LIMITS, IDLE_LOOKS, TTS_VOICES, defaultMediaSettings, type CueIssue, type IdleLook, type CueSource, type MediaCue, type MediaCueSettings, type TtsVoiceId } from './types'
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -99,8 +98,7 @@ export function sanitizeSettings(raw: unknown): MediaCueSettings {
     // 没有这个字段（老配置）给默认值；运营清空了（空数组）就保持空
     obs: sanitizeObsSettings(raw['obs'], d.obs),
     stopWords: Array.isArray(raw['stopWords']) ? [...new Set(raw['stopWords'].map((t) => str(t, 40)).filter(Boolean))].slice(0, CUE_LIMITS.maxStopWords) : d.stopWords,
-    cues: Array.isArray(raw['cues']) ? raw['cues'].slice(0, CUE_LIMITS.maxCues).map((c) => sanitizeCue(c, seen)) : d.cues,
-    productMedia: sanitizeProductMedia(raw['productMedia'])
+    cues: Array.isArray(raw['cues']) ? raw['cues'].slice(0, CUE_LIMITS.maxCues).map((c) => sanitizeCue(c, seen)) : d.cues
   }
 }
 
@@ -182,10 +180,6 @@ export function checkSettings(settings: MediaCueSettings): { errors: CueIssue[];
       if (w) warnings.push({ cueId: cue.id, message: `${cue.name || '未命名'}：触发词“${t}”和停止口令“${w}”重叠。正在播时说它会停止；没在播时说它会把这条播起来` })
     }
   }
-  // 货号素材
-  const pm = checkProductMedia(settings)
-  errors.push(...pm.errors)
-  warnings.push(...pm.warnings)
   // 两条开着的素材用了同一个触发词：只会播命中更长触发词 / 靠前的那条
   const owner = new Map<string, MediaCue>()
   for (const cue of settings.cues) {

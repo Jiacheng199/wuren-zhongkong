@@ -1,9 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { ActionRecord } from '@shared/types'
-import { cardMode, directExplainLines, directExplainResult, isDirectExplain, modeBadges } from './direct'
+import { cardMode, directExplainLines, directExplainResult, isDirectExplain } from './direct'
 import { recentLines, replyCardView } from './reply'
 import { createDemo } from './demo'
-import { demoModeConfig } from './source'
 
 const T = 1_765_000_000_000
 
@@ -21,31 +20,6 @@ const rec = (patch: Partial<ActionRecord>): ActionRecord => ({
   ...patch
 })
 
-describe('状态区常驻标记', () => {
-  const reply = (enabled: boolean, level: 'confirm' | 'auto') => ({ enabled, level, minIntervalSec: 30, maxPerSession: 60 })
-
-  it('取不到配置、都没开：不显示', () => {
-    expect(modeBadges(null)).toEqual([])
-    expect(modeBadges({})).toEqual([])
-    expect(modeBadges({ voiceDirectExplain: { enabled: false }, commentReply: reply(true, 'confirm') })).toEqual([])
-  })
-
-  it('直接讲解开着：“直接讲解：开”', () => {
-    expect(modeBadges({ voiceDirectExplain: { enabled: true } }).map((b) => b.text)).toEqual(['直接讲解：开'])
-  })
-
-  it('评论自动发送：要回复评论开着且档位是 auto', () => {
-    expect(modeBadges({ commentReply: reply(true, 'auto') }).map((b) => b.text)).toEqual(['评论：自动发送'])
-    expect(modeBadges({ commentReply: reply(false, 'auto') })).toEqual([])
-  })
-
-  it('两样都开：两个标记，每个都有说明', () => {
-    const b = modeBadges({ voiceDirectExplain: { enabled: true }, commentReply: reply(true, 'auto') })
-    expect(b.map((x) => x.key)).toEqual(['directExplain', 'autoReply'])
-    for (const x of b) expect(x.title.length).toBeGreaterThan(10)
-  })
-})
-
 describe('直接讲解（语音触发、auto 档的讲解）', () => {
   it('只认 语音 + auto + 讲解', () => {
     expect(isDirectExplain(rec({}))).toBe(true)
@@ -60,7 +34,7 @@ describe('直接讲解（语音触发、auto 档的讲解）', () => {
   })
 
   it('结果：成功、没对上（带原因）、没执行、执行中', () => {
-    expect(directExplainResult(rec({ status: 'succeeded' }))).toBe('已讲解，回读对上了')
+    expect(directExplainResult(rec({ status: 'succeeded' }))).toBe('已讲解，页面上核对过了')
     expect(directExplainResult(rec({ status: 'failed', detail: '没看到讲解中标记' }))).toBe('没对上：没看到讲解中标记')
     expect(directExplainResult(rec({ status: 'failed' }))).toBe('没对上')
     expect(directExplainResult(rec({ status: 'blocked', detail: '运营 10 秒内手动点过讲解' }))).toBe('没执行：运营 10 秒内手动点过讲解')
@@ -91,11 +65,6 @@ describe('回复评论的自动发送', () => {
 })
 
 describe('演示数据', () => {
-  it('默认两样都开，modes=off 都关', () => {
-    expect(modeBadges(demoModeConfig('?demo=1'))).toHaveLength(2)
-    expect(modeBadges(demoModeConfig('?demo=1&modes=off'))).toHaveLength(0)
-  })
-
   it('最近操作里有直接讲解的成功和没对上；运行中会出现“执行中”的直接讲解，随后进最近操作', () => {
     const demo = createDemo(T)
     const direct = demo.getState().recent.filter(isDirectExplain)

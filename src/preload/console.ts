@@ -1,6 +1,6 @@
 /** 给控制台、配置页、提词屏用的桥：window.wzk */
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
-import { IPC, type WzkApi } from '@shared/ipc'
+import { IPC, type ConfigSection, type WzkApi } from '@shared/ipc'
 import type { EngineState, SessionConfig } from '@shared/types'
 import type { CommentAssistantState } from '../main/comments/types'
 import type { SelfCheckReport } from '../main/selfcheck/types'
@@ -26,7 +26,8 @@ const api: WzkApi = {
   setLiveElapsedMinutes: (minutes) => ipcRenderer.invoke(IPC.setLiveElapsed, minutes),
   getModelApi: () => ipcRenderer.invoke(IPC.getModelApi),
   setModelApi: (input) => ipcRenderer.invoke(IPC.setModelApi, input),
-  testModelApi: () => ipcRenderer.invoke(IPC.testModelApi),
+  testModelApi: (purpose) => ipcRenderer.invoke(IPC.testModelApi, purpose),
+  listModels: () => ipcRenderer.invoke(IPC.listModels),
   getAppSettings: () => ipcRenderer.invoke(IPC.getAppSettings),
   setAppSettings: (input) => ipcRenderer.invoke(IPC.setAppSettings, input),
   relaunchApp: () => ipcRenderer.invoke(IPC.relaunchApp),
@@ -45,7 +46,9 @@ const api: WzkApi = {
   onConfig: (listener) => on<SessionConfig>(IPC.configChanged, listener),
   importProducts: () => ipcRenderer.invoke(IPC.importProducts),
   recentLogs: (limit) => ipcRenderer.invoke(IPC.recentLogs, limit),
-  openWindow: (name) => ipcRenderer.invoke(IPC.openWindow, name),
+  openWindow: (name, section) => ipcRenderer.invoke(IPC.openWindow, name, section),
+  takeConfigSection: () => ipcRenderer.invoke(IPC.takeConfigSection),
+  onConfigSection: (listener) => on<ConfigSection>(IPC.gotoConfigSection, listener),
   listRecaps: () => ipcRenderer.invoke(IPC.listRecaps),
   getRecap: (id) => ipcRenderer.invoke(IPC.getRecap, id),
   runSelfCheck: () => ipcRenderer.invoke(IPC.selfCheckRun),

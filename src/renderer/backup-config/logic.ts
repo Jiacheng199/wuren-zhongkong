@@ -53,7 +53,7 @@ export function statusView(status: BackupStatus | null | undefined, now: number)
     case 'unavailable':
       return { tone: 'muted', label: '云备份：假页面不传', detail: '现在是假页面模式（开发、测试用），不备份、不连云端' }
     case 'off':
-      return { tone: 'muted', label: '云备份：没开', detail: join('云端备份没开。到“开播配置 → 这台电脑的设置 → 云端备份”里打开', queued && `${queued}，打开后会补传`) }
+      return { tone: 'muted', label: '云备份：没开', detail: join('云端备份没开。到“开播配置 → 这台电脑”里打开', queued && `${queued}，打开后会补传`) }
     case 'notConfigured':
       return { tone: 'warn', label: '云备份：没填全', detail: '云端备份开着，但地域、桶名或密钥没填全（或者换了电脑密钥解不开），现在不会上传。到开播配置里重新填' }
     case 'idle':
@@ -71,17 +71,53 @@ export function statusView(status: BackupStatus | null | undefined, now: number)
   }
 }
 
-/** 面板收起时的一句话 */
-export function settingsSummary(settings: BackupSettingsStatus, status: BackupStatus | null, now: number): { tone: Tone; text: string } {
-  if (!settings.enabled) return { tone: 'muted', text: settings.configured ? '没开（已填好，可以打开）' : '没开' }
-  const v = statusView(status, now)
-  return { tone: v.tone, text: v.label.replace(/^云备份：/, '') }
+export interface PanelStatus {
+  tone: Tone
+  /** 现在怎样，几个字 */
+  state: string
+  /** 上次成功的时间；没开也没传过时不显示 */
+  last?: string
+  /** 出错的原因 */
+  error?: string
+  /** 排队、丢掉的内容 */
+  queue?: string
 }
 
-/** 面板要不要默认展开：开着但有问题时展开 */
-export function needsAttention(settings: BackupSettingsStatus, status: BackupStatus | null): boolean {
-  if (!settings.enabled) return false
-  return !settings.configured || status?.phase === 'failed' || status?.phase === 'notConfigured'
+/** 设置页开关下面的几行：状态、上次成功、出错原因。status 是 null = 还没读到 */
+export function panelStatus(settings: BackupSettingsStatus, status: BackupStatus | null, now: number): PanelStatus {
+  const success = status?.lastSuccessAt !== undefined ? clockText(status.lastSuccessAt, now) : undefined
+  const queue =
+    [
+      status && status.queuedBytes > 0 ? `${formatBytes(status.queuedBytes)} 还在这台电脑上${!settings.enabled ? '，打开后会补传' : status.phase === 'failed' ? '，修好后会补传' : '，会自动补传'}` : '',
+      status && status.droppedBytes > 0 ? `排队太多，已丢掉最旧的 ${formatBytes(status.droppedBytes)}` : ''
+    ]
+      .filter(Boolean)
+      .join('；') || undefined
+  if (!settings.enabled) return { tone: 'muted', state: settings.configured ? '没开，连接已经填好，可以打开' : '没开', last: success, queue }
+  const base = { last: success ?? '还没成功传过', queue }
+  switch (status?.phase) {
+    case undefined:
+      return { tone: 'muted', state: '正在读取状态…' }
+    case 'unavailable':
+      return { tone: 'muted', state: '现在是假页面，不备份' }
+    case 'off':
+    case 'idle':
+      return { ...base, tone: 'ok', state: '已开，开播后自动开始', error: status?.lastError }
+    case 'notConfigured':
+      return { ...base, tone: 'warn', state: '没在备份', error: '连接设置没填全，或者换了电脑、密钥要重新填' }
+    case 'backingUp':
+      return { ...base, tone: 'ok', state: '正在备份这场直播', error: status?.lastError }
+    case 'catchingUp':
+      return { ...base, tone: 'warn', state: status?.live ? '传得慢或断线了，通了自动补传' : '正在补传之前没传完的', error: status?.lastError }
+    case 'failed':
+      return { ...base, tone: 'error', state: '没传上去，直播不受影响', error: status?.lastError ?? '点下面的“测试上传”看原因' }
+  }
+}
+
+/** “连接设置”折叠标题旁边：填好了写传到哪，没填全写还差什么 */
+export function connectionSummary(s: BackupSettingsStatus): string {
+  const missing = [!s.region && '地域', !s.bucket && '桶名', !s.hasAccessKeyId && 'AccessKey ID', !s.hasAccessKeySecret && 'AccessKey Secret'].filter(Boolean)
+  return missing.length ? `还没填：${missing.join('、')}` : `已填好：${s.bucket}（${s.region}）`
 }
 
 export interface TextFields {
@@ -110,8 +146,6 @@ export function changedFields(form: TextFields, settings: BackupSettingsStatus):
 export function pathExample(settings: BackupSettingsStatus): string {
   return `${settings.prefix}/日期/${settings.deviceName}/开播时间/`
 }
-
-export const PANEL_INTRO = '真实开播期间，把这场直播的运行记录准实时传到你自己的阿里云 OSS，以后出了问题好查。没开播不传；断网时先留在这台电脑上，通了自动补传。这里的设置存在这台电脑上，改了马上生效，不用重开软件。'
 
 export const ENABLE_CONFIRM_TITLE = '打开云端备份？'
 export const ENABLE_CONFIRM_UPLOADS = [

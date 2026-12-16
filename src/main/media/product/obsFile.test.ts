@@ -10,9 +10,11 @@ import { createObsService } from '../obs/service'
 import type { ObsSwitchLog } from '../obs/switcher'
 import { fakePlayer, fakeTimers, settingsWith } from '../testkit'
 import type { MediaCueSettings } from '../types'
+import { catalogItem, fakeCatalog } from './fakeCatalog'
 import { resolveProductMedia } from './resolver'
-import { defaultProductMediaSettings, type ProductInfoEntry } from './types'
+import { defaultProductMediaSettings, type ProductMediaSettings } from './types'
 import type { ProductMediaIndex } from './mediaIndex'
+import { createProductVoice } from './voice'
 
 const memSecret = () => ({ canStore: () => true, has: () => false, get: () => undefined, set: () => undefined }) as unknown as ReturnType<typeof createObsSecretStore>
 
@@ -24,15 +26,12 @@ async function setup(patchObs?: (o: FakeObs) => void) {
   obs.inputSettings.set('货号视频', { local_file: 'C:\\素材\\占位.mp4', looping: true })
   patchObs?.(obs)
   const window = fakePlayer()
-  const logs: MediaLogEntry[] = []
+  const logs: Array<MediaLogEntry & { product?: unknown }> = []
   const switchLogs: ObsSwitchLog[] = []
   const alerts: string[] = []
-  const settings: MediaCueSettings = {
-    ...settingsWith([]),
-    obs: { enabled: true, url: 'ws://127.0.0.1:4455' },
-    productMedia: { ...defaultProductMediaSettings(), enabled: true, folder: '/素材', playMode: 'obs', obs: { scene: '货号素材', mediaInput: '货号视频' } }
-  }
-  const table = new Map<string, ProductInfoEntry>([['1001', { productId: '1001', spu: 'ABC123', skus: [] }]])
+  const settings: MediaCueSettings = { ...settingsWith([]), obs: { enabled: true, url: 'ws://127.0.0.1:4455' } }
+  const pm: ProductMediaSettings = { ...defaultProductMediaSettings(), enabled: true, folder: '/素材', playMode: 'obs', obs: { scene: '货号素材', mediaInput: '货号视频' } }
+  const catalog = fakeCatalog([catalogItem('ABC123', [], { productIds: ['1001'] })])
   const index: ProductMediaIndex = {
     root: '/素材',
     at: 1,
@@ -45,6 +44,15 @@ async function setup(patchObs?: (o: FakeObs) => void) {
   let paused = false
   // eslint-disable-next-line prefer-const
   let controller: ReturnType<typeof createMediaController>
+  const voice = createProductVoice({
+    getSettings: () => pm,
+    getCueSettings: () => settings,
+    isPaused: () => paused,
+    resolve: (type) => resolveProductMedia({ explain: { cartIndex: 3, productId: '1001' }, catalog, index, settings: pm }, type),
+    log: (e) => logs.push(e),
+    onChange: () => undefined,
+    timers
+  })
   const service = createObsService({
     getSettings: () => settings.obs,
     secret: memSecret(),
@@ -67,14 +75,14 @@ async function setup(patchObs?: (o: FakeObs) => void) {
     },
     resolveFile: () => null,
     urlFor: (n) => n,
-    log: (e) => logs.push(e),
+    log: (e) => {
+      const info = voice.infoFor(e.cueId)
+      logs.push(info ? { ...e, product: info } : e)
+    },
     alert: (m) => alerts.push(m),
     tts: () => ({ available: true }),
     timers,
-    product: {
-      resolve: (type) => resolveProductMedia({ explain: { cartIndex: 3, productId: '1001' }, table, index, settings: settings.productMedia }, type),
-      urlFor: () => ''
-    }
+    voiceExtra: (r, i) => voice.match(r, i)
   })
   controller.onEngineMode('running')
   service.start()
@@ -88,7 +96,7 @@ async function setup(patchObs?: (o: FakeObs) => void) {
     await flush()
   }
   const sets = () => obs.requests.filter((r) => r.type === 'SetInputSettings')
-  return { controller, service, obs, timers, logs, switchLogs, alerts, settings, say, sets, setPaused: (p: boolean) => (paused = p) }
+  return { controller, service, obs, timers, logs, switchLogs, alerts, settings, pm, say, sets, setPaused: (p: boolean) => (paused = p) }
 }
 
 describe('OBS 方式播货号素材', () => {
@@ -117,6 +125,16 @@ describe('OBS 方式播货号素材', () => {
     // 切回在前，换回文件在后
     const order = t.obs.requests.map((r) => r.type)
     expect(order.lastIndexOf('SetCurrentProgramScene')).toBeLessThan(order.lastIndexOf('SetInputSettings'))
+  })
+  it('读不到素材时长：到设置的最长秒数切回并换回文件，不等 10 分钟', async () => {
+    const t = await setup((o) => (o.mediaDuration = null))
+    await t.say('看一下上脚')
+    expect(t.obs.program).toBe('货号素材')
+    t.timers.advance(t.pm.maxPlaySec * 1000)
+    await flush()
+    expect(t.obs.program).toBe('直播')
+    expect(t.obs.inputSettings.get('货号视频')!['local_file']).toBe('C:\\素材\\占位.mp4')
+    expect(t.logs.at(-1)).toMatchObject({ status: 'succeeded' })
   })
   it('一键接管：切回并换回文件', async () => {
     const t = await setup()

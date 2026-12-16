@@ -1,0 +1,26 @@
+/** 货号素材面板里能单测的部分（S 路） */
+import { newTypeId } from '../../main/media/product/settings'
+import { PRODUCT_LIMITS, type ProductCatalogView, type ProductMediaType, type ProductScanView } from '../../main/media/product/types'
+
+export function newProductType(): ProductMediaType {
+  return { id: newTypeId(), name: '', words: [] }
+}
+
+const time = (at: number): string => new Date(at).toLocaleString('zh-CN', { hour12: false, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+
+/** 产品信息表概况一句话 */
+export function describeCatalog(c: ProductCatalogView | undefined): { ok: boolean; text: string } {
+  if (!c || !c.connected) return { ok: false, text: '产品信息表还没接上：讲到哪个商品都会提示“没有相关素材”' }
+  if (c.error) return { ok: false, text: `产品信息表有问题：${c.error}` }
+  if (!c.count) return { ok: false, text: '产品信息表是空的：讲到哪个商品都会提示“没有相关素材”' }
+  return { ok: true, text: `产品信息表：${c.count} 款${c.source ? `（${c.source}）` : ''}${c.updatedAt ? `，${time(c.updatedAt)} 更新` : ''}` }
+}
+
+/** 扫描概况一句话 */
+export function describeScan(scan: ProductScanView | undefined): string {
+  if (!scan) return '还没选文件夹'
+  if (scan.scanning) return '正在扫描…'
+  if (scan.error) return scan.error
+  if (scan.at === undefined) return '还没扫描'
+  return `扫到 ${scan.codes} 个货号、${scan.files} 个文件${scan.productsWithMedia !== undefined ? `；产品信息表里有 ${scan.productsWithMedia} 款有素材` : ''}；${time(scan.at)} 扫描${scan.truncated ? `。文件太多，只扫了前 ${PRODUCT_LIMITS.maxScanFiles} 个，请确认选的是素材总文件夹，不是整个磁盘` : ''}`
+}

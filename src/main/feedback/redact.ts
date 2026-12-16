@@ -92,7 +92,9 @@ export function createRedactor(known: readonly LogEntry[], secrets: readonly str
       if (isReply(e)) {
         return { summary: '回复评论', detail: text(dropQuoted(replyReason(e))) }
       }
-      return { summary: text(e.summary), detail: text(e.detail ?? '') }
+      // 模型写的原因可能转述了主播念到的昵称，原文对不上，直接去掉
+      const summary = e.mediaJudge ? e.summary.replace(/(模型判断(?:要播|不播))（[\s\S]*）(?=，用时)/, '$1') : e.summary
+      return { summary: text(summary), detail: text(e.detail ?? '') }
     }
   }
 }
