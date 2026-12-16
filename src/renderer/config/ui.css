@@ -16,13 +16,16 @@ label.ui-row-main { cursor: pointer; }
 .ui-switch:disabled { cursor: default; }
 .ui-switch:focus-visible, .ui-fold-head:focus-visible { outline: 2px solid #8fb8f6; outline-offset: 2px; }
 .ui-choice { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 8px; }
+@media (max-width: 1000px) { .ui-choice:has(> :nth-child(4):last-child) { grid-template-columns: repeat(2, 1fr); } }
 .ui-choice-item { display: flex; gap: 8px; align-items: flex-start; padding: 10px 12px; border: 1px solid #343a43; border-radius: 8px; cursor: pointer; }
 .ui-choice-item input { margin: 3px 0 0; }
 .ui-choice-item.on { border-color: #2563eb; background: #172340; }
+.ui-choice-item:has(input:focus-visible) { outline: 2px solid #8fb8f6; outline-offset: 2px; }
 .ui-choice-item.is-disabled { opacity: 0.45; cursor: default; }
 .ui-fold { border: 1px solid #262a31; border-radius: 8px; margin-top: 12px; }
 button.ui-fold-head { display: flex; align-items: center; gap: 8px; width: 100%; padding: 10px 12px; border: none; background: transparent; text-align: left; border-radius: 8px; }
-.ui-fold-head small { margin: 0; }
+.ui-fold-head b { flex: none; }
+.ui-fold-head small { margin: 0; min-width: 0; }
 .ui-fold-arrow { color: #8b929d; transition: transform 0.15s; }
 .ui-fold.open .ui-fold-arrow { transform: rotate(90deg); }
 .ui-fold-body { padding: 2px 12px 12px; }

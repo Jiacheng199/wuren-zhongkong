@@ -1,8 +1,24 @@
-/** 直播脚本：规则编辑 + 脚本模板 */
+/** “直播脚本”一页：规则编辑、脚本模板、暂缓的几项（改价、秒杀、福袋、优惠券）怎么执行 */
 import { useState } from 'react'
+import type { ConfigSection } from '@shared/ipc'
 import type { ActionKind, Product, SessionConfig, TimelineRule, TimelineTrigger } from '@shared/types'
-import { NumberInput, Section, TextInput } from './fields'
-import { applyTemplate, byCart, makeTemplate, newRule, RULE_ACTIONS, ruleProblem, type ScriptTemplate } from './logic'
+import { Choice, Fold, NumberInput, Section, TextInput } from './fields'
+import { LimitRow } from './limits'
+import {
+  applyTemplate,
+  autoLevelConfirm,
+  byCart,
+  confirmToEnable,
+  explainMode,
+  LEVEL_LABEL,
+  makeTemplate,
+  newRule,
+  PAUSED_LIMITS,
+  pausedRuleCount,
+  RULE_ACTIONS,
+  ruleProblem,
+  type ScriptTemplate
+} from './logic'
 import { deleteTemplate, loadTemplates, saveTemplate } from './templates'
 
 const TRIGGERS: { type: TimelineTrigger['type']; label: string }[] = [
@@ -60,9 +76,9 @@ function RuleRow(props: { rule: TimelineRule; config: SessionConfig; onChange: (
         <label className="nowrap" title="停用的规则不会执行">
           <input type="checkbox" checked={rule.enabled} onChange={(e) => props.onChange({ ...rule, enabled: e.target.checked })} /> 启用
         </label>
-        <TextInput value={rule.name} width={130} placeholder="规则名称" onCommit={(name) => props.onChange({ ...rule, name: name.trim() || '未命名规则' })} />
+        <TextInput ariaLabel="规则名称" value={rule.name} width={130} placeholder="规则名称" onCommit={(name) => props.onChange({ ...rule, name: name.trim() || '未命名规则' })} />
         <span className="label">当</span>
-        <select value={t.type} onChange={(e) => setTrigger(defaultTrigger(e.target.value as TimelineTrigger['type'], products))}>
+        <select aria-label="什么时候" value={t.type} onChange={(e) => setTrigger(defaultTrigger(e.target.value as TimelineTrigger['type'], products))}>
           {TRIGGERS.map((x) => (
             <option key={x.type} value={x.type}>
               {x.label}
@@ -87,13 +103,14 @@ function RuleRow(props: { rule: TimelineRule; config: SessionConfig; onChange: (
           </>
         )}
         {t.type === 'onProduct' && <ProductSelect value={t.productId} products={products} onChange={(productId) => setTrigger({ ...t, productId })} />}
-        <button className="icon danger push-right" title="删掉这条规则" onClick={() => props.onChange(null)}>
+        <button className="icon danger push-right" title="删掉这条规则" aria-label="删掉这条规则" onClick={() => props.onChange(null)}>
           ×
         </button>
       </div>
       <div className="rule-line">
         <span className="label indent">就</span>
         <select
+          aria-label="做什么"
           value={a.kind}
           onChange={(e) => {
             const kind = e.target.value as ActionKind
@@ -129,7 +146,21 @@ function RuleRow(props: { rule: TimelineRule; config: SessionConfig; onChange: (
   )
 }
 
-export function TimelinePanel(props: { config: SessionConfig; onChange: (rules: TimelineRule[]) => void }) {
+/** 脚本到点讲解时怎么做：只看讲解那一档。“听到就直接讲”只管口令，脚本里的照样要确认 */
+const SCRIPT_EXPLAIN: Record<ReturnType<typeof explainMode>, string> = {
+  off: '讲解关着，到点什么都不做',
+  hint: '到点只提示',
+  confirm: '到点等你确认',
+  direct: '到点等你确认',
+  auto: '到点倒数后自动讲'
+}
+
+export function TimelinePanel(props: {
+  config: SessionConfig
+  onChange: (rules: TimelineRule[]) => void
+  onPatch: (p: Partial<SessionConfig>) => void
+  onGo: (section: ConfigSection) => void
+}) {
   const { config } = props
   const rules = config.timeline
   const [templates, setTemplates] = useState<ScriptTemplate[]>(loadTemplates)
@@ -144,9 +175,10 @@ export function TimelinePanel(props: { config: SessionConfig; onChange: (rules: 
   }
 
   return (
+    <>
     <Section
       title="直播脚本"
-      hint="按开播时间算。到点后按各功能的档位走：提示档只提醒，确认档等你确认。开播后控制台的“即将执行”会显示未来 5 分钟要做的事，可以跳过。"
+      hint="到点自动提醒或执行，时间从开播算起。控制台会提前 5 分钟列出来，可以跳过。"
       actions={<button onClick={() => props.onChange([...rules, newRule()])}>+ 添加规则</button>}
     >
       {rules.map((r) => (
@@ -158,11 +190,19 @@ export function TimelinePanel(props: { config: SessionConfig; onChange: (rules: 
         />
       ))}
       {!rules.length && <p className="empty">还没有规则。点“添加规则”，或者从下面的模板套用。</p>}
+      {rules.some((r) => r.enabled && r.action.kind === 'explain') && (
+        <p className="hint">
+          脚本里的讲解：{SCRIPT_EXPLAIN[explainMode(config)]}。
+          <button className="link" onClick={() => props.onGo('explain')}>
+            去“讲解”页改
+          </button>
+        </p>
+      )}
 
       <div className="templates">
         <h3>脚本模板</h3>
         <div className="row-actions">
-          <input value={tplName} placeholder="模板名称，例如“周末专场”" style={{ width: 220 }} onChange={(e) => setTplName(e.target.value)} />
+          <input aria-label="模板名称" value={tplName} placeholder="模板名称，例如“周末专场”" style={{ width: 220 }} onChange={(e) => setTplName(e.target.value)} />
           <button
             disabled={!rules.length}
             onClick={() => {
@@ -202,5 +242,59 @@ export function TimelinePanel(props: { config: SessionConfig; onChange: (rules: 
         )}
       </div>
     </Section>
+      <PausedFold config={config} onPatch={props.onPatch} />
+    </>
+  )
+}
+
+const PAUSED_FEATURES = [
+  { key: 'F1', name: '改价和秒杀', hint: '控制台提醒到点了，你自己去改价。' },
+  { key: 'F3', name: '福袋和优惠券', hint: '控制台提醒到点了，你自己去发。' }
+] as const
+
+/** 暂缓的几项收在一起（CLAUDE.md 第 7、17 条）。脚本里用到了、或者改过设置，标题上看得出来 */
+function PausedFold({ config, onPatch }: { config: SessionConfig; onPatch: (p: Partial<SessionConfig>) => void }) {
+  const used = pausedRuleCount(config.timeline)
+  const changed = PAUSED_FEATURES.some((f) => config.levels[f.key] !== 'hint')
+  const levels = PAUSED_FEATURES.map((f) => `${f.name}：${LEVEL_LABEL[config.levels[f.key]]}`).join(' · ')
+  return (
+    <div className="section-fold">
+      <Fold
+        title="改价、秒杀、福袋、优惠券（暂缓）"
+        summary={
+          <span className={used || changed ? 'warn' : undefined}>
+            {used > 0 && `脚本里有 ${used} 条用到 · `}
+            {levels}
+          </span>
+        }
+      >
+        <p className="warn note">这几项还没有在真实的百应页面上验证过，建议先不要在正式直播里用。</p>
+        {PAUSED_FEATURES.map((f) => {
+          const cur = config.levels[f.key]
+          return (
+            <div className="ui-row" key={f.key}>
+              <b className="ui-title">{f.name}</b>
+              <Choice<'hint' | 'confirm' | 'auto'>
+                name={f.key}
+                label={f.name}
+                value={cur === 'off' ? undefined : cur}
+                options={[
+                  { value: 'hint', label: LEVEL_LABEL.hint, desc: f.hint },
+                  { value: 'confirm', label: LEVEL_LABEL.confirm, desc: '控制台弹出卡片，你点确认，软件去做。' },
+                  { value: 'auto', label: LEVEL_LABEL.auto, desc: '倒数 3 秒后自己做，倒数时可以取消。' }
+                ]}
+                onChange={(level) => {
+                  if (level !== 'auto' || confirmToEnable(true, () => window.confirm(autoLevelConfirm(f.key)))) onPatch({ levels: { ...config.levels, [f.key]: level } })
+                }}
+              />
+              {cur === 'off' && <p className="warn note">现在是关着的，脚本到点什么都不做。选上面一项就会打开。</p>}
+            </div>
+          )
+        })}
+        {PAUSED_LIMITS.map((k) => (
+          <LimitRow key={k} limitKey={k} limits={config.limits} onChange={(limits) => onPatch({ limits })} />
+        ))}
+      </Fold>
+    </div>
   )
 }

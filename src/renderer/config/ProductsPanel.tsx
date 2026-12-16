@@ -1,13 +1,16 @@
-/** 商品表和本场排品 */
+/** “商品”一页：两个导入入口、商品表和本场排品 */
 import type { Product, SessionConfig } from '@shared/types'
 import { checkProductList, FIELD_LABEL, PRODUCT_COLUMNS, productTemplateCsv, splitAliases } from '../../main/config/products'
 import { hasKnowledge, KNOWLEDGE_FIELDS } from '../../main/config/knowledge'
 import { Fragment, useState } from 'react'
-import { KnowledgeImportButton } from './KnowledgeImport'
-import { NumberInput, Section, TextInput } from './fields'
+import { KnowledgeImportButton, KnowledgeTemplateLink } from './KnowledgeImport'
+import { Fold, NumberInput, Row, Section, TextInput } from './fields'
 import { byCart, moveProduct, nextCartIndex, renumber } from './logic'
 
 type Field = keyof typeof FIELD_LABEL
+
+/** 只有改价、秒杀才用到的列（暂缓）：平时收起来，把位置让给常用的列 */
+const FLASH_FIELDS = ['priceMin', 'priceMax', 'flashPrice', 'flashStock'] as const
 
 function downloadTemplate(): void {
   const blob = new Blob([productTemplateCsv()], { type: 'text/csv;charset=utf-8' })
@@ -51,45 +54,64 @@ export function ProductsPanel(props: {
   const usedBy = (id: string): string[] =>
     props.config.timeline.filter((r) => r.action.productId === id || (r.trigger.type === 'onProduct' && r.trigger.productId === id)).map((r) => r.name)
 
+  const [showFlash, setShowFlash] = useState(false)
+  const flashFilled = products.filter((p) => FLASH_FIELDS.some((f) => p[f] !== undefined)).length
+  // 这几列里有错时一定要露出来，不然看不到哪里要改
+  const flashIssue = issues.some((i) => (FLASH_FIELDS as readonly string[]).includes(i.field))
+  const flashOpen = showFlash || flashIssue
+  const columns = flashOpen ? 13 : 9
+
   const num = (index: number, p: Product, field: 'price' | 'priceMin' | 'priceMax' | 'flashPrice' | 'flashStock', width = 58) => (
     <td>
-      <NumberInput value={p[field]} width={width} invalid={!!issueAt(index, field)} title={issueAt(index, field)} onCommit={(v) => update(index, { [field]: v })} />
+      <NumberInput ariaLabel={`${p.cartIndex} 号 ${FIELD_LABEL[field]}`} value={p[field]} width={width} invalid={!!issueAt(index, field)} title={issueAt(index, field)} onCommit={(v) => update(index, { [field]: v })} />
     </td>
   )
 
   return (
     <>
-    <section className="section kb-entry">
-      <div className="kb-entry-row">
-        <div>
-          <h2>知识库表格</h2>
-          <p className="hint">产品信息以飞书为准：开播前在飞书里把「商品知识」「全店规则」「通用问答」填好、导出成 Excel，在这里导入。商品按序号合并进下面的表，全店规则进“评论回复”的知识库，通用问答进标准答案库。</p>
-        </div>
-      </div>
-      <div className="row-actions">
+    <Section title="导入商品">
+      <Row label="知识库表格（开播前用这个）" desc="飞书里填好再导出的 Excel，带商品、全店规则和问答。按序号合并，要点“保存”才生效。">
         <KnowledgeImportButton primary config={props.config} onApply={props.onKnowledgeImport} />
-      </div>
-    </section>
+      </Row>
+      <Row label="商品表（只换商品时用）" desc="会整个换掉下面的商品表，选完文件马上保存。">
+        <button disabled={props.importing} onClick={props.onImport}>
+          {props.importing ? '正在导入…' : '导入商品表'}
+        </button>
+      </Row>
+      <Fold title="表格怎么填" summary="模版、列名和导入后放到哪">
+        <h3>知识库表格</h3>
+        <ul className="tips">
+          <li>
+            在飞书里把模版复制一份，填好「商品知识」「全店规则」「通用问答」三张表。<KnowledgeTemplateLink />
+          </li>
+          <li>点飞书右上角「…」，选“下载为 → Excel”，再到这里导入。</li>
+          <li>商品按序号合并进下面的表；全店规则放进“评论回复”页的知识库；通用问答放进标准答案库。</li>
+        </ul>
+        <h3>商品表</h3>
+        <ul className="tips">
+          <li>
+            CSV 或 Excel 都行。可以先
+            <button className="link" onClick={downloadTemplate}>
+              下载空白模板
+            </button>
+            照着填。
+          </li>
+          <li>列名：{PRODUCT_COLUMNS.map((c) => c.label + (c.required ? '（必填）' : '')).join('、')}。</li>
+          <li>别名有多个时，用顿号或逗号隔开。填了秒杀价就必须填价格上下限。</li>
+        </ul>
+      </Fold>
+    </Section>
     <Section
-      title="商品表与本场排品"
-      hint={
-        <>
-          序号就是中控台购物车里的序号（主播说的“3 号链接”）。用 ↑ ↓ 调整排品顺序，序号会跟着互换。填了秒杀价就必须填价格上下限。
-          <br />
-          表格列：{PRODUCT_COLUMNS.map((c) => c.label + (c.required ? '（必填）' : '')).join('、')}。别名多个用顿号或逗号隔开。
-        </>
-      }
+      title="本场商品"
+      hint="序号要和百应页面上的一样，主播说的“3 号链接”就是它。用 ↑ ↓ 换顺序，序号会跟着互换。"
       actions={
-        <>
-          <button onClick={downloadTemplate}>下载空白模板</button>
-          <button className="primary" disabled={props.importing} onClick={props.onImport}>
-            {props.importing ? '正在导入…' : '导入商品表（CSV / Excel）'}
-          </button>
-        </>
+        <button aria-expanded={flashOpen} disabled={flashIssue} onClick={() => setShowFlash(!showFlash)} title="价格上下限、秒杀价、秒杀库存，只有改价和秒杀用得到">
+          {flashOpen ? '收起秒杀用的列' : `显示秒杀用的列${flashFilled ? `（${flashFilled} 个商品填了）` : ''}`}
+        </button>
       }
     >
       <div className="table-wrap">
-      <table className="grid">
+      <table className="grid products">
         <thead>
           <tr>
             <th>排品</th>
@@ -99,12 +121,16 @@ export function ProductsPanel(props: {
             <th>短名</th>
             <th>别名</th>
             <th>价格</th>
-            <th>下限</th>
-            <th>上限</th>
-            <th>秒杀价</th>
-            <th>秒杀库存</th>
+            {flashOpen && (
+              <>
+                <th>下限</th>
+                <th>上限</th>
+                <th>秒杀价</th>
+                <th>秒杀库存</th>
+              </>
+            )}
             <th>知识</th>
-            <th />
+            <th className="col-x" />
           </tr>
         </thead>
         <tbody>
@@ -112,33 +138,37 @@ export function ProductsPanel(props: {
             <Fragment key={index}>
             <tr>
               <td className="nowrap">
-                <button className="icon" disabled={pos === 0} title="上移" onClick={() => props.onChange(moveProduct(products, p.id, -1))}>
+                <button className="icon" disabled={pos === 0} title="上移" aria-label={`${p.cartIndex} 号上移`} onClick={() => props.onChange(moveProduct(products, p.id, -1))}>
                   ↑
                 </button>
-                <button className="icon" disabled={pos === rows.length - 1} title="下移" onClick={() => props.onChange(moveProduct(products, p.id, 1))}>
+                <button className="icon" disabled={pos === rows.length - 1} title="下移" aria-label={`${p.cartIndex} 号下移`} onClick={() => props.onChange(moveProduct(products, p.id, 1))}>
                   ↓
                 </button>
               </td>
               <td>
-                <NumberInput value={p.cartIndex} width={48} invalid={!!issueAt(index, 'cartIndex')} title={issueAt(index, 'cartIndex')} onCommit={(v) => update(index, { cartIndex: v ?? 0 })} />
+                <NumberInput ariaLabel="序号" value={p.cartIndex} width={48} invalid={!!issueAt(index, 'cartIndex')} title={issueAt(index, 'cartIndex')} onCommit={(v) => update(index, { cartIndex: v ?? 0 })} />
               </td>
-              <td>
-                <TextInput value={p.id} width={150} invalid={!!issueAt(index, 'id')} title={issueAt(index, 'id')} onCommit={(v) => update(index, { id: v.trim() })} />
+              <td className="col-id">
+                <TextInput ariaLabel={`${p.cartIndex} 号 商品 ID`} value={p.id} width="100%" invalid={!!issueAt(index, 'id')} title={issueAt(index, 'id')} onCommit={(v) => update(index, { id: v.trim() })} />
               </td>
-              <td>
-                <TextInput value={p.title} width={170} invalid={!!issueAt(index, 'title')} title={issueAt(index, 'title') ?? p.title} onCommit={(v) => update(index, { title: v.trim() })} />
+              <td className="col-title">
+                <TextInput ariaLabel={`${p.cartIndex} 号 标题`} value={p.title} width="100%" invalid={!!issueAt(index, 'title')} title={issueAt(index, 'title') ?? p.title} onCommit={(v) => update(index, { title: v.trim() })} />
               </td>
-              <td>
-                <TextInput value={p.shortName ?? ''} width={80} onCommit={(v) => update(index, { shortName: v.trim() || undefined })} />
+              <td className="col-short">
+                <TextInput ariaLabel={`${p.cartIndex} 号 短名`} value={p.shortName ?? ''} width="100%" onCommit={(v) => update(index, { shortName: v.trim() || undefined })} />
               </td>
-              <td>
-                <TextInput value={p.aliases.join('、')} width={100} placeholder="可不填" onCommit={(v) => update(index, { aliases: splitAliases(v) })} />
+              <td className="col-alias">
+                <TextInput ariaLabel={`${p.cartIndex} 号 别名`} value={p.aliases.join('、')} width="100%" placeholder="可不填" onCommit={(v) => update(index, { aliases: splitAliases(v) })} />
               </td>
               {num(index, p, 'price')}
-              {num(index, p, 'priceMin')}
-              {num(index, p, 'priceMax')}
-              {num(index, p, 'flashPrice')}
-              {num(index, p, 'flashStock', 52)}
+              {flashOpen && (
+                <>
+                  {num(index, p, 'priceMin')}
+                  {num(index, p, 'priceMax')}
+                  {num(index, p, 'flashPrice')}
+                  {num(index, p, 'flashStock', 52)}
+                </>
+              )}
               <td>
                 {hasKnowledge(p) ? (
                   <button className="tag" title="这个商品带了知识库里的内容，点开看" onClick={() => setOpenKnowledge(openKnowledge === index ? null : index)}>
@@ -148,8 +178,9 @@ export function ProductsPanel(props: {
                   <span className="muted">—</span>
                 )}
               </td>
-              <td>
+              <td className="col-x">
                 <button
+                  aria-label={`删掉 ${p.cartIndex} 号`}
                   className="icon danger"
                   title="删掉这个商品"
                   onClick={() => {
@@ -164,7 +195,7 @@ export function ProductsPanel(props: {
             </tr>
             {openKnowledge === index && p.knowledge && (
               <tr className="knowledge-row">
-                <td colSpan={13}>
+                <td colSpan={columns}>
                   <dl className="knowledge-view">
                     {KNOWLEDGE_FIELDS.filter((f) => p.knowledge?.[f.field]).map((f) => (
                       <Fragment key={f.field}>
@@ -181,8 +212,8 @@ export function ProductsPanel(props: {
           ))}
           {!rows.length && (
             <tr>
-              <td colSpan={13} className="empty">
-                还没有商品。先“下载空白模板”填好，再“导入商品表”；也可以点下面的“添加商品”一个个加。
+              <td colSpan={columns} className="empty">
+                还没有商品。从上面导入，或者点下面的“添加商品”一个个加。
               </td>
             </tr>
           )}

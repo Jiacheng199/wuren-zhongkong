@@ -69,7 +69,7 @@ describe.skipIf(!enabled)('联调：启动和提示档', () => {
     expect(await k.clickFooter('开播配置')).toBe(true)
     expect(await k.clickFooter('提词屏')).toBe(true)
     // 等两个窗口都画出内容（不靠固定等待：慢的时候配置窗口还停在“正在读取配置…”）
-    await until('配置窗口读到商品表', async () => (await app.js<string>('config', 'document.body.innerText').catch(() => '')).includes('商品与排品（12）'), 30_000)
+    await until('配置窗口读到商品表', async () => (await app.js<string>('config', `document.querySelector('[data-tab="products"]')?.innerText ?? ''`).catch(() => '')).replace(/\s/g, '') === '商品12', 30_000)
     await until('提词屏显示已暂停', async () => (await k.prompterText().catch(() => '')).includes('已暂停'), 30_000)
     const windows = await app.run<Array<{ title: string; visible: boolean; focused: boolean }>>('return h.windows()')
     expect(windows.map((w) => w.title).sort()).toEqual(['开播配置', '提词屏', '无人中控台', '素材播放'].sort())

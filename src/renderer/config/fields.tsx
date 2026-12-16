@@ -14,6 +14,8 @@ export function NumberInput(props: {
   step?: number
   min?: number
   disabled?: boolean
+  /** 旁边的名字不是 label 时，给读屏软件的名字 */
+  ariaLabel?: string
 }) {
   const [text, setText] = useState(props.value === undefined ? '' : String(props.value))
   useEffect(() => setText(props.value === undefined ? '' : String(props.value)), [props.value])
@@ -27,6 +29,8 @@ export function NumberInput(props: {
       className={props.invalid ? 'invalid' : undefined}
       title={props.title}
       disabled={props.disabled}
+      aria-label={props.ariaLabel}
+      aria-invalid={props.invalid || undefined}
       inputMode="decimal"
       style={{ width: props.width ?? 72 }}
       value={text}
@@ -41,7 +45,7 @@ export function NumberInput(props: {
 }
 
 /** 文字输入：离开输入框或回车才提交 */
-export function TextInput(props: { value: string; onCommit: (v: string) => void; placeholder?: string; width?: number | string; invalid?: boolean; title?: string }) {
+export function TextInput(props: { value: string; onCommit: (v: string) => void; placeholder?: string; width?: number | string; invalid?: boolean; title?: string; ariaLabel?: string }) {
   const [text, setText] = useState(props.value)
   useEffect(() => setText(props.value), [props.value])
   const commit = (): void => {
@@ -51,6 +55,8 @@ export function TextInput(props: { value: string; onCommit: (v: string) => void;
     <input
       className={props.invalid ? 'invalid' : undefined}
       title={props.title}
+      aria-label={props.ariaLabel}
+      aria-invalid={props.invalid || undefined}
       style={{ width: props.width ?? 120 }}
       value={text}
       placeholder={props.placeholder}
@@ -64,7 +70,7 @@ export function TextInput(props: { value: string; onCommit: (v: string) => void;
 }
 
 /** 一串词：点 × 删掉，输入框回车添加 */
-export function WordList(props: { words: string[]; onChange: (words: string[]) => void; placeholder: string; minCount?: number }) {
+export function WordList(props: { words: string[]; onChange: (words: string[]) => void; placeholder: string; minCount?: number; ariaLabel?: string }) {
   const [draft, setDraft] = useState('')
   const add = (): void => {
     const parts = draft
@@ -84,6 +90,7 @@ export function WordList(props: { words: string[]; onChange: (words: string[]) =
             className="chip-x"
             disabled={!canRemove}
             title={canRemove ? `删掉“${w}”` : '至少要留一个'}
+            aria-label={`删掉“${w}”`}
             onClick={() => props.onChange(props.words.filter((x) => x !== w))}
           >
             ×
@@ -92,6 +99,7 @@ export function WordList(props: { words: string[]; onChange: (words: string[]) =
       ))}
       <input
         value={draft}
+        aria-label={props.ariaLabel}
         placeholder={props.placeholder}
         onChange={(e) => setDraft(e.target.value)}
         onKeyDown={(e) => {
@@ -152,10 +160,10 @@ export function Row(props: { label: ReactNode; desc?: ReactNode; children: React
   )
 }
 
-/** 几选一：一张卡片一个选项，名字加一句话 */
-export function Choice<T extends string>(props: { name: string; value: T; options: { value: T; label: string; desc?: string; disabled?: boolean }[]; onChange: (v: T) => void }) {
+/** 几选一：一张卡片一个选项，名字加一句话。value 不在选项里（或 undefined）时一个都不选中 */
+export function Choice<T extends string>(props: { name: string; label?: string; value: T | undefined; options: { value: T; label: string; desc?: string; disabled?: boolean }[]; onChange: (v: T) => void }) {
   return (
-    <div className="ui-choice" role="radiogroup">
+    <div className="ui-choice" role="radiogroup" aria-label={props.label}>
       {props.options.map((o) => (
         <label key={o.value} className={`ui-choice-item${props.value === o.value ? ' on' : ''}${o.disabled ? ' is-disabled' : ''}`}>
           <input type="radio" name={props.name} checked={props.value === o.value} disabled={o.disabled} onChange={() => props.value !== o.value && props.onChange(o.value)} />

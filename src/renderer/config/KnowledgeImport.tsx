@@ -19,7 +19,6 @@ export function KnowledgeImportButton(props: { config: SessionConfig; onApply: (
   const [reading, setReading] = useState(false)
   const [removeMissing, setRemoveMissing] = useState(false)
   const [rulesMode, setRulesMode] = useState<'append' | 'replace'>('append')
-  const [copied, setCopied] = useState(false)
 
   const pick = async (file: File): Promise<void> => {
     setReading(true)
@@ -48,7 +47,7 @@ export function KnowledgeImportButton(props: { config: SessionConfig; onApply: (
   return (
     <>
       <button className={props.primary ? 'primary' : undefined} disabled={reading} onClick={() => input.current?.click()}>
-        {reading ? '正在读取…' : '导入知识库表格（飞书导出的 Excel）'}
+        {reading ? '正在读取…' : '导入知识库表格'}
       </button>
       <input ref={input} type="file" accept=".xlsx" style={{ display: 'none' }} onChange={(e) => e.target.files?.[0] && void pick(e.target.files[0])} />
       {error && <span className="error">{error}</span>}
@@ -127,7 +126,7 @@ export function KnowledgeImportButton(props: { config: SessionConfig; onApply: (
               </details>
             )}
             {nothing && <p className="warn">表里没有可以导入的内容（说明行和示例行都会跳过）。填好后再导出一次。</p>}
-            <p className="muted">确认后先放进这里的修改，商品和价格以表格为准（已有商品的价格上下限、秒杀设置保留）。还要点顶上的“保存”才生效。</p>
+            <p className="muted">确认后先放进这里的修改，商品和价格以表格为准（已有商品的价格上下限、秒杀设置保留）。还要点右上角的“保存”才生效。</p>
             <div className="row-actions">
               <button
                 className="primary"
@@ -145,17 +144,21 @@ export function KnowledgeImportButton(props: { config: SessionConfig; onApply: (
           </div>
         </div>
       )}
-      <span className="muted small-inline">
-        模版在飞书：复制一份填好，右上角「…」→ 下载为 → Excel，再在这里导入。
-        <button
-          className="link"
-          onClick={() => {
-            void navigator.clipboard?.writeText(KNOWLEDGE_TEMPLATE_URL).then(() => setCopied(true))
-          }}
-        >
-          {copied ? '已复制模版链接' : '复制模版链接'}
-        </button>
-      </span>
     </>
+  )
+}
+
+/** 模版在哪、怎么导出。放在格式说明里 */
+export function KnowledgeTemplateLink() {
+  const [copied, setCopied] = useState(false)
+  return (
+    <button
+      className="link"
+      onClick={() => {
+        void navigator.clipboard?.writeText(KNOWLEDGE_TEMPLATE_URL).then(() => setCopied(true))
+      }}
+    >
+      {copied ? '已复制模版链接' : '复制模版链接'}
+    </button>
   )
 }
