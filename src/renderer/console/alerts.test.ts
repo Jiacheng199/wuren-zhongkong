@@ -104,8 +104,8 @@ describe('操作台：正在讲解的那一行“再弹一次”', () => {
 describe('“接上持续讲解”入口', () => {
   const base = { keepExplain: undefined, explainingIndex: 3, explainingTitle: '小白鞋', keepEnabled: true, paused: false, readOnly: false }
 
-  it('有商品在讲解、没在续弹：显示', () => {
-    expect(keepResumeEntry(base)).toEqual({ cartIndex: 3, text: '现在讲解 3 号 小白鞋，没在自动续弹', label: '接上持续讲解', disabledReason: undefined })
+  it('有商品在讲解、没在持续讲解：显示', () => {
+    expect(keepResumeEntry(base)).toEqual({ cartIndex: 3, text: '现在讲解 3 号 小白鞋，没在持续讲解', label: '接上持续讲解', disabledReason: undefined })
   })
 
   it('正在续弹、没有商品在讲解、配置里关了持续讲解：不显示', () => {

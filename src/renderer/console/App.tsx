@@ -1,9 +1,8 @@
-/** 播中控制台（F5）。布局：顶部状态 + 一键接管（固定）→ 待确认（固定、最醒目）→ 告警 → 可滚动的即将执行和最近操作 → 底部入口 */
+/** 播中控制台（F5）。布局：顶部状态 + 一键接管（固定）→ 待确认（固定、最醒目）→ 告警（固定）→ 可滚动的操作台、素材、即将执行和最近操作 → 底部入口 */
 import { useEffect, useState } from 'react'
-import type { ActionRecord, Alert, EngineState, LogEntry, UpcomingItem } from '@shared/types'
+import type { ActionRecord, Alert, EngineState, LogEntry, TimelineRule, UpcomingItem } from '@shared/types'
 import {
   ALERT_CODE_LABEL,
-  FEATURE_LABEL,
   FEATURE_NAME,
   KIND_LABEL,
   actionStatusLabel,
@@ -11,7 +10,6 @@ import {
   formatClock,
   formatUntil,
   headline,
-  levelLabel,
   micLabel,
   reasonLabel,
   remainingRatio,
@@ -20,16 +18,18 @@ import {
   upcomingWithin
 } from './format'
 import { LiveClockNote } from './LiveClockNote'
-import { foldRecent, keepExplainView, keepResumeEntry } from './keepExplain'
+import { foldRecent, keepExplainView, keepResumeEntry, type KeepResumeEntry } from './keepExplain'
 import { showDismissAll, summarizeDismissAll, type DismissResult } from './alerts'
 import { isReply, recentLines, replyCardView, sortPending } from './reply'
-import { mediaLogLines, mergeMediaRows } from './media'
+import { mediaLogLabel, mediaLogLines, mergeMediaRows } from './media'
 import { MediaSection } from './MediaSection'
 import { OperatorPanel } from './OperatorPanel'
 import { pageBarView } from './pageWindow'
-import type { PageWindowControl } from './source'
-import { cardMode, directExplainResult, isDirectExplain, modeBadges, type ModeConfig } from './direct'
-import { BackupStatusBadge } from '../backup-config/BackupStatusBadge'
+import type { MediaSource, PageWindowControl } from './source'
+import { cardMode, directExplainResult, isDirectExplain } from './direct'
+import { runningDetail, statusTiles, type ModeConfig } from './tiles'
+import { alertSection, backupNotice, plainText, upcomingMode } from './notices'
+import { BackupNotice, BackupStatusBadge, useBackupStatus } from '../backup-config/BackupStatusBadge'
 import { READ_ONLY_CONFIRM_LABEL, READ_ONLY_COUNTDOWN_NOTE, appModeBanner, confirmBlocked, isReadOnly, type AppMode } from './readOnly'
 import { liveClockView } from './liveClock'
 import { SelfCheckPanel } from './selfcheck/SelfCheckPanel'
@@ -41,6 +41,7 @@ const RESUME_WINDOW_MS = 3000
 export function ConsoleApp({ source, selfCheck, demo }: { source: ConsoleSource; selfCheck: SelfCheckSource; demo: boolean }) {
   const now = useNow(200)
   const { state, actions } = source
+  const backup = useBackupStatus()
   const [showSelfCheck, setShowSelfCheck] = useState(false)
   // 上一次自检有不通过的项：入口按钮上挂一个提醒
   const selfCheckFailed = selfCheck.report ? !selfCheck.report.ok : false
@@ -54,17 +55,17 @@ export function ConsoleApp({ source, selfCheck, demo }: { source: ConsoleSource;
     <div className={`wzk ${state.mode === 'paused' ? 'is-paused' : ''}`}>
       <div className="wzk-fixed">
         <AppModeBar mode={source.appSettings} actions={actions} />
-        <StatusPanel state={state} now={now} demo={demo} actions={actions} config={source.config} readOnly={isReadOnly(source.appSettings)} />
+        <StatusPanel state={state} now={now} demo={demo} actions={actions} config={source.config} media={source.media} readOnly={isReadOnly(source.appSettings)} />
         <TakeoverButton state={state} actions={actions} now={now} />
         <PendingPanel pending={state.pending} actions={actions} now={now} mode={source.appSettings} />
         <AlertsPanel alerts={state.alerts} now={now} actions={actions} />
-        <BackupStatusBadge onClick={() => actions.openWindow('config')} />
+        <BackupNotice view={backupNotice(backup, state.alerts, now)} onClick={() => actions.openWindow('config', 'computer')} />
       </div>
       <div className="wzk-scroll">
         <OperatorPanel state={state} page={source.pageWindow.state} actions={actions} readOnly={isReadOnly(source.appSettings)} now={now} cartRead={source.cartRead} />
-        <MediaSection />
+        <MediaSection media={source.media} onOpenSettings={() => actions.openWindow('config', 'media')} />
         {showSelfCheck && <SelfCheckPanel source={selfCheck} onClose={() => setShowSelfCheck(false)} />}
-        <UpcomingPanel items={state.upcoming} actions={actions} now={now} />
+        <UpcomingPanel items={state.upcoming} timeline={source.config?.timeline} actions={actions} now={now} />
         <RecentPanel records={state.recent} mediaLogs={source.mediaLogs} now={now} />
       </div>
       <PageBar control={source.pageWindow} />
@@ -100,7 +101,7 @@ function AppModeBar({ mode, actions }: { mode: AppMode | null; actions: ConsoleA
         <div className="appmode-detail">{banner.detail}</div>
       </div>
       {banner.openConfig && (
-        <button className="btn btn-small appmode-btn" onClick={() => actions.openWindow('config')}>
+        <button className="btn btn-small appmode-btn" onClick={() => actions.openWindow('config', 'computer')}>
           打开开播配置
         </button>
       )}
@@ -128,11 +129,22 @@ function PageBar({ control }: { control: PageWindowControl }) {
   )
 }
 
-function StatusPanel({ state, now, demo, actions, config, readOnly }: { state: EngineState; now: number; demo: boolean; actions: ConsoleActions; config: ModeConfig | null; readOnly: boolean }) {
-  const badges = modeBadges(config)
-  const head = headline(state)
+function StatusPanel({ state, now, demo, actions, config, media, readOnly }: { state: EngineState; now: number; demo: boolean; actions: ConsoleActions; config: ModeConfig | null; media: MediaSource; readOnly: boolean }) {
+  const tiles = statusTiles({ levels: state.levels, keepExplain: state.keepExplain, config, media: media.settings, judging: media.status?.judging })
+  const head = headline(state, runningDetail(tiles, readOnly))
   const clock = liveClockView(state, now)
   const mic = micLabel(state.mic)
+  const resumeEntry = keepResumeFor(state, config?.keepExplain?.enabled, readOnly)
+  const micBody = (
+    <>
+      <span className="mic-bars" aria-hidden>
+        {[0.15, 0.35, 0.55, 0.75].map((t) => (
+          <i key={t} className={state.mic.ok && state.mic.level >= t ? 'on' : ''} />
+        ))}
+      </span>
+      {mic.text}
+    </>
+  )
   return (
     <section className="status">
       <div className="status-head">
@@ -143,39 +155,32 @@ function StatusPanel({ state, now, demo, actions, config, readOnly }: { state: E
           {clock.text}
           {state.onlineCount !== undefined && ` · 在线 ${state.onlineCount}`}
         </span>
+        <BackupStatusBadge dotOnly onClick={() => actions.openWindow('config', 'computer')} />
       </div>
-      <LiveClockNote view={clock} liveStartedAt={state.liveStartedAt} now={now} onCorrect={actions.setLiveElapsedMinutes} />
       <p className="status-detail">{head.detail}</p>
-      <div className="levels">
-        {(['F1', 'F2', 'F3'] as const).map((f) => {
-          const lv = levelLabel(state.levels[f])
-          return (
-            <div key={f} className={`level tone-border-${lv.tone}`}>
-              <span className="level-name">{FEATURE_LABEL[f]}</span>
-              <span className={`level-value tone-${lv.tone}`}>{lv.text}</span>
-            </div>
-          )
-        })}
+      <div className="tiles">
+        {tiles.map((t) => (
+          <button key={t.key} type="button" className={`tile tone-border-${t.tone}`} title={`${t.title}。点一下去设置`} onClick={() => actions.openWindow('config', t.section)}>
+            <span className="tile-name">{t.name}</span>
+            <span className={`tile-value tone-${t.tone}`}>{t.value}</span>
+            {t.note && <span className="tile-note">{t.note}</span>}
+          </button>
+        ))}
       </div>
-      {badges.length > 0 && (
-        <div className="modes">
-          {badges.map((b) => (
-            <span key={b.key} className={`mode mode-${b.key}`} title={b.title}>
-              {b.text}
-            </span>
-          ))}
-        </div>
-      )}
       <div className="status-row">
-        <div className={`mic tone-${mic.tone}`} title="麦克风">
-          <span className="mic-bars" aria-hidden>
-            {[0.15, 0.35, 0.55, 0.75].map((t) => (
-              <i key={t} className={state.mic.ok && state.mic.level >= t ? 'on' : ''} />
-            ))}
-          </span>
-          {mic.text}
-        </div>
-        {state.currentExplain && state.keepExplain?.cartIndex !== state.currentExplain.cartIndex && (
+        {state.mic.ok ? (
+          <div className={`mic tone-${mic.tone}`} title="麦克风">
+            {micBody}
+          </div>
+        ) : (
+          <button type="button" className={`mic mic-problem tone-${mic.tone}`} title="打开开播配置的“这台电脑”" onClick={() => actions.openWindow('config', 'computer')}>
+            {micBody}
+            <span className="mic-go">去设置</span>
+          </button>
+        )}
+        <LiveClockNote view={clock} liveStartedAt={state.liveStartedAt} now={now} onCorrect={actions.setLiveElapsedMinutes} />
+        {/* 下面的持续讲解条、“接上持续讲解”已经写了是哪个商品，就不再重复 */}
+        {state.currentExplain && !resumeEntry && state.keepExplain?.cartIndex !== state.currentExplain.cartIndex && (
           <div className="explaining">
             正在讲解 <b>{state.currentExplain.cartIndex} 号</b>
             {state.currentExplain.title && ` ${state.currentExplain.title}`}
@@ -183,18 +188,14 @@ function StatusPanel({ state, now, demo, actions, config, readOnly }: { state: E
         )}
       </div>
       <KeepExplainBar state={state} now={now} onStop={actions.stopKeepExplain} />
-      <KeepResumeBar state={state} actions={actions} keepEnabled={config?.keepExplain?.enabled} readOnly={readOnly} />
+      <KeepResumeBar entry={resumeEntry} actions={actions} />
     </section>
   )
 }
 
-/** 持续讲解：醒目但比接管按钮低一级（蓝色、单行），一键停止 */
-/** 有商品在讲解、但没在续弹时：一个明显的“接上持续讲解”（等于在操作台点这一行的“再弹一次”） */
-function KeepResumeBar({ state, actions, keepEnabled, readOnly }: { state: EngineState; actions: ConsoleActions; keepEnabled: boolean | undefined; readOnly: boolean }) {
-  const [busy, setBusy] = useState(false)
-  const [msg, setMsg] = useState<{ text: string; ok: boolean } | null>(null)
+function keepResumeFor(state: EngineState, keepEnabled: boolean | undefined, readOnly: boolean): KeepResumeEntry | null {
   const row = state.cart?.find((r) => r.explaining)
-  const entry = keepResumeEntry({
+  return keepResumeEntry({
     keepExplain: state.keepExplain,
     explainingIndex: row?.cartIndex ?? state.currentExplain?.cartIndex,
     explainingTitle: row?.title ?? state.currentExplain?.title,
@@ -202,6 +203,12 @@ function KeepResumeBar({ state, actions, keepEnabled, readOnly }: { state: Engin
     paused: state.mode === 'paused',
     readOnly
   })
+}
+
+/** 有商品在讲解、但没在持续讲解时：一个明显的“接上持续讲解”（等于在操作台点这一行的“再弹一次”） */
+function KeepResumeBar({ entry, actions }: { entry: KeepResumeEntry | null; actions: ConsoleActions }) {
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState<{ text: string; ok: boolean } | null>(null)
   // 接上以后入口就消失了，说明留在持续讲解条上意义不大，这里只在失败时留着
   if (!entry) return msg && !msg.ok ? <div className="keep-resume-msg is-error">{msg.text}</div> : null
   const onClick = (): void => {
@@ -225,6 +232,7 @@ function KeepResumeBar({ state, actions, keepEnabled, readOnly }: { state: Engin
   )
 }
 
+/** 持续讲解：醒目但比接管按钮低一级（蓝色、单行），一键停止 */
 function KeepExplainBar({ state, now, onStop }: { state: EngineState; now: number; onStop: () => void }) {
   const view = keepExplainView(state.keepExplain, now)
   if (!view) return null
@@ -238,7 +246,7 @@ function KeepExplainBar({ state, now, onStop }: { state: EngineState; now: numbe
           {view.next && <> · <b>{view.next}</b></>}
         </div>
       </div>
-      <button className="btn keep-stop" onClick={onStop} aria-label="停止持续讲解" title="不再自动续弹讲解卡；页面上的讲解不动">
+      <button className="btn keep-stop" onClick={onStop} aria-label="停止持续讲解" title="不再自动弹讲解卡；页面上的讲解不动">
         停止
       </button>
     </div>
@@ -272,7 +280,7 @@ function TakeoverButton({ state, actions, now }: { state: EngineState; actions: 
       {armed ? (
         <>
           <span className="takeover-main">再点一次，确认恢复</span>
-          <span className="takeover-sub">{Math.max(1, Math.ceil((RESUME_WINDOW_MS - (now - armedAt)) / 1000))} 秒内有效 · 恢复后按各功能档位自动工作</span>
+          <span className="takeover-sub">{Math.max(1, Math.ceil((RESUME_WINDOW_MS - (now - armedAt)) / 1000))} 秒内有效 · 恢复后按上面写的方式工作</span>
         </>
       ) : (
         <>
@@ -314,7 +322,7 @@ function PendingCard({ record, actions, now, mode }: { record: ActionRecord; act
       <div className="pcard-top">
         <span className="pcard-kind">
           {FEATURE_NAME[record.feature] === KIND_LABEL[record.kind] ? KIND_LABEL[record.kind] : `${FEATURE_NAME[record.feature]} · ${KIND_LABEL[record.kind]}`}
-          {direct && <span className="tag-direct">直接执行</span>}
+          {direct && <span className="tag-direct">{isCountdown ? '自动' : '直接执行'}</span>}
         </span>
         {cm === 'executing' ? (
           <span className="pcard-exec">执行中…</span>
@@ -334,7 +342,7 @@ function PendingCard({ record, actions, now, mode }: { record: ActionRecord; act
       )}
       {blocked && record.status === 'countdown' && <div className="pcard-readonly">{READ_ONLY_COUNTDOWN_NOTE}</div>}
       {cm === 'executing' ? (
-        <div className="pcard-execnote">{direct ? `${directExplainResult(record)}（没经过确认，听到口令直接执行；要停就点上面的一键接管）` : '正在页面上执行，等回读结果'}</div>
+        <div className="pcard-execnote">{direct ? `${directExplainResult(record)}（没经过确认，听到口令直接执行；要停就点上面的一键接管）` : '正在页面上执行，等页面上出结果'}</div>
       ) : (
       <div className="pcard-actions">
         {isCountdown ? (
@@ -459,7 +467,14 @@ function AlertsPanel({ alerts, now, actions }: { alerts: Alert[]; now: number; a
               {a.feature && <span className="alert-feature">{FEATURE_NAME[a.feature]}</span>}
               <span className="alert-time">{formatAgo(a.at, now)}</span>
             </div>
-            <div className="alert-msg">{a.message}</div>
+            <div className="alert-msg">
+              {plainText(a.message)}
+              {alertSection(a.code) && (
+                <button className="alert-go" onClick={() => actions.openWindow('config', alertSection(a.code))}>
+                  去设置
+                </button>
+              )}
+            </div>
             {errors[a.id] && <div className="alert-err">{errors[a.id]}</div>}
           </div>
           <button
@@ -477,14 +492,16 @@ function AlertsPanel({ alerts, now, actions }: { alerts: Alert[]; now: number; a
   )
 }
 
-function UpcomingPanel({ items, actions, now }: { items: UpcomingItem[]; actions: ConsoleActions; now: number }) {
+function UpcomingPanel({ items, timeline, actions, now }: { items: UpcomingItem[]; timeline: TimelineRule[] | undefined; actions: ConsoleActions; now: number }) {
   const list = upcomingWithin(items, now)
+  const mode = upcomingMode(list, timeline)
+  if (mode === 'hidden') return null
   return (
     <section className="panel">
-      <h2 className="section-title">即将执行 <span className="hint">未来 5 分钟的脚本</span></h2>
-      {list.length === 0 ? (
-        <p className="empty">5 分钟内没有脚本动作</p>
-      ) : (
+      <h2 className="section-title">
+        即将执行 <span className="hint">{mode === 'line' ? '5 分钟内没有脚本动作' : '未来 5 分钟的脚本'}</span>
+      </h2>
+      {mode === 'list' && (
         <ul className="rows">
           {list.map((u) => (
             <li key={u.id} className={`row ${u.skipped ? 'is-skipped' : ''}`}>
@@ -509,15 +526,13 @@ function RecentPanel({ records, mediaLogs, now }: { records: ActionRecord[]; med
   const rows = mergeMediaRows(foldRecent(records.slice(0, 20)), mediaLogs)
   return (
     <section className="panel">
-      <h2 className="section-title">最近操作 <span className="hint">最近 20 条，连续的续弹讲解卡合成一行，含播放素材</span></h2>
-      {rows.length === 0 ? (
-        <p className="empty">还没有操作</p>
-      ) : (
+      <h2 className="section-title">最近操作 <span className="hint">{rows.length === 0 ? '还没有操作' : '最近 20 条'}</span></h2>
+      {rows.length > 0 && (
         <ul className="rows">
           {rows.map((row) => {
             if (row.type === 'media') {
               const e = row.entry
-              const st = e.status ? actionStatusLabel(e.status) : { text: '已记录', tone: 'muted' as const }
+              const st = mediaLogLabel(e)
               const lines = mediaLogLines(e)
               return (
                 <li key={`m-${e.id}`} className="row row-recent row-media">
@@ -528,7 +543,7 @@ function RecentPanel({ records, mediaLogs, now }: { records: ActionRecord[]; med
                     <div className="row-text">{lines.text}</div>
                     <div className="row-sub">
                       {lines.sub}
-                      {e.detail && <span className={`row-detail tone-${st.tone}`}> · {e.detail}</span>}
+                      {e.detail && <span className={`row-detail tone-${st.tone}`}> · {plainText(e.detail)}</span>}
                     </div>
                   </div>
                   <span className={`tag tag-fill tone-bg-${st.tone}`}>{st.text}</span>
@@ -545,7 +560,7 @@ function RecentPanel({ records, mediaLogs, now }: { records: ActionRecord[]; med
                   </span>
                   <div className="row-main">
                     <div className="row-text">{row.text}</div>
-                    <div className="row-sub">持续讲解，第 {roundOf(row.records[row.records.length - 1]!)}–{roundOf(latest)} 次续弹</div>
+                    <div className="row-sub">持续讲解，第 {roundOf(row.records[row.records.length - 1]!)}–{roundOf(latest)} 次再弹</div>
                   </div>
                   <span className={`tag tag-fill tone-bg-${st.tone}`}>{st.text}</span>
                 </li>
@@ -563,7 +578,7 @@ function RecentPanel({ records, mediaLogs, now }: { records: ActionRecord[]; med
                   <div className="row-text">{lines.text}</div>
                   <div className="row-sub">
                     {lines.sub}
-                    {r.detail && <span className={`row-detail tone-${st.tone}`}> · {r.detail}</span>}
+                    {r.detail && <span className={`row-detail tone-${st.tone}`}> · {plainText(r.detail)}</span>}
                   </div>
                 </div>
                 {(isDirectExplain(r) || (isReply(r) && r.level === 'auto')) && <span className="tag-direct">{isReply(r) ? '自动发送' : '直接执行'}</span>}

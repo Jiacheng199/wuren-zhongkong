@@ -1,58 +1,26 @@
 /**
  * 语音播素材的快捷播放条，挂在控制台里。完整的条用 P 路的 MediaQuickBar（只读引用）；
- * 没有启用的素材、也没在播放时，收成一行，不占地方。没有 window.wzkMedia（演示模式）时不显示。
+ * 素材都没启用、也没在播放时收成一行，一条素材都没有时不显示。没有 window.wzkMedia（演示模式）时不显示。
  */
-import { useEffect, useState } from 'react'
-import type { MediaCueSettings, MediaStatus } from '../../main/media/types'
+import { useState } from 'react'
 import { MediaQuickBar } from '../media-config/MediaQuickBar'
-import { mediaBarMode, mediaCompactText } from './media'
+import { hasMediaApi, mediaBarMode, mediaCompactText } from './media'
+import type { MediaSource } from './source'
 
-export function hasMediaApi(): boolean {
-  return typeof window !== 'undefined' && 'wzkMedia' in window && !!window.wzkMedia
-}
-
-export function MediaSection() {
-  if (!hasMediaApi()) return null
-  return <MediaSectionInner />
-}
-
-function MediaSectionInner() {
-  const api = window.wzkMedia
-  const [settings, setSettings] = useState<MediaCueSettings | null>(null)
-  const [status, setStatus] = useState<MediaStatus | null>(null)
+export function MediaSection({ media, onOpenSettings }: { media: MediaSource; onOpenSettings: () => void }) {
+  const { settings, status } = media
   const [expanded, setExpanded] = useState(false)
-  useEffect(() => {
-    let alive = true
-    void api
-      .getSettings()
-      .then((s) => alive && setSettings(s))
-      .catch(() => undefined)
-    void api
-      .getStatus()
-      .then((s) => alive && setStatus(s))
-      .catch(() => undefined)
-    const off1 = api.onSettings(setSettings)
-    const off2 = api.onStatus(setStatus)
-    return () => {
-      alive = false
-      off1()
-      off2()
-    }
-  }, [api])
-
   const mode = mediaBarMode(settings, status, expanded)
-  if (mode === 'hidden' || !settings) return null
+  if (!hasMediaApi() || mode === 'hidden' || !settings) return null
   if (mode === 'compact') {
     return (
       <section className="wzk-media wzk-media-compact">
         <b>素材</b>
         <span className="muted">{mediaCompactText(settings)}</span>
-        {settings.cues.length > 0 && (
-          <button className="btn btn-small" onClick={() => setExpanded(true)}>
-            展开
-          </button>
-        )}
-        <button className="btn btn-small" onClick={() => void api.openSettings()}>
+        <button className="btn btn-small" onClick={() => setExpanded(true)}>
+          展开
+        </button>
+        <button className="btn btn-small" onClick={onOpenSettings}>
           素材设置
         </button>
       </section>

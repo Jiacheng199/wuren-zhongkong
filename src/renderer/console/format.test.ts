@@ -7,7 +7,6 @@ import {
   formatDuration,
   formatUntil,
   headline,
-  levelLabel,
   micLabel,
   pausedByLabel,
   reasonLabel,
@@ -64,13 +63,6 @@ describe('状态文案', () => {
     expect(pausedByLabel(undefined)).toBe('未知原因')
   })
 
-  it('档位', () => {
-    expect(levelLabel('hint').text).toBe('提示')
-    expect(levelLabel('confirm').text).toBe('确认')
-    expect(levelLabel('auto')).toEqual({ text: '自动', tone: 'warn' })
-    expect(levelLabel('off')).toEqual({ text: '已关闭', tone: 'muted' })
-  })
-
   it('动作结果', () => {
     expect(actionStatusLabel('hinted').text).toBe('已提示')
     expect(actionStatusLabel('succeeded')).toEqual({ text: '成功', tone: 'ok' })
@@ -98,8 +90,11 @@ describe('状态文案', () => {
     expect(headline({ mode: 'paused', pausedBy: 'voice', alerts: [] })).toMatchObject({ text: '已暂停', tone: 'warn' })
     expect(headline({ mode: 'paused', pausedBy: 'voice', alerts: [] }).detail).toContain('口令“停一下”')
     expect(headline({ mode: 'paused', pausedBy: 'startup', alerts: [alert] }).detail).toContain('1 条告警')
-    expect(headline({ mode: 'running', alerts: [alert] })).toMatchObject({ text: '有告警', tone: 'danger' })
+    expect(headline({ mode: 'running', alerts: [alert] })).toMatchObject({ text: '运行中 · 有告警', tone: 'danger' })
+    expect(headline({ mode: 'running', alerts: [alert] }, '会自己执行：讲解').detail).toBe('先看下面的 1 条告警。会自己执行：讲解')
     expect(headline({ mode: 'running', alerts: [] })).toMatchObject({ text: '运行中', tone: 'ok' })
+    expect(headline({ mode: 'running', alerts: [] }, '会自己执行：讲解').detail).toBe('会自己执行：讲解')
+    expect(headline({ mode: 'paused', pausedBy: 'startup', alerts: [] }).detail).toBe('软件刚启动，不会自己做任何操作')
   })
 })
 
