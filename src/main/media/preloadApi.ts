@@ -4,6 +4,7 @@
  * 集成会话在 src/preload/console.ts 里加一行就行：
  *   contextBridge.exposeInMainWorld('wzkMedia', createMediaApi(ipcRenderer))
  */
+import type { ProductColumnMap, ProductImportResult, ProductScanView, ProductTestRequest, ProductTestResult } from './product/types'
 import { MEDIA_IPC, type ImportResult, type ObsTestResult, type MediaCueSettings, type MediaStatus, type OutputDevice, type PlayerCommandMessage, type PlayerReport, type SaveResult, type TtsVoiceId } from './types'
 
 export interface IpcRendererLike {
@@ -38,6 +39,19 @@ export interface WzkMediaApi {
   obsTest(url?: string): Promise<ObsTestResult>
   /** 填 OBS 密码（空字符串清空）。只写不读 */
   obsSetPassword(password: string): Promise<{ ok: boolean; message?: string }>
+  // ---- 货号素材 ----
+  /** 弹出文件选择框选产品信息表并导入；列名认不出来时返回 needsMapping */
+  productChooseTable(): Promise<ProductImportResult>
+  /** 按运营指定的列导入（刚选的那个文件；没有就是重新导入上次的） */
+  productApplyColumns(columns: ProductColumnMap): Promise<ProductImportResult>
+  /** 从原来选的文件再读一次 */
+  productReimport(): Promise<ProductImportResult>
+  /** 弹出文件夹选择框；只返回路径，保存素材后才生效 */
+  productChooseFolder(): Promise<{ ok: boolean; folder?: string }>
+  /** 重新扫描已保存的素材总文件夹 */
+  productRescan(): Promise<ProductScanView>
+  /** 测试：查到什么货号、找到哪些素材（不播） */
+  productTest(req: ProductTestRequest): Promise<ProductTestResult>
 }
 
 /** 播放窗口自己用的那一半 */
@@ -76,7 +90,13 @@ export function createMediaApi(ipc: IpcRendererLike): WzkMediaApi {
     openSettings: () => ipc.invoke(MEDIA_IPC.openSettings) as Promise<void>,
     adjustPlayer: (on) => ipc.invoke(MEDIA_IPC.adjustPlayer, on === true) as Promise<void>,
     obsTest: (url) => ipc.invoke(MEDIA_IPC.obsTest, url) as Promise<ObsTestResult>,
-    obsSetPassword: (password) => ipc.invoke(MEDIA_IPC.obsSetPassword, password) as Promise<{ ok: boolean; message?: string }>
+    obsSetPassword: (password) => ipc.invoke(MEDIA_IPC.obsSetPassword, password) as Promise<{ ok: boolean; message?: string }>,
+    productChooseTable: () => ipc.invoke(MEDIA_IPC.productChooseTable) as Promise<ProductImportResult>,
+    productApplyColumns: (columns) => ipc.invoke(MEDIA_IPC.productApplyColumns, columns) as Promise<ProductImportResult>,
+    productReimport: () => ipc.invoke(MEDIA_IPC.productReimport) as Promise<ProductImportResult>,
+    productChooseFolder: () => ipc.invoke(MEDIA_IPC.productChooseFolder) as Promise<{ ok: boolean; folder?: string }>,
+    productRescan: () => ipc.invoke(MEDIA_IPC.productRescan) as Promise<ProductScanView>,
+    productTest: (req) => ipc.invoke(MEDIA_IPC.productTest, req) as Promise<ProductTestResult>
   }
 }
 

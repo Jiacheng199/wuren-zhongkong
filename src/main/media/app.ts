@@ -9,6 +9,10 @@
  *   // 退出时：
  *   app.on('will-quit', () => void media.stop())
  *
+ * 货号素材（S 路）：要拿开播配置的商品表来对“几号链接是哪个商品 ID”（真实百应页面上常读不到商品 ID），所以入口最好再传
+ *   getProducts: () => config.get().products
+ * 不传也能用，只是只认页面上读到的商品 ID 和产品信息表里的商品名称。
+ *
  * 这个功能不碰百应页面，只在本机播放，所以不走确认档；但跟着引擎的暂停走（见 controller.ts）。
  * 不录音：只处理识别出来的文字。
  */
@@ -24,6 +28,10 @@ import { createMediaFiles, MEDIA_DIR_NAME } from './files'
 import { createPlayerWindow, createSettingsWindowOpener } from './mediaWindows'
 import { startMediaServer, type MediaServer } from './server'
 import { isSafeFileName } from './settings'
+import type { SkuFallback } from './product/lookup'
+import { createProductMediaService } from './product/service'
+import { PRODUCT_DIR_NAME } from './product/tableStore'
+import type { ProductColumnMap, ProductColumnField } from './product/types'
 import { createMediaStore } from './store'
 import type { CueAsrResult } from './trigger'
 import { PREVIEW_TEXT, synthesizeSpeech, ttsConfigFromEnv, ttsKey } from './tts'
@@ -36,6 +44,10 @@ export interface InstallMediaOptions {
   env?: Record<string, string | undefined>
   /** 启动时就打开播放窗口（直播伴侣要采集它），默认 true */
   openPlayerOnStart?: boolean
+  /** 开播配置的商品表（货号素材用它把“几号链接”对到商品 ID）。建议传 () => config.get().products */
+  getProducts?: () => ReadonlyArray<{ id: string; cartIndex: number }>
+  /** 产品信息表里查不到时的兜底查询（以后接万里牛）；不传就是没有 */
+  productFallback?: SkuFallback
 }
 
 export interface MediaCues {
@@ -67,7 +79,8 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
   const store = createMediaStore({ dir: options.userDataDir, files, tts, synthesize })
 
   let server: MediaServer | undefined
-  const serverReady = startMediaServer((name) => files.resolve(name))
+  // 本机素材服务：media 文件夹里的文件，加上货号素材文件夹里扫描到的文件（只认扫描时起的随机名字，取的时候再核对一遍路径）
+  const serverReady = startMediaServer((name) => files.resolve(name) ?? product.resolveToken(name))
     .then((s) => {
       server = s
     })
@@ -91,6 +104,37 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
   const settingsWindow = createSettingsWindowOpener()
   // eslint-disable-next-line prefer-const
   let controller: ReturnType<typeof createMediaController>
+
+  // 货号素材：产品信息表（启动时从缓存读进内存）、素材文件夹索引
+  const product = createProductMediaService({
+    dir: join(options.userDataDir, PRODUCT_DIR_NAME),
+    getSettings: () => store.get().productMedia,
+    getCues: () => store.get().cues,
+    getContext: () => {
+      const st = engine.getState()
+      const ex = st.currentExplain
+      return {
+        explain: ex ? { cartIndex: ex.cartIndex, ...(ex.productId ? { productId: ex.productId } : {}), ...(ex.title ? { title: ex.title } : {}) } : undefined,
+        ...(st.cart ? { cart: st.cart } : {}),
+        ...(options.getProducts ? { products: options.getProducts() } : {})
+      }
+    },
+    urlForToken: (token) => urlFor(token),
+    ...(options.productFallback ? { fallback: options.productFallback } : {}),
+    isLive: () => engine.getState().liveStartedAt !== undefined,
+    onChange: () => controller?.notify()
+  })
+  /** 产品信息表列名认不出来时，等运营指定列的那个文件（只记主进程自己弹框选到的路径，界面传不进路径） */
+  let pendingTable: string | undefined
+  const columnsFrom = (raw: unknown): ProductColumnMap | undefined => {
+    if (typeof raw !== 'object' || raw === null) return undefined
+    const out: ProductColumnMap = {}
+    for (const f of ['productId', 'spu', 'sku', 'title'] as ProductColumnField[]) {
+      const v = (raw as Record<string, unknown>)[f]
+      if (typeof v === 'string') out[f] = v.slice(0, 200)
+    }
+    return out
+  }
 
   // OBS：一个连接对象 + 一份设置（以后每个直播间一份）。密码用系统加密存储单独存，不进 media-cues.json
   const obsSecret = createObsSecretStore({ dir: options.userDataDir, safeStorage })
@@ -127,6 +171,11 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
       isAdjusting: () => player.isAdjusting()
     },
     obsStatus: () => obs.view(),
+    product: {
+      resolve: (type) => product.resolve(type),
+      urlFor: (file) => product.urlFor(file),
+      view: () => product.view()
+    },
     resolveFile: (name) => files.resolve(name),
     urlFor,
     log: (e) => options.logStore?.append(toLogInput(e)),
@@ -165,6 +214,8 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
       lookNow = s.idleLook
       player.applyLook()
     }
+    // 货号素材文件夹换了：重新扫描
+    product.settingsChanged()
     push(MEDIA_IPC.settingsChanged, s)
     controller.notify()
   })
@@ -233,6 +284,42 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
       player.setAdjusting(on === true)
     },
     [MEDIA_IPC.obsTest]: (_e, url) => obs.test(typeof url === 'string' ? url : undefined),
+    // 货号素材：产品信息表
+    [MEDIA_IPC.productChooseTable]: async (e) => {
+      const filters = [{ name: '表格（xlsx / csv）', extensions: ['xlsx', 'csv', 'txt'] }]
+      const parent = parentOf(e)
+      const picked = parent ? await dialog.showOpenDialog(parent, { properties: ['openFile'], filters }) : await dialog.showOpenDialog({ properties: ['openFile'], filters })
+      if (picked.canceled || !picked.filePaths[0]) return { ok: false }
+      const r = await product.importTable(picked.filePaths[0])
+      pendingTable = r.needsMapping ? picked.filePaths[0] : undefined
+      return r
+    },
+    [MEDIA_IPC.productApplyColumns]: async (_e, raw) => {
+      const columns = columnsFrom(raw)
+      if (!columns) return { ok: false, message: '参数不对' }
+      if (pendingTable) {
+        const r = await product.importTable(pendingTable, columns)
+        if (r.ok) pendingTable = undefined
+        return r
+      }
+      return product.reimport(columns)
+    },
+    [MEDIA_IPC.productReimport]: () => product.reimport(),
+    [MEDIA_IPC.productChooseFolder]: async (e) => {
+      const parent = parentOf(e)
+      const opts = { properties: ['openDirectory' as const], title: '选货号素材总文件夹' }
+      const picked = parent ? await dialog.showOpenDialog(parent, opts) : await dialog.showOpenDialog(opts)
+      if (picked.canceled || !picked.filePaths[0]) return { ok: false }
+      return { ok: true, folder: picked.filePaths[0] }
+    },
+    [MEDIA_IPC.productRescan]: () => product.rescan(),
+    [MEDIA_IPC.productTest]: (_e, raw) => {
+      const r = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>) : {}
+      return product.test({
+        ...(typeof r['productId'] === 'string' ? { productId: r['productId'].slice(0, 64) } : {}),
+        ...(typeof r['text'] === 'string' ? { text: r['text'].slice(0, 200) } : {})
+      })
+    },
     // 只写不读：界面只能填或清空密码，拿不到原文
     [MEDIA_IPC.obsSetPassword]: (_e, password) => {
       try {
@@ -257,6 +344,8 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
 
   // OBS：设置里打开了就连（本机连接、不计费，开着软件就连）
   obs.start()
+  // 货号素材：选了文件夹就扫描一遍（异步，不卡启动）
+  product.start()
 
   // 隐藏模式下启动时窗口建好但不显示（播视频时才显示）
   if (options.openPlayerOnStart !== false) player.open(store.get().idleLook !== 'hidden')

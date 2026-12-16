@@ -1,6 +1,8 @@
 /** 素材配置面板里能单测的部分 */
 import type { WzkMediaApi } from '../../main/media/preloadApi'
 import { newCueId } from '../../main/media/settings'
+import { newTypeId } from '../../main/media/product/settings'
+import { PRODUCT_COLUMN_LABEL, PRODUCT_LIMITS, type ProductMediaType, type ProductScanView, type ProductTableMeta } from '../../main/media/product/types'
 import { CUE_LIMITS, DEFAULT_TTS_VOICE, type CueKind, type PlayMode, type CueSource, type MediaCue, type MediaCueSettings } from '../../main/media/types'
 
 /** 触发词输入框：用顿号、逗号、空格、换行隔开 */
@@ -73,4 +75,36 @@ export function mediaApi(): WzkMediaApi | undefined {
 /** 快捷播放条上显示哪些：启用的条目（没启用的只在配置面板里手动播放），再加上正在播的那条 */
 export function quickBarCues(cues: readonly MediaCue[], playingCueId?: string): MediaCue[] {
   return cues.filter((c) => c.enabled || c.id === playingCueId)
+}
+
+// ---------- 货号素材 ----------
+
+/** 口令词、动作词输入框：用顿号、逗号、空格、换行隔开 */
+export function parseWords(text: string): string[] {
+  return [...new Set(text.split(/[、,，;；\s]+/).map((t) => t.trim()).filter(Boolean))].slice(0, PRODUCT_LIMITS.maxWords)
+}
+
+export function newProductType(): ProductMediaType {
+  return { id: newTypeId(), name: '', words: [] }
+}
+
+const time = (at: number): string => new Date(at).toLocaleString('zh-CN', { hour12: false, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+
+/** 产品信息表概况一句话 */
+export function describeTable(meta: ProductTableMeta | undefined): string {
+  if (!meta) return '还没导入'
+  const cols = (['productId', 'spu', 'sku', 'title'] as const)
+    .filter((f) => meta.columns[f])
+    .map((f) => `${PRODUCT_COLUMN_LABEL[f]}＝「${meta.columns[f]}」`)
+    .join('，')
+  return `${meta.originalName}：${meta.rowCount} 行，${meta.productCount} 个商品、${meta.skuCount} 个 SKU 货号；${time(meta.importedAt)} 导入。用的列：${cols}`
+}
+
+/** 扫描概况一句话 */
+export function describeScan(scan: ProductScanView | undefined): string {
+  if (!scan) return '还没选文件夹'
+  if (scan.scanning) return '正在扫描…'
+  if (scan.error) return scan.error
+  if (scan.at === undefined) return '还没扫描'
+  return `扫到 ${scan.codes} 个货号、${scan.files} 个文件${scan.productsWithMedia !== undefined ? `；产品信息表里有 ${scan.productsWithMedia} 个商品有素材` : ''}；${time(scan.at)} 扫描${scan.truncated ? `。文件太多，只扫了前 ${PRODUCT_LIMITS.maxScanFiles} 个，请确认选的是素材总文件夹，不是整个磁盘` : ''}`
 }

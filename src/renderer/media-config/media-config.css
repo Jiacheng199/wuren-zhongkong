@@ -31,3 +31,13 @@
 .media-panel .mc-look input { margin-top: 4px; }
 .media-panel .mc-field { align-items: start; }
 .media-panel .mc-field > label { padding-top: 5px; }
+/* 货号素材 */
+.media-panel .mc-mapper { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; padding: 8px; border: 1px dashed #b7791f; border-radius: 6px; }
+.media-panel .mc-map-label { width: 72px; color: #8b929d; font-size: 13px; flex: none; }
+.media-panel .mc-type { margin-bottom: 6px; }
+.media-panel .mc-type-name { width: 110px; flex: none; }
+.media-panel .mc-wrap { flex-wrap: wrap; }
+.media-panel .mc-files { margin: 2px 0 6px; padding-left: 20px; }
+.media-panel .mc-files li { line-height: 1.6; }
+.media-panel .mc-test-result { margin-top: 6px; padding: 6px 8px; border: 1px solid #2a2e35; border-radius: 6px; }
+.media-panel code { font-family: Consolas, 'Microsoft YaHei', monospace; background: #22262d; padding: 0 4px; border-radius: 3px; }

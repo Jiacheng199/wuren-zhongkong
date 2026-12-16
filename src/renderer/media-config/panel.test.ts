@@ -32,7 +32,13 @@ function fakeApi(settings: MediaCueSettings): WzkMediaApi {
     openSettings: vi.fn(async () => undefined),
     adjustPlayer: vi.fn(async () => undefined),
     obsTest: vi.fn(async () => ({ ok: true, message: '连上了，读到 2 个场景', obsVersion: '31.0.0', scenes: ['直播', '离开画面'] })),
-    obsSetPassword: vi.fn(async () => ({ ok: true }))
+    obsSetPassword: vi.fn(async () => ({ ok: true })),
+    productChooseTable: vi.fn(async () => ({ ok: false })),
+    productApplyColumns: vi.fn(async () => ({ ok: false })),
+    productReimport: vi.fn(async () => ({ ok: false })),
+    productChooseFolder: vi.fn(async () => ({ ok: false })),
+    productRescan: vi.fn(async () => ({ folder: '', scanning: false, codes: 0, files: 0 })),
+    productTest: vi.fn(async () => ({ ok: false, message: '还没导入产品信息表' }))
   }
 }
 

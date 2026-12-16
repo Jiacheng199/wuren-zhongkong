@@ -10,6 +10,7 @@ import type { WzkMediaApi } from '../../main/media/preloadApi'
 import { obsUrlProblem } from '../../main/media/obs/url'
 import { KIND_LABEL, changeKind, changePlayMode, formatTriggers, mediaApi, newCue, parseTriggers, playBlocker, sameJson } from './logic'
 import { NowPlaying } from './MediaQuickBar'
+import { ProductMediaSection } from './ProductMediaSection'
 import './media-config.css'
 
 type Note = { kind: 'ok' | 'error' | 'warn'; text: string }
@@ -281,6 +282,15 @@ function MediaCuePanelInner(props: MediaCuePanelProps & { api: WzkMediaApi }) {
           <option key={n} value={n} />
         ))}
       </datalist>
+
+      <ProductMediaSection
+        api={api}
+        value={draft.productMedia}
+        savedFolder={saved?.productMedia.folder ?? ''}
+        status={status?.product}
+        obsEnabled={draft.obs.enabled}
+        onChange={(productMedia) => patch({ productMedia })}
+      />
 
       {draft.cues.map((cue, idx) => (
         <CueCard

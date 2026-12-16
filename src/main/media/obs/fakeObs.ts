@@ -50,6 +50,10 @@ export class FakeObs {
   scenes = ['离开画面', '直播']
   program = '直播'
   inputs = new Set(['离开视频'])
+  /** 来源的种类（不在这里的按 ffmpeg_source 算） */
+  inputKinds = new Map<string, string>()
+  /** 来源的设置（GetInputSettings 只返回不是默认值的，和真 OBS 一样） */
+  inputSettings = new Map<string, Record<string, unknown>>([['离开视频', { local_file: '/obs/离开.mp4', looping: true }]])
   mediaDuration: number | null = 8000
   /** 连不上（OBS 没开） */
   down = false
@@ -129,6 +133,15 @@ export class FakeObs {
         case 'TriggerMediaInputAction':
           if (!this.inputs.has(data?.inputName)) return notFound('No source was found')
           return ok()
+        case 'GetInputSettings':
+          if (!this.inputs.has(data?.inputName)) return notFound('No source was found')
+          return ok({ inputSettings: { ...(this.inputSettings.get(data.inputName) ?? {}) }, inputKind: this.inputKinds.get(data.inputName) ?? 'ffmpeg_source' })
+        case 'SetInputSettings': {
+          if (!this.inputs.has(data?.inputName)) return notFound('No source was found')
+          const before = data.overlay === false ? {} : (this.inputSettings.get(data.inputName) ?? {})
+          this.inputSettings.set(data.inputName, { ...before, ...(data.inputSettings ?? {}) })
+          return ok()
+        }
         case 'GetMediaInputStatus':
           if (!this.inputs.has(data?.inputName)) return notFound('No source was found')
           return ok({ mediaState: 'OBS_MEDIA_STATE_PLAYING', mediaDuration: this.mediaDuration, mediaCursor: 0 })

@@ -11,13 +11,27 @@
  * - 播放中 OBS 断了：报“中途停止”并告警，请运营在 OBS 里手动切回。
  * OBS 没连上、场景不存在：不切，报失败（调度会告警一句人话），不会悄悄退回播放窗口。
  *
- * 只做“读 / 切节目场景、重启媒体来源、读媒体时长、听事件”，不改推流设置、不开始或停止推流。
+ * 货号素材（指令里带 obs.localFile）多一步：切过去之前，先读出指定媒体源（只认 OBS 的“媒体源” ffmpeg_source）的设置记下原值
+ *（GetInputSettings），再把它的 local_file 换成找到的文件、looping 关掉、is_local_file 打开（SetInputSettings，overlay）；
+ * 停下切回原场景以后，把这三项换回原来的值，OBS 里的工程保持运营原来的样子。只改这一个媒体源的这三项，别的什么都不动。
+ * 运营在 OBS 里自己切走了：画面已经不在这个场景上，照样换回原值；切回失败（场景还停在素材场景）时不换回，免得画面突变；
+ * 和 OBS 断了：换不回，记日志。
+ *
+ * 只做“读 / 切节目场景、重启媒体来源、读媒体时长、读 / 改那一个媒体源的文件、听事件”，不改推流设置、不开始或停止推流。
  */
 import type { Timers } from '../controller'
 import { realTimers } from '../controller'
 import type { PlayCommand, PlayerReport } from '../types'
 import { withoutRetry, type ObsConnection } from './connection'
 import { MEDIA_RESTART, STATUS } from './protocol'
+
+/** OBS 的“媒体源” */
+export const FFMPEG_SOURCE = 'ffmpeg_source'
+/** 换文件时动的字段在 OBS 里的默认值（obs-ffmpeg-source.c 的 obs_data_set_default_*；GetInputSettings 不返回默认值） */
+const MEDIA_DEFAULTS = { local_file: '', is_local_file: true, looping: false }
+type MediaFileSettings = typeof MEDIA_DEFAULTS
+
+const fileName = (p: string): string => p.split(/[\\/]/).pop() ?? p
 
 export interface ObsSwitchLog {
   at: number
@@ -53,6 +67,10 @@ interface Current {
   timer?: unknown
   /** 自己发了“从头播”以后一小会儿内的“播完”不算（OBS 重启媒体时可能报一次） */
   ignoreEndedUntil: number
+  /** 货号素材：要换成的文件 */
+  localFile?: string
+  /** 换文件之前媒体源的原值（换过了才有） */
+  restore?: MediaFileSettings
 }
 
 export interface ObsSwitcher {
@@ -104,14 +122,32 @@ export function createObsSwitcher(options: ObsSwitcherOptions): ObsSwitcher {
     return r.sceneName ?? r.currentProgramSceneName
   }
 
-  /** 切回记下的场景。reason 写进日志 */
+  /** 货号素材：把媒体源的文件换回原来的（画面已经不在素材场景上时才调） */
+  const restoreFile = (c: Current): void => {
+    const original = c.restore
+    if (!original || !c.mediaInput) return
+    c.restore = undefined
+    const input = c.mediaInput
+    connection
+      .request('SetInputSettings', { inputName: input, inputSettings: { ...original }, overlay: true })
+      .then(() => log(`OBS 媒体源“${input}”换回原来的文件${original.local_file ? `“${fileName(original.local_file)}”` : '（原来没有文件）'}`, true))
+      .catch((e: unknown) => log(`OBS 媒体源“${input}”没换回原来的文件`, false, errText(e)))
+  }
+
+  /** 切回记下的场景，切回成功后换回媒体源的文件。reason 写进日志 */
   const switchBack = (c: Current, reason: string): void => {
-    if (!c.switched || !c.prev) return
+    if (!c.switched || !c.prev) {
+      restoreFile(c)
+      return
+    }
     const prev = c.prev
     c.switched = false
     connection
       .request('SetCurrentProgramScene', { sceneName: prev })
-      .then(() => log(`OBS 切回场景“${prev}”（${reason}）`, true))
+      .then(() => {
+        log(`OBS 切回场景“${prev}”（${reason}）`, true)
+        restoreFile(c)
+      })
       .catch((e: unknown) => {
         const why = codeOf(e) === STATUS.ResourceNotFound ? `OBS 里已经没有场景“${prev}”了` : errText(e)
         log(`OBS 切回场景“${prev}”失败（${reason}）`, false, why)
@@ -124,11 +160,40 @@ export function createObsSwitcher(options: ObsSwitcherOptions): ObsSwitcher {
     clearTimer(c)
     current = undefined
     if (backReason) switchBack(c, backReason)
+    else if (!c.switched) restoreFile(c)
     report(r)
+  }
+
+  /** 货号素材：读原值、换文件。失败时抛出给运营看的话 */
+  const setFile = async (c: Current): Promise<void> => {
+    const input = c.mediaInput
+    if (!input) throw new Error('没填 OBS 里媒体源的名字，换不了文件，画面没切')
+    let got: { inputSettings?: Record<string, unknown>; inputKind?: string }
+    try {
+      got = await connection.request<{ inputSettings?: Record<string, unknown>; inputKind?: string }>('GetInputSettings', { inputName: input })
+    } catch (e) {
+      throw new Error(codeOf(e) === STATUS.ResourceNotFound ? `OBS 里没有叫“${input}”的来源，画面没切` : `读不到 OBS 里“${input}”的设置，画面没切：${errText(e)}`)
+    }
+    if (got.inputKind && got.inputKind !== FFMPEG_SOURCE) throw new Error(`OBS 里的“${input}”不是“媒体源”（是 ${got.inputKind}），换不了文件，画面没切。请在素材场景里加一个“媒体源”`)
+    const s = got.inputSettings ?? {}
+    const original: MediaFileSettings = {
+      local_file: typeof s['local_file'] === 'string' ? s['local_file'] : MEDIA_DEFAULTS.local_file,
+      is_local_file: typeof s['is_local_file'] === 'boolean' ? s['is_local_file'] : MEDIA_DEFAULTS.is_local_file,
+      looping: typeof s['looping'] === 'boolean' ? s['looping'] : MEDIA_DEFAULTS.looping
+    }
+    if (current !== c) return
+    try {
+      await connection.request('SetInputSettings', { inputName: input, inputSettings: { local_file: c.localFile, is_local_file: true, looping: false }, overlay: true })
+    } catch (e) {
+      throw new Error(`OBS 里“${input}”的文件没换成，画面没切：${errText(e)}`)
+    }
+    c.restore = original
+    log(`OBS 媒体源“${input}”换成文件“${fileName(c.localFile ?? '')}”（播放素材“${c.name}”）`, true)
   }
 
   const start = async (c: Current): Promise<void> => {
     const fail = (message: string): void => {
+      restoreFile(c)
       if (current !== c) return
       clearTimer(c)
       current = undefined
@@ -146,6 +211,17 @@ export function createObsSwitcher(options: ObsSwitcherOptions): ObsSwitcher {
       if (!prev) return fail('读不到 OBS 现在的场景，画面没切')
       if (prev === c.scene) return fail(`OBS 现在就在“${c.scene}”这个场景，不知道播完该切回哪个场景，所以没切。请先在 OBS 里切回平时直播的场景`)
       c.prev = prev
+      if (c.localFile) {
+        try {
+          await setFile(c)
+        } catch (e) {
+          return fail(errText(e))
+        }
+        if (current !== c || c.stopRequested) {
+          restoreFile(c)
+          return
+        }
+      }
       await connection.request('SetCurrentProgramScene', { sceneName: c.scene })
       c.switched = true
       log(`OBS 切场景“${prev}” → “${c.scene}”（播放素材“${c.name}”）`, true)
@@ -165,11 +241,16 @@ export function createObsSwitcher(options: ObsSwitcherOptions): ObsSwitcher {
         }
         if (current !== c) return
         if (!c.loop) {
-          try {
-            const st = await connection.request<{ mediaDuration?: number | null }>('GetMediaInputStatus', { inputName: c.mediaInput })
-            if (typeof st.mediaDuration === 'number' && st.mediaDuration > 0) durationMs = st.mediaDuration
-          } catch {
-            // 读不到时长不要紧，等“播完”事件
+          // 刚换了文件时 OBS 可能还没读出时长，过一会儿再读一次
+          for (let i = 0; i < (c.localFile ? 2 : 1) && durationMs === undefined; i++) {
+            if (i > 0) await new Promise<void>((ok) => timers.setTimeout(ok, 800))
+            if (current !== c) return
+            try {
+              const st = await connection.request<{ mediaDuration?: number | null }>('GetMediaInputStatus', { inputName: c.mediaInput })
+              if (typeof st.mediaDuration === 'number' && st.mediaDuration > 0) durationMs = st.mediaDuration
+            } catch {
+              // 读不到时长不要紧，等“播完”事件
+            }
           }
         }
       } else if (!c.loop) {
@@ -229,6 +310,7 @@ export function createObsSwitcher(options: ObsSwitcherOptions): ObsSwitcher {
         ...(target.mediaInput ? { mediaInput: target.mediaInput } : {}),
         loop: command.loop,
         durationSec: target.durationSec,
+        ...(target.localFile ? { localFile: target.localFile } : {}),
         switched: false,
         stopRequested: false,
         ignoreEndedUntil: 0
