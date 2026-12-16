@@ -10,7 +10,7 @@
 import { randomBytes } from 'node:crypto'
 import { copyFile, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { FeedbackChannel, FeedbackDelivery, FeedbackInput, FeedbackPreview, FeedbackRecord, FeedbackResult, FeedbackSection } from '@shared/feedback'
+import type { FeedbackChannel, FeedbackDelivery, FeedbackInput, FeedbackPreview, FeedbackProgress, FeedbackRecord, FeedbackResult, FeedbackSection } from '@shared/feedback'
 import type { OssClient, OssCredentials, OssResult } from '../backup/oss'
 import { feishuBody, sendToFeishu, testBody, type FeishuFetch } from './feishu'
 import { scrubSecrets } from './redact'
@@ -31,6 +31,7 @@ const CHANNELS: FeedbackChannel[] = ['oss', 'feishu']
 /** 存盘的样子（每条反馈一个文件夹：record.json、反馈.txt、截图N.jpg） */
 interface Stored {
   head: ReportHead
+  tracking?: FeedbackProgress
   attached: Attached[]
   delivery: Record<FeedbackChannel, FeedbackDelivery>
   /** 在桶里的目录。第一次传时定下来，重试还写同一处 */
@@ -60,6 +61,8 @@ export interface FeedbackServiceOptions {
 }
 
 export interface FeedbackService {
+  trackingIds(): string[]
+  updateTracking(rows: unknown[]): void
   preview(happenedAt?: number): Promise<FeedbackPreview>
   /** 收下一张已经转好的 JPEG，返回编号 */
   addImage(jpeg: Buffer): string
@@ -97,6 +100,7 @@ export function createFeedbackService(options: FeedbackServiceOptions): Feedback
   let timer: NodeJS.Timeout | undefined
   let round = 0
   let stopped = false
+  let offset = 0
 
   /** 只留最近的几份，窗口关了没提交的不会越积越多 */
   const keep = <T>(map: Map<string, T>, value: T, max: number, id = randomBytes(6).toString('hex')): string => {
@@ -126,8 +130,9 @@ export function createFeedbackService(options: FeedbackServiceOptions): Feedback
     await rename(`${file}.tmp`, file)
   }
 
-  const view = ({ head, attached, delivery }: Stored): FeedbackRecord => ({
+  const view = ({ head, attached, delivery, tracking }: Stored): FeedbackRecord => ({
     id: head.id,
+    ...(tracking ? { tracking } : {}),
     kind: head.kind,
     createdAt: head.createdAt,
     ...(head.happenedAt !== undefined ? { happenedAt: head.happenedAt } : {}),
@@ -283,6 +288,43 @@ export function createFeedbackService(options: FeedbackServiceOptions): Feedback
       round = 0
       void deliver([r], () => true)
       return { ok: true, record: view(r) }
+    },
+
+    trackingIds() {
+      if (!options.online || !records) return []
+      const ids = [...records.values()].filter(r => r.delivery.feishu.status === 'sent').map(r => r.head.id)
+      if (offset >= ids.length) offset = 0
+      const batch = ids.slice(offset, offset + 32)
+      offset += batch.length
+      return batch
+    },
+
+    updateTracking(rows) {
+      if (!options.online || !records || stopped || !rows.length) return
+      // 和投递共用写队列，防止两个写入同时替换同一份 record.json。
+      chain = chain.then(async () => {
+        let changed = false
+        for (const row of rows.slice(0, 32)) {
+          if (!row || typeof row !== 'object') continue
+          const { feedbackId, status, progress, releaseVersion, updatedAt } = row as Record<string, unknown>
+          const r = typeof feedbackId === 'string' && records?.get(feedbackId)
+          if (!r || r.delivery.feishu.status !== 'sent' || r.head.id !== feedbackId ||
+              typeof status !== 'string' || !status.trim() || status.length > 32 ||
+              typeof progress !== 'string' || progress.length > 1000 ||
+              !(releaseVersion === null || (typeof releaseVersion === 'string' && releaseVersion.length <= 64)) ||
+              typeof updatedAt !== 'string' || !Number.isFinite(Date.parse(updatedAt))) continue
+          const prev = r.tracking
+          if (prev && (Date.parse(updatedAt) < Date.parse(prev.updatedAt) ||
+            (updatedAt === prev.updatedAt && status === prev.status && progress === prev.progress && releaseVersion === prev.releaseVersion))) continue
+          const tracking = { status, progress, releaseVersion, updatedAt }
+          try {
+            await save({ ...r, tracking })
+            r.tracking = tracking
+            changed = true
+          } catch { /* 下次收到同一进度时重试 */ }
+        }
+        if (changed && !stopped) emit()
+      })
     },
 
     async list() {

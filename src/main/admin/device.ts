@@ -7,6 +7,7 @@ import { scrubText } from '../backup/scrub'
 import type { ModelApiStore, SafeStorageLike } from '../config/modelApi'
 import { DEFAULT_COMMENT_REPLY, KNOWLEDGE_MAX_CHARS, COMMENT_REPLY_RANGES } from '../config/sanitize'
 import type { ConfigStore } from '../config/store'
+import type { FeedbackService } from '../feedback/service'
 import { LIMIT, PORT, pair, seal, unseal } from './wire'
 
 interface DeviceOptions {
@@ -19,6 +20,7 @@ interface DeviceOptions {
   editing: () => boolean
   secrets: () => string[]
   usage: () => unknown
+  feedback?: () => Pick<FeedbackService, 'trackingIds' | 'updateTracking'> | undefined
 }
 type Change = {
   id: string; revision: string; kind: string; key?: string; model: string; intentModel: string; thinking: boolean
@@ -101,14 +103,19 @@ export function createDevice(o: DeviceOptions) {
       if (peer !== p) return
       if (!/^[0-9a-f]{32}$/.test(challenge)) throw new Error('无效响应')
       const nonce = randomUUID()
-      const result = await request(seal(p.key, 'report/' + challenge, { nonce, data: snapshot() }), challenge)
+      const feedback = o.feedback?.()
+      const feedbackIds = feedback?.trackingIds()
+      const result = await request(seal(p.key, 'report/' + challenge, { nonce, data: snapshot(), feedbackIds }), challenge)
       if (peer !== p) return
-      const change: Change | null = unseal(p.key, 'change/' + nonce, result)
+      const response = unseal(p.key, 'change/' + nonce, result)
+      // 老版后台直接返回配置或 null。
+      const change: Change | null = Array.isArray(response?.feedback) ? response.change : response
       online = true
       if (change && change.id !== ack?.id) {
         try { ack = { id: change.id, result: apply(change) } }
         catch { ack = { id: change.id, result: '保存失败，请检查本机配置' } }
       }
+      if (Array.isArray(response?.feedback) && feedbackIds?.length) feedback?.updateTracking(response.feedback)
     } catch {
       if (peer === p) online = false
     } finally {

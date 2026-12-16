@@ -206,7 +206,8 @@ function start(): void {
     getModelSecrets = () => modelApi.getSecrets()
     const device = createDevice({
       dir: app.getPath('userData'), version: app.getVersion(), config, modelApi, storage: safeStorage,
-      state: () => engine.getState(), editing: configWindowOpen, secrets: extraSecrets, usage: meter.read
+      state: () => engine.getState(), editing: configWindowOpen, secrets: extraSecrets, usage: meter.read,
+      feedback: () => feedback
     })
     ipcMain.handle(IPC.adminPair, (_e, code?: string) => device.manage(code))
     app.once('before-quit', () => {

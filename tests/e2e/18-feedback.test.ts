@@ -119,6 +119,19 @@ describe.skipIf(!enabled)('联调：反馈', { timeout: 120_000 }, () => {
     expect(app.output()).not.toContain(TOKEN)
   })
 
+  it('进度更新后，历史记录在对应编号下显示状态和发布版本', async () => {
+    const list = await records()
+    const r = list[0]!
+    r.tracking = { status: r.kind === 'bug' ? '已解决' : '已实现', progress: '验收通过', releaseVersion: '0.1.999', updatedAt: new Date().toISOString() }
+    await app.run("h.need('feedback').send('feedback:changed', arg)", list)
+    expect(await click(`以前提交的（${list.length}）`)).toBe(true)
+    await until('显示处理进度', async () => (await text()).includes('发布版本 0.1.999'))
+    const item = await ui<string>("document.querySelector('.fb-list .fb-tracking').closest('li').innerText")
+    expect(item).toContain(r.id)
+    expect(item).toContain(r.tracking.status)
+    expect(item).toContain('验收通过')
+  })
+
   it('全程没打断直播：还在运行中，没报错，没往外网发', async () => {
     expect((await k.state()).mode).toBe('running')
     const p = await k.problems()

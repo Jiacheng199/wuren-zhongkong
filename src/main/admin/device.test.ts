@@ -36,7 +36,8 @@ it('管理后台只改授权字段，保留商品和发送方式，阻止直播�
   const modelApi = createModelApiStore({ dir, safeStorage: storage, onUsage: meter.add })
   const state = { mode: 'paused', alerts: [{ at: 1, message: '报错 fake-key', code: 'other' }] } as unknown as EngineState
   let editing = false
-  const device = createDevice({ dir, config, modelApi, storage, version: 'mock', state: () => state, editing: () => editing, secrets: () => ['fake-key'], usage: meter.read })
+  const feedback = { trackingIds: () => ['20261217-010101-abcd'], updateTracking: vi.fn() }
+  const device = createDevice({ dir, config, modelApi, storage, version: 'mock', state: () => state, editing: () => editing, secrets: () => ['fake-key'], usage: meter.read, feedback: () => feedback })
   const c = { id: 'job', kind: 'comments', revision: device.snapshot().revision, knowledge: '测试知识', source: 'model' as const, minIntervalSec: 30, maxPerSession: 100, model: 'deepseek-flash', intentModel: '', thinking: false }
   editing = true
   expect(device.apply(c)).toContain('未修改')
@@ -64,7 +65,11 @@ it('管理后台只改授权字段，保留商品和发送方式，阻止直播�
     let body = challenge
     if (init.method === 'POST') {
       const data = unseal(key, 'report/' + challenge, String(init.body))
-      body = seal(key, 'change/' + data.nonce, { ...model, kind: 'clearKey', revision: data.data.revision })
+      expect(data.feedbackIds).toEqual(feedback.trackingIds())
+      body = seal(key, 'change/' + data.nonce, {
+        change: { ...model, kind: 'clearKey', revision: data.data.revision },
+        feedback: [{ feedbackId: data.feedbackIds[0], status: '修复中' }]
+      })
     }
     return new Response(body, { headers: { 'Content-Length': String(body.length) } })
   })
@@ -75,6 +80,7 @@ it('管理后台只改授权字段，保留商品和发送方式，阻止直播�
     device.manage(code)
     await vi.waitFor(() => expect(device.manage().online).toBe(true))
     expect(mock).toHaveBeenCalledTimes(2)
+    expect(feedback.updateTracking).toHaveBeenCalledWith([{ feedbackId: '20261217-010101-abcd', status: '修复中' }])
     expect(modelApi.getStatus().hasKey).toBe(false)
     expect(device.manage('').address).toBe('')
   } finally { device.stop() }

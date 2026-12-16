@@ -47,6 +47,9 @@
 .fb-delivery > div { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
 .fb .fb-delivery button { padding: 3px 10px; font-size: 13px; }
 .fb-delivery span { color: #9aa0a8; font-size: 13px; overflow-wrap: anywhere; }
+.fb-tracking { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 8px; padding: 10px 12px; border-radius: 6px; background: #121b26; color: #91c6ff; }
+.fb-tracking p { flex-basis: 100%; color: #e3e8ef; white-space: pre-wrap; overflow-wrap: anywhere; }
+.fb-tracking small { color: #a9b5c5; }
 .fb-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 10px; }
 .fb-list li { padding: 12px 14px; border-radius: 8px; background: #1c1f25; border: 1px solid #2e333c; }
 .fb-item-head { display: flex; flex-wrap: wrap; gap: 12px; align-items: baseline; }

@@ -37,7 +37,7 @@ export interface InstallFeedbackOptions {
   broadcast: (channel: string, payload: unknown) => void
 }
 
-export interface FeedbackHandle {
+export interface FeedbackHandle extends Pick<FeedbackService, 'trackingIds' | 'updateTracking'> {
   dispose(): void
 }
 
@@ -187,6 +187,8 @@ export function installFeedback(options: InstallFeedbackOptions): FeedbackHandle
 
   service.start()
   return {
+    trackingIds: service.trackingIds,
+    updateTracking: service.updateTracking,
     dispose() {
       service.stop()
       restoreConsole()

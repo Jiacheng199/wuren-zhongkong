@@ -1,6 +1,7 @@
 import { createServer } from 'node:http'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { homedir, networkInterfaces } from 'node:os'
 import { join } from 'node:path'
 import { execFile } from 'node:child_process'
@@ -29,6 +30,23 @@ async function body(req) {
   const parts = []
   for await (const part of req) parts.push(part)
   return Buffer.concat(parts).toString()
+}
+
+// 只给已配对设备回传它请求的反馈进度，不能把表内的日志、人员或消息链接带出去。
+export async function feedbackFor(dir, ids) {
+  const requested = new Set(ids.slice(0, 32).filter(id => typeof id === 'string' && /^\d{8}-\d{6}-[0-9a-f]{4}$/.test(id)))
+  if (!requested.size) return []
+  try {
+    const { feedback } = JSON.parse(await readFile(join(dir, '反馈进度.json'), 'utf8'))
+    const result = []
+    for (const { feedbackId, status, progress, releaseVersion, updatedAt } of feedback) {
+      if (!requested.delete(feedbackId) || typeof status !== 'string' || !status.trim() ||
+          typeof updatedAt !== 'string' || !Number.isFinite(Date.parse(updatedAt))) continue
+      result.push({ feedbackId, status: status.slice(0, 32), progress: typeof progress === 'string' ? progress.slice(0, 1000) : '',
+        releaseVersion: typeof releaseVersion === 'string' ? releaseVersion.slice(0, 64) : null, updatedAt })
+    }
+    return result
+  } catch { return [] }
 }
 
 export function createAdmin(dir, ip) {
@@ -74,6 +92,11 @@ export function createAdmin(dir, ip) {
       d.pending = undefined
     }
     expire(d)
+    if (Array.isArray(report.feedbackIds) && report.feedbackIds.length) {
+      const feedback = await feedbackFor(dir, report.feedbackIds)
+      if (!devices.has(d.id)) return
+      return seal(d.key, 'change/' + report.nonce, { change: d.pending ?? null, feedback })
+    }
     return seal(d.key, 'change/' + report.nonce, d.pending ?? null)
   })
   const ui = serve(async (req, res) => {

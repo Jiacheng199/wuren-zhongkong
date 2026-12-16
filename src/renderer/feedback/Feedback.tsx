@@ -260,12 +260,23 @@ function Form({ api, settings, openConfig, onSubmitted }: { api: WzkFeedbackApi;
 function Delivery({ api, record }: { api: WzkFeedbackApi; record: FeedbackRecord }) {
   const [note, setNote] = useState('')
   const s = statusText(record)
+  const t = record.tracking
   const run = (work: Promise<string>): void => {
     setNote('')
     work.then(setNote, (e: unknown) => setNote(errorText(e)))
   }
   return (
     <div className="fb-delivery">
+      {t ? (
+        <section className="fb-tracking" aria-label="处理进度">
+          <strong className={['已实现', '已解决'].includes(t.status) ? 'fb-ok' : ['无法实现', '暂缓', '未复现'].includes(t.status) ? 'fb-warn' : ''}>{t.status}</strong>
+          {t.releaseVersion && <span>发布版本 {t.releaseVersion}</span>}
+          <small>更新于 {timeText(Date.parse(t.updatedAt))}</small>
+          {t.progress && <p>{t.progress}</p>}
+        </section>
+      ) : record.delivery.feishu.status === 'sent' && (
+        <small>等待同步处理进度。请连接已配对的 Mac 管理后台。</small>
+      )}
       <p className={`fb-${s.tone}`}>{s.title}</p>
       {s.lines.map((l) => (
         <small key={l}>{l}</small>

@@ -61,8 +61,16 @@ export interface FeedbackDelivery {
   message?: string
 }
 
+export interface FeedbackProgress {
+  status: string
+  progress: string
+  releaseVersion: string | null
+  updatedAt: string
+}
+
 export interface FeedbackRecord {
   id: string
+  tracking?: FeedbackProgress
   kind: FeedbackKind
   createdAt: number
   happenedAt?: number

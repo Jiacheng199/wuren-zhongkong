@@ -73,6 +73,28 @@ function setup(over: Partial<FeedbackServiceOptions> = {}) {
 }
 
 describe('提交', () => {
+  it('只同步发到飞书的编号，进度离线可见且旧消息不覆盖新消息', async () => {
+    const t = setup()
+    const row = await t.submit()
+    await t.service.settled()
+    t.world.hook = undefined
+    const local = await t.submit()
+    await t.service.settled()
+    expect(t.service.trackingIds()).toEqual([row.id])
+    const progress = { status: '进行中', progress: '已开始开发', releaseVersion: null, updatedAt: '2026-12-17T01:00:00+08:00' }
+    const update = { ...progress, feedbackId: row.id }
+    const count = t.world.changes.length
+    t.service.updateTracking([update, { ...update, feedbackId: local.id }, null])
+    await t.service.settled()
+    t.service.updateTracking([update, { ...update, status: '待评估', updatedAt: '2026-12-16T01:00:00+08:00' }])
+    await t.service.settled()
+    expect(t.world.changes).toHaveLength(count + 1)
+    const saved = await setup().service.list()
+    expect(saved.find(r => r.id === row.id)?.tracking).toEqual(progress)
+    expect(saved.find(r => r.id === local.id)?.tracking).toBeUndefined()
+    expect(t.messages).toHaveLength(1)
+  })
+
   it('先存本机，再传阿里云，最后发飞书；带的就是给运营看过的那一份', async () => {
     const t = setup()
     const preview = await t.service.preview()
