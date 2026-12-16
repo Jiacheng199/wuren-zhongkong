@@ -138,27 +138,27 @@ export function ProductsPanel(props: {
             <Fragment key={index}>
             <tr>
               <td className="nowrap">
-                <button className="icon" disabled={pos === 0} title="上移" onClick={() => props.onChange(moveProduct(products, p.id, -1))}>
+                <button className="icon" disabled={pos === 0} title="上移" aria-label={`${p.cartIndex} 号上移`} onClick={() => props.onChange(moveProduct(products, p.id, -1))}>
                   ↑
                 </button>
-                <button className="icon" disabled={pos === rows.length - 1} title="下移" onClick={() => props.onChange(moveProduct(products, p.id, 1))}>
+                <button className="icon" disabled={pos === rows.length - 1} title="下移" aria-label={`${p.cartIndex} 号下移`} onClick={() => props.onChange(moveProduct(products, p.id, 1))}>
                   ↓
                 </button>
               </td>
               <td>
-                <NumberInput value={p.cartIndex} width={48} invalid={!!issueAt(index, 'cartIndex')} title={issueAt(index, 'cartIndex')} onCommit={(v) => update(index, { cartIndex: v ?? 0 })} />
+                <NumberInput ariaLabel="序号" value={p.cartIndex} width={48} invalid={!!issueAt(index, 'cartIndex')} title={issueAt(index, 'cartIndex')} onCommit={(v) => update(index, { cartIndex: v ?? 0 })} />
               </td>
-              <td>
-                <TextInput value={p.id} width={150} invalid={!!issueAt(index, 'id')} title={issueAt(index, 'id')} onCommit={(v) => update(index, { id: v.trim() })} />
+              <td className="col-id">
+                <TextInput ariaLabel={`${p.cartIndex} 号 商品 ID`} value={p.id} width="100%" invalid={!!issueAt(index, 'id')} title={issueAt(index, 'id')} onCommit={(v) => update(index, { id: v.trim() })} />
               </td>
               <td className="col-title">
-                <TextInput value={p.title} width="100%" invalid={!!issueAt(index, 'title')} title={issueAt(index, 'title') ?? p.title} onCommit={(v) => update(index, { title: v.trim() })} />
+                <TextInput ariaLabel={`${p.cartIndex} 号 标题`} value={p.title} width="100%" invalid={!!issueAt(index, 'title')} title={issueAt(index, 'title') ?? p.title} onCommit={(v) => update(index, { title: v.trim() })} />
               </td>
-              <td>
-                <TextInput value={p.shortName ?? ''} width={80} onCommit={(v) => update(index, { shortName: v.trim() || undefined })} />
+              <td className="col-short">
+                <TextInput ariaLabel={`${p.cartIndex} 号 短名`} value={p.shortName ?? ''} width="100%" onCommit={(v) => update(index, { shortName: v.trim() || undefined })} />
               </td>
               <td className="col-alias">
-                <TextInput value={p.aliases.join('、')} width="100%" placeholder="可不填" onCommit={(v) => update(index, { aliases: splitAliases(v) })} />
+                <TextInput ariaLabel={`${p.cartIndex} 号 别名`} value={p.aliases.join('、')} width="100%" placeholder="可不填" onCommit={(v) => update(index, { aliases: splitAliases(v) })} />
               </td>
               {num(index, p, 'price')}
               {flashOpen && (

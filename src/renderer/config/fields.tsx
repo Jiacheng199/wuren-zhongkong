@@ -45,7 +45,7 @@ export function NumberInput(props: {
 }
 
 /** 文字输入：离开输入框或回车才提交 */
-export function TextInput(props: { value: string; onCommit: (v: string) => void; placeholder?: string; width?: number | string; invalid?: boolean; title?: string }) {
+export function TextInput(props: { value: string; onCommit: (v: string) => void; placeholder?: string; width?: number | string; invalid?: boolean; title?: string; ariaLabel?: string }) {
   const [text, setText] = useState(props.value)
   useEffect(() => setText(props.value), [props.value])
   const commit = (): void => {
@@ -55,6 +55,8 @@ export function TextInput(props: { value: string; onCommit: (v: string) => void;
     <input
       className={props.invalid ? 'invalid' : undefined}
       title={props.title}
+      aria-label={props.ariaLabel}
+      aria-invalid={props.invalid || undefined}
       style={{ width: props.width ?? 120 }}
       value={text}
       placeholder={props.placeholder}

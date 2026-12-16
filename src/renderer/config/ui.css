@@ -16,6 +16,7 @@ label.ui-row-main { cursor: pointer; }
 .ui-switch:disabled { cursor: default; }
 .ui-switch:focus-visible, .ui-fold-head:focus-visible { outline: 2px solid #8fb8f6; outline-offset: 2px; }
 .ui-choice { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 8px; }
+@media (max-width: 1000px) { .ui-choice:has(> :nth-child(4):last-child) { grid-template-columns: repeat(2, 1fr); } }
 .ui-choice-item { display: flex; gap: 8px; align-items: flex-start; padding: 10px 12px; border: 1px solid #343a43; border-radius: 8px; cursor: pointer; }
 .ui-choice-item input { margin: 3px 0 0; }
 .ui-choice-item.on { border-color: #2563eb; background: #172340; }

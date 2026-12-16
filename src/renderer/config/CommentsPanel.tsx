@@ -29,7 +29,7 @@ function AnswerRow(props: { a: StandardAnswer; config: SessionConfig; onChange: 
         </label>
         <div className="answer-q">
           <div className="muted small">观众会怎么问（多个用顿号或逗号隔开）</div>
-          <TextInput value={(a.keywords ?? []).join('、')} width="100%" placeholder="多大码、尺码、身高体重" onCommit={(v) => set({ keywords: splitAliases(v) })} />
+          <TextInput ariaLabel="观众会怎么问" value={(a.keywords ?? []).join('、')} width="100%" placeholder="多大码、尺码、身高体重" onCommit={(v) => set({ keywords: splitAliases(v) })} />
         </div>
         <div className="answer-a">
           <div className="muted small">
@@ -162,13 +162,12 @@ export function CommentsPanel(props: {
           />
           {useModel && (
             <Row label="AI 模型" desc="每条评论的文字会发给模型，不带观众昵称。">
-              {line && <span className={line.ready ? 'ok' : 'warn'}>{line.text}</span>}
+              {line && <span className={line.ready ? 'ok' : 'warn'}>{line.ready ? line.text : `⚠ ${line.text}，现在不会有回复`}</span>}
               <button className="link" onClick={() => props.onGo('ai')}>
                 去“AI 模型”页
               </button>
             </Row>
           )}
-          {useModel && line && !line.ready && <p className="warn note">⚠ {line.text}，现在不会有回复。到“AI 模型”页填好才能用。</p>}
           {reply.enabled && !useModel && !usableAnswers && <p className="warn note">⚠ 标准答案库里还没有能用的回答，现在不会有回复。</p>}
           {reply.enabled && useModel && !knowledge.trim() && !usableAnswers && <p className="warn note">⚠ 知识库和标准答案库都是空的，模型没有依据，不会有回复。</p>}
         </div>

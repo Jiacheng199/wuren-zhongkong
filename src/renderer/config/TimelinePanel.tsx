@@ -76,9 +76,9 @@ function RuleRow(props: { rule: TimelineRule; config: SessionConfig; onChange: (
         <label className="nowrap" title="停用的规则不会执行">
           <input type="checkbox" checked={rule.enabled} onChange={(e) => props.onChange({ ...rule, enabled: e.target.checked })} /> 启用
         </label>
-        <TextInput value={rule.name} width={130} placeholder="规则名称" onCommit={(name) => props.onChange({ ...rule, name: name.trim() || '未命名规则' })} />
+        <TextInput ariaLabel="规则名称" value={rule.name} width={130} placeholder="规则名称" onCommit={(name) => props.onChange({ ...rule, name: name.trim() || '未命名规则' })} />
         <span className="label">当</span>
-        <select value={t.type} onChange={(e) => setTrigger(defaultTrigger(e.target.value as TimelineTrigger['type'], products))}>
+        <select aria-label="什么时候" value={t.type} onChange={(e) => setTrigger(defaultTrigger(e.target.value as TimelineTrigger['type'], products))}>
           {TRIGGERS.map((x) => (
             <option key={x.type} value={x.type}>
               {x.label}
@@ -110,6 +110,7 @@ function RuleRow(props: { rule: TimelineRule; config: SessionConfig; onChange: (
       <div className="rule-line">
         <span className="label indent">就</span>
         <select
+          aria-label="做什么"
           value={a.kind}
           onChange={(e) => {
             const kind = e.target.value as ActionKind
