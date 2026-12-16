@@ -22,6 +22,19 @@ export interface MediaCuePanelProps {
    * 面板卸载时回调一次 false：草稿随面板一起丢掉了，外面不该再以为有没保存的改动。
    */
   onDirtyChange?: (dirty: boolean) => void
+  /**
+   * 保存和放弃由外面的顶栏来点（整个开播配置只有一个“保存”）。dirty、saving 变了就回调最新的一份；卸载时回调 null。
+   * 传了这个，面板自己就不再显示“保存素材”“放弃修改”。
+   */
+  onHandle?: (handle: MediaPanelHandle | null) => void
+}
+
+export interface MediaPanelHandle {
+  dirty: boolean
+  saving: boolean
+  /** 没有改动时直接返回 ok。失败时 message 给顶栏显示，详细的错误面板自己显示 */
+  save(): Promise<{ ok: boolean; message?: string }>
+  discard(): void
 }
 
 /** 没有 window.wzkMedia（预加载脚本没暴露）时不报错，只显示一句说明 */
