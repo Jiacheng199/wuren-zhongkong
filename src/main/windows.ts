@@ -272,6 +272,12 @@ export function createMainWindow(shopId = 'default', options: MainWindowOptions 
 
 const extraWindows = new Map<WindowName, BrowserWindow>()
 
+const WINDOW_LOOK: Record<WindowName, { width: number; height: number; title: string }> = {
+  config: { width: 1100, height: 800, title: '开播配置' },
+  prompter: { width: 720, height: 900, title: '提词屏' },
+  recap: { width: 960, height: 860, title: '下播复盘' }
+}
+
 export function openWindow(name: WindowName): BrowserWindow {
   const existing = extraWindows.get(name)
   if (existing && !existing.isDestroyed()) {
@@ -279,9 +285,7 @@ export function openWindow(name: WindowName): BrowserWindow {
     return existing
   }
   const win = new BrowserWindow({
-    width: name === 'prompter' ? 720 : 1100,
-    height: name === 'prompter' ? 900 : 800,
-    title: name === 'prompter' ? '提词屏' : '开播配置',
+    ...WINDOW_LOOK[name],
     show: windowMode === 'normal',
     webPreferences: uiPrefs
   })

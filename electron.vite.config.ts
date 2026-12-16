@@ -37,6 +37,7 @@ export default defineConfig({
           console: resolve(__dirname, 'src/renderer/console/index.html'),
           config: resolve(__dirname, 'src/renderer/config/index.html'),
           prompter: resolve(__dirname, 'src/renderer/prompter/index.html'),
+          recap: resolve(__dirname, 'src/renderer/recap/index.html'),
           voice: resolve(__dirname, 'src/renderer/voice/index.html'),
           // P 路：素材播放窗口、素材设置窗口（临时入口）
           player: resolve(__dirname, 'src/renderer/player/index.html'),

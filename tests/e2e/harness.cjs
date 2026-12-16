@@ -60,7 +60,7 @@ if (pipePath) {
       wc.on('preload-error', (_ev, path, error) => uiErrors.push(`预加载脚本出错 ${path}: ${error}`))
     })
 
-    const kinds = { page: /mock\/zhongkong\/index\.html/, console: /\/console\/index\.html/, prompter: /\/prompter\/index\.html/, config: /\/config\/index\.html/, voice: /\/voice\/index\.html/ }
+    const kinds = { page: /mock\/zhongkong\/index\.html/, console: /\/console\/index\.html/, prompter: /\/prompter\/index\.html/, config: /\/config\/index\.html/, recap: /\/recap\/index\.html/, voice: /\/voice\/index\.html/ }
     /** 按名字找界面：page（假中控台）、console、prompter、config */
     const find = (name) => webContents.getAllWebContents().find((wc) => !wc.isDestroyed() && kinds[name].test(decodeURI(wc.getURL()).replace(/\\/g, '/')))
     const need = (name) => {

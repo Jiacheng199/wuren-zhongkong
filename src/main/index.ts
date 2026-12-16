@@ -19,6 +19,7 @@ import { createLogStore } from './store'
 import { createTimeline } from './timeline'
 import { startUpdater, type UpdaterHandle } from './updater'
 import { startVoiceForApp } from './voice/app'
+import { createRecapService } from './recap'
 import { createTranscriptRecorder, type TranscriptRecorder } from './voice/transcript'
 import { installMediaCues, type MediaCues } from './media/app'
 import { installCloudBackup, type CloudBackupHandle } from './backup/electron'
@@ -297,6 +298,15 @@ function start(): void {
     ipcMain.handle(IPC.setConfig, (_e, next: SessionConfig) => config.set(next))
     ipcMain.handle(IPC.importProducts, () => config.importProducts())
     ipcMain.handle(IPC.recentLogs, (_e, limit: number) => logStore.recent(Math.min(Math.max(Number(limit) || 20, 1), 500)))
+    // 下播复盘（CLAUDE.md 第 26 条）：只读本机的操作日志和话术记录
+    const recap = createRecapService({
+      transcriptDir: join(app.getPath('userData'), 'transcripts'),
+      logDir: join(app.getPath('userData'), 'logs'),
+      liveFile: () => transcript?.getInfo()?.path,
+      flush: async () => transcript?.flush()
+    })
+    ipcMain.handle(IPC.listRecaps, () => recap.list())
+    ipcMain.handle(IPC.getRecap, (_e, id: unknown) => (typeof id === 'string' ? recap.get(id) : null))
     ipcMain.handle(IPC.openWindow, (_e, name: WindowName) => {
       openWindow(name)
     })
@@ -382,6 +392,8 @@ function start(): void {
     .then(() => {
       registerIpc()
       logStore.prune()
+      // 软件一打开就是暂停：留一条，复盘时算得清哪段时间没在自动工作
+      logStore.append({ feature: 'F5', kind: 'appStart', summary: boot.crashed ? '软件重新打开（上次异常退出），已暂停' : '软件打开，已暂停' })
       engine.setConfig(config.get())
       engine.subscribe((state) => broadcast(IPC.stateChanged, state))
       config.subscribe((next) => {
