@@ -95,6 +95,19 @@ describe('口令的结果和延迟', () => {
     expect(r.failures[0]).toMatchObject({ summary: '该切到 3 号了' })
   })
 
+  it('播素材：模型判断的记录不算播放；判成不播、等模型时被停的算没播', async () => {
+    const { store, report } = setup('auto')
+    const media = (e: Partial<LogEntry>): void => void store.append({ at: Date.now(), feature: 'F5', kind: 'mediaCue', summary: '素材', ...e })
+    await tick(SEC)
+    media({ status: 'succeeded', mediaJudge: 'play' })
+    media({ status: 'succeeded' }) // 上一条判成要播以后真的播了
+    media({ status: 'succeeded', mediaJudge: 'rule' })
+    media({ status: 'cancelled' }) // 按规则播，播到一半停了
+    media({ status: 'blocked', mediaJudge: 'skip' })
+    media({ status: 'cancelled', mediaJudge: 'cancelled' })
+    expect(report().media).toMatchObject({ played: 2, blocked: 2, failed: 0 })
+  })
+
   it('百分位', () => {
     expect(latencyOf([])).toBeUndefined()
     expect(latencyOf([5])).toEqual({ count: 1, p50: 5, p90: 5, max: 5 })

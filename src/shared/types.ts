@@ -270,6 +270,11 @@ export interface LogEntry {
   cartIndex?: number
   toPrice?: number
   fromPrice?: number
+  /**
+   * 只有 mediaCue 有：这条记的是“模型判断要不要播素材”，不是一次播放（真播了另有一条）。
+   * play 要播；skip 不播；rule 模型没答上来、按规则播；cancelled 等模型时被接管、停止，没播
+   */
+  mediaJudge?: 'play' | 'skip' | 'rule' | 'cancelled'
 }
 
 /** 直播脚本（时间轴）的一条规则 = 触发条件 + 动作 */

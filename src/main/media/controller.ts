@@ -18,11 +18,18 @@
  * - 停止口令：正在播放时，识别结果（先挖掉素材自己说的话）里包含停止口令就停。回声保护期不挡它，暂停期间也认
  *   （停比播安全）；中间结果一出现就停，不等一句话说完。每次因口令停止记一条日志，写明听到的是哪个词。
  * - 下播：引擎的开播时间变成“没开播”并且持续 10 秒（页面刷新时会短暂读不到），停止正在播的。
+ * - 模型判断（CLAUDE.md 第 28 条，开关默认关）：语音命中触发词、过了暂停和冷却这些规则以后，问模型“是不是真要播”，
+ *   模型说不播就不播；超时（1.5 秒）、出错按原来的规则直接播；没填接口、没开播不问，直接播。停止口令、手动播放不问。
+ *   等模型的时候算“忙”：别的触发词不排队；被接管、点停止、手动播放、说停止口令的，这一条不再播。
+ *   说到触发词就播（中间结果提前触发）时，拿已经说出来的半句去问、并告诉模型“还没说完”，不等这句话说完：
+ *   等说完要多等约 0.8 秒，再加上模型最多 1.5 秒就太慢了；而“不用”“有人问”这类决定播不播的话大多在触发词前面或就在半句里。
+ *   每次问模型记一条操作日志（模型怎么判、用时、按谁走）。
  *
  * 错误处理：主进程里没人接的异常会触发一键接管，所以这里所有对外回调都包了 try/catch。
  */
 import { createCueTrigger, type CueAsrResult } from './trigger'
 import { isPlayable, matchStopWord } from './match'
+import type { MediaJudgeInput, MediaJudgeOutcome } from './intentJudge'
 import { CUE_LIMITS, type CueKind, type MediaCue, type MediaCueSettings, type MediaStatus, type PlayCommand, type PlayOrigin, type PlayerReport } from './types'
 
 export interface Timers {
@@ -47,6 +54,18 @@ export interface MediaLogEntry {
   origin: PlayOrigin
   status: MediaLogStatus
   detail?: string
+  /** 有这个就是一条“模型判断”的日志：模型怎么判、用时、最后按谁走 */
+  judge?: { play: boolean; by: 'model' | 'rule'; ms: number; why?: string; error?: string }
+  /** 等模型时就被接管、停止了：没播过，别和“播到一半停了”混在一起 */
+  judgeCancelled?: boolean
+}
+
+/** 模型判断（app 层把开关和模型接进来） */
+export interface ControllerJudge {
+  /** 开播配置里“判断主播意思 · 播素材”开着没有（每次现读） */
+  enabled(): boolean
+  configured(): boolean
+  judge(input: MediaJudgeInput, signal?: AbortSignal): Promise<MediaJudgeOutcome>
 }
 
 export interface PlayerPort {
@@ -79,6 +98,8 @@ export interface MediaControllerDeps {
   startTimeoutMs?: number
   /** 拿不到时长时最多等多久算播完，默认 10 分钟 */
   maxPlayMs?: number
+  /** 模型判断“是不是真要播”；不传就不问 */
+  judge?: ControllerJudge
 }
 
 interface Current {
@@ -128,6 +149,12 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
   let lastMode: 'running' | 'paused' | undefined
   let lastLive: boolean | undefined
   let offlineTimer: unknown
+  /** 正在等模型判断的那一条 */
+  let pending: { cue: MediaCue; origin: PlayOrigin; ctrl: AbortController; sentenceId: string } | undefined
+  /** 最近说完的几句（给模型当上下文） */
+  const history: Array<{ sentenceId: string; text: string; at: number }> = []
+  const HISTORY_MS = 30_000
+  const HISTORY_MAX = 5
   let last: MediaStatus['last']
   let seq = 0
 
@@ -171,6 +198,7 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
       ...(playerAdjusting ? { playerAdjusting } : {}),
       ...(transparencyProblem ? { transparencyProblem } : {}),
       ...(obs ? { obs } : {}),
+      ...(pending ? { judging: { cueId: pending.cue.id, name: pending.cue.name } } : {}),
       ...(last ? { last } : {})
     }
   }
@@ -276,6 +304,69 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
     return { ok: true }
   }
 
+  /** 不再等模型：这一条不播，记一条日志 */
+  const cancelPending = (detail: string): void => {
+    const p = pending
+    if (!p) return
+    pending = undefined
+    p.ctrl.abort()
+    log({ at: timers.now(), cueId: p.cue.id, name: p.cue.name, kind: p.cue.source.type, origin: p.origin, status: 'cancelled', judgeCancelled: true, detail: `等模型判断时${detail}，这一条不播` })
+    notify()
+  }
+
+  const contextFor = (sentenceId: string, now: number): string[] =>
+    history
+      .filter((h) => h.sentenceId !== sentenceId && now - h.at <= HISTORY_MS)
+      .slice(-HISTORY_MAX)
+      .map((h) => h.text)
+
+  /** 语音命中、规则都过了：要不要先问模型 */
+  const voiceStart = (cue: MediaCue, origin: PlayOrigin & { type: 'voice' }, result: CueAsrResult): void => {
+    const judge = deps.judge
+    let ask = false
+    safe('读模型判断开关', () => {
+      // 没开播不问（CLAUDE.md 第 16、28 条）；没填接口不问，直接按规则播
+      ask = !!judge && judge.enabled() && judge.configured() && lastLive === true
+    })
+    if (!ask || !judge) {
+      start(cue, origin)
+      return
+    }
+    const p = { cue, origin, ctrl: new AbortController(), sentenceId: result.sentenceId }
+    pending = p
+    notify()
+    const input: MediaJudgeInput = { text: result.text, partial: !result.isFinal, context: contextFor(result.sentenceId, timers.now()), cueName: cue.name, trigger: origin.trigger }
+    judge
+      .judge(input, p.ctrl.signal)
+      .then((r) => {
+        if (pending !== p) return // 等的时候被接管、停止、换了，已经记过
+        pending = undefined
+        const base = { at: timers.now(), cueId: cue.id, name: cue.name, kind: cue.source.type, origin }
+        if (r.ok) {
+          log({ ...base, status: r.play ? 'succeeded' : 'blocked', judge: { play: r.play, by: 'model', ms: r.ms, ...(r.why ? { why: r.why } : {}) } })
+          if (!r.play) {
+            notify()
+            return
+          }
+        } else {
+          log({ ...base, status: 'succeeded', judge: { play: true, by: 'rule', ms: r.ms, error: r.error } })
+        }
+        if (deps.isPaused()) {
+          log({ ...base, status: 'blocked', detail: '模型判断完时已经暂停（一键接管中），不播' })
+          notify()
+          return
+        }
+        start(cue, origin)
+      })
+      .catch((e: unknown) => {
+        console.error('[media] 模型判断出错:', e)
+        if (pending === p) {
+          pending = undefined
+          start(cue, origin)
+        }
+      })
+  }
+
   const inEchoWindow = (now: number, settings: MediaCueSettings): boolean => current !== undefined || now - lastEndedAt < settings.echoGuardMs
 
   const findCue = (id: string): MediaCue | undefined => deps.getSettings().cues.find((c) => c.id === id)
@@ -285,10 +376,15 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
       safe('处理识别结果', () => {
         if (!result || typeof result.text !== 'string' || typeof result.sentenceId !== 'string') return
         const settings = deps.getSettings()
-        // 停止口令：只在正在播放时认；不管语音触发开没开、引擎暂没暂停、在不在回声保护期
-        if (current) {
+        if (result.isFinal && result.text.trim()) {
+          history.push({ sentenceId: result.sentenceId, text: result.text, at: timers.now() })
+          if (history.length > 20) history.splice(0, history.length - 20)
+        }
+        // 停止口令：只在正在播放（或在等模型判断）时认；不管语音触发开没开、引擎暂没暂停、在不在回声保护期
+        if (current || pending) {
           const word = matchStopWord(result.text, settings.stopWords, settings.cues)
           if (word) {
+            cancelPending(`听到停止口令“${word}”`)
             stopCurrent(`听到停止口令“${word}”（主播说：“${result.text}”）`)
             // 这句话剩下的结果不再拿去匹配触发词
             trigger.push(result, settings.cues, { guarded: true, stableInterims: settings.stableInterims })
@@ -306,6 +402,10 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
           log({ ...base, detail: '已暂停（一键接管中），语音不触发' })
           return
         }
+        if (pending) {
+          log({ ...base, detail: `正在等模型判断“${pending.cue.name}”，这一条不排队` })
+          return
+        }
         const prev = lastPlayedAt.get(hit.cue.id)
         const cooldownMs = hit.cue.cooldownSec * 1000
         if (prev !== undefined && now - prev < cooldownMs) {
@@ -313,18 +413,20 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
           return
         }
         if (!isPlayable(hit.cue)) return
-        start(hit.cue, origin)
+        voiceStart(hit.cue, origin as PlayOrigin & { type: 'voice' }, result)
       })
     },
 
     play(cueId) {
       const cue = findCue(cueId)
       if (!cue) return { ok: false, message: '找不到这条素材（可能还没保存）' }
+      cancelPending('运营手动播放了另一条')
       stopCurrent('被手动播放的另一条打断')
       return start(cue, { type: 'manual' })
     },
 
     stop() {
+      cancelPending('运营点了停止播放')
       stopCurrent('运营点了停止播放')
     },
 
@@ -380,7 +482,10 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
     onEngineMode(mode) {
       const prev = lastMode
       lastMode = mode
-      if (mode === 'paused' && prev !== 'paused') stopCurrent('一键接管，停止播放')
+      if (mode === 'paused' && prev !== 'paused') {
+        cancelPending('一键接管')
+        stopCurrent('一键接管，停止播放')
+      }
       if (mode !== prev) notify()
     },
 
@@ -395,7 +500,10 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
       if (prev !== true || offlineTimer !== undefined) return
       offlineTimer = timers.setTimeout(() => {
         offlineTimer = undefined
-        if (lastLive === false) stopCurrent('下播，停止播放')
+        if (lastLive === false) {
+          cancelPending('下播')
+          stopCurrent('下播，停止播放')
+        }
       }, CUE_LIMITS.offlineStopDelayMs)
     },
 
@@ -412,6 +520,10 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
     },
 
     dispose() {
+      if (pending) {
+        pending.ctrl.abort()
+        pending = undefined
+      }
       if (offlineTimer !== undefined) timers.clearTimeout(offlineTimer)
       offlineTimer = undefined
       if (current) {

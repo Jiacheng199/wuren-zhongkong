@@ -18,6 +18,7 @@ import type { Engine, LogStore } from '@shared/engine'
 import type { ProductCatalog } from '@shared/productCatalog'
 import type { ModelApi } from '../comments/model'
 import { createMediaController } from './controller'
+import { createMediaJudge } from './intentJudge'
 import { toLogInput } from './log'
 import { transparencyProblem } from './look'
 import { createObsSecretStore } from './obs/secret'
@@ -123,7 +124,17 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
     getLook: () => store.get().idleLook
   })
 
+  // 模型判断“是不是真要播”（CLAUDE.md 第 28 条）：开关和模型由集成会话传进来，默认关
+  const judge = options.intentJudge
+    ? (() => {
+        const ij = options.intentJudge
+        const mj = createMediaJudge({ getModelApi: () => ij.getModelApi() })
+        return { enabled: () => ij.enabled(), configured: () => mj.configured(), judge: mj.judge }
+      })()
+    : undefined
+
   controller = createMediaController({
+    ...(judge ? { judge } : {}),
     getSettings: () => store.get(),
     isPaused: () => engine.getState().mode !== 'running',
     // 有 OBS 目标的走 OBS 切场景，其余走播放窗口。停止两边都发（只有正在播的那边会处理）

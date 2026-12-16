@@ -1,7 +1,8 @@
 /**
- * 链路 10：回复模型的接口设置（运营自己填地址、模型名、密钥）。
+ * 链路 10：AI 模型的接口设置（运营自己填地址、模型名、密钥）。
  * - 在真实的 Electron 里保存：密钥用系统的加密存储，落盘文件里搜不到原文，界面拿不回原文。
  * - 重启以后还在；清除以后没有。
+ * - 回复评论和判断主播意思各存各的模型。
  * - 不合法的地址存不进去。
  * 密钥是这里现编的假值，不是真的。
  */
@@ -88,5 +89,21 @@ describe.skipIf(!enabled)('联调：回复模型的接口设置', () => {
   it('清除密钥以后没有了', async () => {
     const s = (await save({ url: URL, model: 'another-model', key: '' })) as ModelApiStatus
     expect(s.hasKey).toBe(false)
+  })
+
+  it('两个用途各存各的模型，重启以后还在；没密钥时测试和读列表说清缺什么', async () => {
+    const s = (await save({ url: URL, model: 'reply-model', intentModel: 'intent-model' })) as ModelApiStatus
+    expect(s).toMatchObject({ model: 'reply-model', intentModel: 'intent-model' })
+    // 只改回复的模型，判断意思的不动
+    expect(await save({ url: URL, model: 'reply-model-2' })).toMatchObject({ model: 'reply-model-2', intentModel: 'intent-model' })
+    // 不是百炼的地址，不能借语音服务密钥
+    expect(await save({ url: URL, model: 'reply-model-2', useAsrKey: true })).toHaveProperty('error')
+    const dataRoot = app.dataRoot
+    await app.close({ keepData: true })
+    app = await launchApp({ config: mockConfig(), dataRoot })
+    expect(await status()).toMatchObject({ url: URL, model: 'reply-model-2', intentModel: 'intent-model', useAsrKey: false, canUseAsrKey: false, hasKey: false })
+    // 没有密钥，下面两个都不会发请求
+    expect(await app.js('console', "window.wzk.testModelApi('intent')")).toMatchObject({ ok: false, message: expect.stringContaining('还没填 API Key') })
+    expect(await app.js('console', 'window.wzk.listModels()')).toMatchObject({ ok: false, models: [], message: expect.stringContaining('还没填 API Key') })
   })
 })
