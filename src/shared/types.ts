@@ -216,6 +216,12 @@ export interface EngineState {
   liveStartSource?: 'page' | 'seen' | 'manual'
   /** 各功能当前档位；被自检关掉的功能为 'off' */
   levels: Record<'F1' | 'F2' | 'F3', AutomationLevel | 'off'>
+  /**
+   * 连续没成功，本场被软件自己停掉或退回“先确认”的几项；控制台据此显示真实的方式，而不是配置里选的。
+   * directExplain 听到口令直接讲解、replyAuto 自动发送回复：退回先确认；reply 回复评论：停用，接管后恢复才重新打开。
+   * 都没有时为 undefined。
+   */
+  degraded?: { directExplain?: true; replyAuto?: true; reply?: true }
   /** unverifiedSince：讲解中的那一行滚出了屏幕，这是上一次读到的值，从这个时间起没法核对。有值时不要据此拦“正在讲解中，不重复点” */
   currentExplain?: { cartIndex: number; productId?: string; title?: string; unverifiedSince?: number }
   /**

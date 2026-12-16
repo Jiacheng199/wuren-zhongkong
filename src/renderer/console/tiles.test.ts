@@ -27,6 +27,14 @@ describe('讲解这一格：真实的方式', () => {
     expect(explain('off', on).value).toBe('已关闭')
   })
 
+  it('直接讲连续没成功、本场退回：写“已改回确认”，不再算自己执行', () => {
+    const list = tiles({ levels: { ...HINT, F2: 'confirm' }, config: { voiceDirectExplain: { enabled: true } }, degraded: { directExplain: true } })
+    expect(find(list, 'explain')).toMatchObject({ value: '已改回确认', tone: 'warn', auto: false })
+    expect(runningDetail(list, false)).toBe('要执行的动作都会先等你确认')
+    // 没开直接讲时，这个标记不影响
+    expect(explain('confirm', {}, { degraded: { directExplain: true } }).value).toBe('确认')
+  })
+
   it('自动：写出倒数几秒；0 秒写明不倒数；配置取不到按默认 3 秒', () => {
     expect(explain('auto', { limits: limits(2) })).toMatchObject({ value: '倒数 2 秒自动', auto: true })
     expect(explain('auto', { limits: limits(0) }).value).toBe('直接自动执行')
@@ -47,6 +55,13 @@ describe('讲解这一格：真实的方式', () => {
 
 describe('评论回复、播素材：开着才有一格', () => {
   const reply = (enabled: boolean, level: 'confirm' | 'auto'): ModeConfig => ({ levels: HINT, commentReply: { enabled, level, minIntervalSec: 30, maxPerSession: 60 } })
+  it('连续没发出去：停用时写“已停用”；恢复后这一场写“已改回确认”', () => {
+    const on = reply(true, 'auto')
+    expect(find(tiles({ config: on, degraded: { reply: true, replyAuto: true } }), 'comments')).toMatchObject({ value: '已停用', auto: false })
+    expect(find(tiles({ config: on, degraded: { replyAuto: true } }), 'comments')).toMatchObject({ value: '已改回确认', auto: false })
+    expect(find(tiles({ config: reply(true, 'confirm'), degraded: { replyAuto: true } }), 'comments')!.value).toBe('确认后发')
+  })
+
 
   it('评论回复', () => {
     expect(find(tiles({ config: reply(false, 'auto') }), 'comments')).toBeUndefined()

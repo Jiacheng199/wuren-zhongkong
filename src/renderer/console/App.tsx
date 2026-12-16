@@ -130,7 +130,7 @@ function PageBar({ control }: { control: PageWindowControl }) {
 }
 
 function StatusPanel({ state, now, demo, actions, config, media, readOnly }: { state: EngineState; now: number; demo: boolean; actions: ConsoleActions; config: ModeConfig | null; media: MediaSource; readOnly: boolean }) {
-  const tiles = statusTiles({ levels: state.levels, keepExplain: state.keepExplain, config, media: media.settings, judging: media.status?.judging })
+  const tiles = statusTiles({ levels: state.levels, degraded: state.degraded, keepExplain: state.keepExplain, config, media: media.settings, judging: media.status?.judging })
   const head = headline(state, runningDetail(tiles, readOnly))
   const clock = liveClockView(state, now)
   const mic = micLabel(state.mic)

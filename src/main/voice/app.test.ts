@@ -58,7 +58,7 @@ describe('startVoiceForApp', () => {
     const log = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     expect(startVoiceForApp({ engine, getConfig: () => config, env: { WZK_VOICE_REPLAY: '/某个/脚本.txt' }, isPackaged: true })).toBeNull()
     expect(engine.raiseAlert).toHaveBeenCalledTimes(1)
-    expect(engine.raiseAlert.mock.calls[0]?.[0].message).toContain('DASHSCOPE_API_KEY')
+    expect(engine.raiseAlert.mock.calls[0]?.[0].message).toContain('还没填语音服务的密钥')
     expect(log.mock.calls[0]?.[0]).toContain('WZK_VOICE_REPLAY')
     log.mockRestore()
   })

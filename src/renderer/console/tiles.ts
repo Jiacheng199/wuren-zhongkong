@@ -30,6 +30,8 @@ export interface StatusTile {
 
 export interface TileInput {
   levels: EngineState['levels']
+  /** 连续没成功，本场被软件停掉或退回先确认的 */
+  degraded?: EngineState['degraded']
   keepExplain?: EngineState['keepExplain']
   config: ModeConfig | null | undefined
   media: Pick<MediaCueSettings, 'cues' | 'voiceTrigger'> | null | undefined
@@ -73,15 +75,19 @@ function explainTile(input: TileInput): StatusTile {
     case 'auto':
       return { ...base, value: countdownText(sec, ''), tone: 'warn', auto: true, title: `听到口令后${sec > 0 ? `倒数 ${sec} 秒自己点讲解，倒数时可以取消` : '不倒数，马上自己点讲解'}${keepTitle}` }
     case 'confirm':
+      if (config?.voiceDirectExplain?.enabled && input.degraded?.directExplain)
+        return { ...base, value: '已改回确认', tone: 'warn', auto: false, title: `直接讲连续没成功，这一场改成先出卡片等你确认${keepTitle}` }
       if (config?.voiceDirectExplain?.enabled) return { ...base, value: '直接讲', tone: 'warn', auto: true, title: `听到“N 号链接”、认得出是哪个商品时，软件直接点讲解，不用你确认${keepTitle}` }
       return { ...base, value: '确认', tone: 'ok', auto: false, title: `听到口令出一张卡片，你点确认才讲解${keepTitle}` }
   }
 }
 
-function commentsTile(config: ModeConfig | null | undefined): StatusTile | null {
+function commentsTile({ config, degraded }: TileInput): StatusTile | null {
   const reply = config?.commentReply
   if (!reply?.enabled) return null
   const base = { key: 'comments' as const, name: '评论回复', section: 'comments' as const }
+  if (degraded?.reply) return { ...base, value: '已停用', tone: 'danger', auto: false, title: '回复连续没发出去，已经停用。点“一键接管”处理后再恢复，才会重新打开' }
+  if (reply.level === 'auto' && degraded?.replyAuto) return { ...base, value: '已改回确认', tone: 'warn', auto: false, title: '自动发送连续没发出去，这一场改成你点确认才发' }
   if (reply.level !== 'auto') return { ...base, value: '确认后发', tone: 'ok', auto: false, title: '建议的回复出一张卡片，你点确认才发到评论区' }
   const sec = config?.limits?.autoCountdownSec ?? DEFAULT_LIMITS.autoCountdownSec
   return { ...base, value: countdownText(sec, '发'), tone: 'warn', auto: true, title: sec > 0 ? `建议的回复倒数 ${sec} 秒后自己发到评论区，倒数时可以取消` : '建议的回复不倒数，马上自己发到评论区' }
@@ -122,7 +128,7 @@ function pausedTile(feature: 'F1' | 'F3', input: TileInput): StatusTile | null {
 }
 
 export function statusTiles(input: TileInput): StatusTile[] {
-  return [explainTile(input), commentsTile(input.config), mediaTile(input), pausedTile('F1', input), pausedTile('F3', input)].filter((t): t is StatusTile => t !== null)
+  return [explainTile(input), commentsTile(input), mediaTile(input), pausedTile('F1', input), pausedTile('F3', input)].filter((t): t is StatusTile => t !== null)
 }
 
 /** 运行中那一行小字：哪些会自己执行，还是每一步都等你点 */
@@ -135,5 +141,5 @@ export function runningDetail(tiles: StatusTile[], readOnly: boolean): string {
   }
   if (auto.length > 0) return `会自己执行：${auto.join('、')}`
   if (readOnly) return '只读模式，软件不会在百应页面上操作'
-  return tiles.some((t) => t.tone === 'ok') ? '要执行的动作都会先等你确认' : '只提示，不会自己操作'
+  return tiles.some((t) => t.tone === 'ok' || t.value === '已改回确认') ? '要执行的动作都会先等你确认' : '只提示，不会自己操作'
 }

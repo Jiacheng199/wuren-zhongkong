@@ -453,11 +453,11 @@ export function remindLevels(configLevels: FeatureLevels, disabled: Partial<Reco
   if (mode === 'paused') details.push('自动操作现在是“已暂停”，开播后在控制台点“恢复”才会开始')
   return {
     id: 'levels',
-    title: '各功能档位',
+    title: '各功能怎么执行',
     status: 'info',
     summary: FEATURES.map((f) => `${FEATURE_NAMES[f]}${LEVEL_NAMES[disabled[f] ? 'off' : configLevels[f]]}`).join('，'),
     details,
-    advice: '要换档位，到“开播配置”里改'
+    advice: '要改，到“开播配置”里改'
   }
 }
 

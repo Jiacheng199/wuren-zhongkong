@@ -74,11 +74,11 @@ export function demoProblemReport(at: number): SelfCheckReport {
       otherConsole,
       {
         id: 'levels',
-        title: '各功能档位',
+        title: '各功能怎么执行',
         status: 'info',
         summary: '秒杀改价确认，讲解确认，福袋和券关闭',
         details: ['秒杀改价：确认', '讲解：确认', '福袋和券：关闭（自检关掉的，原来是提示；找不到福袋列表）', '自动操作现在是“已暂停”，开播后在控制台点“恢复”才会开始'],
-        advice: '要换档位，到“开播配置”里改'
+        advice: '要改，到“开播配置”里改'
       }
     ],
     { disabled: { F3: '找不到福袋列表' }, configLevels: { F1: 'confirm', F2: 'confirm', F3: 'hint' }, levels: { F1: 'confirm', F2: 'confirm', F3: 'off' } }
@@ -100,11 +100,11 @@ export function demoPassReport(at: number): SelfCheckReport {
       otherConsole,
       {
         id: 'levels',
-        title: '各功能档位',
+        title: '各功能怎么执行',
         status: 'info',
         summary: '秒杀改价确认，讲解确认，福袋和券提示',
         details: ['秒杀改价：确认', '讲解：确认', '福袋和券：提示', '自动操作现在是“已暂停”，开播后在控制台点“恢复”才会开始'],
-        advice: '要换档位，到“开播配置”里改'
+        advice: '要改，到“开播配置”里改'
       }
     ],
     { disabled: {}, configLevels: { F1: 'confirm', F2: 'confirm', F3: 'hint' }, levels: { F1: 'confirm', F2: 'confirm', F3: 'hint' } }

@@ -66,7 +66,7 @@ export function startVoiceForApp(options: AppVoiceOptions): Voice | null {
     const provider = createParaformerFromEnv(env)
     if (!provider) {
       // 没有密钥：到这里为止没建麦克风来源、没开采集窗口、没建任何网络连接
-      options.engine.raiseAlert({ code: 'asrError', feature: 'F2', message: '没有配置语音识别密钥（DASHSCOPE_API_KEY），语音口令不可用' })
+      options.engine.raiseAlert({ code: 'asrError', feature: 'F2', message: '还没填语音服务的密钥，听不到口令。到“开播配置 → 这台电脑”里填，再重开软件' })
       return null
     }
     voice = createVoice({ ...options, onEvent, provider, mic: createElectronMicSource({ isPackaged }), device: { deviceId: env['WZK_MIC_DEVICE'] || undefined, label: env['WZK_MIC_LABEL'] || undefined } })

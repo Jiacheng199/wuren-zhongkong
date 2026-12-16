@@ -76,7 +76,7 @@ const errorText = (err: unknown): string => (err instanceof Error ? err.message 
 
 /** 语音识别有没有配置：和 src/main/voice/app.ts 选识别服务的规则一致 */
 export function asrStatusFromEnv(env: Record<string, string | undefined>, voiceStarted = true): AsrStatus {
-  if (!env['WZK_VOICE_REPLAY'] && !env['DASHSCOPE_API_KEY']) return { configured: false, detail: '没有配置语音识别密钥（DASHSCOPE_API_KEY）' }
+  if (!env['WZK_VOICE_REPLAY'] && !env['DASHSCOPE_API_KEY']) return { configured: false, detail: '还没填语音服务的密钥，到“开播配置 → 这台电脑”里填' }
   if (!voiceStarted) return { configured: false, detail: '语音模块没有启动（见告警里的原因）' }
   return { configured: true }
 }
