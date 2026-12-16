@@ -1,0 +1,37 @@
+/* 开播配置“这台电脑”一页。开关、行、折叠块的样子在 ui.css，这里只补自己的 */
+.cp-intro { margin: 0 0 12px; color: #8b929d; font-size: 13px; line-height: 1.6; }
+.cp-ok { color: #57ab5a; }
+.cp-warn { color: #e3b341; }
+.cp-error { color: #f47067; }
+.cp-muted { color: #8b929d; }
+.cp-line { margin: 8px 0 0; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.cp-line button.link { margin-left: 8px; font-size: 13px; }
+.cp-wrap { flex-wrap: wrap; row-gap: 8px; }
+.cp-wrap > .ui-row-text { flex-basis: 260px; }
+.cp-wrap > .ui-row-ctl { flex-wrap: wrap; }
+
+/* 开关下面写“现在实际怎样”的一条 */
+.cp-now { padding: 8px 12px; border-left: 3px solid #4a515d; border-radius: 0 6px 6px 0; background: #14171b; font-size: 13px; line-height: 1.6; color: #c9ced6; }
+.cp-now.is-ok { border-left-color: #57ab5a; }
+.cp-now.is-warn { border-left-color: #e3b341; }
+.cp-now b { margin-right: 8px; }
+
+/* 改了还没重开：一直挂在这一页顶上 */
+.cp-restart { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 16px; margin-bottom: 16px; padding: 10px 14px; border: 1px solid #6b5520; border-radius: 8px; background: #2a2414; }
+.cp-restart-text { flex: 1 1 auto; min-width: 0; font-size: 13px; line-height: 1.6; color: #d9cfae; }
+.cp-restart-text b { display: block; font-size: 14px; color: #f0cf72; }
+.cp-restart button { flex: none; }
+
+.cp-key-edit { display: flex; gap: 8px; }
+.cp-key-edit input { flex: 0 1 360px; min-width: 120px; }
+.cp-key-edit button { flex: none; }
+
+.cp-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 14px; margin: 0; padding: 8px 12px; border-radius: 6px; background: #14171b; font-size: 13px; line-height: 1.6; }
+.cp-facts dt { color: #8b929d; }
+.cp-facts dd { margin: 0; overflow-wrap: anywhere; }
+
+.cp-form { display: grid; grid-template-columns: max-content minmax(150px, 260px) minmax(0, 1fr); gap: 8px 12px; align-items: center; padding: 8px 0 4px; }
+.cp-form input { width: 100%; box-sizing: border-box; }
+.cp-form small { color: #8b929d; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.cp-form-actions { grid-column: 2 / -1; display: flex; align-items: center; gap: 10px; }
+.cp-tips { margin: 10px 0 0; padding-left: 20px; color: #aab0ba; font-size: 13px; line-height: 1.7; }
