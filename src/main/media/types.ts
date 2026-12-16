@@ -232,6 +232,8 @@ export interface MediaStatus {
   playerAdjusting?: boolean
   /** 这台电脑上透明窗口可能是黑的原因（没用显卡合成等）；没问题时不填 */
   transparencyProblem?: string
+  /** 正在问模型“是不是真要播”的那一条 */
+  judging?: { cueId: string; name: string }
   /** OBS 连接状态（没打开 OBS 时 state 为 off） */
   obs?: ObsStatusView
   /** 最近一次播放的结果（给界面显示一行） */
