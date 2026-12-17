@@ -79,7 +79,11 @@ npm run dev:mock   # 启动，左边是假的中控台页面
 npm run typecheck
 npm test
 npm run build
+npm run verify       # 合并前跑全部检查：类型、单元、冒烟、联调同时跑，约 3 分半；不改写 out/ 里正在用的程序
+npm run release:wait # 推送 main 后等新版上线，一能下载就告诉你版本号
 ```
+
+推送 main 后，检查和打包在“Windows 安装包”里同时跑，检查全部通过才上线；别的分支由“Windows 检查”检查。
 
 ## 目录
 
