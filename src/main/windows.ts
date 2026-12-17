@@ -166,22 +166,23 @@ export function createMainWindow(shopId = 'default', options: MainWindowOptions 
   let wc: Electron.WebContents
   let pageWindow: PageWindowControl | undefined
 
-  const page = separate ? undefined : new WebContentsView({ webPreferences: pagePrefs })
-  if (page) window.contentView.addChildView(page)
-  window.contentView.addChildView(consoleView)
-  const layout = (): void => {
-    const { width, height } = window.contentView.getBounds()
-    const pageWidth = page ? Math.max(width - CONSOLE_WIDTH, 0) : 0
-    page?.setBounds({ x: 0, y: 0, width: pageWidth, height })
-    consoleView.setBounds({ x: pageWidth, y: 0, width: width - pageWidth, height })
-  }
-  // 启动时菜单等可能稍后才占用高度，内容区改变不一定伴随外窗 resize。
-  window.contentView.on('bounds-changed', layout)
-  layout()
-
-  if (page) {
+  if (!separate) {
+    const page = new WebContentsView({ webPreferences: pagePrefs })
+    window.contentView.addChildView(page)
+    window.contentView.addChildView(consoleView)
+    const layout = (): void => {
+      const { width, height } = window.contentView.getBounds()
+      const pageWidth = Math.max(width - CONSOLE_WIDTH, 0)
+      page.setBounds({ x: 0, y: 0, width: pageWidth, height })
+      consoleView.setBounds({ x: pageWidth, y: 0, width: width - pageWidth, height })
+    }
+    window.contentView.on('bounds-changed', layout)
+    layout()
     wc = page.webContents
   } else {
+    // 独立控制台占满原生内容区，让 Electron 在启动和缩放时直接确定视口大小。
+    window.setContentView(consoleView)
+
     // 百应页面：独立窗口。启动时是调出状态（看得见，和以前一样能直接操作）
     const pageWin = new BrowserWindow({ ...PAGE_WINDOW_SIZE, title: '百应中控台', show: windowMode === 'normal', webPreferences: pagePrefs })
     quietShow(pageWin)

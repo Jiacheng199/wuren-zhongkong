@@ -21,19 +21,23 @@ const setSummoned = (app: App, summoned: boolean): Promise<{ ok: boolean; messag
 
 const consoleWindow = `
   const wc = h.need('console')
-  const win = h.electron.BaseWindow.getAllWindows().find(w => w.contentView.children.some(v => v.webContents === wc))
+  const win = h.electron.BaseWindow.getAllWindows().find(w => w.contentView.webContents === wc)
   const root = win.contentView
 `
 
 async function checkFooter(app: App): Promise<void> {
-  const { width, height, zoom, view } = await app.run<{
-    width: number; height: number; zoom: number; view: { width: number; height: number }
-  }>(consoleWindow + `
-    return { ...root.getBounds(), zoom: wc.getZoomFactor(), view: root.children.find(v => v.webContents === wc).getBounds() }
-  `)
-  // 视口自身也可能被裁掉，不能只和 innerHeight 比。
-  expect(view).toMatchObject({ x: 0, y: 0, width, height })
-  await until('控制台视口跟随内容区', () => app.js('console', `Math.abs(innerWidth * ${zoom} - ${width}) <= 2 && Math.abs(innerHeight * ${zoom} - ${height}) <= 2`))
+  // 启动时原生布局还可能变化，每次都同时核对窗口、内容区和页面。
+  await until('控制台视口跟随内容区', () => app.run<boolean>(consoleWindow + `
+    const content = win.getContentBounds()
+    const view = root.getBounds()
+    const zoom = wc.getZoomFactor()
+    const [width, height] = await h.js('console', '[innerWidth, innerHeight]')
+    if (view.width > content.width + 2 || view.height > content.height + 2 ||
+        Math.abs(width * zoom - view.width) > 2 || Math.abs(height * zoom - view.height) > 2) {
+      throw new Error(JSON.stringify({ window: win.getBounds(), content, view, zoom, width, height }))
+    }
+    return true
+  `))
   const visible = await app.js('console', `Array.from(document.querySelectorAll('.wzk-footer button'), b => {
     const r = b.getBoundingClientRect()
     return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight &&
@@ -46,10 +50,11 @@ it.skipIf(!enabled)('独立控制台默认启动、缩放和重启时，底部�
   requireBuild()
   let app = await launchApp({ config: mockConfig(), env: { WZK_PAGE_WINDOW: '1' } })
   try {
+    // 联调的窗口始终隐藏，需要允许渲染进程处理尺寸变化。
+    await app.run("h.need('console').setBackgroundThrottling(false)")
     await checkFooter(app)
     // 模拟外窗先报告尺寸，随后菜单等占用 26 像素，内容区改变时外窗不再触发 resize。
     await app.run(consoleWindow + `
-      wc.setBackgroundThrottling(false)
       const bounds = root.getBounds()
       root.setBounds({ ...bounds, height: bounds.height + 26 })
       win.emit('resize')
@@ -75,6 +80,7 @@ it.skipIf(!enabled)('独立控制台默认启动、缩放和重启时，底部�
     await app.close({ keepData: true })
     app = await launchApp({ dataRoot: app.dataRoot })
     expect(await pageState(app)).toMatchObject({ separate: true, summoned: true })
+    await app.run("h.need('console').setBackgroundThrottling(false)")
     await checkFooter(app)
     const point = await app.js('console', `(() => {
       const r = [...document.querySelectorAll('.wzk-footer button')].find(b => b.textContent.trim() === '开播配置').getBoundingClientRect()
