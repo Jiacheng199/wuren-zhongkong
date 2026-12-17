@@ -354,6 +354,22 @@ describe.skipIf(!enabled)('冒烟测试：Electron + 假中控台页面，真点
         })
       }
 
+      for (const [name, index] of [['停 3 秒恢复', 4], ['停 3 秒恢复', 7], ['再滚一下才恢复', 12]] as const) {
+        smoke(`直播反馈的尺寸（滚动后点不到，${name}）：讲解 ${index} 号`, `滚动后整层点不到（${name}）：等到能点了只点一次，讲到 ${index} 号`, (c) => {
+          const extra = c.extra as { after: List; ms: number }
+          expect(c.result).toMatchObject({ ok: true, verified: true })
+          expect(c.pageClicks).toBe(1)
+          expect(extra.after.explaining).toBe(index)
+          expect(extra.ms).toBeLessThan(12_000)
+        })
+      }
+      smoke('直播反馈的尺寸（滚动后点不到，一直不恢复）：讲解 7 号', '一直点不到：一下都不点，标明是页面暂时不收点击', (c) => {
+        expect(c.result).toMatchObject({ ok: false, verified: false, pageBusy: true })
+        expect(c.result?.detail).toContain('页面暂时不收点击')
+        expect(c.pageClicks).toBe(0)
+        expect((c.extra as { ms: number }).ms).toBeLessThan(13_000)
+      })
+
       smoke('真实页面的尺寸（被弹窗挡住）：讲解 19 号', '被弹窗整个挡住：不滚、不挪页面、不点，失败说明里有诊断数字，没有商品名', (c) => {
         const extra = c.extra as { after: List; pageTopBefore: number; pageTop: number }
         expect(c.result).toMatchObject({ ok: false, verified: false })

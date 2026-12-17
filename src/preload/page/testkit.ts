@@ -162,6 +162,8 @@ export function loadMock(search = ''): MockPage {
       const box = scroller()
       if (box && inList(x, y)) {
         if (overlay) return overlay
+        // 列表里那一整层暂时不收点击（scrolllock）：点到的是外面的滚动容器
+        if ((box.firstElementChild as HTMLElement | null)?.style.pointerEvents === 'none') return box
         for (const row of Array.from(box.querySelectorAll('[role="button"][style]')) as HTMLElement[]) {
           const r = vRowRect(row)
           if (!inside(r, x, y)) continue
@@ -235,7 +237,11 @@ export function loadMock(search = ''): MockPage {
         return scrollY - before
       }
       const before = mock.listScrollTop()
-      return mock.scrollListTo(before + deltaY) - before
+      const moved = mock.scrollListTo(before + deltaY) - before
+      // jsdom 改 scrollTop 不会派发滚动事件，这里补上（假页面的 scrolllock 靠它）
+      const box = scroller()
+      if (moved !== 0 && box) box.dispatchEvent(new (window as unknown as { Event: typeof Event }).Event('scroll'))
+      return moved
     },
     close: () => dom.window.close()
   }

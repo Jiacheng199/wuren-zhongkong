@@ -27,6 +27,8 @@
                              一直伸到屏幕下面，只露出 2 整行，页面本身也能滚
         ?fault=scrolllock    （只对虚拟列表）列表滚动时，商品行暂时“点不到”（pointer-events: none），停下 250 毫秒后恢复——
                              很多虚拟列表都这样做
+        &lockMs=3000         （配合 scrolllock）停下多久以后才恢复。真实页面有超过 1.5 秒的（2026-12-17 直播反馈）
+        ?fault=lockstuck     （配合 scrolllock）滚动距离大的那一下之后一直不恢复，要再轻轻滚一下（不到 100 像素）才恢复
         ?fault=rowcover      （只对虚拟列表）每一行的正中间被一条别的东西压住（不挡按钮）
         ?fault=noop          点击没反应
         ?fault=slow          点击后 1.5 秒才生效
@@ -546,11 +548,15 @@
             // 真实页面是滚动之后过一小会儿才把新的行画出来；static=1（单元测试）时立刻画
             let pending
             let unlock
+            let lastTop = 0
+            const lockMs = Number(params.get('lockMs')) || 250
             real.scroller.addEventListener('scroll', () => {
               if (faults.has('scrolllock')) {
+                const moved = Math.abs(real.scroller.scrollTop - lastTop)
+                lastTop = real.scroller.scrollTop
                 real.rows.style.pointerEvents = 'none'
                 clearTimeout(unlock)
-                unlock = setTimeout(() => { real.rows.style.pointerEvents = '' }, 250)
+                if (!faults.has('lockstuck') || moved < 100) unlock = setTimeout(() => { real.rows.style.pointerEvents = '' }, lockMs)
               }
               if (isStatic) return renderRealRows()
               clearTimeout(pending)

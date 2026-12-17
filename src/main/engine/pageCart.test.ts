@@ -190,3 +190,50 @@ describe('照旧出卡片的情况', () => {
     expect(t.engine.submit(explain(3, 'confirm', { type: 'timeline', ruleId: 'r1' })).status).toBe('pendingConfirm')
   })
 })
+
+describe('页面暂时不收点击，一下都没点（2026-12-17 直播反馈：两次之后整场不再直接讲解）', () => {
+  const BUSY: ExecResult = { ok: false, verified: false, pageBusy: true, detail: '3 号商品的“讲解”按钮在屏幕里，但页面暂时不收点击，没有点' }
+
+  it('直接讲解：每次都告警，但不计入连续失败，后面的口令照样直接执行；马上再说一遍也执行', async () => {
+    const t = setup({ direct: true })
+    t.engine.reportPage({ cart: rows([3, '防晒衣', 'x3']), cartUpdatedAt: T0 })
+    t.results.push(BUSY, BUSY, BUSY)
+    for (let i = 0; i < 3; i++) {
+      const r = t.engine.submit(explain(3, 'confirm'))
+      await tick(1500)
+      expect(t.find(r.id)).toMatchObject({ status: 'failed', detail: expect.stringContaining('没有点') })
+    }
+    expect(t.engine.getState().alerts.some((a) => a.code === 'pageActionFailed')).toBe(true)
+    expect(t.engine.getState().degraded).toBeUndefined()
+    const next = t.engine.submit(explain(3, 'confirm'))
+    await tick(1500)
+    expect(t.calls).toHaveLength(4)
+    expect(t.find(next.id)?.status).toBe('succeeded')
+  })
+
+  it('真的点了但没成功的照旧：连续 2 次就退回出卡片', async () => {
+    const t = setup({ direct: true })
+    t.engine.reportPage({ cart: rows([3, '防晒衣', 'x3']), cartUpdatedAt: T0 })
+    const bad: ExecResult = { ok: false, verified: false, detail: '点了，但页面没有变' }
+    t.results.push(bad, BUSY, bad)
+    for (let i = 0; i < 3; i++) {
+      t.engine.submit(explain(3, 'confirm'))
+      await tick(60_000)
+    }
+    expect(t.engine.getState().degraded).toMatchObject({ directExplain: true })
+    expect(t.engine.submit(explain(3, 'confirm')).status).toBe('pendingConfirm')
+  })
+
+  it('倒数后自动讲：不停掉这个商品的自动执行', async () => {
+    const t = setup({ levels: { F2: 'auto' } })
+    t.engine.reportPage({ cart: rows([3, '防晒衣', 'x3']), cartUpdatedAt: T0 })
+    t.results.push(BUSY)
+    const r = t.engine.submit(explain(3, 'auto'))
+    await tick(COUNTDOWN_MS + 1500)
+    expect(t.find(r.id)?.status).toBe('failed')
+    const again = t.engine.submit(explain(3, 'auto'))
+    expect(again.status).toBe('countdown')
+    await tick(COUNTDOWN_MS + 1500)
+    expect(t.find(again.id)?.status).toBe('succeeded')
+  })
+})
