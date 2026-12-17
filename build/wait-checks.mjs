@@ -6,8 +6,8 @@ import { execFileSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
 
 export const PREFIX = '检查 / '
-/** 至少要有这几项：基本检查 1 项 + 联调两组。少了说明检查没跑全，不能当作通过 */
-export const MIN_CHECKS = 3
+/** 至少要有这几项：基本检查 1 项 + 联调三组。少了说明检查没跑全，不能当作通过 */
+export const MIN_CHECKS = 4
 
 /** 看一眼各项检查：'pass' 全过；'wait' 还没跑完；{ failed } 有没通过的 */
 export function judge(jobs, prefix = PREFIX, min = MIN_CHECKS) {

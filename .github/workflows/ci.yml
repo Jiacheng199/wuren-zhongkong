@@ -57,7 +57,7 @@ jobs:
 
   # 整条链路联调：真的启动软件，对着假中控台页面跑（临时用户数据目录、窗口不显示、外部请求全拦）。
   # 和上面的检查分开：联调慢、偶尔会受机器快慢影响，不拖住基本检查的结果。
-  # 分成两组在两台机器上同时跑，怎么分见 tests/e2e/vitest.config.ts
+  # 分成三组在三台机器上同时跑，每台同时只开两份软件（开三份时机器太忙，会误报没过）。怎么分见 tests/e2e/sequencer.ts
   e2e:
     needs: same
     if: ${{ !cancelled() && needs.same.outputs.skip != 'true' }}
@@ -66,10 +66,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
     env:
       # 每次启动的软件输出（主进程打印的内容）写到这个目录，失败时传上来
       WZK_E2E_LOG_DIR: ${{ github.workspace }}\e2e-logs
+      WZK_E2E_WORKERS: 2
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -82,7 +83,8 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p e2e-logs
-          npm run test:e2e -- --shard=${{ matrix.shard }}/2 2>&1 | tee e2e-logs/vitest.log
+          # 没过的文件单独再跑一次；重跑才过的会在运行页面上留一条提醒
+          node build/e2e-ci.mjs ${{ matrix.shard }}/3 2>&1 | tee e2e-logs/vitest.log
       - name: 失败时上传日志
         if: failure()
         # 产物存储额度满了也不影响结果：测试输出在上一步的日志里也能看到

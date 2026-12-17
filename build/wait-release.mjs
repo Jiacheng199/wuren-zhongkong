@@ -29,6 +29,14 @@ while (Date.now() - startedAt < 30 * 60_000) {
       process.exit(1)
     }
     console.log(`${version} 已上线（从打包开始 ${Math.round((Date.now() - Date.parse(run.created_at)) / 1000)} 秒）：${run.html_url}`)
+    // 联调有重跑才过的：说出来，免得真问题被当成机器慢
+    for (const job of jobs.filter((j) => j.name.includes('e2e'))) {
+      try {
+        for (const a of JSON.parse(gh('api', `repos/${repo}/check-runs/${job.id}/annotations`))) if (a.title === '联调重跑才过') console.log(`注意：${a.title}：${a.message}`)
+      } catch {
+        /* 读不到提醒不影响上线结果 */
+      }
+    }
     process.exit(0)
   }
   const bad = jobs.filter((j) => j.status === 'completed' && !['success', 'skipped'].includes(j.conclusion))
