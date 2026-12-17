@@ -201,7 +201,7 @@ export async function launchApp(options: LaunchOptions = {}): Promise<App> {
       }
       socket.destroy()
       saveOutput()
-      if (!closeOptions.keepData) rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
+      if (!closeOptions.keepData) cleanUp(dir)
     },
     async kill(killOptions = {}) {
       if (!exited) {
@@ -212,10 +212,19 @@ export async function launchApp(options: LaunchOptions = {}): Promise<App> {
       }
       socket.destroy()
       saveOutput()
-      if (!killOptions.keepData) rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
+      if (!killOptions.keepData) cleanUp(dir)
     }
   }
   return app
+}
+
+/** 删临时目录。Windows 上软件刚退出时文件可能还被占着：多试几次，还删不掉就留着（不是测试没过） */
+function cleanUp(dir: string): void {
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+  } catch (error) {
+    console.warn(`临时目录没删掉，不影响结果：${error instanceof Error ? error.message : String(error)}`)
+  }
 }
 
 export const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
