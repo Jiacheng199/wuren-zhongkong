@@ -378,7 +378,7 @@ async function main(): Promise<SmokeCase[]> {
   })
 
   // —— 虚拟列表：30 个商品，列表区域只画出露在里面的几行（真实中控台就是这样）。滚轮是主进程发的真实滚轮事件 ——
-  if (hasGroup('虚拟列表：') || hasGroup('真实页面的尺寸') || hasGroup('后台操作页：')) {
+  if (hasGroup('虚拟列表：') || hasGroup('真实页面的尺寸') || hasGroup('直播反馈的尺寸') || hasGroup('后台操作页：')) {
     const scrollSteps: string[] = []
     const seeker = createExecutor({ bridge, onStep: (s) => void (s.step === 'scroll' && scrollSteps.push(s.detail)) })
     // 接一个假引擎，看“当前讲解”上报成什么
@@ -490,7 +490,7 @@ async function main(): Promise<SmokeCase[]> {
 
     // —— 2026-12-12 用户在真实页面上测“讲解 19 号”失败时的尺寸：页面 1140×908，一行高 208，
     //    列表从 400 左右开始、一直伸到屏幕下面，只露出 2 整行，页面本身也能滚 ——
-    if (hasGroup('真实页面的尺寸')) {
+    if (hasGroup('真实页面的尺寸') || hasGroup('直播反馈的尺寸')) {
       const REAL_SIZE = 'variant=real&live=1&count=53&listHeight=856&rowHeight=208&listTop=400'
       view.setBounds({ x: 0, y: 0, width: 1140, height: 908 })
       await wait(300)
@@ -514,6 +514,24 @@ async function main(): Promise<SmokeCase[]> {
           return finish(key, result, { atOpen, after: await list(), afterShape: await shape(), scrollSteps: [...scrollSteps], ms: Date.now() - startedAt, pageTop: await wc.executeJavaScript('window.scrollY') })
         })
       }
+      // 2026-12-17 直播反馈时的尺寸：页面 1484×835，16 个商品，列表 1178 高、伸到屏幕下面；滚动后整层有一阵不收点击
+      view.setBounds({ x: 0, y: 0, width: 1484, height: 835 })
+      await wait(300)
+      for (const [name, fault, index] of [
+        ['停 3 秒恢复', 'scrolllock&lockMs=3000', 4],
+        ['停 3 秒恢复', 'scrolllock&lockMs=3000', 7],
+        ['再滚一下才恢复', 'scrolllock,lockstuck', 12],
+        ['一直不恢复', 'scrolllock&lockMs=60000', 7]
+      ] as [string, string, number][]) {
+        await scenario(`直播反馈的尺寸（滚动后点不到，${name}）：讲解 ${index} 号`, async (key) => {
+          await open(`variant=real&live=1&count=16&listHeight=1178&rowHeight=147&listTop=330&fault=${fault}`)
+          const startedAt = Date.now()
+          const result = await seeker.execute(record('explain', { cartIndex: index }), signal())
+          return finish(key, result, { after: await list(), ms: Date.now() - startedAt })
+        })
+      }
+      view.setBounds({ x: 0, y: 0, width: 1140, height: 908 })
+      await wait(300)
       // 被弹窗整个挡住：不滚不点，失败说明里带着诊断数字
       await scenario('真实页面的尺寸（被弹窗挡住）：讲解 19 号', async (key) => {
         await open(`${REAL_SIZE}&fault=covered`)

@@ -553,6 +553,12 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
       return false
     }
   }
+  /** pointer-events: none 是从哪一层开始的（写进诊断里，用来认出页面为什么不收点击）；就是按钮自己就不写 */
+  const lockHolder = (el: Element): string => {
+    let holder: Element = el
+    while (holder.parentElement && pointerEventsNone(holder.parentElement)) holder = holder.parentElement
+    return holder === el ? '' : `（从 ${shapeOf(holder, '')} 这一层开始）`
+  }
   /**
    * 按钮是灰的：自己或者所在的按钮（button / role=button）有 disabled、aria-disabled="true"。
    * 不看 class 名（真实页面的 class 是打包生成的，看名字容易把正常按钮认成灰的，那样就一个都不点了）。
@@ -766,7 +772,22 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     }
     let rect = geometry.rect(el)
     let visible = hittable(rect)
-    if (!visible) {
+    /**
+     * 整个按钮都在屏幕里（也在列表露出来的范围里），只是它所在的那一层暂时不收点击（pointer-events: none）：
+     * 很多虚拟列表在滚动时这样做，停下一会儿才恢复。这时再去“滚到中间”，列表又算刚滚过，锁得更久，所以只如实报告、不挪。
+     */
+    const lockedInPlace = (r: typeof rect): boolean => {
+      if (r.width <= 0 || r.height <= 0 || !pointerEventsNone(el)) return false
+      const scroller = geometry.scrollerOf(el)
+      const clip = scroller ? geometry.rect(scroller) : undefined
+      const shown = (p: { x: number; y: number }): boolean =>
+        inView(p) && (!clip || (p.x >= clip.x && p.y >= clip.y && p.x < clip.x + clip.width && p.y < clip.y + clip.height))
+      const c = centerOf(r)
+      if (![c, { x: r.x + 1, y: r.y + 1 }, { x: r.x + r.width - 1, y: r.y + r.height - 1 }].every(shown)) return false
+      const top = geometry.topElementAt(c.x, c.y)
+      return !!top && top !== el && top.contains(el)
+    }
+    if (!visible && !lockedInPlace(rect)) {
       // 不在屏幕内、或者只露出一部分：滚到可视区中间再看一次。被弹窗挡住的话滚了也没用，照样是不可见
       geometry.scrollIntoView(el)
       rect = geometry.rect(el)
@@ -786,7 +807,7 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     const allIn = [c, { x: rect.x + 1, y: rect.y + 1 }, { x: rect.x + rect.width - 1, y: rect.y + rect.height - 1 }].every(inView)
     const hidden = covered ? 'covered' : blocked && allIn ? 'blocked' : 'offscreen'
     const r = (n: number): number => Math.round(n)
-    const diag = `按钮在 (${r(rect.x)}, ${r(rect.y)}) 宽 ${r(rect.width)} 高 ${r(rect.height)}，视口 ${r(v.width)}×${r(v.height)}，中心点${!inView(c) ? '不在视口里' : top ? `上是 ${shapeOf(top, top === el || el.contains(top) ? '是按钮自己' : top.contains(el) ? '是按钮外面那层' : '不相干')}` : '上什么都没有'}${pointerEventsNone(el) ? '，按钮本身 pointer-events: none' : ''}${disabled ? '，按钮是灰的' : ''}`
+    const diag = `按钮在 (${r(rect.x)}, ${r(rect.y)}) 宽 ${r(rect.width)} 高 ${r(rect.height)}，视口 ${r(v.width)}×${r(v.height)}，中心点${!inView(c) ? '不在视口里' : top ? `上是 ${shapeOf(top, top === el || el.contains(top) ? '是按钮自己' : top.contains(el) ? '是按钮外面那层' : '不相干')}` : '上什么都没有'}${pointerEventsNone(el) ? `，按钮本身 pointer-events: none${lockHolder(el)}` : ''}${disabled ? '，按钮是灰的' : ''}`
     return { found: true, rect, text, visible, hidden, ...(disabled ? { disabled } : {}), ...(covered ? { blocker: shapeOf(top, '') } : {}), diag }
   }
 

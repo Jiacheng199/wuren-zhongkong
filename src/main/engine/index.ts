@@ -836,6 +836,15 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       return
     }
     const direct = directIds.has(record.id)
+    if (res.pageBusy && !res.ok) {
+      // 页面这会儿不收点击，一下都没点：告警让人知道没切成，但不是“点了对不上”，不计入连续失败、不停掉这个商品；
+      // 去重时间也退回去，主播马上再说一遍还会执行
+      undoStartMarks(record)
+      const detail = `${res.detail ?? '页面暂时不收点击，没有点'}。再说一遍口令，或者在操作台点“讲解”`
+      transition(record, 'failed', detail)
+      addAlert({ code: 'pageActionFailed', feature: record.feature, message: `${record.summary}：${detail}` })
+      return
+    }
     if (res.ok && res.verified) {
       if (direct) directFails = 0
       transition(record, 'succeeded', res.detail ?? (direct ? DIRECT_NOTE : undefined))

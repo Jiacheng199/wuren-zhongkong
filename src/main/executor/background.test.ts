@@ -366,3 +366,101 @@ describe('持续讲解：“弹出讲解卡”变灰（2026-12-16 用户反馈�
     })
   })
 })
+
+describe('列表滚动后整层暂时不收点击（2026-12-17 直播反馈：4 号、7 号“点到的是按钮外面那一层”）', () => {
+  const LOCK = `${VIRTUAL}&fault=scrolllock`
+
+  async function locked(search: string, body: (t: ReturnType<typeof setup> & { exec: (r: ActionRecord, ms?: number) => Promise<ExecResult>; moves: () => number }) => Promise<void>): Promise<void> {
+    vi.useFakeTimers()
+    try {
+      const t = setup(search)
+      let moved = 0
+      const real = t.page.geometry.scrollIntoView.bind(t.page.geometry)
+      t.page.geometry.scrollIntoView = (el) => {
+        moved++
+        real(el)
+      }
+      const exec = async (r: ActionRecord, ms = 20_000): Promise<ExecResult> => {
+        const running = t.executor.execute(r, new AbortController().signal)
+        await vi.advanceTimersByTimeAsync(ms)
+        return running
+      }
+      await body({ ...t, exec, moves: () => moved })
+    } finally {
+      vi.useRealTimers()
+    }
+  }
+
+  it('停下 3 秒才恢复：等到能点了再点一次，等的时候不去挪页面', async () => {
+    await locked(`${LOCK}&lockMs=3000`, async ({ page: p, exec, clicks, moves }) => {
+      const result = await exec(record(17))
+      expect(result).toMatchObject({ ok: true, verified: true })
+      expect(p.mock.state.explaining).toBe(17)
+      expect(clicks).toHaveLength(1)
+      expect(moves()).toBe(0)
+      expect(result.detail).toMatch(/等了 [\d.]+ 秒/)
+    })
+  })
+
+  it('一直不恢复：轻轻滚一小下之后恢复，再点', async () => {
+    await locked(`${LOCK},lockstuck`, async ({ page: p, exec, clicks, wheels }) => {
+      const result = await exec(record(17))
+      expect(result).toMatchObject({ ok: true, verified: true })
+      expect(p.mock.state.explaining).toBe(17)
+      expect(clicks).toHaveLength(1)
+      expect(Math.abs(wheels[wheels.length - 1]!)).toBeLessThan(100)
+    })
+  })
+
+  it('怎么都不恢复：10 秒内给出结果，一下都不点，标明是页面暂时不收点击', async () => {
+    await locked(`${LOCK}&lockMs=60000`, async ({ page: p, exec, clicks, moves }) => {
+      const result = await exec(record(17), 12_000)
+      expect(result).toMatchObject({ ok: false, verified: false, pageBusy: true })
+      expect(result.detail).toContain('没有点')
+      expect(clicks).toEqual([])
+      expect(moves()).toBe(0)
+      expect(p.mock.state.explaining).not.toBe(17)
+    })
+  })
+
+  it('按钮在屏幕里但整层锁着：找按钮时不挪页面，诊断里写明是哪一层锁的', async () => {
+    await locked(`${LOCK}&lockMs=60000`, async ({ page: p, reader, moves }) => {
+      p.wheel({ x: 400, y: 500 }, 40)
+      const found = reader.locate({ type: 'explainButton', cartIndex: 2 }) as LocateResultEx
+      expect(found).toMatchObject({ found: true, visible: false, hidden: 'blocked' })
+      expect(found.diag).toMatch(/pointer-events: none（从 div.*这一层开始）/)
+      expect(moves()).toBe(0)
+    })
+  })
+
+  it('续弹赶上页面不收点击：这次跳过、不算失败；连着 7 次才算失败', async () => {
+    await locked('variant=real&live=1&count=30&listHeight=420', async ({ page: p, exec, clicks }) => {
+      expect(await exec(record(2))).toMatchObject({ ok: true })
+      const rows = p.document.querySelector('.rl-vscroll')!.firstElementChild as HTMLElement
+      rows.style.pointerEvents = 'none'
+      const pop: ActionRecord = { ...record(2), kind: 'explainPop', reason: { type: 'keepExplain', cartIndex: 2, round: 1 } }
+      for (let i = 0; i < 6; i++) expect(await exec(pop)).toMatchObject({ ok: false, skipped: true })
+      const seventh = await exec(pop)
+      expect(seventh.ok).toBe(false)
+      expect(seventh.skipped).toBeUndefined()
+      expect(clicks).toHaveLength(1)
+      rows.style.pointerEvents = ''
+      expect(await exec(pop)).toMatchObject({ ok: true, verified: true })
+    })
+  })
+
+  it('等的时候一键接管：马上停，不点也不再滚', async () => {
+    await locked(`${LOCK}&lockMs=60000`, async ({ executor, clicks, wheels }) => {
+      const controller = new AbortController()
+      const running = executor.execute(record(17), controller.signal)
+      await vi.advanceTimersByTimeAsync(2000)
+      const before = wheels.length
+      controller.abort()
+      await vi.advanceTimersByTimeAsync(50)
+      expect(await running).toMatchObject({ ok: false })
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(clicks).toEqual([])
+      expect(wheels).toHaveLength(before)
+    })
+  })
+})
