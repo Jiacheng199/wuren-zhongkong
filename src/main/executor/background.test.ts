@@ -34,7 +34,7 @@ function record(cartIndex: number): ActionRecord {
   return { id: `act-${cartIndex}`, kind: 'explain', feature: 'F2', level: 'confirm', cartIndex, reason: { type: 'manual', by: 'operator' }, summary: '测试', createdAt: 0, status: 'executing', statusAt: 0 }
 }
 
-function setup(search = VIRTUAL) {
+function setup(search = VIRTUAL, extra: Partial<Parameters<typeof createExecutor>[0]> = {}) {
   page = loadMock(search)
   const p = page
   const reader = createPageReader({ document: p.document, href: () => p.window.location.href, geometry: p.geometry, now: () => Date.now() })
@@ -61,7 +61,7 @@ function setup(search = VIRTUAL) {
       el.dispatchEvent(new Mouse('click', { bubbles: true, cancelable: true, clientX: x, clientY: y }))
     }
   }
-  const executor = createExecutor({ bridge, verifyPollMs: 10, verifyTimeoutMs: 500, seek: { settlePollMs: 10, settleTimeoutMs: 100 }, onCovered: (i) => covered.push(i) })
+  const executor = createExecutor({ bridge, verifyPollMs: 10, verifyTimeoutMs: 500, seek: { settlePollMs: 10, settleTimeoutMs: 100 }, ...extra, onCovered: (i) => covered.push(i) })
   const drawnRow = (i: number) => reader.cartView(true).rows.find((r) => r.cartIndex === i)
   return { page: p, reader, executor, wheels, clicks, covered, drawnRow, run: (i: number) => executor.execute(record(i), new AbortController().signal) }
 }
@@ -188,10 +188,10 @@ describe('后台操作页：看不见的按钮', () => {
   })
 
   it('整个列表被弹窗挡住：不滚、不点，回调 onCovered（整个商品列表）', async () => {
-    const { run, wheels, clicks, covered, page: p } = setup(`${VIRTUAL}&fault=covered`)
+    const { run, wheels, clicks, covered, page: p } = setup(`${VIRTUAL}&fault=covered`, { blockedWaitMs: 300 })
     p.mock.scrollListTo(1500)
     const result = await run(2)
-    expect(result).toMatchObject({ ok: false, verified: false })
+    expect(result).toMatchObject({ ok: false, verified: false, pageBusy: true })
     expect(result.detail).toContain('没找到 2 号商品：商品列表被遮住了或不在屏幕内，没法滚动')
     expect(wheels).toEqual([])
     expect(clicks).toEqual([])
@@ -199,10 +199,10 @@ describe('后台操作页：看不见的按钮', () => {
   })
 
   it('目标那一行画着、按钮被弹窗压着：不点，说“被弹窗或浮层挡住了”，回调 onCovered（带挡住它的东西的形状）', async () => {
-    const { run, clicks, covered } = setup('variant=real&live=1&fault=covered')
+    const { run, clicks, covered } = setup('variant=real&live=1&fault=covered', { blockedWaitMs: 300 })
     const result = await run(2)
-    expect(result).toMatchObject({ ok: false, verified: false })
-    expect(result.detail).toMatch(/^2 号商品的“讲解”按钮被页面上的弹窗或浮层挡住了，没有点（按钮在 \(\d+, \d+\) 宽 \d+ 高 \d+，视口 \d+×\d+，中心点上是 div\.mask_J7 .*不相干）$/)
+    expect(result).toMatchObject({ ok: false, verified: false, pageBusy: true })
+    expect(result.detail).toMatch(/^2 号商品的“讲解”按钮被页面上的弹窗或浮层挡住了，等了 [\d.]+ 秒还在，没有点（按钮在 \(\d+, \d+\) 宽 \d+ 高 \d+，视口 \d+×\d+，中心点上是 div\.mask_J7 .*不相干）。请先在百应页面上把它关掉$/)
     expect(clicks).toEqual([])
     expect(covered).toHaveLength(1)
     expect(covered[0]).toMatchObject({ recordId: 'act-2', label: '2 号商品的“讲解”按钮', cartIndex: 2 })
@@ -241,11 +241,11 @@ describe('installPageAdapter：执行器干活前叫停空闲滚动、被挡住�
     let executor: { execute: (r: ActionRecord, s: AbortSignal) => Promise<{ ok: boolean; detail?: string }> } | undefined
     const engine = { reportPage: vi.fn(), noteManualAction: vi.fn(), raiseAlert: vi.fn(), clearAlert: vi.fn(), setExecutor: (e: typeof executor) => void (executor = e) }
     const signals: { reason: string; message: string; detail?: string }[] = []
-    const adapter = installPageAdapter({ webContents: wc as never, engine: engine as never, rules: RULES, onSummonNeeded: (s) => signals.push(s), sweep: { isAllowed: () => false } })
+    const adapter = installPageAdapter({ webContents: wc as never, engine: engine as never, rules: RULES, executor: { blockedWaitMs: 300 }, onSummonNeeded: (s) => signals.push(s), sweep: { isAllowed: () => false } })
     const pause = vi.spyOn(adapter.sweeper, 'pause')
     const noteAction = vi.spyOn(adapter.sweeper, 'noteAction')
     const result = await executor!.execute(record(2), new AbortController().signal)
-    expect(result).toMatchObject({ ok: false, detail: '2 号商品的“讲解”按钮被页面上的弹窗或浮层挡住了，没有点' })
+    expect(result).toMatchObject({ ok: false, pageBusy: true, detail: expect.stringMatching(/^2 号商品的“讲解”按钮被页面上的弹窗或浮层挡住了，等了 [\d.]+ 秒还在，没有点。请先在百应页面上把它关掉$/) })
     expect(wc.sendInputEvent).not.toHaveBeenCalled()
     expect(pause).toHaveBeenCalledTimes(1)
     expect(noteAction).toHaveBeenCalledTimes(1)
@@ -462,5 +462,98 @@ describe('列表滚动后整层暂时不收点击（2026-12-17 直播反馈：4 
       expect(clicks).toEqual([])
       expect(wheels).toHaveLength(before)
     })
+  })
+})
+
+describe('按钮或列表被弹窗挡住（2026-12-17 直播反馈：4 号被弹窗挡住，两次之后整场不再直接讲解）', () => {
+  const SHORT = 'variant=real&live=1&count=30&listHeight=420'
+  type Ctx = ReturnType<typeof setup> & { exec: (r: ActionRecord, ms?: number) => Promise<ExecResult> }
+
+  async function timed(search: string, body: (t: Ctx) => Promise<void>): Promise<void> {
+    vi.useFakeTimers()
+    try {
+      const t = setup(search)
+      const exec = async (r: ActionRecord, ms = 20_000): Promise<ExecResult> => {
+        const running = t.executor.execute(r, new AbortController().signal)
+        await vi.advanceTimersByTimeAsync(ms)
+        return running
+      }
+      await body({ ...t, exec })
+    } finally {
+      vi.useRealTimers()
+    }
+  }
+
+  it('弹窗 2 秒后没了：接着点一次，讲到要的那个；弹窗还在的时候一下都不点', async () => {
+    await timed(`${SHORT}&fault=covered`, async ({ page: p, exec, clicks, covered }) => {
+      setTimeout(() => {
+        expect(clicks).toEqual([])
+        p.mock.closeOverlay()
+      }, 2000)
+      const result = await exec(record(2))
+      expect(result).toMatchObject({ ok: true, verified: true, detail: expect.stringMatching(/等了 2[\d.]* 秒/) })
+      expect(clicks).toHaveLength(1)
+      expect(p.mock.state.explaining).toBe(2)
+      expect(covered).toEqual([])
+    })
+  })
+
+  it('整个列表被挡住、目标还要滚动才看得到：弹窗没了再滚过去点', async () => {
+    await timed(`${VIRTUAL}&fault=covered`, async ({ page: p, exec, clicks, wheels, covered }) => {
+      setTimeout(() => {
+        expect(wheels).toEqual([])
+        p.mock.closeOverlay()
+      }, 2000)
+      const result = await exec(record(17))
+      expect(result).toMatchObject({ ok: true, verified: true })
+      expect(clicks).toHaveLength(1)
+      expect(p.mock.state.explaining).toBe(17)
+      expect(covered).toEqual([])
+    })
+  })
+
+  it('弹窗一直不关：不点，也不去关弹窗；标明是页面点不了，10 秒内给出结果', async () => {
+    for (const index of [2, 17]) {
+      await timed(`${VIRTUAL}&fault=covered`, async ({ page: p, exec, clicks, wheels, covered }) => {
+        const result = await exec(record(index), 10_000)
+        expect(result).toMatchObject({ ok: false, verified: false, pageBusy: true, detail: expect.stringContaining('没有点') })
+        expect(clicks).toEqual([])
+        expect(wheels).toEqual([])
+        expect(p.mock.state.overlay).toBe(true)
+        expect(covered).toHaveLength(1)
+      })
+    }
+  })
+
+  it('续弹赶上弹窗：前 6 次跳过、第 7 次才算失败；弹窗关了接着弹', async () => {
+    await timed(SHORT, async ({ page: p, exec, clicks }) => {
+      expect(await exec(record(2))).toMatchObject({ ok: true })
+      p.mock.openOverlay()
+      const pop: ActionRecord = { ...record(2), kind: 'explainPop', reason: { type: 'keepExplain', cartIndex: 2, round: 1 } }
+      for (let i = 0; i < 6; i++) expect(await exec(pop)).toMatchObject({ ok: false, skipped: true })
+      const seventh = await exec(pop)
+      expect(seventh.ok).toBe(false)
+      expect(seventh.skipped).toBeUndefined()
+      expect(clicks).toHaveLength(1)
+      p.mock.closeOverlay()
+      expect(await exec(pop)).toMatchObject({ ok: true, verified: true })
+    })
+  })
+
+  it('等弹窗的时候一键接管：马上停，弹窗关了也不点', async () => {
+    for (const index of [2, 17]) {
+      await timed(`${VIRTUAL}&fault=covered`, async ({ page: p, executor, clicks, wheels }) => {
+        const controller = new AbortController()
+        const running = executor.execute(record(index), controller.signal)
+        await vi.advanceTimersByTimeAsync(1500)
+        controller.abort()
+        await vi.advanceTimersByTimeAsync(50)
+        expect(await running).toMatchObject({ ok: false })
+        p.mock.closeOverlay()
+        await vi.advanceTimersByTimeAsync(10_000)
+        expect(clicks).toEqual([])
+        expect(wheels).toEqual([])
+      })
+    }
   })
 })

@@ -158,8 +158,8 @@ describe.skipIf(!enabled)('冒烟测试：Electron + 假中控台页面，真点
   })
 
   smoke('按钮被遮住：讲解 2 号', '按钮被弹窗遮住：不点', (c) => {
-    expect(c.result).toMatchObject({ ok: false, verified: false })
-    expect(c.result?.detail).toContain('2 号商品的“讲解”按钮被页面上的弹窗或浮层挡住了，没有点')
+    expect(c.result).toMatchObject({ ok: false, verified: false, pageBusy: true })
+    expect(c.result?.detail).toContain('2 号商品的“讲解”按钮被页面上的弹窗或浮层挡住了，等了')
     expect(c.pageClicks).toBe(0)
   })
 
@@ -368,6 +368,21 @@ describe.skipIf(!enabled)('冒烟测试：Electron + 假中控台页面，真点
         expect(c.result?.detail).toContain('页面暂时不收点击')
         expect(c.pageClicks).toBe(0)
         expect((c.extra as { ms: number }).ms).toBeLessThan(13_000)
+      })
+
+      for (const index of [4, 14]) {
+        smoke(`直播反馈的尺寸（弹窗挡住，2 秒后关掉）：讲解 ${index} 号`, `弹窗 2 秒后关掉：接着点一次，讲到 ${index} 号`, (c) => {
+          expect(c.result).toMatchObject({ ok: true, verified: true })
+          expect(c.pageClicks).toBe(1)
+          expect((c.extra as { after: List }).after.explaining).toBe(index)
+        })
+      }
+      smoke('直播反馈的尺寸（弹窗挡住，一直不关）：讲解 4 号', '弹窗一直不关：不点、不去关弹窗，标明是页面点不了', (c) => {
+        const extra = c.extra as { ms: number; overlay: boolean }
+        expect(c.result).toMatchObject({ ok: false, verified: false, pageBusy: true })
+        expect(c.pageClicks).toBe(0)
+        expect(extra.overlay).toBe(true)
+        expect(extra.ms).toBeLessThan(10_000)
       })
 
       smoke('真实页面的尺寸（被弹窗挡住）：讲解 19 号', '被弹窗整个挡住：不滚、不挪页面、不点，失败说明里有诊断数字，没有商品名', (c) => {
@@ -580,7 +595,7 @@ describe.skipIf(!enabled)('冒烟测试：Electron + 假中控台页面，真点
     })
 
     smoke('回复评论：回复框被遮住', '回复框被弹窗遮住：不点、不发', ({ name }) => {
-      expect(get(name).result).toEqual({ ok: false, verified: false, detail: '评论回复框被遮住了或不在屏幕内，没有发' })
+      expect(get(name).result).toEqual({ ok: false, verified: false, pageBusy: true, detail: '评论回复框被页面上的弹窗或浮层挡住了，没有发。请先在百应页面上把它关掉' })
       expect(boxesOf(name)).toMatchObject({ reply: '', replies: [] })
       expectHostUntouched(name)
     })

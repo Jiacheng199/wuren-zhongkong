@@ -52,6 +52,7 @@ export interface MockApi {
   hostBox(): HTMLTextAreaElement | null
   addComment(user: string, text: string): void
   setOnline(n: number): void
+  openOverlay(): void
   closeOverlay(): void
   openEdit(index: number): void
   closeEdit(): void

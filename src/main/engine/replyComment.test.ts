@@ -415,6 +415,19 @@ describe('回复评论：回查', () => {
     expect(t.calls).toHaveLength(2)
   })
 
+  it('回复框被弹窗挡住、什么都没填：不计入连续失败、不停用，同一阵子只告警一次；弹窗关了照常发', async () => {
+    const t = setup({ commentReply: { minIntervalSec: 10 } })
+    const busy: ExecResult = { ok: false, verified: false, pageBusy: true, detail: '评论回复框被页面上的弹窗或浮层挡住了，没有发' }
+    t.results.push(busy, busy, busy)
+    for (const text of ['第一段', '第二段', '第三段']) {
+      expect(await send(t, text)).toMatchObject({ status: 'failed', detail: expect.stringContaining('挡住了') })
+      await tick(10_000)
+    }
+    expect(t.engine.getHalted()).not.toHaveProperty('replyComment')
+    expect(t.engine.getState().alerts.filter((a) => a.code === 'pageActionFailed')).toHaveLength(1)
+    expect(await send(t, '第一段')).toMatchObject({ status: 'succeeded' })
+  })
+
   it('停用后只有运营接管再恢复才重新打开，连续失败数也清零', async () => {
     const t = setup({ commentReply: { minIntervalSec: 10 } })
     t.results.push(FAIL, FAIL)

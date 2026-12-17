@@ -31,7 +31,7 @@
 import type { LocateResult, Rect } from '@shared/adapter'
 import type { ExecResult } from '@shared/engine'
 import type { ActionRecord } from '@shared/types'
-import type { InputState, LocateTargetEx, PageSnapshotEx } from '../../preload/page/protocol'
+import type { InputState, LocateResultEx, LocateTargetEx, PageSnapshotEx } from '../../preload/page/protocol'
 
 export const COMMENT_INPUT = 'commentInput'
 export const HOST_MESSAGE_INPUT = 'hostMessageInput'
@@ -246,6 +246,8 @@ export async function runReply(ctx: ReplyContext, record: ActionRecord, signal: 
     ctx.step('locate', `评论回复框 found=${found.found} visible=${String(found.visible)}`)
     if (!found.found || !found.rect) return fail('页面上找不到评论回复框，没有发')
     if (!acceptable(found.text)) return fail(`找到的输入框提示语是“${found.text ?? ''}”，不像评论回复框，没有往里填`)
+    // 被弹窗挡住：一下都没点、什么都没填，不算“没发出去”（不计入连续失败）
+    if ((found as LocateResultEx).hidden === 'covered') return { ...fail('评论回复框被页面上的弹窗或浮层挡住了，没有发。请先在百应页面上把它关掉'), pageBusy: true }
     if (!found.visible) return fail('评论回复框被遮住了或不在屏幕内，没有发')
     await ctx.waitClickSlot(signal)
     check()

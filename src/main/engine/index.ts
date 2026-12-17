@@ -305,6 +305,8 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
   let replyCount = 0
   /** 连续没发出去的次数；成功一次清零 */
   let replyFails = 0
+  /** 回复框被弹窗挡住，这一阵子已经告警过了 */
+  let replyBusyAlerted = false
   /** 文字 → 上一次发它的时间。只留 60 秒内的，不会越积越多 */
   const replyTextAt = new Map<string, number>()
   // 持续讲解
@@ -837,7 +839,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     }
     const direct = directIds.has(record.id)
     if (res.pageBusy && !res.ok) {
-      // 页面这会儿不收点击，一下都没点：告警让人知道没切成，但不是“点了对不上”，不计入连续失败、不停掉这个商品；
+      // 页面这会儿点不了（整层锁着、被弹窗挡住），一下都没点：告警让人知道没切成，但不是“点了对不上”，不计入连续失败、不停掉这个商品；
       // 去重时间也退回去，主播马上再说一遍还会执行
       undoStartMarks(record)
       const detail = `${res.detail ?? '页面暂时不收点击，没有点'}。再说一遍口令，或者在操作台点“讲解”`
@@ -1066,6 +1068,16 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
   // ───────── 回复评论 ─────────
   /** 发送结果：不重试；没发出去就告警，连续 2 次就停用回复评论（接管后再恢复才重新打开） */
   function onReplyResult(record: ActionRecord, res: ExecResult): void {
+    if (res.pageBusy && !res.ok) {
+      // 被弹窗挡住，什么都没填：不计入连续失败。自动发送时一条接一条，同一阵子只告警一次
+      undoStartMarks(record)
+      const detail = res.detail ?? '页面暂时点不了，没有发'
+      transition(record, 'failed', detail)
+      if (!replyBusyAlerted) addAlert({ code: 'pageActionFailed', feature: 'F4', message: `${record.summary}：${detail}` })
+      replyBusyAlerted = true
+      return
+    }
+    replyBusyAlerted = false
     if (res.ok && res.verified) {
       replyFails = 0
       transition(record, 'succeeded', res.detail)
