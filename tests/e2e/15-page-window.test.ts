@@ -19,6 +19,74 @@ const pageState = (app: App): Promise<PageWindowState> => app.js('console', 'win
 const setSummoned = (app: App, summoned: boolean): Promise<{ ok: boolean; message?: string; state: PageWindowState }> =>
   app.js('console', `window.wzk.setPageSummoned(${String(summoned)})`)
 
+const consoleWindow = `
+  const wc = h.need('console')
+  const win = h.electron.BaseWindow.getAllWindows().find(w => w.contentView.children.some(v => v.webContents === wc))
+  const root = win.contentView
+`
+
+async function checkFooter(app: App): Promise<void> {
+  const { width, height, zoom, view } = await app.run<{
+    width: number; height: number; zoom: number; view: { width: number; height: number }
+  }>(consoleWindow + `
+    return { ...root.getBounds(), zoom: wc.getZoomFactor(), view: root.children.find(v => v.webContents === wc).getBounds() }
+  `)
+  // 视口自身也可能被裁掉，不能只和 innerHeight 比。
+  expect(view).toMatchObject({ x: 0, y: 0, width, height })
+  await until('控制台视口跟随内容区', () => app.js('console', `Math.abs(innerWidth * ${zoom} - ${width}) <= 2 && Math.abs(innerHeight * ${zoom} - ${height}) <= 2`))
+  const visible = await app.js('console', `Array.from(document.querySelectorAll('.wzk-footer button'), b => {
+    const r = b.getBoundingClientRect()
+    return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight &&
+      document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === b
+  })`)
+  expect(visible).toEqual([true, true, true, true, true])
+}
+
+it.skipIf(!enabled)('独立控制台默认启动、缩放和重启时，底部五个入口完整可点', async () => {
+  requireBuild()
+  let app = await launchApp({ config: mockConfig(), env: { WZK_PAGE_WINDOW: '1' } })
+  try {
+    await checkFooter(app)
+    // 模拟外窗先报告尺寸，随后菜单等占用 26 像素，内容区改变时外窗不再触发 resize。
+    await app.run(consoleWindow + `
+      wc.setBackgroundThrottling(false)
+      const bounds = root.getBounds()
+      root.setBounds({ ...bounds, height: bounds.height + 26 })
+      win.emit('resize')
+      root.setBounds(bounds)
+    `)
+    await checkFooter(app)
+    // 用工作区的逻辑尺寸模拟 Windows 显示缩放和任务栏，包含低于原最小高度的屏幕。
+    for (const [width, height, scaleFactor] of [[1536, 824, 1.25], [1280, 680, 1.5], [1024, 568, 1.5]]) {
+      const fits = await app.run(consoleWindow + `
+        const screen = h.electron.screen
+        const display = screen.getDisplayMatching(win.getBounds())
+        const { x, y } = display.workArea
+        const workArea = { x, y, width: arg.width, height: arg.height }
+        screen.emit('display-metrics-changed', {}, { ...display, workArea, scaleFactor: arg.scaleFactor }, ['workArea', 'scaleFactor'])
+        const r = win.getBounds()
+        return r.x >= x && r.y >= y && r.x + r.width <= x + arg.width && r.y + r.height <= y + arg.height
+      `, { width, height, scaleFactor })
+      expect(fits).toBe(true)
+      await checkFooter(app)
+    }
+
+    await app.js('console', 'window.wzk.setAppSettings({ pageWindow: true })')
+    await app.close({ keepData: true })
+    app = await launchApp({ dataRoot: app.dataRoot })
+    expect(await pageState(app)).toMatchObject({ separate: true, summoned: true })
+    await checkFooter(app)
+    const point = await app.js('console', `(() => {
+      const r = [...document.querySelectorAll('.wzk-footer button')].find(b => b.textContent.trim() === '开播配置').getBoundingClientRect()
+      return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) }
+    })()`)
+    await app.run("await h.mouseClick('console', arg.x, arg.y)", point)
+    await until('点击开播配置打开配置窗口', () => app.run<boolean>("return !!h.find('config')"))
+  } finally {
+    await app.close()
+  }
+})
+
 describe.skipIf(!enabled)('联调：百应页面在独立窗口里（后台操作页第 0 步）', () => {
   let app: App
   let k: ReturnType<typeof kit>
@@ -43,27 +111,19 @@ describe.skipIf(!enabled)('联调：百应页面在独立窗口里（后台操�
     expect(status).toMatchObject({ pageWindow: false, pageWindowActive: true, needsRestart: false })
   })
 
-  it('小窗口放大底栏字号再恢复：底部五个入口都完整露出，中心可点', async ({ onTestFinished }) => {
-    // 联调时窗口一直隐藏，需要让渲染进程处理连续的缩放。
+  it('小窗口放大底栏字号和页面再恢复：五个入口都完整露出，中心可点', async ({ onTestFinished }) => {
     await app.run("h.need('console').setBackgroundThrottling(false)")
     onTestFinished(async () => {
-      await app.run("h.need('console').setBackgroundThrottling(true)")
+      await app.run("h.need('console').setZoomFactor(1); h.need('console').setBackgroundThrottling(true)")
     })
-    for (const [width, height, fontSize] of [[380, 640, '150%'], [420, 680, '125%'], [460, 800, '']] as const) {
-      const size = await app.run<{ width: number; height: number }>(`
-        const wc = h.need('console')
-        const win = h.electron.BaseWindow.getAllWindows().find(w => w.contentView.children.some(v => v.webContents === wc))
-        win.setSize(arg.width, arg.height)
-        return win.contentView.getBounds()
-      `, { width, height })
-      await until(`控制台随窗口更新到 ${size.width}×${size.height}`, () => app.js('console', `Math.abs(innerWidth - ${size.width}) <= 2 && Math.abs(innerHeight - ${size.height}) <= 2`))
-      await app.js('console', `document.querySelector('.wzk-footer').style.fontSize = '${fontSize}'`)
-      const visible = await app.js('console', `Array.from(document.querySelectorAll('.wzk-footer button'), b => {
-        const r = b.getBoundingClientRect()
-        return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight &&
-          document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === b
-      })`)
-      expect(visible).toEqual([true, true, true, true, true])
+    for (const [width, height, zoom] of [[380, 640, 1.5], [420, 680, 1.25], [460, 800, 1]] as const) {
+      await app.run(consoleWindow + 'win.setSize(arg.width, arg.height)', { width, height })
+      await app.js('console', `document.querySelector('.wzk-footer').style.fontSize = '${zoom * 100}%'`)
+      await checkFooter(app)
+      await app.js('console', "document.querySelector('.wzk-footer').style.fontSize = ''")
+      await app.run("h.need('console').setZoomFactor(arg)", zoom)
+      await checkFooter(app)
+      await app.run("h.need('console').setZoomFactor(1)")
     }
   })
 

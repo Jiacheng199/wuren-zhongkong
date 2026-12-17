@@ -117,15 +117,39 @@ export function placeSideBySide(area: Rect, page: Rect, consoleWin: Rect): { pag
 export function createMainWindow(shopId = 'default', options: MainWindowOptions = {}): MainWindow {
   const separate = options.separatePage === true
   const area = screen.getPrimaryDisplay().workArea
+  const minimum = (workArea: Rect) => ({
+    minWidth: Math.min(separate ? 380 : 1100, workArea.width),
+    minHeight: Math.min(640, workArea.height)
+  })
   const window = new BaseWindow({
     width: Math.min(separate ? 460 : 1560, area.width),
     height: Math.min(940, area.height),
-    minWidth: Math.min(separate ? 380 : 1100, area.width),
-    minHeight: Math.min(640, area.height),
+    ...minimum(area),
     title: '无人中控台',
     show: windowMode === 'normal'
   })
   quietShow(window)
+
+  // 调整显示缩放后工作区可能比原窗口还矮。只收回越界部分，不重新排列其他窗口。
+  const fitConsole = (_event?: Electron.Event, changed?: Electron.Display): void => {
+    if (window.isDestroyed() || window.isMinimized() || window.isMaximized() || window.isFullScreen()) return
+    const current = window.getBounds()
+    const display = screen.getDisplayMatching(current)
+    if (changed && changed.id !== display.id) return
+    const work = (changed ?? display).workArea
+    const { minWidth, minHeight } = minimum(work)
+    window.setMinimumSize(minWidth, minHeight)
+    const width = Math.max(minWidth, Math.min(current.width, work.width))
+    const height = Math.max(minHeight, Math.min(current.height, work.height))
+    const x = Math.max(work.x, Math.min(current.x, work.x + work.width - width))
+    const y = Math.max(work.y, Math.min(current.y, work.y + work.height - height))
+    if (current.x !== x || current.y !== y || current.width !== width || current.height !== height) {
+      window.setBounds({ x, y, width, height })
+    }
+  }
+  screen.on('display-metrics-changed', fitConsole)
+  window.on('restore', fitConsole)
+  window.once('closed', () => screen.off('display-metrics-changed', fitConsole))
 
   const pagePrefs: Electron.WebPreferences = {
       // 每个店铺一个独立会话，登录状态互不串用；只保留浏览器自己的登录状态，不接触账号密码
@@ -142,29 +166,22 @@ export function createMainWindow(shopId = 'default', options: MainWindowOptions 
   let wc: Electron.WebContents
   let pageWindow: PageWindowControl | undefined
 
-  if (!separate) {
-    const page = new WebContentsView({ webPreferences: pagePrefs })
-    window.contentView.addChildView(page)
-    window.contentView.addChildView(consoleView)
-    const layout = (): void => {
-      const { width, height } = window.contentView.getBounds()
-      const pageWidth = Math.max(width - CONSOLE_WIDTH, 0)
-      page.setBounds({ x: 0, y: 0, width: pageWidth, height })
-      consoleView.setBounds({ x: pageWidth, y: 0, width: width - pageWidth, height })
-    }
-    layout()
-    window.on('resize', layout)
+  const page = separate ? undefined : new WebContentsView({ webPreferences: pagePrefs })
+  if (page) window.contentView.addChildView(page)
+  window.contentView.addChildView(consoleView)
+  const layout = (): void => {
+    const { width, height } = window.contentView.getBounds()
+    const pageWidth = page ? Math.max(width - CONSOLE_WIDTH, 0) : 0
+    page?.setBounds({ x: 0, y: 0, width: pageWidth, height })
+    consoleView.setBounds({ x: pageWidth, y: 0, width: width - pageWidth, height })
+  }
+  // 启动时菜单等可能稍后才占用高度，内容区改变不一定伴随外窗 resize。
+  window.contentView.on('bounds-changed', layout)
+  layout()
+
+  if (page) {
     wc = page.webContents
   } else {
-    // 主窗口只放控制台
-    window.contentView.addChildView(consoleView)
-    const layout = (): void => {
-      const { width, height } = window.contentView.getBounds()
-      consoleView.setBounds({ x: 0, y: 0, width, height })
-    }
-    layout()
-    window.on('resize', layout)
-
     // 百应页面：独立窗口。启动时是调出状态（看得见，和以前一样能直接操作）
     const pageWin = new BrowserWindow({ ...PAGE_WINDOW_SIZE, title: '百应中控台', show: windowMode === 'normal', webPreferences: pagePrefs })
     quietShow(pageWin)
