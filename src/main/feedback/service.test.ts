@@ -1,5 +1,5 @@
 /** 提交、送达、重试：阿里云和飞书都用假的；存盘用临时目录 */
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -71,6 +71,97 @@ function setup(over: Partial<FeedbackServiceOptions> = {}) {
   const latest = async (): Promise<FeedbackRecord> => (await service.list())[0]!
   return { service, world, puts, messages, submit, latest }
 }
+
+describe('反馈截图', () => {
+  it('仅发送提交时选中的图片，文字未成功不发图，断线重启后跳过已发的文字和图片', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const send = vi.fn().mockResolvedValueOnce('sent').mockRejectedValueOnce(new Error('敏感错误')).mockResolvedValue('sent')
+    const imageRelay = { peerId: () => 'a', send }
+    const t = setup({ imageRelay })
+    t.world.oss = false
+    t.world.feishu = () => ({ status: 503, body: '' })
+    const ids = ['未选', '第一张', '第二张', '第三张', '第四张'].map(s => t.service.addImage(Buffer.from(s)))
+    const row = await t.submit({ kind: 'bug', imageIds: ids.slice(1), sendGroupImages: true })
+    await t.service.settled()
+    expect(send).not.toHaveBeenCalled()
+    t.world.feishu = () => ({ status: 200, body: '{"code":0}' })
+    await vi.advanceTimersByTimeAsync(60_000)
+    await t.service.settled()
+    expect((await t.latest()).groupImages).toMatchObject({ sent: 1, status: 'waiting' })
+    expect(JSON.stringify(await t.latest())).not.toContain('敏感错误')
+    expect(t.messages).toHaveLength(2)
+    expect(t.messages[1]).toContain(row.id)
+    expect(t.messages[1]).not.toContain('第一张')
+    t.service.stop()
+    const b = setup({ imageRelay })
+    b.world.oss = false
+    await b.service.list()
+    b.service.start()
+    await vi.advanceTimersByTimeAsync(30_000)
+    await b.service.settled()
+    expect((await b.latest()).groupImages).toMatchObject({ sent: 4, status: 'sent' })
+    expect(b.messages).toHaveLength(0)
+    expect(send.mock.calls.map(([peer, x]) => [peer, x.id, x.index, x.count, Buffer.from(x.jpeg, 'base64').toString()]))
+      .toEqual([1, 2, 2, 3, 4].map(index => ['a', row.id, index, 4, ['','第一张','第二张','第三张','第四张'][index]]))
+    b.service.stop()
+  })
+
+  it('未配对提交后，配对完成要手动补图，不能补发文字或送到后来才配置的存储', async () => {
+    let peer: string | undefined
+    const send = vi.fn().mockResolvedValue('sent')
+    const t = setup({ imageRelay: { peerId: () => peer, send } })
+    t.world.oss = false
+    const row = await t.submit({ imageIds: [t.service.addImage(Buffer.from('选中'))], sendGroupImages: true })
+    await t.service.settled()
+    expect((await t.latest()).groupImages?.status).toBe('failed')
+    expect(send).not.toHaveBeenCalled()
+    peer = 'a'
+    t.world.oss = true
+    expect((await t.service.retry(row.id)).ok).toBe(true)
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(t.messages).toHaveLength(1)
+    expect(t.puts).toHaveLength(0)
+    t.service.stop()
+  })
+
+  it('拒绝改配到另一台 Mac 和被替换的截图', async () => {
+    let peer = 'a'
+    const send = vi.fn().mockResolvedValue('waiting')
+    const t = setup({ imageRelay: { peerId: () => peer, send } })
+    t.world.oss = false
+    const row = await t.submit({ imageIds: [t.service.addImage(Buffer.from('选中'))], sendGroupImages: true })
+    await t.service.settled()
+    peer = 'b'
+    expect((await t.service.retry(row.id)).ok).toBe(false)
+    peer = 'a'
+    writeFileSync(join(dir, row.id, '截图1.jpg'), '替换')
+    expect((await t.service.retry(row.id)).ok).toBe(false)
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(t.messages).toHaveLength(1)
+    t.service.stop()
+  })
+
+  it('无图、旧版有图、未配置群的记录均不自动补图', async () => {
+    const a = setup()
+    const old = await a.submit({ imageIds: [a.service.addImage(Buffer.from('旧图'))] })
+    await a.service.settled()
+    a.service.stop()
+    const send = vi.fn()
+    const b = setup({ imageRelay: { peerId: () => 'a', send } })
+    await b.service.retry(old.id)
+    await b.submit({ description: '我说截图已发，实际未选图' })
+    await b.service.settled()
+    await b.submit({ imageIds: [b.service.addImage(Buffer.from('未提示群内送图'))] })
+    await b.service.settled()
+    b.world.hook = undefined
+    await b.submit({ imageIds: [b.service.addImage(Buffer.from('仅本机'))] })
+    await b.service.settled()
+    expect(send).not.toHaveBeenCalled()
+    expect(b.messages).toHaveLength(2)
+    expect(b.messages[0]).not.toContain('截图由反馈机器人')
+    b.service.stop()
+  })
+})
 
 describe('提交', () => {
   it('只同步发到飞书的编号，进度离线可见且旧消息不覆盖新消息', async () => {

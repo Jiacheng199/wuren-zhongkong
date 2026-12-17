@@ -42,6 +42,8 @@ export interface FeedbackInput {
   /** 当时在做什么（只有 bug 用） */
   doing?: string
   imageIds: string[]
+  /** 选图时已向提交人展示群内投递提示 */
+  sendGroupImages?: boolean
   /** 带哪一份自动内容、带其中哪几块。主进程按 previewId 取当时给运营看的那份，不重新读 */
   previewId?: string
   sections: FeedbackSectionId[]
@@ -80,6 +82,7 @@ export interface FeedbackRecord {
   /** 带上的自动内容的标题 */
   attached: string[]
   delivery: Record<FeedbackChannel, FeedbackDelivery>
+  groupImages?: FeedbackDelivery & { sent: number }
   /** 正在发 */
   sending?: boolean
 }

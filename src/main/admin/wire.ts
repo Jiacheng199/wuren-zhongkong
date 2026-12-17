@@ -3,6 +3,11 @@ import { isIPv4 } from 'node:net'
 
 export const PORT = 18641
 export const LIMIT = 512 * 1024
+export const MAX_JPEG = 6 * 1024 * 1024
+// 一次只传一张，JPEG 和加密信封各做一次 base64 编码。
+export const IMAGE_LIMIT = 11 * 1024 * 1024
+export type FeedbackImageReport = { id: string; index: number; count: number; jpeg: string }
+export type ImageReceipt = 'sent' | 'waiting' | 'failed' | 'unknown'
 export function privateIP(ip: string) {
   return isIPv4(ip) && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip)
 }

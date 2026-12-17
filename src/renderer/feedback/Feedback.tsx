@@ -8,20 +8,11 @@ const MAX_IMAGES = 4
 export function FeedbackApp({ api, openConfig }: { api: WzkFeedbackApi; openConfig: () => void }) {
   const [tab, setTab] = useState<'new' | 'list'>('new')
   const [records, setRecords] = useState<FeedbackRecord[]>([])
-  const [settings, setSettings] = useState<FeedbackSettingsStatus | null>(null)
   const [justSent, setJustSent] = useState<string | null>(null)
 
   useEffect(() => {
     void api.list().then(setRecords, () => undefined)
-    const readSettings = (): void => void api.getSettings().then(setSettings, () => undefined)
-    readSettings()
-    // 去开播配置里填完再切回来，这里跟着变
-    window.addEventListener('focus', readSettings)
-    const off = api.onChange(setRecords)
-    return () => {
-      window.removeEventListener('focus', readSettings)
-      off()
-    }
+    return api.onChange(setRecords)
   }, [api])
 
   const sent = records.find((r) => r.id === justSent)
@@ -44,7 +35,7 @@ export function FeedbackApp({ api, openConfig }: { api: WzkFeedbackApi; openConf
             <Delivery api={api} record={sent} />
           </div>
         )}
-        <Form api={api} settings={settings} openConfig={openConfig} onSubmitted={(r) => {
+        <Form api={api} openConfig={openConfig} onSubmitted={(r) => {
             setRecords((list) => (list.some((x) => x.id === r.id) ? list : [r, ...list]))
             setJustSent(r.id)
             window.scrollTo(0, 0)
@@ -56,7 +47,14 @@ export function FeedbackApp({ api, openConfig }: { api: WzkFeedbackApi; openConf
   )
 }
 
-function Form({ api, settings, openConfig, onSubmitted }: { api: WzkFeedbackApi; settings: FeedbackSettingsStatus | null; openConfig: () => void; onSubmitted: (r: FeedbackRecord) => void }) {
+function Form({ api, openConfig, onSubmitted }: { api: WzkFeedbackApi; openConfig: () => void; onSubmitted: (r: FeedbackRecord) => void }) {
+  const [settings, setSettings] = useState<FeedbackSettingsStatus | null>(null)
+  useEffect(() => {
+    const readSettings = (): void => void api.getSettings().then(setSettings, () => undefined)
+    readSettings()
+    window.addEventListener('focus', readSettings)
+    return () => window.removeEventListener('focus', readSettings)
+  }, [api])
   const [kind, setKind] = useState<FeedbackKind>('bug')
   const [description, setDescription] = useState('')
   const [when, setWhen] = useState<When>('now')
@@ -69,6 +67,7 @@ function Form({ api, settings, openConfig, onSubmitted }: { api: WzkFeedbackApi;
   const [open, setOpen] = useState<FeedbackSectionId | null>(null)
   const [reading, setReading] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [adding, setAdding] = useState(false)
   const [note, setNote] = useState('')
   const seq = useRef(0)
 
@@ -97,15 +96,19 @@ function Form({ api, settings, openConfig, onSubmitted }: { api: WzkFeedbackApi;
 
   const isOn = (id: FeedbackSectionId, byDefault: boolean): boolean => on[id] ?? byDefault
   const add = async (from: () => Promise<{ images: FeedbackImage[]; message?: string }>): Promise<void> => {
+    setAdding(true)
     setNote('')
     try {
       const { images: got, message } = await from()
+      setSettings(await api.getSettings())
       const all = [...images, ...got]
       for (const extra of all.slice(MAX_IMAGES)) void api.removeImage(extra.id)
       setImages(all.slice(0, MAX_IMAGES))
       setNote(message ?? (all.length > MAX_IMAGES ? `截图最多 ${MAX_IMAGES} 张，多的没收` : ''))
     } catch (e) {
       setNote(errorText(e))
+    } finally {
+      setAdding(false)
     }
   }
 
@@ -120,6 +123,7 @@ function Form({ api, settings, openConfig, onSubmitted }: { api: WzkFeedbackApi;
         ...(bug && loadedAt !== undefined ? { happenedAt: loadedAt } : {}),
         ...(bug ? { doing } : {}),
         imageIds: images.map((i) => i.id),
+        sendGroupImages: !!settings?.hasWebhook && images.length > 0,
         ...(bug && preview ? { previewId: preview.id } : {}),
         sections: bug && preview ? preview.sections.filter((s) => isOn(s.id, s.defaultOn)).map((s) => s.id) : []
       })
@@ -182,6 +186,7 @@ function Form({ api, settings, openConfig, onSubmitted }: { api: WzkFeedbackApi;
               <img src={i.thumb} alt={`截图 ${n + 1}`} />
               <button
                 aria-label={`去掉截图 ${n + 1}`}
+                disabled={adding || busy}
                 onClick={() => {
                   void api.removeImage(i.id)
                   setImages(images.filter((x) => x.id !== i.id))
@@ -191,14 +196,14 @@ function Form({ api, settings, openConfig, onSubmitted }: { api: WzkFeedbackApi;
               </button>
             </div>
           ))}
-          <button disabled={images.length >= MAX_IMAGES} onClick={() => void add(() => api.pickImages())}>
+          <button disabled={adding || busy || images.length >= MAX_IMAGES} onClick={() => void add(() => api.pickImages())}>
             选图片
           </button>
-          <button disabled={images.length >= MAX_IMAGES} onClick={() => void add(() => api.pasteImage())}>
+          <button disabled={adding || busy || images.length >= MAX_IMAGES} onClick={() => void add(() => api.pasteImage())}>
             粘贴刚截的图
           </button>
         </div>
-        <small>软件不会给截图打码，里面有观众昵称、店铺信息的，先自己裁掉。</small>
+        <small>{settings?.hasWebhook && images.length > 0 && `选中的 ${images.length} 张截图会经配对的 Mac 发到无人中控台BUG反馈群。离线时稍后补发。`}截图不会自动打码，请先裁掉敏感信息。</small>
       </div>
 
       {kind === 'bug' && (
@@ -248,8 +253,8 @@ function Form({ api, settings, openConfig, onSubmitted }: { api: WzkFeedbackApi;
             </p>
           )}
         </div>
-        <button className="fb-primary" disabled={busy || (kind === 'bug' && reading) || !description.trim()} onClick={() => void submit()}>
-          {busy ? '正在提交…' : '提交'}
+        <button className="fb-primary" disabled={adding || busy || (kind === 'bug' && reading) || !description.trim() || (images.length > 0 && !settings)} onClick={() => void submit()}>
+          {adding ? '正在读取截图…' : busy ? '正在提交…' : '提交'}
         </button>
       </footer>
     </main>

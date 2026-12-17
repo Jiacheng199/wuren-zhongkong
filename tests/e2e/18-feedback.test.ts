@@ -105,6 +105,7 @@ describe.skipIf(!enabled)('联调：反馈', { timeout: 120_000 }, () => {
     await write('希望讲解卡弹出时有提示音')
     await click('选图片')
     await until('出现小图', () => ui('!!document.querySelector(".fb-image img") && document.querySelector(".fb-image img").naturalWidth > 0'))
+    expect(await text()).toContain('选中的 1 张截图会经配对的 Mac 发到无人中控台BUG反馈群')
     await until('能点提交', () => click('提交'))
     await until('第二条送到', async () => received.length === 2)
     expect(received[1]!.body).toContain('提示音')

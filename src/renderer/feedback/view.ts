@@ -8,8 +8,8 @@ const CHANNELS: FeedbackChannel[] = ['feishu', 'oss']
 
 /** 提交按钮旁边：会送到哪里 */
 export function destinationText(s: FeedbackSettingsStatus): { tone: Tone; text: string } {
-  if (s.hasWebhook && s.ossReady) return { tone: 'muted', text: '提交后送到飞书群；截图和全文传到阿里云' }
-  if (s.hasWebhook) return { tone: 'muted', text: '提交后送到飞书群。没配阿里云，截图和全文只留在这台电脑上' }
+  if (s.hasWebhook && s.ossReady) return { tone: 'muted', text: '提交后送到飞书群，截图和全文也会传到阿里云' }
+  if (s.hasWebhook) return { tone: 'muted', text: '提交后送到飞书群。没配阿里云，完整副本保存在本机' }
   if (s.ossReady) return { tone: 'muted', text: '提交后传到阿里云。没配飞书群，不会有人收到提醒' }
   return { tone: 'warn', text: '还没配置送到哪里，提交后只存在这台电脑上' }
 }
@@ -27,6 +27,14 @@ export function statusText(r: FeedbackRecord): { tone: Tone; title: string; line
     return message ? [`${CHANNEL_NAME[c]}：${message}${status === 'waiting' ? '。过会儿自动再试' : '。改好以后点“重新发送”'}`] : []
   })
   if (r.sending) return { tone: 'muted', title: '已存在这台电脑上，正在发送…', lines: [], canRetry: false }
+  if (r.groupImages && r.delivery.feishu.status === 'sent') {
+    const { sent, status, message } = r.groupImages
+    if (status !== 'sent') {
+      if (message) lines.push(message + (status === 'waiting' ? '。过会儿自动再试' : ''))
+      return { tone: 'warn', title: `文字已送到飞书群，截图已送达 ${sent}/${r.imageCount} 张`, lines, canRetry: true }
+    }
+    lines.push(`截图已送到飞书群，共 ${sent} 张`)
+  }
   if (left.length === 0 && sent.length > 0) return { tone: 'ok', title: `已送到${names(sent)}`, lines, canRetry: false }
   if (sent.length > 0) return { tone: 'warn', title: `已送到${names(sent)}，${names(left)}还没送到`, lines, canRetry: true }
   if (left.length > 0) return { tone: failed.length > 0 ? 'error' : 'warn', title: waiting.length > 0 ? '还没送到，存在这台电脑上等着重试' : '没送到，只存在这台电脑上', lines, canRetry: true }

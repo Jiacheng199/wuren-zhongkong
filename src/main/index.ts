@@ -182,7 +182,7 @@ function start(): void {
     onReport: (report) => broadcast(IPC.selfCheckChanged, report)
   })
 
-  const registerIpc = (): void => {
+  const registerIpc = () => {
     registerSelfCheckIpc(ipcMain, selfCheck)
     ipcMain.handle(IPC.getState, () => engine.getState())
     ipcMain.handle(IPC.takeover, () => engine.takeover('button'))
@@ -343,6 +343,7 @@ function start(): void {
       openWindow(name, CONFIG_SECTIONS.includes(section as ConfigSection) ? (section as ConfigSection) : undefined)
     })
     ipcMain.handle(IPC.takeConfigSection, () => takeConfigSection())
+    return device.imageRelay
   }
 
   const installPage = (mainWindow: MainWindow): void => {
@@ -420,7 +421,7 @@ function start(): void {
   void app
     .whenReady()
     .then(() => {
-      registerIpc()
+      const imageRelay = registerIpc()
       logStore.prune()
       // 软件一打开就是暂停：留一条，复盘时算得清哪段时间没在自动工作
       logStore.append({ feature: 'F5', kind: 'appStart', summary: boot.crashed ? '软件重新打开（上次异常退出），已暂停' : '软件打开，已暂停' })
@@ -533,6 +534,7 @@ function start(): void {
       config.subscribe(() => cloud?.backup.noteConfigChanged())
       feedback = installFeedback({
         useMock,
+        imageRelay,
         readOnly: () => !useMock && !allowRealClicks,
         getState: () => engine.getState(),
         getConfig: () => config.get(),
