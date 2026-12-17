@@ -57,7 +57,7 @@
         回复框里按回车（不按 Shift、不在输入法选字中）= 直接发评：记进 state.replies，评论列表里多一条（昵称“我的小店”），框清空；
         fault=slow 时评论 1.5 秒后才出现。“给主播发消息”的输入框要点旁边的“发送”才发，记进 state.hostMessages，不进评论列表。
 
-      给测试用的接口：window.__mock（state、addComment、setOnline、closeOverlay、openEdit、closeEdit、replyBox、hostBox）。
+      给测试用的接口：window.__mock（state、addComment、setOnline、openOverlay、closeOverlay、openEdit、closeEdit、replyBox、hostBox）。
       样式名故意写成打包后那种随机串，规则不能依赖它们。
     -->
     <style>
@@ -791,6 +791,7 @@
           faults: [...faults],
           addComment,
           setOnline(n) { state.online = n; renderHeader() },
+          openOverlay() { state.overlay = true; renderOverlay() },
           closeOverlay() { state.overlay = false; renderOverlay() },
           openEdit(index) { state.editing = index; renderEdit() },
           /** fault=popdisabled：让变灰的“弹出讲解卡”恢复 */

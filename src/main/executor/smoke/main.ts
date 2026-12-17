@@ -530,6 +530,15 @@ async function main(): Promise<SmokeCase[]> {
           return finish(key, result, { after: await list(), ms: Date.now() - startedAt })
         })
       }
+      for (const [name, closeMs, index] of [['2 秒后关掉', 2000, 4], ['2 秒后关掉', 2000, 14], ['一直不关', 0, 4]] as [string, number, number][]) {
+        await scenario(`直播反馈的尺寸（弹窗挡住，${name}）：讲解 ${index} 号`, async (key) => {
+          await open('variant=real&live=1&count=16&listHeight=1178&rowHeight=147&listTop=330&fault=covered')
+          if (closeMs > 0) await wc.executeJavaScript(`void setTimeout(() => window.__mock.closeOverlay(), ${closeMs})`)
+          const startedAt = Date.now()
+          const result = await seeker.execute(record('explain', { cartIndex: index }), signal())
+          return finish(key, result, { after: await list(), ms: Date.now() - startedAt, overlay: await wc.executeJavaScript('window.__mock.state.overlay') })
+        })
+      }
       view.setBounds({ x: 0, y: 0, width: 1140, height: 908 })
       await wait(300)
       // 被弹窗整个挡住：不滚不点，失败说明里带着诊断数字

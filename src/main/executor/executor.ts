@@ -58,7 +58,8 @@ export interface ExecutorOptions {
     confirmTimeoutMs?: number
   }
   /**
-   * 目标在屏幕里、但页面暂时不收点击（列表刚滚完，整层还锁着）时最多等多久，毫秒，默认 5000。只看不动，一能点就点。
+   * 目标在屏幕里、但页面暂时不收点击（列表刚滚完，整层还锁着），或者被弹窗、浮层挡住时，最多等多久，毫秒，默认 5000。
+   * 只看不动，一能点就点；弹窗由运营关，软件不去关。
    * 续弹最多等 3000（下一轮还会再来）。前面滚动找行已经花了很久时会相应缩短，给点击和回读留时间
    */
   blockedWaitMs?: number
@@ -108,7 +109,7 @@ export interface ExecStep {
   detail: string
 }
 
-const DEFAULTS = { verifyTimeoutMs: 3000, verifyPollMs: 250, minClickIntervalMs: 1000, explainRetries: 0, popQuietMs: 5000, popQuietMaxWaitMs: 3000, popSeekMaxTotalMs: 6000, blockedWaitMs: 5000, popBlockedWaitMs: 3000, blockedNudgeAfterMs: 4000, blockedLatestMs: 10_000, replySettleTimeoutMs: 1000, replyConfirmTimeoutMs: 5000 }
+const DEFAULTS = { verifyTimeoutMs: 3000, verifyPollMs: 250, minClickIntervalMs: 1000, explainRetries: 0, popQuietMs: 5000, popQuietMaxWaitMs: 3000, popSeekMaxTotalMs: 6000, blockedWaitMs: 5000, popBlockedWaitMs: 3000, blockedNudgeAfterMs: 4000, blockedLatestMs: 10_000, listCoveredLatestMs: 6000, replySettleTimeoutMs: 1000, replyConfirmTimeoutMs: 5000 }
 /** “弹出讲解卡”在规则 cart.buttons 里的名字（和 src/preload/page/rules.ts 的 CART_EXPLAIN_POP 一致） */
 const POP_BUTTON = 'explainPop'
 /** 页面一直不收点击时，让列表滚的那一小下，像素 */
@@ -174,7 +175,7 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
   const disabledSkipLimit = Math.max(0, options.pop?.disabledSkipLimit ?? 6)
   /** 每个商品的“弹出讲解卡”连着灰了几次（点成功或者按钮恢复了就清零） */
   const disabledStreak = new Map<number, number>()
-  /** 续弹：同一个商品连着几次赶上页面不收点击。和上面一样，前 disabledSkipLimit 次跳过，之后算失败 */
+  /** 续弹：同一个商品连着几次赶上页面不收点击或者被弹窗挡住。和上面一样，前 disabledSkipLimit 次跳过，之后算失败 */
   const blockedStreak = new Map<number, number>()
 
   let lastClickAt = -Infinity
@@ -344,6 +345,40 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
         console.error('[executor] onCovered 出错:', e)
       }
     }
+    /**
+     * 点不了是因为页面这会儿不让点（整层锁着、被弹窗挡住），一下都没点：不是“点了对不上”。
+     * 续弹前几次跳过，下一轮再试；别的动作标 pageBusy，引擎照常告警，但不计入连续失败
+     */
+    const pageBusy = (detail: string): ExecResult => {
+      if (p.courteous && p.cartIndex !== undefined) {
+        const n = (blockedStreak.get(p.cartIndex) ?? 0) + 1
+        blockedStreak.set(p.cartIndex, n)
+        return { ...fail(detail), ...(n <= disabledSkipLimit ? { skipped: true } : {}) }
+      }
+      return { ...fail(detail), ...(clicks === 0 ? { pageBusy: true } : {}) }
+    }
+    /** 运营这一秒里动过页面（多半正在关弹窗）：先不去找按钮，免得和运营抢着挪列表 */
+    const operatorActive = async (): Promise<boolean> => {
+      if (p.cartIndex === undefined || !bridge.cartView) return false
+      const ago = (await bridge.cartView({ passive: true })).operatorInputAgoMs
+      return ago !== undefined && ago < 1000
+    }
+    /** 整个商品列表被弹窗挡住：只看不动，等它露出来。每个动作只等一次 */
+    let listWaitMs: number | undefined
+    const waitListUncovered = async (): Promise<boolean> => {
+      if (listWaitMs !== undefined) return false
+      const from = now()
+      const latest = Math.min(from + (p.courteous ? Math.min(DEFAULTS.popBlockedWaitMs, blockedWaitMs) : blockedWaitMs), startedAt + DEFAULTS.listCoveredLatestMs)
+      listWaitMs = 0
+      while (now() < latest) {
+        await sleep(150, signal)
+        if (signal.aborted) return false
+        const view = await bridge.cartView!({ passive: true })
+        listWaitMs = now() - from
+        if (view.wheelPoint) return true
+      }
+      return false
+    }
     /** 这个动作已经滚动找过一次了（只找一次）；已经把目标行挪到中间过一次了（只挪一次） */
     let sought = false
     let nudged = false
@@ -446,7 +481,18 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
         if (seek.status === 'absent') return fail(`购物车里没有 ${p.cartIndex} 号商品（${seek.detail}）`)
         if (seek.status === 'blocked') {
           if (seek.unreadable) return unreadableCart(seek.detail)
-          if (seek.covered) covered({ label: '商品列表', cartIndex: p.cartIndex! })
+          if (seek.covered) {
+            if (await waitListUncovered()) {
+              step('scroll', `商品列表露出来了（等了 ${seconds(listWaitMs ?? 0)} 秒），接着找 ${p.cartIndex} 号`)
+              slowMs += listWaitMs ?? 0
+              sought = false
+              attempt--
+              continue
+            }
+            if (signal.aborted) return aborted(false)
+            covered({ label: '商品列表', cartIndex: p.cartIndex! })
+            return pageBusy(`没找到 ${p.cartIndex} 号商品：${seek.detail}，等了 ${seconds(listWaitMs ?? 0)} 秒还是不行，没有点。要是页面上有弹窗，请先关掉`)
+          }
           return fail(`没找到 ${p.cartIndex} 号商品：${seek.detail}，没有点`)
         }
         step('scroll', `滚了 ${seek.steps} 步，${p.cartIndex} 号已经在屏幕上`)
@@ -487,15 +533,18 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
       //   等的时候只看不动（locate 对这种情况也不挪页面）；满 4 秒还不恢复才轻轻滚一小下再看，只滚一次。
       //   不能滚早了：本来快恢复的，一滚又要从头等
       //   （有的列表靠“滚动停下”的计时来恢复，计时丢了要再滚一下才会重新开始）。
-      // 被弹窗挡住、按钮是灰的不等（等也没用，按下面的规矩处理）
-      const transient = (f: LocateResultEx): boolean => f.found && !f.visible && !f.disabled && f.hidden !== 'covered'
+      // - 被弹窗、浮层挡住（covered）：也多等一会儿，等它自己消失或者运营关掉。软件不去关弹窗，也不轻滚。
+      //   2026-12-17 直播里 4 号被弹窗挡住，一看到就算失败，连着 2 次把整场的直接讲解停掉了。
+      // 按钮是灰的不等（等也没用，按下面的规矩处理）
+      const transient = (f: LocateResultEx): boolean => f.found && !f.visible && !f.disabled
+      const patient = (f: LocateResultEx): boolean => f.hidden === 'blocked' || f.hidden === 'covered'
       let waitedMs = 0
       if (transient(found) && clicks === 0) {
         const from = now()
         const limit = p.courteous ? Math.min(DEFAULTS.popBlockedWaitMs, blockedWaitMs) : blockedWaitMs
         const latest = Math.max(from + 1500, Math.min(from + limit, startedAt + DEFAULTS.blockedLatestMs))
         let nudgedOnce = false
-        while (transient(found) && now() < (found.hidden === 'blocked' ? latest : from + 1500)) {
+        while (transient(found) && now() < (patient(found) ? latest : from + 1500)) {
           await sleep(150, signal)
           if (signal.aborted) return aborted(false)
           if (found.hidden === 'blocked' && !nudgedOnce && !p.courteous && now() - from >= DEFAULTS.blockedNudgeAfterMs) {
@@ -503,10 +552,12 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
             await nudgeList(signal)
             if (signal.aborted) return aborted(false)
           }
+          if (found.hidden === 'covered' && (await operatorActive())) continue
+          if (signal.aborted) return aborted(false)
           found = await bridge.locate(p.target)
         }
         waitedMs = now() - from
-        slowMs = waitedMs
+        slowMs += waitedMs
       }
       if (signal.aborted) return aborted(clicks > 0)
       step('locate', `found=${found.found} text=${found.text ?? ''} visible=${String(found.visible)}${found.hidden ? ` hidden=${found.hidden}` : ''}${found.disabled ? ' disabled' : ''}${found.diag ? `（${found.diag}）` : ''}`)
@@ -531,16 +582,10 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
       if (!found.visible) {
         if (found.hidden === 'covered') {
           covered({ label: p.label, ...(p.cartIndex !== undefined ? { cartIndex: p.cartIndex } : {}), ...(found.blocker ? { blocker: found.blocker } : {}) })
-          return fail(`${p.label}被页面上的弹窗或浮层挡住了，没有点${why}`)
+          return pageBusy(`${p.label}被页面上的弹窗或浮层挡住了，等了 ${seconds(waitedMs)} 秒还在，没有点${why}。请先在百应页面上把它关掉`)
         }
         if (found.hidden === 'blocked') {
-          const detail = `${p.label}在屏幕里，但页面暂时不收点击，等了 ${seconds(waitedMs)} 秒还是不行，没有点${why}`
-          if (p.courteous && p.cartIndex !== undefined) {
-            const n = (blockedStreak.get(p.cartIndex) ?? 0) + 1
-            blockedStreak.set(p.cartIndex, n)
-            return { ...fail(detail), ...(n <= disabledSkipLimit ? { skipped: true } : {}) }
-          }
-          return { ...fail(detail), ...(clicks === 0 ? { pageBusy: true } : {}) }
+          return pageBusy(`${p.label}在屏幕里，但页面暂时不收点击，等了 ${seconds(waitedMs)} 秒还是不行，没有点${why}`)
         }
         if (found.hidden === 'offscreen') return fail(`${p.label}不在屏幕内，滚动之后也没露出来，没有点${why}`)
         return fail(`${p.label}被遮住了或不在屏幕内，没有点`)
@@ -569,7 +614,7 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
         good = p.achieved(after) ? good + 1 : 0
         if (good >= need) {
           step('verify', '页面已变成目标状态')
-          const notes = [...(clicks > 1 ? [`点了 ${clicks} 次`] : []), ...(slowMs >= 500 ? [`页面暂时不收点击，等了 ${seconds(slowMs)} 秒`] : [])]
+          const notes = [...(clicks > 1 ? [`点了 ${clicks} 次`] : []), ...(slowMs >= 500 ? [`页面暂时点不了，等了 ${seconds(slowMs)} 秒`] : [])]
           return { ok: true, verified: true, detail: notes.length > 0 ? `${p.successDetail}（${notes.join('，')}）` : p.successDetail }
         }
         if (now() >= deadline) break

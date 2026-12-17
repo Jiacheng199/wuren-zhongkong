@@ -156,6 +156,14 @@ describe('回复评论：不该发的时候不发', () => {
     expectUntouched(d.bridge)
   })
 
+  it('回复框被弹窗挡住：不点不填，标明是页面点不了（引擎不算连续失败）', async () => {
+    const { bridge, run } = setup()
+    const locate = bridge.locate.bind(bridge)
+    bridge.locate = async (target) => ({ ...(await locate(target)), visible: false, hidden: 'covered' }) as never
+    expect(await run(reply())).toMatchObject({ ok: false, verified: false, pageBusy: true, detail: expect.stringContaining('被页面上的弹窗或浮层挡住了，没有发') })
+    expectUntouched(bridge)
+  })
+
   it('页面桥不支持键盘输入：不发', async () => {
     const bridge = createFakeBridge()
     const executor = createExecutor({ bridge: { getSnapshot: () => bridge.getSnapshot(), locate: (t) => bridge.locate(t), clickAt: (r, s) => bridge.clickAt(r, s) } })
