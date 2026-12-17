@@ -58,7 +58,6 @@ describe.skipIf(!enabled)('联调：手动选的自动档（讲解）', { timeou
   })
 
   it('商品表里有的号：倒数 3 秒后软件自己点一次“讲解”，回读成功', async () => {
-    const before = (await mouseDowns()).length
     const said = await nextSaid(Date.now(), true)
     const done = await ended(said.id)
     expect(done.status).toBe('succeeded')
@@ -70,7 +69,8 @@ describe.skipIf(!enabled)('联调：手动选的自动档（讲解）', { timeou
     expect(logs.some((l) => l['status'] === 'pendingConfirm')).toBe(false)
     // 倒数满 3 秒才点
     expect(done.statusAt - done.createdAt).toBeGreaterThanOrEqual(2900)
-    const downs = (await mouseDowns()).slice(before).filter((at) => at <= done.statusAt + 500)
+    // 只数这一句的：测试开始时上一句可能还在倒数，它的点击不算（两句隔 12 秒，不会重叠）
+    const downs = (await mouseDowns()).filter((at) => at >= done.createdAt && at <= done.statusAt + 500)
     expect(downs.length).toBe(1)
   })
 
