@@ -4,6 +4,7 @@
  */
 import { resolve } from 'node:path'
 import { defineConfig } from 'vitest/config'
+import { LongestFirst } from './sequencer'
 
 const root = resolve(__dirname, '../..')
 
@@ -17,6 +18,8 @@ export default defineConfig({
     testTimeout: 60_000,
     hookTimeout: 60_000,
     // 每个测试文件各启动一份软件，互不相干，可以同时跑；同时开太多会互相拖慢
-    maxWorkers: 3
+    maxWorkers: Number(process.env['WZK_E2E_WORKERS']) || 3,
+    // 慢的先跑；--shard 分组时按用时分匀，不按文件名
+    sequence: { sequencer: LongestFirst }
   }
 })

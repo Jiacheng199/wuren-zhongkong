@@ -1,16 +1,47 @@
 # 每次推送都在 Windows 上检查一遍：只做 Windows 版，而开发机是 Mac
+# main、打包分支和 v 标签不在这里单独触发：由“Windows 安装包”（windows-pack.yml）调用同一份检查，全部通过才上线
 name: Windows 检查
 
 on:
   push:
+    branches-ignore:
+      - main
+      - 'claude/m-windows-pack-*'
   pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  # 分支内容和 main 现在一模一样（刚合并完又推分支）：main 那边会查，这里不再查一遍
+  same:
+    name: 和 main 比对
+    if: github.event_name == 'push' && github.ref_type == 'branch' && github.ref_name != 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      skip: ${{ steps.tree.outputs.skip }}
+    steps:
+      - id: tree
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mine=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}" --jq .commit.tree.sha)
+          main=$(gh api "repos/${GITHUB_REPOSITORY}/commits/main" --jq .commit.tree.sha)
+          if [ -n "$mine" ] && [ "$mine" = "$main" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "内容和 main 一样，检查结果看 main 的“Windows 安装包”" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   check:
+    needs: same
+    # 比对没跑（main、拉取请求）或者出错时照常检查
+    if: ${{ !cancelled() && needs.same.outputs.skip != 'true' }}
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -26,9 +57,16 @@ jobs:
 
   # 整条链路联调：真的启动软件，对着假中控台页面跑（临时用户数据目录、窗口不显示、外部请求全拦）。
   # 和上面的检查分开：联调慢、偶尔会受机器快慢影响，不拖住基本检查的结果。
+  # 分成两组在两台机器上同时跑，怎么分见 tests/e2e/vitest.config.ts
   e2e:
+    needs: same
+    if: ${{ !cancelled() && needs.same.outputs.skip != 'true' }}
     runs-on: windows-latest
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     env:
       # 每次启动的软件输出（主进程打印的内容）写到这个目录，失败时传上来
       WZK_E2E_LOG_DIR: ${{ github.workspace }}\e2e-logs
@@ -44,13 +82,13 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p e2e-logs
-          npm run test:e2e 2>&1 | tee e2e-logs/vitest.log
+          npm run test:e2e -- --shard=${{ matrix.shard }}/2 2>&1 | tee e2e-logs/vitest.log
       - name: 失败时上传日志
         if: failure()
         # 产物存储额度满了也不影响结果：测试输出在上一步的日志里也能看到
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: e2e-logs-${{ github.sha }}
+          name: e2e-logs-${{ github.sha }}-${{ matrix.shard }}
           path: e2e-logs
           retention-days: 7

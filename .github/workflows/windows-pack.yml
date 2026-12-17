@@ -1,6 +1,7 @@
 # 打 Windows 安装包（只做 Windows 版；开发机是 Mac，所以在 windows-latest 上打）
 # 触发：推送到 main 或打包分支、推送 v 开头的标签、在 Actions 页面手动点“Run workflow”
 # 版本号：每次打包临时设成 0.1.<运行序号>（不提交回仓库），后打的一定比先打的新，在线升级才认
+# 检查（ci.yml）和打包同时跑；检查全部通过才上传到阿里云 OSS、更新草稿 Release，没通过的版本不会推给直播电脑
 # 产物：
 # - 阿里云 OSS（在线升级用）：只有 main 和 v 标签、并且配了 OSS 时才上传，见 docs/安装说明.md “在线升级”
 # - 本仓库 Releases 页面里的草稿“测试版安装包”（每次打包都更新这同一个草稿，替换掉旧的安装包）
@@ -16,15 +17,22 @@ on:
       - 'v*'
   workflow_dispatch:
 
-# 只给一项权限：往本仓库的草稿 Release 上传安装包
+# 往本仓库的草稿 Release 上传安装包；读本次运行里各项检查的结果
 permissions:
   contents: write
+  actions: read
 
 concurrency:
   group: pack-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  check:
+    name: 检查
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
   pack:
     runs-on: windows-latest
     timeout-minutes: 30
@@ -38,7 +46,6 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm test
       - name: 定版本号、检查升级地址
         id: meta
         shell: bash
@@ -121,6 +128,11 @@ jobs:
           7z x -y -o"$dir" "$dir/ossutil.zip" > /dev/null
           echo "$dir/ossutil-2.4.1-windows-amd64" >> "$GITHUB_PATH"
           "$dir/ossutil-2.4.1-windows-amd64/ossutil.exe" version
+      - name: 等检查全部通过
+        # 检查和打包同时跑，到这里一般只差几十秒。任何一项没通过就停在这里，下面的上传都不做
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node build/wait-checks.mjs
       - name: 上传到阿里云 OSS（在线升级）
         shell: bash
         env:
@@ -162,10 +174,18 @@ jobs:
           ossutil cp -f --acl public-read --content-type application/octet-stream "dist/${exe}" "${dest}${exe}"
           ossutil cp -f --acl public-read --content-type application/octet-stream "dist/${exe}.blockmap" "${dest}${exe}.blockmap"
           ossutil cp -f --acl public-read --content-type "text/yaml; charset=utf-8" --cache-control no-cache dist/latest.yml "${dest}latest.yml"
-          # 回查：不带任何密钥、按安装版的方式去读，确认对外已经是新版本
+          # 回查：不带任何密钥、按安装版的方式去读，确认对外已经是新版本，清单和安装包都完整
+          # （上传时 ossutil 会自己核对 CRC64；这里核对清单里的 SHA-512 和线上文件的大小，不用再整包下载）
           got=$(curl -sSf -H "Cache-Control: no-cache" "${UPDATE_BASE_URL}latest.yml" | grep -m1 '^version:' | tr -d '\r')
           if [ "$got" != "version: ${VERSION}" ]; then echo "::error::从升级地址读到的是“${got}”，不是 ${VERSION}"; exit 1; fi
-          curl -sSfI "${UPDATE_BASE_URL}${exe}" > /dev/null || { echo "::error::从升级地址下载不到 ${exe}"; exit 1; }
+          curl -sSf -H "Cache-Control: no-cache" "${UPDATE_BASE_URL}latest.yml" | cmp - dist/latest.yml || { echo "::error::线上的 latest.yml 和本次打包的不一样"; exit 1; }
+          sha=$(openssl dgst -sha512 -binary "dist/${exe}" | openssl base64 -A)
+          grep -qF "sha512: ${sha}" dist/latest.yml || { echo "::error::latest.yml 里的 SHA-512 和安装包对不上"; exit 1; }
+          head=$(curl -sSfI "${UPDATE_BASE_URL}${exe}") || { echo "::error::从升级地址下载不到 ${exe}"; exit 1; }
+          remote=$(echo "$head" | tr -d '\r' | awk 'tolower($1)=="content-length:"{n=$2} END{print n}')
+          size=$(stat -c %s "dist/${exe}")
+          if [ "$remote" != "$size" ]; then echo "::error::线上的安装包是 ${remote} 字节，本次打包的是 ${size} 字节"; exit 1; fi
+          echo "清单、SHA-512、大小（${size} 字节）都对得上"
           echo "已上传 ${VERSION} 到 OSS，升级地址上能读到"
           echo "- 已上传到 OSS：${UPDATE_BASE_URL}latest.yml → ${VERSION}" >> "$GITHUB_STEP_SUMMARY"
       - name: 更新草稿 Release“测试版安装包”
