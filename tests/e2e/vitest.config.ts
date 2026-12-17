@@ -15,8 +15,9 @@ export default defineConfig({
     include: ['tests/e2e/**/*.test.ts'],
     environment: 'node',
     globalSetup: [resolve(__dirname, 'globalSetup.ts')],
-    testTimeout: 60_000,
-    hookTimeout: 60_000,
+    // GitHub 的机器时快时慢，等待时间放宽（和 app.ts 的 PATIENCE 一起看）
+    testTimeout: process.env['CI'] ? 180_000 : 60_000,
+    hookTimeout: process.env['CI'] ? 180_000 : 60_000,
     // 每个测试文件各启动一份软件，互不相干，可以同时跑；同时开太多会互相拖慢
     maxWorkers: Number(process.env['WZK_E2E_WORKERS']) || 3,
     // 慢的先跑；--shard 分组时按用时分匀，不按文件名

@@ -57,6 +57,13 @@ export interface App {
   kill(options?: { keepData?: boolean }): Promise<void>
 }
 
+/**
+ * GitHub 的机器时快时慢（2026-12-18 有一台冷启动超过 20 秒，3 个文件一起没过）：在那上面“等到出现为止”的时间放宽到 3 倍。
+ * 只影响最多等多久，一出现就往下走；测试里对快慢的要求（比如 1 秒内停下）另外量，不受影响。
+ */
+export const PATIENCE = process.env['CI'] ? 3 : 1
+const START_MS = 20_000 * PATIENCE
+
 let seq = 0
 
 export async function launchApp(options: LaunchOptions = {}): Promise<App> {
@@ -88,14 +95,14 @@ export async function launchApp(options: LaunchOptions = {}): Promise<App> {
 
   // 等管道开出来
   const socket = await new Promise<Socket>((resolveSocket, reject) => {
-    const deadline = Date.now() + 20_000
+    const deadline = Date.now() + START_MS
     const attempt = (): void => {
       if (exited) return reject(new Error(`软件启动后马上退出了：\n${out}`))
       const s = connect(pipe)
       s.once('connect', () => resolveSocket(s))
       s.once('error', () => {
         s.destroy()
-        if (Date.now() > deadline) reject(new Error(`20 秒没连上软件的测试管道：\n${out}`))
+        if (Date.now() > deadline) reject(new Error(`${START_MS / 1000} 秒没连上软件的测试管道：\n${out}`))
         else setTimeout(attempt, 100)
       })
     }
@@ -134,7 +141,7 @@ export async function launchApp(options: LaunchOptions = {}): Promise<App> {
     })
 
   // 等左边的假页面和右边的控制台都加载完、控制台已经拿到引擎状态
-  const readyDeadline = Date.now() + 20_000
+  const readyDeadline = Date.now() + START_MS
   for (;;) {
     const ready = await run<boolean>(
       `const c = h.find('console'), p = h.find('page')
@@ -142,7 +149,7 @@ export async function launchApp(options: LaunchOptions = {}): Promise<App> {
        return (await c.executeJavaScript('!!window.wzk && !!document.querySelector(".wzk")', true)) && (await p.executeJavaScript('!!window.__mock', true))`
     ).catch(() => false)
     if (ready) break
-    if (exited || Date.now() > readyDeadline) throw new Error(`软件启动后 20 秒界面还没准备好：\n${out}`)
+    if (exited || Date.now() > readyDeadline) throw new Error(`软件启动后 ${START_MS / 1000} 秒界面还没准备好：\n${out}`)
     await sleep(100)
   }
 
@@ -214,7 +221,8 @@ export async function launchApp(options: LaunchOptions = {}): Promise<App> {
 export const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
 /** 每 100 毫秒看一次，直到 check 返回真值；超时就带着最后一次看到的东西报错 */
-export async function until<T>(what: string, check: () => Promise<T | undefined | null | false>, timeoutMs = 10_000): Promise<T> {
+export async function until<T>(what: string, check: () => Promise<T | undefined | null | false>, limitMs = 10_000): Promise<T> {
+  const timeoutMs = limitMs * PATIENCE
   const deadline = Date.now() + timeoutMs
   let last: unknown
   for (;;) {
