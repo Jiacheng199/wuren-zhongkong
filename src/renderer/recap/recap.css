@@ -5,6 +5,7 @@
 .rc-top button { padding: 6px 14px; border-radius: 6px; background: #2a2f37; color: #e8eaed; border: 1px solid #3a404a; white-space: nowrap; }
 .rc-top button:hover:not(:disabled) { background: #333943; }
 .rc-top button:disabled { opacity: .5; cursor: default; }
+.rc-top .rc-close { margin-left: auto; }
 .rc-sub { margin: 12px 0; color: #9aa0a8; }
 .rc-error { color: #f47067; }
 .rc-empty { padding: 60px 0; text-align: center; color: #9aa0a8; }

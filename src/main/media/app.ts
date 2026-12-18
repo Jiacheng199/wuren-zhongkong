@@ -16,7 +16,7 @@
  * 不录音：只处理识别出来的文字。
  */
 import { join } from 'node:path'
-import { app, BrowserWindow, dialog, ipcMain, safeStorage, type IpcMainInvokeEvent, type WebContents } from 'electron'
+import { app, BaseWindow, BrowserWindow, dialog, ipcMain, safeStorage, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import type { Engine, LogStore } from '@shared/engine'
 import type { ProductCatalog } from '@shared/productCatalog'
 import type { ModelApi } from '../comments/model'
@@ -246,7 +246,8 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
     controller.notify()
   })
 
-  const parentOf = (e: IpcMainInvokeEvent): BrowserWindow | undefined => BrowserWindow.fromWebContents(e.sender) ?? undefined
+  // 素材设置在开播配置里，开播配置在主窗口（BaseWindow）里：按界面找不到窗口时挂到主窗口上
+  const parentOf = (e: IpcMainInvokeEvent): BaseWindow | undefined => BrowserWindow.fromWebContents(e.sender) ?? BaseWindow.getFocusedWindow() ?? undefined
 
   const handlers: Record<string, (e: IpcMainInvokeEvent, ...args: unknown[]) => unknown> = {
     [MEDIA_IPC.getSettings]: () => store.get(),

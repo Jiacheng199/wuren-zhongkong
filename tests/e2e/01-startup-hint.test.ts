@@ -65,14 +65,16 @@ describe.skipIf(!enabled)('联调：启动和提示档', () => {
     expect((await k.page()).clicks).toBe(0)
   })
 
-  it('配置窗口和提词屏能打开，都不显示到前面', async () => {
+  it('开播配置在主窗口里打开、提词屏单独开，都不显示到前面', async () => {
     expect(await k.clickFooter('开播配置')).toBe(true)
     expect(await k.clickFooter('提词屏')).toBe(true)
-    // 等两个窗口都画出内容（不靠固定等待：慢的时候配置窗口还停在“正在读取配置…”）
-    await until('配置窗口读到商品表', async () => (await app.js<string>('config', `document.querySelector('[data-tab="products"]')?.innerText ?? ''`).catch(() => '')).replace(/\s/g, '') === '商品12', 30_000)
+    // 等两边都画出内容（不靠固定等待：慢的时候开播配置还停在“正在读取配置…”）
+    await until('开播配置读到商品表', async () => (await app.js<string>('config', `document.querySelector('[data-tab="products"]')?.innerText ?? ''`).catch(() => '')).replace(/\s/g, '') === '商品12', 30_000)
     await until('提词屏显示已暂停', async () => (await k.prompterText().catch(() => '')).includes('已暂停'), 30_000)
     const windows = await app.run<Array<{ title: string; visible: boolean; focused: boolean }>>('return h.windows()')
-    expect(windows.map((w) => w.title).sort()).toEqual(['开播配置', '提词屏', '无人中控台', '素材播放'].sort())
+    // 开播配置不再是一个窗口（CLAUDE.md 第 31 条）：窗口还是这三个
+    expect(windows.map((w) => w.title).sort()).toEqual(['提词屏', '无人中控台', '素材播放'].sort())
+    expect(await app.js('console', 'window.wzk.getPanels()')).toEqual({ open: ['config'], top: 'config' })
     expect(windows.every((w) => !w.visible && !w.focused)).toBe(true)
   })
 

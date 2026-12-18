@@ -76,22 +76,17 @@ export function App() {
     return window.wzk.onConfigSection(open)
   }, [go])
 
-  /** 关窗口前发现有没保存的改动时弹的提醒 */
+  /** 关掉前发现有没保存的改动时弹的提醒 */
   const [closeAsk, setCloseAsk] = useState<string | null>(null)
-  const allowCloseRef = useRef(false)
-  useEffect(() => {
-    // Electron 里 beforeunload 拦下关闭不会自己弹框，所以拦下后在页面里弹提醒，运营选“不保存，直接关闭”再关
-    const onBeforeUnload = (e: BeforeUnloadEvent): void => {
-      if (allowCloseRef.current) return
-      const msg = unsavedOnClose(changedRef.current || null, aiDirtyRef.current)
-      if (!msg) return
-      e.preventDefault()
-      e.returnValue = ''
-      setTimeout(() => setCloseAsk(msg), 0)
-    }
-    window.addEventListener('beforeunload', onBeforeUnload)
-    return () => window.removeEventListener('beforeunload', onBeforeUnload)
-  }, [])
+  const unsaved = (): string | null => unsavedOnClose(changedRef.current || null, aiDirtyRef.current)
+  /** 开播配置在主窗口里打开（CLAUDE.md 第 31 条）：点右上角“关闭”收起来；有没保存的先问 */
+  const requestClose = (): void => {
+    const msg = unsaved()
+    if (msg) setCloseAsk(msg)
+    else void window.wzk.closeWindow('config')
+  }
+  // 运营直接关主窗口时，主进程来问有没有没保存的，由它弹框
+  useEffect(() => window.wzk.onUnsavedAsk?.(() => unsavedOnClose(changedRef.current || null, aiDirtyRef.current)), [])
 
   useEffect(() => {
     void window.wzk.getConfig().then((c) => {
@@ -264,10 +259,7 @@ export function App() {
               </button>
               <button
                 className="danger"
-                onClick={() => {
-                  allowCloseRef.current = true
-                  window.close()
-                }}
+                onClick={() => void window.wzk.closeWindow('config')}
               >
                 不保存，直接关闭
               </button>
@@ -297,6 +289,9 @@ export function App() {
           {/* 不用 disabled：正在打的字要离开输入框才算改动，点“保存”正好是离开的那一下，按钮灰着就点空了 */}
           <button className={dirty && !saving ? 'primary' : 'primary is-idle'} aria-disabled={!dirty || saving} onClick={() => void saveRef.current()} title="保存（Ctrl + S）">
             保存
+          </button>
+          <button className="panel-close" onClick={requestClose} title="收起开播配置，回到百应页面">
+            关闭
           </button>
         </div>
       </header>

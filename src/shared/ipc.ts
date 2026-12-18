@@ -46,6 +46,14 @@ export const IPC = {
   importProducts: 'config:importProducts',
   recentLogs: 'log:recent',
   openWindow: 'app:openWindow',
+  /** 关掉在主窗口里打开的面板（开播配置、复盘、反馈）或提词屏 */
+  closeWindow: 'app:closeWindow',
+  /** 主窗口里现在开着哪些面板、哪个在最上面 */
+  getPanels: 'app:getPanels',
+  panelsChanged: 'app:panelsChanged',
+  /** 运营关主窗口时，主进程问开播配置“有没有没保存的修改”，界面回一句提醒文字或 null */
+  unsavedAsk: 'app:unsavedAsk',
+  unsavedAnswer: 'app:unsavedAnswer',
   /** 开播配置打开时该停在哪一页：界面一加载就取一次（取完就清）；窗口已经开着时走 gotoConfigSection */
   takeConfigSection: 'config:takeSection',
   gotoConfigSection: 'config:gotoSection',
@@ -67,6 +75,14 @@ export const CONFIG_SECTIONS = ['products', 'explain', 'comments', 'media', 'scr
 export type ConfigSection = (typeof CONFIG_SECTIONS)[number]
 
 export type WindowName = 'config' | 'prompter' | 'recap' | 'feedback'
+/** 在主窗口里打开的面板（CLAUDE.md 第 31 条）；提词屏是独立窗口，不在里面 */
+export type PanelName = Exclude<WindowName, 'prompter'>
+export interface PanelState {
+  /** 开着的面板，按打开的先后 */
+  open: PanelName[]
+  /** 现在显示在最上面的那个；一个都没开是 null */
+  top: PanelName | null
+}
 
 export interface WzkApi {
   getState(): Promise<EngineState>
@@ -128,6 +144,12 @@ export interface WzkApi {
   recentLogs(limit: number): Promise<LogEntry[]>
   /** section 只对 config 有用：打开后停在哪一页 */
   openWindow(name: WindowName, section?: ConfigSection): Promise<void>
+  /** 关掉一个界面。开播配置有没保存的修改时，由界面自己先问过再调 */
+  closeWindow(name: WindowName): Promise<void>
+  getPanels(): Promise<PanelState>
+  onPanels(listener: (state: PanelState) => void): () => void
+  /** 开播配置用：运营关主窗口时主进程来问有没有没保存的修改，返回提醒文字或 null */
+  onUnsavedAsk(listener: () => string | null): () => void
   takeConfigSection(): Promise<ConfigSection | null>
   onConfigSection(listener: (section: ConfigSection) => void): () => void
 

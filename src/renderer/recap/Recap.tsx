@@ -9,7 +9,8 @@ export interface RecapSource {
   getCommentHistory(file?: string | null): Promise<CommentHistory>
 }
 
-export function RecapApp({ source }: { source: RecapSource }) {
+/** onClose：复盘在主窗口里打开（CLAUDE.md 第 31 条），点“关闭”收起来 */
+export function RecapApp({ source, onClose }: { source: RecapSource; onClose?: () => void }) {
   const [showComments, setShowComments] = useState(false)
   const [sessions, setSessions] = useState<RecapSession[] | null>(null)
   const [picked, setPicked] = useState<string | null>(null)
@@ -41,7 +42,7 @@ export function RecapApp({ source }: { source: RecapSource }) {
   )
   useEffect(() => void load(null), [load])
 
-  if (showComments) return <CommentReview source={source} report={report} back={() => setShowComments(false)} />
+  if (showComments) return <CommentReview source={source} report={report} back={() => setShowComments(false)} onClose={onClose} />
   return (
     <div className="recap">
       <header className="rc-top">
@@ -60,6 +61,11 @@ export function RecapApp({ source }: { source: RecapSource }) {
           {busy ? '正在读…' : '刷新'}
         </button>
         {report && <CopyButton text={() => plainText(report)} />}
+        {onClose && (
+          <button className="rc-close" onClick={onClose} title="收起，回到百应页面">
+            关闭
+          </button>
+        )}
       </header>
       {error && <p className="rc-error">{error}</p>}
       {report ? <Report report={report} /> : sessions && !busy && !error && <p className="rc-empty">还没有播过的场次。开播以后软件会自动记录，保留 90 天。</p>}
@@ -74,7 +80,7 @@ function commentSessionLabel(file: string): string {
   return `${date} ${hour}:${minute}${n ? ` · 第 ${n} 场` : ''}`
 }
 
-function CommentReview({ source, report, back }: { source: RecapSource; report: RecapReport | null; back: () => void }) {
+function CommentReview({ source, report, back, onClose }: { source: RecapSource; report: RecapReport | null; back: () => void; onClose?: () => void }) {
   const [history, setHistory] = useState<CommentHistory | null>(null)
   const [busy, setBusy] = useState(true)
   const [error, setError] = useState(false)
@@ -113,6 +119,11 @@ function CommentReview({ source, report, back }: { source: RecapSource; report: 
           </select>
         )}
         <button disabled={busy} onClick={() => void load(history?.selected ?? initial)}>{busy ? '正在读…' : '刷新'}</button>
+        {onClose && (
+          <button className="rc-close" onClick={onClose} title="收起，回到百应页面">
+            关闭
+          </button>
+        )}
       </header>
       {error ? <p className="rc-error" role="alert">读取评论失败，请刷新重试。</p> : !busy && !rows.length ? (
         <p className="rc-empty">本场暂无评论记录。仅记录中控台可见的评论，本机保留 90 天。</p>

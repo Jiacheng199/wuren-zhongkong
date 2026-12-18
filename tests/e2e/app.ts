@@ -129,12 +129,18 @@ export async function launchApp(options: LaunchOptions = {}): Promise<App> {
     for (const w of waiting.values()) w.reject(new Error(why))
     waiting.clear()
   }
-  socket.on('close', () => dropAll(`软件退出了，管道断开：\n${out.slice(-2000)}`))
+  let pipeClosed = false
+  socket.on('close', () => {
+    pipeClosed = true
+    dropAll(`软件退出了，管道断开：\n${out.slice(-2000)}`)
+  })
   socket.on('error', () => undefined)
 
   let nextId = 1
   const run = <T>(code: string, arg?: unknown): Promise<T> =>
     new Promise<T>((resolveRun, reject) => {
+      // 软件已经退出：马上报错。不然这一问永远没人答，测试会一直卡到超时
+      if (pipeClosed) return reject(new Error('软件已经退出了，管道断开'))
       const id = nextId++
       waiting.set(id, { resolve: resolveRun as (value: unknown) => void, reject })
       socket.write(JSON.stringify({ id, code, arg }) + '\n')

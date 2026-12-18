@@ -5,7 +5,7 @@
 import { readFile } from 'node:fs/promises'
 import * as os from 'node:os'
 import { join } from 'node:path'
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, safeStorage, shell, webContents, type NativeImage, type OpenDialogOptions } from 'electron'
+import { app, BaseWindow, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, safeStorage, shell, webContents, type NativeImage, type OpenDialogOptions } from 'electron'
 import { FEEDBACK_IPC, type FeedbackImage, type FeedbackSettingsStatus } from '@shared/feedback'
 import type { EngineState, SessionConfig } from '@shared/types'
 import { captureConsoleError, describeError, isOwnPageUrl, readConsoleMessage, windowLabel } from '../backup/capture'
@@ -107,8 +107,8 @@ export function installFeedback(options: InstallFeedbackOptions): FeedbackHandle
     return { id: service.addImage(jpeg), thumb: `data:image/jpeg;base64,${thumb.toString('base64')}`, bytes: jpeg.length }
   }
   const openDialog = async (e: Electron.IpcMainInvokeEvent, config: OpenDialogOptions): Promise<string[]> => {
-    // 挂在反馈窗口上：选的时候不挡控制台
-    const parent = BrowserWindow.fromWebContents(e.sender)
+    // 反馈在主窗口里（CLAUDE.md 第 31 条）：挂在主窗口上
+    const parent = BrowserWindow.fromWebContents(e.sender) ?? BaseWindow.getFocusedWindow()
     const r = parent ? await dialog.showOpenDialog(parent, config) : await dialog.showOpenDialog(config)
     return r.canceled ? [] : r.filePaths
   }

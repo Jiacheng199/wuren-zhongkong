@@ -5,7 +5,8 @@ import { destinationText, errorText, happenedAtOf, statusText, timeText, toInput
 
 const MAX_IMAGES = 4
 
-export function FeedbackApp({ api, openConfig }: { api: WzkFeedbackApi; openConfig: () => void }) {
+/** onClose：反馈在主窗口里打开（CLAUDE.md 第 31 条），点“关闭”收起来 */
+export function FeedbackApp({ api, openConfig, onClose }: { api: WzkFeedbackApi; openConfig: () => void; onClose?: () => void }) {
   const [tab, setTab] = useState<'new' | 'list'>('new')
   const [records, setRecords] = useState<FeedbackRecord[]>([])
   const [settings, setSettings] = useState<FeedbackSettingsStatus | null>(null)
@@ -35,6 +36,11 @@ export function FeedbackApp({ api, openConfig }: { api: WzkFeedbackApi; openConf
         <button className={tab === 'list' ? 'fb-tab on' : 'fb-tab'} onClick={() => setTab('list')}>
           以前提交的{records.length > 0 ? `（${records.length}）` : ''}
         </button>
+        {onClose && (
+          <button className="fb-close" onClick={onClose} title="收起，回到百应页面">
+            关闭
+          </button>
+        )}
       </header>
       {/* 切到“以前提交的”再回来，写了一半的不能丢，所以只是藏起来 */}
       <div hidden={tab !== 'new'}>

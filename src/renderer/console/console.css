@@ -39,6 +39,9 @@ button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 .wzk-scroll { flex: 1 1 0; min-height: min(120px, 24vh); overflow-y: auto; padding: 4px 12px 12px; }
 .wzk-footer { flex: none; display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 12px; border-top: 1px solid var(--line); background: var(--bg); }
 .wzk-footer .btn { flex: 1 1 auto; padding-inline: 6px; white-space: nowrap; }
+/* 在左边打开着的面板：正显示的高亮；开着但被别的面板挡在后面的只描边 */
+.wzk-footer .btn.is-open { border-color: var(--info); color: var(--info); background: color-mix(in srgb, var(--info) 14%, var(--panel)); }
+.wzk-footer .btn.is-behind { border-color: color-mix(in srgb, var(--info) 55%, var(--line)); }
 
 /* 窗口矮的时候固定区只压缩待处理和告警（里面自己滚动，各留一张、一条的高度），接管按钮和底部入口不会被挤出去 */
 .wzk-fixed > * { flex: none; }

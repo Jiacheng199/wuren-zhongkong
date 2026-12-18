@@ -35,7 +35,7 @@ export function AdminPanel() {
           <button disabled={!code.trim()} onClick={() => void save(code.trim())}>配对</button>
         </div>
       )}
-      <p className="cp-line">下发前请结束直播并关闭开播配置窗口。解除配对后停止同步，已保存的设置仍然有效。</p>
+      <p className="cp-line">下发前请结束直播并关闭开播配置。解除配对后停止同步，已保存的设置仍然有效。</p>
       {error && <p className="cp-line cp-warn">{error}</p>}
     </Section>
   )

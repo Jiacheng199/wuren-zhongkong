@@ -439,7 +439,7 @@ export function createDemo(start: number, options: DemoOptions = {}): Demo {
         },
         openWindow(name, section) {
           const page = name === 'config' && section ? `，停在“${SECTION_NAME[section]}”` : ''
-          window.alert(`演示模式：这里会打开“${{ config: '开播配置', prompter: '提词屏', recap: '下播复盘', feedback: '反馈' }[name]}”窗口${page}`)
+          window.alert(`演示模式：这里会${name === 'prompter' ? '打开“提词屏”窗口' : `在左边打开“${{ config: '开播配置', recap: '下播复盘', feedback: '反馈' }[name]}”`}${page}`)
         }
       }
     }
