@@ -9,7 +9,7 @@ const SECONDS: Record<string, number> = {
   '01-startup-hint': 16, '02-confirm-explain': 39, '03-takeover': 35, '04-timeline': 97, '05-page-faults': 43, '06-resources': 42,
   '07-restart': 10, '08-selfcheck': 3, '09-comments': 11, '10-model-api': 4, '11-app-settings': 2, '12-voice-direct': 36,
   '13-comment-auto': 55, '14-transcript': 27, '15-page-window': 20, '16-level-auto': 54, '17-recap': 16, '18-feedback': 8,
-  '19-product-media': 10, '20-product-obs': 5, '21-model-usage': 3
+  '19-product-media': 10, '20-product-obs': 5, '21-model-usage': 3, '22-panels': 14
 }
 const secondsOf = (path: string): number => SECONDS[basename(path).replace('.test.ts', '')] ?? 20
 

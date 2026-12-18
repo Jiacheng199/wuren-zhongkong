@@ -2,7 +2,7 @@
  * 本场配置（F0）：存盘、商品表导入。
  * 不传参数时存在 electron 的 userData 目录；文件选择框和导入结果提示用 electron 的 dialog。
  */
-import { app, BrowserWindow, dialog } from 'electron'
+import { app, BaseWindow, dialog } from 'electron'
 import { formatIssue } from './products'
 import { createFileConfigStore, PRODUCT_FILE_EXTENSIONS, type ConfigStore, type ImportReport } from './store'
 
@@ -12,7 +12,8 @@ export { defaultConfig } from './sanitize'
 const MAX_LISTED = 40
 
 async function pickProductFile(): Promise<string | null> {
-  const parent = BrowserWindow.getFocusedWindow()
+  // 开播配置在主窗口里（CLAUDE.md 第 31 条），主窗口是 BaseWindow
+  const parent = BaseWindow.getFocusedWindow()
   const opts: Electron.OpenDialogOptions = {
     title: '选择商品表',
     buttonLabel: '导入',
@@ -31,7 +32,8 @@ async function reportImport(report: ImportReport): Promise<void> {
   const opts: Electron.MessageBoxOptions = report.ok
     ? { type: 'info', title: '商品表已导入', message: `已导入 ${report.count} 个商品，有几处提醒：`, detail: lines.join('\n') }
     : { type: 'error', title: '商品表没有导入', message: `商品表有 ${report.errors.length} 处错误，改好后重新导入（这次一个都没导入）`, detail: lines.join('\n') }
-  const parent = BrowserWindow.getFocusedWindow()
+  // 开播配置在主窗口里（CLAUDE.md 第 31 条），主窗口是 BaseWindow
+  const parent = BaseWindow.getFocusedWindow()
   if (parent) await dialog.showMessageBox(parent, opts)
   else await dialog.showMessageBox(opts)
 }

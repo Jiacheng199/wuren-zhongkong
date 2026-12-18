@@ -59,7 +59,7 @@ export function createDevice(o: DeviceOptions) {
 
   function apply(c: Change): string {
     const s = snapshot()
-    if (s.live || s.editing) return '未修改，请结束直播并关闭开播配置窗口后重试'
+    if (s.live || s.editing) return '未修改，请结束直播并关闭开播配置后重试'
     if (s.revision !== c.revision) return '本机配置有变化，请重新读取后再提交'
     if (c.kind === 'model') {
       if (!/^deepseek-[a-z0-9.-]{1,70}$/.test(c.model) || (c.intentModel && !/^deepseek-[a-z0-9.-]{1,70}$/.test(c.intentModel)) ||

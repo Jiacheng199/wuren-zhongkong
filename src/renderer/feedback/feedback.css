@@ -10,6 +10,7 @@
 .fb p { margin: 0; }
 .fb-top { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 8px; padding: 14px 0 12px; background: #14161a; border-bottom: 1px solid #262a31; }
 .fb-top h1 { margin: 0 8px 0 0; font-size: 18px; }
+.fb-top .fb-close { margin-left: auto; }
 .fb .fb-tab { background: none; border-color: transparent; color: #aab0ba; }
 .fb .fb-tab.on { background: #2a2f37; border-color: #3a404a; color: #e8eaed; }
 .fb main { display: grid; gap: 16px; margin-top: 16px; }

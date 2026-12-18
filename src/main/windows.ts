@@ -2,11 +2,12 @@
  * 窗口布局：
  * - 主窗口左侧：内置浏览器（百应中控台 / 抖店后台），运营可以直接在里面手动操作
  * - 主窗口右侧：播中控制台（F5）
- * - 提词屏、配置页：各自一个独立窗口
+ * - 开播配置、下播复盘、反馈：在主窗口里打开，贴着控制台左边（CLAUDE.md 第 31 条），不另开窗口
+ * - 提词屏：独立窗口，要拖到主播面前的显示器上
  */
 import { join } from 'node:path'
-import { app, BaseWindow, BrowserWindow, WebContentsView, screen, shell } from 'electron'
-import { IPC, type ConfigSection, type WindowName } from '@shared/ipc'
+import { app, BaseWindow, BrowserWindow, View, WebContentsView, dialog, ipcMain, screen, shell } from 'electron'
+import { IPC, type ConfigSection, type PanelName, type PanelState, type WindowName } from '@shared/ipc'
 
 const CONSOLE_WIDTH = 420
 const DEFAULT_PAGE_URL = 'https://buyin.jinritemai.com/dashboard/live/control'
@@ -44,6 +45,19 @@ export function isAllowedUrl(raw: string): boolean {
     return false
   }
 }
+
+/** 在主窗口里打开的面板，和各自想要的宽度 */
+const PANEL_WIDTH: Record<PanelName, number> = { config: 1100, recap: 960, feedback: 820 }
+const isPanel = (name: WindowName): name is PanelName => name in PANEL_WIDTH
+/**
+ * 面板盖在百应页面上时，页面左边至少留这么宽不盖。
+ * Windows 上页面被整个盖住时基本不再画（docs/后台操作页-验证报告.md 的 A-under），软件就滚不动商品列表。
+ */
+export const PAGE_STRIP = 72
+/** 百应页面在独立窗口里时，控制台窗口为放面板往左加宽这么多；窄于 MIN 就不再给百应页面窗口留边 */
+const WIDE_PANEL_WIDTH = 1000
+const MIN_PANEL_WIDTH = 480
+const UI_BACKGROUND = '#14161a'
 
 function loadRenderer(target: { loadURL(url: string): Promise<void>; loadFile(path: string): Promise<void> }, name: 'console' | WindowName): void {
   const devUrl = devRendererUrl
@@ -114,6 +128,48 @@ export function placeSideBySide(area: Rect, page: Rect, consoleWin: Rect): { pag
   }
 }
 
+/**
+ * 百应页面嵌在主窗口里时三块的位置：百应页面在左、控制台在右，大小都不因为面板变。
+ * 面板贴着控制台左边、盖在百应页面靠右的部分上面，左边留 PAGE_STRIP。
+ */
+export function layoutEmbedded(content: { width: number; height: number }, panelWant?: number): { page: Rect; console: Rect; panel?: Rect } {
+  const { width, height } = content
+  const pageWidth = Math.max(width - CONSOLE_WIDTH, 0)
+  const page = { x: 0, y: 0, width: pageWidth, height }
+  const consoleRect = { x: pageWidth, y: 0, width: width - pageWidth, height }
+  if (panelWant === undefined) return { page, console: consoleRect }
+  const w = Math.max(Math.min(panelWant, pageWidth - PAGE_STRIP), 0)
+  return { page, console: consoleRect, panel: { x: pageWidth - w, y: 0, width: w, height } }
+}
+
+/**
+ * 百应页面在独立窗口里时，控制台窗口为了放面板要变成多大、放在哪：往左加宽，控制台留在右边原地。
+ * 左边放不下就整个往右挪；不盖住百应页面窗口左边的 PAGE_STRIP，除非那样面板就窄得没法用。
+ * 返回的宽度减去原来的宽度就是面板的宽度。
+ */
+export function expandForPanel(area: Rect, win: Rect, want: number, pageWin?: Rect): Rect {
+  const areaRight = area.x + area.width
+  const leftLimit = pageWin ? Math.max(area.x, Math.min(pageWin.x + PAGE_STRIP, areaRight)) : area.x
+  let right = Math.min(win.x + win.width, areaRight)
+  const need = leftLimit + win.width + want
+  if (right < need) right = Math.min(areaRight, need)
+  let grow = Math.min(want, right - win.width - leftLimit)
+  if (grow < MIN_PANEL_WIDTH) {
+    right = areaRight
+    grow = Math.max(0, Math.min(want, right - win.width - area.x))
+  }
+  return { x: right - win.width - grow, y: win.y, width: win.width + grow, height: win.height }
+}
+
+interface PanelHost {
+  open(name: PanelName): Electron.WebContents
+  close(name: PanelName): void
+  get(name: PanelName): Electron.WebContents | undefined
+  state(): PanelState
+  all(): Electron.WebContents[]
+}
+let panelHost: PanelHost | undefined
+
 export function createMainWindow(shopId = 'default', options: MainWindowOptions = {}): MainWindow {
   const separate = options.separatePage === true
   const area = screen.getPrimaryDisplay().workArea
@@ -165,19 +221,38 @@ export function createMainWindow(shopId = 'default', options: MainWindowOptions 
   const consoleView = new WebContentsView({ webPreferences: uiPrefs })
   let wc: Electron.WebContents
   let pageWindow: PageWindowControl | undefined
+  /** 百应页面在独立窗口里时的那个窗口 */
+  let pageWinRef: BrowserWindow | undefined
+  let quitting = false
+  app.on('before-quit', () => {
+    quitting = true
+  })
+
+  // 面板：按打开的先后排，最后一个显示在最上面，其余的留着（写了一半的不丢）只是不显示
+  const panels = new Map<PanelName, WebContentsView>()
+  const topPanel = (): PanelName | null => [...panels.keys()].at(-1) ?? null
+  const panelState = (): PanelState => ({ open: [...panels.keys()], top: topPanel() })
+  /** 百应页面在独立窗口里、有面板开着时：主窗口的内容换成这个容器（面板在左、控制台在右） */
+  let wide: { container: View; consoleWidth: number; outerWidth: number; resized: boolean } | undefined
+  let relayout = (): void => undefined
 
   if (!separate) {
     const page = new WebContentsView({ webPreferences: pagePrefs })
     window.contentView.addChildView(page)
     window.contentView.addChildView(consoleView)
-    const layout = (): void => {
-      const { width, height } = window.contentView.getBounds()
-      const pageWidth = Math.max(width - CONSOLE_WIDTH, 0)
-      page.setBounds({ x: 0, y: 0, width: pageWidth, height })
-      consoleView.setBounds({ x: pageWidth, y: 0, width: width - pageWidth, height })
+    relayout = (): void => {
+      if (window.isDestroyed()) return
+      const top = topPanel()
+      const placed = layoutEmbedded(window.contentView.getBounds(), top ? PANEL_WIDTH[top] : undefined)
+      page.setBounds(placed.page)
+      consoleView.setBounds(placed.console)
+      for (const [name, view] of panels) {
+        view.setVisible(name === top)
+        if (name === top && placed.panel) view.setBounds(placed.panel)
+      }
     }
-    window.contentView.on('bounds-changed', layout)
-    layout()
+    window.contentView.on('bounds-changed', relayout)
+    relayout()
     wc = page.webContents
   } else {
     // 独立控制台占满原生内容区，让 Electron 在启动和缩放时直接确定视口大小。
@@ -185,7 +260,19 @@ export function createMainWindow(shopId = 'default', options: MainWindowOptions 
 
     // 百应页面：独立窗口。启动时是调出状态（看得见，和以前一样能直接操作）
     const pageWin = new BrowserWindow({ ...PAGE_WINDOW_SIZE, title: '百应中控台', show: windowMode === 'normal', webPreferences: pagePrefs })
+    pageWinRef = pageWin
     quietShow(pageWin)
+    relayout = (): void => {
+      if (window.isDestroyed() || !wide) return
+      const { width, height } = wide.container.getBounds()
+      const consoleWidth = Math.min(wide.consoleWidth, width)
+      const top = topPanel()
+      consoleView.setBounds({ x: width - consoleWidth, y: 0, width: consoleWidth, height })
+      for (const [name, view] of panels) {
+        view.setVisible(name === top)
+        if (name === top) view.setBounds({ x: 0, y: 0, width: width - consoleWidth, height })
+      }
+    }
     wc = pageWin.webContents
     // 两个窗口并排：百应页面在左，控制台在右；都必须整个在屏幕里
     // （显示缩放 125% / 150% 时屏幕放不下 1500 + 460，就让控制台贴着屏幕右边、盖在百应页面上面一点）
@@ -202,7 +289,6 @@ export function createMainWindow(shopId = 'default', options: MainWindowOptions 
     }
     arrange()
     let summoned = true
-    let quitting = false
     const listeners = new Set<(summoned: boolean) => void>()
     const apply = (next: boolean): void => {
       if (pageWin.isDestroyed()) return
@@ -240,9 +326,6 @@ export function createMainWindow(shopId = 'default', options: MainWindowOptions 
     pageWin.on('minimize', () => {
       if (!summoned) pageWin.restore()
     })
-    app.on('before-quit', () => {
-      quitting = true
-    })
     window.on('closed', () => {
       quitting = true
       if (!pageWin.isDestroyed()) pageWin.destroy()
@@ -258,6 +341,130 @@ export function createMainWindow(shopId = 'default', options: MainWindowOptions 
       }
     }
   }
+
+  /** 独立控制台窗口：往左加宽，内容换成“面板 + 控制台”的容器 */
+  const enterWide = (): void => {
+    const outer = window.getBounds()
+    const container = new View()
+    const fixed = window.isMaximized() || window.isFullScreen()
+    wide = { container, consoleWidth: fixed ? Math.min(window.getContentBounds().width, 460) : window.getContentBounds().width, outerWidth: outer.width, resized: !fixed }
+    window.setContentView(container)
+    container.addChildView(consoleView)
+    container.on('bounds-changed', relayout)
+    if (!fixed) {
+      const area = screen.getDisplayMatching(outer).workArea
+      const pageBounds = pageWinRef && !pageWinRef.isDestroyed() ? pageWinRef.getBounds() : undefined
+      window.setBounds(expandForPanel(area, outer, WIDE_PANEL_WIDTH, pageBounds))
+    }
+  }
+  /** 面板都关了：内容换回只有控制台，窗口收回原来的宽度，右边不动 */
+  const leaveWide = (): void => {
+    if (!wide) return
+    const { container, outerWidth, resized } = wide
+    wide = undefined
+    container.off('bounds-changed', relayout)
+    container.removeChildView(consoleView)
+    window.setContentView(consoleView)
+    if (resized && !window.isMaximized() && !window.isFullScreen()) {
+      const cur = window.getBounds()
+      window.setBounds({ x: cur.x + cur.width - outerWidth, y: cur.y, width: outerWidth, height: cur.height })
+    }
+  }
+  const panelsChanged = (): void => {
+    relayout()
+    if (!consoleView.webContents.isDestroyed()) consoleView.webContents.send(IPC.panelsChanged, panelState())
+  }
+  const closePanel = (name: PanelName): void => {
+    const view = panels.get(name)
+    if (!view || window.isDestroyed()) return
+    panels.delete(name)
+    ;(wide ? wide.container : window.contentView).removeChildView(view)
+    if (!view.webContents.isDestroyed()) view.webContents.close()
+    if (separate && panels.size === 0) leaveWide()
+    panelsChanged()
+    if (windowMode === 'normal') {
+      const top = topPanel()
+      ;(top ? panels.get(top)! : consoleView).webContents.focus()
+    }
+  }
+  const openPanel = (name: PanelName): Electron.WebContents => {
+    let view = panels.get(name)
+    if (view) {
+      // 已经开着：提到最上面
+      panels.delete(name)
+      panels.set(name, view)
+    } else {
+      if (separate && panels.size === 0) enterWide()
+      const created = new WebContentsView({ webPreferences: uiPrefs })
+      view = created
+      created.setBackgroundColor(UI_BACKGROUND)
+      panels.set(name, created)
+      ;(wide ? wide.container : window.contentView).addChildView(created)
+      loadRenderer(created.webContents, name)
+      // 界面自己没了（渲染进程崩了）：按关掉处理，免得留一块空白盖着百应页面
+      created.webContents.once('destroyed', () => {
+        if (panels.get(name) === created) closePanel(name)
+      })
+    }
+    panelsChanged()
+    if (windowMode === 'normal') view.webContents.focus()
+    return view.webContents
+  }
+  panelHost = {
+    open: openPanel,
+    close: closePanel,
+    get: (name) => panels.get(name)?.webContents,
+    state: panelState,
+    all: () => [...panels.values()].map((v) => v.webContents).filter((w) => !w.isDestroyed())
+  }
+
+  // 运营点主窗口的关闭：开播配置里有没保存的修改就先问一句（软件自己退出、重开、装新版时不问）
+  const waiting = new Map<number, (message: string | null) => void>()
+  let askSeq = 0
+  ipcMain.on(IPC.unsavedAnswer, (_e, id: unknown, message: unknown) => {
+    const resolve = typeof id === 'number' ? waiting.get(id) : undefined
+    if (!resolve) return
+    waiting.delete(id as number)
+    resolve(typeof message === 'string' && message ? message : null)
+  })
+  const askUnsaved = (target: Electron.WebContents): Promise<string | null> =>
+    new Promise((resolve) => {
+      const id = ++askSeq
+      waiting.set(id, resolve)
+      target.send(IPC.unsavedAsk, id)
+      // 界面没回话（还没加载好、卡住了）就不拦
+      setTimeout(() => {
+        if (waiting.delete(id)) resolve(null)
+      }, 800)
+    })
+  let closeConfirmed = false
+  window.on('close', (event) => {
+    if (quitting || closeConfirmed) return
+    const configPanel = panels.get('config')?.webContents
+    if (!configPanel || configPanel.isDestroyed()) return
+    event.preventDefault()
+    void askUnsaved(configPanel)
+      .then(async (message) => {
+        if (window.isDestroyed()) return
+        if (message) {
+          openPanel('config')
+          const choice = await dialog.showMessageBox(window, {
+            type: 'warning',
+            title: '无人中控台',
+            message: '开播配置还有没保存的修改',
+            detail: message,
+            buttons: ['回去保存', '不保存，直接退出'],
+            defaultId: 0,
+            cancelId: 0,
+            noLink: true
+          })
+          if (choice.response !== 1 || window.isDestroyed()) return
+        }
+        closeConfirmed = true
+        window.close()
+      })
+      .catch(() => undefined)
+  })
 
   const guard = (event: Electron.Event, url: string): void => {
     if (isAllowedUrl(url)) return
@@ -293,16 +500,14 @@ export function createMainWindow(shopId = 'default', options: MainWindowOptions 
   return pageWindow ? { window, page: { webContents: wc }, console: consoleView, pageWindow } : { window, page: { webContents: wc }, console: consoleView }
 }
 
+/** 独立窗口：现在只有提词屏 */
 const extraWindows = new Map<WindowName, BrowserWindow>()
 
-export const configWindowOpen = () => extraWindows.has('config')
+export const configWindowOpen = (): boolean => panelHost?.get('config') !== undefined
 
-const WINDOW_LOOK: Record<WindowName, { width: number; height: number; title: string }> = {
-  config: { width: 1100, height: 800, title: '开播配置' },
-  prompter: { width: 720, height: 900, title: '提词屏' },
-  recap: { width: 960, height: 860, title: '下播复盘' },
-  feedback: { width: 820, height: 860, title: '反馈' }
-}
+export const panelState = (): PanelState => panelHost?.state() ?? { open: [], top: null }
+
+const WINDOW_LOOK = { prompter: { width: 720, height: 900, title: '提词屏' } }
 
 let configSection: ConfigSection | null = null
 /** 开播配置一加载就来取：该停在哪一页。取完就清 */
@@ -312,16 +517,23 @@ export function takeConfigSection(): ConfigSection | null {
   return s
 }
 
-export function openWindow(name: WindowName, section?: ConfigSection): BrowserWindow {
-  const existing = extraWindows.get(name)
-  if (name === 'config' && section) {
-    // 界面还没加载好时由它自己来取；已经加载好的推过去
-    if (existing && !existing.isDestroyed() && !existing.webContents.isLoading()) existing.webContents.send(IPC.gotoConfigSection, section)
-    else configSection = section
+/** 打开一个界面：开播配置、复盘、反馈在主窗口里打开（已经开着就提到最上面）；提词屏是独立窗口 */
+export function openWindow(name: WindowName, section?: ConfigSection): void {
+  if (isPanel(name)) {
+    if (!panelHost) return
+    if (name === 'config' && section) {
+      // 界面还没加载好时由它自己来取；已经加载好的推过去
+      const existing = panelHost.get('config')
+      if (existing && !existing.isDestroyed() && !existing.isLoading()) existing.send(IPC.gotoConfigSection, section)
+      else configSection = section
+    }
+    panelHost.open(name)
+    return
   }
+  const existing = extraWindows.get(name)
   if (existing && !existing.isDestroyed()) {
     if (windowMode === 'normal') existing.focus()
-    return existing
+    return
   }
   const win = new BrowserWindow({
     ...WINDOW_LOOK[name],
@@ -332,10 +544,18 @@ export function openWindow(name: WindowName, section?: ConfigSection): BrowserWi
   loadRenderer(win, name)
   extraWindows.set(name, win)
   win.on('closed', () => extraWindows.delete(name))
-  return win
+}
+
+/** 关掉一个界面。有没有没保存的修改由界面自己先问，这里不再问 */
+export function closeWindow(name: WindowName): void {
+  if (isPanel(name)) panelHost?.close(name)
+  else {
+    const win = extraWindows.get(name)
+    if (win && !win.isDestroyed()) win.close()
+  }
 }
 
 export function allUiWebContents(main: MainWindow): Electron.WebContents[] {
   const extras = [...extraWindows.values()].filter((w) => !w.isDestroyed()).map((w) => w.webContents)
-  return [main.console.webContents, ...extras]
+  return [main.console.webContents, ...(panelHost?.all() ?? []), ...extras]
 }

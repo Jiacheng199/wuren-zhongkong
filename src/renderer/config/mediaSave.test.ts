@@ -12,6 +12,8 @@ let host: HTMLDivElement
 let root: Root
 const mediaSave = vi.fn(async (settings: MediaCueSettings) => ({ ok: true, settings, errors: [], warnings: [] }))
 const productSave = vi.fn(async (settings: ProductMediaSettings) => ({ ok: true, settings, errors: [] as { message: string }[], warnings: [] }))
+const closeWindow = vi.fn(async () => undefined)
+let askUnsaved: () => string | null = () => null
 const click = (el: HTMLElement) => act(async () => el.click())
 const tab = (name: string) => host.querySelector<HTMLButtonElement>(`[data-tab="${name}"]`)!
 const productSwitch = () => host.querySelector<HTMLInputElement>('.product-media-panel input[type="checkbox"]')!
@@ -23,7 +25,12 @@ beforeEach(async () => {
   const subscribe = () => () => undefined
   vi.stubGlobal('wzk', {
     takeConfigSection: async () => null, onConfigSection: subscribe,
-    getConfig: async () => defaultConfig(), onConfig: subscribe
+    getConfig: async () => defaultConfig(), onConfig: subscribe,
+    closeWindow,
+    onUnsavedAsk: (listener: () => string | null) => {
+      askUnsaved = listener
+      return () => undefined
+    }
   })
   vi.stubGlobal('wzkMedia', {
     getSettings: async () => settingsWith([]), saveSettings: mediaSave, onSettings: subscribe,
@@ -52,14 +59,14 @@ it('只改货号也有未保存标记；切走后顶栏仍能放弃或保存', a
   await click(productSwitch())
   expect(tab('media').querySelector('.dot')).toBeTruthy()
   expect(status()).toContain('有没保存的修改')
-  const close = new Event('beforeunload', { cancelable: true })
-  await act(async () => {
-    window.dispatchEvent(close)
-    await new Promise((resolve) => setTimeout(resolve, 0))
-  })
-  expect(close.defaultPrevented).toBe(true)
+  // 开播配置在主窗口里打开：点“关闭”先问，不直接收起；运营关主窗口时主进程来问，拿到同一句提醒
+  await click(host.querySelector<HTMLButtonElement>('.topbar .panel-close')!)
+  expect(closeWindow).not.toHaveBeenCalled()
   expect(host.querySelector('[role="alertdialog"]')!.textContent).toContain('“播素材”有没保存的修改')
+  expect(askUnsaved()).toContain('“播素材”有没保存的修改')
   await click(host.querySelector<HTMLButtonElement>('.modal .primary')!)
+  expect(host.querySelector('[role="alertdialog"]')).toBeNull()
+  expect(closeWindow).not.toHaveBeenCalled()
   await click(tab('products'))
   vi.spyOn(window, 'confirm').mockReturnValue(true)
   await click(host.querySelector<HTMLButtonElement>('.topbar .save button')!)
@@ -72,6 +79,10 @@ it('只改货号也有未保存标记；切走后顶栏仍能放弃或保存', a
   expect(productSave).toHaveBeenCalledWith(expect.objectContaining({ enabled: true }))
   expect(mediaSave).not.toHaveBeenCalled()
   expect(tab('media').querySelector('.dot')).toBeNull()
+  // 都保存了：点“关闭”直接收起，不再问
+  expect(askUnsaved()).toBeNull()
+  await click(host.querySelector<HTMLButtonElement>('.topbar .panel-close')!)
+  expect(closeWindow).toHaveBeenCalledWith('config')
 })
 
 it('同时改两份素材，货号保存失败时保留草稿并只重试失败的一份', async () => {

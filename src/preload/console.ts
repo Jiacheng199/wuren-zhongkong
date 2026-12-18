@@ -1,6 +1,6 @@
 /** 给控制台、配置页、提词屏用的桥：window.wzk */
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
-import { IPC, type ConfigSection, type WzkApi } from '@shared/ipc'
+import { IPC, type ConfigSection, type PanelState, type WzkApi } from '@shared/ipc'
 import type { EngineState, SessionConfig } from '@shared/types'
 import type { CommentAssistantState } from '../main/comments/types'
 import type { SelfCheckReport } from '../main/selfcheck/types'
@@ -49,6 +49,19 @@ const api: WzkApi = {
   importProducts: () => ipcRenderer.invoke(IPC.importProducts),
   recentLogs: (limit) => ipcRenderer.invoke(IPC.recentLogs, limit),
   openWindow: (name, section) => ipcRenderer.invoke(IPC.openWindow, name, section),
+  closeWindow: (name) => ipcRenderer.invoke(IPC.closeWindow, name),
+  getPanels: () => ipcRenderer.invoke(IPC.getPanels),
+  onPanels: (listener) => on<PanelState>(IPC.panelsChanged, listener),
+  onUnsavedAsk: (listener) =>
+    on<number>(IPC.unsavedAsk, (id) => {
+      let message: string | null = null
+      try {
+        message = listener()
+      } catch {
+        // 问不出来就当没有，不卡住退出
+      }
+      ipcRenderer.send(IPC.unsavedAnswer, id, message)
+    }),
   takeConfigSection: () => ipcRenderer.invoke(IPC.takeConfigSection),
   onConfigSection: (listener) => on<ConfigSection>(IPC.gotoConfigSection, listener),
   listRecaps: () => ipcRenderer.invoke(IPC.listRecaps),

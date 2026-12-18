@@ -29,7 +29,7 @@ import { installCloudBackup, type CloudBackupHandle } from './backup/electron'
 import { installFeedback, type FeedbackHandle } from './feedback'
 import { createDevice } from './admin/device'
 import { usageMeter } from './admin/usage'
-import { allUiWebContents, configWindowOpen, createMainWindow, openWindow, takeConfigSection, windowMode, type MainWindow } from './windows'
+import { allUiWebContents, closeWindow, configWindowOpen, createMainWindow, openWindow, panelState, takeConfigSection, windowMode, type MainWindow } from './windows'
 
 const TAKEOVER_HOTKEY = 'F12'
 // 只该开发时生效的开关，在安装版里一律不认
@@ -342,6 +342,10 @@ function start(): void {
     ipcMain.handle(IPC.openWindow, (_e, name: WindowName, section: unknown) => {
       openWindow(name, CONFIG_SECTIONS.includes(section as ConfigSection) ? (section as ConfigSection) : undefined)
     })
+    ipcMain.handle(IPC.closeWindow, (_e, name: unknown) => {
+      if (name === 'config' || name === 'prompter' || name === 'recap' || name === 'feedback') closeWindow(name)
+    })
+    ipcMain.handle(IPC.getPanels, () => panelState())
     ipcMain.handle(IPC.takeConfigSection, () => takeConfigSection())
   }
 

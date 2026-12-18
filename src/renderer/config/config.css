@@ -13,6 +13,7 @@
 .side .badge { margin-left: 0; }
 .badge { display: inline-block; margin-left: 6px; min-width: 18px; padding: 0 5px; border-radius: 9px; background: #b4453c; color: #fff; font-size: 12px; line-height: 18px; text-align: center; }
 .save { flex: none; display: flex; align-items: center; gap: 8px; }
+.save .panel-close { margin-left: 8px; }
 .content { flex: 1; min-width: 0; overflow: auto; padding: 16px; }
 
 button { background: #2a2f37; color: #e8eaed; border: 1px solid #3a404a; border-radius: 6px; padding: 5px 12px; }

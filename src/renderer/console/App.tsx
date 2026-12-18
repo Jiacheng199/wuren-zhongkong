@@ -1,6 +1,7 @@
 /** 播中控制台（F5）。布局：顶部状态 + 一键接管（固定）→ 待确认（固定、最醒目）→ 告警（固定）→ 可滚动的操作台、素材、即将执行和最近操作 → 底部入口 */
 import { useEffect, useState } from 'react'
 import type { ActionRecord, Alert, EngineState, LogEntry, TimelineRule, UpcomingItem } from '@shared/types'
+import type { PanelState } from '@shared/ipc'
 import {
   ALERT_CODE_LABEL,
   FEATURE_NAME,
@@ -25,6 +26,7 @@ import { mediaLogLabel, mediaLogLines, mergeMediaRows } from './media'
 import { MediaSection } from './MediaSection'
 import { OperatorPanel } from './OperatorPanel'
 import { pageBarView } from './pageWindow'
+import { NO_PANELS, footerMark, loadPanels } from './panels'
 import type { MediaSource, PageWindowControl } from './source'
 import { cardMode, directExplainResult, isDirectExplain } from './direct'
 import { runningDetail, statusTiles, type ModeConfig } from './tiles'
@@ -42,6 +44,7 @@ export function ConsoleApp({ source, selfCheck, demo }: { source: ConsoleSource;
   const now = useNow(200)
   const { state, actions } = source
   const backup = useBackupStatus()
+  const panels = usePanels(demo)
   const [showSelfCheck, setShowSelfCheck] = useState(false)
   // 上一次自检有不通过的项：入口按钮上挂一个提醒
   const selfCheckFailed = selfCheck.report ? !selfCheck.report.ok : false
@@ -73,21 +76,32 @@ export function ConsoleApp({ source, selfCheck, demo }: { source: ConsoleSource;
         <button className={`btn btn-ghost btn-selfcheck${selfCheckFailed ? ' has-problem' : ''}`} onClick={openSelfCheck} title={selfCheckFailed ? '上一次自检有没通过的项' : '开播前检查登录、页面元素、排品、麦克风、快捷键'}>
           开播自检{selfCheckFailed ? ' ●' : ''}
         </button>
-        <button className="btn btn-ghost" onClick={() => actions.openWindow('config')}>
+        <button className={`btn btn-ghost${footerMark(panels, 'config').className}`} onClick={() => actions.openWindow('config')} title={`在左边打开，不另开窗口${footerMark(panels, 'config').note}`}>
           开播配置
         </button>
-        <button className="btn btn-ghost" onClick={() => actions.openWindow('prompter')}>
+        <button className="btn btn-ghost" onClick={() => actions.openWindow('prompter')} title="给主播看的，单独一个窗口，可以拖到主播面前的显示器上">
           提词屏
         </button>
-        <button className="btn btn-ghost" onClick={() => actions.openWindow('recap')} title="看每一场的口令、漏触发、误触发、人工干预和告警；直播中也能看">
+        <button className={`btn btn-ghost${footerMark(panels, 'recap').className}`} onClick={() => actions.openWindow('recap')} title={`看每一场的口令、漏触发、误触发、人工干预和告警；直播中也能看${footerMark(panels, 'recap').note}`}>
           复盘
         </button>
-        <button className="btn btn-ghost" onClick={() => actions.openWindow('feedback')} title="上报 bug、提需求；直播中也能用，不影响自动功能">
+        <button className={`btn btn-ghost${footerMark(panels, 'feedback').className}`} onClick={() => actions.openWindow('feedback')} title={`上报 bug、提需求；直播中也能用，不影响自动功能${footerMark(panels, 'feedback').note}`}>
           反馈
         </button>
       </footer>
     </div>
   )
+}
+
+/** 主窗口里开着哪些面板（演示模式没有主进程，一个都不算开） */
+function usePanels(demo: boolean): PanelState {
+  const [panels, setPanels] = useState<PanelState>(NO_PANELS)
+  useEffect(() => {
+    if (demo || typeof window.wzk?.onPanels !== 'function') return
+    void loadPanels(window.wzk).then(setPanels)
+    return window.wzk.onPanels(setPanels)
+  }, [demo])
+  return panels
 }
 
 /** 只读模式 / 设置待重开：常驻在最上面，醒目但比红色接管按钮低一级 */
