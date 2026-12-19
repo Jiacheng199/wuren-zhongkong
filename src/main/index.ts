@@ -27,6 +27,7 @@ import { createProductCatalog } from './catalog'
 import { installMediaCues, type MediaCues } from './media/app'
 import { installCloudBackup, type CloudBackupHandle } from './backup/electron'
 import { installFeedback, type FeedbackHandle } from './feedback'
+import { micLine } from './feedback/micLine'
 import { createDevice } from './admin/device'
 import { usageMeter } from './admin/usage'
 import { allUiWebContents, closeWindow, configWindowOpen, createMainWindow, openWindow, panelState, takeConfigSection, windowMode, type MainWindow } from './windows'
@@ -544,6 +545,8 @@ function start(): void {
           const page = pageWindowState()
           return [
             `语音：${voice ? voice.getStatus().text : '没启动'}`,
+            // 麦克风排查线索（RD-0036）：设备名、采集状态、最后有声音的时间、重新接过几次
+            micLine(voice?.getMicDiagnostics()),
             `百应页面：${page.separate ? `独立窗口，${page.summoned ? '显示着' : '收在后台'}` : '嵌在主窗口里'}，${{ ok: '在正常刷新', stalled: '没在刷新', unknown: '还没量到刷新状态' }[page.rendering ?? 'unknown']}`,
             `接管快捷键：${globalShortcut.isRegistered(TAKEOVER_HOTKEY) ? '可用' : '没注册上'}`
           ]

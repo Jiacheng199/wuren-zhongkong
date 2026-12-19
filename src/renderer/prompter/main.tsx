@@ -13,9 +13,9 @@ import { useEngineState } from '../useEngineState'
 import { demoCommentState } from './comments/demo'
 import { useCommentState } from './comments/useCommentState'
 import { DEMO_CONFIG, demoState } from './demo'
-import { Prompter } from './Prompter'
+import { Prompter, type MediaEnding } from './Prompter'
 
-/** 倒数、淡出都靠这个时钟刷新 */
+/** 倒数、淡出都靠这个时钟刷新（素材倒计时的 3、2、1 也靠它，换数字最多晚 0.25 秒） */
 const TICK_MS = 250
 
 function useNow(): number {
@@ -41,9 +41,19 @@ function LiveApp() {
   const config = useSessionConfig()
   const comments = useCommentState()
   const [productHint, setProductHint] = useState<ProductHint>()
-  useEffect(() => window.wzkMedia?.onStatus((status) => setProductHint(status.productHint)), [])
+  // 素材快播完时的倒计时（RD-0037）：主进程给出预计播完的时间，提词屏在最后 3 秒显示 3、2、1
+  const [mediaEnding, setMediaEnding] = useState<MediaEnding>()
+  useEffect(
+    () =>
+      window.wzkMedia?.onStatus((status) => {
+        setProductHint(status.productHint)
+        const p = status.playing
+        setMediaEnding(p?.endsAt !== undefined ? { playId: p.playId, name: p.name, endsAt: p.endsAt } : undefined)
+      }),
+    []
+  )
   const now = useNow()
-  return <Prompter state={state} config={config} comments={comments} productHint={productHint} now={now} />
+  return <Prompter state={state} config={config} comments={comments} productHint={productHint} mediaEnding={mediaEnding} now={now} />
 }
 
 function DemoApp() {
