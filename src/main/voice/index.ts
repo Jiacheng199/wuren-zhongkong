@@ -808,8 +808,8 @@ export function createVoice(options: VoiceOptions): Voice {
   }
 
   // ───────── 麦克风看门狗（RD-0036）：采集失效时自己重新接 ─────────
-  let watchAlerted = false
-  const watchdog =
+  // 告警统一交给电平监测提和收（同一条“声音回来了”规则），控制台状态格和告警对得上
+  const watchdog: ReturnType<typeof createMicWatchdog> | null =
     mic && provider.needsAudio
       ? createMicWatchdog({
           timers,
@@ -825,16 +825,10 @@ export function createVoice(options: VoiceOptions): Voice {
             await mic.start(device)
           },
           onAlert: (message) => {
-            watchAlerted = true
             emit({ type: 'micError', message })
-            safeEngine('raiseAlert', () => engine.raiseAlert({ code: 'micSilent', feature: 'F2', message }))
+            guard('micAlert', () => monitor?.raise(message))()
           },
-          onRecovered: () => {
-            if (!watchAlerted) return
-            watchAlerted = false
-            safeEngine('clearAlert', () => engine.clearAlert('micSilent'))
-          },
-          onState: (state, problem) => emit({ type: 'micWatch', state, ...(problem ? { problem } : {}), reconnects: watchdog?.diagnostics().reconnects ?? 0 })
+          onState: (state, problem): void => emit({ type: 'micWatch', state, ...(problem ? { problem } : {}), reconnects: watchdog?.diagnostics().reconnects ?? 0 })
         })
       : null
 

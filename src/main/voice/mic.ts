@@ -8,33 +8,18 @@
  *   没信号时 engine.raiseAlert({ code: 'micSilent' })，只提一次；最近 4 秒里累计有 recoverMs（默认 2 秒）的信号
  *   才 clearAlert('micSilent')，之后再次没信号才再提。
  *   （12-13 实测：安静房间里偶尔一帧过阈值就清掉、10 秒后又提，一晚上记了 1627 次。
- *   12-19 改成“累计”而不是“连续”：降噪会在字和字之间压出静音帧，要求连续 2 秒可能人在说话告警也一直不消。）
+ *   12-19 改成“累计”而不是“连续”：降噪会在字和字之间压出静音帧，要求连续 2 秒可能人在说话告警也一直不消。
+ *   同一天又加：声音回来、告警收掉以后 realertMs（默认 5 分钟）内再安静，不再提这条“没有声音信号”，
+ *   状态也按有信号报——刚证明麦克风是好的，主播停一停不说话不该每次都告警。
+ *   麦克风看门狗发现的采集问题（raise）不受这条限制。）
  * - 上报：speaking / ok 一变马上 reportMic，其余每 reportIntervalMs 报一次电平。
  * 音频只在内存里算一下就丢，不落盘。
  */
 import type { Engine } from '@shared/engine'
 import { realTimers, type Timers } from './asr/types'
+import { analyzeFrame, createSignalTracker } from './signal'
 
-export interface FrameLevel {
-  dbfs: number
-  /** 0–1 */
-  level: number
-}
-
-const MIN_DB = -60
-
-export function analyzeFrame(pcm: Int16Array): FrameLevel {
-  if (pcm.length === 0) return { dbfs: -Infinity, level: 0 }
-  let sum = 0
-  for (let i = 0; i < pcm.length; i++) {
-    const v = pcm[i]! / 32768
-    sum += v * v
-  }
-  const rms = Math.sqrt(sum / pcm.length)
-  const dbfs = rms > 0 ? 20 * Math.log10(rms) : -Infinity
-  const level = dbfs <= MIN_DB ? 0 : Math.min(1, (dbfs - MIN_DB) / -MIN_DB)
-  return { dbfs, level: Math.round(level * 100) / 100 }
-}
+export { analyzeFrame, type FrameLevel } from './signal'
 
 export interface MicMonitorOptions {
   engine: Pick<Engine, 'reportMic' | 'raiseAlert' | 'clearAlert'>
@@ -53,15 +38,20 @@ export interface MicMonitorOptions {
   checkIntervalMs?: number
   /** 告警后最近 4 秒里累计要有多久的信号才收掉，默认 2000 毫秒 */
   recoverMs?: number
+  /** 收掉告警后多久内不再提“没有声音信号”，默认 5 分钟 */
+  realertMs?: number
 }
 
-/** 算恢复时看最近多久的帧 */
-const RECOVER_WINDOW_MS = 4000
 
 export interface MicMonitor {
   start(): void
   frame(pcm: Int16Array): void
   stop(): void
+  /**
+   * 别处（麦克风看门狗）发现了问题、要换告警文字：照样用 micSilent，由这里统一提和收——
+   * 收的条件只有一条（声音回来了，见 signal.ts），控制台状态格（reportMic 的 ok）和告警始终一致
+   */
+  raise(message: string): void
 }
 
 export function createMicMonitor(options: MicMonitorOptions): MicMonitor {
@@ -74,6 +64,7 @@ export function createMicMonitor(options: MicMonitorOptions): MicMonitor {
   const reportIntervalMs = options.reportIntervalMs ?? 250
   const checkIntervalMs = options.checkIntervalMs ?? 1000
   const recoverMs = options.recoverMs ?? 2000
+  const realertMs = options.realertMs ?? 5 * 60_000
 
   let running = false
   /** 最近一次有真实信号（不是数字静音）的时间 */
@@ -81,9 +72,13 @@ export function createMicMonitor(options: MicMonitorOptions): MicMonitor {
   let lastVoiceAt = -Infinity
   let lastReportAt = -Infinity
   let alerted = false
-  /** 这一段连续有信号是从什么时候开始的 */
-  /** 最近几秒里有信号的帧：[时间, 时长] */
-  let recentSignal: Array<[number, number]> = []
+  /** 现在挂着的告警文字（同样的文字不重复提） */
+  let alertText = ''
+  /** 上次收掉告警的时间 */
+  let lastClearAt: number | undefined
+  /** 开始以后收到过有信号的帧 */
+  let hadSignal = false
+  const signal = createSignalTracker({ noSignalDb, recoverMs })
   let checkTimer: unknown = null
   let mic = { ok: false, level: 0, speaking: false }
 
@@ -97,19 +92,22 @@ export function createMicMonitor(options: MicMonitorOptions): MicMonitor {
     }
   }
 
+  const raiseWith = (message: string): void => {
+    const wasAlerted = alerted
+    alerted = true
+    if (message !== alertText) {
+      alertText = message
+      engine.raiseAlert({ code: 'micSilent', feature: 'F2', message })
+    }
+    if (!wasAlerted || mic.ok) report({ ok: false, level: 0, speaking: false }, true)
+  }
+
   const check = (): void => {
     if (!running) return
     const now = timers.now()
     const silent = now - lastSignalAt >= silentAlertMs
-    if (silent && !alerted) {
-      alerted = true
-      engine.raiseAlert({
-        code: 'micSilent',
-        feature: 'F2',
-        message: `麦克风 ${Math.round(silentAlertMs / 1000)} 秒没有声音信号，请检查麦克风是否静音、拔掉或选错设备`
-      })
-      report({ ok: false, level: 0, speaking: false }, true)
-    }
+    const justRecovered = lastClearAt !== undefined && now - lastClearAt < realertMs
+    if (silent && !alerted && !justRecovered) raiseWith(`麦克风 ${Math.round(silentAlertMs / 1000)} 秒没有声音信号，请检查麦克风是否静音、拔掉或选错设备`)
     checkTimer = timers.setTimeout(check, checkIntervalMs)
   }
 
@@ -118,8 +116,11 @@ export function createMicMonitor(options: MicMonitorOptions): MicMonitor {
       if (running) return
       running = true
       alerted = false
+      alertText = ''
+      lastClearAt = undefined
+      hadSignal = false
       lastSignalAt = timers.now()
-      recentSignal = []
+      signal.reset()
       lastVoiceAt = -Infinity
       report({ ok: false, level: 0, speaking: false }, true)
       checkTimer = timers.setTimeout(check, checkIntervalMs)
@@ -128,19 +129,20 @@ export function createMicMonitor(options: MicMonitorOptions): MicMonitor {
       if (!running) return
       const now = timers.now()
       const { dbfs, level } = analyzeFrame(pcm)
-      const hasSignal = dbfs > noSignalDb
+      const { hasSignal, good } = signal.push(now, pcm)
       if (hasSignal) {
         lastSignalAt = now
-        recentSignal.push([now, pcm.length / 16])
-        while (recentSignal.length > 0 && now - recentSignal[0]![0] >= RECOVER_WINDOW_MS) recentSignal.shift()
-        const signalMs = recentSignal.reduce((sum, [, ms]) => sum + ms, 0)
-        if (alerted && signalMs >= recoverMs) {
-          alerted = false
-          engine.clearAlert('micSilent')
-        }
+        hadSignal = true
+      }
+      if (alerted && good) {
+        alerted = false
+        alertText = ''
+        lastClearAt = now
+        engine.clearAlert('micSilent')
       }
       if (dbfs >= speakingDb) lastVoiceAt = now
-      const ok = !alerted && now - lastSignalAt < silentAlertMs
+      // 状态格和告警对得上：挂着告警就是没信号；没告警（包括刚恢复的那几分钟里主播停一停）就是有信号
+      const ok = !alerted && hadSignal
       report({ ok, level, speaking: now - lastVoiceAt <= hangoverMs }, false)
     },
     stop() {
@@ -150,7 +152,12 @@ export function createMicMonitor(options: MicMonitorOptions): MicMonitor {
       checkTimer = null
       if (alerted) engine.clearAlert('micSilent')
       alerted = false
+      alertText = ''
       report({ ok: false, level: 0, speaking: false }, true)
+    },
+    raise(message) {
+      if (!running) return
+      raiseWith(message)
     }
   }
 }

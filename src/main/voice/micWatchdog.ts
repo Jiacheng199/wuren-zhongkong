@@ -6,17 +6,22 @@
  * - 采集失效：track 断了（ended）、noFrameMs 收不到帧、track 被系统静音（muted）超过 mutedMs、
  *   AudioContext 挂起超过 suspendedMs。→ 重新接（关掉采集窗口重开、重新 getUserMedia）。
  *   退避 2 秒、5 秒、15 秒、30 秒、1 分钟、2 分钟、5 分钟，最多 maxAttempts 次；还不行就停，告警写原因和怎么办。
- * - 一直是数字静音（有帧但比安静房间的底噪还低很多）超过 silenceMs：可能是采集失效，也可能是设备真的没声音
- *   （静音开关、拔了一半、选错设备）。先重新接 maxSilentAttempts 次，接上还是静音就认定“设备没声音”，不再重开。
+ * - 一直没有声音（声音回来的判断和电平监测同一条规则，见 signal.ts：最近 4 秒累计 2 秒有信号；偶尔蹦一帧不算）
+ *   超过 silenceMs：可能是采集失效，也可能是设备真的没声音，或者只是安静（降噪把安静压成数字静音）。
+ *   先重新接 maxSilentAttempts 次，接上还是这样就认定“设备没声音”，不再重开、只告警。
+ *   声音回来时回到 ok，但静音的重试次数要健康满 silentResetMs（默认 10 分钟）才清零——
+ *   安静和说话交替时最多重开 maxSilentAttempts 次，之后只告警不重开。
  * - 停下来以后（设备没声音 / 接不上），只在有变化时再试：插拔设备（devicechange）、运营换麦克风、
  *   开播或点恢复（canAct 由 false 变 true）、声音自己回来。
  * - 没开播、已暂停（canAct 为 false）时只看不动，不重开采集，也不会因此去连语音识别。
- * - 好了满 healthyResetMs，重试次数清零。
+ * - 好了满 healthyResetMs，采集失效的重试次数清零。
+ * - 告警不自己提和收：通过 onAlert 交给电平监测（mic.ts 的 raise）统一提，收也由电平监测按同一条规则收，
+ *   控制台状态格和告警对得上。同一种告警 realertMs（默认 5 分钟）内不重复提。
  *
  * 纯逻辑：时间用注入的 timers，重开由调用方给的 restart 去做，方便用假时钟测连续运行很久的情况。
  */
-import { analyzeFrame } from './mic'
 import { realTimers, type Timers } from './asr/types'
+import { createSignalTracker } from './signal'
 import type { MicStatusReport } from './channels'
 
 export interface MicWatchdogConfig {
@@ -34,6 +39,10 @@ export interface MicWatchdogConfig {
   maxAttempts: number
   maxSilentAttempts: number
   healthyResetMs: number
+  /** 静音的重试次数健康多久才清零，默认 10 分钟 */
+  silentResetMs: number
+  /** 同一种告警多久内不重复提，默认 5 分钟 */
+  realertMs: number
 }
 
 export const DEFAULT_MIC_WATCH: MicWatchdogConfig = {
@@ -47,7 +56,9 @@ export const DEFAULT_MIC_WATCH: MicWatchdogConfig = {
   backoffMs: [2000, 5000, 15_000, 30_000, 60_000, 120_000, 300_000],
   maxAttempts: 8,
   maxSilentAttempts: 2,
-  healthyResetMs: 60_000
+  healthyResetMs: 60_000,
+  silentResetMs: 10 * 60_000,
+  realertMs: 5 * 60_000
 }
 
 export type MicProblem = 'ended' | 'noFrames' | 'muted' | 'suspended' | 'silence' | 'startFailed'
@@ -98,10 +109,8 @@ export interface MicWatchdogOptions {
   canAct: () => boolean
   timers?: Timers
   config?: Partial<MicWatchdogConfig>
-  /** 要告警（同一个状态只调一次）；文字里不带设备 ID */
+  /** 要告警（换告警文字）；同一种 realertMs 内只调一次；文字里不带设备 ID。收告警由电平监测按 signal.ts 的规则做 */
   onAlert?: (message: string) => void
-  /** 好了（之前告过警） */
-  onRecovered?: () => void
   /** 状态变了（给日志用） */
   onState?: (state: MicWatchState, problem?: MicProblem) => void
 }
@@ -133,7 +142,11 @@ export function createMicWatchdog(options: MicWatchdogOptions): MicWatchdog {
   let timer: unknown = null
   let startedAt = 0
   let lastFrameAt: number | undefined
+  /** 最后一帧有信号（哪怕只蹦一帧）的时间，排查用 */
   let lastSignalAt: number | undefined
+  /** 最后一次“声音回来了”（最近 4 秒累计 2 秒有信号）的时间，判断一直没声音用 */
+  let lastGoodAt: number | undefined
+  const signal = createSignalTracker({ noSignalDb: cfg.noSignalDb })
   let mutedSince: number | null = null
   let suspendedSince: number | null = null
   let ended = false
@@ -147,7 +160,8 @@ export function createMicWatchdog(options: MicWatchdogOptions): MicWatchdog {
   let attempts = 0
   let silentAttempts = 0
   let nextAttemptAt = 0
-  let alerted = false
+  /** 每种告警最后一次提的时间 */
+  const alertedAt = new Map<string, number>()
   let healthySince: number | null = null
   let couldAct = false
 
@@ -156,14 +170,13 @@ export function createMicWatchdog(options: MicWatchdogOptions): MicWatchdog {
     state = next
     safe(() => options.onState?.(next, problem))
   }
-  const alert = (message: string): void => {
-    alerted = true
+  /** kind：同一种告警 realertMs 内只提一次 */
+  const alert = (kind: string, message: string): void => {
+    const now = timers.now()
+    const last = alertedAt.get(kind)
+    if (last !== undefined && now - last < cfg.realertMs) return
+    alertedAt.set(kind, now)
     safe(() => options.onAlert?.(message))
-  }
-  const recovered = (): void => {
-    if (!alerted) return
-    alerted = false
-    safe(() => options.onRecovered?.())
   }
 
   /** 刚接上：重新计时 */
@@ -181,7 +194,7 @@ export function createMicWatchdog(options: MicWatchdogOptions): MicWatchdog {
     if (now - (lastFrameAt ?? startedAt) >= cfg.noFrameMs) return 'noFrames'
     if (mutedSince !== null && now - mutedSince >= cfg.mutedMs) return 'muted'
     if (suspendedSince !== null && now - suspendedSince >= cfg.suspendedMs) return 'suspended'
-    if (now - Math.max(lastSignalAt ?? 0, startedAt) >= cfg.silenceMs) return 'silence'
+    if (now - Math.max(lastGoodAt ?? 0, startedAt) >= cfg.silenceMs) return 'silence'
     return null
   }
 
@@ -190,6 +203,7 @@ export function createMicWatchdog(options: MicWatchdogOptions): MicWatchdog {
     reconnects++
     lastReconnectAt = timers.now()
     freshStart()
+    signal.reset()
     options
       .restart()
       .then(
@@ -213,6 +227,7 @@ export function createMicWatchdog(options: MicWatchdogOptions): MicWatchdog {
       if (silentAttempts > cfg.maxSilentAttempts) {
         setState('deviceSilent', problem)
         alert(
+          'deviceSilent',
           `麦克风接着，但一直没有声音（重新接了 ${cfg.maxSilentAttempts} 次也一样）：请检查麦克风的静音开关、线有没有插好、` +
             '开播配置里选的是不是主播用的那个麦克风；插拔或换了设备后软件会自己再试'
         )
@@ -223,6 +238,7 @@ export function createMicWatchdog(options: MicWatchdogOptions): MicWatchdog {
       if (attempts > cfg.maxAttempts) {
         setState('failed', problem)
         alert(
+          'failed',
           `麦克风接不上（${MIC_PROBLEM_TEXT[problem]}，已经重试了 ${cfg.maxAttempts} 次）：请检查麦克风有没有插好、有没有被别的软件独占，` +
             '接好后点“恢复”或在开播配置里重新选一次麦克风，软件会再试'
         )
@@ -233,7 +249,7 @@ export function createMicWatchdog(options: MicWatchdogOptions): MicWatchdog {
     const delay = cfg.backoffMs[Math.min(n - 1, cfg.backoffMs.length - 1)] ?? 0
     nextAttemptAt = timers.now() + delay
     setState('waiting', problem)
-    alert(`麦克风采集${MIC_PROBLEM_TEXT[problem]}，正在重新接上（第 ${reconnects + 1} 次）`)
+    alert(problem, `麦克风采集${MIC_PROBLEM_TEXT[problem]}，正在重新接上（第 ${reconnects + 1} 次）`)
   }
 
   /** 停下来的（设备没声音 / 接不上）有了新情况：清零重试 */
@@ -269,10 +285,8 @@ export function createMicWatchdog(options: MicWatchdogOptions): MicWatchdog {
       return
     }
     if (healthySince === null) healthySince = now
-    else if (now - healthySince >= cfg.healthyResetMs) {
-      attempts = 0
-      silentAttempts = 0
-    }
+    if (now - healthySince >= cfg.healthyResetMs) attempts = 0
+    if (now - healthySince >= cfg.silentResetMs) silentAttempts = 0
   }
 
   const loop = (): void => {
@@ -289,6 +303,8 @@ export function createMicWatchdog(options: MicWatchdogOptions): MicWatchdog {
       attempts = 0
       silentAttempts = 0
       lastSignalAt = undefined
+      lastGoodAt = undefined
+      signal.reset()
       healthySince = null
       couldAct = false
       freshStart()
@@ -300,22 +316,18 @@ export function createMicWatchdog(options: MicWatchdogOptions): MicWatchdog {
       if (timer) timers.clearTimeout(timer)
       timer = null
       setState('off')
-      recovered()
     },
     frame(pcm) {
       if (state === 'off') return
       const now = timers.now()
       lastFrameAt = now
-      if (analyzeFrame(pcm).dbfs > cfg.noSignalDb) {
-        lastSignalAt = now
-        // 有声音了：不管之前停在哪一步，都算好了
+      const sample = signal.push(now, pcm)
+      if (sample.hasSignal) lastSignalAt = now
+      if (sample.good) {
+        lastGoodAt = now
+        // 声音真的回来了（不是蹦一帧）：回到 ok。重试次数不在这里清零，等健康够久再清（见 check）。
         // 等着重试的只有“静音”这一种能被声音直接证明好了；track 断了、被静音、挂起的要重新接才算
-        if (state === 'deviceSilent' || state === 'failed' || (state === 'waiting' && lastProblem === 'silence')) {
-          attempts = 0
-          silentAttempts = 0
-          setState('ok')
-        }
-        if (state === 'ok') recovered()
+        if (state === 'deviceSilent' || state === 'failed' || (state === 'waiting' && lastProblem === 'silence')) setState('ok')
       }
     },
     status(report) {

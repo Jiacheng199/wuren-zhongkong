@@ -261,9 +261,9 @@ describe('createMicMonitor', () => {
     expect(engine.clearAlert).not.toHaveBeenCalled()
   })
 
-  it('恢复有声音后收掉，之后再次无声才再提', () => {
+  it('恢复有声音后收掉；刚恢复的 5 分钟内再安静不提，过了 5 分钟再安静才再提', () => {
     const engine = fakeEngine()
-    const m = createMicMonitor({ engine, timers, silentAlertMs: 5000 })
+    const m = createMicMonitor({ engine, timers, silentAlertMs: 5000, reportIntervalMs: 0 })
     m.start()
     vi.advanceTimersByTime(6000)
     expect(engine.raiseAlert).toHaveBeenCalledTimes(1)
@@ -272,11 +272,35 @@ describe('createMicMonitor', () => {
       vi.advanceTimersByTime(100)
     }
     expect(engine.clearAlert).toHaveBeenCalledTimes(1)
-    vi.advanceTimersByTime(4000)
+    // 主播停下不说话（数字静音）：5 分钟内不提，状态格也还是“有信号”
+    for (let i = 0; i < 600; i++) {
+      m.frame(new Int16Array(1600))
+      vi.advanceTimersByTime(100)
+    }
     expect(engine.raiseAlert).toHaveBeenCalledTimes(1)
-    vi.advanceTimersByTime(2000)
+    expect(engine.reportMic).toHaveBeenLastCalledWith(expect.objectContaining({ ok: true }))
+    vi.advanceTimersByTime(5 * 60_000)
     expect(engine.raiseAlert).toHaveBeenCalledTimes(2)
+    expect(engine.reportMic).toHaveBeenLastCalledWith(expect.objectContaining({ ok: false }))
   })
+
+  it('看门狗换告警文字（raise）：照样用 micSilent，收也在这里，状态格跟着变', () => {
+    const engine = fakeEngine()
+    const m = createMicMonitor({ engine, timers, silentAlertMs: 5000, reportIntervalMs: 0 })
+    m.start()
+    m.frame(tone(3000))
+    m.raise('麦克风采集断了，正在重新接上（第 1 次）')
+    m.raise('麦克风采集断了，正在重新接上（第 1 次）')
+    expect(engine.raiseAlert).toHaveBeenCalledTimes(1)
+    expect(engine.reportMic).toHaveBeenLastCalledWith(expect.objectContaining({ ok: false }))
+    for (let i = 0; i < 25; i++) {
+      m.frame(tone(3000))
+      vi.advanceTimersByTime(100)
+    }
+    expect(engine.clearAlert).toHaveBeenCalledWith('micSilent')
+    expect(engine.reportMic).toHaveBeenLastCalledWith(expect.objectContaining({ ok: true }))
+  })
+
 
   it('完全收不到帧也告警', () => {
     const engine = fakeEngine()
@@ -1364,14 +1388,29 @@ describe('麦克风采集失效时自己重新接（RD-0036）', () => {
     }
     const signal = tone(3000)
     const zero = new Int16Array(1600)
-    /** 按秒推进：每秒送一帧（坏了就是全零帧，修好要靠重新接） */
+    /** 每 100 毫秒一帧（真实的帧率），每秒让异步的事跑一次；坏了就是全零帧，修好要靠重新接 */
     const run = async (ms: number) => {
       for (let t = 0; t < ms; t += 1000) {
-        frames.forEach((f) => f(state.broken ? zero : signal))
-        await vi.advanceTimersByTimeAsync(1000)
+        for (let i = 0; i < 10; i++) {
+          frames.forEach((f) => f(state.broken ? zero : signal))
+          vi.advanceTimersByTime(100)
+        }
+        await vi.advanceTimersByTimeAsync(0)
       }
     }
-    return { mic, state, run, status: (r: MicStatusReport) => statuses.forEach((l) => l(r)) }
+    /** 按图样送帧：pick(第几帧) 返回 true 是有信号的帧，false 是全零帧 */
+    const runPattern = async (ms: number, pick: (i: number) => boolean) => {
+      let i = 0
+      for (let t = 0; t < ms; t += 1000) {
+        for (let k = 0; k < 10; k++, i++) {
+          const f = pick(i) ? signal : zero
+          frames.forEach((l) => l(f))
+          vi.advanceTimersByTime(100)
+        }
+        await vi.advanceTimersByTimeAsync(0)
+      }
+    }
+    return { mic, state, run, runPattern, status: (r: MicStatusReport) => statuses.forEach((l) => l(r)) }
   }
   const setup = async (opts: { live?: boolean } = {}) => {
     const engine = fakeEngine()
@@ -1389,11 +1428,12 @@ describe('麦克风采集失效时自己重新接（RD-0036）', () => {
 
   it('开了很久以后采集变成全零：重新接上，告警自己消掉，排查线索读得到', async () => {
     const { engine, m, voice } = await setup()
-    await m.run(2 * 60 * 60_000) // 先正常跑 2 小时（更长的连续运行在 micWatchdog.test.ts 里按 23 小时测）
+    await m.run(30 * 60_000) // 先正常跑半小时（更长的连续运行在 micWatchdog.test.ts 里测）
     expect(m.state.starts).toBe(1)
     m.state.broken = true
     m.state.fixedByRestart = true
-    await m.run(16_000)
+    await m.run(18_000)
+    // 10 秒时电平监测先提“没有声音信号”，15 秒时看门狗把文字换成“正在重新接上”
     expect(engine.raiseAlert).toHaveBeenLastCalledWith(expect.objectContaining({ code: 'micSilent', message: expect.stringContaining('正在重新接上') }))
     // 退避 2 秒后重新接，接上就好了
     await m.run(5000)
@@ -1401,7 +1441,7 @@ describe('麦克风采集失效时自己重新接（RD-0036）', () => {
     await m.run(5000)
     expect(engine.clearAlert).toHaveBeenCalledWith('micSilent')
     expect(voice.getMicDiagnostics()).toMatchObject({ state: 'ok', device: '麦克风 (USB Audio Device)', trackState: 'live', audioContext: 'running', reconnects: 1 })
-    expect(voice.getMicDiagnostics()!.lastSignalAt).toBeGreaterThan(2 * 60 * 60_000)
+    expect(voice.getMicDiagnostics()!.lastSignalAt).toBeGreaterThan(30 * 60_000)
     await voice.stop()
   })
 
@@ -1412,7 +1452,8 @@ describe('麦克风采集失效时自己重新接（RD-0036）', () => {
     expect(m.state.starts).toBe(3) // 第一次 + 重新接 2 次
     expect(voice.getMicDiagnostics()!.state).toBe('deviceSilent')
     await voice.stop()
-  })
+    // 6 小时逐帧跑，机器忙时可能超过默认的 5 秒
+  }, 30_000)
 
   it('track 断开：重新接；没开播时不重开麦克风，也不去连语音识别', async () => {
     const live = await setup()
@@ -1428,6 +1469,52 @@ describe('麦克风采集失效时自己重新接（RD-0036）', () => {
     expect(idle.m.state.starts).toBe(1)
     expect(idle.starts.asr).toBe(0)
     await idle.voice.stop()
+  })
+
+  const micSilentRaises = (engine: ReturnType<typeof fakeEngine>) => engine.raiseAlert.mock.calls.filter((c) => c[0].code === 'micSilent').length
+  /** 最后一次是提还是收 */
+  const lastMicSilent = (engine: ReturnType<typeof fakeEngine>): 'raise' | 'clear' | undefined => {
+    const raise = engine.raiseAlert.mock.invocationCallOrder.filter((_, i) => engine.raiseAlert.mock.calls[i]![0].code === 'micSilent').at(-1) ?? 0
+    const clear = engine.clearAlert.mock.invocationCallOrder.filter((_, i) => engine.clearAlert.mock.calls[i]![0] === 'micSilent').at(-1) ?? 0
+    return raise === 0 && clear === 0 ? undefined : raise > clear ? 'raise' : 'clear'
+  }
+
+  it('直播中安静 6 小时（降噪压成数字静音、每 20 秒蹦一帧过阈值）：重开和告警都是个位数，不来回翻', async () => {
+    const { engine, m, voice } = await setup()
+    await m.runPattern(6 * 60 * 60_000, (i) => i % 200 === 0)
+    expect(m.state.starts - 1).toBeLessThanOrEqual(2)
+    expect(micSilentRaises(engine)).toBeLessThanOrEqual(9)
+    expect(engine.clearAlert.mock.calls.filter((c) => c[0] === 'micSilent')).toHaveLength(0)
+    expect(voice.getMicDiagnostics()!.state).toBe('deviceSilent')
+    await voice.stop()
+  })
+
+  it('主播说话（字和字之间有静音帧）、停 20 秒再说，反复 50 次：最多重开 2 次，最后告警是收掉的', async () => {
+    const { engine, m, voice } = await setup()
+    for (let n = 0; n < 50; n++) {
+      await m.runPattern(10_000, (i) => i % 5 !== 4) // 说 10 秒，每 5 帧有 1 帧是静音
+      await m.runPattern(20_000, () => false) // 停 20 秒
+    }
+    await m.runPattern(5000, (i) => i % 5 !== 4)
+    expect(m.state.starts - 1).toBeLessThanOrEqual(2)
+    // 25 分钟里告警最多每 5 分钟一次（刚恢复的 5 分钟内主播停一停不提）
+    expect(micSilentRaises(engine)).toBeLessThanOrEqual(9)
+    expect(lastMicSilent(engine)).toBe('clear')
+    expect(engine.reportMic).toHaveBeenLastCalledWith(expect.objectContaining({ ok: true }))
+    await voice.stop()
+  })
+
+  it('真的采集失效（一直全零）：重开 2 次后停、告警留着；之后正常说话 2 秒以上，告警收掉、状态回 ok', async () => {
+    const { engine, m, voice } = await setup()
+    await m.runPattern(10 * 60_000, () => false)
+    expect(m.state.starts).toBe(3)
+    expect(lastMicSilent(engine)).toBe('raise')
+    expect(engine.reportMic).toHaveBeenLastCalledWith(expect.objectContaining({ ok: false }))
+    await m.runPattern(3000, () => true)
+    expect(lastMicSilent(engine)).toBe('clear')
+    expect(voice.getMicDiagnostics()!.state).toBe('ok')
+    expect(engine.reportMic).toHaveBeenLastCalledWith(expect.objectContaining({ ok: true }))
+    await voice.stop()
   })
 
   it('暂停时不重开，点恢复后再判断', async () => {

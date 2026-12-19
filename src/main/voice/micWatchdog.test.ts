@@ -22,8 +22,7 @@ function setup(extra: Partial<MicWatchdogOptions> = {}) {
   let live = true
   const restart = vi.fn(async () => undefined)
   const onAlert = vi.fn()
-  const onRecovered = vi.fn()
-  const w = createMicWatchdog({ restart, canAct: () => live, timers, onAlert, onRecovered, ...extra })
+  const w = createMicWatchdog({ restart, canAct: () => live, timers, onAlert, ...extra })
   w.started()
   /** 每 100 毫秒一帧，喂 ms 毫秒；frame 为 null 表示这段时间收不到帧 */
   const feed = async (ms: number, frame: Int16Array | null) => {
@@ -41,21 +40,21 @@ function setup(extra: Partial<MicWatchdogOptions> = {}) {
       await vi.advanceTimersByTimeAsync(1000)
     }
   }
-  return { w, restart, onAlert, onRecovered, feed, longRun, setLive: (v: boolean) => (live = v) }
+  return { w, restart, onAlert, feed, longRun, setLive: (v: boolean) => (live = v) }
 }
 
 describe('麦克风看门狗', () => {
-  it('采集中途变成数字静音：15 秒后告警并重新接；接上有声音后告警消掉', async () => {
-    const { w, restart, onAlert, onRecovered, feed } = setup()
+  it('采集中途变成数字静音：15 秒后告警并重新接；接上有声音后回到 ok', async () => {
+    const { w, restart, onAlert, feed } = setup()
     await feed(10_000, SIGNAL)
-    await feed(15_000, ZERO)
+    // “声音回来了”看最近 4 秒累计 2 秒，所以停下后约 2 秒才算没声音，再过 15 秒告警
+    await feed(18_000, ZERO)
     expect(onAlert).toHaveBeenCalledTimes(1)
     expect(onAlert.mock.calls[0]![0]).toContain('一直是静音，正在重新接上')
     expect(w.diagnostics().state).toBe('waiting')
-    await feed(2100, ZERO)
+    await feed(2000, ZERO)
     expect(restart).toHaveBeenCalledTimes(1)
     await feed(3000, SIGNAL)
-    expect(onRecovered).toHaveBeenCalledTimes(1)
     expect(w.diagnostics()).toMatchObject({ state: 'ok', reconnects: 1, lastProblem: 'silence' })
   })
 
