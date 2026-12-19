@@ -147,3 +147,9 @@ export function cueModeLabel(cue: MediaCue): string {
 export function exampleCue(): MediaCue {
   return { ...structuredClone(EXAMPLE_CUE), id: newCueId() }
 }
+
+/** 还剩多久：一分钟以内写“还剩 N 秒”，再长写“还剩 分:秒” */
+export function formatTimeLeft(sec: number): string {
+  if (sec < 60) return `还剩 ${sec} 秒`
+  return `还剩 ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`
+}

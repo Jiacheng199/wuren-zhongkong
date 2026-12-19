@@ -86,6 +86,29 @@ const play = async (cmd: PlayCommand): Promise<void> => {
   api.report({ type: 'started', playId: cmd.playId, ...(Number.isFinite(d) ? { durationMs: Math.round(d * 1000) } : {}) })
 }
 
+/**
+ * 播放进度（算倒计时用）：播放中每半秒报一次当前位置；卡住等数据（waiting）时报“拿不准”，免得倒计时照走、和画面对不上。
+ * 循环播放不报（结束时间是“循环最长时长”，由调度定）。
+ */
+let lastProgressAt = 0
+video.addEventListener('timeupdate', () => {
+  const id = currentId
+  if (!id || video.loop || video.paused) return
+  const now = performance.now()
+  if (now - lastProgressAt < 500) return
+  lastProgressAt = now
+  const d = video.duration
+  if (Number.isFinite(d) && d > 0) api.report({ type: 'progress', playId: id, positionMs: Math.round(video.currentTime * 1000), durationMs: Math.round(d * 1000) })
+})
+// 只认 waiting（播放真的停下来等数据）。stalled 只是“下载暂时没进展”，整个文件读完后也会报，画面照常在播，不能据此藏倒计时
+video.addEventListener('waiting', () => {
+  const id = currentId
+  if (id && !video.loop) {
+    lastProgressAt = 0
+    api.report({ type: 'progress', playId: id })
+  }
+})
+
 video.addEventListener('ended', () => {
   const id = currentId
   if (!id) return

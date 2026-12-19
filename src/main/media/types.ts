@@ -117,6 +117,8 @@ export interface MediaCueSettings {
   idleLook: IdleLook
   /** 循环播放最长多少分钟，默认 15，范围 1–60；到了就停并告警 */
   maxLoopMinutes: number
+  /** 快播完时的倒计时（最后 3 秒）：视频默认开，音频默认关。老配置没有这一项按默认 */
+  countdown?: { video: boolean; audio: boolean }
   /** 停止播放口令：正在播放时主播说到其中一个就停（播放期间、暂停期间都认）。默认“我回来了”，可以清空 */
   stopWords: string[]
   /** OBS 连接（默认关）。密码不在配置文件里 */
@@ -223,6 +225,11 @@ export type PlayerReport =
   | { type: 'interrupted'; playId: string; message: string }
   /** 只告警、不影响播放（比如 OBS 里的媒体来源没能从头播） */
   | { type: 'warn'; playId: string; message: string }
+  /**
+   * 播放进度（算倒计时用）：播放窗口播放中隔一会儿报一次，OBS 快结束前读两次。
+   * positionMs、durationMs 都给：按“时长 − 位置”重算结束时间；都不给：现在拿不准什么时候结束，不显示倒计时。
+   */
+  | { type: 'progress'; playId: string; positionMs?: number; durationMs?: number }
 
 export interface OutputDevice {
   deviceId: string
@@ -231,7 +238,21 @@ export interface OutputDevice {
 
 /** 给界面看的状态 */
 export interface MediaStatus {
-  playing?: { playId: string; cueId: string; name: string; kind: CueKind; origin: PlayOrigin; since: number; started: boolean; loop: boolean }
+  playing?: {
+    playId: string
+    cueId: string
+    name: string
+    kind: CueKind
+    origin: PlayOrigin
+    since: number
+    started: boolean
+    loop: boolean
+    /**
+     * 预计什么时候播完（主进程时钟的毫秒时间戳，界面用本机 Date.now() 比）。拿不准、或者这一类素材没开倒计时就不给。
+     * 提词屏在最后 3 秒显示 3、2、1（见 countdown.ts 的 countdownNumber），控制台显示还剩几秒
+     */
+    endsAt?: number
+  }
   /** 引擎是不是暂停（一键接管中）：暂停时语音不触发，手动播放照常 */
   paused: boolean
   voiceTrigger: boolean

@@ -29,6 +29,7 @@
  */
 import { createCueTrigger, type CueAsrResult } from './trigger'
 import { isPlayable, matchStopWord, type CueMatch } from './match'
+import { DEFAULT_COUNTDOWN, isVideoCue } from './countdown'
 import type { MediaJudgeInput, MediaJudgeOutcome } from './intentJudge'
 import { CUE_LIMITS, type CueKind, type MediaCue, type MediaCueSettings, type MediaStatus, type PlayCommand, type PlayOrigin, type PlayerReport } from './types'
 
@@ -119,6 +120,8 @@ interface Current {
   since: number
   started: boolean
   timer?: unknown
+  /** 预计播完的时间（算倒计时用，见 countdown.ts）；拿不准为 undefined */
+  endsAt?: number
 }
 
 export interface MediaController {
@@ -198,7 +201,17 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
     return {
       ...(current
         ? {
-            playing: { playId: current.playId, cueId: current.cue.id, name: current.cue.name, kind: current.cue.source.type, origin: current.origin, since: current.since, started: current.started, loop: current.cue.loop === true }
+            playing: {
+              playId: current.playId,
+              cueId: current.cue.id,
+              name: current.cue.name,
+              kind: current.cue.source.type,
+              origin: current.origin,
+              since: current.since,
+              started: current.started,
+              loop: current.cue.loop === true,
+              ...(current.endsAt !== undefined && countdownOn(current.cue) ? { endsAt: current.endsAt } : {})
+            }
           }
         : {}),
       paused,
@@ -383,6 +396,16 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
     })
   }
 
+  /** 这条素材开没开倒计时（视频默认开，音频默认关） */
+  const countdownOn = (cue: MediaCue): boolean => {
+    let on = false
+    safe('读倒计时设置', () => {
+      const cd = deps.getSettings().countdown ?? DEFAULT_COUNTDOWN
+      on = isVideoCue(cue) ? cd.video : cd.audio
+    })
+    return on
+  }
+
   const inEchoWindow = (now: number, settings: MediaCueSettings): boolean => current !== undefined || now - lastEndedAt < settings.echoGuardMs
 
   const findCue = (id: string): MediaCue | undefined => deps.getSettings().cues.find((c) => c.id === id)
@@ -457,6 +480,18 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
           return
         }
         if (!c || report.playId !== c.playId) return
+        if (report.type === 'progress') {
+          // 循环的结束时间是“循环最长时长”，不跟着视频位置走
+          if (c.cue.loop || !c.started) return
+          const { positionMs: p, durationMs: d } = report
+          const next = p !== undefined && d !== undefined && Number.isFinite(p) && Number.isFinite(d) && d > 0 && p >= 0 ? timers.now() + Math.max(0, d - p) : undefined
+          // 只在变化明显（超过 200 毫秒）或拿不准时推一次状态，免得每次进度都推
+          if (next === undefined ? c.endsAt !== undefined : c.endsAt === undefined || Math.abs(next - c.endsAt) > 200) {
+            c.endsAt = next
+            notify()
+          }
+          return
+        }
         if (report.type === 'started') {
           c.started = true
           clearTimer(c)
@@ -472,10 +507,14 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
               finish(c, 'cancelled', `循环播放到了最长时长（${minutes} 分钟），已停`)
               alert(`素材“${c.cue.name}”循环播放到了最长时长（${minutes} 分钟），已停`)
             }, minutes * 60_000)
+            c.endsAt = timers.now() + minutes * 60_000
           } else {
             const d = report.durationMs
             const fallback = c.cue.unknownDurationSec ? Math.min(c.cue.unknownDurationSec * 1000, maxPlayMs) : maxPlayMs
-            const wait = d !== undefined && Number.isFinite(d) && d > 0 ? Math.min(d + 3000, maxPlayMs) : fallback
+            const known = d !== undefined && Number.isFinite(d) && d > 0
+            const wait = known ? Math.min(d + 3000, maxPlayMs) : fallback
+            // 知道时长：开始 + 时长；不知道但设了“最多播多久”：到那时调度会停，也算确定；只有 10 分钟兜底时不显示倒计时
+            c.endsAt = known ? timers.now() + d : c.cue.unknownDurationSec ? timers.now() + fallback : undefined
             c.timer = timers.setTimeout(() => {
               if (current !== c) return
               safe('停止播放', () => deps.player.stop(c.playId))

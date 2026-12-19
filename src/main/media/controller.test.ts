@@ -658,3 +658,106 @@ describe('模型判断是不是真要播（第 28 条）', () => {
     expect(t.calls[0]!.input.context).toEqual(['三', '四', '五', '六', '七'])
   })
 })
+
+describe('快播完时的倒计时（RD-0037）', () => {
+  const vid = () =>
+    settingsWith([
+      cue({ id: 'v', name: '开箱视频', triggers: ['看开箱'], source: { type: 'video', file: 'video-1.mp4', originalName: '开箱.mp4' } }),
+      cue({ id: 'loopv', name: '离开视频', triggers: ['去趟洗手间'], loop: true, source: { type: 'video', file: 'video-2.mp4', originalName: '离开.mp4' } }),
+      cue({ id: 'a', name: '感谢下单', triggers: ['感谢下单'] }),
+      cue({ id: 'pv', name: '货号素材', source: { type: 'video', file: 'p.mp4', originalName: 'p' }, unknownDurationSec: 60 })
+    ])
+  it('视频：开始后按时长给出预计播完的时间', () => {
+    const t = setup({ settings: vid() })
+    t.c.play('v')
+    expect(t.c.getStatus().playing?.endsAt).toBeUndefined()
+    t.startLast(8000)
+    expect(t.c.getStatus().playing?.endsAt).toBe(t.timers.now() + 8000)
+  })
+  it('播放中报了进度：按“时长 − 位置”重算（卡了一下，结束时间往后挪）', () => {
+    const t = setup({ settings: vid() })
+    t.c.play('v')
+    const p = t.startLast(8000)
+    t.timers.advance(5000)
+    t.c.onPlayerReport({ type: 'progress', playId: p.playId, positionMs: 4000, durationMs: 8000 })
+    expect(t.c.getStatus().playing?.endsAt).toBe(t.timers.now() + 4000)
+  })
+  it('卡住（报了“拿不准”）：不给结束时间，倒计时不显示；再报进度就回来', () => {
+    const t = setup({ settings: vid() })
+    t.c.play('v')
+    const p = t.startLast(8000)
+    t.c.onPlayerReport({ type: 'progress', playId: p.playId })
+    expect(t.c.getStatus().playing?.endsAt).toBeUndefined()
+    t.c.onPlayerReport({ type: 'progress', playId: p.playId, positionMs: 1000, durationMs: 8000 })
+    expect(t.c.getStatus().playing?.endsAt).toBe(t.timers.now() + 7000)
+  })
+  it('读不到时长：不显示；货号素材设了“最多播多久”：按那个时间（到时调度会停）', () => {
+    const t = setup({ settings: vid() })
+    t.c.play('v')
+    t.startLast()
+    expect(t.c.getStatus().playing?.endsAt).toBeUndefined()
+    t.c.play('pv')
+    t.startLast()
+    expect(t.c.getStatus().playing?.endsAt).toBe(t.timers.now() + 60_000)
+  })
+  it('循环：结束时间是循环最长时长；视频位置的进度不影响它', () => {
+    const t = setup({ settings: vid() })
+    t.c.play('loopv')
+    const p = t.startLast(5000)
+    const end = t.timers.now() + 15 * 60_000
+    expect(t.c.getStatus().playing?.endsAt).toBe(end)
+    t.c.onPlayerReport({ type: 'progress', playId: p.playId, positionMs: 4000, durationMs: 5000 })
+    expect(t.c.getStatus().playing?.endsAt).toBe(end)
+  })
+  it('音频默认不倒计时；设置里把音频打开就有；把视频关掉就没有', () => {
+    const s = vid()
+    const t = setup({ settings: s })
+    t.c.play('a')
+    t.startLast(3000)
+    expect(t.c.getStatus().playing?.endsAt).toBeUndefined()
+    t.setSettings({ ...s, countdown: { video: true, audio: true } })
+    expect(t.c.getStatus().playing?.endsAt).toBe(t.timers.now() + 3000)
+    t.setSettings({ ...s, countdown: { video: false, audio: true } })
+    t.c.play('v')
+    t.startLast(8000)
+    expect(t.c.getStatus().playing?.endsAt).toBeUndefined()
+  })
+  it('被停止口令、点停止、一键接管、下播、到最长时长打断：马上没有了', () => {
+    for (const how of ['word', 'stop', 'takeover', 'offline', 'limit'] as const) {
+      const t = setup({ settings: { ...vid(), maxLoopMinutes: 1 } })
+      t.c.onLive(true)
+      t.c.play(how === 'limit' ? 'loopv' : 'v')
+      t.startLast(8000)
+      expect(t.c.getStatus().playing?.endsAt).toBeDefined()
+      if (how === 'word') t.say('我回来了')
+      else if (how === 'stop') t.c.stop()
+      else if (how === 'takeover') t.c.onEngineMode('paused')
+      else if (how === 'offline') {
+        t.c.onLive(false)
+        t.timers.advance(10_000)
+      } else t.timers.advance(60_000)
+      expect(t.c.getStatus().playing).toBeUndefined()
+    }
+  })
+  it('别的播放的进度、开始前的进度不算', () => {
+    const t = setup({ settings: vid() })
+    t.c.play('v')
+    t.c.onPlayerReport({ type: 'progress', playId: t.player.plays[0]!.playId, positionMs: 0, durationMs: 8000 })
+    expect(t.c.getStatus().playing?.endsAt).toBeUndefined()
+    t.startLast(8000)
+    const end = t.c.getStatus().playing?.endsAt
+    t.c.onPlayerReport({ type: 'progress', playId: 'play-old', positionMs: 0, durationMs: 1000 })
+    expect(t.c.getStatus().playing?.endsAt).toBe(end)
+  })
+  it('只是显示：有没有倒计时，播完、冷却、回声保护都和原来一样', () => {
+    const t = setup({ settings: vid() })
+    t.say('带大家看开箱')
+    const p = t.startLast(8000)
+    t.c.onPlayerReport({ type: 'progress', playId: p.playId, positionMs: 7000, durationMs: 8000 })
+    t.endLast()
+    expect(t.logs[0]).toMatchObject({ status: 'succeeded' })
+    t.timers.advance(1000)
+    t.say('看开箱')
+    expect(t.player.plays).toHaveLength(1)
+  })
+})

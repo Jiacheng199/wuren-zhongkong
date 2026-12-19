@@ -6,6 +6,7 @@
  * - checkSettings：保存前用。errors 有内容就不保存（触发词太短、没选文件……），warnings 只提醒。
  */
 import { echoPhraseOf, normalizeCueText, triggerProblem } from './match'
+import { DEFAULT_COUNTDOWN } from './countdown'
 import { obsUrlProblem } from './obs/url'
 import { CUE_LIMITS, IDLE_LOOKS, TTS_VOICES, defaultMediaSettings, type CueIssue, type IdleLook, type CueSource, type MediaCue, type MediaCueSettings, type TtsVoiceId } from './types'
 
@@ -95,6 +96,15 @@ export function sanitizeSettings(raw: unknown): MediaCueSettings {
     output: { ...(deviceId && deviceId !== 'default' ? { deviceId } : {}), ...(label ? { label } : {}) },
     idleLook: LOOK_IDS.has(raw['idleLook'] as string) ? (raw['idleLook'] as IdleLook) : d.idleLook,
     maxLoopMinutes: clampInt(raw['maxLoopMinutes'], CUE_LIMITS.minLoopMinutes, CUE_LIMITS.maxLoopMinutes, d.maxLoopMinutes),
+    // 倒计时：只认布尔；老配置没有就不写（按默认：视频开、音频关）
+    ...(isObj(raw['countdown'])
+      ? {
+          countdown: {
+            video: typeof raw['countdown']['video'] === 'boolean' ? raw['countdown']['video'] : DEFAULT_COUNTDOWN.video,
+            audio: typeof raw['countdown']['audio'] === 'boolean' ? raw['countdown']['audio'] : DEFAULT_COUNTDOWN.audio
+          }
+        }
+      : {}),
     // 没有这个字段（老配置）给默认值；运营清空了（空数组）就保持空
     obs: sanitizeObsSettings(raw['obs'], d.obs),
     stopWords: Array.isArray(raw['stopWords']) ? [...new Set(raw['stopWords'].map((t) => str(t, 40)).filter(Boolean))].slice(0, CUE_LIMITS.maxStopWords) : d.stopWords,

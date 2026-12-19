@@ -71,6 +71,8 @@ interface Current {
   localFile?: string
   /** 换文件之前媒体源的原值（换过了才有） */
   restore?: MediaFileSettings
+  /** 读真实播放位置的定时器（算倒计时用） */
+  progressTimers?: unknown[]
 }
 
 export interface ObsSwitcher {
@@ -115,6 +117,33 @@ export function createObsSwitcher(options: ObsSwitcherOptions): ObsSwitcher {
   const clearTimer = (c: Current): void => {
     if (c.timer !== undefined) timers.clearTimeout(c.timer)
     c.timer = undefined
+    for (const t of c.progressTimers ?? []) timers.clearTimeout(t)
+    c.progressTimers = undefined
+  }
+
+  /**
+   * 倒计时（RD-0037）：时长是从 OBS 读到的媒体时长时，开始后 1.5 秒、结束前 5 秒、结束前 2.5 秒各读一次真实播放位置报给调度，
+   * 让结束时间跟着 OBS 实际播到哪里走。读不到、或者媒体没在播（暂停、卡住、播完）就报“拿不准”，界面不显示倒计时。
+   * 按设定秒数切回的，结束时间就是切回的时间，不用读。
+   */
+  const watchProgress = (c: Current, durationMs: number): void => {
+    const input = c.mediaInput
+    if (!input) return
+    const poll = (): void => {
+      if (current !== c) return
+      connection
+        .request<{ mediaState?: string; mediaDuration?: number | null; mediaCursor?: number | null }>('GetMediaInputStatus', { inputName: input })
+        .then((st) => {
+          if (current !== c) return
+          const ok = st.mediaState === 'OBS_MEDIA_STATE_PLAYING' && typeof st.mediaCursor === 'number' && typeof st.mediaDuration === 'number' && st.mediaDuration > 0
+          report(ok ? { type: 'progress', playId: c.playId, positionMs: st.mediaCursor as number, durationMs: st.mediaDuration as number } : { type: 'progress', playId: c.playId })
+        })
+        .catch(() => {
+          if (current === c) report({ type: 'progress', playId: c.playId })
+        })
+    }
+    const at = [Math.min(1500, durationMs / 2), durationMs - 5000, durationMs - 2500].filter((ms) => ms > 0)
+    c.progressTimers = [...new Set(at)].map((ms) => timers.setTimeout(poll, ms))
   }
 
   const programScene = async (): Promise<string | undefined> => {
@@ -231,6 +260,8 @@ export function createObsSwitcher(options: ObsSwitcherOptions): ObsSwitcher {
         return
       }
       let durationMs: number | undefined
+      /** 时长是不是从 OBS 读到的真实媒体时长（不是按设定秒数切回） */
+      let fromMedia = false
       if (c.mediaInput) {
         try {
           c.ignoreEndedUntil = timers.now() + 1000
@@ -247,7 +278,10 @@ export function createObsSwitcher(options: ObsSwitcherOptions): ObsSwitcher {
             if (current !== c) return
             try {
               const st = await connection.request<{ mediaDuration?: number | null }>('GetMediaInputStatus', { inputName: c.mediaInput })
-              if (typeof st.mediaDuration === 'number' && st.mediaDuration > 0) durationMs = st.mediaDuration
+              if (typeof st.mediaDuration === 'number' && st.mediaDuration > 0) {
+                durationMs = st.mediaDuration
+                fromMedia = true
+              }
             } catch {
               // 读不到时长不要紧，等“播完”事件
             }
@@ -264,6 +298,7 @@ export function createObsSwitcher(options: ObsSwitcherOptions): ObsSwitcher {
       }
       if (current !== c) return
       report({ type: 'started', playId: c.playId, ...(durationMs !== undefined ? { durationMs } : {}) })
+      if (fromMedia && durationMs !== undefined) watchProgress(c, durationMs)
     } catch (e) {
       if (codeOf(e) === STATUS.ResourceNotFound) fail(`OBS 里没有场景“${c.scene}”，画面没切`)
       else fail(`OBS 切场景失败，画面没切：${errText(e)}`)

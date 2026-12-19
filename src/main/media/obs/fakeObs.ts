@@ -55,6 +55,9 @@ export class FakeObs {
   /** 来源的设置（GetInputSettings 只返回不是默认值的，和真 OBS 一样） */
   inputSettings = new Map<string, Record<string, unknown>>([['离开视频', { local_file: '/obs/离开.mp4', looping: true }]])
   mediaDuration: number | null = 8000
+  /** 媒体源现在播到哪（毫秒）和状态：测倒计时用 */
+  mediaCursor: number | null = 0
+  mediaState = 'OBS_MEDIA_STATE_PLAYING'
   /** 连不上（OBS 没开） */
   down = false
   sockets: FakeObsSocket[] = []
@@ -144,7 +147,7 @@ export class FakeObs {
         }
         case 'GetMediaInputStatus':
           if (!this.inputs.has(data?.inputName)) return notFound('No source was found')
-          return ok({ mediaState: 'OBS_MEDIA_STATE_PLAYING', mediaDuration: this.mediaDuration, mediaCursor: 0 })
+          return ok({ mediaState: this.mediaState, mediaDuration: this.mediaDuration, mediaCursor: this.mediaCursor })
         default:
           return s.out(7, { requestType: type, requestId, requestStatus: { result: false, code: 204, comment: 'unknown' } })
       }

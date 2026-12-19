@@ -1,6 +1,7 @@
 /** 提词屏的界面：只负责显示，数据由 main.tsx 传进来（真实状态或演示状态）。 */
 import { useRef } from 'react'
 import type { EngineState, SessionConfig } from '@shared/types'
+import { countdownNumber } from '../../main/media/countdown'
 import type { ProductHint } from '../../main/media/product/types'
 import { AudienceQuestions } from './comments/AudienceQuestions'
 import type { CommentAssistantState } from './comments/types'
@@ -24,11 +25,20 @@ export interface PrompterProps {
   /** 评论助手的状态（高频问题、建议回复、标红评论）；还没拿到为 null */
   comments: CommentAssistantState | null
   productHint?: ProductHint
+  /** 正在播的素材预计什么时候播完（只有拿得准、并且这一类开了倒计时才有） */
+  mediaEnding?: MediaEnding
   now: number
   demo?: boolean
 }
 
-export function Prompter({ state, config, comments, productHint, now, demo }: PrompterProps) {
+/** 正在播的素材什么时候播完（来自 window.wzkMedia 的状态） */
+export interface MediaEnding {
+  playId: string
+  name: string
+  endsAt: number
+}
+
+export function Prompter({ state, config, comments, productHint, mediaEnding, now, demo }: PrompterProps) {
   const samples = useRef<OnlineSample[]>([])
   if (!state) {
     return (
@@ -46,6 +56,7 @@ export function Prompter({ state, config, comments, productHint, now, demo }: Pr
   const hint = productHint && now < productHint.until ? productHint : null
   const notices = activeNotices(state, config, now).slice(0, hint ? 1 : 2)
   const trend = onlineTrend(samples.current, now)
+  const countdown = mediaEnding ? countdownNumber(mediaEnding.endsAt, now) : undefined
 
   return (
     <main className={`pp${paused ? ' pp-paused' : ''}`}>
@@ -101,6 +112,16 @@ export function Prompter({ state, config, comments, productHint, now, demo }: Pr
           <div className="pp-product pp-empty-product">暂无讲解商品</div>
         )}
       </section>
+
+      {countdown !== undefined && mediaEnding && (
+        <div className="pp-media-countdown" role="timer" aria-label={`素材还剩 ${countdown} 秒`}>
+          <span className="pp-media-countdown-label">素材快播完</span>
+          <span key={countdown} className="pp-media-countdown-num pp-num">
+            {countdown}
+          </span>
+          <span className="pp-media-countdown-name">{mediaEnding.name}</span>
+        </div>
+      )}
 
       <section className="pp-notices" aria-label="提醒" aria-live="polite">
         {hint && <div key={hint.id} className="pp-notice pp-notice-product">{hint.text}</div>}
