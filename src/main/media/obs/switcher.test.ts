@@ -294,3 +294,63 @@ describe('OBS 状态和场景列表', () => {
     expect(obs.sockets).toHaveLength(0)
   })
 })
+
+describe('OBS 方式的倒计时（RD-0037）', () => {
+  const endsAt = (t: Awaited<ReturnType<typeof setup>>) => t.controller.getStatus().playing?.endsAt
+  it('读到媒体时长：开始时给出结束时间；结束前 5 秒、2.5 秒按 OBS 真实播放位置重算', async () => {
+    const t = await setup()
+    t.obs.mediaDuration = 20_000
+    await t.say('去趟洗手间')
+    const start = t.timers.now()
+    expect(endsAt(t)).toBe(start + 20_000)
+    // OBS 实际晚了 600 毫秒才开始播：15 秒时它只播到 14.4 秒
+    t.obs.mediaCursor = 14_400
+    t.timers.advance(15_000)
+    await flush()
+    expect(endsAt(t)).toBe(t.timers.now() + 5_600)
+    const polls = t.obs.requests.filter((r) => r.type === 'GetMediaInputStatus').length
+    expect(polls).toBeGreaterThanOrEqual(3)
+  })
+  it('OBS 里媒体没在播（暂停了、卡住）：拿不准，不显示倒计时', async () => {
+    const t = await setup()
+    t.obs.mediaDuration = 20_000
+    await t.say('去趟洗手间')
+    t.obs.mediaState = 'OBS_MEDIA_STATE_PAUSED'
+    t.timers.advance(15_000)
+    await flush()
+    expect(endsAt(t)).toBeUndefined()
+    expect(t.controller.getStatus().playing).toBeDefined()
+  })
+  it('读不到媒体时长（不循环）：不显示倒计时', async () => {
+    const obs = new FakeObs()
+    obs.mediaDuration = null
+    const t = await setup({ obs })
+    await t.say('去趟洗手间')
+    expect(t.controller.getStatus().playing?.started).toBe(true)
+    expect(endsAt(t)).toBeUndefined()
+  })
+  it('没填媒体来源、按设定秒数切回：结束时间就是切回的时间，不用读 OBS', async () => {
+    const t = await setup({ cues: [away({ obs: { scene: '离开画面', durationSec: 30 } })] })
+    await t.say('去趟洗手间')
+    expect(endsAt(t)).toBe(t.timers.now() + 30_000)
+    t.timers.advance(26_000)
+    await flush()
+    expect(t.obs.requests.filter((r) => r.type === 'GetMediaInputStatus')).toHaveLength(0)
+  })
+  it('循环：结束时间是循环最长时长', async () => {
+    const t = await setup({ cues: [away({ loop: true })] })
+    await t.say('去趟洗手间')
+    expect(endsAt(t)).toBe(t.timers.now() + 15 * 60_000)
+  })
+  it('一键接管、停止口令打断：马上没有了，之后也不再读 OBS 的播放位置', async () => {
+    const t = await setup()
+    t.obs.mediaDuration = 20_000
+    await t.say('去趟洗手间')
+    await t.say('好我回来了')
+    expect(t.controller.getStatus().playing).toBeUndefined()
+    const before = t.obs.requests.filter((r) => r.type === 'GetMediaInputStatus').length
+    t.timers.advance(20_000)
+    await flush()
+    expect(t.obs.requests.filter((r) => r.type === 'GetMediaInputStatus')).toHaveLength(before)
+  })
+})

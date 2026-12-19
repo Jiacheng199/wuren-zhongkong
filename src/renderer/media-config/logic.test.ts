@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { cue, settingsWith } from '../../main/media/testkit'
 import { checkSettings } from '../../main/media/settings'
 import { describeTtsError, ttsConfigFromEnv } from '../../main/media/tts'
-import { changeKind, cueIssues, cueModeLabel, cueTags, exampleCue, formatTriggers, mediaApi, newCue, parseTriggers, plainText, playBlocker, quickBarCues, saveErrorText } from './logic'
+import { changeKind, cueIssues, formatTimeLeft, cueModeLabel, cueTags, exampleCue, formatTriggers, mediaApi, newCue, parseTriggers, plainText, playBlocker, quickBarCues, saveErrorText } from './logic'
 
 describe('素材面板', () => {
   it('触发词用顿号、逗号、空格隔开，去重', () => {
@@ -94,5 +94,13 @@ describe('给运营看的话', () => {
   it('例子每次给新的编号，默认没启用', () => {
     expect(exampleCue().id).not.toBe(exampleCue().id)
     expect(exampleCue()).toMatchObject({ name: '已备注加急', enabled: false })
+  })
+})
+
+describe('还剩多久', () => {
+  it('一分钟以内写秒，再长写分:秒', () => {
+    expect(formatTimeLeft(3)).toBe('还剩 3 秒')
+    expect(formatTimeLeft(59)).toBe('还剩 59 秒')
+    expect(formatTimeLeft(872)).toBe('还剩 14:32')
   })
 })

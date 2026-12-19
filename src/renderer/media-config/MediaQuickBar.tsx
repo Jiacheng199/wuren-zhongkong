@@ -7,8 +7,22 @@ import { useEffect, useState } from 'react'
 import type { WzkMediaApi } from '../../main/media/preloadApi'
 import type { MediaCueSettings, MediaStatus } from '../../main/media/types'
 import { isPlayable } from '../../main/media/match'
-import { mediaApi, originLabel, quickBarCues } from './logic'
+import { countdownNumber, secondsLeft } from '../../main/media/countdown'
+import { formatTimeLeft, mediaApi, originLabel, quickBarCues } from './logic'
 import './media-config.css'
+
+/** 素材还剩几秒（运营看）：最后 3 秒醒目。拿不准结束时间时状态里没有 endsAt，就不显示 */
+function TimeLeft(props: { endsAt: number }) {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 200)
+    return () => clearInterval(t)
+  }, [])
+  const left = secondsLeft(props.endsAt, now)
+  if (left === undefined) return null
+  const last = countdownNumber(props.endsAt, now) !== undefined
+  return <span className={last ? 'mc-left mc-left-last' : 'mc-left muted'}>{formatTimeLeft(left)}</span>
+}
 
 export function NowPlaying(props: { status: MediaStatus | null }) {
   const { status } = props
@@ -20,6 +34,7 @@ export function NowPlaying(props: { status: MediaStatus | null }) {
         <>
           <span className="mc-dot" />
           <b>正在播放：{status.playing.name}</b>
+          {status.playing.endsAt !== undefined && <TimeLeft endsAt={status.playing.endsAt} />}
           {status.playing.loop && <span className="warn">循环中，说停止口令或点停止才停</span>}
           <span className="muted">{originLabel(status.playing.origin)}</span>
           <button className="primary" onClick={() => void api.stop()}>

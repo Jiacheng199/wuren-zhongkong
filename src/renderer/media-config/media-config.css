@@ -63,3 +63,5 @@
 .media-panel .mc-files li { line-height: 1.6; }
 .media-panel .mc-test-result { margin-top: 8px; padding: 6px 10px; border: 1px solid #2a2e35; border-radius: 6px; }
 .media-panel code { font-family: Consolas, 'Microsoft YaHei', monospace; background: #22262d; padding: 0 4px; border-radius: 3px; }
+.mc-left { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.mc-left-last { color: #f5a524; font-weight: 700; }

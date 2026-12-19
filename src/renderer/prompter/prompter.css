@@ -384,3 +384,42 @@
     font-size: clamp(40px, 15vmin, 240px);
   }
 }
+
+/* ───── 素材快播完的倒计时（RD-0037）：最后 3 秒盖在上半部分，播完、被停就消失 ───── */
+.pp-media-countdown {
+  position: fixed;
+  left: 50%;
+  top: 12vh;
+  transform: translateX(-50%);
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.15em;
+  padding: 0.3em 0.9em 0.45em;
+  border-radius: 0.4em;
+  background: rgba(245, 165, 36, 0.95);
+  color: #1a1204;
+  box-shadow: 0 0.4em 1.6em rgba(0, 0, 0, 0.55);
+  pointer-events: none;
+  font-size: clamp(18px, 3.6vmin, 56px);
+  font-weight: 700;
+  line-height: 1.1;
+}
+.pp-media-countdown-num {
+  font-size: clamp(90px, 26vmin, 380px);
+  line-height: 1;
+  animation: pp-countdown-pop 0.35s ease-out;
+}
+.pp-media-countdown-name {
+  font-size: 0.7em;
+  font-weight: 600;
+  max-width: 70vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@keyframes pp-countdown-pop {
+  from { transform: scale(1.35); opacity: 0.4; }
+  to { transform: scale(1); opacity: 1; }
+}

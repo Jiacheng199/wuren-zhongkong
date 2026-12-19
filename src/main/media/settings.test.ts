@@ -155,3 +155,11 @@ describe('OBS 的设置', () => {
     expect(r.warnings.map((w) => w.message).join()).toMatch(/OBS 连接没打开/)
   })
 })
+
+describe('倒计时设置', () => {
+  it('老配置没有：不写（按默认视频开、音频关）；有就只认布尔', () => {
+    expect(sanitizeSettings({ cues: [] })).not.toHaveProperty('countdown')
+    expect(sanitizeSettings({ countdown: { video: false, audio: 'yes' } }).countdown).toEqual({ video: false, audio: false })
+    expect(sanitizeSettings({ countdown: { audio: true } }).countdown).toEqual({ video: true, audio: true })
+  })
+})
