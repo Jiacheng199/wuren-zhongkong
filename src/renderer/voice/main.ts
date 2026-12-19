@@ -4,6 +4,10 @@
  *
  * 隐藏的麦克风采集页：getUserMedia → AudioContext(16k) → AudioWorklet 攒 100 毫秒 → 16 位 PCM → 主进程。
  * 音频只在内存里转一手，不录制、不落盘。
+ *
+ * 采集状态（RD-0036）：track 断开 / 被系统静音、AudioContext 被挂起、设备插拔，都报给主进程
+ * （主进程的看门狗据此重新接麦克风，并留作排查线索）；每 5 秒再报一次心跳。
+ * AudioContext 被挂起时先自己试着 resume。状态借 error 通道发（name 为 MicStatus），不用改预加载脚本。
  */
 
 const SAMPLE_RATE = 16000
@@ -37,8 +41,27 @@ registerProcessor('pcm-collector', PcmCollector)
 
 let stream: MediaStream | null = null
 let ctx: AudioContext | null = null
+let heartbeat: ReturnType<typeof setInterval> | null = null
+
+type StatusEvent = 'started' | 'ended' | 'mute' | 'unmute' | 'context' | 'devicechange' | 'heartbeat'
+
+function report(event: StatusEvent): void {
+  const track = stream?.getAudioTracks()[0]
+  const payload = {
+    event,
+    ...(track ? { label: track.label, trackState: track.readyState, muted: track.muted } : {}),
+    ...(ctx ? { audioContext: ctx.state } : {})
+  }
+  try {
+    window.wzkVoice.sendError('MicStatus', JSON.stringify(payload))
+  } catch {
+    // 报不出去不影响采集
+  }
+}
 
 async function stop(): Promise<void> {
+  if (heartbeat) clearInterval(heartbeat)
+  heartbeat = null
   stream?.getTracks().forEach((t) => t.stop())
   stream = null
   if (ctx) await ctx.close().catch(() => undefined)
@@ -68,8 +91,19 @@ async function start(deviceId?: string): Promise<void> {
     node.port.onmessage = (e: MessageEvent<ArrayBuffer>) => window.wzkVoice.sendFrame(e.data)
     source.connect(node)
     for (const track of stream.getAudioTracks()) {
-      track.onended = () => window.wzkVoice.sendError('TrackEnded', '麦克风断开了（设备被拔掉、被系统关闭或隐私设置里关掉了麦克风）')
+      track.onended = () => report('ended')
+      track.onmute = () => report('mute')
+      track.onunmute = () => report('unmute')
     }
+    const thisCtx = ctx
+    thisCtx.onstatechange = () => {
+      report('context')
+      // 被挂起：先自己试着恢复；恢复不了主进程会重新接
+      if (thisCtx.state === 'suspended') thisCtx.resume().catch(() => undefined)
+    }
+    if (thisCtx.state === 'suspended') await thisCtx.resume().catch(() => undefined)
+    heartbeat = setInterval(() => report('heartbeat'), 5000)
+    report('started')
   } catch (err) {
     window.wzkVoice.sendError(err instanceof Error ? err.name : 'Error', err instanceof Error ? err.message : String(err))
     await stop()
@@ -89,6 +123,7 @@ async function listDevices(reqId: number): Promise<void> {
   }
 }
 
+navigator.mediaDevices.addEventListener('devicechange', () => report('devicechange'))
 window.wzkVoice.onStart(({ deviceId }) => void start(deviceId))
 window.wzkVoice.onStop(() => void stop())
 window.wzkVoice.onListDevices((reqId) => void listDevices(reqId))

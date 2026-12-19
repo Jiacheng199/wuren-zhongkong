@@ -15,7 +15,7 @@
  */
 import { join } from 'node:path'
 import { app, BrowserWindow, ipcMain, session, systemPreferences, type IpcMainEvent } from 'electron'
-import { VOICE_CHANNELS, type MicDevice, type MicSource } from './channels'
+import { MIC_STATUS_NAME, VOICE_CHANNELS, type MicDevice, type MicSource, type MicStatusReport } from './channels'
 import { micErrorMessage, normalizeDevices, pickDevice } from './devices'
 
 const PARTITION = 'voice-capture'
@@ -50,6 +50,7 @@ export function createElectronMicSource(options: ElectronMicOptions = {}): MicSo
   let reqSeq = 0
   const frameListeners = new Set<(pcm: Int16Array) => void>()
   const errorListeners = new Set<(message: string) => void>()
+  const statusListeners = new Set<(report: MicStatusReport) => void>()
   const pendingDevices = new Map<number, (devices: MicDevice[]) => void>()
 
   const fromWin = (e: IpcMainEvent): boolean => !!win && !win.isDestroyed() && e.sender === win.webContents
@@ -67,6 +68,16 @@ export function createElectronMicSource(options: ElectronMicOptions = {}): MicSo
   const onError = (e: IpcMainEvent, err: { name?: string; message?: string } | string): void => {
     if (!fromWin(e)) return
     const { name = '', message = '' } = typeof err === 'string' ? { message: err } : err
+    if (name === MIC_STATUS_NAME) {
+      let report: MicStatusReport | undefined
+      try {
+        report = JSON.parse(message) as MicStatusReport
+      } catch {
+        report = undefined
+      }
+      if (report && typeof report === 'object' && typeof report.event === 'string') callAll(statusListeners, report)
+      return
+    }
     emitError(name === 'TrackEnded' || name === 'EnumerateError' ? message : micErrorMessage(name, message))
   }
   const onDevices = (e: IpcMainEvent, reqId: number, devices: MicDevice[]): void => {
@@ -191,6 +202,10 @@ export function createElectronMicSource(options: ElectronMicOptions = {}): MicSo
     onError(listener) {
       errorListeners.add(listener)
       return () => errorListeners.delete(listener)
+    },
+    onStatus(listener) {
+      statusListeners.add(listener)
+      return () => statusListeners.delete(listener)
     }
   }
 }
