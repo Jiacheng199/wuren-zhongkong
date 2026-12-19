@@ -5,7 +5,7 @@ import type { Engine } from '@shared/engine'
 import { DEFAULT_LIMITS, DEFAULT_VOICE, type ActionRequest, type EngineState, type SessionConfig } from '@shared/types'
 import { createReplayAsr } from './asr/replay'
 import type { AsrListeners, StreamingAsr, Timers } from './asr/types'
-import type { MicSource } from './channels'
+import type { MicSource, MicStatusReport } from './channels'
 import { baseLabel, micErrorMessage, normalizeDevices, pickDevice } from './devices'
 import { createVoice, type VoiceEvent } from './index'
 import { analyzeFrame, createMicMonitor } from './mic'
@@ -1331,6 +1331,114 @@ describe('口令复核模型（intentJudge）', () => {
     await model.answer('{"explain": true, "cartIndex": 3, "why": "要讲"}')
     const everything = JSON.stringify(events) + JSON.stringify(finals) + model.bodies.join('')
     expect(everything).not.toContain(KEY)
+    await voice.stop()
+  })
+})
+
+describe('麦克风采集失效时自己重新接（RD-0036）', () => {
+  /** 能报采集状态、能数重开次数的假麦克风；broken 为 true 时只出全零帧 */
+  function watchedMic() {
+    const frames = new Set<(pcm: Int16Array) => void>()
+    const statuses = new Set<(r: MicStatusReport) => void>()
+    const state = { starts: 0, stops: 0, broken: false, fixedByRestart: false }
+    const mic: MicSource = {
+      listDevices: async () => [],
+      start: async () => {
+        state.starts++
+        // 采集失效的那种：重新接就好了（设备真没声音的那种 fixedByRestart 为 false）
+        if (state.fixedByRestart) state.broken = false
+        statuses.forEach((l) => l({ event: 'started', label: '麦克风 (USB Audio Device)', trackState: 'live', muted: false, audioContext: 'running' }))
+      },
+      stop: async () => {
+        state.stops++
+      },
+      onFrame: (f) => {
+        frames.add(f)
+        return () => frames.delete(f)
+      },
+      onError: () => () => undefined,
+      onStatus: (l) => {
+        statuses.add(l)
+        return () => statuses.delete(l)
+      }
+    }
+    const signal = tone(3000)
+    const zero = new Int16Array(1600)
+    /** 按秒推进：每秒送一帧（坏了就是全零帧，修好要靠重新接） */
+    const run = async (ms: number) => {
+      for (let t = 0; t < ms; t += 1000) {
+        frames.forEach((f) => f(state.broken ? zero : signal))
+        await vi.advanceTimersByTimeAsync(1000)
+      }
+    }
+    return { mic, state, run, status: (r: MicStatusReport) => statuses.forEach((l) => l(r)) }
+  }
+  const setup = async (opts: { live?: boolean } = {}) => {
+    const engine = fakeEngine()
+    const st = { mode: 'running', levels: { F1: 'hint', F2: 'hint', F3: 'hint' }, liveStartedAt: opts.live === false ? undefined : 1 } as EngineState
+    vi.mocked(engine.getState).mockImplementation(() => st)
+    const p = manualProvider()
+    const starts = { asr: 0 }
+    const provider = { ...p.provider, start: async (l: AsrListeners) => { starts.asr++; await p.provider.start(l) } }
+    const m = watchedMic()
+    const events: VoiceEvent[] = []
+    const voice = createVoice({ engine, getConfig: () => config, provider, mic: m.mic, timers, isLive: () => st.liveStartedAt !== undefined, onEvent: (e) => events.push(e) })
+    await voice.start()
+    return { engine, st, m, voice, events, starts }
+  }
+
+  it('开了很久以后采集变成全零：重新接上，告警自己消掉，排查线索读得到', async () => {
+    const { engine, m, voice } = await setup()
+    await m.run(2 * 60 * 60_000) // 先正常跑 2 小时（更长的连续运行在 micWatchdog.test.ts 里按 23 小时测）
+    expect(m.state.starts).toBe(1)
+    m.state.broken = true
+    m.state.fixedByRestart = true
+    await m.run(16_000)
+    expect(engine.raiseAlert).toHaveBeenLastCalledWith(expect.objectContaining({ code: 'micSilent', message: expect.stringContaining('正在重新接上') }))
+    // 退避 2 秒后重新接，接上就好了
+    await m.run(5000)
+    expect(m.state.starts).toBe(2)
+    await m.run(5000)
+    expect(engine.clearAlert).toHaveBeenCalledWith('micSilent')
+    expect(voice.getMicDiagnostics()).toMatchObject({ state: 'ok', device: '麦克风 (USB Audio Device)', trackState: 'live', audioContext: 'running', reconnects: 1 })
+    expect(voice.getMicDiagnostics()!.lastSignalAt).toBeGreaterThan(2 * 60 * 60_000)
+    await voice.stop()
+  })
+
+  it('设备真的没声音：重新接两次就停，不会一直重开', async () => {
+    const { m, voice } = await setup()
+    m.state.broken = true
+    await m.run(60 * 60_000)
+    expect(m.state.starts).toBe(3) // 第一次 + 重新接 2 次
+    expect(voice.getMicDiagnostics()!.state).toBe('deviceSilent')
+    await voice.stop()
+  })
+
+  it('track 断开：重新接；没开播时不重开麦克风，也不去连语音识别', async () => {
+    const live = await setup()
+    await live.m.run(10_000)
+    live.m.status({ event: 'ended', trackState: 'ended' })
+    await live.m.run(5000)
+    expect(live.m.state.starts).toBe(2)
+    await live.voice.stop()
+
+    const idle = await setup({ live: false })
+    idle.m.state.broken = true
+    await idle.m.run(60 * 60_000)
+    expect(idle.m.state.starts).toBe(1)
+    expect(idle.starts.asr).toBe(0)
+    await idle.voice.stop()
+  })
+
+  it('暂停时不重开，点恢复后再判断', async () => {
+    const { st, m, voice } = await setup()
+    st.mode = 'paused'
+    m.state.broken = true
+    await m.run(30 * 60_000)
+    expect(m.state.starts).toBe(1)
+    st.mode = 'running'
+    await m.run(25_000)
+    expect(m.state.starts).toBe(2)
     await voice.stop()
   })
 })

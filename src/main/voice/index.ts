@@ -15,9 +15,10 @@
 import type { Engine } from '@shared/engine'
 import type { AutomationLevel, SessionConfig, VoiceCommand } from '@shared/types'
 import { realTimers, type AsrError, type AsrState, type StreamingAsr, type Timers } from './asr/types'
-import type { MicChoice, MicDevice, MicSource } from './channels'
+import type { MicChoice, MicDevice, MicSource, MicStatusReport } from './channels'
 import { createMicMonitor, type MicMonitorOptions } from './mic'
 import { analyzeFrame } from './mic'
+import { createMicWatchdog, type MicDiagnostics, type MicProblem, type MicWatchdogConfig, type MicWatchState } from './micWatchdog'
 import { createAudioBuffer, DEFAULT_IDLE, type IdleOptions } from './idle'
 import { createCommandStream, type AsrResult, type FiredCommand } from './stream'
 import { BLOCK_REASON_TEXT, type BlockedMention, type ParsedVoiceCommand } from './parse'
@@ -40,6 +41,8 @@ export type VoiceEvent =
   | { type: 'asrState'; state: AsrState }
   | { type: 'asrError'; error: AsrError }
   | { type: 'micError'; message: string }
+  /** 麦克风看门狗的状态变了（RD-0036）：发现采集失效、正在重新接、设备没声音、接不上、好了 */
+  | { type: 'micWatch'; state: MicWatchState; problem?: MicProblem; reconnects: number }
   /**
    * 这句话落在“不解析口令”的时间里（素材播放和回声保护期），讲解口令没有提交。
    * 每句话最多发两次：第一次被判为忽略时一次，最终结果出来时再一次（带完整文字，final 为 true）。
@@ -156,6 +159,8 @@ export interface VoiceOptions {
   /** 识别断线多久还没连上就告警，默认 10 秒 */
   asrOfflineAlertMs?: number
   micMonitor?: Omit<MicMonitorOptions, 'engine' | 'timers'>
+  /** 麦克风看门狗的阈值（见 micWatchdog.ts），测试用 */
+  micWatch?: Partial<MicWatchdogConfig>
   onEvent?: (event: VoiceEvent) => void
   /**
    * 返回 true 的这段时间里不提交讲解口令（素材播放时麦克风会把素材的声音收回来）。
@@ -194,6 +199,11 @@ export interface Voice {
   isRunning(): boolean
   /** 现在的语音状态（给控制台显示） */
   getStatus(): VoiceStatus
+  /**
+   * 麦克风排查线索（RD-0036，给反馈里“软件和运行状态”用）：设备名、track 状态、AudioContext 状态、
+   * 最后一次收到帧 / 有信号的时间、重新接了几次、最近的问题。没有麦克风（回放）时为 null
+   */
+  getMicDiagnostics(): MicDiagnostics | null
 }
 
 export function createVoice(options: VoiceOptions): Voice {
@@ -797,8 +807,40 @@ export function createVoice(options: VoiceOptions): Voice {
     )
   }
 
+  // ───────── 麦克风看门狗（RD-0036）：采集失效时自己重新接 ─────────
+  let watchAlerted = false
+  const watchdog =
+    mic && provider.needsAudio
+      ? createMicWatchdog({
+          timers,
+          config: options.micWatch,
+          // 只在直播中、没暂停时动手；麦克风是本机的，重新接也不会去连语音识别
+          canAct: () => running && liveForJudge() && engineMode() !== 'paused',
+          restart: async () => {
+            try {
+              await mic.stop()
+            } catch (err) {
+              emit({ type: 'internalError', where: 'mic.stop', message: errText(err) })
+            }
+            await mic.start(device)
+          },
+          onAlert: (message) => {
+            watchAlerted = true
+            emit({ type: 'micError', message })
+            safeEngine('raiseAlert', () => engine.raiseAlert({ code: 'micSilent', feature: 'F2', message }))
+          },
+          onRecovered: () => {
+            if (!watchAlerted) return
+            watchAlerted = false
+            safeEngine('clearAlert', () => engine.clearAlert('micSilent'))
+          },
+          onState: (state, problem) => emit({ type: 'micWatch', state, ...(problem ? { problem } : {}), reconnects: watchdog?.diagnostics().reconnects ?? 0 })
+        })
+      : null
+
   const onFrame = (pcm: Int16Array): void => {
     monitor?.frame(pcm)
+    watchdog?.frame(pcm)
     if (!useIdle) {
       provider.sendAudio(pcm)
       return
@@ -823,6 +865,7 @@ export function createVoice(options: VoiceOptions): Voice {
   const startMic = async (): Promise<void> => {
     if (!mic || !provider.needsAudio) return
     monitor?.start()
+    watchdog?.started()
     try {
       await mic.start(device)
     } catch (err) {
@@ -854,6 +897,7 @@ export function createVoice(options: VoiceOptions): Voice {
       emit({ type: 'internalError', where: 'mic.stop', message: errText(err) })
     }
     guard('monitor.stop', () => monitor?.stop())()
+    guard('watchdog.stop', () => watchdog?.stopped())()
     try {
       await provider.stop()
     } catch (err) {
@@ -877,6 +921,7 @@ export function createVoice(options: VoiceOptions): Voice {
           ),
           mic.onError(guard('micError', onMicError))
         )
+        if (mic.onStatus) unsubs.push(mic.onStatus(guard('micStatus', (r: MicStatusReport) => watchdog?.status(r))))
       }
       fatalStopped = false
       lastLoudAt = timers.now()
@@ -950,6 +995,7 @@ export function createVoice(options: VoiceOptions): Voice {
       }
     },
     isRunning: () => running,
-    getStatus: () => statusOf(computeStatus())
+    getStatus: () => statusOf(computeStatus()),
+    getMicDiagnostics: () => watchdog?.diagnostics() ?? null
   }
 }

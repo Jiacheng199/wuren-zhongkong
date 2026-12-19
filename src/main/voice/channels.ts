@@ -23,6 +23,25 @@ import type { MicChoice } from './devices'
 
 export type { MicChoice }
 
+/**
+ * 采集页报上来的采集状态（RD-0036 排查和自动重连用）。
+ * 现在借 error 通道发：name 为 MIC_STATUS_NAME、message 为这个对象的 JSON，免得改预加载脚本；
+ * 以后集成会话可以在 src/preload/voice.ts 加一个专门的 sendStatus（见汇报）。
+ */
+export interface MicStatusReport {
+  /** started 接上了，ended 断了，mute / unmute 被系统静音或恢复，context AudioContext 状态变了，devicechange 设备插拔，heartbeat 定时报 */
+  event: 'started' | 'ended' | 'mute' | 'unmute' | 'context' | 'devicechange' | 'heartbeat'
+  /** track.label（设备名） */
+  label?: string
+  /** track.readyState：live / ended */
+  trackState?: string
+  muted?: boolean
+  /** AudioContext.state：running / suspended / closed / interrupted */
+  audioContext?: string
+}
+
+export const MIC_STATUS_NAME = 'MicStatus'
+
 export interface MicDevice {
   deviceId: string
   label: string
@@ -37,4 +56,6 @@ export interface MicSource {
   stop(): Promise<void>
   onFrame(listener: (pcm: Int16Array) => void): () => void
   onError(listener: (message: string) => void): () => void
+  /** 采集状态（track、AudioContext、设备插拔）；旧的来源可以没有 */
+  onStatus?(listener: (report: MicStatusReport) => void): () => void
 }
