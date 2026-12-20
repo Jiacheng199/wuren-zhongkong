@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import type { SessionReport } from '@shared/recap'
@@ -157,6 +157,44 @@ describe.skipIf(!enabled)('离线联调：复盘手选官方报表', () => {
     await click('返回复盘')
     await has('模拟下午场')
     expect(await js("document.body.innerText.includes('246.68 元')")).toBe(false)
+    expect(await kit(app).problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
+  })
+
+  it('已有两类报表时，旧评论按编号合并，真实连发、状态及各场数据独立保留', async () => {
+    const { dataRoot, userData } = app
+    await app.close({ keepData: true })
+    const source = join(userData, 'transcripts', first + '.json')
+    const saved: SessionReport = JSON.parse(readFileSync(source, 'utf8'))
+    const comments = join(userData, 'comments', saved.commentFile!)
+    const csv = [
+      '时间,开播后第几分钟,内容,回复状态,评论标识',
+      '2026-12-16 10:00:02,1,午间场提问,已暂停,m2',
+      '2026-12-16 10:00:01,1,午间场提问,倒数中,m1',
+      '2026-12-16 10:00:05,1,午间场提问,已发送,m1'
+    ].join('\n')
+    const json = JSON.stringify({ ...saved, comments: 3, replies: 1, summary: '模拟午间场 · 记录到 3 条可见观众评论。' })
+    writeFileSync(source, json)
+    writeFileSync(comments, csv)
+    app = await launchApp({ dataRoot })
+    await open()
+    await has('记录到 2 条可见观众评论')
+    await has('246.68 元')
+    await has('80.00 元')
+    expect(await app.js('recap', "Array.from(document.querySelectorAll('.rc-part'), h=>h.textContent)")).toEqual(['直播经营', '主播表现', '中控台运行复盘'])
+    expect(await app.js('recap', "document.querySelector('.rc-stat-value').textContent")).toBe('2 条')
+    await js("Object.defineProperty(navigator, 'clipboard', {value:{writeText: async text => {window.copied = text}}}); true")
+    await click('复制文字版')
+    await until('三段报表文字与画面一致', () => js("['GMV：246.68 元','千川消耗：80.00 元','主播表现','记录到 2 条可见观众评论'].every(s => window.copied?.includes(s))"))
+    await click('评论回看')
+    await has('共 2 条')
+    expect(await app.js('recap', "Array.from(document.querySelectorAll('.rc-comment'), el=>el.textContent)")).toEqual(['午间场提问已发送', '午间场提问已暂停'])
+    await click('返回复盘')
+    await select(second)
+    await click('评论回看')
+    await has('下午场提问')
+    await has('共 1 条')
+    expect(readFileSync(source, 'utf8')).toBe(json)
+    expect(readFileSync(comments, 'utf8')).toBe(csv)
     expect(await kit(app).problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
   })
 })
