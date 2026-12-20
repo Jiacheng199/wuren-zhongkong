@@ -9,11 +9,14 @@
  * 规则见 controller.ts（CLAUDE.md 第 12 条）：检查和下载不分是否直播；直播中不自己弹提示框；不经运营点击不安装。
  * 运行日志同时写进 userData\updater.log（最近约 200 行）。
  */
-import { readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { app, dialog, type BaseWindow } from 'electron'
+import { app, dialog, net, type BaseWindow } from 'electron'
 import { CancellationToken, autoUpdater } from 'electron-updater'
-import { resolveUpdateSourceWithReason } from './config'
+import { parseBakedUrl, resolveUpdateSourceWithReason, type UpdateSource } from './config'
+import { parsePolicy, required, startupPolicy, validTarget, type Policy } from './policy'
+import { updatePrompt } from './prompt'
+import { describeUpdateError } from './errors'
 import { createDisabledHandle, createUpdateController, type UpdaterBackend, type UpdaterHandle } from './controller'
 import { createUpdaterLog } from './logFile'
 
@@ -63,7 +66,11 @@ export function startUpdater(options: StartUpdaterOptions): UpdaterHandle {
   }
   const source = resolved.source
   secrets = Object.values(source.headers ?? {})
+  const backend = configureBackend(source, log)
+  return startController(options, source, backend, log)
+}
 
+function configureBackend(source: UpdateSource, log: (line: string) => void) {
   autoUpdater.autoDownload = false
   // 不在退出时偷偷安装：只有运营点了“现在安装”才装（防止直播中误关软件、重开时卡在安装）
   autoUpdater.autoInstallOnAppQuit = false
@@ -85,13 +92,13 @@ export function startUpdater(options: StartUpdaterOptions): UpdaterHandle {
   autoUpdater.setFeedURL({ provider: 'generic', url: source.url })
   if (source.headers) autoUpdater.requestHeaders = source.headers
 
-  const backend: UpdaterBackend = {
+  return {
     async check() {
       const result = await autoUpdater.checkForUpdates()
       // 返回 null 只有一种情况：electron-updater 认为这不是安装版（不该发生）；别当成“已经最新”
       if (!result) throw Object.assign(new Error('升级模块没有在工作'), { code: 'ERR_UPDATER_INACTIVE' })
       log(`升级清单里的版本 ${result.updateInfo.version}，现在 ${app.getVersion()}`)
-      return result.isUpdateAvailable ? { version: result.updateInfo.version } : null
+      return result.isUpdateAvailable ? result.updateInfo : null
     },
     async download(signal) {
       const token = new CancellationToken()
@@ -103,8 +110,97 @@ export function startUpdater(options: StartUpdaterOptions): UpdaterHandle {
       // 静默安装（装到原来的目录），装完自动重新打开
       autoUpdater.quitAndInstall(true, true)
     }
-  }
+  } satisfies UpdaterBackend
+}
 
+/** 只在安装版冷启动调用一次。调试地址不能下发、替换或撤销正式门槛。 */
+export async function blockForImportantUpdate(): Promise<boolean> {
+  const current = app.getVersion()
+  const file = join(app.getPath('userData'), 'important-update.json')
+  let cached: Policy | undefined
+  let url: string | null = null
+  try {
+    cached = parsePolicy(readOptional(file) ?? '')
+  } catch {
+    console.warn('[updater] 无法读取重要更新缓存')
+  }
+  try {
+    url = parseBakedUrl(readOptional(join(process.resourcesPath, 'app-update.yml')) ?? '')
+  } catch {
+    console.warn('[updater] 无法读取内置升级地址')
+  }
+  const refresh = async () => {
+    if (!url) return cached
+    const signal = AbortSignal.timeout(4000)
+    const policy = await startupPolicy(current, cached, async (name, method) => {
+      const res = await net.fetch(url + name, { method, signal, cache: 'no-store', redirect: 'error', credentials: 'omit' })
+      if (!res.ok) throw new Error('无法读取升级信息')
+      if (method === 'HEAD' && !(Number(res.headers.get('content-length')) > 0)) throw new Error('安装包不可用')
+      return res.text()
+    })
+    if (policy && policy !== cached) {
+      cached = policy
+      try {
+        writeFileSync(file + '.tmp', JSON.stringify(policy), 'utf8')
+        renameSync(file + '.tmp', file)
+      } catch {
+        console.warn('[updater] 无法保存重要更新缓存')
+      }
+    }
+    return policy
+  }
+  const initial = await refresh()
+  if (!required(current, initial)) return false
+  const prompt = await updatePrompt(current, initial.minimum)
+  const backend = url ? configureBackend({ url, from: 'baked' }, () => {}) : null
+  const abort = new AbortController()
+  prompt.win.once('closed', () => abort.abort())
+  let error = ''
+  while (!abort.signal.aborted) {
+    try {
+      await prompt.wait(error)
+    } catch {
+      app.quit()
+      return true
+    }
+    let stage: 'check' | 'download' | 'install' = 'check'
+    try {
+      prompt.status('正在检查更新…')
+      const policy = await refresh()
+      if (abort.signal.aborted) break
+      if (!required(current, policy)) {
+        app.relaunch()
+        app.quit()
+        return true
+      }
+      const info = backend && await backend.check()
+      const target = info?.files[0]
+      if (!backend || !info || !target || info.files.length !== 1 || !validTarget(policy, info.version, target.url, target.sha512)) {
+        error = '没有找到符合要求的安装包，请稍后重试。'
+        continue
+      }
+      if (abort.signal.aborted) break
+      stage = 'download'
+      prompt.status('正在下载并校验 ' + info.version + '…')
+      await backend.download(abort.signal)
+      if (abort.signal.aborted) break
+      stage = 'install'
+      prompt.status('正在安装，完成后将自动重新打开软件。')
+      // quitAndInstall 没有返回值，启动安装器失败时通过 error 事件通知。
+      await new Promise<void>((resolve, reject) => {
+        const fail = () => reject(new Error('安装器启动失败'))
+        autoUpdater.once('error', fail)
+        abort.signal.addEventListener('abort', () => { autoUpdater.off('error', fail); resolve() }, { once: true })
+        backend.install()
+      })
+    } catch (err) {
+      error = stage === 'install' ? '安装未能启动，请重试。' : describeUpdateError(err, stage)
+    }
+  }
+  return true
+}
+
+function startController(options: StartUpdaterOptions, source: UpdateSource, backend: UpdaterBackend, log: (line: string) => void): UpdaterHandle {
   const controller = createUpdateController({
     backend,
     isLive: options.isLive,

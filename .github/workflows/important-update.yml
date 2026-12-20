@@ -1,0 +1,69 @@
+name: 重要更新
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: 仅在明确指定重要修复后启用
+        type: choice
+        options: [请选择, 启用, 撤回]
+        required: true
+      version:
+        description: 启用时填线上最新正式版本，撤回时填当前重要版本
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: important-update
+  cancel-in-progress: false
+
+jobs:
+  policy:
+    if: github.ref == 'refs/heads/main' && github.run_attempt == '1' && inputs.action != '请选择'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    env:
+      UPDATE_BASE_URL: ${{ vars.UPDATE_BASE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 核对指定版本和正式上架结果
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          ACTION: ${{ inputs.action }}
+        run: node --experimental-strip-types build/important-update.mjs
+      - name: 准备与正式打包相同的 ossutil
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL -o ossutil.zip https://gosspublic.alicdn.com/ossutil/v2/2.4.1/ossutil-2.4.1-windows-amd64.zip
+          echo "06ebec1680ce68b1807393e65a1e3f5f99c3b69c9b47c40578a80187da4462c3  ossutil.zip" | sha256sum -c -
+          7z x -y ossutil.zip > /dev/null
+      - name: 发布并回读重要更新策略
+        shell: bash
+        env:
+          OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
+          OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
+          OSS_BUCKET: ${{ vars.OSS_BUCKET }}
+          OSS_ENDPOINT: ${{ vars.OSS_ENDPOINT }}
+          OSS_REGION: ${{ vars.OSS_REGION }}
+        run: |
+          set -euo pipefail
+          host="${OSS_ENDPOINT#https://}"; host="${host#http://}"; host="${host%%/*}"
+          if [ -z "$OSS_REGION" ]; then
+            OSS_REGION=$(echo "$host" | sed -nE 's/^oss-([a-z0-9-]+)\.aliyuncs\.com$/\1/p' | sed -E 's/-internal$//')
+          fi
+          test -n "$OSS_REGION" && test -n "$OSS_BUCKET" || exit 1
+          export OSS_ENDPOINT="$host" OSS_REGION
+          path="${UPDATE_BASE_URL#https://}"; path="${path#*/}"
+          ./ossutil-2.4.1-windows-amd64/ossutil.exe cp -f --acl public-read --content-type application/json --cache-control no-store important-update.json "oss://${OSS_BUCKET}/${path}important-update.json"
+          curl -fsS -H 'Cache-Control: no-cache' "${UPDATE_BASE_URL}important-update.json" | cmp - important-update.json
