@@ -74,7 +74,7 @@ export interface PageBridgeEx extends PageBridge {
   /** 按一下回车：按下、字符（\r）、抬起，和真实键盘一样。signal 中止后不再发 */
   pressEnter(signal?: AbortSignal): Promise<void>
   /** signal 中止后不会再发任何鼠标事件，并抛出 ClickAbortedError */
-  clickAt(rect: Rect, signal?: AbortSignal): Promise<void>
+  clickAt(rect: Rect, signal?: AbortSignal, recheck?: () => Promise<void>): Promise<void>
   /** 购物车列表现在画出了哪些行、能往哪边滚（虚拟列表：没画出来的行不存在） */
   cartView(options?: { passive?: boolean }): Promise<CartView>
   /**
@@ -241,13 +241,14 @@ export function createPageBridge(webContents: PageWebContents, options: PageBrid
       }
     },
 
-    async clickAt(rect, signal) {
+    async clickAt(rect, signal, recheck) {
       if (signal?.aborted) throw new ClickAbortedError()
       const cssX = rect.x + rect.width / 2
       const cssY = rect.y + rect.height / 2
       // 先告诉页面“这个坐标马上有一次软件点击”，页面就不会把它当成运营手动点的
       const expect: ExpectClick = { x: cssX, y: cssY }
       await request<boolean>(PAGE_CHANNELS_EX.expectClick, expect)
+      if (recheck && !signal?.aborted) await recheck()
       // 一键接管可能就发生在刚才等待的时候：发点击前最后再看一眼
       if (signal?.aborted) throw new ClickAbortedError()
       if (disposed || webContents.isDestroyed()) throw new Error('页面已经关闭')

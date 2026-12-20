@@ -27,6 +27,7 @@ import { createPageBridge, type PageBridgeEx, type PageWebContents } from './bri
 import { createCartCatalog, type CartCatalog } from './cartCatalog'
 import { createCartSweeper, type CartSweepBridge, type CartSweeper, type CartSweepOptions } from './cartSweep'
 import { createExecutor, type ExecutorOptions } from './executor'
+import { installBackgroundExplain } from './backgroundExplain'
 
 export type EnginePort = Pick<Engine, 'reportPage' | 'noteManualAction' | 'raiseAlert' | 'clearAlert'>
 
@@ -552,9 +553,11 @@ export function installPageAdapter(options: InstallOptions): PageAdapter {
   })
   const onSummonNeeded = options.onSummonNeeded ?? options.connect?.onSummonNeeded
   const onSummonResolved = options.onSummonResolved ?? options.connect?.onSummonResolved
+  const background = installBackgroundExplain(options.webContents as Electron.WebContents, bridge, options.rules, options.engine as Engine)
   const inner = createExecutor({
     ...options.executor,
     bridge,
+    backgroundExplain: background?.execute,
     onCovered: (info) => {
       options.executor?.onCovered?.(info)
       onSummonNeeded?.({
@@ -596,6 +599,7 @@ export function installPageAdapter(options: InstallOptions): PageAdapter {
     sweeper,
     isBusy: () => busy > 0,
     dispose() {
+      background?.dispose()
       sweeper.stop()
       connection.dispose()
       bridge.dispose()

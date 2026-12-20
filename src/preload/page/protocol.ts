@@ -28,6 +28,7 @@ export const PAGE_CHANNELS_EX = {
 
 /** 页面 → 主进程的补充事件（单向上报，和 PAGE_EVENTS 一样） */
 export const PAGE_EVENTS_EX = {
+  explainIntent: 'page:explainIntent',
   /** 帧心跳：页面每隔约 2 秒报一次这段时间画了几帧。payload: FrameBeat */
   frames: 'page:frames'
 } as const
@@ -99,6 +100,8 @@ export interface SetRulesResult {
 
 /** PageSnapshot 之外多读的内容 */
 export interface PageSnapshotEx extends PageSnapshot {
+  /** 双页必须由各自页面独立提供，不能从登录分区或开播时间推断。 */
+  liveIdentity?: { account: string; shop: string; room: string }
   /** 页面上显示的“已开播”时长，秒。用来推算开播时间 */
   liveElapsedSec?: number
   /**
