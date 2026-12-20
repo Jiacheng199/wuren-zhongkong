@@ -116,6 +116,13 @@ describe('分场', () => {
     expect((await rows('评论-2026-12-12-1326.csv')).slice(1).map((x) => x[1])).toEqual(['6', '36'])
   })
 
+  it('旧场次只有模型不回状态时明确标注原因未保存', async () => {
+    const file = recordFileName(START)
+    await fsp.writeFile(join(dir, file), '时间,开播后第几分钟,内容,回复状态\n' +
+      formatLocalTime(START) + ',1,你好,模型判断不回（模型起草）\n')
+    expect((await readCommentHistory(dir, file)).rows[0]?.status).toBe('模型判断不回 · 旧记录未保存具体原因')
+  })
+
   it('下播收尾，再开播是新文件；同一分钟就加后缀，不覆盖', async () => {
     const r = make()
     r.setLive(START, 'seen')

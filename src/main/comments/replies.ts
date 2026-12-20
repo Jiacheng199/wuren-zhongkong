@@ -38,6 +38,7 @@ import { buildModelInput } from './knowledge'
 import { createClassifier, type ClassifyBatch } from './classification'
 import { createLimitedModel, createOpenAiCompatibleModel, type LimitedModel, type LimitedModelOptions, type ModelApi, type ReplyModelInput } from './model'
 import { normalizeText } from './rules'
+import { noReplyStatus } from './model'
 import type { CommentCategory, StandardAnswer } from './types'
 
 export type CommentReplyConfig = NonNullable<SessionConfig['commentReply']>
@@ -343,6 +344,7 @@ export function createReplyProposer(options: {
   ): ReplyProposal | null {
     if (!model?.configured) return skip(candidate, '回复模型未配置')
     const started = generation
+    const live = engine.getState().liveStartedAt
     const comment = candidate.text.trim()
     if (candidate.flagged) return skip(candidate, '评论触发安全规则')
     if (comment === '' || [...comment].length > MAX_MODEL_COMMENT_CHARS) return skip(candidate, '评论长度不符合要求')
@@ -393,8 +395,10 @@ export function createReplyProposer(options: {
     void model
       .draft(input, (reason) => { failure = reason })
       .then((out) => {
+        if (generation !== started || engine.getState().liveStartedAt !== live) return settle('接管或下播，已取消')
         if (!out) return settle(failure)
-        if (!out.reply) return settle(out.invalid ? '模型返回格式异常' : '模型判断不回')
+        if (out.invalid || typeof out.reply !== 'boolean') return settle('模型返回格式异常')
+        if (!out.reply) return settle(noReplyStatus(out.why))
         const body = validateModelReply(out.text, built.avoid)
         if (!body) return settle('模型起草的回复没通过检查')
         const full = mention ? `@${name} ${body}` : body
@@ -403,7 +407,6 @@ export function createReplyProposer(options: {
         const cfg = options.getConfig()
         const st = engine.getState()
         syncFrom(st)
-        if (generation !== started) return settle('接管或下播，已取消')
         if (!cfg?.enabled || cfg.source !== 'model' || st.liveStartedAt === undefined || st.mode === 'paused') return settle('没有提出（已暂停或已关闭）')
         if (cfg.level === 'auto' && !hasMaterial) return settle('没有可用的回复资料')
         if (hasOpenRequest(st)) return settle('没有提出（已有待确认的回复）')

@@ -392,7 +392,7 @@ export function createCommentRecorder(options: CommentRecorderOptions): CommentR
         status = undefined
       }
       replyState = status?.label ?? '已提出'
-      if (e.reply.byModel) replyState = `${replyState}（模型起草）`
+      if (e.reply.byModel && !replyState.startsWith('模型判断不回')) replyState += '（模型起草）'
     }
     const cells: Record<string, string> = {
       时间: formatLocalTime(e.at),
