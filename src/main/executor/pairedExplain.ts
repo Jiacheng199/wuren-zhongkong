@@ -16,6 +16,12 @@ function sameProduct(a: CatalogRow | CartItem, b: CartItem): boolean {
   return !!a.productId && a.productId === b.productId && !!a.title && a.title === b.title
 }
 
+function offscreen(snap: PageSnapshotEx, index: number | undefined): boolean {
+  return index !== undefined && !!snap.cartPartial && snap.currentExplainCartIndex === undefined &&
+    !snap.missing.includes('cart') && !snap.missing.includes('cart.index') &&
+    !snap.cart.some(r => r.cartIndex === index || r.explaining)
+}
+
 /** 两页独立读取。只接受本场已核实的商品，不把相同序号或相同标题当作同一商品。 */
 export function checkPair(front: PageSnapshotEx, back: PageSnapshotEx, key: string, record: ActionRecord, cached?: CatalogRow): void {
   if (liveKey(front) !== key || liveKey(back) !== key) throw Error('两页账号、店铺或直播场次无法核对')
@@ -60,9 +66,14 @@ export function pairedBridge(
     checkActive()
     if (liveKey(a) !== key || liveKey(b) !== key) throw Error('后台讲解的登录状态或直播场次已变化')
     initial ??= a
-    if (!clicked && a.currentExplainCartIndex !== initial.currentExplainCartIndex &&
-        !(a.cartPartial && a.currentExplainCartIndex === undefined && !a.cart.some(r => r.cartIndex === initial?.currentExplainCartIndex))) {
-      throw Error('等待期间前台已切换讲解商品')
+    if (!clicked && a.currentExplainCartIndex !== initial.currentExplainCartIndex && !offscreen(a, initial.currentExplainCartIndex)) {
+      // 续弹开始时该行可能已被虚拟列表卸载。滚回时按本场已知的商品核对，点击前仍须双页复核。
+      const n = record.cartIndex
+      const id = record.productId ?? (cached?.cartIndex === n ? cached?.productId : undefined)
+      if (record.kind !== 'explainPop' || liveKey(initial) !== key || !offscreen(initial, n) ||
+          a.currentExplainCartIndex !== n || !id || !a.cart.some(r => r.cartIndex === n && r.explaining && r.productId === id)) {
+        throw Error('等待期间前台已切换讲解商品')
+      }
     }
     if (required || b.cart.some(r => r.cartIndex === record.cartIndex)) checkPair(a, b, key, record, cached)
     return b
