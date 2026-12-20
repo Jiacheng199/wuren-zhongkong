@@ -18,7 +18,7 @@ import { asrStatusFromEnv, createSelfCheck, registerSelfCheckIpc } from './selfc
 import { bootStability, installStability } from './stability'
 import { createLogStore } from './store'
 import { createTimeline } from './timeline'
-import { startUpdater, type UpdaterHandle } from './updater'
+import { blockForImportantUpdate, startUpdater, type UpdaterHandle } from './updater'
 import { startVoiceForApp } from './voice/app'
 import { createRecapService } from './recap'
 import { readCommentHistory } from './comments/history'
@@ -406,7 +406,8 @@ function start(): void {
 
   void app
     .whenReady()
-    .then(() => {
+    .then(async () => {
+      if (app.isPackaged && await blockForImportantUpdate()) return
       registerIpc()
       logStore.prune()
       // 软件一打开就是暂停：留一条，复盘时算得清哪段时间没在自动工作
