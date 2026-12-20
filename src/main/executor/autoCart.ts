@@ -9,16 +9,25 @@ import type { PageConnection } from './wire'
 type Background = NonNullable<ReturnType<typeof installBackgroundExplain>>
 // 行标识只能在原页使用。跨页必须能核实平台商品编号。
 const pairedKey = (s: Snapshot) => s.cart.length && s.cart.every(r => r.productId) ? liveKey(s) : undefined
-const unavailable = (s: Snapshot) => !s.loggedIn || s.page !== 'liveConsole' || s.offline ||
+const unavailable = (s: Snapshot) => !s.loggedIn || s.page !== 'liveConsole' || s.offline || s.cartRestricted ||
   s.missing.some(m => ['rules', 'cart', 'cart.index', 'cart.title'].includes(m))
 type Row = Omit<CatalogRow, 'seenAt'>
 const id = (r: Row) => r.productId ? 'product:' + r.productId : r.pageRowId ? 'row:' + r.pageRowId : ''
 const same = (a: Row, b: Row) => !!id(a) && id(a) === id(b) && a.title === b.title && a.pageRowId === b.pageRowId
+function conflicts(old: Row[], rows: Row[]) {
+  return rows.some(r => old.some(o => (o.cartIndex === r.cartIndex || (!!id(r) && id(o) === id(r))) &&
+    (o.cartIndex !== r.cartIndex || !same(o, r))))
+}
+function prefix(rows: Row[]) {
+  const gap = rows.findIndex((r, i) => r.cartIndex !== i + 1)
+  return gap < 0 ? rows.length : gap
+}
 const valid = (rows: Row[]) => rows.every(r => id(r) && r.title.trim() && Number.isInteger(r.cartIndex) && r.cartIndex > 0) &&
   new Set(rows.map(id)).size === rows.length && new Set(rows.map(r => r.cartIndex)).size === rows.length
 
 export function automaticCart(source: PageBridgeEx, background: Background, connection: PageConnection, fallback: CartSweeper, busy: () => boolean, hiddenReason?: () => string | undefined): CartSweeper {
   const { catalog } = connection
+  let checkpoint: { key: string; bridge: PageBridgeEx; stage: typeof catalog; expires: number; estimate?: number } | undefined
   let latest: Snapshot | undefined
   let generation = 0
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -39,6 +48,7 @@ export function automaticCart(source: PageBridgeEx, background: Background, conn
 
   function invalidate(reason: string) {
     generation++
+    checkpoint = undefined
     retryMs = 0
     clearTimeout(endCheck)
     endCheck = undefined
@@ -69,7 +79,7 @@ export function automaticCart(source: PageBridgeEx, background: Background, conn
     const prev = latest
     latest = s
     if (unavailable(s)) {
-      invalidate(s.offline ? '网络已断开，重连后自动读取' : '等待登录或商品列表加载')
+      invalidate(s.cartRestricted ? '请恢复全部商品和默认排序，随后自动补读' : s.offline ? '网络已断开，重连后自动读取' : '等待登录或商品列表加载')
       latest = undefined
       return
     }
@@ -81,8 +91,7 @@ export function automaticCart(source: PageBridgeEx, background: Background, conn
     const old = catalog.rows()
     const changed = !prev || liveKey(prev) !== liveKey(s) || prev.live !== s.live ||
       prev.cartTotalEstimate !== s.cartTotalEstimate || prev.cartPartial !== s.cartPartial ||
-      s.cart.some(r => old.some(o => (o.cartIndex === r.cartIndex || (!!id(r) && id(o) === id(r))) &&
-        (o.cartIndex !== r.cartIndex || !same(o, r))))
+      conflicts(old, s.cart) || (!!checkpoint && (pairedKey(s) !== checkpoint.key || conflicts(checkpoint.stage.rows(), s.cart)))
     if (changed) invalidate('商品列表有变化，正在重新核对')
     if (s.cart.length && (new Set(s.cart.map(r => r.cartIndex)).size !== s.cart.length ||
         s.cart.some(r => !r.title.trim() || !Number.isInteger(r.cartIndex) || r.cartIndex < 1))) {
@@ -133,35 +142,60 @@ export function automaticCart(source: PageBridgeEx, background: Background, conn
     manual, status: 'stopped', steps: 0, complete: false, reason, known: catalog.rows().length, missing: catalog.missing()
   })
   async function collect(key: string | undefined, epoch: number, manual: boolean): Promise<SweepResult> {
-    const stage = createCartCatalog()
     const identity = latest && liveKey(latest)
+    let invalid = false
     try {
       const bridge = key ? background.reader(key) : source
+      if (!checkpoint || checkpoint.bridge !== bridge || checkpoint.key !== key || checkpoint.expires <= Date.now()) {
+        checkpoint = key ? { key, bridge, stage: createCartCatalog(), expires: Date.now() + 90000 } : undefined
+      }
+      const saved = checkpoint
+      const stage = saved?.stage ?? createCartCatalog()
+      const resumeIndex = prefix(stage.rows())
       const current = () => epoch === generation && !busy() && (key ? background.current(bridge) : manual || !blocked())
       scanEpoch = epoch
       scan = createCartSweeper({
         bridge: {
-          getSnapshot: () => bridge.getSnapshot(),
+          async getSnapshot() {
+            const snap = await bridge.getSnapshot()
+            if (!current() || !snap.live || unavailable(snap) || liveKey(snap) !== identity ||
+                !valid(snap.cart) || !snap.cart.length || (key && !pairedKey(snap))) {
+              invalid = true
+              throw Error('后台商品暂时无法核实')
+            }
+            return snap
+          },
           cartView: opts => bridge.cartView(opts),
           scrollAt: (point, delta, signal) => bridge.scrollAt(point, delta, signal, current)
         },
-        catalog: stage, isBusy: busy, isAllowed: current, stepGapMs: 180,
+        resumeIndex, catalog: stage, isBusy: busy, isAllowed: current, stepGapMs: 180,
         ingest(s) {
-          if (!current() || !s.live || unavailable(s) || liveKey(s) !== identity || !valid(s.cart) || !s.cart.length || (key && !pairedKey(s))) throw Error('后台商品暂时无法核实')
+          if (!current()) throw Error('本轮已失效')
+          if (conflicts(stage.rows(), s.cart) || conflicts(catalog.rows(), s.cart) ||
+              (saved && (!s.cartPartial || (saved.estimate !== undefined && s.cartTotalEstimate !== saved.estimate)))) {
+            invalid = true
+            throw Error('后台排品不一致')
+          }
+          if (saved) saved.estimate = s.cartTotalEstimate
           stage.ingest(s)
         }
       })
       const result = await scan.sweepNow()
-      if (!current() || result.status !== 'done' || !result.complete) throw Error(result.reason || '尚未读全')
+      if (!current() || result.status !== 'done' || !result.complete) {
+        if (!current()) invalid = true
+        throw Error(result.reason || '尚未读全')
+      }
       const front = await source.getSnapshot()
       const rows = stage.rows()
       if (!current() || !front.live || unavailable(front) || liveKey(front) !== identity || !front.cartPartial || !front.cart.length ||
           front.cartTotalEstimate !== latest?.cartTotalEstimate || !valid(rows) || !valid(front.cart) ||
           rows.length !== stage.total() || rows.some((r, i) => r.cartIndex !== i + 1) ||
           [...front.cart, ...catalog.rows()].some(r => !rows[r.cartIndex - 1] || !same(r, rows[r.cartIndex - 1]!))) {
+        invalid = true
         throw Error('两页商品或场次不一致')
       }
       // 只提交本轮商品，讲解、评论、在线人数仍完全来自前台。
+      checkpoint = undefined
       completeAt = Date.now()
       retryMs = 0
       catalog.clear()
@@ -174,9 +208,14 @@ export function automaticCart(source: PageBridgeEx, background: Background, conn
       const reason = (err instanceof Error && err.message.includes('不一致') ? '商品或场次不一致' : '本轮未能读全商品') + '，稍后自动重试'
       if (epoch === generation) {
         const delay = Math.min(60000, retryMs * 2 || 8000)
-        invalidate(reason)
+        checkpoint = undefined
+        if (!completeAt || invalid) {
+          invalidate(reason)
+          if (latest) catalog.ingest(latest)
+        } else {
+          message = reason
+        }
         retryMs = delay
-        if (latest) catalog.ingest(latest)
         connection.reportCart()
       }
       return failure(manual, reason)
@@ -194,7 +233,7 @@ export function automaticCart(source: PageBridgeEx, background: Background, conn
     const epoch = generation
     pending = collect(key, epoch, manual).finally(() => {
       pending = undefined
-      schedule(completeAt ? 120000 : retryMs || 500)
+      schedule(retryMs || (completeAt ? 120000 : 500))
     })
     return pending
   }
@@ -209,6 +248,17 @@ export function automaticCart(source: PageBridgeEx, background: Background, conn
       if (pending) {
         generation++
         scan?.stop()
+        // 恢复时只信从 1 开始的连续段。动作可能把列表滚到任何一页。
+        if (checkpoint) {
+          const rows = checkpoint.stage.rows()
+          const count = prefix(rows)
+          if (!count || !background.current(checkpoint.bridge)) checkpoint = undefined
+          else if (count < rows.length || checkpoint.stage.totalConfirmed()) {
+            const stage = createCartCatalog()
+            stage.ingest({ at: Date.now(), cartPartial: true, cart: rows.slice(0, count).map(row => ({ ...row, explaining: false })) })
+            checkpoint = { ...checkpoint, stage }
+          }
+        }
         message = '等当前操作结束后自动补读'
         retryMs = 3000
       }
@@ -217,10 +267,16 @@ export function automaticCart(source: PageBridgeEx, background: Background, conn
     noteAction() { quietUntil = Date.now() + 3000; fallback.noteAction() },
     isSweeping: () => !!pending || fallback.isSweeping(),
     getStatus() {
-      if (scan && scanEpoch === generation) return { ...scan.getStatus(), complete: false, totalConfirmed: false, state: 'reading' }
       const status = fallback.getStatus()
+      const count = checkpoint && checkpoint.expires > Date.now() ? prefix(checkpoint.stage.rows()) : 0
+      if (scan && scanEpoch === generation) {
+        const progress = scan.getStatus()
+        return { ...progress, known: Math.max(progress.known, status.known), complete: false, totalConfirmed: false, state: 'reading' }
+      }
+      if (!status.complete && count > status.known) status.known = count
       if (latest && !latest.cartPartial && !latest.cart.length) return { ...status, total: 0, totalConfirmed: true, complete: true }
       if (completeAt && Date.now() - completeAt > 150000) return { ...status, totalConfirmed: false, complete: false, reason: { code: 'retryLater', message: '列表已过期，等待空闲后重新读取' } }
+      if (completeAt && retryMs) return { ...status, complete: false, totalConfirmed: false, reason: { code: 'retryLater', message: '保留上次完整列表，' + message } }
       if (completeAt) return { ...status, lastCompleteAt: completeAt }
       if (message && !status.complete) return { ...status, reason: { code: 'notAllowed', message } }
       return status

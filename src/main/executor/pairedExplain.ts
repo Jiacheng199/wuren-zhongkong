@@ -7,7 +7,7 @@ import type { ExecutorBridge } from './executor'
 
 export function liveKey(snap: PageSnapshotEx): string | undefined {
   const id = snap.liveIdentity
-  if (snap.offline || snap.page !== 'liveConsole' || !snap.live || !snap.loggedIn || !id?.account || !id.shop || !id.room) return
+  if (snap.cartRestricted || snap.offline || snap.page !== 'liveConsole' || !snap.live || !snap.loggedIn || !id?.account || !id.shop || !id.room) return
   return JSON.stringify([id.account, id.shop, id.room])
 }
 

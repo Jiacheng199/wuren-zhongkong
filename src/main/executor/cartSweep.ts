@@ -24,6 +24,7 @@
  * 给操作台显示用（CartReadStatus）。
  */
 import type { CartView, PageSnapshotEx } from '../../preload/page/protocol'
+import { seekCartRow } from './seek'
 import type { CartCatalog } from './cartCatalog'
 
 export interface CartSweepBridge {
@@ -34,6 +35,8 @@ export interface CartSweepBridge {
 
 export interface CartSweepOptions {
   bridge: CartSweepBridge
+  /** 同一后台页被讲解打断时，回到最后一个连续读到的商品并重新核对。 */
+  resumeIndex?: number
   catalog: Pick<CartCatalog, 'missing' | 'partial' | 'rows' | 'total' | 'totalConfirmed' | 'oldestSeenAt' | 'confirmEnd'>
   /** 读到的快照交给接线（connection.ingest），和页面自己报上来的一样拼进商品列表 */
   ingest(snapshot: PageSnapshotEx): void
@@ -379,8 +382,22 @@ export function createCartSweeper(options: CartSweepOptions): CartSweeper {
       if (!view.wheelPoint) return resultOf('skipped', steps, run.mode.manual, new Stop('noWheelPoint'))
       const originalTop = view.scrollTop
 
-      // 先滚到最上面
-      while (view.atStart !== true && steps < o.maxSteps) {
+      const anchor = options.resumeIndex
+      if (anchor) {
+        const found = await seekCartRow({
+          cartView: () => bridge.cartView({ passive: true }),
+          scrollAt: (point, delta, signal) => { check(); return bridge.scrollAt(point, delta, signal) }
+        }, anchor, signal, { now, sleep })
+        check()
+        if (found.status !== 'found') throw new Stop('stuck')
+        steps += found.steps
+        const overlap = await bridge.getSnapshot()
+        check()
+        if (!overlap.cart.some(r => r.cartIndex === anchor)) throw new Stop('noList')
+        options.ingest(overlap)
+        view = await bridge.cartView({ passive: true })
+      }
+      while (!anchor && view.atStart !== true && steps < o.maxSteps) {
         const delta = -Math.min(MAX_STEP_PX, view.scrollTop !== undefined && view.scrollTop > 0 ? view.scrollTop + 50 : MAX_STEP_PX)
         const r = await wheel(view, delta)
         steps++
