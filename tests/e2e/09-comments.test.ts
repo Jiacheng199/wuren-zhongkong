@@ -157,6 +157,7 @@ describe.skipIf(!enabled)('联调：评论助手', () => {
       return body.includes('最后一条可见评论') ? body : undefined
     }, 30_000)
     expect(text).toContain('滚动评论99')
+    expect(text).toContain('已暂停')
     expect(text).not.toContain('末位观众')
     for (const tab of ['live', 'recap']) {
       await app.js('navigation', `document.querySelector('[data-nav="${tab}"]').click()`)

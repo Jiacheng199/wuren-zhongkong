@@ -21,6 +21,7 @@ describe.skipIf(!enabled)('联调：回复评论自动发送', { timeout: 120_00
   let app: App
   let k: ReturnType<typeof kit>
   const viewerSays = (user: string, text: string): Promise<unknown> => app.js('page', `window.__mock.addComment(${JSON.stringify(user)}, ${JSON.stringify(text)})`)
+  const summary = (): Promise<string> => app.js('console', "document.querySelector('.comment-activity')?.innerText || ''")
   const replies = (): Promise<string[]> => app.js('page', '[...window.__mock.state.replies]')
   const replyRecord = (text: string, timeoutMs = 30_000): Promise<ActionRecord> =>
     until(
@@ -56,7 +57,11 @@ describe.skipIf(!enabled)('联调：回复评论自动发送', { timeout: 120_00
     })
     k = kit(app)
     const startedAt = await k.uptime()
+    await k.switchPage('static=1')
     await k.recordInput()
+    // 与后面真正的新问同人同文。恢复不能补发，之后明确追加的新问仍应处理。
+    await viewerSays('联调观众乙', '可以开发票吗')
+    await until('暂停期间仅记录', async () => (await summary()).includes('已暂停'))
     await k.resume()
     // 评论助手把“启动后 5 秒内、以及第一条评论之后 3 秒内”到的评论都算作启动时页面上已有的，只记录不提回复。
     // 这是前提条件，不是对时间点：等软件再运行满 9 秒，之后加进去的评论才算新到的
@@ -64,6 +69,23 @@ describe.skipIf(!enabled)('联调：回复评论自动发送', { timeout: 120_00
   })
   afterAll(async () => {
     await app?.close()
+  })
+
+  it('未匹配的评论显示处理原因，摘要可以缩放且不会带出原文或昵称', async () => {
+    await viewerSays('联调观众零', '能刻字吗')
+    await until('最近操作显示未命中', async () => (await summary()).includes('未命中可用的标准答案'))
+    expect(await summary()).not.toMatch(/联调观众|刻字/)
+    expect(await app.js('console', `(() => {
+      const el = document.querySelector('.comment-activity')
+      const before = el.style.cssText
+      el.style.cssText = 'width:180px;font-size:20px'
+      el.open = true
+      const fits = el.scrollWidth <= el.clientWidth + 1
+      el.open = false
+      el.style.cssText = before
+      return fits
+    })()`)).toBe(true)
+    expect(await replies()).toEqual([])
   })
 
   it('倒数期间点“取消”：不发，回复框里没有字，页面没有收到键盘输入', async () => {
@@ -95,6 +117,12 @@ describe.skipIf(!enabled)('联调：回复评论自动发送', { timeout: 120_00
     expect(rec.level).toBe('auto')
     const end = await finished(rec.id)
     expect(end.status).toBe('succeeded')
+    await until('摘要显示已发送，自己的回显不冲掉处理结果', async () => (await summary()).includes('已发送'))
+    await until('回看保留两条提问和各自的状态', async () => {
+      const history = await app.js<{ rows: { text: string; status?: string }[] }>('console', 'window.wzk.getCommentHistory()')
+      const matches = history.rows.filter((row) => row.text === '可以开发票吗')
+      return matches.length === 2 && matches[0]?.status === '已暂停' && matches[1]?.status === '已发送'
+    })
     // 没有提前发：发出去不早于倒数结束
     expect(end.statusAt).toBeGreaterThanOrEqual((rec.deadlineAt ?? 0) - 200)
     expect(await replies()).toEqual([ANSWERS.invoice])
@@ -122,7 +150,7 @@ describe.skipIf(!enabled)('联调：回复评论自动发送', { timeout: 120_00
     expect(await replies()).toEqual([ANSWERS.invoice])
     // 暂停期间再来一条能匹配的评论：不提
     await viewerSays('联调观众丁', '保修多久呀')
-    await until('评论助手读到这条评论', async () => (await app.js<string>('console', 'window.wzk.getComments().then((c) => JSON.stringify(c))')).includes('保修多久呀'), 20_000).catch(() => undefined)
+    await until('接管后仍收到评论，显示已暂停', async () => (await summary()).includes('已暂停'), 20_000)
     const s = await k.state()
     expect([...s.pending, ...s.recent].filter((r) => r.kind === 'replyComment' && r.createdAt > end.statusAt)).toEqual([])
     expect(await replies()).toEqual([ANSWERS.invoice])

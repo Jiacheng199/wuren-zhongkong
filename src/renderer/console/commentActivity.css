@@ -1,0 +1,14 @@
+.comment-activity {
+  margin: 8px 0;
+  padding: 7px 10px;
+  background: var(--panel-2);
+  color: var(--text);
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.comment-activity strong { color: var(--info); margin-right: 5px; }
+.comment-activity summary { cursor: pointer; }
+.comment-activity > div { margin-top: 3px; color: var(--sub); }

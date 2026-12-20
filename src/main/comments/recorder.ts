@@ -40,6 +40,8 @@ export interface RecordEntry {
   reasons: string[]
   /** 这是软件自己发出去的回复（读回来的） */
   own?: boolean
+  /** 未提回复时的固定原因，不含评论、昵称或模型原文。 */
+  skipReason?: string
   /** 软件为这条评论提了建议回复：回复原文和当前进展 */
   reply?: { readonly text: string; getStatus: () => { label: string; final: boolean } | undefined; byModel?: boolean }
 }
@@ -97,7 +99,8 @@ export interface CommentRecorderOptions {
 export interface CommentRecorder {
   /** 引擎的开播时间变了就调（engine.subscribe 里） */
   setLive(liveStartedAt: number | undefined, source?: LiveStartSource): void | Promise<{ file: string | null; comments: number | null }>
-  record(entry: RecordEntry): void
+  /** 只对本场新收的行做回复判断。历史尚未加载完时只记录，不补发。 */
+  record(entry: RecordEntry, onAccepted?: (entry: RecordEntry, opening: boolean) => void): void
   /** 当前这一场的文件和已写入条数；没在记录时为 null */
   getInfo(): CommentRecordInfo | null
   /** 把攒着的写掉，等所有文件操作做完 */
@@ -138,6 +141,7 @@ interface Session {
 interface PendingRow {
   s: Session
   e: RecordEntry
+  onAccepted?: (entry: RecordEntry, opening: boolean) => void
 }
 
 const MARKER_FILE = 'current-session.json'
@@ -292,8 +296,14 @@ export function createCommentRecorder(options: CommentRecorderOptions): CommentR
       s.path = join(dir, file)
     }
     // 开场读旧文件时首屏可能已经到了；等历史就绪再判断是否重放。
-    pending = pending.filter((r) => r.s !== s || accept(s, r.e))
     s.opened = true
+    pending = pending.filter((r) => {
+      if (r.s !== s) return true
+      if (!accept(s, r.e)) return false
+      r.onAccepted?.(r.e, true)
+      delete r.onAccepted
+      return true
+    })
     if (session === s) {
       await writeMarker(s, false)
       startHeartbeat()
@@ -330,7 +340,7 @@ export function createCommentRecorder(options: CommentRecorderOptions): CommentR
   const toLine = (s: Session, e: RecordEntry): string => {
     const minute = Math.max(1, Math.floor((e.at - s.baseline) / 60_000) + 1)
     let replyText = ''
-    let replyState = ''
+    let replyState = e.skipReason ?? ''
     if (e.own) replyState = '这条是软件发出的回复'
     else if (e.reply) {
       replyText = e.reply.text
@@ -481,7 +491,7 @@ export function createCommentRecorder(options: CommentRecorderOptions): CommentR
       s.corrected = true
       void enqueue(() => writeMarker(s, false))
     },
-    record(entry) {
+    record(entry, onAccepted) {
       const s = session
       if (stopped || !s) return
       if (typeof entry.text !== 'string' || entry.text.trim() === '') return
@@ -489,7 +499,8 @@ export function createCommentRecorder(options: CommentRecorderOptions): CommentR
       // CSV 可能跟随原有设置备份，只存不可直接读出原编号的摘要。
       e.messageId = typeof entry.messageId === 'string' && entry.messageId ? 'm' + fingerprint(entry.messageId) : undefined
       if (s.opened && !accept(s, e)) return
-      pending.push({ s, e })
+      if (s.opened) onAccepted?.(e, false)
+      pending.push({ s, e, ...(!s.opened && onAccepted ? { onAccepted } : {}) })
       if (failing && pending.length > maxPending) pending = pending.slice(-maxPending)
       if (!s.opened) return
       if (pending.length >= batchSize && !failing) {

@@ -24,6 +24,10 @@ function fakeEngine() {
   return {
     state,
     submitted,
+    takeoverAndResume() {
+      for (const l of listeners) l({ ...state, mode: 'paused' } as EngineState)
+      for (const l of listeners) l(state as EngineState)
+    },
     engine: {
       getState: () => state,
       submit(request: ActionRequest): ActionRecord {
@@ -80,7 +84,13 @@ function setup(opts: { config?: Partial<NonNullable<SessionConfig['commentReply'
     },
     getAnswers: () => ANSWERS,
     replier,
-    recorder: { record: (e) => void records.push(e), getInfo: () => null },
+    recorder: {
+      record(e, accepted) {
+        accepted?.(e, false)
+        records.push(e)
+      },
+      getInfo: () => null
+    },
     initialBatchMs: 0,
     startupGraceMs: 0
   })
@@ -129,12 +139,29 @@ describe('模型起草回复', () => {
     expect(JSON.stringify(inputs)).not.toContain('测试用户甲乙')
   })
 
+  it('自动发送没有可供起草的资料时不请求模型，也不把判断归给模型', () => {
+    const fe = fakeEngine()
+    const draft = vi.fn()
+    const replier = createReplyProposer({
+      engine: fe.engine, model: { configured: true, draft, abortAll: vi.fn() },
+      getConfig: () => ({ enabled: true, source: 'model', level: 'auto', minIntervalSec: 30, maxPerSession: 60 })
+    })
+    const onSkip = vi.fn()
+    expect(replier.consider({ text: '几天到？', category: 'shipping', flagged: false, onSkip }, [], 0)).toBeNull()
+    expect(onSkip).toHaveBeenCalledWith('没有可用的回复资料')
+    expect(draft).not.toHaveBeenCalled()
+    expect(fe.submitted).toEqual([])
+    replier.stop()
+  })
+
   it('模型判断不回（闲聊、刷屏、无意义、资料里没有）：不提', async () => {
-    const { say, submitted, records } = setup({ reply: () => ({ reply: false, text: '', why: '闲聊' }) })
+    const { say, submitted, records, assistant } = setup({ reply: () => ({ reply: false, text: '', why: '闲聊' }) })
     say('测试用户A', '主播好漂亮')
     await vi.advanceTimersByTimeAsync(0)
     expect(submitted).toEqual([])
     expect(records[0]!.reply!.getStatus()).toEqual({ label: '模型判断不回', final: true })
+    assistant.refresh()
+    expect(assistant.getState().activity).toEqual([{ at: Date.now(), status: '模型判断不回' }])
   })
 
   it.each([
@@ -164,7 +191,7 @@ describe('模型起草回复', () => {
     await vi.advanceTimersByTimeAsync(5 * SEC)
     expect(submitted).toEqual([])
     expect(draft).toHaveBeenCalledTimes(1)
-    expect(records[0]!.reply!.getStatus()?.final).toBe(true)
+    expect(records[0]!.reply!.getStatus()).toEqual({ final: true, label: '模型回应超时' })
   })
 
   it('模型出错：不提，错误接住', async () => {
@@ -175,7 +202,7 @@ describe('模型起草回复', () => {
   })
 
   it('每分钟上限：超出的评论不问模型', async () => {
-    const { say, inputs, settle } = setup({ perMinute: 2 })
+    const { say, inputs, settle, assistant } = setup({ perMinute: 2 })
     say('测试用户A', '一')
     await vi.advanceTimersByTimeAsync(0)
     settle('a0', 'succeeded')
@@ -183,6 +210,17 @@ describe('模型起草回复', () => {
     say('测试用户C', '三')
     await vi.advanceTimersByTimeAsync(0)
     expect(inputs).toHaveLength(2)
+    assistant.refresh()
+    expect(assistant.getState().activity?.[0]?.status).toBe('达到模型每分钟请求上限')
+  })
+
+  it('起草中接管又恢复，迟到的模型结果不能触发自动发送', async () => {
+    const { say, takeoverAndResume, assistant, submitted } = setup({ config: { level: 'auto' } })
+    say('测试观众', '能开发票吗')
+    takeoverAndResume()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(assistant.getState().activity?.[0]?.status).toBe('接管或下播，已取消')
+    expect(submitted).toHaveLength(0)
   })
 
   it('模型回来时已经有别的回复在等确认：不提', async () => {
@@ -313,13 +351,13 @@ describe('运营自己填的模型接口', () => {
         startupGraceMs: 0
       })
       expect(assistant.getState().replyModel).toBe('notConfigured')
-      listener?.({ id: '1', at: 0, user: '测试用户A', text: '在吗' })
+      listener?.({ id: '1', at: Date.now(), user: '测试用户A', text: '在吗' })
       await vi.advanceTimersByTimeAsync(0)
       expect(calls).toEqual([])
       api = { url: 'https://example.test/v1/', model: 'fake-flash', key: 'test-key' }
       assistant.refresh()
       expect(assistant.getState().replyModel).toBe('ready')
-      listener?.({ id: '2', at: 0, user: '测试用户B', text: '在吗' })
+      listener?.({ id: '2', at: Date.now(), user: '测试用户B', text: '在吗' })
       await vi.advanceTimersByTimeAsync(0)
       expect(calls).toEqual(['https://example.test/v1/chat/completions'])
       expect(fe.submitted[0]!.replyText).toBe('好的')
