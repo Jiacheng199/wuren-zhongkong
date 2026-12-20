@@ -39,6 +39,8 @@ export interface ReplyModelInput {
 
 export interface ReplyModelOutput {
   reply: boolean
+  /** 解析失败时也不回复，不能当作模型明确决定不回。 */
+  invalid?: true
   text?: string
   /** 模型给的理由（只用于调试，不进日志） */
   why?: string
@@ -143,6 +145,7 @@ export function parseReplyOutput(raw: string): ReplyModelOutput {
   if (start < 0 || end <= start) throw new Error('模型没有返回 JSON')
   const obj = JSON.parse(s.slice(start, end + 1)) as Record<string, unknown>
   const reply = obj['reply'] === true || obj['reply'] === 'true'
+  if (!reply && obj['reply'] !== false && obj['reply'] !== 'false') throw new Error('模型缺少有效的回复决定')
   const text = typeof obj['text'] === 'string' ? obj['text'] : undefined
   const why = typeof obj['why'] === 'string' ? obj['why'] : undefined
   return { reply, ...(text !== undefined ? { text } : {}), ...(why !== undefined ? { why } : {}) }
@@ -267,7 +270,7 @@ export function createOpenAiCompatibleModel(options: OpenAiCompatibleOptions): R
         return parseReplyOutput(content)
       } catch {
         // 解析不了：当作不回
-        return { reply: false, why: '模型输出不是 JSON' }
+        return { reply: false, invalid: true }
       }
     }
   }
@@ -333,7 +336,7 @@ export interface LimitedModelOptions {
 export interface LimitedModel {
   readonly configured: boolean
   /** 发不出去（没配置、超了每分钟上限）返回 null；超时、出错、被更新的请求挤掉也返回 null，不抛错 */
-  draft(input: ReplyModelInput): Promise<ReplyModelOutput | null>
+  draft(input: ReplyModelInput, onFailure?: (reason: string) => void): Promise<ReplyModelOutput | null>
   /** 中止所有在途请求 */
   abortAll(): void
 }
@@ -361,11 +364,15 @@ export function createLimitedModel(model: ReplyModel, options: LimitedModelOptio
     get configured() {
       return model.configured
     },
-    async draft(input) {
-      if (!model.configured) return null
+    async draft(input, onFailure) {
+      const fail = (reason: string): null => {
+        safe(() => onFailure?.(reason))
+        return null
+      }
+      if (!model.configured) return fail('回复模型未配置')
       const t = now()
       while (sentAt.length > 0 && t - sentAt[0]! >= 60_000) sentAt.shift()
-      if (sentAt.length >= perMinute) return null
+      if (sentAt.length >= perMinute) return fail('达到模型每分钟请求上限')
       sentAt.push(t)
       // 在途满了：中止最旧的
       while (inflight.length >= maxInflight) inflight.shift()?.abort()
@@ -401,7 +408,7 @@ export function createLimitedModel(model: ReplyModel, options: LimitedModelOptio
             safe(() => options.onAlert?.(`回复模型连续 ${failures} 次没回应，这段时间不会提出模型起草的回复。最近一次：${why}`))
           }
         }
-        return null
+        return fail(timedOut ? '模型回应超时' : controller.signal.aborted ? '模型请求已中止' : '模型起草出错')
       } finally {
         clearTimeout(timer)
         const i = inflight.indexOf(controller)

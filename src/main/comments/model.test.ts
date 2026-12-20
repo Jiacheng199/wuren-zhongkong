@@ -50,6 +50,7 @@ describe('解析输出', () => {
 
   it('不是 JSON 抛错', () => {
     expect(() => parseReplyOutput('不回')).toThrow()
+    expect(() => parseReplyOutput('{}')).toThrow()
   })
 })
 
@@ -104,7 +105,7 @@ describe('OpenAI 兼容客户端', () => {
 
   it('输出解析不了当作不回', async () => {
     const model = createOpenAiCompatibleModel({ getApi: () => API, fetch: () => ok('好的，我来回答：48 小时内发货') })
-    await expect(model.draft(INPUT, new AbortController().signal)).resolves.toMatchObject({ reply: false })
+    await expect(model.draft(INPUT, new AbortController().signal)).resolves.toMatchObject({ reply: false, invalid: true })
   })
 
   it('HTTP 出错：报错原文截短进错误信息，密钥抹掉', async () => {

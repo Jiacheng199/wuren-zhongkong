@@ -1,10 +1,10 @@
 import { readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { CommentHistory } from '@shared/recap'
+import type { ReviewedComments } from './types'
 import { parseCsv, parseLocalTime, RECORD_FILE_PATTERN } from './csv'
 
 /** 只从本机评论目录的普通文件中选一场，不向复盘窗口传昵称、编号或回复。 */
-export async function readCommentHistory(dir: string, file?: unknown): Promise<CommentHistory> {
+export async function readCommentHistory(dir: string, file?: unknown): Promise<ReviewedComments> {
   const entries = await readdir(dir, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return []
     throw error
@@ -22,13 +22,18 @@ export async function readCommentHistory(dir: string, file?: unknown): Promise<C
   const minute = header?.indexOf('开播后第几分钟') ?? -1
   const text = header?.indexOf('内容') ?? -1
   if (time < 0 || minute < 0 || text < 0) throw new Error('评论文件缺少必要的列')
-  const rows: CommentHistory['rows'] = []
+  const state = header?.indexOf('回复状态') ?? -1
+  const rows: ReviewedComments['rows'] = []
   for (const row of data) {
     const at = row[time]
     const body = row[text]
     if (!at || parseLocalTime(at) === undefined || !body) continue
     // 去掉 CSV 为防止表格软件执行公式而加的前缀。只作纯文本展示。
-    rows.push({ time: at, minute: Number(row[minute]), text: body.replace(/^'(?=[=+\-@\t\r])/, '') })
+    const status = row[state]
+    rows.push({
+      time: at, minute: Number(row[minute]), text: body.replace(/^'(?=[=+\-@\t\r])/, ''),
+      ...(status ? { status } : {})
+    })
   }
   rows.sort((a, b) => a.time.localeCompare(b.time))
   return { files, selected, rows }

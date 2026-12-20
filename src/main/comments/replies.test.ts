@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PageComment } from '@shared/adapter'
 import type { ActionRecord, ActionRequest, ActionStatus, EngineState, SessionConfig } from '@shared/types'
+import { DEFAULT_LIMITS, DEFAULT_VOICE } from '@shared/types'
+import { createEngine } from '../engine'
 import { createCommentAssistant } from './assistant'
 import { createReplyProposer, isIgnoredNickname, isSendableAnswer, mentionName, looksLikeQuestion, matchReplyAnswer, type ReplyEnginePort } from './replies'
 import type { RecordEntry } from './recorder'
@@ -65,7 +67,13 @@ function setup(
     getRules: () => rules,
     replier,
     ...batch,
-    recorder: { record: (e) => void records.push(e), getInfo: () => null },
+    recorder: {
+      record(e, accepted) {
+        accepted?.(e, false)
+        records.push(e)
+      },
+      getInfo: () => null
+    },
     now: () => Date.now()
   })
   const say = (user: string, text: string, extra: Record<string, unknown> = {}): void =>
@@ -452,7 +460,102 @@ describe('忽略名单', () => {
   })
 })
 
+describe('自动直接发与操作摘要', () => {
+  it('经过实际引擎的零秒自动发、限速、单场上限和回读失败都有结果', async () => {
+    const execute = vi.fn()
+      .mockResolvedValueOnce({ ok: true, verified: true })
+      .mockResolvedValueOnce({ ok: true, verified: false, detail: '回读没看到回复原文' })
+      .mockResolvedValueOnce({ ok: false, verified: false, detail: '测试昵称的回复框不可用' })
+    const engine = createEngine({ executor: { execute } })
+    const config: SessionConfig = {
+      products: [], voice: DEFAULT_VOICE, timeline: [], levels: { F1: 'confirm', F2: 'confirm', F3: 'confirm' },
+      limits: { ...DEFAULT_LIMITS, autoCountdownSec: 0 },
+      commentReply: { enabled: true, level: 'auto', minIntervalSec: 10, maxPerSession: 3 }
+    }
+    engine.setConfig(config)
+    engine.reportPage({ liveStartedAt: Date.now() })
+    engine.resume()
+    const replier = createReplyProposer({ engine, getConfig: () => config.commentReply })
+    const ask = (id: string) => replier.consider(
+      { user: id, text: '包邮吗', category: 'other', flagged: false },
+      [{ id, keywords: ['包邮'], answer: id + '号包邮' }], 0
+    )!
+    const first = ask('一')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(first.status()?.label).toBe('已发送')
+    expect(ask('二').status()?.label).toBe('未到发送间隔')
+    await vi.advanceTimersByTimeAsync(11 * SEC)
+    const second = ask('三')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(second.status()?.label).toBe('发送后未能确认')
+    await vi.advanceTimersByTimeAsync(11 * SEC)
+    const third = ask('四')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(third.status()?.label).toBe('发送失败')
+    expect(ask('五').status()?.label).toBe('连续失败，回复已停用')
+    engine.takeover('button')
+    engine.resume()
+    expect(ask('六').status()?.label).toBe('达到单场回复上限')
+    expect(execute).toHaveBeenCalledTimes(3)
+    replier.stop()
+  })
+
+  it('摘要最多保留五条，答案冷却和过期分开显示', () => {
+    const { say, submitted, assistant, settle } = setup()
+    say('甲', '什么时候发货？')
+    settle('a0', 'succeeded')
+    for (let i = 0; i < 10; i++) say('乙' + i, '几天到？')
+    say('丙', '福袋怎么领取？', { at: Date.now() - 61 * SEC })
+    const activity = assistant.getState().activity!
+    expect(activity).toHaveLength(5)
+    expect(activity[0]?.status).toBe('评论已过时')
+    expect(activity[1]?.status).toBe('标准答案冷却中')
+    expect(submitted).toHaveLength(1)
+  })
+})
+
 describe('旧评论不提回复', () => {
+  it('首屏保护只拦旧消息。同一人再次提问，按平台编号只回新的一条', () => {
+    const { say, submitted, settle, assistant, records } = setup({ level: 'auto' }, ANSWERS, undefined, {})
+    const ask = (messageId: string) => say('测试用户A', '什么时候发货？', { messageId })
+    ask('old')
+    vi.advanceTimersByTime(6 * SEC)
+    ask('new')
+    expect(submitted).toHaveLength(1)
+    expect(records[0]?.skipReason).toContain('首批')
+    settle('a0', 'succeeded')
+    vi.advanceTimersByTime(130 * SEC)
+    ask('old')
+    ask('new')
+    expect(submitted).toHaveLength(1)
+    expect(assistant.getState().activity?.some((a) => a.status === '已发送')).toBe(true)
+  })
+
+  it('没有编号的同文增量需有追加证据，重连整屏或仅上报编号不同不会补发', () => {
+    const { say, submitted, records } = setup({ level: 'auto' }, ANSWERS, undefined, {})
+    say('甲', '什么时候发货？', { snapshotIndex: 0 })
+    vi.advanceTimersByTime(6 * SEC)
+    say('甲', '什么时候发货？', { snapshotIndex: 0 })
+    say('甲', '什么时候发货？')
+    expect(submitted).toHaveLength(0)
+    expect(records.at(-1)?.skipReason).toBe('疑似重复评论，仅记录')
+    say('甲', '什么时候发货？', { appended: true })
+    expect(submitted).toHaveLength(1)
+  })
+
+  it('未命中、暂停、安全检查都能查到原因，摘要不含评论和昵称', () => {
+    const { say, state, assistant, submitted, records } = setup({ level: 'auto' })
+    say('测试用户A', '可以刻字吗')
+    say('测试用户B', '@某人 什么时候发货？')
+    state.mode = 'paused'
+    say('测试用户C', '什么时候发货？')
+    const activity = assistant.getState().activity
+    expect(activity?.map((a) => a.status)).toEqual(['已暂停', '评论含 @，不自动回复', '未命中可用的标准答案'])
+    expect(records.map((r) => r.skipReason)).toEqual(activity?.map((a) => a.status).reverse())
+    expect(JSON.stringify(activity)).not.toMatch(/测试用户|某人|刻字|发货/)
+    expect(submitted).toHaveLength(0)
+  })
+
   const okAll: StandardAnswer = { id: 'ok', keywords: ['*'], answer: '好的' }
   const loose = { reply: { requireQuestion: false } }
 

@@ -8,6 +8,13 @@
  * 隐私：评论内容和用户昵称不写操作日志；每场的评论记录 CSV 在本机保存 90 天，沿用已有的备份设置。
  */
 
+import type { CommentHistory } from '@shared/recap'
+
+/** 兼容旧的评论回看接口和没有回复状态的旧场次。 */
+export interface ReviewedComments extends CommentHistory {
+  rows: (CommentHistory['rows'][number] & { status?: string })[]
+}
+
 /** 评论类别：尺码、发货、价格、优惠、售后、其他 */
 export type CommentCategory = 'size' | 'shipping' | 'price' | 'discount' | 'afterSale' | 'other'
 
@@ -107,6 +114,8 @@ export interface CommentAssistantState {
   flagged: FlaggedComment[]
   /** 内存里还留着的评论条数（只是个数） */
   recentCount: number
+  /** 本场最近五条观众评论，只带采集时间和处理结果。 */
+  activity?: { at: number; status: string }[]
   /** 大模型有没有配置；没配置时没命中标准答案的问题就没有建议回复 */
   suggesterConfigured: boolean
   /** 本场评论记录；没开播、没接记录功能时为 null */

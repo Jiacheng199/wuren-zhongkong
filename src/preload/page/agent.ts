@@ -144,6 +144,8 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
     const top = from < Math.min(keys.length, lastComments.length) ? firstNewComment(keys, lastComments) : 0
     // 满屏都是相同的发言时，列表前移了几行只能靠上一屏末行的位置辨认。
     if (tail >= 0 && tail + 1 < from && keys[tail] === lastComments.at(-1)) from = tail + 1
+    // 只有上一屏末行仍在原处、逐行重合，才把无消息编号的同文当成新追加。
+    const appended = top <= from && tail >= 0 && tail + 1 === from && keys[tail] === lastComments.at(-1)
     const fresh = top > from ? comments.slice(0, comments.length - top).reverse() : comments.slice(from)
     lastComments = keys
     for (const [i, row] of fresh.entries()) {
@@ -152,6 +154,7 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
         id: `${at.toString(36)}-${(commentSeq++).toString(36)}`,
         at,
         ...row,
+        ...(appended ? { appended: true } : {}),
         ...(from === 0 && top === 0 ? { snapshotIndex: i } : {})
       }
       send(PAGE_EVENTS.comment, comment)
