@@ -818,12 +818,15 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     // 百应评论行可直接按选择器定位，评论滚动时不反复扫描商品区的全部文字。
     const direct = rule.row?.selector && !rule.row.text && !rule.within && !rule.anchor && !rule.emptyText
     const { rows } = readListRule(direct ? { chunks: [], headings: new Map() } : scan(), rule)
-    onRows?.(rows.map((r) => r.row))
-    return rows.map(({ row, fields }) => {
+    const visible = rows.filter((r) => r.fields['text'])
+    onRows?.(visible.map((r) => r.row))
+    return visible.map(({ row, fields }) => {
       // 只认消息本身的编号，不能拿用户、行号或虚拟列表的节点编号去重。
-      const messageId = row.getAttribute('data-comment-id') || row.getAttribute('data-message-id') || row.getAttribute('data-msg-id')
-      return { user: fields['user'] ?? '', text: fields['text'] ?? '', ...(messageId?.trim() ? { messageId: messageId.trim() } : {}) }
-    }).filter((c) => c.text !== '')
+      const messageId = ['data-comment-id', 'data-message-id', 'data-msg-id']
+        .map((attr) => row.getAttribute(attr)?.trim())
+        .find((id) => id && !/^(?:0|-|null|undefined)$/i.test(id))
+      return { user: fields['user'] ?? '', text: fields['text'] ?? '', ...(messageId ? { messageId } : {}) }
+    })
   }
 
   function classify(target: Element): Omit<ManualActionPayload, 'at'> | null {

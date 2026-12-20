@@ -416,13 +416,16 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
       ...(key ? { key } : {}),
       reasons: own ? [] : flagMatcher(text)
     }
-    comments.push(stored)
-    seenIds.add(stored.id)
+    const countComment = (): void => {
+      comments.push(stored)
+      seenIds.add(stored.id)
+    }
 
     const entry: RecordEntry = {
       at: Number.isFinite(comment.at) ? comment.at : stored.at,
       ...(comment.messageId ? { messageId: comment.messageId } : {}),
       ...(comment.snapshotIndex !== undefined ? { snapshotIndex: comment.snapshotIndex } : {}),
+      ...(comment.appended ? { appended: true } : {}),
       user, text,
       ...(typeof comment.type === 'string' && comment.type.trim() !== '' ? { type: comment.type.trim() } : {}),
       category,
@@ -436,8 +439,10 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
     const initial = stored.at - createdAt < startupGraceMs || stored.at - (firstCommentAt ?? stored.at) < initialBatchMs
 
     const accepted = (row: RecordEntry, opening: boolean): void => {
+      if (stopped) return
+      if (opening) countComment()
       const replier = options.replier
-      if (own || !replier || stopped) return
+      if (own || !replier) return
       try {
         if (opening) syncSession()
         activity.unshift(row)
@@ -494,11 +499,13 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
     }
     if (options.recorder) {
       try {
-        options.recorder.record(entry, accepted)
+        // 重放行不能抬高提词屏计数，开场排队的行等确认后再计入。
+        if (options.recorder.record(entry, accepted)) return
       } catch (error) {
         report(error)
       }
     } else accepted(entry, false)
+    countComment()
     recompute()
   }
 

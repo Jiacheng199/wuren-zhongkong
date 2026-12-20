@@ -4,6 +4,7 @@ import { mkdir, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/p
 import { join } from 'node:path'
 import type { RecapReport, RecapSession, SessionReport } from '@shared/recap'
 import { RECORD_FILE_PATTERN } from '../comments/csv'
+import { correctedViewerCount } from '../comments/history'
 import type { CommentRecorder } from '../comments/recorder'
 import { readLogRange } from '../store'
 import { formatDuration, REPORT_FILE_PATTERN, TRANSCRIPT_FILE_PATTERN, type EndedTranscript } from '../voice/transcript'
@@ -178,6 +179,13 @@ export function createRecapService(options: RecapServiceOptions): RecapService {
       // 往前多读三天：开播那一刻是不是暂停着，要看开播前的最后一次接管或恢复
       // 旧 CSV 只精确到秒，新报表有毫秒边界。
       const logs = await readLogRange(options.logDir, session.startedAt - 3 * DAY, session.endedAt + (saved ? 0 : 999))
+      if (saved?.commentFile && saved.comments !== null) {
+        const count = await correctedViewerCount(join(dir, '..', 'comments'), saved.commentFile).catch(() => undefined)
+        if (count !== undefined) {
+          saved.comments = count
+          saved.summary = saved.summary.replace(/记录到 \d+ 条可见观众评论/, `记录到 ${count} 条可见观众评论`)
+        }
+      }
       return { ...buildRecap(session, logs, transcript), saved }
     }
   }
