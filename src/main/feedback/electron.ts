@@ -72,8 +72,7 @@ export function installFeedback(options: InstallFeedbackOptions): FeedbackHandle
   const service: FeedbackService = createFeedbackService({
     dir: join(userData, 'feedback'),
     version: app.getVersion(),
-    async collect(happenedAt) {
-      const now = Date.now()
+    async collect(happenedAt, now) {
       const at = happenedAt ?? now
       return buildSections({
         now,
@@ -85,7 +84,7 @@ export function installFeedback(options: InstallFeedbackOptions): FeedbackHandle
         state: options.getState(),
         config: options.getConfig(),
         extra: [...options.getExtra(), `内存：软件用了 ${Math.round(app.getAppMetrics().reduce((sum, m) => sum + m.memory.workingSetSize, 0) / 1024)} MB，电脑还剩 ${(os.freemem() / 1024 ** 3).toFixed(1)} GB`, `软件已打开：${Math.round(process.uptime() / 60)} 分钟`],
-        logs: await readLogRange(join(userData, 'logs'), at - LOG_BEFORE_MS - DAY, at + LOG_AFTER_MS),
+        logs: await readLogRange(join(userData, 'logs'), at - LOG_BEFORE_MS - DAY, Math.min(now, at + LOG_AFTER_MS)),
         errors,
         secrets: secrets()
       })
