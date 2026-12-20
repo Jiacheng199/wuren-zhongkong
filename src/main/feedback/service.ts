@@ -7,11 +7,12 @@
  * - 先传阿里云再发飞书：群里的消息要写清楚截图和全文在不在阿里云上。
  * - 阿里云的位置先写一个没有内容的小文件，不带密钥去读；读得到说明位置公开，就不传。
  */
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { copyFile, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { FeedbackChannel, FeedbackDelivery, FeedbackInput, FeedbackPreview, FeedbackProgress, FeedbackRecord, FeedbackResult, FeedbackSection } from '@shared/feedback'
 import type { OssClient, OssCredentials, OssResult } from '../backup/oss'
+import { MAX_JPEG, type FeedbackImageReport, type ImageReceipt } from '../admin/wire'
 import { feishuBody, sendToFeishu, testBody, type FeishuFetch } from './feishu'
 import { scrubSecrets } from './redact'
 import { fullText, type Attached, type ReportHead } from './report'
@@ -27,6 +28,7 @@ const ID = /^\d{8}-\d{6}-[0-9a-f]{4}$/
 const TEXT_FILE = '反馈.txt'
 const imageFile = (n: number): string => `截图${n}.jpg`
 const CHANNELS: FeedbackChannel[] = ['oss', 'feishu']
+const digest = (jpeg: Buffer) => createHash('sha256').update(jpeg).digest('hex')
 
 /** 存盘的样子（每条反馈一个文件夹：record.json、反馈.txt、截图N.jpg） */
 interface Stored {
@@ -34,6 +36,9 @@ interface Stored {
   tracking?: FeedbackProgress
   attached: Attached[]
   delivery: Record<FeedbackChannel, FeedbackDelivery>
+  groupImages?: FeedbackRecord['groupImages']
+  groupPeer?: string
+  shotHashes?: string[]
   /** 在桶里的目录。第一次传时定下来，重试还写同一处 */
   ossDir?: string
 }
@@ -54,6 +59,10 @@ export interface FeedbackServiceOptions {
   secrets(): string[]
   oss: OssClient
   fetch: FeishuFetch
+  imageRelay?: {
+    peerId(): string | undefined
+    send(peerId: string, report: FeedbackImageReport): Promise<ImageReceipt>
+  }
   /** false：假页面模式，只存本机，不往外发 */
   online: boolean
   onChange(records: FeedbackRecord[]): void
@@ -130,7 +139,7 @@ export function createFeedbackService(options: FeedbackServiceOptions): Feedback
     await rename(`${file}.tmp`, file)
   }
 
-  const view = ({ head, attached, delivery, tracking }: Stored): FeedbackRecord => ({
+  const view = ({ head, attached, delivery, tracking, groupImages }: Stored): FeedbackRecord => ({
     id: head.id,
     ...(tracking ? { tracking } : {}),
     kind: head.kind,
@@ -139,6 +148,7 @@ export function createFeedbackService(options: FeedbackServiceOptions): Feedback
     ...(head.doing ? { doing: head.doing } : {}),
     description: head.description,
     imageCount: head.imageCount,
+    ...(groupImages ? { groupImages } : {}),
     attached: attached.map((s) => s.title),
     delivery,
     ...(sending.has(head.id) ? { sending: true } : {})
@@ -184,17 +194,42 @@ export function createFeedbackService(options: FeedbackServiceOptions): Feedback
       const url = options.webhook()
       if (!url) return { status: 'none' }
       if (!options.online) return { status: 'failed', message: '假页面模式（开发、测试用）不往外发' }
-      const res = await sendToFeishu(options.fetch, url, feishuBody(r.head, r.attached, whereText(r)))
+      const where = whereText(r) + (r.groupImages ? '\n所选截图由反馈机器人按编号另发，送达以群内图片为准。' : '')
+      const res = await sendToFeishu(options.fetch, url, feishuBody(r.head, r.attached, where))
       return res.ok ? { status: 'sent' } : { status: res.again ? 'waiting' : 'failed', message: res.message }
     } catch (e) {
       return { status: 'failed', message: `没送成：${scrubSecrets(errText(e), options.secrets())}` }
     }
   }
 
+  const sendImage = async (r: Stored, index: number): Promise<FeedbackDelivery> => {
+    const relay = options.imageRelay
+    const peer = relay?.peerId()
+    if (!relay || !peer || (r.groupPeer && r.groupPeer !== peer)) return { status: 'failed', message: '请连接提交时的 Mac 管理后台，尚未配对请先配对' }
+    const { id, imageCount: count } = r.head
+    const shot = await readFile(join(options.dir, id, imageFile(index))).catch(() => undefined)
+    if (!shot || shot.length > MAX_JPEG || digest(shot) !== r.shotHashes?.[index - 1]) {
+      return { status: 'failed', message: '截图缺失、过大或已被替换，未发送' }
+    }
+    r.groupPeer = peer
+    try {
+      // 先存文字回执和原配对，重启后只补图。
+      await save(r)
+      const result = await relay.send(peer, { id, index, count, jpeg: shot.toString('base64') })
+      if (result === 'sent') return { status: 'sent' }
+      if (result === 'failed') return { status: 'failed', message: '请检查 Mac 上的反馈机器人和群设置' }
+      if (result === 'unknown') return { status: 'failed', message: '群内送达情况不明，已停止自动发送，请按编号核对' }
+    } catch { /* 保留原图，不向界面回传网络异常的内容 */ }
+    return { status: 'waiting', message: '尚未收到截图回执，请保持已配对的 Mac 后台在线' }
+  }
+
+  const waiting = (r: Stored) => CHANNELS.some(c => r.delivery[c].status === 'waiting') ||
+    (r.delivery.feishu.status === 'sent' && r.groupImages?.status === 'waiting')
+
   const schedule = (ms: number): void => {
     if (stopped) return
     clearTimeout(timer)
-    timer = setTimeout(() => void load().then((map) => deliver([...map.values()].filter((r) => CHANNELS.some((c) => r.delivery[c].status === 'waiting')), (d) => d.status === 'waiting')), ms)
+    timer = setTimeout(() => void load().then((map) => deliver([...map.values()].filter(waiting), (d) => d.status === 'waiting')), ms)
     timer.unref?.()
   }
 
@@ -210,10 +245,20 @@ export function createFeedbackService(options: FeedbackServiceOptions): Feedback
           r.delivery[channel] = { ...result, ...(result.status === 'none' ? {} : { at: now() }) }
           await save(r).catch(() => undefined)
         }
+        while (!stopped && options.online && r.delivery.feishu.status === 'sent' && r.groupImages &&
+               r.groupImages.sent < r.head.imageCount && want(r.groupImages)) {
+          const index = r.groupImages.sent + 1
+          const result = await sendImage(r, index)
+          const sent = result.status === 'sent' ? index : index - 1
+          r.groupImages = { ...result, sent, at: now() }
+          if (result.status === 'sent' && sent < r.head.imageCount) r.groupImages.status = 'waiting'
+          await save(r).catch(() => undefined)
+          if (result.status !== 'sent') break
+        }
         sending.delete(r.head.id)
         emit()
       }
-      if ([...(records?.values() ?? [])].some((r) => CHANNELS.some((c) => r.delivery[c].status === 'waiting'))) schedule(RETRY_MS[Math.min(round++, RETRY_MS.length - 1)]!)
+      if ([...(records?.values() ?? [])].some(waiting)) schedule(RETRY_MS[Math.min(round++, RETRY_MS.length - 1)]!)
       else round = 0
     })
     return chain
@@ -235,7 +280,7 @@ export function createFeedbackService(options: FeedbackServiceOptions): Feedback
     const happenedAt = i.kind === 'bug' && typeof i.happenedAt === 'number' && Number.isFinite(i.happenedAt) ? Math.min(i.happenedAt, now()) : undefined
     const doing = i.kind === 'bug' && typeof i.doing === 'string' ? i.doing.trim().slice(0, MAX_DOING) : ''
     return {
-      input: { kind: i.kind, description, ...(happenedAt !== undefined ? { happenedAt } : {}), ...(doing ? { doing } : {}), imageIds: ids as string[], sections: [] },
+      input: { kind: i.kind, description, ...(happenedAt !== undefined ? { happenedAt } : {}), ...(doing ? { doing } : {}), imageIds: ids as string[], sendGroupImages: i.sendGroupImages === true, sections: [] },
       attached: (preview?.sections ?? []).filter((s) => wanted.has(s.id)).map(({ id, title, text }) => ({ id, title, text })),
       shots: shots as Buffer[]
     }
@@ -274,6 +319,13 @@ export function createFeedbackService(options: FeedbackServiceOptions): Feedback
       }
       const first = (ready: boolean): FeedbackDelivery => ({ status: ready ? 'waiting' : 'none' })
       const r: Stored = { head, attached, delivery: { feishu: first(options.webhook() !== undefined), oss: first(options.ossTarget() !== undefined) } }
+      // 仅本次明确选择且提交到群的截图建队列。旧记录、无图、仅本机保存均不补发。
+      if (options.online && options.imageRelay && input.sendGroupImages && shots.length && r.delivery.feishu.status === 'waiting') {
+        const peer = options.imageRelay.peerId()
+        if (peer) r.groupPeer = peer
+        r.shotHashes = shots.map(digest)
+        r.groupImages = peer ? { sent: 0, status: 'waiting' } : { sent: 0, status: 'failed', message: '请先配对 Mac 管理后台，再点“重新发送”补图' }
+      }
       try {
         const dir = join(options.dir, id)
         await mkdir(dir, { recursive: true })
@@ -286,7 +338,7 @@ export function createFeedbackService(options: FeedbackServiceOptions): Feedback
       map.set(id, r)
       for (const image of input.imageIds) images.delete(image)
       round = 0
-      void deliver([r], () => true)
+      void deliver([r], d => d.status === 'waiting')
       return { ok: true, record: view(r) }
     },
 
@@ -338,8 +390,9 @@ export function createFeedbackService(options: FeedbackServiceOptions): Feedback
       if (sending.has(id)) return { ok: false, message: '正在发，等一下' }
       if (!options.webhook() && !options.ossTarget()) return { ok: false, message: '还没配置送到哪里，先到“开播配置”里填' }
       round = 0
-      await deliver([r], () => true)
+      await deliver([r], d => !r.groupImages || d.status !== 'none')
       const left = CHANNELS.map((c) => r.delivery[c]).filter((d) => d.status === 'waiting' || d.status === 'failed')
+      if (r.groupImages && r.delivery.feishu.status === 'sent' && r.groupImages.status !== 'sent') left.push(r.groupImages)
       return left.length > 0 ? { ok: false, message: left.map((d) => d.message).join('；') } : { ok: true }
     },
 

@@ -14,7 +14,7 @@ import type { BackupSettingsStore } from '../backup/settings'
 import { readLogRange } from '../store'
 import type { FeishuFetch } from './feishu'
 import { buildSections, LOG_AFTER_MS, LOG_BEFORE_MS, type AppError } from './report'
-import { createFeedbackService, MAX_IMAGES, type FeedbackService } from './service'
+import { createFeedbackService, MAX_IMAGES, type FeedbackService, type FeedbackServiceOptions } from './service'
 import { createWebhookStore } from './settings'
 
 const DAY = 24 * 60 * 60_000
@@ -25,6 +25,7 @@ const MAX_SIDE = 1920
 
 export interface InstallFeedbackOptions {
   useMock: boolean
+  imageRelay: FeedbackServiceOptions['imageRelay']
   readOnly: () => boolean
   getState: () => EngineState
   getConfig: () => SessionConfig
@@ -90,6 +91,7 @@ export function installFeedback(options: InstallFeedbackOptions): FeedbackHandle
       })
     },
     webhook: () => webhook.get(),
+    ...(!options.useMock && options.imageRelay ? { imageRelay: options.imageRelay } : {}),
     ossTarget,
     secrets,
     oss: createOssClient({ fetch: send as unknown as FetchLike }),

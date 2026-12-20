@@ -6,7 +6,8 @@ import { homedir, networkInterfaces } from 'node:os'
 import { join } from 'node:path'
 import { execFile } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
-import { pair, PORT, LIMIT, privateIP, seal, unseal } from '../src/main/admin/wire.ts'
+import { pair, PORT, LIMIT, IMAGE_LIMIT, privateIP, seal, unseal } from '../src/main/admin/wire.ts'
+import { feedbackSender } from './feedback.mjs'
 
 const local = 'http://127.0.0.1:18640'
 const secret = () => randomBytes(32).toString('base64url')
@@ -25,8 +26,8 @@ function serve(handler) {
     } catch { res.writeHead(400).end() }
   })
 }
-async function body(req) {
-  if (!req.headers['content-length'] || Number(req.headers['content-length']) > LIMIT) throw Error()
+async function body(req, limit = LIMIT) {
+  if (!req.headers['content-length'] || Number(req.headers['content-length']) > limit) throw Error()
   const parts = []
   for await (const part of req) parts.push(part)
   return Buffer.concat(parts).toString()
@@ -49,7 +50,7 @@ export async function feedbackFor(dir, ids) {
   } catch { return [] }
 }
 
-export function createAdmin(dir, ip) {
+export function createAdmin(dir, ip, sendImage = feedbackSender(dir)) {
   mkdirSync(dir, { mode: 0o700, recursive: true })
   const db = join(dir, 'devices.json')
   const devices = new Map()
@@ -83,6 +84,12 @@ export function createAdmin(dir, ip) {
     const c = req.headers['x-challenge']
     if (req.method !== 'POST' || !(d.challenges.get(c) > Date.now())) return
     d.challenges.delete(c)
+    if (req.headers['x-feedback-image'] === '1') {
+      const image = unseal(d.key, 'feedback-image/' + c, await body(req, IMAGE_LIMIT))
+      if (!devices.has(d.id) || typeof image?.nonce !== 'string' || !/^[a-f0-9-]{36}$/.test(image.nonce)) return
+      const receipt = await sendImage(d.id, image, () => devices.has(d.id))
+      return seal(d.key, 'feedback-receipt/' + image.nonce, receipt)
+    }
     const report = unseal(d.key, 'report/' + c, await body(req))
     if (!devices.has(d.id) || typeof report.nonce !== 'string' || typeof report.data?.revision !== 'string') return
     d.data = report.data

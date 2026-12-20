@@ -8,7 +8,7 @@ import type { ModelApiStore, SafeStorageLike } from '../config/modelApi'
 import { DEFAULT_COMMENT_REPLY, KNOWLEDGE_MAX_CHARS, COMMENT_REPLY_RANGES } from '../config/sanitize'
 import type { ConfigStore } from '../config/store'
 import type { FeedbackService } from '../feedback/service'
-import { LIMIT, PORT, pair, seal, unseal } from './wire'
+import { LIMIT, PORT, pair, seal, unseal, type FeedbackImageReport, type ImageReceipt } from './wire'
 
 interface DeviceOptions {
   dir: string
@@ -87,21 +87,42 @@ export function createDevice(o: DeviceOptions) {
     return '已保存'
   }
 
-  async function poll(p: NonNullable<typeof peer>) {
+  function connection(p: NonNullable<typeof peer>, timeout: number, image = false) {
     const url = 'http://' + p.ip + ':' + PORT + '/' + p.id
-    const signal = AbortSignal.timeout(5000)
-    const request = async (body?: string, challenge?: string) => {
-      const res = await fetch(url, { signal, headers: challenge ? { 'X-Challenge': challenge } : {}, method: body ? 'POST' : 'GET', body, redirect: 'error', cache: 'no-store' })
+    const signal = AbortSignal.timeout(timeout)
+    return async (body?: string, challenge?: string) => {
+      const headers: Record<string, string> = {}
+      if (challenge) headers['X-Challenge'] = challenge
+      if (image && body) headers['X-Feedback-Image'] = '1'
+      const res = await fetch(url, { signal, headers, method: body ? 'POST' : 'GET', body, redirect: 'error', cache: 'no-store' })
       if (!res.ok || !res.headers.has('content-length') || Number(res.headers.get('content-length')) > LIMIT) {
         await res.body?.cancel()
         throw new Error('连接失败')
       }
-      return res.text()
+      const text = await res.text()
+      if (peer !== p || (!body && !/^[0-9a-f]{32}$/.test(text))) throw new Error('无效响应')
+      return text
     }
+  }
+  const imageRelay = {
+    peerId: () => peer?.id,
+    async send(peerId: string, report: FeedbackImageReport): Promise<ImageReceipt> {
+      const p = peer
+      if (!p || p.id !== peerId) return 'failed'
+      const request = connection(p, 60000, true)
+      const challenge = await request()
+      const nonce = randomUUID()
+      const result = await request(seal(p.key, 'feedback-image/' + challenge, { ...report, nonce }), challenge)
+      const status = unseal(p.key, 'feedback-receipt/' + nonce, result)
+      if (!['sent', 'waiting', 'failed', 'unknown'].includes(status)) throw new Error('无效回执')
+      return status
+    }
+  }
+  async function poll(p: NonNullable<typeof peer>) {
+    const request = connection(p, 5000)
     try {
       const challenge = await request()
       if (peer !== p) return
-      if (!/^[0-9a-f]{32}$/.test(challenge)) throw new Error('无效响应')
       const nonce = randomUUID()
       const feedback = o.feedback?.()
       const feedbackIds = feedback?.trackingIds()
@@ -149,5 +170,5 @@ export function createDevice(o: DeviceOptions) {
     }
     return { address: peer?.ip ?? '', online }
   }
-  return { manage, stop, snapshot, apply }
+  return { manage, stop, snapshot, apply, imageRelay }
 }
