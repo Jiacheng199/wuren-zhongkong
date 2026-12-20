@@ -13,6 +13,8 @@ import { createModelApiStore, registerModelApiIpc, type ModelApiEffective } from
 import { createModelProbe } from './config/modelProbe'
 import { createAppSettingsStore } from './appSettings'
 import { createEngine } from './engine'
+import { automaticCart } from './executor/autoCart'
+import { installBackgroundExplain } from './executor/backgroundExplain'
 import { BAIYING_RULES_DRAFT, MOCK_RULES, attachCartSweeper, connectPageToEngine, createPageBridge, createRenderWatch, exportPageInventory, installPageAdapter, type CartSweeper, type PageBridgeEx, type RenderWatch, type SummonSignal } from './executor'
 import { asrStatusFromEnv, createSelfCheck, registerSelfCheckIpc } from './selfcheck'
 import { bootStability, installStability } from './stability'
@@ -142,13 +144,11 @@ function start(): void {
   let renderWatch: RenderWatch | undefined
   /** 读全部商品（页面适配层的 cartSweep）：窗口建好以后才有 */
   let cartSweeper: CartSweeper | undefined
-  /** 现在为什么不能自动滚列表去读全（可以滚就返回 undefined）。运营手动点“读全部商品”不看这个 */
-  const sweepWhyNot = (): string | undefined => {
-    if (!pageInBackground()) return '百应页面显示着，不自动读，可以点“读全部商品”'
-    if (renderWatch?.getStatus() !== 'ok') return '页面没在刷新'
-    const s = engine.getState()
-    // 刚接管的一分钟里运营多半要自己操作页面，先不滚
-    if (s.mode === 'paused' && s.pausedAt !== undefined && Date.now() - s.pausedAt < 60_000) return '刚暂停，一分钟后再自动读'
+  const sweepWhyNot = () => {
+    if (!pageInBackground()) return '仅显示已读部分，切到其他业务页后自动补读'
+    if (renderWatch?.getStatus() !== 'ok') return '等待百应页面恢复刷新'
+    const state = engine.getState()
+    if (state.mode === 'paused' && state.pausedAt !== undefined && Date.now() - state.pausedAt < 60_000) return '刚接管，稍后自动补读'
     return undefined
   }
   const pageWindowState = (): PageWindowState => ({
@@ -344,7 +344,6 @@ function start(): void {
         webContents,
         engine,
         onSummonNeeded,
-        // 页面收在后台、还在刷新时，空闲了慢慢把商品列表滚一遍，操作台上的列表才全（刚暂停的一分钟内不滚）
         sweep: { whyNotAllowed: sweepWhyNot },
         rules: useMock ? MOCK_RULES : BAIYING_RULES_DRAFT,
         // 改价前核对：页面上这个序号的商品标题，要和本场商品表里的是同一个（排品对不上就不改）
@@ -357,8 +356,11 @@ function start(): void {
       // 真实页面：只接“读”的一半（当前讲解、在线人数、登录是否失效），不接执行器，所以不可能点击
       const readOnly = createPageBridge(webContents, { rules: BAIYING_RULES_DRAFT })
       const connection = connectPageToEngine(readOnly, engine, { onSummonNeeded })
-      // 只读模式：不自动滚列表，只有运营在操作台点“读全部商品”时才滚一遍（只发滚轮，不点、不输入）
-      cartSweeper = attachCartSweeper({ bridge: readOnly, connection })
+      const background = installBackgroundExplain(webContents, readOnly, BAIYING_RULES_DRAFT, engine, true)
+      const manual = attachCartSweeper({ bridge: readOnly, connection })
+      const reader = background ? automaticCart(readOnly, background, connection, manual, () => false, sweepWhyNot) : manual
+      cartSweeper = reader
+      webContents.once('destroyed', () => { reader.stop(); connection.dispose(); readOnly.dispose() })
       setLiveElapsed = (minutes) => void connection.setLiveElapsedMinutes(minutes)
       void readOnly.setRules(BAIYING_RULES_DRAFT).catch(() => undefined)
       bridge = readOnly

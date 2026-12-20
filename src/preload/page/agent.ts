@@ -329,8 +329,10 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
         const list = commentList
         if (list?.isConnected && changes.some((m) => m.type !== 'attributes' && list.contains(m.target))) readComments()
       })
-      observer.observe(doc, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class', 'style', 'hidden', 'disabled', 'aria-disabled', 'value', 'data-comment-id', 'data-message-id', 'data-msg-id', 'data-account-id', 'data-shop-id', 'data-room-id'] })
+      observer.observe(doc, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class', 'style', 'hidden', 'disabled', 'aria-disabled', 'value', 'data-comment-id', 'data-message-id', 'data-msg-id', 'data-rbd-draggable-id', 'data-account-id', 'data-shop-id', 'data-room-id'] })
       // 捕获阶段、挂在 window 上：比页面自己的处理先收到，这时页面还没因为这次点击而变化
+      win.addEventListener('offline', schedule)
+      win.addEventListener('online', schedule)
       win.addEventListener('click', onClick, true)
       for (const type of OPERATOR_INPUT_EVENTS) win.addEventListener(type, onOperatorInput, { capture: true, passive: true })
       if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', sendReady, { once: true })
@@ -346,6 +348,8 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
       started = false
       observer?.disconnect()
       observer = undefined
+      win.removeEventListener('offline', schedule)
+      win.removeEventListener('online', schedule)
       win.removeEventListener('click', onClick, true)
       for (const type of OPERATOR_INPUT_EVENTS) win.removeEventListener(type, onOperatorInput, { capture: true })
       if (timer !== undefined) timers.clearTimeout(timer)

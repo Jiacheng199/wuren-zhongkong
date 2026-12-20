@@ -436,6 +436,7 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     }
     const s = scan()
     snap.page = pageKind(s, url)
+    if (doc.defaultView?.navigator?.onLine === false) snap.offline = true
     snap.loggedIn = snap.page !== 'login'
     if (snap.page !== 'liveConsole') return snap
 
@@ -484,6 +485,7 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     if (partial) {
       snap.cartPartial = true
       snap.cartTotalEstimate = partial.totalEstimate
+      if (partial.atEnd) snap.cartAtEnd = true
     }
     const explaining = cart.find((c) => c.explaining)
     if (explaining) snap.currentExplainCartIndex = explaining.cartIndex
@@ -534,7 +536,7 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
    * 购物车是不是虚拟列表、现在只画出了一部分：滚动区域的总高度比画出来的这些行加起来高出不止一行，
    * 就说明前后还有没画出来的行。
    */
-  function cartWindow(rows: ReadRow[]): { totalEstimate: number } | undefined {
+  function cartWindow(rows: ReadRow[]): { totalEstimate: number; atEnd: boolean } | undefined {
     if (rows.length === 0) return undefined
     const rowHeight = medianHeight(rows)
     if (rowHeight <= 0) return undefined
@@ -547,7 +549,7 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     const drawn = last.y + last.height - first.y
     if (box.contentHeight - drawn <= rowHeight * 1.5) return undefined
     // 滚动区域里除了商品行可能还有别的东西（整页滚动时），所以这只是个估计
-    return { totalEstimate: Math.max(rows.length, Math.round(box.contentHeight / rowHeight)) }
+    return { totalEstimate: Math.max(rows.length, Math.round(box.contentHeight / rowHeight)), atEnd: box.top + box.viewHeight >= box.contentHeight - 1 }
   }
 
   /** 按钮的 pointer-events 是 none（点不到它，点到的是外面那层） */

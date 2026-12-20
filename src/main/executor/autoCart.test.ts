@@ -1,0 +1,116 @@
+import { afterEach, expect, it, vi } from 'vitest'
+import type { PageSnapshotEx } from '../../preload/page/protocol'
+import { automaticCart } from './autoCart'
+import type { PageBridgeEx } from './bridge'
+import { attachCartSweeper, connectPageToEngine } from './wire'
+
+afterEach(() => { vi.useRealTimers() })
+
+function setup() {
+  vi.useFakeTimers()
+  const snapshot = (ids: string[], room = 'one'): PageSnapshotEx => ({
+    at: Date.now(), url: 'file:///mock', page: 'liveConsole', loggedIn: true, live: true,
+    liveIdentity: { shop: 's', account: 'a', room }, missing: [], grants: [],
+    cartPartial: true, cartTotalEstimate: ids.length,
+    cart: ids.map((productId, i) => ({ productId, cartIndex: i + 1, title: '同名商品', explaining: false }))
+  })
+  let full = snapshot(['a', 'b', 'c'])
+  const front = () => ({ ...full, cart: full.cart.slice(0, 1) })
+  const source = { getSnapshot: async () => front(), onSnapshot: () => vi.fn(), onManualAction: () => vi.fn(), scrollAt: vi.fn() } as unknown as PageBridgeEx
+  const back = {
+    getSnapshot: vi.fn(async () => full),
+    cartView: async () => ({ rows: full.cart, atStart: true, atEnd: true, wheelPoint: { x: 1, y: 1 } })
+  }
+  const connection = connectPageToEngine(source, { reportPage: vi.fn(), raiseAlert: vi.fn(), clearAlert: vi.fn(), noteManualAction: vi.fn() })
+  const reader = vi.fn(() => back)
+  const sweeper = automaticCart(source, { reader, current: () => true, onNavigation: () => vi.fn() } as unknown as Parameters<typeof automaticCart>[1], connection, attachCartSweeper({ bridge: source, connection }), () => false)
+  const emit = (patch: Partial<PageSnapshotEx> = {}) => connection.ingest({ ...front(), ...patch })
+  const change = (ids: string[], room?: string) => { full = snapshot(ids, room); emit() }
+  const ids = () => connection.catalog.rows().map(r => r.productId)
+  emit()
+  return { sweeper, change, emit, ids, reader, source, back, full }
+}
+
+it('按商品编号处理同名换序、同数替换、上下架，重复快照不追加扫描', async () => {
+  const { change, ids, reader, source, sweeper } = setup()
+  const lists = [['a','b','c'], ['b','a','c'], ['d','a','c'], ['d','a'], ['d','a','f']]
+  for (const list of lists) {
+    change(list)
+    change(list)
+    await vi.advanceTimersByTimeAsync(2500)
+    expect(ids()).toEqual(list)
+    expect(sweeper.getStatus()).toMatchObject({ complete: true, known: list.length })
+  }
+  expect(reader).toHaveBeenCalledTimes(lists.length)
+  expect(source.scrollAt).not.toHaveBeenCalled()
+  sweeper.stop()
+})
+
+it('中断时丢弃延迟的旧场结果，断网清空，重连自动恢复，明确空与不可用分开', async () => {
+  const { sweeper, change, emit, ids, back, full } = setup()
+  let release!: (s: PageSnapshotEx) => void
+  back.getSnapshot.mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
+  await vi.advanceTimersByTimeAsync(500)
+  change(['x','y'], 'two')
+  release(full)
+  await vi.advanceTimersByTimeAsync(11000)
+  expect(ids()).toEqual(['x','y'])
+  emit({ offline: true })
+  expect(ids()).toEqual([])
+  emit()
+  await vi.advanceTimersByTimeAsync(2500)
+  expect(ids()).toEqual(['x','y'])
+  emit({ cart: [], cartPartial: false })
+  expect(sweeper.getStatus()).toMatchObject({ complete: true, known: 0 })
+  emit({ cart: [], cartPartial: false, missing: ['cart'] })
+  expect(sweeper.getStatus().complete).toBe(false)
+  emit({ loggedIn: false })
+  expect(ids()).toEqual([])
+  sweeper.stop()
+})
+
+it('后台同名异物不得发布，自动重试成功', async () => {
+  const { back, full, ids, sweeper } = setup()
+  back.getSnapshot.mockResolvedValueOnce({ ...full, cart: full.cart.map(r => r.cartIndex === 1 ? { ...r, productId: 'z' } : r) })
+  await vi.advanceTimersByTimeAsync(2500)
+  expect(ids()).toEqual(['a'])
+  expect(sweeper.getStatus().complete).toBe(false)
+  await vi.advanceTimersByTimeAsync(11000)
+  expect(ids()).toEqual(['a','b','c'])
+  sweeper.stop()
+})
+
+it('仅有原页行标识时不打开副页，运营浏览到底也要等序号齐全', async () => {
+  const { emit, full, reader, sweeper, source } = setup()
+  const rows = full.cart.map(({productId, ...row}) => ({...row, pageRowId: productId!}))
+  const show = (i: number) => emit({cart: [rows[i]!], cartAtEnd: i === 2})
+  show(0)
+  show(2)
+  await vi.advanceTimersByTimeAsync(2000)
+  expect(sweeper.getStatus().complete).toBe(false)
+  show(1)
+  show(2)
+  await vi.advanceTimersByTimeAsync(2000)
+  expect(sweeper.getStatus()).toMatchObject({complete:true, known:3, totalConfirmed:true})
+  expect(reader).not.toHaveBeenCalled()
+  expect(source.scrollAt).not.toHaveBeenCalled()
+  sweeper.stop()
+})
+
+it('切品或续弹无需等待延迟快照，重试合并为同一轮', async () => {
+  const { sweeper, reader, full, back, ids } = setup()
+  let release!: (s: PageSnapshotEx) => void
+  back.getSnapshot.mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
+  await vi.advanceTimersByTimeAsync(500)
+  const pending = sweeper.readAll()
+  expect(sweeper.readAll()).toBe(pending)
+  await sweeper.pause()
+  sweeper.noteAction()
+  release(full)
+  expect((await pending).complete).toBe(false)
+  expect(ids()).toEqual(['a'])
+  await vi.advanceTimersByTimeAsync(6000)
+  expect(reader).toHaveBeenCalledTimes(2)
+  expect(ids()).toEqual(['a','b','c'])
+  sweeper.stop()
+})

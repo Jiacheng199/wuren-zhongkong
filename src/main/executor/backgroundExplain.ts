@@ -48,9 +48,10 @@ function openPage(host: BaseWindow, front: WebContents, rules: PageRules, key: s
   return { key, bridge, watch, close }
 }
 
-export function installBackgroundExplain(front: WebContents, source: PageBridgeEx, rules: PageRules, engine: Engine) {
+export function installBackgroundExplain(front: WebContents, source: PageBridgeEx, rules: PageRules, engine: Engine, readOnly = false) {
   // 开发验证开关，未核实真实同场标识前安装版不启用。
-  if (process.env['WZK_BACKGROUND_EXPLAIN'] !== '1' || app.isPackaged) return
+  const explain = !readOnly && process.env['WZK_BACKGROUND_EXPLAIN'] === '1' && !app.isPackaged
+  if (!front.ipc || !BaseWindow) return
   const host = BaseWindow.getAllWindows().find(w => w.contentView.children.some(v => v instanceof WebContentsView && v.webContents === front))
   let page: ReturnType<typeof openPage> | undefined
   const catalog = createCartCatalog()
@@ -68,9 +69,9 @@ export function installBackgroundExplain(front: WebContents, source: PageBridgeE
     page = undefined
     interrupt()
     catalog.clear()
-    catalogKey = undefined
+    if (explain || !reason) catalogKey = undefined
     old?.close()
-    if (!reason || disposed) return
+    if (!explain || !reason || disposed) return
     if (engine.getState().mode === 'running') engine.takeover('pageSummoned')
     engine.stopKeepExplain()
     engine.raiseAlert({ code: 'pageActionFailed', feature: 'F2', message: reason + '，已暂停。请核对百应后手动恢复' })
@@ -87,23 +88,24 @@ export function installBackgroundExplain(front: WebContents, source: PageBridgeE
   }
   const onNavigation = () => {
     if (page || active || catalogKey) reset('百应页面已重新加载')
+    catalogKey = undefined
   }
   const off = [
-    engine.subscribe(state => {
+    explain ? engine.subscribe(state => {
       const manual = state.recent[0]
       if (manual?.status !== 'executing' || manual.reason.type !== 'manual' || manual.id === lastManual ||
           (manual.kind !== 'explain' && manual.kind !== 'explainPop')) return
       lastManual = manual.id
       cutoff = Math.max(cutoff, manual.createdAt - 1)
       active?.abort()
-    }),
+    }) : () => {},
     source.onSnapshot(snap => {
       const key = liveKey(snap)
       if (catalogKey && catalogKey !== key) reset('前台已下播、登录失效或场次变化')
-      if (!key || disposed) return
+      if (!key || disposed) { catalogKey = undefined; return }
       catalogKey = key
-      catalog.ingest(snap)
-      if (!page && engine.getState().mode === 'running') {
+      if (explain) catalog.ingest(snap)
+      if (explain && !page && engine.getState().mode === 'running') {
         try { open(key) } catch { reset('无法建立独立后台讲解页') }
       }
     }),
@@ -158,5 +160,16 @@ export function installBackgroundExplain(front: WebContents, source: PageBridgeE
   front.ipc.on(PAGE_EVENTS_EX.explainIntent, interrupt)
   front.once('destroyed', dispose)
   host?.once('closed', dispose)
-  return { execute, dispose }
+  return {
+    execute: explain ? execute : undefined, dispose,
+    reader(key: string) {
+      if (disposed || catalogKey !== key || active) throw Error('正在等待同场后台页')
+      return open(key).bridge
+    },
+    current: (bridge: PageBridgeEx) => page?.bridge === bridge,
+    onNavigation: (fn: () => void) => {
+      front.on('did-start-loading', fn)
+      return () => { front.off('did-start-loading', fn) }
+    }
+  }
 }

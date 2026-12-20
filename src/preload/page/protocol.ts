@@ -101,6 +101,7 @@ export interface SetRulesResult {
 /** PageSnapshot 之外多读的内容 */
 export interface PageSnapshotEx extends PageSnapshot {
   /** 双页必须由各自页面独立提供，不能从登录分区或开播时间推断。 */
+  offline?: boolean
   liveIdentity?: { account: string; shop: string; room: string }
   /** 页面上显示的“已开播”时长，秒。用来推算开播时间 */
   liveElapsedSec?: number
@@ -110,6 +111,7 @@ export interface PageSnapshotEx extends PageSnapshot {
    * “cart 里没有 N 号”不等于“没有 N 号”，“没有讲解中的行”不等于“没有在讲解”。
    */
   cartPartial?: boolean
+  cartAtEnd?: boolean
   /** 按滚动区域的总高度估出来的商品总数（cartPartial 时才有，只是估计） */
   cartTotalEstimate?: number
 }

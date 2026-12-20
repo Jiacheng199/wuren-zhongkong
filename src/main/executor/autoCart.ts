@@ -1,0 +1,229 @@
+import type { PageSnapshotEx as Snapshot } from '../../preload/page/protocol'
+import type { installBackgroundExplain } from './backgroundExplain'
+import type { PageBridgeEx } from './bridge'
+import { createCartCatalog, type CatalogRow } from './cartCatalog'
+import { createCartSweeper, type CartSweeper, type SweepResult } from './cartSweep'
+import { liveKey } from './pairedExplain'
+import type { PageConnection } from './wire'
+
+type Background = NonNullable<ReturnType<typeof installBackgroundExplain>>
+// 行标识只能在原页使用。跨页必须能核实平台商品编号。
+const pairedKey = (s: Snapshot) => s.cart.length && s.cart.every(r => r.productId) ? liveKey(s) : undefined
+const unavailable = (s: Snapshot) => !s.loggedIn || s.page !== 'liveConsole' || s.offline ||
+  s.missing.some(m => ['rules', 'cart', 'cart.index', 'cart.title'].includes(m))
+type Row = Omit<CatalogRow, 'seenAt'>
+const id = (r: Row) => r.productId ? 'product:' + r.productId : r.pageRowId ? 'row:' + r.pageRowId : ''
+const same = (a: Row, b: Row) => !!id(a) && id(a) === id(b) && a.title === b.title && a.pageRowId === b.pageRowId
+const valid = (rows: Row[]) => rows.every(r => id(r) && r.title.trim() && Number.isInteger(r.cartIndex) && r.cartIndex > 0) &&
+  new Set(rows.map(id)).size === rows.length && new Set(rows.map(r => r.cartIndex)).size === rows.length
+
+export function automaticCart(source: PageBridgeEx, background: Background, connection: PageConnection, fallback: CartSweeper, busy: () => boolean, hiddenReason?: () => string | undefined): CartSweeper {
+  const { catalog } = connection
+  let latest: Snapshot | undefined
+  let generation = 0
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let scan: CartSweeper | undefined
+  let scanEpoch = -1
+  let pending: Promise<SweepResult> | undefined
+  let message = ''
+  let completeAt: number | undefined
+  let stopped = false
+  let quietUntil = 0
+  let retryMs = 0
+  let endCheck: ReturnType<typeof setTimeout> | undefined
+  function blocked() {
+    if (busy() || Date.now() < quietUntil) return '等待当前操作结束'
+    if (!hiddenReason) return '等待百应收起'
+    return hiddenReason()
+  }
+
+  function invalidate(reason: string) {
+    generation++
+    retryMs = 0
+    clearTimeout(endCheck)
+    endCheck = undefined
+    clearTimeout(timer)
+    timer = undefined
+    scan?.stop()
+    fallback.stop()
+    catalog.clear()
+    completeAt = undefined
+    message = reason
+  }
+  function schedule(delay: number) {
+    if (timer || stopped || !latest?.cartPartial || !latest.live) return
+    timer = setTimeout(() => {
+      timer = undefined
+      if (busy() || pending || fallback.isSweeping()) schedule(2000)
+      else if (latest) {
+        const reason = Date.now() < quietUntil ? '等待当前操作结束' : pairedKey(latest) ? undefined : blocked()
+        if (!reason) void read(false)
+        else {
+          message = reason
+          schedule(2000)
+        }
+      }
+    }, delay)
+  }
+  function observe(s: Snapshot) {
+    const prev = latest
+    latest = s
+    if (unavailable(s)) {
+      invalidate(s.offline ? '网络已断开，重连后自动读取' : '等待登录或商品列表加载')
+      latest = undefined
+      return
+    }
+    if (prev?.live && !s.live) {
+      invalidate('直播已结束，等待下一场')
+      latest = undefined
+      return
+    }
+    const old = catalog.rows()
+    const changed = !prev || liveKey(prev) !== liveKey(s) || prev.live !== s.live ||
+      prev.cartTotalEstimate !== s.cartTotalEstimate || prev.cartPartial !== s.cartPartial ||
+      s.cart.some(r => old.some(o => (o.cartIndex === r.cartIndex || (!!id(r) && id(o) === id(r))) &&
+        (o.cartIndex !== r.cartIndex || !same(o, r))))
+    if (changed) invalidate('商品列表有变化，正在重新核对')
+    if (s.cart.length && (new Set(s.cart.map(r => r.cartIndex)).size !== s.cart.length ||
+        s.cart.some(r => !r.title.trim() || !Number.isInteger(r.cartIndex) || r.cartIndex < 1))) {
+      invalidate('商品序号或标题无法核对，等待页面更新')
+      latest = undefined
+      return
+    }
+    if (!s.cartPartial) {
+      if (!s.cart.length) catalog.clear()
+      else catalog.ingest(s)
+      message = ''
+      return
+    }
+    if (!valid(s.cart)) {
+      invalidate('商品标识缺失或重复，等待页面更新')
+      catalog.ingest(s)
+      return
+    }
+    catalog.ingest(s)
+    if (!pairedKey(s) && !completeAt) message = '仅显示已读取的商品，等待核实账号、店铺和直播场次'
+    if (!completeAt && !pending) {
+      schedule(400)
+      if (s.cartAtEnd && !endCheck && !pairedKey(s)) {
+        // 运营自己浏览完所有行时也可读全，无需再滚一次。等到底懒加载结束。
+        endCheck = setTimeout(() => {
+          endCheck = undefined
+          if (!latest?.cartAtEnd || pending || !latest.live) return
+          const rows = catalog.rows()
+          const end = Math.max(...latest.cart.map(r => r.cartIndex))
+          if (rows.length !== end || !valid(rows) || rows.some((r, i) => r.cartIndex !== i + 1)) return
+          catalog.confirmEnd(end)
+          completeAt = Date.now()
+          message = ''
+          clearTimeout(timer)
+          timer = undefined
+          schedule(120000)
+        }, 1500)
+      }
+    }
+  }
+  connection.setCartReader(observe)
+  const off = background.onNavigation(() => {
+    latest = undefined
+    invalidate('等待直播间加载')
+    connection.reportCart()
+  })
+  const failure = (manual: boolean, reason: string): SweepResult => ({
+    manual, status: 'stopped', steps: 0, complete: false, reason, known: catalog.rows().length, missing: catalog.missing()
+  })
+  async function collect(key: string | undefined, epoch: number, manual: boolean): Promise<SweepResult> {
+    const stage = createCartCatalog()
+    const identity = latest && liveKey(latest)
+    try {
+      const bridge = key ? background.reader(key) : source
+      const current = () => epoch === generation && !busy() && (key ? background.current(bridge) : manual || !blocked())
+      scanEpoch = epoch
+      scan = createCartSweeper({
+        bridge: {
+          getSnapshot: () => bridge.getSnapshot(),
+          cartView: opts => bridge.cartView(opts),
+          scrollAt: (point, delta, signal) => bridge.scrollAt(point, delta, signal, current)
+        },
+        catalog: stage, isBusy: busy, isAllowed: current, stepGapMs: 180,
+        ingest(s) {
+          if (!current() || !s.live || unavailable(s) || liveKey(s) !== identity || !valid(s.cart) || !s.cart.length || (key && !pairedKey(s))) throw Error('后台商品暂时无法核实')
+          stage.ingest(s)
+        }
+      })
+      const result = await scan.sweepNow()
+      if (!current() || result.status !== 'done' || !result.complete) throw Error(result.reason || '尚未读全')
+      const front = await source.getSnapshot()
+      const rows = stage.rows()
+      if (!current() || !front.live || unavailable(front) || liveKey(front) !== identity || !front.cartPartial || !front.cart.length ||
+          front.cartTotalEstimate !== latest?.cartTotalEstimate || !valid(rows) || !valid(front.cart) ||
+          rows.length !== stage.total() || rows.some((r, i) => r.cartIndex !== i + 1) ||
+          [...front.cart, ...catalog.rows()].some(r => !rows[r.cartIndex - 1] || !same(r, rows[r.cartIndex - 1]!))) {
+        throw Error('两页商品或场次不一致')
+      }
+      // 只提交本轮商品，讲解、评论、在线人数仍完全来自前台。
+      completeAt = Date.now()
+      retryMs = 0
+      catalog.clear()
+      catalog.ingest({ at: completeAt, cart: rows.map(r => ({ ...r, explaining: false })) })
+      catalog.confirmEnd(rows.length)
+      message = ''
+      connection.reportCart()
+      return { ...result, manual }
+    } catch (err) {
+      const reason = (err instanceof Error && err.message.includes('不一致') ? '商品或场次不一致' : '本轮未能读全商品') + '，稍后自动重试'
+      if (epoch === generation) {
+        const delay = Math.min(60000, retryMs * 2 || 8000)
+        invalidate(reason)
+        retryMs = delay
+        if (latest) catalog.ingest(latest)
+        connection.reportCart()
+      }
+      return failure(manual, reason)
+    } finally {
+      scan = undefined
+    }
+  }
+  function read(manual: boolean): Promise<SweepResult> {
+    if (pending) return pending
+    const key = latest && pairedKey(latest)
+    if (!latest) return Promise.resolve(failure(manual, message || '等待商品列表加载'))
+    if (!latest.cartPartial || !latest.live) return manual ? fallback.readAll() : Promise.resolve(failure(false, message))
+    clearTimeout(timer)
+    timer = undefined
+    const epoch = generation
+    pending = collect(key, epoch, manual).finally(() => {
+      pending = undefined
+      schedule(completeAt ? 120000 : retryMs || 500)
+    })
+    return pending
+  }
+  return {
+    ...fallback,
+    readAll: () => read(true),
+    sweepNow: () => read(false),
+    start: () => schedule(400),
+    stop() { stopped = true; off(); invalidate('读取已停止') },
+    async pause() {
+      // 不让执行器等待后台的快照请求，失效后连登记中的滚轮也不能发出。
+      if (pending) {
+        generation++
+        scan?.stop()
+        message = '等当前操作结束后自动补读'
+        retryMs = 3000
+      }
+      await fallback.pause()
+    },
+    noteAction() { quietUntil = Date.now() + 3000; fallback.noteAction() },
+    isSweeping: () => !!pending || fallback.isSweeping(),
+    getStatus() {
+      if (scan && scanEpoch === generation) return { ...scan.getStatus(), complete: false, totalConfirmed: false, state: 'reading' }
+      const status = fallback.getStatus()
+      if (latest && !latest.cartPartial && !latest.cart.length) return { ...status, total: 0, totalConfirmed: true, complete: true }
+      if (completeAt && Date.now() - completeAt > 150000) return { ...status, totalConfirmed: false, complete: false, reason: { code: 'retryLater', message: '列表已过期，等待空闲后重新读取' } }
+      if (completeAt) return { ...status, lastCompleteAt: completeAt }
+      if (message && !status.complete) return { ...status, reason: { code: 'notAllowed', message } }
+      return status
+    }
+  }
+}
