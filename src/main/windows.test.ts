@@ -38,3 +38,12 @@ describe('主窗口工作区', () => {
     expect(focused.navigation).toEqual(live.navigation)
   })
 })
+
+it('业务网页只允许无凭据的可信 HTTPS 地址，登录与普通业务跳转分开', async () => {
+  const {trustedPage} = await import('./webTabs')
+  const {isLogin} = await import('../shared/webTabs')
+  for (const url of ['javascript:alert(1)','data:text/html,test','file:///etc/passwd','https://user@buyin.jinritemai.com','https://buyin.jinritemai.com:8443','https://eviljinritemai.com','https://jinritemai.com.example.org','about:blank']) expect(trustedPage(url)).toBe(false)
+  expect(isLogin(new URL('https://buyin.jinritemai.com/mpa/account/login'))).toBe(true)
+  expect(isLogin(new URL('https://sso.douyin.com/'))).toBe(true)
+  expect(isLogin(new URL('https://buyin.jinritemai.com/dashboard/live/screen'))).toBe(false)
+})

@@ -1,0 +1,39 @@
+* { box-sizing: border-box }
+#toolbar, nav, button, #tabs, .tab { display: flex; align-items: center }
+body { margin: 0; height: 100vh; background: #19212b; color: #c1ccd8; font: 13px system-ui, sans-serif; user-select: none; overflow: hidden; border-bottom: 1px solid #36414c }
+#toolbar { height:100vh; padding: 0 7px; gap: 5px }
+button { font: inherit; color: inherit; border: none; background: transparent; height: min(31px, 80%); gap: 7px; border-radius: 6px; cursor: pointer; justify-content: center; white-space: nowrap; padding: 0 7px }
+button:hover:not(:disabled) { background: #394553; color: white }
+button:disabled { color: #667382; cursor: default }
+button:focus-visible { outline: 2px solid #61e1c6; outline-offset: -2px }
+nav { border-right: 1px solid #394553; padding-right: 6px }
+svg { width: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round }
+#home { color: #78e7d0; font-weight: 600; padding-inline: 11px }
+#home[aria-current] { background: #1b403d }
+#tabs { gap: 4px; overflow: hidden; flex: 1; height: 100% }
+.tab { flex: 0 1 185px; min-width: 0; border-radius: 6px; padding-right: 3px; border: 1px solid transparent }
+.tab[hidden] { display: none }
+#all { color-scheme: dark; background-color: #2c3949; border: 1px solid #465467; border-radius: 5px; width: 30px; height: min(27px, 80vh); cursor:pointer }
+#all:focus-visible { outline: 2px solid #61e1c6 }
+.tab + .tab { border-left-color: #35404d }
+.tab[aria-current] { background: #334151; color: #fff; border-color: #506276 }
+.tab button:first-child { flex: 1; min-width: 0; justify-content: start; padding-left: 10px }
+.tab span { overflow: hidden; text-overflow: ellipsis }
+.tab button:last-child { font-size: 18px; height: min(23px, 80vh); width: 23px }
+#notice:not(:empty) { position: absolute; right: 5px; max-width: calc(100% - 244px); background: #51381d; color: #ffda9e; border-radius: 6px; padding: 5px 9px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none }
+@media (max-width: 450px) { #toolbar { font-size: 12px; padding-inline: 2px; gap: 2px } nav button { padding-inline: 4px } #home { padding: 0 5px } #home svg { display:none } #notice:not(:empty) { max-width: calc(100% - 175px) } }
+
+#browse { background: #75ead0; color: #102b29; font-weight: 600; padding: 0 10px }
+#browse[hidden] { display:none }
+#browse[data-status="paused"], #browse[data-status="checking"] { background:#ffda9e; color:#402e14 }
+#browse:hover { background:#b5f6e7; color:#102b29 }
+@media (max-width: 410px) { #browse { padding:0 4px } .tab { flex-shrink:1 } }
+
+body:has(#check:not([hidden])) #toolbar { height:50vh }
+#check:not([hidden]) { display:flex; height:50vh; align-items:center; gap:6px; padding:0 10px; background:#3e301c; color:#ffe3b3; white-space:nowrap }
+#check strong { margin-right:auto }
+#check span { margin-right:auto }
+#confirm { background:#ffda9e; color:#3a2912; font-weight:600 }
+#compare { border:1px solid #907851 }
+@media (max-width: 690px) { #check span { display:none } }
+@media (max-width: 410px) { #check:not([hidden]) { padding:0 3px; gap:2px; font-size:12px } #check button { padding:0 5px } }

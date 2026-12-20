@@ -7,6 +7,7 @@
  * - 规则由主进程下发（PAGE_CHANNELS.setRules）；页面每次加载完会上报 ready，主进程收到后重新下发。
  */
 import { ipcRenderer } from 'electron'
+import { isLogin } from '@shared/webTabs'
 import { PAGE_CHANNELS } from '@shared/adapter'
 import { createPageAgent } from './page/agent'
 import { browserGeometry } from './page/geometry'
@@ -23,7 +24,10 @@ const agent = createPageAgent({
 })
 
 // 主进程 → 页面：一问一答。主进程发 { id, payload }，这里带同一个 id 回 PAGE_REPLY_CHANNEL
-for (const channel of [...Object.values(PAGE_CHANNELS), ...Object.values(PAGE_CHANNELS_EX)]) {
+const channels = process.argv.includes('--wzk-browse-only')
+  ? [PAGE_CHANNELS.setRules, PAGE_CHANNELS.snapshot]
+  : [...Object.values(PAGE_CHANNELS), ...Object.values(PAGE_CHANNELS_EX)]
+for (const channel of channels) {
   ipcRenderer.on(channel, (_event, request: PageRequest) => {
     let reply: PageReply
     try {
@@ -36,3 +40,19 @@ for (const channel of [...Object.values(PAGE_CHANNELS), ...Object.values(PAGE_CH
 }
 
 agent.start()
+
+// 普通链接在浏览器开始导航前分流，避免原工作页收到加载信号而中断控制。
+// 站内锚点、登录和网页自己已处理的点击保持原样。
+if (process.argv.includes('--wzk-web-tabs') && !explainOnly && window.top === window) {
+  window.addEventListener('click', event => {
+    if (event.defaultPrevented || event.button !== 0) return
+    const link = event.composedPath().find((el): el is HTMLAnchorElement => el instanceof HTMLAnchorElement)
+    if (!link || !link.href || link.hasAttribute('download') || (link.target && link.target !== '_self')) return
+    const here = new URL(location.href)
+    const url = URL.parse(link.href)
+    if (!url || !['https:', 'file:'].includes(url.protocol) || isLogin(here) || isLogin(url)) return
+    if (url.origin === here.origin && url.pathname === here.pathname && url.search === here.search) return
+    event.preventDefault()
+    ipcRenderer.send('tabs:link', url.href)
+  })
+}

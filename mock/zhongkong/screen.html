@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>主播大屏</title>
+<style>
+body { background:#0d1724; color:#f4f8ff; font:16px system-ui; margin:0; padding:clamp(24px,5vw,80px) }
+header,main { display:flex; align-items:center; gap:16px; flex-wrap:wrap }
+small { color:#60e6c6; border:1px solid #39716b; border-radius:5px; padding:4px 10px }
+h1 { font-size:28px }
+main { margin:24px 0 }
+section { flex:1; min-width:125px; padding:26px; background:#182838; border-radius:12px; color:#a8bed3 }
+strong { display:block; font-size:clamp(28px,4vw,50px); color:#eef5fa; margin-top:10px }
+a { color:#79e5d2 }
+</style>
+<header><h1>主播大屏</h1><small>离线模拟</small></header>
+<main><section>在线人数<strong>1,284</strong></section><section>商品点击<strong>3,716</strong></section><section>成交订单<strong>206</strong></section></main>
+<a href="?detail">查看商品明细</a>
+<script>
+if (location.search) document.title = document.querySelector('h1').textContent = location.search === '?detail' ? '商品明细' : '直播数据 · 本场商品销售与点击数据明细'
+</script>
+</html>

@@ -1,15 +1,11 @@
 /** 主窗口由常驻导航、百应、播中控制台及保留编辑状态的业务页组成。提词屏单独输出。 */
+import { pathToFileURL } from 'node:url'
 import { join } from 'node:path'
-import { app, BaseWindow, BrowserWindow, WebContentsView, dialog, ipcMain, screen, shell } from 'electron'
+import { app, BaseWindow, BrowserWindow, WebContentsView, dialog, ipcMain, screen } from 'electron'
 import { IPC, CONFIG_SECTIONS, WORKSPACES, type Workspace, type ConfigSection, type PanelName, type PanelState, type WindowName } from '@shared/ipc'
+import { installWebTabs, liveUrl, trustedPage } from './webTabs'
 
 const CONSOLE_WIDTH = 420
-const DEFAULT_PAGE_URL = 'https://buyin.jinritemai.com/dashboard/live/control'
-/**
- * 内置浏览器只允许打开巨量百应、抖店和抖音登录的网址，其他链接交给系统默认浏览器。
- * douyinec.com 是抖音电商官网：没登录时百应会跳到这里，登录入口也在这里。
- */
-const ALLOWED_HOST_SUFFIXES = ['jinritemai.com', 'douyin.com', 'douyinec.com']
 
 // 只该开发时生效的开关（界面开发服务器、假页面、换网址），在安装版里一律不认
 const packaged = app?.isPackaged ?? false
@@ -30,20 +26,13 @@ const quietShow = (win: { showInactive(): void }): void => {
 }
 
 export function isAllowedUrl(raw: string): boolean {
-  try {
-    const url = new URL(raw)
-    if (url.protocol === 'file:') return useMock
-    if (url.protocol !== 'https:') return false
-    return ALLOWED_HOST_SUFFIXES.some((s) => url.hostname === s || url.hostname.endsWith(`.${s}`))
-  } catch {
-    return false
-  }
+  return trustedPage(raw, useMock)
 }
 
 const isPanel = (name: WindowName): name is PanelName => name === 'config' || name === 'recap' || name === 'feedback'
 const UI_BACKGROUND = '#14161a'
 
-function loadRenderer(target: { loadURL(url: string): Promise<void>; loadFile(path: string): Promise<void> }, name: 'navigation' | 'console' | WindowName): void {
+function loadRenderer(target: { loadURL(url: string): Promise<void>; loadFile(path: string): Promise<void> }, name: 'navigation' | 'webTabs' | 'console' | WindowName): void {
   const devUrl = devRendererUrl
   // 主进程里漏掉的 Promise 错误会触发接管（稳定性模块），所以加载失败在这里接住
   const failed = (error: unknown): void => console.warn(`[ui] ${name} 加载失败:`, error)
@@ -55,7 +44,7 @@ const uiPrefs = { preload: join(__dirname, '../preload/console.js'), contextIsol
 
 export interface MainWindow {
   window: BaseWindow
-  page: { webContents: Electron.WebContents }
+  page: WebContentsView
   console: WebContentsView
   navigation: WebContentsView
 }
@@ -133,6 +122,7 @@ export function createMainWindow(shopId = 'default'): MainWindow {
     // 每个店铺一个独立会话，登录状态互不串用；只保留浏览器自己的登录状态，不接触账号密码
     partition: `persist:shop-${shopId}`,
     preload: join(__dirname, '../preload/page.js'),
+    additionalArguments: ['--wzk-web-tabs'],
     contextIsolation: true,
     sandbox: true,
     // 窗口被直播伴侣挡住或最小化时，浏览器内核会把页面当成“后台页面”，定时器降到一分钟才跑一次：
@@ -150,6 +140,10 @@ export function createMainWindow(shopId = 'default'): MainWindow {
   root.addChildView(consoleView)
   root.addChildView(navigation)
   navigation.setBackgroundColor(UI_BACKGROUND)
+  const customUrl = packaged ? undefined : process.env['WZK_PAGE_URL']
+  const pageUrl = customUrl && isAllowedUrl(customUrl) ? customUrl : liveUrl
+  const tabs = installWebTabs(window, page, useMock ? pathToFileURL(join(__dirname, '../../mock/zhongkong/index.html')).href : pageUrl, useMock)
+  loadRenderer(tabs.ui, 'webTabs')
   let current: Workspace = 'live'
   let settings: ConfigSection = 'explain'
   const selected = (): PanelName | null => {
@@ -161,7 +155,7 @@ export function createMainWindow(shopId = 'default'): MainWindow {
     if (window.isDestroyed()) return
     const placed = workspaceLayout(root.getBounds(), current)
     navigation.setBounds(placed.navigation)
-    page.setBounds(placed.page)
+    tabs.layout(placed.page, selected() === null)
     consoleView.setBounds(placed.console)
     consoleView.setVisible(placed.showConsole)
     for (const [name, view] of panels) {
@@ -182,7 +176,8 @@ export function createMainWindow(shopId = 'default'): MainWindow {
     current = next
     changed()
     const active = selected()
-    if (windowMode === 'normal') (active ? panels.get(active) : next === 'live' ? consoleView : page)?.webContents.focus()
+    const target = active ? panels.get(active) : next === 'live' ? consoleView : tabs.current()
+    if (windowMode === 'normal' && target?.getVisible()) target.webContents.focus()
   }
   const closePanel = (name: PanelName): void => {
     const view = panels.get(name)
@@ -291,20 +286,6 @@ export function createMainWindow(shopId = 'default'): MainWindow {
       .catch(() => undefined)
   })
 
-  const guard = (event: Electron.Event, url: string): void => {
-    if (isAllowedUrl(url)) return
-    event.preventDefault()
-    console.log('[page] 拦下并交给系统浏览器:', url)
-    void shell.openExternal(url).catch(() => undefined)
-  }
-  wc.on('will-navigate', guard)
-  wc.on('will-redirect', guard)
-  wc.setWindowOpenHandler(({ url }) => {
-    // 中控台里“新标签页打开”的链接：允许的就在本页打开，其余交给系统浏览器
-    if (isAllowedUrl(url)) void wc.loadURL(url).catch(() => undefined)
-    else void shell.openExternal(url).catch(() => undefined)
-    return { action: 'deny' }
-  })
   if (isDev) {
     wc.on('did-navigate', (_e, url) => console.log('[page] 打开:', url))
     wc.on('did-finish-load', () => console.log('[page] 加载完成:', wc.getTitle(), '|', wc.getURL()))
@@ -313,16 +294,13 @@ export function createMainWindow(shopId = 'default'): MainWindow {
     })
   }
 
-  // 换网址只在开发版里认，而且必须在白名单里
-  const customUrl = packaged ? undefined : process.env['WZK_PAGE_URL']
-  const pageUrl = customUrl && isAllowedUrl(customUrl) ? customUrl : DEFAULT_PAGE_URL
   // 加载被中途跳转打断时 loadURL 会报错（没登录时百应会跳到登录页），属于正常情况
   const pageFailed = (error: unknown): void => console.warn('[page] 加载被打断或失败:', error instanceof Error ? error.message : error)
   if (useMock) void wc.loadFile(join(__dirname, '../../mock/zhongkong/index.html')).catch(pageFailed)
   else void wc.loadURL(pageUrl).catch(pageFailed)
 
   loadRenderer(consoleView.webContents, 'console')
-  return { window, page: { webContents: wc }, console: consoleView, navigation }
+  return { window, page, console: consoleView, navigation }
 }
 
 export const showLive = (): void => panelHost?.navigate('live')
