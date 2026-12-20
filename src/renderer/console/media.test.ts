@@ -1,9 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { ActionRecord, LogEntry } from '@shared/types'
 import type { MediaCue } from '../../main/media/types'
-import { foldRecent } from './keepExplain'
 import { ALERT_CODE_LABEL, actionStatusLabel } from './format'
-import { isMediaLog, mediaBarMode, mediaCompactText, mediaLogLabel, mediaLogLines, mergeMediaRows } from './media'
+import { isMediaLog, mediaBarMode, mediaCompactText, mediaLogLabel, mediaLogLines, mergeMediaRows, recentMediaLogs } from './media'
 
 const T = 1_765_000_000_000
 
@@ -83,7 +82,7 @@ describe('操作日志里的播放记录', () => {
   })
 
   it('和动作记录按时间合在一起，新的在前，其他种类的日志不进来', () => {
-    const rows = foldRecent([act(T), act(T - 60_000)])
+    const rows = [act(T), act(T - 60_000)]
     const merged = mergeMediaRows(rows, [log(T - 30_000), log(T - 90_000), log(T - 10_000, { kind: 'takeover' })])
     expect(merged.map((r) => (r.type === 'media' ? `media@${(T - r.entry.at) / 1000}` : `act@${(T - (r.type === 'single' ? r.record.statusAt : 0)) / 1000}`))).toEqual([
       'act@0',
@@ -91,6 +90,23 @@ describe('操作日志里的播放记录', () => {
       'act@60',
       'media@90'
     ])
+  })
+
+  it('最近 100 条日志全是自动续弹时，不挤掉已读的播放记录，轮询也不重复', () => {
+    const played = log(T)
+    const pops = Array.from({ length: 100 }, (_, i) => log(T + 100 - i, { kind: 'explainPop' }))
+    expect(recentMediaLogs(pops, [played])).toEqual([played])
+    const next = log(T + 101)
+    expect(recentMediaLogs([next, played], [played])).toEqual([next, played])
+  })
+
+  it('同一商品连续两次人工再弹和之前的拦截各占一行，素材仍按时间穿插', () => {
+    const manual = (at: number): ActionRecord => ({
+      ...act(at), kind: 'explainPop', cartIndex: 3, reason: { type: 'manual', by: 'operator' }, status: 'succeeded'
+    })
+    const rows = [manual(T), manual(T - 1), { ...manual(T - 3), status: 'blocked' as const }]
+    const cue = log(T - 2)
+    expect(mergeMediaRows(rows, [cue]).map(r => r.type === 'single' ? r.record : r.entry)).toEqual([rows[0], rows[1], cue, rows[2]])
   })
 
   it('模型判断：要播的不显示（和播放记录重复），没播的、按规则播的照常显示', () => {

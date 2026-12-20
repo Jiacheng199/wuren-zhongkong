@@ -10,6 +10,23 @@ const STRICT = { ...DEFAULT_VOICE, looseExplain: false }
 /** createVoice 默认的触发门槛 */
 const THRESHOLD = 0.6
 
+describe('先后顺序与立即讲解', () => {
+  it.each(['讲完1号再讲7号', '过完1号，再过7号链接', '马上过我们的七号链接', '讲完这个再讲解七号链接'])('%s 不交给模型放行', (text) => {
+    for (const template of [T, STRICT]) {
+      const result = analyzeVoiceCommand(text, template)
+      expect(result.command).toBeNull()
+      expect(result.candidates).not.toContain(7)
+      expect(result.blocked).toContainEqual({ cartIndex: 7, reason: 'later' })
+    }
+  })
+
+  it.each(['现在讲7号', '现在讲解七号链接', '马上讲解7号链接', '马上给大家弹一下7号链接', '我们过一下7号链接', '过完了，现在讲解7号链接'])('%s 立即生效', (text) => {
+    const cmd = parseVoiceCommand(text, T)
+    expect(cmd?.cartIndex).toBe(7)
+    expect(cmd!.confidence).toBeGreaterThanOrEqual(THRESHOLD)
+  })
+})
+
 describe('parseCnNumber', () => {
   const cases: Array<[string, number | null]> = [
     ['1', 1],

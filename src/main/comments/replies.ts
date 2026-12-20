@@ -50,13 +50,20 @@ export interface ReplyEnginePort {
 
 export interface ReplyCandidate {
   text: string
-  /** 这条评论（昵称 + 内容）第一次读到的时间；页面重新上报的旧评论用最早那次 */
+  /** 这条评论第一次读到的时间；页面重新上报的旧评论用最早那次 */
   firstSeenAt?: number
   /** 页面读到的昵称（原样）。打开 @ 昵称时要用 */
   user?: string
   category: CommentCategory
   cartIndex?: number
   flagged: boolean
+  /** 只传固定原因，不传昵称、评论或模型原文。 */
+  onSkip?: (reason: string) => void
+}
+
+function skip(candidate: ReplyCandidate, reason: string): null {
+  candidate.onSkip?.(reason)
+  return null
 }
 
 export interface ReplyProposal {
@@ -99,7 +106,7 @@ export interface ReplyProposer {
   /** 是不是软件自己发出去的回复 */
   isOwn(text: string, answers: readonly StandardAnswer[]): boolean
   /** 现在能不能提回复：功能打开、正在直播、引擎在运行。评论第一次读到时不能提的，以后也不补提 */
-  isActive(): boolean
+  inactiveReason(): string | undefined
   /** 考虑要不要为这条评论提建议回复；提了返回提案 */
   consider(candidate: ReplyCandidate, answers: readonly StandardAnswer[], throttle: ReplyThrottle | number): ReplyProposal | null
   statusOf(actionId: string): ReplyStatus | undefined
@@ -173,8 +180,14 @@ function stripLeadingMentions(text: string): string {
 /** 按匹配门槛找唯一的一条答案；拿不准返回 undefined */
 export function matchReplyAnswer(candidate: ReplyCandidate, answers: readonly StandardAnswer[], requireQuestion = true): StandardAnswer | undefined {
   const text = candidate.text.trim()
-  if (candidate.flagged || text.length > MAX_QUESTION_CHARS || /[@＠]/.test(text)) return undefined
-  if (requireQuestion && !looksLikeQuestion(text)) return undefined
+  const reject = (reason: string): undefined => {
+    candidate.onSkip?.(reason)
+    return undefined
+  }
+  if (candidate.flagged) return reject('评论触发安全规则')
+  if (text.length > MAX_QUESTION_CHARS) return reject('评论过长')
+  if (/[@＠]/.test(text)) return reject('评论含 @，不自动回复')
+  if (requireQuestion && !looksLikeQuestion(text)) return reject('未识别为问题')
   const norm = normalizeText(text)
   const basic = (a: StandardAnswer): boolean =>
     a.enabled !== false && isSendableAnswer(a.answer) && (a.category === undefined || candidate.category === 'other' || a.category === candidate.category)
@@ -194,7 +207,8 @@ export function matchReplyAnswer(candidate: ReplyCandidate, answers: readonly St
   const pool = hits.length > 0 ? hits : wildcards
   // 同一段答案写了两条也不算冲突
   const distinct = new Set(pool.map((a) => normalizeText(a.answer)))
-  return distinct.size === 1 ? pool[0] : undefined
+  if (distinct.size !== 1) return reject(distinct.size ? '命中多条不同答案' : '未命中可用的标准答案')
+  return pool[0]
 }
 
 /**
@@ -263,32 +277,53 @@ export function createReplyProposer(options: {
     options.model ?? (options.getModelApi ? createLimitedModel(createOpenAiCompatibleModel({ getApi: options.getModelApi }), options.modelLimits) : undefined)
   const lastByAnswer = new Map<string, number>()
   const lastByUser = new Map<string, number>()
-  const statuses = new Map<string, ActionStatus>()
+  const statuses = new Map<string, ReplyStatus>()
+  // 引擎 detail 可能含评论、回复或页面原文，只有已知原因可进摘要和回看。
+  function trackRecord(record: ActionRecord): void {
+    const { id, status, detail = '' } = record
+    let label = STATUS_LABELS[status]
+    if (status === 'blocked') {
+      if (detail.includes('单场上限')) label = '达到单场回复上限'
+      else if (detail.includes('两次回复至少间隔')) label = '未到发送间隔'
+      else if (detail.includes('同一段文字')) label = '重复回复已拦截'
+      else if (detail.includes('手动操作')) label = '人工操作优先'
+      else if (detail.includes('已停用')) label = '连续失败，回复已停用'
+      else if (detail.includes('已暂停')) label = '已暂停'
+      else if (detail.includes('没有打开')) label = '评论回复未开启'
+      else label = '被拦下，原因待查'
+    } else if (status === 'failed' && /不确定|没有确认|回读|没看到这条回复/.test(detail)) {
+      label = '发送后未能确认'
+    }
+    statuses.set(id, { label, final: !OPEN_STATUSES.has(status) })
+  }
   const sentTexts = new Map<string, number>()
   let openId: string | undefined
 
   const track = (records: readonly ActionRecord[]): void => {
-    for (const r of records) if (statuses.has(r.id)) statuses.set(r.id, r.status)
+    for (const r of records) if (statuses.get(r.id)?.final === false) trackRecord(r)
   }
   const syncFrom = (state: Pick<EngineState, 'pending' | 'recent'>): void => {
     track(state.pending)
     track(state.recent)
   }
-  const unsubscribe = engine.subscribe?.((state) => syncFrom(state))
+  // 接管后即便立刻恢复，也不能发送接管前仍在起草的回复。
+  let generation = 0
+  const unsubscribe = engine.subscribe?.((state) => {
+    if (state.mode === 'paused' || state.liveStartedAt === undefined) generation++
+    syncFrom(state)
+  })
 
   const hasOpenRequest = (state: Pick<EngineState, 'pending'>): boolean => {
     if (state.pending.some((r) => r.kind === 'replyComment')) return true
     if (openId === undefined) return false
     const s = statuses.get(openId)
-    if (s !== undefined && OPEN_STATUSES.has(s)) return true
+    if (s && !s.final) return true
     openId = undefined
     return false
   }
 
   function statusOf(actionId: string): ReplyStatus | undefined {
-    const s = statuses.get(actionId)
-    if (s === undefined) return undefined
-    return { label: STATUS_LABELS[s], final: !OPEN_STATUSES.has(s) }
+    return statuses.get(actionId)
   }
 
   /**
@@ -303,17 +338,20 @@ export function createReplyProposer(options: {
     userCooldownMs: number,
     tooOld: () => boolean
   ): ReplyProposal | null {
-    if (!model?.configured) return null
+    if (!model?.configured) return skip(candidate, '回复模型未配置')
+    const started = generation
     const comment = candidate.text.trim()
-    if (candidate.flagged || comment === '' || [...comment].length > MAX_MODEL_COMMENT_CHARS || /[@＠]/.test(comment)) return null
+    if (candidate.flagged) return skip(candidate, '评论触发安全规则')
+    if (comment === '' || [...comment].length > MAX_MODEL_COMMENT_CHARS) return skip(candidate, '评论长度不符合要求')
+    if (/[@＠]/.test(comment)) return skip(candidate, '评论含 @，不自动回复')
     const mention = config.mentionAuthor === true
     const name = mentionName(candidate.user)
-    if (mention && !name) return null
+    if (mention && !name) return skip(candidate, '无法确认要提及的昵称')
     const userCooling = (): boolean => {
       const last = name !== undefined ? lastByUser.get(name) : undefined
       return last !== undefined && now() - last < userCooldownMs
     }
-    if (userCooling()) return null
+    if (userCooling()) return skip(candidate, '观众回复冷却中')
 
     let ctx: ReplyContext = {}
     try {
@@ -325,6 +363,9 @@ export function createReplyProposer(options: {
     // 按评论挑资料：只用评论文字，不带昵称、账号、店铺 ID
     const built = buildModelInput(comment, answers, ctx, explain ? { cartIndex: explain.cartIndex, ...(explain.title ? { title: explain.title } : {}) } : undefined)
     const input: ReplyModelInput = built.input
+    // 只有评论或讲解位置、没有任何可供起草的资料时，不让模型自行补全事实。
+    const hasMaterial = !!input.knowledge.trim() || input.answers.length > 0 || input.products.length > 0 || !!input.productIndex
+    if (config.level === 'auto' && !hasMaterial) return skip(candidate, '没有可用的回复资料')
 
     let text = ''
     let actionId = ''
@@ -345,11 +386,12 @@ export function createReplyProposer(options: {
       status: () => (actionId ? statusOf(actionId) : local)
     }
 
+    let failure = '模型没有回应，原因待查'
     void model
-      .draft(input)
+      .draft(input, (reason) => { failure = reason })
       .then((out) => {
-        if (!out) return settle('模型没有回应（超时、出错或超了每分钟上限）')
-        if (!out.reply) return settle('模型判断不回')
+        if (!out) return settle(failure)
+        if (!out.reply) return settle(out.invalid ? '模型返回格式异常' : '模型判断不回')
         const body = validateModelReply(out.text, built.avoid)
         if (!body) return settle('模型起草的回复没通过检查')
         const full = mention ? `@${name} ${body}` : body
@@ -358,7 +400,9 @@ export function createReplyProposer(options: {
         const cfg = options.getConfig()
         const st = engine.getState()
         syncFrom(st)
+        if (generation !== started) return settle('接管或下播，已取消')
         if (!cfg?.enabled || cfg.source !== 'model' || st.liveStartedAt === undefined || st.mode === 'paused') return settle('没有提出（已暂停或已关闭）')
+        if (cfg.level === 'auto' && !hasMaterial) return settle('没有可用的回复资料')
         if (hasOpenRequest(st)) return settle('没有提出（已有待确认的回复）')
         if (tooOld()) return settle('没有提出（评论已过时）')
         if (userCooling()) return settle('没有提出（同一位观众刚回过）')
@@ -377,11 +421,11 @@ export function createReplyProposer(options: {
         sentTexts.set(normalizeText(body), now())
         text = full
         const record = engine.submit(request)
-        statuses.set(record.id, record.status)
+        trackRecord(record)
         actionId = record.id
         if (OPEN_STATUSES.has(record.status)) openId = record.id
       })
-      .catch(() => settle('模型没有回应（超时、出错或超了每分钟上限）'))
+      .catch(() => settle('模型起草出错'))
     return proposal
   }
 
@@ -398,44 +442,46 @@ export function createReplyProposer(options: {
       return bare !== '' && answers.some((a) => a.enabled !== false && normalizeText(a.answer) === bare)
     },
 
-    isActive() {
-      const config = options.getConfig()
-      if (!config?.enabled) return false
+    inactiveReason() {
       const state = engine.getState()
-      return state.liveStartedAt !== undefined && state.mode !== 'paused'
+      if (state.liveStartedAt === undefined) return '未开播'
+      if (state.mode === 'paused') return '已暂停'
+      if (!options.getConfig()?.enabled) return '评论回复未开启'
+      return undefined
     },
 
     consider(candidate, answers, throttleIn) {
       const throttle: ReplyThrottle = typeof throttleIn === 'number' ? { answerCooldownMs: throttleIn } : throttleIn
       const userCooldownMs = throttle.userCooldownMs ?? throttle.answerCooldownMs
       const config = options.getConfig()
-      if (!config?.enabled) return null
+      if (!config?.enabled) return skip(candidate, '评论回复未开启')
       const state = engine.getState()
-      if (state.liveStartedAt === undefined || state.mode === 'paused') return null
+      if (state.liveStartedAt === undefined) return skip(candidate, '未开播')
+      if (state.mode === 'paused') return skip(candidate, '已暂停')
       syncFrom(state)
-      if (hasOpenRequest(state)) return null
-      if (isIgnoredNickname(candidate.user, throttle.ignoreNicknames)) return null
+      if (hasOpenRequest(state)) return skip(candidate, '上一条回复仍在处理')
+      if (isIgnoredNickname(candidate.user, throttle.ignoreNicknames)) return skip(candidate, '已设置忽略该观众')
       // 时间保险：读到太久的评论不提（排着没提的也算了，不补提）
       const maxAge = throttle.maxCommentAgeMs ?? DEFAULT_MAX_COMMENT_AGE_SEC * 1000
       const tooOld = (): boolean => candidate.firstSeenAt !== undefined && now() - candidate.firstSeenAt > maxAge
-      if (tooOld()) return null
+      if (tooOld()) return skip(candidate, '评论已过时')
       if (config.source === 'model') return considerByModel(candidate, answers, config, userCooldownMs, tooOld)
       const answer = matchReplyAnswer(candidate, answers, throttle.requireQuestion !== false)
       if (!answer) return null
       const mention = config.mentionAuthor === true
       const name = mentionName(candidate.user)
       // 打开 @ 时读不到能用的昵称就不提；同一个昵称的节流在 @ 开不开时都算
-      if (mention && !name) return null
+      if (mention && !name) return skip(candidate, '无法确认要提及的昵称')
       const t = now()
       const answerKey = mention ? `${answer.id}\u0000${name}` : answer.id
       const last = lastByAnswer.get(answerKey)
-      if (last !== undefined && t - last < throttle.answerCooldownMs) return null
+      if (last !== undefined && t - last < throttle.answerCooldownMs) return skip(candidate, '标准答案冷却中')
       const lastUser = name !== undefined ? lastByUser.get(name) : undefined
-      if (lastUser !== undefined && t - lastUser < userCooldownMs) return null
+      if (lastUser !== undefined && t - lastUser < userCooldownMs) return skip(candidate, '观众回复冷却中')
 
       const answerText = answer.answer.trim()
       const replyText = mention ? `@${name} ${answerText}` : answerText
-      if ([...replyText].length > MAX_REPLY_CHARS) return null
+      if ([...replyText].length > MAX_REPLY_CHARS) return skip(candidate, '回复超过 100 字')
       const request: ActionRequest = {
         kind: 'replyComment',
         feature: 'F4',
@@ -450,7 +496,7 @@ export function createReplyProposer(options: {
       if (name !== undefined) lastByUser.set(name, t)
       sentTexts.set(normalizeText(replyText), t)
       const record = engine.submit(request)
-      statuses.set(record.id, record.status)
+      trackRecord(record)
       if (OPEN_STATUSES.has(record.status)) openId = record.id
       const actionId = record.id
       return { actionId, answerId: answer.id, replyText, byModel: false, text: () => replyText, status: () => statusOf(actionId) }
@@ -465,6 +511,7 @@ export function createReplyProposer(options: {
     },
 
     stop() {
+      generation++
       try {
         model?.abortAll()
         unsubscribe?.()

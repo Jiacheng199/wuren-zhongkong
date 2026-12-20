@@ -130,7 +130,7 @@ describe('页面代理：上报', () => {
     page.mock.addComment('晚风', '还有券吗')
     await settle()
     expect(comments()).toHaveLength(6)
-    expect(comments().at(-1)).toMatchObject({ user: '晚风', text: '还有券吗' })
+    expect(comments().at(-1)).toMatchObject({ user: '晚风', text: '还有券吗', appended: true })
 
     for (let i = 0; i < 60; i++) {
       page.mock.addComment(`用户${i}`, `第 ${i} 条`)

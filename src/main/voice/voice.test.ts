@@ -9,6 +9,7 @@ import type { MicSource, MicStatusReport } from './channels'
 import { baseLabel, micErrorMessage, normalizeDevices, pickDevice } from './devices'
 import { createVoice, type VoiceEvent } from './index'
 import { analyzeFrame, createMicMonitor } from './mic'
+import { createEngine } from '../engine'
 
 const timers: Timers = {
   now: () => Date.now(),
@@ -1177,7 +1178,7 @@ describe('口令复核模型（intentJudge）', () => {
       pending.shift()!({ ok: false, status, text: async () => `server error, key=${KEY}` })
       await vi.advanceTimersByTimeAsync(0)
     }
-    return { fetch, answer, fail, bodies, get waiting() { return pending.length } }
+    return { fetch, answer, fail, bodies, get waiting() { return pending.length }, get first() { return pending[0] } }
   }
   const setup = async (opts: { level?: EngineState['levels']['F2']; enabled?: boolean; live?: boolean; paused?: boolean; noMic?: boolean } = {}) => {
     const engine = fakeEngine(opts.level ?? 'auto')
@@ -1206,6 +1207,211 @@ describe('口令复核模型（intentJudge）', () => {
     return { engine, state, p, model, events, finals, voice, say, setEnabled: (v: boolean) => (enabled = v) }
   }
   const judged = (events: VoiceEvent[]) => events.filter((e) => e.type === 'judged') as Array<Extract<VoiceEvent, { type: 'judged' }>>
+
+  const yes = (cartIndex: number) => JSON.stringify({ explain: true, cartIndex, why: '要讲' })
+  const preview = '一号链接我给其他老板过完，马上过我们的七号链接，详细的去给你讲解一下。因为七号链接有加绒和'
+  it.each(['确认', '否决', '超时', '关闭'])('预告整句、分句和后文说明都不能切品，明确要求后立即可切（%s）', async (mode) => {
+    for (const parts of [
+      [preview],
+      ['一号链接我给其他老板过完', '马上过我们的七号链接', '详细的去给你讲解一下', '因为七号链接有加绒和'],
+      ['讲完1号链接', '再讲解7号链接', '因为七号链接有加绒'],
+      ['过完一号再过七号', '七号链接是加绒的'],
+      ['讲完1号再讲', '7号链接'],
+      ['讲完一号', '再讲', '七号链接'],
+      ['马上过我们的', '七号链接'],
+      ['待会讲7号链接'],
+      ['马上过我们的七号链接']
+    ]) {
+      const { engine, model, state, say, voice } = await setup({ enabled: mode !== '关闭' })
+      state.currentExplain = { cartIndex: 1 }
+      for (const part of parts) {
+        say(part)
+        if (model.waiting && mode === '超时') await vi.advanceTimersByTimeAsync(1500)
+        else if (model.waiting) await model.answer(mode === '否决' ? '{"explain":false}' : yes(7))
+        expect(engine.submit, part).not.toHaveBeenCalled()
+      }
+      say('现在讲解七号链接')
+      if (mode !== '关闭') await model.answer(yes(7))
+      expect(engine.submit).toHaveBeenCalledTimes(1)
+      expect(engine.submit.mock.calls[0]![0].cartIndex).toBe(7)
+      await voice.stop()
+    }
+  })
+
+  it('重复 5 号不延长首次复核期限，超时按最新有效口令仅交一次，已交后去重', async () => {
+    const { engine, say, model, finals, voice } = await setup()
+    say('讲解五号链接')
+    await vi.advanceTimersByTimeAsync(800)
+    say('现在讲解5号链接')
+    await vi.advanceTimersByTimeAsync(699)
+    expect(engine.submit).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(engine.submit).toHaveBeenCalledTimes(1)
+    expect(engine.submit.mock.calls[0]![0]).toMatchObject({ cartIndex: 5, reason: { text: '现在讲解5号链接' } })
+    expect(finals[1]!.note).toContain('超时')
+    expect(finals[1]!.note).toContain('模型复核没成')
+    say('讲解5号链接')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(model.waiting).toBe(0)
+    expect(finals[2]!.note).toContain('去重')
+    await vi.advanceTimersByTimeAsync(5100)
+    say('讲解5号链接')
+    await model.answer(yes(5))
+    expect(engine.submit).toHaveBeenCalledTimes(2)
+    await voice.stop()
+  })
+
+  it.each(['先别讲了', '不讲五号链接', '5号链接先不讲', '停一下', '讲完1号再讲5号链接', '不要5号', '六号', '五号链接，先别讲了'])('复核中听到“%s”后不能补交旧口令', async (cancel) => {
+    const { engine, say, voice, model } = await setup()
+    say('讲解五号链接')
+    say(cancel)
+    if (model.waiting) await model.answer(yes(5))
+    await vi.advanceTimersByTimeAsync(1600)
+    expect(engine.submit).not.toHaveBeenCalled()
+    await voice.stop()
+  })
+
+  it('改号先到中间结果，终句晚于上句超时，旧结果迟到也只执行新号', async () => {
+    const { engine, p, model, say, voice } = await setup()
+    say('讲解五号链接')
+    const late = model.first!
+    await vi.advanceTimersByTimeAsync(800)
+    p.l.onResult({ sentenceId: 'b', text: '不对，讲解六号链接', isFinal: false, at: Date.now() })
+    await vi.advanceTimersByTimeAsync(900)
+    p.l.onResult({ sentenceId: 'b', text: '不对，讲解六号链接', isFinal: true, at: Date.now() })
+    await model.answer(yes(6))
+    late({ ok: true, status: 200, text: async () => JSON.stringify({ choices: [{ message: { content: yes(5) } }] }) })
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(engine.submit.mock.calls.map(([r]) => r.cartIndex)).toEqual([6])
+    await voice.stop()
+  })
+
+  it('同句改口后，即便模型错选旧号，也不执行被纠正的号码', async () => {
+    const { engine, say, model, voice } = await setup()
+    say('讲解五号链接，不对，讲解六号链接')
+    await model.answer(yes(5))
+    expect(engine.submit.mock.calls.map(([r]) => r.cartIndex)).toEqual([6])
+    await voice.stop()
+  })
+
+  it('停止再开后，旧识别回调、未完成复核和旧的上下文均不进入新会话', async () => {
+    const { engine, say, p, model, voice } = await setup()
+    const old = p.l
+    say('讲解五号链接')
+    await voice.stop()
+    await voice.start()
+    old.onResult({ sentenceId: 'old', text: '讲解八号链接', isFinal: true, at: Date.now() })
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(engine.submit).not.toHaveBeenCalled()
+    say('讲解七号链接')
+    expect(model.bodies.at(-1)).not.toContain('讲解五号链接')
+    await model.answer(yes(7))
+    expect(engine.submit.mock.calls.map(([r]) => r.cartIndex)).toEqual([7])
+    await voice.stop()
+  })
+
+  it('复核开启时，中间识别稳定也不抢跑，终句改成预告后不留去重、不请求模型', async () => {
+    const { engine, say, p, model, voice, finals } = await setup()
+    for (const text of ['讲解七号链接', '讲解七号链接']) {
+      p.l.onResult({ sentenceId: 'a', text, isFinal: false, at: Date.now() })
+    }
+    p.l.onResult({ sentenceId: 'a', text: '讲完1号再讲解七号链接', isFinal: true, at: Date.now() })
+    expect(model.fetch).not.toHaveBeenCalled()
+    expect(engine.submit).not.toHaveBeenCalled()
+    expect(finals[0]?.note).toContain('预告')
+    say('现在讲7号')
+    expect(engine.submit.mock.calls.map(([r]) => r.cartIndex)).toEqual([7])
+    await voice.stop()
+  })
+
+  it('复核时改口不带链接，或中间结果与终句不一致，均以最后指令为准', async () => {
+    const { engine, p, voice, say } = await setup()
+    say('讲解五号链接')
+    say('不对，讲解六号')
+    for (const text of ['讲解七号链接', '讲解七号链接', '讲解八号链接']) {
+      p.l.onResult({ sentenceId: 'retry', text, isFinal: text.includes('八'), at: Date.now() })
+    }
+    await vi.advanceTimersByTimeAsync(1600)
+    expect(engine.submit.mock.calls.map(([r]) => r.cartIndex)).toEqual([6, 8])
+    await voice.stop()
+  })
+
+  it('重复后模型否决不回退，再次明确要求时仍可执行，模型故障和连续改号只保留最新指令', async () => {
+    const { engine, say, voice, model } = await setup()
+    say('讲解5号链接')
+    say('讲解5号链接')
+    await model.answer('{"explain":false}')
+    expect(engine.submit).not.toHaveBeenCalled()
+    say('现在讲解5号链接')
+    await model.fail()
+    say('讲解6号链接')
+    say('讲解7号链接')
+    say('讲解8号链接')
+    await vi.advanceTimersByTimeAsync(1600)
+    expect(engine.submit.mock.calls.map(([r]) => r.cartIndex)).toEqual([5, 8])
+    await voice.stop()
+  })
+
+  it.each(['直接讲解', '连续切品', '接管后恢复', '说到一半接管', '操作台手动', '页面手动', '重新开播', '断开识别', '无法核对商品'])('真实引擎、模拟页面与复核超时：%s', async (scenario) => {
+    const engine = createEngine()
+    const session: SessionConfig = {
+      ...config, products: [], levels: { ...config.levels, F2: 'confirm' }, voiceDirectExplain: { enabled: true }
+    }
+    engine.setConfig(session)
+    const clicks: number[] = []
+    engine.setExecutor({ execute: async (r) => {
+      clicks.push(r.cartIndex!)
+      return { ok: true, verified: true }
+    } })
+    engine.reportPage({
+      liveStartedAt: 0, currentExplain: { cartIndex: 1 },
+      cart: [5, 6, 7].map((cartIndex) => ({
+        cartIndex, title: '商品' + cartIndex, explaining: false,
+        pageRowId: scenario === '无法核对商品' ? undefined : 'row-' + cartIndex
+      }))
+    })
+    engine.resume()
+    const p = manualProvider()
+    const model = fakeModel()
+    const voice = createVoice({
+      engine, provider: p.provider, timers, getConfig: () => session,
+      isLive: () => engine.getState().liveStartedAt !== undefined,
+      intentJudge: { enabled: () => true, getModelApi: () => API, fetch: model.fetch as never }
+    })
+    await voice.start()
+    const say = (sentenceId: string, text: string) => p.l.onResult({ sentenceId, text, isFinal: true, at: Date.now() })
+    say('a', preview)
+    if (model.waiting) await model.answer(yes(7))
+    expect(clicks).toEqual([])
+    say('b', '讲解五号链接')
+    await vi.advanceTimersByTimeAsync(800)
+    if (scenario === '说到一半接管') {
+      p.l.onResult({ sentenceId: 'c', text: '讲解五号', isFinal: false, at: Date.now() })
+      engine.takeover('button')
+      engine.resume()
+    }
+    say('c', '讲解五号链接')
+    if (scenario === '接管后恢复') {
+      engine.takeover('hotkey')
+      engine.resume()
+    } else if (scenario === '操作台手动') engine.explainByOperator!(6)
+    else if (scenario === '页面手动') engine.noteManualAction('explain')
+    else if (scenario === '重新开播') {
+      engine.reportPage({ liveStartedAt: undefined })
+      engine.reportPage({ liveStartedAt: Date.now() })
+    } else if (scenario === '断开识别') p.l.onState('reconnecting')
+    await vi.advanceTimersByTimeAsync(700)
+    if (scenario === '无法核对商品') expect(engine.getState().pending[0]?.cartIndex).toBe(5)
+    if (scenario === '连续切品') {
+      say('d', '讲解六号链接')
+      // 上一次自动讲解的页面状态晚于新指令到达。
+      engine.reportPage({ currentExplain: { cartIndex: 5 } })
+    }
+    await vi.advanceTimersByTimeAsync(12000)
+    const expected: Record<string, number[]> = { 直接讲解: [5], 连续切品: [5, 6], 操作台手动: [6] }
+    expect(clicks).toEqual(expected[scenario] ?? [])
+    await voice.stop()
+  })
 
   it('模型确认：等模型答了才提交，按自动档走', async () => {
     const { engine, model, events, finals, say, voice } = await setup({ level: 'auto' })

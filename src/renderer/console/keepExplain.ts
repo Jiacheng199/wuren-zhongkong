@@ -1,9 +1,9 @@
 /**
- * 持续讲解（CLAUDE.md 第 8 条）在控制台上的显示：状态条文案、下一次续弹的倒计时、最近操作里续弹记录的折叠。
+ * 持续讲解状态条、倒计时和恢复入口。
  * 纯函数，不碰 React、不碰 window。
  */
-import type { ActionRecord, EngineState } from '@shared/types'
-import { formatClock, remainingSec } from './format'
+import type { EngineState } from '@shared/types'
+import { remainingSec } from './format'
 
 export type KeepExplain = NonNullable<EngineState['keepExplain']>
 
@@ -38,51 +38,6 @@ export function keepExplainView(ke: KeepExplain | undefined, now: number): KeepE
     next = sec > 0 ? `下一次 ${formatCountdown(sec)} 后` : '马上再弹'
   }
   return { title, count, next, line: [title, count, next].filter(Boolean).join(' · ') }
-}
-
-/** 最近操作里的一行：普通记录，或者同一商品连续的续弹记录折叠成的一组 */
-export type RecentRow =
-  | { type: 'single'; record: ActionRecord }
-  | {
-      type: 'popGroup'
-      cartIndex: number
-      /** 组里的记录，新的在前；records[0] 是最近一次 */
-      records: ActionRecord[]
-      /** “再弹讲解卡 3 号 ×5，最近一次 14:03:09” */
-      text: string
-    }
-
-/** 能折叠的续弹记录：只折叠成功的；失败、被拦下、取消的单独一行，要让运营看得见 */
-function isFoldablePop(r: ActionRecord): boolean {
-  return r.kind === 'explainPop' && r.status === 'succeeded' && r.cartIndex !== undefined
-}
-
-/**
- * 把同一商品相邻的成功续弹记录折叠成一行。recent 是新的在前；只合并相邻的，
- * 中间隔了别的记录（包括一次失败的续弹）就分成两组，保持时间顺序不乱。只有 1 条的不折叠。
- */
-export function foldRecent(records: ActionRecord[]): RecentRow[] {
-  const rows: RecentRow[] = []
-  let group: ActionRecord[] = []
-  const flush = (): void => {
-    if (group.length === 1) rows.push({ type: 'single', record: group[0]! })
-    else if (group.length > 1) {
-      const latest = group[0]!
-      rows.push({ type: 'popGroup', cartIndex: latest.cartIndex!, records: group, text: `再弹讲解卡 ${latest.cartIndex} 号 ×${group.length}，最近一次 ${formatClock(latest.statusAt)}` })
-    }
-    group = []
-  }
-  for (const r of records) {
-    if (isFoldablePop(r) && (group.length === 0 || group[0]!.cartIndex === r.cartIndex)) {
-      group.push(r)
-      continue
-    }
-    flush()
-    if (isFoldablePop(r)) group.push(r)
-    else rows.push({ type: 'single', record: r })
-  }
-  flush()
-  return rows
 }
 
 export interface KeepResumeEntry {

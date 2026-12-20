@@ -10,6 +10,10 @@ export type FeedbackChannel = 'feishu' | 'oss'
 /** 自动带上的内容分成几块，运营可以逐块去掉。speech（口令原话）默认不带 */
 export type FeedbackSectionId = 'basic' | 'alerts' | 'log' | 'errors' | 'speech'
 
+/** 给操作人留出核对时间，超时必须重新展示后才能发。 */
+export const PREVIEW_MAX_AGE_MS = 60_000
+export type FeedbackLogKind = 'routine' | 'other' | 'error' | 'manual' | 'voice' | 'switch' | 'comment'
+
 export interface FeedbackSection {
   id: FeedbackSectionId
   title: string
@@ -18,12 +22,15 @@ export interface FeedbackSection {
   /** 会带上的原文，已经过滤过。看到什么就发什么 */
   text: string
   defaultOn: boolean
+  /** 与脱敏日志逐行对应，仅用于摘要取舍。 */
+  logKinds?: (FeedbackLogKind | 'focus')[]
 }
 
 export interface FeedbackPreview {
   id: string
   /** 什么时候读的 */
   at: number
+  happenedAt?: number
   sections: FeedbackSection[]
 }
 

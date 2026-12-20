@@ -18,8 +18,9 @@ import {
   resumeClick,
   upcomingWithin
 } from './format'
+import { CommentActivity } from './CommentActivity'
 import { LiveClockNote } from './LiveClockNote'
-import { foldRecent, keepExplainView, keepResumeEntry, type KeepResumeEntry } from './keepExplain'
+import { keepExplainView, keepResumeEntry, type KeepResumeEntry } from './keepExplain'
 import { showDismissAll, summarizeDismissAll, type DismissResult } from './alerts'
 import { isReply, recentLines, replyCardView, sortPending } from './reply'
 import { mediaLogLabel, mediaLogLines, mergeMediaRows } from './media'
@@ -69,7 +70,11 @@ export function ConsoleApp({ source, selfCheck, demo }: { source: ConsoleSource;
         <MediaSection media={source.media} onOpenSettings={() => actions.openWindow('config', 'media')} />
         {showSelfCheck && <SelfCheckPanel source={selfCheck} onClose={() => setShowSelfCheck(false)} />}
         <UpcomingPanel items={state.upcoming} timeline={source.config?.timeline} actions={actions} now={now} />
-        <RecentPanel records={state.recent} mediaLogs={source.mediaLogs} now={now} />
+        <RecentPanel records={state.recent} mediaLogs={source.mediaLogs} now={now}>
+          {!demo && (
+            <CommentActivity live={state.liveStartedAt !== undefined} paused={state.mode === 'paused'} stalled={source.pageWindow.state?.rendering === 'stalled'} />
+          )}
+        </RecentPanel>
       </div>
       <PageBar control={source.pageWindow} />
       <footer className="wzk-footer">
@@ -536,11 +541,12 @@ function UpcomingPanel({ items, timeline, actions, now }: { items: UpcomingItem[
   )
 }
 
-function RecentPanel({ records, mediaLogs, now }: { records: ActionRecord[]; mediaLogs: LogEntry[]; now: number }) {
-  const rows = mergeMediaRows(foldRecent(records.slice(0, 20)), mediaLogs)
+function RecentPanel({ records, mediaLogs, now, children }: { records: ActionRecord[]; mediaLogs: LogEntry[]; now: number; children: React.ReactNode }) {
+  const rows = mergeMediaRows(records.slice(0, 20), mediaLogs)
   return (
     <section className="panel">
       <h2 className="section-title">最近操作 <span className="hint">{rows.length === 0 ? '还没有操作' : '最近 20 条'}</span></h2>
+      {children}
       {rows.length > 0 && (
         <ul className="rows">
           {rows.map((row) => {
@@ -559,22 +565,6 @@ function RecentPanel({ records, mediaLogs, now }: { records: ActionRecord[]; med
                       {lines.sub}
                       {e.detail && <span className={`row-detail tone-${st.tone}`}> · {plainText(e.detail)}</span>}
                     </div>
-                  </div>
-                  <span className={`tag tag-fill tone-bg-${st.tone}`}>{st.text}</span>
-                </li>
-              )
-            }
-            if (row.type === 'popGroup') {
-              const latest = row.records[0]!
-              const st = actionStatusLabel(latest.status)
-              return (
-                <li key={`g-${latest.id}`} className="row row-recent row-group">
-                  <span className="row-when" title={formatAgo(latest.statusAt, now)}>
-                    {formatClock(latest.statusAt)}
-                  </span>
-                  <div className="row-main">
-                    <div className="row-text">{row.text}</div>
-                    <div className="row-sub">持续讲解，第 {roundOf(row.records[row.records.length - 1]!)}–{roundOf(latest)} 次再弹</div>
                   </div>
                   <span className={`tag tag-fill tone-bg-${st.tone}`}>{st.text}</span>
                 </li>
@@ -604,8 +594,4 @@ function RecentPanel({ records, mediaLogs, now }: { records: ActionRecord[]; med
       )}
     </section>
   )
-}
-
-function roundOf(r: ActionRecord): number | string {
-  return r.reason.type === 'keepExplain' ? r.reason.round : '?'
 }

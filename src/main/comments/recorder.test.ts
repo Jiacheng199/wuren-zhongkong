@@ -4,6 +4,9 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CSV_BOM, csvLine, escapeCell, formatLocalTime, guardFormula, parseCsv, parseLocalTime, recordFileName } from './csv'
 import { createCommentRecorder, type CommentRecorderOptions, type RecordEntry, type RecorderFs } from './recorder'
+import type { PageComment } from '@shared/adapter'
+import { createCommentAssistant } from './assistant'
+import { createReplyProposer } from './replies'
 import { readCommentHistory } from './history'
 import * as fsp from 'node:fs/promises'
 
@@ -130,6 +133,65 @@ describe('分场', () => {
 })
 
 describe('按场回看', () => {
+  it('重启后整屏都是旧行，首批保护从看到首屏计时，后续第一条新提问可回复', async () => {
+    const a = make()
+    a.setLive(START)
+    a.record(entry('观众', '还有货吗', { messageId: 'old' }))
+    await a.stop()
+    const recorder = make()
+    recorder.setLive(START)
+    const submit = vi.fn()
+    const replier = createReplyProposer({
+      now: () => t,
+      engine: { getState: () => ({ mode: 'running', liveStartedAt: START, pending: [], recent: [] }), submit },
+      getConfig: () => ({ enabled: true, level: 'auto', minIntervalSec: 10, maxPerSession: 60 })
+    })
+    submit.mockImplementation((req) => ({ ...req, id: 'action', status: 'succeeded', statusAt: t, createdAt: t }))
+    let say!: (c: PageComment) => void
+    const assistant = createCommentAssistant({
+      now: () => t, tickMs: 0, recorder, replier,
+      onComment(listener) { say = listener; return () => undefined },
+      getAnswers: () => [{ id: 'a', keywords: ['还有货'], answer: '请看商品页库存' }]
+    })
+    const old = { user: '观众', text: '还有货吗', id: 'read1', at: t, messageId: 'old', snapshotIndex: 0 }
+    say(old)
+    await recorder.flush()
+    expect(submit).not.toHaveBeenCalled()
+    t += 6000
+    say({ id: 'read2', user: '观众', text: old.text, messageId: 'new', at: t })
+    say({ ...old, id: 'read3', at: t })
+    await recorder.stop()
+    assistant.stop()
+    expect(submit).toHaveBeenCalledTimes(1)
+    expect((await readCommentHistory(dir)).rows.map((r) => r.status)).toEqual([undefined, '已发送'])
+  })
+
+  it('重启恢复前先去重，旧评论不再触发判断，回看只增加处理状态', async () => {
+    const a = make()
+    a.setLive(START)
+    a.record(entry('测试昵称', '有几种颜色？', { messageId: 'old', skipReason: '未命中可用的标准答案' }))
+    await a.stop()
+    const b = make()
+    const accepted = vi.fn()
+    b.setLive(START)
+    b.record(entry('测试昵称', '有几种颜色？', { messageId: 'old', snapshotIndex: 0 }), accepted)
+    await b.flush()
+    b.record(entry('测试昵称', '有几种颜色？', { messageId: 'old' }), accepted)
+    b.record(entry('测试昵称', '有几种颜色？', {
+      messageId: 'new', reply: { text: '这是回复原文', getStatus: () => ({ label: '已发送', final: true }) }
+    }), accepted)
+    await b.stop()
+    expect(accepted).toHaveBeenCalledTimes(1)
+    const history = await readCommentHistory(dir)
+    expect(history.rows.map((row) => row.status)).toEqual(['未命中可用的标准答案', '已发送'])
+    expect(JSON.stringify(history)).not.toMatch(/测试昵称|回复原文|old|new/)
+  })
+
+  it('没有状态列的旧场次仍能回看，不推测未回复的原因', async () => {
+    await writeFile(join(dir, recordFileName(START)), csvLine(['时间', '开播后第几分钟', '内容']) + csvLine([formatLocalTime(START), '1', '这是什么颜色']))
+    expect((await readCommentHistory(dir)).rows).toEqual([{ time: formatLocalTime(START), minute: 1, text: '这是什么颜色' }])
+  })
+
   it('不用话术记录也能分场，按时间升序，同秒保留采集顺序，只读评论正文', async () => {
     const r = make()
     r.setLive(START, 'seen')

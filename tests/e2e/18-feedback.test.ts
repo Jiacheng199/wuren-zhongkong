@@ -5,7 +5,8 @@
  */
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { dayKey } from '../../src/main/store'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { FeedbackRecord, FeedbackSettingsStatus } from '@shared/feedback'
@@ -72,7 +73,11 @@ describe.skipIf(!enabled)('联调：反馈', { timeout: 120_000 }, () => {
   it('没配去处：提交后只存本机，说得清楚，一个请求都没发', async () => {
     expect(await text()).toContain('还没配置送到哪里')
     await write('主播说了 3 号链接，没有出卡片')
-    await until('能点提交', () => click('提交'))
+    await until('能点核对', () => click('核对提交内容'))
+    await until('已更新预览', async () => (await text()).includes('已重新采集'))
+    expect(await records()).toHaveLength(0)
+    expect(await text()).toContain('采集时间')
+    await until('确认提交', () => click('确认提交'))
     await until('存好了', async () => (await text()).includes('只存在这台电脑上（提交时还没配置送到哪里）'))
     const [r] = await records()
     expect(r!.attached).toEqual(expect.arrayContaining(['软件和运行状态', '操作日志']))
@@ -118,6 +123,44 @@ describe.skipIf(!enabled)('联调：反馈', { timeout: 120_000 }, () => {
     const ours = [...files(join(app.userData, 'feedback')), ...files(join(app.userData, 'logs')), join(app.userData, 'feedback-settings.json')]
     expect(ours.map((f) => readFileSync(f, 'utf8')).join()).not.toContain(TOKEN)
     expect(app.output()).not.toContain(TOKEN)
+  })
+
+  it('上一条提交后新出现的切品失败进入下一条，核对后的操作不悄悄追加', async () => {
+    await click('上报 bug')
+    const addLog = (summary: string) => {
+      const at = Date.now()
+      const item = { id: summary, at, feature: 'F2', kind: 'explain', summary, status: 'failed', reason: { type: 'manual', by: 'operator' } }
+      appendFileSync(join(app.userData, 'logs', dayKey(at) + '.jsonl'), JSON.stringify(item) + '\n')
+    }
+    const post = async (description: string) => {
+      await write(description)
+      await until('核对本次内容', () => click('核对提交内容'))
+      await until('显示新预览', async () => (await text()).includes('已重新采集'))
+    }
+    const before = (await records()).length
+    await post('第一条连续上报')
+    await click('确认提交')
+    await until('第一条存好', async () => (await records()).length === before + 1)
+    await until('新表单读完', () => ui("document.querySelector('textarea').value === '' && !document.body.innerText.includes('正在读')"))
+    addLog('第二条才有的五号失败')
+    await post('第二条连续上报')
+    expect(await records()).toHaveLength(before + 1)
+    addLog('确认前的新事件')
+    await click('确认提交')
+    await until('第二条存好', async () => (await records()).length === before + 2)
+    const all = await records()
+    const local = (r: FeedbackRecord) => readFileSync(join(app.userData, 'feedback', r.id, '反馈.txt'), 'utf8')
+    const second = all.find(r => r.description === '第二条连续上报')!
+    expect(local(all.find(r => r.description === '第一条连续上报')!)).not.toContain('第二条才有的五号失败')
+    expect(local(second)).toContain('第二条才有的五号失败｜失败｜手动操作')
+    expect(local(second)).not.toContain('确认前的新事件')
+    if (second.delivery.feishu.status !== 'none') {
+      await until('模拟群收到第二条', async () => received.some(x => x.body.includes(second.id)))
+      const matches = received.filter(x => x.body.includes(second.id))
+      expect(matches).toHaveLength(1)
+      expect(matches[0]!.body).toContain('第二条才有的五号失败')
+      expect(matches[0]!.body).not.toContain('确认前的新事件')
+    }
   })
 
   it('进度更新后，历史记录在对应编号下显示状态和发布版本', async () => {

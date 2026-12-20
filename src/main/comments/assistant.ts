@@ -9,7 +9,7 @@
  */
 import type { PageComment } from '@shared/adapter'
 import { findStandardAnswer, matchAnswerByKeyword, notConfiguredSuggester } from './answers'
-import type { RecordEntry } from './recorder'
+import type { CommentRecorder, RecordEntry } from './recorder'
 import { DEFAULT_MAX_COMMENT_AGE_SEC, DEFAULT_REPLY_COOLDOWN_SEC, type ReplyProposer } from './replies'
 import { classifyComment, compileFlags, extractCartIndex, mergeRules, normalizeText, type FlagMatcher } from './rules'
 import {
@@ -71,13 +71,10 @@ export interface CommentAssistantOptions {
 }
 
 /** 评论助手用到的记录器接口 */
-export interface CommentRecorderPort {
-  record(entry: RecordEntry): void
-  getInfo(): CommentRecordInfo | null
-}
+export type CommentRecorderPort = Pick<CommentRecorder, 'record' | 'getInfo'>
 
 /** 页面上可能读到的评论类型（问询 / 粉丝 / 求讲解）；读不到就没有 */
-type PageCommentEx = PageComment & { type?: unknown; self?: unknown }
+type PageCommentEx = PageComment & { type?: unknown; self?: unknown; appended?: boolean }
 
 export interface CommentAssistant {
   getState(): CommentAssistantState
@@ -109,8 +106,6 @@ interface HotEntry {
 type LlmEntry = { status: 'pending' } | { status: 'done'; text: string | null }
 
 const MAX_SAMPLE_CHARS = 40
-/** 内部用：这条评论没有回复资格，跳过 */
-const SKIP_REPLY = Symbol('skipReply')
 const MAX_LLM_REPLY_CHARS = 80
 const MAX_LLM_INFLIGHT = 2
 
@@ -152,12 +147,10 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
   const initialBatchMs = options.initialBatchMs ?? 3000
   const startupGraceMs = options.startupGraceMs ?? 5000
   let firstCommentAt: number | undefined
-  /**
-   * 回复资格：昵称 + 内容 → 第一次读到的时间、那时能不能提回复。
-   * 页面换规则、重新加载时会用新的 id 把列表里的旧评论再报一遍，靠这个认出来；只在内存里，最多留 3 小时 / 2 万条。
-   */
-  const replyFirstSeen = new Map<string, { at: number; eligible: boolean }>()
-  const REPLY_MEMORY_MS = 3 * 60 * 60 * 1000
+  // 平台编号稳定时按编号判重。无编号又无法证实是追加时，沿用首次看到的资格。
+  const replyFirstSeen = new Map<string, { at: number; skip?: string }>()
+  const activity: RecordEntry[] = []
+  let sessionPath: string | undefined
   const REPLY_MEMORY_MAX = 20_000
   const hot = new Map<string, HotEntry>()
   const llm = new Map<string, LlmEntry>()
@@ -219,6 +212,17 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
       report(error)
       return null
     }
+  }
+
+  const syncSession = (): CommentRecordInfo | null => {
+    const record = recordInfo()
+    if (record?.path !== sessionPath) {
+      if (sessionPath) firstCommentAt = undefined
+      sessionPath = record?.path
+      activity.length = 0
+      replyFirstSeen.clear()
+    }
+    return record
   }
 
   let state: CommentAssistantState = emptyState(now())
@@ -347,7 +351,11 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
       flagged,
       recentCount: comments.length,
       suggesterConfigured: suggester.configured,
-      record: recordInfo(),
+      record: syncSession(),
+      activity: activity.map((e) => ({
+        at: e.at,
+        status: e.reply?.getStatus()?.label ?? e.skipReason ?? '原因待查'
+      })),
       replyModel: replyModelStatus()
     }
     const nextSignature = JSON.stringify({ ...next, updatedAt: 0 })
@@ -411,72 +419,86 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
     comments.push(stored)
     seenIds.add(stored.id)
 
-    let reply: RecordEntry['reply']
-    if (!own && options.replier) {
+    const entry: RecordEntry = {
+      at: Number.isFinite(comment.at) ? comment.at : stored.at,
+      ...(comment.messageId ? { messageId: comment.messageId } : {}),
+      ...(comment.snapshotIndex !== undefined ? { snapshotIndex: comment.snapshotIndex } : {}),
+      user, text,
+      ...(typeof comment.type === 'string' && comment.type.trim() !== '' ? { type: comment.type.trim() } : {}),
+      category,
+      reasons: stored.reasons,
+      ...(own ? { own: true } : {})
+    }
+
+    // 重启后首屏可能全部被记录器去重，保护期要从看到首屏算起。
+    syncSession()
+    if (!own) firstCommentAt ??= stored.at
+    const initial = stored.at - createdAt < startupGraceMs || stored.at - (firstCommentAt ?? stored.at) < initialBatchMs
+
+    const accepted = (row: RecordEntry, opening: boolean): void => {
       const replier = options.replier
+      if (own || !replier || stopped) return
       try {
-        const t = now()
-        if (firstCommentAt === undefined) firstCommentAt = t
-        const replyKey = `${normalizeText(user)}\u0000${normalizeText(text)}`
-        let seen = replyFirstSeen.get(replyKey)
-        if (!seen) {
-          // 首批（启动时页面上已有的）、暂停期间 / 没开播时到的：以后都不提
-          const initial = t - createdAt < startupGraceMs || t - firstCommentAt < initialBatchMs
-          seen = { at: t, eligible: !initial && replier.isActive() }
-          replyFirstSeen.set(replyKey, seen)
-          if (replyFirstSeen.size > REPLY_MEMORY_MAX) {
-            for (const [k, v] of replyFirstSeen) if (t - v.at > REPLY_MEMORY_MS || replyFirstSeen.size > REPLY_MEMORY_MAX) replyFirstSeen.delete(k)
-          }
+        if (opening) syncSession()
+        activity.unshift(row)
+        activity.length = Math.min(activity.length, 5)
+        const fallback = `text:${normalizeText(user)}\u0000${normalizeText(text)}`
+        const key = comment.messageId ? `id:${comment.messageId}` : fallback
+        let seen = replyFirstSeen.get(key)
+        const snapshot = opening || comment.snapshotIndex !== undefined
+        const appended = !comment.messageId && comment.appended && !snapshot
+        if (!seen || appended) {
+          const protection = initial ? '首批评论，仅记录' : snapshot ? '页面重读，仅记录' : undefined
+          seen = { at: Math.min(stored.at, row.at), skip: replier.inactiveReason() ?? protection }
+          replyFirstSeen.set(key, seen)
+          // 重连时若丢了平台编号，仍保护曾经读到的旧行。
+          if (comment.messageId) replyFirstSeen.set(fallback, seen)
+          while (replyFirstSeen.size > REPLY_MEMORY_MAX) replyFirstSeen.delete(replyFirstSeen.keys().next().value!)
+        } else if (seen.skip) {
+          // 首次读到时的“已暂停”等状态不能冒充此刻的状态。
+          row.skipReason = '疑似重复评论，仅记录'
+          return
         }
-        if (!seen.eligible) throw SKIP_REPLY
+        if (seen.skip || snapshot) {
+          row.skipReason = seen.skip ?? '页面重读，仅记录'
+          return
+        }
         const replyRules = rules.reply
-        const throttle = {
-          answerCooldownMs: (replyRules?.answerCooldownSec ?? DEFAULT_REPLY_COOLDOWN_SEC) * 1000,
-          userCooldownMs: (replyRules?.userCooldownSec ?? DEFAULT_REPLY_COOLDOWN_SEC) * 1000,
-          requireQuestion: replyRules?.requireQuestion !== false,
-          ignoreNicknames: Array.isArray(replyRules?.ignoreNicknames) ? replyRules.ignoreNicknames.filter((n): n is string => typeof n === 'string') : [],
-          maxCommentAgeMs:
-            (typeof replyRules?.maxCommentAgeSec === 'number' && replyRules.maxCommentAgeSec > 0 ? replyRules.maxCommentAgeSec : DEFAULT_MAX_COMMENT_AGE_SEC) * 1000
-        }
         const proposal = replier.consider(
-          { text, firstSeenAt: seen.at, user: typeof comment.user === 'string' ? comment.user : '', category, ...(cartIndex !== undefined ? { cartIndex } : {}), flagged: stored.reasons.length > 0 },
+          {
+            text, user, category, cartIndex, firstSeenAt: seen.at, flagged: stored.reasons.length > 0,
+            onSkip: (reason) => { row.skipReason = reason }
+          },
           all,
-          throttle
+          {
+            answerCooldownMs: (replyRules?.answerCooldownSec ?? DEFAULT_REPLY_COOLDOWN_SEC) * 1000,
+            userCooldownMs: (replyRules?.userCooldownSec ?? DEFAULT_REPLY_COOLDOWN_SEC) * 1000,
+            requireQuestion: replyRules?.requireQuestion !== false,
+            ignoreNicknames: Array.isArray(replyRules?.ignoreNicknames) ? replyRules.ignoreNicknames.filter((n): n is string => typeof n === 'string') : [],
+            maxCommentAgeMs:
+              (typeof replyRules?.maxCommentAgeSec === 'number' && replyRules.maxCommentAgeSec > 0 ? replyRules.maxCommentAgeSec : DEFAULT_MAX_COMMENT_AGE_SEC) * 1000
+          }
         )
         if (proposal) {
-          // 同一条评论（昵称 + 内容）只提一次：不管之后是发了、取消、过期还是被拦，页面再报上来也不再提
-          seen.eligible = false
-          // 模型起草的要等模型回来才有文字，所以用取值函数
-          reply = {
-            get text() {
-              return proposal.text()
-            },
+          seen.skip = '相同评论已处理'
+          row.reply = {
+            get text() { return proposal.text() },
             getStatus: () => proposal.status(),
             ...(proposal.byModel ? { byModel: true } : {})
           }
         }
       } catch (error) {
-        if (error !== SKIP_REPLY) report(error)
+        row.skipReason = '回复判断异常，原因待查'
+        report(error)
       }
     }
     if (options.recorder) {
       try {
-        options.recorder.record({
-          at: Number.isFinite(comment.at) ? comment.at : stored.at,
-          ...(comment.messageId ? { messageId: comment.messageId } : {}),
-          ...(comment.snapshotIndex !== undefined ? { snapshotIndex: comment.snapshotIndex } : {}),
-          user,
-          text,
-          ...(typeof comment.type === 'string' && comment.type.trim() !== '' ? { type: comment.type.trim() } : {}),
-          category,
-          reasons: stored.reasons,
-          ...(own ? { own: true } : {}),
-          ...(reply ? { reply } : {})
-        })
+        options.recorder.record(entry, accepted)
       } catch (error) {
         report(error)
       }
-    }
+    } else accepted(entry, false)
     recompute()
   }
 
@@ -525,6 +547,8 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
       stopped = true
       comments = []
       seenIds.clear()
+      activity.length = 0
+      replyFirstSeen.clear()
       hot.clear()
       llm.clear()
       state = emptyState(now())

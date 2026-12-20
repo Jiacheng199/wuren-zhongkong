@@ -164,6 +164,32 @@ describe('反馈截图', () => {
 })
 
 describe('提交', () => {
+  it('旧预览和发生时间错位时不落盘不外发，刷新后保留选图，只能提交一次', async () => {
+    let now = new Date(2026, 11, 20, 20, 16, 22).getTime()
+    const t = setup({ now: () => now, collect: async () => SECTIONS.map(s => s.id === 'log' ? { ...s, text: String(now) } : s) })
+    const shot = t.service.addImage(Buffer.from('TEST'))
+    const p = await t.service.preview()
+    const input = { kind: 'bug', description: '5号', imageIds: [shot], sections: ['log'], previewId: p.id }
+    now += 99_000
+    expect((await t.service.submit(input)).ok).toBe(false)
+    const history = await t.service.preview(now - 30 * 60_000)
+    expect((await t.service.submit({ ...input, previewId: history.id })).ok).toBe(false)
+    expect(readdirSync(dir)).toEqual([])
+    expect(t.messages).toEqual([])
+    const fresh = await t.service.preview()
+    const confirm = () => t.service.submit({ ...input, previewId: fresh.id })
+    const pair = await Promise.all([confirm(), confirm()])
+    expect(pair.filter(x => x.ok)).toHaveLength(1)
+    await t.service.settled()
+    expect(t.messages).toHaveLength(1)
+    expect(t.messages[0]).toContain(String(now))
+    expect(t.messages[0]).not.toContain('软件和运行状态')
+    expect(t.messages[0]).toContain('采集时间')
+    expect(t.messages[0]).not.toContain('大橙子')
+    expect((await t.latest()).imageCount).toBe(1)
+    t.service.stop()
+  })
+
   it('只同步发到飞书的编号，进度离线可见且旧消息不覆盖新消息', async () => {
     const t = setup()
     const row = await t.submit()
@@ -345,6 +371,13 @@ describe('重开软件以后', () => {
 
 describe('飞书消息', () => {
   const head = { id: 'x', kind: 'bug' as const, createdAt: 0, description: '描述'.repeat(1000), imageCount: 0, version: '1' }
+  it('大量换行不挤掉描述和异常，也不让富文本本身超限', () => {
+    const description = '行\n'.repeat(999) + '结束'
+    const body = feishuBody({ ...head, description }, [{ id: 'errors', title: '软件报错', text: '程序超时' }], '本机')
+    expect(Buffer.byteLength(body)).toBeLessThanOrEqual(18 * 1024)
+    expect(body).toContain(JSON.stringify(description).slice(1, -1))
+    expect(body).toContain('程序超时')
+  })
   it('放不下时去掉最早的日志，描述留全，不超过 20 KB', () => {
     const text = Array.from({ length: 300 }, (_, i) => `第${i}条${'日志'.repeat(60)}`).join('\n')
     const body = feishuBody(head, [{ id: 'log', title: '操作日志', text }], '在哪')

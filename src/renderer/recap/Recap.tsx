@@ -1,6 +1,7 @@
 /** 下播复盘只读取直播记录，确认导入的报表在本机按场另存。 */
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { CommentHistory, ImportApi, RecapReport, RecapSession, RecapSuspect } from '@shared/recap'
+import type { ReviewedComments } from '../../main/comments/types'
+import type { ImportApi, RecapReport, RecapSession, RecapSuspect } from '@shared/recap'
 import { analysis } from './analysis'
 import { ImportReports } from './ImportReports'
 import { clockSec, elapsedText, headline, plainText, reportTime, sections, sessionLabel, subtitle } from './view'
@@ -8,7 +9,7 @@ import { clockSec, elapsedText, headline, plainText, reportTime, sections, sessi
 export interface RecapSource extends ImportApi {
   listRecaps(): Promise<RecapSession[]>
   getRecap(id: string): Promise<RecapReport | null>
-  getCommentHistory(file?: string | null): Promise<CommentHistory>
+  getCommentHistory(file?: string | null): Promise<ReviewedComments>
 }
 
 /** onClose：复盘在主窗口里打开（CLAUDE.md 第 31 条），点“关闭”收起来 */
@@ -84,7 +85,7 @@ function commentSessionLabel(file: string): string {
 }
 
 function CommentReview({ source, report, back, onClose }: { source: RecapSource; report: RecapReport | null; back: () => void; onClose?: () => void }) {
-  const [history, setHistory] = useState<CommentHistory | null>(null)
+  const [history, setHistory] = useState<ReviewedComments | null>(null)
   const [busy, setBusy] = useState(true)
   const [error, setError] = useState(false)
   const [page, setPage] = useState(0)
@@ -148,7 +149,10 @@ function CommentReview({ source, report, back, onClose }: { source: RecapSource;
             {rows.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE).map((row, i) => (
               <li key={i}>
                 <span className="rc-when">{row.time}<small>开播第 {row.minute} 分钟</small></span>
-                <div className="rc-comment">{row.text}</div>
+                <div className="rc-comment">
+                  {row.text}
+                  <small>{row.status || '未记录处理结果'}</small>
+                </div>
               </li>
             ))}
           </ul>
