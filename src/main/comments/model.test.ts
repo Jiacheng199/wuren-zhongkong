@@ -49,6 +49,8 @@ describe('解析输出', () => {
   })
 
   it('不是 JSON 抛错', () => {
+    expect(parseReplyOutput('{"reply":false,"why":{"private":"x"}}')).toEqual({ reply: false, invalid: true })
+    expect(parseReplyOutput('{"reply":"true","text":"好的","why":42}')).toEqual({ reply: true, text: '好的' })
     expect(() => parseReplyOutput('不回')).toThrow()
     expect(() => parseReplyOutput('{}')).toThrow()
   })

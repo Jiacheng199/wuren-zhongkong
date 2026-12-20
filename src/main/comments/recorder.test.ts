@@ -88,7 +88,7 @@ describe('分场', () => {
     expect(raw.endsWith('\r\n')).toBe(true)
     expect(raw.replace(/\r\n/g, '')).not.toContain('\n')
     expect((await rows('评论-2026-12-12-1326.csv')).slice(1)).toEqual([
-      ['2026-12-12 13:27:30', '2', '测试用户A', '偏码吗', '', '尺码', '', '', '', '', ''],
+      ['2026-12-12 13:27:30', '2', '测试用户A', '偏码吗', '评论', '尺码', '', '', '', '', ''],
       ['2026-12-12 13:27:30', '2', '测试用户B', '骗子', '问询', '其他', '是', '敏感词：骗子', '', '', '']
     ])
     expect(r.getInfo()).toEqual({ path: join(dir, '评论-2026-12-12-1326.csv'), count: 2, failing: false })
@@ -114,6 +114,13 @@ describe('分场', () => {
     await r.flush()
     expect(await csvFiles()).toEqual(['评论-2026-12-12-1326.csv'])
     expect((await rows('评论-2026-12-12-1326.csv')).slice(1).map((x) => x[1])).toEqual(['6', '36'])
+  })
+
+  it('旧场次只有模型不回状态时明确标注原因未保存', async () => {
+    const file = recordFileName(START)
+    await fsp.writeFile(join(dir, file), '时间,开播后第几分钟,内容,回复状态\n' +
+      formatLocalTime(START) + ',1,你好,模型判断不回（模型起草）\n')
+    expect((await readCommentHistory(dir, file)).rows[0]?.status).toBe('模型判断不回 · 旧记录未保存具体原因')
   })
 
   it('下播收尾，再开播是新文件；同一分钟就加后缀，不覆盖', async () => {
@@ -187,7 +194,20 @@ describe('按场回看', () => {
     expect(accepted).toHaveBeenCalledTimes(1)
     const history = await readCommentHistory(dir)
     expect(history.rows.map((row) => row.status)).toEqual(['未命中可用的标准答案', '已发送'])
-    expect(JSON.stringify(history)).not.toMatch(/测试昵称|回复原文|old|new/)
+    expect(history.rows[0]?.user).toBe('测试昵称')
+    expect(JSON.stringify(history)).not.toMatch(/回复原文|old|new/)
+  })
+
+  it('评论回看标注本机昵称与消息类型，自己的回复和观众同文分开', async () => {
+    const r = make()
+    r.setLive(START)
+    r.record(entry('@甲', '好'))
+    r.record(entry('乙', '好', { type: '观众回复' }))
+    r.record(entry('店铺', '好', { own: true }))
+    await r.stop()
+    expect((await readCommentHistory(dir)).rows.map(({ user, type }) => [user, type])).toEqual([
+      ['@甲', '评论'], ['乙', '观众回复'], ['店铺', '软件回复']
+    ])
   })
 
   it('没有状态列的旧场次仍能回看，不推测未回复的原因', async () => {
@@ -195,7 +215,7 @@ describe('按场回看', () => {
     expect((await readCommentHistory(dir)).rows).toEqual([{ time: formatLocalTime(START), minute: 1, text: '这是什么颜色' }])
   })
 
-  it('不用话术记录也能分场，按时间升序，同秒保留采集顺序，只读评论正文', async () => {
+  it('不用话术记录也能分场，按时间升序，同秒保留采集顺序和昵称', async () => {
     const r = make()
     r.setLive(START, 'seen')
     r.record(entry('昵称', '跨天', { at: START + 12 * 60 * MIN }))
@@ -211,7 +231,7 @@ describe('按场回看', () => {
     expect(latest.rows.map((row) => row.text)).toEqual(['第二场'])
     expect((await readCommentHistory(dir, recordFileName(START - MIN))).rows).toEqual([])
     const first = await readCommentHistory(dir, recordFileName(START))
-    expect(first.rows).toEqual([
+    expect(first.rows).toMatchObject([
       { time: '2026-12-12 13:26:00', minute: 1, text: '@同秒第一条' },
       { time: '2026-12-12 13:26:00', minute: 1, text: '第二条,"内容"\n换行' },
       { time: '2026-12-13 01:26:00', minute: 721, text: '跨天' }
@@ -229,7 +249,7 @@ describe('按场回看', () => {
     for (let i = 0; i < 2; i++) {
       const h = await readCommentHistory(dir, name)
       expect(h.rows).toHaveLength(100)
-      expect(h.rows[0]).toEqual({ time: formatLocalTime(START), minute: 1, text: '同文', status: '已发送（模型起草）' })
+      expect(h.rows[0]).toEqual({ time: formatLocalTime(START), minute: 1, text: '同文', user: '甲', status: '已发送（模型起草）' })
       expect(h.rows.at(-1)?.status).toBe('已暂停')
     }
     expect(await readFile(join(dir, name), 'utf8')).toBe(raw)
@@ -549,6 +569,25 @@ describe('写入', () => {
       vi.useRealTimers()
       await r.stop()
     }
+  })
+
+  it('下播最后一批写失败，等待补写后只归类一次，保留本场开头和末尾', async () => {
+    const { fs, state } = countingFs()
+    const r = make({ fs, retryMs: 60_000 })
+    const classify = vi.fn(async () => '[{"id":0,"category":"提问"},{"id":1,"category":"好评"}]')
+    r.setClassifier!(() => classify)
+    r.setLive(START)
+    r.record(entry('甲', '有货吗'))
+    await r.flush()
+    state.fail = 'EBUSY'
+    r.record(entry('乙', '满意'))
+    await r.setLive(undefined)
+    expect(classify).not.toHaveBeenCalled()
+    state.fail = undefined
+    await r.flush()
+    await r.stop()
+    expect(classify).toHaveBeenCalledTimes(1)
+    expect((await readCommentHistory(dir)).rows.map((row) => row.category)).toEqual(['提问', '好评'])
   })
 
   it('追加已落盘但返回错误，重试不能重复追加无编号整批', async () => {

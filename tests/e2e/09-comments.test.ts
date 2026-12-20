@@ -7,6 +7,7 @@
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { classifyRecording } from '../../src/main/comments/classification'
 import { csvLine } from '../../src/main/comments/csv'
 import type { CommentAssistantState } from '../../src/main/comments/types'
 import type { CommentHistory } from '@shared/recap'
@@ -168,7 +169,9 @@ describe.skipIf(!enabled)('联调：评论助手', () => {
     }, 30_000)
     expect(text).toContain('滚动评论99')
     expect(text).toContain('已暂停')
-    expect(text).not.toContain('末位观众')
+    expect(text).toContain('末位观众')
+    expect(text).toContain('本场未归类')
+    expect(await app.js('recap', `document.querySelector('[aria-label="整场评论"] li:last-child .rc-author span').textContent`)).toBe('评论')
     for (const tab of ['live', 'recap']) {
       await app.js('navigation', `document.querySelector('[data-nav="${tab}"]').click()`)
       await until('切到' + tab, () => app.js('navigation', `!!document.querySelector('[data-nav="${tab}"][aria-current="page"]')`))
@@ -182,6 +185,7 @@ describe.skipIf(!enabled)('联调：评论助手', () => {
     const raw = csvLine(['时间', '开播后第几分钟', '内容', '回复状态', '评论标识']) +
       Array.from({ length: 100 }, (_, i) => line(i, '首批评论，仅记录')).join('') + line(0, '已发送') + line(0, '页面重读，仅记录')
     writeFileSync(path, raw)
+    await classifyRecording(path, async () => '[{"id":0,"category":"好评"}]', new AbortController().signal)
     const refresh = () => app.js('recap', `[...document.querySelectorAll('button')].find(b => b.textContent === '刷新').click()`)
     const select = (file: string) => app.js('recap', `(() => {
       const menu = document.querySelector('[aria-label="选择评论场次"]')
@@ -198,6 +202,10 @@ describe.skipIf(!enabled)('联调：评论助手', () => {
       })
       expect(body).not.toContain('下一页')
       expect(body).toContain('已发送')
+      expect(body).toContain('昵称未记录')
+      expect(body).toContain('已由评论回复模型归类')
+      expect(await app.js('recap', `document.querySelectorAll('.rc-category').length`)).toBe(100)
+      expect(body).toContain('好评')
       expect(await app.js('recap', `document.querySelectorAll('[aria-label="整场评论"] li').length`)).toBe(100)
       if (i === 0) await refresh()
     }

@@ -3,7 +3,11 @@ import type { PageComment } from '@shared/adapter'
 import type { ActionRecord, ActionRequest, ActionStatus, EngineState, Product, SessionConfig } from '@shared/types'
 import { createCommentAssistant } from './assistant'
 import { createLimitedModel, type ReplyModel, type ReplyModelInput, type ReplyModelOutput } from './model'
-import type { RecordEntry } from './recorder'
+import { createCommentRecorder, type RecordEntry } from './recorder'
+import { readCommentHistory } from './history'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { createReplyProposer, validateModelReply } from './replies'
 import { createModelSuggester } from './suggest'
 import type { StandardAnswer } from './types'
@@ -55,7 +59,7 @@ const ANSWERS: StandardAnswer[] = [{ id: 'ship', category: 'shipping', keywords:
 
 type Reply = (input: ReplyModelInput) => ReplyModelOutput | Promise<ReplyModelOutput>
 
-function setup(opts: { config?: Partial<NonNullable<SessionConfig['commentReply']>>; reply?: Reply; model?: ReplyModel; perMinute?: number } = {}) {
+function setup(opts: { config?: Partial<NonNullable<SessionConfig['commentReply']>>; reply?: Reply; model?: ReplyModel; perMinute?: number; productsOnly?: boolean } = {}) {
   const fe = fakeEngine()
   const inputs: ReplyModelInput[] = []
   const reply: Reply = opts.reply ?? (() => ({ reply: true, text: '下单后 48 小时内发货' }))
@@ -72,7 +76,7 @@ function setup(opts: { config?: Partial<NonNullable<SessionConfig['commentReply'
     engine: fe.engine,
     getConfig: () => config,
     model,
-    getContext: () => ({ knowledge: '下单后 48 小时内发货，默认中通。', products: PRODUCTS })
+    getContext: () => ({ knowledge: opts.productsOnly ? '' : '下单后 48 小时内发货，默认中通。', products: PRODUCTS })
   })
   let listener: ((c: PageComment) => void) | undefined
   const records: RecordEntry[] = []
@@ -82,7 +86,7 @@ function setup(opts: { config?: Partial<NonNullable<SessionConfig['commentReply'
       listener = l
       return () => undefined
     },
-    getAnswers: () => ANSWERS,
+    getAnswers: () => opts.productsOnly ? [] : ANSWERS,
     replier,
     recorder: {
       record(e, accepted) {
@@ -159,9 +163,75 @@ describe('模型起草回复', () => {
     say('测试用户A', '主播好漂亮')
     await vi.advanceTimersByTimeAsync(0)
     expect(submitted).toEqual([])
-    expect(records[0]!.reply!.getStatus()).toEqual({ label: '模型判断不回', final: true })
+    expect(records[0]!.reply!.getStatus()).toEqual({ label: '模型判断不回 · 闲聊', final: true })
     assistant.refresh()
-    expect(assistant.getState().activity).toEqual([{ at: Date.now(), status: '模型判断不回' }])
+    expect(assistant.getState().activity).toEqual([{ at: Date.now(), status: '模型判断不回 · 闲聊' }])
+  })
+
+  it.each(['auto', 'confirm'] as const)('%s 同文逆序返回，逐条写盘后重新读取', async level => {
+    const reasons = ['问了鞋码，知识库没有这款的尺码表', '未说明是哪款商品，无法确定答案', '问发货时间，资料没有说明', '只是打招呼，没有商品问题']
+    const pending: ((o: ReplyModelOutput) => void)[] = []
+    const { say, records, inputs, assistant, submitted } = setup({
+      productsOnly: true, config: { level }, reply: () => new Promise(resolve => pending.push(resolve))
+    })
+    const dir = await mkdtemp(join(tmpdir(), 'comment-reason-'))
+    try {
+      const recorder = createCommentRecorder({ dir, heartbeatMs: 0 })
+      recorder.setLive(Date.now(), 'seen')
+      for (const [i, question] of ['这款鞋码怎么选', '这款鞋码怎么选', '什么时候发货', '你好'].entries()) {
+        say('观众' + i, question)
+        recorder.record(records[i]!)
+        await vi.advanceTimersByTimeAsync(0)
+        if (i % 2) {
+          for (const j of [i, i - 1]) pending[j]!({ reply: false, text: '不可发送', why: reasons[j]! })
+          await vi.advanceTimersByTimeAsync(0)
+        }
+      }
+      assistant.refresh()
+      expect(inputs).toHaveLength(4)
+      expect(submitted).toEqual([])
+      const labels = reasons.map(r => '模型判断不回 · ' + r)
+      expect(assistant.getState().activity?.map(a => a.status)).toEqual([...labels].reverse())
+      recorder.setLive(undefined)
+      await recorder.flush()
+      const history = await readCommentHistory(dir)
+      expect(history.rows.map(r => [r.text, r.status])).toEqual(labels.map((s, i) => [records[i]!.text, s]))
+      expect(JSON.stringify(records)).not.toContain('不可发送')
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it.each([undefined, '不回', '提示词：测试', '电话13812345678', 'sk-test-key', '<think>分析</think>', '闲聊\n地址'])('不保存不安全或缺失的原因 %s', async why => {
+    const { say, records, submitted } = setup({ reply: () => ({ reply: false, ...(why ? { why } : {}) }) })
+    say('甲', '你好')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(records[0]!.reply!.getStatus()?.label).toBe('模型判断不回 · ' + (why ? '原因无效或不符合安全要求' : '未提供具体原因'))
+    expect(submitted).toEqual([])
+  })
+
+  it.each(['auto', 'confirm'] as const)('%s 正常回复只发送 text，失败仍显示发送失败', async level => {
+    const { say, submitted, records, settle } = setup({
+      config: { level }, reply: () => ({ reply: true, text: '默认中通', why: '内部理由' })
+    })
+    say('甲', '什么快递')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(submitted[0]).toMatchObject({ level, replyText: '@甲 默认中通' })
+    expect(JSON.stringify(submitted)).not.toContain('内部理由')
+    settle('a0', 'failed')
+    expect(records[0]!.reply!.getStatus()?.label).toBe('发送失败')
+  })
+
+  it.each(['切场', '超时'])('%s 后不接收迟到的原因', async scenario => {
+    let done!: (o: ReplyModelOutput) => void
+    const { say, state, records } = setup({ reply: () => new Promise(resolve => { done = resolve }) })
+    say('甲', '你好')
+    await vi.advanceTimersByTimeAsync(0)
+    if (scenario === '切场') state.liveStartedAt = Date.now() + 1
+    else await vi.advanceTimersByTimeAsync(4100)
+    done({ reply: false, why: '闲聊' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(records[0]!.reply!.getStatus()?.label).toBe(scenario === '切场' ? '接管或下播，已取消' : '模型回应超时')
   })
 
   it.each([

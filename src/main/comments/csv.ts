@@ -121,3 +121,9 @@ export function distinctComments(header: string[], data: string[][]): string[][]
   }
   return rows
 }
+
+export function parseRecording(csv: string) {
+  const [header = [], ...data] = parseCsv(csv)
+  const rows = distinctComments(header, data)
+  return { header, rows, merged: rows.length !== data.length }
+}

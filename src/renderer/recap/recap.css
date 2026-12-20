@@ -19,6 +19,10 @@
 .rc-empty { padding: 60px 0; text-align: center; color: #9aa0a8; }
 .rc-pages { top: 62px; padding: 8px 0; }
 .rc-comment { white-space: pre-wrap; }
+.rc-author { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-bottom: 3px; color: #c2d3ec; font-size: 13px; }
+.rc-author strong { min-width: 0; }
+.rc-author span { padding: 0 6px; border-radius: 4px; background: #2a3039; color: #c3cbd5; }
+.rc-author .rc-category { background: #173832; color: #93e3ca; }
 @media (max-width: 480px) {
   .recap ul[aria-label="整场评论"] li { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .recap ul[aria-label="整场评论"] .rc-when { overflow-wrap: anywhere; }
