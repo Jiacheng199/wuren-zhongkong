@@ -46,6 +46,7 @@ export function OperatorPanel({ state, page, actions, readOnly, now, cartRead }:
   if (!showOperator(page)) return null
 
   const cart = state.cart
+  const empty = cartRead.status?.complete && cartRead.status.known === 0
   const fresh = cartFreshness(cart, state.cartUpdatedAt, now)
   const rows = cart ? filterCart(cart, query) : []
   const explainingRow = cart?.find((r) => r.explaining)
@@ -78,7 +79,7 @@ export function OperatorPanel({ state, page, actions, readOnly, now, cartRead }:
           </button>
           {!folded && <span className="hint">直接在这里点讲解</span>}
         </h2>
-        {!folded && <span className={`op-fresh${fresh.stale ? ' is-stale' : ''}`}>{fresh.text}</span>}
+        {!folded && !empty && <span className={`op-fresh${fresh.stale ? ' is-stale' : ''}`}>{fresh.text}</span>}
       </div>
       {sections.summary && <FoldedSummary state={state} cartRead={cartRead} paused={paused} readOnly={readOnly} inflight={inflight} rowMsg={rowMsg} onExplain={onExplain} />}
       {sections.readBar && cartRead.available && <CartReadBar control={cartRead} now={now} />}
@@ -141,7 +142,7 @@ export function OperatorPanel({ state, page, actions, readOnly, now, cartRead }:
           </ul>
         </>
       ) : (
-        <p className="empty">还没读到商品列表：确认百应中控台已经打开、已登录，商品列表会自动读进来。</p>
+        <p className="empty">{empty ? '本场暂无商品' : '等待百应登录并加载商品列表，随后自动读取。'}</p>
       )}
     </section>
   )

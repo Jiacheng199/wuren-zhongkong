@@ -74,7 +74,7 @@ export interface PageBridgeEx extends PageBridge {
   /** 按一下回车：按下、字符（\r）、抬起，和真实键盘一样。signal 中止后不再发 */
   pressEnter(signal?: AbortSignal): Promise<void>
   /** signal 中止后不会再发任何鼠标事件，并抛出 ClickAbortedError */
-  clickAt(rect: Rect, signal?: AbortSignal): Promise<void>
+  clickAt(rect: Rect, signal?: AbortSignal, recheck?: () => Promise<void>): Promise<void>
   /** 购物车列表现在画出了哪些行、能往哪边滚（虚拟列表：没画出来的行不存在） */
   cartView(options?: { passive?: boolean }): Promise<CartView>
   /**
@@ -82,7 +82,7 @@ export interface PageBridgeEx extends PageBridge {
    * 和点击一样由主进程用 sendInputEvent 发，页面收到的是普通的滚轮输入，页面自己的虚拟列表照常工作；
    * 预加载脚本不改 scrollTop。signal 中止后不再发，并抛出 ClickAbortedError。
    */
-  scrollAt(point: { x: number; y: number }, deltaY: number, signal?: AbortSignal): Promise<void>
+  scrollAt(point: { x: number; y: number }, deltaY: number, signal?: AbortSignal, allowed?: () => boolean): Promise<void>
   /**
    * 让页面自己把商品列表往下滚 deltaY 像素（负数往上），返回实际滚了多少。默认不用（见 ./seek 开头的说明），
    * 只有执行器的 seek.scriptFallback 打开、并且滚轮没反应时才会调。
@@ -241,13 +241,14 @@ export function createPageBridge(webContents: PageWebContents, options: PageBrid
       }
     },
 
-    async clickAt(rect, signal) {
+    async clickAt(rect, signal, recheck) {
       if (signal?.aborted) throw new ClickAbortedError()
       const cssX = rect.x + rect.width / 2
       const cssY = rect.y + rect.height / 2
       // 先告诉页面“这个坐标马上有一次软件点击”，页面就不会把它当成运营手动点的
       const expect: ExpectClick = { x: cssX, y: cssY }
       await request<boolean>(PAGE_CHANNELS_EX.expectClick, expect)
+      if (recheck && !signal?.aborted) await recheck()
       // 一键接管可能就发生在刚才等待的时候：发点击前最后再看一眼
       if (signal?.aborted) throw new ClickAbortedError()
       if (disposed || webContents.isDestroyed()) throw new Error('页面已经关闭')
@@ -263,13 +264,15 @@ export function createPageBridge(webContents: PageWebContents, options: PageBrid
 
     cartView: (options) => request<CartView>(PAGE_CHANNELS_EX.cartView, { passive: options?.passive === true }),
 
-    async scrollAt(point, deltaY, signal) {
+    async scrollAt(point, deltaY, signal, allowed) {
       if (signal?.aborted) throw new ClickAbortedError()
       // 先告诉页面“这个位置马上有一次软件发的滚轮”，页面就不会把它当成运营自己在滚
       const expect: ExpectClick = { x: point.x, y: point.y, wheel: true, deltaY }
       await request<boolean>(PAGE_CHANNELS_EX.expectClick, expect)
       if (signal?.aborted) throw new ClickAbortedError()
       if (disposed || webContents.isDestroyed()) throw new Error('页面已经关闭')
+      // 登记滚轮期间运营可能已调回前台，发送前再核实一次。
+      if (allowed && !allowed()) throw new ClickAbortedError()
       // 坐标和滚动量都要乘上页面缩放比例（sendInputEvent 用的不是 CSS 像素）
       const zoom = webContents.getZoomFactor() || 1
       webContents.sendInputEvent({

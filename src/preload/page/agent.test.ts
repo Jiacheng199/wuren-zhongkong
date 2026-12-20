@@ -22,9 +22,10 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-function start(search = '', options: { rules?: boolean; realClick?: boolean } = {}): { page: MockPage; agent: PageAgent } {
+function start(search = '', options: { rules?: boolean; realClick?: boolean; explainOnly?: boolean } = {}): { page: MockPage; agent: PageAgent } {
   page = loadMock(search)
   agent = createPageAgent({
+    explainOnly: options.explainOnly,
     window: page.window,
     document: page.document,
     geometry: page.geometry,
@@ -221,6 +222,34 @@ describe('页面代理：上报', () => {
 })
 
 describe('页面代理：分清运营点的和软件点的', () => {
+  it('后台只上报商品与场次，评论首屏和新增都不采集', async () => {
+    const { page } = start('', { explainOnly: true })
+    const root = page.document.documentElement
+    Object.assign(root.dataset, { accountId: 'a', shopId: 's', roomId: 'r' })
+    await settle()
+    expect(snapshots().at(-1)).toMatchObject({ liveIdentity: { account: 'a', shop: 's', room: 'r' } })
+    page.mock.addComment('观众', '这条只应由前台读取')
+    delete root.dataset.roomId
+    await settle()
+    expect(snapshots().at(-1)).not.toHaveProperty('liveIdentity')
+    expect(comments()).toEqual([])
+  })
+
+  it('普通浏览不抢占讲解，按下讲解按钮即中断后台，点击只上报一次', async () => {
+    const { page } = start()
+    page.document.documentElement.dataset.roomId = 'r'
+    await settle()
+    const w = page.window as unknown as { MouseEvent: typeof MouseEvent }
+    const button = page.buttons('讲解')[2]!
+    for (const type of ['wheel', 'mousemove', 'mousedown']) page.document.body.dispatchEvent(new w.MouseEvent(type, { bubbles: true }))
+    expect(of(PAGE_EVENTS_EX.explainIntent)).toEqual([])
+    button.dispatchEvent(new w.MouseEvent('mousedown', { bubbles: true }))
+    expect(of(PAGE_EVENTS_EX.explainIntent)).toHaveLength(1)
+    expect(manual()).toEqual([])
+    userClick(page, button)
+    expect(manual()).toHaveLength(1)
+  })
+
   it('运营点了“讲解”“发放”：上报 manualAction，带上是哪一个', async () => {
     const { page } = start()
     await settle()

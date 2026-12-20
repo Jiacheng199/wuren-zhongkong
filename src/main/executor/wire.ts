@@ -27,6 +27,8 @@ import { createPageBridge, type PageBridgeEx, type PageWebContents } from './bri
 import { createCartCatalog, type CartCatalog } from './cartCatalog'
 import { createCartSweeper, type CartSweepBridge, type CartSweeper, type CartSweepOptions } from './cartSweep'
 import { createExecutor, type ExecutorOptions } from './executor'
+import { automaticCart } from './autoCart'
+import { installBackgroundExplain } from './backgroundExplain'
 
 export type EnginePort = Pick<Engine, 'reportPage' | 'noteManualAction' | 'raiseAlert' | 'clearAlert'>
 
@@ -271,7 +273,9 @@ export interface PageConnection {
    * 额外喂一份快照（空闲时滚动列表的那边读到的），和页面自己报上来的一样处理：拼进商品列表、更新当前讲解。
    */
   ingest(snapshot: PageSnapshotEx): void
-  /** 拼起来的商品列表（给空闲滚动判断“还缺哪几行”用） */
+  /** 原页快照交给自动读取器，后台只提交商品目录。 */
+  setCartReader(reader: (s: PageSnapshotEx) => void): void
+  reportCart(): void
   readonly catalog: CartCatalog
 }
 
@@ -294,6 +298,7 @@ export function connectPageToEngine(bridge: Pick<PageBridgeEx, 'onSnapshot' | 'o
   let expiryTimer: ReturnType<typeof setTimeout> | undefined
   let loginAlert = false
   let missingAlert = ''
+  let reader: ((s: PageSnapshotEx) => void) | undefined
   const reportCart = options.cart ?? true
   const catalog = createCartCatalog()
   let lastCartKey = ''
@@ -367,8 +372,12 @@ export function connectPageToEngine(bridge: Pick<PageBridgeEx, 'onSnapshot' | 'o
     }
     checkSummon(snap)
 
-    if (snap.page !== 'liveConsole') return
-    if (reportCart) catalog.ingest(snap)
+    if (reportCart) reader?.(snap)
+    if (snap.page !== 'liveConsole') {
+      if (reader) report()
+      return
+    }
+    if (reportCart && !reader) catalog.ingest(snap)
     liveClock.update(snap)
     const currentExplain = explainTracker.update(snap, snap.live || liveClock.startedAt() !== undefined)
     lastPage = { onlineCount: snap.onlineCount, currentExplain }
@@ -429,7 +438,7 @@ export function connectPageToEngine(bridge: Pick<PageBridgeEx, 'onSnapshot' | 'o
       // 明确写出 undefined：没有人在讲解 / 没开播时，要把引擎里的旧值清掉
       Object.assign(patch, { onlineCount: lastPage.onlineCount, currentExplain: lastPage.currentExplain, liveStartedAt, liveStartSource })
     }
-    if (reportCart && catalog.rows().length > 0) {
+    if (reportCart && (reader || catalog.rows().length > 0)) {
       const cart = cartRows()
       const cartKey = JSON.stringify(cart)
       const updatedAt = catalog.oldestSeenAt()
@@ -479,6 +488,8 @@ export function connectPageToEngine(bridge: Pick<PageBridgeEx, 'onSnapshot' | 'o
   return Object.assign(() => dispose(), {
     dispose,
     ingest: (snapshot: PageSnapshotEx) => onSnapshot(snapshot),
+    setCartReader(fn: (s: PageSnapshotEx) => void) { reader = fn },
+    reportCart: report,
     catalog,
     setLiveElapsedMinutes(minutes: number): boolean {
       if (!liveClock.setManualElapsed(minutes, Date.now())) return false
@@ -552,9 +563,11 @@ export function installPageAdapter(options: InstallOptions): PageAdapter {
   })
   const onSummonNeeded = options.onSummonNeeded ?? options.connect?.onSummonNeeded
   const onSummonResolved = options.onSummonResolved ?? options.connect?.onSummonResolved
+  const background = installBackgroundExplain(options.webContents as Electron.WebContents, bridge, options.rules, options.engine as Engine)
   const inner = createExecutor({
     ...options.executor,
     bridge,
+    backgroundExplain: background?.execute,
     onCovered: (info) => {
       options.executor?.onCovered?.(info)
       onSummonNeeded?.({
@@ -571,7 +584,8 @@ export function installPageAdapter(options: InstallOptions): PageAdapter {
     ...(onSummonResolved ? { onSummonResolved } : {})
   })
   let busy = 0
-  const sweeper = attachCartSweeper({ ...options.sweep, bridge, connection, isBusy: () => busy > 0 })
+  const manual = attachCartSweeper({ ...options.sweep, bridge, connection, isBusy: () => busy > 0 })
+  const sweeper = background ? automaticCart(bridge, background, connection, manual, () => busy > 0, options.sweep?.whyNotAllowed) : manual
   // 执行器干活前先叫停空闲滚动，等它停稳；干完以后一阵子不滚（免得刚滚到的商品又被滚走）
   const executor: ActionExecutor = {
     async execute(record, signal) {
@@ -596,6 +610,7 @@ export function installPageAdapter(options: InstallOptions): PageAdapter {
     sweeper,
     isBusy: () => busy > 0,
     dispose() {
+      background?.dispose()
       sweeper.stop()
       connection.dispose()
       bridge.dispose()

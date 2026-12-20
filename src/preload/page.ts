@@ -12,7 +12,10 @@ import { createPageAgent } from './page/agent'
 import { browserGeometry } from './page/geometry'
 import { PAGE_CHANNELS_EX, PAGE_REPLY_CHANNEL, type PageReply, type PageRequest } from './page/protocol'
 
+const explainOnly = process.argv.includes('--wzk-explain-only')
 const agent = createPageAgent({
+  explainOnly,
+  frameReportMs: explainOnly ? 500 : undefined,
   window,
   document,
   geometry: browserGeometry(window),

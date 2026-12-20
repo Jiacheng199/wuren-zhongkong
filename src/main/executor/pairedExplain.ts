@@ -1,0 +1,102 @@
+import type { CartItem } from '@shared/adapter'
+import type { ActionRecord } from '@shared/types'
+import type { LocateTargetEx, PageSnapshotEx } from '../../preload/page/protocol'
+import type { PageBridgeEx } from './bridge'
+import type { CatalogRow } from './cartCatalog'
+import type { ExecutorBridge } from './executor'
+
+export function liveKey(snap: PageSnapshotEx): string | undefined {
+  const id = snap.liveIdentity
+  if (snap.offline || snap.page !== 'liveConsole' || !snap.live || !snap.loggedIn || !id?.account || !id.shop || !id.room) return
+  return JSON.stringify([id.account, id.shop, id.room])
+}
+
+function sameProduct(a: CatalogRow | CartItem, b: CartItem): boolean {
+  // pageRowId 只在单页内有效，两份页面之间必须有相同的平台商品编号。
+  return !!a.productId && a.productId === b.productId && !!a.title && a.title === b.title
+}
+
+/** 两页独立读取。只接受本场已核实的商品，不把相同序号或相同标题当作同一商品。 */
+export function checkPair(front: PageSnapshotEx, back: PageSnapshotEx, key: string, record: ActionRecord, cached?: CatalogRow): void {
+  if (liveKey(front) !== key || liveKey(back) !== key) throw Error('两页账号、店铺或直播场次无法核对')
+  const n = record.cartIndex
+  const rows = front.cart.filter(r => r.cartIndex === n)
+  const targets = back.cart.filter(r => r.cartIndex === n)
+  if (!n || rows.length > 1 || targets.length > 1) throw Error('讲解商品序号不唯一')
+  const a = rows[0] ?? (front.cartPartial && cached?.cartIndex === n ? cached : undefined)
+  const b = targets[0]
+  if (!a || !b) throw Error(`无法在两页核实 ${n} 号商品`)
+  if (!a.productId || !b.productId) throw Error(`${n} 号缺少稳定商品编号，无法核实两页是否为同一商品`)
+  if (!sameProduct(a, b) || (cached && !sameProduct(cached, b))) throw Error(`${n} 号在两页的商品编号或标题不一致`)
+  if (record.pageTarget && (a.pageRowId !== record.pageTarget.rowId || a.title !== record.pageTarget.title)) throw Error('讲解商品已变化')
+  if (record.productId && record.productId !== b.productId) throw Error('讲解商品编号不符')
+  for (const page of [front, back]) {
+    const active = page.cart.filter(r => r.explaining)
+    if (active.length > 1 || active[0]?.cartIndex !== page.currentExplainCartIndex) throw Error('页面讲解状态不明确')
+  }
+  if (rows[0] && rows[0].explaining !== b.explaining) throw Error('两页目标商品讲解状态不同步')
+  const f = front.currentExplainCartIndex
+  const g = back.currentExplainCartIndex
+  if (f !== g && !((f === undefined && front.cartPartial && !front.cart.some(r => r.cartIndex === g)) ||
+    (g === undefined && back.cartPartial && !back.cart.some(r => r.cartIndex === f)))) throw Error('两页正在讲解的商品不同步')
+}
+
+/** 只把查行、定位、滚轮和一次讲解点击交给原执行器。评论、键盘、表单没有后台入口。 */
+export function pairedBridge(
+  front: Pick<PageBridgeEx, 'getSnapshot'>,
+  back: Pick<PageBridgeEx, 'getSnapshot' | 'locate' | 'clickAt' | 'cartView' | 'scrollAt'>,
+  key: string,
+  record: ActionRecord,
+  cached: CatalogRow | undefined,
+  checkActive: () => void,
+  startingPage?: PageSnapshotEx
+): ExecutorBridge & Pick<PageBridgeEx, 'locate'> {
+  let target: LocateTargetEx | undefined
+  let clicked = false
+  let initial = startingPage
+  const read = async (required = false) => {
+    checkActive()
+    const [a, b] = await Promise.all([front.getSnapshot(), back.getSnapshot()])
+    checkActive()
+    if (liveKey(a) !== key || liveKey(b) !== key) throw Error('后台讲解的登录状态或直播场次已变化')
+    initial ??= a
+    if (!clicked && a.currentExplainCartIndex !== initial.currentExplainCartIndex &&
+        !(a.cartPartial && a.currentExplainCartIndex === undefined && !a.cart.some(r => r.cartIndex === initial?.currentExplainCartIndex))) {
+      throw Error('等待期间前台已切换讲解商品')
+    }
+    if (required || b.cart.some(r => r.cartIndex === record.cartIndex)) checkPair(a, b, key, record, cached)
+    return b
+  }
+  return {
+    getSnapshot: () => read(clicked),
+    cartView: back.cartView,
+    scrollAt: (point, delta, signal) => {
+      checkActive()
+      return back.scrollAt(point, delta, signal)
+    },
+    locate: async t => {
+      target = t
+      const found = await back.locate(t)
+      if (found.hidden === 'covered') throw Error('后台讲解按钮被遮挡')
+      return found
+    },
+    async clickAt(rect, signal) {
+      const button = target
+      const pop = record.kind === 'explainPop'
+      if (!button || (pop ? button.type !== 'cartButton' || button.button !== 'explainPop' : button.type !== 'explainButton') ||
+          !('cartIndex' in button) || button.cartIndex !== record.cartIndex || clicked) throw Error('后台拒绝重复或非讲解操作')
+      await back.clickAt(rect, signal, async () => {
+        const page = await read(true)
+        if ((page.currentExplainCartIndex === record.cartIndex) !== pop) throw Error('点击前讲解状态已变化')
+        const found = await back.locate(button)
+        checkActive()
+        const r = found.rect
+        if (!found.found || !found.visible || found.disabled || !r || r.x !== rect.x || r.y !== rect.y ||
+            r.width !== rect.width || r.height !== rect.height || found.text?.trim() !== (pop ? '弹出讲解卡' : '讲解')) {
+          throw Error('讲解按钮已变化或被遮挡')
+        }
+        clicked = true
+      })
+    }
+  }
+}

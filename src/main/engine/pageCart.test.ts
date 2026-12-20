@@ -237,3 +237,11 @@ describe('页面暂时不收点击，一下都没点（2026-12-17 直播反馈�
     expect(t.find(again.id)?.status).toBe('succeeded')
   })
 })
+
+it('人工讲解也锁定页面行标识和标题，同名替换不能沿用原序号', async () => {
+  const { engine, calls } = setup()
+  engine.reportPage({ cart: [{ cartIndex: 3, title: '防晒衣', pageRowId: 'row-3', explaining: false }], cartUpdatedAt: T0 })
+  expect(engine.explainByOperator(3).ok).toBe(true)
+  await tick(1)
+  expect(calls[0]?.record.pageTarget).toEqual({rowId:'row-3', title:'防晒衣'})
+})
