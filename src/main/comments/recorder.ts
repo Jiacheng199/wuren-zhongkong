@@ -14,7 +14,7 @@
  * 局限：页面读不到开播时长时（source 为 seen），软件关掉不到 30 分钟又开了新的一场，会被当成同一场续写。
  * 续写时开播时间沿用上一场记的（seen 会偏晚，记下来的可能是运营校正过的），页面读到的准确时间除外。
  *
- * 同场按页面消息编号去重。没有编号时，仅在列表重新出现时按顺序比对历史，正常追加的相同发言都记。
+ * 同场按页面消息编号去重。没有编号时，仅在列表重放时按昵称与正文核对出现次数，正常追加的相同发言都记。
  *
  * 写入：攒一小批（默认 2 秒或 50 条）追加写，不每条都同步写。写失败（磁盘满、文件被 Excel 占用）时
  * 评论留在内存里（最多 5000 条），告警一次，每 5 秒重试，写成功后接着写并解除告警。所有错误都接住，不影响别的功能。
@@ -22,7 +22,7 @@
 import { createHash } from 'node:crypto'
 import * as fsp from 'node:fs/promises'
 import { join } from 'node:path'
-import { CSV_BOM, csvLine, formatLocalTime, guardFormula, parseCsv, RECORD_COLUMNS, RECORD_FILE_PATTERN, recordFileName } from './csv'
+import { CSV_BOM, csvLine, distinctComments, formatLocalTime, guardFormula, OWN_REPLY, parseCsv, RECORD_COLUMNS, RECORD_FILE_PATTERN, recordFileName } from './csv'
 import { CATEGORY_LABELS, type CommentCategory, type CommentRecordInfo } from './types'
 
 export type LiveStartSource = 'page' | 'seen' | 'manual'
@@ -30,6 +30,7 @@ export type LiveStartSource = 'page' | 'seen' | 'manual'
 export interface RecordEntry {
   messageId?: string
   snapshotIndex?: number
+  appended?: boolean
   at: number
   user: string
   text: string
@@ -100,7 +101,7 @@ export interface CommentRecorder {
   /** 引擎的开播时间变了就调（engine.subscribe 里） */
   setLive(liveStartedAt: number | undefined, source?: LiveStartSource): void | Promise<{ file: string | null; comments: number | null }>
   /** 只对本场新收的行做回复判断。历史尚未加载完时只记录，不补发。 */
-  record(entry: RecordEntry, onAccepted?: (entry: RecordEntry, opening: boolean) => void): void
+  record(entry: RecordEntry, onAccepted?: (entry: RecordEntry, opening: boolean) => void): 'queued' | 'duplicate' | void
   /** 当前这一场的文件和已写入条数；没在记录时为 null */
   getInfo(): CommentRecordInfo | null
   /** 把攒着的写掉，等所有文件操作做完 */
@@ -130,8 +131,11 @@ interface Session {
   count: number
   ownCount: number
   ids: Set<string>
-  history: string[]
-  replay?: { next: number; end: number }
+  // 只计每种发言的次数，不反复扫描整场历史。每次重放只取实际遇到的键。
+  counts: Map<string, Occurrences>
+  replay?: Map<string, Occurrences>
+  /** 续写时首屏会分段加载，见到上次结束行之前，尾部出现的不一定是新评论。 */
+  resumeTail?: string
   /** 文件里已经有表头 */
   ready: boolean
   /** 这个文件的表头（续写旧版本的文件时按它写） */
@@ -151,30 +155,49 @@ function fingerprint(value: string): string {
   return createHash('sha256').update(value).digest('hex').slice(0, 32)
 }
 
-function commentKey(id: string | undefined, user: string, text: string): string {
-  return id || fingerprint(JSON.stringify([user, text]))
+interface Occurrences {
+  total: number
+  unidentified: number
 }
 
-/** 首屏可能分多次渲染，按原顺序逐条消耗重放的记录。写盘失败重试时不再匹配第二遍。 */
+function remember(s: Session, key: string, id: string | undefined): void {
+  const count = s.counts.get(key) ?? { total: 0, unidentified: 0 }
+  count.total++
+  if (id) s.ids.add(id)
+  else count.unidentified++
+  s.counts.set(key, count)
+}
+
+/** 旧行会因排序、滚动、分批加载而改变位置。一次重读中，每个历史实例最多抵消一行。 */
 function accept(s: Session, e: RecordEntry): boolean {
   const id = e.messageId
-  const key = commentKey(s.columns.includes('评论标识') ? id : undefined, guardFormula(e.user), guardFormula(e.text))
-  if (e.snapshotIndex === 0) s.replay = { next: 0, end: s.history.length }
-  const replay = s.replay
-  if (replay) {
-    // 整屏重绘可能在旧行之间插入新行，只匹配重绘前已有的记录。
-    const match = s.history.indexOf(key, replay.next)
-    if (match >= 0 && match < replay.end) {
-      replay.next = match + 1
-      if (replay.next === replay.end) s.replay = undefined
-      if (id) s.ids.add(id)
+  const key = fingerprint(JSON.stringify([guardFormula(e.user), guardFormula(e.text)]))
+  if (e.snapshotIndex === 0) s.replay = s.counts.size ? new Map() : undefined
+  if (e.appended && !s.resumeTail) s.replay = undefined
+  const known = !!id && s.ids.has(id)
+  if (s.replay) {
+    let left = s.replay.get(key)
+    if (!left) {
+      const count = s.counts.get(key)
+      left = { total: count?.total ?? 0, unidentified: count?.unidentified ?? 0 }
+      s.replay.set(key, left)
+    }
+    // 已有编号不与不同编号合并；旧行没有编号时可在重读中补认一个。
+    if (left.total > 0 && (!id || known || left.unidentified > 0)) {
+      left.total--
+      if (s.resumeTail === key && left.total === 0) s.resumeTail = undefined
+      if (id && !known) {
+        left.unidentified--
+        s.counts.get(key)!.unidentified--
+        s.ids.add(id)
+      }
       return false
     }
-    if (e.snapshotIndex === undefined || replay.end === 0) s.replay = undefined
+    if (e.snapshotIndex === undefined && !known) s.replay = undefined
   }
-  if (id && s.ids.has(id)) return false
-  if (id) s.ids.add(id)
-  s.history.push(key)
+  if (known) return false
+  s.resumeTail = undefined
+  remember(s, key, id)
   return true
 }
 
@@ -247,7 +270,7 @@ export function createCommentRecorder(options: CommentRecorderOptions): CommentR
     }
   }
 
-  /** 续写时恢复整场顺序。旧表头没有评论标识，沿用昵称和正文。 */
+  /** 续写和回看使用相同的历史行，旧文件没有编号时也保留发言次数。 */
   const loadExisting = async (s: Session): Promise<void> => {
     let rows: string[][]
     try {
@@ -262,14 +285,13 @@ export function createCommentRecorder(options: CommentRecorderOptions): CommentR
     const iId = header.indexOf('评论标识')
     const iUser = header.indexOf('昵称')
     const iText = header.indexOf('内容')
-    const body = rows.slice(1).filter((r) => r.length > 1 || (r[0] ?? '') !== '')
+    const body = distinctComments(header, rows.slice(1).filter((r) => r.length > 1 || (r[0] ?? '') !== ''))
     s.count = body.length
     const status = header.indexOf('回复状态')
-    s.ownCount = body.filter((r) => r[status] === '这条是软件发出的回复').length
+    s.ownCount = body.filter((r) => r[status] === OWN_REPLY).length
     for (const r of body) {
-      const id = r[iId]
-      if (id) s.ids.add(id)
-      s.history.push(commentKey(id, r[iUser] ?? '', r[iText] ?? ''))
+      s.resumeTail = fingerprint(JSON.stringify([r[iUser] ?? '', r[iText] ?? '']))
+      remember(s, s.resumeTail, r[iId])
     }
   }
 
@@ -341,7 +363,7 @@ export function createCommentRecorder(options: CommentRecorderOptions): CommentR
     const minute = Math.max(1, Math.floor((e.at - s.baseline) / 60_000) + 1)
     let replyText = ''
     let replyState = e.skipReason ?? ''
-    if (e.own) replyState = '这条是软件发出的回复'
+    if (e.own) replyState = OWN_REPLY
     else if (e.reply) {
       replyText = e.reply.text
       let status: { label: string } | undefined
@@ -385,14 +407,18 @@ export function createCommentRecorder(options: CommentRecorderOptions): CommentR
     let data = rows.map((e) => toLine(s, e)).join('')
     try {
       await fs.mkdir(dir, { recursive: true })
-      if (!s.ready) {
-        const size = await fs.stat(s.path).then(
-          (st) => st.size,
-          () => 0
-        )
-        if (size === 0) data = CSV_BOM + csvLine(s.columns) + data
+      const before = await fs.stat(s.path).then((st) => st.size, (err: NodeJS.ErrnoException) => {
+        if (err.code === 'ENOENT') return 0
+        throw err
+      })
+      if (before === 0) data = CSV_BOM + csvLine(s.columns) + data
+      try {
+        await fs.appendFile(s.path, data)
+      } catch (error) {
+        // 关闭文件等步骤可能在整批已写入后才报错。只有新增字节和整批内容都吻合才算成功。
+        const after = await fs.stat(s.path).catch(() => undefined)
+        if (after?.size !== before + Buffer.byteLength(data) || !(await fs.readFile(s.path, 'utf8')).endsWith(data)) throw error
       }
-      await fs.appendFile(s.path, data)
     } catch (error) {
       pending = [...rows.map((e) => ({ s, e })), ...pending].slice(-maxPending)
       if (!failing) {
@@ -478,7 +504,7 @@ export function createCommentRecorder(options: CommentRecorderOptions): CommentR
         }))
       }
       if (prev === undefined || !session) {
-        const s: Session = { file: '', path: '', baseline: value, corrected: false, opened: false, count: 0, ownCount: 0, ids: new Set(), history: [], ready: false, columns: RECORD_COLUMNS }
+        const s: Session = { file: '', path: '', baseline: value, corrected: false, opened: false, count: 0, ownCount: 0, ids: new Set(), counts: new Map(), ready: false, columns: RECORD_COLUMNS }
         session = s
         void enqueue(() => openSession(s, source)).then(() => {
           if (pending.length > 0) scheduleFlush(0)
@@ -498,11 +524,11 @@ export function createCommentRecorder(options: CommentRecorderOptions): CommentR
       const e = { ...entry, user: typeof entry.user === 'string' ? entry.user.trim() : '', text: entry.text.trim(), reasons: entry.reasons ?? [] }
       // CSV 可能跟随原有设置备份，只存不可直接读出原编号的摘要。
       e.messageId = typeof entry.messageId === 'string' && entry.messageId ? 'm' + fingerprint(entry.messageId) : undefined
-      if (s.opened && !accept(s, e)) return
+      if (s.opened && !accept(s, e)) return 'duplicate'
       if (s.opened) onAccepted?.(e, false)
       pending.push({ s, e, ...(!s.opened && onAccepted ? { onAccepted } : {}) })
       if (failing && pending.length > maxPending) pending = pending.slice(-maxPending)
-      if (!s.opened) return
+      if (!s.opened) return 'queued'
       if (pending.length >= batchSize && !failing) {
         if (flushTimer) clearTimeout(flushTimer)
         flushTimer = undefined

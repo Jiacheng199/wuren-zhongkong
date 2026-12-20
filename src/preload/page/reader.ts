@@ -865,8 +865,10 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     onRows?.(visible.map((r) => r.row))
     return visible.map(({ row, fields }) => {
       // 只认消息本身的编号，不能拿用户、行号或虚拟列表的节点编号去重。
-      const messageId = row.getAttribute('data-comment-id') || row.getAttribute('data-message-id') || row.getAttribute('data-msg-id')
-      return { user: fields['user'] ?? '', text: fields['text'] ?? '', ...(messageId?.trim() ? { messageId: messageId.trim() } : {}) }
+      const messageId = ['data-comment-id', 'data-message-id', 'data-msg-id']
+        .map((attr) => row.getAttribute(attr)?.trim())
+        .find((id) => id && !/^(?:0|-|null|undefined)$/i.test(id))
+      return { user: fields['user'] ?? '', text: fields['text'] ?? '', ...(messageId ? { messageId } : {}) }
     })
   }
 

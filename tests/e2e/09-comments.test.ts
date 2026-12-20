@@ -4,9 +4,10 @@
  * - 引流评论（加微信）只标红提示。
  * - 评论只读：页面没有收到任何点击和键盘输入；评论原话不写进操作日志。
  */
-import { readdirSync, readFileSync } from 'node:fs'
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { csvLine } from '../../src/main/comments/csv'
 import type { CommentAssistantState } from '../../src/main/comments/types'
 import type { CommentHistory } from '@shared/recap'
 import { launchApp, sleep, until, type App } from './app'
@@ -120,6 +121,15 @@ describe.skipIf(!enabled)('联调：评论助手', () => {
       return h.rows.filter((r) => r.text === '连续发言').length === 4 ? h : undefined
     })
     expect(first.rows[0]?.text).toBe('3 号链接多少钱')
+    const recorded = (await comments()).recentCount
+    for (let i = 0; i < 4; i++) {
+      await app.js('page', `(() => {
+        const box = document.querySelector('.cl_w8')
+        box.replaceChildren(...Array.from(box.children, (row) => row.cloneNode(true)).reverse())
+      })()`)
+      await sleep(150)
+    }
+    expect((await comments()).recentCount).toBe(recorded)
     await k.switchPage('static=1')
     const before = (await comments()).recentCount
     for (let start = 0; start < 100; start += 20) {
@@ -164,6 +174,39 @@ describe.skipIf(!enabled)('联调：评论助手', () => {
       await until('切到' + tab, () => app.js('navigation', `!!document.querySelector('[data-nav="${tab}"][aria-current="page"]')`))
     }
     expect(await app.js('recap', 'document.body.innerText')).toContain('最后一条可见评论')
+
+    // 旧文件中有两条跨页的重读。仅在隔离的模拟应用目录中放入测试数据。
+    const prior = '评论-2025-12-12-1300.csv'
+    const path = join(app.userData, 'comments', prior)
+    const line = (id: number, state: string) => csvLine(['2025-12-12 13:00:01', '1', '同文连发', state, 'm' + String(id).padStart(32, '0')])
+    const raw = csvLine(['时间', '开播后第几分钟', '内容', '回复状态', '评论标识']) +
+      Array.from({ length: 100 }, (_, i) => line(i, '首批评论，仅记录')).join('') + line(0, '已发送') + line(0, '页面重读，仅记录')
+    writeFileSync(path, raw)
+    const refresh = () => app.js('recap', `[...document.querySelectorAll('button')].find(b => b.textContent === '刷新').click()`)
+    const select = (file: string) => app.js('recap', `(() => {
+      const menu = document.querySelector('[aria-label="选择评论场次"]')
+      menu.value = ${JSON.stringify(file)}
+      menu.dispatchEvent(new Event('change', { bubbles: true }))
+    })()`)
+    await refresh()
+    await until('可切到旧场次', () => app.js('recap', `!!document.querySelector('option[value="${prior}"]')`))
+    await select(prior)
+    for (let i = 0; i < 2; i++) {
+      const body = await until('旧场次只显示去重后的一页', async () => {
+        const text = await app.js<string>('recap', 'document.body.innerText')
+        return text.includes('共 100 条') && !text.includes('正在读') ? text : undefined
+      })
+      expect(body).not.toContain('下一页')
+      expect(body).toContain('已发送')
+      expect(await app.js('recap', `document.querySelectorAll('[aria-label="整场评论"] li').length`)).toBe(100)
+      if (i === 0) await refresh()
+    }
+    await select(first.selected!)
+    await until('回到原场次，页数和条数恢复', async () => {
+      const text = await app.js<string>('recap', 'document.body.innerText')
+      return text.includes(`共 ${ended.rows.length} 条`) && text.includes('下一页') && !text.includes('同文连发')
+    })
+    expect(readFileSync(path, 'utf8')).toBe(raw)
     expect((await k.problems()).uiErrors).toEqual([])
     expect((await k.problems()).blocked).toEqual([])
   })

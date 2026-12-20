@@ -115,6 +115,13 @@ describe.skipIf(!enabled)('联调：回复评论自动发送', { timeout: 120_00
     const rec = await replyRecord(ANSWERS.invoice)
     expect(rec.status).toBe('countdown')
     expect(rec.level).toBe('auto')
+    // 倒数中列表重新挂载和排序，不多记、不多发，回看仍能等到原回复的最终状态。
+    for (let i = 0; i < 2; i++) {
+      await app.js('page', `(() => {
+        const box = document.querySelector('.cl_w8')
+        box.replaceChildren(...Array.from(box.children, (row) => row.cloneNode(true)).reverse())
+      })()`)
+    }
     const end = await finished(rec.id)
     expect(end.status).toBe('succeeded')
     await until('摘要显示已发送，自己的回显不冲掉处理结果', async () => (await summary()).includes('已发送'))
