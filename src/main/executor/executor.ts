@@ -33,6 +33,8 @@ export type ExecutorBridge = Pick<PageBridge, 'getSnapshot' | 'locate'> & {
 
 export interface ExecutorOptions {
   bridge: ExecutorBridge
+  /** 两页仍共用同一个执行队列和点击间隔。 */
+  backgroundExplain?: (record: ActionRecord, signal: AbortSignal, run: (bridge: ExecutorBridge, signal: AbortSignal) => Promise<ExecResult>) => Promise<ExecResult>
   /** 点击后最多等多久让页面变过来，毫秒 */
   verifyTimeoutMs?: number
   /** 回读的间隔，毫秒 */
@@ -159,7 +161,6 @@ interface Plan {
 }
 
 export function createExecutor(options: ExecutorOptions): ActionExecutor {
-  const { bridge } = options
   const now = options.now ?? Date.now
   const verifyTimeoutMs = options.verifyTimeoutMs ?? DEFAULTS.verifyTimeoutMs
   const verifyPollMs = options.verifyPollMs ?? DEFAULTS.verifyPollMs
@@ -270,7 +271,7 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
     }
   }
 
-  async function run(record: ActionRecord, signal: AbortSignal): Promise<ExecResult> {
+  async function run(record: ActionRecord, signal: AbortSignal, bridge = options.bridge): Promise<ExecResult> {
     const step = (name: ExecStep['step'], detail: string): void => options.onStep?.({ recordId: record.id, step: name, detail })
     const aborted = (clicked: boolean): ExecResult => fail(clicked ? '已点击，但回读确认前被中止（一键接管），结果未确认' : '已中止（一键接管），没有点击')
 
@@ -631,7 +632,9 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
     execute(record, signal) {
       const result = queue.then(async () => {
         try {
-          const r = await run(record, signal)
+          const r = options.backgroundExplain && (record.kind === 'explain' || record.kind === 'explainPop')
+            ? await options.backgroundExplain(record, signal, (page, stop) => run(record, stop, page))
+            : await run(record, signal)
           options.onStep?.({ recordId: record.id, step: 'done', detail: `${r.ok ? '成功' : '失败'}：${r.detail ?? ''}` })
           return r
         } catch (error) {

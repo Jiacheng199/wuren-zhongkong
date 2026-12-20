@@ -20,6 +20,7 @@ export interface PageAgentDeps {
   window: Window
   document: Document
   geometry: Geometry
+  explainOnly?: boolean
   /** 向主进程单向上报 */
   send(channel: string, payload: unknown): void
   timers?: AgentTimers
@@ -183,7 +184,7 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
       lastComments = []
       return
     }
-    readComments()
+    if (!deps.explainOnly) readComments()
   }
 
   /** 节流：一阵连续的页面变化只检查一次；两次检查至少隔 throttleMs */
@@ -219,6 +220,11 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
     } else if (event.type === 'mousedown') {
       // 软件点击的那一下按下：登记还在（要等 click 事件才用掉）
       if (expected.some((x) => x.until >= at && near(x, event as MouseEvent))) return
+      // 按下就让后台停手。原有的手动操作记录仍在 click 时写一次。
+      if (!deps.explainOnly && doc.documentElement?.hasAttribute('data-room-id') && (event.target as Node)?.nodeType === 1) {
+        const action = reader.classify(event.target as Element)
+        if (action?.kind === 'explain' || action?.kind === 'explainPop') send(PAGE_EVENTS_EX.explainIntent, null)
+      }
     } else if (event.type === 'keydown') {
       // 软件登记过的按键：到一下扣一下
       if (expectedKeys.remaining > 0 && expectedKeys.until >= at) {
@@ -323,7 +329,7 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
         const list = commentList
         if (list?.isConnected && changes.some((m) => m.type !== 'attributes' && list.contains(m.target))) readComments()
       })
-      observer.observe(doc, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class', 'style', 'hidden', 'disabled', 'aria-disabled', 'value', 'data-comment-id', 'data-message-id', 'data-msg-id'] })
+      observer.observe(doc, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class', 'style', 'hidden', 'disabled', 'aria-disabled', 'value', 'data-comment-id', 'data-message-id', 'data-msg-id', 'data-account-id', 'data-shop-id', 'data-room-id'] })
       // 捕获阶段、挂在 window 上：比页面自己的处理先收到，这时页面还没因为这次点击而变化
       win.addEventListener('click', onClick, true)
       for (const type of OPERATOR_INPUT_EVENTS) win.addEventListener(type, onOperatorInput, { capture: true, passive: true })

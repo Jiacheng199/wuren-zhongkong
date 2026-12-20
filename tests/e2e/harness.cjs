@@ -67,7 +67,11 @@ if (pipePath) {
 
     const kinds = { navigation: /\/navigation\/index\.html/, page: /mock\/zhongkong\/index\.html/, console: /\/console\/index\.html/, prompter: /\/prompter\/index\.html/, config: /\/config\/index\.html/, recap: /\/recap\/index\.html/, feedback: /\/feedback\/index\.html/, voice: /\/voice\/index\.html/ }
     /** 按名字找界面：page（假中控台）、console、prompter、config */
-    const find = (name) => webContents.getAllWebContents().find((wc) => !wc.isDestroyed() && kinds[name].test(decodeURI(wc.getURL()).replace(/\\/g, '/')))
+    const find = (name) => webContents.getAllWebContents().find((wc) => {
+      if (wc.isDestroyed()) return false
+      if (name === 'background') return wc.isOffscreen() && kinds.page.test(wc.getURL())
+      return (name !== 'page' || !wc.isOffscreen()) && kinds[name].test(decodeURI(wc.getURL()).replace(/\\/g, '/'))
+    })
     const need = (name) => {
       const wc = find(name)
       if (!wc) throw new Error(`没有找到界面：${name}`)

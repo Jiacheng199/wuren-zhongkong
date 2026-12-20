@@ -444,6 +444,12 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     for (const key of Object.keys(rules.rules ?? {})) if (!(key in ruleSet)) missing.add(key)
 
     snap.live = readFlagRule(s, RULE_KEYS.live)
+    // 联调页提供独立标识。真实页面的取值尚待线下核验，不用域名、窗口或直播时长替代。
+    const root = doc.documentElement
+    const account = root?.getAttribute('data-account-id')?.trim()
+    const shop = root?.getAttribute('data-shop-id')?.trim()
+    const room = root?.getAttribute('data-room-id')?.trim()
+    if (snap.live && account && shop && room) snap.liveIdentity = { account, shop, room }
 
     const checkList = (key: string): ReadRow[] => {
       const rule = ruleSet[key]

@@ -1,0 +1,67 @@
+import { describe, expect, it, vi } from 'vitest'
+import type { ActionRecord } from '@shared/types'
+import type { PageSnapshotEx } from '../../preload/page/protocol'
+import { createFakeBridge } from './fakeBridge'
+import { checkPair, liveKey, pairedBridge } from './pairedExplain'
+
+const row = { cartIndex: 8, productId: 'test8', title: '方巾', explaining: true }
+const pop: ActionRecord = {
+  id: 'a', kind: 'explainPop', cartIndex: 8, productId: row.productId, feature: 'F2', level: 'auto',
+  reason: { type: 'keepExplain', cartIndex: 8, round: 1 }, summary: '', createdAt: 1, statusAt: 1, status: 'executing'
+}
+const live: PageSnapshotEx = {
+  at: 1, url: 'file:///mock', page: 'liveConsole', loggedIn: true, live: true, grants: [], missing: [],
+  liveIdentity: { account: 'a', shop: 's', room: 'r' }, cart: [row], currentExplainCartIndex: 8
+}
+const key = liveKey(live)!
+const rect = { x: 24, y: 30, width: 50, height: 20 }
+const target = { type: 'cartButton', button: 'explainPop', cartIndex: 8 } as const
+
+describe('双页讲解', () => {
+  it.each(['shop', 'account', 'room'])('%s 不一致时不跨页执行', field => {
+    const other = { ...live, liveIdentity: { ...live.liveIdentity!, [field]: 'new' } }
+    expect(() => checkPair(live, other, key, pop)).toThrow()
+    expect(() => checkPair(other, other, key, pop)).toThrow()
+  })
+  it.each<Partial<PageSnapshotEx>>([
+    { loggedIn: false }, { page: 'login' }, { live: false }, { liveIdentity: undefined },
+    { cart: [row, row] }, { cart: [{ ...row, title: '项链' }] }, { cart: [{ ...row, productId: undefined }] },
+    { cart: [{ ...row, productId: 'new' }] }, { currentExplainCartIndex: 3 },
+    { currentExplainCartIndex: undefined, cart: [{ ...row, explaining: false }] }
+  ])('任一页的身份或讲解状态失效就拦截 %#', patch => {
+    expect(() => checkPair(live, { ...live, ...patch }, key, pop)).toThrow()
+    expect(() => checkPair({ ...live, ...patch }, live, key, pop)).toThrow()
+  })
+  it('两页的行标识相同也不能代替商品 ID', () => {
+    const missing = { ...live, cart: [{ ...row, productId: undefined, pageRowId: 'same' }] }
+    expect(() => checkPair(missing, missing, key, { ...pop, productId: undefined })).toThrow('8 号缺少稳定商品编号')
+  })
+  it('前台把商品滚出虚拟列表时，必须能从本场目录核实，后台仍须实际读到目标', () => {
+    const away = { ...live, cart: [], cartPartial: true, currentExplainCartIndex: undefined }
+    const cached = { ...row, seenAt: 1 }
+    expect(() => checkPair(away, live, key, pop, cached)).not.toThrow()
+    expect(() => checkPair(away, live, key, pop)).toThrow()
+    expect(() => checkPair(live, away, key, pop, cached)).toThrow()
+    expect(() => checkPair(away, live, key, pop, { ...cached, productId: 'new' })).toThrow()
+  })
+  it.each(['移动', '遮挡', '禁用', '文字变化', '下播', '换场', '停止', '无异常'])('等待点击后再检查，%s', async fault => {
+    let verified = false
+    const clicked = vi.fn()
+    const front = { getSnapshot: async () => fault === '下播' ? { ...live, live: false } : live }
+    const back: Parameters<typeof pairedBridge>[1] = {
+      ...createFakeBridge(),
+      getSnapshot: async () => fault === '换场' ? { ...live, liveIdentity: undefined } : live,
+      locate: async () => ({
+        found: true, visible: !verified || fault !== '遮挡', disabled: verified && fault === '禁用',
+        text: verified && fault === '文字变化' ? '取消讲解' : '弹出讲解卡',
+        rect: verified && fault === '移动' ? { ...rect, x: 120 } : rect
+      }),
+      async clickAt(_r, _s, guard) { verified = true; await guard!(); clicked() }
+    }
+    const paired = pairedBridge(front, back, key, pop, undefined, () => { if (verified && fault === '停止') throw Error('已停止') })
+    await paired.locate(target)
+    if (fault === '无异常') await paired.clickAt(rect)
+    await expect(paired.clickAt(rect)).rejects.toThrow()
+    expect(clicked).toHaveBeenCalledTimes(fault === '无异常' ? 1 : 0)
+  })
+})
