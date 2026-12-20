@@ -57,11 +57,17 @@ describe.skipIf(!enabled)('离线联调：复盘手选官方报表', () => {
     app = await launchApp({ config: mockConfig() })
     const dir = join(app.userData, 'transcripts')
     mkdirSync(dir, { recursive: true })
+    const comments = join(app.userData, 'comments')
+    mkdirSync(comments, { recursive: true })
     for (const [id, offset] of [[first, 0], [second, 3 * 3600000]] as const) {
+      const hour = id === first ? '10' : '13'
+      const commentFile = '评论-2026-12-16-' + hour + '00.csv'
+      const comment = id === first ? '午间场提问,已发送' : '下午场提问,仅采集'
+      writeFileSync(join(comments, commentFile), '时间,开播后第几分钟,内容,回复状态\n2026-12-16 ' + hour + ':01:00,1,' + comment)
       const saved: SessionReport = {
         session: { id, startedAt: start + offset, endedAt: end + offset, state: 'ended' },
         talks: id === first ? { starts: [{ cartIndex: 5, from: start, to: start + 60000 }], interrupted: false } : undefined,
-        source: 'page', commentFile: null, comments: null, replies: null, explains: null, products: null,
+        source: 'page', commentFile, comments: 1, replies: null, explains: null, products: null,
         summary: id === first ? '模拟午间场 · 本场时长 1 小时。' : '模拟下午场 · 本场时长 1 小时。'
       }
       writeFileSync(join(dir, id + '.json'), JSON.stringify(saved))
@@ -136,8 +142,21 @@ describe.skipIf(!enabled)('离线联调：复盘手选官方报表', () => {
     await has('80.00 元')
     await has('246.68 元')
     await has('98.56 元')
+    await click('评论回看')
+    await has('午间场提问')
+    await has('已发送')
+    expect(await js("document.body.innerText.includes('下午场提问')")).toBe(false)
+    await click('返回复盘')
+    await has('246.68 元')
     await select(second)
     expect(await js("document.body.innerText.includes('手动导入')")).toBe(false)
+    await click('评论回看')
+    await has('下午场提问')
+    await has('仅采集')
+    expect(await js("document.body.innerText.includes('午间场提问')")).toBe(false)
+    await click('返回复盘')
+    await has('模拟下午场')
+    expect(await js("document.body.innerText.includes('246.68 元')")).toBe(false)
     expect(await kit(app).problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
   })
 })
