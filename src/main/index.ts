@@ -30,7 +30,7 @@ import { installFeedback, type FeedbackHandle } from './feedback'
 import { micLine } from './feedback/micLine'
 import { createDevice } from './admin/device'
 import { usageMeter } from './admin/usage'
-import { allUiWebContents, closeWindow, configWindowOpen, createMainWindow, openWindow, panelState, takeConfigSection, windowMode, type MainWindow } from './windows'
+import { allUiWebContents, closeWindow, configWindowOpen, createMainWindow, openWindow, panelState, showLive, takeConfigSection, windowMode, type MainWindow } from './windows'
 
 const TAKEOVER_HOTKEY = 'F12'
 // 只该开发时生效的开关，在安装版里一律不认
@@ -138,14 +138,13 @@ function start(): void {
   }
 
   // 开播自检：只读页面，不点。找不到元素的功能会被关掉（档位变成 off），重新检查找到了再恢复
-  /** 百应页面的承载方式和现在的位置（独立窗口模式下可以收到后台） */
+  /** 切到其他业务页后仍监测百应渲染。 */
   let renderWatch: RenderWatch | undefined
   /** 读全部商品（页面适配层的 cartSweep）：窗口建好以后才有 */
   let cartSweeper: CartSweeper | undefined
   /** 现在为什么不能自动滚列表去读全（可以滚就返回 undefined）。运营手动点“读全部商品”不看这个 */
   const sweepWhyNot = (): string | undefined => {
-    if (main?.pageWindow === undefined) return '百应页面嵌在主窗口里，不自动读，可以点“读全部商品”'
-    if (main.pageWindow.isSummoned()) return '百应页面显示着，不自动读，可以点“读全部商品”'
+    if (!pageInBackground()) return '百应页面显示着，不自动读，可以点“读全部商品”'
     if (renderWatch?.getStatus() !== 'ok') return '页面没在刷新'
     const s = engine.getState()
     // 刚接管的一分钟里运营多半要自己操作页面，先不滚
@@ -153,21 +152,19 @@ function start(): void {
     return undefined
   }
   const pageWindowState = (): PageWindowState => ({
-    separate: main?.pageWindow !== undefined,
-    summoned: main?.pageWindow ? main.pageWindow.isSummoned() : true,
+    separate: false,
+    summoned: !pageInBackground(),
     rendering: renderWatch?.getStatus() ?? 'unknown'
   })
-  /** 百应页面在独立窗口里、而且现在收在后台 */
-  const pageInBackground = (): boolean => main?.pageWindow !== undefined && !main.pageWindow.isSummoned()
+  const pageInBackground = (): boolean => panelState().top !== null
   /**
    * 收在后台的页面出了软件处理不了的情况（不刷新了、登录失效、跳到别处、被弹窗挡住）：
    * 先暂停，再把页面调出来给运营看；之后只能由运营手动恢复。页面本来就显示着时什么都不做。
    */
   const summonForOperator = (): boolean => {
-    const ctl = main?.pageWindow
-    if (!ctl || ctl.isSummoned()) return false
+    if (!pageInBackground()) return false
     engine.takeover('pageSummoned')
-    ctl.summon()
+    showLive()
     return true
   }
 
@@ -233,20 +230,15 @@ function start(): void {
       const status = appSettings.set({
         asrModel: raw['asrModel'],
         ...(typeof raw['allowPageActions'] === 'boolean' ? { allowPageActions: raw['allowPageActions'] } : {}),
-        ...(typeof raw['asrKey'] === 'string' ? { asrKey: raw['asrKey'] } : {}),
-        ...(typeof raw['pageWindow'] === 'boolean' ? { pageWindow: raw['pageWindow'] } : {})
+        ...(typeof raw['asrKey'] === 'string' ? { asrKey: raw['asrKey'] } : {})
       })
       if (status.asrModel && status.asrModel !== before.asrModel) voice?.setAsrModel(status.asrModel)
       // 开关改了要留痕（可追溯）；密钥的改动不记内容
       if (status.allowPageActions !== before.allowPageActions) {
         engine.raiseAlert({ code: 'other', message: status.allowPageActions ? '已设为“允许软件在百应页面上操作”，重开软件后生效' : '已设为“不允许软件在百应页面上操作”，重开软件后生效' })
       }
-      if (status.pageWindow !== before.pageWindow) {
-        engine.raiseAlert({ code: 'other', message: status.pageWindow ? '已设为“百应页面放进独立窗口（试验）”，重开软件后生效' : '已设为“百应页面嵌在主窗口里”，重开软件后生效' })
-      }
       return status
     })
-    // 百应页面的独立窗口：调出 / 收到后台（后台操作页第 0 步）
     ipcMain.handle(IPC.getPageWindowState, () => pageWindowState())
     ipcMain.handle(IPC.explainNow, (_e, cartIndex: unknown) => {
       if (typeof cartIndex !== 'number' || !Number.isInteger(cartIndex) || cartIndex < 1) return { ok: false, message: '商品序号不对' }
@@ -272,18 +264,7 @@ function start(): void {
       engine.dismissAlert(id)
       return { ok: true }
     })
-    ipcMain.handle(IPC.setPageSummoned, (_e, summoned: unknown) => {
-      const ctl = main?.pageWindow
-      if (!ctl) return { ok: false, message: '百应页面现在嵌在主窗口里，不能收到后台。先在“开播配置 → 这台电脑”里打开独立窗口，重开软件', state: pageWindowState() }
-      if (summoned === true) {
-        // 调出来就是运营要自己看、自己操作：先暂停，再调出；收回后由运营手动恢复
-        if (!ctl.isSummoned()) engine.takeover('pageSummoned')
-        ctl.summon()
-      } else {
-        ctl.dismiss()
-      }
-      return { ok: true, state: pageWindowState() }
-    })
+    ipcMain.handle(IPC.setPageSummoned, () => ({ ok: false, message: '百应已在主窗口中，请使用顶部导航切换', state: pageWindowState() }))
     ipcMain.handle(IPC.relaunchApp, () => {
       const st = engine.getState()
       if (st.pending.some((a) => a.status === 'executing' || a.status === 'pendingConfirm' || a.status === 'countdown')) return { ok: false, message: '还有卡片在等确认或正在执行，处理完再重开' }
@@ -355,7 +336,7 @@ function start(): void {
     const onSummonNeeded = (signal: SummonSignal): void => {
       if (!summonForOperator()) return
       // 登录失效引擎自己会告警；其余两种在这里说明为什么把页面调出来了
-      if (signal.reason !== 'loginExpired') engine.raiseAlert({ code: 'other', message: `${signal.message}。已把百应页面调出来并暂停，处理好后点“收到后台”，再点“恢复”` })
+      if (signal.reason !== 'loginExpired') engine.raiseAlert({ code: 'other', message: `${signal.message}。已把百应页面调出来并暂停，处理好后点“恢复”` })
     }
     if (useMock || allowRealClicks) {
       const adapter = installPageAdapter({
@@ -390,8 +371,9 @@ function start(): void {
       webContents,
       bridge: pageBridge,
       onStalled: (info) => {
+        if (useMock && windowMode === 'hidden') return
         if (!summonForOperator()) return
-        engine.raiseAlert({ code: 'pageStalled', message: `收在后台的百应页面已经 ${Math.round(info.sinceMs / 1000)} 秒没有刷新，软件没法在上面找商品和点击。已把页面调出来并暂停；看一下页面是否正常，再点“收到后台”和“恢复”` })
+        engine.raiseAlert({ code: 'pageStalled', message: `收在后台的百应页面已经 ${Math.round(info.sinceMs / 1000)} 秒没有刷新，软件没法在上面找商品和点击。已把页面调出来并暂停；看一下页面是否正常，再点“恢复”` })
       },
       onRecovered: () => engine.clearAlert('pageStalled')
     })
@@ -444,18 +426,16 @@ function start(): void {
       if (!useMock && saved.allowPageActions) allowRealClicks = true
       const savedAsrKey = appSettings.getAsrKey()
       if (savedAsrKey) process.env['DASHSCOPE_API_KEY'] = savedAsrKey
-      // 试验：百应页面放进独立窗口（开播配置里的开关；开发版也认 WZK_PAGE_WINDOW=1，联调用）
-      const separatePage = saved.pageWindow === true || (!app.isPackaged && process.env['WZK_PAGE_WINDOW'] === '1')
       appSettings.markStarted({
         pageActions: useMock || allowRealClicks,
         asrKey: savedAsrKey ? 'saved' : process.env['DASHSCOPE_API_KEY']?.trim() ? 'env' : 'none',
-        pageWindow: separatePage
+        pageWindow: false
       })
       if (!useMock && !allowRealClicks) {
         engine.raiseAlert({ code: 'other', message: '现在是只读模式：软件不会在百应页面上点击、输入或发送，点“确认”也不会有动作。要让它操作，到“开播配置”里打开“允许软件在百应页面上操作”，然后重开软件' })
       }
 
-      main = createMainWindow(undefined, { separatePage })
+      main = createMainWindow()
       main.window.on('closed', () => app.quit())
       // Windows 关机 / 注销时不会走 will-quit，这次也算正常退出
       main.window.on('session-end', () => stability.markCleanExit())
@@ -599,17 +579,8 @@ function start(): void {
     globalShortcut.unregisterAll()
   })
   app.on('window-all-closed', () => app.quit())
-  // 运营又点了一次图标：如果这一份正卡在退出收尾里（没有窗口了），马上让位，下一次打开就能起来；
-  // 否则把百应页面的窗口也带回屏幕上（主窗口由 stability 那边带到前面）
+  // 再次点图标时，若正在退出就马上让位。正常运行时由单实例模块把主窗口带到前面。
   app.on('second-instance', () => {
-    if (quitWatchdog) {
-      app.exit(0)
-      return
-    }
-    try {
-      main?.pageWindow?.ensureOnScreen()
-    } catch {
-      // 窗口正在关
-    }
+    if (quitWatchdog) app.exit(0)
   })
 }

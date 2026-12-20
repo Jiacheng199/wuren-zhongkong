@@ -66,7 +66,7 @@ describe('读全部商品按钮', () => {
     expect(readAllButton(false).disabled).toBe(false)
   })
 
-  it('只读模式 + 独立窗口：操作台照样显示（显示条件只看独立窗口）', () => {
+  it('只读模式下也能手动读全部商品', () => {
     expect(showOperator({ separate: true, summoned: false })).toBe(true)
   })
 

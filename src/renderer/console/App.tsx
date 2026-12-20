@@ -76,7 +76,7 @@ export function ConsoleApp({ source, selfCheck, demo }: { source: ConsoleSource;
         <button className={`btn btn-ghost btn-selfcheck${selfCheckFailed ? ' has-problem' : ''}`} onClick={openSelfCheck} title={selfCheckFailed ? '上一次自检有没通过的项' : '开播前检查登录、页面元素、排品、麦克风、快捷键'}>
           开播自检{selfCheckFailed ? ' ●' : ''}
         </button>
-        <button className={`btn btn-ghost${footerMark(panels, 'config').className}`} onClick={() => actions.openWindow('config')} title={`在左边打开，不另开窗口${footerMark(panels, 'config').note}`}>
+        <button className={`btn btn-ghost${footerMark(panels, 'config').className}`} onClick={() => actions.openWindow('config')} title={`切换到开播配置${footerMark(panels, 'config').note}`}>
           开播配置
         </button>
         <button className="btn btn-ghost" onClick={() => actions.openWindow('prompter')} title="给主播看的，单独一个窗口，可以拖到主播面前的显示器上">

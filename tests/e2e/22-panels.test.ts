@@ -1,12 +1,4 @@
-/**
- * 链路 22：开播配置、复盘、反馈在主窗口里打开，不另开窗口（CLAUDE.md 第 31 条）。
- * - 点底部入口：窗口数不变；面板贴着控制台左边，百应页面和控制台的大小都不变，百应页面左边留着一条没被盖住。
- * - 面板开着时软件照常在百应页面上点（讲解确认后点一次、回读成功）。
- * - 再开一个面板：新的在最上面，旧的留着；关掉新的，旧的回来。
- * - 开播配置有没保存的修改：点“关闭”先问；选“不保存，直接关闭”才收起。
- * - 百应页面在独立窗口里时：控制台窗口往左加宽放面板，控制台自己的宽度不变；关掉后窗口回到原样。
- * - 面板盖着的时候百应页面还在画（窗口显示出来才测得了，所以这一条用不抢焦点的显示方式）。
- */
+/** 主窗口导航：切换工作区保留草稿、运行状态和真实百应渲染。 */
 import { describe, expect, it } from 'vitest'
 import { launchApp, until, type App } from './app'
 import { cycleScript, enabled, kit, mockConfig, requireBuild } from './kit'
@@ -54,7 +46,7 @@ const clickIn = (app: App, target: 'config' | 'recap' | 'feedback', selector: st
 const gone = (app: App, name: string): Promise<boolean> => app.run<boolean>(`return !h.find(${JSON.stringify(name)})`)
 
 describe.skipIf(!enabled)('联调：开播配置、复盘、反馈在主窗口里打开', { timeout: 150_000 }, () => {
-  it('百应页面嵌在左边：面板贴着控制台，不另开窗口，软件照常点百应页面', async () => {
+  it('百应页面嵌在左边：配置占据工作区，不另开窗口，软件照常点百应页面', async () => {
     requireBuild()
     const app = await launchApp({
       config: mockConfig({ levels: { F1: 'hint', F2: 'confirm', F3: 'hint' }, limits: { ...mockConfig().limits, explainDedupeSec: 0, confirmExpireSec: 5 } }),
@@ -65,7 +57,7 @@ describe.skipIf(!enabled)('联调：开播配置、复盘、反馈在主窗口�
       const before = await shot(app)
       const widths = { page: await innerWidth(app, 'page'), console: await innerWidth(app, 'console') }
       expect(before.page).not.toBeNull()
-      expect(await panels(app)).toEqual({ open: [], top: null })
+      expect(await panels(app)).toMatchObject({ open: [], top: null })
 
       // 开播配置
       expect(await k.clickFooter('开播配置')).toBe(true)
@@ -77,12 +69,13 @@ describe.skipIf(!enabled)('联调：开播配置、复盘、反馈在主窗口�
       const config = now.panels['config']!
       expect(config.visible).toBe(true)
       // 贴着控制台左边；百应页面左边留着一条没盖
-      expect(config.bounds.x + config.bounds.width).toBe(now.console.x)
-      expect(config.bounds.x).toBeGreaterThanOrEqual(72)
-      expect(config.bounds.height).toBe(now.console.height)
+      expect(config.bounds.x).toBe(0)
+      expect(config.bounds.y).toBe(now.console.y)
+      expect(config.bounds.width).toBeGreaterThanOrEqual(now.console.x)
+      expect(config.bounds.height).toBe(now.console.height - 1)
       expect(await innerWidth(app, 'page')).toBe(widths.page)
       expect(await innerWidth(app, 'console')).toBe(widths.console)
-      expect(await panels(app)).toEqual({ open: ['config'], top: 'config' })
+      expect(await panels(app)).toMatchObject({ open: ['config'], top: 'config' })
       await until('底部“开播配置”亮起来', async () => (await footer(app))['开播配置']?.includes('is-open'))
 
       // 面板开着，软件照常在百应页面上点
@@ -102,14 +95,15 @@ describe.skipIf(!enabled)('联调：开播配置、复盘、反馈在主窗口�
       expect(now.windows).toBe(before.windows)
       expect(now.panels['recap']!.visible).toBe(true)
       expect(now.panels['config']!.visible).toBe(false)
-      expect(now.panels['recap']!.bounds.x + now.panels['recap']!.bounds.width).toBe(now.console.x)
-      expect(await panels(app)).toEqual({ open: ['config', 'recap'], top: 'recap' })
+      expect(now.panels['recap']!.bounds).toEqual(config.bounds)
+      expect(await panels(app)).toMatchObject({ open: ['config', 'recap'], top: 'recap' })
       await until('底部按钮跟着变', async () => {
         const f = await footer(app)
         return f['复盘']?.includes('is-open') && f['开播配置']?.includes('is-behind')
       })
 
-      // 开播配置里改一处（不保存），再关复盘：开播配置回到最上面，改的还在
+      // 切换不丢草稿，关闭单页总是回到直播，不会弹出上次访问的页面。
+      expect(await k.clickFooter('开播配置')).toBe(true)
       expect(await clickIn(app, 'config', '[data-tab="explain"]')).toBe(true)
       await until('改了一处', async () => {
         const text = await app.js<string>('config', `document.querySelector('.save-state').textContent`)
@@ -117,17 +111,20 @@ describe.skipIf(!enabled)('联调：开播配置、复盘、反馈在主窗口�
         await clickIn(app, 'config', '.content input[type="checkbox"]')
         return false
       })
+      expect(await k.clickFooter('复盘')).toBe(true)
       expect(await clickIn(app, 'recap', '.rc-close')).toBe(true)
       await until('复盘关掉了', () => gone(app, 'recap'))
-      now = await shot(app)
-      expect(now.panels['config']!.visible).toBe(true)
-      expect(await panels(app)).toEqual({ open: ['config'], top: 'config' })
+      expect((await shot(app)).panels['config']!.visible).toBe(false)
+      expect(await panels(app)).toMatchObject({ current: 'live', top: null })
+      expect(await k.clickFooter('开播配置')).toBe(true)
+      await until('回到配置', async () => (await shot(app)).panels['config']!.visible)
+      expect(await panels(app)).toMatchObject({ open: ['config'], top: 'config' })
       expect(await app.js<string>('config', `document.querySelector('.save-state').textContent`)).toContain('有没保存的修改')
 
       // 有没保存的：点“关闭”先问
       expect(await clickIn(app, 'config', '.topbar .panel-close')).toBe(true)
       await until('问要不要保存', () => app.js<boolean>('config', `!!document.querySelector('[role="alertdialog"]')`))
-      expect(await panels(app)).toEqual({ open: ['config'], top: 'config' })
+      expect(await panels(app)).toMatchObject({ open: ['config'], top: 'config' })
       expect(await clickIn(app, 'config', '.modal .primary')).toBe(true)
       expect(await gone(app, 'config')).toBe(false)
       // 运营直接关主窗口时主进程问得到同一句提醒
@@ -136,7 +133,7 @@ describe.skipIf(!enabled)('联调：开播配置、复盘、反馈在主窗口�
       await until('开播配置关掉了', () => gone(app, 'config'))
       now = await shot(app)
       expect(now).toEqual({ ...before, panels: { config: null, recap: null, feedback: null } })
-      expect(await panels(app)).toEqual({ open: [], top: null })
+      expect(await panels(app)).toMatchObject({ open: [], top: null })
       await until('底部按钮都不亮了', async () => Object.values(await footer(app)).every((c) => !c.includes('is-open') && !c.includes('is-behind')))
       expect(await innerWidth(app, 'page')).toBe(widths.page)
 
@@ -144,64 +141,57 @@ describe.skipIf(!enabled)('联调：开播配置、复盘、反馈在主窗口�
       expect(await k.clickFooter('提词屏')).toBe(true)
       await until('提词屏打开', async () => (await k.prompterText().catch(() => '')).length > 0)
       expect((await shot(app)).windows).toBe(before.windows + 1)
-      expect(await panels(app)).toEqual({ open: [], top: null })
+      expect(await panels(app)).toMatchObject({ open: [], top: null })
       expect(await k.problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
     } finally {
       await app.close()
     }
   })
 
-  it('百应页面在独立窗口里：控制台窗口往左加宽放面板，关掉后回到原样', async () => {
+  it('统一导航在七个页面之间切换，保留反馈草稿和百应会话，不增开业务窗', async () => {
     requireBuild()
-    const app = await launchApp({ config: mockConfig(), env: { WZK_PAGE_WINDOW: '1' } })
+    const app = await launchApp({ config: mockConfig() })
     try {
-      const k = kit(app)
-      await app.run("h.need('console').setBackgroundThrottling(false)")
       const before = await shot(app)
-      const consoleWidth = await innerWidth(app, 'console')
-      expect(before.consoleIsContent).toBe(true)
-      expect(before.page).toBeNull()
-
-      expect(await k.clickFooter('反馈')).toBe(true)
-      await until('反馈打开', async () => (await app.js<string>('feedback', 'document.body.innerText').catch(() => '')).includes('提交反馈'))
-      const open = await shot(app)
-      expect(open.windows).toBe(before.windows)
-      expect(open.consoleIsContent).toBe(false)
-      const panel = open.panels['feedback']!
-      expect(panel.visible).toBe(true)
-      expect(panel.bounds.x).toBe(0)
-      expect(panel.bounds.width).toBeGreaterThanOrEqual(400)
-      // 控制台还在右边，宽度没变
-      expect(open.console.x).toBe(panel.bounds.width)
-      expect(open.console.width).toBe(before.console.width)
-      expect(open.win.width).toBe(before.win.width + panel.bounds.width)
-      await until('控制台自己的宽度没变', async () => (await innerWidth(app, 'console')) === consoleWidth)
-
-      // 再开一个：窗口不再变
-      expect(await k.clickFooter('复盘')).toBe(true)
-      await until('复盘打开', async () => (await app.js<string>('recap', 'document.body.innerText').catch(() => '')).includes('下播复盘'))
-      const two = await shot(app)
-      expect(two.win).toEqual(open.win)
-      expect(two.panels['recap']!.bounds).toEqual(panel.bounds)
-      expect(two.panels['feedback']!.visible).toBe(false)
-
-      expect(await clickIn(app, 'recap', '.rc-close')).toBe(true)
-      await until('复盘关掉了', () => gone(app, 'recap'))
-      expect((await shot(app)).win).toEqual(open.win)
-      expect(await clickIn(app, 'feedback', '.fb-close')).toBe(true)
-      await until('反馈关掉了', () => gone(app, 'feedback'))
-      const after = await shot(app)
-      expect(after.consoleIsContent).toBe(true)
-      expect(after.win).toEqual(before.win)
-      expect(after.console).toEqual(before.console)
-      await until('控制台回到原来的宽度', async () => (await innerWidth(app, 'console')) === consoleWidth)
-      // 底部五个入口都还看得见、点得到
-      const visible = await app.js('console', `Array.from(document.querySelectorAll('.wzk-footer button'), b => {
-        const r = b.getBoundingClientRect()
-        return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight && document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === b
-      })`)
-      expect(visible).toEqual([true, true, true, true, true])
-      expect(await k.problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
+      const id = await app.run("return h.need('page').id")
+      const go = async (name: string): Promise<void> => {
+        await app.js('navigation', `document.querySelector('[data-nav="${name}"]').click()`)
+        await until('当前页变为' + name, () => app.js('navigation', `!!document.querySelector('[data-nav="${name}"][aria-current="page"]')`))
+        const host = name === 'media' || name === 'products' ? 'config' : name
+        if (host !== 'live' && host !== 'baiying') {
+          await until('工作区已加载', async () => (await shot(app)).panels[host]?.visible === true)
+        }
+        const now = await shot(app)
+        expect(now.windows).toBe(before.windows)
+        expect(now.win).toEqual(before.win)
+        expect(await app.run("return h.need('page').id")).toBe(id)
+        const visible = Object.entries(now.panels).filter(([, v]) => v?.visible).map(([key]) => key)
+        expect(visible).toEqual(['live', 'baiying'].includes(name) ? [] : [host])
+      }
+      await until('导航就绪', () => app.js('navigation', "document.querySelectorAll('[data-nav]').length === 7"))
+      await go('feedback')
+      await until('反馈已打开', () => app.js('feedback', "!!document.querySelector('textarea')"))
+      await app.js('feedback', `(() => {
+        const area = document.querySelector('textarea')
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(area, '暂存这一段')
+        area.dispatchEvent(new Event('input', { bubbles: true }))
+      })()`)
+      for (const section of ['products', 'media', 'explain']) {
+        await go(section === 'explain' ? 'config' : section)
+        await until('设置页对应正确', () => app.js('config', `!!document.querySelector('[data-page="${section}"]:not([hidden])')`))
+      }
+      expect(await clickIn(app, 'config', '[data-tab="computer"]')).toBe(true)
+      await until('这台电脑仍有更新入口', () => app.js('config', "document.body.innerText.includes('检查更新')"))
+      expect(await app.js('config', "document.body.innerText.includes('百应页面放进独立窗口')")).toBe(false)
+      await go('recap')
+      await go('baiying')
+      expect((await shot(app)).page!.width).toBeGreaterThan(before.page!.width)
+      await go('live')
+      expect((await shot(app)).page).toEqual(before.page)
+      await go('feedback')
+      expect(await app.js('feedback', "document.querySelector('textarea').value")).toBe('暂存这一段')
+      await go('live')
+      expect(await kit(app).problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
     } finally {
       await app.close()
     }
@@ -227,7 +217,7 @@ describe.skipIf(!enabled)('联调：开播配置、复盘、反馈在主窗口�
         await clickIn(app, 'config', '.content input[type="checkbox"]')
         return false
       })
-      // 复盘盖在上面时关主窗口：开播配置被提到最上面，问一句；选“回去保存”不退出
+      // 在复盘页关闭主窗口，回到配置页提示保存，选“回去保存”不退出。
       expect(await k.clickFooter('复盘')).toBe(true)
       await until('复盘在最上面', async () => (await panels(app)).top === 'recap')
       await app.run(closeMain)
@@ -241,7 +231,7 @@ describe.skipIf(!enabled)('联调：开播配置、复盘、反馈在主窗口�
       expect(asked[0]!.buttons).toEqual(['回去保存', '不保存，直接退出'])
       await new Promise((r) => setTimeout(r, 500))
       expect(await exited(app)).toBe(false)
-      expect(await panels(app)).toEqual({ open: ['recap', 'config'], top: 'config' })
+      expect(await panels(app)).toMatchObject({ open: ['config', 'recap'], top: 'config' })
       expect(await app.js<string>('config', `document.querySelector('.save-state').textContent`)).toContain('有没保存的修改')
       // 选“不保存，直接退出”：退出
       await app.run('h.answer = 1')
@@ -265,7 +255,7 @@ describe.skipIf(!enabled)('联调：开播配置、复盘、反馈在主窗口�
     }
   })
 
-  it('面板盖着的时候，百应页面还在画', async () => {
+  it('切换工作区后，百应页面还在画', async () => {
     requireBuild()
     // 完全不显示的窗口本来就不画，测不出来：这一条让窗口显示出来（不激活、不抢键盘焦点）
     const app = await launchApp({ config: mockConfig(), env: { WZK_WINDOW: 'inactive' } })
@@ -285,7 +275,7 @@ describe.skipIf(!enabled)('联调：开播配置、复盘、反馈在主窗口�
       await until('开播配置打开', async () => (await app.js<string>('config', 'document.body.innerText').catch(() => '')).includes('都已保存'))
       await new Promise((r) => setTimeout(r, 1500))
       const covered = await frames()
-      console.log(`百应页面每秒画的帧数：没盖 ${open}，面板盖着 ${covered}`)
+      console.log(`百应页面每秒画的帧数：直播控制 ${open}，开播配置 ${covered}`)
       // 这台机器上窗口本来就不怎么画（没有显示器的测试机）时比不出来，只记数
       if (open >= 10) expect(covered).toBeGreaterThanOrEqual(open / 2)
     } finally {

@@ -35,6 +35,7 @@ export default defineConfig({
       rollupOptions: {
         input: {
           console: resolve(__dirname, 'src/renderer/console/index.html'),
+          navigation: resolve(__dirname, 'src/renderer/navigation/index.html'),
           config: resolve(__dirname, 'src/renderer/config/index.html'),
           prompter: resolve(__dirname, 'src/renderer/prompter/index.html'),
           recap: resolve(__dirname, 'src/renderer/recap/index.html'),

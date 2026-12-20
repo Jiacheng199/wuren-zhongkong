@@ -8,9 +8,9 @@ const row = (cartIndex: number, title = `商品${cartIndex}`, explaining = false
 const cart = Array.from({ length: 56 }, (_, i) => row(i + 1, i + 1 === 37 ? '加绒卫衣' : `商品${i + 1}`)).reverse()
 
 describe('什么时候显示操作台', () => {
-  it('只在百应页面放在独立窗口时显示', () => {
+  it('拿到页面状态就显示，兼容内嵌和旧版分窗', () => {
     expect(showOperator(null)).toBe(false)
-    expect(showOperator({ separate: false, summoned: false })).toBe(false)
+    expect(showOperator({ separate: false, summoned: true })).toBe(true)
     expect(showOperator({ separate: true, summoned: false })).toBe(true)
     expect(showOperator({ separate: true, summoned: true, rendering: 'stalled' })).toBe(true)
   })

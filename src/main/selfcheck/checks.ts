@@ -135,20 +135,22 @@ export function checkLogin(input: Pick<SelfCheckInput, 'snapshot' | 'snapshotErr
   return { ...base, status: 'pass', summary: '已登录，中控台已打开', details: [] }
 }
 
-// ───────────────────────── 1b. 百应页面窗口（放进独立窗口时才有） ─────────────────────────
+// ───────────────────────── 1b. 百应页面刷新 ─────────────────────────
 
 export function checkPageWindow(pw: PageWindowState): CheckItem {
   const base = { id: 'pageWindow', title: '百应页面窗口' } as const
-  if (!pw.separate) return { ...base, status: 'pass', summary: '嵌在主窗口左边', details: [] }
   if (pw.rendering === 'stalled') {
     return {
       ...base,
       status: 'fail',
       summary: '百应页面停止刷新了',
       details: ['页面不刷新时，软件读到的可能是旧内容，也滚不动列表、点不准'],
-      advice: '在控制台点“查看百应页面”把页面调出来，确认内容在动以后再收到后台，然后点“重新检查”。反复出现就让页面一直显示着'
+      advice: pw.separate
+        ? '在控制台点“查看百应页面”把页面调出来，确认内容在动以后再收到后台，然后点“重新检查”。反复出现就让页面一直显示着'
+        : '在顶部点“百应”，确认页面恢复刷新后回到“直播控制”，再点“重新检查”。'
     }
   }
+  if (!pw.separate) return { ...base, status: 'pass', summary: '嵌在主窗口里', details: [] }
   if (pw.summoned) return { ...base, status: 'pass', summary: '在独立窗口里，正在显示', details: [] }
   if (pw.rendering === 'ok') return { ...base, status: 'pass', summary: '收在后台，页面在正常刷新', details: ['收在后台时软件照常读页面和点击'] }
   return {
@@ -414,7 +416,7 @@ const MUST_HANDLE: Partial<Record<AlertCode, string>> = {
 export function checkAlerts(alerts: readonly Alert[], hotkey: HotkeyStatus, pageWindow?: PageWindowState): CheckItem {
   const base = { id: 'alerts', title: '没处理的告警' } as const
   // 快捷键被占用的告警归“一键接管快捷键”那一项；页面现在还停着刷新时，归“百应页面窗口”那一项
-  const stalledNow = pageWindow?.separate === true && pageWindow.rendering === 'stalled'
+  const stalledNow = pageWindow?.rendering === 'stalled'
   const rest = alerts.filter(
     (a) => !COVERED.includes(a.code) && !(a.code === 'other' && a.message.includes(hotkey.key) && a.message.includes('快捷键')) && !(stalledNow && a.code === 'pageStalled')
   )

@@ -6,10 +6,10 @@ import type { PanelName, PanelState, WindowName, WzkApi } from '@shared/ipc'
 
 export const NO_PANELS: PanelState = { open: [], top: null }
 
-/** 底部入口按钮的样子：正显示着 / 开着但被别的面板挡在后面 / 没开 */
+/** 底部入口按钮的样子：当前页 / 已保留 / 没开 */
 export function footerMark(panels: PanelState, name: WindowName): { className: string; note: string } {
-  if (panels.top === name) return { className: ' is-open', note: '（已打开，在左边）' }
-  if (panels.open.includes(name as PanelName)) return { className: ' is-behind', note: '（开着，点一下回到最上面）' }
+  if (panels.top === name) return { className: ' is-open', note: '（当前页）' }
+  if (panels.open.includes(name as PanelName)) return { className: ' is-behind', note: '（已保留）' }
   return { className: '', note: '' }
 }
 

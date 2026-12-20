@@ -51,6 +51,8 @@ export const IPC = {
   /** 主窗口里现在开着哪些面板、哪个在最上面 */
   getPanels: 'app:getPanels',
   panelsChanged: 'app:panelsChanged',
+  navigate: 'app:navigate',
+  configSectionChanged: 'config:sectionChanged',
   /** 运营关主窗口时，主进程问开播配置“有没有没保存的修改”，界面回一句提醒文字或 null */
   unsavedAsk: 'app:unsavedAsk',
   unsavedAnswer: 'app:unsavedAnswer',
@@ -77,10 +79,13 @@ export type ConfigSection = (typeof CONFIG_SECTIONS)[number]
 export type WindowName = 'config' | 'prompter' | 'recap' | 'feedback'
 /** 在主窗口里打开的面板（CLAUDE.md 第 31 条）；提词屏是独立窗口，不在里面 */
 export type PanelName = Exclude<WindowName, 'prompter'>
+export const WORKSPACES = ['live', 'baiying', 'products', 'media', 'config', 'recap', 'feedback'] as const
+export type Workspace = (typeof WORKSPACES)[number]
 export interface PanelState {
-  /** 开着的面板，按打开的先后 */
+  current?: Workspace
+  /** 已加载并保留草稿的页面 */
   open: PanelName[]
-  /** 现在显示在最上面的那个；一个都没开是 null */
+  /** 当前业务页，直播控制和百应为 null */
   top: PanelName | null
 }
 
@@ -147,6 +152,8 @@ export interface WzkApi {
   /** 关掉一个界面。开播配置有没保存的修改时，由界面自己先问过再调 */
   closeWindow(name: WindowName): Promise<void>
   getPanels(): Promise<PanelState>
+  navigate(page: Workspace): Promise<void>
+  configSectionChanged(section: ConfigSection): void
   onPanels(listener: (state: PanelState) => void): () => void
   /** 开播配置用：运营关主窗口时主进程来问有没有没保存的修改，返回提醒文字或 null */
   onUnsavedAsk(listener: () => string | null): () => void

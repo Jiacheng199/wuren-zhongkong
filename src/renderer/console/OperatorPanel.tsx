@@ -1,6 +1,6 @@
 /**
  * 操作台：百应页面收到后台后，运营在这里看商品、点讲解（不用去页面上点）。
- * 只在百应页面放在独立窗口时显示。放在可滚动区的最上面：待确认卡片和告警仍然固定在它上面，最显眼。
+ * 放在可滚动区的最上面，待确认卡片和告警仍然固定在它上面。
  */
 import { useEffect, useRef, useState } from 'react'
 import type { EngineState, PageWindowState } from '@shared/types'

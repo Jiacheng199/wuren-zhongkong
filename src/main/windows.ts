@@ -1,13 +1,7 @@
-/**
- * 窗口布局：
- * - 主窗口左侧：内置浏览器（百应中控台 / 抖店后台），运营可以直接在里面手动操作
- * - 主窗口右侧：播中控制台（F5）
- * - 开播配置、下播复盘、反馈：在主窗口里打开，贴着控制台左边（CLAUDE.md 第 31 条），不另开窗口
- * - 提词屏：独立窗口，要拖到主播面前的显示器上
- */
+/** 主窗口由常驻导航、百应、播中控制台及保留编辑状态的业务页组成。提词屏单独输出。 */
 import { join } from 'node:path'
-import { app, BaseWindow, BrowserWindow, View, WebContentsView, dialog, ipcMain, screen, shell } from 'electron'
-import { IPC, type ConfigSection, type PanelName, type PanelState, type WindowName } from '@shared/ipc'
+import { app, BaseWindow, BrowserWindow, WebContentsView, dialog, ipcMain, screen, shell } from 'electron'
+import { IPC, CONFIG_SECTIONS, WORKSPACES, type Workspace, type ConfigSection, type PanelName, type PanelState, type WindowName } from '@shared/ipc'
 
 const CONSOLE_WIDTH = 420
 const DEFAULT_PAGE_URL = 'https://buyin.jinritemai.com/dashboard/live/control'
@@ -46,20 +40,10 @@ export function isAllowedUrl(raw: string): boolean {
   }
 }
 
-/** 在主窗口里打开的面板，和各自想要的宽度 */
-const PANEL_WIDTH: Record<PanelName, number> = { config: 1100, recap: 960, feedback: 820 }
-const isPanel = (name: WindowName): name is PanelName => name in PANEL_WIDTH
-/**
- * 面板盖在百应页面上时，页面左边至少留这么宽不盖。
- * Windows 上页面被整个盖住时基本不再画（docs/后台操作页-验证报告.md 的 A-under），软件就滚不动商品列表。
- */
-export const PAGE_STRIP = 72
-/** 百应页面在独立窗口里时，控制台窗口为放面板往左加宽这么多；窄于 MIN 就不再给百应页面窗口留边 */
-const WIDE_PANEL_WIDTH = 1000
-const MIN_PANEL_WIDTH = 480
+const isPanel = (name: WindowName): name is PanelName => name === 'config' || name === 'recap' || name === 'feedback'
 const UI_BACKGROUND = '#14161a'
 
-function loadRenderer(target: { loadURL(url: string): Promise<void>; loadFile(path: string): Promise<void> }, name: 'console' | WindowName): void {
+function loadRenderer(target: { loadURL(url: string): Promise<void>; loadFile(path: string): Promise<void> }, name: 'navigation' | 'console' | WindowName): void {
   const devUrl = devRendererUrl
   // 主进程里漏掉的 Promise 错误会触发接管（稳定性模块），所以加载失败在这里接住
   const failed = (error: unknown): void => console.warn(`[ui] ${name} 加载失败:`, error)
@@ -69,116 +53,54 @@ function loadRenderer(target: { loadURL(url: string): Promise<void>; loadFile(pa
 
 const uiPrefs = { preload: join(__dirname, '../preload/console.js'), contextIsolation: true, sandbox: true }
 
-/**
- * 百应页面放在独立窗口里时的控制（后台操作页第 0 步，见 docs/后台操作页-验证报告.md 的做法 E）。
- * 收到后台 = 窗口照常“显示着”，但完全透明、不拦鼠标、不抢焦点、不进任务栏：页面照常渲染，软件照常读和点。
- * 调出 = 变回普通窗口。窗口大小在两种状态下不变，所以页面不会重新排版。
- */
-export interface PageWindowControl {
-  isSummoned(): boolean
-  /** 调出到屏幕上给运营看和操作 */
-  summon(): void
-  /** 收到后台 */
-  dismiss(): void
-  onChange(listener: (summoned: boolean) => void): void
-  /** 把两个窗口摆回屏幕里（缩放比例大、屏幕小的时候可能有一部分在屏幕外） */
-  ensureOnScreen(): void
-}
-
 export interface MainWindow {
   window: BaseWindow
-  /** 内置浏览器：百应中控台 / 抖店后台（嵌在主窗口里，或在独立窗口里） */
   page: { webContents: Electron.WebContents }
-  /** 播中控制台 */
   console: WebContentsView
-  /** 百应页面在独立窗口里时才有 */
-  pageWindow?: PageWindowControl
+  navigation: WebContentsView
 }
 
-export interface MainWindowOptions {
-  /** 试验（默认 false）：百应页面放进独立窗口，可以收到后台 */
-  separatePage?: boolean
-}
-
-const PAGE_WINDOW_SIZE = { width: 1500, height: 900 }
-
-export interface Rect {
+interface Rect {
   x: number
   y: number
   width: number
   height: number
 }
 
-/**
- * 把百应页面窗口和控制台窗口摆进屏幕的可用区域：能并排就并排居中；
- * 放不下时两个窗口各自缩到不超过屏幕，百应页面靠左、控制台贴右边（会盖住百应页面的右侧一部分）。
- * 任何情况下两个窗口都整个在屏幕里。
- */
-export function placeSideBySide(area: Rect, page: Rect, consoleWin: Rect): { page: Rect; console: Rect } {
-  const cw = Math.min(consoleWin.width, area.width)
-  const ch = Math.min(consoleWin.height, area.height)
-  const pw = Math.min(page.width, area.width)
-  const ph = Math.min(page.height, area.height)
-  const total = pw + cw
-  const left = total <= area.width ? area.x + Math.floor((area.width - total) / 2) : area.x
-  const top = (h: number): number => area.y + Math.floor((area.height - h) / 2)
+/** 工作区变化时保持百应原有尺寸。Windows 下完全遮住百应会使滚轮失效，保留一条分隔线供合成器绘制。 */
+export function workspaceLayout({ width, height }: Electron.Size, current: Workspace) {
+  const bar = Math.min(height, height < 680 ? 52 : 62)
+  const body = height - bar
+  const dock = Math.min(width, width < 1200 ? 368 : CONSOLE_WIDTH)
+  const showConsole = current === 'live' || (current !== 'baiying' && width >= 1320)
+  const pageWidth = current === 'baiying' ? width : width - dock
   return {
-    page: { x: left, y: top(ph), width: pw, height: ph },
-    console: { x: total <= area.width ? left + pw : area.x + area.width - cw, y: top(ch), width: cw, height: ch }
+    navigation: { x: 0, y: 0, width, height: bar },
+    page: { x: 0, y: bar, width: pageWidth, height: body },
+    console: { x: width - dock, y: bar, width: dock, height: body },
+    showConsole,
+    workspace: { x: 0, y: bar, width: width - (showConsole ? dock : 0), height: Math.max(0, body - 1) }
   }
-}
-
-/**
- * 百应页面嵌在主窗口里时三块的位置：百应页面在左、控制台在右，大小都不因为面板变。
- * 面板贴着控制台左边、盖在百应页面靠右的部分上面，左边留 PAGE_STRIP。
- */
-export function layoutEmbedded(content: { width: number; height: number }, panelWant?: number): { page: Rect; console: Rect; panel?: Rect } {
-  const { width, height } = content
-  const pageWidth = Math.max(width - CONSOLE_WIDTH, 0)
-  const page = { x: 0, y: 0, width: pageWidth, height }
-  const consoleRect = { x: pageWidth, y: 0, width: width - pageWidth, height }
-  if (panelWant === undefined) return { page, console: consoleRect }
-  const w = Math.max(Math.min(panelWant, pageWidth - PAGE_STRIP), 0)
-  return { page, console: consoleRect, panel: { x: pageWidth - w, y: 0, width: w, height } }
-}
-
-/**
- * 百应页面在独立窗口里时，控制台窗口为了放面板要变成多大、放在哪：往左加宽，控制台留在右边原地。
- * 左边放不下就整个往右挪；不盖住百应页面窗口左边的 PAGE_STRIP，除非那样面板就窄得没法用。
- * 返回的宽度减去原来的宽度就是面板的宽度。
- */
-export function expandForPanel(area: Rect, win: Rect, want: number, pageWin?: Rect): Rect {
-  const areaRight = area.x + area.width
-  const leftLimit = pageWin ? Math.max(area.x, Math.min(pageWin.x + PAGE_STRIP, areaRight)) : area.x
-  let right = Math.min(win.x + win.width, areaRight)
-  const need = leftLimit + win.width + want
-  if (right < need) right = Math.min(areaRight, need)
-  let grow = Math.min(want, right - win.width - leftLimit)
-  if (grow < MIN_PANEL_WIDTH) {
-    right = areaRight
-    grow = Math.max(0, Math.min(want, right - win.width - area.x))
-  }
-  return { x: right - win.width - grow, y: win.y, width: win.width + grow, height: win.height }
 }
 
 interface PanelHost {
-  open(name: PanelName): Electron.WebContents
+  open(name: PanelName, section?: ConfigSection): void
   close(name: PanelName): void
   get(name: PanelName): Electron.WebContents | undefined
   state(): PanelState
   all(): Electron.WebContents[]
+  navigate(page: Workspace): void
 }
 let panelHost: PanelHost | undefined
 
-export function createMainWindow(shopId = 'default', options: MainWindowOptions = {}): MainWindow {
-  const separate = options.separatePage === true
+export function createMainWindow(shopId = 'default'): MainWindow {
   const area = screen.getPrimaryDisplay().workArea
   const minimum = (workArea: Rect) => ({
-    minWidth: Math.min(separate ? 380 : 1100, workArea.width),
+    minWidth: Math.min(960, workArea.width),
     minHeight: Math.min(640, workArea.height)
   })
   const window = new BaseWindow({
-    width: Math.min(separate ? 460 : 1560, area.width),
+    width: Math.min(1560, area.width),
     height: Math.min(940, area.height),
     ...minimum(area),
     title: '无人中控台',
@@ -208,215 +130,118 @@ export function createMainWindow(shopId = 'default', options: MainWindowOptions 
   window.once('closed', () => screen.off('display-metrics-changed', fitConsole))
 
   const pagePrefs: Electron.WebPreferences = {
-      // 每个店铺一个独立会话，登录状态互不串用；只保留浏览器自己的登录状态，不接触账号密码
-      partition: `persist:shop-${shopId}`,
-      preload: join(__dirname, '../preload/page.js'),
-      contextIsolation: true,
-      sandbox: true,
-      // 窗口被直播伴侣挡住或最小化时，浏览器内核会把页面当成“后台页面”，定时器降到一分钟才跑一次：
-      // 页面上的开播时长、在线人数不再刷新，软件读到的就是旧数据（开播时间会被算错，直播脚本会重复触发）。
-      // 中控台页面必须一直按前台的节奏跑。
-      backgroundThrottling: false
+    // 每个店铺一个独立会话，登录状态互不串用；只保留浏览器自己的登录状态，不接触账号密码
+    partition: `persist:shop-${shopId}`,
+    preload: join(__dirname, '../preload/page.js'),
+    contextIsolation: true,
+    sandbox: true,
+    // 窗口被直播伴侣挡住或最小化时，浏览器内核会把页面当成“后台页面”，定时器降到一分钟才跑一次：
+    // 页面上的开播时长、在线人数不再刷新，软件读到的就是旧数据（开播时间会被算错，直播脚本会重复触发）。
+    // 中控台页面必须一直按前台的节奏跑。
+    backgroundThrottling: false
   }
+  const page = new WebContentsView({ webPreferences: pagePrefs })
+  const wc = page.webContents
+  const navigation = new WebContentsView({ webPreferences: uiPrefs })
   const consoleView = new WebContentsView({ webPreferences: uiPrefs })
-  let wc: Electron.WebContents
-  let pageWindow: PageWindowControl | undefined
-  /** 百应页面在独立窗口里时的那个窗口 */
-  let pageWinRef: BrowserWindow | undefined
-  let quitting = false
-  app.on('before-quit', () => {
-    quitting = true
-  })
-
-  // 面板：按打开的先后排，最后一个显示在最上面，其余的留着（写了一半的不丢）只是不显示
   const panels = new Map<PanelName, WebContentsView>()
-  const topPanel = (): PanelName | null => [...panels.keys()].at(-1) ?? null
-  const panelState = (): PanelState => ({ open: [...panels.keys()], top: topPanel() })
-  /** 百应页面在独立窗口里、有面板开着时：主窗口的内容换成这个容器（面板在左、控制台在右） */
-  let wide: { container: View; consoleWidth: number; outerWidth: number; resized: boolean } | undefined
-  let relayout = (): void => undefined
-
-  if (!separate) {
-    const page = new WebContentsView({ webPreferences: pagePrefs })
-    window.contentView.addChildView(page)
-    window.contentView.addChildView(consoleView)
-    relayout = (): void => {
-      if (window.isDestroyed()) return
-      const top = topPanel()
-      const placed = layoutEmbedded(window.contentView.getBounds(), top ? PANEL_WIDTH[top] : undefined)
-      page.setBounds(placed.page)
-      consoleView.setBounds(placed.console)
-      for (const [name, view] of panels) {
-        view.setVisible(name === top)
-        if (name === top && placed.panel) view.setBounds(placed.panel)
-      }
-    }
-    window.contentView.on('bounds-changed', relayout)
-    relayout()
-    wc = page.webContents
-  } else {
-    // 独立控制台占满原生内容区，让 Electron 在启动和缩放时直接确定视口大小。
-    window.setContentView(consoleView)
-
-    // 百应页面：独立窗口。启动时是调出状态（看得见，和以前一样能直接操作）
-    const pageWin = new BrowserWindow({ ...PAGE_WINDOW_SIZE, title: '百应中控台', show: windowMode === 'normal', webPreferences: pagePrefs })
-    pageWinRef = pageWin
-    quietShow(pageWin)
-    relayout = (): void => {
-      if (window.isDestroyed() || !wide) return
-      const { width, height } = wide.container.getBounds()
-      const consoleWidth = Math.min(wide.consoleWidth, width)
-      const top = topPanel()
-      consoleView.setBounds({ x: width - consoleWidth, y: 0, width: consoleWidth, height })
-      for (const [name, view] of panels) {
-        view.setVisible(name === top)
-        if (name === top) view.setBounds({ x: 0, y: 0, width: width - consoleWidth, height })
-      }
-    }
-    wc = pageWin.webContents
-    // 两个窗口并排：百应页面在左，控制台在右；都必须整个在屏幕里
-    // （显示缩放 125% / 150% 时屏幕放不下 1500 + 460，就让控制台贴着屏幕右边、盖在百应页面上面一点）
-    const arrange = (): void => {
-      try {
-        if (pageWin.isDestroyed() || window.isDestroyed()) return
-        const area = screen.getPrimaryDisplay().workArea
-        const placed = placeSideBySide(area, pageWin.getBounds(), window.getBounds())
-        pageWin.setBounds(placed.page)
-        window.setBounds(placed.console)
-      } catch {
-        // 摆不了就算了，用系统给的位置
-      }
-    }
-    arrange()
-    let summoned = true
-    const listeners = new Set<(summoned: boolean) => void>()
-    const apply = (next: boolean): void => {
-      if (pageWin.isDestroyed()) return
-      if (next) {
-        pageWin.setOpacity(1)
-        pageWin.setIgnoreMouseEvents(false)
-        pageWin.setSkipTaskbar(false)
-        pageWin.setFocusable(true)
-        if (windowMode === 'normal') {
-          if (pageWin.isMinimized()) pageWin.restore()
-          pageWin.show()
-        }
-      } else {
-        // 最小化的窗口不渲染：先恢复，再变透明
-        if (pageWin.isMinimized()) pageWin.restore()
-        pageWin.setOpacity(0)
-        pageWin.setIgnoreMouseEvents(true)
-        pageWin.setSkipTaskbar(true)
-        pageWin.setFocusable(false)
-        if (windowMode !== 'hidden') pageWin.showInactive()
-        pageWin.blur()
-      }
-      if (summoned !== next) {
-        summoned = next
-        listeners.forEach((l) => l(summoned))
-      }
-    }
-    // 运营点窗口的关闭：不关页面（关了软件就读不到、点不了），改成收到后台
-    pageWin.on('close', (event) => {
-      if (quitting) return
-      event.preventDefault()
-      apply(false)
-    })
-    // 最小化的窗口不渲染，软件会滚不动列表：收到后台的状态下不让它停在最小化
-    pageWin.on('minimize', () => {
-      if (!summoned) pageWin.restore()
-    })
-    window.on('closed', () => {
-      quitting = true
-      if (!pageWin.isDestroyed()) pageWin.destroy()
-    })
-    pageWindow = {
-      isSummoned: () => summoned,
-      summon: () => apply(true),
-      dismiss: () => apply(false),
-      onChange: (l) => void listeners.add(l),
-      ensureOnScreen: () => {
-        arrange()
-        if (summoned && windowMode === 'normal' && !pageWin.isDestroyed()) pageWin.show()
-      }
+  const root = window.contentView
+  root.addChildView(page)
+  root.addChildView(consoleView)
+  root.addChildView(navigation)
+  navigation.setBackgroundColor(UI_BACKGROUND)
+  let current: Workspace = 'live'
+  let settings: ConfigSection = 'explain'
+  const selected = (): PanelName | null => {
+    if (current === 'live' || current === 'baiying') return null
+    return current === 'media' || current === 'products' ? 'config' : current
+  }
+  const state = (): PanelState => ({ current, top: selected(), open: [...panels.keys()] })
+  const layout = (): void => {
+    if (window.isDestroyed()) return
+    const placed = workspaceLayout(root.getBounds(), current)
+    navigation.setBounds(placed.navigation)
+    page.setBounds(placed.page)
+    consoleView.setBounds(placed.console)
+    consoleView.setVisible(placed.showConsole)
+    for (const [name, view] of panels) {
+      const active = name === selected()
+      if (active) view.setBounds(placed.workspace)
+      view.setVisible(active)
     }
   }
-
-  /** 独立控制台窗口：往左加宽，内容换成“面板 + 控制台”的容器 */
-  const enterWide = (): void => {
-    const outer = window.getBounds()
-    const container = new View()
-    const fixed = window.isMaximized() || window.isFullScreen()
-    wide = { container, consoleWidth: fixed ? Math.min(window.getContentBounds().width, 460) : window.getContentBounds().width, outerWidth: outer.width, resized: !fixed }
-    window.setContentView(container)
-    container.addChildView(consoleView)
-    container.on('bounds-changed', relayout)
-    if (!fixed) {
-      const area = screen.getDisplayMatching(outer).workArea
-      const pageBounds = pageWinRef && !pageWinRef.isDestroyed() ? pageWinRef.getBounds() : undefined
-      window.setBounds(expandForPanel(area, outer, WIDE_PANEL_WIDTH, pageBounds))
+  root.on('bounds-changed', layout)
+  layout()
+  const changed = (): void => {
+    layout()
+    for (const view of [navigation, consoleView]) {
+      if (!view.webContents.isDestroyed()) view.webContents.send(IPC.panelsChanged, state())
     }
   }
-  /** 面板都关了：内容换回只有控制台，窗口收回原来的宽度，右边不动 */
-  const leaveWide = (): void => {
-    if (!wide) return
-    const { container, outerWidth, resized } = wide
-    wide = undefined
-    container.off('bounds-changed', relayout)
-    container.removeChildView(consoleView)
-    window.setContentView(consoleView)
-    if (resized && !window.isMaximized() && !window.isFullScreen()) {
-      const cur = window.getBounds()
-      window.setBounds({ x: cur.x + cur.width - outerWidth, y: cur.y, width: outerWidth, height: cur.height })
-    }
-  }
-  const panelsChanged = (): void => {
-    relayout()
-    if (!consoleView.webContents.isDestroyed()) consoleView.webContents.send(IPC.panelsChanged, panelState())
+  const show = (next: Workspace): void => {
+    current = next
+    changed()
+    const active = selected()
+    if (windowMode === 'normal') (active ? panels.get(active) : next === 'live' ? consoleView : page)?.webContents.focus()
   }
   const closePanel = (name: PanelName): void => {
     const view = panels.get(name)
     if (!view || window.isDestroyed()) return
     panels.delete(name)
-    ;(wide ? wide.container : window.contentView).removeChildView(view)
+    root.removeChildView(view)
+    if (name === 'config') configSection = null
     if (!view.webContents.isDestroyed()) view.webContents.close()
-    if (separate && panels.size === 0) leaveWide()
-    panelsChanged()
-    if (windowMode === 'normal') {
-      const top = topPanel()
-      ;(top ? panels.get(top)! : consoleView).webContents.focus()
-    }
+    if (selected() === name) show('live')
+    else changed()
   }
-  const openPanel = (name: PanelName): Electron.WebContents => {
-    let view = panels.get(name)
-    if (view) {
-      // 已经开着：提到最上面
-      panels.delete(name)
-      panels.set(name, view)
-    } else {
-      if (separate && panels.size === 0) enterWide()
-      const created = new WebContentsView({ webPreferences: uiPrefs })
-      view = created
-      created.setBackgroundColor(UI_BACKGROUND)
-      panels.set(name, created)
-      ;(wide ? wide.container : window.contentView).addChildView(created)
-      loadRenderer(created.webContents, name)
-      // 界面自己没了（渲染进程崩了）：按关掉处理，免得留一块空白盖着百应页面
-      created.webContents.once('destroyed', () => {
-        if (panels.get(name) === created) closePanel(name)
-      })
+  const route = (section: ConfigSection): Workspace => {
+    if (section === 'products' || section === 'media') return section
+    settings = section
+    return 'config'
+  }
+  const openPanel = (name: PanelName, section?: ConfigSection): void => {
+    const existing = panels.get(name)
+    const target = name === 'config' ? section ?? settings : undefined
+    if (target) {
+      // 以页面取走初始目标作为就绪信号，首次加载时连点导航只保留最后一页。
+      if (existing && configSection === null) existing.webContents.send(IPC.gotoConfigSection, target)
+      else configSection = target
     }
-    panelsChanged()
-    if (windowMode === 'normal') view.webContents.focus()
-    return view.webContents
+    if (!existing) {
+      const view = new WebContentsView({ webPreferences: uiPrefs })
+      view.setBackgroundColor(UI_BACKGROUND)
+      panels.set(name, view)
+      root.addChildView(view)
+      view.webContents.once('destroyed', () => {
+        if (panels.get(name) === view) closePanel(name)
+      })
+      loadRenderer(view.webContents, name)
+    }
+    show(target ? route(target) : name)
+  }
+  const navigate = (next: Workspace): void => {
+    if (next === 'live' || next === 'baiying') show(next)
+    else if (next === 'products' || next === 'media') openPanel('config', next)
+    else openPanel(next)
   }
   panelHost = {
-    open: openPanel,
-    close: closePanel,
+    open: openPanel, close: closePanel, navigate, state,
     get: (name) => panels.get(name)?.webContents,
-    state: panelState,
     all: () => [...panels.values()].map((v) => v.webContents).filter((w) => !w.isDestroyed())
   }
+  ipcMain.handle(IPC.navigate, (event, next: Workspace) => {
+    if (event.sender === navigation.webContents && WORKSPACES.includes(next)) navigate(next)
+  })
+  ipcMain.on(IPC.configSectionChanged, (event, section: ConfigSection) => {
+    if (event.sender !== panels.get('config')?.webContents || !CONFIG_SECTIONS.includes(section)) return
+    if (selected() === 'config') {
+      current = route(section)
+      changed()
+    }
+  })
+  loadRenderer(navigation.webContents, 'navigation')
+  let quitting = false
+  app.on('before-quit', () => { quitting = true })
 
   // 运营点主窗口的关闭：开播配置里有没保存的修改就先问一句（软件自己退出、重开、装新版时不问）
   const waiting = new Map<number, (message: string | null) => void>()
@@ -497,10 +322,11 @@ export function createMainWindow(shopId = 'default', options: MainWindowOptions 
   else void wc.loadURL(pageUrl).catch(pageFailed)
 
   loadRenderer(consoleView.webContents, 'console')
-  return pageWindow ? { window, page: { webContents: wc }, console: consoleView, pageWindow } : { window, page: { webContents: wc }, console: consoleView }
+  return { window, page: { webContents: wc }, console: consoleView, navigation }
 }
 
-/** 独立窗口：现在只有提词屏 */
+export const showLive = (): void => panelHost?.navigate('live')
+
 const extraWindows = new Map<WindowName, BrowserWindow>()
 
 export const configWindowOpen = (): boolean => panelHost?.get('config') !== undefined
@@ -517,19 +343,12 @@ export function takeConfigSection(): ConfigSection | null {
   return s
 }
 
-/** 打开一个界面：开播配置、复盘、反馈在主窗口里打开（已经开着就提到最上面）；提词屏是独立窗口 */
 export function openWindow(name: WindowName, section?: ConfigSection): void {
   if (isPanel(name)) {
-    if (!panelHost) return
-    if (name === 'config' && section) {
-      // 界面还没加载好时由它自己来取；已经加载好的推过去
-      const existing = panelHost.get('config')
-      if (existing && !existing.isDestroyed() && !existing.isLoading()) existing.send(IPC.gotoConfigSection, section)
-      else configSection = section
-    }
-    panelHost.open(name)
+    panelHost?.open(name, section)
     return
   }
+  if (name !== 'prompter') return
   const existing = extraWindows.get(name)
   if (existing && !existing.isDestroyed()) {
     if (windowMode === 'normal') existing.focus()
@@ -557,5 +376,5 @@ export function closeWindow(name: WindowName): void {
 
 export function allUiWebContents(main: MainWindow): Electron.WebContents[] {
   const extras = [...extraWindows.values()].filter((w) => !w.isDestroyed()).map((w) => w.webContents)
-  return [main.console.webContents, ...(panelHost?.all() ?? []), ...extras]
+  return [main.navigation.webContents, main.console.webContents, ...(panelHost?.all() ?? []), ...extras]
 }

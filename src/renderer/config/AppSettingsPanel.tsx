@@ -5,14 +5,14 @@
  */
 import { useEffect, useState } from 'react'
 import type { AppSettingsInput, AppSettingsStatus, UpdateInfo } from '@shared/types'
-import { CLEAR_ASR_KEY_CONFIRM, asrKeyView, pageActionsView, pageWindowSummary, restartWarning, type Note } from './computer'
-import { Fold, Section, Toggle } from './fields'
+import { CLEAR_ASR_KEY_CONFIRM, asrKeyView, pageActionsView, restartWarning, type Note } from './computer'
+import { Section, Toggle } from './fields'
 import { KeyField } from './KeyField'
-import { ALLOW_PAGE_ACTIONS_CONFIRM, PAGE_WINDOW_CONFIRM, confirmToEnable, hasAppSettingsApi, ipcErrorText } from './logic'
+import { ALLOW_PAGE_ACTIONS_CONFIRM, hasAppSettingsApi, ipcErrorText } from './logic'
 import { isDevBuild } from './update'
 import './computer.css'
 
-type Where = 'page' | 'window' | 'key' | 'restart'
+type Where = 'page' | 'key' | 'restart'
 
 export function AppSettingsPanel({ update = null }: { update?: UpdateInfo | null }) {
   const available = hasAppSettingsApi(window)
@@ -98,20 +98,6 @@ export function AppSettingsPanel({ update = null }: { update?: UpdateInfo | null
           </div>
           {noteAt('page')}
         </Toggle>
-        <Fold title="百应页面放进独立窗口（试验）" summary={pageWindowSummary(status)}>
-          <Toggle
-            label="放进独立窗口"
-            desc="重开后，百应页面单独一个窗口，可以收到后台，软件照常读、照常点。"
-            checked={status.pageWindow === true}
-            onChange={(next) => {
-              if (busy) return
-              if (confirmToEnable(next, () => window.confirm(PAGE_WINDOW_CONFIRM))) void save('window', { pageWindow: next }, '')
-            }}
-          >
-            <p className="cp-line cp-muted">要看百应页面时，在控制台点“查看百应页面”。调出来时软件会自动暂停。</p>
-            {noteAt('window')}
-          </Toggle>
-        </Fold>
       </Section>
 
       <Section title="语音服务密钥">

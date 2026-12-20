@@ -158,6 +158,11 @@ describe.skipIf(!enabled)('联调：评论助手', () => {
     }, 30_000)
     expect(text).toContain('滚动评论99')
     expect(text).not.toContain('末位观众')
+    for (const tab of ['live', 'recap']) {
+      await app.js('navigation', `document.querySelector('[data-nav="${tab}"]').click()`)
+      await until('切到' + tab, () => app.js('navigation', `!!document.querySelector('[data-nav="${tab}"][aria-current="page"]')`))
+    }
+    expect(await app.js('recap', 'document.body.innerText')).toContain('最后一条可见评论')
     expect((await k.problems()).uiErrors).toEqual([])
     expect((await k.problems()).blocked).toEqual([])
   })

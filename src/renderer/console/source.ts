@@ -41,7 +41,7 @@ export interface ConsoleSource {
   config: ModeConfig | null
   /** 语音播素材的设置和状态。没有接口（旧版本）时都是 null */
   media: MediaSource
-  /** 百应页面窗口（独立窗口试验模式）。页面嵌在主窗口里、没有接口时 state 为 null，界面不显示 */
+  /** 百应渲染状态。没有接口时 state 为 null。 */
   pageWindow: PageWindowControl
   /** 操作台：商品列表读到哪了、读全部商品。没有接口（旧版本）时 available 为 false，整块不显示 */
   cartRead: CartReadControl

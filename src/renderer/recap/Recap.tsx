@@ -15,7 +15,8 @@ export function RecapApp({ source, onClose }: { source: RecapSource; onClose?: (
   const [sessions, setSessions] = useState<RecapSession[] | null>(null)
   const [picked, setPicked] = useState<string | null>(null)
   const [report, setReport] = useState<RecapReport | null>(null)
-  const [busy, setBusy] = useState(false)
+  // 首帧就等待场次，避免先打开评论后，迟到的场次结果把页码重置。
+  const [busy, setBusy] = useState(true)
   const [error, setError] = useState('')
   const seq = useRef(0)
 
@@ -62,7 +63,7 @@ export function RecapApp({ source, onClose }: { source: RecapSource; onClose?: (
         </button>
         {report && <CopyButton text={() => plainText(report)} />}
         {onClose && (
-          <button className="rc-close" onClick={onClose} title="收起，回到百应页面">
+          <button className="rc-close" onClick={onClose} title="关闭复盘，回到直播控制">
             关闭
           </button>
         )}
@@ -120,7 +121,7 @@ function CommentReview({ source, report, back, onClose }: { source: RecapSource;
         )}
         <button disabled={busy} onClick={() => void load(history?.selected ?? initial)}>{busy ? '正在读…' : '刷新'}</button>
         {onClose && (
-          <button className="rc-close" onClick={onClose} title="收起，回到百应页面">
+          <button className="rc-close" onClick={onClose} title="关闭复盘，回到直播控制">
             关闭
           </button>
         )}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AppSettingsStatus } from '@shared/types'
-import { CLEAR_ASR_KEY_CONFIRM, asrKeyView, pageActionsView, pageWindowSummary, restartWarning } from './computer'
+import { CLEAR_ASR_KEY_CONFIRM, asrKeyView, pageActionsView, restartWarning } from './computer'
 
 const st = (x: Partial<AppSettingsStatus> = {}): AppSettingsStatus => ({ allowPageActions: false, pageActionsActive: false, hasAsrKey: false, asrKeySource: 'none', canStoreKey: true, needsRestart: false, ...x })
 
@@ -24,14 +24,6 @@ describe('允许软件在百应页面上操作：开关和现在实际的状态'
       expect(v.why).not.toContain('重开')
     }
   })
-})
-
-it('独立窗口：现在在哪、重开后变成什么', () => {
-  expect(pageWindowSummary(st())).toBe('现在：嵌在左边')
-  expect(pageWindowSummary(st({ pageWindow: true, pageWindowActive: true }))).toBe('现在：独立窗口')
-  expect(pageWindowSummary(st({ pageWindow: true, needsRestart: true }))).toBe('现在：嵌在左边，重开后改成独立窗口')
-  expect(pageWindowSummary(st({ pageWindowActive: true, needsRestart: true }))).toBe('现在：独立窗口，重开后改成嵌在左边')
-  expect(pageWindowSummary(st({ pageWindowActive: true }))).toContain('开发版')
 })
 
 it('语音服务密钥、重开提醒、清除确认', () => {

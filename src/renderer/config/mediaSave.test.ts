@@ -24,7 +24,7 @@ beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const subscribe = () => () => undefined
   vi.stubGlobal('wzk', {
-    takeConfigSection: async () => null, onConfigSection: subscribe,
+    takeConfigSection: async () => null, onConfigSection: subscribe, configSectionChanged: vi.fn(),
     getConfig: async () => defaultConfig(), onConfig: subscribe,
     closeWindow,
     onUnsavedAsk: (listener: () => string | null) => {

@@ -282,6 +282,11 @@ describe('百应页面放进独立窗口 / 收到后台', () => {
     expect(checkPageWindow({ separate: false, summoned: true }).status).toBe('pass')
     expect(checkLogin({ snapshot: fakeSnapshot({ page: 'login', loggedIn: false }) }).advice).toContain('在左边扫码重新登录')
   })
+  it('主窗口切页后百应停止刷新也应自检失败', () => {
+    const item = checkPageWindow({ separate: false, summoned: false, rendering: 'stalled' })
+    expect(item.status).toBe('fail')
+    expect(item.advice).toContain('顶部点“百应”')
+  })
   it('收在后台、页面在刷新：通过，读页面照常', () => {
     expect(checkPageWindow({ separate: true, summoned: false, rendering: 'ok' })).toMatchObject({ status: 'pass', summary: '收在后台，页面在正常刷新' })
     const report = runChecks(fakeInput({ pageWindow: { separate: true, summoned: false, rendering: 'ok' } }))

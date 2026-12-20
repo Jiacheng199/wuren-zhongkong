@@ -9,9 +9,9 @@ export const CART_STALE_MS = 15_000
 /** 点了“讲解”以后最多等这么久的结果；等不到就恢复按钮，并说明没等到 */
 export const EXPLAIN_RESULT_TIMEOUT_MS = 10_000
 
-/** 操作台只在百应页面放在独立窗口时显示 */
+/** 内嵌百应也需要手动读全和讲解入口。 */
 export function showOperator(page: PageWindowState | null | undefined): boolean {
-  return !!page?.separate
+  return page != null
 }
 
 /**

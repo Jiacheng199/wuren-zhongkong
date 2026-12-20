@@ -1,6 +1,19 @@
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { RecapReport } from '@shared/recap'
+import { RecapApp } from './Recap'
 import { headline, plainText, sections, sessionLabel, spanText } from './view'
+
+it('复盘首次渲染时先等场次就绪，避免评论回看翻页后又被重置', () => {
+  const source = {
+    listRecaps: async () => [],
+    getRecap: async () => null,
+    getCommentHistory: async () => ({ files: [], selected: null, rows: [] })
+  }
+  const html = renderToStaticMarkup(createElement(RecapApp, { source }))
+  expect(html).toMatch(/<button[^>]*disabled[^>]*>评论回看<\/button>/)
+})
 
 const T0 = new Date(2026, 11, 13, 20, 0, 0).getTime()
 const base: RecapReport = {

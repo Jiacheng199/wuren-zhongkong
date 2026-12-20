@@ -18,16 +18,6 @@ export function pageActionsView(s: AppSettingsStatus, devBuild = false): { tone:
   return { tone: 'warn', now, why: '开关是关的，但这次运行的是开发版，启动时另外放开了操作，所以和开关不一样。安装版只看这个开关。' }
 }
 
-/** “百应页面放进独立窗口”折叠标题旁边的字 */
-export function pageWindowSummary(s: AppSettingsStatus): string {
-  const saved = s.pageWindow === true
-  const active = s.pageWindowActive === true
-  const now = active ? '现在：独立窗口' : '现在：嵌在左边'
-  if (saved === active) return now
-  if (s.needsRestart) return `${now}，重开后改成${saved ? '独立窗口' : '嵌在左边'}`
-  return `${now}（开发版启动时另外设的）`
-}
-
 /** 语音服务密钥现在怎样 */
 export function asrKeyView(source: AppSettingsStatus['asrKeySource']): { tone: Tone; text: string } {
   if (source === 'saved') return { tone: 'ok', text: '已填写' }

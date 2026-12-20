@@ -74,7 +74,7 @@ describe.skipIf(!enabled)('联调：启动和提示档', () => {
     const windows = await app.run<Array<{ title: string; visible: boolean; focused: boolean }>>('return h.windows()')
     // 开播配置不再是一个窗口（CLAUDE.md 第 31 条）：窗口还是这三个
     expect(windows.map((w) => w.title).sort()).toEqual(['提词屏', '无人中控台', '素材播放'].sort())
-    expect(await app.js('console', 'window.wzk.getPanels()')).toEqual({ open: ['config'], top: 'config' })
+    expect(await app.js('console', 'window.wzk.getPanels()')).toMatchObject({ open: ['config'], top: 'config' })
     expect(windows.every((w) => !w.visible && !w.focused)).toBe(true)
   })
 

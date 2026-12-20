@@ -1,0 +1,28 @@
+body { margin: 0; overflow: hidden; background: #11161d; color: #edf2f6; --mint: #61e1c6; }
+header, nav, .brand, button { display: flex; align-items: center; }
+header { height: 100vh; padding: 0 clamp(10px, 1.35vw, 24px); border-bottom: 1px solid #333941; gap: clamp(10px, 1.4vw, 24px); user-select: none; }
+.brand { gap: 10px; font-size: 17px; letter-spacing: .04em; white-space: nowrap; }
+.brand svg { color: var(--mint); width: min(32px, 65vh); }
+nav { height: 100%; gap: clamp(2px, .4vw, 10px); margin-right: auto; }
+button { position: relative; color: #b3bfca; font: inherit; font-weight: 550; gap: 7px; justify-content: center; height: min(36px, 75vh); padding: 0 clamp(8px, 1vw, 17px); border-radius: 7px; border: 0; background: none; white-space: nowrap; }
+button svg { width: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+button:hover { background: #252e37; color: white; }
+button:focus-visible { outline: 2px solid var(--mint); outline-offset: 1px; }
+nav [aria-current] { background: #173631; color: var(--mint); }
+nav b { background: #ffc363; color: #232016; border-radius: 9px; padding: 1px 5px; font-size: 11px; }
+.prompter { border: 1px solid #36404b; color: #ced6e0; }
+.prompter svg { width: 15px; }
+.status { color: #f6c570; background: #332c20; }
+.status i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.stop { color: white; background: #c83040; font-weight: 700; }
+.stop:hover { background: #ec4251; }
+.stop i { width: 9px; height: 9px; border-radius: 2px; background: currentColor; }
+@media (max-width: 1140px) { .brand strong { display: none; } button { gap: 5px; padding-inline: 8px; } }
+@media (max-width: 940px) { button svg { display: none; } header { gap: 7px; } }
+@media (max-width: 745px) {
+  header { padding-inline: 5px; gap: 3px; font-size: 12px; }
+  .brand, .status i, .stop i { display: none; }
+  button { padding-inline: 5px; }
+  nav b { position: absolute; right: -3px; top: -3px; padding: 0 3px; }
+}
+@media (max-width: 515px) { header { overflow-x: auto; } ::-webkit-scrollbar { height: 3px; } }

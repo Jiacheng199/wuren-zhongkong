@@ -47,7 +47,7 @@ export interface App {
   /** 在主进程里执行一段代码。代码里可以用 h（见 harness.cjs 的 helpers）和 arg */
   run<T = unknown>(code: string, arg?: unknown): Promise<T>
   /** 在某个界面里执行脚本：page（假中控台）、console、prompter、config */
-  js<T = unknown>(target: 'page' | 'console' | 'prompter' | 'config' | 'recap' | 'feedback', code: string): Promise<T>
+  js<T = unknown>(target: 'navigation' | 'page' | 'console' | 'prompter' | 'config' | 'recap' | 'feedback', code: string): Promise<T>
   /** 主进程打印出来的全部内容 */
   output(): string
   /** 读操作日志文件（当天的），每行一条 */

@@ -18,9 +18,6 @@ import { ProductsPanel } from './ProductsPanel'
 import { saveSections, type SideResult } from './save'
 import { TimelinePanel } from './TimelinePanel'
 
-/** 这几页自己留着没保存的内容（素材草稿、填了一半的密钥和地址）：第一次打开后一直挂着，只是隐藏 */
-const KEEP_MOUNTED: readonly ConfigSection[] = ['media', 'ai', 'computer']
-
 function useMediaHandle() {
   const ref = useRef<MediaPanelHandle | null>(null)
   const [dirty, setDirty] = useState(false)
@@ -34,7 +31,8 @@ function useMediaHandle() {
 export function App() {
   const [saved, setSaved] = useState<SessionConfig | null>(null)
   const [draft, setDraft] = useState<SessionConfig | null>(null)
-  const [section, setSection] = useState<ConfigSection>('products')
+  const [section, setSection] = useState<ConfigSection>('explain')
+  // 首次打开后保持挂载，切页时保留素材、密钥等未保存的输入。
   const [visited, setVisited] = useState<ReadonlySet<ConfigSection>>(new Set())
   const [status, setStatus] = useState<{ text: string; kind: 'ok' | 'warn' | 'error' } | null>(null)
   const [importing, setImporting] = useState(false)
@@ -63,14 +61,15 @@ export function App() {
   const changedRef = useRef('')
   changedRef.current = dirty ? sectionNames(changed) || '开播配置' : ''
 
-  const go = useCallback((s: ConfigSection): void => {
+  const go = useCallback((s: ConfigSection, notify = true): void => {
+    if (notify) window.wzk.configSectionChanged(s)
     setSection(s)
     setVisited((v) => (v.has(s) ? v : new Set([...v, s])))
     content.current?.scrollTo(0, 0)
   }, [])
   useEffect(() => {
     const open = (s: ConfigSection | null): void => {
-      if (s && CONFIG_SECTIONS.includes(s)) go(s)
+      if (s && CONFIG_SECTIONS.includes(s)) go(s, false)
     }
     void window.wzk.takeConfigSection().then(open, () => undefined)
     return window.wzk.onConfigSection(open)
@@ -268,7 +267,7 @@ export function App() {
         </div>
       )}
       <header className="topbar">
-        <h1>开播配置</h1>
+        <h1>{section === 'products' ? '商品管理' : section === 'media' ? '素材管理' : '开播配置'}</h1>
         <div className="save-state" role="status">
           {saving ? (
             <span className="muted">正在保存…</span>
@@ -290,7 +289,7 @@ export function App() {
           <button className={dirty && !saving ? 'primary' : 'primary is-idle'} aria-disabled={!dirty || saving} onClick={() => void saveRef.current()} title="保存（Ctrl + S）">
             保存
           </button>
-          <button className="panel-close" onClick={requestClose} title="收起开播配置，回到百应页面">
+          <button className="panel-close" onClick={requestClose} title="关闭配置，回到直播控制">
             关闭
           </button>
         </div>
@@ -317,7 +316,7 @@ export function App() {
         <main className="content" ref={content}>
           {CONFIG_SECTIONS.map((s) => {
             const on = s === section
-            if (!on && !(KEEP_MOUNTED.includes(s) && visited.has(s))) return null
+            if (!on && !visited.has(s)) return null
             return (
               <div key={s} data-page={s} hidden={!on}>
                 {page(s)}

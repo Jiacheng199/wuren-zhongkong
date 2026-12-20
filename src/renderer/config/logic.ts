@@ -390,7 +390,3 @@ export function transcriptFolderError(r: { ok: boolean; message?: string } | und
   if (r?.ok) return null
   return r?.message || '没能打开话术记录文件夹'
 }
-
-// ---------- 百应页面放进独立窗口（试验） ----------
-
-export const PAGE_WINDOW_CONFIRM = '这是试验功能。打开并重开后，软件会变成两个窗口。发现任何不对，回到这里关掉并重开，就恢复成原来的样子。'

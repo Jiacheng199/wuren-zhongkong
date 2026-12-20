@@ -114,18 +114,14 @@ describe('页面操作', () => {
     expect(text()).not.toContain('45.7.0')
     expect(find('检查更新')!.disabled).toBe(true)
   })
-  it('独立窗口收在折叠块里，打开要确认', async () => {
-    install()
+  it('旧分窗设置不再展示，操作权限和版本入口保留', async () => {
+    install({ pageWindow: true })
     await render()
     expect(host.querySelectorAll('input[role="switch"]')).toHaveLength(1)
-    await click(host.querySelector('.ui-fold-head'))
-    const ask = vi.spyOn(window, 'confirm').mockReturnValue(false)
-    await click(host.querySelector('.ui-fold-body input[role="switch"]'))
+    expect(pageSwitch().checked).toBe(false)
+    expect(text()).not.toContain('独立窗口')
+    expect(find('检查更新')).toBeTruthy()
     expect(saved).toEqual([])
-    ask.mockReturnValue(true)
-    await click(host.querySelector('.ui-fold-body input[role="switch"]'))
-    expect(saved).toEqual([{ pageWindow: true }])
-    expect(text()).toContain('重开后改成独立窗口')
   })
 })
 
