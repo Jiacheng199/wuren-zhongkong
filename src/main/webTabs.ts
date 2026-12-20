@@ -69,7 +69,10 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
   let timeout: ReturnType<typeof setTimeout> | undefined
   const current = () => children.get(active)?.view ?? page
   // 原页隐藏后保留桌面布局，窄窗口下商品按钮和回复框不被列宽裁掉。浏览页始终按窗口显示。
-  const workBounds = () => ({ ...bounds, width: Math.max(bounds.width, workPageMinimum.width), height: Math.max(bounds.height, workPageMinimum.height) })
+  // 已有桌面尺寸时不重新排版，避免隐藏瞬间重建渲染表面，拖慢后台刷新。
+  const workBounds = () => bounds.width >= 1024 && bounds.height >= 720
+    ? bounds
+    : { ...bounds, width: Math.max(bounds.width, workPageMinimum.width), height: Math.max(bounds.height, workPageMinimum.height) }
   function arrange(rect: Rectangle) {
     const height = Math.min(rect.height, pending ? 80 : 40)
     bar.setBounds({...rect, height})

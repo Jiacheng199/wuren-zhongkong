@@ -160,6 +160,12 @@ describe.skipIf(!enabled)('联调：开播配置、复盘、反馈在主窗口�
         const host = name === 'media' || name === 'products' ? 'config' : name
         if (host !== 'live' && host !== 'baiying') {
           await until('工作区已加载', async () => (await shot(app)).panels[host]?.visible === true)
+        } else {
+          // 导航先高亮，原页需撤销旧操作并还原滚动后才会显示。
+          await until('原页恢复可见', () => app.run<boolean>(`
+            const wc = h.need('page')
+            return h.electron.BaseWindow.getAllWindows().some(w => w.contentView.children.some(v => v.webContents === wc && v.getVisible()))
+          `))
         }
         const now = await shot(app)
         expect(now.windows).toBe(before.windows)
