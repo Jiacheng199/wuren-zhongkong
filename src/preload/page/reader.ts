@@ -45,6 +45,7 @@ export interface RawComment {
   user: string
   text: string
   messageId?: string
+  type?: string
 }
 
 export interface PageReader {
@@ -868,7 +869,12 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
       const messageId = ['data-comment-id', 'data-message-id', 'data-msg-id']
         .map((attr) => row.getAttribute(attr)?.trim())
         .find((id) => id && !/^(?:0|-|null|undefined)$/i.test(id))
-      return { user: fields['user'] ?? '', text: fields['text'] ?? '', ...(messageId ? { messageId } : {}) }
+      const text = fields['text']!
+      const kind = row.getAttribute('data-type') ?? ''
+      const reply = /^(reply|comment_reply|回复)$/i.test(kind) || !!row.getAttribute('data-reply-to-id') ||
+        /^回复\s*[@＠][^：:\n]{1,40}[：:]/.test(text)
+      const type = reply ? '观众回复' : fields['type'] || (['求讲解', '问询', '粉丝'].includes(kind) ? kind : undefined)
+      return { user: fields['user'] ?? '', text, ...(messageId ? { messageId } : {}), ...(type ? { type } : {}) }
     })
   }
 

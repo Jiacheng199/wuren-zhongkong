@@ -76,6 +76,13 @@ export function RecapApp({ source, onClose }: { source: RecapSource; onClose?: (
 }
 
 const PAGE_SIZE = 100
+const classificationLabels = {
+  running: '正在用评论回复模型归类，稍后刷新查看。',
+  complete: '观众留言已由评论回复模型归类。',
+  unconfigured: '下播时未配置评论回复模型，本场未归类。',
+  partial: '部分评论未能归类，已保留原文。',
+  failed: '本场归类未完成，已保留原文。'
+}
 
 function commentSessionLabel(file: string): string {
   const [, date, hour, minute, n] = /^评论-(\d{4}-\d{2}-\d{2})-(\d{2})(\d{2})(?:-(\d+))?\.csv$/.exec(file)!
@@ -132,6 +139,7 @@ function CommentReview({ source, report, back, onClose }: { source: RecapSource;
       ) : history && (
         <main>
           <p className="rc-sub">共 {rows.length} 条，按采集时间排列。仅记录中控台显示的评论，本机保留 90 天。</p>
+          {history.classification && <p className="rc-sub" role="status">{classificationLabels[history.classification]}</p>}
           {pages > 1 && (
             <nav className="rc-top rc-pages" aria-label="评论翻页">
               <button disabled={page === 0} onClick={() => setPage(page - 1)}>上一页</button>
@@ -148,6 +156,11 @@ function CommentReview({ source, report, back, onClose }: { source: RecapSource;
               <li key={i}>
                 <span className="rc-when">{row.time}<small>开播第 {row.minute} 分钟</small></span>
                 <div className="rc-comment">
+                  <div className="rc-author">
+                    <strong>{row.user || '昵称未记录'}</strong>
+                    <span>{row.type || '类型未记录'}</span>
+                    {row.category && <span className="rc-category">{row.category}</span>}
+                  </div>
                   {row.text}
                   <small>{row.status || '未记录处理结果'}</small>
                 </div>

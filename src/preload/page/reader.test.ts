@@ -556,6 +556,18 @@ describe('真实中控台的规则（开播中的结构）', () => {
     expect(reader.readComments().at(-1)).toEqual({ user: '南瓜', text: '5 号：还有货吗' })
   })
 
+  it('区分明确的页面回复和普通提及，昵称不带身份标签', () => {
+    const { page, reader } = open(LIVE, REAL_ON_MOCK)
+    page.mock.addComment('测试', '@小鹿 还有吗')
+    const rows = page.document.querySelectorAll('section > div > div > div[data-type]')
+    rows[0]!.setAttribute('data-type', 'reply')
+    rows[1]!.setAttribute('data-reply-to-id', 'message1')
+    rows[2]!.firstElementChild!.lastElementChild!.textContent = '回复 @小鹿：可以'
+    expect(reader.readComments().slice(0, 3).map((row) => row.type)).toEqual(['观众回复', '观众回复', '观众回复'])
+    expect(reader.readComments()[0]?.user).toBe('小鹿')
+    expect(reader.readComments().at(-1)?.type).toBeUndefined()
+  })
+
   it('小标记排在昵称后面、或者没有小标记：昵称照样读得对', () => {
     const { page, reader } = open(LIVE, REAL_ON_MOCK)
     const rows = page.document.querySelectorAll('section > div > div > div[data-type]')

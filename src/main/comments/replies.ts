@@ -35,6 +35,7 @@
  */
 import type { ActionRecord, ActionRequest, ActionStatus, EngineState, Product, SessionConfig } from '@shared/types'
 import { buildModelInput } from './knowledge'
+import { createClassifier, type ClassifyBatch } from './classification'
 import { createLimitedModel, createOpenAiCompatibleModel, type LimitedModel, type LimitedModelOptions, type ModelApi, type ReplyModelInput } from './model'
 import { normalizeText } from './rules'
 import type { CommentCategory, StandardAnswer } from './types'
@@ -114,6 +115,8 @@ export interface ReplyProposer {
   modelStatus(): ReplyModelStatus
   /** 限流后的回复模型（给提词屏的建议回复共用）；没有时为 undefined */
   readonly model: LimitedModel | undefined
+  /** 下播归类沿用当前的评论回复模型，不经过发言流程。 */
+  classifier?(): ClassifyBatch | undefined
   stop(): void
 }
 
@@ -430,6 +433,7 @@ export function createReplyProposer(options: {
   }
 
   return {
+    classifier: () => process.env['WZK_MOCK'] === '1' ? undefined : createClassifier(options.getModelApi?.()),
     isOwn(text, answers) {
       const norm = normalizeText(text)
       if (norm === '') return false

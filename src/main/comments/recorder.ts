@@ -23,6 +23,7 @@ import { createHash } from 'node:crypto'
 import * as fsp from 'node:fs/promises'
 import { join } from 'node:path'
 import { CSV_BOM, csvLine, distinctComments, formatLocalTime, guardFormula, OWN_REPLY, parseCsv, RECORD_COLUMNS, RECORD_FILE_PATTERN, recordFileName } from './csv'
+import { classificationPath, classifyRecording, type ClassifyBatch } from './classification'
 import { CATEGORY_LABELS, type CommentCategory, type CommentRecordInfo } from './types'
 
 export type LiveStartSource = 'page' | 'seen' | 'manual'
@@ -98,6 +99,7 @@ export interface CommentRecorderOptions {
 }
 
 export interface CommentRecorder {
+  setClassifier?(get: () => ClassifyBatch | undefined): void
   /** 引擎的开播时间变了就调（engine.subscribe 里） */
   setLive(liveStartedAt: number | undefined, source?: LiveStartSource): void | Promise<{ file: string | null; comments: number | null }>
   /** 只对本场新收的行做回复判断。历史尚未加载完时只记录，不补发。 */
@@ -130,6 +132,7 @@ interface Session {
   opened: boolean
   count: number
   ownCount: number
+  classifyWhenSaved?: boolean
   ids: Set<string>
   // 只计每种发言的次数，不反复扫描整场历史。每次重放只取实际遇到的键。
   counts: Map<string, Occurrences>
@@ -233,6 +236,22 @@ export function createCommentRecorder(options: CommentRecorderOptions): CommentR
   let stopped = false
   /** 所有文件操作排成一队，一个做完再做下一个 */
   let queue: Promise<void> = Promise.resolve()
+  let getClassifier: (() => ClassifyBatch | undefined) | undefined
+  const shutdown = new AbortController()
+  const jobs = new Set<Promise<void>>()
+
+  // 模型请求不占用写盘队列，下一场可立即开播。写失败则等最后一批补写完成。
+  const classifyIfReady = (s: Session): void => {
+    if (!getClassifier || !s.classifyWhenSaved || !s.ready || pending.some((r) => r.s === s)) return
+    s.classifyWhenSaved = false
+    let classify: ClassifyBatch | undefined
+    try { classify = getClassifier() } catch { /* 接口不可用时保留原始记录 */ }
+    const job = classifyRecording(s.path, classify, shutdown.signal).catch(() => {
+      safe(() => options.onAlert?.('本场评论归类未能保存，原评论仍可回看'))
+    })
+    jobs.add(job)
+    void job.finally(() => jobs.delete(job))
+  }
 
   const enqueue = (task: () => Promise<void>): Promise<void> => {
     queue = queue.then(task).catch(() => undefined)
@@ -380,7 +399,7 @@ export function createCommentRecorder(options: CommentRecorderOptions): CommentR
       开播后第几分钟: String(minute),
       昵称: guardFormula(e.user),
       内容: guardFormula(e.text),
-      类型: guardFormula(e.type ?? ''),
+      类型: e.own ? '软件回复' : guardFormula(e.type || '评论'),
       归类: CATEGORY_LABELS[e.category] ?? '',
       是否标红: e.reasons.length > 0 ? '是' : '',
       标红原因: guardFormula(e.reasons.join('、')),
@@ -438,6 +457,7 @@ export function createCommentRecorder(options: CommentRecorderOptions): CommentR
     s.ready = true
     s.count += rows.length
     s.ownCount += rows.filter((row) => row.own).length
+    classifyIfReady(s)
     return true
   }
 
@@ -479,6 +499,7 @@ export function createCommentRecorder(options: CommentRecorderOptions): CommentR
   void Promise.resolve().then(() => recorder.prune())
 
   const recorder: CommentRecorder = {
+    setClassifier(get) { getClassifier = get },
     setLive(liveStartedAt, source) {
       if (stopped) return
       const value = typeof liveStartedAt === 'number' && Number.isFinite(liveStartedAt) ? liveStartedAt : undefined
@@ -494,7 +515,11 @@ export function createCommentRecorder(options: CommentRecorderOptions): CommentR
         flushTimer = undefined
         const done = enqueue(async () => {
           await writePending(true)
-          if (s) await writeMarker(s, true)
+          if (s) {
+            await writeMarker(s, true)
+            s.classifyWhenSaved = true
+            classifyIfReady(s)
+          }
         })
         safe(options.onChange)
         // 没有采集记录时无法断言观众没有发言。只收到软件自己的回复时，观众留言确为零条。
@@ -560,6 +585,7 @@ export function createCommentRecorder(options: CommentRecorderOptions): CommentR
             const st = await fs.stat(join(dir, name))
             if (st.mtimeMs < cutoff) {
               await fs.unlink(join(dir, name))
+              await fs.unlink(classificationPath(join(dir, name))).catch(() => undefined)
               removed++
             }
           } catch {
@@ -580,6 +606,10 @@ export function createCommentRecorder(options: CommentRecorderOptions): CommentR
         if (s) await writeMarker(s, false)
       })
       stopped = true
+      if (jobs.size) {
+        const timer = setTimeout(() => shutdown.abort(), 1500)
+        try { await Promise.allSettled(jobs) } finally { clearTimeout(timer) }
+      }
     }
   }
   return recorder
