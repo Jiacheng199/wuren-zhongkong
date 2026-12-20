@@ -9,6 +9,15 @@ function make(opts: Partial<Parameters<typeof createCommandStream>[0]> = {}) {
 }
 
 describe('createCommandStream', () => {
+  it('预告仅限制紧邻的同号说明，不影响其他商品或超出窗口的介绍', () => {
+    const s = make()
+    expect(s.push(r('a', '讲完一号再讲七号链接', true))).toBeNull()
+    expect(s.push(r('b', '因为七号链接有加绒', true, 1500))).toBeNull()
+    expect(s.push(r('c', '七号链接有加绒', true, 4600))?.command.cartIndex).toBe(7)
+    expect(s.push(r('d', '马上过我们的五号链接', true, 4700))).toBeNull()
+    expect(s.push(r('e', '讲解6号链接', true, 4800))?.command.cartIndex).toBe(6)
+  })
+
   it('只有最终结果时，最终结果触发一次', () => {
     const s = make()
     expect(s.push(r('a', '讲解3号链接', true))).toMatchObject({ command: { cartIndex: 3 }, early: false })

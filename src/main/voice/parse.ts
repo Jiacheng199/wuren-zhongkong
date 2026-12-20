@@ -36,6 +36,7 @@
  *      只有 uncertain 降档；没有动作词的普通宽松命中照常按档位走。
  * 9. 被挡掉的号码写进 analyzeVoiceCommand 的 blocked（号码 + 原因），给日志和话术记录用。
  *    一句话被识别切成两句（“你问的是”｜“8 号链接吗”）的情况由 stream.ts 用 isRespondLeadIn 处理。
+ * 10. “讲完这个再讲 N 号”是预告，包括紧接着的同号说明。前文只能排除候选，不拼出口令。
  */
 import type { VoiceCommand, VoiceCommandTemplate } from '@shared/types'
 import { CN_NUMBER_CHARS, parseCnNumber, toHalfWidthDigits } from './cnNumber'
@@ -79,7 +80,7 @@ const SHANG_BAD_NEXT = new Set('架次面个边午周线回期班车楼去来'.s
 /** 宽松模式下没有动作词时 verb 填这个；界面显示它，自动档据此不自动执行 */
 export const LOOSE_EXPLAIN_VERB = '提到链接'
 /** 宽松模式额外认的动作词（用户配置里已有的不动，只是多认这些） */
-export const LOOSE_EXTRA_VERBS = ['介绍', '看一下', '看看', '说一下', '讲一下', '聊一下', '来到']
+export const LOOSE_EXTRA_VERBS = ['介绍', '看一下', '看看', '说一下', '讲一下', '聊一下', '来到', '现在讲']
 /** 宽松模式下没有动作词的把握分（有动作词通常 0.85 以上），扣分项照扣 */
 const LOOSE_BASE_CONFIDENCE = 0.75
 /** 看号码前后多少个字找反话 */
@@ -149,7 +150,7 @@ export const BLOCK_REASON_TEXT: Record<BlockReason, string> = {
   finished: '说的是已经讲过的',
   stock: '说的是卖完、下架、补货',
   bought: '说的是已经拍了、买了',
-  later: '说的是以后（明天、待会 …）',
+  later: '预告稍后讲解',
   thanks: '在感谢、播报订单',
   question: '在确认、复述观众的问题',
   viewer: '说的是观众要看、观众要买',
@@ -172,6 +173,8 @@ export interface BlockedMention {
 
 export interface VoiceAnalysis {
   command: ParsedVoiceCommand | null
+  /** 只提到号码时用来撤销旧复核，不能单凭这个发起讲解。 */
+  mentioned?: number
   /** 提到了、但没算口令的号码（只记宽松模式下有“链接”说法、或者有动作词的） */
   blocked: BlockedMention[]
   /** 这句话里“N 号 + 链接说法”（链接 / 链 / 宝贝 / 商品 / 款）的号码，按出现顺序、不重复。给口令复核模型当候选 */
@@ -368,11 +371,13 @@ function respondOf(text: string, hits: NumberHit[], i: number, questions: number
   return null
 }
 
-/**
- * 解析一句话，同时给出没算口令的号码和原因。
- * 改动规则时同步改文件头的说明。
- */
-export function analyzeVoiceCommand(raw: string, template: VoiceCommandTemplate): VoiceAnalysis {
+// “讲完了，我们来看”已经讲完；“马上讲解”“过一下”本身也不是预告。
+const FINISH_THEN = /(?:讲解?|介绍|过|说)完(?!了).{0,18}(?:再|然后|马上)(?:给.{0,6})?(?:讲解?|过|介绍|看|切到)(?:一下)?(?:我们的?|咱们的?|这个)?$/
+const ANNOUNCE = /(?:马上过(?:一下)?(?:我们的?|咱们的?|这个)?|(?:稍后|待会儿?|等会儿?|一会儿?).{0,8}(?:讲解?|过|介绍|看))$/
+const IMMEDIATE = /(?:现在|直接|立刻)(?:给大家)?(?:讲解?|看|过|切到|上)(?:一下)?(?:我们的?|这个)?$/
+
+/** 解析一句话；紧邻的前文只用于辨别被分句的预告。 */
+export function analyzeVoiceCommand(raw: string, template: VoiceCommandTemplate, previous?: { tail: string; announced?: number }): VoiceAnalysis {
   const { text, corrected, breaks, questions } = normalizeText(raw)
   const blocked: BlockedMention[] = []
   if (!text) return { command: null, blocked, candidates: [] }
@@ -392,7 +397,7 @@ export function analyzeVoiceCommand(raw: string, template: VoiceCommandTemplate)
   const verbs = verbList.map((v) => normalizeText(v).text).filter(Boolean)
   const verbOriginal = new Map(verbList.map((v) => [normalizeText(v).text, v]))
   const hits = findNumberHits(text)
-  const candidates = [...new Set(hits.filter((h) => !h.bad && h.link !== 'none').map((h) => h.cartIndex))]
+  let announced = previous?.announced
   const matched: Array<{ hit: NumberHit; verb: VerbHit | null; inherited: boolean; uncertain?: BlockReason }> = []
   let prev: { hit: NumberHit; verb: VerbHit | null } | null = null
   hits.forEach((hit, i) => {
@@ -409,18 +414,37 @@ export function analyzeVoiceCommand(raw: string, template: VoiceCommandTemplate)
     }
     prev = { hit, verb }
     if (hit.bad) return
-    if (!loose) {
-      if (verb) matched.push({ hit, verb, inherited })
+    const before = text.slice(0, hit.start)
+    const lead = (previous?.tail ?? '') + before
+    const after = text.slice(hit.end, hits[i + 1]?.start)
+    const direct = verb?.position === 'before' && verb.gap === 0
+    if (!IMMEDIATE.test(before) && (ANNOUNCE.test(lead) || FINISH_THEN.test(lead) || (announced === hit.cartIndex && !direct))) {
+      announced = hit.cartIndex
+      blocked.push({ cartIndex: hit.cartIndex, reason: 'later' })
       return
     }
-    // 宽松模式下只关心“有链接说法”或者“有动作词”的号码
+    // 句尾撤回可能隔着逗号，不能只看句内窗口。
+    if (/^(?:先)?(?:不|别|不要|不用)(?:讲|切|上)/.test(after) ||
+      (hits[i + 1] && /^(?:不对|说错了?|错了|搞错了?|口误)/.test(after))) {
+      blocked.push({ cartIndex: hit.cartIndex, reason: 'negation' })
+      return
+    }
+    if (/(?:讲解?|过|介绍)完(?!了)/.test(after) || /(?:讲解?|过|介绍)完$/.test(before)) {
+      blocked.push({ cartIndex: hit.cartIndex, reason: 'finished' })
+      return
+    }
     const relevant = Boolean(verb) || hit.link === 'strong'
     const block = (reason: BlockReason): void => {
       if (relevant) blocked.push({ cartIndex: hit.cartIndex, reason })
     }
     const ctx = contextOf(text, hits, i, breaks)
     for (const [reason, before, after] of CONTEXT_RULES) {
+      if (!loose && reason !== 'negation' && reason !== 'later') continue
       if ((before && before.test(ctx.before)) || (after && after.test(ctx.after))) return block(reason)
+    }
+    if (!loose) {
+      if (verb) matched.push({ hit, verb, inherited })
+      return
     }
     const respond = respondOf(text, hits, i, questions)
     if (!respond) {
@@ -443,7 +467,11 @@ export function analyzeVoiceCommand(raw: string, template: VoiceCommandTemplate)
     matched.push({ hit, verb, inherited, uncertain: respond.kind })
   })
   const last = matched[matched.length - 1]
-  if (!last) return { command: null, blocked, candidates }
+  // 模型能纠正一般的误判，但不能把明确的预告、否定或已讲完的商品重新放行。
+  const excluded = new Set(blocked.filter((b) => ['later', 'negation', 'finished'].includes(b.reason)).map((b) => b.cartIndex))
+  if (last) excluded.delete(last.hit.cartIndex)
+  const candidates = [...new Set(hits.filter((h) => !h.bad && h.link !== 'none' && !excluded.has(h.cartIndex)).map((h) => h.cartIndex))]
+  if (!last) return { command: null, blocked, candidates, mentioned: hits.filter((h) => !h.bad).at(-1)?.cartIndex }
 
   const { hit, verb, inherited, uncertain } = last
   let confidence: number

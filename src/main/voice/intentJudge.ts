@@ -44,7 +44,7 @@ export interface IntentJudge {
   /** 接口填全了没有 */
   configured(): boolean
   /** 问一次。不会抛错：出错、超时、被中止都在返回值里 */
-  judge(input: IntentJudgeInput, signal?: AbortSignal): Promise<IntentJudgeOutcome>
+  judge(input: IntentJudgeInput, signal?: AbortSignal, firstAt?: number): Promise<IntentJudgeOutcome>
 }
 
 export const INTENT_SYSTEM_PROMPT = [
@@ -116,8 +116,10 @@ export function createIntentJudge(options: IntentJudgeOptions): IntentJudge {
 
   return {
     configured: () => current() !== undefined,
-    async judge(input, signal) {
+    async judge(input, signal, firstAt) {
       const started = timers.now()
+      // 同号重复说时，用新句复核，但不从头再等一个超时周期。
+      const remaining = Math.max(0, timeoutMs - Math.max(0, started - (firstAt ?? started)))
       const ms = (): number => timers.now() - started
       const api = current()
       if (!api) return { ok: false, kind: 'notConfigured', error: '口令复核模型的接口没配', ms: 0 }
@@ -129,7 +131,7 @@ export function createIntentJudge(options: IntentJudgeOptions): IntentJudge {
       const timer = timers.setTimeout(() => {
         timedOut = true
         ctrl.abort()
-      }, timeoutMs)
+      }, remaining)
       // 请求不理会中止信号也不能一直等：和“中止”赛跑
       const aborted = new Promise<never>((_, reject) => {
         if (ctrl.signal.aborted) reject(new Error('aborted'))

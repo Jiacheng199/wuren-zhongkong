@@ -19,7 +19,7 @@
  *    时间用识别结果里的 at（识别那层用注入的时钟打的）。
  */
 import type { VoiceCommand, VoiceCommandTemplate } from '@shared/types'
-import { analyzeVoiceCommand, isRespondLeadIn, UNCERTAIN_CONFIDENCE, type BlockedMention, type ParsedVoiceCommand } from './parse'
+import { analyzeVoiceCommand, isRespondLeadIn, normalizeText, UNCERTAIN_CONFIDENCE, type BlockedMention, type ParsedVoiceCommand } from './parse'
 
 export interface AsrResult {
   /** 同一句话的中间结果和最终结果用同一个 id */
@@ -51,30 +51,30 @@ export interface FiredCommand {
   at: number
 }
 
-interface SentenceState {
-  fired?: ParsedVoiceCommand
+interface SentenceState extends SentenceVerdict {
   lastKey?: string
   stable: number
   /** 这句话第一次出现的时间 */
   firstAt?: number
-  /** 最近一次解析里没算口令的号码 */
-  blocked: BlockedMention[]
-  /** 最近一次解析里的候选号码（N 号 + 链接说法） */
-  candidates: number[]
 }
 
 /** 一句话的结论：触发了什么、哪些号码没算以及原因（给日志、话术记录用） */
 export interface SentenceVerdict {
+  mentioned?: number
+  deduped?: number
   fired?: ParsedVoiceCommand
   blocked: BlockedMention[]
   candidates: number[]
 }
 
 const MAX_TRACKED_SENTENCES = 50
+export const DEDUPE_MS = 5000
 
 const keyOf = (cmd: VoiceCommand): string => `${cmd.type}:${cmd.cartIndex ?? ''}`
 
 export interface PushOptions {
+  /** 复核只看终句，等真正交给引擎再记去重。 */
+  review?: boolean
   /** 只认停止口令：讲解口令当作没听到（不算触发、不占跨句去重的时间） */
   onlyStop?: boolean
 }
@@ -84,16 +84,18 @@ export interface CommandStream {
   push(result: AsrResult, opts?: PushOptions): FiredCommand | null
   /** 这句话的结论；最终结果 push 之后再查 */
   verdictOf(sentenceId: string): SentenceVerdict | undefined
+  markSubmitted(cartIndex: number, at: number): void
   reset(): void
 }
 
 export function createCommandStream(options: CommandStreamOptions): CommandStream {
   const minConfidence = options.minConfidence ?? 0.6
   const stableInterims = options.stableInterims ?? 2
-  const dedupeMs = options.crossSentenceDedupeMs ?? 5000
+  const dedupeMs = options.crossSentenceDedupeMs ?? DEDUPE_MS
   const leadInMs = options.leadInMs ?? 3000
   /** 上一句说完的话：是不是引子、什么时候说完的 */
-  let lastFinal: { sentenceId: string; at: number; leadIn: boolean } | null = null
+  let lastFinal: { sentenceId: string; at: number; leadIn: boolean; tail: string } | null = null
+  let announcement: { cartIndex: number; at: number } | undefined
   const sentences = new Map<string, SentenceState>()
   const lastFiredAt = new Map<string, number>()
 
@@ -111,21 +113,24 @@ export function createCommandStream(options: CommandStreamOptions): CommandStrea
   }
 
   return {
+    markSubmitted(cartIndex, at) {
+      lastFiredAt.set(`explain:${cartIndex}`, at)
+    },
     push(result, opts) {
       const s = stateOf(result.sentenceId)
-      if (s.firstAt === undefined) s.firstAt = result.at
-      const analysis = analyzeVoiceCommand(result.text, options.getTemplate())
+      const firstAt = s.firstAt ??= result.at
+      const adjacent = (at: number) => firstAt >= at && firstAt - at <= leadInMs
+      const previous = lastFinal && lastFinal.sentenceId !== result.sentenceId && adjacent(lastFinal.at) ? lastFinal : null
+      const analysis = analyzeVoiceCommand(result.text, options.getTemplate(), {
+        tail: previous?.tail ?? '',
+        announced: announcement && adjacent(announcement.at) ? announcement.cartIndex : undefined
+      })
       let parsed = analysis.command
+      s.mentioned = parsed?.cartIndex ?? analysis.mentioned
       s.blocked = analysis.blocked
       s.candidates = analysis.candidates
       // 前一句是没说完的感谢、提问：这句的讲解口令没有动作词就不算，有动作词标成拿不准
-      if (
-        parsed?.type === 'explain' &&
-        lastFinal?.leadIn &&
-        lastFinal.sentenceId !== result.sentenceId &&
-        s.firstAt - lastFinal.at <= leadInMs &&
-        s.firstAt >= lastFinal.at
-      ) {
+      if (parsed?.type === 'explain' && previous?.leadIn) {
         if (parsed.loose) {
           if (parsed.cartIndex !== undefined) s.blocked = [...s.blocked, { cartIndex: parsed.cartIndex, reason: 'leadIn' }]
           parsed = null
@@ -133,14 +138,27 @@ export function createCommandStream(options: CommandStreamOptions): CommandStrea
           parsed = { ...parsed, uncertain: 'leadIn', confidence: Math.min(parsed.confidence, UNCERTAIN_CONFIDENCE) }
         }
       }
-      if (result.isFinal) lastFinal = { sentenceId: result.sentenceId, at: result.at, leadIn: isRespondLeadIn(result.text) }
+      if (result.isFinal && !opts?.onlyStop) {
+        // “讲完一号”｜“再讲”｜“七号链接”：只留一小段相邻的前文用于否决。
+        const tail = ((previous?.tail ?? '') + normalizeText(result.text).text).slice(-32)
+        lastFinal = { sentenceId: result.sentenceId, at: result.at, leadIn: isRespondLeadIn(result.text), tail }
+        const later = s.blocked.find((b) => b.reason === 'later')
+        if (parsed) announcement = undefined
+        else if (later) announcement = { cartIndex: later.cartIndex, at: result.at }
+      }
       const confident = parsed && parsed.confidence >= minConfidence ? parsed : null
 
       if (s.fired) {
+        s.candidates = []
         if (result.isFinal && (!confident || keyOf(confident) !== keyOf(s.fired))) options.onMismatch?.(s.fired, confident, result)
         return null
       }
-      const cmd = opts?.onlyStop && confident?.type !== 'stop' ? null : confident
+      const cmd = (opts?.onlyStop || (opts?.review && !result.isFinal)) && confident?.type !== 'stop' ? null : confident
+      const duplicate = (key: string) => {
+        const prev = lastFiredAt.get(key)
+        return prev !== undefined && result.at - prev < dedupeMs
+      }
+      if (result.isFinal) s.candidates = s.candidates.filter((n) => !duplicate(`explain:${n}`))
       if (!cmd) {
         s.lastKey = undefined
         s.stable = 0
@@ -162,23 +180,28 @@ export function createCommandStream(options: CommandStreamOptions): CommandStrea
         early = true
       }
 
-      s.fired = cmd
       if (cmd.type === 'explain') {
-        const prev = lastFiredAt.get(key)
-        if (prev !== undefined && result.at - prev < dedupeMs) return null
-        lastFiredAt.set(key, result.at)
+        if (duplicate(key)) {
+          s.deduped = cmd.cartIndex
+          return null
+        }
+        if (!opts?.review) lastFiredAt.set(key, result.at)
       }
+      s.fired = cmd
       return { command: cmd, sentenceId: result.sentenceId, early, at: result.at }
     },
     verdictOf(sentenceId) {
       const s = sentences.get(sentenceId)
       if (!s) return undefined
-      return { fired: s.fired, blocked: s.fired ? s.blocked.filter((b) => b.cartIndex !== s.fired?.cartIndex) : s.blocked, candidates: s.candidates }
+      const { fired, mentioned, deduped, candidates } = s
+      const blocked = fired ? s.blocked.filter((b) => b.cartIndex !== fired.cartIndex) : s.blocked
+      return { fired, mentioned, deduped, blocked, candidates }
     },
     reset() {
       sentences.clear()
       lastFiredAt.clear()
       lastFinal = null
+      announcement = undefined
     }
   }
 }
