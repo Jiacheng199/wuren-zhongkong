@@ -255,14 +255,47 @@ describe('持续讲解：按时续弹', () => {
     expect(t.pops().map((c) => c.at - T0)).toEqual([10_000, 20_000, 30_000, 40_000, 50_000, 60_000])
   })
 
-  it('“最近操作”里只留最新的一条成功续弹，不把别的记录挤掉', async () => {
+  it('连续 60 次自动续弹只更新状态条，执行中和成功都不挤走最近操作，日志保留每一轮', async () => {
     const t = setup({ keepExplain: { enabled: true, intervalSec: 10 } })
+    for (let i = 0; i < 19; i++) t.engine.submit(explain(1, 'hint'))
     await explainOk(t, 3)
+    const before = t.engine.getState().recent
+    expect(before).toHaveLength(20)
+    expect(before[0]).toMatchObject({ kind: 'explain', status: 'succeeded', cartIndex: 3 })
+    const changes: string[] = []
+    const off = t.engine.subscribe(s => {
+      if (s.recent !== before) changes.push(s.recent[0]!.status)
+    })
     await tick(600_000)
+    off()
     expect(t.pops()).toHaveLength(60)
-    const recent = t.engine.getState().recent
-    expect(recent.filter((r) => r.kind === 'explainPop')).toHaveLength(1)
-    expect(recent.some((r) => r.kind === 'explain' && r.status === 'succeeded')).toBe(true)
+    expect(t.keep()).toMatchObject({ count: 60, lastPopAt: T0 + 600_000, nextPopAt: T0 + 610_000 })
+    expect(t.logs().filter(l => l.reason?.type === 'keepExplain').map(l => l.status)).toEqual(
+      Array.from({ length: 60 }, () => ['executing', 'succeeded']).flat()
+    )
+    expect(changes).toHaveLength(0)
+    expect(t.engine.getState().recent).toEqual(before)
+  })
+
+  it('自动续弹恢复成功后，先前的人工再弹、被拦和失败仍能逐条看到', async () => {
+    const t = setup()
+    await explainOk(t, 3)
+    t.engine.reportPage({ liveStartedAt: T0, currentExplain: { cartIndex: 3, productId: 'p3' } })
+    await tick(2000)
+    expect(t.engine.explainByOperator(3).ok).toBe(true)
+    await tick(2000)
+    expect(t.engine.explainByOperator(3).ok).toBe(true)
+    await tick(0)
+    t.results.push({ ...FAIL, skipped: true }, FAIL, OK)
+    await tick(180_000)
+    expect(t.keep()).toMatchObject({ count: 1 })
+    expect(t.engine.getState().recent.map(r => [r.kind, r.reason.type, r.status])).toEqual([
+      ['explainPop', 'keepExplain', 'failed'],
+      ['explainPop', 'keepExplain', 'blocked'],
+      ['explainPop', 'manual', 'succeeded'],
+      ['explainPop', 'manual', 'succeeded'],
+      ['explain', 'voice', 'succeeded']
+    ])
   })
 
   it('同一个商品再讲解成功一次：不重新开始，只把下一次续弹从现在重新算', async () => {

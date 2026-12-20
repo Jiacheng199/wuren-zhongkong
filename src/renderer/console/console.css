@@ -203,7 +203,6 @@ button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 .keep-sub { font-size: 12px; color: var(--sub); margin-top: 1px; font-family: var(--font-num); }
 .keep-sub b { color: var(--info); font-weight: 600; }
 .keep-stop { flex: none; padding: 6px 14px; background: transparent; border-color: var(--info); color: var(--info); }
-.row-group .row-text { color: var(--sub); }
 
 /* 回复评论的待确认：紫色，和讲解（黄）、倒数（红）区分开；原话和要发的文字都完整显示 */
 .pcard-reply { background: #211b2e; border-color: #a78bfa; }
@@ -380,4 +379,9 @@ button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
   .wzk:not(.is-paused) .status-detail { display: none; }
   .tile { padding-block: 3px; }
   .keep { padding-block: 4px; }
+}
+
+/* 小屏放大时，档位和麦克风信息会把停止按钮挤到滚动区外。 */
+@media (max-width: 320px) and (max-height: 480px) {
+  .status > .keep, .status > .keep-resume { order: -1; }
 }

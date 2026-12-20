@@ -5,10 +5,9 @@
  * 播放记录只写进操作日志（LogStore，kind 'mediaCue'），不进引擎的 recent，
  * 所以控制台另外取 recentLogs 里的 mediaCue，按时间和动作记录合在一起显示。
  */
-import type { LogEntry } from '@shared/types'
+import type { ActionRecord, LogEntry } from '@shared/types'
 import type { MediaCueSettings, MediaStatus } from '../../main/media/types'
 import { actionStatusLabel, type Tone } from './format'
-import type { RecentRow } from './keepExplain'
 
 export function hasMediaApi(): boolean {
   return typeof window !== 'undefined' && 'wzkMedia' in window && !!window.wzkMedia
@@ -42,6 +41,16 @@ export function isMediaLog(entry: Pick<LogEntry, 'kind'>): boolean {
   return entry.kind === 'mediaCue'
 }
 
+/** 续弹的逐次日志会挤满最近 100 条。轮询时保留已读到的播放记录，仍按最新在前去重。 */
+export function recentMediaLogs(logs: LogEntry[], previous: LogEntry[] = []): LogEntry[] {
+  const seen = new Set<string>()
+  return [...logs, ...previous].filter(e => {
+    if (!isMediaLog(e) || e.mediaJudge === 'play' || seen.has(e.id)) return false
+    seen.add(e.id)
+    return true
+  })
+}
+
 /** 最近操作里一条播放记录的两行文字。summary 已经写了素材名、怎么触发的、结果 */
 export function mediaLogLines(entry: LogEntry): { text: string; sub: string } {
   const how = entry.reason?.type === 'voice' ? `语音“${entry.reason.text}”` : '运营手动'
@@ -55,12 +64,11 @@ export function mediaLogLabel(entry: Pick<LogEntry, 'status' | 'mediaJudge'>): {
   return entry.status ? actionStatusLabel(entry.status) : { text: '已记录', tone: 'muted' }
 }
 
-/** 最近操作里的一行：动作记录（可能是折叠后的续弹）或者一条播放记录 */
-export type MergedRow = RecentRow | { type: 'media'; entry: LogEntry }
+/** 自动续弹已在引擎里分流，人工再弹和其他操作逐条保留。 */
+export type MergedRow = { type: 'single'; record: ActionRecord } | { type: 'media'; entry: LogEntry }
 
 function rowTime(row: MergedRow): number {
   if (row.type === 'media') return row.entry.at
-  if (row.type === 'popGroup') return row.records[0]!.statusAt
   return row.record.statusAt
 }
 
@@ -69,15 +77,9 @@ function rowTime(row: MergedRow): number {
  * 模型判断“要播”的不显示：紧接着就有一条播放记录，会重复。
  * 同一时间的，动作记录排前面（顺序稳定）。播放记录只取 mediaCue，同一 id 只出现一次。
  */
-export function mergeMediaRows(rows: RecentRow[], logs: LogEntry[], limit = 25): MergedRow[] {
-  const seen = new Set<string>()
-  const media: MergedRow[] = []
-  for (const e of logs) {
-    if (!isMediaLog(e) || e.mediaJudge === 'play' || seen.has(e.id)) continue
-    seen.add(e.id)
-    media.push({ type: 'media', entry: e })
-  }
-  const all: MergedRow[] = [...rows, ...media]
+export function mergeMediaRows(records: ActionRecord[], logs: LogEntry[], limit = 25): MergedRow[] {
+  const all: MergedRow[] = records.map(record => ({ type: 'single', record }))
+  for (const entry of recentMediaLogs(logs)) all.push({ type: 'media', entry })
   return all
     .map((row, i) => ({ row, i, t: rowTime(row) }))
     .sort((a, b) => b.t - a.t || a.i - b.i)

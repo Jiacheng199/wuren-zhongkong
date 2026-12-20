@@ -378,16 +378,19 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
   }
 
   // ───────── 动作记录的存放 ─────────
-  /** 把记录放进 pending（等确认、倒数中）或 recent（其余），并写一条日志 */
+  /** 更新待处理和最近操作。持续讲解条已显示自动续弹进度，执行跟踪和逐次日志仍照常。 */
   function put(record: ActionRecord, log = true): void {
     const pending = state.pending.filter((p) => p.id !== record.id)
     let recent = state.recent
+    const autoPop = record.kind === 'explainPop' && record.reason.type === 'keepExplain'
     if (isWaiting(record.status)) pending.push(record)
     else if (recent.some((r) => r.id === record.id)) recent = recent.map((r) => (r.id === record.id ? record : r))
-    else {
-      // 续弹每隔几十秒就有一条：“最近操作”里只留最新的一条成功续弹，免得把别的记录挤出去（日志里每条都有）
-      const rest = record.kind === 'explainPop' ? recent.filter((r) => !(r.kind === 'explainPop' && (r.status === 'succeeded' || r.status === 'blocked'))) : recent
-      recent = [record, ...rest].slice(0, RECENT_MAX)
+    else if (!autoPop || (record.status !== 'executing' && record.status !== 'succeeded')) {
+      // 只替换相邻、同商品且同原因的自动续弹拦截，保留人工再弹和其他异常。
+      const last = recent[0]
+      const repeatedBlock = autoPop && record.status === 'blocked' && last?.kind === 'explainPop' &&
+        last.reason.type === 'keepExplain' && last.status === 'blocked' && last.cartIndex === record.cartIndex && last.detail === record.detail
+      recent = [record, ...(repeatedBlock ? recent.slice(1) : recent)].slice(0, RECENT_MAX)
     }
 
     if (isLive(record.status)) live.set(record.id, record)

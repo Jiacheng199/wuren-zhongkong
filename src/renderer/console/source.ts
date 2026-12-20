@@ -9,7 +9,7 @@ import { useEngineState } from '../useEngineState'
 import { createDemo, createDemoCartRead, createDemoPageWindow, demoMediaLogs, type ConsoleActions, type DemoOptions } from './demo'
 import { cartReadPollMs, hasCartReadApi, loadCartRead, readAllCart, readAllMessage, type ReadAllResult } from './cartRead'
 import { PAGE_WINDOW_POLL_MS, loadPageWindowState, togglePageWindow } from './pageWindow'
-import { isMediaLog } from './media'
+import { recentMediaLogs } from './media'
 import { dismissAlert as dismissAlertCall } from './alerts'
 import type { ModeConfig } from './tiles'
 import { hasMediaApi } from './media'
@@ -265,7 +265,7 @@ function useMediaLogs(): LogEntry[] {
       void window.wzk
         .recentLogs(100)
         .then((all) => {
-          if (alive) setLogs(all.filter(isMediaLog))
+          if (alive) setLogs(previous => recentMediaLogs(all, previous).slice(0, 25))
         })
         .catch(() => undefined)
     }
