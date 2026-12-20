@@ -149,3 +149,16 @@ $('comments').onsubmit = e => {
 }
 refresh()
 setInterval(refresh, 5000)
+
+$('guide').onclick = async () => {
+  try {
+    const { flows } = await api('architecture')
+    const panel = document.createElement('dialog')
+    panel.id = 'atlas'
+    panel.setAttribute('aria-label', '功能架构')
+    document.body.append(panel)
+    panel.onclose = () => panel.remove()
+    showAtlas(panel, flows)
+    panel.showModal()
+  } catch (error) { alert(error.message) }
+}

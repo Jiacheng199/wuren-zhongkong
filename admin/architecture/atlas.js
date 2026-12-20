@@ -1,0 +1,171 @@
+function showAtlas(root, raw) {
+  let group, current, mapped = false, filter = '', selected = ''
+  const items = []
+  for (const row of raw.trim().split('\n')) {
+    if (row.startsWith('#')) { group = row.slice(1); continue }
+    const [name, input, gate, yes, result, no, example, source, status] = row.split('|')
+    items.push({ name, group, input, gate, yes, result, no, example, source, status, row })
+  }
+  const groups = [...new Set(items.map(i => i.group))]
+  const el = s => root.querySelector(s)
+  const link = (name, label = name) => '<button data-page="'+name+'">'+label+'</button>'
+  root.innerHTML = `
+    <div class="bar"><strong>无人中控台　<span>/　功能架构</span></strong>
+    <small>Windows 0.1.122　·　Mac 0.1.121　·　只读图解</small>
+    ${root.close ? '<button id="leave">返回设备管理 ×</button>' : ''}</div>
+    <div class="layout"><nav aria-label="功能索引">
+    <button data-page="" class="home">⌂　直播全链路</button>
+    <button id="systems">⇄　系统数据流</button>
+    <input type="search" placeholder="搜索功能或问题" aria-label="搜索功能或问题">
+    <select aria-label="分类"><option value="">全部分类 · ${items.length} 项</option>${groups.map(g=>'<option>'+g+'</option>').join('')}</select>
+    <div class="list"></div></nav>
+    <article tabindex="-1" aria-live="polite"></article></div>`
+  const nav = el('nav'), article = el('article'), list = el('.list')
+  const mobile = () => matchMedia('(max-width:760px)').matches
+  const normalize = s => s.toLowerCase().replace(/\s/g,'')
+  function index() {
+    const matches = items.filter(i => (!selected || selected === i.group) && normalize(i.group+i.row).includes(normalize(filter)))
+    list.innerHTML = groups.map(g => {
+      const rows = matches.filter(i => i.group === g)
+      return rows.length ? '<div class="category">'+g+' · '+rows.length+'</div>'+rows.map(i=>link(i.name)).join('') : ''
+    }).join('') || '<p>没有匹配项</p><button id="atlasClear">清空筛选</button>'
+    for (const b of nav.querySelectorAll('[data-page]')) if (!mapped && b.dataset.page === (current?.name || '')) b.setAttribute('aria-current','page')
+    else b.removeAttribute('aria-current')
+  }
+  function reset() {
+    selected = filter = el('input').value = el('select').value = ''
+    index()
+  }
+  function map() {
+    const routes = [
+      ['现场与 Windows',[
+        ['百应登录与识别','百应直播间','商品、评论、直播状态','评论采集','Windows 页面读取'],
+        ['麦克风信号','麦克风','音频帧','语音识别与重连','百炼语音识别'],
+        ['语音识别与重连','百炼语音识别','分句文字','分句与去重','Windows 口令与素材'],
+        ['开播配置与草稿','开播配置','商品、档位、脚本','安全拦截','Windows 动作引擎']]],
+      ['模型判断和现场执行',[
+        ['模型复核','口令复核','候选与上下文 ⇄ 判断','AI 模型与接口','文字模型服务'],
+        ['知识库与商品资料','评论助手','问题与资料 ⇄ 草稿','模型生成回复','回复模型'],
+        ['安全拦截','动作引擎','授权后操作 ⇄ 页面回读','刚动过页面','单页百应 · 正式版'],
+        ['手动播放与停止','素材调度','播放或切场 ⇄ 状态','OBS 切场与还原','播放窗口 / OBS'],
+        ['高频问题','评论与讲解状态','只显示，不代发','主播提词屏','主播屏']]],
+      ['本机管理与外部存储',[
+        ['设备配对与解除','Windows 设备','加密状态 ⇄ 配置回执','后台配置下发','配对 Mac'],
+        ['提交反馈与日志','Windows 反馈','选定文字与日志','反馈重试与导出','飞书反馈群'],
+        ['截图上传','Windows 截图','经配对 Mac 逐张转发','反馈重试与导出','飞书反馈群'],
+        ['反馈进度同步','飞书反馈池','人工同步到 Mac → 按编号查询','反馈进度同步','Windows 反馈历史'],
+        ['反馈云端存档','本机反馈','私有性检查后上传','云端备份','自有云端 OSS'],
+        ['话术与场次','本场运行记录','启用后按场追加','云端备份','自有云端 OSS'],
+        ['Tibo 进度','Mac 独立巡检','核实并合并开发进展','Tibo 进度','本人飞书私信']]]
+    ]
+    return '<h1>系统与数据流向</h1><p>点击两端查看原理。箭头表示数据方向，双向表示请求与返回。架构页本身不发起这些操作。</p>'+
+      routes.map(([title,rows])=>'<div class="board routes"><b>'+title+'</b>'+rows.map(([a,x,via,b,y])=>
+        '<div>'+link(a,x)+'<span>'+via+'<i>'+(via.includes('⇄')?'⇄':'→')+'</i></span>'+link(b,y)+'</div>').join('')+'</div>').join('')+
+      '<p>管理页只在 Mac 本机开放。配对通道仅服务已验证的设备，配置下发还要检查直播和编辑状态。模型与备份各用独立配置。</p>'
+  }
+  function overview() {
+    const stage = (number,title,names) => '<div class="stage"><b>'+number+'　'+title+'</b><div class="links">'+names.map(n=>link(n)).join('')+'</div></div>'
+    return `<div class="eyebrow">运行总览　 /　${groups.length} 类 · ${items.length} 项</div>
+    <h1>一场直播如何运转</h1>
+    <p>从开播准备到下播复盘，点击节点查看判断条件和异常处理。</p>
+    <div class="quick">${link('7 号预告','为什么不切 7 号？')}${link('重复 5 号','0.8 秒重复说 5 号')}${link('自动评论为何没回','评论没回怎么查？')}${link('截图上传','截图发到哪里？')}</div>
+    <div class="board">
+    ${stage('01','准备工作区',['启动与版本更新','开播配置与草稿','百应登录与识别','开播自检'])}
+    <div class="arrow">↓　直播状态与场次</div>
+    <div class="lanes">${[
+      ['主播口令','麦克风信号','分句与去重','模型复核','直接讲解'],
+      ['观众互动','评论采集','标准答案匹配','回复节流与昵称','确认与自动发送'],
+      ['现场画面','触发词与回声','素材意图复核','手动播放与停止','OBS 切场与还原']
+    ].map(([title,...names])=>'<div class="lane"><b>'+title+'</b>'+names.map(n=>link(n)).join('<i>↓</i>')+'</div>').join('')}</div>
+    <div class="arrow">↓　各路按配置执行，接管可中断</div>
+    ${stage('02','运行保护与现场控制',['安全拦截','一键接管','接管与恢复','主播提词屏'])}
+    <div class="arrow">↓　按场次留存</div>
+    ${stage('03','记录与回查',['话术与场次','正式版下播报表','提交反馈与日志','云端备份'])}
+    </div><p>三路可以并行。素材有独立调度，货号与 OBS 都是可选路径。Mac 管理与备份按需配置，不参与直播决策。</p>`
+  }
+  function detail(i) {
+    const related = {
+      '7 号预告':['回应与改口','模型复核','重复 5 号'],
+      '重复 5 号':['分句与去重','模型复核','直接讲解','安全拦截'],
+      '自动评论为何没回':['评论采集','标准答案匹配','模型生成回复','回复节流与昵称','确认与自动发送'],
+      '截图上传':['提交反馈与日志','设备配对与解除','反馈进度同步'],
+      '持续讲解':['再弹一次','刚动过页面','接管与恢复','8 号独立后台执行'],
+      '刚动过页面':['持续讲解','接管与恢复','8 号独立后台执行'],
+      '8 号独立后台执行':['刚动过页面','手动切品','持续讲解'],
+      '百应登录与识别':['开播自检','直播状态与校时','读全部商品','评论采集'],
+      '直接讲解':['提示、确认与倒数','安全拦截','手动切品','持续讲解'],
+      '模型复核':['7 号预告','重复 5 号','直接讲解','AI 模型与接口'],
+      '提交反馈与日志':['截图上传','反馈云端存档','反馈重试与导出','反馈进度同步'],
+      '设备配对与解除':['后台配置下发','截图上传','反馈进度同步'],
+      '评论采集':['高频问题','自动评论为何没回','正式版下播报表'],
+      '标准答案匹配':['回复节流与昵称','确认与自动发送','自动评论为何没回'],
+      '触发词与回声':['素材意图复核','货号素材','播放窗口与声音','OBS 切场与还原'],
+      '开播配置与草稿':['商品表导入','直接讲解','标准答案匹配','素材管理与合成','脚本模板与定时','AI 模型与接口','只读与页面授权'],
+      '正式版下播报表':['疑似漏切与误切','三段报表','经营与成交数据','千川消耗与投产']
+    }
+    const lines = {
+      '重复 5 号':['0 秒 · 首次请求','0.8 秒 · 更新句子','1.5 秒 · 原截止点'],
+      '7 号预告':['当前讲 1 号','提到稍后讲 7 号','保留 1 号'],
+      '自动评论为何没回':['查采集','查判断原因','查发送回执'],
+      '截图上传':['Windows 选图','配对 Mac 转发','反馈群回执'],
+      'OBS 切场与还原':['记住原场景','切到素材','结束后切回'],
+      '接管与恢复':['暂停续弹','核实当前号','等一个完整间隔']
+    }
+    const checks = {
+      '自动评论为何没回':[['没有采到','回百应看评论区是否加载。先恢复采集，再用一条新问题验证。','评论采集'],['有记录没建议','先排除旧批次、暂停和超龄，再检查关键词、链接号与多答案冲突。','标准答案匹配'],['有建议没发出','看是否还在等确认，再查倒数、发送间隔、上限和只读状态。','确认与自动发送']],
+      '7 号预告':[['讲完再讲','7 号是预告，不会在 1 号讲完时自动执行。','分句与去重'],['现在讲 7 号','新的明确命令重新识别，再按讲解设置决定是否确认。','直接讲解']],
+      '重复 5 号':[['复核超时','按最新有效规则提交一次，仍须通过页面检查。','安全拦截'],['明确否决','本次结束，不使用超时回退。','模型复核'],['中途改号','撤销旧复核，重新判断新号，旧结果不补切。','回应与改口']],
+      '持续讲解':[['按钮灰','没有点击，不累计实点失败，等下轮。','再弹一次'],['需要滚屏','先让运营操作，必要时跳过本轮。','刚动过页面'],['已接管','等人工恢复并核实当前讲解号。','接管与恢复']],
+      '截图上传':[['尚未配对','先核对同一局域网与配对状态。','设备配对与解除'],['文字到了，图片不明','先按反馈编号和张次核对群记录，避免重复发送。','反馈重试与导出'],['查云端','另看 OSS 配置与存档回执。','反馈云端存档']]
+    }[i.name]
+    const peers = items.filter(x=>x.group===i.group)
+    const next = related[i.name] || [1,2,3].slice(0,peers.length-1).map(d=>peers[(peers.indexOf(i)+d)%peers.length].name)
+    return `<div class="eyebrow">${link('','总览')}　/　${i.group}</div>
+    <h1>${i.name}</h1>
+    <div class="legend"><strong class="${i.status?'warn':''}">${i.status || (i.source.startsWith('@')?'Mac 本机':'正式版 · 按配置生效')}</strong>
+    <span>◆ 判断</span><span>↓ 通过</span><span class="warn">↳ 其他情况</span></div>
+    ${lines[i.name]?'<div class="strip">'+lines[i.name].map(x=>'<b>'+x+'</b>').join('<i>→</i>')+'</div>':''}
+    <div class="board flow">
+    <div class="node"><small>起点</small>${i.input}</div>
+    <i>↓</i><div class="node gate">◆　${i.gate}</div>
+    <div class="fork"><div><i>↓ 是</i><div class="node good">${i.yes}</div>
+    <i>↓</i><div class="node"><small>结果与核对</small>${i.result}</div></div>
+    <div><i class="warn">↓ 否 / 异常</i><div class="node other">${i.no}</div></div></div></div>
+    ${checks?'<div class="checks">'+checks.map(([question,answer,target])=>'<details><summary>'+question+'</summary><p>'+answer+'</p>'+link(target)+'</details>').join('')+'</div>':''}
+    <div class="case"><b>现场示例</b>　${i.example}</div>
+    <div class="category">关联流程</div><div class="links">${next.map(n=>link(n)).join('')}</div>`
+  }
+  function show(name) {
+    mapped = name === '@map'
+    el('#systems').setAttribute('aria-pressed',String(mapped))
+    current = items.find(i=>i.name===name)
+    if (current && ![...list.querySelectorAll('button')].some(b=>b.dataset.page===name)) reset()
+    index()
+    nav.classList.remove('open')
+    article.innerHTML = (mapped ? map() : current ? detail(current) : overview()) +
+      '<footer>依据 Windows 0.1.122 · cceb7ce 和 Mac 0.1.121 · 6aba403。预告、重复口令、评论提示、续弹显示和反馈日志已发布，待现场验收。开发版未随正式版发布。图解不读取现场数据，不执行操作。</footer>'
+    article.scrollTop = 0
+    if (!mobile()) el('[aria-current]')?.scrollIntoView({block:'nearest'})
+    if (name !== undefined) article.focus({preventScroll:true})
+  }
+  function search() {
+    filter = el('input').value
+    selected = el('select').value
+    index()
+    list.scrollTop = 0
+    nav.classList.add('open')
+  }
+  el('input').oninput = el('select').onchange = search
+  el('input').onfocus = el('input').onclick = () => nav.classList.add('open')
+  el('input').onkeydown = e => { if(e.key==='Enter') list.querySelector('[data-page]')?.click() }
+  root.onclick = e => {
+    const b = e.target.closest('button')
+    if (!nav.contains(e.target)) nav.classList.remove('open')
+    if (!b) return
+    if (b.id==='systems') show('@map')
+    if (b.id==='leave') root.close()
+    if (b.id==="atlasClear") reset()
+    if (b.hasAttribute('data-page')) {if (!b.dataset.page) reset(); show(b.dataset.page)}
+  }
+  show()
+}

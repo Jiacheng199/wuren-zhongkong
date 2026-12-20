@@ -112,10 +112,13 @@ export function createAdmin(dir, ip, sendImage = feedbackSender(dir)) {
       const file = req.url === '/' ? '/index.html' : req.url
       const mime = { '/index.html': 'text/html', '/admin.js': 'text/javascript', '/style.css': 'text/css' }
       res.setHeader('Content-Type', mime[file] + '; charset=utf-8')
-      return readFileSync(new URL('.' + file, import.meta.url), 'utf8')
+      const extra = { '/admin.js': 'atlas.js', '/style.css': 'atlas.css' }[file]
+      return readFileSync(new URL('.' + file, import.meta.url), 'utf8') +
+        (extra ? '\n' + readFileSync(new URL('./architecture/' + extra, import.meta.url), 'utf8') : '')
     }
     if (req.method !== 'POST' || req.url !== '/api' || req.headers.origin !== local || req.headers.authorization !== 'Bearer ' + token) return
     const x = JSON.parse(await body(req))
+    if (x.action === 'architecture') return { flows: readFileSync(new URL('./architecture/flows.txt', import.meta.url), 'utf8') }
     if (x.action === 'list') {
       return { ip, devices: [...devices.values()].map(d => {
         expire(d)
