@@ -1,5 +1,6 @@
 /** 反馈窗口（CLAUDE.md 第 27 条）：上报 bug、提需求，看以前提交的送到没有 */
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { PREVIEW_MAX_AGE_MS } from '@shared/feedback'
 import type { FeedbackImage, FeedbackKind, FeedbackPreview, FeedbackRecord, FeedbackSectionId, FeedbackSettingsStatus, WzkFeedbackApi } from '@shared/feedback'
 import { destinationText, errorText, happenedAtOf, statusText, timeText, toInputTime, type When } from './view'
 
@@ -41,7 +42,7 @@ export function FeedbackApp({ api, openConfig, onClose }: { api: WzkFeedbackApi;
             <Delivery api={api} record={sent} />
           </div>
         )}
-        <Form api={api} openConfig={openConfig} onSubmitted={(r) => {
+        <Form api={api} active={tab === 'new'} openConfig={openConfig} onSubmitted={(r) => {
             setRecords((list) => (list.some((x) => x.id === r.id) ? list : [r, ...list]))
             setJustSent(r.id)
             window.scrollTo(0, 0)
@@ -53,7 +54,7 @@ export function FeedbackApp({ api, openConfig, onClose }: { api: WzkFeedbackApi;
   )
 }
 
-function Form({ api, openConfig, onSubmitted }: { api: WzkFeedbackApi; openConfig: () => void; onSubmitted: (r: FeedbackRecord) => void }) {
+function Form({ api, active, openConfig, onSubmitted }: { api: WzkFeedbackApi; active: boolean; openConfig: () => void; onSubmitted: (r: FeedbackRecord) => void }) {
   const [settings, setSettings] = useState<FeedbackSettingsStatus | null>(null)
   useEffect(() => {
     const readSettings = (): void => void api.getSettings().then(setSettings, () => undefined)
@@ -64,11 +65,15 @@ function Form({ api, openConfig, onSubmitted }: { api: WzkFeedbackApi; openConfi
   const [kind, setKind] = useState<FeedbackKind>('bug')
   const [description, setDescription] = useState('')
   const [when, setWhen] = useState<When>('now')
-  const [custom, setCustom] = useState(() => toInputTime(Date.now()))
+  const [custom, setCustom] = useState('')
   const [doing, setDoing] = useState('')
   const [images, setImages] = useState<FeedbackImage[]>([])
   const [preview, setPreview] = useState<FeedbackPreview | null>(null)
-  const [loadedAt, setLoadedAt] = useState<number | undefined>(undefined)
+  const [review, setReview] = useState(false)
+  const [draft, setDraft] = useState(0)
+  const [readFailed, setReadFailed] = useState(false)
+  const reviewing = useRef<HTMLElement>(null)
+  const sending = useRef(false)
   const [on, setOn] = useState<Partial<Record<FeedbackSectionId, boolean>>>({})
   const [open, setOpen] = useState<FeedbackSectionId | null>(null)
   const [reading, setReading] = useState(false)
@@ -77,30 +82,60 @@ function Form({ api, openConfig, onSubmitted }: { api: WzkFeedbackApi; openConfi
   const [note, setNote] = useState('')
   const seq = useRef(0)
 
-  const read = useCallback(async () => {
+  const read = useCallback(async (forReview = false) => {
+    if (sending.current) return
     const mine = ++seq.current
+    setReview(false)
+    setReadFailed(false)
+    const now = Date.now()
+    const at = happenedAtOf(when, custom, now)
+    if (when === 'custom' && (at === undefined || at > now)) {
+      setPreview(null)
+      setReading(false)
+      return
+    }
     setReading(true)
-    const at = happenedAtOf(when, custom, Date.now())
     try {
       const p = await api.preview(at)
       if (mine !== seq.current) return
       setPreview(p)
-      setLoadedAt(at)
+      setReview(forReview)
     } catch {
-      if (mine === seq.current) {
-        setPreview(null)
-        setNote('自动带上的内容没读出来，可以点“重新读取”，或者直接提交')
-      }
+      if (mine !== seq.current) return
+      setPreview(null)
+      setReadFailed(true)
+    } finally {
+      if (mine === seq.current) setReading(false)
     }
-    if (mine === seq.current) setReading(false)
   }, [api, when, custom])
   useEffect(() => {
-    // 手填时间会连着变几次，停下来再读
+    setReview(false)
+    setPreview(null)
+    setReadFailed(false)
+    if (!active || kind !== 'bug') return
+    setReading(true)
     const timer = setTimeout(() => void read(), when === 'custom' ? 400 : 0)
-    return () => clearTimeout(timer)
-  }, [read, when])
+    const refresh = () => {
+      if (document.hidden) return
+      clearTimeout(timer)
+      void read()
+    }
+    window.addEventListener('focus', refresh)
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      ++seq.current
+      clearTimeout(timer)
+      window.removeEventListener('focus', refresh)
+      document.removeEventListener('visibilitychange', refresh)
+    }
+  }, [active, kind, read, when, draft])
+
+  useEffect(() => {
+    if (review) reviewing.current?.scrollIntoView?.({ block: 'center' })
+  }, [review])
 
   const isOn = (id: FeedbackSectionId, byDefault: boolean): boolean => on[id] ?? byDefault
+  const checked = preview?.sections.filter(s => s.text && isOn(s.id, s.defaultOn)) ?? []
   const add = async (from: () => Promise<{ images: FeedbackImage[]; message?: string }>): Promise<void> => {
     setAdding(true)
     setNote('')
@@ -119,39 +154,55 @@ function Form({ api, openConfig, onSubmitted }: { api: WzkFeedbackApi; openConfi
   }
 
   const submit = async (): Promise<void> => {
+    if (sending.current || (kind === 'bug' && reading)) return
+    const bug = kind === 'bug'
+    if (bug && !readFailed) {
+      if (!preview) return
+      const age = Date.now() - preview.at
+      if (!review || age < 0 || age >= PREVIEW_MAX_AGE_MS) {
+        setNote(review ? '上次采集已过期，请核对更新后的内容' : '')
+        await read(true)
+        return
+      }
+    }
+    sending.current = true
     setBusy(true)
     setNote('')
     try {
-      const bug = kind === 'bug'
+      const at = preview?.happenedAt ?? happenedAtOf(when, custom, Date.now())
       const r = await api.submit({
         kind,
         description,
-        ...(bug && loadedAt !== undefined ? { happenedAt: loadedAt } : {}),
+        ...(bug && at !== undefined ? { happenedAt: at } : {}),
         ...(bug ? { doing } : {}),
         imageIds: images.map((i) => i.id),
         sendGroupImages: !!settings?.hasWebhook && images.length > 0,
         ...(bug && preview ? { previewId: preview.id } : {}),
-        sections: bug && preview ? preview.sections.filter((s) => isOn(s.id, s.defaultOn)).map((s) => s.id) : []
+        sections: bug ? checked.map(s => s.id) : []
       })
       if (r.ok && r.record) {
         setDescription('')
         setDoing('')
         setImages([])
         setWhen('now')
+        setCustom('')
         setOn({})
         setOpen(null)
-        void read()
+        setDraft(n => n + 1)
         onSubmitted(r.record)
       } else setNote(r.message ?? '没提交成，再试一次')
     } catch (e) {
       setNote(`没提交成：${errorText(e)}`)
+    } finally {
+      sending.current = false
+      setReview(false)
+      setBusy(false)
     }
-    setBusy(false)
   }
 
   const dest = settings && destinationText(settings)
   return (
-    <main>
+    <main inert={busy}>
       <div className="fb-kinds" role="radiogroup" aria-label="反馈类型">
         {(['bug', 'idea'] as const).map((k) => (
           <button key={k} role="radio" aria-checked={kind === k} className={kind === k ? 'on' : ''} onClick={() => setKind(k)}>
@@ -169,7 +220,7 @@ function Form({ api, openConfig, onSubmitted }: { api: WzkFeedbackApi; openConfi
         <div className="fb-two">
           <label className="fb-field">
             <span>大概什么时候</span>
-            <select value={when} onChange={(e) => setWhen(e.target.value as When)}>
+            <select value={when} onChange={(e) => { setCustom(''); setWhen(e.target.value as When) }}>
               <option value="now">刚刚</option>
               <option value="30">半小时前</option>
               <option value="60">一小时前</option>
@@ -213,14 +264,17 @@ function Form({ api, openConfig, onSubmitted }: { api: WzkFeedbackApi; openConfi
       </div>
 
       {kind === 'bug' && (
-        <section className="fb-auto">
+        <section ref={reviewing} className="fb-auto">
           <div className="fb-auto-head">
-            <h2>自动带上的内容</h2>
-            <span>{reading ? '正在读…' : preview ? `${timeText(preview.at)} 读的` : '没读出来'}</span>
+            <h2>{review ? '核对本次反馈' : '自动带上的内容'}</h2>
+            <span>{reading ? '正在读…' : preview ? `采集时间 ${new Date(preview.at).toLocaleString('zh-CN', { hour12: false })}` : ''}</span>
             <button disabled={reading} onClick={() => void read()}>
               重新读取
             </button>
           </div>
+          {!reading && !preview && <p role="alert" className="fb-warn">{readFailed ? '未能读取，请重新读取或仅提交填写内容和所选截图。' : '请填写不晚于现在的发生时间，或选择“刚刚”。'}</p>}
+          {preview?.happenedAt !== undefined && <p>发生时间为 {new Date(preview.happenedAt).toLocaleString('zh-CN', { hour12: false })}，运行状态以采集时为准。</p>}
+          {review && <p className="fb-ok" role="status">已重新采集。{checked.length ? `勾选了${checked.map(s => s.title).join('、')}` : '未勾选自动内容'}，截图 {images.length} 张。请核对后确认提交。</p>}
           <p>打勾的才会带上，点“看内容”能看到原文。里面没有密钥、账号、店铺 ID 和观众评论；观众昵称只可能出现在“口令原话”里。</p>
           {preview?.sections.map((s) => {
             const lines = s.text ? s.text.split('\n').length : 0
@@ -259,8 +313,8 @@ function Form({ api, openConfig, onSubmitted }: { api: WzkFeedbackApi; openConfi
             </p>
           )}
         </div>
-        <button className="fb-primary" disabled={adding || busy || (kind === 'bug' && reading) || !description.trim() || (images.length > 0 && !settings)} onClick={() => void submit()}>
-          {adding ? '正在读取截图…' : busy ? '正在提交…' : '提交'}
+        <button className="fb-primary" disabled={adding || busy || (kind === 'bug' && (reading || (!preview && !readFailed))) || !description.trim() || (images.length > 0 && !settings)} onClick={e => { if (e.detail < 2) void submit() }}>
+          {adding ? '正在读取截图…' : busy ? '正在提交…' : kind === 'idea' ? '提交' : readFailed ? '不带日志提交' : review ? '确认提交' : '核对提交内容'}
         </button>
       </footer>
     </main>

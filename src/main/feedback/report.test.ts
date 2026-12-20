@@ -7,9 +7,56 @@ import { toLogInput } from '../media/log'
 import { createMemoryLogStore } from '../store'
 import { createRedactor } from './redact'
 import { buildSections, fullText, type ReportInput } from './report'
+import { feishuBody } from './feishu'
 
 const NOW = new Date(2026, 11, 16, 21, 0, 0).getTime()
 const MIN = 60_000
+
+it('高频续弹时关键操作、异常和评论诊断优先，群内摘要不改动原始预览', () => {
+  const logs = [
+    log({ kind: 'explain', summary: '切到七号', status: 'succeeded', reason: { type: 'voice', text: '口令隐私', verb: '讲解' } }),
+    log({ kind: 'explainPop', status: 'failed', summary: '续弹失败' }),
+    log({ kind: 'explain', summary: '人工五号', reason: { type: 'manual', by: 'operator' } }),
+    log({ kind: 'replyComment', status: 'blocked', summary: '回复评论', detail: '间隔未到' }),
+    ...Array.from({ length: 340 }, (_, i) => log({ kind: 'explainPop', status: i % 2 ? 'succeeded' : 'executing',
+      reason: { type: 'keepExplain', cartIndex: 7, round: i }, summary: '续弹流水' + i })),
+    ...Array.from({ length: 170 }, (_, i) => log({ kind: 'selfCheck', summary: '例行'.repeat(60) + i }))
+  ]
+  const parts = buildSections(input({ logs, errors: [{ at: NOW, where: '程序', message: '重要异常' }] })).filter(s => s.defaultOn)
+  const head = { id: 'x', kind: 'bug' as const, description: 'TEST', imageCount: 0, createdAt: NOW, version: '1' }
+  const local = fullText(head, parts)
+  expect(local).toContain('切到七号')
+  expect(local).toContain('续弹流水339')
+  const body = feishuBody(head, parts, '本机')
+  expect(Buffer.byteLength(body)).toBeLessThanOrEqual(18 * 1024)
+  for (const t of ['切到七号', '续弹失败', '人工五号', '回复评论', '重要异常', '没放下', '合并']) expect(body).toContain(t)
+  expect(body).not.toContain('口令隐私')
+  expect(fullText(head, parts)).toEqual(local)
+})
+
+it('指定问题时间时，即使后续还有大量切品，也保留当时的切品、早先的错误和评论诊断', () => {
+  const at = NOW - 10 * MIN
+  const logs = [
+    log({ at: at - MIN, kind: 'explain', status: 'failed', summary: '前次切品失败' }),
+    log({ at: at - MIN, kind: 'replyComment', status: 'blocked', summary: '回复评论' }),
+    log({ at, kind: 'explain', summary: '问题发生时切七号' }),
+    ...Array.from({ length: 330 }, (_, i) => log({ at: at + i + 1, kind: 'explain', summary: '切换商品'.repeat(20) + i }))
+  ]
+  const parts = buildSections(input({ happenedAt: at, logs })).filter(s => s.id === 'log')
+  const body = feishuBody({ id: 'x', kind: 'bug', description: 'TEST', imageCount: 0, createdAt: NOW, happenedAt: at, version: '1' }, parts, '本机')
+  expect(Buffer.byteLength(body)).toBeLessThanOrEqual(18 * 1024)
+  for (const t of ['前次切品失败', '回复评论', '问题发生时切七号', '33 条未选入', '没放下']) expect(body).toContain(t)
+})
+
+it('明确标注历史筛选窗口和实际记录起止，当前采集不读取未来日志', () => {
+  const rows = [log({ kind: 'takeover', at: NOW - 5 * MIN, summary: '接管' }), log({ kind: 'resume', at: NOW + 1, summary: '未来' })]
+  const sec = buildSections(input({ logs: rows })).find(s => s.id === 'log')!
+  expect(sec.text).not.toContain('未来')
+  expect(sec.note).toContain('20:55:00')
+  const past = buildSections(input({ happenedAt: NOW - 60 * MIN, logs: rows })).find(s => s.id === 'log')!
+  expect(past.note).toMatch(/19:30:00.*20:10:00/)
+  expect(past.text).toBe('')
+})
 const config: SessionConfig = { products: [], voice: DEFAULT_VOICE, timeline: [], levels: { F1: 'confirm', F2: 'confirm', F3: 'confirm' }, limits: { ...DEFAULT_LIMITS } }
 const state: EngineState = { mode: 'paused', pausedBy: 'button', liveStartedAt: NOW - 65 * MIN, levels: { F1: 'confirm', F2: 'auto', F3: 'off' }, upcoming: [], pending: [], recent: [], alerts: [], mic: { ok: true, level: 0, speaking: false } }
 

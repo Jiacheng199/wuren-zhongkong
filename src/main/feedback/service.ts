@@ -10,6 +10,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { copyFile, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { PREVIEW_MAX_AGE_MS } from '@shared/feedback'
 import type { FeedbackChannel, FeedbackDelivery, FeedbackInput, FeedbackPreview, FeedbackProgress, FeedbackRecord, FeedbackResult, FeedbackSection } from '@shared/feedback'
 import type { OssClient, OssCredentials, OssResult } from '../backup/oss'
 import { MAX_JPEG, type FeedbackImageReport, type ImageReceipt } from '../admin/wire'
@@ -53,7 +54,7 @@ export interface FeedbackServiceOptions {
   dir: string
   version: string
   /** 现读一份自动带上的内容 */
-  collect(happenedAt: number | undefined): Promise<FeedbackSection[]>
+  collect(happenedAt: number | undefined, now: number): Promise<FeedbackSection[]>
   webhook(): string | undefined
   ossTarget(): OssTarget | undefined
   secrets(): string[]
@@ -264,7 +265,7 @@ export function createFeedbackService(options: FeedbackServiceOptions): Feedback
     return chain
   }
 
-  const readInput = (raw: unknown): { input: FeedbackInput; attached: Attached[]; shots: Buffer[] } | string => {
+  const readInput = (raw: unknown): { input: FeedbackInput; attached: Attached[]; shots: Buffer[]; preview?: FeedbackPreview } | string => {
     const i = (raw && typeof raw === 'object' ? raw : {}) as Partial<Record<keyof FeedbackInput, unknown>>
     if (i.kind !== 'bug' && i.kind !== 'idea') return '先选是上报 bug 还是提需求'
     const description = typeof i.description === 'string' ? i.description.trim() : ''
@@ -275,13 +276,20 @@ export function createFeedbackService(options: FeedbackServiceOptions): Feedback
     const shots = ids.map((id) => images.get(String(id)))
     if (shots.some((s) => !s)) return '有截图已经失效了，去掉重新选一次'
     const wanted = new Set(i.kind === 'bug' && Array.isArray(i.sections) ? i.sections : [])
-    const preview = wanted.size > 0 ? previews.get(String(i.previewId)) : undefined
-    if (wanted.size > 0 && !preview) return '自动带上的内容已经过期，点“重新读取”再提交'
-    const happenedAt = i.kind === 'bug' && typeof i.happenedAt === 'number' && Number.isFinite(i.happenedAt) ? Math.min(i.happenedAt, now()) : undefined
+    const preview = i.kind === 'bug' && i.previewId ? previews.get(String(i.previewId)) : undefined
+    const happenedAt = i.kind === 'bug' && typeof i.happenedAt === 'number' && Number.isFinite(i.happenedAt) ? i.happenedAt : undefined
+    const at = now()
+    if (happenedAt !== undefined && happenedAt > at) return '发生时间不能晚于现在'
+    if (i.kind === 'bug' && (wanted.size || i.previewId) &&
+        (!preview || preview.happenedAt !== happenedAt || at < preview.at || at - preview.at >= PREVIEW_MAX_AGE_MS)) {
+      return '采集时间或发生时间已变化，请重新核对后提交'
+    }
     const doing = i.kind === 'bug' && typeof i.doing === 'string' ? i.doing.trim().slice(0, MAX_DOING) : ''
     return {
       input: { kind: i.kind, description, ...(happenedAt !== undefined ? { happenedAt } : {}), ...(doing ? { doing } : {}), imageIds: ids as string[], sendGroupImages: i.sendGroupImages === true, sections: [] },
-      attached: (preview?.sections ?? []).filter((s) => wanted.has(s.id)).map(({ id, title, text }) => ({ id, title, text })),
+      preview,
+      attached: (preview?.sections ?? []).filter((s) => wanted.has(s.id) && s.text).map(({ id, title, text, logKinds, note }) =>
+        ({ id, title, text, ...(id === 'log' ? { logKinds, note } : {}) })),
       shots: shots as Buffer[]
     }
   }
@@ -289,8 +297,9 @@ export function createFeedbackService(options: FeedbackServiceOptions): Feedback
   return {
     async preview(happenedAt) {
       const at = now()
-      const sections = await options.collect(happenedAt)
-      const p: FeedbackPreview = { id: randomBytes(6).toString('hex'), at, sections }
+      if (happenedAt !== undefined && (!Number.isFinite(happenedAt) || happenedAt > at)) throw new Error('请检查发生时间')
+      const sections = await options.collect(happenedAt, at)
+      const p: FeedbackPreview = { id: randomBytes(6).toString('hex'), at, happenedAt, sections }
       keep(previews, p, 5, p.id)
       return p
     },
@@ -301,7 +310,9 @@ export function createFeedbackService(options: FeedbackServiceOptions): Feedback
     async submit(raw) {
       const read = readInput(raw)
       if (typeof read === 'string') return { ok: false, message: read }
-      const { input, attached, shots } = read
+      const { input, attached, shots, preview } = read
+      // 在第一次异步写入前消费预览，重复点击不会生成两个编号。
+      if (preview) previews.delete(preview.id)
       const secrets = options.secrets()
       const map = await load()
       const createdAt = now()
@@ -310,6 +321,7 @@ export function createFeedbackService(options: FeedbackServiceOptions): Feedback
         id,
         kind: input.kind,
         createdAt,
+        ...(preview && attached.length ? { collectedAt: preview.at } : {}),
         ...(input.happenedAt !== undefined ? { happenedAt: input.happenedAt } : {}),
         ...(input.doing ? { doing: scrubSecrets(input.doing, secrets) } : {}),
         // 描述按运营写的原样发；只防手滑把密钥粘进来

@@ -1,9 +1,9 @@
 /** 反馈的文字：自动带上的几块内容，以及存本机、传阿里云、发飞书用的全文。都是纯函数 */
 import type { ActionKind, ActionStatus, Alert, AutomationLevel, EngineState, LogEntry, SessionConfig, TakeoverSource } from '@shared/types'
-import type { FeedbackKind, FeedbackSection } from '@shared/feedback'
+import type { FeedbackKind, FeedbackLogKind, FeedbackSection } from '@shared/feedback'
 import { createRedactor, redactSpeech } from './redact'
 
-/** 日志取发生时间前 30 分钟到后 10 分钟，最多 300 条（留最后的） */
+/** 日志取发生时间前 30 分钟到后 10 分钟，最多 300 条，优先保留关键操作。 */
 export const LOG_BEFORE_MS = 30 * 60_000
 export const LOG_AFTER_MS = 10 * 60_000
 const MAX_LOG = 300
@@ -122,18 +122,49 @@ function alertText(now: readonly Alert[], logs: readonly LogEntry[], clean: (t: 
   ].join('\n')
 }
 
+function logKind(e: LogEntry): FeedbackLogKind {
+  if (e.kind === 'replyComment' || e.reason?.type === 'comment') return 'comment'
+  if (e.status === 'failed' || e.status === 'blocked') return 'error'
+  if (e.reason?.type === 'manual' || e.kind === 'takeover' || e.kind === 'resume' || e.kind === 'skipUpcoming') return 'manual'
+  if (e.reason?.type === 'voice') return 'voice'
+  if (e.kind === 'explain') return 'switch'
+  if (e.kind === 'explainPop' && e.reason?.type === 'keepExplain' &&
+      (e.status === 'executing' || e.status === 'succeeded')) return 'routine'
+  return 'other'
+}
+
 export function buildSections(i: ReportInput): FeedbackSection[] {
   const redact = createRedactor(i.logs, i.secrets)
   const center = i.happenedAt ?? i.now
   const from = center - LOG_BEFORE_MS
-  const to = center + LOG_AFTER_MS
+  const to = Math.min(i.now, center + LOG_AFTER_MS)
   const inRange = i.logs.filter((e) => e.at >= from && e.at <= to)
-  const span = `${clock(from)} 到 ${clock(Math.min(to, i.now))}`
+  const span = `${dateTime(from)} 到 ${dateTime(to)}`
 
   const actions = inRange.filter((e) => e.kind !== 'alert')
-  const lines = actions.slice(-MAX_LOG).map((e) => {
+  // 两次限长（预览条数、群消息字节数）都优先保留每类离问题时间最近的一条。
+  const closest = new Map<FeedbackLogKind, LogEntry>()
+  for (const e of actions) {
+    const kind = logKind(e)
+    if (kind === 'routine' || kind === 'other') continue
+    const prev = closest.get(kind)
+    if (!prev || Math.abs(e.at - center) <= Math.abs(prev.at - center)) closest.set(kind, e)
+  }
+  const rank = (e: LogEntry) => {
+    const kind = logKind(e)
+    return kind === 'routine' ? 0 : kind === 'other' ? 1 : closest.get(kind) === e ? 3 : 2
+  }
+  // 同级优先保留最贴近问题时间的事件，最后恢复时间顺序。原始日志不改动。
+  const selected = actions.length <= MAX_LOG ? actions : actions.slice().reverse()
+    .sort((a, b) => rank(b) - rank(a) || Math.abs(a.at - center) - Math.abs(b.at - center))
+    .slice(0, MAX_LOG).reverse().sort((a, b) => a.at - b.at)
+  const logKinds = selected.map(e => rank(e) === 3 ? 'focus' as const : logKind(e))
+  const omitted = actions.length - selected.length
+  const covered = selected.length ? `，记录 ${clock(selected[0]!.at)} 至 ${clock(selected.at(-1)!.at)}` : '，无操作记录'
+  const logNote = `筛选 ${span}${covered}${omitted ? `，另有 ${omitted} 条未选入，完整日志保存在本机` : ''}`
+  const lines = selected.map((e) => {
     const { summary, detail } = redact.entry(e)
-    const why = e.reason?.type === 'voice' ? '口令触发' : e.reason?.type === 'timeline' ? '脚本触发' : e.reason?.type === 'keepExplain' ? '持续讲解' : ''
+    const why = e.reason?.type === 'voice' ? '口令触发' : e.reason?.type === 'manual' ? '手动操作' : e.reason?.type === 'timeline' ? '脚本触发' : e.reason?.type === 'keepExplain' ? '持续讲解' : ''
     return [`${clock(e.at)} ${KIND[e.kind] ?? e.kind}`, oneLine(summary), e.status ? STATUS[e.status] : '', why, clip(oneLine(detail), MAX_DETAIL)].filter(Boolean).join('｜')
   })
   const errors = i.errors.filter((e) => e.at >= from && e.at <= to).map((e) => `${clock(e.at)} ${e.where}：${clip(oneLine(redact.text(e.message)), MAX_DETAIL)}`)
@@ -148,7 +179,7 @@ export function buildSections(i: ReportInput): FeedbackSection[] {
   return [
     { id: 'basic', title: '软件和运行状态', note: '版本、系统、只读或可操作、各功能怎么执行、是否在直播', text: redact.text(basicText(i)), defaultOn: true },
     { id: 'alerts', title: '告警', note: `现在还在的，和 ${span} 出现过的`, text: alertText(i.state.alerts, inRange, redact.text), defaultOn: true },
-    { id: 'log', title: '操作日志', note: `${span}${actions.length > MAX_LOG ? `，太多了，只带最后 ${MAX_LOG} 条` : ''}`, text: lines.join('\n'), defaultOn: true },
+    { id: 'log', title: '操作日志', note: logNote, text: lines.join('\n'), logKinds, defaultOn: true },
     { id: 'errors', title: '软件报错', note: '这次打开软件以后的程序报错，给开发看的', text: errors.join('\n'), defaultOn: true },
     { id: 'speech', title: '口令原话', note: '触发口令的那几句话。主播念到的观众昵称可能在里面，默认不带', text: [...speech.values()].join('\n'), defaultOn: false }
   ]
@@ -158,6 +189,7 @@ export interface ReportHead {
   id: string
   kind: FeedbackKind
   createdAt: number
+  collectedAt?: number
   happenedAt?: number
   doing?: string
   description: string
@@ -181,9 +213,13 @@ export function headText(h: ReportHead): string {
   ].join('\n')
 }
 
-export type Attached = Pick<FeedbackSection, 'id' | 'title' | 'text'>
+export type Attached = Pick<FeedbackSection, 'id' | 'title' | 'text' | 'logKinds'> & { note?: string }
+
+export const captureText = (h: ReportHead) => h.collectedAt === undefined ? '' : `采集时间：${dateTime(h.collectedAt)}`
 
 /** 全文：存本机、传阿里云、复制、导出都是这一份 */
 export function fullText(h: ReportHead, attached: readonly Attached[]): string {
-  return [titleOf(h.kind), headText(h), ...attached.map((s) => `== ${s.title} ==\n${s.text || '（没有）'}`)].join('\n\n') + '\n'
+  return [titleOf(h.kind), headText(h), captureText(h), ...attached.map((s) =>
+    [`== ${s.title} ==`, s.id === 'log' && s.note, s.text || '（没有）'].filter(Boolean).join('\n')
+  )].filter(Boolean).join('\n\n') + '\n'
 }
