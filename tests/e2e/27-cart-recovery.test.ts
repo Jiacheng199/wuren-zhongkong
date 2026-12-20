@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { launchApp, until } from './app'
-import { enabled, kit, mockConfig, requireBuild } from './kit'
+import { enabled, kit, mockConfig, renderWorkPage, requireBuild } from './kit'
 
 it.skipIf(!enabled)('4 号续弹后列表临时消失，恢复后优先讲 5 号，补读不中断切品', { timeout: 90000 }, async () => {
   requireBuild()
@@ -15,6 +15,7 @@ it.skipIf(!enabled)('4 号续弹后列表临时消失，恢复后优先讲 5 号
   const read = () => app.js<{known:number; complete:boolean}>('console', 'window.wzk.getCartRead()')
   const back = () => app.run('return h.js("background","[__mock.state.clicks,__mock.state.pops,__mock.state.explaining]")')
   try {
+    await renderWorkPage(app)
     await k.switchPage('?variant=real&live=1&pair=1&static=1&listHeight=420&count=54', { waitRead: false })
     await app.js('page', 'window.moves=0; window.browse=setInterval(()=>__mock.scrollListTo((++moves*97)%1100),160); true')
     await k.resume()
@@ -53,6 +54,7 @@ it.skipIf(!enabled)('4 号到期时列表仍不可用，不盲点，恢复后只
   })
   try {
     const k = kit(app)
+    await renderWorkPage(app)
     await k.switchPage('?pair=1&static=1')
     await k.resume()
     const voice = (n: number) => k.waitRecent('讲解 ' + n, r => r.kind === 'explain' && r.cartIndex === n && r.status !== 'executing', 23000)

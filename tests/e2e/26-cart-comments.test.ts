@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import { BAIYING_RULES } from '../../src/preload/page/defaultRules'
 import { launchApp, until } from './app'
-import { enabled, kit, mockConfig, requireBuild } from './kit'
+import { enabled, kit, mockConfig, renderWorkPage, requireBuild } from './kit'
 
 for (const [count, height] of [[51, 96], [54, 96], [54, 147]] as const) {
   it.skipIf(!enabled)(`前台浏览 ${count} 件、行高 ${height}，后台补读和讲解期间只收一条提问、只回复一次`, { timeout: 80000 }, async () => {
@@ -17,6 +17,7 @@ for (const [count, height] of [[51, 96], [54, 96], [54, 147]] as const) {
     })
     try {
       const k = kit(app)
+      await renderWorkPage(app)
       // 虚拟商品页的评论区采用百应结构。前后台用相同的评论规则，仍只访问本地假页面。
       await app.run(`
         const install = wc => {
