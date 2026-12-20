@@ -52,3 +52,39 @@ it.skipIf(!enabled)('正式规则只有行标识，原页被覆盖后自动补�
     expect(await app.js('page','__mock.state.clicks')).toBe(0)
   } finally { await app.close() }
 })
+
+it.skipIf(!enabled)('每十秒续弹与前台持续浏览期间，断点补读仍能读全 54 件', { timeout: 85000 }, async () => {
+  requireBuild()
+  const app = await launchApp({
+    config: mockConfig({ levels: { F1: 'hint', F2: 'confirm', F3: 'hint' }, keepExplain: { enabled: true, intervalSec: 10 } }),
+    env: { WZK_BACKGROUND_EXPLAIN: '1' }
+  })
+  try {
+    const k = kit(app)
+    await k.switchPage('?variant=real&pair=1&static=1&live=1&count=54&rowHeight=147&listHeight=420', { waitRead: false })
+    await until('读到 2 号', async () => (await k.state()).cart?.[1]?.productId === '10002')
+    await k.resume()
+    expect(await app.js('console','window.wzk.explainNow(2)')).toMatchObject({ok:true})
+    const event = await k.waitRecent('2 号首讲', r => r.kind === 'explain' && r.status !== 'executing')
+    expect(event, JSON.stringify((await k.state()).alerts)).toMatchObject({status:'succeeded'})
+    await until('开始持续讲解', async () => (await k.state()).keepExplain, 12000)
+    await app.js('page', 'window.inputs=[]; for (const n of ["click","wheel"]) addEventListener(n,()=>inputs.push(n),true); window.browse=setInterval(()=>__mock.scrollListTo((__mock.listScrollTop()+97)%2200),160); true')
+    const samples: number[] = []
+    try {
+      await until('连续三轮续弹并且目录读全', async () => {
+        const status = await app.js<{complete:boolean;known:number}>('console','window.wzk.getCartRead()')
+        if (status.known !== samples.at(-1)) samples.push(status.known)
+        return status.complete && status.known === 54 && ((await k.state()).keepExplain?.count ?? 0) >= 3
+      }, 55000)
+    } finally {
+      console.log('读取件数', samples.join(','), '续弹', (await k.state()).keepExplain?.count)
+    }
+    expect(samples).toEqual([...samples].sort((a,b) => a-b))
+    expect((await k.state()).cart?.map(r => r.productId)).toEqual(Array.from({length:54}, (_,i)=>String(10001+i)))
+    expect(await app.js('page','clearInterval(browse); inputs')).toEqual([])
+    const actions = await app.run<{clicks:number;pops:number[]}>("return h.js('background','({clicks:__mock.state.clicks,pops:__mock.state.pops})')")
+    expect(actions.pops.length).toBeGreaterThanOrEqual(3)
+    expect(actions.pops.every(n => n === 2)).toBe(true)
+    expect(actions.clicks).toBe(actions.pops.length + 1)
+  } finally { await app.close() }
+})

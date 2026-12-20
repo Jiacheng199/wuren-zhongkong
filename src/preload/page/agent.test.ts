@@ -574,3 +574,27 @@ describe('页面代理：帧心跳', () => {
     expect(of(PAGE_EVENTS_EX.frames)).toEqual([])
   })
 })
+
+it('搜索和排序变化触发商品视图失效，清除条件后恢复，不上报搜索内容', async () => {
+  const { page, agent } = start('variant=real&live=1&rowKeys=1&listHeight=420&count=54')
+  agent.handle(PAGE_CHANNELS.setRules, { ...BAIYING_RULES, urlPatterns: MOCK_RULES.urlPatterns })
+  await settle()
+  const input = page.document.querySelector<HTMLInputElement>('input[placeholder*="商品"]')!
+  const Event = page.document.defaultView!.Event
+  for (const value of ['仅本地搜索内容', '']) {
+    input.value = value
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await settle()
+    expect(!!(snapshots().at(-1) as {cartRestricted?: boolean}).cartRestricted).toBe(!!value)
+    expect(JSON.stringify(snapshots())).not.toContain('仅本地搜索内容')
+  }
+  const sort = page.document.createElement('button')
+  sort.textContent = '销量排序'
+  page.document.body.appendChild(sort)
+  sort.setAttribute('aria-sort', 'descending')
+  await settle()
+  expect(snapshots().at(-1)).toMatchObject({cartRestricted:true})
+  sort.setAttribute('aria-sort', 'none')
+  await settle()
+  expect(snapshots().at(-1)).not.toHaveProperty('cartRestricted')
+})

@@ -427,6 +427,15 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     return n !== undefined && Number.isInteger(n) ? n : undefined
   }
 
+  // 只上报商品视图是否受限，不传搜索词。
+  function restrictedCart() {
+    const searches = doc.querySelectorAll<HTMLInputElement>('input[placeholder*="商品"],input[aria-label*="商品"]')
+    return Array.from(searches).some(el => geometry.rendered(el) && el.value.trim() &&
+      /搜|查找|名称或ID/.test(el.placeholder + el.getAttribute('aria-label'))) ||
+      Array.from(doc.querySelectorAll('[aria-sort]:not([aria-sort="none"]),[aria-pressed="true"],[aria-selected="true"]'))
+        .some(el => geometry.rendered(el) && /排序|筛选|待上架商品|销量|价格|商品序号/.test(el.getAttribute('aria-label') || el.textContent || ''))
+  }
+
   function snapshot(): PageSnapshotEx {
     const url = deps.href()
     const snap: PageSnapshotEx = { at: now(), url, page: 'other', loggedIn: true, live: false, cart: [], grants: [], missing: [] }
@@ -480,6 +489,7 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
       if (stock !== undefined) item.stock = stock
       cart.push(item)
     }
+    if (restrictedCart() || cart.some((r, i) => i > 0 && r.cartIndex !== cart[i - 1]!.cartIndex + 1)) snap.cartRestricted = true
     snap.cart = cart
     const partial = cartWindow(cartRows)
     if (partial) {
@@ -731,6 +741,7 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
 
   function resolveTarget(s: Scan, target: LocateTargetEx): Element | undefined {
     if (target.type === 'cartButton' || target.type === 'explainButton') {
+      if (restrictedCart()) return undefined
       const rows = (readList(s, RULE_KEYS.cart)?.rows ?? []).filter((r) => cartIndexOf(r) === target.cartIndex)
       if (rows.length !== 1) return undefined
       const row = rows[0]!
