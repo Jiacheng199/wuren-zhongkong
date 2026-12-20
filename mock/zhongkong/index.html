@@ -296,15 +296,16 @@
           if (faults.has('slow')) setTimeout(fn, 1500)
           else fn()
         }
-        // 双页联调时模拟同场广播。只共享讲解状态，不共享列表位置或评论。
-        const paired = params.get('pair') === '1' ? new BroadcastChannel('mock-live') : null
+        // 双页联调时模拟同场广播。共享讲解结果及店铺发言，不共享输入框、操作计数或列表位置。
+        const paired = params.get('pair') === '1' || params.get('sync') === '1' ? new BroadcastChannel('mock-live') : null
         if (paired) {
-          Object.assign(document.documentElement.dataset, { accountId: 'test-account', shopId: 'test-shop', roomId: 'test-room' })
+          if (params.get('pair') === '1') Object.assign(document.documentElement.dataset, { accountId: 'test-account', shopId: 'test-shop', roomId: 'test-room' })
           const style = document.createElement('style')
           style.textContent = '.ls_77a, .scroll-Q7 {max-height:240px !important}'
           document.head.appendChild(style)
           paired.onmessage = ({data}) => {
             if (data === 'read') paired.postMessage(state.explaining)
+            else if (typeof data?.reply === 'string') addComment(MY_NAME, data.reply)
             else if (Number.isInteger(data)) { state.explaining = data; renderCart() }
           }
           paired.postMessage('read')
@@ -388,6 +389,7 @@
           state.replies.push(text)
           box.value = ''
           if (faults.has('replylost')) return
+          paired?.postMessage({ reply: text })
           if (faults.has('slow')) setTimeout(() => addComment(MY_NAME, text), 1500)
           else addComment(MY_NAME, text)
         }
@@ -660,7 +662,7 @@
                 <div><div>
                   <div><div><span class="rl-img"></span></div><span></span><label><span><input type="radio" /><span></span></span></label>${realLive && state.explaining === p.index ? '<div>讲解中</div>' : ''}</div>
                   <div>
-                    <div><div>${esc(p.title)}</div><span>ID</span>${paired ? '<span>ID: ' + esc(p.id) + '</span>' : ''}</div>
+                    <div><div>${esc(p.title)}</div><span>ID</span>${params.get('pair') === '1' ? '<span>ID: ' + esc(p.id) + '</span>' : ''}</div>
                     <div><div><div><div>运费险</div></div></div></div>
                     <div><div><span>未设提词</span><span></span></div><div role="separator"></div><div><div>设置卖点</div><span></span></div></div>
                   </div>

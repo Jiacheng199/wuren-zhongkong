@@ -356,9 +356,9 @@ function start(): void {
       // 真实页面：只接“读”的一半（当前讲解、在线人数、登录是否失效），不接执行器，所以不可能点击
       const readOnly = createPageBridge(webContents, { rules: BAIYING_RULES_DRAFT })
       const connection = connectPageToEngine(readOnly, engine, { onSummonNeeded })
-      const background = installBackgroundExplain(webContents, readOnly, BAIYING_RULES_DRAFT, engine, true)
+      const background = installBackgroundExplain(webContents, readOnly, BAIYING_RULES_DRAFT, engine, connection.catalog, true)
       const manual = attachCartSweeper({ bridge: readOnly, connection })
-      const reader = background ? automaticCart(readOnly, background, connection, manual, () => false, sweepWhyNot) : manual
+      const reader = background ? automaticCart(readOnly, background, connection, manual, () => false) : manual
       cartSweeper = reader
       webContents.once('destroyed', () => { reader.stop(); connection.dispose(); readOnly.dispose() })
       setLiveElapsed = (minutes) => void connection.setLiveElapsedMinutes(minutes)

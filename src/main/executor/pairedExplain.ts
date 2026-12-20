@@ -7,7 +7,7 @@ import type { ExecutorBridge } from './executor'
 
 export function liveKey(snap: PageSnapshotEx): string | undefined {
   const id = snap.liveIdentity
-  if (snap.cartRestricted || snap.offline || snap.page !== 'liveConsole' || !snap.live || !snap.loggedIn || !id?.account || !id.shop || !id.room) return
+  if (snap.cartRestricted || snap.offline || snap.page !== 'liveConsole' || !snap.live || !snap.loggedIn || snap.offline || !id?.account || !id.shop || !id.room) return
   return JSON.stringify([id.account, id.shop, id.room])
 }
 
@@ -25,6 +25,7 @@ function offscreen(snap: PageSnapshotEx, index: number | undefined): boolean {
 /** 两页独立读取。只接受本场已核实的商品，不把相同序号或相同标题当作同一商品。 */
 export function checkPair(front: PageSnapshotEx, back: PageSnapshotEx, key: string, record: ActionRecord, cached?: CatalogRow): void {
   if (liveKey(front) !== key || liveKey(back) !== key) throw Error('两页账号、店铺或直播场次无法核对')
+  if ([front, back].some(p => p.cartRestricted || p.missing.some(m => ['cart', 'cart.index', 'cart.title'].includes(m)))) throw Error('商品列表无法核实，请恢复全部商品和默认排序')
   const n = record.cartIndex
   const rows = front.cart.filter(r => r.cartIndex === n)
   const targets = back.cart.filter(r => r.cartIndex === n)
@@ -33,6 +34,7 @@ export function checkPair(front: PageSnapshotEx, back: PageSnapshotEx, key: stri
   const b = targets[0]
   if (!a || !b) throw Error(`无法在两页核实 ${n} 号商品`)
   if (!a.productId || !b.productId) throw Error(`${n} 号缺少稳定商品编号，无法核实两页是否为同一商品`)
+  if ([front, back].some(p => p.cart.some(r => r.cartIndex !== n && r.productId === b.productId))) throw Error('同一商品编号对应多个序号')
   if (!sameProduct(a, b) || (cached && !sameProduct(cached, b))) throw Error(`${n} 号在两页的商品编号或标题不一致`)
   if (record.pageTarget && (a.pageRowId !== record.pageTarget.rowId || a.title !== record.pageTarget.title)) throw Error('讲解商品已变化')
   if (record.productId && record.productId !== b.productId) throw Error('讲解商品编号不符')
@@ -83,7 +85,7 @@ export function pairedBridge(
     cartView: back.cartView,
     scrollAt: (point, delta, signal) => {
       checkActive()
-      return back.scrollAt(point, delta, signal)
+      return back.scrollAt(point, delta, signal, () => { checkActive(); return true })
     },
     locate: async t => {
       target = t

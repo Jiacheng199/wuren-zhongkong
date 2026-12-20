@@ -34,7 +34,7 @@ export type ExecutorBridge = Pick<PageBridge, 'getSnapshot' | 'locate'> & {
 export interface ExecutorOptions {
   bridge: ExecutorBridge
   /** 两页仍共用同一个执行队列和点击间隔。 */
-  backgroundExplain?: (record: ActionRecord, signal: AbortSignal, run: (bridge: ExecutorBridge, signal: AbortSignal) => Promise<ExecResult>) => Promise<ExecResult>
+  backgroundAction?: (record: ActionRecord, signal: AbortSignal, run: (bridge: ExecutorBridge, signal: AbortSignal) => Promise<ExecResult>) => Promise<ExecResult>
   /** 点击后最多等多久让页面变过来，毫秒 */
   verifyTimeoutMs?: number
   /** 回读的间隔，毫秒 */
@@ -632,8 +632,8 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
     execute(record, signal) {
       const result = queue.then(async () => {
         try {
-          const r = options.backgroundExplain && (record.kind === 'explain' || record.kind === 'explainPop')
-            ? await options.backgroundExplain(record, signal, (page, stop) => run(record, stop, page))
+          const r = options.backgroundAction
+            ? await options.backgroundAction(record, signal, (page, stop) => run(record, stop, page))
             : await run(record, signal)
           options.onStep?.({ recordId: record.id, step: 'done', detail: `${r.ok ? '成功' : '失败'}：${r.detail ?? ''}` })
           return r

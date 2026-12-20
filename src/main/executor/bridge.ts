@@ -51,7 +51,7 @@ export class ClickAbortedError extends Error {
 export interface PageBridgeEx extends PageBridge {
   getSnapshot(): Promise<PageSnapshotEx>
   /** 找元素。比约定多带 hidden（covered = 被别的东西压着，offscreen = 不在屏幕里）和挡住它的东西的形状 */
-  locate(target: LocateTargetEx): Promise<LocateResultEx>
+  locate(target: LocateTargetEx & { passive?: boolean }): Promise<LocateResultEx>
   /** 读一个表单 / 弹窗（改价窗口是 'priceForm'）的状态 */
   readForm(key: string): Promise<FormState>
   /**
@@ -60,7 +60,7 @@ export interface PageBridgeEx extends PageBridge {
    */
   typeText(text: string, signal?: AbortSignal): Promise<void>
   /** 按几下功能键（Backspace、Delete……）。signal 中止后不再发 */
-  pressKey(key: string, times?: number, signal?: AbortSignal): Promise<void>
+  pressKey(key: string, times?: number, signal?: AbortSignal, check?: () => void): Promise<void>
   /** 读一个单独的输入框（评论回复框是 'commentInput'）的状态 */
   readInput(key: string): Promise<InputState>
   /** 读评论列表，旧的在前、新的在后（回复评论后回读用；平时的新评论走 onComment） */
@@ -72,7 +72,7 @@ export interface PageBridgeEx extends PageBridge {
    */
   insertText(text: string, signal?: AbortSignal): Promise<void>
   /** 按一下回车：按下、字符（\r）、抬起，和真实键盘一样。signal 中止后不再发 */
-  pressEnter(signal?: AbortSignal): Promise<void>
+  pressEnter(signal?: AbortSignal, check?: () => Promise<void>): Promise<void>
   /** signal 中止后不会再发任何鼠标事件，并抛出 ClickAbortedError */
   clickAt(rect: Rect, signal?: AbortSignal, recheck?: () => Promise<void>): Promise<void>
   /** 购物车列表现在画出了哪些行、能往哪边滚（虚拟列表：没画出来的行不存在） */
@@ -88,7 +88,7 @@ export interface PageBridgeEx extends PageBridge {
    * 只有执行器的 seek.scriptFallback 打开、并且滚轮没反应时才会调。
    * 它只挪动列表的位置（和找元素时的 scrollIntoView 一样），不触发任何业务动作；点击仍然只由主进程按坐标发。
    */
-  scrollCartBy(deltaY: number, signal?: AbortSignal): Promise<number>
+  scrollCartBy(deltaY: number, signal?: AbortSignal, before?: number): Promise<number>
   /** 换一套规则并下发给页面；之后页面每次重新加载都会自动再发一次 */
   setRules(rules: PageRules): Promise<SetRulesResult>
   onSnapshot(listener: (snapshot: PageSnapshotEx) => void): () => void
@@ -197,7 +197,7 @@ export function createPageBridge(webContents: PageWebContents, options: PageBrid
 
   return {
     getSnapshot: () => request<PageSnapshotEx>(PAGE_CHANNELS.snapshot, null),
-    locate: (target: LocateTargetEx) => request<LocateResultEx>(PAGE_CHANNELS.locate, target),
+    locate: (target: LocateTargetEx & { passive?: boolean }) => request<LocateResultEx>(PAGE_CHANNELS.locate, target),
     readForm: (key: string) => request<FormState>(PAGE_CHANNELS_EX.readForm, key),
     readInput: (key: string) => request<InputState>(PAGE_CHANNELS_EX.readInput, key),
     readComments: () => request<{ user: string; text: string }[]>(PAGE_CHANNELS_EX.readComments, null),
@@ -208,9 +208,10 @@ export function createPageBridge(webContents: PageWebContents, options: PageBrid
       await webContents.insertText(text)
     },
 
-    async pressEnter(signal) {
+    async pressEnter(signal, check) {
       if (signal?.aborted) throw new ClickAbortedError()
       await expectKeys(1)
+      if (!signal?.aborted) await check?.()
       if (signal?.aborted) throw new ClickAbortedError()
       if (disposed || webContents.isDestroyed()) throw new Error('页面已经关闭')
       webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' })
@@ -230,9 +231,10 @@ export function createPageBridge(webContents: PageWebContents, options: PageBrid
       }
     },
 
-    async pressKey(key, times = 1, signal) {
+    async pressKey(key, times = 1, signal, check) {
       if (signal?.aborted) throw new ClickAbortedError()
       await expectKeys(times)
+      check?.()
       for (let i = 0; i < times; i++) {
         if (signal?.aborted) throw new ClickAbortedError()
         if (disposed || webContents.isDestroyed()) throw new Error('页面已经关闭')
@@ -288,9 +290,9 @@ export function createPageBridge(webContents: PageWebContents, options: PageBrid
       })
     },
 
-    async scrollCartBy(deltaY, signal) {
+    async scrollCartBy(deltaY, signal, before) {
       if (signal?.aborted) throw new ClickAbortedError()
-      return request<number>(PAGE_CHANNELS_EX.scrollCart, deltaY)
+      return request<number>(PAGE_CHANNELS_EX.scrollCart, before ? { deltaY, before } : deltaY)
     },
 
     setRules(next) {

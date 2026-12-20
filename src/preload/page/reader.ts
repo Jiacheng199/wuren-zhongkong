@@ -51,7 +51,7 @@ export interface PageReader {
   setRules(rules: PageRules): SetRulesResult
   hasRules(): boolean
   snapshot(): PageSnapshotEx
-  locate(target: LocateTargetEx): LocateResultEx
+  locate(target: LocateTargetEx, passive?: boolean): LocateResultEx
   /** 读一个表单 / 弹窗（改价窗口）的状态 */
   readForm(key: string): FormState
   /** 读一个单独的输入框（评论回复框）的状态 */
@@ -454,12 +454,14 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     for (const key of Object.keys(rules.rules ?? {})) if (!(key in ruleSet)) missing.add(key)
 
     snap.live = readFlagRule(s, RULE_KEYS.live)
-    // 联调页提供独立标识。真实页面的取值尚待线下核验，不用域名、窗口或直播时长替代。
+    // 仅使用页面明确给出的当前身份。真实百应尚未证实提供这三个字段。
     const root = doc.documentElement
     const account = root?.getAttribute('data-account-id')?.trim()
     const shop = root?.getAttribute('data-shop-id')?.trim()
     const room = root?.getAttribute('data-room-id')?.trim()
-    if (snap.live && account && shop && room) snap.liveIdentity = { account, shop, room }
+    if (account || shop || room) snap.observedIdentity = { account, shop, room }
+    if (snap.live && account && shop && room && (url.startsWith('file:') ||
+        [account, shop, room].every(id => /^[1-9]\d{0,21}$/.test(id)))) snap.liveIdentity = { account, shop, room }
 
     const checkList = (key: string): ReadRow[] => {
       const rule = ruleSet[key]
@@ -765,7 +767,7 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     return rule?.kind === 'element' ? findElement(s, rule) : undefined
   }
 
-  function locate(target: LocateTargetEx): LocateResultEx {
+  function locate(target: LocateTargetEx, passive = false): LocateResultEx {
     if (!rules) return { found: false }
     const el = resolveTarget(scan(), target)
     if (!el) return { found: false }
@@ -806,7 +808,7 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
       const top = geometry.topElementAt(c.x, c.y)
       return !!top && top !== el && top.contains(el)
     }
-    if (!visible && !lockedInPlace(rect)) {
+    if (!passive && !visible && !lockedInPlace(rect)) {
       // 不在屏幕内、或者只露出一部分：滚到可视区中间再看一次。被弹窗挡住的话滚了也没用，照样是不可见
       geometry.scrollIntoView(el)
       rect = geometry.rect(el)
