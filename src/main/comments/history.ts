@@ -55,7 +55,9 @@ export async function readCommentHistory(dir: string, file?: unknown): Promise<R
       ...(nickname ? { user: nickname } : {}),
       ...(kind ? { type: kind } : {}),
       time: at, minute: Number(row[minute]), text: body.replace(/^'(?=[=+\-@\t\r])/, ''),
-      ...(status ? { status } : {})
+      ...(status ? { status: /^模型判断不回(?:复)?(?:（模型起草）)?$/.test(status)
+        ? '模型判断不回 · 旧记录未保存具体原因'
+        : status } : {})
     })
   }
   rows.sort((a, b) => a.time.localeCompare(b.time))
