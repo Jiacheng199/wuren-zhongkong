@@ -11,7 +11,7 @@ async function prepare(app: App) {
   await app.run(`
     const wc = h.need('page')
     const host = h.electron.BaseWindow.getAllWindows().find(w=>w.contentView.children.some(v=>v.webContents===wc))
-    host.setOpacity(0); host.setIgnoreMouseEvents(true); host.showInactive()
+    host.setOpacity(0); host.setIgnoreMouseEvents(true); host.setContentSize(1024,720); host.showInactive()
     const view = host.contentView.children.find(v=>v.webContents===wc)
     const send = wc.send.bind(wc)
     wc.send = (name, msg) => {
@@ -23,13 +23,8 @@ async function prepare(app: App) {
       }
       send(name,msg)
     }
-    h.hide = () => { view.setVisible(false); wc.emit('wzk-work-page-visibility', false) }
-    h.show = async () => {
-      const cleanup = []
-      wc.emit('wzk-work-page-visibility', true, p=>cleanup.push(p))
-      await Promise.race([Promise.all(cleanup), h.wait(600)])
-      view.setVisible(true)
-    }
+    h.visible = () => view.getVisible()
+    h.show = () => h.electron.webContents.getAllWebContents().find(w=>w.getURL().includes('/webTabs/index.html')).executeJavaScript("document.querySelector('#home').click()",true)
     h.actions = []
     const input = wc.sendInputEvent.bind(wc)
     wc.sendInputEvent = e => { h.actions.push([e.type, view.getVisible()]); input(e) }
@@ -48,7 +43,8 @@ it.skipIf(!enabled)('普通页面只有拖拽行号，原页隐藏后独立补�
     const k = await prepare(app)
     const read = () => app.js<{complete:boolean;known:number}>('console','window.wzk.getCartRead()')
     const explain = (n: number) => app.js('console', 'window.wzk.explainNow('+n+')')
-    await app.run('h.hide()')
+    await app.js('page', "(()=>{const a=document.createElement('a');a.href='screen.html';a.target='_blank';document.body.append(a);a.click()})()")
+    await until('打开大屏并隐藏原页',()=>app.run('return !h.visible()'))
     await until('后台读全 51 件', async () => (await read()).complete && (await read()).known === 51, 38000)
     expect(await explain(8)).toMatchObject({ok:true})
     const first = await k.waitRecent('8 号讲解', r => r.cartIndex === 8 && r.status !== 'executing')
@@ -57,7 +53,9 @@ it.skipIf(!enabled)('普通页面只有拖拽行号，原页隐藏后独立补�
     await app.run('h.hold=true')
     expect(await explain(2)).toMatchObject({ok:true})
     await until('等待点击', () => app.run('return !!h.release'))
-    await app.run('await h.show();h.release();await h.wait(1000)')
+    await app.run('await h.show()')
+    await until('返回原页',()=>app.run('return h.visible()'))
+    await app.run('h.release();await h.wait(1000)')
     expect(await app.run('return h.actions.filter(([,visible])=>visible)')).toEqual([])
     expect(await app.js('page','__mock.listScrollTop()')).toBe(0)
     expect(await k.page()).toMatchObject({clicks:2,explaining:8,pops:[8]})
