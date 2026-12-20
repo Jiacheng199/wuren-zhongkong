@@ -65,3 +65,13 @@ describe('双页讲解', () => {
     expect(clicked).toHaveBeenCalledTimes(fault === '无异常' ? 1 : 0)
   })
 })
+it('同一商品从屏外滚回，两页同场同品且仍在讲解，复核不该当成人工切品', async () => {
+  const away = { ...live, cartPartial: true, cart: [{cartIndex: 1, title:'围巾', productId:'test1', explaining:false}], currentExplainCartIndex: undefined }
+  const back = { ...createFakeBridge(), getSnapshot: async () => live }
+  const front = { getSnapshot: async () => ({ ...live, cartPartial:true }) }
+  const cached = { ...row, seenAt:1 }
+  checkPair(away, live, key, pop, cached)
+  checkPair(await front.getSnapshot(), live, key, pop, cached)
+  const paired = pairedBridge(front, back, key, pop, cached, () => {}, away)
+  expect(await paired.getSnapshot()).toEqual(live)
+})
