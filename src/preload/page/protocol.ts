@@ -112,6 +112,7 @@ export interface PageSnapshotEx extends PageSnapshot {
    */
   cartPartial?: boolean
   cartAtEnd?: boolean
+  cartRestricted?: boolean
   /** 按滚动区域的总高度估出来的商品总数（cartPartial 时才有，只是估计） */
   cartTotalEstimate?: number
 }
