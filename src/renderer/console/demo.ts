@@ -42,14 +42,7 @@ const CONFIRM_SEC = 10
 /** 演示里续弹间隔取短一点，方便看倒计时走完（正式默认是配置里的间隔，不低于 10 秒） */
 const KEEP_INTERVAL_MS = 30_000
 
-const POP_REQUEST: ActionRequest = {
-  kind: 'explainPop',
-  feature: 'F2',
-  level: 'confirm',
-  cartIndex: 3,
-  summary: '续弹讲解卡 3 号 小白鞋',
-  reason: { type: 'keepExplain', cartIndex: 3, round: 1 }
-}
+const POP_REQUEST = { kind: 'explainPop', feature: 'F2', level: 'confirm' } as const
 const COUNTDOWN_SEC = 3
 
 const CONFIRM_SAMPLES: ActionRequest[] = [
@@ -172,15 +165,15 @@ export function createDemo(start: number, options: DemoOptions = {}): Demo {
   })
 
   // 开场就有各种结果的最近操作，方便截图
-  // 持续讲解：3 号讲解成功后每 KEEP_INTERVAL 续弹一次；开场带几条续弹记录（含一次失败），看折叠效果
+  // 3 号已成功续弹 3 次，最近操作只显示中间那次失败。
   const old = start - 160_000
-  const pop = (round: number, at: number, patch: Partial<ActionRecord> = { status: 'succeeded' }): ActionRecord =>
-    record({ ...POP_REQUEST, reason: { type: 'keepExplain', cartIndex: 3, round } }, at, patch)
+  const failedPop = (cartIndex: number, title: string | undefined, round: number, at: number): ActionRecord =>
+    record(
+      { ...POP_REQUEST, cartIndex, summary: `续弹讲解卡 ${cartIndex} 号 ${title ?? ''}`.trim(), reason: { type: 'keepExplain', cartIndex, round } },
+      at, { status: 'failed', detail: '点击后回查：没看到讲解卡' }
+    )
   const history: ActionRecord[] = [
-    pop(4, start - 10_000),
-    pop(3, start - 40_000),
-    pop(2, start - 70_000, { status: 'failed', detail: '点击后回查：没看到讲解卡' }),
-    pop(1, start - 100_000),
+    failedPop(3, '小白鞋', 2, start - 70_000),
     record(REPLY_SAMPLES[1]!, start - 110_000, { status: 'succeeded' }),
     record(REPLY_SAMPLES[2]!, start - 115_000, { status: 'succeeded' }),
     record(DIRECT_SAMPLES[0]!, start - 117_000, { status: 'succeeded' }),
@@ -237,6 +230,7 @@ export function createDemo(start: number, options: DemoOptions = {}): Demo {
   let directIdx = 0
   let replyIdx = 0
   let sampleIdx = 1
+  let popAttempts = 0
 
   const emit = (): void => listeners.forEach((l) => l(state))
   const toRecent = (records: ActionRecord[]): ActionRecord[] => [...records, ...state.recent].slice(0, 20)
@@ -320,13 +314,15 @@ export function createDemo(start: number, options: DemoOptions = {}): Demo {
       state = { ...state, upcoming: [...state.upcoming.filter((u) => u.dueAt > now), ...refill], recent: done.length ? toRecent(done) : state.recent }
     }
 
-    // 持续讲解到点：续弹一次（每 5 次里失败 1 次，演示失败不折叠）
+    // 每 5 次演示一次失败，下一轮恢复，次数只算成功的。
     const ke = state.keepExplain
     if (ke && ke.nextPopAt !== undefined && now >= ke.nextPopAt && state.mode === 'running') {
-      const round = ke.count + 1
-      const failed = round % 5 === 0
-      const r = pop(round, now, failed ? { status: 'failed', detail: '点击后回查：没看到讲解卡' } : { status: 'succeeded' })
-      state = { ...state, recent: toRecent([r]), keepExplain: { ...ke, count: failed ? ke.count : round, lastPopAt: now, nextPopAt: now + KEEP_INTERVAL_MS } }
+      const failed = ++popAttempts % 5 === 0
+      state = {
+        ...state,
+        recent: failed ? toRecent([failedPop(ke.cartIndex, ke.title, popAttempts, now)]) : state.recent,
+        keepExplain: { ...ke, ...(!failed && { count: ke.count + 1, lastPopAt: now }), nextPopAt: now + KEEP_INTERVAL_MS }
+      }
     }
 
     // 麦克风：每 60 秒里有 6 秒没信号，并带一条告警；其余时间说话 / 停顿交替
@@ -423,7 +419,7 @@ export function createDemo(start: number, options: DemoOptions = {}): Demo {
             const round = (ke?.cartIndex === cartIndex ? ke.count : 0) + 1
             state = {
               ...state,
-              recent: toRecent([pop(round, at)].map((r) => ({ ...r, cartIndex, summary: `续弹讲解卡 ${cartIndex} 号 ${row.title}`, reason: { type: 'keepExplain' as const, cartIndex, round } }))),
+              recent: toRecent([record({ ...POP_REQUEST, cartIndex, summary: `再弹一次讲解卡 ${cartIndex} 号 ${row.title}`, reason: { type: 'manual', by: 'operator' } }, at, { status: 'succeeded' })]),
               keepExplain: { cartIndex, title: row.title, since: ke?.cartIndex === cartIndex ? ke.since : at, count: round, lastPopAt: at, nextPopAt: at + KEEP_INTERVAL_MS }
             }
             emit()

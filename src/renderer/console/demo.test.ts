@@ -69,14 +69,29 @@ describe('演示模式的假状态', () => {
     expect(demo.getState()).toMatchObject({ liveStartSource: 'manual', liveStartedAt: T + 1000 - 90 * 60_000 })
   })
 
+  it('换品后手动再弹和自动续弹异常都对应新商品', async () => {
+    const demo = createDemo(T)
+    await demo.actions(() => T).explainNow(5)
+    demo.tick(T + 1000)
+    await demo.actions(() => T + 2000).explainNow(5)
+    expect(demo.getState().recent[0]).toMatchObject({ kind: 'explainPop', cartIndex: 5, reason: { type: 'manual' } })
+    for (let i = 0; i < 5; i++) demo.tick(demo.getState().keepExplain!.nextPopAt!)
+    expect(demo.getState().recent[0]).toMatchObject({ status: 'failed', cartIndex: 5, reason: { type: 'keepExplain', cartIndex: 5 } })
+  })
+
   it('持续讲解：到点续弹一次、次数加一，停止和接管都会清掉', () => {
     const demo = createDemo(T)
     const ke = demo.getState().keepExplain!
     expect(ke).toMatchObject({ cartIndex: 3, count: 3 })
     demo.tick(ke.nextPopAt!)
     expect(demo.getState().keepExplain).toMatchObject({ count: 4, lastPopAt: ke.nextPopAt })
-    expect(demo.getState().recent[0]).toMatchObject({ kind: 'explainPop', status: 'succeeded', cartIndex: 3 })
-    demo.actions(() => T + 25_000).stopKeepExplain()
+    expect(demo.getState().recent.some(r => r.kind === 'explainPop' && r.status === 'succeeded')).toBe(false)
+    for (let i = 2; i <= 5; i++) demo.tick(demo.getState().keepExplain!.nextPopAt!)
+    expect(demo.getState().keepExplain?.count).toBe(7)
+    expect(demo.getState().recent[0]).toMatchObject({ kind: 'explainPop', status: 'failed' })
+    demo.tick(demo.getState().keepExplain!.nextPopAt!)
+    expect(demo.getState().keepExplain?.count).toBe(8)
+    demo.actions(() => T + 180_000).stopKeepExplain()
     expect(demo.getState().keepExplain).toBeUndefined()
 
     const other = createDemo(T)
