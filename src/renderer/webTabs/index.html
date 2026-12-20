@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'">
+  <title>百应网页导航</title>
+  <link rel="stylesheet" href="./tabs.css">
+</head>
+<body>
+  <div id="toolbar">
+  <nav aria-label="网页导航">
+    <button id="back" title="后退" aria-label="后退" disabled><svg viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></svg></button>
+    <button id="forward" title="前进" aria-label="前进" disabled><svg viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></button>
+    <button id="reload" title="重新加载当前网页" aria-label="重新加载"><svg viewBox="0 0 24 24"><path d="M20 5v6h-6M20 11a8 8 0 1 0-2 7"/></svg></button>
+  </nav>
+  <button id="home" title="返回直播中控台"><svg viewBox="0 0 24 24"><path d="M4 5h16v12H4zM9 21h6m-3-4v4M10 8l5 3-5 3z"/></svg>直播中控台</button>
+  <div id="tabs" role="group" aria-label="业务网页"></div>
+  <select hidden id="all" title="全部网页标签" aria-label="全部网页标签"></select>
+  <button id="browse" hidden title="保留原页，在独立页面浏览直播和手动操作">后台运行</button>
+  <div id="notice" role="status"></div>
+  </div>
+  <div id="check" hidden>
+    <strong>待确认同场</strong>
+    <span>无法自动核对，请检查两页的账号、店铺和直播场次</span>
+    <button id="compare"></button>
+    <button id="confirm">确认同一场</button>
+    <button id="cancel" title="关闭直播浏览页，保留原页">取消</button>
+  </div>
+</body>
+</html>

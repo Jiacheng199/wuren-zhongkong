@@ -19,6 +19,7 @@ export default defineConfig({
         input: {
           // console：给我们自己的三个界面用；page：注入百应中控台 / 抖店后台页面
           console: resolve(__dirname, 'src/preload/console.ts'),
+          webTabs: resolve(__dirname, 'src/preload/webTabs.ts'),
           page: resolve(__dirname, 'src/preload/page.ts'),
           voice: resolve(__dirname, 'src/preload/voice.ts'),
           // P 路：素材播放窗口和素材设置窗口
@@ -35,6 +36,7 @@ export default defineConfig({
       rollupOptions: {
         input: {
           console: resolve(__dirname, 'src/renderer/console/index.html'),
+          webTabs: resolve(__dirname, 'src/renderer/webTabs/index.html'),
           navigation: resolve(__dirname, 'src/renderer/navigation/index.html'),
           config: resolve(__dirname, 'src/renderer/config/index.html'),
           prompter: resolve(__dirname, 'src/renderer/prompter/index.html'),
