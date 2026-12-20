@@ -218,7 +218,7 @@ export class ModelHttpError extends Error {
 }
 
 /** 发一次 chat completions，返回 choices[0].message.content */
-async function chat(doFetch: FetchLike, api: ModelApi & { endpoint: string }, messages: { role: string; content: string }[], signal: AbortSignal): Promise<string> {
+export async function chat(doFetch: FetchLike, api: ModelApi & { endpoint: string }, messages: { role: string; content: string }[], signal: AbortSignal): Promise<string> {
   const res = await doFetch(api.endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${api.key}` },

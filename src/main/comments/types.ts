@@ -12,7 +12,8 @@ import type { CommentHistory } from '@shared/recap'
 
 /** 兼容旧的评论回看接口和没有回复状态的旧场次。 */
 export interface ReviewedComments extends CommentHistory {
-  rows: (CommentHistory['rows'][number] & { status?: string })[]
+  rows: (CommentHistory['rows'][number] & { user?: string; type?: string; status?: string; category?: string })[]
+  classification?: 'running' | 'complete' | 'partial' | 'failed' | 'unconfigured'
 }
 
 /** 评论类别：尺码、发货、价格、优惠、售后、其他 */

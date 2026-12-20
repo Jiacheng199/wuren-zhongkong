@@ -71,7 +71,7 @@ export interface CommentAssistantOptions {
 }
 
 /** 评论助手用到的记录器接口 */
-export type CommentRecorderPort = Pick<CommentRecorder, 'record' | 'getInfo'>
+export type CommentRecorderPort = Pick<CommentRecorder, 'record' | 'getInfo' | 'setClassifier'>
 
 /** 页面上可能读到的评论类型（问询 / 粉丝 / 求讲解）；读不到就没有 */
 type PageCommentEx = PageComment & { type?: unknown; self?: unknown; appended?: boolean }
@@ -120,6 +120,7 @@ function clip(text: string, max: number): string {
 }
 
 export function createCommentAssistant(options: CommentAssistantOptions): CommentAssistant {
+  if (options.replier?.classifier) options.recorder?.setClassifier?.(options.replier.classifier)
   const now = options.now ?? Date.now
   const suggester = options.suggester ?? notConfiguredSuggester
   const hotWindowMs = options.hotWindowMs ?? 60_000
