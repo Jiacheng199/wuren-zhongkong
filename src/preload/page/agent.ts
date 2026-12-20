@@ -93,6 +93,7 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
   let lastComments: string[] = []
   let commentList: Element | undefined
   let lastCommentRow: Element | undefined
+  let previousRows = new WeakMap<Element, string>()
   let commentSeq = 0
   let expected: (ExpectClick & { until: number })[] = []
   /** 软件登记过的滚轮：这个位置、这段时间里的滚轮事件是软件发的 */
@@ -135,12 +136,19 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
 
   function readComments(): void {
     let tail = -1
+    let nodes: Element[] = []
     const comments = reader.readComments((rows) => {
+      nodes = rows
       if (lastCommentRow) tail = rows.indexOf(lastCommentRow)
       lastCommentRow = rows.at(-1)
       if (lastCommentRow) commentList = lastCommentRow.parentElement ?? undefined
     })
     const keys = comments.map(commentKey)
+    const retained = nodes.map((node, i) => {
+      const seen = previousRows.get(node) === keys[i]
+      previousRows.set(node, keys[i]!)
+      return seen
+    })
     let from = firstNewComment(lastComments, keys)
     // 页面也可能从顶部插入评论；只在反方向的重合更长时按从下到上读取新增部分。
     const top = from < Math.min(keys.length, lastComments.length) ? firstNewComment(keys, lastComments) : 0
@@ -149,15 +157,31 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
     // 只有上一屏末行仍在原处、逐行重合，才把无消息编号的同文当成新追加。
     const appended = top <= from && tail >= 0 && tail + 1 === from && keys[tail] === lastComments.at(-1)
     const fresh = top > from ? comments.slice(0, comments.length - top).reverse() : comments.slice(from)
+    const previous = lastComments
     lastComments = keys
-    for (const [i, row] of fresh.entries()) {
+    if (!fresh.length || retained.every(Boolean)) return
+    // 重挂时首尾可能碰巧重合。其余行若也能与消失的行匹配，按整屏重读处理。
+    let snapshot = from === 0 && top === 0
+    if (!snapshot && !appended) {
+      const missing = top > from ? previous.slice(top) : previous.slice(0, previous.length - from)
+      const removed = new Set(missing)
+      if (fresh.some((row) => removed.has(commentKey(row)))) {
+        if (keys.length === previous.length && JSON.stringify([...keys].sort()) === JSON.stringify([...previous].sort())) return
+        snapshot = true
+      }
+    }
+    // 混有无编号的新行时需保留整屏，记录器才能核对同文出现的次数。
+    const rows = snapshot
+      ? comments.some((c, i) => !retained[i] && !c.messageId) ? comments : comments.filter((_, i) => !retained[i])
+      : fresh.filter((_, i) => !retained[top > from ? comments.length - top - 1 - i : from + i])
+    for (const [i, row] of rows.entries()) {
       const at = timers.now()
       const comment: PageComment = {
         id: `${at.toString(36)}-${(commentSeq++).toString(36)}`,
         at,
         ...row,
         ...(appended ? { appended: true } : {}),
-        ...(from === 0 && top === 0 ? { snapshotIndex: i } : {})
+        ...(snapshot ? { snapshotIndex: i } : {})
       }
       send(PAGE_EVENTS.comment, comment)
     }
@@ -199,6 +223,7 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
       commentList = undefined
       lastCommentRow = undefined
       lastComments = []
+      previousRows = new WeakMap()
       return
     }
     if (!deps.explainOnly && !deps.browseOnly) readComments()
@@ -299,6 +324,7 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
           commentList = undefined
           lastCommentRow = undefined
           lastComments = []
+          previousRows = new WeakMap()
           if (started) schedule()
           return result
         }

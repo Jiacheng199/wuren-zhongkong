@@ -172,6 +172,41 @@ describe('页面代理：上报', () => {
     expect(comments().slice(5).map((c) => c.text)).toEqual(['可见'])
   })
 
+  it('同一批节点反向排序再恢复，不能把移动的旧行上报成可回复的追加', async () => {
+    const { page } = start()
+    await settle()
+    const box = page.document.querySelector('.cl_w8')!
+    for (let i = 0; i < 8; i++) {
+      box.replaceChildren(...Array.from(box.children).reverse())
+      await settle()
+    }
+    expect(comments()).toHaveLength(5)
+    page.mock.addComment('小鹿', '3 号链接多少钱')
+    await settle()
+    expect(comments()).toHaveLength(6)
+    expect(comments().at(-1)).toMatchObject({ appended: true })
+  })
+
+  it('整屏倒序后同步店铺回复，原提问只重读一次，随后同文连发仍是新增', async () => {
+    const { page, agent } = start('variant=real&live=1', { rules: false })
+    agent.handle(PAGE_CHANNELS.setRules, { ...BAIYING_RULES, urlPatterns: MOCK_RULES.urlPatterns })
+    await settle()
+    const question = () => comments().filter(c => c.text === '可以开票吗')
+    page.mock.addComment('甲', '可以开票吗')
+    await settle()
+    const box = page.document.querySelector('[data-type=chat]')!.parentElement!
+    box.replaceChildren(...Array.from(box.children, row => row.cloneNode(true)).reverse())
+    await settle()
+    expect(question()).toHaveLength(1)
+    page.mock.addComment('我的小店', '可备注抬头')
+    await settle()
+    expect(question().map(c => c.snapshotIndex)).toEqual([undefined, 5])
+    page.mock.addComment('甲', '可以开票吗')
+    page.mock.addComment('甲', '可以开票吗')
+    await settle()
+    expect(question().map(c => c.snapshotIndex)).toEqual([undefined, 5, undefined, undefined])
+  })
+
   it('从顶部插入的评论按先后顺序上报，不重复上报原有行', async () => {
     const { page } = start()
     await settle()
