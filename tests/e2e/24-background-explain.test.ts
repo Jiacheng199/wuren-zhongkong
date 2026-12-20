@@ -203,3 +203,45 @@ it.skipIf(!enabled)('后台失效或出现遮挡时不改点前台，不残留�
     expect(await k.problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
   } finally { await app.close() }
 })
+
+it.skipIf(!enabled)('后台续弹定位后，前台虚拟列表重新画出同一讲解商品，不误暂停', { timeout: 55_000 }, async () => {
+  requireBuild()
+  const app = await launchApp({ config: mockConfig({ levels, keepExplain }), replay: '01:59 欢迎大家', env })
+  try {
+    const k = kit(app)
+    await k.switchPage('?static=1&pair=1')
+    await k.resume()
+    expect(await app.js('console', 'window.wzk.explainNow(8)')).toMatchObject({ ok: true })
+    await until('两页都在讲解 8 号', async () => {
+      const state = await k.state()
+      return state.keepExplain?.cartIndex === 8 && state.currentExplain?.cartIndex === 8
+    })
+    await holdClick(app)
+    // 模拟虚拟列表卸载屏外商品，留下同高的占位，保留真实的读页和点击链路。
+    await app.js('page', `(() => {
+      const list = document.querySelector('.ls_77a')
+      const tail = [...list.children].slice(5)
+      const spacer = document.createElement('div')
+      spacer.style.height = tail.reduce((h, row) => h + row.offsetHeight, 0) + 'px'
+      list.scrollTop = 0
+      tail.forEach(row => row.remove())
+      list.append(spacer)
+      window.restoreRows = () => {
+        spacer.replaceWith(...tail)
+        tail[2].scrollIntoView({block:'center'})
+      }
+    })()`)
+    await until('前台暂时看不到正在讲解的行', async () => (await k.state()).currentExplain?.unverifiedSince)
+    await until('后台已定位 8 号续弹按钮', () => app.run('return !!h.release'), 18_000)
+    await app.run("await h.js('page', 'restoreRows()'); h.release()")
+    const result = await until('续弹回读或误暂停', async () => {
+      const state = await k.state()
+      return state.mode === 'paused' || state.keepExplain?.count === 1 ? state : undefined
+    })
+    expect(result.mode, JSON.stringify(result.alerts)).toBe('running')
+    expect(result.keepExplain).toMatchObject({ cartIndex: 8, count: 1 })
+    expect(await app.run('return h.js("background", "__mock.state.pops")')).toEqual([8])
+    expect((await k.page()).clicks).toBe(0)
+    expect(await k.problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
+  } finally { await app.close() }
+})
