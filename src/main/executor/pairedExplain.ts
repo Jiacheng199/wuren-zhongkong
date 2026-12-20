@@ -7,7 +7,7 @@ import type { ExecutorBridge } from './executor'
 
 export function liveKey(snap: PageSnapshotEx): string | undefined {
   const id = snap.liveIdentity
-  if (snap.cartRestricted || snap.offline || snap.page !== 'liveConsole' || !snap.live || !snap.loggedIn || snap.offline || !id?.account || !id.shop || !id.room) return
+  if (snap.cartRestricted || snap.offline || snap.page !== 'liveConsole' || !snap.live || !snap.loggedIn || !id?.account || !id.shop || !id.room) return
   return JSON.stringify([id.account, id.shop, id.room])
 }
 
@@ -57,7 +57,8 @@ export function pairedBridge(
   record: ActionRecord,
   cached: CatalogRow | undefined,
   checkActive: () => void,
-  startingPage?: PageSnapshotEx
+  startingPage?: PageSnapshotEx,
+  previous?: CatalogRow
 ): ExecutorBridge & Pick<PageBridgeEx, 'locate'> {
   let target: LocateTargetEx | undefined
   let clicked = false
@@ -69,11 +70,13 @@ export function pairedBridge(
     if (liveKey(a) !== key || liveKey(b) !== key) throw Error('后台讲解的登录状态或直播场次已变化')
     initial ??= a
     if (!clicked && a.currentExplainCartIndex !== initial.currentExplainCartIndex && !offscreen(a, initial.currentExplainCartIndex)) {
-      // 续弹开始时该行可能已被虚拟列表卸载。滚回时按本场已知的商品核对，点击前仍须双页复核。
-      const n = record.cartIndex
-      const id = record.productId ?? (cached?.cartIndex === n ? cached?.productId : undefined)
-      if (record.kind !== 'explainPop' || liveKey(initial) !== key || !offscreen(initial, n) ||
-          a.currentExplainCartIndex !== n || !id || !a.cart.some(r => r.cartIndex === n && r.explaining && r.productId === id)) {
+      // 切品前，虚拟列表也可能重新画出正在讲解的旧商品。只接受指令开始前本场已核实的那一行。
+      const pop = record.kind === 'explainPop'
+      const n = pop ? record.cartIndex : previous?.cartIndex
+      const id = pop ? record.productId ?? (cached?.cartIndex === n ? cached?.productId : undefined) : previous?.productId
+      if (liveKey(initial) !== key || !offscreen(initial, n) || !id || a.currentExplainCartIndex !== n ||
+          !a.cart.some(r => r.cartIndex === n && r.explaining && r.productId === id && (pop || r.title === previous?.title)) ||
+          (!pop && !offscreen(b, n) && !b.cart.some(r => r.cartIndex === n && r.explaining && r.productId === id && r.title === previous?.title))) {
         throw Error('等待期间前台已切换讲解商品')
       }
     }

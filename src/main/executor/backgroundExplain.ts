@@ -166,6 +166,10 @@ export function installBackgroundExplain(front: WebContents, source: PageBridgeE
       return { ...cancelled, detail: '后台无法安全核对改价或发放，请在百应手动操作' }
     }
     if (disposed || parent.aborted || record.createdAt <= cutoff) return cancelled
+    const before = engine.getState().currentExplain
+    const previous = before?.productId && record.kind === 'explain' && before.cartIndex !== record.cartIndex
+      ? seen.rows().find(r => r.cartIndex === before.cartIndex && r.productId === before.productId && r.title === before.title)
+      : undefined
     const controller = new AbortController()
     active = controller
     const signal = AbortSignal.any([controller.signal, parent])
@@ -227,7 +231,7 @@ export function installBackgroundExplain(front: WebContents, source: PageBridgeE
         }, signal)
       }
       if (useWork && !canRead(snap)) throw Error('直播工作页商品列表未就绪')
-      const result = await run(useWork ? originalExplain(source, snap, record, row, check, browser.recheck) : pairedBridge(source, back, key!, record, row, check, snap), signal)
+      const result = await run(useWork ? originalExplain(source, snap, record, row, check, browser.recheck) : pairedBridge(source, back, key!, record, row, check, snap, previous), signal)
       if (signal.aborted) return cancelled
       if (!result.ok && !result.skipped) reset(result.detail || '后台讲解未能确认结果')
       return result

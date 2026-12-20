@@ -79,6 +79,24 @@ describe('双页讲解', () => {
     await expect(pair.getSnapshot()).rejects.toThrow()
     expect(back.hits).toHaveLength(0)
   })
+  it.each(['同品', '人工切品', '同号换货', '身份缺失', '已停止', '另一场', '后台已停止', '后台换货'])('切往 5 号前，前台滚回旧讲解行：%s', async fault => {
+    const next = { cartIndex: 5, productId: 'test5', title: '帽子', explaining: false }
+    const initial = { ...live, cartPartial: true, currentExplainCartIndex: undefined,
+      cart: fault === '已停止' ? [{ ...row, explaining: false }, next] : [next] }
+    const current = { ...row, cartIndex: fault === '人工切品' ? 7 : 8, productId: fault === '同号换货' ? 'new' : row.productId }
+    const returned = { ...live, currentExplainCartIndex: current.cartIndex, cart: [current, next] }
+    const previous = { ...row, seenAt: 1, productId: fault === '身份缺失' ? undefined : row.productId }
+    const back = { ...createFakeBridge(), getSnapshot: async () => {
+      if (fault === '后台已停止') return { ...returned, currentExplainCartIndex: undefined, cart: [{ ...row, explaining: false }, next] }
+      if (fault === '后台换货') return { ...returned, cart: [{ ...row, productId: 'new' }, next] }
+      return returned
+    } }
+    const pair = pairedBridge({ getSnapshot: async () => returned }, back, key,
+      { ...pop, kind: 'explain', cartIndex: 5, productId: next.productId }, undefined, () => {},
+      fault === '另一场' ? { ...initial, liveIdentity: undefined } : initial, previous)
+    if (fault === '同品') expect(await pair.getSnapshot()).toEqual(returned)
+    else await expect(pair.getSnapshot()).rejects.toThrow()
+  })
   it.each(['移动', '遮挡', '禁用', '文字变化', '下播', '换场', '停止', '无异常'])('等待点击后再检查，%s', async fault => {
     let verified = false
     const clicked = vi.fn()
