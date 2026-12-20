@@ -1,13 +1,14 @@
 import { BAIYING_RULES } from '../../src/preload/page/defaultRules'
 import { expect, it } from 'vitest'
 import { launchApp, until } from './app'
-import { enabled, kit, mockConfig, requireBuild } from './kit'
+import { enabled, kit, mockConfig, renderWorkPage, requireBuild } from './kit'
 
 it.skipIf(!enabled)('进入多屏直播间自动读全，不滚动前台或点击', { timeout: 90000 }, async () => {
   requireBuild()
   const app = await launchApp({ config: mockConfig() })
   try {
     const k = kit(app)
+    await renderWorkPage(app)
     for (const count of [51, 54]) {
       await k.switchPage('?variant=real&live=1&pair=1&static=1&listHeight=420&count=' + count, { waitRead: false })
       await app.js('page', 'window.actions=[]; for (const n of ["click","wheel"]) addEventListener(n,()=>actions.push(n),true); true')
@@ -30,12 +31,9 @@ it.skipIf(!enabled)('正式规则只有行标识，原页可见时手动请求�
   const app = await launchApp({ config: mockConfig() })
   try {
     const k = kit(app)
+    await renderWorkPage(app)
     await app.run(`
       const wc = h.need('page')
-      const host = h.electron.BaseWindow.getAllWindows().find(w=>w.contentView.children.some(v=>v.webContents===wc))
-      host.setOpacity(0)
-      host.setIgnoreMouseEvents(true)
-      host.showInactive()
       const send = wc.send.bind(wc)
       wc.send = (name, msg) => {
         if (name === 'page:setRules') msg.payload = {...msg.payload, rules:arg}
@@ -58,11 +56,11 @@ it.skipIf(!enabled)('正式规则只有行标识，原页可见时手动请求�
 it.skipIf(!enabled)('每十秒续弹与前台持续浏览期间，断点补读仍能读全 54 件', { timeout: 85000 }, async () => {
   requireBuild()
   const app = await launchApp({
-    config: mockConfig({ levels: { F1: 'hint', F2: 'confirm', F3: 'hint' }, keepExplain: { enabled: true, intervalSec: 10 } }),
-
+    config: mockConfig({ levels: { F1: 'hint', F2: 'confirm', F3: 'hint' }, keepExplain: { enabled: true, intervalSec: 10 } })
   })
   try {
     const k = kit(app)
+    await renderWorkPage(app)
     await k.switchPage('?variant=real&pair=1&static=1&live=1&count=54&rowHeight=147&listHeight=420', { waitRead: false })
     await until('读到 2 号', async () => (await k.state()).cart?.[1]?.productId === '10002')
     await k.resume()

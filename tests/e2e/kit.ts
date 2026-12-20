@@ -56,6 +56,17 @@ export interface MockState {
   coupons: Array<{ name: string; status: string }>
 }
 
+// 需要模拟用户连续滚动时，让 Electron 正常绘制，保持测试窗口透明、穿透且不抢焦点。
+export function renderWorkPage(app: App) {
+  return app.run(`
+    const page = h.need('page')
+    const host = h.electron.BaseWindow.getAllWindows().find(w => w.contentView.children.some(v => v.webContents === page))
+    host.setOpacity(0)
+    host.setIgnoreMouseEvents(true)
+    host.showInactive()
+  `)
+}
+
 export function kit(app: App) {
   const state = (): Promise<EngineState> => app.js<EngineState>('console', 'window.wzk.getState()')
   /** 假页面自己记的状态：收到几次点击、谁在讲解、价格…… */
