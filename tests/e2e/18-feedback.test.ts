@@ -10,7 +10,7 @@ import { dayKey } from '../../src/main/store'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { FeedbackRecord, FeedbackSettingsStatus } from '@shared/feedback'
-import { launchApp, until, type App } from './app'
+import { launchWithScreen, until, type App } from './app'
 import { cycleScript, enabled, kit, mockConfig, requireBuild } from './kit'
 
 const TOKEN = 'e2efake0-1111-2222-3333-444455556666'
@@ -35,7 +35,7 @@ describe.skipIf(!enabled)('联调：反馈', { timeout: 120_000 }, () => {
     })
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
     const base = mockConfig()
-    app = await launchApp({
+    app = await launchWithScreen({
       config: { ...base, levels: { ...base.levels, F2: 'auto' } },
       replay: cycleScript(['欢迎大橙子，讲解3号链接'], 8),
       env: { WZK_FEEDBACK_SINK: `http://127.0.0.1:${(server.address() as AddressInfo).port}` }

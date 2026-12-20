@@ -1,6 +1,6 @@
 /** 主窗口导航：切换工作区保留草稿、运行状态和真实百应渲染。 */
 import { describe, expect, it } from 'vitest'
-import { launchApp, until, type App } from './app'
+import { launchApp, launchWithScreen, until, type App } from './app'
 import { cycleScript, enabled, kit, mockConfig, requireBuild } from './kit'
 
 interface Rect {
@@ -48,7 +48,7 @@ const gone = (app: App, name: string): Promise<boolean> => app.run<boolean>(`ret
 describe.skipIf(!enabled)('联调：开播配置、复盘、反馈在主窗口里打开', { timeout: 150_000 }, () => {
   it('百应页面嵌在左边：配置占据工作区，不另开窗口，软件照常点百应页面', async () => {
     requireBuild()
-    const app = await launchApp({
+    const app = await launchWithScreen({
       config: mockConfig({ levels: { F1: 'hint', F2: 'confirm', F3: 'hint' }, limits: { ...mockConfig().limits, explainDedupeSec: 0, confirmExpireSec: 5 } }),
       replay: cycleScript(['讲解3号链接', '讲解7号链接'], 3)
     })

@@ -8,7 +8,7 @@
  */
 import { cpus } from 'node:os'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { launchApp, sleep, type App } from './app'
+import { launchWithScreen, sleep, type App } from './app'
 import { enabled, kit, mockConfig, requireBuild } from './kit'
 
 interface Metric {
@@ -24,7 +24,7 @@ describe.skipIf(!enabled)('联调：内存和 CPU 占用（粗量）', () => {
   beforeAll(async () => {
     requireBuild()
     const base = mockConfig()
-    app = await launchApp({
+    app = await launchWithScreen({
       config: {
         ...base,
         levels: { F1: 'confirm', F2: 'confirm', F3: 'confirm' },

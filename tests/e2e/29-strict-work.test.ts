@@ -77,6 +77,7 @@ async function attachCopy(app: App, paired = true) {
     const host = h.electron.BaseWindow.getAllWindows().find(w=>w.contentView.children.some(v=>v.webContents===home))
     const original = host.contentView.children.find(v=>v.webContents===home)
     host.setOpacity(0);host.setIgnoreMouseEvents(true);host.showInactive()
+    await home.executeJavaScript("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))")
     const view = new h.electron.WebContentsView({webPreferences:{
       session:home.session, preload:arg, additionalArguments:['--wzk-browse-only'], contextIsolation:true, sandbox:true
     }})
@@ -209,8 +210,13 @@ for (const trigger of ['人工回复','人工切品','换场'] as const) {
             send(name,msg)
           }
         `)
-        await app.js('console','window.wzk.explainNow(8)')
-        await until('点击已登记',()=>app.run('return !!h.release'))
+        expect(await app.js('console','window.wzk.explainNow(8)')).toMatchObject({ok:true})
+        await until('点击已登记',async()=>{
+          if (await app.run('return !!h.release')) return true
+          const s=await k.state()
+          if (s.mode==='paused') throw Error(JSON.stringify([s.mode,s.recent[0]?.detail,s.alerts[0]?.message]))
+          return false
+        })
         if(trigger==='人工切品') await app.run(`
           const pt=await h.copy.executeJavaScript(\`(()=>{const el=[...document.querySelectorAll('button')].filter(b=>b.textContent==='讲解')[1];el.scrollIntoView({block:'center'});const r=el.getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)}})()\`)
           for (const type of ['mouseDown','mouseUp']) h.user({type,...pt,button:'left',clickCount:1})
@@ -226,3 +232,43 @@ for (const trigger of ['人工回复','人工切品','换场'] as const) {
     } finally {await app.run('h.detach?.()');await app.close()}
   })
 }
+
+it.skipIf(!enabled)('默认工作页不能借用可见页讲解，隐藏后也不能执行无法核实的改价或发放', async () => {
+  requireBuild()
+  const app = await launchApp({
+    config: mockConfig({
+      levels: { F1: 'confirm', F2: 'confirm', F3: 'confirm' },
+      timeline: [
+        { id:'bag', name:'开场福袋', enabled:true, trigger:{type:'atMinute',minute:13}, action:{kind:'grantLuckyBag',targetName:'开场福袋'} },
+        { id:'sale', name:'3 号秒杀', enabled:true, trigger:{type:'atMinute',minute:13}, action:{kind:'flashStart',productId:'10003',toPrice:99,toStock:20,durationMinutes:1} }
+      ]
+    }),
+    replay: '01:59 欢迎大家'
+  })
+  try {
+    const k = kit(app)
+    await k.recordInput()
+    await k.setLiveElapsed(9*60)
+    await k.resume()
+    expect(await app.js('console','window.wzk.explainNow(3)')).toMatchObject({ok:true})
+    const explain = await k.waitRecent('可见页拒绝讲解',r=>r.kind==='explain' && r.status!=='executing')
+    expect(explain.status).toBe('failed')
+    expect(explain.detail).toContain('后台运行')
+    await app.js('page', "(()=>{const a=document.createElement('a');a.href='screen.html';a.target='_blank';document.body.append(a);a.click()})()")
+    await until('原工作页已隐藏',()=>app.run<boolean>(`
+      const page=h.need('page')
+      return h.electron.BaseWindow.getAllWindows().some(w=>w.contentView.children.some(v=>v.webContents===page&&!v.getVisible()))
+    `))
+    await k.setLiveElapsed(12*60+58)
+    for (const kind of ['grantLuckyBag','flashStart']) {
+      const action=await k.waitPending(kind,r=>r.kind===kind)
+      await k.confirm(action)
+      const result=await k.waitRecent(kind,r=>r.id===action.id&&r.status!=='executing')
+      expect(result.status).toBe('failed')
+      expect(result.detail).toContain('后台无法安全核对')
+    }
+    expect(await k.inputs()).toEqual([])
+    expect((await k.page()).clicks).toBe(0)
+    expect(await k.problems()).toEqual({blocked:[],mainErrors:[],uiErrors:[]})
+  } finally { await app.close() }
+})

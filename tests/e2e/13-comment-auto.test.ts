@@ -8,7 +8,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { ActionRecord } from '@shared/types'
-import { launchApp, until, type App } from './app'
+import { launchWithScreen, until, type App } from './app'
 import { enabled, kit, mockConfig, requireBuild } from './kit'
 
 const ANSWERS = {
@@ -42,7 +42,7 @@ describe.skipIf(!enabled)('联调：回复评论自动发送', { timeout: 120_00
 
   beforeAll(async () => {
     requireBuild()
-    app = await launchApp({
+    app = await launchWithScreen({
       config: {
         ...mockConfig(),
         commentReply: { enabled: true, level: 'auto', minIntervalSec: 10, maxPerSession: 60 },

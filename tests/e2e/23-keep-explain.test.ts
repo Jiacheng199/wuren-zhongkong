@@ -1,10 +1,10 @@
 import { expect, it } from 'vitest'
-import { launchApp, until } from './app'
+import { launchWithScreen, until } from './app'
 import { enabled, kit, mockConfig, requireBuild } from './kit'
 
 it.skipIf(!enabled)('自动续弹只更新状态条，窄屏可停止，手动再弹保留在最近操作', { timeout: 75_000 }, async () => {
   requireBuild()
-  const app = await launchApp({
+  const app = await launchWithScreen({
     config: mockConfig({ levels: { F1: 'hint', F2: 'confirm', F3: 'hint' }, keepExplain: { enabled: true, intervalSec: 10 } }),
     replay: '00:59 欢迎大家'
   })

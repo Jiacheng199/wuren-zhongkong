@@ -19,7 +19,9 @@ describe.skipIf(!enabled)('联调：一键接管', () => {
 
   beforeAll(async () => {
     requireBuild()
+    // 只隔离旧单页执行器的改价、发放或逐商品熔断。默认模式的全场保护由严格后台用例独立核验。
     app = await launchApp({
+      env: { WZK_E2E_SINGLE_PAGE: '1' },
       config: mockConfig({
         levels: { F1: 'confirm', F2: 'confirm', F3: 'confirm' },
         limits: { ...mockConfig().limits, confirmExpireSec: 30 },

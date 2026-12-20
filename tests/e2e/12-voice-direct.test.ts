@@ -10,7 +10,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { ActionRecord } from '@shared/types'
-import { launchApp, until, type App } from './app'
+import { launchWithScreen, until, type App } from './app'
 import { enabled, kit, mockConfig, requireBuild } from './kit'
 
 const UNKNOWN = 20
@@ -28,7 +28,7 @@ describe.skipIf(!enabled)('联调：听到口令直接讲解', { timeout: 120_00
       const n = i % 2 === 0 ? ((i / 2) % 12) + 1 : UNKNOWN
       replay.push(`${String(Math.floor(at / 60)).padStart(2, '0')}:${String(at % 60).padStart(2, '0')} 来看${n}号链接`)
     }
-    app = await launchApp({
+    app = await launchWithScreen({
       config: { ...base, levels: { F1: 'confirm', F2: 'confirm', F3: 'confirm' }, voiceDirectExplain: { enabled: true }, limits: { ...base.limits, explainDedupeSec: 0, confirmExpireSec: 5 } },
       replay: replay.join('\n')
     })

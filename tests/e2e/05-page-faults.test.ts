@@ -25,7 +25,9 @@ describe.skipIf(!enabled)('联调：页面改版、点击没反应、登录失�
       const at = 3 + i * 3
       replay.push(`${String(Math.floor(at / 60)).padStart(2, '0')}:${String(at % 60).padStart(2, '0')} 讲解${[2, 4, 6, 8][i % 4]}号链接`)
     }
+    // 只隔离旧单页执行器的改价、发放或逐商品熔断。默认模式的全场保护由严格后台用例独立核验。
     app = await launchApp({
+      env: { WZK_E2E_SINGLE_PAGE: '1' },
       config: { ...base, levels: { F1: 'confirm', F2: 'confirm', F3: 'confirm' }, limits: { ...base.limits, explainDedupeSec: 0, confirmExpireSec: 8 } },
       replay: replay.join('\n')
     })

@@ -20,7 +20,9 @@ describe.skipIf(!enabled)('联调：直播脚本、福袋、秒杀改价', () =>
     const base = mockConfig()
     // 5 号在商品表里的标题和页面上对不上（排品错位）
     base.products[4]!.title = '完全是另一个商品'
+    // 只隔离旧单页执行器的改价、发放或逐商品熔断。默认模式的全场保护由严格后台用例独立核验。
     app = await launchApp({
+      env: { WZK_E2E_SINGLE_PAGE: '1' },
       config: {
         ...base,
         levels: { F1: 'confirm', F2: 'hint', F3: 'confirm' },

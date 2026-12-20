@@ -9,7 +9,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { ActionRecord } from '@shared/types'
-import { launchApp, until, type App } from './app'
+import { launchApp, launchWithScreen, until, type App } from './app'
 import { cycleScript, enabled, kit, mockConfig, requireBuild } from './kit'
 
 describe.skipIf(!enabled)('联调：确认档讲解、人工优先', { timeout: 120_000 }, () => {
@@ -19,7 +19,7 @@ describe.skipIf(!enabled)('联调：确认档讲解、人工优先', { timeout: 
   beforeAll(async () => {
     requireBuild()
     const base = mockConfig()
-    app = await launchApp({
+    app = await launchWithScreen({
       // 档位在界面上调（见第一个用例），这里先是默认的提示档。
       // 确认请求 5 秒作废：同一个号每 9 秒说一次，上一张卡片一定已经作废，不会被“相同的动作正在处理中”挡掉
       config: { ...base, limits: { ...base.limits, confirmExpireSec: 5 } },

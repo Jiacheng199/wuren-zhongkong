@@ -2,7 +2,7 @@
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { launchApp, until, type App } from './app'
+import { launchApp, launchWithScreen, until, type App } from './app'
 import { cycleScript, enabled, kit, mockConfig, requireBuild } from './kit'
 
 interface PageWindowState {
@@ -98,7 +98,7 @@ describe.skipIf(!enabled)('联调：统一导航下操作百应', () => {
 
   beforeAll(async () => {
     requireBuild()
-    app = await launchApp({
+    app = await launchWithScreen({
       config: mockConfig({ levels: { F1: 'hint', F2: 'confirm', F3: 'hint' }, limits: { ...mockConfig().limits, explainDedupeSec: 0, confirmExpireSec: 5 } }),
       replay: cycleScript(['讲解3号链接', '讲解7号链接'], 3),
       env: { WZK_PAGE_WINDOW: '1' }

@@ -7,7 +7,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { RecapReport, RecapSession } from '@shared/recap'
-import { launchApp, until, type App } from './app'
+import { launchWithScreen, until, type App } from './app'
 import { cycleScript, enabled, kit, mockConfig, requireBuild } from './kit'
 
 describe.skipIf(!enabled)('联调：下播复盘', { timeout: 120_000 }, () => {
@@ -17,7 +17,7 @@ describe.skipIf(!enabled)('联调：下播复盘', { timeout: 120_000 }, () => {
   beforeAll(async () => {
     requireBuild()
     const base = mockConfig()
-    app = await launchApp({
+    app = await launchWithScreen({
       config: { ...base, levels: { ...base.levels, F2: 'auto' }, limits: { ...base.limits, explainDedupeSec: 0 } },
       replay: cycleScript(['讲解3号链接', '感谢下单8号链接'], 6)
     })
