@@ -1,5 +1,5 @@
 /** 复盘的汇总：操作日志用真的引擎跑出来，话术记录用真的记录器写出来，这样那两边改了说法这里会报错 */
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -204,6 +204,34 @@ describe('读话术记录', () => {
 
   const recorder = () => createTranscriptRecorder({ dir, now: () => clock, heartbeatMs: 0, flushMs: 60_000 })
   const service = (liveFile?: () => string | undefined) => createRecapService({ transcriptDir: dir, logDir: join(dir, 'logs'), liveFile: liveFile ?? (() => undefined), now: () => clock })
+
+  it('已下播的旧报表按同场编号修正评论数，不计自己的回复，不改原始报表或评论', async () => {
+    const transcriptDir = join(dir, 'transcripts')
+    const commentDir = join(dir, 'comments')
+    mkdirSync(transcriptDir)
+    mkdirSync(commentDir)
+    const id = '话术-20261213-2000'
+    const commentFile = '评论-2026-12-13-2000.csv'
+    const report = JSON.stringify({
+      session: { id, startedAt: T0, endedAt: T0 + 60000, state: 'ended' }, source: 'seen',
+      commentFile, comments: 3, replies: 1, explains: 0, products: 0, summary: '记录到 3 条可见观众评论，软件发出 1 条回复。'
+    })
+    const csv = [
+      '时间,开播后第几分钟,内容,回复状态,评论标识',
+      '2026-12-13 20:00:01,1,好,已发送,ma',
+      '2026-12-13 20:00:02,1,欢迎,这条是软件发出的回复,mb',
+      '2026-12-13 20:00:03,1,好,已暂停,mc',
+      '2026-12-13 20:00:06,1,好,页面重读，仅记录,ma'
+    ].join('\n')
+    const source = join(transcriptDir, id + '.json')
+    const comments = join(commentDir, commentFile)
+    writeFileSync(source, report)
+    writeFileSync(comments, csv)
+    const recap = createRecapService({ transcriptDir, logDir: join(dir, 'logs'), liveFile: () => undefined })
+    expect((await recap.get(id))?.saved).toMatchObject({ comments: 2, summary: '记录到 2 条可见观众评论，软件发出 1 条回复。' })
+    expect(readFileSync(source, 'utf8')).toBe(report)
+    expect(readFileSync(comments, 'utf8')).toBe(csv)
+  })
 
   it('没有记录：列表是空的，乱传的场次返回 null', async () => {
     expect(await createRecapService({ transcriptDir: join(dir, 'none'), logDir: dir, liveFile: () => undefined }).list()).toEqual([])

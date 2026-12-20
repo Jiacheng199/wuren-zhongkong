@@ -1,7 +1,21 @@
-import { readdir, readFile } from 'node:fs/promises'
+import { lstat, readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { ReviewedComments } from './types'
-import { parseCsv, parseLocalTime, RECORD_FILE_PATTERN } from './csv'
+import { distinctComments, OWN_REPLY, parseCsv, parseLocalTime, RECORD_FILE_PATTERN } from './csv'
+
+async function readRows(dir: string, selected: string) {
+  const [header = [], ...data] = parseCsv(await readFile(join(dir, selected), 'utf8'))
+  const rows = distinctComments(header, data)
+  return { header, rows, merged: rows.length !== data.length }
+}
+
+/** 只在选中旧报表且有确切重复记录时修正计数，不重写报告。 */
+export async function correctedViewerCount(dir: string, file: string): Promise<number | undefined> {
+  if (!RECORD_FILE_PATTERN.test(file) || !(await lstat(join(dir, file))).isFile()) return
+  const { header, rows, merged } = await readRows(dir, file)
+  const status = header.indexOf('回复状态')
+  if (merged && status >= 0) return rows.filter((r) => r[status] !== OWN_REPLY).length
+}
 
 /** 只从本机评论目录的普通文件中选一场，不向复盘窗口传昵称、编号或回复。 */
 export async function readCommentHistory(dir: string, file?: unknown): Promise<ReviewedComments> {
@@ -17,12 +31,12 @@ export async function readCommentHistory(dir: string, file?: unknown): Promise<R
   const selected = file === undefined ? files[0] ?? null : files.includes(file) ? file : null
   if (!selected) return { files, selected, rows: [] }
 
-  const [header, ...data] = parseCsv(await readFile(join(dir, selected), 'utf8'))
-  const time = header?.indexOf('时间') ?? -1
-  const minute = header?.indexOf('开播后第几分钟') ?? -1
-  const text = header?.indexOf('内容') ?? -1
+  const { header, rows: data } = await readRows(dir, selected)
+  const time = header.indexOf('时间')
+  const minute = header.indexOf('开播后第几分钟')
+  const text = header.indexOf('内容')
   if (time < 0 || minute < 0 || text < 0) throw new Error('评论文件缺少必要的列')
-  const state = header?.indexOf('回复状态') ?? -1
+  const state = header.indexOf('回复状态')
   const rows: ReviewedComments['rows'] = []
   for (const row of data) {
     const at = row[time]

@@ -160,6 +160,9 @@ describe('按场回看', () => {
     t += 6000
     say({ id: 'read2', user: '观众', text: old.text, messageId: 'new', at: t })
     say({ ...old, id: 'read3', at: t })
+    t += 180_000
+    say({ ...old, id: 'read4', at: t, messageId: 'new' })
+    expect(assistant.getState().recentCount).toBe(1)
     await recorder.stop()
     assistant.stop()
     expect(submit).toHaveBeenCalledTimes(1)
@@ -213,6 +216,23 @@ describe('按场回看', () => {
       { time: '2026-12-12 13:26:00', minute: 1, text: '第二条,"内容"\n换行' },
       { time: '2026-12-13 01:26:00', minute: 721, text: '跨天' }
     ])
+  })
+
+  it('历史文件同编号跨页只展示一次，采用实际处理结果，保留无编号同秒连发与不同编号，不改文件', async () => {
+    const name = recordFileName(START)
+    const id = 'm' + 'a'.repeat(32)
+    const line = (key: string, status: string, at = START) => csvLine([formatLocalTime(at), '1', '甲', '同文', status, key])
+    const raw = CSV_BOM + csvLine(['时间', '开播后第几分钟', '昵称', '内容', '回复状态', '评论标识']) +
+      line(id, '页面重读，仅记录') + line('', '').repeat(98) + line('m' + 'b'.repeat(32), '已暂停') +
+      line(id, '已发送（模型起草）', START + 2000) + line(id, '首批评论，仅记录', START + 3000)
+    await writeFile(join(dir, name), raw)
+    for (let i = 0; i < 2; i++) {
+      const h = await readCommentHistory(dir, name)
+      expect(h.rows).toHaveLength(100)
+      expect(h.rows[0]).toEqual({ time: formatLocalTime(START), minute: 1, text: '同文', status: '已发送（模型起草）' })
+      expect(h.rows.at(-1)?.status).toBe('已暂停')
+    }
+    expect(await readFile(join(dir, name), 'utf8')).toBe(raw)
   })
 
   it('没有评论时为空，忽略其他文件，不接受路径或非字符串', async () => {
@@ -291,6 +311,89 @@ describe('重启续写', () => {
 })
 
 describe('去重', () => {
+  it('同场反复乱序重绘 20 次，保留真实连发的次数、不同观众同文和新插入的评论', async () => {
+    const r = make()
+    r.setLive(START)
+    await r.flush()
+    const accepted = vi.fn()
+    const screen = (users: string[]) => users.forEach((u, snapshotIndex) => r.record(entry(u, '有货吗', { snapshotIndex }), accepted))
+    screen(['甲', '甲', '乙', '丙'])
+    for (let i = 0; i < 20; i++) screen(i % 2 ? ['甲', '甲', '乙', '丙'] : ['丙', '乙', '甲', '甲'])
+    screen(['乙', '丁', '甲', '丙', '甲', '甲'])
+    await r.flush()
+    expect((await rows(recordFileName(START))).slice(1).map((x) => x[2])).toEqual(['甲', '甲', '乙', '丙', '丁', '甲'])
+    expect(accepted).toHaveBeenCalledTimes(6)
+    expect(r.getInfo()?.count).toBe(6)
+    await r.stop()
+  })
+
+  it('相隔 5 秒和 3 分钟旧批次反复重现，保留同一人新追加的同文，记录和回看计数一致', async () => {
+    const r = make()
+    r.setLive(START)
+    await r.flush()
+    const batch = (names: string[]) => names.forEach((name, snapshotIndex) => r.record(entry(name, '有货吗', { snapshotIndex })))
+    batch(['甲', '乙', '丙'])
+    t += 5000
+    batch(['丙', '乙', '甲'])
+    r.record(entry('甲', '有货吗', { appended: true }))
+    await r.flush()
+    expect(r.getInfo()?.count).toBe(4)
+    for (let i = 0; i < 1000; i++) r.record(entry('路人', '内容' + i))
+    t += 180_000
+    for (let i = 0; i < 100; i++) batch(['丙', '乙', '甲'])
+    r.record(entry('甲', '有货吗', { appended: true }))
+    await r.flush()
+    const history = await readCommentHistory(dir)
+    expect(history.rows.filter((r) => r.text === '有货吗')).toHaveLength(5)
+    expect(history.rows).toHaveLength(1005)
+    expect(r.getInfo()?.count).toBe(1005)
+    await r.stop()
+  })
+
+  it('跨批次相隔数分钟的旧消息以编号识别，同文新编号都保留', async () => {
+    const r = make()
+    r.setLive(START)
+    for (const delay of [0, 5000, 180_000]) {
+      t += delay
+      r.record(entry('甲', '好', { messageId: '原消息', snapshotIndex: 0 }))
+      if (delay) r.record(entry('甲', '好', { messageId: '又问' + delay, appended: true }))
+    }
+    await r.stop()
+    expect((await readCommentHistory(dir)).rows.map((row) => row.time)).toEqual([START, START + 5000, START + 185_000].map(formatLocalTime))
+  })
+
+  it('整屏重读时编号消失或补齐都不重复，独立的消息编号不能合并', async () => {
+    const r = make()
+    r.setLive(START)
+    const screen = (ids: (string | undefined)[]) => ids.forEach((messageId, snapshotIndex) => {
+      r.record(entry('甲', '好', { snapshotIndex, messageId }))
+    })
+    screen(['a', undefined])
+    screen([undefined, undefined])
+    screen(['a', 'b'])
+    screen(['b', 'a', 'c'])
+    screen([undefined, 'a', 'c'])
+    await r.stop()
+    expect((await rows(recordFileName(START))).slice(1)).toHaveLength(3)
+  })
+
+  it('恢复时首屏顺序变化，新消息插入旧行之间，连续回放不重复', async () => {
+    const a = make()
+    a.setLive(START)
+    for (const text of ['一', '二', '二', '三']) a.record(entry('甲', text))
+    await a.stop()
+    const b = make()
+    b.setLive(START)
+    const accepted = vi.fn()
+    for (let i = 0; i < 12; i++) {
+      for (const [snapshotIndex, text] of ['三', '二', '新', '一', '二'].entries()) b.record(entry('甲', text, { snapshotIndex }), accepted)
+    }
+    await b.flush()
+    expect(accepted).toHaveBeenCalledTimes(1)
+    expect(await b.setLive(undefined)).toMatchObject({ comments: 5 })
+    await b.stop()
+  })
+
   it('页面重叠、虚拟列表重复出现的同一条只记一次；不同的人说同样的话都记', async () => {
     const r = make()
     r.setLive(START, 'seen')
@@ -317,9 +420,9 @@ describe('去重', () => {
     b.setLive(t, 'seen')
     b.record(entry('甲', '好', { snapshotIndex: 0 }))
     await b.flush()
-    b.record(entry('甲', '好'))
-    b.record(entry('乙', '有货吗'))
-    b.record(entry('甲', '好'))
+    b.record(entry('甲', '好', { appended: true }))
+    b.record(entry('乙', '有货吗', { appended: true }))
+    b.record(entry('甲', '好', { appended: true }))
     b.setLive(undefined)
     await b.flush()
     expect((await rows(recordFileName(START))).slice(1).map((r) => r[3])).toEqual(['好', '好', '有货吗', '好'])
@@ -448,6 +551,22 @@ describe('写入', () => {
     }
   })
 
+  it('追加已落盘但返回错误，重试不能重复追加无编号整批', async () => {
+    const { fs } = countingFs()
+    const append = fs.appendFile
+    fs.appendFile = async (path, data) => {
+      await append(path, data)
+      fs.appendFile = append
+      throw new Error('写完后关闭报错')
+    }
+    const r = make({ fs })
+    r.setLive(START)
+    for (let i = 0; i < 3; i++) r.record(entry('甲', '同文'))
+    await Promise.all([r.flush(), r.flush()])
+    await r.stop()
+    expect((await rows(recordFileName(START))).slice(1)).toHaveLength(3)
+  })
+
   it('写失败（文件被占用）：只告警一次，评论留着，能写了接着写', async () => {
     const { fs, state } = countingFs()
     const alerts: string[] = []
@@ -549,11 +668,14 @@ describe('软件回复列', () => {
     const r = make()
     r.setLive(START, 'seen')
     let status = { label: '等运营确认', final: false }
-    r.record(entry('测试用户A', '什么时候发货？', { category: 'shipping', reply: { text: '48 小时内发', getStatus: () => status } }))
+    r.record(entry('测试用户A', '什么时候发货？', { messageId: 'shipping1', category: 'shipping', reply: { text: '48 小时内发', getStatus: () => status } }))
     r.record(entry('测试用户B', '好看'))
     await r.flush()
     expect(r.getInfo()?.count).toBe(0)
+    r.record(entry('测试用户A', '什么时候发货？', { messageId: 'shipping1', snapshotIndex: 0 }))
     status = { label: '已发送', final: true }
+    await r.flush()
+    r.record(entry('测试用户A', '什么时候发货？', { messageId: 'shipping1' }))
     await r.flush()
     expect((await rows('评论-2026-12-12-1326.csv')).slice(1).map((x) => [x[3], x[8], x[9]])).toEqual([
       ['什么时候发货？', '48 小时内发', '已发送'],

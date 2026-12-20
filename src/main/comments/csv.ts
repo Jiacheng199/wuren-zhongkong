@@ -83,3 +83,41 @@ export function recordFileName(liveStartedAt: number, suffix = 0): string {
 }
 
 export const RECORD_FILE_PATTERN = /^评论-\d{4}-\d{2}-\d{2}-\d{4}(-\d+)?\.csv$/
+
+export const OWN_REPLY = '这条是软件发出的回复'
+
+function statusPriority(status: string): number {
+  if (status === OWN_REPLY) return 6
+  if (status.startsWith('已发送')) return 5
+  if (/^发送失败|^发送后未能确认|^已取消|已作废|^被拦下/.test(status)) return 4
+  if (/^(已提出|模型起草中|发送中|倒数中|等运营确认)/.test(status)) return 2
+  if (!status) return -1
+  if (/仅记录|原因待查/.test(status)) return 0
+  return 3
+}
+
+/** 只合并同一场文件里有相同消息编号的行。保留首次采集时间和最明确的处理结果。 */
+export function distinctComments(header: string[], data: string[][]): string[][] {
+  const id = header.indexOf('评论标识')
+  if (id < 0) return data
+  const status = header.indexOf('回复状态')
+  const first = new Map<string, number>()
+  const rows: string[][] = []
+  for (const row of data) {
+    const key = row[id]?.trim()
+    if (!key || /^(?:0|-|null|undefined)$/i.test(key)) {
+      rows.push(row)
+      continue
+    }
+    const index = first.get(key)
+    if (index === undefined) {
+      first.set(key, rows.length)
+      rows.push(row)
+    } else if (status >= 0 && statusPriority(row[status] ?? '') > statusPriority(rows[index]![status] ?? '')) {
+      const merged = rows[index]!.slice()
+      merged[status] = row[status]!
+      rows[index] = merged
+    }
+  }
+  return rows
+}

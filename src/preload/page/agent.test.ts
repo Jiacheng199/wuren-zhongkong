@@ -185,6 +185,81 @@ describe('页面代理：上报', () => {
     expect(comments().slice(5).map((c) => c.text)).toEqual(['先发', '后发'])
   })
 
+  it('同一批节点反向排序再恢复，不能把移动的旧行上报成可回复的追加', async () => {
+    const { page } = start()
+    await settle()
+    const box = page.document.querySelector('.cl_w8')!
+    for (let i = 0; i < 8; i++) {
+      box.replaceChildren(...Array.from(box.children).reverse())
+      await settle()
+    }
+    expect(comments()).toHaveLength(5)
+    page.mock.addComment('小鹿', '3 号链接多少钱')
+    await settle()
+    expect(comments()).toHaveLength(6)
+    expect(comments().at(-1)).toMatchObject({ appended: true })
+  })
+
+  it('重新挂载时整屏倒序、编号补齐或整批变动不产生增量，单条新编号和复用节点的新发言保留', async () => {
+    const { page } = start()
+    await settle()
+    const box = page.document.querySelector('.cl_w8')!
+    box.replaceChildren(...Array.from(box.children, (e) => e.cloneNode(true)).reverse())
+    await settle()
+    expect(comments()).toHaveLength(5)
+    for (const id of ['a', 'b', '']) {
+      Array.from(box.children).forEach((row, i) => row.setAttribute('data-msg-id', id ? id + i : ''))
+      await settle()
+    }
+    expect(comments()).toHaveLength(5)
+    const row = box.lastElementChild!
+    row.lastElementChild!.textContent = '新发言'
+    row.setAttribute('data-msg-id', 'c')
+    await settle()
+    row.setAttribute('data-msg-id', 'd')
+    await settle()
+    expect(comments().slice(5).map((c) => c.messageId)).toEqual(['c', 'd'])
+  })
+
+  it('滚回旧窗口后往复滚动，旧行不再当成新发言，即使节点重建', async () => {
+    const { page } = start()
+    await settle()
+    const box = page.document.querySelector('.cl_w8')!
+    const old = box.innerHTML
+    page.mock.addComment('甲', '新问题')
+    box.firstElementChild!.remove()
+    await settle()
+    const next = box.innerHTML
+    for (let i = 0; i < 10; i++) {
+      box.innerHTML = i % 2 ? next : old
+      await settle()
+    }
+    expect(comments().filter((c) => c.snapshotIndex === undefined).map((c) => c.text)).toEqual(['新问题'])
+  })
+
+  it('重建节点后先跨两行再往回滚一行，未见过的窗口也不会把旧行重新算作新增', async () => {
+    const { page } = start()
+    await settle()
+    const box = page.document.querySelector('.cl_w8')!
+    page.mock.addComment('甲', '第六条')
+    page.mock.addComment('乙', '第七条')
+    const rows = Array.from(box.children)
+    for (const offset of [2, 1, 0, 2, 1, 2]) {
+      box.replaceChildren(...rows.slice(offset, offset + 5).map((row) => row.cloneNode(true)))
+      await settle()
+    }
+    expect(comments().slice(5).map((c) => c.text)).toEqual(['第六条', '第七条'])
+  })
+
+  it('编号占位值不能让同场不同评论被当成一条', async () => {
+    const { page } = start()
+    const rows = Array.from(page.document.querySelector('.cl_w8')!.children)
+    for (const [i, id] of ['0', 'null', 'undefined', '-', ' '].entries()) rows[i]!.setAttribute('data-message-id', id)
+    await settle()
+    expect(comments()).toHaveLength(5)
+    expect(comments().some((c) => c.messageId)).toBe(false)
+  })
+
   it('满屏同名同文，列表向前滚动后仍能看出新增加的行', async () => {
     const { page } = start()
     await settle()
