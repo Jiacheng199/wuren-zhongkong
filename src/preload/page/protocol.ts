@@ -100,8 +100,11 @@ export interface SetRulesResult {
 
 /** PageSnapshot 之外多读的内容 */
 export interface PageSnapshotEx extends PageSnapshot {
-  /** 双页必须由各自页面独立提供，不能从登录分区或开播时间推断。 */
   offline?: boolean
+  browsing?: boolean
+  currentProduct?: string
+  observedIdentity?: { account?: string; shop?: string; room?: string }
+  /** 双页必须由各自页面独立提供，不能从登录分区或开播时间推断。 */
   liveIdentity?: { account: string; shop: string; room: string }
   /** 页面上显示的“已开播”时长，秒。用来推算开播时间 */
   liveElapsedSec?: number

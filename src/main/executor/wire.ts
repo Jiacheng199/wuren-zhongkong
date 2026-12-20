@@ -563,13 +563,19 @@ export function installPageAdapter(options: InstallOptions): PageAdapter {
   })
   const onSummonNeeded = options.onSummonNeeded ?? options.connect?.onSummonNeeded
   const onSummonResolved = options.onSummonResolved ?? options.connect?.onSummonResolved
-  const background = installBackgroundExplain(options.webContents as Electron.WebContents, bridge, options.rules, options.engine as Engine)
+  const connection = connectPageToEngine(bridge, options.engine, {
+    ...options.connect,
+    ...(onSummonNeeded ? { onSummonNeeded } : {}),
+    ...(onSummonResolved ? { onSummonResolved } : {})
+  })
+  const background = installBackgroundExplain(options.webContents as Electron.WebContents, bridge, options.rules, options.engine as Engine, connection.catalog)
   const inner = createExecutor({
     ...options.executor,
     bridge,
-    backgroundExplain: background?.execute,
+    backgroundAction: background?.execute,
     onCovered: (info) => {
       options.executor?.onCovered?.(info)
+      if (background) return
       onSummonNeeded?.({
         reason: 'covered',
         message: `${info.label}被页面上的弹窗或浮层挡住了，软件没有点。请调出页面看一下，关掉弹窗后收回，再手动恢复`,
@@ -578,14 +584,9 @@ export function installPageAdapter(options: InstallOptions): PageAdapter {
       })
     }
   })
-  const connection = connectPageToEngine(bridge, options.engine, {
-    ...options.connect,
-    ...(onSummonNeeded ? { onSummonNeeded } : {}),
-    ...(onSummonResolved ? { onSummonResolved } : {})
-  })
   let busy = 0
   const manual = attachCartSweeper({ ...options.sweep, bridge, connection, isBusy: () => busy > 0 })
-  const sweeper = background ? automaticCart(bridge, background, connection, manual, () => busy > 0, options.sweep?.whyNotAllowed) : manual
+  const sweeper = background ? automaticCart(bridge, background, connection, manual, () => busy > 0) : manual
   // 执行器干活前先叫停空闲滚动，等它停稳；干完以后一阵子不滚（免得刚滚到的商品又被滚走）
   const executor: ActionExecutor = {
     async execute(record, signal) {

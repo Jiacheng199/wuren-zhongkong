@@ -21,6 +21,7 @@ export interface PageAgentDeps {
   document: Document
   geometry: Geometry
   explainOnly?: boolean
+  browseOnly?: boolean
   /** 向主进程单向上报 */
   send(channel: string, payload: unknown): void
   timers?: AgentTimers
@@ -217,6 +218,22 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
     }
   }
 
+  let disconnected = false
+  const network = (event: Event) => {
+    disconnected = event.type === 'offline'
+    flush()
+  }
+  function snapshot() {
+    const s = reader.snapshot()
+    if (disconnected) s.offline = true
+    if (!deps.browseOnly) return s
+    // 浏览副本只回报身份和状态，不把它的商品目录或评论交给业务层。
+    const current = s.cart.find(r => r.explaining)?.productId
+    const { at, url, page, loggedIn, live, offline, liveIdentity, observedIdentity } = s
+    return { at, url, page, loggedIn, live, offline, liveIdentity, observedIdentity,
+      cart: [], grants: [], missing: [], browsing: true, currentProduct: current }
+  }
+
   function flush(): void {
     if (timer !== undefined) {
       timers.clearTimeout(timer)
@@ -225,7 +242,7 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
     lastFlushAt = timers.now()
     if (!reader.hasRules()) return
 
-    const snap = reader.snapshot()
+    const snap = snapshot()
     // “已开播时长”每秒都变，不算页面变化，否则每秒都要上报一次
     const key = JSON.stringify({ ...snap, at: 0, liveElapsedSec: undefined })
     if (key !== lastSnapshotKey) {
@@ -237,7 +254,7 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
       resetComments()
       return
     }
-    if (!deps.explainOnly) readComments()
+    if (!deps.explainOnly && !deps.browseOnly) readComments()
   }
 
   /** 节流：一阵连续的页面变化只检查一次；两次检查至少隔 throttleMs */
@@ -274,7 +291,7 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
       // 软件点击的那一下按下：登记还在（要等 click 事件才用掉）
       if (expected.some((x) => x.until >= at && near(x, event as MouseEvent))) return
       // 按下就让后台停手。原有的手动操作记录仍在 click 时写一次。
-      if (!deps.explainOnly && doc.documentElement?.hasAttribute('data-room-id') && (event.target as Node)?.nodeType === 1) {
+      if (!deps.explainOnly && (event.target as Node)?.nodeType === 1) {
         const action = reader.classify(event.target as Element)
         if (action?.kind === 'explain' || action?.kind === 'explainPop') send(PAGE_EVENTS_EX.explainIntent, null)
       }
@@ -315,11 +332,11 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
       payload.sinceSoftwareClickMs = at - lastExpected.at
       payload.softwareClickDistancePx = Math.round(Math.hypot(lastExpected.x - e.clientX, lastExpected.y - e.clientY))
     }
-    send(PAGE_EVENTS.manualAction, payload)
+    send(PAGE_EVENTS.manualAction, deps.browseOnly ? { kind: payload.kind, at, text: '人工操作' } : payload)
   }
 
   function sendReady(): void {
-    const payload: PageReadyPayload = { url: win.location.href, title: doc.title }
+    const payload: PageReadyPayload = { url: win.location.href, title: deps.browseOnly ? '' : doc.title }
     send(PAGE_EVENTS.ready, payload)
   }
 
@@ -327,6 +344,7 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
     reader,
     flush,
     handle(channel, payload) {
+      if (deps.browseOnly && channel !== PAGE_CHANNELS.setRules && channel !== PAGE_CHANNELS.snapshot) throw Error('浏览页不接受执行请求')
       switch (channel) {
         case PAGE_CHANNELS.setRules: {
           const result = reader.setRules(payload as PageRules)
@@ -336,9 +354,9 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
           return result
         }
         case PAGE_CHANNELS.snapshot:
-          return reader.snapshot()
+          return snapshot()
         case PAGE_CHANNELS.locate:
-          return reader.locate(payload as LocateTargetEx)
+          return reader.locate(payload as LocateTargetEx, (payload as { passive?: boolean }).passive)
         case PAGE_CHANNELS_EX.expectClick: {
           const p = payload as ExpectClick
           if (p.keys !== undefined) {
@@ -362,6 +380,9 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
         case PAGE_CHANNELS_EX.readComments:
           return reader.readComments()
         case PAGE_CHANNELS_EX.scrollCart:
+          if (payload && typeof payload === 'object' && 'before' in payload && 'deltaY' in payload) {
+            return Date.now() < Number(payload.before) ? reader.scrollCart(Number(payload.deltaY)) : 0
+          }
           return reader.scrollCart(Number(payload))
         case PAGE_CHANNELS_EX.cartView:
           return { ...reader.cartView((payload as { passive?: boolean } | null)?.passive === true), ...(lastOperatorInputAt !== undefined ? { operatorInputAgoMs: Math.max(0, timers.now() - lastOperatorInputAt) } : {}) }
@@ -380,11 +401,11 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
         const list = commentList
         if (list?.isConnected && changes.some((m) => m.type !== 'attributes' && list.contains(m.target))) readComments()
       })
-      observer.observe(doc, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class', 'style', 'hidden', 'disabled', 'aria-disabled', 'value', 'data-comment-id', 'data-message-id', 'data-msg-id', 'aria-pressed', 'aria-selected', 'aria-sort', 'data-rbd-draggable-id', 'data-account-id', 'data-shop-id', 'data-room-id'] })
+      observer.observe(doc, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class', 'style', 'hidden', 'disabled', 'aria-disabled', 'value', 'data-comment-id', 'data-message-id', 'data-msg-id', 'aria-pressed', 'aria-selected', 'aria-sort', 'data-rbd-draggable-id', 'data-product-id', 'data-account-id', 'data-shop-id', 'data-room-id'] })
       // 捕获阶段、挂在 window 上：比页面自己的处理先收到，这时页面还没因为这次点击而变化
       win.addEventListener('input', schedule, true)
-      win.addEventListener('offline', schedule)
-      win.addEventListener('online', schedule)
+      win.addEventListener('offline', network)
+      win.addEventListener('online', network)
       win.addEventListener('click', onClick, true)
       for (const type of OPERATOR_INPUT_EVENTS) win.addEventListener(type, onOperatorInput, { capture: true, passive: true })
       if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', sendReady, { once: true })
@@ -401,8 +422,8 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
       observer?.disconnect()
       observer = undefined
       win.removeEventListener('input', schedule, true)
-      win.removeEventListener('offline', schedule)
-      win.removeEventListener('online', schedule)
+      win.removeEventListener('offline', network)
+      win.removeEventListener('online', network)
       win.removeEventListener('click', onClick, true)
       for (const type of OPERATOR_INPUT_EVENTS) win.removeEventListener(type, onOperatorInput, { capture: true })
       if (timer !== undefined) timers.clearTimeout(timer)

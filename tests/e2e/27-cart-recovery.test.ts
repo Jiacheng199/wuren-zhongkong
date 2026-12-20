@@ -9,7 +9,6 @@ it.skipIf(!enabled)('4 号续弹后列表临时消失，恢复后优先讲 5 号
       levels: { F1: 'hint', F2: 'confirm', F3: 'hint' },
       voiceDirectExplain: { enabled: true }, keepExplain: { enabled: true, intervalSec: 10 }
     }),
-    env: { WZK_BACKGROUND_EXPLAIN: '1' },
     replay: '00:12 现在讲解4号链接\n00:30 现在讲解5号链接\n01:40 欢迎大家'
   })
   const k = kit(app)
@@ -50,7 +49,6 @@ it.skipIf(!enabled)('4 号到期时列表仍不可用，不盲点，恢复后只
       levels: { F1: 'hint', F2: 'confirm', F3: 'hint' },
       voiceDirectExplain: { enabled: true }, keepExplain: { enabled: true, intervalSec: 10 }
     }),
-    env: { WZK_BACKGROUND_EXPLAIN: '1' },
     replay: '00:08 现在讲解4号链接\n00:30 现在讲解5号链接\n01:10 欢迎大家'
   })
   try {

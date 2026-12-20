@@ -6,7 +6,10 @@ import type { Engine } from '@shared/engine'
 import type { PageRules } from '@shared/adapter'
 import { PAGE_EVENTS_EX } from '../../preload/page/protocol'
 import { createPageBridge, type PageBridgeEx } from './bridge'
-import { createCartCatalog } from './cartCatalog'
+import { createCartCatalog, type CartCatalog } from './cartCatalog'
+import { canRead, hiddenHint, hiddenWorkPage, originalExplain } from './hiddenWorkPage'
+import { browseGuard } from './browseGuard'
+import { COMMENT_INPUT } from './reply'
 import type { ExecutorOptions } from './executor'
 import { liveKey, pairedBridge } from './pairedExplain'
 import { createRenderWatch } from './renderWatch'
@@ -14,7 +17,7 @@ import { createRenderWatch } from './renderWatch'
 /** 同一主窗最底层的离屏视图。未挂载时视口是 0，不可用隐藏标签代替。 */
 function openPage(host: BaseWindow, front: WebContents, rules: PageRules, key: string, lost: (reason: string) => void) {
   const url = new URL(front.getURL())
-  if (process.env['WZK_MOCK'] === '1') {
+  if (!app.isPackaged && process.env['WZK_MOCK'] === '1') {
     if (url.protocol !== 'file:' || url.pathname !== pathToFileURL(join(__dirname, '../../mock/zhongkong/index.html')).pathname) throw Error('非联调页面')
   } else if (url.href !== 'https://buyin.jinritemai.com/dashboard/live/control') throw Error('无法核实直播中控台网址')
   const view = new WebContentsView({ webPreferences: {
@@ -36,7 +39,8 @@ function openPage(host: BaseWindow, front: WebContents, rules: PageRules, key: s
   wc.once('render-process-gone', () => lost('后台讲解页异常退出'))
   wc.once('destroyed', () => lost('后台讲解页关闭'))
   bridge.onSnapshot(snap => {
-    if (liveKey(snap) !== key) lost('后台讲解页已下播、登录失效或场次变化')
+    if (snap.offline) lost('后台网络已断开')
+    else if (liveKey(snap) !== key) lost('后台讲解页已下播、登录失效或场次变化')
   })
   void wc.loadURL(url.href).catch(() => lost('后台讲解页加载失败'))
   const close = () => {
@@ -48,13 +52,17 @@ function openPage(host: BaseWindow, front: WebContents, rules: PageRules, key: s
   return { key, bridge, watch, close }
 }
 
-export function installBackgroundExplain(front: WebContents, source: PageBridgeEx, rules: PageRules, engine: Engine, readOnly = false) {
-  // 开发验证开关，未核实真实同场标识前安装版不启用。
-  const explain = !readOnly && process.env['WZK_BACKGROUND_EXPLAIN'] === '1' && !app.isPackaged
-  if (!front.ipc || !BaseWindow) return
+export function installBackgroundExplain(front: WebContents, source: PageBridgeEx, rules: PageRules, engine: Engine, catalog: CartCatalog, readOnly = false) {
+  // 单页夹具只用于隔离联调的旧执行器用例，不能用于真实页面。
+  if (!BaseWindow || (!app.isPackaged && process.env['WZK_MOCK'] === '1' && process.env['WZK_E2E_PIPE'] && process.env['WZK_E2E_SINGLE_PAGE'] === '1')) return
   const host = BaseWindow.getAllWindows().find(w => w.contentView.children.some(v => v instanceof WebContentsView && v.webContents === front))
   let page: ReturnType<typeof openPage> | undefined
-  const catalog = createCartCatalog()
+  let original = false
+  let lastLive = false
+  let blocked = false
+  let lastMode = engine.getState().mode
+  // 前台列表变成虚拟列表时，补读目录会重建；双页复核仍需保留本场前台实际见过的商品。
+  const seen = createCartCatalog()
   let catalogKey: string | undefined
   let active: AbortController | undefined
   let cutoff = -Infinity
@@ -64,18 +72,33 @@ export function installBackgroundExplain(front: WebContents, source: PageBridgeE
     cutoff = Date.now()
     active?.abort()
   }
+  const work = hiddenWorkPage(host, front, source, visible => {
+    if (visible && (original || !page)) interrupt()
+    if (!visible) engine.clearAlert('backgroundUnavailable')
+  })
   const reset = (reason?: string) => {
     const old = page
     page = undefined
     interrupt()
-    catalog.clear()
-    if (explain || !reason) catalogKey = undefined
+    seen.clear()
+    work.invalidate()
     old?.close()
-    if (!explain || !reason || disposed) return
+    if (!reason || disposed) return
+    blocked = engine.getState().pausedBy !== 'startup' && !readOnly
+    if (!blocked) return
     if (engine.getState().mode === 'running') engine.takeover('pageSummoned')
     engine.stopKeepExplain()
     engine.raiseAlert({ code: 'pageActionFailed', feature: 'F2', message: reason + '，已暂停。请核对百应后手动恢复' })
   }
+  let bound = false
+  const browser = browseGuard(front, rules, engine, source.getSnapshot, () => {
+    bound = true
+    interrupt()
+    const old = page
+    page = undefined
+    old?.close()
+  }, reset)
+  const originalOnly = () => bound || (!page && work.allowed())
   const open = (key: string) => {
     if (!page) {
       if (!host || host.isDestroyed()) throw Error('未找到百应主窗口')
@@ -86,35 +109,62 @@ export function installBackgroundExplain(front: WebContents, source: PageBridgeE
     }
     return page
   }
+  let navigation = 0
+  // 单页应用的历史返回可能不触发 DOM 变化，重新核实当前文档，不能沿用旧确认。
+  const refresh = () => {
+    const token = navigation
+    void source.getSnapshot().then(s => {
+      if (!disposed && navigation === token && !front.isDestroyed() && s.url === front.getURL() && !s.missing.includes('rules')) browser.observe(s)
+    }).catch(() => {})
+  }
   const onNavigation = () => {
-    if (page || active || catalogKey) reset('百应页面已重新加载')
+    navigation++
+    if (lastLive || page || active || catalogKey) reset('百应页面已重新加载')
+    browser.observe()
+    bound = browser.attached()
+    lastLive = false
     catalogKey = undefined
   }
   const off = [
-    explain ? engine.subscribe(state => {
+    engine.subscribe(state => {
+      if (state.mode !== lastMode) {
+        lastMode = state.mode
+        if (state.mode === 'running') blocked = false
+        else interrupt()
+      }
       const manual = state.recent[0]
       if (manual?.status !== 'executing' || manual.reason.type !== 'manual' || manual.id === lastManual ||
           (manual.kind !== 'explain' && manual.kind !== 'explainPop')) return
       lastManual = manual.id
       cutoff = Math.max(cutoff, manual.createdAt - 1)
       active?.abort()
-    }) : () => {},
+    }),
     source.onSnapshot(snap => {
+      browser.observe(snap)
       const key = liveKey(snap)
-      if (catalogKey && catalogKey !== key) reset('前台已下播、登录失效或场次变化')
-      if (!key || disposed) { catalogKey = undefined; return }
+      if (lastLive && (catalogKey !== key || !snap.live || snap.offline || !snap.loggedIn || snap.page !== 'liveConsole')) {
+        reset(snap.offline ? '直播工作页网络已断开' : '前台已下播、登录失效或场次变化')
+      }
+      lastLive = snap.live && !snap.offline && snap.loggedIn && snap.page === 'liveConsole'
       catalogKey = key
-      if (explain) catalog.ingest(snap)
-      if (explain && !page && engine.getState().mode === 'running') {
+      if (key && canRead(snap)) seen.ingest(snap)
+      else seen.clear()
+      if (!readOnly && !blocked && key && !originalOnly() && !page && !disposed && engine.getState().mode === 'running') {
         try { open(key) } catch { reset('无法建立独立后台讲解页') }
       }
     }),
     source.onManualAction(action => {
-      if (action.kind === 'explain' || action.kind === 'explainPop') interrupt()
+      if (action.kind === 'explain' || action.kind === 'explainPop' || action.kind === 'replyComment') interrupt()
     })
   ]
-  const execute: NonNullable<ExecutorOptions['backgroundExplain']> = async (record, parent, run) => {
-    const cancelled = { ok: false, verified: false, skipped: true, detail: '讲解已取消，未补发' }
+  const execute: NonNullable<ExecutorOptions['backgroundAction']> = async (record, parent, run) => {
+    const cancelled = { ok: false, verified: false, skipped: true, detail: '后台操作已取消，未补发' }
+    if (blocked || readOnly) return cancelled
+    if (!browser.allowed()) return { ...cancelled, detail: '请先核实浏览页与原页同场，未执行' }
+    const reply = record.kind === 'replyComment'
+    if (!reply && record.kind !== 'explain' && record.kind !== 'explainPop') {
+      return { ...cancelled, detail: '后台无法安全核对改价或发放，请在百应手动操作' }
+    }
     if (disposed || parent.aborted || record.createdAt <= cutoff) return cancelled
     const controller = new AbortController()
     active = controller
@@ -123,47 +173,96 @@ export function installBackgroundExplain(front: WebContents, source: PageBridgeE
       const snap = await source.getSnapshot()
       if (signal.aborted) return cancelled
       const key = liveKey(snap)
-      if (!key || (catalogKey && key !== catalogKey)) throw Error('无法核实账号、店铺或直播场次，未执行后台讲解')
-      catalogKey = key
-      catalog.ingest(snap)
-      const row = catalog.rows().find(r => r.cartIndex === record.cartIndex)
-      const current = open(key)
+      if (!snap.live || snap.offline || !snap.loggedIn || snap.page !== 'liveConsole' || key !== catalogKey) throw Error('直播工作页登录、网络或场次已变化')
+      const useWork = !key || originalOnly()
+      const target = (useWork ? catalog : seen).rows().find(r => r.cartIndex === record.cartIndex)
+      const row = target ?? catalog.rows().find(r => r.cartIndex === record.cartIndex)
+      let lease: (() => boolean) | undefined
+      if (useWork) {
+        if (page || !work.allowed()) {
+          engine.raiseAlert({ code: 'backgroundUnavailable', message: hiddenHint })
+          return { ...cancelled, detail: hiddenHint }
+        }
+        original = true
+        lease = await work.lease()
+      }
+      const current = useWork ? undefined : open(key!)
       const until = Date.now() + 4500
-      while (current.watch.getStatus() === 'unknown' && Date.now() < until && !signal.aborted) await sleep(50)
+      while (current && current.watch.getStatus() === 'unknown' && Date.now() < until && !signal.aborted) await sleep(50)
       if (signal.aborted) return cancelled
       const check = () => {
-        if (signal.aborted || page !== current || current.watch.getStatus() !== 'ok' || engine.getState().mode !== 'running') throw Error('后台讲解页尚未就绪')
+        if (signal.aborted || blocked || !browser.allowed() || engine.getState().mode !== 'running' ||
+            (lease ? !lease() : !current || page !== current || current.watch.getStatus() !== 'ok')) throw Error('后台工作页尚未就绪')
       }
       check()
-      const result = await run(pairedBridge(source, current.bridge, key, record, row, check, snap), signal)
+      const back = current?.bridge ?? source
+      if (reply) {
+        const verify = async () => {
+          await browser.recheck()
+          const a = await source.getSnapshot()
+          const b = useWork ? a : await back.getSnapshot()
+          check()
+          if (!a.live || !a.loggedIn || a.offline || a.page !== 'liveConsole' || a.url !== snap.url ||
+              liveKey(a) !== key || liveKey(b) !== key) throw Error('直播场次变化，已停止回复')
+          if (!useWork) {
+            const draft = await source.readInput(COMMENT_INPUT)
+            if (!draft.found || draft.value || draft.focused) throw Error('前台回复框正在使用或无法核对，未自动回复')
+          }
+          check()
+        }
+        await verify()
+        const locate = () => back.locate({ type: 'input', key: COMMENT_INPUT, passive: true })
+        return await run({
+          getSnapshot: back.getSnapshot, locate, readComments: back.readComments, readInput: back.readInput,
+          clickAt: (rect, s) => back.clickAt(rect, s, async () => {
+            await verify()
+            const hit = await locate()
+            check()
+            if (!hit.visible || !hit.rect || hit.rect.x !== rect.x || hit.rect.y !== rect.y ||
+                hit.rect.width !== rect.width || hit.rect.height !== rect.height) throw Error('后台回复框位置变化')
+          }),
+          insertText: async (text, s) => { await verify(); return back.insertText(text, s) },
+          pressEnter: s => back.pressEnter(s, verify),
+          pressKey: (key, n, s) => { check(); return back.pressKey(key, n, s, check) }
+        }, signal)
+      }
+      if (useWork && !canRead(snap)) throw Error('直播工作页商品列表未就绪')
+      const result = await run(useWork ? originalExplain(source, snap, record, row, check, browser.recheck) : pairedBridge(source, back, key!, record, row, check, snap), signal)
       if (signal.aborted) return cancelled
-      if (!result.ok && !result.skipped) reset('后台讲解未能确认结果')
+      if (!result.ok && !result.skipped) reset(result.detail || '后台讲解未能确认结果')
       return result
     } catch (e) {
       if (!signal.aborted) reset(e instanceof Error ? e.message : '后台讲解不可用')
       return cancelled
     } finally {
+      original = false
       active = undefined
     }
   }
   function dispose() {
     if (disposed) return
     disposed = true
+    browser.dispose()
+    work.dispose()
     host?.removeListener('closed', dispose)
     front.off('did-start-loading', onNavigation)
+    front.off('did-stop-loading', refresh)
     front.off('destroyed', dispose)
     if (!front.isDestroyed()) front.ipc.removeListener(PAGE_EVENTS_EX.explainIntent, interrupt)
     off.forEach(unsubscribe => unsubscribe())
     reset()
   }
   front.on('did-start-loading', onNavigation)
+  front.on('did-stop-loading', refresh)
   front.ipc.on(PAGE_EVENTS_EX.explainIntent, interrupt)
   front.once('destroyed', dispose)
   host?.once('closed', dispose)
   return {
-    execute: explain ? execute : undefined, dispose,
+    execute, dispose,
+    work, originalOnly,
+    ready: () => browser.allowed() && !blocked && !disposed && (!engine.getState().pausedAt || engine.getState().mode === 'running' || engine.getState().pausedBy === 'startup'),
     reader(key: string) {
-      if (disposed || catalogKey !== key || active) throw Error('正在等待同场后台页')
+      if (disposed || blocked || catalogKey !== key || active) throw Error('正在等待同场后台页')
       return open(key).bridge
     },
     current: (bridge: PageBridgeEx) => page?.bridge === bridge,

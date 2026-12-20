@@ -13,7 +13,6 @@ for (const [count, height] of [[51, 96], [54, 96], [54, 147]] as const) {
         commentReply: { enabled: true, level: 'auto', minIntervalSec: 10, maxPerSession: 60 },
         comments: { answers: [{ id: 'invoice', keywords: ['开票'], answer: '可备注抬头' }] }
       }),
-      env: { WZK_BACKGROUND_EXPLAIN: '1' },
       replay: '00:25 现在讲解8号链接\n01:30 欢迎大家'
     })
     try {
@@ -66,8 +65,8 @@ for (const [count, height] of [[51, 96], [54, 96], [54, 147]] as const) {
       expect(await app.run('return h.collected')).toEqual(['page'])
       expect(await app.run('return h.snapshots')).toEqual(['page'])
       expect(await app.js('page', 'turns')).toBeGreaterThan(50)
-      expect(await k.page()).toMatchObject({clicks:0,pops:[],replies:['可备注抬头']})
-      expect(await app.run('return h.js("background","__mock.state")')).toMatchObject({clicks:2,pops:[8],replies:[]})
+      expect(await k.page()).toMatchObject({clicks:0,pops:[],replies:[]})
+      expect(await app.run('return h.js("background","__mock.state")')).toMatchObject({clicks:2,pops:[8],replies:['可备注抬头']})
       expect(await app.js('console', 'window.wzk.getCommentHistory().then(h=>h.rows.filter(r=>r.text==="可以开票吗").map(r=>r.status))')).toEqual(['已发送'])
       expect(await k.problems()).toEqual({blocked:[],mainErrors:[],uiErrors:[]})
       const indices = await full

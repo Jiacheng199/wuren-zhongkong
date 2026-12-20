@@ -3,6 +3,7 @@ import type { installBackgroundExplain } from './backgroundExplain'
 import type { PageBridgeEx } from './bridge'
 import { createCartCatalog, type CatalogRow } from './cartCatalog'
 import { createCartSweeper, type CartSweeper, type SweepResult } from './cartSweep'
+import { hiddenHint } from './hiddenWorkPage'
 import { liveKey } from './pairedExplain'
 import type { PageConnection } from './wire'
 
@@ -25,7 +26,7 @@ function prefix(rows: Row[]) {
 const valid = (rows: Row[]) => rows.every(r => id(r) && r.title.trim() && Number.isInteger(r.cartIndex) && r.cartIndex > 0) &&
   new Set(rows.map(id)).size === rows.length && new Set(rows.map(r => r.cartIndex)).size === rows.length
 
-export function automaticCart(source: PageBridgeEx, background: Background, connection: PageConnection, fallback: CartSweeper, busy: () => boolean, hiddenReason?: () => string | undefined): CartSweeper {
+export function automaticCart(source: PageBridgeEx, background: Background, connection: PageConnection, fallback: CartSweeper, busy: () => boolean): CartSweeper {
   const { catalog } = connection
   let checkpoint: { key: string; bridge: PageBridgeEx; stage: typeof catalog; expires: number; estimate?: number } | undefined
   let latest: Snapshot | undefined
@@ -40,10 +41,11 @@ export function automaticCart(source: PageBridgeEx, background: Background, conn
   let quietUntil = 0
   let retryMs = 0
   let endCheck: ReturnType<typeof setTimeout> | undefined
+  const independent = (s: Snapshot) => background.originalOnly?.() ? undefined : pairedKey(s)
   function blocked() {
     if (busy() || Date.now() < quietUntil) return '等待当前操作结束'
-    if (!hiddenReason) return '等待百应收起'
-    return hiddenReason()
+    if (!background.work?.allowed()) return hiddenHint
+    if (latest && liveKey(latest) && !background.originalOnly?.()) return '缺少稳定商品编号，暂不跨页补读'
   }
 
   function invalidate(reason: string) {
@@ -64,9 +66,9 @@ export function automaticCart(source: PageBridgeEx, background: Background, conn
     if (timer || stopped || !latest?.cartPartial || !latest.live) return
     timer = setTimeout(() => {
       timer = undefined
-      if (busy() || pending || fallback.isSweeping()) schedule(2000)
+      if (busy() || pending || fallback.isSweeping() || background.ready?.() === false) schedule(2000)
       else if (latest) {
-        const reason = Date.now() < quietUntil ? '等待当前操作结束' : pairedKey(latest) ? undefined : blocked()
+        const reason = Date.now() < quietUntil ? '等待当前操作结束' : independent(latest) ? undefined : blocked()
         if (!reason) void read(false)
         else {
           message = reason
@@ -145,6 +147,7 @@ export function automaticCart(source: PageBridgeEx, background: Background, conn
     const identity = latest && liveKey(latest)
     let invalid = false
     try {
+      const lease = key ? undefined : await background.work.lease()
       const bridge = key ? background.reader(key) : source
       if (!checkpoint || checkpoint.bridge !== bridge || checkpoint.key !== key || checkpoint.expires <= Date.now()) {
         checkpoint = key ? { key, bridge, stage: createCartCatalog(), expires: Date.now() + 90000 } : undefined
@@ -152,7 +155,7 @@ export function automaticCart(source: PageBridgeEx, background: Background, conn
       const saved = checkpoint
       const stage = saved?.stage ?? createCartCatalog()
       const resumeIndex = prefix(stage.rows())
-      const current = () => epoch === generation && !busy() && (key ? background.current(bridge) : manual || !blocked())
+      const current = () => epoch === generation && !busy() && background.ready?.() !== false && (lease ? lease() : background.current(bridge))
       scanEpoch = epoch
       scan = createCartSweeper({
         bridge: {
@@ -165,10 +168,14 @@ export function automaticCart(source: PageBridgeEx, background: Background, conn
             }
             return snap
           },
-          cartView: opts => bridge.cartView(opts),
-          scrollAt: (point, delta, signal) => bridge.scrollAt(point, delta, signal, current)
+          cartView: () => bridge.cartView({ passive: true }),
+          async scrollAt(point, delta, signal) {
+            if (!current()) throw Error('本轮已失效')
+            if (lease) await bridge.scrollCartBy(delta, signal, Date.now() + 200)
+            else await bridge.scrollAt(point, delta, signal, current)
+          }
         },
-        resumeIndex, catalog: stage, isBusy: busy, isAllowed: current, stepGapMs: 180,
+        resumeIndex, catalog: stage, isBusy: busy, isAllowed: current, stepGapMs: lease ? 40 : 180, settlePollMs: lease ? 65 : 100,
         ingest(s) {
           if (!current()) throw Error('本轮已失效')
           if (conflicts(stage.rows(), s.cart) || conflicts(catalog.rows(), s.cart) ||
@@ -225,9 +232,14 @@ export function automaticCart(source: PageBridgeEx, background: Background, conn
   }
   function read(manual: boolean): Promise<SweepResult> {
     if (pending) return pending
-    const key = latest && pairedKey(latest)
+    const key = latest && independent(latest)
     if (!latest) return Promise.resolve(failure(manual, message || '等待商品列表加载'))
-    if (!latest.cartPartial || !latest.live) return manual ? fallback.readAll() : Promise.resolve(failure(false, message))
+    if (!latest.cartPartial && latest.cart.length && !unavailable(latest)) {
+      return Promise.resolve({ ...failure(manual, ''), status: 'done', complete: true })
+    }
+    if (!latest.live || background.ready?.() === false) return Promise.resolve(failure(manual, '等直播工作页就绪后再补读'))
+    const reason = key ? undefined : blocked()
+    if (reason) return Promise.resolve(failure(manual, reason))
     clearTimeout(timer)
     timer = undefined
     const epoch = generation

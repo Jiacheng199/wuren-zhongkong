@@ -2,7 +2,6 @@ import { expect, it } from 'vitest'
 import { launchApp, until, type App } from './app'
 import { enabled, kit, mockConfig, requireBuild } from './kit'
 
-const env = { WZK_BACKGROUND_EXPLAIN: '1' }
 const levels = { F1: 'hint', F2: 'confirm', F3: 'hint' } as const
 const keepExplain = { enabled: true, intervalSec: 10 }
 
@@ -24,7 +23,7 @@ it.skipIf(!enabled)('前台持续滚动，后台只讲 8 号一次并续弹一�
   requireBuild()
   const app = await launchApp({
     config: mockConfig({ levels, keepExplain, voiceDirectExplain: { enabled: true } }),
-    replay: '00:14 现在讲解8号链接\n01:10 欢迎大家', env
+    replay: '00:14 现在讲解8号链接\n01:10 欢迎大家'
   })
   try {
     const k = kit(app)
@@ -100,7 +99,7 @@ it.skipIf(!enabled)('后台已就绪时，前台人工切号和接管中断旧�
       levels, commentReply: { enabled: true, level: 'auto', minIntervalSec: 10, maxPerSession: 60 },
       comments: { answers: [{ id: 'invoice', keywords: ['开票'], answer: '下单后可申请开票' }] }
     }),
-    replay: '01:59 欢迎大家', env
+    replay: '01:59 欢迎大家'
   })
   try {
     const k = kit(app)
@@ -139,9 +138,9 @@ it.skipIf(!enabled)('后台已就绪时，前台人工切号和接管中断旧�
     await app.run(`
       for (const name of ['page','background']) await h.js(name, '__mock.addComment("联调观众", "可以开票吗")')
     `)
-    await k.waitRecent('前台只回复一次', r => r.kind === 'replyComment' && r.status === 'succeeded')
-    expect(await app.js('page', '__mock.state.replies')).toEqual(['下单后可申请开票'])
-    expect(await app.run('return h.js("background","__mock.state.replies")')).toEqual([])
+    await k.waitRecent('后台只回复一次', r => r.kind === 'replyComment' && r.status === 'succeeded')
+    expect(await app.js('page', '__mock.state.replies')).toEqual([])
+    expect(await app.run('return h.js("background","__mock.state.replies")')).toEqual(['下单后可申请开票'])
     expect(await app.run('return h.js("background","__mock.state.clicks")')).toBe(1)
     await app.run('h.need("background").close()')
     await until('后台关闭立即暂停', async () => (await k.state()).mode === 'paused')
@@ -154,7 +153,7 @@ it.skipIf(!enabled)('后台已就绪时，前台人工切号和接管中断旧�
 
 it.skipIf(!enabled)('后台失效或出现遮挡时不改点前台，不残留旧页面或监听', { timeout: 70_000 }, async () => {
   requireBuild()
-  const app = await launchApp({ config: mockConfig({ levels }), replay: '01:59 欢迎大家', env })
+  const app = await launchApp({ config: mockConfig({ levels }), replay: '01:59 欢迎大家' })
   try {
     const k = kit(app)
     const explain = (n: number) => app.js('console', `window.wzk.explainNow(${n})`)
@@ -163,7 +162,6 @@ it.skipIf(!enabled)('后台失效或出现遮挡时不改点前台，不残留�
     const before = await listeners()
     await k.resume()
     expect(await explain(8)).toMatchObject({ ok: true })
-    await paused()
     await until('直播控制显示场次无法核实', async () => (await k.consoleText()).includes('无法核实账号、店铺或直播场次'))
     await k.switchPage('?static=1&pair=1')
     await app.js('page', `document.querySelectorAll('.mt_v3')[7].lastElementChild.textContent = '未提供编号'`)
@@ -206,7 +204,7 @@ it.skipIf(!enabled)('后台失效或出现遮挡时不改点前台，不残留�
 
 it.skipIf(!enabled)('后台续弹定位后，前台虚拟列表重新画出同一讲解商品，不误暂停', { timeout: 55_000 }, async () => {
   requireBuild()
-  const app = await launchApp({ config: mockConfig({ levels, keepExplain }), replay: '01:59 欢迎大家', env })
+  const app = await launchApp({ config: mockConfig({ levels, keepExplain }), replay: '01:59 欢迎大家' })
   try {
     const k = kit(app)
     await k.switchPage('?static=1&pair=1')

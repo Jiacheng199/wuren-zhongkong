@@ -143,6 +143,8 @@ export const BAIYING_RULES: PageRules = {
         buttons: { explainPop: { text: { equals: ['弹出讲解卡'] } } },
       fields: {
         index: { selector: 'input[type="text"], input:not([type])', attr: 'value', regex: '^\\s*(\\d+)\\s*$' },
+        // 只有明确标记的商品 ID 才可跨页使用。目前的百应样本未见此属性。
+        productId: { selector: '[data-product-id]', attr: 'data-product-id', unique: true, regex: '^([1-9]\\d{14,21})$' },
         pageRowId: { selector: '[data-rbd-draggable-id]', attr: 'data-rbd-draggable-id', unique: true, regex: '^([1-9]\\d{14,21})$' },
         title: { pick: 'longest' },
         price: { regex: '[¥￥]\\s*([\\d,]+(?:\\.\\d+)?)' },

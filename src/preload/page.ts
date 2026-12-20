@@ -15,6 +15,7 @@ import { PAGE_CHANNELS_EX, PAGE_REPLY_CHANNEL, type PageReply, type PageRequest 
 const explainOnly = process.argv.includes('--wzk-explain-only')
 const agent = createPageAgent({
   explainOnly,
+  browseOnly: process.argv.includes('--wzk-browse-only'),
   frameReportMs: explainOnly ? 500 : undefined,
   window,
   document,
@@ -30,6 +31,12 @@ for (const channel of [...Object.values(PAGE_CHANNELS), ...Object.values(PAGE_CH
       reply = { id: request.id, ok: true, result: agent.handle(channel, request.payload) }
     } catch (error) {
       reply = { id: request.id, ok: false, error: error instanceof Error ? error.message : String(error) }
+    }
+    // 隐藏视图中的虚拟列表可能到下一帧才换行，不能让后续滚动越过尚未画出的商品。
+    if (channel === PAGE_CHANNELS_EX.scrollCart && reply.ok && reply.result && typeof request.payload === 'object') {
+      const timer = setTimeout(() => { cancelAnimationFrame(frame); ipcRenderer.send(PAGE_REPLY_CHANNEL, reply) }, 1100)
+      const frame = requestAnimationFrame(() => { clearTimeout(timer); ipcRenderer.send(PAGE_REPLY_CHANNEL, reply) })
+      return
     }
     ipcRenderer.send(PAGE_REPLY_CHANNEL, reply)
   })

@@ -124,6 +124,7 @@ export interface ActionRecord extends ActionRequest {
 export type AlertCode =
   | 'loginExpired'
   | 'elementMissing'
+  | 'backgroundUnavailable'
   | 'pageActionFailed'
   | 'verifyMismatch'
   | 'micSilent'
