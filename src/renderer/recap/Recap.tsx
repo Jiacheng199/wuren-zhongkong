@@ -1,10 +1,11 @@
-/** 下播复盘（CLAUDE.md 第 26 条）：选一场，看这一场的数字和要留意的地方。只读 */
+/** 下播复盘只读取直播记录，确认导入的报表在本机按场另存。 */
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { CommentHistory, RecapReport, RecapSession, RecapSuspect } from '@shared/recap'
+import type { CommentHistory, ImportApi, RecapReport, RecapSession, RecapSuspect } from '@shared/recap'
 import { analysis } from './analysis'
+import { ImportReports } from './ImportReports'
 import { clockSec, elapsedText, headline, plainText, reportTime, sections, sessionLabel, subtitle } from './view'
 
-export interface RecapSource {
+export interface RecapSource extends ImportApi {
   listRecaps(): Promise<RecapSession[]>
   getRecap(id: string): Promise<RecapReport | null>
   getCommentHistory(file?: string | null): Promise<CommentHistory>
@@ -70,7 +71,7 @@ export function RecapApp({ source, onClose }: { source: RecapSource; onClose?: (
         )}
       </header>
       {error && <p className="rc-error">{error}</p>}
-      {report ? <Report report={report} /> : sessions && !busy && !error && <p className="rc-empty">还没有播过的场次。开播以后软件会自动记录，保留 90 天。</p>}
+      {report ? <Report report={report} source={source} refresh={() => load(picked)} /> : sessions && !busy && !error && <p className="rc-empty">还没有播过的场次。开播以后软件会自动记录，保留 90 天。</p>}
     </div>
   )
 }
@@ -172,13 +173,14 @@ function CopyButton({ text }: { text: () => string }) {
   return <button onClick={copy}>{label}</button>
 }
 
-function Report({ report }: { report: RecapReport }) {
+function Report({ report, source, refresh }: { report: RecapReport; source: ImportApi; refresh: () => Promise<void> }) {
   return (
     <main>
       {report.session.state === 'ended' && (
         <>
           <h2>下播报表</h2>
           <p className="rc-hint">{reportTime(report)}</p>
+          <ImportReports key={report.session.id} report={report} source={source} refresh={refresh} />
           {analysis(report).map((part) => (
             <section key={part.title}>
               <h2 className="rc-part">{part.title}</h2>

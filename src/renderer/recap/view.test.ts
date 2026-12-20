@@ -9,6 +9,8 @@ import { analysis } from './analysis'
 it('复盘首次渲染时先等场次就绪，避免评论回看翻页后又被重置', () => {
   const source = {
     listRecaps: async () => [],
+    chooseReport: async () => null,
+    finishImport: async () => ({}),
     getRecap: async () => null,
     getCommentHistory: async () => ({ files: [], selected: null, rows: [] })
   }

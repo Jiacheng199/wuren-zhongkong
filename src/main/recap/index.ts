@@ -4,6 +4,7 @@ import { mkdir, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/p
 import { dirname, join } from 'node:path'
 import type { BusinessData, RecapReport, RecapSession, SessionReport, SpendData } from '@shared/recap'
 import { validTalks } from './talks'
+import { readImported } from './imports'
 import { verifyBinding, type SessionBinding } from './binding'
 import { RECORD_FILE_PATTERN } from '../comments/csv'
 import type { CommentRecorder } from '../comments/recorder'
@@ -209,7 +210,15 @@ export function createRecapService(options: RecapServiceOptions): RecapService {
         readMetrics(options.readBusiness, session, dir, binding),
         readMetrics(options.readSpend, session, dir, binding)
       ])
-      return { ...buildRecap(session, logs, transcript), saved, business, spend }
+      const report = { ...buildRecap(session, logs, transcript), saved, business, spend }
+      try {
+        const manual = await readImported(dir, session)
+        if (manual?.business) report.business = manual.business
+        if (manual?.spend) report.spend = manual.spend
+        return report
+      } catch {
+        return { ...report, importError: '本场导入文件损坏或与场次不符，已保留原文件，未采用其中数据。' }
+      }
     }
   }
 }

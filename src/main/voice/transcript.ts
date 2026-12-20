@@ -606,7 +606,7 @@ export function createTranscriptRecorder(options: TranscriptRecorderOptions): Tr
         }
         const cutoff = now() - retentionMs
         for (const name of names) {
-          if ((!TRANSCRIPT_FILE_PATTERN.test(name) && !REPORT_FILE_PATTERN.test(name)) || name === session?.file) continue
+          if ((!TRANSCRIPT_FILE_PATTERN.test(name) && !REPORT_FILE_PATTERN.test(name.replace(/\.import\.json$/, '.json'))) || name === session?.file) continue
           try {
             const st = await fs.stat(join(dir, name))
             if (st.mtimeMs < cutoff) {

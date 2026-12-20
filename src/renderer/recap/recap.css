@@ -6,6 +6,14 @@
 .rc-top button:hover:not(:disabled) { background: #333943; }
 .rc-top button:disabled { opacity: .5; cursor: default; }
 .rc-top .rc-close { margin-left: auto; }
+.rc-import button { color: #d3eaff; background: #223447; border: 1px solid #416282; padding: 7px 12px; border-radius: 6px; margin: 4px 8px 4px 0; }
+.rc-import button:disabled { opacity: .55; }
+.rc-import small { color: #adb7c4; }
+.rc-import dialog { margin: auto; width: min(540px, 90vw); padding: 20px; color: #e8eaed; background: #191c22; border: 1px solid #3a404a; border-radius: 10px; }
+.rc-import dialog::backdrop { background: #0009; }
+.recap .rc-import dl > div { grid-template-columns: 85px 1fr; overflow-wrap: anywhere; }
+.rc-import footer { text-align: right; }
+.rc-import footer button:last-child { background: #3876cb; color: white; margin-right: 0; }
 .rc-sub { margin: 12px 0; color: #9aa0a8; }
 .rc-error { color: #f47067; }
 .rc-empty { padding: 60px 0; text-align: center; color: #9aa0a8; }

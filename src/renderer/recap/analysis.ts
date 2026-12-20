@@ -20,7 +20,7 @@ const value = (n: unknown, unit: string, fallback = missing) => {
 }
 const gap = (d?: BusinessData | SpendData) => !d || d.status === 'unavailable' ? unavailable : missing
 const source = (label: string, d?: BusinessData | SpendData) =>
-  [label, d?.source, d?.status !== 'ok' && gap(d), d?.note].filter(Boolean).join(' · ')
+  [label, d?.source, d?.status !== 'ok' && gap(d), d?.note, d?.source.startsWith('手动导入') && '自动读取未接入'].filter(Boolean).join(' · ')
 
 type Product = NonNullable<BusinessData['products']>[number]
 type Event = NonNullable<BusinessData['events']>[number]
@@ -38,6 +38,7 @@ function business(r: RecapReport, data: BusinessData | undefined, products: Prod
   return {
     title: '直播经营',
     notes: [source('经营数据', r.business), source('千川', r.spend),
+      ...(r.importError ? [r.importError] : []),
       ...(!r.business && !r.spend ? ['本场尚无可核实的外部直播间与账号关联，无法匹配经营和投放数据。'] : [])],
     metrics: [
       ['GMV', metric(data?.gmvYuan, '元')], ['订单数', metric(data?.orders, '单')], ['客单价', metric(data?.averageOrderYuan, '元')],

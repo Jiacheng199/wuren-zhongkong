@@ -1,0 +1,125 @@
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { afterAll, describe, expect, it } from 'vitest'
+import type { SessionReport } from '@shared/recap'
+import { launchApp, until, type App } from './app'
+import { enabled, kit, mockConfig, requireBuild } from './kit'
+
+describe.skipIf(!enabled)('离线联调：复盘手选官方报表', () => {
+  let app: App
+  afterAll(async () => { await app?.close() })
+  const js = (code: string) => app.js<boolean>('recap', code)
+  const click = (name: string) => until(name, () => js(`(() => {
+    const button = [...document.querySelectorAll('button')].find(b => b.textContent === '${name}' && !b.disabled)
+    if (!button) return false
+    button.click()
+    return true
+  })()`))
+  const has = (text: string) => until(text, () => js(`document.body.innerText.includes(${JSON.stringify(text)})`))
+  const choose = async (...files: string[]) => {
+    // 只替换系统对话框的选择结果。复盘界面、预览、IPC、解析、确认和落盘均走真实代码。
+    await app.run('h.electron.dialog.showOpenDialog = async () => ({ canceled: !arg.length, filePaths: arg })', files)
+  }
+  const select = async (id: string) => {
+    await until('场次列表就绪', () => js(`(() => {
+      const box = document.querySelector('[aria-label="选择场次"]')
+      if (!box || !Array.from(box.options).some(o => o.value === '${id}')) return false
+      box.value = '${id}'
+      box.dispatchEvent(new Event('change', { bubbles: true }))
+      return true
+    })()`))
+    await has('记录 ' + id)
+  }
+  const first = '话术-20261216-1000'
+  const second = '话术-20261216-1300'
+  const start = Date.parse('2026-12-16T10:00:00+08:00')
+  const end = start + 3600000
+  const date = '2026-12-16 10:00:00,2026-12-16 11:00:00'
+  const open = async () => {
+    await app.js('console', "window.wzk.openWindow('recap')")
+    await select(first)
+  }
+
+  it('预览、取消、确认、覆盖、跨场拒绝和复制', { timeout: 90000 }, async () => {
+    requireBuild()
+    app = await launchApp({ config: mockConfig() })
+    const dir = join(app.userData, 'transcripts')
+    mkdirSync(dir, { recursive: true })
+    for (const [id, offset] of [[first, 0], [second, 3 * 3600000]] as const) {
+      const saved: SessionReport = {
+        session: { id, startedAt: start + offset, endedAt: end + offset, state: 'ended' },
+        talks: { starts: [{ cartIndex: 5, from: start + offset, to: start + offset + 60000 }], interrupted: false },
+        source: 'page', commentFile: null, comments: null, replies: 0, explains: 0, products: 0, summary: '记录 ' + id
+      }
+      writeFileSync(join(dir, id + '.json'), JSON.stringify(saved))
+    }
+    await open()
+    await choose()
+    await click('选择千川报表')
+    await until('系统取消', () => js("!document.querySelector('.rc-import button').disabled && !document.querySelector('dialog[open]')"))
+    const spend = join(app.dataRoot, '原始下载.csv')
+    const csv = (cost: number) => '开播时间,下播时间,店铺ID,抖音号ID,直播间ID,整体消耗,净成交金额,净成交ROI\n' +
+      date + ',1234,4567,7890,' + cost + ',' + cost * 2 + ',2'
+    writeFileSync(spend, csv(50))
+    await choose(spend)
+    await click('选择千川报表')
+    await has('核对千川报表')
+    await has('7890')
+    await click('取消')
+    await until('预览取消', () => js("!document.querySelector('dialog[open]')"))
+    await click('选择千川报表')
+    await click('确认导入')
+    await has('50.00 元')
+    await has('2.00 倍')
+    writeFileSync(spend, csv(80))
+    await click('选择千川报表')
+    await click('确认替换')
+    await has('80.00 元')
+    const summary = join(app.dataRoot, '场次.csv')
+    const products = join(app.dataRoot, '商品.csv')
+    const events = join(app.dataRoot, '分时.csv')
+    const header = '开播时间,下播时间,时区,店铺ID,抖音号ID,直播间ID,'
+    const row = date + ',北京时间,1234,4567,7890,'
+    const overview = header + '成交金额(元),成交订单数,观看人数\n' + row + '246.68,3,120'
+    writeFileSync(summary, overview.replace('7890', '9876'))
+    await choose(summary)
+    await click('选择经营报表')
+    await has('直播间 ID 与已确认的本场报表不符')
+    writeFileSync(summary, overview)
+    writeFileSync(products, header + '链接序号,商品ID,成交件数,成交金额(元)\n' + row + '5,4488,4,246.68')
+    writeFileSync(events, header + '链接序号,商品ID,增量ID,发生时间,点击次数增量,成交订单数增量,成交金额增量(元)\n' +
+      row + '5,4488,12345,2026-12-16 10:00:20,11,2,98.56')
+    await choose(summary, products, events)
+    await click('选择经营报表')
+    await has('核对经营报表')
+    await click('确认导入')
+    await has('246.68 元')
+    await has('98.56 元')
+    await choose(spend)
+    await select(second)
+    await click('选择千川报表')
+    await until('拒绝其他场次', () => js("!!document.querySelector('.rc-import [role=alert]')"))
+    expect(await js("document.body.innerText.includes('80.00 元')")).toBe(false)
+    await select(first)
+    await has('80.00 元')
+    // 不改动操作员的系统剪贴板。
+    await js("Object.defineProperty(navigator, 'clipboard', {value:{writeText: async text => {window.copied = text}}}); true")
+    await click('复制文字版')
+    await until('复制含来源和指标', () => js("window.copied?.includes('手动导入') && window.copied.includes('千川消耗：80.00 元') && !window.copied.includes('7890')"))
+    expect(await js("window.copied.includes('GMV：246.68 元') && window.copied.includes('11 次\\t2 单\\t98.56 元') && window.copied.includes('自动读取未接入')")).toBe(true)
+    expect(await kit(app).problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
+  })
+
+  it('重启后只在原场次看到手选数据', async () => {
+    const { dataRoot } = app
+    await app.close({ keepData: true })
+    app = await launchApp({ dataRoot })
+    await open()
+    await has('80.00 元')
+    await has('246.68 元')
+    await has('98.56 元')
+    await select(second)
+    expect(await js("document.body.innerText.includes('手动导入')")).toBe(false)
+    expect(await kit(app).problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
+  })
+})

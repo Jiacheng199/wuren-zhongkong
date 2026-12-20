@@ -330,6 +330,7 @@ export const showLive = (): void => panelHost?.navigate('live')
 const extraWindows = new Map<WindowName, BrowserWindow>()
 
 export const configWindowOpen = (): boolean => panelHost?.get('config') !== undefined
+export const isRecapPanel = (sender: Electron.WebContents): boolean => panelHost?.get('recap') === sender
 
 export const panelState = (): PanelState => panelHost?.state() ?? { open: [], top: null }
 

@@ -1,6 +1,6 @@
 /**
  * 下播复盘的数据约定：下播保存本场汇总，明细按操作日志和话术记录现算。
- * 里面不带观众昵称、账号、店铺 ID。
+ * 报表和文字版不带观众昵称、账号、店铺 ID。手选文件的主体仅供预览时核对。
  */
 
 /** 评论有独立的分场文件，即使没有话术记录也能回看。 */
@@ -99,6 +99,23 @@ export interface SpendData extends SessionData {
   roi?: number | null
 }
 
+export type ImportKind = 'business' | 'spend'
+export interface ReportPreview {
+  token: string
+  kind: ImportKind
+  replacing: boolean
+  identity: string
+  range: string
+  source: string
+  note: string
+  figures: string
+}
+
+export interface ImportApi {
+  chooseReport(id: string, kind: ImportKind): Promise<ReportPreview | { error: string } | null>
+  finishImport(id: string, token: string, confirm: boolean): Promise<{ error?: string }>
+}
+
 /** 下播自动保存的本机报表，只留汇总，不含评论、话术或操作原文。 */
 export interface SessionReport {
   talks?: TalkHistory
@@ -113,6 +130,7 @@ export interface SessionReport {
 }
 
 export interface RecapReport {
+  importError?: string
   business?: BusinessData
   spend?: SpendData
   saved?: SessionReport
