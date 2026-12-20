@@ -73,6 +73,8 @@ it.skipIf(!enabled)('百应网页标签保留工作页，支持跳转与历史�
       await h.wait(1300)
       return [v.getVisible(),h.home.isFocused(),await h.js('page','framesSeen'),await h.js('console','window.wzk.getState().then(s=>s.onlineCount)')]
     `)
+    expect(await app.run('return h.view.getBounds().width')).toBeGreaterThanOrEqual(1280)
+    expect(await app.run('return h.view.getBounds().width > h.host.contentView.children.find(v=>v.webContents===h.bar).getBounds().width')).toBe(true)
     console.log('隐藏工作页',hidden)
     expect(hidden).toEqual([false,false,expect.any(Number),1276])
     expect((hidden as number[])[2]).toBeGreaterThan(2)
@@ -91,6 +93,7 @@ it.skipIf(!enabled)('百应网页标签保留工作页，支持跳转与历史�
     await click('#home')
     await until('返回原页',()=>bar("!!document.querySelector('#home[aria-current]')"))
     expect(await app.js('page',"[document.querySelector('#draft').value,document.querySelector('.ls_77a').scrollTop]")).toEqual(['未提交的备注',100])
+    await until('原页恢复浏览尺寸',()=>app.run('return h.view.getVisible() && h.view.getBounds().width===h.host.contentView.children.find(v=>v.webContents===h.bar).getBounds().width'))
     await app.js('page',"location.href='screen.html?other';true")
     await count(2)
     await app.js('page',"for(let i=0;i<5;i++)window.open('screen.html?other'); true")

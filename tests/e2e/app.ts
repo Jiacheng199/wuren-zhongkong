@@ -254,7 +254,7 @@ export async function until<T>(what: string, check: () => Promise<T | undefined 
 }
 
 // 走正式标签入口，把原直播页留作唯一工作页。只打开本地的模拟主播大屏。
-export async function launchWithScreen(options: LaunchOptions): Promise<App> {
+export async function launchWithScreen(options: LaunchOptions, narrow = false): Promise<App> {
   const app = await launchApp(options)
   try {
     await app.run(`
@@ -263,11 +263,12 @@ export async function launchWithScreen(options: LaunchOptions): Promise<App> {
       const original = host.contentView.children.find(v=>v.webContents===page)
       host.setOpacity(0)
       host.setIgnoreMouseEvents(true)
+      if (arg) host.setContentSize(1024, 720)
       host.showInactive()
       await page.executeJavaScript('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))')
       await h.js('page', "(()=>{const a=document.createElement('a');a.href='screen.html';a.target='_blank';document.body.append(a);a.click();a.remove()})()")
       h.originalHidden = () => !original.getVisible() && !page.isFocused() && host.contentView.children.some(v=>v.getVisible() && v.webContents?.getURL().includes('/zhongkong/screen.html'))
-    `)
+    `, narrow)
     await until('大屏已打开，直播工作页隐藏', () => app.run<boolean>('return h.originalHidden()'))
     return app
   } catch (error) {

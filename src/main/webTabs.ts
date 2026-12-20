@@ -1,7 +1,7 @@
 import { WebContentsView, type BaseWindow, type Rectangle } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { isLogin, type TabState } from '../shared/webTabs'
+import { isLogin, workPageMinimum, type TabState } from '../shared/webTabs'
 
 const mockUrl = (name: string) => pathToFileURL(join(__dirname, '../../mock/zhongkong', name)).href
 export const liveUrl = 'https://buyin.jinritemai.com/dashboard/live/control'
@@ -68,11 +68,13 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
   let notice = ''
   let timeout: ReturnType<typeof setTimeout> | undefined
   const current = () => children.get(active)?.view ?? page
+  // 原页隐藏后保留桌面布局，窄窗口下商品按钮和回复框不被列宽裁掉。浏览页始终按窗口显示。
+  const workBounds = () => ({ ...bounds, width: Math.max(bounds.width, workPageMinimum.width), height: Math.max(bounds.height, workPageMinimum.height) })
   function arrange(rect: Rectangle) {
     const height = Math.min(rect.height, pending ? 80 : 40)
     bar.setBounds({...rect, height})
     bounds = {...rect, y: rect.y + height, height: rect.height - height}
-    page.setBounds(bounds)
+    page.setBounds(page.getVisible() ? bounds : workBounds())
     for (const {view} of children.values()) if (!view.webContents.isDestroyed()) view.setBounds(bounds)
   }
   function notify() {
@@ -113,6 +115,7 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
     if (!shown || active) {
       display()
       if (page.getVisible()) {
+        page.setBounds(workBounds())
         page.setVisible(false)
         home.emit('wzk-work-page-visibility', false)
       }
@@ -126,8 +129,10 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
     const finish = () => {
       restoring = undefined
       if (closed || home.isDestroyed()) return
-      if (shown && !active) page.setVisible(true)
-      else home.emit('wzk-work-page-visibility', false)
+      if (shown && !active) {
+        page.setBounds(bounds)
+        page.setVisible(true)
+      } else home.emit('wzk-work-page-visibility', false)
       display()
     }
     if (!waits.length) return finish()

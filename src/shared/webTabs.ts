@@ -1,3 +1,5 @@
+export const workPageMinimum = { width: 1280, height: 800 } as const
+
 export interface TabState {
   canBrowse: boolean
   browse: number

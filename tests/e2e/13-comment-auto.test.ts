@@ -54,7 +54,7 @@ describe.skipIf(!enabled)('联调：回复评论自动发送', { timeout: 120_00
           ]
         }
       }
-    })
+    }, true)
     k = kit(app)
     const startedAt = await k.uptime()
     await k.switchPage('static=1')

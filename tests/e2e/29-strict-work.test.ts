@@ -1,3 +1,4 @@
+import { workPageMinimum } from '../../src/shared/webTabs'
 import { expect, it } from 'vitest'
 import { BAIYING_RULES } from '../../src/preload/page/defaultRules'
 import { join } from 'node:path'
@@ -79,7 +80,7 @@ async function attachCopy(app: App, paired = true) {
     host.setOpacity(0);host.setIgnoreMouseEvents(true);host.showInactive()
     await home.executeJavaScript("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))")
     const view = new h.electron.WebContentsView({webPreferences:{
-      session:home.session, preload:arg, additionalArguments:['--wzk-browse-only'], contextIsolation:true, sandbox:true
+      session:home.session, preload:arg.preload, additionalArguments:['--wzk-browse-only'], contextIsolation:true, sandbox:true
     }})
     const copy = h.copy = view.webContents
     host.contentView.addChildView(view)
@@ -100,10 +101,13 @@ async function attachCopy(app: App, paired = true) {
       copy.close()
     }
     home.emit('wzk-browse-page',copy)
+    // 此处手工装配双页，工作页与安装版采用相同的最小布局，浏览副本保留主窗原尺寸。
+    const rect = original.getBounds()
+    original.setBounds({...rect,width:Math.max(rect.width,arg.size.width),height:Math.max(rect.height,arg.size.height)})
     original.setVisible(false)
     home.emit('wzk-work-page-visibility',false)
     await copy.loadURL(home.getURL())
-  `, join(outDir,'preload/page.js'))
+  `, {preload:join(outDir,'preload/page.js'),size:workPageMinimum})
   if (paired) await until('两页身份核实', () => app.run('return h.stats.states.at(-1)==="ready"'))
   await k.resume()
   return k
