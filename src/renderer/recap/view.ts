@@ -147,7 +147,9 @@ export function sections(r: RecapReport): { title: string; rows: [string, string
 
 export function subtitle(r: RecapReport): string {
   const duration = r.saved ? '' : `播了 ${spanText(r.durationMs)}`
-  const pause = r.logsMissing ? '本场暂无操作日志，无法查看操作明细' : `${spanText(r.pausedMs)}软件没在自动工作（已暂停，或还没打开）`
+  const pause = r.logsMissing
+    ? r.saved?.explains != null ? '本场操作明细缺失，以下为下播时保存的汇总' : '本场暂无操作日志，无法查看操作明细'
+    : `${spanText(r.pausedMs)}软件没在自动工作（已暂停，或还没打开）`
   return [duration, pause, r.sentences > 0 ? `话术 ${r.sentences} 句` : '暂无话术记录'].filter(Boolean).join('；')
 }
 

@@ -69,6 +69,13 @@ describe('复盘的文字', () => {
     expect(text).toContain(saved.summary)
     expect(text).toContain('可见观众评论：0 条')
     expect(text).toContain('成功讲解：暂无数据')
+    expect(text).toContain('本场讲解：暂无数据')
+    expect(text).toContain('软件已回复：暂无数据')
+    const zero = plainText({ ...base, saved: { ...saved, explains: 0, replies: 0, products: 0 }, logsMissing: true })
+    expect(zero).toContain('本场讲解：0 次（软件）')
+    expect(zero).toContain('成功讲解：0 次')
+    expect(zero).toContain('软件已回复：0 条')
+    expect(zero).toContain('下播时保存的汇总')
     expect(text).not.toMatch(/人工干预|自动续弹|操作台 0 次/)
   })
 

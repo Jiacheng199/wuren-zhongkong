@@ -9,6 +9,18 @@ describe.skipIf(!enabled)('离线联调：复盘手选官方报表', () => {
   let app: App
   afterAll(async () => { await app?.close() })
   const js = (code: string) => app.js<boolean>('recap', code)
+  const narrowClick = async (name: string) => {
+    const point = await until('放大后可滚动并点击' + name, () => app.js<{ x: number; y: number } | null>('recap', `(() => {
+      const modal = document.querySelector('dialog[open]')
+      if (!modal || innerWidth > 700 || modal.scrollHeight <= modal.clientHeight) return null
+      modal.scrollTop = modal.scrollHeight
+      const button = [...modal.querySelectorAll('button')].find(b => b.textContent === '${name}' && !b.disabled)
+      if (!button || modal.scrollTop === 0) return null
+      const r = button.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2
+      return document.elementFromPoint(x, y) === button ? { x, y } : null
+    })()`))
+    await app.run("const z = h.need('recap').getZoomFactor(); await h.mouseClick('recap', Math.round(arg.x*z), Math.round(arg.y*z))", point)
+  }
   const click = (name: string) => until(name, () => js(`(() => {
     const button = [...document.querySelectorAll('button')].find(b => b.textContent === '${name}' && !b.disabled)
     if (!button) return false
@@ -28,7 +40,7 @@ describe.skipIf(!enabled)('离线联调：复盘手选官方报表', () => {
       box.dispatchEvent(new Event('change', { bubbles: true }))
       return true
     })()`))
-    await has('记录 ' + id)
+    await has(id === first ? '模拟午间场' : '模拟下午场')
   }
   const first = '话术-20261216-1000'
   const second = '话术-20261216-1300'
@@ -48,8 +60,9 @@ describe.skipIf(!enabled)('离线联调：复盘手选官方报表', () => {
     for (const [id, offset] of [[first, 0], [second, 3 * 3600000]] as const) {
       const saved: SessionReport = {
         session: { id, startedAt: start + offset, endedAt: end + offset, state: 'ended' },
-        talks: { starts: [{ cartIndex: 5, from: start + offset, to: start + offset + 60000 }], interrupted: false },
-        source: 'page', commentFile: null, comments: null, replies: 0, explains: 0, products: 0, summary: '记录 ' + id
+        talks: id === first ? { starts: [{ cartIndex: 5, from: start, to: start + 60000 }], interrupted: false } : undefined,
+        source: 'page', commentFile: null, comments: null, replies: null, explains: null, products: null,
+        summary: id === first ? '模拟午间场 · 本场时长 1 小时。' : '模拟下午场 · 本场时长 1 小时。'
       }
       writeFileSync(join(dir, id + '.json'), JSON.stringify(saved))
     }
@@ -65,14 +78,17 @@ describe.skipIf(!enabled)('离线联调：复盘手选官方报表', () => {
     await click('选择千川报表')
     await has('核对千川报表')
     await has('7890')
-    await click('取消')
+    await app.run("h.need('recap').setZoomFactor(2.5)")
+    await narrowClick('取消')
     await until('预览取消', () => js("!document.querySelector('dialog[open]')"))
     await click('选择千川报表')
-    await click('确认导入')
+    await narrowClick('确认导入')
     await has('50.00 元')
+    await app.run("h.need('recap').setZoomFactor(1)")
     await has('2.00 倍')
     writeFileSync(spend, csv(80))
     await click('选择千川报表')
+    await has('确认替换')
     await click('确认替换')
     await has('80.00 元')
     const summary = join(app.dataRoot, '场次.csv')
@@ -80,13 +96,14 @@ describe.skipIf(!enabled)('离线联调：复盘手选官方报表', () => {
     const events = join(app.dataRoot, '分时.csv')
     const header = '开播时间,下播时间,时区,店铺ID,抖音号ID,直播间ID,'
     const row = date + ',北京时间,1234,4567,7890,'
-    const overview = header + '成交金额(元),成交订单数,观看人数\n' + row + '246.68,3,120'
+    const overview = header + '成交金额(元),成交订单数,观看人数,峰值在线人数,人均观看时长,商品曝光次数,商品点击次数,商品点击成交人数,商品点击人数\n' +
+      row + '246.68,3,120,45,1分12秒,400,60,3,50'
     writeFileSync(summary, overview.replace('7890', '9876'))
     await choose(summary)
     await click('选择经营报表')
     await has('直播间 ID 与已确认的本场报表不符')
     writeFileSync(summary, overview)
-    writeFileSync(products, header + '链接序号,商品ID,成交件数,成交金额(元)\n' + row + '5,4488,4,246.68')
+    writeFileSync(products, header + '链接序号,商品ID,成交件数,成交金额(元),商品点击次数,成交订单数\n' + row + '5,4488,4,246.68,60,3')
     writeFileSync(events, header + '链接序号,商品ID,增量ID,发生时间,点击次数增量,成交订单数增量,成交金额增量(元)\n' +
       row + '5,4488,12345,2026-12-16 10:00:20,11,2,98.56')
     await choose(summary, products, events)
@@ -97,6 +114,7 @@ describe.skipIf(!enabled)('离线联调：复盘手选官方报表', () => {
     await has('98.56 元')
     await choose(spend)
     await select(second)
+    await has('缺少可核实的讲解记录')
     await click('选择千川报表')
     await until('拒绝其他场次', () => js("!!document.querySelector('.rc-import [role=alert]')"))
     expect(await js("document.body.innerText.includes('80.00 元')")).toBe(false)
