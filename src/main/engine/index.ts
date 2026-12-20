@@ -1033,6 +1033,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       // 商品编号：先用商品表的；没有商品表就钉住页面上这一行的，执行器点之前核对
       const productId = product?.id ?? row?.productId
       if (productId !== undefined) record.productId = productId
+      if (row?.pageRowId && row.title.trim()) record.pageTarget = { rowId: row.pageRowId, title: row.title }
       const ahead = queue.length + (running ? 1 : 0)
       put(record)
       queue.push(record.id)
