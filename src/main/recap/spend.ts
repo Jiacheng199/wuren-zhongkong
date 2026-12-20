@@ -1,4 +1,6 @@
 import type { RecapSession } from '@shared/recap'
+import type { CellValue, SheetRows } from '../config/products'
+import { readSpendFile } from './spendFile'
 
 export interface SpendData {
   sessionId: string
@@ -44,6 +46,122 @@ const amount = (value: unknown): value is number =>
 function instant(value: string | null) {
   const ms = typeof value === 'string' ? Date.parse(value) : NaN
   return Number.isFinite(ms) && new Date(ms).toISOString() === value ? ms : NaN
+}
+
+// 中文指标名见巨量引擎开放平台 1804363488115850、1844129152007108。
+// 直播间维度的消耗和净成交字段与哨兵 live-session-net-settlement.ts 一致。
+function fileTime(cell: CellValue) {
+  // read-excel-file 的日期是按 UTC 编码的 Excel 墙上时间，国内千川报表使用北京时间。
+  if (cell instanceof Date && Number.isFinite(cell.getTime())) return cell.getTime() - 8 * 3600000
+  const text = String(cell ?? '').trim()
+  if (/^\d{13}$/.test(text)) return Number(text)
+  const parts = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})[ T](\d{1,2}):(\d\d)(?::(\d\d))?(?:\.(\d{1,3}))?(Z|\+08:00)?$/.exec(text)
+  if (!parts) return NaN
+  const [, y, m, d, h, min, sec = '00', ms = '', zone] = parts
+  const clock = [m, d, h].map(n => n!.padStart(2, '0'))
+  return instant(`${y}-${clock[0]}-${clock[1]}T${clock[2]}:${min}:${sec}.${ms.padEnd(3, '0')}Z`) - (zone === 'Z' ? 0 : 8 * 3600000)
+}
+
+function metric(cell: CellValue) {
+  const value = String(cell ?? '').trim()
+  if (!value || /^(?:--?|暂无数据)$/.test(value)) return null
+  if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?$/.test(value) || !amount(Number(value.replaceAll(',', '')))) {
+    throw new Error('千川消耗、净成交金额或 ROI 格式无效，请核对单位和原始数值。')
+  }
+  return Number(value.replaceAll(',', ''))
+}
+
+export async function parseSpendFiles(session: RecapSession, files: readonly { name: string; bytes: Buffer }[]) {
+  if (files.length !== 1) throw new Error('请选择一份千川单场汇总报表。')
+  const rows: SheetRows = await readSpendFile(files[0]!)
+  if (session.state !== 'ended' || !session.id || !Number.isSafeInteger(session.startedAt) ||
+      !Number.isSafeInteger(session.endedAt) || session.endedAt <= session.startedAt) throw new Error('请选择已完整下播的场次。')
+  const [head, ...body] = rows.filter(row => row.some(v => String(v ?? '').trim()))
+  if (!head || !body.length) throw new Error('千川表缺少表头或本场数据。')
+  const headers = head.map(v => String(v ?? '').normalize('NFKC').replace(/\s/g, '').toLowerCase())
+  if (headers.includes('') || new Set(headers).size !== headers.length) throw new Error('千川表列名为空或重复。')
+  if (headers.some(h => /^(?:日期|时间粒度|统计日期|小时|分时|(?:投放|推广)?计划(?:id|名称)|素材id|商品id|订单id|订单号|stat_datetime|ad_id|material_id|product_id)$/.test(h))) {
+    throw new Error('请选择单场直播间汇总，不能使用按日、分时、计划、素材、商品或订单明细。')
+  }
+  if (body.length !== 1 || body[0]!.length > headers.length) throw new Error('千川表需只有一条本场汇总，请排除重复行、其他场次和合计行。')
+  const row = body[0]!
+  if (row.some(v => typeof v === 'string' && /^(合计|汇总|总计|全天|全日|全店|全部账户)$/.test(v.trim()))) {
+    throw new Error('请排除合计、全日、全店或多账户汇总。')
+  }
+  function column(...names: string[]) {
+    const indices = headers.flatMap((h, i) => names.includes(h) ? [i] : [])
+    if (indices.length > 1) throw new Error('同一指标出现多列，无法判定千川报表口径。')
+    return indices[0]
+  }
+  function field(...names: string[]) {
+    const index = column(...names)
+    return index === undefined ? undefined : row[index]
+  }
+  function identifier(...names: string[]) {
+    const cell = field(...names)
+    if (cell == null || cell === '') return
+    if (typeof cell !== 'string' && !(typeof cell === 'number' && Number.isSafeInteger(cell) && cell < 1e15)) {
+      throw new Error('千川编号可能已丢失精度，请使用保留完整编号的原始导出文件。')
+    }
+    const id = String(cell).trim()
+    if (!validId(id)) throw new Error('千川编号无效，请核对原始报表中的账户和场次编号。')
+    return id
+  }
+  function label(...names: string[]) {
+    const v = field(...names)
+    if (v == null || v === '') return
+    if (typeof v !== 'string' || !v.trim() || v.length > 100 || /[\x00-\x1f\u202a-\u202e\u2066-\u2069]/.test(v)) {
+      throw new Error('店铺或抖音号名称无效。')
+    }
+    return v.trim()
+  }
+  const scope = field('统计范围', '统计维度', '数据维度')
+  if (scope != null && !['本场', '直播间', '直播场次', '场次'].includes(String(scope))) {
+    throw new Error('不是单场直播间数据，请勿使用全店或全日汇总。')
+  }
+  const zone = field('时区', 'timezone')
+  if (zone && !['Asia/Shanghai', '北京时间', 'UTC+08:00', '+08:00'].includes(String(zone))) throw new Error('请选择北京时间的千川报表。')
+  const startedAt = fileTime(field('开播时间', '直播开始时间', '开播时间(北京时间)', 'start_time'))
+  const endedAt = fileTime(field('下播时间', '直播结束时间', '下播时间(北京时间)', 'end_time'))
+  if (!(startedAt < endedAt)) throw new Error('缺少有效的开播和下播时间，无法排除全日数据。')
+  if (endedAt <= session.startedAt || startedAt >= session.endedAt ||
+      Math.abs(endedAt - session.endedAt) > 60000 || startedAt > session.startedAt + 60000) throw new Error('报表与所选直播时间不符。')
+  const identity = {
+    startedAt, endedAt, timezone: 'Asia/Shanghai',
+    shopId: identifier('店铺id', 'shop_id'), shopName: label('店铺名称', '店铺名'),
+    advertiserId: identifier('广告主id', '千川账户id', '投放账户id', '账户id', 'advertiser_id'),
+    awemeId: identifier('抖音号id', 'aweme_id'), awemeName: label('抖音号名称', '抖音昵称', '抖音号昵称', 'aweme_name') ?? label('抖音号'),
+    roomId: identifier('直播间id', 'room_id'), externalSessionId: identifier('场次id', '直播场次id')
+  }
+  if (!identity.shopId && !identity.shopName && !identity.awemeId && !identity.awemeName) throw new Error('缺少店铺或抖音号，无法核实投放归属。')
+  if (!identity.roomId && !identity.externalSessionId && !identity.shopId && !identity.awemeId && !(identity.shopName && identity.awemeName)) {
+    throw new Error('请提供含直播间编号、场次编号或可交叉核对主体的报表。')
+  }
+  const yuan = (...names: string[]) => names.flatMap(n => [n, n + '(元)'])
+  const cost = column(...yuan('整体消耗', '千川消耗', '千川整体消耗', '巨量千川消耗'), 'stat_cost_for_roi2')
+  if (cost === undefined) throw new Error('缺少千川消耗或全域整体消耗列，请选择千川直播间投放报表。')
+  const spendYuan = metric(row[cost])
+  if (spendYuan === null) throw new Error('本场消耗为空，不能按零消耗处理。')
+  if (headers[cost]!.startsWith('整体') && !identity.advertiserId && !identity.awemeId && !identity.awemeName) {
+    throw new Error('仅有整体消耗，缺少可核实千川来源的投放账户或抖音号。')
+  }
+  const net = column(...yuan('净成交金额', '千川净成交金额'), 'total_order_settle_amount_for_roi2_1h')
+  const reported = metric(field('净成交roi', '千川净成交roi', 'total_prepay_and_pay_settle_roi2_1h'))
+  // 综合经营表的普通净成交金额可能含全场自然成交，不与千川消耗相除。
+  const attributed = net !== undefined && (headers[net]!.startsWith('千川') || headers[net]!.startsWith('total_') ||
+    ((headers[cost]!.startsWith('整体') || headers[cost] === 'stat_cost_for_roi2') && reported !== null))
+  const revenue = attributed ? metric(row[net]) : null
+  const roi = revenue !== null && spendYuan > 0 ? revenue / spendYuan : null
+  if ((spendYuan === 0 && reported) || (roi !== null && !amount(roi)) ||
+      (roi !== null && reported !== null && Math.abs(roi - reported) > 0.005001)) {
+    throw new Error('净成交 ROI 与金额、消耗不一致，请核对归因口径。')
+  }
+  const note = spendYuan === 0 ? '本场零消耗，不计算 ROI' : roi === null
+    ? '仅有可核实的消耗，缺同口径投放净成交金额，不用全场成交推算 ROI'
+    : '净成交 ROI 为本场千川净成交金额 ÷ 同口径消耗'
+  const data: SpendData = { sessionId: session.id, from: session.startedAt, to: session.endedAt,
+    status: 'ok', source: '千川投放报表', note: note + '。按北京时间核对开播与下播。', spendYuan, roi }
+  return { identity, data }
 }
 
 /** 本机没有授权快照目录，不从 userData 的浏览器缓存或自行放入的文件推断授权。 */

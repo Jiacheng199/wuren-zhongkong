@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest'
-import { readSpend, type SpendEvidence } from './spend'
+import { zipSync } from 'fflate'
+import { parseSpendFiles, readSpend, type SpendEvidence } from './spend'
 
 // 合成哨兵总览，账户日汇总、平台展示 ROI、全场 GMV 均故意与下播净结算不同。
 const from = Date.parse('2026-01-01T12:00:00.000Z')
@@ -29,6 +30,90 @@ type Room = SpendEvidence['overview']['liveRooms'][number]
 const withRooms = (...liveRooms: Room[]) =>
   read({ ...input, spendEvidence: { ...evidence, overview: { ...evidence.overview, liveRooms } } })
 const noValues = { spendYuan: null, roi: null }
+
+// 联调方法：按哨兵 c46581b 的 room.start_time/end_time、room_id、aweme_id 与
+// stat_cost_for_roi2、total_order_settle_amount_for_roi2_1h 构造脱敏单场数据。
+// 金额列名参考巨量引擎开放平台 1804363488115850、1844129152007108。非后台原表。
+const header = ['开播时间', '下播时间', '抖音号ID', '直播间ID', '账户ID', '整体消耗(元)', '净成交金额(元)', '净成交ROI']
+const values = ['2026-01-01 20:00:00', '2026-01-01 21:00:00', '44', '33', binding.advertiserId, '12.50', '50', '4.00']
+function csv(columns = header, data = values) {
+  return { name: '原文件.csv', bytes: Buffer.from('\uFEFF' + columns.join(',') + '\r\n' + data.join(',')) }
+}
+function xlsx(extra = '', entries: Record<string, Uint8Array> = {}) {
+  const namespace = 'http://schemas.openxmlformats.org'
+  const sheet = namespace + '/spreadsheetml/2006/main'
+  const rel = namespace + '/officeDocument/2006/relationships'
+  const data = [header, values].map((row, i) => `<row r="${i + 1}">` + row.map((v, j) =>
+    `<c r="${String.fromCharCode(65 + j)}${i + 1}" t="inlineStr"><is><t>${v}</t></is></c>`).join('') + '</row>').join('')
+  return { name: '原文件.xlsx', bytes: Buffer.from(zipSync({
+    '[Content_Types].xml': Buffer.from(`<Types xmlns="${namespace}/package/2006/content-types"><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/></Types>`),
+    'xl/workbook.xml': Buffer.from(`<workbook xmlns="${sheet}" xmlns:r="${rel}"><sheets><sheet name="直播" sheetId="1" r:id="rId1"/></sheets></workbook>`),
+    'xl/_rels/workbook.xml.rels': Buffer.from(`<Relationships xmlns="${namespace}/package/2006/relationships"><Relationship Id="rId1" Type="${rel}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`),
+    'xl/worksheets/sheet1.xml': Buffer.from(`<worksheet xmlns="${sheet}"><sheetData>${data}${extra}</sheetData></worksheet>`),
+    ...entries
+  })) }
+}
+
+it('CSV 与单表 XLSX 交付同一份预览，原始标识只给确认步骤', async () => {
+  const preview = await parseSpendFiles(session, [csv()])
+  expect(preview.identity).toMatchObject({
+    startedAt: from, endedAt: to, timezone: 'Asia/Shanghai', advertiserId: binding.advertiserId, roomId: '33', awemeId: '44'
+  })
+  expect(preview.data).toMatchObject({ sessionId: session.id, from, to, status: 'ok', spendYuan: 12.5, roi: 4 })
+  expect(JSON.stringify(preview.data)).not.toContain(binding.advertiserId)
+  expect(await parseSpendFiles(session, [xlsx()])).toEqual(preview)
+})
+
+it('只取千川明确归因的净成交，不用全场 GMV、普通支付或其他平台的 ROI', async () => {
+  const cost = [...header.slice(0, 5), '千川消耗（元）']
+  for (const column of ['成交金额', '支付GMV', '净成交金额', '整体成交金额', '目标ROI']) {
+    const file = csv([...cost, column], values.slice(0, 7))
+    expect((await parseSpendFiles(session, [file])).data).toMatchObject({ spendYuan: 12.5, roi: null })
+  }
+  const file = csv([...cost, '千川净成交金额'], values.slice(0, 7))
+  expect((await parseSpendFiles(session, [file])).data.roi).toBe(4)
+  const zero = csv(cost, [...values.slice(0, 5), '0'])
+  expect((await parseSpendFiles(session, [zero])).data).toMatchObject({ spendYuan: 0, roi: null })
+})
+
+it('缺少部分 ID 时只传表内可核实的店铺与抖音号供人工核对；只有时间则拒绝', async () => {
+  const columns = ['开播时间', '下播时间', '店铺名称', '抖音号名称', '千川消耗']
+  const data = [...values.slice(0, 2), '测试店', '测试号', '"1,230.45"']
+  const { identity, data: result } = await parseSpendFiles(session, [csv(columns, data)])
+  expect(identity).toMatchObject({ shopName: '测试店', awemeName: '测试号' })
+  expect(identity.roomId).toBeUndefined()
+  expect(result).toMatchObject({ spendYuan: 1230.45, roi: null })
+  await expect(parseSpendFiles(session, [csv([...columns.slice(0, 2), '千川消耗'], [...data.slice(0, 2), '12'])])).rejects.toThrow(/店铺或抖音号/)
+})
+
+it('拒绝歧义、日汇总、跨场、丢位标识、金额冲突和缺失', async () => {
+  for (const file of [
+    csv([...header, '整体消耗（元）']), csv([...header, '统计日期']), csv([...header, '计划ID']),
+    csv([...header, '统计范围'], [...values, '日汇总']), csv([...header, '口径'], [...values, '全部账户']),
+    csv(header, [...values.slice(0, 5), '0', '50', '4']), csv(header, [...values.slice(0, 7), '"4']),
+    csv(header.slice(1), values.slice(1)), csv(header, [...values.slice(0, 7), '3.2']),
+    csv(header, [...values.slice(0, 5), '--']), csv(header, [...values.slice(0, 4), '9.0072E+15', ...values.slice(5)]),
+    csv(header, ['2026-02-30 20:00:00', ...values.slice(1)]), csv(header, [...values, '\n' + values.join(',')]),
+    csv(header, values.map(v => v.replace('2026-01-01', '2026-01-03')))
+  ]) await expect(parseSpendFiles(session, [file])).rejects.toThrow()
+})
+
+it('拒绝宏、公式、外链、稀疏巨表、多工作表与超限文件，错误不回显原文', async () => {
+  const secret = 'PRIVATE_INPUT'
+  const files = [
+    csv([...header, '备注'], [...values, '=' + secret]), xlsx('<row><c r="I3"><f>1+1</f><v>2</v></c></row>'),
+    xlsx('', { 'xl/vbaProject.bin': Buffer.from(secret) }),
+    xlsx('', { 'xl/externalLinks/externalLink1.xml': Buffer.from(secret) }),
+    xlsx('', { 'xl/worksheets/sheet2.xml': Buffer.from(secret) }),
+    xlsx('<row><c r="XFD1048576"><v>1</v></c></row>'),
+    xlsx('', { 'xl/sharedStrings.xml': Buffer.alloc(16 * 1024 * 1024, 65) }),
+    { name: secret + '.xlsx', bytes: Buffer.from('bad zip') },
+    { name: secret + '.csv', bytes: Buffer.alloc(8 * 1024 * 1024 + 1) }
+  ]
+  for (const selected of [[], [csv(), csv()], ...files.map(f => [f])]) {
+    await expect(parseSpendFiles(session, selected)).rejects.toThrow(/^(?!.*PRIVATE_INPUT).*[\u4e00-\u9fff]/)
+  }
+})
 
 it('只读绑定账户的同场下播净结算，金额为元、ROI 为倍数，不返回任何账户信息', async () => {
   const result = await withRooms({ ...room, accountId: 'other', spendToday: 200 }, room)
