@@ -17,7 +17,7 @@ assert(!/[<>&"]|https?:|\/Users\//.test(data))
 mkdirSync(out,{recursive:true,mode:0o700})
 const save = (file, value, mode=0o600) => writeFileSync(join(out,file),value,{mode})
 save('功能架构.html',`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><title>功能架构</title><style>body{margin:0}${css}</style><body><div id="atlas"></div><script>${js}\nshowAtlas(document.getElementById("atlas"),${JSON.stringify(data)})</script></body></html>`)
-save('覆盖清单.md', '# 功能架构\n\nWindows 0.1.122 cceb7ce · Mac 0.1.121 6aba403\n\n未发布的对照实现包括 RD-0050 83caedd、RD-0052 574d1be、RD-0056 dd1852a、RD-0048 dba5e82 和 RD-0051 e2a2d9d。滚动保护与连续补读来自不同分支。\n\n模块以 src/main 为起点，@ 表示仓库根目录。\n'+rows.map(r=>{
+save('覆盖清单.md', '# 功能架构\n\nWindows 0.1.122 cceb7ce · Mac 0.1.121 6aba403\n\n未发布的对照实现包括 RD-0050 83caedd、RD-0052 574d1be、RD-0056 dd1852a、RD-0048 dba5e82 和 RD-0051 e2a2d9d。滚动保护与连续补读来自不同分支。网页多标签按 RD-0057 5f854dd 核对，严格隐藏执行按 RD-0048 开发工作树核对，待组合联测。\n\n模块以 src/main 为起点，@ 表示仓库根目录。\n'+rows.map(r=>{
   if (r.startsWith('#')) return '\n## '+r.slice(1)+'\n'
   const [name,,,,,,,ref,state] = r.split('|')
   return '- '+name+' · '+(state || (ref.startsWith('@')?'Mac 本机':'正式版'))+' · '+ref
