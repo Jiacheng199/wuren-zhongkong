@@ -17,7 +17,7 @@ assert(!/[<>&"]|https?:|\/Users\//.test(data))
 mkdirSync(out,{recursive:true,mode:0o700})
 const save = (file, value, mode=0o600) => writeFileSync(join(out,file),value,{mode})
 save('功能架构.html',`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><title>功能架构</title><style>body{margin:0}${css}</style><body><div id="atlas"></div><script>${js}\nshowAtlas(document.getElementById("atlas"),${JSON.stringify(data)})</script></body></html>`)
-save('覆盖清单.md', '# 功能架构\n\nWindows 0.1.122 cceb7ce · Mac 0.1.121 6aba403\n\n候选 684d375 未发布。仅含 RD-0048、RD-0051、RD-0057 及同屏重绘保护 4e0ef56。完整 RD-0050、RD-0052、RD-0056 和 RD-0039 至 RD-0041 不在本次范围。\n\n模块以 src/main 为起点，@ 表示仓库根目录。\n'+rows.map(r=>{
+save('覆盖清单.md', '# 功能架构\n\nWindows 0.1.123 684d375 · Mac 0.1.121 6aba403\n\n第 123 次常规发布新增 RD-0048、RD-0051、RD-0057 及同屏重绘保护 4e0ef56。完整 RD-0050、RD-0052、RD-0056 和 RD-0039 至 RD-0041 未发布。切到配置后的长时刷新待真机验证。\n\n模块以 src/main 为起点，@ 表示仓库根目录。\n'+rows.map(r=>{
   if (r.startsWith('#')) return '\n## '+r.slice(1)+'\n'
   const [name,,,,,,,ref,state] = r.split('|')
   return '- '+name+' · '+(state || (ref.startsWith('@')?'Mac 本机':'正式版'))+' · '+ref
