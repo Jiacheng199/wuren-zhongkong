@@ -6,7 +6,7 @@ import { attachCartSweeper, connectPageToEngine } from './wire'
 
 afterEach(() => { vi.useRealTimers() })
 
-function setup() {
+function setup(original = false) {
   vi.useFakeTimers()
   const snapshot = (ids: string[], room = 'one'): PageSnapshotEx => ({
     at: Date.now(), url: 'file:///mock', page: 'liveConsole', loggedIn: true, live: true,
@@ -21,15 +21,66 @@ function setup() {
     getSnapshot: vi.fn(async () => full),
     cartView: async () => ({ rows: full.cart, atStart: true, atEnd: true, wheelPoint: { x: 1, y: 1 } })
   }
-  const connection = connectPageToEngine(source, { reportPage: vi.fn(), raiseAlert: vi.fn(), clearAlert: vi.fn(), noteManualAction: vi.fn() })
+  const reportPage = vi.fn()
+  const connection = connectPageToEngine(source, { reportPage, raiseAlert: vi.fn(), clearAlert: vi.fn(), noteManualAction: vi.fn() })
   const reader = vi.fn(() => back)
-  const sweeper = automaticCart(source, { reader, current: () => true, onNavigation: () => vi.fn() } as unknown as Parameters<typeof automaticCart>[1], connection, attachCartSweeper({ bridge: source, connection }), () => false)
+  const background = {
+    reader, current: () => true, onNavigation: () => vi.fn(), originalOnly: () => original,
+    work: { allowed: () => original, lease: async () => () => original }
+  }
+  const sweeper = automaticCart(source, background as unknown as Parameters<typeof automaticCart>[1], connection, attachCartSweeper({ bridge: source, connection }), () => false)
   const emit = (patch: Partial<PageSnapshotEx> = {}) => connection.ingest({ ...front(), ...patch })
   const change = (ids: string[], room?: string) => { full = snapshot(ids, room); emit() }
   const ids = () => connection.catalog.rows().map(r => r.productId)
   emit()
-  return { sweeper, change, emit, ids, reader, source, back, full }
+  return { sweeper, change, emit, ids, reader, source, back, full, reportPage }
 }
+
+it('隐藏原页只在补读快照里出现的行，不等扫到底就交给讲解，切场后清空', async () => {
+  const { source, full, sweeper, ids, reportPage, change } = setup(true)
+  Object.assign(source, {
+    getSnapshot: async () => ({ ...full, cart: full.cart.slice(1) }),
+    cartView: async () => ({ rows: full.cart, atEnd: true, atStart: true, wheelPoint: { x: 1, y: 1 } })
+  })
+  await vi.advanceTimersByTimeAsync(500)
+  expect(sweeper.getStatus()).toMatchObject({ state: 'reading', complete: false })
+  expect(ids()).toEqual(['a', 'b', 'c'])
+  expect(reportPage).toHaveBeenCalledWith(expect.objectContaining({
+    cart: expect.arrayContaining([expect.objectContaining({ cartIndex: 2, productId: 'b' })])
+  }))
+  await sweeper.pause()
+  expect(ids()).toEqual(['a', 'b', 'c'])
+  change(['x', 'y'], 'two')
+  expect(ids()).toEqual(['x'])
+  sweeper.stop()
+})
+
+it('补读被讲解打断后原页到底，核实序号齐全即结束重试', async () => {
+  const { source, full, emit, sweeper } = setup(true)
+  const rows = full.cart.map(({ productId, ...r }) => ({ ...r, pageRowId: productId }))
+  emit({ cart: rows.slice(0, 1) })
+  Object.assign(source, {
+    getSnapshot: async () => ({ ...full, cart: rows }),
+    cartView: async () => ({ rows, atEnd: true, atStart: true, wheelPoint: { x: 1, y: 1 } })
+  })
+  await vi.advanceTimersByTimeAsync(500)
+  expect(sweeper.isSweeping()).toBe(true)
+  await sweeper.pause()
+  await vi.advanceTimersByTimeAsync(100)
+  emit({ cart: rows.slice(-1), cartAtEnd: true })
+  await vi.advanceTimersByTimeAsync(1600)
+  expect(sweeper.getStatus()).toMatchObject({ complete: true, known: 3, totalConfirmed: true })
+  sweeper.stop()
+})
+
+it.each([{ url: 'file:///elsewhere' }, { cartTotalEstimate: 4 }, { offline: true }])('隐藏页失配时不提前交给讲解 %j', async patch => {
+  const { source, full, sweeper, reportPage, ids } = setup(true)
+  source.getSnapshot = async () => ({ ...full, ...patch })
+  await vi.advanceTimersByTimeAsync(500)
+  expect(ids()).toEqual(['a'])
+  expect(reportPage.mock.calls.flatMap(([p]) => p.cart ?? []).some(r => r.productId === 'b')).toBe(false)
+  sweeper.stop()
+})
 
 it('按商品编号处理同名换序、同数替换、上下架，重复快照不追加扫描', async () => {
   const { change, ids, reader, source, sweeper } = setup()

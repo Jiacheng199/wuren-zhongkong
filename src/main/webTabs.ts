@@ -113,6 +113,23 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
       view.setVisible(shown && active === id)
     }
   }
+  // 原生隐藏后 Chromium 仍会把长期未合成的页面降到约 1 帧/秒。
+  // 只让合成器绘制左上角 1 个逻辑像素，结果直接丢弃，不显示页面、不阻止休眠。
+  let paintTimer: ReturnType<typeof setInterval> | undefined
+  let painting = false
+  async function paintHiddenPage() {
+    if (painting || closed || home.isDestroyed() || page.getVisible() || home.isLoadingMainFrame() || !isHome(home.getURL())) return
+    painting = true
+    try {
+      await home.capturePage({ x: 0, y: 0, width: 1, height: 1 }, { stayHidden: true, stayAwake: false })
+    } catch {
+      // 导航或关闭时渲染表面可能消失。实际帧心跳仍由页面报告。
+    } finally {
+      painting = false
+    }
+  }
+  const stopPainting = () => { clearInterval(paintTimer); paintTimer = undefined }
+  home.once('destroyed', stopPainting)
   function syncVisibility() {
     if (closed || home.isDestroyed()) return
     if (!shown || active) {
@@ -120,6 +137,7 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
       if (page.getVisible()) {
         page.setBounds(workBounds())
         page.setVisible(false)
+        paintTimer = setInterval(paintHiddenPage, 250)
         home.emit('wzk-work-page-visibility', false)
       }
       return
@@ -133,6 +151,7 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
       restoring = undefined
       if (closed || home.isDestroyed()) return
       if (shown && !active) {
+        stopPainting()
         page.setBounds(bounds)
         page.setVisible(true)
       } else home.emit('wzk-work-page-visibility', false)
@@ -312,6 +331,7 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
   })
   host.once('closed', () => {
     closed = true
+    stopPainting()
     if (browse && !home.isDestroyed()) home.emit('wzk-browse-page', null)
     clearTimeout(timeout)
     for (const wc of [ui, ...[...children.values()].map(c => c.view.webContents)]) {

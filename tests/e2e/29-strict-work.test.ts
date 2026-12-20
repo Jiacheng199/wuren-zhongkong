@@ -117,6 +117,27 @@ const config = mockConfig({
   comments:{answers:[{id:'invoice',keywords:['开票'],answer:'可以备注抬头'}]}
 })
 
+it.skipIf(!enabled)('配置页补读期间语音讲解 8 号，续弹和评论只在隐藏原页执行', async () => {
+  requireBuild()
+  const app = await launchApp({
+    config: { ...config, products: [] }, env: { WZK_WINDOW: 'inactive' },
+    replay: '00:08 现在讲解8号链接\n01:59 欢迎大家'
+  })
+  try {
+    const k = await prepare(app)
+    expect(await k.clickFooter('开播配置')).toBe(true)
+    await until('配置打开原页隐藏', () => app.run('return !h.visible()'))
+    const first = await k.waitRecent('语音讲解 8 号', r => r.kind === 'explain' && r.status !== 'executing', 18000)
+    expect(first).toMatchObject({ cartIndex: 8, status: 'succeeded', reason: { type: 'voice' } })
+    await app.js('page', '__mock.addComment("观众","能开票吗")')
+    await k.waitRecent('回复', r => r.kind === 'replyComment' && r.status === 'succeeded')
+    await until('后台续弹', async () => (await k.state()).keepExplain?.count === 1, 18000)
+    expect(await k.page()).toMatchObject({ clicks: 2, explaining: 8, pops: [8], replies: ['可以备注抬头'] })
+    expect(await app.run('return h.actions.filter(([,visible])=>visible)')).toEqual([])
+    expect(await k.problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
+  } finally { await app.close() }
+})
+
 it.skipIf(!enabled)('同场浏览副本没有商品、评论或自动输入，原页首讲、回复和续弹各一次', {timeout:60000}, async () => {
   requireBuild()
   const app = await launchApp({config,replay:'00:12 现在讲解8号链接\n01:59 欢迎大家'})

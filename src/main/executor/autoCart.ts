@@ -28,7 +28,7 @@ const valid = (rows: Row[]) => rows.every(r => id(r) && r.title.trim() && Number
 
 export function automaticCart(source: PageBridgeEx, background: Background, connection: PageConnection, fallback: CartSweeper, busy: () => boolean): CartSweeper {
   const { catalog } = connection
-  let checkpoint: { key: string; bridge: PageBridgeEx; stage: typeof catalog; expires: number; estimate?: number } | undefined
+  let checkpoint: { key?: string; lease?: () => boolean; bridge: PageBridgeEx; stage: typeof catalog; expires: number; estimate?: number } | undefined
   let latest: Snapshot | undefined
   let generation = 0
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -62,6 +62,13 @@ export function automaticCart(source: PageBridgeEx, background: Background, conn
     completeAt = undefined
     message = reason
   }
+  function markComplete() {
+    checkpoint = undefined
+    retryMs = 0
+    completeAt = Date.now()
+    message = ''
+    return completeAt
+  }
   function schedule(delay: number) {
     if (timer || stopped || !latest?.cartPartial || !latest.live) return
     timer = setTimeout(() => {
@@ -93,7 +100,7 @@ export function automaticCart(source: PageBridgeEx, background: Background, conn
     const old = catalog.rows()
     const changed = !prev || liveKey(prev) !== liveKey(s) || prev.live !== s.live ||
       prev.cartTotalEstimate !== s.cartTotalEstimate || prev.cartPartial !== s.cartPartial ||
-      conflicts(old, s.cart) || (!!checkpoint && (pairedKey(s) !== checkpoint.key || conflicts(checkpoint.stage.rows(), s.cart)))
+      conflicts(old, s.cart) || (!!checkpoint && (independent(s) !== checkpoint.key || conflicts(checkpoint.stage.rows(), s.cart)))
     if (changed) invalidate('商品列表有变化，正在重新核对')
     if (s.cart.length && (new Set(s.cart.map(r => r.cartIndex)).size !== s.cart.length ||
         s.cart.some(r => !r.title.trim() || !Number.isInteger(r.cartIndex) || r.cartIndex < 1))) {
@@ -125,8 +132,7 @@ export function automaticCart(source: PageBridgeEx, background: Background, conn
           const end = Math.max(...latest.cart.map(r => r.cartIndex))
           if (rows.length !== end || !valid(rows) || rows.some((r, i) => r.cartIndex !== i + 1)) return
           catalog.confirmEnd(end)
-          completeAt = Date.now()
-          message = ''
+          markComplete()
           clearTimeout(timer)
           timer = undefined
           schedule(120000)
@@ -149,13 +155,15 @@ export function automaticCart(source: PageBridgeEx, background: Background, conn
     try {
       const lease = key ? undefined : await background.work.lease()
       const bridge = key ? background.reader(key) : source
-      if (!checkpoint || checkpoint.bridge !== bridge || checkpoint.key !== key || checkpoint.expires <= Date.now()) {
-        checkpoint = key ? { key, bridge, stage: createCartCatalog(), expires: Date.now() + 90000 } : undefined
+      const current = () => epoch === generation && !busy() && background.ready?.() !== false && (lease ? lease() : background.current(bridge))
+      if (!current()) throw Error('本轮已失效')
+      if (!checkpoint || checkpoint.bridge !== bridge || checkpoint.key !== key || checkpoint.expires <= Date.now() ||
+          (checkpoint.lease && !checkpoint.lease())) {
+        checkpoint = { key, lease, bridge, stage: createCartCatalog(), expires: Date.now() + 90000 }
       }
       const saved = checkpoint
-      const stage = saved?.stage ?? createCartCatalog()
+      const stage = saved.stage
       const resumeIndex = prefix(stage.rows())
-      const current = () => epoch === generation && !busy() && background.ready?.() !== false && (lease ? lease() : background.current(bridge))
       scanEpoch = epoch
       scan = createCartSweeper({
         bridge: {
@@ -178,13 +186,16 @@ export function automaticCart(source: PageBridgeEx, background: Background, conn
         resumeIndex, catalog: stage, isBusy: busy, isAllowed: current, stepGapMs: lease ? 40 : 180, settlePollMs: lease ? 65 : 100,
         ingest(s) {
           if (!current()) throw Error('本轮已失效')
-          if (conflicts(stage.rows(), s.cart) || conflicts(catalog.rows(), s.cart) ||
-              (saved && (!s.cartPartial || (saved.estimate !== undefined && s.cartTotalEstimate !== saved.estimate)))) {
+          if ((lease && (s.url !== latest?.url || s.cartTotalEstimate !== latest.cartTotalEstimate)) ||
+              conflicts(stage.rows(), s.cart) || conflicts(catalog.rows(), s.cart) ||
+              !s.cartPartial || (saved.estimate !== undefined && s.cartTotalEstimate !== saved.estimate)) {
             invalid = true
             throw Error('后台排品不一致')
           }
-          if (saved) saved.estimate = s.cartTotalEstimate
+          saved.estimate = s.cartTotalEstimate
           stage.ingest(s)
+          // 同一隐藏原页刚核实的行立即可供讲解；独立页仍须整轮一致才可合并。
+          if (lease && catalog.ingest(s)) connection.reportCart()
         }
       })
       const result = await scan.sweepNow()
@@ -202,13 +213,10 @@ export function automaticCart(source: PageBridgeEx, background: Background, conn
         throw Error('两页商品或场次不一致')
       }
       // 只提交本轮商品，讲解、评论、在线人数仍完全来自前台。
-      checkpoint = undefined
-      completeAt = Date.now()
-      retryMs = 0
+      const at = markComplete()
       catalog.clear()
-      catalog.ingest({ at: completeAt, cart: rows.map(r => ({ ...r, explaining: false })) })
+      catalog.ingest({ at, cart: rows.map(r => ({ ...r, explaining: false })) })
       catalog.confirmEnd(rows.length)
-      message = ''
       connection.reportCart()
       return { ...result, manual }
     } catch (err) {
@@ -264,7 +272,8 @@ export function automaticCart(source: PageBridgeEx, background: Background, conn
         if (checkpoint) {
           const rows = checkpoint.stage.rows()
           const count = prefix(rows)
-          if (!count || !background.current(checkpoint.bridge)) checkpoint = undefined
+          const attached = checkpoint.lease ? checkpoint.lease() : background.current(checkpoint.bridge)
+          if (!count || !attached) checkpoint = undefined
           else if (count < rows.length || checkpoint.stage.totalConfirmed()) {
             const stage = createCartCatalog()
             stage.ingest({ at: Date.now(), cartPartial: true, cart: rows.slice(0, count).map(row => ({ ...row, explaining: false })) })

@@ -284,6 +284,14 @@ describe.skipIf(!enabled)('联调：开播配置、复盘、反馈在主窗口�
       console.log(`百应页面每秒画的帧数：直播控制 ${open}，开播配置 ${covered}`)
       // 这台机器上窗口本来就不怎么画（没有显示器的测试机）时比不出来，只记数
       if (open >= 10) expect(covered).toBeGreaterThanOrEqual(open / 2)
+      // 首个采样窗口里可能仍有满速的帧。原问题在隐藏 3～4 秒后才稳定出现。
+      await new Promise(r => setTimeout(r, 3000))
+      const sustained = await frames()
+      console.log(`开播配置持续打开后每秒画的帧数：${sustained}`)
+      if (open >= 10) expect(sustained).toBeGreaterThanOrEqual(open / 2)
+      expect(await clickIn(app, 'config', '.topbar .panel-close')).toBe(true)
+      await until('返回直播控制', () => gone(app, 'config'))
+      if (open >= 10) expect(await frames()).toBeGreaterThanOrEqual(open / 2)
     } finally {
       await app.close()
     }
