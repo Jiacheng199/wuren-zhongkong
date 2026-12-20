@@ -44,6 +44,41 @@ describe('双页讲解', () => {
     expect(() => checkPair(live, away, key, pop, cached)).toThrow()
     expect(() => checkPair(away, live, key, pop, { ...cached, productId: 'new' })).toThrow()
   })
+  it('开始续弹时 8 号已滚出，随后多次滚回同一商品，最后一次重检仍只点一次', async () => {
+    const away = { ...live, cartPartial: true, cart: [], currentExplainCartIndex: undefined }
+    const cached = { ...row, seenAt: 1 }
+    const clicked = vi.fn()
+    let page: PageSnapshotEx = away
+    const back: Parameters<typeof pairedBridge>[1] = {
+      ...createFakeBridge(), getSnapshot: async () => live,
+      locate: async () => ({ found: true, visible: true, text: '弹出讲解卡', rect }),
+      async clickAt(_r, _s, guard) { page = live; await guard!(); clicked() }
+    }
+    const pair = pairedBridge({ getSnapshot: async () => page }, back, key, pop, cached, () => {}, away)
+    for (page of [away, live, away, live, away]) await pair.getSnapshot()
+    await pair.locate(target)
+    await pair.clickAt(rect)
+    await expect(pair.clickAt(rect)).rejects.toThrow()
+    expect(clicked).toHaveBeenCalledTimes(1)
+  })
+  it.each(['换品', '停止后重开', '完整列表', '身份缺失', '同号换货', '离开直播页', '切换场次', '首次讲解'])('重新出现时仍拦截%s', async reason => {
+    const initial: PageSnapshotEx = { ...live, cartPartial: true, cart: [], currentExplainCartIndex: undefined }
+    if (reason === '停止后重开') initial.cart = [{ ...row, explaining: false }]
+    if (reason === '完整列表') initial.cartPartial = false
+    if (reason === '切换场次') initial.liveIdentity = { ...live.liveIdentity!, room: 'other' }
+    const n = reason === '换品' ? 4 : 8
+    const returned = {
+      ...live, currentExplainCartIndex: n,
+      cart: [{ ...row, cartIndex: n, productId: reason === '同号换货' ? 'new' : row.productId }]
+    }
+    const front = { getSnapshot: async () => reason === '离开直播页' ? { ...returned, page: 'other' as const } : returned }
+    const back = { ...createFakeBridge(), getSnapshot: async () => returned }
+    const cached = reason === '身份缺失' ? undefined : { ...row, seenAt: 1 }
+    const record: ActionRecord = { ...pop, kind: reason === '首次讲解' ? 'explain' : 'explainPop', productId: undefined }
+    const pair = pairedBridge(front, back, key, record, cached, () => {}, initial)
+    await expect(pair.getSnapshot()).rejects.toThrow()
+    expect(back.hits).toHaveLength(0)
+  })
   it.each(['移动', '遮挡', '禁用', '文字变化', '下播', '换场', '停止', '无异常'])('等待点击后再检查，%s', async fault => {
     let verified = false
     const clicked = vi.fn()
