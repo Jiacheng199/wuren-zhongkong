@@ -31,4 +31,14 @@
 .recap li > div { min-width: 0; overflow-wrap: anywhere; }
 .recap li small { display: block; color: #9aa0a8; font-size: 12px; }
 .rc-suspects ul { border-color: #6b4d16; }
+.recap main { padding-top: 12px; }
+.recap h2.rc-part { margin: 20px 0 8px; font-size: 17px; color: #a0d5ff; }
+.recap .rc-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); padding: 6px; margin-bottom: 10px; }
+.recap .rc-metrics > div { display: block; border: 0; }
+.rc-metrics dd { font-size: 17px; font-weight: 600; }
+.rc-table { overflow-x: auto; margin-bottom: 10px; }
+.rc-table table { width: 100%; border-collapse: collapse; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.rc-table th, .rc-table td { padding: 8px; text-align: right; border-bottom: 1px solid #30363e; }
+.rc-table th { color: #adb7c4; font-weight: 500; }
+.rc-table :is(th, td):first-child { text-align: left; }
 .rc-when { font-family: 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif; font-variant-numeric: tabular-nums; }

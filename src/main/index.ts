@@ -367,12 +367,16 @@ function start(): void {
     // 大模型没接（默认不发任何请求），建议回复只来自标准答案库。
     // 每场评论记成 CSV，本机用户数据目录的 comments 文件夹保留 90 天。
     const pageBridge = bridge
+    pageBridge.onSnapshot((snap) => transcript?.observeTalk(snap))
+    webContents.on('did-start-loading', () => transcript?.observeTalk())
+    webContents.on('render-process-gone', () => transcript?.observeTalk())
     // 帧心跳：收在后台的页面不刷新了，软件就滚不动列表、点不准 —— 马上调出并暂停
     renderWatch = createRenderWatch({
       webContents,
       bridge: pageBridge,
       onStalled: (info) => {
         if (useMock && windowMode === 'hidden') return
+        transcript?.observeTalk()
         if (!summonForOperator()) return
         engine.raiseAlert({ code: 'pageStalled', message: `收在后台的百应页面已经 ${Math.round(info.sinceMs / 1000)} 秒没有刷新，软件没法在上面找商品和点击。已把页面调出来并暂停；看一下页面是否正常，再点“恢复”` })
       },

@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import type { RecapReport } from '@shared/recap'
 import { RecapApp } from './Recap'
 import { headline, plainText, sections, sessionLabel, spanText } from './view'
+import { analysis } from './analysis'
 
 it('复盘首次渲染时先等场次就绪，避免评论回看翻页后又被重置', () => {
   const source = {
@@ -33,6 +34,32 @@ const base: RecapReport = {
 }
 
 describe('复盘的文字', () => {
+  it('同场经营、排名和讲解同期增量按区间展示，区分零值、缺失和未接入', () => {
+    const meta = { sessionId: 'x', status: 'ok' as const, from: T0, to: base.session.endedAt, source: '离线样本', note: '支付口径' }
+    const starts = [{ cartIndex: 1, from: T0, to: T0 + 1500 }, { cartIndex: 2, from: T0 + 1500, to: T0 + 2000 }, { cartIndex: 1, from: T0 + 4000 }]
+    const saved = { session: base.session, source: 'page' as const, comments: 0, commentFile: null, replies: 0, explains: 2, products: 2, summary: '本场总结', talks: { starts, interrupted: false } }
+    const products = [{ cartIndex: 1, units: 5, salesYuan: 30 }, { cartIndex: 2, units: 2, salesYuan: 50 }, { cartIndex: 3, units: 2 }]
+    const events = [
+      { at: T0, cartIndex: 1, clicks: 3, orders: 0, salesYuan: 0 },
+      { at: T0 + 1500, cartIndex: 1, clicks: 99, orders: 99 },
+      { at: T0 + 1500, cartIndex: 2, clicks: 1, orders: 1, salesYuan: 40 },
+      { at: T0 + 4100, cartIndex: 1, orders: 99 }
+    ]
+    const business = { ...meta, gmvYuan: 80, clickRate: 0.125, products, events }
+    const r = { ...base, saved, business, spend: { ...meta, spendYuan: 0, roi: 8 } }
+    const [shop, host] = analysis(r)
+    expect(shop!.rows.map((row) => [row[1], row[3]])).toEqual([['1', '2'], ['2', '1'], ['2', '—']])
+    expect(host!.rows[0]).toEqual(['1 号', '2 次', '1.5 秒', '3 次', '0 单', '0.00 元'])
+    expect(host!.rows[1]).toEqual(['2 号', '1 次', '0.5 秒', '1 次', '1 单', '40.00 元'])
+    const text = plainText(r)
+    expect(text).toMatch(/直播经营[\s\S]*主播表现[\s\S]*中控台运行复盘/)
+    for (const term of ['支付口径', '12.50%', '零消耗，不计算', '订单数：暂无数据', '不代表主播带来的成交', '有效讲解时长：2 秒']) expect(text).toContain(term)
+    expect(text).not.toContain('99 单')
+    expect(plainText({ ...r, business: { ...business, events: [...events, events[0]!] } })).toContain('重复时间记录')
+    expect(plainText(base)).toContain('GMV：未接入')
+    expect(plainText({ ...base, products: [{ cartIndex: 8, count: 2 }] })).toContain('本场讲解：2 次（软件）')
+    expect(plainText({ ...base, session: { ...base.session, state: 'cut' } })).not.toContain('直播经营')
+  })
   it('下播报表在文字版区分零值、缺失和估计时间，不虚报操作', () => {
     const saved = { session: base.session, source: 'seen' as const, comments: 0, commentFile: null, replies: null, explains: null, products: null, summary: '本场时长 01:05:00。' }
     const text = plainText({ ...base, saved, logsMissing: true })

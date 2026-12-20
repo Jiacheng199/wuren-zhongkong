@@ -82,6 +82,11 @@ describe.skipIf(!enabled)('联调：下播复盘', { timeout: 120_000 }, () => {
     })
     expect(await list()).toHaveLength(1)
     expect(await windowText()).toContain(saved.summary)
+    const body = await windowText()
+    expect(body).toMatch(/直播经营[\s\S]*主播表现[\s\S]*中控台运行复盘/)
+    expect(body).toContain('未接入')
+    expect(await app.js('recap', 'document.documentElement.scrollWidth <= window.innerWidth')).toBe(true)
+    expect(saved.talks.starts).toContainEqual(expect.objectContaining({ cartIndex: 3, to: expect.any(Number) }))
     expect((await latest())?.saved).toEqual(saved)
   })
 

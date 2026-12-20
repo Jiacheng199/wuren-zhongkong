@@ -1,6 +1,7 @@
 /** 下播复盘（CLAUDE.md 第 26 条）：选一场，看这一场的数字和要留意的地方。只读 */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CommentHistory, RecapReport, RecapSession, RecapSuspect } from '@shared/recap'
+import { analysis } from './analysis'
 import { clockSec, elapsedText, headline, plainText, reportTime, sections, sessionLabel, subtitle } from './view'
 
 export interface RecapSource {
@@ -174,12 +175,29 @@ function CopyButton({ text }: { text: () => string }) {
 function Report({ report }: { report: RecapReport }) {
   return (
     <main>
-      {report.saved && (
-        <section>
+      {report.session.state === 'ended' && (
+        <>
           <h2>下播报表</h2>
-          <p className="rc-hint">{reportTime(report.saved)}</p>
-          <p>{report.saved.summary}</p>
-        </section>
+          <p className="rc-hint">{reportTime(report)}</p>
+          {analysis(report).map((part) => (
+            <section key={part.title}>
+              <h2 className="rc-part">{part.title}</h2>
+              {part.notes.map((note) => <p className="rc-hint" key={note}>{note}</p>)}
+              <dl className="rc-metrics">
+                {part.metrics.map(([key, val]) => <div key={key}><dt>{key}</dt><dd>{val}</dd></div>)}
+              </dl>
+              {part.rows.length > 0 && <div className="rc-table">
+                <table aria-label={part.title}>
+                  <thead><tr>{part.columns.map((column) => <th key={column}>{column}</th>)}</tr></thead>
+                  <tbody>{part.rows.map((row) => <tr key={row[0]}>{row.map((cell, i) => <td key={i}>{cell}</td>)}</tr>)}</tbody>
+                </table>
+              </div>}
+              {part.detail.map((line, i) => <div className="rc-hint" key={i}>{line}</div>)}
+            </section>
+          ))}
+          <h2 className="rc-part">中控台运行复盘</h2>
+          {report.saved && <p>{report.saved.summary}</p>}
+        </>
       )}
       <p className="rc-sub">{subtitle(report)}</p>
       <div className="rc-stats">

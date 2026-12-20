@@ -57,8 +57,51 @@ export interface CountItem {
   count: number
 }
 
+/** 仅保留已确认的开讲。没有停止证据时不估算结束时间。 */
+export interface TalkHistory {
+  starts: { cartIndex: number; from: number; to?: number }[]
+  interrupted: boolean
+}
+
+interface SessionData {
+  sessionId: string
+  from: number
+  to: number
+  status: 'ok' | 'unavailable' | 'missing'
+  source: string
+  note: string
+}
+
+interface ProductActivity {
+  cartIndex: number
+  clicks?: number | null
+  orders?: number | null
+  salesYuan?: number | null
+}
+
+export interface BusinessData extends SessionData {
+  gmvYuan?: number | null
+  orders?: number | null
+  averageOrderYuan?: number | null
+  viewers?: number | null
+  peakOnline?: number | null
+  averageStaySec?: number | null
+  exposures?: number | null
+  clickRate?: number | null
+  conversionRate?: number | null
+  products?: (ProductActivity & { units?: number | null })[]
+  /** 同一链接、同一毫秒只提供一条去重后的增量。 */
+  events?: (ProductActivity & { at: number })[]
+}
+
+export interface SpendData extends SessionData {
+  spendYuan?: number | null
+  roi?: number | null
+}
+
 /** 下播自动保存的本机报表，只留汇总，不含评论、话术或操作原文。 */
 export interface SessionReport {
+  talks?: TalkHistory
   session: RecapSession
   source: 'page' | 'seen' | 'manual'
   commentFile: string | null
@@ -70,6 +113,8 @@ export interface SessionReport {
 }
 
 export interface RecapReport {
+  business?: BusinessData
+  spend?: SpendData
   saved?: SessionReport
   logsMissing?: boolean
   session: RecapSession

@@ -1,5 +1,6 @@
 /** 复盘窗口的文字（纯函数）：窗口里显示的和“复制文字版”用的是同一份 */
-import type { CountItem, LatencyStat, RecapReport, RecapSession, RecapSuspect, SessionReport, VoiceOutcome } from '@shared/recap'
+import type { CountItem, LatencyStat, RecapReport, RecapSession, RecapSuspect, VoiceOutcome } from '@shared/recap'
+import { analysis } from './analysis'
 
 /** 需求文档里定的目标 */
 export const TARGET_LATENCY_MS = 3000
@@ -38,13 +39,13 @@ export function sessionLabel(s: RecapSession): string {
   return `${d.getMonth() + 1} 月 ${d.getDate()} 日 ${clock(s.startedAt)} – ${end}${n ? ' · 记录 ' + n : ''}`
 }
 
-export function reportTime({ session, source }: SessionReport): string {
+export function reportTime({ session, saved }: RecapReport): string {
   const time = (at: number) => {
     const d = new Date(at)
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${clockSec(at)}`
   }
-  const start = { page: '页面开播时间', manual: '运营校正时间', seen: '首次检测到开播，时长可能偏短' }[source]
-  return `${time(session.startedAt)} – ${time(session.endedAt)} · ${start}`
+  const start = saved ? { page: '页面开播时间', manual: '运营校正时间', seen: '首次检测到开播，时长可能偏短' }[saved.source] : '历史话术记录，精确到秒'
+  return `${time(session.startedAt)} – ${time(session.endedAt)} · 本机时间 · ${start}`
 }
 
 const OUTCOMES: [VoiceOutcome, string][] = [
@@ -156,7 +157,14 @@ export function suspectLine(s: RecapSuspect): string {
 
 /** 复制到微信、飞书里用的文字版 */
 export function plainText(r: RecapReport): string {
-  const out = r.saved ? [`下播报表 ${reportTime(r.saved)}`, r.saved.summary] : [`直播复盘 ${sessionLabel(r.session)}`]
+  const out = r.session.state === 'ended' ? [`下播报表 ${reportTime(r)}`] : [`直播复盘 ${sessionLabel(r.session)}`]
+  for (const part of analysis(r)) {
+    out.push('', `【${part.title}】`, ...part.notes, ...part.metrics.map(([k, v]) => k + '：' + v))
+    if (part.rows.length) out.push(part.columns.join('\t'), ...part.rows.map((row) => row.join('\t')))
+    out.push(...part.detail)
+  }
+  if (r.session.state === 'ended') out.push('', '【中控台运行复盘】')
+  if (r.saved) out.push(r.saved.summary)
   out.push(subtitle(r), '')
   for (const s of headline(r)) out.push(`${s.label}：${s.value}${s.note ? `（${s.note}）` : ''}`)
   const list = (title: string, lines: string[]): void => {
