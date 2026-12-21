@@ -7,22 +7,40 @@ import type { PageRules } from '@shared/adapter'
 import { PAGE_EVENTS_EX, type PageSnapshotEx } from '../../preload/page/protocol'
 import { createPageBridge, type PageBridgeEx } from './bridge'
 import { createCartCatalog, type CartCatalog } from './cartCatalog'
-import { canRead, hiddenWorkPage, originalExplain } from './hiddenWorkPage'
+import { canRead, hiddenHint, hiddenWorkPage, originalExplain } from './hiddenWorkPage'
 import { browseGuard } from './browseGuard'
 import { COMMENT_INPUT } from './reply'
 import type { ExecutorOptions } from './executor'
 import { liveKey, pairedBridge } from './pairedExplain'
 import { createRenderWatch } from './renderWatch'
-import { buildSameSessionDiag, classifyBackgroundGuard, createDiagnosticLog, type GuardVerdict } from './sameSessionGuard'
+import {
+  analyzeIdentity,
+  buildSameSessionDiag,
+  classifyBackgroundGuard,
+  createDiagnosticLog,
+  type BackgroundExplainState,
+  type GuardVerdict
+} from './sameSessionGuard'
 
 type GuardExecResult = ExecResult & { guardBlockKey?: string }
+
+export function isLiveControlUrl(raw: string): boolean {
+  try {
+    const url = new URL(raw)
+    if (url.username || url.password || url.port) return false
+    return url.origin + url.pathname.replace(/\/$/, '') === 'https://buyin.jinritemai.com/dashboard/live/control' &&
+      !/^#!?\//.test(url.hash)
+  } catch {
+    return false
+  }
+}
 
 /** 同一主窗最底层的离屏视图。未挂载时视口是 0，不可用隐藏标签代替。 */
 function openPage(host: BaseWindow, front: WebContents, rules: PageRules, key: string, lost: (reason: string) => void) {
   const url = new URL(front.getURL())
   if (!app.isPackaged && process.env['WZK_MOCK'] === '1') {
     if (url.protocol !== 'file:' || url.pathname !== pathToFileURL(join(__dirname, '../../mock/zhongkong/index.html')).pathname) throw Error('非联调页面')
-  } else if (url.href !== 'https://buyin.jinritemai.com/dashboard/live/control') throw Error('无法核实直播中控台网址')
+  } else if (!isLiveControlUrl(url.href)) throw Error('无法核实直播中控台网址')
   const view = new WebContentsView({ webPreferences: {
     session: front.session, preload: join(__dirname, '../preload/page.js'), sandbox: true, contextIsolation: true,
     offscreen: true, backgroundThrottling: false, additionalArguments: ['--wzk-explain-only']
@@ -66,6 +84,7 @@ export function installBackgroundExplain(front: WebContents, source: PageBridgeE
   let lastMode = engine.getState().mode
   let lastSnap: PageSnapshotEx | undefined
   let lastPopGuardAlertKey: string | undefined
+  let lastBlockKey: string | undefined
   const diags = createDiagnosticLog(50)
   // 前台列表变成虚拟列表时，补读目录会重建；双页复核仍需保留本场前台实际见过的商品。
   const seen = createCartCatalog()
@@ -82,6 +101,7 @@ export function installBackgroundExplain(front: WebContents, source: PageBridgeE
     if (visible && (original || !page)) interrupt()
     if (!visible) {
       lastPopGuardAlertKey = undefined
+      lastBlockKey = undefined
       engine.clearAlert('backgroundUnavailable')
     }
   })
@@ -89,6 +109,7 @@ export function installBackgroundExplain(front: WebContents, source: PageBridgeE
     const old = page
     page = undefined
     lastPopGuardAlertKey = undefined
+    lastBlockKey = undefined
     interrupt()
     seen.clear()
     work.invalidate()
@@ -109,11 +130,13 @@ export function installBackgroundExplain(front: WebContents, source: PageBridgeE
     old?.close()
     if (!attached) {
       lastPopGuardAlertKey = undefined
+      lastBlockKey = undefined
       engine.clearAlert('backgroundUnavailable')
     }
   }, reset, (status) => {
     if (status === 'ready') {
       lastPopGuardAlertKey = undefined
+      lastBlockKey = undefined
       engine.clearAlert('backgroundUnavailable')
     }
   })
@@ -126,6 +149,22 @@ export function installBackgroundExplain(front: WebContents, source: PageBridgeE
     blocked,
     readOnly
   })
+  const getState = (): BackgroundExplainState => {
+    const browse = browser.info()
+    const idInfo = analyzeIdentity(lastSnap, browse.conflict)
+    const missingFields = browse.missingFields.length > 0 && idInfo.missingFields.length === 0 ? browse.missingFields : idInfo.missingFields
+    return {
+      workState: work.state(),
+      browse,
+      hasIndependentPage: !!page,
+      blocked,
+      readOnly,
+      snapLive: lastLive,
+      identityState: idInfo.state,
+      missingFields,
+      ...(lastBlockKey ? { lastBlockKey } : {})
+    }
+  }
   const open = (key: string) => {
     if (!page) {
       if (!host || host.isDestroyed()) throw Error('未找到百应主窗口')
@@ -159,6 +198,7 @@ export function installBackgroundExplain(front: WebContents, source: PageBridgeE
         if (state.mode === 'running') {
           blocked = false
           lastPopGuardAlertKey = undefined
+          lastBlockKey = undefined
         } else interrupt()
       }
       const manual = state.recent[0]
@@ -211,6 +251,7 @@ export function installBackgroundExplain(front: WebContents, source: PageBridgeE
       const verdict = describeGuard(snap)
       const blockKey = verdict?.blockKey ?? fallbackKey
       const message = verdict?.actionMessage ?? fallbackMessage
+      lastBlockKey = blockKey
       recordDiag(snap, false, 'none', blockKey)
       if (blockKey !== 'guard:blocked' && blockKey !== 'guard:readOnly') {
         if (!isAutoPop || lastPopGuardAlertKey !== blockKey) {
@@ -255,7 +296,7 @@ export function installBackgroundExplain(front: WebContents, source: PageBridgeE
       let lease: (() => boolean) | undefined
       if (useWork) {
         if (page || !work.allowed()) {
-          return blockWithGuard(snap, 'work:visible:missing', '无法核实账号、店铺或直播场次，且原直播页当前在前台显示（未隐藏），前台不会自动点击或滚动。请点顶部“后台运行”核对同场，或切到其他标签隐藏原页')
+          return blockWithGuard(snap, 'work:visible:missing', hiddenHint)
         }
         original = true
         lease = await work.lease()
@@ -273,6 +314,7 @@ export function installBackgroundExplain(front: WebContents, source: PageBridgeE
       }
       check()
       lastPopGuardAlertKey = undefined
+      lastBlockKey = undefined
       const back = current?.bridge ?? source
       const markInput = () => { inputSent = true }
       if (reply) {
@@ -346,7 +388,7 @@ export function installBackgroundExplain(front: WebContents, source: PageBridgeE
   host?.once('closed', dispose)
   return {
     execute, dispose,
-    work, originalOnly, describeGuard,
+    work, originalOnly, describeGuard, getState,
     diagnostics: diags.recent,
     ready: () => browser.allowed() && !blocked && !disposed && (!engine.getState().pausedAt || engine.getState().mode === 'running' || engine.getState().pausedBy === 'startup'),
     reader(key: string) {

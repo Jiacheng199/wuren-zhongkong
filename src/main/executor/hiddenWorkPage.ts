@@ -7,7 +7,8 @@ import type { ExecutorBridge } from './executor'
 import { liveKey } from './pairedExplain'
 import type { WorkPageState } from './sameSessionGuard'
 
-export const hiddenHint = '无法核实账号、店铺或直播场次，且原直播页当前在前台显示（未隐藏），前台不会自动点击或滚动。请点顶部“后台运行”核对同场，或切到其他标签隐藏原页'
+export const hiddenHint =
+  '原直播页当前在前台显示（未隐藏），前台不会自动点击或滚动；百应页面暂未提供自动核验所需的账号、店铺或直播场次（无法核实账号、店铺或直播场次）。请点“开启后台运行”并确认同一场，或切到其他标签隐藏原页'
 
 export function canRead(s: PageSnapshotEx) {
   return s.page === 'liveConsole' && s.loggedIn && s.live && !s.offline && !s.cartRestricted &&

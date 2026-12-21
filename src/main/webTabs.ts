@@ -22,6 +22,24 @@ export function trustedPage(raw: string, mock = false) {
 const route = (url: URL) => url.origin + url.pathname.replace(/\/$/, '') +
   (/^#!?\//.test(url.hash) ? url.hash.split('?')[0] : '')
 
+export interface WebTabsBrowseState {
+  shown: boolean
+  active: number
+  hasBrowse: boolean
+  canBrowse: boolean
+  status: TabState['status']
+  away: boolean
+  available: boolean
+  loading: boolean
+  isHome: boolean
+  reason?: string
+}
+
+export interface EnterBrowseResult {
+  ok: boolean
+  message?: string
+}
+
 export function installWebTabs(host: BaseWindow, page: WebContentsView, start: string, mock: boolean) {
   const root = host.contentView
   const home = page.webContents
@@ -37,9 +55,6 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
   const startRoute = route(new URL(start))
   let homeQuery = new URL(start).search
   const isHome = (url: string) => allowed(url) && route(new URL(url)) === startRoute && new URL(url).search === homeQuery
-  home.on('did-navigate', (_, url) => {
-    if (allowed(url) && route(new URL(url)) === startRoute) homeQuery = new URL(url).search
-  })
   const children = new Map<number, { view: WebContentsView; initial: string }>()
   let active = 0
   let browse = 0
@@ -48,12 +63,20 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
   let area: Rectangle | undefined
   let available = false
   let status: TabState['status'] = 'checking'
-  const canBrowse = () => available && isHome(home.getURL()) && !home.isLoadingMainFrame() &&
-    (mock || startRoute === route(new URL(liveUrl)))
+  const routeAllowed = () => mock || startRoute === route(new URL(liveUrl))
+  const canBrowse = () => available && isHome(home.getURL()) && !home.isLoadingMainFrame() && routeAllowed()
   const events: NodeJS.EventEmitter = home
+  const queryReady = () => {
+    if (!closed && !home.isDestroyed() && !available && !home.isLoadingMainFrame()) {
+      events.emit('wzk-browse-query-ready')
+    }
+  }
   events.on('wzk-browse-ready', (ready: boolean) => {
-    available = ready === true
-    if (!available) status = 'paused'
+    const nextAvailable = ready === true
+    const nextStatus = !nextAvailable ? 'paused' : status
+    if (available === nextAvailable && status === nextStatus) return
+    available = nextAvailable
+    status = nextStatus
     notify()
   })
   events.on('wzk-browse-status', (sender: Electron.WebContents, next: TabState['status']) => {
@@ -285,12 +308,32 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
       }
     })
     wc.on('page-title-updated', notify)
-    wc.on('did-navigate', notify)
-    wc.on('did-navigate-in-page', (_, url, main) => {
-      if (main && (wc === home || wc.id === browse) && !isHome(url)) status = 'paused'
+    wc.on('did-navigate', (_, url) => {
+      if (wc === home) {
+        if (allowed(url) && route(new URL(url)) === startRoute) homeQuery = new URL(url).search
+        queryReady()
+      }
       notify()
     })
-    wc.on('did-stop-loading', notify)
+    wc.on('did-navigate-in-page', (_, url, main) => {
+      if (main && wc === home) {
+        const previousQuery = homeQuery
+        if (allowed(url) && route(new URL(url)) === startRoute) homeQuery = new URL(url).search
+        if (!isHome(url) || (browse && homeQuery !== previousQuery)) status = 'paused'
+        queryReady()
+      } else if (main && wc.id === browse && !isHome(url)) {
+        status = 'paused'
+      }
+      notify()
+    })
+    wc.on('did-stop-loading', () => {
+      if (wc === home) queryReady()
+      notify()
+    })
+    wc.on('did-fail-load', (_event, _code, _desc, _url, isMainFrame) => {
+      if (wc === home && isMainFrame !== false) queryReady()
+      notify()
+    })
   }
   watch(page)
   home.ipc.on('tabs:link', (event, url) => {
@@ -337,8 +380,88 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
     }
     children.clear()
   })
+  function getBrowseState(): WebTabsBrowseState {
+    if (closed || home.isDestroyed()) {
+      return {
+        shown: false,
+        active: 0,
+        hasBrowse: false,
+        canBrowse: false,
+        status: 'paused',
+        away: true,
+        available: false,
+        loading: false,
+        isHome: false,
+        reason: 'pageUnavailable'
+      }
+    }
+    const url = home.getURL()
+    const homeOk = isHome(url)
+    const loading = home.isLoadingMainFrame()
+    const hasBrowse = !!browse && children.has(browse)
+    const can = canBrowse()
+    let reason: string | undefined
+    if (loading) reason = 'loading'
+    else if (!routeAllowed()) reason = 'notLiveConsole'
+    else if (!homeOk) reason = 'awayFromLiveConsole'
+    else if (!available) reason = 'notLive'
+    else if (hasBrowse) {
+      if (status === 'confirmable') reason = 'browseConfirmable'
+      else if (status === 'checking') reason = 'browseChecking'
+      else if (status === 'paused') reason = 'browsePaused'
+      else if (active === 0) reason = 'viewingHome'
+    } else if (!shown) reason = 'panelHidden'
+    else if (restoring) reason = 'restoring'
+    return {
+      shown,
+      active,
+      hasBrowse,
+      canBrowse: can,
+      status,
+      away: !homeOk,
+      available,
+      loading,
+      isHome: homeOk,
+      ...(reason ? { reason } : {})
+    }
+  }
+  function enterBrowse(): EnterBrowseResult {
+    if (closed || home.isDestroyed()) return { ok: false, message: '百应页面尚未就绪' }
+    queryReady()
+    if (!shown) return { ok: false, message: '请先切回“直播控制”或“百应”页面再开启后台运行' }
+    if (browse && children.has(browse)) {
+      if (active !== browse) {
+        select(browse)
+        if (status === 'confirmable') return { ok: true, message: '已切到浏览页，请在左侧顶部点“确认同一场”' }
+        if (status === 'paused') return { ok: true, message: '已切到浏览页，当前同场核验已暂停，请关闭浏览页或返回原页核对' }
+        return { ok: true }
+      }
+      if (status === 'confirmable') return { ok: true, message: '请在左侧顶部点“确认同一场”' }
+      if (status === 'checking') return { ok: true, message: '正在核对浏览页与原页是否为同一场直播，请稍候' }
+      if (status === 'paused') return { ok: false, message: '浏览页同场核验已暂停，请关闭浏览页或返回原页核对后再开启' }
+      return { ok: true }
+    }
+    if (restoring) return { ok: false, message: '百应页面正在切换中，请稍候再试' }
+    if (home.isLoadingMainFrame()) return { ok: false, message: '百应页面正在加载中，请等加载完成后再开启后台运行' }
+    if (!routeAllowed() || !isHome(home.getURL())) {
+      return { ok: false, message: '当前未在直播中控台页面，请先返回直播中控台后再开启后台运行' }
+    }
+    if (!available) {
+      return { ok: false, message: '当前未在直播中控台或尚未开播，开播后可开启后台运行' }
+    }
+    if (active !== 0) {
+      select(0)
+      if (restoring) return { ok: false, message: '正在返回直播中控台，请稍候再点一次开启后台运行' }
+    }
+    if (!canBrowse() || restoring || !shown || active || browse) {
+      return { ok: false, message: '百应页面尚未满足开启后台运行条件，请稍候再试' }
+    }
+    open(home.getURL(), true)
+    if (browse && children.has(browse)) return { ok: true }
+    return { ok: false, message: notice || '暂时无法打开直播浏览页，请检查顶部提示' }
+  }
   return {
-    ui, current,
+    ui, current, enterBrowse, getBrowseState,
     layout(rect: Rectangle, visible: boolean) {
       if (shown !== visible) selection++
       shown = visible

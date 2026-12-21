@@ -8,14 +8,18 @@ import { createEngine } from '../engine'
 import { createMemoryLogStore } from '../store'
 import { automaticCart } from './autoCart'
 import type { PageBridgeEx } from './bridge'
+import { isLiveControlUrl } from './backgroundExplain'
 import { browseGuard } from './browseGuard'
-import { originalExplain } from './hiddenWorkPage'
+import { hiddenHint, originalExplain } from './hiddenWorkPage'
 import { attachCartSweeper, connectPageToEngine, createExplainTracker } from './wire'
 import {
   analyzeIdentity,
   buildSameSessionDiag,
   classifyBackgroundGuard,
   createDiagnosticLog,
+  formatBackgroundFeedbackLines,
+  summarizeBackgroundState,
+  type BackgroundExplainState,
   type SameSessionDiag
 } from './sameSessionGuard'
 
@@ -81,10 +85,13 @@ describe('同场核验与后台工作页状态分类（20261221-124910-8b42）',
     })
     expect(missingFront).toBeDefined()
     expect(missingFront!.blockKey).toBe('work:visible:missing')
+    expect(missingFront!.actionMessage).toMatch(/^原直播页当前在前台显示（未隐藏）/)
     expect(missingFront!.actionMessage).toContain('无法核实账号、店铺或直播场次')
     expect(missingFront!.actionMessage).toContain('前台显示')
+    expect(missingFront!.actionMessage).toContain('开启后台运行')
     expect(missingFront!.actionMessage).toContain('后台运行')
     expect(missingFront!.cartMessage).toContain('未自动补读商品列表')
+    expect(hiddenHint).toBe(missingFront!.actionMessage)
 
     const partialFront = classifyBackgroundGuard({
       snap: { ...BASE_SNAP, observedIdentity: { account: '1001', shop: '2002' } },
@@ -284,6 +291,228 @@ describe('browseGuard：完整自动放行、部分缺失无冲突一次确认�
     expect(guard.allowed()).toBe(false)
     guard.dispose()
   })
+
+  it('browseGuard 允许合法 query/普通锚点，拒绝 #/screen 与 #!/screen 子路由，并响应 wzk-browse-query-ready 与加载结束后恢复', () => {
+    const home = makeFakeWebContents('https://buyin.jinritemai.com/dashboard/live/control?room=123#top')
+    const readyEvents: boolean[] = []
+    home.on('wzk-browse-ready', (r: boolean) => readyEvents.push(r))
+
+    const engine = createEngine({ logStore: createMemoryLogStore() })
+    const guard = browseGuard(
+      home as never,
+      RULES,
+      engine,
+      async () => BASE_SNAP,
+      () => {},
+      () => {}
+    )
+
+    // 带合法 query 和普通锚点：应放行 wzk-browse-ready(true)
+    guard.observe({ ...BASE_SNAP, url: 'https://buyin.jinritemai.com/dashboard/live/control?room=123#top' })
+    expect(readyEvents.at(-1)).toBe(true)
+
+    // 模拟 did-start-navigation 清空 webTabs.available 后触发同步查询 wzk-browse-query-ready：立即回复 true
+    readyEvents.length = 0
+    home.emit('wzk-browse-query-ready')
+    expect(readyEvents).toEqual([true])
+
+    // 加载中 -> 加载结束首次收到快照时自动重发 wzk-browse-ready(true)
+    readyEvents.length = 0
+    home.setLoading(true)
+    guard.observe({ ...BASE_SNAP, url: 'https://buyin.jinritemai.com/dashboard/live/control?room=123' })
+    home.setLoading(false)
+    guard.observe({ ...BASE_SNAP, url: 'https://buyin.jinritemai.com/dashboard/live/control?room=123' })
+    expect(readyEvents).toEqual([true])
+
+    // #/screen 与 #!/screen 子路由必须拒绝
+    guard.observe({ ...BASE_SNAP, url: 'https://buyin.jinritemai.com/dashboard/live/control?room=123#/screen' })
+    expect(readyEvents.at(-1)).toBe(false)
+    guard.observe({ ...BASE_SNAP, url: 'https://buyin.jinritemai.com/dashboard/live/control?room=123' })
+    expect(readyEvents.at(-1)).toBe(true)
+    guard.observe({ ...BASE_SNAP, url: 'https://buyin.jinritemai.com/dashboard/live/control#!/screen' })
+    expect(readyEvents.at(-1)).toBe(false)
+
+    // dispose 后不再响应 wzk-browse-query-ready
+    readyEvents.length = 0
+    guard.dispose()
+    home.emit('wzk-browse-query-ready')
+    expect(readyEvents).toEqual([])
+  })
+
+  it('isLiveControlUrl 允许合法中控台带 query 与普通锚点，严格拦截子路由与非白名单地址', () => {
+    expect(isLiveControlUrl('https://buyin.jinritemai.com/dashboard/live/control')).toBe(true)
+    expect(isLiveControlUrl('https://buyin.jinritemai.com/dashboard/live/control/')).toBe(true)
+    expect(isLiveControlUrl('https://buyin.jinritemai.com/dashboard/live/control?room_id=123&tab=cart')).toBe(true)
+    expect(isLiveControlUrl('https://buyin.jinritemai.com/dashboard/live/control?room_id=123#section')).toBe(true)
+    expect(isLiveControlUrl('https://buyin.jinritemai.com/dashboard/live/control#/screen')).toBe(false)
+    expect(isLiveControlUrl('https://buyin.jinritemai.com/dashboard/live/control#!/screen')).toBe(false)
+    expect(isLiveControlUrl('https://buyin.jinritemai.com/dashboard/live/other')).toBe(false)
+    expect(isLiveControlUrl('http://buyin.jinritemai.com/dashboard/live/control')).toBe(false)
+    expect(isLiveControlUrl('https://buyin.jinritemai.com:8443/dashboard/live/control')).toBe(false)
+    expect(isLiveControlUrl('https://evil.example.com/dashboard/live/control')).toBe(false)
+  })
+})
+
+describe('summarizeBackgroundState 全相位映射与 formatBackgroundFeedbackLines 脱敏验证', () => {
+  const makeBg = (patch: Partial<BackgroundExplainState> = {}): BackgroundExplainState => ({
+    workState: 'visible',
+    browse: { attached: false, status: 'none', loading: false, conflict: false, missingFields: ['account', 'shop', 'room'] },
+    hasIndependentPage: false,
+    blocked: false,
+    readOnly: false,
+    snapLive: true,
+    identityState: 'missing',
+    missingFields: ['account', 'shop', 'room'],
+    ...patch
+  })
+
+  it('准确映射 idle / loading / paused / confirmable / checking / focused / visible / ready 八种相位', () => {
+    // 1. idle（未安装 / 只读 / 未开播 / detached）
+    expect(summarizeBackgroundState({})).toMatchObject({ phase: 'idle', canEnterBrowse: false, hasBrowseCopy: false })
+    expect(summarizeBackgroundState({ bgState: makeBg({ readOnly: true }) })).toMatchObject({ phase: 'idle', reason: 'guard:readOnly' })
+    expect(summarizeBackgroundState({ bgState: makeBg({ snapLive: false }) })).toMatchObject({ phase: 'idle', reason: 'live:idle' })
+    expect(summarizeBackgroundState({ bgState: makeBg({ workState: 'detached' }) })).toMatchObject({ phase: 'idle', reason: 'work:detached' })
+
+    // 2. loading（原页加载 / 浏览页加载 / 标签加载）
+    expect(summarizeBackgroundState({ bgState: makeBg({ workState: 'loading' }) })).toMatchObject({ phase: 'loading', reason: 'work:loading' })
+    expect(summarizeBackgroundState({
+      bgState: makeBg({ browse: { attached: true, status: 'checking', loading: true, conflict: false, missingFields: [] } })
+    })).toMatchObject({ phase: 'loading', reason: 'browse:loading', hasBrowseCopy: true })
+
+    // 3. paused（guard blocked / browse paused / conflict）
+    expect(summarizeBackgroundState({ bgState: makeBg({ blocked: true }) })).toMatchObject({ phase: 'paused', reason: 'guard:blocked' })
+    expect(summarizeBackgroundState({
+      bgState: makeBg({ workState: 'ready', browse: { attached: true, status: 'paused', loading: false, conflict: true, missingFields: [] } })
+    })).toMatchObject({ phase: 'paused', reason: 'browse:conflict', hasBrowseCopy: true })
+
+    // 4. confirmable
+    expect(summarizeBackgroundState({
+      bgState: makeBg({ workState: 'ready', browse: { attached: true, status: 'confirmable', loading: false, conflict: false, missingFields: ['room'] }, missingFields: ['room'] }),
+      tabState: { hasBrowse: true, canBrowse: true, status: 'confirmable' }
+    })).toMatchObject({
+      phase: 'confirmable',
+      canEnterBrowse: true,
+      hasBrowseCopy: true,
+      reason: 'browse:confirmable',
+      missingFields: ['room']
+    })
+
+    // 5. checking
+    expect(summarizeBackgroundState({
+      bgState: makeBg({ workState: 'ready', browse: { attached: true, status: 'checking', loading: false, conflict: false, missingFields: [] }, missingFields: [] }),
+      tabState: { hasBrowse: true, canBrowse: true, status: 'checking' }
+    })).toMatchObject({ phase: 'checking', reason: 'browse:checking' })
+
+    // 6. focused
+    expect(summarizeBackgroundState({
+      bgState: makeBg({ workState: 'focused' }),
+      tabState: { hasBrowse: false, canBrowse: true }
+    })).toMatchObject({ phase: 'focused', reason: 'work:focused' })
+
+    // 7. visible（无副本缺身份 & 有已就绪副本但切回原页）
+    expect(summarizeBackgroundState({
+      bgState: makeBg({ workState: 'visible' }),
+      tabState: { hasBrowse: false, canBrowse: true }
+    })).toMatchObject({
+      phase: 'visible',
+      canEnterBrowse: true,
+      hasBrowseCopy: false,
+      reason: 'work:visible:missing',
+      missingFields: ['account', 'shop', 'room']
+    })
+    expect(summarizeBackgroundState({
+      bgState: makeBg({
+        workState: 'visible',
+        browse: { attached: true, status: 'ready', loading: false, conflict: false, missingFields: [] },
+        identityState: 'complete',
+        missingFields: []
+      }),
+      tabState: { hasBrowse: true, canBrowse: true, active: 0, status: 'ready' }
+    })).toMatchObject({
+      phase: 'visible',
+      canEnterBrowse: true,
+      hasBrowseCopy: true,
+      reason: 'work:visible:bound'
+    })
+
+    // 8. ready（隐藏原页 / 浏览页就绪 / 独立离屏页）
+    expect(summarizeBackgroundState({
+      bgState: makeBg({ workState: 'ready', browse: { attached: true, status: 'ready', loading: false, conflict: false, missingFields: [] }, missingFields: [] }),
+      tabState: { hasBrowse: true, canBrowse: true, active: 2, status: 'ready' }
+    })).toMatchObject({ phase: 'ready', reason: 'browse:ready', hasBrowseCopy: true })
+    expect(summarizeBackgroundState({
+      bgState: makeBg({ workState: 'visible', hasIndependentPage: true, identityState: 'complete', missingFields: [] }),
+      tabState: { hasBrowse: false, canBrowse: true }
+    })).toMatchObject({ phase: 'ready', reason: 'independent:ready' })
+    expect(summarizeBackgroundState({
+      bgState: makeBg({ workState: 'ready', missingFields: ['room'] }),
+      tabState: { hasBrowse: false, canBrowse: true }
+    })).toMatchObject({ phase: 'ready', reason: 'work:ready' })
+  })
+
+  it('formatBackgroundFeedbackLines 输出 1~2 行纯脱敏诊断，最多 5 条且绝不泄漏 URL/query/账号/店铺/场次/商品名/评论/语音', () => {
+    const bgState = makeBg({
+      workState: 'visible',
+      browse: {
+        attached: false,
+        status: 'none',
+        loading: false,
+        conflict: false,
+        stopReason: 'https://buyin.jinritemai.com/dashboard/live/control?room_id=SECRET_ROOM_999&account=ACC_888',
+        missingFields: ['account', 'shop', 'room']
+      }
+    })
+    const singleLine = formatBackgroundFeedbackLines({
+      bgState,
+      tabState: { hasBrowse: false, canBrowse: true, reason: 'https://leak.invalid/?token=SECRET_TOKEN' }
+    })
+    expect(singleLine).toHaveLength(1)
+    expect(singleLine[0]).toContain('后台工作页：原页在前台未隐藏')
+    expect(singleLine[0]).toContain('浏览副本：无')
+    expect(singleLine[0]).toContain('后台运行入口：可用')
+    expect(singleLine[0]).toContain('缺失身份字段：账号、店铺、直播场次')
+
+    const diags: SameSessionDiag[] = Array.from({ length: 7 }, (_, i) => ({
+      at: 1000 + i,
+      actionId: `act-${i}`,
+      kind: i % 2 === 0 ? 'explain' : 'explainPop',
+      cartIndex: i + 1,
+      trigger: 'voice',
+      identityState: 'missing',
+      missingIdentityFields: ['account', 'shop', 'room'],
+      workPageVisible: true,
+      workPageLoading: false,
+      workPageFocused: false,
+      browseConfirmState: 'none',
+      inputSent: false,
+      readbackResult: 'none',
+      // 模拟脏 cancelReason 试图注入敏感信息，必须被脱敏过滤
+      cancelReason: i === 6 ? 'https://buyin.jinritemai.com/?room_id=SECRET_ROOM_999 评论原话' : 'work:visible:missing'
+    }))
+
+    const lines = formatBackgroundFeedbackLines({
+      bgState,
+      tabState: { hasBrowse: false, canBrowse: true, reason: 'https://leak.invalid/?token=SECRET_TOKEN' },
+      diagnostics: diags
+    })
+    expect(lines).toHaveLength(2)
+    expect(lines[1]).toContain('后台近5次诊断：')
+    // 仅保留最近 5 条（#3 ~ #7，不含 #1、#2）
+    expect(lines[1]!.split(' | ')).toHaveLength(5)
+    expect(lines[1]).not.toContain('#1[')
+    expect(lines[1]).not.toContain('#2[')
+    expect(lines[1]).toContain('#3[')
+    expect(lines[1]).toContain('#7[')
+    expect(lines[1]).toContain('@other]')
+
+    const joined = lines.join('\n')
+    expect(joined).not.toContain('http')
+    expect(joined).not.toContain('SECRET_ROOM_999')
+    expect(joined).not.toContain('ACC_888')
+    expect(joined).not.toContain('SECRET_TOKEN')
+    expect(joined).not.toContain('评论原话')
+    expect(joined).not.toContain('room_id')
+  })
 })
 
 describe('持续讲解防刷屏与 5 → 6 → 1 四种状态回读分支', () => {
@@ -313,7 +542,7 @@ describe('持续讲解防刷屏与 5 → 6 → 1 四种状态回读分支', () =
     )
     let guardBlock: { key: string; detail: string } | undefined = {
       key: 'work:visible:missing',
-      detail: '无法核实账号、店铺或直播场次，且原直播页当前在前台显示（未隐藏），前台不会自动点击或滚动。请点顶部“后台运行”核对同场，或切到其他标签隐藏原页'
+      detail: hiddenHint
     }
     const execCalls: { kind: string; cartIndex?: number; at: number }[] = []
     let inputSentCount = 0

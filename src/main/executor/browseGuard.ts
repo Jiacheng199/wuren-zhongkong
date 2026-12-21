@@ -9,7 +9,7 @@ import { analyzeIdentity, type BrowseGuardInfo, type BrowseStatus } from './same
 type Status = BrowseStatus
 const identity = (s: PageSnapshotEx) => JSON.stringify(s.observedIdentity ?? s.liveIdentity)
 const live = (s?: PageSnapshotEx) => s?.page === 'liveConsole' && s.loggedIn && s.live && !s.offline &&
-  (s.url.startsWith('file:') || /^https:\/\/buyin\.jinritemai\.com\/dashboard\/live\/control\/?(?:\?[^#]*)?$/.test(s.url))
+  (s.url.startsWith('file:') || /^https:\/\/buyin\.jinritemai\.com\/dashboard\/live\/control\/?(?:\?[^#]*)?(?:#(?!\/|!\/).*)?$/.test(s.url))
 
 /** 副本只能阻止操作。评论、目标选择和确认点击结果始终只读原工作页。 */
 export function browseGuard(
@@ -158,8 +158,13 @@ export function browseGuard(
       evaluate()
     }).catch(() => { if (pending === observer) stop('两页无法重新核对') })
   }
+  let lastLoading = !home.isDestroyed() && home.isLoadingMainFrame()
+  const queryReady = () => {
+    events.emit('wzk-browse-ready', !!live(work))
+  }
   events.on('wzk-browse-confirm', confirm)
   events.on('wzk-browse-page', attach)
+  events.on('wzk-browse-query-ready', queryReady)
   const info = (): BrowseGuardInfo => {
     const idInfo = analyzeIdentity(work, conflict)
     const loading = !!copy && !copy.isDestroyed() && (copy.isLoadingMainFrame() || (!home.isDestroyed() && home.isLoadingMainFrame()))
@@ -179,12 +184,18 @@ export function browseGuard(
       if (work && copy && (!s || identity(s) !== identity(work) || s.url !== work.url)) stop('原直播工作页已变化')
       const previous = work
       work = s
-      if (!previous || !!live(previous) !== !!live(s)) events.emit('wzk-browse-ready', !!live(s))
+      const nowLoading = !home.isDestroyed() && home.isLoadingMainFrame()
+      const ready = !!live(s)
+      if (!previous || !!live(previous) !== ready || (lastLoading && !nowLoading)) {
+        events.emit('wzk-browse-ready', ready)
+      }
+      lastLoading = nowLoading
       evaluate()
     },
     dispose() {
       events.off('wzk-browse-confirm', confirm)
       events.off('wzk-browse-page', attach)
+      events.off('wzk-browse-query-ready', queryReady)
       attach(null)
     }
   }

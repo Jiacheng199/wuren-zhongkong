@@ -1,0 +1,330 @@
+import { EventEmitter } from 'node:events'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { TabState } from '../shared/webTabs'
+
+const hoisted = await vi.hoisted(async () => {
+  const { EventEmitter: EE } = await import('node:events')
+  let nextWcId = 100
+  const createdViews: FakeWebContentsView[] = []
+
+  class FakeWebContents extends EE {
+    readonly id: number
+    readonly ipc = new EE()
+    readonly mainFrame = { frameId: 1 }
+    session: { id: string }
+    private currentUrl = ''
+    private title = ''
+    private loading = false
+    private destroyed = false
+    private entries: Array<{ url: string }> = []
+    private activeIdx = -1
+    readonly sent: Array<{ channel: string; payload: unknown }> = []
+
+    readonly navigationHistory = {
+      canGoBack: () => this.activeIdx > 0,
+      canGoForward: () => this.activeIdx >= 0 && this.activeIdx < this.entries.length - 1,
+      getAllEntries: () => this.entries.slice(),
+      getActiveIndex: () => this.activeIdx,
+      goToIndex: (index: number) => {
+        if (index < 0 || index >= this.entries.length) return
+        this.activeIdx = index
+        this.currentUrl = this.entries[index]!.url
+        this.emit('did-navigate-in-page', {}, this.currentUrl, true)
+      },
+      goBack: () => {
+        if (this.activeIdx > 0) this.navigationHistory.goToIndex(this.activeIdx - 1)
+      },
+      goForward: () => {
+        if (this.activeIdx < this.entries.length - 1) this.navigationHistory.goToIndex(this.activeIdx + 1)
+      }
+    }
+
+    constructor(session = { id: 'shop-1' }) {
+      super()
+      this.id = nextWcId++
+      this.session = session
+    }
+
+    getURL = () => this.currentUrl
+    setURL = (url: string) => {
+      this.currentUrl = url
+      this.entries.push({ url })
+      this.activeIdx = this.entries.length - 1
+    }
+    getTitle = () => this.title
+    setTitle = (t: string) => { this.title = t }
+    isLoadingMainFrame = () => this.loading
+    setLoading = (v: boolean) => { this.loading = v }
+    isDestroyed = () => this.destroyed
+    close = () => {
+      if (this.destroyed) return
+      this.destroyed = true
+      this.emit('destroyed')
+    }
+    send = (channel: string, payload: unknown) => {
+      this.sent.push({ channel, payload })
+    }
+    loadURL = vi.fn(async (url: string) => {
+      this.setURL(url)
+    })
+    reload = vi.fn()
+    setWindowOpenHandler = vi.fn()
+    capturePage = vi.fn(async () => ({}))
+  }
+
+  class FakeWebContentsView {
+    readonly webContents: FakeWebContents
+    private visible = true
+    private bounds = { x: 0, y: 0, width: 1000, height: 700 }
+    readonly options: Record<string, unknown>
+
+    constructor(options: Record<string, unknown> = {}) {
+      this.options = options
+      const webPrefs = (options['webPreferences'] as { session?: { id: string } } | undefined)
+      this.webContents = new FakeWebContents(webPrefs?.session)
+      createdViews.push(this)
+    }
+
+    setBackgroundColor = vi.fn()
+    setBounds = vi.fn((r: { x: number; y: number; width: number; height: number }) => { this.bounds = r })
+    getBounds = () => this.bounds
+    setVisible = vi.fn((v: boolean) => { this.visible = v })
+    getVisible = () => this.visible
+  }
+
+  return {
+    FakeWebContents,
+    FakeWebContentsView,
+    createdViews,
+    resetIds: () => { nextWcId = 100; createdViews.length = 0 }
+  }
+})
+
+type FakeWebContents = InstanceType<typeof hoisted.FakeWebContents>
+type FakeWebContentsView = InstanceType<typeof hoisted.FakeWebContentsView>
+
+vi.mock('electron', () => ({
+  WebContentsView: hoisted.FakeWebContentsView
+}))
+
+import { installWebTabs, liveUrl } from './webTabs'
+
+function createHost(startUrl = liveUrl, mock = false) {
+  const host = Object.assign(new EventEmitter(), {
+    contentView: {
+      children: [] as FakeWebContentsView[],
+      addChildView(view: FakeWebContentsView) {
+        if (!this.children.includes(view)) this.children.push(view)
+      },
+      removeChildView(view: FakeWebContentsView) {
+        const idx = this.children.indexOf(view)
+        if (idx >= 0) this.children.splice(idx, 1)
+      }
+    }
+  })
+  const page = new hoisted.FakeWebContentsView()
+  page.webContents.setURL(startUrl)
+  host.contentView.addChildView(page)
+  const tabs = installWebTabs(host as never, page as never, startUrl, mock)
+  tabs.layout({ x: 0, y: 0, width: 1200, height: 800 }, true)
+  const ui = tabs.ui as unknown as FakeWebContents
+  const lastTabState = (): TabState =>
+    [...ui.sent].reverse().find((m) => m.channel === 'tabs:state')?.payload as TabState
+  return { host, page, home: page.webContents, tabs, ui, lastTabState }
+}
+
+describe('webTabs：SPA 参数同步、导航中止自动恢复与 enterBrowse/getBrowseState', () => {
+  beforeEach(() => {
+    hoisted.resetIds()
+  })
+
+  it('SPA did-navigate-in-page 更新 ?query 和普通锚点时保留 isHome=true 与 canBrowse=true，推入 #/screen 或 #!/screen 置 away=true', () => {
+    const { home, tabs, lastTabState } = createHost()
+    home.emit('wzk-browse-ready', true)
+    expect(lastTabState().canBrowse).toBe(true)
+    expect(lastTabState().away).toBe(false)
+
+    // 真实百应开播时通过 history.replaceState 更新查询参数与普通锚点
+    const nextUrl = `${liveUrl}?room_id=7654321&token=SECRET_TOKEN#top`
+    home.setURL(nextUrl)
+    home.emit('did-navigate-in-page', {}, nextUrl, true)
+
+    expect(lastTabState().canBrowse).toBe(true)
+    expect(lastTabState().away).toBe(false)
+    const st1 = tabs.getBrowseState()
+    expect(st1).toMatchObject({ isHome: true, away: false, canBrowse: true, available: true })
+    // 严格脱敏：绝不泄漏 URL、query 或 token
+    expect(JSON.stringify(st1)).not.toContain('SECRET_TOKEN')
+    expect(JSON.stringify(st1)).not.toContain('7654321')
+    expect(JSON.stringify(st1)).not.toContain('buyin.jinritemai.com')
+
+    // SPA 切到 #/screen 子路由必须置 away=true、canBrowse=false（保持 28-web-tabs 语义）
+    const screenUrl = `${liveUrl}?room_id=7654321#/screen`
+    home.setURL(screenUrl)
+    home.emit('did-navigate-in-page', {}, screenUrl, true)
+    expect(lastTabState().away).toBe(true)
+    expect(lastTabState().canBrowse).toBe(false)
+    expect(tabs.getBrowseState()).toMatchObject({ isHome: false, away: true, canBrowse: false, reason: 'awayFromLiveConsole' })
+
+    // SPA 切到 #!/screen 同样必须置 away=true、canBrowse=false
+    const hashBangUrl = `${liveUrl}?room_id=7654321#!/screen`
+    home.setURL(hashBangUrl)
+    home.emit('did-navigate-in-page', {}, hashBangUrl, true)
+    expect(lastTabState().away).toBe(true)
+    expect(lastTabState().canBrowse).toBe(false)
+
+    // 历史回到原中控台页面：恢复 isHome=true、canBrowse=true
+    home.setURL(nextUrl)
+    home.emit('did-navigate-in-page', {}, nextUrl, true)
+    expect(lastTabState().away).toBe(false)
+    expect(lastTabState().canBrowse).toBe(true)
+  })
+
+  it('did-start-navigation 置 available=false 后，在 did-stop-loading / did-fail-load 时通过 wzk-browse-query-ready 自动恢复不锁死', () => {
+    const { home, tabs, lastTabState } = createHost()
+    let guardLive = true
+    const queryCount = vi.fn(() => {
+      home.emit('wzk-browse-ready', guardLive)
+    })
+    home.on('wzk-browse-query-ready', queryCount)
+    home.emit('wzk-browse-ready', true)
+    expect(lastTabState().canBrowse).toBe(true)
+
+    // 主帧开始导航：加载期间保护性隐藏后台运行入口
+    home.setLoading(true)
+    home.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false, url: liveUrl })
+    expect(tabs.getBrowseState()).toMatchObject({ available: false, loading: true, canBrowse: false, reason: 'loading' })
+    expect(lastTabState().canBrowse).toBe(false)
+
+    // 导航中止或加载停止，并未触发新的 live 边沿：did-stop-loading 主动发射 wzk-browse-query-ready 立即恢复
+    home.setLoading(false)
+    home.emit('did-stop-loading')
+    expect(queryCount).toHaveBeenCalledTimes(1)
+    expect(tabs.getBrowseState()).toMatchObject({ available: true, loading: false, canBrowse: true })
+    expect(lastTabState().canBrowse).toBe(true)
+
+    // 再次模拟主帧失败回退：did-fail-load 同样主动恢复
+    home.setLoading(true)
+    home.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false, url: liveUrl })
+    expect(tabs.getBrowseState().available).toBe(false)
+    home.setLoading(false)
+    home.emit('did-fail-load', {}, -3, 'ERR_ABORTED', liveUrl, true)
+    expect(queryCount).toHaveBeenCalledTimes(2)
+    expect(tabs.getBrowseState().available).toBe(true)
+    expect(lastTabState().canBrowse).toBe(true)
+
+    // 若真实状态已下播，查询回复 false 不会误放行
+    guardLive = false
+    home.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false, url: liveUrl })
+    home.emit('did-stop-loading')
+    expect(tabs.getBrowseState()).toMatchObject({ available: false, canBrowse: false, reason: 'notLive' })
+  })
+
+  it('enterBrowse 覆盖不可开启、新建浏览副本、复用已有副本、待确认/就绪/暂停及窗口关闭全分支', () => {
+    const { host, page, home, tabs, lastTabState } = createHost()
+    const attachedCopies: Array<FakeWebContents | null> = []
+    home.on('wzk-browse-page', (wc: FakeWebContents | null) => attachedCopies.push(wc))
+
+    // 1. 尚未开播（available=false）
+    expect(tabs.enterBrowse()).toEqual({
+      ok: false,
+      message: '当前未在直播中控台或尚未开播，开播后可开启后台运行'
+    })
+
+    // 2. 加载中
+    home.setLoading(true)
+    expect(tabs.enterBrowse()).toEqual({
+      ok: false,
+      message: '百应页面正在加载中，请等加载完成后再开启后台运行'
+    })
+    home.setLoading(false)
+
+    // 3. 主窗切到其他面板（shown=false）
+    home.emit('wzk-browse-ready', true)
+    tabs.layout({ x: 0, y: 0, width: 1200, height: 800 }, false)
+    expect(tabs.enterBrowse()).toEqual({
+      ok: false,
+      message: '请先切回“直播控制”或“百应”页面再开启后台运行'
+    })
+    tabs.layout({ x: 0, y: 0, width: 1200, height: 800 }, true)
+
+    // 4. 离开中控台（#/screen）
+    const screenUrl = `${liveUrl}#/screen`
+    home.setURL(screenUrl)
+    home.emit('did-navigate-in-page', {}, screenUrl, true)
+    expect(tabs.enterBrowse()).toEqual({
+      ok: false,
+      message: '当前未在直播中控台页面，请先返回直播中控台后再开启后台运行'
+    })
+    home.setURL(liveUrl)
+    home.emit('did-navigate-in-page', {}, liveUrl, true)
+
+    // 5. 条件满足：一键新建浏览副本，隐藏原页并通知 browseGuard（绝不跳过同场核验）
+    expect(tabs.enterBrowse()).toEqual({ ok: true })
+    expect(attachedCopies).toHaveLength(1)
+    const copy = attachedCopies[0]!
+    expect(copy).toBeTruthy()
+    expect(page.getVisible()).toBe(false)
+    expect(tabs.getBrowseState()).toMatchObject({ hasBrowse: true, status: 'checking', active: copy.id })
+
+    // 6. 已在浏览页且待确认同场：提示点左侧顶部“确认同一场”
+    home.emit('wzk-browse-status', copy, 'confirmable')
+    expect(tabs.enterBrowse()).toEqual({ ok: true, message: '请在左侧顶部点“确认同一场”' })
+
+    // 7. 用户切回原页（active=0）后再点一键开启：直接切回已有浏览副本
+    const ui = tabs.ui as unknown as FakeWebContents
+    ui.ipc.emit('tabs:command', { senderFrame: ui.mainFrame }, 'select', 0)
+    expect(tabs.getBrowseState().active).toBe(0)
+    expect(page.getVisible()).toBe(true)
+    expect(tabs.enterBrowse()).toEqual({ ok: true, message: '已切到浏览页，请在左侧顶部点“确认同一场”' })
+    expect(tabs.getBrowseState().active).toBe(copy.id)
+    expect(page.getVisible()).toBe(false)
+
+    // 8. 确认同场后进入 ready
+    home.emit('wzk-browse-status', copy, 'ready')
+    expect(lastTabState().status).toBe('ready')
+    expect(tabs.enterBrowse()).toEqual({ ok: true })
+
+    // 9. 同场冲突暂停：返回明确失败原因
+    home.emit('wzk-browse-status', copy, 'paused')
+    expect(tabs.enterBrowse()).toEqual({
+      ok: false,
+      message: '浏览页同场核验已暂停，请关闭浏览页或返回原页核对后再开启'
+    })
+
+    // 10. 窗口关闭后返回未就绪且脱敏
+    host.emit('closed')
+    expect(tabs.enterBrowse()).toEqual({ ok: false, message: '百应页面尚未就绪' })
+    expect(tabs.getBrowseState()).toMatchObject({ shown: false, canBrowse: false, hasBrowse: false, reason: 'pageUnavailable' })
+  })
+
+  it('在普通业务标签上调用 enterBrowse 时先切回原页再打开浏览副本（异步恢复等待时不并发竞态）', () => {
+    const { home, tabs } = createHost()
+    home.emit('wzk-browse-ready', true)
+    // 打开一个普通业务标签页（非浏览副本）
+    home.ipc.emit('tabs:link', { senderFrame: home.mainFrame }, 'https://buyin.jinritemai.com/dashboard/live/data')
+    expect(tabs.getBrowseState().active).not.toBe(0)
+    expect(tabs.getBrowseState().hasBrowse).toBe(false)
+
+    // 注册异步恢复屏障：enterBrowse 应安全提示稍候而不并发新建副本
+    let release!: () => void
+    home.once('wzk-work-page-visibility', (visible: boolean, wait?: (p: Promise<void>) => void) => {
+      if (visible && wait) wait(new Promise<void>((r) => { release = r }))
+    })
+    expect(tabs.enterBrowse()).toEqual({
+      ok: false,
+      message: '正在返回直播中控台，请稍候再点一次开启后台运行'
+    })
+    expect(tabs.getBrowseState().hasBrowse).toBe(false)
+
+    // 恢复完成后再次调用 enterBrowse：正常创建浏览副本
+    release()
+    return new Promise<void>((resolve) => {
+      setTimeout(() => {
+        expect(tabs.enterBrowse()).toEqual({ ok: true })
+        expect(tabs.getBrowseState().hasBrowse).toBe(true)
+        resolve()
+      }, 20)
+    })
+  })
+})

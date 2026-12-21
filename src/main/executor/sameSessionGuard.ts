@@ -1,4 +1,4 @@
-import type { ActionKind, ActionRecord, TriggerReason } from '@shared/types'
+import type { ActionKind, ActionRecord, BackgroundWorkPhase, BackgroundWorkState, TriggerReason } from '@shared/types'
 import type { PageSnapshotEx } from '../../preload/page/protocol'
 import { liveKey } from './pairedExplain'
 
@@ -42,12 +42,41 @@ export interface SameSessionDiag {
   cancelReason?: string
 }
 
+export interface BackgroundExplainState {
+  workState: WorkPageState
+  browse: BrowseGuardInfo
+  hasIndependentPage: boolean
+  blocked: boolean
+  readOnly: boolean
+  snapLive: boolean
+  identityState: IdentityState
+  missingFields: IdentityField[]
+  lastBlockKey?: string
+}
+
+export interface BackgroundTabSummary {
+  shown?: boolean
+  active?: number
+  hasBrowse: boolean
+  canBrowse: boolean
+  status?: BrowseStatus
+  away?: boolean
+  available?: boolean
+  loading?: boolean
+  isHome?: boolean
+  reason?: string
+}
+
 const ALL_FIELDS: readonly IdentityField[] = ['account', 'shop', 'room']
 const FIELD_LABEL: Record<IdentityField, string> = {
   account: '账号',
   shop: '店铺',
   room: '直播场次'
 }
+const ALLOWED_REASON_RE = /^[a-zA-Z0-9:_-]{1,48}$/
+const sanitizeReason = (raw?: string): string | undefined => (raw && ALLOWED_REASON_RE.test(raw) ? raw : undefined)
+const sanitizeFields = (fields?: readonly IdentityField[]): IdentityField[] =>
+  (fields ?? []).filter((f): f is IdentityField => f === 'account' || f === 'shop' || f === 'room')
 
 export function analyzeIdentity(snap?: PageSnapshotEx, conflict = false): { state: IdentityState; missingFields: IdentityField[] } {
   if (snap && liveKey(snap)) {
@@ -202,8 +231,8 @@ export function classifyBackgroundGuard(input: {
     const missingLabel = formatMissingIdentity(identity.missingFields)
     return {
       blockKey: `work:visible:${identity.state}`,
-      actionMessage: `无法核实${missingLabel}，且原直播页当前在前台显示（未隐藏），前台不会自动点击或滚动。请点顶部“后台运行”核对同场，或切到其他标签隐藏原页`,
-      cartMessage: `未自动补读商品列表：无法核实${missingLabel}，且原直播页当前在前台显示（未隐藏）。请点顶部“后台运行”核对同场，或切到其他标签隐藏原页后自动补读（也可手动滚动列表）`,
+      actionMessage: `原直播页当前在前台显示（未隐藏），前台不会自动点击或滚动；百应页面暂未提供自动核验所需的${missingLabel}（无法核实${missingLabel}）。请点“开启后台运行”并确认同一场，或切到其他标签隐藏原页`,
+      cartMessage: `未自动补读商品列表：原直播页当前在前台显示（未隐藏）；百应页面暂未提供自动核验所需的${missingLabel}（无法核实${missingLabel}）。请点“开启后台运行”并确认同一场，或切到其他标签隐藏原页后自动补读（也可手动滚动列表）`,
       identityState: identity.state,
       missingFields: identity.missingFields
     }
@@ -250,4 +279,141 @@ export function createDiagnosticLog(limit = 50) {
     recent: (): SameSessionDiag[] => items.slice(),
     clear: (): void => { items.length = 0 }
   }
+}
+
+export function summarizeBackgroundState(input: {
+  bgState?: BackgroundExplainState
+  tabState?: BackgroundTabSummary
+}): BackgroundWorkState {
+  const { bgState, tabState } = input
+  const hasBrowseCopy = Boolean(tabState?.hasBrowse || bgState?.browse.attached)
+  const canEnterBrowse = Boolean(tabState?.canBrowse)
+  const missingFields = sanitizeFields(bgState?.missingFields)
+  const withMissing = (base: Omit<BackgroundWorkState, 'missingFields'>): BackgroundWorkState =>
+    missingFields.length > 0 ? { ...base, missingFields } : base
+
+  if (!bgState) {
+    if (tabState?.loading) {
+      return { phase: 'loading', canEnterBrowse, hasBrowseCopy, reason: sanitizeReason(tabState.reason) ?? 'tab:loading' }
+    }
+    return { phase: 'idle', canEnterBrowse, hasBrowseCopy, reason: sanitizeReason(tabState?.reason) ?? 'background:uninstalled' }
+  }
+
+  if (bgState.readOnly) {
+    return withMissing({ phase: 'idle', canEnterBrowse, hasBrowseCopy, reason: 'guard:readOnly' })
+  }
+  if (bgState.workState === 'loading' || bgState.browse.loading || tabState?.loading) {
+    const reason = bgState.browse.loading ? 'browse:loading' : 'work:loading'
+    return withMissing({ phase: 'loading', canEnterBrowse, hasBrowseCopy, reason })
+  }
+  if (bgState.blocked) {
+    return withMissing({ phase: 'paused', canEnterBrowse, hasBrowseCopy, reason: 'guard:blocked' })
+  }
+  if (!bgState.snapLive || bgState.workState === 'detached') {
+    const reason = bgState.workState === 'detached' ? 'work:detached' : (sanitizeReason(tabState?.reason) ?? 'live:idle')
+    return withMissing({ phase: 'idle', canEnterBrowse, hasBrowseCopy, reason })
+  }
+
+  if (hasBrowseCopy) {
+    const bStatus: 'none' | BrowseStatus = bgState.browse.attached
+      ? bgState.browse.status
+      : (tabState?.status ?? 'checking')
+    if (bStatus === 'paused') {
+      return withMissing({
+        phase: 'paused',
+        canEnterBrowse,
+        hasBrowseCopy,
+        reason: bgState.browse.conflict ? 'browse:conflict' : 'browse:paused'
+      })
+    }
+    if (bStatus === 'confirmable') {
+      return withMissing({ phase: 'confirmable', canEnterBrowse, hasBrowseCopy, reason: 'browse:confirmable' })
+    }
+    if (bStatus === 'checking') {
+      return withMissing({ phase: 'checking', canEnterBrowse, hasBrowseCopy, reason: 'browse:checking' })
+    }
+    if (bStatus === 'ready') {
+      if (bgState.workState === 'focused') {
+        return withMissing({ phase: 'focused', canEnterBrowse, hasBrowseCopy, reason: 'work:focused' })
+      }
+      if (bgState.workState === 'visible') {
+        return withMissing({ phase: 'visible', canEnterBrowse, hasBrowseCopy, reason: 'work:visible:bound' })
+      }
+      return withMissing({ phase: 'ready', canEnterBrowse, hasBrowseCopy, reason: 'browse:ready' })
+    }
+  }
+
+  if (bgState.hasIndependentPage) {
+    return withMissing({ phase: 'ready', canEnterBrowse, hasBrowseCopy, reason: 'independent:ready' })
+  }
+  if (bgState.workState === 'ready') {
+    return withMissing({ phase: 'ready', canEnterBrowse, hasBrowseCopy, reason: 'work:ready' })
+  }
+  if (bgState.workState === 'focused') {
+    return withMissing({ phase: 'focused', canEnterBrowse, hasBrowseCopy, reason: 'work:focused' })
+  }
+  const visibleReason = bgState.identityState === 'complete' ? 'work:visible:bound' : `work:visible:${bgState.identityState}`
+  return withMissing({ phase: 'visible', canEnterBrowse, hasBrowseCopy, reason: visibleReason })
+}
+
+const PHASE_LABEL: Record<BackgroundWorkPhase, string> = {
+  ready: '后台就绪',
+  visible: '原页在前台未隐藏',
+  confirmable: '浏览页待确认同场',
+  checking: '正在核验同场',
+  paused: '同场核验或后台已暂停',
+  loading: '页面加载中',
+  focused: '原页持有输入焦点',
+  idle: '未启用或未开播'
+}
+
+const BROWSE_STATUS_LABEL: Record<BrowseStatus, string> = {
+  ready: '已就绪',
+  confirmable: '待确认同场',
+  checking: '核验中',
+  paused: '已暂停'
+}
+
+/** 输出 1~2 行纯脱敏后台工作页反馈诊断，严禁包含任何 URL、query、账号/店铺/场次原值、商品名、评论或语音原文。 */
+export function formatBackgroundFeedbackLines(input: {
+  bgState?: BackgroundExplainState
+  tabState?: BackgroundTabSummary
+  diagnostics?: readonly SameSessionDiag[]
+}): string[] {
+  const summary = summarizeBackgroundState(input)
+  const browseStatus = input.bgState?.browse.attached ? input.bgState.browse.status : input.tabState?.status
+  const browseCopyLabel = !summary.hasBrowseCopy
+    ? '无'
+    : (browseStatus && browseStatus !== 'none' ? BROWSE_STATUS_LABEL[browseStatus] : '已打开')
+  const entryLabel = summary.canEnterBrowse
+    ? '可用'
+    : input.tabState?.loading
+      ? '不可用（加载中）'
+      : input.tabState?.away
+        ? '不可用（离开中控台）'
+        : '不可用'
+
+  const details = [`浏览副本：${browseCopyLabel}`, `后台运行入口：${entryLabel}`]
+  if (summary.missingFields && summary.missingFields.length > 0) {
+    details.push(`缺失身份字段：${summary.missingFields.map((f) => FIELD_LABEL[f]).join('、')}`)
+  }
+  if (summary.reason) {
+    details.push(`原因码：${summary.reason}`)
+  }
+  const lines = [`后台工作页：${PHASE_LABEL[summary.phase]}（${details.join('；')}）`]
+
+  const recent = input.diagnostics?.slice(-5) ?? []
+  if (recent.length > 0) {
+    const tokens = recent.map((d) => {
+      const idx = typeof d.cartIndex === 'number' && Number.isInteger(d.cartIndex) ? `#${d.cartIndex}` : ''
+      const kind = sanitizeReason(d.kind) ?? 'action'
+      const idState = sanitizeReason(d.identityState) ?? 'missing'
+      const browse = sanitizeReason(d.browseConfirmState) ?? 'none'
+      const readback = sanitizeReason(d.readbackResult) ?? 'none'
+      const cancel = d.cancelReason ? `@${sanitizeReason(d.cancelReason) ?? 'other'}` : ''
+      return `${kind}${idx}[id=${idState},v=${d.workPageVisible ? 1 : 0}l=${d.workPageLoading ? 1 : 0}f=${d.workPageFocused ? 1 : 0},b=${browse},in=${d.inputSent ? 1 : 0}/${readback}${cancel}]`
+    })
+    lines.push(`后台近5次诊断：${tokens.join(' | ')}`)
+  }
+  return lines
 }

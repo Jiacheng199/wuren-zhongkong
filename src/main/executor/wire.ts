@@ -29,6 +29,7 @@ import { createCartSweeper, type CartSweepBridge, type CartSweeper, type CartSwe
 import { createExecutor, type ExecutorOptions } from './executor'
 import { automaticCart } from './autoCart'
 import { installBackgroundExplain } from './backgroundExplain'
+import type { BackgroundExplainState, GuardVerdict, SameSessionDiag } from './sameSessionGuard'
 
 export type EnginePort = Pick<Engine, 'reportPage' | 'noteManualAction' | 'raiseAlert' | 'clearAlert'>
 
@@ -563,6 +564,12 @@ export function attachCartSweeper(options: { bridge: CartSweepBridge; connection
   })
 }
 
+export interface PageAdapterBackground {
+  getState(): BackgroundExplainState
+  diagnostics(): SameSessionDiag[]
+  describeGuard(snap?: PageSnapshotEx): GuardVerdict | undefined
+}
+
 export interface PageAdapter {
   bridge: PageBridgeEx
   setLiveElapsedMinutes(minutes: number): boolean
@@ -570,6 +577,8 @@ export interface PageAdapter {
   connection: PageConnection
   /** 读全部商品：sweeper.readAll()（运营手动要求）、sweeper.getStatus()（给操作台显示）。传了 sweep 才会自动读 */
   sweeper: CartSweeper
+  /** 后台工作页状态、护栏分类与脱敏诊断（单页联调夹具时为 undefined） */
+  background?: PageAdapterBackground
   /** 执行器现在在不在干活 */
   isBusy(): boolean
   dispose(): void
@@ -629,6 +638,15 @@ export function installPageAdapter(options: InstallOptions): PageAdapter {
     setLiveElapsedMinutes: (minutes) => connection.setLiveElapsedMinutes(minutes),
     connection,
     sweeper,
+    ...(background
+      ? {
+          background: {
+            getState: background.getState,
+            diagnostics: background.diagnostics,
+            describeGuard: background.describeGuard
+          }
+        }
+      : {}),
     isBusy: () => busy > 0,
     dispose() {
       background?.dispose()
