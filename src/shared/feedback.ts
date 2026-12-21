@@ -2,6 +2,20 @@
  * 反馈（CLAUDE.md 第 27 条）：运营在软件里上报 bug、提需求。
  * 这里是主进程和界面之间的约定；界面通过 window.wzkFeedback 调用。
  */
+import type { AcceptanceState, AcceptanceSubmitInput, AcceptanceSubmitResult } from './acceptance'
+
+export type {
+  AcceptanceAttachFeedback,
+  AcceptanceCatalog,
+  AcceptanceOutcome,
+  AcceptanceRdItem,
+  AcceptanceState,
+  AcceptanceSubmitInput,
+  AcceptanceSubmitResult,
+  AcceptanceSyncStatus,
+  AcceptanceTestResult
+} from './acceptance'
+
 export type FeedbackKind = 'bug' | 'idea'
 
 /** 送去哪里：飞书群（机器人消息）、阿里云（和云端备份同一个私有位置，另放“反馈”目录） */
@@ -120,7 +134,13 @@ export const FEEDBACK_IPC = {
   setWebhook: 'feedback:setWebhook',
   testWebhook: 'feedback:testWebhook',
   /** 主进程 → 界面：送达状态变了，整份列表 */
-  changed: 'feedback:changed'
+  changed: 'feedback:changed',
+  /** 测试验收（RD-0061）：获取验收清单与本机记录、提交结果、重试同步、复制文字、状态推送 */
+  acceptanceList: 'feedback:acceptanceList',
+  acceptanceSubmit: 'feedback:acceptanceSubmit',
+  acceptanceRetry: 'feedback:acceptanceRetry',
+  acceptanceText: 'feedback:acceptanceText',
+  acceptanceChanged: 'feedback:acceptanceChanged'
 } as const
 
 export interface WzkFeedbackApi {
@@ -146,4 +166,14 @@ export interface WzkFeedbackApi {
   setWebhook(url: string): Promise<FeedbackSettingsStatus>
   /** 往飞书群发一条测试消息 */
   testWebhook(): Promise<FeedbackResult>
+  /** 测试验收（RD-0061）：读取 RD 验收清单与本机已提交的实际测试结果 */
+  getAcceptance(): Promise<AcceptanceState>
+  /** 提交单条 RD 的实际测试结果（测试失败可选联动脱敏日志与截图） */
+  submitAcceptance(input: AcceptanceSubmitInput): Promise<AcceptanceSubmitResult>
+  /** 重试将未同步成功的测试结果发往配对 Mac 后台写入飞书 */
+  retryAcceptance(submissionId: string): Promise<FeedbackResult>
+  /** 生成脱敏可复制的测试结果文本（未配对 Mac 时兜底用） */
+  acceptanceText(submissionId: string): Promise<string>
+  /** 监听验收清单或同步状态变化 */
+  onAcceptanceChange(listener: (state: AcceptanceState) => void): () => void
 }

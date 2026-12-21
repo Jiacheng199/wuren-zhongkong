@@ -8,6 +8,32 @@ export const MAX_JPEG = 6 * 1024 * 1024
 export const IMAGE_LIMIT = 11 * 1024 * 1024
 export type FeedbackImageReport = { id: string; index: number; count: number; jpeg: string }
 export type ImageReceipt = 'sent' | 'waiting' | 'failed' | 'unknown'
+export type AcceptanceRdWireItem = {
+  rdId: string
+  title: string
+  type: string
+  priority?: string
+  status: string
+  releaseVersions: string[]
+  acceptanceCriteria: string
+  latestResult?: { summary: string; updatedAt: string }
+  updatedAt: string
+}
+export type AcceptanceCatalogWire = { rev: string; syncedAt: number; items: AcceptanceRdWireItem[] }
+export type AcceptanceResultReport = {
+  submissionId: string
+  rdId: string
+  outcome: 'passed' | 'failed' | 'retest'
+  appVersion: string
+  testedAt: number
+  note: string
+  feedbackId?: string
+}
+export type AcceptanceReceipt = {
+  status: 'synced' | 'waiting' | 'failed'
+  message?: string
+  catalog?: AcceptanceCatalogWire
+}
 export function privateIP(ip: string) {
   return isIPv4(ip) && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip)
 }
