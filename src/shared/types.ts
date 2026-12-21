@@ -583,3 +583,23 @@ export interface PageWindowState {
   /** 主窗内嵌百应页的后台运行与同场核验状态（旧版本或未接入时为 undefined） */
   background?: BackgroundWorkState
 }
+
+/** 客户端一键导出百应脱敏结构探针的返回结果（严格只读、不含账号/店铺/场次/商品名/评论） */
+export interface PageProbeExportResult {
+  ok: boolean
+  /** 本机保存的脱敏 JSON 路径（仅成功时） */
+  file?: string
+  /** 已配对 Mac 后台并要求上传时的加密直传状态 */
+  uploaded?: 'sent' | 'skipped' | 'offline' | 'failed'
+  /** 简明中文结果提示 */
+  message: string
+  /** 探针摘要（仅脱敏计数） */
+  summary?: {
+    page: string
+    live: boolean
+    cartCount: number
+    buttonGroups: number
+    repeats: number
+    missingCount: number
+  }
+}

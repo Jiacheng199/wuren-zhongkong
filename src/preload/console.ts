@@ -45,6 +45,7 @@ const api: WzkApi = {
   setPageSummoned: (summoned) => ipcRenderer.invoke(IPC.setPageSummoned, summoned),
   enterBackgroundBrowse: () => ipcRenderer.invoke(IPC.enterBackgroundBrowse),
   closeBackgroundBrowse: () => ipcRenderer.invoke(IPC.closeBackgroundBrowse),
+  exportPageProbe: (options) => ipcRenderer.invoke(IPC.exportPageProbe, options),
   getConfig: () => ipcRenderer.invoke(IPC.getConfig),
   setConfig: (config) => ipcRenderer.invoke(IPC.setConfig, config),
   onConfig: (listener) => on<SessionConfig>(IPC.configChanged, listener),

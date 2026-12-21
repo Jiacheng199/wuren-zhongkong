@@ -6,8 +6,40 @@ export const LIMIT = 512 * 1024
 export const MAX_JPEG = 6 * 1024 * 1024
 // 一次只传一张，JPEG 和加密信封各做一次 base64 编码。
 export const IMAGE_LIMIT = 11 * 1024 * 1024
+// 脱敏页面结构探针 JSON 加密信封上限（2 MB）
+export const PROBE_LIMIT = 2 * 1024 * 1024
 export type FeedbackImageReport = { id: string; index: number; count: number; jpeg: string }
 export type ImageReceipt = 'sent' | 'waiting' | 'failed' | 'unknown'
+/** Windows -> Mac 管理后台实时脱敏诊断快照（严禁包含账号/店铺/场次原值、URL query、商品名、评论/语音原文、密钥或主机名） */
+export type LiveDiagnosticsWire = {
+  collectedAt: number
+  liveElapsedMin?: number | null
+  readOnly: boolean
+  pageRendering: 'ok' | 'stalled' | 'unknown'
+  background?: {
+    phase: string
+    canEnterBrowse: boolean
+    hasBrowseCopy: boolean
+    probeStage?: string
+    reason?: string
+    missingFields?: ('account' | 'shop' | 'room')[]
+  }
+  cart: { known: number; total?: number | null; complete?: boolean }
+  voice: { code: string; mic?: string }
+  recentDiag: string[]
+}
+export type PageProbeReport = {
+  nonce: string
+  appVersion: string
+  exportedAt: number
+  filename: string
+  payload: Record<string, unknown>
+}
+export type PageProbeReceipt = {
+  status: 'saved' | 'failed'
+  file?: string
+  message?: string
+}
 export type AcceptanceRdWireItem = {
   rdId: string
   title: string

@@ -6,7 +6,7 @@ import type { UsageSnapshot } from '../main/admin/usage'
 import type { CommentAssistantState } from '../main/comments/types'
 import type { SelfCheckReport } from '../main/selfcheck/types'
 import type { CommentHistory, ImportApi, RecapReport, RecapSession } from './recap'
-import type { AppSettingsInput, AppSettingsStatus, CartReadStatus, EngineState, LogEntry, ModelApiInput, ModelApiStatus, ModelApiTestResult, ModelListResult, ModelPurpose, PageWindowState, SessionConfig, UpdateInfo } from './types'
+import type { AppSettingsInput, AppSettingsStatus, CartReadStatus, EngineState, LogEntry, ModelApiInput, ModelApiStatus, ModelApiTestResult, ModelListResult, ModelPurpose, PageProbeExportResult, PageWindowState, SessionConfig, UpdateInfo } from './types'
 
 export const IPC = {
   getState: 'engine:getState',
@@ -42,6 +42,8 @@ export const IPC = {
   setPageSummoned: 'pageWindow:setSummoned',
   enterBackgroundBrowse: 'pageWindow:enterBackgroundBrowse',
   closeBackgroundBrowse: 'pageWindow:closeBackgroundBrowse',
+  /** 一键只读导出当前百应页的脱敏结构探针（仅人工点击触发，不自动抓取） */
+  exportPageProbe: 'page:exportProbe',
   getConfig: 'config:get',
   setConfig: 'config:set',
   configChanged: 'config:changed',
@@ -147,6 +149,8 @@ export interface WzkApi extends ImportApi {
   enterBackgroundBrowse?(): Promise<{ ok: boolean; message?: string; state?: PageWindowState }>
   /** 一键关闭当前直播浏览页并返回原百应页（与点击“直播浏览”标签关闭按钮等价，不跳过暂停与同场护栏） */
   closeBackgroundBrowse?(): Promise<{ ok: boolean; message?: string; state?: PageWindowState }>
+  /** 一键导出当前百应页的严格脱敏结构探针（本机保存，可选加密直传已配对 Mac 后台） */
+  exportPageProbe?(options?: { upload?: boolean; openFolder?: boolean }): Promise<PageProbeExportResult>
 
   getConfig(): Promise<SessionConfig>
   setConfig(config: SessionConfig): Promise<void>
