@@ -541,6 +541,21 @@ export interface UpdateInfo {
   blockedByLive: boolean
 }
 
+/** 后台工作页与同场浏览副本的脱敏运行状态（严禁包含 URL 参数、账号/店铺/场次原值） */
+export type BackgroundWorkPhase = 'ready' | 'visible' | 'confirmable' | 'checking' | 'paused' | 'loading' | 'focused' | 'idle'
+
+export interface BackgroundWorkState {
+  phase: BackgroundWorkPhase
+  /** 当前是否可一键打开“后台运行”浏览副本（与 webTabs 顶部“后台运行”入口一致） */
+  canEnterBrowse: boolean
+  /** 是否已存在直播浏览副本（切回原页时可一键“返回浏览页”） */
+  hasBrowseCopy: boolean
+  /** 脱敏原因码（供日志与诊断，绝不含账号/店铺/场次或 URL 参数） */
+  reason?: string
+  /** 缺失的身份字段枚举（仅字段名，不含原值） */
+  missingFields?: ('account' | 'shop' | 'room')[]
+}
+
 /** 百应页面的承载方式和现在的位置（后台操作页，第 0 步） */
 export interface PageWindowState {
   /** 百应页面在独立窗口里（false = 和以前一样嵌在主窗口左边，不能收到后台） */
@@ -549,4 +564,6 @@ export interface PageWindowState {
   summoned: boolean
   /** 页面还在不在刷新（帧心跳）：stalled = 停了，软件滚不动列表；unknown = 还没量到 */
   rendering?: 'ok' | 'stalled' | 'unknown'
+  /** 主窗内嵌百应页的后台运行与同场核验状态（旧版本或未接入时为 undefined） */
+  background?: BackgroundWorkState
 }

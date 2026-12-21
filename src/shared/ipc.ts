@@ -40,6 +40,7 @@ export const IPC = {
   getCartRead: 'cart:readStatus',
   readAllCart: 'cart:readAll',
   setPageSummoned: 'pageWindow:setSummoned',
+  enterBackgroundBrowse: 'pageWindow:enterBackgroundBrowse',
   getConfig: 'config:get',
   setConfig: 'config:set',
   configChanged: 'config:changed',
@@ -141,6 +142,8 @@ export interface WzkApi extends ImportApi {
   getPageWindowState(): Promise<PageWindowState>
   /** true = 把百应页面调出来（同时暂停，等于一键接管，要运营手动恢复）；false = 收到后台。页面不在独立窗口里时拒绝 */
   setPageSummoned(summoned: boolean): Promise<{ ok: boolean; message?: string; state: PageWindowState }>
+  /** 一键开启“后台运行”（或切回已打开的直播浏览页），复用 webTabs 同一入口，不跳过同场确认 */
+  enterBackgroundBrowse?(): Promise<{ ok: boolean; message?: string; state?: PageWindowState }>
 
   getConfig(): Promise<SessionConfig>
   setConfig(config: SessionConfig): Promise<void>

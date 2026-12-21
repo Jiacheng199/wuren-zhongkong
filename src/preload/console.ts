@@ -43,6 +43,7 @@ const api: WzkApi = {
   getCartRead: () => ipcRenderer.invoke(IPC.getCartRead),
   readAllCart: () => ipcRenderer.invoke(IPC.readAllCart),
   setPageSummoned: (summoned) => ipcRenderer.invoke(IPC.setPageSummoned, summoned),
+  enterBackgroundBrowse: () => ipcRenderer.invoke(IPC.enterBackgroundBrowse),
   getConfig: () => ipcRenderer.invoke(IPC.getConfig),
   setConfig: (config) => ipcRenderer.invoke(IPC.setConfig, config),
   onConfig: (listener) => on<SessionConfig>(IPC.configChanged, listener),
