@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { mkdirSync } from 'node:fs'
 import { app, BaseWindow, BrowserWindow, globalShortcut, ipcMain, safeStorage, shell } from 'electron'
 import { CONFIG_SECTIONS, IPC, type ConfigSection, type WindowName } from '@shared/ipc'
-import type { EngineState, ModelPurpose, PageWindowState, SessionConfig, UpdateInfo } from '@shared/types'
+import type { EngineState, ModelPurpose, PageProbeExportResult, PageWindowState, SessionConfig, UpdateInfo } from '@shared/types'
 import { createCommentAssistant, createCommentRecorder, createReplyProposer, wireCommentIpc, type CommentAssistant, type CommentRecorder } from './comments'
 import { createConfigStore } from './config'
 import { createModelApiStore, registerModelApiIpc, type ModelApiEffective } from './config/modelApi'
@@ -16,6 +16,7 @@ import { createEngine } from './engine'
 import { automaticCart } from './executor/autoCart'
 import { installBackgroundExplain } from './executor/backgroundExplain'
 import { formatBackgroundFeedbackLines, summarizeBackgroundState } from './executor/sameSessionGuard'
+import { exportPageInventoryDetailed } from './executor/probe'
 import { BAIYING_RULES_DRAFT, MOCK_RULES, attachCartSweeper, connectPageToEngine, createPageBridge, createRenderWatch, exportPageInventory, installPageAdapter, type CartSweeper, type PageBridgeEx, type RenderWatch, type SummonSignal } from './executor'
 import type { PageAdapterBackground } from './executor/wire'
 import { asrStatusFromEnv, createSelfCheck, registerSelfCheckIpc } from './selfcheck'
@@ -36,6 +37,7 @@ import { installCloudBackup, type CloudBackupHandle } from './backup/electron'
 import { installFeedback, type FeedbackHandle } from './feedback'
 import { micLine } from './feedback/micLine'
 import { createDevice } from './admin/device'
+import type { LiveDiagnosticsWire } from './admin/wire'
 import { usageMeter } from './admin/usage'
 import { allUiWebContents, closeWindow, configWindowOpen, createMainWindow, openWindow, panelState, showLive, takeConfigSection, windowMode, type MainWindow } from './windows'
 
@@ -224,11 +226,54 @@ function start(): void {
     registerModelApiIpc({ ipcMain, store: modelApi, test: modelProbe.test, list: modelProbe.list })
     getModelApi = (purpose) => modelApi.getEffective(purpose)
     getModelSecrets = () => modelApi.getSecrets()
+    const buildLiveDiagnostics = (): LiveDiagnosticsWire => {
+      const st = engine.getState()
+      const pw = pageWindowState()
+      const cartStatus = cartSweeper?.getStatus()
+      const v = voice?.getStatus()
+      const mic = voice?.getMicDiagnostics()
+      const bgLines = formatBackgroundFeedbackLines({
+        bgState: backgroundInfo?.getState(),
+        tabState: main?.getBrowseState?.(),
+        diagnostics: backgroundInfo?.diagnostics() ?? []
+      })
+      const recentLine = bgLines.find((l) => l.startsWith('后台近5次诊断：'))
+      const recentDiag = recentLine ? recentLine.slice('后台近5次诊断：'.length).split(' | ').filter(Boolean).slice(-5) : []
+      return {
+        collectedAt: Date.now(),
+        liveElapsedMin: st.liveStartedAt !== undefined ? Math.max(0, Math.floor((Date.now() - st.liveStartedAt) / 60_000)) : null,
+        readOnly: !useMock && !allowRealClicks,
+        pageRendering: pw.rendering ?? 'unknown',
+        ...(pw.background
+          ? {
+              background: {
+                phase: pw.background.phase,
+                canEnterBrowse: pw.background.canEnterBrowse,
+                hasBrowseCopy: pw.background.hasBrowseCopy,
+                ...(pw.background.probeStage ? { probeStage: pw.background.probeStage } : {}),
+                ...(pw.background.reason ? { reason: pw.background.reason } : {}),
+                ...(pw.background.missingFields ? { missingFields: pw.background.missingFields } : {})
+              }
+            }
+          : {}),
+        cart: {
+          known: cartStatus?.known ?? (st.cart?.length ?? 0),
+          total: cartStatus?.total ?? null,
+          ...(cartStatus ? { complete: cartStatus.complete } : {})
+        },
+        voice: {
+          code: v?.code ?? 'off',
+          ...(mic ? { mic: [mic.state, mic.trackState, mic.audioContext, mic.muted ? 'muted' : ''].filter(Boolean).join('/') } : {})
+        },
+        recentDiag
+      }
+    }
     const device = createDevice({
       dir: app.getPath('userData'), version: app.getVersion(), config, modelApi, storage: safeStorage,
       state: () => engine.getState(), editing: configWindowOpen, secrets: extraSecrets, usage: meter.read,
       feedback: () => feedback,
-      acceptance: () => feedback
+      acceptance: () => feedback,
+      diagnostics: buildLiveDiagnostics
     })
     ipcMain.handle(IPC.adminPair, (_e, code?: string) => device.manage(code))
     app.once('before-quit', () => {
@@ -286,6 +331,56 @@ function start(): void {
     ipcMain.handle(IPC.closeBackgroundBrowse, async () => {
       const result = main?.closeBrowse ? await main.closeBrowse() : { ok: false, message: '百应页面尚未就绪' }
       return { ...result, state: pageWindowState() }
+    })
+    ipcMain.handle(IPC.exportPageProbe, async (_e, rawOpts?: unknown): Promise<PageProbeExportResult> => {
+      if (!bridge) return { ok: false, message: '百应页面尚未就绪，请等页面加载完成后再试' }
+      const opts = (rawOpts && typeof rawOpts === 'object' ? rawOpts : {}) as { upload?: boolean; openFolder?: boolean }
+      try {
+        const exported = await exportPageInventoryDetailed(bridge, {
+          dir: app.getPath('userData'),
+          isPackaged: app.isPackaged,
+          allowPackaged: true
+        })
+        let uploaded: PageProbeExportResult['uploaded'] = 'skipped'
+        if (opts.upload) {
+          const receipt = await device.probeRelay({
+            appVersion: app.getVersion(),
+            exportedAt: Date.now(),
+            filename: exported.filename,
+            payload: exported.content as unknown as Record<string, unknown>
+          })
+          if (receipt.status === 'saved') uploaded = 'sent'
+          else if (receipt.status === 'offline') uploaded = 'offline'
+          else uploaded = 'failed'
+        }
+        if (opts.openFolder !== false && windowMode === 'normal') {
+          try {
+            shell.showItemInFolder(exported.file)
+          } catch {
+            // 打开文件夹失败不影响导出结果
+          }
+        }
+        const uploadNote =
+          uploaded === 'sent'
+            ? '，已加密发送到 Mac 管理后台'
+            : uploaded === 'offline'
+              ? '（Mac 管理后台未配对或离线，已保留在本机）'
+              : uploaded === 'failed'
+                ? '（加密直传 Mac 管理后台失败，已保留在本机）'
+                : ''
+        return {
+          ok: true,
+          file: exported.file,
+          uploaded,
+          summary: exported.summary,
+          message: `已导出脱敏结构探针${uploadNote}`
+        }
+      } catch (error) {
+        return {
+          ok: false,
+          message: `导出失败：${error instanceof Error ? error.message : String(error)}`
+        }
+      }
     })
     ipcMain.handle(IPC.relaunchApp, () => {
       const st = engine.getState()
