@@ -5,8 +5,9 @@ import type { PageBridgeEx } from './bridge'
 import type { CatalogRow } from './cartCatalog'
 import type { ExecutorBridge } from './executor'
 import { liveKey } from './pairedExplain'
+import type { WorkPageState } from './sameSessionGuard'
 
-export const hiddenHint = '无法核实账号、店铺或直播场次。请点“后台运行”核对同场，或切到其他标签隐藏原页'
+export const hiddenHint = '无法核实账号、店铺或直播场次，且原直播页当前在前台显示（未隐藏），前台不会自动点击或滚动。请点顶部“后台运行”核对同场，或切到其他标签隐藏原页'
 
 export function canRead(s: PageSnapshotEx) {
   return s.page === 'liveConsole' && s.loggedIn && s.live && !s.offline && !s.cartRestricted &&
@@ -21,6 +22,13 @@ export function hiddenWorkPage(host: BaseWindow | undefined, front: WebContents,
   let position: number | undefined
   const attached = () => !!host && !!view && !host.isDestroyed() && !front.isDestroyed() &&
     host.contentView.children.includes(view) && !view.getVisible() && !front.isFocused() && !front.isLoadingMainFrame()
+  const state = (): WorkPageState => {
+    if (!host || !view || host.isDestroyed() || front.isDestroyed() || !host.contentView.children.includes(view)) return 'detached'
+    if (front.isLoadingMainFrame()) return 'loading'
+    if (view.getVisible() || !hidden) return 'visible'
+    if (front.isFocused()) return 'focused'
+    return 'ready'
+  }
   const allowed = () => hidden && attached()
   const invalidate = () => { epoch++; position = undefined }
   const visibility = (visible: boolean, wait?: (cleanup: Promise<void>) => void) => {
@@ -49,7 +57,7 @@ export function hiddenWorkPage(host: BaseWindow | undefined, front: WebContents,
   const events: NodeJS.EventEmitter = front
   events.on('wzk-work-page-visibility', visibility)
   return {
-    allowed, invalidate,
+    allowed, state, invalidate,
     async lease() {
       const token = epoch
       const current = () => token === epoch && allowed()
@@ -70,13 +78,15 @@ export function hiddenWorkPage(host: BaseWindow | undefined, front: WebContents,
 }
 
 /** 原直播文档自行采集和执行，页内行号不会用于另一个页面。 */
-export function originalExplain(source: PageBridgeEx, snap: PageSnapshotEx, record: ActionRecord, row: CatalogRow | undefined, check: () => void, verifyBrowser: () => Promise<void>): ExecutorBridge {
+export function originalExplain(source: PageBridgeEx, snap: PageSnapshotEx, record: ActionRecord, row: CatalogRow | undefined, check: () => void, verifyBrowser: () => Promise<void>, onInputSent?: () => void): ExecutorBridge {
   const n = record.cartIndex
   const pop = record.kind === 'explainPop'
-  if (!n || !row || !row.title || !(row.productId || row.pageRowId) ||
-      (record.productId && row.productId && record.productId !== row.productId) ||
+  if (!n) throw Error('讲解动作缺少商品序号，未执行')
+  if (!row) throw Error(`目标商品 ${n} 号尚未在商品列表中读到（读表未全），等读全商品后再试`)
+  if (!row.title || !(row.productId || row.pageRowId)) throw Error(`目标商品 ${n} 号缺少可核对的商品编号或页面行标识，未执行`)
+  if ((record.productId && row.productId && record.productId !== row.productId) ||
       (record.pageTarget && (record.pageTarget.rowId !== row.pageRowId || record.pageTarget.title !== row.title))) {
-    throw Error('未核实讲解商品，等读全商品后再试')
+    throw Error(`目标商品 ${n} 号的商品编号、行标识或标题已变化，未执行`)
   }
   let clicked = false
   const getSnapshot = async () => {
@@ -107,7 +117,7 @@ export function originalExplain(source: PageBridgeEx, snap: PageSnapshotEx, reco
   return {
     getSnapshot, locate,
     cartView: () => { check(); return source.cartView({ passive: true }) },
-    scrollAt: async (_point, delta, signal) => { check(); await source.scrollCartBy(delta, signal, Date.now() + 200) },
+    scrollAt: async (_point, delta, signal) => { check(); onInputSent?.(); await source.scrollCartBy(delta, signal, Date.now() + 200) },
     clickAt: (rect, signal) => source.clickAt(rect, signal, async () => {
       await verifyBrowser()
       const latest = await getSnapshot()
@@ -119,6 +129,7 @@ export function originalExplain(source: PageBridgeEx, snap: PageSnapshotEx, reco
           !r || r.x !== rect.x || r.y !== rect.y || r.width !== rect.width || r.height !== rect.height ||
           found.text?.trim() !== (pop ? '弹出讲解卡' : '讲解')) throw Error('讲解按钮或状态已变化，未点击')
       clicked = true
+      onInputSent?.()
     })
   }
 }

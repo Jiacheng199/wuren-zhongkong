@@ -2,17 +2,20 @@ import { app, BaseWindow, WebContentsView, type WebContents } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as sleep } from 'node:timers/promises'
-import type { Engine } from '@shared/engine'
+import type { Engine, ExecResult } from '@shared/engine'
 import type { PageRules } from '@shared/adapter'
-import { PAGE_EVENTS_EX } from '../../preload/page/protocol'
+import { PAGE_EVENTS_EX, type PageSnapshotEx } from '../../preload/page/protocol'
 import { createPageBridge, type PageBridgeEx } from './bridge'
 import { createCartCatalog, type CartCatalog } from './cartCatalog'
-import { canRead, hiddenHint, hiddenWorkPage, originalExplain } from './hiddenWorkPage'
+import { canRead, hiddenWorkPage, originalExplain } from './hiddenWorkPage'
 import { browseGuard } from './browseGuard'
 import { COMMENT_INPUT } from './reply'
 import type { ExecutorOptions } from './executor'
 import { liveKey, pairedBridge } from './pairedExplain'
 import { createRenderWatch } from './renderWatch'
+import { buildSameSessionDiag, classifyBackgroundGuard, createDiagnosticLog, type GuardVerdict } from './sameSessionGuard'
+
+type GuardExecResult = ExecResult & { guardBlockKey?: string }
 
 /** 同一主窗最底层的离屏视图。未挂载时视口是 0，不可用隐藏标签代替。 */
 function openPage(host: BaseWindow, front: WebContents, rules: PageRules, key: string, lost: (reason: string) => void) {
@@ -61,6 +64,9 @@ export function installBackgroundExplain(front: WebContents, source: PageBridgeE
   let lastLive = false
   let blocked = false
   let lastMode = engine.getState().mode
+  let lastSnap: PageSnapshotEx | undefined
+  let lastPopGuardAlertKey: string | undefined
+  const diags = createDiagnosticLog(50)
   // 前台列表变成虚拟列表时，补读目录会重建；双页复核仍需保留本场前台实际见过的商品。
   const seen = createCartCatalog()
   let catalogKey: string | undefined
@@ -74,11 +80,15 @@ export function installBackgroundExplain(front: WebContents, source: PageBridgeE
   }
   const work = hiddenWorkPage(host, front, source, visible => {
     if (visible && (original || !page)) interrupt()
-    if (!visible) engine.clearAlert('backgroundUnavailable')
+    if (!visible) {
+      lastPopGuardAlertKey = undefined
+      engine.clearAlert('backgroundUnavailable')
+    }
   })
   const reset = (reason?: string) => {
     const old = page
     page = undefined
+    lastPopGuardAlertKey = undefined
     interrupt()
     seen.clear()
     work.invalidate()
@@ -91,14 +101,31 @@ export function installBackgroundExplain(front: WebContents, source: PageBridgeE
     engine.raiseAlert({ code: 'pageActionFailed', feature: 'F2', message: reason + '，已暂停。请核对百应后手动恢复' })
   }
   let bound = false
-  const browser = browseGuard(front, rules, engine, source.getSnapshot, () => {
-    bound = true
+  const browser = browseGuard(front, rules, engine, source.getSnapshot, (attached) => {
+    bound = attached
     interrupt()
     const old = page
     page = undefined
     old?.close()
-  }, reset)
+    if (!attached) {
+      lastPopGuardAlertKey = undefined
+      engine.clearAlert('backgroundUnavailable')
+    }
+  }, reset, (status) => {
+    if (status === 'ready') {
+      lastPopGuardAlertKey = undefined
+      engine.clearAlert('backgroundUnavailable')
+    }
+  })
   const originalOnly = () => bound || (!page && work.allowed())
+  const describeGuard = (snap?: PageSnapshotEx): GuardVerdict | undefined => classifyBackgroundGuard({
+    snap: snap ?? lastSnap,
+    workState: work.state(),
+    browse: browser.info(),
+    hasIndependentPage: !!page,
+    blocked,
+    readOnly
+  })
   const open = (key: string) => {
     if (!page) {
       if (!host || host.isDestroyed()) throw Error('未找到百应主窗口')
@@ -129,8 +156,10 @@ export function installBackgroundExplain(front: WebContents, source: PageBridgeE
     engine.subscribe(state => {
       if (state.mode !== lastMode) {
         lastMode = state.mode
-        if (state.mode === 'running') blocked = false
-        else interrupt()
+        if (state.mode === 'running') {
+          blocked = false
+          lastPopGuardAlertKey = undefined
+        } else interrupt()
       }
       const manual = state.recent[0]
       if (manual?.status !== 'executing' || manual.reason.type !== 'manual' || manual.id === lastManual ||
@@ -140,6 +169,7 @@ export function installBackgroundExplain(front: WebContents, source: PageBridgeE
       active?.abort()
     }),
     source.onSnapshot(snap => {
+      lastSnap = snap
       browser.observe(snap)
       const key = liveKey(snap)
       if (lastLive && (catalogKey !== key || !snap.live || snap.offline || !snap.loggedIn || snap.page !== 'liveConsole')) {
@@ -159,13 +189,48 @@ export function installBackgroundExplain(front: WebContents, source: PageBridgeE
   ]
   const execute: NonNullable<ExecutorOptions['backgroundAction']> = async (record, parent, run) => {
     const cancelled = { ok: false, verified: false, skipped: true, detail: '后台操作已取消，未补发' }
-    if (blocked || readOnly) return cancelled
-    if (!browser.allowed()) return { ...cancelled, detail: '请先核实浏览页与原页同场，未执行' }
+    const isAutoPop = record.kind === 'explainPop' && record.reason.type === 'keepExplain'
+    const recordDiag = (
+      snap: PageSnapshotEx | undefined,
+      inputSent: boolean,
+      readbackResult: 'none' | 'verified' | 'mismatch' | 'unchanged' | 'error',
+      cancelReason?: string
+    ) => {
+      diags.push(buildSameSessionDiag({
+        at: Date.now(),
+        record,
+        snap: snap ?? lastSnap,
+        workState: work.state(),
+        browse: browser.info(),
+        inputSent,
+        readbackResult,
+        cancelReason
+      }))
+    }
+    const blockWithGuard = (snap: PageSnapshotEx | undefined, fallbackKey: string, fallbackMessage: string): GuardExecResult => {
+      const verdict = describeGuard(snap)
+      const blockKey = verdict?.blockKey ?? fallbackKey
+      const message = verdict?.actionMessage ?? fallbackMessage
+      recordDiag(snap, false, 'none', blockKey)
+      if (blockKey !== 'guard:blocked' && blockKey !== 'guard:readOnly') {
+        if (!isAutoPop || lastPopGuardAlertKey !== blockKey) {
+          engine.raiseAlert({ code: 'backgroundUnavailable', message })
+        }
+        if (isAutoPop) lastPopGuardAlertKey = blockKey
+      }
+      return { ...cancelled, detail: message, guardBlockKey: blockKey }
+    }
+    if (blocked || readOnly) return blockWithGuard(lastSnap, blocked ? 'guard:blocked' : 'guard:readOnly', cancelled.detail)
+    if (!browser.allowed()) return blockWithGuard(lastSnap, 'browse:checking', '请先核实浏览页与原页同场，未执行')
     const reply = record.kind === 'replyComment'
     if (!reply && record.kind !== 'explain' && record.kind !== 'explainPop') {
+      recordDiag(lastSnap, false, 'none', 'unsupportedKind')
       return { ...cancelled, detail: '后台无法安全核对改价或发放，请在百应手动操作' }
     }
-    if (disposed || parent.aborted || record.createdAt <= cutoff) return cancelled
+    if (disposed || parent.aborted || record.createdAt <= cutoff) {
+      recordDiag(lastSnap, false, 'none', disposed ? 'disposed' : parent.aborted ? 'aborted' : 'staleBeforeCutoff')
+      return cancelled
+    }
     const before = engine.getState().currentExplain
     const previous = before?.productId && record.kind === 'explain' && before.cartIndex !== record.cartIndex
       ? seen.rows().find(r => r.cartIndex === before.cartIndex && r.productId === before.productId && r.title === before.title)
@@ -173,9 +238,15 @@ export function installBackgroundExplain(front: WebContents, source: PageBridgeE
     const controller = new AbortController()
     active = controller
     const signal = AbortSignal.any([controller.signal, parent])
+    let inputSent = false
+    let currentSnap: PageSnapshotEx | undefined = lastSnap
     try {
       const snap = await source.getSnapshot()
-      if (signal.aborted) return cancelled
+      currentSnap = snap
+      if (signal.aborted) {
+        recordDiag(snap, false, 'none', 'aborted')
+        return cancelled
+      }
       const key = liveKey(snap)
       if (!snap.live || snap.offline || !snap.loggedIn || snap.page !== 'liveConsole' || key !== catalogKey) throw Error('直播工作页登录、网络或场次已变化')
       const useWork = !key || originalOnly()
@@ -184,8 +255,7 @@ export function installBackgroundExplain(front: WebContents, source: PageBridgeE
       let lease: (() => boolean) | undefined
       if (useWork) {
         if (page || !work.allowed()) {
-          engine.raiseAlert({ code: 'backgroundUnavailable', message: hiddenHint })
-          return { ...cancelled, detail: hiddenHint }
+          return blockWithGuard(snap, 'work:visible:missing', '无法核实账号、店铺或直播场次，且原直播页当前在前台显示（未隐藏），前台不会自动点击或滚动。请点顶部“后台运行”核对同场，或切到其他标签隐藏原页')
         }
         original = true
         lease = await work.lease()
@@ -193,13 +263,18 @@ export function installBackgroundExplain(front: WebContents, source: PageBridgeE
       const current = useWork ? undefined : open(key!)
       const until = Date.now() + 4500
       while (current && current.watch.getStatus() === 'unknown' && Date.now() < until && !signal.aborted) await sleep(50)
-      if (signal.aborted) return cancelled
+      if (signal.aborted) {
+        recordDiag(snap, false, 'none', 'aborted')
+        return cancelled
+      }
       const check = () => {
         if (signal.aborted || blocked || !browser.allowed() || engine.getState().mode !== 'running' ||
             (lease ? !lease() : !current || page !== current || current.watch.getStatus() !== 'ok')) throw Error('后台工作页尚未就绪')
       }
       check()
+      lastPopGuardAlertKey = undefined
       const back = current?.bridge ?? source
+      const markInput = () => { inputSent = true }
       if (reply) {
         const verify = async () => {
           await browser.recheck()
@@ -216,7 +291,7 @@ export function installBackgroundExplain(front: WebContents, source: PageBridgeE
         }
         await verify()
         const locate = () => back.locate({ type: 'input', key: COMMENT_INPUT, passive: true })
-        return await run({
+        const replyResult = await run({
           getSnapshot: back.getSnapshot, locate, readComments: back.readComments, readInput: back.readInput,
           clickAt: (rect, s) => back.clickAt(rect, s, async () => {
             await verify()
@@ -224,18 +299,26 @@ export function installBackgroundExplain(front: WebContents, source: PageBridgeE
             check()
             if (!hit.visible || !hit.rect || hit.rect.x !== rect.x || hit.rect.y !== rect.y ||
                 hit.rect.width !== rect.width || hit.rect.height !== rect.height) throw Error('后台回复框位置变化')
+            markInput()
           }),
-          insertText: async (text, s) => { await verify(); return back.insertText(text, s) },
-          pressEnter: s => back.pressEnter(s, verify),
-          pressKey: (key, n, s) => { check(); return back.pressKey(key, n, s, check) }
+          insertText: async (text, s) => { await verify(); markInput(); return back.insertText(text, s) },
+          pressEnter: s => back.pressEnter(s, async () => { await verify(); markInput() }),
+          pressKey: (key, n, s) => { check(); markInput(); return back.pressKey(key, n, s, check) }
         }, signal)
+        recordDiag(snap, inputSent, replyResult.ok && replyResult.verified ? 'verified' : replyResult.ok ? 'mismatch' : inputSent ? 'unchanged' : 'none', replyResult.ok ? undefined : 'replyFailed')
+        return replyResult
       }
       if (useWork && !canRead(snap)) throw Error('直播工作页商品列表未就绪')
-      const result = await run(useWork ? originalExplain(source, snap, record, row, check, browser.recheck) : pairedBridge(source, back, key!, record, row, check, snap, previous), signal)
-      if (signal.aborted) return cancelled
+      const result = await run(useWork ? originalExplain(source, snap, record, row, check, browser.recheck, markInput) : pairedBridge(source, back, key!, record, row, check, snap, previous, markInput), signal)
+      if (signal.aborted) {
+        recordDiag(snap, inputSent, 'none', 'aborted')
+        return cancelled
+      }
+      recordDiag(snap, inputSent, result.ok && result.verified ? 'verified' : result.ok ? 'mismatch' : inputSent ? 'unchanged' : 'none', result.ok ? undefined : result.skipped ? 'skipped' : 'execFailed')
       if (!result.ok && !result.skipped) reset(result.detail || '后台讲解未能确认结果')
       return result
     } catch (e) {
+      recordDiag(currentSnap, inputSent, 'error', signal.aborted ? 'aborted' : 'exception')
       if (!signal.aborted) reset(e instanceof Error ? e.message : '后台讲解不可用')
       return cancelled
     } finally {
@@ -263,7 +346,8 @@ export function installBackgroundExplain(front: WebContents, source: PageBridgeE
   host?.once('closed', dispose)
   return {
     execute, dispose,
-    work, originalOnly,
+    work, originalOnly, describeGuard,
+    diagnostics: diags.recent,
     ready: () => browser.allowed() && !blocked && !disposed && (!engine.getState().pausedAt || engine.getState().mode === 'running' || engine.getState().pausedBy === 'startup'),
     reader(key: string) {
       if (disposed || blocked || catalogKey !== key || active) throw Error('正在等待同场后台页')

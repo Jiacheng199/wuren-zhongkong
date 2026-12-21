@@ -4,20 +4,31 @@ import type { Engine } from '@shared/engine'
 import { PAGE_EVENTS_EX, type PageSnapshotEx } from '../../preload/page/protocol'
 import { createPageBridge } from './bridge'
 import { liveKey } from './pairedExplain'
+import { analyzeIdentity, type BrowseGuardInfo, type BrowseStatus } from './sameSessionGuard'
 
-type Status = 'checking' | 'ready' | 'paused' | 'confirmable'
+type Status = BrowseStatus
 const identity = (s: PageSnapshotEx) => JSON.stringify(s.observedIdentity ?? s.liveIdentity)
 const live = (s?: PageSnapshotEx) => s?.page === 'liveConsole' && s.loggedIn && s.live && !s.offline &&
   (s.url.startsWith('file:') || /^https:\/\/buyin\.jinritemai\.com\/dashboard\/live\/control\/?(?:\?[^#]*)?$/.test(s.url))
 
 /** 副本只能阻止操作。评论、目标选择和确认点击结果始终只读原工作页。 */
-export function browseGuard(home: WebContents, rules: PageRules, engine: Engine, read: () => Promise<PageSnapshotEx>, change: () => void, pause: (why: string) => void) {
+export function browseGuard(
+  home: WebContents,
+  rules: PageRules,
+  engine: Engine,
+  read: () => Promise<PageSnapshotEx>,
+  change: (attached: boolean) => void,
+  pause: (why: string) => void,
+  onStatus?: (status: 'none' | Status) => void
+) {
   const events: NodeJS.EventEmitter = home
   let work: PageSnapshotEx | undefined
   let copy: WebContents | undefined
   let last: PageSnapshotEx | undefined
   let denied = false
   let confirmed = false
+  let conflict = false
+  let stopReason: string | undefined
   let observer: ReturnType<typeof createPageBridge> | undefined
   let state: Status = 'checking'
   let cleanup: (() => void) | undefined
@@ -27,10 +38,13 @@ export function browseGuard(home: WebContents, rules: PageRules, engine: Engine,
     if (s === state) return
     state = s
     if (copy && !copy.isDestroyed()) events.emit('wzk-browse-status', copy, s)
+    onStatus?.(copy ? s : 'none')
   }
-  const stop = (why: string) => {
+  const stop = (why: string, isConflict = false) => {
     if (!copy || denied) return
     denied = true
+    stopReason = why
+    if (isConflict) conflict = true
     clearTimeout(deadline)
     clearTimeout(mismatch)
     status('paused')
@@ -47,7 +61,7 @@ export function browseGuard(home: WebContents, rules: PageRules, engine: Engine,
     const a = work.observedIdentity ?? work.liveIdentity
     const b = last.observedIdentity ?? last.liveIdentity
     for (const field of ['account', 'shop', 'room'] as const) {
-      if (a?.[field] && b?.[field] && a[field] !== b[field]) return stop('浏览页与原页的账号、店铺或直播场次不同')
+      if (a?.[field] && b?.[field] && a[field] !== b[field]) return stop('浏览页与原页的账号、店铺或直播场次不同', true)
     }
     if (copy.isLoadingMainFrame() || home.isLoadingMainFrame()) return
     clearTimeout(deadline)
@@ -63,18 +77,22 @@ export function browseGuard(home: WebContents, rules: PageRules, engine: Engine,
   }
   function attach(wc: WebContents | null) {
     if (wc === copy) return
-    change()
     cleanup?.()
     cleanup = undefined
     clearTimeout(deadline)
     clearTimeout(mismatch)
     mismatch = undefined
     copy = wc ?? undefined
-    denied = confirmed = false
+    denied = confirmed = conflict = false
+    stopReason = undefined
     observer = undefined
     state = 'paused'
     last = undefined
-    if (!wc) return
+    change(!!wc)
+    if (!wc) {
+      onStatus?.('none')
+      return
+    }
     status('checking')
     if (wc === home || wc.isDestroyed() || wc.session !== home.session || !live(work)) return stop('无法核实浏览页来源')
     const bridge = observer = createPageBridge(wc, { rules })
@@ -129,6 +147,11 @@ export function browseGuard(home: WebContents, rules: PageRules, engine: Engine,
       if (wc !== copy || pending !== observer || denied || !work || !last) return
       if (identity(work) !== identity(a) || identity(last) !== identity(b) || !live(a) || !live(b) ||
           wc.isLoadingMainFrame() || home.isLoadingMainFrame()) return stop('核对期间直播页面已变化')
+      const idA = a.observedIdentity ?? a.liveIdentity
+      const idB = b.observedIdentity ?? b.liveIdentity
+      for (const field of ['account', 'shop', 'room'] as const) {
+        if (idA?.[field] && idB?.[field] && idA[field] !== idB[field]) return stop('核对期间发现两页账号、店铺或直播场次不同', true)
+      }
       work = a
       last = b
       confirmed = true
@@ -137,8 +160,20 @@ export function browseGuard(home: WebContents, rules: PageRules, engine: Engine,
   }
   events.on('wzk-browse-confirm', confirm)
   events.on('wzk-browse-page', attach)
+  const info = (): BrowseGuardInfo => {
+    const idInfo = analyzeIdentity(work, conflict)
+    const loading = !!copy && !copy.isDestroyed() && (copy.isLoadingMainFrame() || (!home.isDestroyed() && home.isLoadingMainFrame()))
+    return {
+      attached: !!copy,
+      status: copy ? (copy.isDestroyed() ? 'paused' : state) : 'none',
+      loading,
+      conflict,
+      ...(stopReason ? { stopReason } : {}),
+      missingFields: idInfo.missingFields
+    }
+  }
   return {
-    recheck, attached: () => !!copy,
+    recheck, info, attached: () => !!copy,
     allowed: () => !copy || (state === 'ready' && !copy.isDestroyed() && !copy.isLoadingMainFrame() && copy.getURL() === home.getURL()),
     observe(s?: PageSnapshotEx) {
       if (work && copy && (!s || identity(s) !== identity(work) || s.url !== work.url)) stop('原直播工作页已变化')

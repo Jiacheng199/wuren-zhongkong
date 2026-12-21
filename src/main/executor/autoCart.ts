@@ -44,8 +44,17 @@ export function automaticCart(source: PageBridgeEx, background: Background, conn
   const independent = (s: Snapshot) => background.originalOnly?.() ? undefined : pairedKey(s)
   function blocked() {
     if (busy() || Date.now() < quietUntil) return '等待当前操作结束'
-    if (!background.work?.allowed()) return hiddenHint
-    if (latest && liveKey(latest) && !background.originalOnly?.()) return '缺少稳定商品编号，暂不跨页补读'
+    if (background.ready?.() === false) {
+      return background.describeGuard?.(latest)?.cartMessage ?? '未自动补读商品列表：等待直播工作页或同场核验就绪'
+    }
+    if (latest && liveKey(latest) && !pairedKey(latest) && !background.originalOnly?.()) {
+      return !background.work?.allowed()
+        ? '未自动补读商品列表：商品行缺少稳定商品编号（暂不跨页补读），且原直播页当前在前台显示。请点顶部“后台运行”或切到其他标签隐藏原页后在原页补读'
+        : '未自动补读商品列表：商品行缺少稳定商品编号，暂不跨页补读'
+    }
+    if (!background.work?.allowed()) {
+      return background.describeGuard?.(latest)?.cartMessage ?? `未自动补读商品列表：${hiddenHint}`
+    }
   }
 
   function invalidate(reason: string) {
@@ -120,7 +129,7 @@ export function automaticCart(source: PageBridgeEx, background: Background, conn
       return
     }
     catalog.ingest(s)
-    if (!pairedKey(s) && !completeAt) message = '仅显示已读取的商品，等待核实账号、店铺和直播场次'
+    if (!pairedKey(s) && !completeAt) message = blocked() ?? '仅显示已读取的商品，等待后台补读完整列表'
     if (!completeAt && !pending) {
       schedule(400)
       if (s.cartAtEnd && !endCheck && !pairedKey(s)) {
@@ -245,7 +254,12 @@ export function automaticCart(source: PageBridgeEx, background: Background, conn
     if (!latest.cartPartial && latest.cart.length && !unavailable(latest)) {
       return Promise.resolve({ ...failure(manual, ''), status: 'done', complete: true })
     }
-    if (!latest.live || background.ready?.() === false) return Promise.resolve(failure(manual, '等直播工作页就绪后再补读'))
+    if (!latest.live || background.ready?.() === false) {
+      const why = !latest.live
+        ? '直播尚未开始，开播后再补读'
+        : (background.describeGuard?.(latest)?.cartMessage ?? '未自动补读商品列表：等直播工作页就绪后再补读')
+      return Promise.resolve(failure(manual, why))
+    }
     const reason = key ? undefined : blocked()
     if (reason) return Promise.resolve(failure(manual, reason))
     clearTimeout(timer)

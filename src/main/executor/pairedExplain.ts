@@ -58,7 +58,8 @@ export function pairedBridge(
   cached: CatalogRow | undefined,
   checkActive: () => void,
   startingPage?: PageSnapshotEx,
-  previous?: CatalogRow
+  previous?: CatalogRow,
+  onInputSent?: () => void
 ): ExecutorBridge & Pick<PageBridgeEx, 'locate'> {
   let target: LocateTargetEx | undefined
   let clicked = false
@@ -88,7 +89,7 @@ export function pairedBridge(
     cartView: back.cartView,
     scrollAt: (point, delta, signal) => {
       checkActive()
-      return back.scrollAt(point, delta, signal, () => { checkActive(); return true })
+      return back.scrollAt(point, delta, signal, () => { checkActive(); onInputSent?.(); return true })
     },
     locate: async t => {
       target = t
@@ -112,6 +113,7 @@ export function pairedBridge(
           throw Error('讲解按钮已变化或被遮挡')
         }
         clicked = true
+        onInputSent?.()
       })
     }
   }

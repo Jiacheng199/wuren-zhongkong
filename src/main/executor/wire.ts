@@ -84,7 +84,9 @@ export interface CurrentExplainEx {
 
 export interface ExplainTracker {
   /** 喂一份中控台快照，返回当前认定的讲解商品。live = 现在算不算在直播 */
-  update(snap: Pick<PageSnapshotEx, 'at' | 'cart' | 'currentExplainCartIndex'>, live: boolean): CurrentExplainEx | undefined
+  update(snap: Pick<PageSnapshotEx, 'at' | 'cart' | 'currentExplainCartIndex'> & Partial<Pick<PageSnapshotEx, 'cartPartial' | 'missing'>>, live: boolean): CurrentExplainEx | undefined
+  /** 登出、换场或会话失效时清空沿用的旧值，避免跨场误沿用 */
+  reset(): void
 }
 
 export function createExplainTracker(): ExplainTracker {
@@ -97,14 +99,18 @@ export function createExplainTracker(): ExplainTracker {
         return last
       }
       if (!last) return undefined
-      // 上次在讲解的那一行现在画出来了，而且不在讲解：确实停了。下播了也算停
-      if (!live || snap.cart.some((c) => c.cartIndex === last!.cartIndex)) {
+      const fullCart = snap.cartPartial === false && snap.cart.length > 0 && !(snap.missing?.includes('cart') || snap.missing?.includes('cart.index'))
+      // 上次在讲解的那一行现在画出来了且不在讲解，或整份非虚拟列表不含该行，或已下播：确实停了
+      if (!live || fullCart || snap.cart.some((c) => c.cartIndex === last!.cartIndex)) {
         last = undefined
         return undefined
       }
       // 那一行没画出来（滚出屏幕了，或者页面正在重新加载）：沿用上一次的，标上“没法核实”
       if (last.unverifiedSince === undefined) last = { ...last, unverifiedSince: snap.at }
       return last
+    },
+    reset() {
+      last = undefined
     }
   }
 }
@@ -290,6 +296,8 @@ export function connectPageToEngine(bridge: Pick<PageBridgeEx, 'onSnapshot' | 'o
   /** 最近一份中控台快照里要上报的东西（手动校正后要立刻重报一次，用得上） */
   let lastPage: { onlineCount: number | undefined; currentExplain: CurrentExplainEx | undefined } | undefined
   const explainTracker = createExplainTracker()
+  let lastIdentityKey: string | undefined
+  let sessionInvalidated = false
   const missingGraceMs = Math.max(0, options.missingGraceMs ?? MISSING_GRACE_MS)
   /** 现在缺的东西、从什么时候开始缺的、已经为哪些报过警 */
   let missingNames: string[] = []
@@ -372,14 +380,26 @@ export function connectPageToEngine(bridge: Pick<PageBridgeEx, 'onSnapshot' | 'o
     }
     checkSummon(snap)
 
+    if (snap.page === 'login' || !snap.loggedIn) {
+      sessionInvalidated = true
+      explainTracker.reset()
+    }
     if (reportCart) reader?.(snap)
     if (snap.page !== 'liveConsole') {
       if (reader) report()
       return
     }
+    if (snap.loggedIn) {
+      const idKey = snap.liveIdentity ? JSON.stringify(snap.liveIdentity) : snap.observedIdentity ? JSON.stringify(snap.observedIdentity) : undefined
+      if (sessionInvalidated || (lastIdentityKey && idKey && idKey !== lastIdentityKey)) {
+        explainTracker.reset()
+        sessionInvalidated = false
+      }
+      if (idKey) lastIdentityKey = idKey
+    }
     if (reportCart && !reader) catalog.ingest(snap)
     liveClock.update(snap)
-    const currentExplain = explainTracker.update(snap, snap.live || liveClock.startedAt() !== undefined)
+    const currentExplain = explainTracker.update(snap, snap.loggedIn && (snap.live || liveClock.startedAt() !== undefined))
     lastPage = { onlineCount: snap.onlineCount, currentExplain }
     report()
     scheduleExpiry()
