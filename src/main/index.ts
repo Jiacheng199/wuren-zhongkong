@@ -473,6 +473,7 @@ function start(): void {
       engine.subscribe(syncTranscriptLive)
       voice = startVoiceForApp({
         engine,
+        logStore,
         asrModel: saved.asrModel,
         // 没开播不连语音识别服务、不上传音频（CLAUDE.md 第 16 条）
         isLive: () => engine.getState().liveStartedAt !== undefined,
