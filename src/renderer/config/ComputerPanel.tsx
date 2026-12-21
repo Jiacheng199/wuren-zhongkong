@@ -4,6 +4,7 @@ import { useCallback, useState } from 'react'
 import { BackupPanel } from '../backup-config/BackupPanel'
 import { FeedbackSettings } from '../feedback/FeedbackSettings'
 import { AppSettingsPanel } from './AppSettingsPanel'
+import { HotfixPanel } from './HotfixPanel'
 import { VersionPanel, useUpdateInfo } from './VersionPanel'
 import './computer.css'
 
@@ -20,6 +21,7 @@ export function ComputerPanel() {
       <AdminPanel />
       <FeedbackSettings reloadKey={backupSaves} />
       {update && <VersionPanel update={update} refresh={refresh} />}
+      <HotfixPanel />
     </>
   )
 }
