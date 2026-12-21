@@ -8,6 +8,7 @@ import { execFile } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
 import { pair, PORT, LIMIT, IMAGE_LIMIT, privateIP, seal, unseal } from '../src/main/admin/wire.ts'
 import { feedbackSender } from './feedback.mjs'
+import { createAcceptanceBridge } from './acceptance.mjs'
 
 const local = 'http://127.0.0.1:18640'
 const secret = () => randomBytes(32).toString('base64url')
@@ -50,7 +51,7 @@ export async function feedbackFor(dir, ids) {
   } catch { return [] }
 }
 
-export function createAdmin(dir, ip, sendImage = feedbackSender(dir)) {
+export function createAdmin(dir, ip, sendImage = feedbackSender(dir), acceptance = createAcceptanceBridge(dir)) {
   mkdirSync(dir, { mode: 0o700, recursive: true })
   const db = join(dir, 'devices.json')
   const devices = new Map()
@@ -90,6 +91,13 @@ export function createAdmin(dir, ip, sendImage = feedbackSender(dir)) {
       const receipt = await sendImage(d.id, image, () => devices.has(d.id))
       return seal(d.key, 'feedback-receipt/' + image.nonce, receipt)
     }
+    if (req.headers['x-acceptance-result'] === '1') {
+      const report = unseal(d.key, 'acceptance-result/' + c, await body(req))
+      if (!devices.has(d.id) || typeof report?.nonce !== 'string' || !/^[a-f0-9-]{36}$/i.test(report.nonce)) return
+      const receipt = await acceptance.record(d.id, report, () => devices.has(d.id))
+      if (!devices.has(d.id)) return
+      return seal(d.key, 'acceptance-receipt/' + report.nonce, receipt)
+    }
     const report = unseal(d.key, 'report/' + c, await body(req))
     if (!devices.has(d.id) || typeof report.nonce !== 'string' || typeof report.data?.revision !== 'string') return
     d.data = report.data
@@ -99,10 +107,15 @@ export function createAdmin(dir, ip, sendImage = feedbackSender(dir)) {
       d.pending = undefined
     }
     expire(d)
-    if (Array.isArray(report.feedbackIds) && report.feedbackIds.length) {
-      const feedback = await feedbackFor(dir, report.feedbackIds)
+    const catalog = acceptance?.catalog?.() ?? null
+    const nextAcceptance = catalog && catalog.rev !== report.acceptanceRev ? catalog : undefined
+    const hasFeedbackIds = Array.isArray(report.feedbackIds) && report.feedbackIds.length > 0
+    if (hasFeedbackIds || nextAcceptance) {
+      const feedback = hasFeedbackIds ? await feedbackFor(dir, report.feedbackIds) : []
       if (!devices.has(d.id)) return
-      return seal(d.key, 'change/' + report.nonce, { change: d.pending ?? null, feedback })
+      const payload = { change: d.pending ?? null, feedback }
+      if (nextAcceptance) payload.acceptance = nextAcceptance
+      return seal(d.key, 'change/' + report.nonce, payload)
     }
     return seal(d.key, 'change/' + report.nonce, d.pending ?? null)
   })
@@ -117,10 +130,17 @@ export function createAdmin(dir, ip, sendImage = feedbackSender(dir)) {
     if (req.method !== 'POST' || req.url !== '/api' || req.headers.origin !== local || req.headers.authorization !== 'Bearer ' + token) return
     const x = JSON.parse(await body(req))
     if (x.action === 'list') {
-      return { ip, devices: [...devices.values()].map(d => {
-        expire(d)
-        return { id: d.id, name: d.name, data: d.data, seen: d.seen, online: !offline(d), pending: !!d.pending, result: d.result }
-      }) }
+      return {
+        ip,
+        acceptance: acceptance?.summary?.() ?? { total: 0, pendingCount: 0, syncedAt: null, syncing: false, error: '' },
+        devices: [...devices.values()].map(d => {
+          expire(d)
+          return { id: d.id, name: d.name, data: d.data, seen: d.seen, online: !offline(d), pending: !!d.pending, result: d.result }
+        })
+      }
+    }
+    if (x.action === 'refreshAcceptance') {
+      return { acceptance: await acceptance.refresh() }
     }
     if (x.action === 'pair' && typeof x.name === 'string' && x.name.trim() && x.name.length <= 40) {
       const key = secret()
@@ -146,14 +166,14 @@ export function createAdmin(dir, ip, sendImage = feedbackSender(dir)) {
     timer.unref()
     return { ok: true }
   })
-  return { ui, lan, token }
+  return { ui, lan, token, acceptance }
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const dir = join(homedir(), 'Library/Application Support/无人中控台管理')
   const ip = Object.values(networkInterfaces()).flat().find(n => !n.internal && privateIP(n.address))?.address
   if (!ip) throw Error('请先接入与直播电脑相同的局域网')
-  const { ui, lan, token } = createAdmin(dir, ip)
+  const { ui, lan, token, acceptance } = createAdmin(dir, ip)
   const access = join(dir, 'session')
   function open() {
     execFile('/usr/bin/open', [local + '/#' + readFileSync(access, 'utf8')])
@@ -165,6 +185,9 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   ui.listen(18640, '127.0.0.1', () => {
     lan.listen(PORT, ip, () => {
       writeFileSync(access, token, { mode: 0o600 })
+      void acceptance.refresh().catch(() => {})
+      const acceptanceTimer = setInterval(() => { void acceptance.refresh().catch(() => {}) }, 5 * 60 * 1000)
+      acceptanceTimer.unref()
       console.log('管理后台已启动。关闭此窗口或按 Control + C 可停止后台。')
       open()
     })

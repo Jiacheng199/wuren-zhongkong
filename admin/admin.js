@@ -8,7 +8,23 @@ if (location.hash) {
   sessionStorage.setItem('access', location.hash.slice(1))
   history.replaceState(null, '', '/')
 }
-let selected, device, revision, dirty, sequence = 0
+let selected, device, revision, dirty, sequence = 0, acceptanceRefreshing = false, lastAcceptance = null
+function renderAcceptance(a) {
+  if (!a) return
+  if (typeof a.total === 'number') lastAcceptance = a
+  const busy = acceptanceRefreshing || !!a.syncing
+  $('refreshAcceptance').disabled = busy
+  text('refreshAcceptance', busy ? '刷新中…' : '刷新验收清单')
+  if (busy) {
+    text('acceptanceMeta', '正在同步飞书验收清单…')
+  } else if (a.syncedAt) {
+    text('acceptanceMeta', '待验证 ' + number(a.pendingCount) + ' 项 · 共 ' + number(a.total) + ' 项 · 最近同步 ' + clock(a.syncedAt))
+  } else {
+    text('acceptanceMeta', '尚未同步 · 点击右侧刷新拉取飞书任务')
+  }
+  $('acceptanceError').hidden = !a.error
+  text('acceptanceError', a.error || '')
+}
 async function api(action, fields = {}) {
   const res = await fetch('/api', {
     method: 'POST', headers: { Authorization: 'Bearer ' + sessionStorage.getItem('access'), 'Content-Type': 'application/json' },
@@ -53,8 +69,9 @@ function reset(id) {
 async function refresh() {
   const n = ++sequence
   try {
-    const { devices, ip } = await api('list')
+    const { devices, ip, acceptance } = await api('list')
     if (n !== sequence) return
+    renderAcceptance(acceptance)
     text('network', '局域网　' + ip + '　·　' + devices.filter(d => d.online).length + ' 台在线')
     device = devices.find(d => d.id === selected) ?? devices[0]
     if (selected !== device?.id) reset(device?.id)
@@ -146,6 +163,19 @@ $('comments').onsubmit = e => {
   send('comments', '将替换评论配置和知识库正文，并重新读取本页其他字段。确认下发？', {
     source: $('source').value, knowledge: $('knowledge').value, minIntervalSec: Number($('interval').value), maxPerSession: Number($('maximum').value)
   })
+}
+$('refreshAcceptance').onclick = async () => {
+  if (acceptanceRefreshing) return
+  acceptanceRefreshing = true
+  renderAcceptance({ ...(lastAcceptance ?? { total: 0, pendingCount: 0, syncedAt: null }), syncing: true, error: '' })
+  try {
+    const { acceptance } = await api('refreshAcceptance')
+    acceptanceRefreshing = false
+    renderAcceptance(acceptance)
+  } catch (err) {
+    acceptanceRefreshing = false
+    renderAcceptance({ ...(lastAcceptance ?? { total: 0, pendingCount: 0, syncedAt: null }), syncing: false, error: err.message })
+  }
 }
 refresh()
 setInterval(refresh, 5000)
