@@ -146,6 +146,7 @@ describe.skipIf(!enabled)('离线联调：复盘手选官方报表', () => {
     await click('选择经营报表')
     await has('核对经营报表')
     await click('确认导入')
+    await until('确认窗口关闭', () => js("!document.querySelector('dialog[open]')"))
     await has('246.68 元')
     await has('98.56 元')
     await choose(spend)
@@ -234,6 +235,7 @@ describe.skipIf(!enabled)('离线联调：复盘手选官方报表', () => {
         await click('选择' + kind + '报表')
         await has('核对' + kind + '报表')
         await click('确认导入')
+        await until('确认窗口关闭', () => js("!document.querySelector('dialog[open]')"))
         await has(value)
       }
       await app.close({ keepData: true })
@@ -402,6 +404,7 @@ describe.skipIf(!enabled)('离线联调：复盘手选官方报表', () => {
         await click('选择' + kind + '报表')
         await has('核对' + kind + '报表')
         await click('确认导入')
+        await until('确认窗口关闭', () => js("!document.querySelector('dialog[open]')"))
         await has(value)
       }
       await verify(false)
