@@ -162,6 +162,21 @@
 .fb .ac-confirm-warn { background: #b87414; border-color: #b87414; color: #fff; }
 .fb .ac-confirm-warn:hover:not(:disabled) { background: #cf8318; }
 
+/* 百应页面结构探针（RD-0064） */
+.fb-probe { display: grid; gap: 8px; margin-top: 16px; padding: 12px 14px; border: 1px solid #2e333c; border-radius: 8px; background: #1c1f25; }
+.fb-probe-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.fb-probe h2 { margin: 0; font-size: 14px; color: #e8eaed; }
+.fb-probe-desc { color: #9aa0a8; font-size: 12px; }
+.fb-probe-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; padding-top: 2px; }
+.fb-probe-toggle { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; color: #c9ced6; cursor: pointer; }
+.fb-probe-toggle input[type='checkbox'] { cursor: pointer; }
+.fb-probe-toggle input[type='checkbox']:disabled { cursor: default; }
+.fb-probe-unsupported { color: #f5b659; font-size: 12px; }
+.fb-probe-result { display: grid; gap: 3px; padding: 9px 11px; border-radius: 6px; font-size: 12px; }
+.fb-probe-result-ok { background: #162920; border: 1px solid #2b5e43; color: #d7f2e3; }
+.fb-probe-result-warn { background: #2a2315; border: 1px solid #6b5222; color: #f7deb0; }
+.fb-probe-file { color: #aeb6c2; overflow-wrap: anywhere; }
+
 @media (max-width: 560px) {
   .fb { padding: 0 12px 20px; }
   .fb-two { grid-template-columns: 1fr; }

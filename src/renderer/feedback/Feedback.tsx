@@ -12,9 +12,10 @@ import type {
   FeedbackSettingsStatus,
   WzkFeedbackApi
 } from '@shared/feedback'
+import type { PageProbeExportResult } from '@shared/types'
 import { AcceptanceTab } from './AcceptanceTab'
 import { pendingBadgeCount } from './acceptanceView'
-import { destinationText, errorText, happenedAtOf, statusText, timeText, toInputTime, type When } from './view'
+import { destinationText, errorText, formatProbeExportStatus, happenedAtOf, statusText, timeText, toInputTime, type When } from './view'
 
 const MAX_IMAGES = 4
 
@@ -96,6 +97,7 @@ export function FeedbackApp({ api, openConfig, onClose }: { api: WzkFeedbackApi;
             window.scrollTo(0, 0)
           }}
         />
+        <PageProbeCard />
       </div>
       {tab === 'list' && <History api={api} records={records} highlightId={highlightFeedbackId} />}
       {tab === 'acceptance' && (
@@ -375,6 +377,69 @@ function Form({ api, active, openConfig, onSubmitted }: { api: WzkFeedbackApi; a
         </button>
       </footer>
     </main>
+  )
+}
+
+function PageProbeCard() {
+  const [upload, setUpload] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [result, setResult] = useState<PageProbeExportResult | null>(null)
+  const exporting = useRef(false)
+  const supported = typeof window !== 'undefined' && typeof window.wzk?.exportPageProbe === 'function'
+
+  const runExport = async (): Promise<void> => {
+    const exportPageProbe = window.wzk?.exportPageProbe
+    if (exporting.current || typeof exportPageProbe !== 'function') return
+    exporting.current = true
+    setBusy(true)
+    setResult(null)
+    try {
+      const res = await exportPageProbe({ upload, openFolder: true })
+      setResult(res)
+    } catch (e) {
+      setResult({ ok: false, message: errorText(e) || '未能导出百应结构探针' })
+    } finally {
+      exporting.current = false
+      setBusy(false)
+    }
+  }
+
+  const status = result ? formatProbeExportStatus(result) : null
+  return (
+    <section className="fb-probe" aria-label="百应页面结构探针（脱敏）">
+      <div className="fb-probe-head">
+        <h2>百应页面结构探针（脱敏）</h2>
+      </div>
+      <p className="fb-probe-desc">只读抓取当前百应页按钮与结构骨架，自动剔除账号、网址参数、商品名和评论原文，不点页面、不影响直播。</p>
+      <div className="fb-probe-actions">
+        <label className="fb-probe-toggle">
+          <input
+            type="checkbox"
+            data-testid="probe-upload-toggle"
+            checked={upload}
+            disabled={busy || !supported}
+            onChange={(e) => setUpload(e.target.checked)}
+          />
+          <span>同时加密发给已配对的 Mac 管理后台</span>
+        </label>
+        <button
+          type="button"
+          data-testid="export-page-probe"
+          disabled={busy || !supported}
+          onClick={() => void runExport()}
+        >
+          {busy ? '正在导出…' : '导出页面结构探针'}
+        </button>
+      </div>
+      {!supported && <p className="fb-probe-unsupported">当前版本暂不支持导出百应页面结构探针，请升级后再试。</p>}
+      {status && result && (
+        <div className={`fb-probe-result fb-probe-result-${status.tone}`} role="status">
+          <strong className={`fb-${status.tone}`}>{status.title}</strong>
+          <p>{status.detail}</p>
+          {result.file && <small className="fb-probe-file">本机保存路径：{result.file}</small>}
+        </div>
+      )}
+    </section>
   )
 }
 

@@ -1,5 +1,6 @@
 /** 反馈窗口的文字和小算法，纯函数 */
 import type { FeedbackChannel, FeedbackRecord, FeedbackSettingsStatus } from '@shared/feedback'
+import type { PageProbeExportResult } from '@shared/types'
 
 export type Tone = 'ok' | 'warn' | 'error' | 'muted'
 
@@ -65,4 +66,28 @@ export function happenedAtOf(when: When, custom: string, now: number): number | 
 
 export function errorText(e: unknown): string {
   return (e instanceof Error ? e.message : String(e)).replace(/^Error invoking remote method '[^']*':\s*/, '').replace(/^Error:\s*/, '')
+}
+
+/** 百应页面结构探针导出的结果文案 */
+export function formatProbeExportStatus(result: PageProbeExportResult): { tone: 'ok' | 'warn'; title: string; detail: string } {
+  if (!result.ok) {
+    return {
+      tone: 'warn',
+      title: '导出失败',
+      detail: result.message || '未能导出百应结构探针'
+    }
+  }
+  const uploadedText =
+    result.uploaded === 'sent'
+      ? '已同步加密发送到 Mac 管理后台'
+      : result.uploaded === 'offline'
+        ? '已存本机，Mac 后台未连接'
+        : result.uploaded === 'failed'
+          ? '已存本机，直传 Mac 后台失败'
+          : '已保存到本机'
+  const tone: 'ok' | 'warn' = result.uploaded === 'offline' || result.uploaded === 'failed' ? 'warn' : 'ok'
+  const detail = result.summary
+    ? `页面：${result.summary.page} · ${result.summary.live ? '直播中' : '未开播'} · 商品 ${result.summary.cartCount} 个 · 按钮组 ${result.summary.buttonGroups} 个 · 缺失 ${result.summary.missingCount} 项`
+    : result.message || '已导出脱敏结构探针'
+  return { tone, title: uploadedText, detail }
 }
