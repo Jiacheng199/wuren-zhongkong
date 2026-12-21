@@ -25,7 +25,7 @@ it.skipIf(!enabled)('进入多屏直播间自动读全，不滚动前台或点�
   } finally { await app.close() }
 })
 
-it.skipIf(!enabled)('正式规则只有行标识，原页被覆盖后自动补读', { timeout: 55000 }, async () => {
+it.skipIf(!enabled)('正式规则只有行标识，原页可见时手动请求补读也不滚动前台', { timeout: 55000 }, async () => {
   requireBuild()
   const app = await launchApp({ config: mockConfig() })
   try {
@@ -45,10 +45,12 @@ it.skipIf(!enabled)('正式规则只有行标识，原页被覆盖后自动补�
     await k.switchPage('?variant=real&live=1&rowKeys=1&static=1&listHeight=420&count=51', { waitRead: false })
     await until('读到行标识', async () => (await k.state()).cart?.[0]?.pageRowId)
     await k.resume()
-    await app.js('console', "window.wzk.openWindow('config', 'computer')")
-    await until('自动读到最后一行', async () => app.js<boolean>('console','window.wzk.getCartRead().then(s=>s.complete && s.known===51)'), 39000)
-      .catch(async e => { throw Error(String(e) + JSON.stringify(await app.js('console','window.wzk.getCartRead()'))) })
-    expect(await app.js('console','window.wzk.getCartRead()')).toMatchObject({complete:true, known:51})
+    const scroll = await app.js('page', '__mock.listScrollTop()')
+    await app.run('await h.wait(3500)')
+    const status = await app.js('console', 'window.wzk.getCartRead()')
+    expect(status).toMatchObject({complete:false, reason:{message:expect.stringContaining('核实')}})
+    expect(await app.js('console', 'window.wzk.readAllCart()')).toMatchObject({ok:false})
+    expect(await app.js('page','__mock.listScrollTop()')).toBe(scroll)
     expect(await app.js('page','__mock.state.clicks')).toBe(0)
   } finally { await app.close() }
 })
@@ -57,7 +59,7 @@ it.skipIf(!enabled)('每十秒续弹与前台持续浏览期间，断点补读�
   requireBuild()
   const app = await launchApp({
     config: mockConfig({ levels: { F1: 'hint', F2: 'confirm', F3: 'hint' }, keepExplain: { enabled: true, intervalSec: 10 } }),
-    env: { WZK_BACKGROUND_EXPLAIN: '1' }
+
   })
   try {
     const k = kit(app)

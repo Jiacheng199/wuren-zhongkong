@@ -1,0 +1,111 @@
+import type { BaseWindow, WebContents, WebContentsView } from 'electron'
+import type { ActionRecord } from '@shared/types'
+import type { PageSnapshotEx } from '../../preload/page/protocol'
+import type { PageBridgeEx } from './bridge'
+import type { CatalogRow } from './cartCatalog'
+import type { ExecutorBridge } from './executor'
+import { liveKey } from './pairedExplain'
+
+export const hiddenHint = '无法核实账号、店铺或直播场次。请点“后台运行”核对同场，或切到其他标签隐藏原页'
+
+export function canRead(s: PageSnapshotEx) {
+  return s.page === 'liveConsole' && s.loggedIn && s.live && !s.offline && !s.cartRestricted &&
+    !s.missing.some(m => ['rules', 'cart', 'cart.index', 'cart.title'].includes(m))
+}
+
+// Electron 隐藏原生视图时 document.visibilityState 仍可能是 visible。只信绑定的视图及这一次隐藏。
+export function hiddenWorkPage(host: BaseWindow | undefined, front: WebContents, source: PageBridgeEx, interrupt: (visible: boolean) => void) {
+  const view = host?.contentView.children.find(v => (v as WebContentsView).webContents === front)
+  let hidden = !!view && !view.getVisible()
+  let epoch = 0
+  let position: number | undefined
+  const attached = () => !!host && !!view && !host.isDestroyed() && !front.isDestroyed() &&
+    host.contentView.children.includes(view) && !view.getVisible() && !front.isFocused() && !front.isLoadingMainFrame()
+  const allowed = () => hidden && attached()
+  const invalidate = () => { epoch++; position = undefined }
+  const visibility = (visible: boolean, wait?: (cleanup: Promise<void>) => void) => {
+    if (visible === !hidden) return
+    const top = position
+    invalidate()
+    hidden = !visible
+    interrupt(visible)
+    if (!visible) return
+    if (!wait || !attached()) return
+    const token = epoch
+    const before = Date.now() + 400
+    // 标记旧输入失效后，等渲染端处理已发出的滚轮。过期或再切页就放弃恢复。
+    wait((async () => {
+      await new Promise(resolve => setTimeout(resolve, 65))
+      const state = await source.cartView({ passive: true })
+      if (top === undefined || state.scrollTop === undefined || top === state.scrollTop ||
+          token !== epoch || !attached() || Date.now() >= before) return
+      await source.scrollCartBy(top - state.scrollTop, undefined, before)
+      await source.cartView({ passive: true })
+    })().catch(() => {}))
+  }
+  const events: NodeJS.EventEmitter = front
+  events.on('wzk-work-page-visibility', visibility)
+  return {
+    allowed, invalidate,
+    async lease() {
+      const token = epoch
+      const current = () => token === epoch && allowed()
+      if (!current()) throw Error(hiddenHint)
+      if (position === undefined) {
+        const box = await source.cartView({ passive: true })
+        if (!current()) throw Error(hiddenHint)
+        position = box.scrollTop
+      }
+      return current
+    },
+    dispose() {
+      hidden = false
+      invalidate()
+      events.off('wzk-work-page-visibility', visibility)
+    }
+  }
+}
+
+/** 原直播文档自行采集和执行，页内行号不会用于另一个页面。 */
+export function originalExplain(source: PageBridgeEx, snap: PageSnapshotEx, record: ActionRecord, row: CatalogRow | undefined, check: () => void, verifyBrowser: () => Promise<void>): ExecutorBridge {
+  const n = record.cartIndex
+  const pop = record.kind === 'explainPop'
+  if (!n || !row || !row.title || !(row.productId || row.pageRowId) ||
+      (record.productId && row.productId && record.productId !== row.productId) ||
+      (record.pageTarget && (record.pageTarget.rowId !== row.pageRowId || record.pageTarget.title !== row.title))) {
+    throw Error('未核实讲解商品，等读全商品后再试')
+  }
+  let clicked = false
+  const getSnapshot = async () => {
+    check()
+    const s = await source.getSnapshot()
+    check()
+    if (!canRead(s) || s.url !== snap.url || liveKey(s) !== liveKey(snap)) throw Error('直播工作页已变化')
+    const matches = s.cart.filter(r => r.cartIndex === n || (row.productId ? r.productId === row.productId : r.pageRowId === row.pageRowId))
+    if (matches.length > 1 || matches.some(r => r.cartIndex !== n || r.productId !== row.productId || r.pageRowId !== row.pageRowId || r.title !== row.title)) {
+      throw Error('商品身份或排序变化，未继续操作')
+    }
+    if (s.cart.filter(r => r.explaining).length > 1 || (!clicked && s.currentExplainCartIndex !== undefined &&
+        s.currentExplainCartIndex !== snap.currentExplainCartIndex && s.currentExplainCartIndex !== n)) throw Error('讲解状态变化，未继续操作')
+    return s
+  }
+  const button = pop ? { type: 'cartButton', cartIndex: n, button: 'explainPop' } as const : { type: 'explainButton', cartIndex: n } as const
+  const locate = () => { check(); return source.locate({ ...button, passive: true }) }
+  return {
+    getSnapshot, locate,
+    cartView: () => { check(); return source.cartView({ passive: true }) },
+    scrollAt: async (_point, delta, signal) => { check(); await source.scrollCartBy(delta, signal, Date.now() + 200) },
+    clickAt: (rect, signal) => source.clickAt(rect, signal, async () => {
+      await verifyBrowser()
+      const latest = await getSnapshot()
+      const item = latest.cart.find(r => r.cartIndex === n)
+      const found = await locate()
+      check()
+      const r = found.rect
+      if (clicked || !item || item.explaining !== pop || !found.found || !found.visible || found.disabled ||
+          !r || r.x !== rect.x || r.y !== rect.y || r.width !== rect.width || r.height !== rect.height ||
+          found.text?.trim() !== (pop ? '弹出讲解卡' : '讲解')) throw Error('讲解按钮或状态已变化，未点击')
+      clicked = true
+    })
+  }
+}

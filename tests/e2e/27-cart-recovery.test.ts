@@ -9,13 +9,20 @@ it.skipIf(!enabled)('4 号续弹后列表临时消失，恢复后优先讲 5 号
       levels: { F1: 'hint', F2: 'confirm', F3: 'hint' },
       voiceDirectExplain: { enabled: true }, keepExplain: { enabled: true, intervalSec: 10 }
     }),
-    env: { WZK_BACKGROUND_EXPLAIN: '1' },
     replay: '00:12 现在讲解4号链接\n00:30 现在讲解5号链接\n01:40 欢迎大家'
   })
   const k = kit(app)
   const read = () => app.js<{known:number; complete:boolean}>('console', 'window.wzk.getCartRead()')
   const back = () => app.run('return h.js("background","[__mock.state.clicks,__mock.state.pops,__mock.state.explaining]")')
   try {
+    await app.run(`
+      const home=h.need('page')
+      const host=h.electron.BaseWindow.getAllWindows().find(w=>w.contentView.children.some(v=>v.webContents===home))
+      host.setOpacity(0); host.setIgnoreMouseEvents(true); host.showInactive()
+      h.ev=[]
+      for(const name of ['did-start-loading','did-stop-loading','did-finish-load','did-navigate-in-page','wzk-work-page-visibility'])home.on(name,()=>h.ev.push([Date.now(),name]))
+      home.ipc.on('page:snapshotChanged',(_,s)=>h.ev.push([Date.now(),s.page,s.live,s.cart.length,s.currentExplainCartIndex,s.cart[0]?.cartIndex,s.cartPartial,s.missing.slice(0,2)]))
+    `)
     await k.switchPage('?variant=real&live=1&pair=1&static=1&listHeight=420&count=54', { waitRead: false })
     await app.js('page', 'window.moves=0; window.browse=setInterval(()=>__mock.scrollListTo((++moves*97)%1100),160); true')
     await k.resume()
@@ -40,7 +47,7 @@ it.skipIf(!enabled)('4 号续弹后列表临时消失，恢复后优先讲 5 号
     const s = await k.state()
     console.log(await k.uptime(),await read(),await back().catch(()=>null),s.mode,s.alerts.slice(-2),s.recent.slice(0,2))
     throw error
-  } finally { await app.close() }
+  } finally {const state=await kit(app).state();console.log('after',state.mode,state.alerts.slice(-2),await app.js('console','window.wzk.getCartRead()'),await app.run('return h.ev.slice(-12)')); await app.close() }
 })
 
 it.skipIf(!enabled)('4 号到期时列表仍不可用，不盲点，恢复后只执行新的 5 号口令', async () => {
@@ -50,11 +57,18 @@ it.skipIf(!enabled)('4 号到期时列表仍不可用，不盲点，恢复后只
       levels: { F1: 'hint', F2: 'confirm', F3: 'hint' },
       voiceDirectExplain: { enabled: true }, keepExplain: { enabled: true, intervalSec: 10 }
     }),
-    env: { WZK_BACKGROUND_EXPLAIN: '1' },
     replay: '00:08 现在讲解4号链接\n00:30 现在讲解5号链接\n01:10 欢迎大家'
   })
   try {
     const k = kit(app)
+    await app.run(`
+      const home=h.need('page')
+      const host=h.electron.BaseWindow.getAllWindows().find(w=>w.contentView.children.some(v=>v.webContents===home))
+      host.setOpacity(0); host.setIgnoreMouseEvents(true); host.showInactive()
+      h.ev=[]
+      for(const name of ['did-start-loading','did-stop-loading','did-finish-load','did-navigate-in-page','wzk-work-page-visibility'])home.on(name,()=>h.ev.push([Date.now(),name]))
+      home.ipc.on('page:snapshotChanged',(_,s)=>h.ev.push([Date.now(),s.page,s.live,s.cart.length,s.currentExplainCartIndex,s.cart[0]?.cartIndex,s.cartPartial,s.missing.slice(0,2)]))
+    `)
     await k.switchPage('?pair=1&static=1')
     await k.resume()
     const voice = (n: number) => k.waitRecent('讲解 ' + n, r => r.kind === 'explain' && r.cartIndex === n && r.status !== 'executing', 23000)
@@ -75,11 +89,12 @@ it.skipIf(!enabled)('4 号到期时列表仍不可用，不盲点，恢复后只
     const paused = (await k.state()).mode === 'paused'
     console.log('列表丢失时是否暂停', paused)
     await app.js('page', 'holder.appendChild(list); true')
+    console.log('DOM',await app.js('page','[document.querySelectorAll(".ls_77a").length,list.isConnected,list.children.length,document.visibilityState]'))
     await until('列表恢复', () => app.js('console', 'window.wzk.getCartRead().then(s=>s.known===12)'))
     if (paused) await k.resume()
     expect(await voice(5)).toMatchObject({ status: 'succeeded', reason: { type: 'voice' } })
     expect(await app.run('return h.seenClicks')).toEqual([true])
     expect(await k.page()).toMatchObject({ clicks: 0, explaining: 5, pops: [] })
     expect(await k.problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
-  } finally { await app.close() }
+  } finally {const state=await kit(app).state();console.log('after',state.mode,state.alerts.slice(-2),await app.js('console','window.wzk.getCartRead()'),await app.run('return h.ev.slice(-12)')); await app.close() }
 })
