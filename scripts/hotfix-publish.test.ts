@@ -15,6 +15,8 @@ import {
   sha256Hex,
   verifySignedEnvelope
 } from '../src/main/hotfix/crypto'
+import { BAIYING_RULES_DRAFT } from '../src/main/executor'
+import { createRulesHotfixManager } from '../src/main/hotfix/rulesHotfix'
 import { createUiHotfixManager } from '../src/main/hotfix/uiHotfix'
 import {
   buildRulesHotfix,
@@ -217,22 +219,16 @@ describe('scripts/hotfix-publish.mjs', () => {
     ).toThrow(/禁止打包/)
   })
 
-  it('buildRulesHotfix（含正常模式与 rollback 模式）生成的产物全部通过加密底座验签', () => {
+  it('buildRulesHotfix（含正常模式与 rollback 模式）生成的产物可直接通过 createRulesHotfixManager 全流程加载与回滚', async () => {
     const keys = createKeyPair()
     const rulesDir = makeTempDir('wzk-rules-in-')
     const outDir = makeTempDir('wzk-rules-out-')
+    const appDataDir = makeTempDir('wzk-rules-appdata-')
     const rulesFile = join(rulesDir, 'baiying-rules.json')
 
     const rulesPayload = {
-      version: '20261222.1',
-      urlPatterns: {
-        liveConsole: ['https://buyin.jinritemai.com/dashboard/live/control'],
-        shopAdmin: ['https://fxg.jinritemai.com/'],
-        login: ['https://buyin.jinritemai.com/mpa/account/login']
-      },
-      rules: {
-        live: { kind: 'flag', text: { equals: ['直播中'] } }
-      }
+      ...BAIYING_RULES_DRAFT,
+      version: '20261222.1'
     }
     writeFileSync(rulesFile, JSON.stringify(rulesPayload, null, 2), 'utf8')
 
@@ -250,7 +246,8 @@ describe('scripts/hotfix-publish.mjs', () => {
     expect(existsSync(res.manifestPath)).toBe(true)
     expect(res.artifactPath && existsSync(res.artifactPath)).toBe(true)
 
-    const env = JSON.parse(readFileSync(res.manifestPath, 'utf8'))
+    const manifestBuf = readFileSync(res.manifestPath)
+    const env = JSON.parse(manifestBuf.toString('utf8'))
     const verified = verifySignedEnvelope<RulesHotfixManifest>(env, 'rules', keys.publicKeyPem)
     expect(verified.ok).toBe(true)
     if (!verified.ok) return
@@ -268,7 +265,34 @@ describe('scripts/hotfix-publish.mjs', () => {
     expect(sha256Hex(artifactBytes)).toBe(manifest.artifact!.sha256)
     expect(JSON.parse(artifactBytes.toString('utf8'))).toEqual(rulesPayload)
 
-    // Rollback 模式
+    // 直接喂给 createRulesHotfixManager 校验拉取、验签、规则白名单与应用
+    const baseUrl = 'https://oss.example.com/wzk/'
+    const routes: Record<string, Buffer> = {
+      [`${baseUrl}hotfix/rules-manifest.json`]: manifestBuf,
+      [`${baseUrl}hotfix/${manifest.artifact!.path}`]: artifactBytes
+    }
+    const rulesMgr = createRulesHotfixManager({
+      dir: appDataDir,
+      appVersion: '0.1.135',
+      builtinRules: BAIYING_RULES_DRAFT,
+      getSource: () => ({ url: baseUrl }),
+      getChannel: () => 'canary',
+      isLive: () => false,
+      publicKeyPem: keys.publicKeyPem,
+      fetcher: async (url) => {
+        const b = routes[url]
+        if (!b) throw new Error(`404: ${url}`)
+        return b
+      }
+    })
+    rulesMgr.loadInitialRules()
+    const checkRes = await rulesMgr.check()
+    expect(checkRes.ok).toBe(true)
+    expect(checkRes.changed).toBe(true)
+    expect(rulesMgr.getStatus().activeSource).toBe('hotfix')
+    expect(rulesMgr.getActiveRules().version).toBe('20261222.1')
+
+    // Rollback 模式并喂给 rulesMgr 验证回退内置
     const rbOut = makeTempDir('wzk-rules-rb-')
     const rbRes = buildRulesHotfix({
       version: '20261222.2',
@@ -279,8 +303,9 @@ describe('scripts/hotfix-publish.mjs', () => {
       outDir: rbOut
     })
     expect(rbRes.artifactPath).toBeNull()
+    const rbManifestBuf = readFileSync(rbRes.manifestPath)
     const rbVerified = verifySignedEnvelope<RulesHotfixManifest>(
-      JSON.parse(readFileSync(rbRes.manifestPath, 'utf8')),
+      JSON.parse(rbManifestBuf.toString('utf8')),
       'rules',
       keys.publicKeyPem
     )
@@ -289,6 +314,11 @@ describe('scripts/hotfix-publish.mjs', () => {
       expect(rbVerified.manifest.rollbackToBuiltIn).toBe(true)
       expect(rbVerified.manifest.artifact).toBeUndefined()
     }
+    routes[`${baseUrl}hotfix/rules-manifest.json`] = rbManifestBuf
+    const rbCheck = await rulesMgr.check()
+    expect(rbCheck.ok).toBe(true)
+    expect(rbCheck.changed).toBe(true)
+    expect(rulesMgr.getStatus().activeSource).toBe('builtin')
   })
 
   it('CLI 命令行模式正常签发且绝不输出任何私钥内容', () => {

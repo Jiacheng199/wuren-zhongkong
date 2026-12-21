@@ -32,12 +32,160 @@ export function isAllowedUrl(raw: string): boolean {
 const isPanel = (name: WindowName): name is PanelName => name === 'config' || name === 'recap' || name === 'feedback'
 const UI_BACKGROUND = '#14161a'
 
-function loadRenderer(target: { loadURL(url: string): Promise<void>; loadFile(path: string): Promise<void> }, name: 'navigation' | 'webTabs' | 'console' | WindowName): void {
+export interface UiHotfixProvider {
+  resolveEntry(name: string): { file: string; version: string } | null
+  reportFailure(version: string, reason: string): void
+  markHealthy(version: string): void
+}
+
+let uiHotfixProvider: UiHotfixProvider | undefined
+export function setUiHotfixProvider(provider: UiHotfixProvider | undefined): void {
+  uiHotfixProvider = provider
+}
+
+const DEFAULT_UI_WATCHDOG_MS = 5_000
+const UI_WATCHDOG_POLL_MS = 250
+const UI_WATCHDOG_DOM_CHECK = `(() => {
+  const root = document.getElementById('root') || document.body;
+  if (!root) return false;
+  const text = (document.body?.innerText || '').trim();
+  if (text.length > 0) return true;
+  return root.querySelectorAll('button, input, nav, main, section, header, canvas, svg, [role]').length > 0;
+})()`
+
+function getUiWatchdogMs(): number {
+  if (packaged) return DEFAULT_UI_WATCHDOG_MS
+  const raw = Number(process.env['WZK_HOTFIX_WATCHDOG_MS'])
+  return Number.isFinite(raw) && raw >= 500 && raw <= 30_000 ? raw : DEFAULT_UI_WATCHDOG_MS
+}
+
+function isAbortLoadError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const e = error as { code?: unknown; errno?: unknown }
+  return e.code === 'ERR_ABORTED' || e.errno === -3
+}
+
+const activeWatchdogs = new WeakMap<Electron.WebContents, () => void>()
+
+function loadRenderer(
+  target: Electron.WebContents | BrowserWindow,
+  name: 'navigation' | 'webTabs' | 'console' | WindowName
+): void {
+  const wc = 'webContents' in target ? target.webContents : target
+  if (wc.isDestroyed()) return
+
+  // 清理同 WebContents 上一次挂接的白屏熔断监视器
+  activeWatchdogs.get(wc)?.()
+  activeWatchdogs.delete(wc)
+
   const devUrl = devRendererUrl
   // 主进程里漏掉的 Promise 错误会触发接管（稳定性模块），所以加载失败在这里接住
-  const failed = (error: unknown): void => console.warn(`[ui] ${name} 加载失败:`, error)
-  if (devUrl) void target.loadURL(`${devUrl}/${name}/index.html`).catch(failed)
-  else void target.loadFile(join(__dirname, `../renderer/${name}/index.html`)).catch(failed)
+  const failed = (error: unknown): void => {
+    if (!isAbortLoadError(error)) console.warn(`[ui] ${name} 加载失败:`, error)
+  }
+  if (devUrl) {
+    void wc.loadURL(`${devUrl}/${name}/index.html`).catch(failed)
+    return
+  }
+
+  const builtinFile = join(__dirname, `../renderer/${name}/index.html`)
+  const hotfixEntry = uiHotfixProvider?.resolveEntry(name) ?? null
+  if (!hotfixEntry) {
+    void wc.loadFile(builtinFile).catch(failed)
+    return
+  }
+
+  // 前端热更新加载启用 5 秒白屏熔断看门狗：加载失败、渲染进程崩溃或超时无有效内容即自动拉黑并回落内置版
+  const version = hotfixEntry.version
+  const provider = uiHotfixProvider
+  let settled = false
+  let pollTimer: NodeJS.Timeout | undefined
+
+  const cleanup = (): void => {
+    if (settled) return
+    settled = true
+    clearTimeout(deadlineTimer)
+    if (pollTimer) clearTimeout(pollTimer)
+    pollTimer = undefined
+    if (!wc.isDestroyed()) {
+      wc.off('did-finish-load', onFinishLoad)
+      wc.off('did-fail-load', onFailLoad)
+      wc.off('render-process-gone', onRenderGone)
+      wc.off('destroyed', cleanup)
+    }
+    if (activeWatchdogs.get(wc) === cleanup) activeWatchdogs.delete(wc)
+  }
+
+  const tripWatchdog = (reason: string): void => {
+    if (settled) return
+    cleanup()
+    console.warn(`[ui-hotfix] ${name} (${version}) 触发白屏熔断：${reason}，立即回落内置界面`)
+    try {
+      provider?.reportFailure(version, `${name}: ${reason}`)
+    } catch {
+      // 熔断状态写入失败也不应阻断立即回落内置界面
+    }
+    if (!wc.isDestroyed()) {
+      void wc.loadFile(builtinFile).catch(failed)
+    }
+  }
+
+  const probeDomHealth = (): void => {
+    if (settled || wc.isDestroyed()) return
+    void wc.mainFrame
+      .executeJavaScript(UI_WATCHDOG_DOM_CHECK, true)
+      .then((healthy) => {
+        if (settled) return
+        if (healthy === true) {
+          cleanup()
+          try {
+            provider?.markHealthy(version)
+          } catch {
+            // 忽略健康打点失败
+          }
+          return
+        }
+        pollTimer = setTimeout(probeDomHealth, UI_WATCHDOG_POLL_MS)
+        pollTimer.unref()
+      })
+      .catch(() => {
+        if (settled) return
+        pollTimer = setTimeout(probeDomHealth, UI_WATCHDOG_POLL_MS)
+        pollTimer.unref()
+      })
+  }
+
+  const onFinishLoad = (): void => {
+    if (settled) return
+    if (pollTimer) clearTimeout(pollTimer)
+    pollTimer = setTimeout(probeDomHealth, 120)
+    pollTimer.unref()
+  }
+
+  const onFailLoad = (_event: Electron.Event, code: number, desc: string, _url: string, isMainFrame: boolean): void => {
+    if (!isMainFrame || code === -3) return
+    tripWatchdog(`页面加载失败 (${code} ${desc})`)
+  }
+
+  const onRenderGone = (_event: Electron.Event, details: Electron.RenderProcessGoneDetails): void => {
+    tripWatchdog(`渲染进程异常退出 (${details.reason})`)
+  }
+
+  const deadlineTimer = setTimeout(() => {
+    tripWatchdog(`${Math.round(getUiWatchdogMs() / 1000)} 秒内未渲染有效内容（白屏超时）`)
+  }, getUiWatchdogMs())
+  deadlineTimer.unref()
+
+  wc.on('did-finish-load', onFinishLoad)
+  wc.on('did-fail-load', onFailLoad)
+  wc.on('render-process-gone', onRenderGone)
+  wc.once('destroyed', cleanup)
+  activeWatchdogs.set(wc, cleanup)
+
+  void wc.loadFile(hotfixEntry.file).catch((error: unknown) => {
+    if (settled || isAbortLoadError(error)) return
+    tripWatchdog(`加载热更新文件失败 (${error instanceof Error ? error.message : String(error)})`)
+  })
 }
 
 const uiPrefs = { preload: join(__dirname, '../preload/console.js'), contextIsolation: true, sandbox: true }
@@ -53,6 +201,8 @@ export interface MainWindow {
   closeBrowse?: () => Promise<EnterBrowseResult>
   /** 读取脱敏的 webTabs 后台运行入口状态 */
   getBrowseState?: () => WebTabsBrowseState
+  /** 应用或回滚纯静态 UI 热更新后重新加载所有界面视图（不触碰百应页面） */
+  reloadUi?: () => void
 }
 
 interface Rect {
@@ -311,7 +461,21 @@ export function createMainWindow(shopId = 'default'): MainWindow {
     return tabs.enterBrowse()
   }
   const closeBrowse = (): Promise<EnterBrowseResult> => tabs.closeBrowse()
-  return { window, page, console: consoleView, navigation, enterBrowse, closeBrowse, getBrowseState: tabs.getBrowseState }
+  const reloadUi = (): void => {
+    if (window.isDestroyed()) return
+    loadRenderer(navigation.webContents, 'navigation')
+    loadRenderer(tabs.ui, 'webTabs')
+    loadRenderer(consoleView.webContents, 'console')
+    for (const [name, view] of panels) {
+      if (view.webContents.isDestroyed()) continue
+      if (name === 'config') configSection = settings
+      loadRenderer(view.webContents, name)
+    }
+    for (const [name, win] of extraWindows) {
+      if (!win.isDestroyed()) loadRenderer(win, name)
+    }
+  }
+  return { window, page, console: consoleView, navigation, enterBrowse, closeBrowse, getBrowseState: tabs.getBrowseState, reloadUi }
 }
 
 export const showLive = (): void => panelHost?.navigate('live')

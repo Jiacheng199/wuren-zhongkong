@@ -39,7 +39,9 @@ import { micLine } from './feedback/micLine'
 import { createDevice } from './admin/device'
 import type { LiveDiagnosticsWire } from './admin/wire'
 import { usageMeter } from './admin/usage'
-import { allUiWebContents, closeWindow, configWindowOpen, createMainWindow, openWindow, panelState, showLive, takeConfigSection, windowMode, type MainWindow } from './windows'
+import { allUiWebContents, closeWindow, configWindowOpen, createMainWindow, openWindow, panelState, setUiHotfixProvider, showLive, takeConfigSection, windowMode, type MainWindow } from './windows'
+import { createHotfixController, type HotfixController } from './hotfix'
+import type { HotfixTarget } from '@shared/hotfix'
 
 const TAKEOVER_HOTKEY = 'F12'
 // 只该开发时生效的开关，在安装版里一律不认
@@ -123,6 +125,18 @@ function start(): void {
   let cloud: CloudBackupHandle | undefined
   /** 反馈（CLAUDE.md 第 27 条）：运营点“提交”才往外发 */
   let feedback: FeedbackHandle | undefined
+  /** 签名热更新控制器（RD-0065）：管理百应规则与纯静态前端界面的 Ed25519 签名热更新 */
+  let hotfix: HotfixController | undefined
+  let uiReloadTimer: NodeJS.Timeout | undefined
+  const scheduleUiReload = (): void => {
+    if (uiReloadTimer) clearTimeout(uiReloadTimer)
+    uiReloadTimer = setTimeout(() => {
+      uiReloadTimer = undefined
+      if (engine.getState().liveStartedAt !== undefined) return
+      main?.reloadUi?.()
+    }, 120)
+    uiReloadTimer.unref()
+  }
   /** 页面桥：窗口建好以后才有。自检读页面、评论助手听评论都靠它 */
   let bridge: PageBridgeEx | undefined
   let comments: CommentAssistant | undefined
@@ -190,7 +204,7 @@ function start(): void {
     getSnapshot: () => (bridge ? bridge.getSnapshot() : Promise.reject(new Error('中控台页面还没准备好'))),
     getAsrStatus: () => asrStatusFromEnv(process.env, voice !== null),
     getHotkeyStatus: () => ({ key: TAKEOVER_HOTKEY, registered: globalShortcut.isRegistered(TAKEOVER_HOTKEY) }),
-    getRuleKeys: () => Object.keys((useMock ? MOCK_RULES : BAIYING_RULES_DRAFT).rules),
+    getRuleKeys: () => Object.keys((useMock ? MOCK_RULES : (hotfix?.getActiveRules() ?? BAIYING_RULES_DRAFT)).rules),
     getPageWindow: () => pageWindowState(),
     onReport: (report) => broadcast(IPC.selfCheckChanged, report)
   })
@@ -416,6 +430,39 @@ function start(): void {
       if (st.pending.some((x) => x.status === 'executing' || x.status === 'pendingConfirm' || x.status === 'countdown')) return { ok: false, message: '还有卡片在等确认或正在执行，处理完再安装' }
       return updater.installNow()
     })
+    // 规则与界面签名热更新（RD-0065）：Ed25519 公钥验签、本地缓存兜底、白屏自动熔断、直播中严禁热切
+    ipcMain.handle(IPC.getHotfixStatus, () => {
+      if (!hotfix) {
+        return {
+          enabled: false,
+          channel: 'stable',
+          sourceConfigured: false,
+          rules: { activeSource: 'builtin' as const, activeVersion: BAIYING_RULES_DRAFT.version },
+          ui: { activeSource: 'builtin' as const, activeVersion: app.getVersion(), blacklistedCount: 0 },
+          liveNow: engine.getState().liveStartedAt !== undefined
+        }
+      }
+      return hotfix.getStatus()
+    })
+    ipcMain.handle(IPC.checkHotfix, async () => (hotfix ? hotfix.check() : { ok: false, message: '热更新模块尚未就绪' }))
+    ipcMain.handle(IPC.applyHotfix, (_e, target?: unknown) => {
+      if (!hotfix) return { ok: false, message: '热更新模块尚未就绪' }
+      const st = engine.getState()
+      if (st.pending.some((x) => x.status === 'executing' || x.status === 'pendingConfirm' || x.status === 'countdown')) {
+        return { ok: false, message: '还有卡片在等确认或正在执行，处理完再应用热更新', status: hotfix.getStatus() }
+      }
+      return hotfix.apply((target === 'rules' || target === 'ui' || target === 'all' ? target : 'all') as HotfixTarget)
+    })
+    ipcMain.handle(IPC.rollbackHotfix, (_e, target?: unknown) =>
+      hotfix
+        ? hotfix.rollback((target === 'rules' || target === 'ui' || target === 'all' ? target : 'all') as HotfixTarget)
+        : { ok: false, message: '热更新模块尚未就绪' }
+    )
+    ipcMain.handle(IPC.setHotfixChannel, (_e, nextChannel: unknown) =>
+      hotfix
+        ? hotfix.setChannel(typeof nextChannel === 'string' ? nextChannel : '')
+        : { ok: false, message: '热更新模块尚未就绪' }
+    )
     // 话术记录：每场直播一个文件，只存在本机用户数据目录的 transcripts 文件夹
     ipcMain.handle(IPC.openTranscriptFolder, async () => {
       const dir = join(app.getPath('userData'), 'transcripts')
@@ -457,13 +504,14 @@ function start(): void {
       // 登录失效引擎自己会告警；其余两种在这里说明为什么把页面调出来了
       if (signal.reason !== 'loginExpired') engine.raiseAlert({ code: 'other', message: `${signal.message}。已把百应页面调出来并暂停，处理好后点“恢复”` })
     }
+    const activeBaiyingRules = hotfix?.getActiveRules() ?? BAIYING_RULES_DRAFT
     if (useMock || allowRealClicks) {
       const adapter = installPageAdapter({
         webContents,
         engine,
         onSummonNeeded,
         sweep: { whyNotAllowed: sweepWhyNot },
-        rules: useMock ? MOCK_RULES : BAIYING_RULES_DRAFT,
+        rules: useMock ? MOCK_RULES : activeBaiyingRules,
         // 改价前核对：页面上这个序号的商品标题，要和本场商品表里的是同一个（排品对不上就不改）
         executor: { expectedTitle: (record) => config.get().products.find((p) => (record.productId !== undefined ? p.id === record.productId : p.cartIndex === record.cartIndex))?.title }
       })
@@ -473,16 +521,16 @@ function start(): void {
       setLiveElapsed = (minutes) => void adapter.setLiveElapsedMinutes(minutes)
     } else {
       // 真实页面：只接“读”的一半（当前讲解、在线人数、登录是否失效），不接执行器，所以不可能点击
-      const readOnly = createPageBridge(webContents, { rules: BAIYING_RULES_DRAFT })
+      const readOnly = createPageBridge(webContents, { rules: activeBaiyingRules })
       const connection = connectPageToEngine(readOnly, engine, { onSummonNeeded })
-      const background = installBackgroundExplain(webContents, readOnly, BAIYING_RULES_DRAFT, engine, connection.catalog, true)
+      const background = installBackgroundExplain(webContents, readOnly, activeBaiyingRules, engine, connection.catalog, true)
       const manual = attachCartSweeper({ bridge: readOnly, connection })
       const reader = background ? automaticCart(readOnly, background, connection, manual, () => false) : manual
       cartSweeper = reader
       backgroundInfo = background ? { getState: background.getState, diagnostics: background.diagnostics, describeGuard: background.describeGuard } : undefined
       webContents.once('destroyed', () => { reader.stop(); connection.dispose(); readOnly.dispose() })
       setLiveElapsed = (minutes) => void connection.setLiveElapsedMinutes(minutes)
-      void readOnly.setRules(BAIYING_RULES_DRAFT).catch(() => undefined)
+      void readOnly.setRules(activeBaiyingRules).catch(() => undefined)
       bridge = readOnly
     }
     // 评论助手：只读评论（归类、高频问题、建议回复），不往页面上做任何操作，所以真实页面的只读模式也接。
@@ -562,6 +610,28 @@ function start(): void {
       if (!useMock && !allowRealClicks) {
         engine.raiseAlert({ code: 'other', message: '现在是只读模式：软件不会在百应页面上点击、输入或发送，点“确认”也不会有动作。要让它操作，到“开播配置”里打开“允许软件在百应页面上操作”，然后重开软件' })
       }
+
+      // 签名热更新必须在建主窗口前完成启动验签与暂存激活，便于首屏界面与百应规则按验签结果加载
+      hotfix = createHotfixController({
+        dir: app.getPath('userData'),
+        appVersion: app.getVersion(),
+        isPackaged: app.isPackaged,
+        builtinRules: BAIYING_RULES_DRAFT,
+        isLive: () => engine.getState().liveStartedAt !== undefined,
+        onRulesApplied: (rules) => {
+          if (!useMock && bridge) void bridge.setRules(rules).catch(() => undefined)
+        },
+        onUiReloadNeeded: scheduleUiReload,
+        onAlert: (message) => engine.raiseAlert({ code: 'other', feature: 'F5', message })
+      })
+      hotfix.init()
+      setUiHotfixProvider({
+        resolveEntry: (name) => hotfix?.resolveUiEntry(name) ?? null,
+        reportFailure: (version, reason) => {
+          hotfix?.reportUiLoadFailure(version, reason)
+        },
+        markHealthy: (version) => hotfix?.markUiLoadHealthy(version)
+      })
 
       main = createMainWindow()
       main.window.on('closed', () => app.quit())
@@ -664,6 +734,14 @@ function start(): void {
               tabState: main?.getBrowseState?.(),
               diagnostics: backgroundInfo?.diagnostics() ?? []
             }),
+            ...(hotfix
+              ? (() => {
+                  const hf = hotfix.getStatus()
+                  return [
+                    `签名热更新：规则 ${hf.rules.activeSource === 'hotfix' ? hf.rules.activeVersion : '内置'} / 界面 ${hf.ui.activeSource === 'hotfix' ? hf.ui.activeVersion : '内置'}（分组 ${hf.channel}）`
+                  ]
+                })()
+              : []),
             `接管快捷键：${globalShortcut.isRegistered(TAKEOVER_HOTKEY) ? '可用' : '没注册上'}`
           ]
         },
@@ -702,6 +780,12 @@ function start(): void {
     }
     cloud = undefined
     feedback?.dispose()
+    if (uiReloadTimer) {
+      clearTimeout(uiReloadTimer)
+      uiReloadTimer = undefined
+    }
+    hotfix?.dispose()
+    setUiHotfixProvider(undefined)
     if (recorder && !recorderFlushed) {
       recorderFlushed = true
       event.preventDefault()
