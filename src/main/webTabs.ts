@@ -59,6 +59,7 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
   let active = 0
   let browse = 0
   let browseDocReady = false
+  let lastBrowseStatus: TabState['status'] = 'checking'
   let prompt = 0
   let pending = false
   let area: Rectangle | undefined
@@ -81,10 +82,13 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
     status = nextStatus
     notify()
   })
+  const resolveBrowseStatus = (sender: Electron.WebContents, next: TabState['status']): TabState['status'] =>
+    canBrowse() && isHome(sender.getURL()) && !copyBusy(sender) &&
+      (next === 'ready' || next === 'checking' || next === 'confirmable') ? next : 'paused'
   events.on('wzk-browse-status', (sender: Electron.WebContents, next: TabState['status']) => {
     if (!browse || children.get(browse)?.view.webContents !== sender || sender.isDestroyed()) return
-    status = canBrowse() && isHome(sender.getURL()) && !copyBusy(sender) &&
-      (next === 'ready' || next === 'checking' || next === 'confirmable') ? next : 'paused'
+    lastBrowseStatus = next
+    status = resolveBrowseStatus(sender, next)
     notify()
   })
   let shown = false
@@ -209,6 +213,7 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
     if (id === browse) {
       browse = 0
       browseDocReady = false
+      lastBrowseStatus = 'checking'
       if (!home.isDestroyed()) home.emit('wzk-browse-page', null)
     }
     root.removeChildView(child.view)
@@ -260,11 +265,14 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
     if (duplicate) {
       browse = id
       browseDocReady = false
+      lastBrowseStatus = 'checking'
       status = 'checking'
-      // 工作页隐藏前让执行方同步锁停，直到同场检查通过。
-      home.emit('wzk-browse-page', wc)
     }
     watch(view)
+    if (duplicate) {
+      // 工作页隐藏前让执行方同步锁停，直到同场检查通过。watch 先注册以保证 dom-ready 时序优先于 browseGuard。
+      home.emit('wzk-browse-page', wc)
+    }
     wc.once('destroyed', () => remove(id))
     wc.once('render-process-gone', () => { remove(id); warn('业务页已意外关闭') })
     select(id)
@@ -306,15 +314,21 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
     wc.on('did-start-navigation', event => {
       if (!event.isMainFrame || event.isSameDocument || closed) return
       if (wc === home) available = false
-      if (wc.id === browse) browseDocReady = false
+      if (wc.id === browse) {
+        browseDocReady = false
+        lastBrowseStatus = canBrowse() && isHome(event.url) ? 'checking' : 'paused'
+      }
       if (wc === home || wc.id === browse) {
         status = wc.id === browse && canBrowse() && isHome(event.url) ? 'checking' : 'paused'
         notify()
       }
     })
     const markBrowseDocReady = () => {
-      if (closed || !browse || wc.id !== browse) return
+      if (closed || !browse || wc.id !== browse || wc.isDestroyed()) return
       browseDocReady = true
+      if (status === 'paused' && lastBrowseStatus !== 'paused') {
+        status = resolveBrowseStatus(wc, lastBrowseStatus)
+      }
       notify()
     }
     wc.on('dom-ready', markBrowseDocReady)
@@ -340,7 +354,10 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
     })
     wc.on('did-stop-loading', () => {
       if (wc === home) queryReady()
-      if (!closed && browse && wc.id === browse) browseDocReady = true
+      if (!closed && browse && wc.id === browse) {
+        markBrowseDocReady()
+        return
+      }
       notify()
     })
     wc.on('did-fail-load', (_event, _code, _desc, _url, isMainFrame) => {
@@ -363,6 +380,7 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
       if (!pending || !shown || restoring || id !== prompt || !copy || copy.isDestroyed() ||
           !current().getVisible() || status !== 'confirmable' || !canBrowse() ||
           copyBusy(copy) || !isHome(copy.getURL())) return
+      lastBrowseStatus = 'checking'
       status = 'checking'
       notify()
       if (action === 'confirm') home.emit('wzk-browse-confirm', copy)

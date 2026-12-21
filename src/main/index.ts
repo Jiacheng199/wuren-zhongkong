@@ -283,6 +283,10 @@ function start(): void {
       const result = main?.enterBrowse ? main.enterBrowse() : { ok: false, message: '百应页面尚未就绪' }
       return { ...result, state: pageWindowState() }
     })
+    ipcMain.handle(IPC.closeBackgroundBrowse, async () => {
+      const result = main?.closeBrowse ? await main.closeBrowse() : { ok: false, message: '百应页面尚未就绪' }
+      return { ...result, state: pageWindowState() }
+    })
     ipcMain.handle(IPC.relaunchApp, () => {
       const st = engine.getState()
       if (st.pending.some((a) => a.status === 'executing' || a.status === 'pendingConfirm' || a.status === 'countdown')) return { ok: false, message: '还有卡片在等确认或正在执行，处理完再重开' }

@@ -49,6 +49,8 @@ export interface MainWindow {
   navigation: WebContentsView
   /** 一键开启“后台运行”或切回已打开的浏览页（复用 webTabs 通道，不跳过同场确认） */
   enterBrowse?: () => EnterBrowseResult
+  /** 一键关闭当前直播浏览页并返回原百应页（复用 webTabs 通道，不跳过安全护栏） */
+  closeBrowse?: () => Promise<EnterBrowseResult>
   /** 读取脱敏的 webTabs 后台运行入口状态 */
   getBrowseState?: () => WebTabsBrowseState
 }
@@ -308,7 +310,8 @@ export function createMainWindow(shopId = 'default'): MainWindow {
     if (selected() !== null) show('live')
     return tabs.enterBrowse()
   }
-  return { window, page, console: consoleView, navigation, enterBrowse, getBrowseState: tabs.getBrowseState }
+  const closeBrowse = (): Promise<EnterBrowseResult> => tabs.closeBrowse()
+  return { window, page, console: consoleView, navigation, enterBrowse, closeBrowse, getBrowseState: tabs.getBrowseState }
 }
 
 export const showLive = (): void => panelHost?.navigate('live')

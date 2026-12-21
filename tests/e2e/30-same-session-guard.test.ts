@@ -324,3 +324,89 @@ it.skipIf(!enabled)('RD-0062：SPA 参数更新保持后台入口可用，操作
     await app.close()
   }
 })
+
+it.skipIf(!enabled)('RD-0063：浏览副本 dom-ready 后慢子资源不阻断确认同场，暂停态控制台可一键关闭浏览页返回原页且反馈带核验阶段码', { timeout: 85_000 }, async () => {
+  requireBuild()
+  const app = await launchApp({
+    config: mockConfig({ levels, products: [] }),
+    replay: '01:59 欢迎大家'
+  })
+  try {
+    const k = kit(app)
+    await app.run(`
+      const home = h.home = h.need('page')
+      const host = h.host = h.electron.BaseWindow.getAllWindows().find(w => w.contentView.children.some(v => v.webContents === home))
+      host.setOpacity(0); host.setIgnoreMouseEvents(true); host.setContentSize(1400, 800); host.showInactive()
+      h.view = host.contentView.children.find(v => v.webContents === home)
+      h.bar = h.electron.webContents.getAllWebContents().find(w => w.getURL().includes('/webTabs/index.html'))
+      const hook = wc => {
+        const send = wc.send.bind(wc)
+        wc.send = (name, msg) => {
+          if (name === 'page:setRules') msg.payload = { ...msg.payload, rules: arg }
+          send(name, msg)
+        }
+      }
+      hook(home)
+      h.frontInputs = []
+      const homeSend = home.sendInputEvent.bind(home)
+      home.sendInputEvent = e => { h.frontInputs.push([e.type, h.view.getVisible()]); homeSend(e) }
+      home.on('wzk-browse-page', wc => {
+        h.copy = wc
+        if (!wc) return
+        hook(wc)
+        // 模拟真实百应含直播视频预览/慢 CDN 子资源：dom-ready 后 isLoadingMainFrame() 依然返回 true
+        wc.isLoadingMainFrame = () => true
+      })
+      h.jsBar = s => h.bar.executeJavaScript(s, true)
+    `, BAIYING_RULES.rules)
+
+    await k.switchPage('?variant=real&live=1&static=1&rowKeys=1&sync=1&listHeight=420&rowHeight=147&count=8', { waitRead: false })
+    await until('原页取得首屏行标识', async () => (await k.state()).cart?.some(r => r.cartIndex === 1 && r.pageRowId))
+    await k.resume()
+
+    // 1. 一键开启后台运行：即使浏览副本 isLoadingMainFrame() 恒为 true，dom-ready + 直播快照到达后必须正常进入待确认同场
+    await until('操作台出现开启后台运行按钮', () => app.js<boolean>('console', "!!document.querySelector('.op-bg-guide button[data-action=\"enter-background-browse\"]')"))
+    await app.js('console', "document.querySelector('.op-bg-guide button[data-action=\"enter-background-browse\"]').click(); true")
+    await until('慢子资源场景下仍进入待确认同场（不 12s 卡死）', async () => {
+      const checkVisible = await app.run<boolean>("return h.jsBar(\"!document.querySelector('#check').hidden\")")
+      const status = await app.run<string>("return h.jsBar(\"document.querySelector('#browse').dataset.status\")")
+      return checkVisible && status === 'confirmable'
+    }, 15_000)
+
+    // 2. 点击「确认同一场」不被慢子资源吞掉，确认后隐藏原页可正常讲解 1 号
+    await app.run("await h.jsBar(\"document.querySelector('#confirm').click()\")")
+    await until('慢子资源场景下确认同场后后台就绪', () => app.run<boolean>("return h.jsBar(\"document.querySelector('#browse').dataset.status === 'ready'\")"))
+    expect(await app.js('console', 'window.wzk.explainNow(1)')).toMatchObject({ ok: true })
+    const ok1 = await k.waitRecent('确认同场后 1 号讲解成功', r => r.kind === 'explain' && r.cartIndex === 1 && r.status !== 'executing')
+    expect(ok1.status).toBe('succeeded')
+    expect(await app.run('return h.frontInputs.filter(([, visible]) => visible)')).toEqual([])
+
+    // 3. 模拟浏览副本异常断网进入暂停态：反馈诊断带核验阶段码，控制台出现“关闭浏览页返回原页”一键按钮并能清理返回原页
+    await app.run(`await h.copy.mainFrame.executeJavaScript("window.dispatchEvent(new Event('offline'))")`)
+    await until('副本离线后进入暂停态且控制台出现一键关闭浏览页按钮', async () => {
+      const paused = (await k.state()).mode === 'paused'
+      const hasCloseBtn = await app.js<boolean>('console', "!!document.querySelector('.op-bg-guide button[data-action=\"close-background-browse\"]')")
+      return paused && hasCloseBtn
+    })
+    const preview = await app.js<{ sections: Array<{ id: string; text: string }> }>('console', "window.wzkFeedback.preview({ kind: 'bug', description: '二店暂停态诊断测试' })")
+    const basicText = preview.sections.find(s => s.id === 'basic')?.text ?? ''
+    expect(basicText).toContain('后台工作页：')
+    expect(basicText).toContain('核验阶段：')
+    expect(basicText).not.toContain('variant=real')
+
+    await app.js('console', "document.querySelector('.op-bg-guide button[data-action=\"close-background-browse\"]').click(); true")
+    await until('一键关闭浏览页后释放副本并返回原页', () => app.run<boolean>('return h.copy === null && h.view.getVisible()'))
+    expect(await k.problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
+  } catch (err) {
+    console.log('RD-0063 E2E 诊断:', {
+      barStatus: await app.run("return h.jsBar(\"document.querySelector('#browse')?.dataset.status\")").catch(() => null),
+      checkHidden: await app.run("return h.jsBar(\"document.querySelector('#check')?.hidden\")").catch(() => null),
+      pageWindow: await app.js('console', 'window.wzk.getPageWindowState()').catch(() => null),
+      guideText: await app.js('console', "document.querySelector('.op-bg-guide')?.textContent ?? null").catch(() => null),
+      state: await kit(app).state().then(s => ({ mode: s.mode, alerts: s.alerts.slice(0, 3) })).catch(() => null)
+    })
+    throw err
+  } finally {
+    await app.close()
+  }
+})
