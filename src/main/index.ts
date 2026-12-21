@@ -219,7 +219,8 @@ function start(): void {
     const device = createDevice({
       dir: app.getPath('userData'), version: app.getVersion(), config, modelApi, storage: safeStorage,
       state: () => engine.getState(), editing: configWindowOpen, secrets: extraSecrets, usage: meter.read,
-      feedback: () => feedback
+      feedback: () => feedback,
+      acceptance: () => feedback
     })
     ipcMain.handle(IPC.adminPair, (_e, code?: string) => device.manage(code))
     app.once('before-quit', () => {
@@ -335,7 +336,7 @@ function start(): void {
     })
     ipcMain.handle(IPC.getPanels, () => panelState())
     ipcMain.handle(IPC.takeConfigSection, () => takeConfigSection())
-    return device.imageRelay
+    return { imageRelay: device.imageRelay, acceptanceRelay: device.acceptanceRelay }
   }
 
   const installPage = (mainWindow: MainWindow): void => {
@@ -421,7 +422,7 @@ function start(): void {
     .whenReady()
     .then(async () => {
       if (app.isPackaged && await blockForImportantUpdate()) return
-      const imageRelay = registerIpc()
+      const { imageRelay, acceptanceRelay } = registerIpc()
       logStore.prune()
       // 软件一打开就是暂停：留一条，复盘时算得清哪段时间没在自动工作
       logStore.append({ feature: 'F5', kind: 'appStart', summary: boot.crashed ? '软件重新打开（上次异常退出），已暂停' : '软件打开，已暂停' })
@@ -534,6 +535,7 @@ function start(): void {
       feedback = installFeedback({
         useMock,
         imageRelay,
+        acceptanceRelay,
         readOnly: () => !useMock && !allowRealClicks,
         getState: () => engine.getState(),
         getConfig: () => config.get(),
