@@ -229,6 +229,17 @@ describe('读话术记录', () => {
     writeFileSync(comments, csv)
     const recap = createRecapService({ transcriptDir, logDir: join(dir, 'logs'), liveFile: () => undefined })
     expect((await recap.get(id))?.saved).toMatchObject({ comments: 2, summary: '记录到 2 条可见观众评论，软件发出 1 条回复。' })
+    const importPath = join(transcriptDir, id + '.import.json')
+    writeFileSync(importPath, JSON.stringify({
+      version: '1',
+      identity: { startedAt: T0, endedAt: T0 + 60000, timezone: 'Asia/Shanghai', roomId: '301' },
+      business: { sessionId: id, from: T0, to: T0 + 60000, status: 'ok', source: '手动导入', note: '', gmvYuan: 246.68, orders: 3 },
+      spend: { sessionId: id, from: T0, to: T0 + 60000, status: 'ok', source: '手动导入', note: '', spendYuan: 80, roi: 2 }
+    }))
+    const merged = await recap.get(id)
+    expect(merged?.saved).toMatchObject({ comments: 2, summary: '记录到 2 条可见观众评论，软件发出 1 条回复。' })
+    expect(merged?.business).toMatchObject({ status: 'ok', gmvYuan: 246.68, orders: 3 })
+    expect(merged?.spend).toMatchObject({ status: 'ok', spendYuan: 80, roi: 2 })
     expect(readFileSync(source, 'utf8')).toBe(report)
     expect(readFileSync(comments, 'utf8')).toBe(csv)
   })

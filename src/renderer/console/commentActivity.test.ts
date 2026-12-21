@@ -37,6 +37,7 @@ describe('最近操作的评论摘要', () => {
       expect(host.textContent).toContain(status)
       const source = {
         listRecaps: async () => [], getRecap: async () => null,
+        chooseReport: async () => null, finishImport: async () => ({}),
         getCommentHistory: async () => ({
           files: ['评论-2026-12-20-1200.csv'], selected: '评论-2026-12-20-1200.csv',
           rows: [{ time: '12:00:00', minute: 1, text: '几时发货', status }]
@@ -213,6 +214,8 @@ describe('最近操作的评论摘要', () => {
       const source = {
         listRecaps: async () => sessions,
         getRecap: async () => report,
+        chooseReport: async () => null,
+        finishImport: async () => ({}),
         getCommentHistory: async () => history
       }
       await act(async () => root.render(createElement(RecapApp, { source })))
