@@ -544,14 +544,30 @@ export interface UpdateInfo {
 /** 后台工作页与同场浏览副本的脱敏运行状态（严禁包含 URL 参数、账号/店铺/场次原值） */
 export type BackgroundWorkPhase = 'ready' | 'visible' | 'confirmable' | 'checking' | 'paused' | 'loading' | 'focused' | 'idle'
 
+/** 浏览副本握手与核验阶段的固定脱敏枚举（严禁包含任何 URL、query 或身份原值） */
+export type BrowseProbeStage =
+  | 'waitingReady'
+  | 'rulesPending'
+  | 'loginPage'
+  | 'pageOther'
+  | 'notLiveYet'
+  | 'browsingFlagMissing'
+  | 'urlMismatch'
+  | 'mainFrameLoading'
+  | 'homeLoading'
+  | 'syncMismatch'
+  | 'ok'
+
 export interface BackgroundWorkState {
   phase: BackgroundWorkPhase
   /** 当前是否可一键打开“后台运行”浏览副本（与 webTabs 顶部“后台运行”入口一致） */
   canEnterBrowse: boolean
-  /** 是否已存在直播浏览副本（切回原页时可一键“返回浏览页”） */
+  /** 是否已存在直播浏览副本（切回原页时可一键“返回浏览页”，暂停时可一键关闭返回原页） */
   hasBrowseCopy: boolean
   /** 脱敏原因码（供日志与诊断，绝不含账号/店铺/场次或 URL 参数） */
   reason?: string
+  /** 浏览副本握手核验阶段（仅固定枚举，供诊断与 UI 精确提示） */
+  probeStage?: BrowseProbeStage
   /** 缺失的身份字段枚举（仅字段名，不含原值） */
   missingFields?: ('account' | 'shop' | 'room')[]
 }

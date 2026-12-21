@@ -41,6 +41,7 @@ export const IPC = {
   readAllCart: 'cart:readAll',
   setPageSummoned: 'pageWindow:setSummoned',
   enterBackgroundBrowse: 'pageWindow:enterBackgroundBrowse',
+  closeBackgroundBrowse: 'pageWindow:closeBackgroundBrowse',
   getConfig: 'config:get',
   setConfig: 'config:set',
   configChanged: 'config:changed',
@@ -144,6 +145,8 @@ export interface WzkApi extends ImportApi {
   setPageSummoned(summoned: boolean): Promise<{ ok: boolean; message?: string; state: PageWindowState }>
   /** 一键开启“后台运行”（或切回已打开的直播浏览页），复用 webTabs 同一入口，不跳过同场确认 */
   enterBackgroundBrowse?(): Promise<{ ok: boolean; message?: string; state?: PageWindowState }>
+  /** 一键关闭当前直播浏览页并返回原百应页（与点击“直播浏览”标签关闭按钮等价，不跳过暂停与同场护栏） */
+  closeBackgroundBrowse?(): Promise<{ ok: boolean; message?: string; state?: PageWindowState }>
 
   getConfig(): Promise<SessionConfig>
   setConfig(config: SessionConfig): Promise<void>
