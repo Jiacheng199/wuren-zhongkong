@@ -327,4 +327,102 @@ describe('webTabs：SPA 参数同步、导航中止自动恢复与 enterBrowse/g
       }, 20)
     })
   })
+
+  it('RD-0063：browseDocReady 与 copyBusy 在 dom-ready 后允许慢 CDN/直播流场景保持 confirmable 并响应确认/取消，且不放宽原页加载与跨文档重载护栏', () => {
+    const { page, home, tabs, ui, lastTabState } = createHost()
+    const attachedCopies: Array<FakeWebContents | null> = []
+    const confirmedCopies: FakeWebContents[] = []
+    home.on('wzk-browse-page', (wc: FakeWebContents | null) => attachedCopies.push(wc))
+    home.on('wzk-browse-confirm', (wc: FakeWebContents) => confirmedCopies.push(wc))
+
+    home.emit('wzk-browse-ready', true)
+    expect(tabs.enterBrowse()).toEqual({ ok: true })
+    const copy = attachedCopies[0]!
+    expect(copy).toBeTruthy()
+
+    // 1. 副本主框架仍在加载且尚未 dom-ready：copyBusy 为 true，拒绝 confirmable（安全降级为 paused）
+    copy.setLoading(true)
+    home.emit('wzk-browse-status', copy, 'confirmable')
+    expect(lastTabState().status).toBe('paused')
+
+    // 2. 触发 dom-ready 后，即使 copy.isLoadingMainFrame() 仍为 true（视频预览流/慢 CDN），允许进入 confirmable 且不吞掉「确认同一场」
+    copy.emit('dom-ready')
+    home.emit('wzk-browse-status', copy, 'confirmable')
+    expect(lastTabState().status).toBe('confirmable')
+    const promptId = lastTabState().prompt
+    expect(promptId).toBeGreaterThan(0)
+
+    // 原页加载中时仍必须严格拦截 confirm（不放宽 home.isLoadingMainFrame()）
+    home.setLoading(true)
+    ui.ipc.emit('tabs:command', { senderFrame: ui.mainFrame }, 'confirm', promptId)
+    expect(confirmedCopies).toHaveLength(0)
+    home.setLoading(false)
+
+    // 原页未加载、副本 dom-ready 后（尽管 copy.isLoadingMainFrame() 仍为 true）：点击「确认同一场」正常透传
+    ui.ipc.emit('tabs:command', { senderFrame: ui.mainFrame }, 'confirm', promptId)
+    expect(confirmedCopies).toEqual([copy])
+    home.emit('wzk-browse-status', copy, 'ready')
+    expect(lastTabState().status).toBe('ready')
+
+    // 3. 副本发生真正主框架跨文档导航：browseDocReady 重置为 false，copyBusy 恢复拦截
+    copy.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false, url: liveUrl })
+    home.emit('wzk-browse-status', copy, 'confirmable')
+    expect(lastTabState().status).toBe('paused')
+
+    // 再次触发 did-stop-loading 后恢复就绪，并验证「取消」按钮同样不被吞掉
+    copy.emit('did-stop-loading')
+    home.emit('wzk-browse-status', copy, 'confirmable')
+    expect(lastTabState().status).toBe('confirmable')
+    const cancelPrompt = lastTabState().prompt
+    ui.ipc.emit('tabs:command', { senderFrame: ui.mainFrame }, 'cancel', cancelPrompt)
+    return new Promise<void>((resolve) => {
+      setTimeout(() => {
+        expect(tabs.getBrowseState().hasBrowse).toBe(false)
+        expect(tabs.getBrowseState().active).toBe(0)
+        expect(page.getVisible()).toBe(true)
+        expect(attachedCopies.at(-1)).toBeNull()
+        resolve()
+      }, 20)
+    })
+  })
+
+  it('RD-0063：closeBrowse 覆盖无副本、暂停态关闭并返回原页（含存在其他业务标签）及窗口已关闭全分支', async () => {
+    const { host, page, home, tabs } = createHost()
+    const attachedCopies: Array<FakeWebContents | null> = []
+    home.on('wzk-browse-page', (wc: FakeWebContents | null) => attachedCopies.push(wc))
+
+    // 1. 当前没有打开的直播浏览页
+    expect(await tabs.closeBrowse()).toEqual({
+      ok: true,
+      message: '当前没有打开的直播浏览页'
+    })
+
+    // 2. 打开一个普通业务标签后再开启浏览副本，并让浏览副本进入 paused
+    home.emit('wzk-browse-ready', true)
+    home.ipc.emit('tabs:link', { senderFrame: home.mainFrame }, 'https://buyin.jinritemai.com/dashboard/live/data')
+    expect(tabs.enterBrowse()).toEqual({ ok: true })
+    const copy = attachedCopies[0]!
+    expect(tabs.getBrowseState().hasBrowse).toBe(true)
+    expect(page.getVisible()).toBe(false)
+    home.emit('wzk-browse-status', copy, 'paused')
+    expect(tabs.getBrowseState().status).toBe('paused')
+
+    // 3. 调用 closeBrowse()：关闭浏览副本并切回原页（active === 0），触发 wzk-browse-page(null)
+    expect(await tabs.closeBrowse()).toEqual({
+      ok: true,
+      message: '已关闭直播浏览页并返回原页'
+    })
+    expect(tabs.getBrowseState().hasBrowse).toBe(false)
+    expect(tabs.getBrowseState().active).toBe(0)
+    expect(page.getVisible()).toBe(true)
+    expect(copy.isDestroyed()).toBe(true)
+    expect(attachedCopies.at(-1)).toBeNull()
+
+    // 4. 窗口关闭后返回未就绪
+    host.emit('closed')
+    expect(await tabs.closeBrowse()).toEqual({
+      ok: false,
+      message: '百应页面尚未就绪'
+    })
+  })
 })

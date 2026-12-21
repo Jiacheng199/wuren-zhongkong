@@ -1,4 +1,4 @@
-import type { ActionKind, ActionRecord, BackgroundWorkPhase, BackgroundWorkState, TriggerReason } from '@shared/types'
+import type { ActionKind, ActionRecord, BackgroundWorkPhase, BackgroundWorkState, BrowseProbeStage, TriggerReason } from '@shared/types'
 import type { PageSnapshotEx } from '../../preload/page/protocol'
 import { liveKey } from './pairedExplain'
 
@@ -13,6 +13,7 @@ export interface BrowseGuardInfo {
   loading: boolean
   conflict: boolean
   stopReason?: string
+  probeStage?: BrowseProbeStage
   missingFields: IdentityField[]
 }
 
@@ -74,7 +75,22 @@ const FIELD_LABEL: Record<IdentityField, string> = {
   room: '直播场次'
 }
 const ALLOWED_REASON_RE = /^[a-zA-Z0-9:_-]{1,48}$/
+const PROBE_STAGES: ReadonlySet<BrowseProbeStage> = new Set<BrowseProbeStage>([
+  'waitingReady',
+  'rulesPending',
+  'loginPage',
+  'pageOther',
+  'notLiveYet',
+  'browsingFlagMissing',
+  'urlMismatch',
+  'mainFrameLoading',
+  'homeLoading',
+  'syncMismatch',
+  'ok'
+])
 const sanitizeReason = (raw?: string): string | undefined => (raw && ALLOWED_REASON_RE.test(raw) ? raw : undefined)
+const sanitizeProbeStage = (raw?: string): BrowseProbeStage | undefined =>
+  raw && PROBE_STAGES.has(raw as BrowseProbeStage) ? (raw as BrowseProbeStage) : undefined
 const sanitizeFields = (fields?: readonly IdentityField[]): IdentityField[] =>
   (fields ?? []).filter((f): f is IdentityField => f === 'account' || f === 'shop' || f === 'room')
 
@@ -289,8 +305,12 @@ export function summarizeBackgroundState(input: {
   const hasBrowseCopy = Boolean(tabState?.hasBrowse || bgState?.browse.attached)
   const canEnterBrowse = Boolean(tabState?.canBrowse)
   const missingFields = sanitizeFields(bgState?.missingFields)
-  const withMissing = (base: Omit<BackgroundWorkState, 'missingFields'>): BackgroundWorkState =>
-    missingFields.length > 0 ? { ...base, missingFields } : base
+  const probeStage = hasBrowseCopy ? sanitizeProbeStage(bgState?.browse.probeStage) : undefined
+  const withMissing = (base: Omit<BackgroundWorkState, 'missingFields' | 'probeStage'>): BackgroundWorkState => ({
+    ...base,
+    ...(probeStage ? { probeStage } : {}),
+    ...(missingFields.length > 0 ? { missingFields } : {})
+  })
 
   if (!bgState) {
     if (tabState?.loading) {
@@ -394,6 +414,9 @@ export function formatBackgroundFeedbackLines(input: {
         : '不可用'
 
   const details = [`浏览副本：${browseCopyLabel}`, `后台运行入口：${entryLabel}`]
+  if (summary.hasBrowseCopy && summary.probeStage) {
+    details.push(`核验阶段：${summary.probeStage}`)
+  }
   if (summary.missingFields && summary.missingFields.length > 0) {
     details.push(`缺失身份字段：${summary.missingFields.map((f) => FIELD_LABEL[f]).join('、')}`)
   }

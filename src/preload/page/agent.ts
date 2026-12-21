@@ -230,8 +230,9 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
     // 浏览副本只回报身份和状态，不把它的商品目录或评论交给业务层。
     const current = s.cart.find(r => r.explaining)?.productId
     const { at, url, page, loggedIn, live, offline, liveIdentity, observedIdentity } = s
+    const missing = s.missing.includes('rules') ? ['rules'] : []
     return { at, url, page, loggedIn, live, offline, liveIdentity, observedIdentity,
-      cart: [], grants: [], missing: [], browsing: true, currentProduct: current }
+      cart: [], grants: [], missing, browsing: true, currentProduct: current }
   }
 
   function flush(): void {

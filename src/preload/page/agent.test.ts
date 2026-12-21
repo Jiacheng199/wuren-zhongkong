@@ -733,3 +733,43 @@ it('RD-0058：过期 locate 请求降级为只读不滚动，browseOnly 拒绝 r
   const browse = createPageAgent({ window: page.window, document: page.document, geometry: page.geometry, browseOnly: true, send: () => {}, animationFrame: null })
   expect(() => browse.handle(PAGE_CHANNELS_EX.restoreScroll, null)).toThrow('浏览页不接受执行请求')
 })
+
+it('RD-0063：browseOnly 模式在未下发规则时保留 missing=["rules"]，规则生效后仅清空业务 missing', () => {
+  const { page } = start('', { rules: false })
+  const browse = createPageAgent({
+    window: page.window,
+    document: page.document,
+    geometry: page.geometry,
+    browseOnly: true,
+    send: () => {},
+    animationFrame: null
+  })
+
+  // 未下发规则前：保留 ['rules'] 以便主进程主动发现并重推规则，仍不返回 cart/grants
+  const beforeRules = browse.handle(PAGE_CHANNELS.snapshot, undefined) as PageSnapshot & { browsing?: boolean }
+  expect(beforeRules).toMatchObject({
+    browsing: true,
+    cart: [],
+    grants: [],
+    missing: ['rules']
+  })
+
+  // 下发规则后（即使包含页面缺失的业务元素规则）：missing 不再包含 'rules' 也不外泄其他业务缺失项
+  browse.handle(PAGE_CHANNELS.setRules, {
+    ...MOCK_RULES,
+    rules: {
+      ...MOCK_RULES.rules,
+      missingCustomButton: { kind: 'element', text: '不存在的业务按钮', required: true }
+    }
+  })
+  const afterRules = browse.handle(PAGE_CHANNELS.snapshot, undefined) as PageSnapshot & { browsing?: boolean }
+  expect(afterRules).toMatchObject({
+    page: 'liveConsole',
+    loggedIn: true,
+    live: true,
+    browsing: true,
+    cart: [],
+    grants: [],
+    missing: []
+  })
+})

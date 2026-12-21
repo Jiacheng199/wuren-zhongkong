@@ -513,6 +513,400 @@ describe('summarizeBackgroundState 全相位映射与 formatBackgroundFeedbackLi
     expect(joined).not.toContain('评论原话')
     expect(joined).not.toContain('room_id')
   })
+
+  it('RD-0063：summarizeBackgroundState 与 formatBackgroundFeedbackLines 透传白名单 probeStage 并过滤脏值', () => {
+    const withCopy = makeBg({
+      workState: 'ready',
+      browse: {
+        attached: true,
+        status: 'checking',
+        loading: false,
+        conflict: false,
+        probeStage: 'rulesPending',
+        missingFields: ['room']
+      },
+      missingFields: ['room']
+    })
+    const summary = summarizeBackgroundState({
+      bgState: withCopy,
+      tabState: { hasBrowse: true, canBrowse: true, status: 'checking' }
+    })
+    expect(summary).toMatchObject({
+      phase: 'checking',
+      hasBrowseCopy: true,
+      probeStage: 'rulesPending'
+    })
+    const lines = formatBackgroundFeedbackLines({
+      bgState: withCopy,
+      tabState: { hasBrowse: true, canBrowse: true, status: 'checking' }
+    })
+    expect(lines[0]).toContain('核验阶段：rulesPending')
+
+    // 无浏览副本时不透传 probeStage
+    const noCopy = makeBg({
+      workState: 'visible',
+      browse: {
+        attached: false,
+        status: 'none',
+        loading: false,
+        conflict: false,
+        probeStage: 'waitingReady',
+        missingFields: []
+      }
+    })
+    expect(summarizeBackgroundState({ bgState: noCopy, tabState: { hasBrowse: false, canBrowse: true } }).probeStage).toBeUndefined()
+    expect(formatBackgroundFeedbackLines({ bgState: noCopy, tabState: { hasBrowse: false, canBrowse: true } })[0]).not.toContain('核验阶段')
+
+    // 脏 probeStage（试图注入 URL/ID）必须被白名单丢弃
+    const dirtyCopy = makeBg({
+      workState: 'ready',
+      browse: {
+        attached: true,
+        status: 'paused',
+        loading: false,
+        conflict: false,
+        probeStage: 'https://buyin.jinritemai.com/?room_id=SECRET_999' as never,
+        missingFields: []
+      }
+    })
+    const dirtySummary = summarizeBackgroundState({
+      bgState: dirtyCopy,
+      tabState: { hasBrowse: true, canBrowse: true, status: 'paused' }
+    })
+    expect(dirtySummary.probeStage).toBeUndefined()
+    const dirtyLines = formatBackgroundFeedbackLines({
+      bgState: dirtyCopy,
+      tabState: { hasBrowse: true, canBrowse: true, status: 'paused' }
+    })
+    expect(dirtyLines.join('\n')).not.toContain('SECRET_999')
+    expect(dirtyLines.join('\n')).not.toContain('核验阶段')
+  })
+})
+
+describe('RD-0063 browseGuard 浏览副本握手修复、长加载放行、in-page 导航与脱敏 probeStage', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('直播视频流/慢 CDN 导致 copy.isLoadingMainFrame() 长期为 true 时：dom-ready 后主动握手进入 confirmable，不触发 12s/30s 误超时，可确认同一场进入 ready，且真正跨文档重载立即暂停', async () => {
+    const home = makeFakeWebContents()
+    const copy = makeFakeWebContents(BASE_SNAP.url, home.session)
+    const statuses: string[] = []
+    const pauses: string[] = []
+    home.on('wzk-browse-status', (_wc, s) => statuses.push(s))
+
+    const workSnap: PageSnapshotEx = { ...BASE_SNAP, observedIdentity: undefined, liveIdentity: undefined }
+    const copySnap: PageSnapshotEx = {
+      ...BASE_SNAP,
+      cart: [],
+      browsing: true,
+      observedIdentity: undefined,
+      liveIdentity: undefined,
+      missing: []
+    }
+    let setRulesCalls = 0
+    let getSnapshotCalls = 0
+    copy.send.mockImplementation((channel: string, msg: { id: number }) => {
+      if (channel === 'page:setRules') {
+        setRulesCalls++
+        queueMicrotask(() => copy.ipc.emit('page:reply', {}, { id: msg.id, ok: true, result: { ok: true, errors: [] } }))
+      } else if (channel === 'page:snapshot') {
+        getSnapshotCalls++
+        queueMicrotask(() => copy.ipc.emit('page:reply', {}, { id: msg.id, ok: true, result: copySnap }))
+      }
+    })
+
+    const engine = createEngine({ logStore: createMemoryLogStore() })
+    const guard = browseGuard(
+      home as never,
+      RULES,
+      engine,
+      async () => workSnap,
+      () => {},
+      (why) => pauses.push(why)
+    )
+    guard.observe(workSnap)
+
+    // 模拟真实 Chromium：打开副本后一直处于 isLoadingMainFrame() === true
+    copy.setLoading(true)
+    home.emit('wzk-browse-page', copy)
+    copy.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+    expect(guard.info()).toMatchObject({ attached: true, status: 'checking', loading: true, probeStage: 'mainFrameLoading' })
+
+    // DOM 就绪，但视频预览流 / 慢 CDN 仍使 isLoadingMainFrame() === true
+    copy.emit('dom-ready')
+    await vi.advanceTimersByTimeAsync(10)
+    expect(setRulesCalls).toBe(1)
+    expect(getSnapshotCalls).toBe(1)
+    expect(statuses.at(-1)).toBe('confirmable')
+    expect(guard.info()).toMatchObject({ attached: true, status: 'confirmable', loading: false, probeStage: 'ok' })
+    expect(guard.allowed()).toBe(false)
+
+    // 推进 35 秒：deadline 与 probeTimer 已清除，不误超时也不再发轮询 RPC
+    await vi.advanceTimersByTimeAsync(35_000)
+    expect(pauses).toEqual([])
+    expect(statuses.at(-1)).toBe('confirmable')
+    expect(getSnapshotCalls).toBe(1)
+
+    // 人工点击「确认同一场」（期间 copy.isLoadingMainFrame() 仍为 true）
+    home.emit('wzk-browse-confirm', copy)
+    await vi.advanceTimersByTimeAsync(10)
+    expect(statuses.at(-1)).toBe('ready')
+    expect(guard.allowed()).toBe(true)
+    expect(guard.info()).toMatchObject({ status: 'ready', loading: false, probeStage: 'ok' })
+
+    // 真正跨文档重载必须立即强制暂停（安全护栏不可放宽）
+    copy.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+    expect(statuses.at(-1)).toBe('paused')
+    expect(pauses.at(-1)).toContain('浏览页已重新加载')
+    expect(guard.allowed()).toBe(false)
+    expect(guard.info()).toMatchObject({ status: 'paused', loading: true, probeStage: 'mainFrameLoading' })
+
+    guard.dispose()
+  })
+
+  it('首次 setRules 超时或快照返回 missing=["rules"] 时静默重试，轮询成功后立刻停止定时器', async () => {
+    const home = makeFakeWebContents()
+    const copy = makeFakeWebContents(BASE_SNAP.url, home.session)
+    const statuses: string[] = []
+    home.on('wzk-browse-status', (_wc, s) => statuses.push(s))
+
+    const workSnap: PageSnapshotEx = {
+      ...BASE_SNAP,
+      liveIdentity: { account: '1001', shop: '2002', room: '3003' }
+    }
+    const copySnap: PageSnapshotEx = {
+      ...workSnap,
+      cart: [],
+      browsing: true,
+      missing: []
+    }
+
+    let setRulesAttempts = 0
+    let snapAttempts = 0
+    let failSetRules = true
+    copy.send.mockImplementation((channel: string, msg: { id: number }) => {
+      if (channel === 'page:setRules') {
+        setRulesAttempts++
+        if (failSetRules) {
+          // 首次 ready 期间下发规则报错（含 bridge 被动下发与 probeCopy 首次尝试）
+          queueMicrotask(() => copy.ipc.emit('page:reply', {}, { id: msg.id, ok: false, error: 'temporary' }))
+        } else {
+          queueMicrotask(() => copy.ipc.emit('page:reply', {}, { id: msg.id, ok: true, result: { ok: true, errors: [] } }))
+        }
+      } else if (channel === 'page:snapshot') {
+        snapAttempts++
+        if (snapAttempts === 1) {
+          // 首次快照回报规则尚未生效
+          queueMicrotask(() => copy.ipc.emit('page:reply', {}, {
+            id: msg.id,
+            ok: true,
+            result: { ...copySnap, page: 'other', live: false, missing: ['rules'] }
+          }))
+        } else {
+          queueMicrotask(() => copy.ipc.emit('page:reply', {}, { id: msg.id, ok: true, result: copySnap }))
+        }
+      }
+    })
+
+    const engine = createEngine({ logStore: createMemoryLogStore() })
+    const guard = browseGuard(
+      home as never,
+      RULES,
+      engine,
+      async () => workSnap,
+      () => {},
+      () => {},
+      undefined,
+      { checkTimeoutMs: 20_000, probeIntervalMs: 1000 }
+    )
+    guard.observe(workSnap)
+    home.emit('wzk-browse-page', copy)
+
+    // 1. page:ready 到达，首次 setRules 失败 -> 停在 rulesPending，且不产生未捕获异常
+    copy.ipc.emit('page:ready', {}, { url: BASE_SNAP.url, title: '' })
+    await vi.advanceTimersByTimeAsync(10)
+    const afterReadyRules = setRulesAttempts
+    expect(afterReadyRules).toBeGreaterThanOrEqual(1)
+    expect(snapAttempts).toBe(0)
+    expect(guard.info()).toMatchObject({ status: 'checking', probeStage: 'rulesPending' })
+
+    // 2. 下一轮轮询：setRules 成功但 snapshot 返回 missing=['rules'] -> 重置 rulesAcked=false，仍为 rulesPending
+    failSetRules = false
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(setRulesAttempts).toBe(afterReadyRules + 1)
+    expect(snapAttempts).toBe(1)
+    expect(guard.info()).toMatchObject({ status: 'checking', probeStage: 'rulesPending' })
+
+    // 3. 再下一轮轮询：自动重推 setRules 并读到 live 快照（同完整 liveIdentity）-> 自动进入 ready
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(setRulesAttempts).toBe(afterReadyRules + 2)
+    expect(snapAttempts).toBe(2)
+    expect(statuses.at(-1)).toBe('ready')
+    expect(guard.allowed()).toBe(true)
+    expect(guard.info().probeStage).toBe('ok')
+
+    // 4. 离开 checking 后轮询定时器已清除，不再发送任何新请求
+    const sentBefore = copy.send.mock.calls.length
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(copy.send.mock.calls.length).toBe(sentBefore)
+
+    guard.dispose()
+  })
+
+  it('home 正在加载时 probeStage 为 homeLoading，home 触发 did-stop-loading 后立即完成核验', async () => {
+    const home = makeFakeWebContents()
+    const copy = makeFakeWebContents(BASE_SNAP.url, home.session)
+    const statuses: string[] = []
+    home.on('wzk-browse-status', (_wc, s) => statuses.push(s))
+
+    const workSnap: PageSnapshotEx = {
+      ...BASE_SNAP,
+      liveIdentity: { account: '1001', shop: '2002', room: '3003' }
+    }
+    const copySnap: PageSnapshotEx = { ...workSnap, cart: [], browsing: true, missing: [] }
+
+    const engine = createEngine({ logStore: createMemoryLogStore() })
+    const guard = browseGuard(home as never, RULES, engine, async () => workSnap, () => {}, () => {})
+    guard.observe(workSnap)
+    home.setLoading(true)
+    home.emit('wzk-browse-page', copy)
+    copy.ipc.emit('page:snapshotChanged', {}, copySnap)
+
+    expect(statuses.at(-1)).toBe('checking')
+    expect(guard.info()).toMatchObject({ status: 'checking', loading: true, probeStage: 'homeLoading' })
+
+    home.setLoading(false)
+    home.emit('did-stop-loading')
+    expect(statuses.at(-1)).toBe('ready')
+    expect(guard.info()).toMatchObject({ status: 'ready', loading: false, probeStage: 'ok' })
+
+    guard.dispose()
+  })
+
+  it('副本 did-navigate-in-page：忽略子框架、同 URL 合法直播中控台不误暂停，不同 URL 或 #/screen 立即暂停', async () => {
+    const home = makeFakeWebContents(BASE_SNAP.url)
+    const copy = makeFakeWebContents(BASE_SNAP.url, home.session)
+    const pauses: string[] = []
+    const workSnap: PageSnapshotEx = {
+      ...BASE_SNAP,
+      liveIdentity: { account: '1001', shop: '2002', room: '3003' }
+    }
+    const copySnap: PageSnapshotEx = { ...workSnap, cart: [], browsing: true, missing: [] }
+    copy.send.mockImplementation((channel: string, msg: { id: number }) => {
+      if (channel === 'page:snapshot') {
+        queueMicrotask(() => copy.ipc.emit('page:reply', {}, { id: msg.id, ok: true, result: copySnap }))
+      }
+    })
+
+    const engine = createEngine({ logStore: createMemoryLogStore() })
+    const guard = browseGuard(home as never, RULES, engine, async () => workSnap, () => {}, (why) => pauses.push(why))
+    guard.observe(workSnap)
+    home.emit('wzk-browse-page', copy)
+    copy.ipc.emit('page:snapshotChanged', {}, copySnap)
+    expect(guard.allowed()).toBe(true)
+
+    // 1. 子框架 in-page 导航：忽略
+    copy.emit('did-navigate-in-page', {}, 'https://buyin.jinritemai.com/iframe#/sub', false)
+    expect(guard.allowed()).toBe(true)
+    expect(pauses).toEqual([])
+
+    // 2. 主框架同 URL 合法直播中控台 in-page 导航：复核不误暂停
+    copy.emit('did-navigate-in-page', {}, BASE_SNAP.url, true)
+    await vi.advanceTimersByTimeAsync(10)
+    expect(guard.allowed()).toBe(true)
+    expect(pauses).toEqual([])
+
+    // 3. 主框架切到 #/screen 子路由：立即暂停
+    copy.emit('did-navigate-in-page', {}, `${BASE_SNAP.url}#/screen`, true)
+    expect(guard.allowed()).toBe(false)
+    expect(pauses.at(-1)).toContain('浏览页已重新加载')
+
+    guard.dispose()
+  })
+
+  it('默认 30s 超时前不误停，超时后保留前缀并附脱敏中文阶段提示，覆盖各 probeStage 枚举且绝不泄漏 URL/ID', async () => {
+    const secretUrl = 'https://buyin.jinritemai.com/dashboard/live/control?room_id=SECRET_ROOM_777&shop=SECRET_SHOP_888'
+    const home = makeFakeWebContents(secretUrl)
+    const workSnap: PageSnapshotEx = {
+      ...BASE_SNAP,
+      url: secretUrl,
+      observedIdentity: { account: 'SECRET_ACC_111', shop: 'SECRET_SHOP_888' }
+    }
+    const pauses: string[] = []
+    const engine = createEngine({ logStore: createMemoryLogStore() })
+    const guard = browseGuard(home as never, RULES, engine, async () => workSnap, () => {}, (why) => pauses.push(why))
+    guard.observe(workSnap)
+
+    // 1. waitingReady 默认 30s 超时（12s 时不暂停）
+    const copy1 = makeFakeWebContents(secretUrl, home.session)
+    home.emit('wzk-browse-page', copy1)
+    expect(guard.info().probeStage).toBe('waitingReady')
+    await vi.advanceTimersByTimeAsync(12_000)
+    expect(pauses).toEqual([])
+    expect(guard.info().status).toBe('checking')
+    await vi.advanceTimersByTimeAsync(18_000)
+    expect(pauses).toHaveLength(1)
+    expect(pauses[0]).toMatch(/^无法确认浏览页直播状态/)
+    expect(pauses[0]).toContain('浏览页尚未就绪')
+    expect(pauses[0]).not.toContain('SECRET_')
+    expect(pauses[0]).not.toContain('http')
+
+    // 2. pageOther / notLiveYet 阶段诊断
+    const copy2 = makeFakeWebContents(secretUrl, home.session)
+    home.emit('wzk-browse-page', copy2)
+    copy2.ipc.emit('page:snapshotChanged', {}, { ...workSnap, cart: [], browsing: true, page: 'other', live: false, missing: [] })
+    expect(guard.info().probeStage).toBe('pageOther')
+    copy2.ipc.emit('page:snapshotChanged', {}, { ...workSnap, cart: [], browsing: true, page: 'liveConsole', live: false, missing: [] })
+    expect(guard.info().probeStage).toBe('notLiveYet')
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(pauses.at(-1)).toMatch(/^无法确认浏览页直播状态/)
+    expect(pauses.at(-1)).toContain('直播中')
+    expect(pauses.at(-1)).not.toContain('SECRET_')
+
+    // 3. loginPage 立即暂停
+    const copy3 = makeFakeWebContents(secretUrl, home.session)
+    home.emit('wzk-browse-page', copy3)
+    copy3.ipc.emit('page:snapshotChanged', {}, { ...workSnap, cart: [], browsing: true, page: 'login', loggedIn: false, live: false, missing: [] })
+    expect(guard.info()).toMatchObject({ status: 'paused', probeStage: 'loginPage' })
+
+    // 4. browsingFlagMissing 立即暂停
+    const copy4 = makeFakeWebContents(secretUrl, home.session)
+    home.emit('wzk-browse-page', copy4)
+    copy4.ipc.emit('page:snapshotChanged', {}, { ...workSnap, cart: [], browsing: false, missing: [] })
+    expect(guard.info()).toMatchObject({ status: 'paused', probeStage: 'browsingFlagMissing' })
+
+    // 5. urlMismatch 立即暂停
+    const copy5 = makeFakeWebContents('https://buyin.jinritemai.com/dashboard/live/control?room_id=OTHER_999', home.session)
+    home.emit('wzk-browse-page', copy5)
+    copy5.ipc.emit('page:snapshotChanged', {}, { ...workSnap, url: copy5.getURL(), cart: [], browsing: true, missing: [] })
+    expect(guard.info()).toMatchObject({ status: 'paused', probeStage: 'urlMismatch' })
+
+    // 6. syncMismatch 诊断
+    const workWithProd: PageSnapshotEx = {
+      ...workSnap,
+      cart: [{ cartIndex: 5, title: '5号短靴', productId: 'prod-A', explaining: true }]
+    }
+    guard.observe(workWithProd)
+    const copy6 = makeFakeWebContents(secretUrl, home.session)
+    home.emit('wzk-browse-page', copy6)
+    copy6.ipc.emit('page:snapshotChanged', {}, { ...workWithProd, cart: [], browsing: true, currentProduct: 'prod-B', missing: [] })
+    expect(guard.info()).toMatchObject({ status: 'checking', probeStage: 'syncMismatch' })
+
+    // 整体信息脱敏断言
+    const serialized = JSON.stringify({ info: guard.info(), pauses })
+    expect(serialized).not.toContain('SECRET_ROOM_777')
+    expect(serialized).not.toContain('SECRET_SHOP_888')
+    expect(serialized).not.toContain('SECRET_ACC_111')
+    expect(serialized).not.toContain('OTHER_999')
+    expect(serialized).not.toContain('prod-A')
+    expect(serialized).not.toContain('prod-B')
+
+    guard.dispose()
+  })
 })
 
 describe('持续讲解防刷屏与 5 → 6 → 1 四种状态回读分支', () => {

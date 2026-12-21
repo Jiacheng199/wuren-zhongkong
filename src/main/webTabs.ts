@@ -58,6 +58,7 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
   const children = new Map<number, { view: WebContentsView; initial: string }>()
   let active = 0
   let browse = 0
+  let browseDocReady = false
   let prompt = 0
   let pending = false
   let area: Rectangle | undefined
@@ -65,6 +66,7 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
   let status: TabState['status'] = 'checking'
   const routeAllowed = () => mock || startRoute === route(new URL(liveUrl))
   const canBrowse = () => available && isHome(home.getURL()) && !home.isLoadingMainFrame() && routeAllowed()
+  const copyBusy = (wc: Electron.WebContents) => wc.isLoadingMainFrame() && !browseDocReady
   const events: NodeJS.EventEmitter = home
   const queryReady = () => {
     if (!closed && !home.isDestroyed() && !available && !home.isLoadingMainFrame()) {
@@ -81,7 +83,7 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
   })
   events.on('wzk-browse-status', (sender: Electron.WebContents, next: TabState['status']) => {
     if (!browse || children.get(browse)?.view.webContents !== sender || sender.isDestroyed()) return
-    status = canBrowse() && isHome(sender.getURL()) && !sender.isLoadingMainFrame() &&
+    status = canBrowse() && isHome(sender.getURL()) && !copyBusy(sender) &&
       (next === 'ready' || next === 'checking' || next === 'confirmable') ? next : 'paused'
     notify()
   })
@@ -206,6 +208,7 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
     if (!children.delete(id)) return
     if (id === browse) {
       browse = 0
+      browseDocReady = false
       if (!home.isDestroyed()) home.emit('wzk-browse-page', null)
     }
     root.removeChildView(child.view)
@@ -256,6 +259,7 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
     root.addChildView(view)
     if (duplicate) {
       browse = id
+      browseDocReady = false
       status = 'checking'
       // 工作页隐藏前让执行方同步锁停，直到同场检查通过。
       home.emit('wzk-browse-page', wc)
@@ -302,11 +306,19 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
     wc.on('did-start-navigation', event => {
       if (!event.isMainFrame || event.isSameDocument || closed) return
       if (wc === home) available = false
+      if (wc.id === browse) browseDocReady = false
       if (wc === home || wc.id === browse) {
         status = wc.id === browse && canBrowse() && isHome(event.url) ? 'checking' : 'paused'
         notify()
       }
     })
+    const markBrowseDocReady = () => {
+      if (closed || !browse || wc.id !== browse) return
+      browseDocReady = true
+      notify()
+    }
+    wc.on('dom-ready', markBrowseDocReady)
+    wc.on('did-finish-load', markBrowseDocReady)
     wc.on('page-title-updated', notify)
     wc.on('did-navigate', (_, url) => {
       if (wc === home) {
@@ -328,6 +340,7 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
     })
     wc.on('did-stop-loading', () => {
       if (wc === home) queryReady()
+      if (!closed && browse && wc.id === browse) browseDocReady = true
       notify()
     })
     wc.on('did-fail-load', (_event, _code, _desc, _url, isMainFrame) => {
@@ -349,7 +362,7 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
       const copy = children.get(browse)?.view.webContents
       if (!pending || !shown || restoring || id !== prompt || !copy || copy.isDestroyed() ||
           !current().getVisible() || status !== 'confirmable' || !canBrowse() ||
-          copy.isLoadingMainFrame() || !isHome(copy.getURL())) return
+          copyBusy(copy) || !isHome(copy.getURL())) return
       status = 'checking'
       notify()
       if (action === 'confirm') home.emit('wzk-browse-confirm', copy)
@@ -372,6 +385,7 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
   })
   host.once('closed', () => {
     closed = true
+    browseDocReady = false
     stopPainting()
     if (browse && !home.isDestroyed()) home.emit('wzk-browse-page', null)
     clearTimeout(timeout)
@@ -460,8 +474,17 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
     if (browse && children.has(browse)) return { ok: true }
     return { ok: false, message: notice || '暂时无法打开直播浏览页，请检查顶部提示' }
   }
+  async function closeBrowse(): Promise<EnterBrowseResult> {
+    if (closed || home.isDestroyed()) return { ok: false, message: '百应页面尚未就绪' }
+    if (!browse || !children.has(browse)) return { ok: true, message: '当前没有打开的直播浏览页' }
+    const target = browse
+    if (active !== 0) await select(0)
+    await remove(target)
+    if (closed || home.isDestroyed()) return { ok: false, message: '百应页面尚未就绪' }
+    return { ok: true, message: '已关闭直播浏览页并返回原页' }
+  }
   return {
-    ui, current, enterBrowse, getBrowseState,
+    ui, current, enterBrowse, closeBrowse, getBrowseState,
     layout(rect: Rectangle, visible: boolean) {
       if (shown !== visible) selection++
       shown = visible
