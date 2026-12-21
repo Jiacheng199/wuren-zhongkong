@@ -12,6 +12,7 @@ import { captureConsoleError, describeError, isOwnPageUrl, readConsoleMessage, w
 import { createOssClient, type FetchLike } from '../backup/oss'
 import type { BackupSettingsStore } from '../backup/settings'
 import { readLogRange } from '../store'
+import { createAcceptanceService, type AcceptanceRelay, type AcceptanceService } from './acceptance'
 import type { FeishuFetch } from './feishu'
 import { buildSections, LOG_AFTER_MS, LOG_BEFORE_MS, type AppError } from './report'
 import { createFeedbackService, MAX_IMAGES, type FeedbackService, type FeedbackServiceOptions } from './service'
@@ -26,6 +27,7 @@ const MAX_SIDE = 1920
 export interface InstallFeedbackOptions {
   useMock: boolean
   imageRelay: FeedbackServiceOptions['imageRelay']
+  acceptanceRelay?: AcceptanceRelay
   readOnly: () => boolean
   getState: () => EngineState
   getConfig: () => SessionConfig
@@ -38,7 +40,9 @@ export interface InstallFeedbackOptions {
   broadcast: (channel: string, payload: unknown) => void
 }
 
-export interface FeedbackHandle extends Pick<FeedbackService, 'trackingIds' | 'updateTracking'> {
+export interface FeedbackHandle
+  extends Pick<FeedbackService, 'trackingIds' | 'updateTracking'>,
+    Pick<AcceptanceService, 'catalogRev' | 'updateCatalog' | 'setPeerState'> {
   dispose(): void
 }
 
@@ -97,6 +101,17 @@ export function installFeedback(options: InstallFeedbackOptions): FeedbackHandle
     fetch: send as unknown as FeishuFetch,
     online: !options.useMock || sink !== undefined,
     onChange: (records) => options.broadcast(FEEDBACK_IPC.changed, records)
+  })
+
+  // WZK_ACCEPTANCE_RELAY=1 仅在开发假页面模式下生效，便于 E2E 联调对着本机假 Mac 后台测试
+  const allowAcceptanceRelay = !options.useMock || (!app.isPackaged && process.env['WZK_ACCEPTANCE_RELAY'] === '1')
+  const acceptance: AcceptanceService = createAcceptanceService({
+    dir: join(userData, 'feedback'),
+    version: app.getVersion(),
+    relay: allowAcceptanceRelay ? options.acceptanceRelay : undefined,
+    submitFeedback: (input) => service.submit(input),
+    secrets,
+    onChange: (state) => options.broadcast(FEEDBACK_IPC.acceptanceChanged, state)
   })
 
   const accept = (image: NativeImage): FeedbackImage | undefined => {
@@ -158,6 +173,10 @@ export function installFeedback(options: InstallFeedbackOptions): FeedbackHandle
     return settingsStatus()
   })
   ipcMain.handle(FEEDBACK_IPC.testWebhook, () => service.testWebhook())
+  ipcMain.handle(FEEDBACK_IPC.acceptanceList, () => acceptance.getState())
+  ipcMain.handle(FEEDBACK_IPC.acceptanceSubmit, (_e, input: unknown) => acceptance.submit(input))
+  ipcMain.handle(FEEDBACK_IPC.acceptanceRetry, (_e, id: unknown) => acceptance.retry(idOf(id)))
+  ipcMain.handle(FEEDBACK_IPC.acceptanceText, (_e, id: unknown) => acceptance.formatText(idOf(id)))
 
   // 软件报错：只放内存里，运营提交 bug 时才带上。和云端备份听的是同一批事件，各记各的
   const restoreConsole = captureConsoleError(console, (e) => record('主进程', e.detail ?? e.message))
@@ -187,10 +206,15 @@ export function installFeedback(options: InstallFeedbackOptions): FeedbackHandle
   })
 
   service.start()
+  acceptance.start()
   return {
     trackingIds: service.trackingIds,
     updateTracking: service.updateTracking,
+    catalogRev: acceptance.catalogRev,
+    updateCatalog: acceptance.updateCatalog,
+    setPeerState: acceptance.setPeerState,
     dispose() {
+      acceptance.stop()
       service.stop()
       restoreConsole()
     }
