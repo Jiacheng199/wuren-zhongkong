@@ -8,7 +8,7 @@ import type { AppSettingsStatus, CartReadStatus, EngineState, LogEntry, PageWind
 import { useEngineState } from '../useEngineState'
 import { createDemo, createDemoCartRead, createDemoPageWindow, demoMediaLogs, type ConsoleActions, type DemoOptions } from './demo'
 import { cartReadPollMs, hasCartReadApi, loadCartRead, readAllCart, readAllMessage, type ReadAllResult } from './cartRead'
-import { PAGE_WINDOW_POLL_MS, enterBackgroundBrowse, loadPageWindowState, togglePageWindow } from './pageWindow'
+import { PAGE_WINDOW_POLL_MS, closeBackgroundBrowse as closeBackgroundBrowseCall, enterBackgroundBrowse, loadPageWindowState, togglePageWindow } from './pageWindow'
 import { recentMediaLogs } from './media'
 import { dismissAlert as dismissAlertCall } from './alerts'
 import type { ModeConfig } from './tiles'
@@ -108,9 +108,10 @@ export interface PageWindowControl {
   busy: boolean
   toggle(target: boolean): void
   enterBackground?: () => void
+  closeBackgroundBrowse?: () => void
 }
 
-type PageWindowApi = Partial<Pick<WzkApi, 'getPageWindowState' | 'setPageSummoned' | 'enterBackgroundBrowse'>>
+type PageWindowApi = Partial<Pick<WzkApi, 'getPageWindowState' | 'setPageSummoned' | 'enterBackgroundBrowse' | 'closeBackgroundBrowse'>>
 
 /** 每 2 秒读一次百应页面窗口的状态，按钮操作后立刻用返回的状态更新 */
 function usePageWindow(getApi: () => PageWindowApi | undefined): PageWindowControl {
@@ -150,7 +151,21 @@ function usePageWindow(getApi: () => PageWindowApi | undefined): PageWindowContr
       setBusy(false)
     })
   }, [getApi])
-  return { state, error, busy, toggle, enterBackground }
+  const closeBackgroundBrowse = useCallback((): void => {
+    setBusy(true)
+    setError(null)
+    void closeBackgroundBrowseCall(getApi()).then(async (r) => {
+      if (r.state) {
+        setState(r.state)
+      } else {
+        const next = await loadPageWindowState(getApi())
+        if (next) setState(next)
+      }
+      setError(r.error ?? null)
+      setBusy(false)
+    })
+  }, [getApi])
+  return { state, error, busy, toggle, enterBackground, closeBackgroundBrowse }
 }
 
 const getLiveApi = (): PageWindowApi | undefined => window.wzk

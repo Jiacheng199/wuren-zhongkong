@@ -78,3 +78,19 @@ export async function enterBackgroundBrowse(
     return { ok: false, error: `没能开启后台运行：${e instanceof Error ? e.message : String(e)}` }
   }
 }
+
+/** 一键关闭当前直播浏览页并返回原页；兼容旧版本缺接口与异常 */
+export async function closeBackgroundBrowse(
+  api: Partial<Pick<WzkApi, 'closeBackgroundBrowse'>> | undefined
+): Promise<EnterBackgroundResult> {
+  if (!api || typeof api.closeBackgroundBrowse !== 'function') {
+    return { ok: false, error: '当前版本暂不支持一键关闭，请点左侧“直播浏览”标签上的 ×' }
+  }
+  try {
+    const r = await api.closeBackgroundBrowse()
+    if (r.ok) return { ok: true, state: r.state }
+    return { ok: false, state: r.state, error: r.message || '没能关闭直播浏览页，请点左侧“直播浏览”标签上的 ×' }
+  } catch (e) {
+    return { ok: false, error: `没能关闭直播浏览页：${e instanceof Error ? e.message : String(e)}` }
+  }
+}

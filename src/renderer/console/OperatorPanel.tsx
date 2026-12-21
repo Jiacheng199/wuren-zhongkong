@@ -60,6 +60,7 @@ export function OperatorPanel({ state, page, pageControl, actions, readOnly, now
     background: page?.background
   })
   const enterBg = pageControl?.enterBackground
+  const closeBg = pageControl?.closeBackgroundBrowse
   const pageBusy = pageControl?.busy ?? false
   const pageError = pageControl?.error ?? null
 
@@ -98,7 +99,18 @@ export function OperatorPanel({ state, page, pageControl, actions, readOnly, now
             <div className="op-bg-guide-detail">{guide.detail}</div>
             {pageError && <div className="op-bg-guide-error">{pageError}</div>}
           </div>
-          {guide.actionLabel && enterBg && (
+          {guide.actionLabel && guide.actionKind === 'close' && closeBg && (
+            <button
+              type="button"
+              className="btn btn-small op-bg-guide-btn"
+              data-action="close-background-browse"
+              disabled={pageBusy}
+              onClick={() => closeBg()}
+            >
+              {pageBusy ? '请稍候…' : guide.actionLabel}
+            </button>
+          )}
+          {guide.actionLabel && guide.actionKind !== 'close' && enterBg && (
             <button
               type="button"
               className="btn btn-small op-bg-guide-btn"

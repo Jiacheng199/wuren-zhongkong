@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { PAGE_SUMMONED_PAUSE_DETAIL, headline, pausedByLabel } from './format'
-import { enterBackgroundBrowse, loadPageWindowState, pageBarView, togglePageWindow } from './pageWindow'
+import { closeBackgroundBrowse, enterBackgroundBrowse, loadPageWindowState, pageBarView, togglePageWindow } from './pageWindow'
 import { createDemo, createDemoPageWindow } from './demo'
 
 const T = 1_765_000_000_000
@@ -91,6 +91,47 @@ describe('一键开启后台运行', () => {
     await expect(
       enterBackgroundBrowse({ enterBackgroundBrowse: vi.fn().mockRejectedValue(new Error('IPC 已断开')) })
     ).resolves.toEqual({ ok: false, error: '没能开启后台运行：IPC 已断开' })
+  })
+})
+
+describe('一键关闭直播浏览页', () => {
+  it('成功：返回新状态，没有错误', async () => {
+    const state = {
+      separate: false,
+      summoned: true,
+      background: { phase: 'visible' as const, canEnterBrowse: true, hasBrowseCopy: false }
+    }
+    const api = { closeBackgroundBrowse: vi.fn().mockResolvedValue({ ok: true, state }) }
+    await expect(closeBackgroundBrowse(api)).resolves.toEqual({ ok: true, state })
+    expect(api.closeBackgroundBrowse).toHaveBeenCalledTimes(1)
+  })
+
+  it('失败：返回主进程给的 message，没有 message 时返回默认中文提示', async () => {
+    const state = {
+      separate: false,
+      summoned: true,
+      background: { phase: 'paused' as const, canEnterBrowse: false, hasBrowseCopy: true }
+    }
+    await expect(
+      closeBackgroundBrowse({ closeBackgroundBrowse: vi.fn().mockResolvedValue({ ok: false, message: '标签正在切换中', state }) })
+    ).resolves.toEqual({ ok: false, state, error: '标签正在切换中' })
+    await expect(
+      closeBackgroundBrowse({ closeBackgroundBrowse: vi.fn().mockResolvedValue({ ok: false, state }) })
+    ).resolves.toEqual({ ok: false, state, error: '没能关闭直播浏览页，请点左侧“直播浏览”标签上的 ×' })
+  })
+
+  it('没有接口、抛错：安全返回友好中文提示，不抛未捕获异常', async () => {
+    await expect(closeBackgroundBrowse(undefined)).resolves.toEqual({
+      ok: false,
+      error: '当前版本暂不支持一键关闭，请点左侧“直播浏览”标签上的 ×'
+    })
+    await expect(closeBackgroundBrowse({})).resolves.toEqual({
+      ok: false,
+      error: '当前版本暂不支持一键关闭，请点左侧“直播浏览”标签上的 ×'
+    })
+    await expect(
+      closeBackgroundBrowse({ closeBackgroundBrowse: vi.fn().mockRejectedValue(new Error('IPC 已断开')) })
+    ).resolves.toEqual({ ok: false, error: '没能关闭直播浏览页：IPC 已断开' })
   })
 })
 

@@ -487,6 +487,15 @@ export function createDemoPageWindow(demo: Pick<Demo, 'pause'>, now: () => numbe
       }
       return { ok: true, state }
     },
+    closeBackgroundBrowse: async (): Promise<{ ok: boolean; message?: string; state?: PageWindowState }> => {
+      state = {
+        ...state,
+        background: state.background
+          ? { ...state.background, phase: 'visible', hasBrowseCopy: false, canEnterBrowse: true, probeStage: undefined }
+          : undefined
+      }
+      return { ok: true, state }
+    },
     /** 演示“运营直接点关闭页面窗口”：变回在后台 */
     closeByUser(): void {
       state = { ...state, summoned: false }
