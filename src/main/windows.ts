@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url'
 import { join } from 'node:path'
 import { app, BaseWindow, BrowserWindow, WebContentsView, dialog, ipcMain, screen } from 'electron'
 import { IPC, CONFIG_SECTIONS, WORKSPACES, type Workspace, type ConfigSection, type PanelName, type PanelState, type WindowName } from '@shared/ipc'
-import { installWebTabs, liveUrl, trustedPage } from './webTabs'
+import { installWebTabs, liveUrl, trustedPage, type EnterBrowseResult, type WebTabsBrowseState } from './webTabs'
 
 const CONSOLE_WIDTH = 420
 
@@ -47,6 +47,10 @@ export interface MainWindow {
   page: WebContentsView
   console: WebContentsView
   navigation: WebContentsView
+  /** 一键开启“后台运行”或切回已打开的浏览页（复用 webTabs 通道，不跳过同场确认） */
+  enterBrowse?: () => EnterBrowseResult
+  /** 读取脱敏的 webTabs 后台运行入口状态 */
+  getBrowseState?: () => WebTabsBrowseState
 }
 
 interface Rect {
@@ -300,7 +304,11 @@ export function createMainWindow(shopId = 'default'): MainWindow {
   else void wc.loadURL(pageUrl).catch(pageFailed)
 
   loadRenderer(consoleView.webContents, 'console')
-  return { window, page, console: consoleView, navigation }
+  const enterBrowse = (): EnterBrowseResult => {
+    if (selected() !== null) show('live')
+    return tabs.enterBrowse()
+  }
+  return { window, page, console: consoleView, navigation, enterBrowse, getBrowseState: tabs.getBrowseState }
 }
 
 export const showLive = (): void => panelHost?.navigate('live')

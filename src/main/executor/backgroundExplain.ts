@@ -191,6 +191,26 @@ export function installBackgroundExplain(front: WebContents, source: PageBridgeE
     lastLive = false
     catalogKey = undefined
   }
+  const onStartNavigation = (event: Electron.Event & { isMainFrame?: boolean; isSameDocument?: boolean }) => {
+    if (event.isMainFrame === false || event.isSameDocument === true) return
+    onNavigation()
+  }
+  const onNavigateInPage = (_event: Electron.Event, url: string, isMainFrame: boolean) => {
+    if (!isMainFrame || disposed) return
+    let sameLiveRoute = false
+    try {
+      sameLiveRoute = (!app.isPackaged && process.env['WZK_MOCK'] === '1')
+        ? (url.startsWith('file:') && !/^#!?\//.test(new URL(url).hash))
+        : isLiveControlUrl(url)
+    } catch {
+      sameLiveRoute = false
+    }
+    if (!sameLiveRoute) {
+      onNavigation()
+      return
+    }
+    refresh()
+  }
   const off = [
     engine.subscribe(state => {
       if (state.mode !== lastMode) {
@@ -374,14 +394,16 @@ export function installBackgroundExplain(front: WebContents, source: PageBridgeE
     browser.dispose()
     work.dispose()
     host?.removeListener('closed', dispose)
-    front.off('did-start-loading', onNavigation)
+    front.off('did-start-navigation', onStartNavigation)
+    front.off('did-navigate-in-page', onNavigateInPage)
     front.off('did-stop-loading', refresh)
     front.off('destroyed', dispose)
     if (!front.isDestroyed()) front.ipc.removeListener(PAGE_EVENTS_EX.explainIntent, interrupt)
     off.forEach(unsubscribe => unsubscribe())
     reset()
   }
-  front.on('did-start-loading', onNavigation)
+  front.on('did-start-navigation', onStartNavigation)
+  front.on('did-navigate-in-page', onNavigateInPage)
   front.on('did-stop-loading', refresh)
   front.ipc.on(PAGE_EVENTS_EX.explainIntent, interrupt)
   front.once('destroyed', dispose)
@@ -397,8 +419,12 @@ export function installBackgroundExplain(front: WebContents, source: PageBridgeE
     },
     current: (bridge: PageBridgeEx) => page?.bridge === bridge,
     onNavigation: (fn: () => void) => {
-      front.on('did-start-loading', fn)
-      return () => { front.off('did-start-loading', fn) }
+      const listener = (event: Electron.Event & { isMainFrame?: boolean; isSameDocument?: boolean }) => {
+        if (event.isMainFrame === false || event.isSameDocument === true) return
+        fn()
+      }
+      front.on('did-start-navigation', listener)
+      return () => { front.off('did-start-navigation', listener) }
     }
   }
 }

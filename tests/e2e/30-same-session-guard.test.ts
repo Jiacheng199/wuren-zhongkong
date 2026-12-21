@@ -226,3 +226,101 @@ it.skipIf(!enabled)('关闭浏览副本后解除原页绑定限制，已知场�
     await app.close()
   }
 })
+
+it.skipIf(!enabled)('RD-0062：SPA 参数更新保持后台入口可用，操作台一键开启后台运行、确认同场后可讲解且反馈诊断严格脱敏', { timeout: 80_000 }, async () => {
+  requireBuild()
+  const app = await launchApp({
+    config: mockConfig({ levels, products: [] }),
+    replay: '01:59 欢迎大家'
+  })
+  try {
+    const k = kit(app)
+    await app.run(`
+      const home = h.home = h.need('page')
+      const host = h.host = h.electron.BaseWindow.getAllWindows().find(w => w.contentView.children.some(v => v.webContents === home))
+      host.setOpacity(0); host.setIgnoreMouseEvents(true); host.setContentSize(1400, 800); host.showInactive()
+      h.view = host.contentView.children.find(v => v.webContents === home)
+      h.bar = h.electron.webContents.getAllWebContents().find(w => w.getURL().includes('/webTabs/index.html'))
+      const hook = wc => {
+        const send = wc.send.bind(wc)
+        wc.send = (name, msg) => {
+          if (name === 'page:setRules') msg.payload = { ...msg.payload, rules: arg }
+          send(name, msg)
+        }
+      }
+      hook(home)
+      h.frontInputs = []
+      const homeSend = home.sendInputEvent.bind(home)
+      home.sendInputEvent = e => { h.frontInputs.push([e.type, h.view.getVisible()]); homeSend(e) }
+      home.on('wzk-browse-page', wc => {
+        h.copy = wc
+        if (wc) hook(wc)
+      })
+      h.jsBar = s => h.bar.executeJavaScript(s, true)
+    `, BAIYING_RULES.rules)
+
+    // 模拟真实百应无 liveIdentity 的开播页面
+    await k.switchPage('?variant=real&live=1&static=1&rowKeys=1&sync=1&listHeight=420&rowHeight=147&count=8', { waitRead: false })
+    await until('原页取得首屏行标识', async () => (await k.state()).cart?.some(r => r.cartIndex === 1 && r.pageRowId))
+    await k.resume()
+
+    // 模拟百应 SPA 站内更新查询参数（did-navigate-in-page）：不能让“后台运行”按钮消失
+    await app.js('page', `history.replaceState({}, '', location.pathname + location.search + '&spa_room=SECRET_QUERY_9988'); true`)
+    await until('SPA 参数变更后顶部后台运行仍可见且控制台展示引导条', async () => {
+      const barReady = await app.run<boolean>("return h.jsBar(\"!document.querySelector('#browse').hidden\")")
+      const guideText = await app.js<string>('console', "document.querySelector('.op-bg-guide')?.textContent ?? ''")
+      const hasBtn = await app.js<boolean>('console', "!!document.querySelector('.op-bg-guide button[data-action=\"enter-background-browse\"]')")
+      return barReady && hasBtn && guideText.includes('原百应页当前在前台') && guideText.includes('这不是账号异常')
+    })
+
+    // 前台未隐藏时先点一次讲解 1 号，验证告警内也有快捷按钮且前台零自动输入
+    expect(await app.js('console', 'window.wzk.explainNow(1)')).toMatchObject({ ok: true })
+    const failed1 = await k.waitRecent('前台拦阻 1 号', r => r.kind === 'explain' && r.cartIndex === 1 && r.status !== 'executing')
+    expect(failed1.status).toBe('failed')
+    expect(failed1.detail).toContain('原直播页当前在前台显示')
+    expect(await app.run('return h.frontInputs.filter(([, visible]) => visible)')).toEqual([])
+    await until('告警条出现开启后台运行快捷按钮', () => app.js<boolean>('console', "!!document.querySelector('.alerts button[data-action=\"enter-background-browse\"]')"))
+
+    // 反馈预览附带脱敏的后台工作页诊断，严禁泄漏查询参数或敏感串
+    const preview = await app.js<{ sections: Array<{ id: string; text: string }> }>('console', "window.wzkFeedback.preview({ kind: 'bug', description: '二店前台测试' })")
+    const basicText = preview.sections.find(s => s.id === 'basic')?.text ?? ''
+    expect(basicText).toContain('后台工作页：')
+    expect(basicText).not.toContain('SECRET_QUERY_9988')
+    expect(basicText).not.toContain('spa_room')
+
+    // 直接在控制台操作台一键点“开启后台运行”：打开浏览副本、隐藏原页、进入待确认同场（不跳过人工确认）
+    await app.js('console', "document.querySelector('.op-bg-guide button[data-action=\"enter-background-browse\"]').click(); true")
+    await until('控制台一键开启后台运行后进入待确认同场', async () => {
+      const checkVisible = await app.run<boolean>("return h.jsBar(\"!document.querySelector('#check').hidden\")")
+      const hiddenWork = await app.run<boolean>('return !!h.copy && !h.view.getVisible()')
+      const guideText = await app.js<string>('console', "document.querySelector('.op-bg-guide')?.textContent ?? ''")
+      return checkVisible && hiddenWork && guideText.includes('待确认同场')
+    })
+
+    // 在左侧 webTabs 点“确认同一场”：控制台引导条自动消失、等待告警清除，随后 1 号讲解在隐藏原页成功执行
+    await app.run("await h.jsBar(\"document.querySelector('#confirm').click()\")")
+    await until('确认同场后后台就绪且引导条收起', async () => {
+      const ready = await app.run<boolean>("return h.jsBar(\"document.querySelector('#browse').dataset.status === 'ready'\")")
+      const guideGone = await app.js<boolean>('console', "!document.querySelector('.op-bg-guide')")
+      const alertGone = !(await k.state()).alerts.some(a => a.code === 'backgroundUnavailable')
+      return ready && guideGone && alertGone
+    })
+    expect(await app.js('console', 'window.wzk.explainNow(1)')).toMatchObject({ ok: true })
+    const ok1 = await k.waitRecent('确认同场后 1 号讲解成功', r => r.kind === 'explain' && r.cartIndex === 1 && r.id !== failed1.id && r.status !== 'executing')
+    expect(ok1.status).toBe('succeeded')
+    expect(await app.run('return h.frontInputs.filter(([, visible]) => visible)')).toEqual([])
+    expect(await k.problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
+  } catch (err) {
+    console.log('RD-0062 E2E 诊断:', {
+      url: await app.run('return h.home?.getURL()').catch(() => null),
+      barBrowseHidden: await app.run("return h.jsBar(\"document.querySelector('#browse')?.hidden\")").catch(() => null),
+      pageWindow: await app.js('console', 'window.wzk.getPageWindowState()').catch(() => null),
+      guideText: await app.js('console', "document.querySelector('.op-bg-guide')?.textContent ?? null").catch(() => null),
+      hasBtn: await app.js('console', "!!document.querySelector('.op-bg-guide button[data-action=\"enter-background-browse\"]')").catch(() => null),
+      state: await kit(app).state().then(s => ({ mode: s.mode, liveStartedAt: s.liveStartedAt, alerts: s.alerts.slice(0, 3) })).catch(() => null)
+    })
+    throw err
+  } finally {
+    await app.close()
+  }
+})

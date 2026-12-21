@@ -97,6 +97,10 @@ export function browseGuard(
     if (wc === home || wc.isDestroyed() || wc.session !== home.session || !live(work)) return stop('无法核实浏览页来源')
     const bridge = observer = createPageBridge(wc, { rules })
     const navigate = () => { if (last) stop('浏览页已重新加载，请返回原页重新绑定') }
+    const onStartNav = (event: Electron.Event & { isMainFrame?: boolean; isSameDocument?: boolean }) => {
+      if (event.isMainFrame === false || event.isSameDocument === true) return
+      navigate()
+    }
     const lost = () => stop('浏览页已断开，请返回原页核对')
     const manual = () => stop('已优先让人工操作，请核对原页同步结果')
     bridge.onSnapshot(s => {
@@ -110,7 +114,7 @@ export function browseGuard(
       manual()
     })
     wc.ipc.on(PAGE_EVENTS_EX.explainIntent, manual)
-    wc.on('did-start-loading', navigate)
+    wc.on('did-start-navigation', onStartNav)
     wc.on('did-navigate-in-page', navigate)
     wc.on('render-process-gone', lost)
     wc.on('destroyed', lost)
@@ -118,7 +122,7 @@ export function browseGuard(
     deadline = setTimeout(() => stop('无法确认浏览页直播状态，请返回原页'), 12000)
     cleanup = () => {
       if (!wc.isDestroyed()) wc.ipc.removeListener(PAGE_EVENTS_EX.explainIntent, manual)
-      wc.off('did-start-loading', navigate)
+      wc.off('did-start-navigation', onStartNav)
       wc.off('did-navigate-in-page', navigate)
       wc.off('render-process-gone', lost)
       wc.off('destroyed', lost)

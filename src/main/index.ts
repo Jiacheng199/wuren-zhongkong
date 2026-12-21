@@ -15,7 +15,9 @@ import { createAppSettingsStore } from './appSettings'
 import { createEngine } from './engine'
 import { automaticCart } from './executor/autoCart'
 import { installBackgroundExplain } from './executor/backgroundExplain'
+import { formatBackgroundFeedbackLines, summarizeBackgroundState } from './executor/sameSessionGuard'
 import { BAIYING_RULES_DRAFT, MOCK_RULES, attachCartSweeper, connectPageToEngine, createPageBridge, createRenderWatch, exportPageInventory, installPageAdapter, type CartSweeper, type PageBridgeEx, type RenderWatch, type SummonSignal } from './executor'
+import type { PageAdapterBackground } from './executor/wire'
 import { asrStatusFromEnv, createSelfCheck, registerSelfCheckIpc } from './selfcheck'
 import { bootStability, installStability } from './stability'
 import { createLogStore } from './store'
@@ -149,6 +151,8 @@ function start(): void {
   let renderWatch: RenderWatch | undefined
   /** 读全部商品（页面适配层的 cartSweep）：窗口建好以后才有 */
   let cartSweeper: CartSweeper | undefined
+  /** 后台工作页与同场核验只读诊断句柄（窗口建好以后才有） */
+  let backgroundInfo: PageAdapterBackground | undefined
   const sweepWhyNot = () => {
     if (!pageInBackground()) return '仅显示已读部分，切到其他业务页后自动补读'
     if (renderWatch?.getStatus() !== 'ok') return '等待百应页面恢复刷新'
@@ -159,7 +163,11 @@ function start(): void {
   const pageWindowState = (): PageWindowState => ({
     separate: false,
     summoned: !pageInBackground(),
-    rendering: renderWatch?.getStatus() ?? 'unknown'
+    rendering: renderWatch?.getStatus() ?? 'unknown',
+    background: summarizeBackgroundState({
+      bgState: backgroundInfo?.getState(),
+      tabState: main?.getBrowseState?.()
+    })
   })
   const pageInBackground = (): boolean => panelState().top !== null
   /**
@@ -271,6 +279,10 @@ function start(): void {
       return { ok: true }
     })
     ipcMain.handle(IPC.setPageSummoned, () => ({ ok: false, message: '百应已在主窗口中，请使用顶部导航切换', state: pageWindowState() }))
+    ipcMain.handle(IPC.enterBackgroundBrowse, () => {
+      const result = main?.enterBrowse ? main.enterBrowse() : { ok: false, message: '百应页面尚未就绪' }
+      return { ...result, state: pageWindowState() }
+    })
     ipcMain.handle(IPC.relaunchApp, () => {
       const st = engine.getState()
       if (st.pending.some((a) => a.status === 'executing' || a.status === 'pendingConfirm' || a.status === 'countdown')) return { ok: false, message: '还有卡片在等确认或正在执行，处理完再重开' }
@@ -358,6 +370,7 @@ function start(): void {
       })
       bridge = adapter.bridge
       cartSweeper = adapter.sweeper
+      backgroundInfo = adapter.background
       setLiveElapsed = (minutes) => void adapter.setLiveElapsedMinutes(minutes)
     } else {
       // 真实页面：只接“读”的一半（当前讲解、在线人数、登录是否失效），不接执行器，所以不可能点击
@@ -367,6 +380,7 @@ function start(): void {
       const manual = attachCartSweeper({ bridge: readOnly, connection })
       const reader = background ? automaticCart(readOnly, background, connection, manual, () => false) : manual
       cartSweeper = reader
+      backgroundInfo = background ? { getState: background.getState, diagnostics: background.diagnostics, describeGuard: background.describeGuard } : undefined
       webContents.once('destroyed', () => { reader.stop(); connection.dispose(); readOnly.dispose() })
       setLiveElapsed = (minutes) => void connection.setLiveElapsedMinutes(minutes)
       void readOnly.setRules(BAIYING_RULES_DRAFT).catch(() => undefined)
@@ -546,6 +560,11 @@ function start(): void {
             // 麦克风排查线索（RD-0036）：设备名、采集状态、最后有声音的时间、重新接过几次
             micLine(voice?.getMicDiagnostics()),
             `百应页面：${page.separate ? `独立窗口，${page.summoned ? '显示着' : '收在后台'}` : '嵌在主窗口里'}，${{ ok: '在正常刷新', stalled: '没在刷新', unknown: '还没量到刷新状态' }[page.rendering ?? 'unknown']}`,
+            ...formatBackgroundFeedbackLines({
+              bgState: backgroundInfo?.getState(),
+              tabState: main?.getBrowseState?.(),
+              diagnostics: backgroundInfo?.diagnostics() ?? []
+            }),
             `接管快捷键：${globalShortcut.isRegistered(TAKEOVER_HOTKEY) ? '可用' : '没注册上'}`
           ]
         },
