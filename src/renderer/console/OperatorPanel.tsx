@@ -5,7 +5,8 @@
 import { useEffect, useRef, useState } from 'react'
 import type { EngineState, PageWindowState } from '@shared/types'
 import { afterExplainNow, cartFreshness, explainButton, filterCart, formatPrice, inflightOutcome, showOperator, type Inflight, type RowMessage } from './operator'
-import type { CartReadControl, ConsoleActions } from './source'
+import type { CartReadControl, ConsoleActions, PageWindowControl } from './source'
+import { backgroundGuideView } from './backgroundGuide'
 import { cartReadLine, readAllButton } from './cartRead'
 import { plainText } from './notices'
 import { foldToggle, loadFolded, operatorSections, operatorSummary, saveFolded, type FoldStorage } from './operatorFold'
@@ -19,7 +20,7 @@ function foldStorage(): FoldStorage | null {
   }
 }
 
-export function OperatorPanel({ state, page, actions, readOnly, now, cartRead }: { state: EngineState; page: PageWindowState | null; actions: ConsoleActions; readOnly: boolean; now: number; cartRead: CartReadControl }) {
+export function OperatorPanel({ state, page, pageControl, actions, readOnly, now, cartRead }: { state: EngineState; page: PageWindowState | null; pageControl?: PageWindowControl; actions: ConsoleActions; readOnly: boolean; now: number; cartRead: CartReadControl }) {
   const [query, setQuery] = useState('')
   const [inflight, setInflight] = useState<Inflight | null>(null)
   const [rowMsg, setRowMsg] = useState<RowMessage | null>(null)
@@ -53,6 +54,14 @@ export function OperatorPanel({ state, page, actions, readOnly, now, cartRead }:
   const paused = state.mode === 'paused'
   const sections = operatorSections(folded)
   const toggle = foldToggle(folded)
+  const guide = backgroundGuideView({
+    live: state.liveStartedAt !== undefined,
+    readOnly,
+    background: page?.background
+  })
+  const enterBg = pageControl?.enterBackground
+  const pageBusy = pageControl?.busy ?? false
+  const pageError = pageControl?.error ?? null
 
   const onExplain = (cartIndex: number, repop: boolean): void => {
     if (inflight) return // 防连点
@@ -82,6 +91,26 @@ export function OperatorPanel({ state, page, actions, readOnly, now, cartRead }:
         {!folded && !empty && <span className={`op-fresh${fresh.stale ? ' is-stale' : ''}`}>{fresh.text}</span>}
       </div>
       {sections.summary && <FoldedSummary state={state} cartRead={cartRead} paused={paused} readOnly={readOnly} inflight={inflight} rowMsg={rowMsg} onExplain={onExplain} />}
+      {guide && (
+        <div className={`op-bg-guide is-${guide.tone}`} role="status">
+          <div className="op-bg-guide-main">
+            <div className="op-bg-guide-title">{guide.title}</div>
+            <div className="op-bg-guide-detail">{guide.detail}</div>
+            {pageError && <div className="op-bg-guide-error">{pageError}</div>}
+          </div>
+          {guide.actionLabel && enterBg && (
+            <button
+              type="button"
+              className="btn btn-small op-bg-guide-btn"
+              data-action="enter-background-browse"
+              disabled={pageBusy}
+              onClick={() => enterBg()}
+            >
+              {pageBusy ? '请稍候…' : guide.actionLabel}
+            </button>
+          )}
+        </div>
+      )}
       {sections.readBar && cartRead.available && <CartReadBar control={cartRead} now={now} />}
       {sections.stalledWarning && page?.rendering === 'stalled' && (
         <div className="op-stalled" role="alert">

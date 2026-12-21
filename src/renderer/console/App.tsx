@@ -26,6 +26,7 @@ import { isReply, recentLines, replyCardView, sortPending } from './reply'
 import { mediaLogLabel, mediaLogLines, mergeMediaRows } from './media'
 import { MediaSection } from './MediaSection'
 import { OperatorPanel } from './OperatorPanel'
+import { backgroundGuideView, type BackgroundGuideView } from './backgroundGuide'
 import { pageBarView } from './pageWindow'
 import { NO_PANELS, footerMark, loadPanels } from './panels'
 import type { MediaSource, PageWindowControl } from './source'
@@ -55,18 +56,24 @@ export function ConsoleApp({ source, selfCheck, demo }: { source: ConsoleSource;
     selfCheck.run()
   }
   if (!state) return <div className="wzk-loading">正在连接引擎…</div>
+  const readOnly = isReadOnly(source.appSettings)
+  const bgGuide = backgroundGuideView({
+    live: state.liveStartedAt !== undefined,
+    readOnly,
+    background: source.pageWindow.state?.background
+  })
   return (
     <div className={`wzk ${state.mode === 'paused' ? 'is-paused' : ''}`}>
       <div className="wzk-fixed">
         <AppModeBar mode={source.appSettings} actions={actions} />
-        <StatusPanel state={state} now={now} demo={demo} actions={actions} config={source.config} media={source.media} readOnly={isReadOnly(source.appSettings)} />
+        <StatusPanel state={state} now={now} demo={demo} actions={actions} config={source.config} media={source.media} readOnly={readOnly} />
         <TakeoverButton state={state} actions={actions} now={now} />
         <PendingPanel pending={state.pending} actions={actions} now={now} mode={source.appSettings} />
-        <AlertsPanel alerts={state.alerts} now={now} actions={actions} />
+        <AlertsPanel alerts={state.alerts} now={now} actions={actions} bgGuide={bgGuide} pageWindow={source.pageWindow} />
         <BackupNotice view={backupNotice(backup, state.alerts, now)} onClick={() => actions.openWindow('config', 'computer')} />
       </div>
       <div className="wzk-scroll">
-        <OperatorPanel state={state} page={source.pageWindow.state} actions={actions} readOnly={isReadOnly(source.appSettings)} now={now} cartRead={source.cartRead} />
+        <OperatorPanel state={state} page={source.pageWindow.state} pageControl={source.pageWindow} actions={actions} readOnly={readOnly} now={now} cartRead={source.cartRead} />
         <MediaSection media={source.media} onOpenSettings={() => actions.openWindow('config', 'media')} />
         {showSelfCheck && <SelfCheckPanel source={selfCheck} onClose={() => setShowSelfCheck(false)} />}
         <UpcomingPanel items={state.upcoming} timeline={source.config?.timeline} actions={actions} now={now} />
@@ -435,7 +442,7 @@ function ReplyCard({ record, actions, now, mode }: { record: ActionRecord; actio
 }
 
 /** 告警：每条右边一个“×”关掉（只是不再显示）；3 条以上多一个“全部关掉”。只读提示条不是告警，不受影响 */
-function AlertsPanel({ alerts, now, actions }: { alerts: Alert[]; now: number; actions: ConsoleActions }) {
+function AlertsPanel({ alerts, now, actions, bgGuide, pageWindow }: { alerts: Alert[]; now: number; actions: ConsoleActions; bgGuide?: BackgroundGuideView | null; pageWindow?: PageWindowControl }) {
   const [busy, setBusy] = useState<Set<string>>(() => new Set())
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [allError, setAllError] = useState<string | null>(null)
@@ -494,6 +501,20 @@ function AlertsPanel({ alerts, now, actions }: { alerts: Alert[]; now: number; a
                 </button>
               )}
             </div>
+            {a.code === 'backgroundUnavailable' && bgGuide?.actionLabel && pageWindow?.enterBackground && (
+              <div className="alert-actions">
+                <button
+                  type="button"
+                  className="btn btn-small alert-bg-btn"
+                  data-action="enter-background-browse"
+                  disabled={pageWindow.busy}
+                  onClick={() => pageWindow.enterBackground?.()}
+                >
+                  {pageWindow.busy ? '请稍候…' : bgGuide.actionLabel}
+                </button>
+                {pageWindow.error && <span className="alert-err">{pageWindow.error}</span>}
+              </div>
+            )}
             {errors[a.id] && <div className="alert-err">{errors[a.id]}</div>}
           </div>
           <button

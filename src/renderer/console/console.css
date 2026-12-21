@@ -307,6 +307,24 @@ button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 /* 告警里的“去设置” */
 .alert-go { margin-left: 8px; padding: 0 2px; border: 0; background: none; color: #ffb3b4; }
 .alert-go:hover { color: #fff; }
+.alert-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+.alert-bg-btn { padding: 3px 10px; font-size: 12px; font-weight: 600; border-color: var(--warn); color: #ffc76a; background: rgba(245, 166, 35, .14); white-space: nowrap; }
+.alert-bg-btn:disabled { opacity: .55; cursor: not-allowed; }
+.alert-bg-btn:disabled:hover { filter: none; }
+
+/* 操作台：后台运行与同场核验引导条 */
+.op-bg-guide { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-bottom: 6px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); }
+.op-bg-guide.is-warn { border-color: rgba(245, 166, 35, .65); background: rgba(245, 166, 35, .12); }
+.op-bg-guide.is-info { border-color: rgba(78, 161, 255, .55); background: rgba(78, 161, 255, .1); }
+.op-bg-guide-main { flex: 1 1 180px; min-width: 0; }
+.op-bg-guide-title { font-size: 13px; font-weight: 700; line-height: 1.35; }
+.op-bg-guide.is-warn .op-bg-guide-title { color: #ffc76a; }
+.op-bg-guide.is-info .op-bg-guide-title { color: #9ccaff; }
+.op-bg-guide-detail { font-size: 12px; color: var(--sub); margin-top: 2px; line-height: 1.4; }
+.op-bg-guide-error { font-size: 12px; color: var(--danger); margin-top: 2px; line-height: 1.35; word-break: break-word; }
+.op-bg-guide-btn { flex: none; padding: 4px 10px; font-size: 12px; font-weight: 600; border-color: var(--warn); color: #ffc76a; background: rgba(245, 166, 35, .1); white-space: nowrap; }
+.op-bg-guide-btn:disabled { opacity: .55; cursor: not-allowed; }
+.op-bg-guide-btn:disabled:hover { filter: none; }
 
 /* 关掉告警 */
 .alert { flex: none; }

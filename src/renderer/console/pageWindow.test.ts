@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { PAGE_SUMMONED_PAUSE_DETAIL, headline, pausedByLabel } from './format'
-import { loadPageWindowState, pageBarView, togglePageWindow } from './pageWindow'
+import { enterBackgroundBrowse, loadPageWindowState, pageBarView, togglePageWindow } from './pageWindow'
 import { createDemo, createDemoPageWindow } from './demo'
 
 const T = 1_765_000_000_000
@@ -50,6 +50,47 @@ describe('读状态和切换', () => {
   it('没有接口、抛错：给出说明，不报错', async () => {
     await expect(togglePageWindow(undefined, true)).resolves.toMatchObject({ state: null, error: '这个版本不支持调出百应页面' })
     await expect(togglePageWindow({ setPageSummoned: vi.fn().mockRejectedValue(new Error('窗口已关闭')) }, true)).resolves.toMatchObject({ error: '没能调出百应页面：窗口已关闭' })
+  })
+})
+
+describe('一键开启后台运行', () => {
+  it('成功：返回新状态，没有错误', async () => {
+    const state = {
+      separate: false,
+      summoned: true,
+      background: { phase: 'confirmable' as const, canEnterBrowse: false, hasBrowseCopy: true }
+    }
+    const api = { enterBackgroundBrowse: vi.fn().mockResolvedValue({ ok: true, state }) }
+    await expect(enterBackgroundBrowse(api)).resolves.toEqual({ ok: true, state })
+    expect(api.enterBackgroundBrowse).toHaveBeenCalledTimes(1)
+  })
+
+  it('失败：返回主进程给的 message，没有 message 时返回默认中文提示', async () => {
+    const state = {
+      separate: false,
+      summoned: true,
+      background: { phase: 'visible' as const, canEnterBrowse: true, hasBrowseCopy: false }
+    }
+    await expect(
+      enterBackgroundBrowse({ enterBackgroundBrowse: vi.fn().mockResolvedValue({ ok: false, message: '原页尚未加载完成', state }) })
+    ).resolves.toEqual({ ok: false, state, error: '原页尚未加载完成' })
+    await expect(
+      enterBackgroundBrowse({ enterBackgroundBrowse: vi.fn().mockResolvedValue({ ok: false, state }) })
+    ).resolves.toEqual({ ok: false, state, error: '没能开启后台运行，请点左侧顶部“后台运行”' })
+  })
+
+  it('没有接口、抛错：安全返回友好中文提示，不抛未捕获异常', async () => {
+    await expect(enterBackgroundBrowse(undefined)).resolves.toEqual({
+      ok: false,
+      error: '当前版本暂不支持一键开启，请点左侧顶部“后台运行”'
+    })
+    await expect(enterBackgroundBrowse({})).resolves.toEqual({
+      ok: false,
+      error: '当前版本暂不支持一键开启，请点左侧顶部“后台运行”'
+    })
+    await expect(
+      enterBackgroundBrowse({ enterBackgroundBrowse: vi.fn().mockRejectedValue(new Error('IPC 已断开')) })
+    ).resolves.toEqual({ ok: false, error: '没能开启后台运行：IPC 已断开' })
   })
 })
 

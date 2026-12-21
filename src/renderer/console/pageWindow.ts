@@ -55,3 +55,26 @@ export async function togglePageWindow(api: Partial<Pick<WzkApi, 'setPageSummone
     return { state: null, error: `${target ? '没能调出百应页面' : '没能收到后台'}：${e instanceof Error ? e.message : String(e)}` }
   }
 }
+
+export interface EnterBackgroundResult {
+  ok: boolean
+  state?: PageWindowState
+  /** 失败时给运营看的中文提示；成功为 undefined */
+  error?: string
+}
+
+/** 一键开启“后台运行”（或切回已打开的直播浏览页）；兼容旧版本缺接口与异常 */
+export async function enterBackgroundBrowse(
+  api: Partial<Pick<WzkApi, 'enterBackgroundBrowse'>> | undefined
+): Promise<EnterBackgroundResult> {
+  if (!api || typeof api.enterBackgroundBrowse !== 'function') {
+    return { ok: false, error: '当前版本暂不支持一键开启，请点左侧顶部“后台运行”' }
+  }
+  try {
+    const r = await api.enterBackgroundBrowse()
+    if (r.ok) return { ok: true, state: r.state }
+    return { ok: false, state: r.state, error: r.message || '没能开启后台运行，请点左侧顶部“后台运行”' }
+  } catch (e) {
+    return { ok: false, error: `没能开启后台运行：${e instanceof Error ? e.message : String(e)}` }
+  }
+}

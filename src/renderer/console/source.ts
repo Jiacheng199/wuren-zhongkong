@@ -8,7 +8,7 @@ import type { AppSettingsStatus, CartReadStatus, EngineState, LogEntry, PageWind
 import { useEngineState } from '../useEngineState'
 import { createDemo, createDemoCartRead, createDemoPageWindow, demoMediaLogs, type ConsoleActions, type DemoOptions } from './demo'
 import { cartReadPollMs, hasCartReadApi, loadCartRead, readAllCart, readAllMessage, type ReadAllResult } from './cartRead'
-import { PAGE_WINDOW_POLL_MS, loadPageWindowState, togglePageWindow } from './pageWindow'
+import { PAGE_WINDOW_POLL_MS, enterBackgroundBrowse, loadPageWindowState, togglePageWindow } from './pageWindow'
 import { recentMediaLogs } from './media'
 import { dismissAlert as dismissAlertCall } from './alerts'
 import type { ModeConfig } from './tiles'
@@ -107,9 +107,10 @@ export interface PageWindowControl {
   error: string | null
   busy: boolean
   toggle(target: boolean): void
+  enterBackground?: () => void
 }
 
-type PageWindowApi = Partial<Pick<WzkApi, 'getPageWindowState' | 'setPageSummoned'>>
+type PageWindowApi = Partial<Pick<WzkApi, 'getPageWindowState' | 'setPageSummoned' | 'enterBackgroundBrowse'>>
 
 /** 每 2 秒读一次百应页面窗口的状态，按钮操作后立刻用返回的状态更新 */
 function usePageWindow(getApi: () => PageWindowApi | undefined): PageWindowControl {
@@ -141,7 +142,15 @@ function usePageWindow(getApi: () => PageWindowApi | undefined): PageWindowContr
     },
     [getApi]
   )
-  return { state, error, busy, toggle }
+  const enterBackground = useCallback((): void => {
+    setBusy(true)
+    void enterBackgroundBrowse(getApi()).then((r) => {
+      if (r.state) setState(r.state)
+      setError(r.error ?? null)
+      setBusy(false)
+    })
+  }, [getApi])
+  return { state, error, busy, toggle, enterBackground }
 }
 
 const getLiveApi = (): PageWindowApi | undefined => window.wzk
