@@ -438,7 +438,7 @@ function start(): void {
           channel: 'stable',
           sourceConfigured: false,
           rules: { activeSource: 'builtin' as const, activeVersion: BAIYING_RULES_DRAFT.version },
-          ui: { activeSource: 'builtin' as const, activeVersion: app.getVersion(), blacklistedCount: 0 },
+          ui: { activeSource: 'builtin' as const, activeVersion: app.isPackaged ? app.getVersion() : '开发版', blacklistedCount: 0 },
           liveNow: engine.getState().liveStartedAt !== undefined
         }
       }
@@ -612,9 +612,13 @@ function start(): void {
       }
 
       // 签名热更新必须在建主窗口前完成启动验签与暂存激活，便于首屏界面与百应规则按验签结果加载
+      // 开发版 app.getVersion() 可能返回 Electron 自身版本号（如 45.7.0），只用真实包版本做兼容校验，界面展示“开发版”
+      const rawAppVersion = app.getVersion()
+      const hotfixAppVersion = app.isPackaged || rawAppVersion !== process.versions.electron ? rawAppVersion : '0.1.0'
       hotfix = createHotfixController({
         dir: app.getPath('userData'),
-        appVersion: app.getVersion(),
+        appVersion: hotfixAppVersion,
+        builtinUiVersion: app.isPackaged ? rawAppVersion : '开发版',
         isPackaged: app.isPackaged,
         builtinRules: BAIYING_RULES_DRAFT,
         isLive: () => engine.getState().liveStartedAt !== undefined,

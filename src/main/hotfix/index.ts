@@ -32,6 +32,8 @@ const DEFAULT_BG_CHECK_INTERVAL_MS = 30 * 60 * 1000
 export interface HotfixControllerOptions {
   dir: string
   appVersion: string
+  /** 内置界面在状态卡片里的展示版本号（开发版可传“开发版”，避免显示 Electron 版本号） */
+  builtinUiVersion?: string
   isPackaged: boolean
   builtinRules: PageRules
   isLive: () => boolean
@@ -245,7 +247,7 @@ export function createHotfixController(options: HotfixControllerOptions): Hotfix
   const uiManager: UiHotfixManager = createUiHotfixManager({
     dir: options.dir,
     appVersion: options.appVersion,
-    builtinVersion: options.appVersion,
+    builtinVersion: options.builtinUiVersion ?? options.appVersion,
     getSource,
     getChannel: () => channel,
     isLive: options.isLive,
