@@ -149,3 +149,61 @@ it('未配置、重复编号和非法标签不虚构分类，文件变过也不�
   await other.stop()
   await expect(readFile(classificationPath(file))).rejects.toMatchObject({ code: 'ENOENT' })
 })
+
+it('全部 14 类归类在刷新与重启后不重算，模型超时可明确看出失败且不改写原 CSV', async () => {
+  const all14 = ['吐槽', '好评', '提问', '催发货', '询价', '优惠', '求讲解', '下单反馈', '物流查询', '售后', '建议', '互动', '广告', '其他']
+  const request = vi.fn(async (_url: string, init: RequestInit) => {
+    const sent = String(init.body)
+    expect(sent).not.toMatch(/隐私昵称|shop-888|acct-999|mock-secret/)
+    return {
+      ok: true,
+      text: async () => JSON.stringify({ choices: [{ message: { content: output(all14) } }] })
+    }
+  })
+  vi.stubGlobal('fetch', request)
+  vi.stubEnv('WZK_MOCK', '0')
+  const submit = vi.fn()
+  const replier = createReplyProposer({
+    engine: { getState: () => ({ mode: 'running', liveStartedAt: start, pending: [], recent: [] }), submit },
+    getConfig: () => ({ enabled: true, level: 'auto', minIntervalSec: 10, maxPerSession: 60, source: 'model' }),
+    getModelApi: () => ({ url: 'https://offline.invalid/v1', model: 'reply-model', key: 'mock-secret' })
+  })
+  const first = recorder()
+  first.setClassifier!(replier.classifier!)
+  first.setLive(start)
+  for (let i = 0; i < all14.length; i++) {
+    first.record({ ...entry(`留言内容${i}`), user: `隐私昵称${i}` })
+  }
+  await first.flush()
+  const originalCsv = await readFile(file, 'utf8')
+  await first.setLive(undefined)
+  await first.stop()
+  expect(request).toHaveBeenCalledTimes(1)
+  expect(submit).not.toHaveBeenCalled()
+
+  // 模拟重启后新建记录器与多次刷新读取：绝不再次调用模型。
+  const restarted = recorder()
+  restarted.setClassifier!(replier.classifier!)
+  for (let i = 0; i < 3; i++) {
+    const h = await readCommentHistory(dir, recordFileName(start))
+    expect(h.classification).toBe('complete')
+    expect(h.rows.map((r) => r.category)).toEqual(all14)
+  }
+  await restarted.stop()
+  expect(request).toHaveBeenCalledTimes(1)
+  expect(await readFile(file, 'utf8')).toBe(originalCsv)
+
+  // 模型超时/中断时明确标注失败，不虚构分类也不改写原文件。
+  const timedOutFile = join(dir, recordFileName(start + 60_000))
+  const raw = csvLine(['时间', '开播后第几分钟', '昵称', '内容', '回复状态']) +
+    csvLine(['2026-12-12 13:27:00', '1', '甲', '什么时候发货', ''])
+  await writeFile(timedOutFile, raw)
+  await classifyRecording(timedOutFile, async (_texts, signal) => {
+    expect(signal).toBeInstanceOf(AbortSignal)
+    throw Object.assign(new Error('timeout'), { name: 'TimeoutError' })
+  }, new AbortController().signal)
+  const failed = await readCommentHistory(dir, recordFileName(start + 60_000))
+  expect(failed.classification).toBe('failed')
+  expect(failed.rows.map((r) => r.category)).toEqual([undefined])
+  expect(await readFile(timedOutFile, 'utf8')).toBe(raw)
+})

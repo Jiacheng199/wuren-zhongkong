@@ -271,6 +271,27 @@ describe('页面代理：上报', () => {
     expect(comments().slice(5).map((c) => c.text)).toEqual(['第六条', '第七条'])
   })
 
+  it('同一批评论经历百次重绘、重建与往复滚动仅保留原有条数，随后同人同文连发仍正常上报', async () => {
+    const { page } = start()
+    await settle()
+    const box = page.document.querySelector('.cl_w8')!
+    page.mock.addComment('甲', '可以开票吗')
+    await settle()
+    const baseRows = Array.from(box.children)
+    for (let i = 0; i < 100; i++) {
+      const slice = i % 3 === 0 ? baseRows : i % 3 === 1 ? [...baseRows].reverse() : baseRows.slice(1)
+      box.replaceChildren(...slice.map((row) => row.cloneNode(true)))
+      await settle()
+    }
+    expect(comments().filter((c) => c.text === '可以开票吗' && c.snapshotIndex === undefined)).toHaveLength(1)
+    box.replaceChildren(...baseRows.map((row) => row.cloneNode(true)))
+    await settle()
+    page.mock.addComment('甲', '可以开票吗')
+    await settle()
+    expect(comments().filter((c) => c.text === '可以开票吗' && c.snapshotIndex === undefined)).toHaveLength(2)
+    expect(comments().at(-1)).toMatchObject({ user: '甲', text: '可以开票吗', appended: true })
+  })
+
   it('编号占位值不能让同场不同评论被当成一条', async () => {
     const { page } = start()
     const rows = Array.from(page.document.querySelector('.cl_w8')!.children)

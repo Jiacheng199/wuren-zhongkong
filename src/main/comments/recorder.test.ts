@@ -7,7 +7,7 @@ import { createCommentRecorder, type CommentRecorderOptions, type RecordEntry, t
 import type { PageComment } from '@shared/adapter'
 import { createCommentAssistant } from './assistant'
 import { createReplyProposer } from './replies'
-import { readCommentHistory } from './history'
+import { correctedViewerCount, readCommentHistory } from './history'
 import * as fsp from 'node:fs/promises'
 
 const MIN = 60_000
@@ -255,6 +255,21 @@ describe('按场回看', () => {
     expect(await readFile(join(dir, name), 'utf8')).toBe(raw)
   })
 
+  it('历史文件无编号或占位编号（0/-/null/undefined）与同文行绝不合并，原始文件不变', async () => {
+    const name = recordFileName(START)
+    const raw = CSV_BOM + csvLine(['时间', '开播后第几分钟', '昵称', '内容', '回复状态', '评论标识']) +
+      csvLine([formatLocalTime(START), '1', '甲', '同文', '已发送', '0']) +
+      csvLine([formatLocalTime(START + 1000), '1', '甲', '同文', '已暂停', '-']) +
+      csvLine([formatLocalTime(START + 2000), '1', '甲', '同文', '', 'null']) +
+      csvLine([formatLocalTime(START + 3000), '1', '甲', '同文', '', 'undefined']) +
+      csvLine([formatLocalTime(START + 4000), '1', '甲', '同文', '', ''])
+    await writeFile(join(dir, name), raw)
+    expect(await correctedViewerCount(dir, name)).toBeUndefined()
+    const history = await readCommentHistory(dir, name)
+    expect(history.rows).toHaveLength(5)
+    expect(await readFile(join(dir, name), 'utf8')).toBe(raw)
+  })
+
   it('没有评论时为空，忽略其他文件，不接受路径或非字符串', async () => {
     await writeFile(join(dir, '其他.csv'), '与本场无关')
     expect(await readCommentHistory(dir)).toEqual({ files: [], selected: null, rows: [] })
@@ -494,6 +509,56 @@ describe('去重', () => {
     r.record(entry('测试用户A', '已拍'))
     await r.flush()
     expect(r.getInfo()?.count).toBe(2)
+  })
+
+  it('同一条评论经历百次重绘、滚动、重连、重启和回复状态变化后仅保留 1 条，同人隔秒/隔分连发、不同人同文与不同场次同文全部保留', async () => {
+    let status = { label: '等运营确认', final: false }
+    const a = make()
+    a.setLive(START, 'page')
+    await a.flush()
+    // 第 1 条：带回复状态流转的原评论
+    a.record(entry('甲', '可以开票吗', { messageId: 'm1', reply: { text: '可备注抬头', getStatus: () => status } }))
+    // 百次重绘、滚动回放（在等运营确认与已发送两个状态之间反复出现）
+    for (let i = 0; i < 60; i++) {
+      a.record(entry('甲', '可以开票吗', { messageId: 'm1', snapshotIndex: 0 }))
+    }
+    status = { label: '已发送', final: true }
+    for (let i = 0; i < 40; i++) {
+      a.record(entry('甲', '可以开票吗', { messageId: 'm1', snapshotIndex: 0 }))
+    }
+    // 隔 5 秒同人真实同文连发 + 不同人同文
+    t += 5_000
+    a.record(entry('甲', '可以开票吗', { appended: true }))
+    a.record(entry('乙', '可以开票吗', { appended: true }))
+    await a.stop()
+
+    // 模拟软件重启续写 + 重连整屏重放 + 隔 3 分钟同人真实同文连发
+    t += 3 * MIN
+    const b = make()
+    b.setLive(START, 'page')
+    for (let i = 0; i < 10; i++) {
+      b.record(entry('甲', '可以开票吗', { messageId: 'm1', snapshotIndex: 0 }))
+      b.record(entry('甲', '可以开票吗', { snapshotIndex: 1 }))
+      b.record(entry('乙', '可以开票吗', { snapshotIndex: 2 }))
+    }
+    b.record(entry('甲', '可以开票吗', { appended: true }))
+    const ended1 = await b.setLive(undefined)
+    expect(ended1).toMatchObject({ comments: 4 })
+
+    // 不同场次同人同文（甚至同 messageId）保留不跨场合并
+    t += MIN
+    b.setLive(t, 'page')
+    b.record(entry('甲', '可以开票吗', { messageId: 'm1' }))
+    const ended2 = await b.setLive(undefined)
+    expect(ended2).toMatchObject({ comments: 1 })
+    await b.stop()
+
+    const session1 = await readCommentHistory(dir, recordFileName(START))
+    expect(session1.rows).toHaveLength(4)
+    expect(session1.rows.filter((r) => r.user === '甲')).toHaveLength(3)
+    expect(session1.rows[0]?.status).toBe('已发送')
+    const session2 = await readCommentHistory(dir, recordFileName(t))
+    expect(session2.rows).toHaveLength(1)
   })
 
   it('防公式注入后的内容也能去重', async () => {
