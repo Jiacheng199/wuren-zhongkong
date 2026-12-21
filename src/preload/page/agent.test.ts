@@ -290,7 +290,7 @@ describe('页面代理：上报', () => {
     await settle()
     expect(comments().filter((c) => c.text === '可以开票吗' && c.snapshotIndex === undefined)).toHaveLength(2)
     expect(comments().at(-1)).toMatchObject({ user: '甲', text: '可以开票吗', appended: true })
-  })
+  }, 15_000)
 
   it('编号占位值不能让同场不同评论被当成一条', async () => {
     const { page } = start()

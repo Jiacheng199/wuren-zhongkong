@@ -253,7 +253,9 @@ describe('admin/acceptance.mjs 下行拉取与脱敏白名单', () => {
     expect(rawSaved).not.toContain('ou_123456789')
     expect(rawSaved).not.toContain('feishu.cn')
     expect(rawSaved).not.toContain('旧记录不应混入')
-    expect(statSync(join(dir, '验收清单.json')).mode & 0o777).toBe(0o600)
+    if (process.platform !== 'win32') {
+      expect(statSync(join(dir, '验收清单.json')).mode & 0o777).toBe(0o600)
+    }
 
     expect(readAcceptanceCatalog(dir)).toEqual(catalog)
   })
