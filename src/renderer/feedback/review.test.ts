@@ -2,7 +2,7 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import type { FeedbackInput, FeedbackPreview, WzkFeedbackApi } from '@shared/feedback'
+import type { AcceptanceState, AcceptanceSubmitInput, AcceptanceSubmitResult, FeedbackInput, FeedbackPreview, FeedbackRecord, WzkFeedbackApi } from '@shared/feedback'
 import { FeedbackApp } from './Feedback'
 
 let root: Root
@@ -117,4 +117,290 @@ it('手填时间不默认沿用打开页面时的时刻，历史窗口提交后�
   await tick()
   expect(host.querySelector('select')!.value).toBe('now')
   expect(t.samples.at(-1)!.happenedAt).toBeUndefined()
+})
+
+async function setupAcceptance(stateOverride: Partial<AcceptanceState> = {}, initialRecords: FeedbackRecord[] = []) {
+  let currentState: AcceptanceState = {
+    appVersion: '0.1.126',
+    paired: true,
+    adminOnline: true,
+    syncedAt: new Date(2026, 11, 20, 19, 45).getTime(),
+    items: [
+      {
+        rdId: 'RD-0045',
+        title: '更早版本 0.1.99 告警提示',
+        type: 'Bug',
+        priority: 'P2',
+        status: '待验证',
+        releaseVersions: ['0.1.99'],
+        acceptanceCriteria: '断网后出现告警',
+        updatedAt: '2026-12-18T10:00:00.000Z'
+      },
+      {
+        rdId: 'RD-0050',
+        title: '更早版本 0.1.125 续弹间隔',
+        type: 'Bug',
+        priority: 'P1',
+        status: '待验证',
+        releaseVersions: ['0.1.125'],
+        acceptanceCriteria: '10 秒续弹稳定',
+        updatedAt: '2026-12-19T10:00:00.000Z'
+      },
+      {
+        rdId: 'RD-0058',
+        title: '125% 缩放下讲解卡错位',
+        type: 'Bug',
+        priority: 'P0',
+        status: '待验证',
+        releaseVersions: ['0.1.126'],
+        acceptanceCriteria: '125% 缩放下 1 号续弹和 6 号讲解均正常',
+        updatedAt: '2026-12-20T10:00:00.000Z'
+      },
+      {
+        rdId: 'RD-0061',
+        title: '内置测试验收页签',
+        type: '需求',
+        priority: 'P1',
+        status: '待验证',
+        releaseVersions: ['0.1.126'],
+        acceptanceCriteria: '可在主窗口反馈面板查看并提交实际测试结果',
+        updatedAt: '2026-12-20T12:00:00.000Z'
+      }
+    ],
+    submissions: [],
+    ...stateOverride
+  }
+  const openConfig = vi.fn()
+  const samples: FeedbackPreview[] = []
+  const preview = vi.fn(async (happenedAt?: number): Promise<FeedbackPreview> => {
+    const p: FeedbackPreview = {
+      id: 'p' + samples.length,
+      at: Date.now(),
+      happenedAt,
+      sections: [
+        { id: 'log', title: '操作日志', defaultOn: true, note: '范围', text: '19:48 讲解 6 号失败' },
+        { id: 'alerts', title: '告警', defaultOn: true, note: '', text: '回读失败' },
+        { id: 'speech', title: '口令原话', defaultOn: false, note: '', text: '欢迎大橙子' }
+      ]
+    }
+    samples.push(p)
+    return p
+  })
+  const listeners = new Set<(s: AcceptanceState) => void>()
+  const submitAcceptance = vi.fn(async (input: AcceptanceSubmitInput): Promise<AcceptanceSubmitResult> => {
+    const fb: FeedbackRecord | undefined = input.attachFeedback
+      ? {
+          id: 'fb-99',
+          kind: 'bug',
+          createdAt: Date.now(),
+          description: `[${input.rdId}] ${input.note}`,
+          doing: input.attachFeedback.doing,
+          imageCount: input.attachFeedback.imageIds.length,
+          attached: ['操作日志'],
+          delivery: { feishu: { status: 'sent' }, oss: { status: 'none' } }
+        }
+      : undefined
+    const submission = {
+      submissionId: 'sub-' + Date.now(),
+      rdId: input.rdId,
+      outcome: input.outcome,
+      appVersion: currentState.appVersion,
+      testedAt: Date.now(),
+      note: input.note,
+      ...(fb ? { feedbackId: fb.id } : {}),
+      syncStatus: currentState.paired && currentState.adminOnline ? ('synced' as const) : ('pending' as const)
+    }
+    currentState = {
+      ...currentState,
+      submissions: [submission, ...currentState.submissions]
+    }
+    for (const l of listeners) l(currentState)
+    return { ok: true, submission, ...(fb ? { feedbackRecord: fb } : {}) }
+  })
+  const retryAcceptance = vi.fn(async () => ({ ok: true }))
+  const acceptanceText = vi.fn(async (submissionId: string) => `脱敏验收结果 ${submissionId}`)
+  const api = {
+    preview,
+    submit: vi.fn(),
+    getSettings: async () => ({ hasWebhook: true, canStoreKey: true, ossReady: false }),
+    list: async () => initialRecords,
+    onChange: () => () => {},
+    pickImages: async () => ({ images: [{ id: 'shot1', thumb: 'data:image/png;base64,AA==', bytes: 120 }] }),
+    pasteImage: async () => ({ images: [] }),
+    removeImage: vi.fn(async () => undefined),
+    retry: vi.fn(async () => ({ ok: true })),
+    text: vi.fn(async () => ''),
+    exportTo: vi.fn(async () => ({ ok: true })),
+    getAcceptance: async () => currentState,
+    submitAcceptance,
+    retryAcceptance,
+    acceptanceText,
+    onAcceptanceChange: (l: (s: AcceptanceState) => void) => {
+      listeners.add(l)
+      return () => listeners.delete(l)
+    }
+  } as unknown as WzkFeedbackApi
+
+  await act(async () => root.render(createElement(FeedbackApp, { api, openConfig })))
+  await tick()
+  return { api, openConfig, preview, submitAcceptance, retryAcceptance, acceptanceText }
+}
+
+const card = (rdId: string) => host.querySelector<HTMLLIElement>(`li[data-rd-id="${rdId}"]`)!
+const cardButton = (rdId: string, text: string) => [...card(rdId).querySelectorAll('button')].find((b) => b.textContent === text)!
+
+it('测试验收页签置顶当前版本、支持筛选搜索，切页签不丢失提交反馈草稿', async () => {
+  await setupAcceptance()
+  await change('textarea', '写到一半的草稿内容')
+  expect(button('测试验收（2）')).toBeTruthy()
+
+  await click('测试验收（2）')
+  await tick()
+  const groups = [...host.querySelectorAll<HTMLElement>('.ac-group')]
+  expect(groups.map((g) => g.querySelector('h2')!.textContent)).toEqual(['当前版本 0.1.126 待验收', '更早版本待验收'])
+  expect([...groups[0]!.querySelectorAll<HTMLLIElement>('.ac-card')].map((el) => el.dataset.rdId)).toEqual(['RD-0061', 'RD-0058'])
+  expect([...groups[1]!.querySelectorAll<HTMLLIElement>('.ac-card')].map((el) => el.dataset.rdId)).toEqual(['RD-0050', 'RD-0045'])
+
+  await click('需求')
+  expect([...host.querySelectorAll<HTMLLIElement>('.ac-card')].map((el) => el.dataset.rdId)).toEqual(['RD-0061'])
+  await click('全部类型')
+  await change('input.ac-search', '58')
+  expect([...host.querySelectorAll<HTMLLIElement>('.ac-card')].map((el) => el.dataset.rdId)).toEqual(['RD-0058'])
+
+  await click('提交反馈')
+  expect(host.querySelector<HTMLTextAreaElement>('textarea')!.value).toBe('写到一半的草稿内容')
+})
+
+it('点击测试通过需二次确认、防止双击重复提交，且提交后卡片不会消失', async () => {
+  const t = await setupAcceptance()
+  await click('测试验收（2）')
+  await tick()
+
+  await act(async () => cardButton('RD-0061', '测试通过').click())
+  expect(t.submitAcceptance).not.toHaveBeenCalled()
+  expect(card('RD-0061').textContent).toContain('确认后将写入飞书验收结果，并自动将任务置为已完成')
+
+  const noteArea = card('RD-0061').querySelector('textarea')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(noteArea, '界面交互与分组正常')
+    noteArea.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  const confirm = cardButton('RD-0061', '确认测试通过')
+  await act(async () => {
+    confirm.click()
+    confirm.click()
+  })
+  expect(t.submitAcceptance).toHaveBeenCalledTimes(1)
+  expect(t.submitAcceptance.mock.calls[0]![0]).toEqual({
+    rdId: 'RD-0061',
+    outcome: 'passed',
+    note: '界面交互与分组正常'
+  })
+  expect(card('RD-0061')).toBeTruthy()
+  expect(host.textContent).toContain('近期已完成 / 本机已提交')
+})
+
+it('点击测试失败拦住空备注，勾选附带脱敏日志与截图一并提交，并支持跳到关联反馈', async () => {
+  const t = await setupAcceptance()
+  await click('测试验收（2）')
+  await tick()
+
+  await act(async () => cardButton('RD-0058', '测试失败').click())
+  await tick()
+
+  // 默认勾选附带日志与截图，口令原话默认不勾
+  const checkboxes = [...card('RD-0058').querySelectorAll<HTMLInputElement>('input[type="checkbox"]')]
+  expect(checkboxes[0]!.checked).toBe(true)
+  expect(checkboxes[1]!.checked).toBe(true) // 操作日志
+  expect(checkboxes[2]!.checked).toBe(true) // 告警
+  expect(checkboxes[3]!.checked).toBe(false) // 口令原话
+
+  // 空备注被拦住
+  await act(async () => cardButton('RD-0058', '确认提交测试失败').click())
+  expect(t.submitAcceptance).not.toHaveBeenCalled()
+  expect(card('RD-0058').textContent).toContain('请填写实际测试中看到的异常现象')
+
+  const noteArea = card('RD-0058').querySelector('textarea')!
+  const doingInput = card('RD-0058').querySelector<HTMLInputElement>('input:not([type="checkbox"])')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(noteArea, '6 号讲解卡被遮挡')
+    noteArea.dispatchEvent(new Event('input', { bubbles: true }))
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(doingInput, '刚切到 6 号商品')
+    doingInput.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => cardButton('RD-0058', '选图片').click())
+  await act(async () => cardButton('RD-0058', '确认提交测试失败').click())
+
+  expect(t.submitAcceptance).toHaveBeenCalledTimes(1)
+  expect(t.submitAcceptance.mock.calls[0]![0]).toMatchObject({
+    rdId: 'RD-0058',
+    outcome: 'failed',
+    note: '6 号讲解卡被遮挡',
+    attachFeedback: {
+      doing: '刚切到 6 号商品',
+      imageIds: ['shot1'],
+      sendGroupImages: true,
+      sections: ['log', 'alerts']
+    }
+  })
+
+  // 点击关联反馈直接跳转到「以前提交的」并高亮该条记录
+  await act(async () => cardButton('RD-0058', '关联反馈 fb-99').click())
+  const highlighted = host.querySelector<HTMLLIElement>('li[data-feedback-id="fb-99"]')
+  expect(highlighted).toBeTruthy()
+  expect(highlighted!.classList.contains('fb-item-highlight')).toBe(true)
+})
+
+it('支持离线重试同步、复制脱敏文字与未配对去配对入口', async () => {
+  const writeText = vi.fn(async () => undefined)
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+
+  const t = await setupAcceptance({
+    paired: false,
+    adminOnline: false,
+    submissions: [
+      {
+        submissionId: 'sub-local-1',
+        rdId: 'RD-0058',
+        outcome: 'retest',
+        appVersion: '0.1.126',
+        testedAt: new Date(2026, 11, 20, 19, 30).getTime(),
+        note: '本场未遇到该场景',
+        syncStatus: 'localOnly',
+        syncError: '尚未配对 Mac 后台'
+      }
+    ]
+  })
+  await click('测试验收（2）')
+  await tick()
+
+  expect(host.textContent).toContain('未配对 Mac 管理后台')
+  await click('去配对')
+  expect(t.openConfig).toHaveBeenCalledTimes(1)
+
+  await act(async () => cardButton('RD-0058', '重试同步').click())
+  expect(t.retryAcceptance).toHaveBeenCalledWith('sub-local-1')
+
+  await act(async () => cardButton('RD-0058', '复制文字').click())
+  expect(t.acceptanceText).toHaveBeenCalledWith('sub-local-1')
+  expect(writeText).toHaveBeenCalledWith('脱敏验收结果 sub-local-1')
+  expect(card('RD-0058').textContent).toContain('已复制')
+
+  // 待复测同样拦住空备注，填写后正常提交且不附带 attachFeedback
+  await act(async () => cardButton('RD-0061', '待复测').click())
+  await act(async () => cardButton('RD-0061', '确认提交待复测').click())
+  expect(t.submitAcceptance).not.toHaveBeenCalled()
+  expect(card('RD-0061').textContent).toContain('请填写待复测说明')
+
+  const retestNote = card('RD-0061').querySelector('textarea')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(retestNote, '缺真实样本待下场再测')
+    retestNote.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => cardButton('RD-0061', '确认提交待复测').click())
+  expect(t.submitAcceptance).toHaveBeenCalledWith({
+    rdId: 'RD-0061',
+    outcome: 'retest',
+    note: '缺真实样本待下场再测'
+  })
 })

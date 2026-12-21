@@ -1,23 +1,68 @@
 /** 反馈窗口（CLAUDE.md 第 27 条）：上报 bug、提需求，看以前提交的送到没有 */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { PREVIEW_MAX_AGE_MS } from '@shared/feedback'
-import type { FeedbackImage, FeedbackKind, FeedbackPreview, FeedbackRecord, FeedbackSectionId, FeedbackSettingsStatus, WzkFeedbackApi } from '@shared/feedback'
+import type {
+  AcceptanceState,
+  AcceptanceSubmitResult,
+  FeedbackImage,
+  FeedbackKind,
+  FeedbackPreview,
+  FeedbackRecord,
+  FeedbackSectionId,
+  FeedbackSettingsStatus,
+  WzkFeedbackApi
+} from '@shared/feedback'
+import { AcceptanceTab } from './AcceptanceTab'
+import { pendingBadgeCount } from './acceptanceView'
 import { destinationText, errorText, happenedAtOf, statusText, timeText, toInputTime, type When } from './view'
 
 const MAX_IMAGES = 4
 
 /** onClose：反馈在主窗口里打开（CLAUDE.md 第 31 条），点“关闭”收起来 */
 export function FeedbackApp({ api, openConfig, onClose }: { api: WzkFeedbackApi; openConfig: () => void; onClose?: () => void }) {
-  const [tab, setTab] = useState<'new' | 'list'>('new')
+  const [tab, setTab] = useState<'new' | 'list' | 'acceptance'>('new')
   const [records, setRecords] = useState<FeedbackRecord[]>([])
   const [justSent, setJustSent] = useState<string | null>(null)
+  const [acceptance, setAcceptance] = useState<AcceptanceState | null>(null)
+  const [highlightFeedbackId, setHighlightFeedbackId] = useState<string | null>(null)
 
   useEffect(() => {
     void api.list().then(setRecords, () => undefined)
     return api.onChange(setRecords)
   }, [api])
 
+  useEffect(() => {
+    if (typeof api.getAcceptance === 'function') {
+      void api.getAcceptance().then(setAcceptance, () => undefined)
+    }
+    if (typeof api.onAcceptanceChange === 'function') {
+      return api.onAcceptanceChange(setAcceptance)
+    }
+    return undefined
+  }, [api])
+
+  const handleAcceptanceSubmitted = useCallback((result: AcceptanceSubmitResult) => {
+    const fb = result.feedbackRecord
+    if (fb) {
+      setRecords((list) => (list.some((x) => x.id === fb.id) ? list : [fb, ...list]))
+    }
+    const sub = result.submission
+    if (sub) {
+      setAcceptance((prev) => {
+        if (!prev) return prev
+        const rest = prev.submissions.filter((x) => x.submissionId !== sub.submissionId)
+        return { ...prev, submissions: [sub, ...rest] }
+      })
+    }
+  }, [])
+
+  const openLinkedFeedback = useCallback((feedbackId: string) => {
+    setHighlightFeedbackId(feedbackId)
+    setTab('list')
+  }, [])
+
   const sent = records.find((r) => r.id === justSent)
+  const acceptanceBadge = pendingBadgeCount(acceptance)
   return (
     <div className="fb">
       <header className="fb-top">
@@ -25,8 +70,11 @@ export function FeedbackApp({ api, openConfig, onClose }: { api: WzkFeedbackApi;
         <button className={tab === 'new' ? 'fb-tab on' : 'fb-tab'} onClick={() => setTab('new')}>
           提交反馈
         </button>
-        <button className={tab === 'list' ? 'fb-tab on' : 'fb-tab'} onClick={() => setTab('list')}>
+        <button className={tab === 'list' ? 'fb-tab on' : 'fb-tab'} onClick={() => { setHighlightFeedbackId(null); setTab('list') }}>
           以前提交的{records.length > 0 ? `（${records.length}）` : ''}
+        </button>
+        <button className={tab === 'acceptance' ? 'fb-tab on' : 'fb-tab'} onClick={() => setTab('acceptance')}>
+          测试验收{acceptanceBadge > 0 ? `（${acceptanceBadge}）` : ''}
         </button>
         {onClose && (
           <button className="fb-close" onClick={onClose} title="收起，回到百应页面">
@@ -34,7 +82,7 @@ export function FeedbackApp({ api, openConfig, onClose }: { api: WzkFeedbackApi;
           </button>
         )}
       </header>
-      {/* 切到“以前提交的”再回来，写了一半的不能丢，所以只是藏起来 */}
+      {/* 切到“以前提交的”或“测试验收”再回来，写了一半的不能丢，所以只是藏起来 */}
       <div hidden={tab !== 'new'}>
         {sent && (
           <div className="fb-done" role="status">
@@ -49,7 +97,16 @@ export function FeedbackApp({ api, openConfig, onClose }: { api: WzkFeedbackApi;
           }}
         />
       </div>
-      {tab === 'list' && <History api={api} records={records} />}
+      {tab === 'list' && <History api={api} records={records} highlightId={highlightFeedbackId} />}
+      {tab === 'acceptance' && (
+        <AcceptanceTab
+          api={api}
+          state={acceptance}
+          openConfig={openConfig}
+          onOpenFeedback={openLinkedFeedback}
+          onSubmitted={handleAcceptanceSubmitted}
+        />
+      )}
     </div>
   )
 }
@@ -357,14 +414,21 @@ function Delivery({ api, record }: { api: WzkFeedbackApi; record: FeedbackRecord
   )
 }
 
-function History({ api, records }: { api: WzkFeedbackApi; records: FeedbackRecord[] }) {
+function History({ api, records, highlightId }: { api: WzkFeedbackApi; records: FeedbackRecord[]; highlightId?: string | null }) {
+  const listRef = useRef<HTMLUListElement>(null)
+  useEffect(() => {
+    if (!highlightId || !listRef.current) return
+    const target = [...listRef.current.querySelectorAll<HTMLLIElement>('li')].find((el) => el.dataset.feedbackId === highlightId)
+    target?.scrollIntoView?.({ block: 'center' })
+  }, [highlightId, records])
+
   if (records.length === 0) return <p className="fb-empty">还没有提交过反馈</p>
   return (
     <main>
       <p className="fb-hint">存在这台电脑上，保留 90 天。</p>
-      <ul className="fb-list">
+      <ul ref={listRef} className="fb-list">
         {records.map((r) => (
-          <li key={r.id}>
+          <li key={r.id} data-feedback-id={r.id} className={highlightId === r.id ? 'fb-item-highlight' : undefined}>
             <div className="fb-item-head">
               <b>{r.kind === 'bug' ? '上报 bug' : '提需求'}</b>
               <span>{timeText(r.createdAt)}</span>
