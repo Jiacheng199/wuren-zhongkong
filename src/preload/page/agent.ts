@@ -330,8 +330,12 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
         }
         case PAGE_CHANNELS.snapshot:
           return snapshot()
-        case PAGE_CHANNELS.locate:
-          return reader.locate(payload as LocateTargetEx, (payload as { passive?: boolean }).passive)
+        case PAGE_CHANNELS.locate: {
+          const req = payload as LocateTargetEx & { passive?: boolean; before?: number; trackScroll?: boolean }
+          const expired = req.before !== undefined && Date.now() >= Number(req.before)
+          const passive = req.passive === true || expired
+          return reader.locate(req, passive, { trackScroll: !passive && req.trackScroll === true })
+        }
         case PAGE_CHANNELS_EX.expectClick: {
           const p = payload as ExpectClick
           if (p.keys !== undefined) {
@@ -356,9 +360,14 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
           return reader.readComments()
         case PAGE_CHANNELS_EX.scrollCart:
           if (payload && typeof payload === 'object' && 'before' in payload && 'deltaY' in payload) {
-            return Date.now() < Number(payload.before) ? reader.scrollCart(Number(payload.deltaY)) : 0
+            return Date.now() < Number(payload.before) ? reader.scrollCart(Number(payload.deltaY), true) : 0
           }
           return reader.scrollCart(Number(payload))
+        case PAGE_CHANNELS_EX.restoreScroll: {
+          const before = payload && typeof payload === 'object' && 'before' in payload ? Number((payload as { before?: number }).before) : undefined
+          if (before !== undefined && Date.now() >= before) return 0
+          return reader.restoreScroll()
+        }
         case PAGE_CHANNELS_EX.cartView:
           return { ...reader.cartView((payload as { passive?: boolean } | null)?.passive === true), ...(lastOperatorInputAt !== undefined ? { operatorInputAgoMs: Math.max(0, timers.now() - lastOperatorInputAt) } : {}) }
         case PAGE_CHANNELS_EX.probe:

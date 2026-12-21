@@ -20,6 +20,8 @@ export const PAGE_CHANNELS_EX = {
    * 只在主进程发的滚轮事件不起作用时用（窗口被完全挡住、最小化时页面不处理滚轮）。
    */
   scrollCart: 'page:scrollCart',
+  /** 隐藏工作页返回可见前，还原隐藏期间记录的横纵向滚动位置（外层页面与内层滚动容器）。payload: { before?: number } | null；回答还原了几个容器 */
+  restoreScroll: 'page:restoreScroll',
   /** 读一个输入框（评论回复框是 'commentInput'）现在的状态。payload: 规则的 key；回答 InputState */
   readInput: 'page:readInput',
   /** 读评论列表（回复评论后回读用）。回答 { user, text }[]，旧的在前、新的在后 */

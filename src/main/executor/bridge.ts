@@ -51,7 +51,7 @@ export class ClickAbortedError extends Error {
 export interface PageBridgeEx extends PageBridge {
   getSnapshot(): Promise<PageSnapshotEx>
   /** 找元素。比约定多带 hidden（covered = 被别的东西压着，offscreen = 不在屏幕里）和挡住它的东西的形状 */
-  locate(target: LocateTargetEx & { passive?: boolean }): Promise<LocateResultEx>
+  locate(target: LocateTargetEx & { passive?: boolean; before?: number; trackScroll?: boolean }): Promise<LocateResultEx>
   /** 读一个表单 / 弹窗（改价窗口是 'priceForm'）的状态 */
   readForm(key: string): Promise<FormState>
   /**
@@ -89,6 +89,8 @@ export interface PageBridgeEx extends PageBridge {
    * 它只挪动列表的位置（和找元素时的 scrollIntoView 一样），不触发任何业务动作；点击仍然只由主进程按坐标发。
    */
   scrollCartBy(deltaY: number, signal?: AbortSignal, before?: number): Promise<number>
+  /** 隐藏工作页返回可见前还原记录的横纵向滚动位置 */
+  restoreScroll?(before?: number): Promise<number>
   /** 换一套规则并下发给页面；之后页面每次重新加载都会自动再发一次 */
   setRules(rules: PageRules): Promise<SetRulesResult>
   onSnapshot(listener: (snapshot: PageSnapshotEx) => void): () => void
@@ -197,7 +199,7 @@ export function createPageBridge(webContents: PageWebContents, options: PageBrid
 
   return {
     getSnapshot: () => request<PageSnapshotEx>(PAGE_CHANNELS.snapshot, null),
-    locate: (target: LocateTargetEx & { passive?: boolean }) => request<LocateResultEx>(PAGE_CHANNELS.locate, target),
+    locate: (target: LocateTargetEx & { passive?: boolean; before?: number; trackScroll?: boolean }) => request<LocateResultEx>(PAGE_CHANNELS.locate, target),
     readForm: (key: string) => request<FormState>(PAGE_CHANNELS_EX.readForm, key),
     readInput: (key: string) => request<InputState>(PAGE_CHANNELS_EX.readInput, key),
     readComments: () => request<{ user: string; text: string }[]>(PAGE_CHANNELS_EX.readComments, null),
@@ -294,6 +296,8 @@ export function createPageBridge(webContents: PageWebContents, options: PageBrid
       if (signal?.aborted) throw new ClickAbortedError()
       return request<number>(PAGE_CHANNELS_EX.scrollCart, before ? { deltaY, before } : deltaY)
     },
+
+    restoreScroll: (before) => request<number>(PAGE_CHANNELS_EX.restoreScroll, before ? { before } : null),
 
     setRules(next) {
       rules = next

@@ -295,3 +295,184 @@ it.skipIf(!enabled)('默认工作页不能借用可见页讲解，隐藏后也�
     expect(await k.problems()).toEqual({blocked:[],mainErrors:[],uiErrors:[]})
   } finally { await app.close() }
 })
+
+it.skipIf(!enabled)('RD-0058：1124×773 默认视口隐藏工作页自动扩宽至容纳百应右侧按钮，6 号代点与 1 号续弹不暂停并还原原页尺寸', { timeout: 80000 }, async () => {
+  requireBuild()
+  const app = await launchApp({
+    config: mockConfig({ levels, products: [], keepExplain: { enabled: true, intervalSec: 10 } }),
+    replay: '01:59 欢迎大家'
+  })
+  try {
+    const k = kit(app)
+    await app.run(`
+      const wc = h.need('page')
+      const host = h.electron.BaseWindow.getAllWindows().find(w=>w.contentView.children.some(v=>v.webContents===wc))
+      host.setOpacity(0); host.setIgnoreMouseEvents(true); host.setContentSize(1544, 875); host.showInactive()
+      const view = host.contentView.children.find(v=>v.webContents===wc)
+      const send = wc.send.bind(wc)
+      wc.send = (name, msg) => {
+        if (name === 'page:setRules') msg.payload = {...msg.payload, rules: arg}
+        send(name, msg)
+      }
+      h.view = view
+      h.visible = () => view.getVisible()
+      h.show = () => h.electron.webContents.getAllWebContents().find(w=>w.getURL().includes('/webTabs/index.html')).executeJavaScript("document.querySelector('#home').click()", true)
+      h.actions = []
+      const input = wc.sendInputEvent.bind(wc)
+      wc.sendInputEvent = e => { h.actions.push([e.type, view.getVisible()]); input(e) }
+    `, BAIYING_RULES.rules)
+    await k.switchPage('?variant=real&live=1&static=1&rowKeys=1&listHeight=420&rowHeight=96&count=10', { waitRead: false })
+    await until('原工作页取得行标识', async () => (await k.state()).cart?.find(r => r.pageRowId))
+    // 复现真实百应桌面行宽：视口 1124×773 时右侧按钮落在 x≈1300（超出 1124 与 1280），扩至 1500 后完整落入视口内
+    await app.js('page', `(() => {
+      const style = document.createElement('style')
+      style.textContent = '.rl-body { width: 1390px; min-width: 1390px; } .rl-list [role="button"] { width: 970px; min-width: 970px; }'
+      document.head.append(style)
+      return true
+    })()`)
+    const beforeBounds = await app.run<{ width: number; height: number }>('return h.view.getBounds()')
+    expect(beforeBounds.width).toBe(1124)
+    expect(beforeBounds.height).toBe(773)
+    const beforeRect = await app.js<{ x: number; right: number }>('page', `(() => {
+      const btn = [...document.querySelectorAll('button')].find(b => b.textContent.trim() === '讲解' && b.closest('[role="button"]')?.querySelector('input')?.value === '6')
+      const r = btn.getBoundingClientRect()
+      return { x: Math.round(r.x), right: Math.round(r.right) }
+    })()`)
+    expect(beforeRect.right).toBeGreaterThan(1124)
+
+    await k.resume()
+    // 切到业务标签隐藏原页
+    await app.js('page', "(()=>{const a=document.createElement('a');a.href='screen.html';a.target='_blank';document.body.append(a);a.click()})()")
+    await until('打开大屏并隐藏原页', () => app.run('return !h.visible()'))
+    const hiddenBounds = await app.run<{ width: number; height: number }>('return h.view.getBounds()')
+    expect(hiddenBounds.width).toBeGreaterThanOrEqual(1500)
+    expect(hiddenBounds.height).toBeGreaterThanOrEqual(800)
+
+    // 操作台代点 6 号讲解：必须命中成功、不暂停
+    expect(await app.js('console', 'window.wzk.explainNow(6)')).toMatchObject({ ok: true })
+    const r6 = await k.waitRecent('6 号讲解', r => r.cartIndex === 6 && r.kind === 'explain' && r.status !== 'executing', 15000)
+    expect(r6).toMatchObject({ status: 'succeeded' })
+    expect((await k.state()).mode).toBe('running')
+
+    // 切到 1 号并验证 1 号持续讲解续弹成功、不暂停
+    expect(await app.js('console', 'window.wzk.explainNow(1)')).toMatchObject({ ok: true })
+    const r1 = await k.waitRecent('1 号讲解', r => r.cartIndex === 1 && r.kind === 'explain' && r.status !== 'executing', 15000)
+    expect(r1).toMatchObject({ status: 'succeeded' })
+    await until('1 号后台续弹成功', async () => (await k.state()).keepExplain?.count === 1, 18000)
+    expect((await k.state()).mode).toBe('running')
+    expect(await k.page()).toMatchObject({ explaining: 1, pops: [1] })
+
+    // 返回原页后恢复 1124×773 前台浏览尺寸，且期间前台可见态 0 次自动输入
+    await app.run('await h.show()')
+    await until('返回原页', () => app.run('return h.visible()'))
+    const afterBounds = await app.run<{ width: number; height: number }>('return h.view.getBounds()')
+    expect(afterBounds).toEqual(beforeBounds)
+    expect(await app.run('return h.actions.filter(([, visible]) => visible)')).toEqual([])
+    expect(await k.problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
+  } finally { await app.close() }
+})
+
+it.skipIf(!enabled)('RD-0058：超宽横向滚动容器隐藏页可安全滚入点击并完整还原横纵向滚动，不可横向滚动时严格拒点', { timeout: 80000 }, async () => {
+  requireBuild()
+  const app = await launchApp({
+    config: mockConfig({ levels, products: [], keepExplain: { enabled: false, intervalSec: 10 } }),
+    replay: '01:59 欢迎大家'
+  })
+  try {
+    const k = kit(app)
+    await app.run(`
+      const wc = h.need('page')
+      const host = h.electron.BaseWindow.getAllWindows().find(w=>w.contentView.children.some(v=>v.webContents===wc))
+      host.setOpacity(0); host.setIgnoreMouseEvents(true); host.setContentSize(1544, 875); host.showInactive()
+      const view = host.contentView.children.find(v=>v.webContents===wc)
+      const send = wc.send.bind(wc)
+      wc.send = (name, msg) => {
+        if (name === 'page:setRules') msg.payload = {...msg.payload, rules: arg}
+        send(name, msg)
+      }
+      h.view = view
+      h.visible = () => view.getVisible()
+      h.show = () => h.electron.webContents.getAllWebContents().find(w=>w.getURL().includes('/webTabs/index.html')).executeJavaScript("document.querySelector('#home').click()", true)
+      h.actions = []
+      const input = wc.sendInputEvent.bind(wc)
+      wc.sendInputEvent = e => { h.actions.push([e.type, view.getVisible()]); input(e) }
+    `, BAIYING_RULES.rules)
+    await k.switchPage('?variant=real&live=1&static=1&rowKeys=1&listHeight=420&rowHeight=96&count=12', { waitRead: false })
+    await until('原工作页取得行标识', async () => (await k.state()).cart?.find(r => r.pageRowId))
+    // 构造即便在 1500px 宽下仍横向溢出的内层横向滚动容器（初始 scrollLeft=60, 列表 scrollTop=100）
+    await app.js('page', `(() => {
+      const style = document.createElement('style')
+      style.id = 'rd58-hscroll'
+      style.textContent = '.rl-list { overflow-x: auto !important; max-width: 900px !important; } .rl-vscroll { width: 1750px !important; min-width: 1750px !important; } .rl-list [role="button"] { width: 1720px !important; min-width: 1720px !important; }'
+      document.head.append(style)
+      const list = document.querySelector('.rl-list')
+      list.scrollLeft = 60
+      __mock.scrollListTo(100)
+      return true
+    })()`)
+    await k.resume()
+    await app.js('page', "(()=>{const a=document.createElement('a');a.href='screen.html';a.target='_blank';document.body.append(a);a.click()})()")
+    await until('打开大屏并隐藏原页', () => app.run('return !h.visible()'))
+
+    // 确认隐藏页下 6 号按钮初始确实落在视口右侧外，然后触发讲解应能安全横向滚入并成功点击
+    expect(await app.js('console', 'window.wzk.explainNow(6)')).toMatchObject({ ok: true })
+    const r6 = await k.waitRecent('超宽容器 6 号讲解', r => r.cartIndex === 6 && r.kind === 'explain' && r.status !== 'executing', 15000)
+    expect(r6).toMatchObject({ status: 'succeeded' })
+    expect((await k.page()).explaining).toBe(6)
+
+    // 返回原页前必须还原横向 scrollLeft=60 与纵向 scrollTop=100
+    await app.run('await h.show()')
+    await until('返回原页', () => app.run('return h.visible()'))
+    expect(await app.js('page', '[document.querySelector(".rl-list").scrollLeft, __mock.listScrollTop()]')).toEqual([60, 100])
+    expect(await app.run('return h.actions.filter(([, visible]) => visible)')).toEqual([])
+
+    // 高缩放 1.25（CSS 视口 1200px < 1390px 百应行宽）+ 浏览副本确认同场：隐藏原页可横向滚入命中并零输入打到浏览副本
+    await app.js('page', `(() => {
+      document.getElementById('rd58-hscroll').textContent = '.rl-body { width: 1390px; min-width: 1390px; } .rl-list [role="button"] { width: 970px; min-width: 970px; }'
+      window.scrollTo(0, 0)
+      __mock.scrollListTo(0)
+      return true
+    })()`)
+    await app.run(`
+      const wc = h.home = h.need('page')
+      wc.setZoomFactor(1.25)
+      h.bar = h.electron.webContents.getAllWebContents().find(w=>w.getURL().includes('/webTabs/index.html'))
+      h.browseInputs = []
+      wc.on('wzk-browse-page', copy => {
+        if (!copy) return
+        h.copy = copy
+        const send = copy.sendInputEvent.bind(copy)
+        copy.sendInputEvent = e => { h.browseInputs.push(e.type); send(e) }
+      })
+    `)
+    await until('后台运行按钮可用', () => app.run("return h.bar.executeJavaScript(\"!document.querySelector('#browse').hidden\", true)"))
+    await app.run("return h.bar.executeJavaScript(\"document.querySelector('#browse').click()\", true)")
+    await until('等待确认同一场', () => app.run("return h.bar.executeJavaScript(\"!document.querySelector('#check').hidden\", true)"))
+    await app.run("return h.bar.executeJavaScript(\"document.querySelector('#confirm').click()\", true)")
+    await until('后台就绪', () => app.run("return h.bar.executeJavaScript(\"document.querySelector('#browse').textContent.includes('后台就绪')\", true)"))
+    expect(await app.js('console', 'window.wzk.explainNow(4)')).toMatchObject({ ok: true })
+    const r4 = await k.waitRecent('高缩放浏览副本下 4 号讲解', r => r.cartIndex === 4 && r.kind === 'explain' && r.status !== 'executing', 15000)
+    expect(r4).toMatchObject({ status: 'succeeded' })
+    expect(await app.run('return h.home.executeJavaScript("__mock.state.explaining")')).toBe(4)
+    expect(await app.run('return h.copy.executeJavaScript("__mock.state.clicks")')).toBe(0)
+    expect(await app.run('return h.browseInputs')).toEqual([])
+    await app.run("return h.bar.executeJavaScript(\"[...document.querySelectorAll('.tab button:last-child')].at(-1)?.click(); document.querySelector('#home').click()\", true)")
+    await until('关闭浏览副本并回到原页', () => app.run('return h.visible()'))
+    expect(await app.js('page', '[document.scrollingElement.scrollLeft, __mock.listScrollTop()]')).toEqual([0, 0])
+    await app.run("h.home.setZoomFactor(1)")
+
+    // 切换为不可横向滚动（overflow-x: clip 禁止脚本与用户横向滚动），按钮仍在视口外：必须严格拒点（clicks 不增加）
+    const clicksBefore = (await k.page()).clicks
+    await app.js('page', `(() => {
+      document.getElementById('rd58-hscroll').textContent = 'html, body { overflow-x: clip !important; } .rl-list { overflow-x: clip !important; max-width: 900px !important; } .rl-vscroll { width: 1750px !important; min-width: 1750px !important; } .rl-list [role="button"] { width: 1720px !important; min-width: 1720px !important; }'
+      document.querySelector('.rl-list').scrollLeft = 0
+      return true
+    })()`)
+    await app.js('page', "(()=>{const a=document.createElement('a');a.href='screen.html';a.target='_blank';document.body.append(a);a.click()})()")
+    await until('再次隐藏原页', () => app.run('return !h.visible()'))
+    expect(await app.js('console', 'window.wzk.explainNow(2)')).toMatchObject({ ok: true })
+    await until('不可横向滚动时拒点并暂停', async () => (await k.state()).mode === 'paused', 15000)
+    expect((await k.page()).clicks).toBe(clicksBefore)
+    expect((await k.state()).alerts.some(a => a.message.includes('不在屏幕内'))).toBe(true)
+  } finally { await app.close() }
+})

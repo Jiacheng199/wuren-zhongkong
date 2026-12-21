@@ -47,3 +47,15 @@ it('业务网页只允许无凭据的可信 HTTPS 地址，登录与普通业务
   expect(isLogin(new URL('https://sso.douyin.com/'))).toBe(true)
   expect(isLogin(new URL('https://buyin.jinritemai.com/dashboard/live/screen'))).toBe(false)
 })
+
+it('隐藏工作页最小尺寸覆盖真实百应按钮右边缘，1124×773 与 1280×800 均会扩宽', async () => {
+  const { hiddenWorkBounds, workPageMinimum } = await import('../shared/webTabs')
+  // 真实百应现场实测：6 号“讲解”按钮 (1305, 673) 宽 68（右边缘 1373）、7 号 (1310, 401) 宽 68（右边缘 1378）
+  expect(workPageMinimum.width).toBeGreaterThanOrEqual(1500)
+  expect(workPageMinimum.height).toBeGreaterThanOrEqual(800)
+  expect(hiddenWorkBounds({ x: 0, y: 102, width: 1124, height: 773 })).toEqual({ x: 0, y: 102, width: 1500, height: 800 })
+  expect(hiddenWorkBounds({ x: 0, y: 102, width: 1280, height: 800 })).toEqual({ x: 0, y: 102, width: 1500, height: 800 })
+  expect(hiddenWorkBounds({ x: 0, y: 102, width: 1024, height: 720 })).toEqual({ x: 0, y: 102, width: 1500, height: 800 })
+  const wide = { x: 0, y: 102, width: 1600, height: 900 }
+  expect(hiddenWorkBounds(wide)).toBe(wide)
+})

@@ -633,3 +633,22 @@ it('搜索和排序变化触发商品视图失效，清除条件后恢复，不�
   await settle()
   expect(snapshots().at(-1)).not.toHaveProperty('cartRestricted')
 })
+
+it('RD-0058：过期 locate 请求降级为只读不滚动，browseOnly 拒绝 restoreScroll', async () => {
+  const { page, agent } = start('')
+  agent.handle(PAGE_CHANNELS.setRules, MOCK_RULES)
+  let scrolled = 0
+  const btn = page.buttons('讲解')[2]!
+  const realRect = page.geometry.rect.bind(page.geometry)
+  page.geometry.rect = (el) => (el === btn ? { x: 1305, y: 200, width: 68, height: 32 } : realRect(el))
+  page.geometry.scrollIntoView = () => { scrolled++ }
+  // 已过期的 before：必须自动退回 passive，不触发 scrollIntoView
+  const expired = agent.handle(PAGE_CHANNELS.locate, { type: 'explainButton', cartIndex: 3, before: Date.now() - 1, trackScroll: true }) as { visible?: boolean; hidden?: string }
+  expect(expired).toMatchObject({ visible: false, hidden: 'offscreen' })
+  expect(scrolled).toBe(0)
+  // 过期 restoreScroll 不执行
+  expect(agent.handle(PAGE_CHANNELS_EX.restoreScroll, { before: Date.now() - 1 })).toBe(0)
+  // 浏览副本拒绝 restoreScroll
+  const browse = createPageAgent({ window: page.window, document: page.document, geometry: page.geometry, browseOnly: true, send: () => {}, animationFrame: null })
+  expect(() => browse.handle(PAGE_CHANNELS_EX.restoreScroll, null)).toThrow('浏览页不接受执行请求')
+})

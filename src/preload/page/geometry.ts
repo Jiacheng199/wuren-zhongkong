@@ -31,6 +31,16 @@ export interface Geometry {
    * 只读。用来知道“列表露在屏幕里的是哪一块”。
    */
   scrollerOf(el: Element): Element | undefined
+  /** 收集可能被滚动的祖先容器（含页面根滚动元素）当前的横纵向滚动位置，供隐藏工作页返回可见前还原 */
+  captureScroll?(el: Element): ScrollSnapshot[]
+  /** 还原先前记录的滚动容器横纵向位置，返回实际还原的容器数 */
+  restoreScroll?(saved: readonly ScrollSnapshot[]): number
+}
+
+export interface ScrollSnapshot {
+  node: Element
+  left: number
+  top: number
 }
 
 export interface ScrollBox {
@@ -47,14 +57,35 @@ export interface ScrollBox {
 const CLICKABLE = 'button, a, [role="button"], [role="tab"], [role="menuitem"]'
 
 export function browserGeometry(win: Window): Geometry {
+  const isScrollOverflow = (v: string): boolean => v === 'auto' || v === 'scroll' || v === 'overlay'
   /** 往上找第一个内容比自己高、并且允许上下滚动的容器 */
   const scroller = (el: Element): Element | undefined => {
     for (let node = el.parentElement; node && node !== win.document.documentElement && node !== win.document.body; node = node.parentElement) {
       if (node.scrollHeight <= node.clientHeight + 1) continue
-      const overflow = win.getComputedStyle(node).overflowY
-      if (overflow === 'auto' || overflow === 'scroll' || overflow === 'overlay') return node
+      if (isScrollOverflow(win.getComputedStyle(node).overflowY)) return node
     }
     return undefined
+  }
+  const horizontalClipped = (el: Element): boolean => {
+    const r = el.getBoundingClientRect()
+    if (r.left < 0 || r.right > win.innerWidth) return true
+    for (let node = el.parentElement; node && node !== win.document.documentElement && node !== win.document.body; node = node.parentElement) {
+      if (node.scrollWidth <= node.clientWidth + 1) continue
+      if (!isScrollOverflow(win.getComputedStyle(node).overflowX)) continue
+      const nr = node.getBoundingClientRect()
+      if (r.left < nr.left || r.right > nr.right) return true
+    }
+    return false
+  }
+  const verticalClipped = (el: Element): boolean => {
+    const r = el.getBoundingClientRect()
+    if (r.top < 0 || r.bottom > win.innerHeight) return true
+    const box = scroller(el)
+    if (box) {
+      const nr = box.getBoundingClientRect()
+      if (r.top < nr.top || r.bottom > nr.bottom) return true
+    }
+    return false
   }
   return {
     rect(el) {
@@ -69,7 +100,9 @@ export function browserGeometry(win: Window): Geometry {
       return el.getClientRects().length > 0
     },
     scrollIntoView(el) {
-      el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' })
+      const hClip = horizontalClipped(el)
+      const vClip = verticalClipped(el)
+      el.scrollIntoView({ block: vClip || !hClip ? 'center' : 'nearest', inline: hClip ? 'center' : 'nearest', behavior: 'instant' })
     },
     looksClickable(el) {
       if (el.matches(CLICKABLE)) return true
@@ -88,6 +121,34 @@ export function browserGeometry(win: Window): Geometry {
       const before = node.scrollTop
       node.scrollTo({ top: before + deltaY, behavior: 'instant' })
       return node.scrollTop - before
+    },
+    captureScroll(el) {
+      const out: ScrollSnapshot[] = []
+      const seen = new Set<Element>()
+      const push = (node: Element | null | undefined): void => {
+        if (!node || seen.has(node)) return
+        seen.add(node)
+        out.push({ node, left: node.scrollLeft, top: node.scrollTop })
+      }
+      for (let node = el.parentElement; node && node !== win.document.documentElement && node !== win.document.body; node = node.parentElement) {
+        const style = win.getComputedStyle(node)
+        const canY = node.scrollHeight > node.clientHeight + 1 && (isScrollOverflow(style.overflowY) || style.overflowY === 'hidden')
+        const canX = node.scrollWidth > node.clientWidth + 1 && (isScrollOverflow(style.overflowX) || style.overflowX === 'hidden')
+        if (canY || canX) push(node)
+      }
+      push(win.document.scrollingElement ?? win.document.documentElement)
+      return out
+    },
+    restoreScroll(saved) {
+      let restored = 0
+      for (const { node, left, top } of saved) {
+        if (!node.isConnected) continue
+        if (node.scrollLeft !== left || node.scrollTop !== top) {
+          node.scrollTo({ left, top, behavior: 'instant' })
+          restored++
+        }
+      }
+      return restored
     }
   }
 }

@@ -33,9 +33,12 @@ export function hiddenWorkPage(host: BaseWindow | undefined, front: WebContents,
     if (!wait || !attached()) return
     const token = epoch
     const before = Date.now() + 400
-    // 标记旧输入失效后，等渲染端处理已发出的滚轮。过期或再切页就放弃恢复。
+    // 标记旧输入失效后，等渲染端处理已发出的滚轮/定位滚动，再依次还原全部横纵向滚动容器与列表纵向位置。过期或再切页就放弃恢复。
     wait((async () => {
       await new Promise(resolve => setTimeout(resolve, 65))
+      if (token !== epoch || !attached() || Date.now() >= before) return
+      await source.restoreScroll?.(before)
+      if (token !== epoch || !attached() || Date.now() >= before) return
       const state = await source.cartView({ passive: true })
       if (top === undefined || state.scrollTop === undefined || top === state.scrollTop ||
           token !== epoch || !attached() || Date.now() >= before) return
@@ -89,8 +92,18 @@ export function originalExplain(source: PageBridgeEx, snap: PageSnapshotEx, reco
         s.currentExplainCartIndex !== snap.currentExplainCartIndex && s.currentExplainCartIndex !== n)) throw Error('讲解状态变化，未继续操作')
     return s
   }
-  const button = pop ? { type: 'cartButton', cartIndex: n, button: 'explainPop' } as const : { type: 'explainButton', cartIndex: n } as const
-  const locate = () => { check(); return source.locate({ ...button, passive: true }) }
+  const button = pop
+    ? { type: 'cartButton', cartIndex: n, button: 'explainPop', ...(record.pageTarget ? { pageTarget: record.pageTarget } : {}) } as const
+    : { type: 'explainButton', cartIndex: n, ...(record.pageTarget ? { pageTarget: record.pageTarget } : {}) } as const
+  // 定位阶段仅在已核实隐藏的工作页内允许安全滚入横向/纵向越界按钮并记录原位置；
+  // 点击前重检严格保持 passive: true，绝不挪动页面，发现坐标或状态变化立即拒点。
+  const locate = async () => {
+    check()
+    const found = await source.locate({ ...button, before: Date.now() + 200, trackScroll: true })
+    check()
+    return found
+  }
+  const locatePassive = () => { check(); return source.locate({ ...button, passive: true }) }
   return {
     getSnapshot, locate,
     cartView: () => { check(); return source.cartView({ passive: true }) },
@@ -99,7 +112,7 @@ export function originalExplain(source: PageBridgeEx, snap: PageSnapshotEx, reco
       await verifyBrowser()
       const latest = await getSnapshot()
       const item = latest.cart.find(r => r.cartIndex === n)
-      const found = await locate()
+      const found = await locatePassive()
       check()
       const r = found.rect
       if (clicked || !item || item.explaining !== pop || !found.found || !found.visible || found.disabled ||

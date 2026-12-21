@@ -30,15 +30,36 @@ const channels = process.argv.includes('--wzk-browse-only')
   : [...Object.values(PAGE_CHANNELS), ...Object.values(PAGE_CHANNELS_EX)]
 for (const channel of channels) {
   ipcRenderer.on(channel, (_event, request: PageRequest) => {
+    const beforeScroll = channel === PAGE_CHANNELS.locate ? agent.reader.scrollEpoch() : 0
     let reply: PageReply
     try {
       reply = { id: request.id, ok: true, result: agent.handle(channel, request.payload) }
     } catch (error) {
       reply = { id: request.id, ok: false, error: error instanceof Error ? error.message : String(error) }
     }
+    // 定位滚入后（尤其是高缩放或横向滚动容器）等一帧排版与滚动钳位落定，再按只读方式复读最终坐标，避免点击前重检因帧间漂移误拒。
+    if (channel === PAGE_CHANNELS.locate && reply.ok && agent.reader.scrollEpoch() !== beforeScroll && request.payload && typeof request.payload === 'object') {
+      const finish = (): void => {
+        let settled: PageReply
+        try {
+          settled = { id: request.id, ok: true, result: agent.handle(channel, { ...(request.payload as Record<string, unknown>), passive: true }) }
+        } catch (error) {
+          settled = { id: request.id, ok: false, error: error instanceof Error ? error.message : String(error) }
+        }
+        ipcRenderer.send(PAGE_REPLY_CHANNEL, settled)
+      }
+      const timer = setTimeout(() => { cancelAnimationFrame(frame); finish() }, 200)
+      const frame = requestAnimationFrame(() => { clearTimeout(timer); finish() })
+      return
+    }
     // 隐藏视图中的虚拟列表可能到下一帧才换行，不能让后续滚动越过尚未画出的商品。
     if (channel === PAGE_CHANNELS_EX.scrollCart && reply.ok && reply.result && typeof request.payload === 'object') {
       const timer = setTimeout(() => { cancelAnimationFrame(frame); ipcRenderer.send(PAGE_REPLY_CHANNEL, reply) }, 1100)
+      const frame = requestAnimationFrame(() => { clearTimeout(timer); ipcRenderer.send(PAGE_REPLY_CHANNEL, reply) })
+      return
+    }
+    if (channel === PAGE_CHANNELS_EX.restoreScroll && reply.ok && reply.result) {
+      const timer = setTimeout(() => { cancelAnimationFrame(frame); ipcRenderer.send(PAGE_REPLY_CHANNEL, reply) }, 150)
       const frame = requestAnimationFrame(() => { clearTimeout(timer); ipcRenderer.send(PAGE_REPLY_CHANNEL, reply) })
       return
     }

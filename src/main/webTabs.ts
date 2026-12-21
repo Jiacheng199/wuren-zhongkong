@@ -1,7 +1,7 @@
 import { WebContentsView, type BaseWindow, type Rectangle } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { isLogin, workPageMinimum, type TabState } from '../shared/webTabs'
+import { hiddenWorkBounds, isLogin, type TabState } from '../shared/webTabs'
 
 const mockUrl = (name: string) => pathToFileURL(join(__dirname, '../../mock/zhongkong', name)).href
 export const liveUrl = 'https://buyin.jinritemai.com/dashboard/live/control'
@@ -68,11 +68,9 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
   let notice = ''
   let timeout: ReturnType<typeof setTimeout> | undefined
   const current = () => children.get(active)?.view ?? page
-  // 原页隐藏后保留桌面布局，窄窗口下商品按钮和回复框不被列宽裁掉。浏览页始终按窗口显示。
-  // 已有桌面尺寸时不重新排版，避免隐藏瞬间重建渲染表面，拖慢后台刷新。
-  const workBounds = () => bounds.width >= 1024 && bounds.height >= 720
-    ? bounds
-    : { ...bounds, width: Math.max(bounds.width, workPageMinimum.width), height: Math.max(bounds.height, workPageMinimum.height) }
+  // 原页隐藏后保留足够容纳真实百应右侧按钮的桌面布局（含 1124×773、1280×800 等窗口），浏览页始终按窗口显示。
+  // 已有足够桌面尺寸（>= workPageMinimum）时不重新排版；返回可见时恢复原浏览尺寸 bounds。
+  const workBounds = () => hiddenWorkBounds(bounds)
   function arrange(rect: Rectangle) {
     const height = Math.min(rect.height, pending ? 80 : 40)
     bar.setBounds({...rect, height})

@@ -51,7 +51,7 @@ export interface PageReader {
   setRules(rules: PageRules): SetRulesResult
   hasRules(): boolean
   snapshot(): PageSnapshotEx
-  locate(target: LocateTargetEx, passive?: boolean): LocateResultEx
+  locate(target: LocateTargetEx, passive?: boolean, options?: { trackScroll?: boolean }): LocateResultEx
   /** 读一个表单 / 弹窗（改价窗口）的状态 */
   readForm(key: string): FormState
   /** 读一个单独的输入框（评论回复框）的状态 */
@@ -68,7 +68,11 @@ export interface PageReader {
    */
   cartView(passive?: boolean): CartView
   /** 后备：把商品列表所在的滚动区域往下滚 deltaY 像素（负数往上），返回实际滚了多少。读不到商品行时不动 */
-  scrollCart(deltaY: number): number
+  scrollCart(deltaY: number, trackScroll?: boolean): number
+  /** 还原隐藏工作页滚动前记录的各容器横纵向位置，返回实际还原的容器数 */
+  restoreScroll(): number
+  /** locate 实际调用过 scrollIntoView 的次数（供 preload 在滚入后等一帧再复读稳定坐标） */
+  scrollEpoch(): number
 }
 
 /** 网址是否符合某个模式：默认按前缀；以 * 开头表示“包含后面这一段” */
@@ -82,6 +86,14 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
   let rules: PageRules | undefined
   let ruleSet: RuleSet = {}
   let ruleErrors: string[] = []
+  /** 隐藏工作页滚入按钮或滚动列表前记下的初始横纵向位置（同一容器只记首次值，返回可见前一次性还原） */
+  const savedScrolls = new Map<Element, { left: number; top: number }>()
+  let locateScrollCount = 0
+  const recordScrollFor = (el: Element): void => {
+    for (const item of geometry.captureScroll?.(el) ?? []) {
+      if (!savedScrolls.has(item.node)) savedScrolls.set(item.node, { left: item.left, top: item.top })
+    }
+  }
 
   /** 一次读取里共用的东西：全页文字段、各区域 */
   interface Scan {
@@ -734,11 +746,19 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     return view
   }
 
-  function scrollCart(deltaY: number): number {
+  function scrollCart(deltaY: number, trackScroll = false): number {
     if (!rules || !Number.isFinite(deltaY) || deltaY === 0) return 0
     const rows = readList(scan(), RULE_KEYS.cart)?.rows ?? []
     if (rows.length === 0) return 0
+    if (trackScroll) recordScrollFor(rows[0]!.row)
     return geometry.scrollBy(rows[0]!.row, deltaY)
+  }
+
+  function restoreScroll(): number {
+    if (savedScrolls.size === 0) return 0
+    const items = [...savedScrolls.entries()].map(([node, pos]) => ({ node, ...pos }))
+    savedScrolls.clear()
+    return geometry.restoreScroll?.(items) ?? 0
   }
 
   function resolveTarget(s: Scan, target: LocateTargetEx): Element | undefined {
@@ -767,7 +787,7 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     return rule?.kind === 'element' ? findElement(s, rule) : undefined
   }
 
-  function locate(target: LocateTargetEx, passive = false): LocateResultEx {
+  function locate(target: LocateTargetEx, passive = false, options?: { trackScroll?: boolean }): LocateResultEx {
     if (!rules) return { found: false }
     const el = resolveTarget(scan(), target)
     if (!el) return { found: false }
@@ -810,6 +830,8 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     }
     if (!passive && !visible && !lockedInPlace(rect)) {
       // 不在屏幕内、或者只露出一部分：滚到可视区中间再看一次。被弹窗挡住的话滚了也没用，照样是不可见
+      if (options?.trackScroll) recordScrollFor(el)
+      locateScrollCount++
       geometry.scrollIntoView(el)
       rect = geometry.rect(el)
       visible = hittable(rect)
@@ -902,7 +924,9 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     readComments,
     classify,
     cartView,
-    scrollCart
+    scrollCart,
+    restoreScroll,
+    scrollEpoch: () => locateScrollCount
   }
 }
 

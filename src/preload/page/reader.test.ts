@@ -723,3 +723,47 @@ describe('评论回复框：边界情况', () => {
     expect(reader.readInput('commentInput')).toMatchObject({ focused: false, focusedPlaceholder: HOST_HINT })
   })
 })
+
+describe('RD-0058：隐藏工作页 trackScroll 与 restoreScroll 保护首次滚动位置', () => {
+  it('多次滚入后 restoreScroll 只还原回首次滚动前的横纵向位置，未传 trackScroll 不记录', () => {
+    const { page, reader } = open()
+    const container = page.document.body
+    let left = 45
+    let top = 120
+    let restoredCalls = 0
+    page.geometry.captureScroll = () => [{ node: container, left, top }]
+    page.geometry.restoreScroll = (saved) => {
+      restoredCalls++
+      left = saved[0]!.left
+      top = saved[0]!.top
+      return saved.length
+    }
+    const realRect = page.geometry.rect.bind(page.geometry)
+    const realTop = page.geometry.topElementAt.bind(page.geometry)
+    const btn3 = page.buttons('讲解')[2]!
+    page.geometry.rect = (el) => (el === btn3 ? { x: 1305 - left, y: 200, width: 68, height: 32 } : realRect(el))
+    page.geometry.topElementAt = (x, y) => {
+      const r = page.geometry.rect(btn3)
+      if (x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height) return btn3
+      return realTop(x, y)
+    }
+    page.geometry.scrollIntoView = () => {
+      left = 420
+      top = 310
+    }
+    // 未开 trackScroll 时不记录，restoreScroll 无操作
+    expect(reader.locate({ type: 'explainButton', cartIndex: 3 }, false)).toMatchObject({ found: true, visible: true })
+    expect(reader.restoreScroll()).toBe(0)
+    // 复位到初始状态，开启 trackScroll 滚入后再模拟二次变化，restoreScroll 必须回到 (45, 120)
+    left = 45
+    top = 120
+    expect(reader.locate({ type: 'explainButton', cartIndex: 3 }, false, { trackScroll: true })).toMatchObject({ found: true, visible: true })
+    expect(left).toBe(420)
+    left = 600
+    top = 500
+    expect(reader.restoreScroll()).toBe(1)
+    expect(restoredCalls).toBe(1)
+    expect([left, top]).toEqual([45, 120])
+    expect(reader.restoreScroll()).toBe(0)
+  })
+})
