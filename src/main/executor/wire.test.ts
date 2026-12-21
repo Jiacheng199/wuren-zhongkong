@@ -1,9 +1,9 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PageSnapshotEx, ManualActionPayload } from '../../preload/page/protocol'
-import { exportPageInventory } from './probe'
+import { exportPageInventory, exportPageInventoryDetailed, sanitizeProbeUrl } from './probe'
 import { MISSING_GRACE_MS, NOT_LIVE_GRACE_MS, connectPageToEngine, createExplainTracker, createLiveClock, type ConnectOptions } from './wire'
 
 function setup(options?: ConnectOptions) {
@@ -488,6 +488,101 @@ describe('页面探查：导出到本地文件', () => {
 
   it('正式安装包里不能用', async () => {
     await expect(exportPageInventory(bridge, { dir: tmpdir(), isPackaged: true })).rejects.toThrow('只在开发时可用')
+    await expect(exportPageInventoryDetailed(bridge, { dir: tmpdir(), isPackaged: true })).rejects.toThrow('只在开发时可用')
+  })
+
+  it('正式安装包传 allowPackaged: true 可只读导出，exportPageInventoryDetailed 返回摘要且文件权限为 0600', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'wzk-probe-pkg-'))
+    const asked: unknown[] = []
+    try {
+      const detailed = await exportPageInventoryDetailed(
+        {
+          probe: async () =>
+            ({
+              format: 2,
+              at: '2026-12-21T10:00:00.000Z',
+              url: 'https://buyin.jinritemai.com/dashboard/live/control',
+              title: '百应中控台',
+              viewport: { width: 1280, height: 800 },
+              headings: ['商品列表'],
+              buttons: [
+                { text: '讲解', count: 5, disabledCount: 0, tag: 'button', path: 'div > button', rowSamples: [] },
+                { text: '置顶', count: 5, disabledCount: 0, tag: 'button', path: 'div > button', rowSamples: [] }
+              ],
+              repeats: [{ path: 'div', child: 'div', count: 5, samples: [] }],
+              inputs: [],
+              iframes: 0,
+              notes: []
+            }) as never,
+          getSnapshot: bridge.getSnapshot,
+          cartView: async (options) => {
+            asked.push(options)
+            return { rows: [], wheelPoint: undefined, visibleHeight: 400, rowHeight: 80 }
+          }
+        },
+        { dir, isPackaged: true, allowPackaged: true, now: () => new Date(2026, 11, 21, 16, 30, 5) }
+      )
+      expect(detailed.filename).toBe('页面清单-20261221-163005.json')
+      expect(detailed.file).toBe(join(dir, 'page-probe', '页面清单-20261221-163005.json'))
+      expect(detailed.summary).toEqual({
+        page: 'liveConsole',
+        live: true,
+        cartCount: 1,
+        buttonGroups: 2,
+        repeats: 1,
+        missingCount: 1
+      })
+      expect(asked).toEqual([{ passive: true }])
+      if (process.platform !== 'win32') {
+        expect((await stat(detailed.file)).mode & 0o777).toBe(0o600)
+      }
+      const compatFile = await exportPageInventory(bridge, { dir, isPackaged: true, allowPackaged: true, now: () => new Date(2026, 11, 21, 16, 30, 6) })
+      expect(compatFile).toBe(join(dir, 'page-probe', '页面清单-20261221-163006.json'))
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('导出前防御性剥离 URL query/hash 与本地用户名路径，并将 title 限制在 60 字以内', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'wzk-probe-sanitize-'))
+    try {
+      const longTitle = '百应中控台'.repeat(20)
+      const detailed = await exportPageInventoryDetailed(
+        {
+          probe: async () =>
+            ({
+              format: 2,
+              at: '2026-12-21T10:00:00.000Z',
+              url: 'https://user:pass@buyin.jinritemai.com/dashboard/live/control?room_id=998877&token=secret_tok#panel',
+              title: longTitle,
+              viewport: { width: 1280, height: 800 },
+              headings: [],
+              buttons: [],
+              repeats: [],
+              inputs: [],
+              iframes: 0,
+              notes: []
+            }) as never,
+          getSnapshot: bridge.getSnapshot
+        },
+        { dir, isPackaged: false, now: () => new Date(2026, 11, 21, 17, 0, 0) }
+      )
+      expect(detailed.content.inventory.url).toBe('https://buyin.jinritemai.com/dashboard/live/control')
+      expect(Array.from(detailed.content.inventory.title)).toHaveLength(60)
+      const saved = await readFile(detailed.file, 'utf8')
+      expect(saved).not.toContain('room_id')
+      expect(saved).not.toContain('secret_tok')
+      expect(saved).not.toContain('#panel')
+      expect(saved).not.toContain('user:pass')
+
+      expect(sanitizeProbeUrl('file:///Users/alice/Desktop/console.html?uid=123#top')).toBe('file:///console.html')
+      expect(sanitizeProbeUrl('file:///C:/Users/Administrator/AppData/mock-live.html?token=abc')).toBe('file:///mock-live.html')
+      expect(sanitizeProbeUrl('file://…Users/alice/live.html')).toBe('file:///live.html')
+      expect(sanitizeProbeUrl('file:///Users/alice/')).toBe('file:///mock')
+      expect(sanitizeProbeUrl('file:///mock?a=1#b')).toBe('file:///mock')
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })
 

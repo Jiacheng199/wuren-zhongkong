@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { hostname } from 'node:os'
 import { join } from 'node:path'
 import type { EngineState } from '@shared/types'
 import { isDeepSeek } from '@shared/deepseek'
@@ -9,12 +10,174 @@ import { DEFAULT_COMMENT_REPLY, KNOWLEDGE_MAX_CHARS, COMMENT_REPLY_RANGES } from
 import type { ConfigStore } from '../config/store'
 import type { FeedbackService } from '../feedback/service'
 import {
-  LIMIT, PORT, pair, seal, unseal,
+  LIMIT, PORT, PROBE_LIMIT, pair, seal, unseal,
   type AcceptanceCatalogWire, type AcceptanceReceipt, type AcceptanceResultReport,
-  type FeedbackImageReport, type ImageReceipt
+  type FeedbackImageReport, type ImageReceipt,
+  type LiveDiagnosticsWire, type PageProbeReceipt, type PageProbeReport
 } from './wire'
 
-interface DeviceOptions {
+const SAFE_CODE_RE = /^[a-zA-Z0-9:_-]{1,48}$/
+const ALLOWED_RENDERING = new Set<LiveDiagnosticsWire['pageRendering']>(['ok', 'stalled', 'unknown'])
+const ALLOWED_MISSING_FIELDS = new Set<'account' | 'shop' | 'room'>(['account', 'shop', 'room'])
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function localHostTokens(): string[] {
+  try {
+    const raw = hostname().trim()
+    if (!raw || raw.length < 3 || raw.toLowerCase() === 'localhost') return []
+    const tokens = [raw]
+    const short = raw.replace(/\.local$/i, '')
+    if (short && short !== raw && short.length >= 3 && short.toLowerCase() !== 'localhost') tokens.push(short)
+    return tokens
+  } catch {
+    return []
+  }
+}
+
+function stripHostnames(text: string): string {
+  let out = text
+  for (const token of localHostTokens()) {
+    out = out.replace(new RegExp(escapeRegExp(token), 'gi'), '')
+  }
+  out = out
+    .replace(/\b(?:DESKTOP|LAPTOP|WIN|PC|MACBOOK|IMAC)-[A-Za-z0-9-]{3,}\b/gi, '')
+    .replace(/\b[A-Za-z0-9-]{2,}\.local\b/gi, '')
+  return out
+}
+
+function safeCode(value: unknown, secrets: readonly string[], maxLen = 48): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (!trimmed || trimmed.length > maxLen || !SAFE_CODE_RE.test(trimmed)) return undefined
+  if (scrubText(trimmed, secrets) !== trimmed) return undefined
+  return trimmed
+}
+
+function sanitizeMicStatus(value: unknown, secrets: readonly string[]): string | undefined {
+  if (typeof value !== 'string') return undefined
+  let out = scrubText(value, secrets)
+  out = stripHostnames(out)
+  out = out
+    .replace(/https?:\/\/\S*/gi, '')
+    .replace(/file:\/\/\S*/gi, '')
+    .replace(/\?\S*/g, '')
+    .replace(/\b(?:SN|S\/N|SERIAL|VID|PID|DEV|HDAUDIO|USB|PCI|ACPI)[-_:=\\][A-Za-z0-9_\\&.-]{2,}/gi, '')
+    .replace(/\{[0-9a-fA-F-]{8,}\}/g, '')
+    .replace(/\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b/g, '')
+    .replace(/\b(?=[A-Za-z0-9]*\d)(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{10,}\b/g, '')
+    .replace(/\b\d{10,}\b/g, '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+  out = Array.from(out).slice(0, 40).join('').trim()
+  return out || undefined
+}
+
+function sanitizeDiagLine(value: unknown, secrets: readonly string[]): string | undefined {
+  if (typeof value !== 'string') return undefined
+  let out = scrubText(value, secrets)
+  out = stripHostnames(out)
+  out = out
+    .replace(/https?:\/\/\S*/gi, '***')
+    .replace(/file:\/\/\S*/gi, '***')
+    .replace(/\?\S*/g, '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+  out = Array.from(out).slice(0, 120).join('').trim()
+  return out || undefined
+}
+
+/**
+ * 客户端发送实时诊断到 Mac 后台前的严格白名单清洗：
+ * 仅保留协议允许的结构化脱敏字段，拦截任意注入字段、密钥、URL/query、设备序列号与系统主机名。
+ */
+export function sanitizeLiveDiagnostics(raw: LiveDiagnosticsWire | undefined, secrets: string[]): LiveDiagnosticsWire | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  if (typeof raw.collectedAt !== 'number' || !Number.isFinite(raw.collectedAt)) return undefined
+
+  const liveElapsedMin =
+    raw.liveElapsedMin === null
+      ? null
+      : typeof raw.liveElapsedMin === 'number' && Number.isFinite(raw.liveElapsedMin) && raw.liveElapsedMin >= 0
+        ? raw.liveElapsedMin
+        : undefined
+
+  const pageRendering: LiveDiagnosticsWire['pageRendering'] =
+    typeof raw.pageRendering === 'string' && ALLOWED_RENDERING.has(raw.pageRendering as LiveDiagnosticsWire['pageRendering'])
+      ? (raw.pageRendering as LiveDiagnosticsWire['pageRendering'])
+      : 'unknown'
+
+  let background: LiveDiagnosticsWire['background'] | undefined
+  if (raw.background && typeof raw.background === 'object') {
+    const bg = raw.background
+    const phase = safeCode(bg.phase, secrets)
+    if (phase) {
+      const probeStage = safeCode(bg.probeStage, secrets)
+      const reason = safeCode(bg.reason, secrets)
+      const missingFields = Array.isArray(bg.missingFields)
+        ? Array.from(new Set(
+            bg.missingFields.filter((f): f is 'account' | 'shop' | 'room' =>
+              typeof f === 'string' && ALLOWED_MISSING_FIELDS.has(f as 'account' | 'shop' | 'room')
+            )
+          ))
+        : []
+      background = {
+        phase,
+        canEnterBrowse: bg.canEnterBrowse === true,
+        hasBrowseCopy: bg.hasBrowseCopy === true,
+        ...(probeStage ? { probeStage } : {}),
+        ...(reason ? { reason } : {}),
+        ...(missingFields.length > 0 ? { missingFields } : {})
+      }
+    }
+  }
+
+  const rawCart = raw.cart && typeof raw.cart === 'object' ? raw.cart : undefined
+  const known = typeof rawCart?.known === 'number' && Number.isFinite(rawCart.known) && rawCart.known >= 0 ? Math.trunc(rawCart.known) : 0
+  const total =
+    rawCart?.total === null
+      ? null
+      : typeof rawCart?.total === 'number' && Number.isFinite(rawCart.total) && rawCart.total >= 0
+        ? Math.trunc(rawCart.total)
+        : undefined
+  const cart: LiveDiagnosticsWire['cart'] = {
+    known,
+    ...(total !== undefined ? { total } : {}),
+    ...(typeof rawCart?.complete === 'boolean' ? { complete: rawCart.complete } : {})
+  }
+
+  const rawVoice = raw.voice && typeof raw.voice === 'object' ? raw.voice : undefined
+  const voiceCode = safeCode(rawVoice?.code, secrets, 32) ?? 'unknown'
+  const voiceMic = sanitizeMicStatus(rawVoice?.mic, secrets)
+  const voice: LiveDiagnosticsWire['voice'] = {
+    code: voiceCode,
+    ...(voiceMic ? { mic: voiceMic } : {})
+  }
+
+  const recentDiag = Array.isArray(raw.recentDiag)
+    ? raw.recentDiag
+        .map(line => sanitizeDiagLine(line, secrets))
+        .filter((line): line is string => Boolean(line))
+        .slice(-5)
+    : []
+
+  return {
+    collectedAt: raw.collectedAt,
+    ...(liveElapsedMin !== undefined ? { liveElapsedMin } : {}),
+    readOnly: raw.readOnly === true,
+    pageRendering,
+    ...(background ? { background } : {}),
+    cart,
+    voice,
+    recentDiag
+  }
+}
+
+export interface DeviceOptions {
   dir: string
   version: string
   config: ConfigStore
@@ -24,6 +187,7 @@ interface DeviceOptions {
   editing: () => boolean
   secrets: () => string[]
   usage: () => unknown
+  diagnostics?: () => LiveDiagnosticsWire | undefined
   feedback?: () => Pick<FeedbackService, 'trackingIds' | 'updateTracking'> | undefined
   acceptance?: () => {
     catalogRev(): string
@@ -58,11 +222,18 @@ export function createDevice(o: DeviceOptions) {
     }
     const state = o.state()
     const secrets = o.secrets()
+    let diagnostics: LiveDiagnosticsWire | undefined
+    try {
+      diagnostics = sanitizeLiveDiagnostics(o.diagnostics?.(), secrets)
+    } catch {
+      diagnostics = undefined
+    }
     return {
       ...data, revision: createHash('sha256').update(JSON.stringify([instance, generation, data])).digest('hex'),
       version: o.version, live: state.liveStartedAt !== undefined, editing: o.editing(), mode: state.mode,
       alerts: state.alerts.slice(-8).map(a => ({ at: a.at, code: a.code, message: scrubText(a.message, secrets).slice(0, 200) })),
-      usage: o.usage(), ack
+      usage: o.usage(), ack,
+      ...(diagnostics ? { diagnostics } : {})
     }
   }
 
@@ -117,7 +288,7 @@ export function createDevice(o: DeviceOptions) {
     o.acceptance?.()?.setPeerState({ paired: !!peer, online })
   }
 
-  function connection(p: NonNullable<typeof peer>, timeout: number, extraHeader?: 'X-Feedback-Image' | 'X-Acceptance-Result') {
+  function connection(p: NonNullable<typeof peer>, timeout: number, extraHeader?: 'X-Feedback-Image' | 'X-Acceptance-Result' | 'X-Page-Probe') {
     const url = 'http://' + p.ip + ':' + PORT + '/' + p.id
     const signal = AbortSignal.timeout(timeout)
     return async (body?: string, challenge?: string) => {
@@ -170,6 +341,51 @@ export function createDevice(o: DeviceOptions) {
         o.acceptance?.()?.updateCatalog(normalized.catalog)
       }
       return normalized
+    }
+  }
+  async function probeRelay(report: Omit<PageProbeReport, 'nonce'>): Promise<PageProbeReceipt | { status: 'offline' | 'failed'; message?: string }> {
+    const p = peer
+    if (!p || !online) return { status: 'offline', message: '未配对或 Mac 管理后台离线' }
+    const nonce = randomUUID()
+    let approxBytes: number
+    try {
+      approxBytes = Buffer.byteLength(JSON.stringify({ ...report, nonce }), 'utf8')
+    } catch {
+      return { status: 'failed', message: '探针数据序列化失败' }
+    }
+    if (approxBytes > PROBE_LIMIT) {
+      return { status: 'failed', message: '探针加密信封超过 2 MB 上限' }
+    }
+    const request = connection(p, 30000, 'X-Page-Probe')
+    try {
+      const challenge = await request()
+      if (peer !== p) return { status: 'offline', message: '未配对或 Mac 管理后台离线' }
+      const envelope = seal(p.key, 'page-probe/' + challenge, { ...report, nonce })
+      if (Buffer.byteLength(envelope, 'utf8') > PROBE_LIMIT) {
+        return { status: 'failed', message: '探针加密信封超过 2 MB 上限' }
+      }
+      const res = await request(envelope, challenge)
+      let rawReceipt: unknown
+      try {
+        rawReceipt = unseal(p.key, 'page-probe-receipt/' + nonce, res)
+      } catch {
+        return { status: 'failed', message: '管理后台回执验签失败' }
+      }
+      if (!rawReceipt || typeof rawReceipt !== 'object') {
+        return { status: 'failed', message: '管理后台返回无效回执' }
+      }
+      const receipt = rawReceipt as Partial<PageProbeReceipt>
+      if (receipt.status !== 'saved' && receipt.status !== 'failed') {
+        return { status: 'failed', message: '管理后台返回无效回执' }
+      }
+      return {
+        status: receipt.status,
+        ...(typeof receipt.file === 'string' && receipt.file ? { file: receipt.file.slice(0, 260) } : {}),
+        ...(typeof receipt.message === 'string' && receipt.message ? { message: receipt.message.slice(0, 200) } : {})
+      }
+    } catch {
+      if (peer !== p) return { status: 'offline', message: '未配对或 Mac 管理后台离线' }
+      return { status: 'failed', message: '上传失败，请确认 Mac 管理后台在线' }
     }
   }
   async function poll(p: NonNullable<typeof peer>) {
@@ -240,5 +456,5 @@ export function createDevice(o: DeviceOptions) {
     }
     return { address: peer?.ip ?? '', online }
   }
-  return { manage, stop, snapshot, apply, imageRelay, acceptanceRelay }
+  return { manage, stop, snapshot, apply, imageRelay, acceptanceRelay, probeRelay }
 }

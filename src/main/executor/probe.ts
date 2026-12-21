@@ -1,22 +1,76 @@
 /**
- * 页面探查工具（只在开发时用）：把当前页面的“按钮和结构清单”存成本地 JSON 文件，
- * 用来给真实中控台写规则。对页面只读，不点任何东西。
- * 清单里没有 cookie、账号、手机号、商品名、评论内容（见 src/preload/page/probe.ts 的脱敏说明）。
+ * 页面探查工具：把当前页面的“按钮和结构清单”存成本地脱敏 JSON 文件，
+ * 用来给真实中控台写规则或排查现场页面结构变化。对页面严格只读，不滚动不点击。
+ * 清单里没有 cookie、账号、手机号、网址参数、商品名、评论内容（见 src/preload/page/probe.ts 的脱敏说明）。
  *
- * 用法（开发时，在主进程里）：
+ * 用法（在主进程里）：
  *   const file = await exportPageInventory(adapter.bridge, { dir: app.getPath('userData'), isPackaged: app.isPackaged })
  */
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import type { PageProbeExportResult } from '@shared/types'
 import type { PageInventory } from '../../preload/page/probe'
 import type { CartView, InputState, PageSnapshotEx } from '../../preload/page/protocol'
 
 export interface ExportOptions {
   /** 存到哪个目录（会在里面建 page-probe 子目录） */
   dir: string
-  /** 传 app.isPackaged：正式安装包里不允许用 */
+  /** 传 app.isPackaged：默认仅开发版可用；传 allowPackaged: true 时允许正式版导出只读脱敏探针 */
   isPackaged: boolean
+  /** 允许在正式安装包里导出只读脱敏页面结构探针（默认 false，保持旧行为兼容） */
+  allowPackaged?: boolean
   now?: () => Date
+}
+
+export interface ProbeBridge {
+  probe(): Promise<PageInventory>
+  getSnapshot(): Promise<PageSnapshotEx>
+  cartView?(options?: { passive?: boolean }): Promise<CartView>
+  readInput?(key: string): Promise<InputState>
+}
+
+export interface ExportPageInventoryDetailedResult {
+  file: string
+  filename: string
+  content: InventoryFile
+  summary: NonNullable<PageProbeExportResult['summary']>
+}
+
+const MAX_TITLE_CHARS = 60
+
+/** 防御性剥离 URL：http(s) 仅保留 origin + pathname（去掉 ?query / #hash / 凭据）；file: 仅保留文件名或 file:///mock */
+export function sanitizeProbeUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim()
+  if (!trimmed) return ''
+  if (/^file:/i.test(trimmed)) {
+    const noQuery = trimmed.split(/[?#]/, 1)[0] ?? ''
+    if (!noQuery || /[\\/]$/.test(noQuery)) return 'file:///mock'
+    const afterScheme = noQuery.replace(/^file:\/*/i, '')
+    const parts = afterScheme.split(/[\\/]+/).filter(Boolean)
+    const rawBase = parts.at(-1)?.replace(/^…+/, '').trim() ?? ''
+    if (!rawBase || /^[A-Za-z]:$/.test(rawBase)) return 'file:///mock'
+    return `file:///${rawBase}`
+  }
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return `${parsed.origin}${parsed.pathname}`
+    }
+    if (parsed.origin && parsed.origin !== 'null') {
+      return `${parsed.origin}${parsed.pathname}`
+    }
+    return `${parsed.protocol}${parsed.pathname}`
+  } catch {
+    return (trimmed.split(/[?#]/, 1)[0] ?? '').trim()
+  }
+}
+
+function sanitizeInventory(inventory: PageInventory): PageInventory {
+  return {
+    ...inventory,
+    ...(typeof inventory.url === 'string' ? { url: sanitizeProbeUrl(inventory.url) } : {}),
+    ...(typeof inventory.title === 'string' ? { title: Array.from(inventory.title).slice(0, MAX_TITLE_CHARS).join('') } : {})
+  }
 }
 
 export interface InventoryFile {
@@ -58,12 +112,13 @@ export interface InventoryFile {
   }
 }
 
-export async function exportPageInventory(
-  bridge: { probe(): Promise<PageInventory>; getSnapshot(): Promise<PageSnapshotEx>; cartView?(options?: { passive?: boolean }): Promise<CartView>; readInput?(key: string): Promise<InputState> },
+export async function exportPageInventoryDetailed(
+  bridge: ProbeBridge,
   options: ExportOptions
-): Promise<string> {
-  if (options.isPackaged) throw new Error('页面探查只在开发时可用')
-  const inventory = await bridge.probe()
+): Promise<ExportPageInventoryDetailedResult> {
+  if (options.isPackaged && !options.allowPackaged) throw new Error('页面探查只在开发时可用')
+  const rawInventory = await bridge.probe()
+  const inventory = sanitizeInventory(rawInventory)
   const snap = await bridge.getSnapshot()
   // 只看不动：探查不滚动页面
   const view = await bridge.cartView?.({ passive: true }).catch(() => undefined)
@@ -119,12 +174,29 @@ export async function exportPageInventory(
       missing: snap.missing
     }
   }
+  const summary: NonNullable<PageProbeExportResult['summary']> = {
+    page: content.rulesCheck.page,
+    live: content.rulesCheck.live,
+    cartCount: content.rulesCheck.cartCount,
+    buttonGroups: Array.isArray(inventory.buttons) ? inventory.buttons.length : 0,
+    repeats: Array.isArray(inventory.repeats) ? inventory.repeats.length : 0,
+    missingCount: content.rulesCheck.missing.length
+  }
   const d = (options.now ?? (() => new Date()))()
   const pad = (n: number): string => String(n).padStart(2, '0')
   const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`
   const dir = join(options.dir, 'page-probe')
   await mkdir(dir, { recursive: true })
-  const file = join(dir, `页面清单-${stamp}.json`)
-  await writeFile(file, JSON.stringify(content, null, 2), 'utf8')
+  const filename = `页面清单-${stamp}.json`
+  const file = join(dir, filename)
+  await writeFile(file, JSON.stringify(content, null, 2), { encoding: 'utf8', mode: 0o600 })
+  return { file, filename, content, summary }
+}
+
+export async function exportPageInventory(
+  bridge: ProbeBridge,
+  options: ExportOptions
+): Promise<string> {
+  const { file } = await exportPageInventoryDetailed(bridge, options)
   return file
 }

@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { EngineState } from '@shared/types'
 import { createModelApiStore } from '../config/modelApi'
 import { createFileConfigStore } from '../config/store'
-import { createDevice } from './device'
+import { createDevice, sanitizeLiveDiagnostics } from './device'
 import { usageMeter } from './usage'
-import { pair, seal, unseal } from './wire'
+import { PROBE_LIMIT, pair, seal, unseal, type LiveDiagnosticsWire } from './wire'
 
 const storage = { isEncryptionAvailable: () => true, encryptString: (s: string) => Buffer.from(s), decryptString: (b: Buffer) => b.toString() }
 const code = '192.168.0.2/' + Buffer.alloc(32, 123).toString('base64url')
@@ -215,5 +215,243 @@ it('心跳兼容老版后台直接返回 null 或裸配置对象，非法回执�
       testedAt: 1797840000000,
       note: ''
     })).rejects.toThrow('无效回执')
+  } finally { device.stop() }
+})
+
+it('diagnostics 心跳严格按白名单清洗，剥离敏感密钥、URL/query、设备序列号、主机名与非法字段', async () => {
+  const secret = 'super-secret-api-key-987654'
+  const host = hostname()
+  const raw = {
+    collectedAt: 1797840000000,
+    liveElapsedMin: 18,
+    readOnly: true,
+    pageRendering: 'ok',
+    cookie: 'session=leak',
+    shopName: '测试旗舰店',
+    background: {
+      phase: 'checking',
+      canEnterBrowse: true,
+      hasBrowseCopy: false,
+      probeStage: 'syncMismatch',
+      reason: secret,
+      missingFields: ['account', 'room', 'account', 'shopName'],
+      rawUrl: 'https://buyin.jinritemai.com/dashboard?token=leak'
+    },
+    cart: {
+      known: 12.8,
+      total: 30,
+      complete: false,
+      items: ['爆款小白鞋']
+    },
+    voice: {
+      code: 'asr_ready',
+      mic: `收音正常 ${host} DESKTOP-9X8Y7Z6 SN:A1B2C3D4E5 ${secret} ` + '长'.repeat(60)
+    },
+    recentDiag: [
+      '第一条会被挤掉',
+      '第二条也会被挤掉',
+      `触发核验 https://buyin.jinritemai.com/dashboard/live?room_id=999&token=abc`,
+      `重试 http://127.0.0.1:8080/api?secret=123`,
+      `携带密钥 ${secret} 与 Bearer abcdefgh1234567890 /path?uid=77`,
+      `主机名 ${host} 状态正常`,
+      '长诊断'.repeat(60)
+    ]
+  } as unknown as LiveDiagnosticsWire
+
+  const cleaned = sanitizeLiveDiagnostics(raw, [secret])
+  expect(cleaned).toBeDefined()
+  expect(cleaned).toMatchObject({
+    collectedAt: 1797840000000,
+    liveElapsedMin: 18,
+    readOnly: true,
+    pageRendering: 'ok',
+    background: {
+      phase: 'checking',
+      canEnterBrowse: true,
+      hasBrowseCopy: false,
+      probeStage: 'syncMismatch',
+      missingFields: ['account', 'room']
+    },
+    cart: { known: 12, total: 30, complete: false },
+    voice: { code: 'asr_ready' }
+  })
+  expect(cleaned?.background?.reason).toBeUndefined()
+  expect((cleaned as Record<string, unknown>).cookie).toBeUndefined()
+  expect((cleaned as Record<string, unknown>).shopName).toBeUndefined()
+  expect((cleaned?.background as Record<string, unknown>).rawUrl).toBeUndefined()
+  expect((cleaned?.cart as Record<string, unknown>).items).toBeUndefined()
+  expect(Array.from(cleaned?.voice.mic ?? '').length).toBeLessThanOrEqual(40)
+  expect(cleaned?.recentDiag).toHaveLength(5)
+  for (const line of cleaned?.recentDiag ?? []) {
+    expect(Array.from(line).length).toBeLessThanOrEqual(120)
+    expect(line).not.toMatch(/https?:\/\//i)
+    expect(line).not.toContain('?')
+  }
+  const serialized = JSON.stringify(cleaned)
+  expect(serialized).not.toContain(secret)
+  expect(serialized).not.toContain('abcdefgh1234567890')
+  expect(serialized).not.toContain('DESKTOP-9X8Y7Z6')
+  expect(serialized).not.toContain('A1B2C3D4E5')
+  expect(serialized).not.toContain('session=leak')
+  expect(serialized).not.toContain('爆款小白鞋')
+  expect(serialized).not.toContain('room_id=999')
+  if (host.length >= 3 && host.toLowerCase() !== 'localhost') {
+    expect(serialized).not.toContain(host)
+  }
+
+  expect(sanitizeLiveDiagnostics({ ...raw, collectedAt: Number.NaN }, [secret])).toBeUndefined()
+  expect(
+    sanitizeLiveDiagnostics(
+      {
+        collectedAt: 1,
+        readOnly: false,
+        pageRendering: 'bad' as never,
+        background: { phase: 'ok', canEnterBrowse: false, hasBrowseCopy: false, probeStage: 'bad stage?x=1' },
+        cart: { known: -3, total: Number.NaN },
+        voice: { code: 'sk-1234567890abcdef12345' },
+        recentDiag: []
+      },
+      [secret]
+    )
+  ).toEqual({
+    collectedAt: 1,
+    readOnly: false,
+    pageRendering: 'unknown',
+    background: { phase: 'ok', canEnterBrowse: false, hasBrowseCopy: false },
+    cart: { known: 0 },
+    voice: { code: 'unknown' },
+    recentDiag: []
+  })
+
+  // 验证 snapshot 与心跳 POST 携带清洗后的 diagnostics，不配置时完全省略（兼容旧后台）
+  const meter = usageMeter(dir)
+  const config = createFileConfigStore({ dir, allowAuto: true })
+  const modelApi = createModelApiStore({ dir, safeStorage: storage, onUsage: meter.add })
+  const state = { mode: 'paused', alerts: [] } as unknown as EngineState
+  const legacyDevice = createDevice({
+    dir, config, modelApi, storage, version: '0.1.130',
+    state: () => state, editing: () => false, secrets: () => [secret], usage: meter.read
+  })
+  expect('diagnostics' in legacyDevice.snapshot()).toBe(false)
+
+  const device = createDevice({
+    dir, config, modelApi, storage, version: '0.1.130',
+    state: () => state, editing: () => false, secrets: () => [secret], usage: meter.read,
+    diagnostics: () => raw
+  })
+  const { key } = pair(code)
+  const challenge = '4'.repeat(32)
+  let postedDiag: unknown
+  vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+    if (init.method === 'GET') {
+      return new Response(challenge, { headers: { 'Content-Length': String(challenge.length) } })
+    }
+    const data = unseal(key, 'report/' + challenge, String(init.body))
+    postedDiag = data.data.diagnostics
+    const body = seal(key, 'change/' + data.nonce, null)
+    return new Response(body, { headers: { 'Content-Length': String(body.length) } })
+  }))
+  try {
+    device.manage(code)
+    await vi.waitFor(() => expect(device.manage().online).toBe(true))
+    expect(postedDiag).toEqual(cleaned)
+  } finally { device.stop() }
+})
+
+it('probeRelay 加密直传覆盖成功、未配对/离线、超 PROBE_LIMIT 拦截与回执验签失败', async () => {
+  const meter = usageMeter(dir)
+  const config = createFileConfigStore({ dir, allowAuto: true })
+  const modelApi = createModelApiStore({ dir, safeStorage: storage, onUsage: meter.add })
+  const state = { mode: 'paused', alerts: [] } as unknown as EngineState
+  const device = createDevice({
+    dir, config, modelApi, storage, version: '0.1.130',
+    state: () => state, editing: () => false, secrets: () => [], usage: meter.read
+  })
+  const sampleReport = {
+    appVersion: '0.1.130',
+    exportedAt: 1797840000000,
+    filename: '页面清单-20261221-163000.json',
+    payload: { inventory: { format: 2, buttons: [] }, rulesCheck: { page: 'liveConsole' } }
+  }
+
+  // 1. 未配对直接返回 offline
+  expect(await device.probeRelay(sampleReport)).toEqual({
+    status: 'offline',
+    message: '未配对或 Mac 管理后台离线'
+  })
+
+  const { key } = pair(code)
+  const challenge = '5'.repeat(32)
+  let mode: 'offline' | 'ok' | 'badNonce' | 'badStatus' = 'offline'
+  let probePosts = 0
+  vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+    if (mode === 'offline') throw new Error('ECONNREFUSED')
+    const headers = new Headers(init.headers)
+    if (init.method === 'GET') {
+      return new Response(challenge, { headers: { 'Content-Length': String(challenge.length) } })
+    }
+    if (headers.get('X-Page-Probe') === '1') {
+      probePosts++
+      const payload = unseal(key, 'page-probe/' + challenge, String(init.body))
+      expect(payload.filename).toBe(sampleReport.filename)
+      expect(payload.appVersion).toBe('0.1.130')
+      const receiptCtx = mode === 'badNonce' ? 'page-probe-receipt/wrong-nonce' : 'page-probe-receipt/' + payload.nonce
+      const receiptBody = mode === 'badStatus'
+        ? { status: 'bogus' }
+        : { status: 'saved', file: 'probes/页面清单-20261221-163000.json', message: '已收到脱敏探针' }
+      const body = seal(key, receiptCtx, receiptBody)
+      return new Response(body, { headers: { 'Content-Length': String(body.length) } })
+    }
+    const data = unseal(key, 'report/' + challenge, String(init.body))
+    const body = seal(key, 'change/' + data.nonce, null)
+    return new Response(body, { headers: { 'Content-Length': String(body.length) } })
+  }))
+
+  try {
+    // 2. 已配对但离线返回 offline
+    device.manage(code)
+    expect(await device.probeRelay(sampleReport)).toEqual({
+      status: 'offline',
+      message: '未配对或 Mac 管理后台离线'
+    })
+
+    // 3. 切为在线：心跳成功后加密直传成功
+    mode = 'ok'
+    device.manage('')
+    device.manage(code)
+    await vi.waitFor(() => expect(device.manage().online).toBe(true))
+    expect(await device.probeRelay(sampleReport)).toEqual({
+      status: 'saved',
+      file: 'probes/页面清单-20261221-163000.json',
+      message: '已收到脱敏探针'
+    })
+    expect(probePosts).toBe(1)
+
+    // 4. 超过 PROBE_LIMIT：明文超限 & 明文未超但加密信封超限均在客户端拦截，不发 POST
+    const hugeRes = await device.probeRelay({
+      ...sampleReport,
+      payload: { blob: 'x'.repeat(PROBE_LIMIT + 1024) }
+    })
+    expect(hugeRes.status).toBe('failed')
+    expect(hugeRes.message).toContain('2 MB')
+
+    const borderlineRes = await device.probeRelay({
+      ...sampleReport,
+      payload: { blob: 'x'.repeat(Math.floor(PROBE_LIMIT * 0.8)) }
+    })
+    expect(borderlineRes.status).toBe('failed')
+    expect(borderlineRes.message).toContain('2 MB')
+    expect(probePosts).toBe(1)
+
+    // 5. 回执验签失败（nonce 不匹配）与非法状态回执
+    mode = 'badNonce'
+    const badNonceRes = await device.probeRelay(sampleReport)
+    expect(badNonceRes.status).toBe('failed')
+    expect(badNonceRes.message).toContain('验签')
+
+    mode = 'badStatus'
+    const badStatusRes = await device.probeRelay(sampleReport)
+    expect(badStatusRes.status).toBe('failed')
+    expect(badStatusRes.message).toContain('无效回执')
   } finally { device.stop() }
 })
