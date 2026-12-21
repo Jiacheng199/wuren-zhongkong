@@ -35,6 +35,139 @@ async function api(action, fields = {}) {
   if (data.error) throw Error(data.error)
   return data
 }
+const RENDERING_LABELS = { ok: '正常', stalled: '停刷新', unknown: '未测量' }
+const BG_PHASE_LABELS = {
+  ready: '后台就绪',
+  visible: '原页在前台',
+  confirmable: '浏览页待确认同场',
+  checking: '正在核验同场',
+  paused: '后台已暂停',
+  loading: '页面加载中',
+  focused: '原页持有焦点',
+  idle: '未启用/未开播'
+}
+const PROBE_STAGE_LABELS = {
+  waitingReady: '等待页面就绪',
+  rulesPending: '等待规则识别',
+  loginPage: '停在登录页',
+  pageOther: '不在中控台页',
+  notLiveYet: '尚未开播',
+  browsingFlagMissing: '缺少浏览标记',
+  urlMismatch: '地址不一致',
+  mainFrameLoading: '主框架加载中',
+  homeLoading: '首页加载中',
+  syncMismatch: '同场身份不匹配',
+  ok: '核验通过'
+}
+const MISSING_FIELD_LABELS = { account: '账号', shop: '店铺', room: '场次' }
+const VOICE_CODE_LABELS = {
+  notLive: '未开播待机',
+  paused: '暂停断开',
+  silent: '静音休眠',
+  connecting: '连接中',
+  listening: '监听中',
+  reconnecting: '重连中',
+  fatal: '语音异常',
+  replay: '回放模式',
+  stopped: '已停止',
+  off: '未启动',
+  disabled: '已禁用',
+  idle: '空闲',
+  error: '出错',
+  noKey: '未填密钥',
+  unknown: '未知'
+}
+const PAGE_LABELS = { liveConsole: '中控台', login: '登录页', other: '其他页', unknown: '未知' }
+
+function showDiagnostics(live, diag) {
+  if (!diag) {
+    text('diagUpdated', '')
+    $('diagnostics').replaceChildren(el('p', '当前设备尚未上报实时诊断（请确认 Windows 客户端已升级）'))
+    return
+  }
+  text('diagUpdated', diag.collectedAt ? '采集于 ' + clock(diag.collectedAt) : '')
+  const grid = el('div', '')
+  grid.className = 'diag-grid'
+  const addItem = (label, value, cls = '') => {
+    const item = el('div', '')
+    item.className = 'diag-item'
+    item.append(el('small', label))
+    const v = el('b', value)
+    if (cls) v.className = cls
+    item.append(v)
+    grid.append(item)
+  }
+  const liveText = live
+    ? (typeof diag.liveElapsedMin === 'number' ? '直播中 · 已播 ' + number(diag.liveElapsedMin) + ' 分钟' : '直播中 · 时长未知')
+    : '未开播'
+  addItem('开播状态与时长', liveText, live ? 'ok' : '')
+  addItem('页面操作模式', diag.readOnly ? '只读' : '可操作', diag.readOnly ? 'warn' : 'ok')
+  const renderLabel = RENDERING_LABELS[diag.pageRendering] ?? '未测量'
+  addItem('百应帧心跳', renderLabel, diag.pageRendering === 'ok' ? 'ok' : diag.pageRendering === 'stalled' ? 'warn' : '')
+  const cartKnown = typeof diag.cart?.known === 'number' ? number(diag.cart.known) : '0'
+  const cartTotal = typeof diag.cart?.total === 'number' ? number(diag.cart.total) : '未知'
+  const cartSuffix = diag.cart?.complete ? '（已读全）' : (typeof diag.cart?.total === 'number' ? '（估计总数）' : '')
+  addItem('商品读数', cartKnown + ' / ' + cartTotal + cartSuffix)
+  const bg = diag.background
+  if (bg) {
+    const phaseText = (BG_PHASE_LABELS[bg.phase] ?? bg.phase) +
+      ' · 入口' + (bg.canEnterBrowse ? '可用' : '不可用') +
+      ' · 副本' + (bg.hasBrowseCopy ? '已打开' : '无') +
+      (bg.reason ? '（' + bg.reason + '）' : '')
+    addItem('后台工作页阶段', phaseText, bg.phase === 'ready' ? 'ok' : bg.phase === 'paused' ? 'warn' : '')
+    const stageText = bg.probeStage ? ((PROBE_STAGE_LABELS[bg.probeStage] ?? bg.probeStage) + ' (' + bg.probeStage + ')') : '—'
+    addItem('核验阶段 (probeStage)', stageText, bg.probeStage === 'ok' ? 'ok' : '')
+    const missingText = Array.isArray(bg.missingFields) && bg.missingFields.length
+      ? bg.missingFields.map(f => MISSING_FIELD_LABELS[f] ?? f).join('、')
+      : '无'
+    addItem('缺失身份字段', missingText, Array.isArray(bg.missingFields) && bg.missingFields.length ? 'warn' : 'ok')
+  } else {
+    addItem('后台工作页阶段', '未上报')
+    addItem('核验阶段 (probeStage)', '—')
+    addItem('缺失身份字段', '—')
+  }
+  const voiceCode = diag.voice?.code ?? 'unknown'
+  const voiceText = (VOICE_CODE_LABELS[voiceCode] ?? voiceCode) + (diag.voice?.mic ? ' · 麦克风：' + diag.voice.mic : '')
+  addItem('语音与麦克风状态', voiceText, voiceCode === 'listening' ? 'ok' : (voiceCode === 'fatal' || voiceCode === 'error') ? 'warn' : '')
+
+  const recentBox = el('div', '')
+  recentBox.className = 'diag-recent'
+  recentBox.append(el('small', '最近脱敏诊断码（最多 5 条）'))
+  const codes = Array.isArray(diag.recentDiag) ? diag.recentDiag.slice(-5) : []
+  if (codes.length) {
+    const list = el('ul', '')
+    for (const c of codes) {
+      const li = el('li', '')
+      li.append(el('code', c))
+      list.append(li)
+    }
+    recentBox.append(list)
+  } else {
+    recentBox.append(el('p', '暂无诊断码'))
+  }
+  $('diagnostics').replaceChildren(grid, recentBox)
+}
+
+function showProbes(probes) {
+  const rows = Array.isArray(probes) ? probes : []
+  if (!rows.length) {
+    $('probes').replaceChildren(el('p', '暂未收到百应结构探针'))
+    return
+  }
+  const table = el('table', '')
+  const head = table.insertRow()
+  for (const h of ['文件名', '时间', '版本', '页面 / 开播', '商品 / 按钮组 / 缺失']) head.append(el('th', h))
+  for (const p of rows) {
+    const tr = table.insertRow()
+    tr.insertCell().textContent = p.file || '—'
+    tr.insertCell().textContent = p.exportedAt ? clock(p.exportedAt) : '—'
+    tr.insertCell().textContent = p.appVersion ? 'v' + p.appVersion : '—'
+    tr.insertCell().textContent = (PAGE_LABELS[p.page] ?? p.page ?? '未知') + ' · ' + (p.live ? '直播中' : '未开播')
+    tr.insertCell().textContent = number(p.cartCount ?? 0) + ' / ' + number(p.buttonGroups ?? 0) + ' / ' + number(p.missingCount ?? 0)
+  }
+  $('probes').replaceChildren(table)
+}
+
 function showUsage(rows) {
   const table = el('table', '')
   const head = table.insertRow()
@@ -101,6 +234,8 @@ async function refresh() {
     text('lock', lock)
     const stats = [['版本',s.version],['直播',s.live ? '直播中' : '未开播'],['控制台',s.mode === 'paused' ? '暂停' : '运行中'],['当前告警',s.alerts.length]]
     $('stats').replaceChildren(...stats.map(([k,v]) => { const box = el('div',k); box.append(el('b',v)); return box }))
+    showDiagnostics(s.live, s.diagnostics)
+    showProbes(device.probes)
     showUsage(s.usage)
     $('alerts').replaceChildren(...(s.alerts.length ? s.alerts.map(a => el('p', clock(a.at) + '　' + a.code + '　' + a.message)) : [el('p','暂无告警')]))
     text('provider', '当前模型 ' + (s.model || '未配置') + ' · ' + (s.hasKey ? '已有密钥' : '未设置密钥') + (s.deepseek ? '' : ' · 下发将切换到 DeepSeek，影响评论和口令判断'))
