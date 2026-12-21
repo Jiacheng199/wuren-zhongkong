@@ -27,6 +27,8 @@
  */
 import * as fsp from 'node:fs/promises'
 import { join } from 'node:path'
+import type { TalkHistory } from '@shared/recap'
+import { createTalkTracker, validTalks } from '../recap/talks'
 import { CSV_BOM, csvLine, formatLocalTime, guardFormula, parseCsv, parseLocalTime } from '../comments/csv'
 
 export type LiveStartSource = 'page' | 'seen' | 'manual'
@@ -98,6 +100,7 @@ export interface TranscriptInfo {
 }
 
 export interface TranscriptRecorder {
+  observeTalk: ReturnType<typeof createTalkTracker>['observe']
   /** 收一句识别的最终结果 */
   push(entry: TranscriptEntry): void
   /** 引擎的开播时间变了就调（engine.subscribe 里） */
@@ -113,6 +116,7 @@ export interface TranscriptRecorder {
 }
 
 export interface EndedTranscript {
+  talks?: TalkHistory
   file: string
   startedAt: number
   endedAt: number
@@ -157,6 +161,7 @@ export function gapNote(ms: number, where: 'between' | 'end' = 'between'): strin
 }
 
 interface Marker {
+  talks?: TalkHistory
   file: string
   liveStartedAt: number
   source?: LiveStartSource
@@ -165,6 +170,7 @@ interface Marker {
 }
 
 interface Session {
+  tracker: ReturnType<typeof createTalkTracker>
   file: string
   path: string
   /** 开播时间 */
@@ -254,7 +260,7 @@ export function createTranscriptRecorder(options: TranscriptRecorderOptions): Tr
       if (typeof m.file !== 'string' || !TRANSCRIPT_FILE_PATTERN.test(m.file)) return undefined
       if (typeof m.liveStartedAt !== 'number' || typeof m.lastActiveAt !== 'number') return undefined
       const source = m.source === 'page' || m.source === 'manual' || m.source === 'seen' ? m.source : undefined
-      return { file: m.file, liveStartedAt: m.liveStartedAt, source, lastActiveAt: m.lastActiveAt, ended: m.ended === true }
+      return { file: m.file, liveStartedAt: m.liveStartedAt, source, lastActiveAt: m.lastActiveAt, ended: m.ended === true, talks: validTalks(m.talks) ? m.talks : undefined }
     } catch {
       return undefined
     }
@@ -263,6 +269,7 @@ export function createTranscriptRecorder(options: TranscriptRecorderOptions): Tr
   const writeMarker = async (s: Session, ended: boolean): Promise<void> => {
     if (!s.opened) return
     const marker: Marker = { file: s.file, liveStartedAt: s.fileBaseline, source: s.source, lastActiveAt: now(), ended }
+    if (!ended) marker.talks = s.tracker.result()
     try {
       await fs.mkdir(dir, { recursive: true })
       await fs.writeFile(markerPath, JSON.stringify(marker))
@@ -310,6 +317,9 @@ export function createTranscriptRecorder(options: TranscriptRecorderOptions): Tr
       (await exists(join(dir, marker.file)))
     ) {
       s.file = marker.file
+      // 重启前未闭合的区间保留次数，不能跨重启补算时长。
+      s.tracker.history.interrupted = true
+      if (marker.talks) s.tracker.history.starts.unshift(...marker.talks.starts)
       s.path = join(dir, marker.file)
       const m = /-(\d+)\.csv$/.exec(marker.file.replace(/^话术-\d{8}-\d{4}/, ''))
       s.part = m ? Number(m[1]) : 1
@@ -490,6 +500,9 @@ export function createTranscriptRecorder(options: TranscriptRecorderOptions): Tr
   void Promise.resolve().then(() => recorder.prune())
 
   const recorder: TranscriptRecorder = {
+    observeTalk(snap) {
+      if (!stopped) session?.tracker.observe(snap)
+    },
     push(entry) {
       try {
         const s = session
@@ -536,10 +549,11 @@ export function createTranscriptRecorder(options: TranscriptRecorderOptions): Tr
         return enqueue(async () => {
           await writePending()
           await writeMarker(s, true)
-        }).then(() => ({ file: s.file, startedAt: s.baseline, endedAt, source: s.source }))
+        }).then(() => ({ file: s.file, startedAt: s.baseline, endedAt, source: s.source, talks: s.tracker.result() }))
       }
       if (prev === undefined || !session) {
         const s: Session = {
+          tracker: createTalkTracker(),
           file: '',
           path: '',
           baseline: value,
@@ -592,7 +606,7 @@ export function createTranscriptRecorder(options: TranscriptRecorderOptions): Tr
         }
         const cutoff = now() - retentionMs
         for (const name of names) {
-          if ((!TRANSCRIPT_FILE_PATTERN.test(name) && !REPORT_FILE_PATTERN.test(name)) || name === session?.file) continue
+          if ((!TRANSCRIPT_FILE_PATTERN.test(name) && !REPORT_FILE_PATTERN.test(name.replace(/\.import\.json$/, '.json'))) || name === session?.file) continue
           try {
             const st = await fs.stat(join(dir, name))
             if (st.mtimeMs < cutoff) {

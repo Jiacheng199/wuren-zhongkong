@@ -23,6 +23,9 @@ import { createTimeline } from './timeline'
 import { blockForImportantUpdate, startUpdater, type UpdaterHandle } from './updater'
 import { startVoiceForApp } from './voice/app'
 import { createRecapService } from './recap'
+import { registerReportImports } from './recap/importIpc'
+import { parseSpendFiles, readSpend } from './recap/spend'
+import { parseBusinessFiles, readBusiness } from './recap/business'
 import { readCommentHistory } from './comments/history'
 import { createTranscriptRecorder, type TranscriptRecorder } from './voice/transcript'
 import { createProductCatalog } from './catalog'
@@ -123,6 +126,8 @@ function start(): void {
   /** 话术记录（CLAUDE.md 第 15 条）：主播说的每句话，按场次写成 CSV，只存在本机 */
   let transcript: TranscriptRecorder | undefined
   const recap = createRecapService({
+    readBusiness,
+    readSpend,
     transcriptDir: join(app.getPath('userData'), 'transcripts'),
     logDir: join(app.getPath('userData'), 'logs'),
     liveFile: () => transcript?.getInfo()?.path,
@@ -316,6 +321,7 @@ function start(): void {
     ipcMain.handle(IPC.recentLogs, (_e, limit: number) => logStore.recent(Math.min(Math.max(Number(limit) || 20, 1), 500)))
     // 复盘只汇总评论条数，原文仅在评论回看中显示。
     ipcMain.handle(IPC.listRecaps, () => recap.list())
+    registerReportImports(recap, join(app.getPath('userData'), 'transcripts'), { business: parseBusinessFiles, spend: parseSpendFiles })
     ipcMain.handle(IPC.getRecap, (_e, id: unknown) => (typeof id === 'string' ? recap.get(id) : null))
     ipcMain.handle(IPC.getCommentHistory, async (_e, file: unknown) => {
       await recorder?.flush()
@@ -369,12 +375,16 @@ function start(): void {
     // 大模型没接（默认不发任何请求），建议回复只来自标准答案库。
     // 每场评论记成 CSV，本机用户数据目录的 comments 文件夹保留 90 天。
     const pageBridge = bridge
+    pageBridge.onSnapshot((snap) => transcript?.observeTalk(snap))
+    webContents.on('did-start-loading', () => transcript?.observeTalk())
+    webContents.on('render-process-gone', () => transcript?.observeTalk())
     // 帧心跳：收在后台的页面不刷新了，软件就滚不动列表、点不准 —— 马上调出并暂停
     renderWatch = createRenderWatch({
       webContents,
       bridge: pageBridge,
       onStalled: (info) => {
         if (useMock && windowMode === 'hidden') return
+        transcript?.observeTalk()
         if (!summonForOperator()) return
         engine.raiseAlert({ code: 'pageStalled', message: `收在后台的百应页面已经 ${Math.round(info.sinceMs / 1000)} 秒没有刷新，软件没法在上面找商品和点击。已把页面调出来并暂停；看一下页面是否正常，再点“恢复”` })
       },

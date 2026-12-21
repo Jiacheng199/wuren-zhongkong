@@ -14,6 +14,7 @@ import { createTranscriptRecorder } from '../voice/transcript'
 import { createRecapService } from './index'
 import { buildRecap, latencyOf, pausedRanges } from './report'
 import { parseTranscript } from './transcriptFile'
+import { verifyBinding } from './binding'
 
 const T0 = new Date(2026, 11, 13, 20, 0, 0).getTime()
 const SEC = 1000
@@ -235,6 +236,43 @@ describe('读话术记录', () => {
   it('没有记录：列表是空的，乱传的场次返回 null', async () => {
     expect(await createRecapService({ transcriptDir: join(dir, 'none'), logDir: dir, liveFile: () => undefined }).list()).toEqual([])
     expect(await service().get('../../x')).toBeNull()
+  })
+
+  it('重启续写不跨断点计时，历史读取仅接收同场同时间的来源', async () => {
+    const snap = (explaining: boolean) => ({ at: ++clock, page: 'liveConsole' as const, loggedIn: true, live: true, missing: [], cart: [{ title: 'A', cartIndex: 7, explaining }] })
+    const tr = recorder()
+    tr.setLive(T0, 'page')
+    tr.observeTalk(snap(false))
+    tr.observeTalk(snap(true))
+    await tr.dispose()
+    clock += MIN
+    const again = recorder()
+    again.setLive(T0, 'page')
+    again.observeTalk(snap(true))
+    again.observeTalk(snap(false))
+    again.observeTalk(snap(true))
+    again.observeTalk(snap(false))
+    await service().finish(again.setLive(undefined)!, undefined)
+    await again.dispose()
+    const [session] = await service().list()
+    const meta = { sessionId: session!.id, from: T0, to: clock, status: 'ok' as const, source: '离线样本', note: '' }
+    const binding = { sessionId: session!.id, from: T0, to: clock, roomId: '301', awemeId: '245', startedAt: T0, endedAt: clock, timezone: 'Asia/Shanghai' }
+    for (const invalid of [{ roomId: '' }, { shopId: 'default' }, { timezone: '错误' }, { startedAt: clock }, { to: clock + 1 }]) {
+      expect(verifyBinding(session!, { ...binding, ...invalid })).toBeUndefined()
+    }
+    const read = (id: string, bound = true) => createRecapService({
+      transcriptDir: dir, logDir: dir, liveFile: () => undefined,
+      readBinding: async () => ({ ...binding, sessionId: bound ? session!.id : '另一场' }),
+      readBusiness: async (s) => ({ ...meta, sessionId: id, orders: s.binding?.roomId === '301' ? 0 : 99 }),
+      readSpend: async (s) => ({ ...meta, to: s.binding?.awemeId === '245' ? clock + 1 : clock, spendYuan: 80 })
+    }).get(session!.id)
+    const result = await read(session!.id)
+    expect(result?.saved?.talks?.starts).toEqual([{ from: T0 + 2, cartIndex: 7 }, { from: clock - 1, to: clock, cartIndex: 7 }])
+    expect(result?.business?.orders).toBe(0)
+    expect(result?.spend?.spendYuan).toBeUndefined()
+    expect(JSON.stringify(result)).not.toContain('awemeId')
+    expect((await read(session!.id, false))?.business?.status).toBe('unavailable')
+    expect((await read('另一场'))?.business?.orders).toBeUndefined()
   })
 
   it('同一分钟连续两场，重复通知不重写，按实际评论文件和毫秒边界隔离，重启后可查', async () => {

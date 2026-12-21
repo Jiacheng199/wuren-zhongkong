@@ -5,7 +5,7 @@
 import type { UsageSnapshot } from '../main/admin/usage'
 import type { CommentAssistantState } from '../main/comments/types'
 import type { SelfCheckReport } from '../main/selfcheck/types'
-import type { CommentHistory, RecapReport, RecapSession } from './recap'
+import type { CommentHistory, ImportApi, RecapReport, RecapSession } from './recap'
 import type { AppSettingsInput, AppSettingsStatus, CartReadStatus, EngineState, LogEntry, ModelApiInput, ModelApiStatus, ModelApiTestResult, ModelListResult, ModelPurpose, PageWindowState, SessionConfig, UpdateInfo } from './types'
 
 export const IPC = {
@@ -61,6 +61,8 @@ export const IPC = {
   gotoConfigSection: 'config:gotoSection',
   /** 下播复盘：列场次、取一场 */
   listRecaps: 'recap:list',
+  chooseReport: 'recap:choose',
+  finishImport: 'recap:confirm',
   getRecap: 'recap:get',
   getCommentHistory: 'recap:comments',
   // 开播自检（和 src/main/selfcheck/types.ts 的 SELF_CHECK_IPC 是同一组通道，tests/ipc-contract.test.ts 核对）
@@ -89,7 +91,7 @@ export interface PanelState {
   top: PanelName | null
 }
 
-export interface WzkApi {
+export interface WzkApi extends ImportApi {
   getState(): Promise<EngineState>
   /** 返回取消订阅的函数 */
   onState(listener: (state: EngineState) => void): () => void

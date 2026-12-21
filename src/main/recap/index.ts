@@ -1,8 +1,11 @@
 /** 下播自动保存本机汇总，旧场次和复盘明细仍按需读取。 */
 import { randomUUID } from 'node:crypto'
 import { mkdir, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
-import type { RecapReport, RecapSession, SessionReport } from '@shared/recap'
+import { dirname, join } from 'node:path'
+import type { BusinessData, RecapReport, RecapSession, SessionReport, SpendData } from '@shared/recap'
+import { validTalks } from './talks'
+import { readImported } from './imports'
+import { verifyBinding, type SessionBinding } from './binding'
 import { RECORD_FILE_PATTERN } from '../comments/csv'
 import { correctedViewerCount } from '../comments/history'
 import type { CommentRecorder } from '../comments/recorder'
@@ -13,7 +16,27 @@ import { parseTranscript, type TranscriptData } from './transcriptFile'
 
 const DAY = 24 * 60 * 60 * 1000
 
+type Reader<T> = (session: RecapSession & { binding?: SessionBinding }, userDataDir: string) => Promise<T>
+
+async function readMetrics<T extends BusinessData | SpendData>(reader: Reader<T> | undefined, session: RecapSession, dir: string, binding?: SessionBinding) {
+  if (!reader || session.state !== 'ended') return undefined
+  const missing = { sessionId: session.id, from: session.startedAt, to: session.endedAt, status: 'missing' as const, source: '' }
+  try {
+    const data = await reader({ ...session, binding }, dirname(dir))
+    if (data.status === 'ok' && !binding) return { ...missing, status: 'unavailable' as const, note: '尚未核实外部场次和账号' }
+    if (data.sessionId !== session.id || data.from !== session.startedAt || data.to !== session.endedAt) {
+      return { ...missing, note: '场次或时间范围不一致，已排除' }
+    }
+    return data
+  } catch {
+    return { ...missing, note: '读取失败，可刷新重试' }
+  }
+}
+
 export interface RecapServiceOptions {
+  readBinding?: (session: RecapSession, userDataDir: string) => Promise<SessionBinding | undefined>
+  readBusiness?: Reader<BusinessData>
+  readSpend?: Reader<SpendData>
   transcriptDir: string
   logDir: string
   /** 正在记的那个话术文件（完整路径）；没在直播时为 undefined */
@@ -91,6 +114,7 @@ export function createRecapService(options: RecapServiceOptions): RecapService {
       if (s.id !== id || s.state !== 'ended' || !Number.isSafeInteger(s.startedAt) || !Number.isSafeInteger(s.endedAt) || s.endedAt < s.startedAt) return
       if (!['page', 'seen', 'manual'].includes(r.source) || typeof r.summary !== 'string') return
       if (r.commentFile !== null && (typeof r.commentFile !== 'string' || !RECORD_FILE_PATTERN.test(r.commentFile))) return
+      if (!validTalks(r.talks)) delete r.talks
       if ([r.comments, r.replies, r.explains, r.products].every((v) => v === null || (Number.isSafeInteger(v) && v >= 0))) return r
     } catch {
       // 汇总缺失或损坏，退回原有的按场复盘。
@@ -141,6 +165,7 @@ export function createRecapService(options: RecapServiceOptions): RecapService {
         const report = buildRecap(session, logs, parseTranscript([]))
         const count = interaction?.comments ?? null
         const saved: SessionReport = {
+          talks: end.talks,
           session, source, comments: count, commentFile: interaction?.file ?? null,
           replies: logs.length ? report.replies.sent : null,
           explains: logs.length ? report.products.reduce((sum, p) => sum + p.count, 0) : null,
@@ -186,7 +211,22 @@ export function createRecapService(options: RecapServiceOptions): RecapService {
           saved.summary = saved.summary.replace(/记录到 \d+ 条可见观众评论/, `记录到 ${count} 条可见观众评论`)
         }
       }
-      return { ...buildRecap(session, logs, transcript), saved }
+      const binding = session.state === 'ended' && options.readBinding
+        ? await options.readBinding({ ...session }, dirname(dir)).then((b) => verifyBinding(session, b)).catch(() => undefined)
+        : undefined
+      const [business, spend] = await Promise.all([
+        readMetrics(options.readBusiness, session, dir, binding),
+        readMetrics(options.readSpend, session, dir, binding)
+      ])
+      const report = { ...buildRecap(session, logs, transcript), saved, business, spend }
+      try {
+        const manual = await readImported(dir, session)
+        if (manual?.business) report.business = manual.business
+        if (manual?.spend) report.spend = manual.spend
+        return report
+      } catch {
+        return { ...report, importError: '本场导入文件损坏或与场次不符，已保留原文件，未采用其中数据。' }
+      }
     }
   }
 }

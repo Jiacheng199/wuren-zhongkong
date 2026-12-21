@@ -1,6 +1,6 @@
 /**
  * 下播复盘的数据约定：下播保存本场汇总，明细按操作日志和话术记录现算。
- * 里面不带观众昵称、账号、店铺 ID。
+ * 报表和文字版不带观众昵称、账号、店铺 ID。手选文件的主体仅供预览时核对。
  */
 
 /** 评论有独立的分场文件，即使没有话术记录也能回看。 */
@@ -57,8 +57,68 @@ export interface CountItem {
   count: number
 }
 
+/** 仅保留已确认的开讲。没有停止证据时不估算结束时间。 */
+export interface TalkHistory {
+  starts: { cartIndex: number; from: number; to?: number }[]
+  interrupted: boolean
+}
+
+interface SessionData {
+  sessionId: string
+  from: number
+  to: number
+  status: 'ok' | 'unavailable' | 'missing'
+  source: string
+  note: string
+}
+
+interface ProductActivity {
+  cartIndex: number
+  clicks?: number | null
+  orders?: number | null
+  salesYuan?: number | null
+}
+
+export interface BusinessData extends SessionData {
+  gmvYuan?: number | null
+  orders?: number | null
+  averageOrderYuan?: number | null
+  viewers?: number | null
+  peakOnline?: number | null
+  averageStaySec?: number | null
+  exposures?: number | null
+  clickRate?: number | null
+  conversionRate?: number | null
+  products?: (ProductActivity & { units?: number | null })[]
+  /** 同一链接、同一毫秒只提供一条去重后的增量。 */
+  events?: (ProductActivity & { at: number })[]
+}
+
+export interface SpendData extends SessionData {
+  spendYuan?: number | null
+  roi?: number | null
+}
+
+export type ImportKind = 'business' | 'spend'
+export interface ReportPreview {
+  token: string
+  kind: ImportKind
+  replacing: boolean
+  identity: string
+  range: string
+  source: string
+  note: string
+  figures: string
+}
+
+export interface ImportApi {
+  chooseReport(id: string, kind: ImportKind): Promise<ReportPreview | { error: string } | null>
+  finishImport(id: string, token: string, confirm: boolean): Promise<{ error?: string }>
+}
+
 /** 下播自动保存的本机报表，只留汇总，不含评论、话术或操作原文。 */
 export interface SessionReport {
+  talks?: TalkHistory
   session: RecapSession
   source: 'page' | 'seen' | 'manual'
   commentFile: string | null
@@ -70,6 +130,9 @@ export interface SessionReport {
 }
 
 export interface RecapReport {
+  importError?: string
+  business?: BusinessData
+  spend?: SpendData
   saved?: SessionReport
   logsMissing?: boolean
   session: RecapSession
