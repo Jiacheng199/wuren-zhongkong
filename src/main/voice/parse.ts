@@ -175,6 +175,8 @@ export interface VoiceAnalysis {
   command: ParsedVoiceCommand | null
   /** 只提到号码时用来撤销旧复核，不能单凭这个发起讲解。 */
   mentioned?: number
+  /** 本句自身明确发出“稍后讲解 N 号”的预告（不含沿用上一句的预告拦截，避免连续提到该号时无限续期）。 */
+  announcedLater?: number
   /** 提到了、但没算口令的号码（只记宽松模式下有“链接”说法、或者有动作词的） */
   blocked: BlockedMention[]
   /** 这句话里“N 号 + 链接说法”（链接 / 链 / 宝贝 / 商品 / 款）的号码，按出现顺序、不重复。给口令复核模型当候选 */
@@ -325,13 +327,21 @@ function findVerb(text: string, hit: NumberHit, verbs: string[]): VerbHit | null
 
 const round2 = (n: number): number => Math.round(Math.min(1, Math.max(0, n)) * 100) / 100
 
+/** 前一个号码后面紧跟的完结/否决谓语（无逗号连说“4号讲完了我们来看5号链接”时，只属于前一个号码，不算到后一个号码头上） */
+const PREV_CLOSED =
+  /^(?:已经|刚才|刚刚)?(?:(?:讲解?|介绍|过|说|看|卖|抢|拍)(?:完|过)|(?:先|暂时)?(?:不讲|不说|不看|不上|不要|不用)|(?:下架|售罄|断货|没货|没))了/
+
 /** 号码前后的上下文：只看到相邻号码为止，免得别的号码的反话算到这个头上 */
 function contextOf(text: string, hits: NumberHit[], i: number, breaks: number[]): { before: string; after: string } {
   const hit = hits[i]!
   // 也只看到同一分句为止：“讲完了，来看 5 号链接”里的“讲完”不算到 5 号头上
   const clauseStart = Math.max(0, ...breaks.filter((b) => b <= hit.start))
   const clauseEnd = Math.min(text.length, ...breaks.filter((b) => b >= hit.end))
-  const prevEnd = Math.max(clauseStart, i > 0 ? hits[i - 1]!.end : 0)
+  let prevEnd = Math.max(clauseStart, i > 0 ? hits[i - 1]!.end : 0)
+  if (i > 0 && clauseStart <= hits[i - 1]!.end) {
+    const closed = PREV_CLOSED.exec(text.slice(hits[i - 1]!.end, hit.start))
+    if (closed) prevEnd = Math.max(prevEnd, hits[i - 1]!.end + closed[0].length)
+  }
   const nextStart = Math.min(clauseEnd, i + 1 < hits.length ? hits[i + 1]!.start : text.length)
   return {
     before: text.slice(Math.max(prevEnd, hit.start - CONTEXT_WINDOW), hit.start),
@@ -398,6 +408,7 @@ export function analyzeVoiceCommand(raw: string, template: VoiceCommandTemplate,
   const verbOriginal = new Map(verbList.map((v) => [normalizeText(v).text, v]))
   const hits = findNumberHits(text)
   let announced = previous?.announced
+  let announcedLater: number | undefined
   const matched: Array<{ hit: NumberHit; verb: VerbHit | null; inherited: boolean; uncertain?: BlockReason }> = []
   let prev: { hit: NumberHit; verb: VerbHit | null } | null = null
   hits.forEach((hit, i) => {
@@ -418,8 +429,10 @@ export function analyzeVoiceCommand(raw: string, template: VoiceCommandTemplate,
     const lead = (previous?.tail ?? '') + before
     const after = text.slice(hit.end, hits[i + 1]?.start)
     const direct = verb?.position === 'before' && verb.gap === 0
-    if (!IMMEDIATE.test(before) && (ANNOUNCE.test(lead) || FINISH_THEN.test(lead) || (announced === hit.cartIndex && !direct))) {
+    const freshLater = ANNOUNCE.test(lead) || FINISH_THEN.test(lead)
+    if (!IMMEDIATE.test(before) && (freshLater || (announced === hit.cartIndex && !direct))) {
       announced = hit.cartIndex
+      if (freshLater) announcedLater = hit.cartIndex
       blocked.push({ cartIndex: hit.cartIndex, reason: 'later' })
       return
     }
@@ -440,7 +453,10 @@ export function analyzeVoiceCommand(raw: string, template: VoiceCommandTemplate,
     const ctx = contextOf(text, hits, i, breaks)
     for (const [reason, before, after] of CONTEXT_RULES) {
       if (!loose && reason !== 'negation' && reason !== 'later') continue
-      if ((before && before.test(ctx.before)) || (after && after.test(ctx.after))) return block(reason)
+      if ((before && before.test(ctx.before)) || (after && after.test(ctx.after))) {
+        if (reason === 'later') announcedLater = hit.cartIndex
+        return block(reason)
+      }
     }
     if (!loose) {
       if (verb) matched.push({ hit, verb, inherited })
@@ -471,7 +487,7 @@ export function analyzeVoiceCommand(raw: string, template: VoiceCommandTemplate,
   const excluded = new Set(blocked.filter((b) => ['later', 'negation', 'finished'].includes(b.reason)).map((b) => b.cartIndex))
   if (last) excluded.delete(last.hit.cartIndex)
   const candidates = [...new Set(hits.filter((h) => !h.bad && h.link !== 'none' && !excluded.has(h.cartIndex)).map((h) => h.cartIndex))]
-  if (!last) return { command: null, blocked, candidates, mentioned: hits.filter((h) => !h.bad).at(-1)?.cartIndex }
+  if (!last) return { command: null, blocked, candidates, mentioned: hits.filter((h) => !h.bad).at(-1)?.cartIndex, ...(announcedLater !== undefined ? { announcedLater } : {}) }
 
   const { hit, verb, inherited, uncertain } = last
   let confidence: number

@@ -13,7 +13,7 @@
  */
 import { readFileSync } from 'node:fs'
 import { app } from 'electron'
-import type { Engine } from '@shared/engine'
+import type { Engine, LogStore } from '@shared/engine'
 import type { SessionConfig } from '@shared/types'
 import { createParaformerFromEnv } from './asr/paraformer'
 import { createReplayAsr } from './asr/replay'
@@ -40,6 +40,8 @@ export interface AppVoiceOptions {
   intentJudge?: IntentJudgeOptions
   /** 每句话的最终结果（话术记录用），见 VoiceOptions.onFinalSentence */
   onFinalSentence?: (sentence: FinalSentence) => void
+  /** 可选：将未进入引擎的关键口令复核/拦截线索写入脱敏操作日志 */
+  logStore?: Pick<LogStore, 'append'>
 }
 
 const devLog = (event: VoiceEvent): void => {

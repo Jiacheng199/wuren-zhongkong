@@ -44,7 +44,7 @@ const replyReason = (e: LogEntry): string => {
   return reply && detail.startsWith(head) ? detail.slice(head.length).replace(/^；/, '') : ''
 }
 
-const isReply = (e: LogEntry): boolean => e.kind === 'replyComment' || e.reason?.type === 'comment'
+const isReply = (e: LogEntry): boolean => e.reason?.type !== 'manual' && (e.kind === 'replyComment' || e.reason?.type === 'comment')
 
 export interface Redactor {
   /** 日志里一条的 summary、detail */

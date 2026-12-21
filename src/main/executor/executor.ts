@@ -331,10 +331,10 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
     if ('ok' in planned) return planned
     const p: Plan = planned
 
-    // 列表读取异常由页面监测单独告警，续弹等下一轮重新核对商品。
+    // 列表读取异常由页面监测单独告警，续弹等下一轮重新核对商品；普通讲解一下都没点，不锁去重、不退档。
     const unreadableCart = (reason = '暂时读不到商品列表'): ExecResult => ({
       ...fail(`${reason}，无法核对 ${p.cartIndex} 号商品，没有点`),
-      skipped: record.reason.type === 'keepExplain'
+      ...(record.reason.type === 'keepExplain' ? { skipped: true } : clicks === 0 ? { pageBusy: true } : {})
     })
 
     let clicks = 0
@@ -466,7 +466,10 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
       if (signal.aborted) return aborted(clicks > 0)
       step('snapshot', `页面 ${snap.page}，购物车 ${snap.cart.length} 个，福袋和券 ${snap.grants.length} 个`)
       if (!snap.loggedIn || snap.page === 'login') return fail('登录已失效，请重新登录')
-      if (snap.page !== 'liveConsole') return fail('当前不在直播中控台页面')
+      if (snap.page !== 'liveConsole') {
+        const res = fail('当前不在直播中控台页面')
+        return record.kind === 'explain' && clicks === 0 ? { ...res, pageBusy: true } : res
+      }
       // 1.5 目标商品没画出来（虚拟列表只画屏幕附近的行）：滚动列表去找，找到了从头再读一次
       const seekable = p.cartIndex !== undefined && clicks === 0 && !!bridge.cartView && !!bridge.scrollAt && snap.cart.length > 0
       const present = p.cartIndex !== undefined && snap.cart.some((c) => c.cartIndex === p.cartIndex)

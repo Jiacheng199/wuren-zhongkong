@@ -12,7 +12,7 @@
  * 识别回调、麦克风回调、定时器回调里的错误全部就地接住，只发 internalError 事件；
  * stop() 永远不抛错；start() 失败时先收拾干净再抛给调用方（startVoiceForApp 接住并告警）。
  */
-import type { Engine } from '@shared/engine'
+import type { Engine, LogStore } from '@shared/engine'
 import type { AutomationLevel, SessionConfig, VoiceCommand } from '@shared/types'
 import { realTimers, type AsrError, type AsrState, type StreamingAsr, type Timers } from './asr/types'
 import type { MicChoice, MicDevice, MicSource, MicStatusReport } from './channels'
@@ -20,13 +20,16 @@ import { createMicMonitor, type MicMonitorOptions } from './mic'
 import { analyzeFrame } from './mic'
 import { createMicWatchdog, type MicDiagnostics, type MicProblem, type MicWatchdogConfig, type MicWatchState } from './micWatchdog'
 import { createAudioBuffer, DEFAULT_IDLE, type IdleOptions } from './idle'
-import { createCommandStream, DEDUPE_MS, type AsrResult, type FiredCommand } from './stream'
-import { BLOCK_REASON_TEXT, type BlockedMention, type ParsedVoiceCommand } from './parse'
+import { createCommandStream, DEDUPE_MS, type AsrResult, type FiredCommand, type SentenceVerdict } from './stream'
+import { BLOCK_REASON_TEXT, normalizeText, type BlockedMention, type ParsedVoiceCommand } from './parse'
+import { CN_NUMBER_CHARS, parseCnNumber } from './cnNumber'
 import { createIntentJudge, type IntentJudge, type IntentJudgeOutcome } from './intentJudge'
+import { voiceEventToLog } from './log'
 import type { FetchLike, ModelApi } from '../comments/model'
 
 export { parseVoiceCommand, normalizeText } from './parse'
 export { createCommandStream } from './stream'
+export { voiceEventToLog } from './log'
 export { createReplayAsr, parseReplayScript } from './asr/replay'
 export { createParaformerAsr, createParaformerFromEnv } from './asr/paraformer'
 export type { StreamingAsr, AsrState, AsrError } from './asr/types'
@@ -64,6 +67,8 @@ export type VoiceEvent =
       error?: string
       ms: number
       decidedBy: 'model' | 'rule' | 'dropped'
+      /** decidedBy 为 dropped 时写明具体丢弃原因（不带主播原话） */
+      dropReason?: string
     }
   /** 复核模型连续出错 / 恢复。ok 为 false 时接成告警，为 true 时清掉 */
   | { type: 'judgeHealth'; ok: boolean; message: string }
@@ -185,6 +190,8 @@ export interface VoiceOptions {
    * 不传就完全是原来的行为。开关关着、接口没填全、没在直播、已暂停时不问，按规则走。
    */
   intentJudge?: IntentJudgeOptions
+  /** 口令复核未提交 / 规则拦截等关键线索写入脱敏操作日志（可选，供排查追溯） */
+  logStore?: Pick<LogStore, 'append'>
   /** 空闲断开的阈值，见 idle.ts；只对要麦克风的识别（真实识别）生效 */
   idle?: Partial<IdleOptions>
 }
@@ -211,6 +218,14 @@ export function createVoice(options: VoiceOptions): Voice {
   const timers = options.timers ?? realTimers
   const asrOfflineAlertMs = options.asrOfflineAlertMs ?? 10_000
   const emit = (e: VoiceEvent): void => {
+    if (options.logStore) {
+      try {
+        const entry = voiceEventToLog(e, timers.now())
+        if (entry) options.logStore.append(entry)
+      } catch {
+        // 日志写入失败不能影响识别和口令
+      }
+    }
     try {
       options.onEvent?.(e)
     } catch {
@@ -387,7 +402,8 @@ export function createVoice(options: VoiceOptions): Voice {
     stream.markSubmitted(cartIndex, fired.at)
     setNote(
       fired.sentenceId,
-      record?.status === 'blocked' ? `命中 ${cartIndex} 号，执行被拦截`
+      record?.status === 'blocked'
+        ? `命中 ${cartIndex} 号，执行被拦截${record.detail ? `（${record.detail}）` : ''}`
         : why ? `触发讲解 ${cartIndex} 号链接，拿不准（${why}），不自动执行` : `触发讲解 ${cartIndex} 号链接${cmd.modelConfirmed ? '（模型确认）' : ''}`
     )
     emit({ type: 'command', fired, submitted: true, ...(why ? { detail: `拿不准：${why}` } : {}) })
@@ -501,11 +517,67 @@ export function createVoice(options: VoiceOptions): Voice {
   const contextMax = judgeCfg?.contextMax ?? 5
   let judgeFails = 0
   let judgeDown = false
-  /** 正在跑的复核：后一句带号码的来了就中止它（以后说的为准） */
-  let judging: { ctrl: AbortController; cartIndex?: number; firstAt: number; current?: number } | null = null
+  /** 正在跑的复核：后一句真正撤回或改换到别的新品时才中止它 */
+  let judging: { ctrl: AbortController; sentenceId: string; cartIndex?: number; candidates: number[]; firstAt: number; current?: number } | null = null
   const cancelJudge = (why: string): void => {
     judging?.ctrl.abort(why)
     judging = null
+  }
+  const verifiedCurrentExplain = (): number | undefined => {
+    try {
+      const cur = engine.getState().currentExplain
+      return cur !== undefined && cur.unverifiedSince === undefined ? cur.cartIndex : undefined
+    } catch {
+      return undefined
+    }
+  }
+  /** 仅匹配真正撤回/改口口令，避免“尺码不对”“先别急着拍”等普通商品话术误杀等待中的复核。 */
+  const WITHDRAW_RE = /(?:^|[，,。！!？?\s号])不对|说错|先别(?:讲|切|上|弹|置顶|了?$)|不讲|别讲|不要(?:讲|切|上|.{1,3}号|了?$)|不用讲|先不切|别切|取消讲解/
+  const NUMBER_TAG_RE = new RegExp(`([0-9]{1,3}|[${CN_NUMBER_CHARS}]{1,4})号`, 'g')
+  const mentionedNumbersIn = (raw: string): number[] => {
+    const clean = normalizeText(raw).text
+    const nums: number[] = []
+    for (const m of clean.matchAll(NUMBER_TAG_RE)) {
+      const n = parseCnNumber(m[1] ?? '')
+      if (n !== null && !nums.includes(n)) nums.push(n)
+    }
+    return nums
+  }
+  const cancelReasonForResult = (
+    result: AsrResult,
+    verdict: SentenceVerdict | undefined,
+    fired: FiredCommand | null,
+    pending: NonNullable<typeof judging>
+  ): string | undefined => {
+    const pendingNums = pending.candidates
+    const mentioned = verdict?.mentioned
+    const blocked = verdict?.blocked ?? []
+    const verifiedCurrent = verifiedCurrentExplain()
+    const explicitSwitch = fired?.command.type === 'explain' && !fired.command.loose && !fired.command.uncertain
+    if (WITHDRAW_RE.test(result.text)) {
+      if (explicitSwitch && fired.command.cartIndex !== undefined && !pendingNums.includes(fired.command.cartIndex)) {
+        return `被后一句取代（改口为 ${fired.command.cartIndex} 号）`
+      }
+      const rawNums = mentionedNumbersIn(result.text)
+      if (
+        (mentioned === undefined && rawNums.length === 0) ||
+        (mentioned !== undefined && pendingNums.includes(mentioned)) ||
+        rawNums.some((n) => pendingNums.includes(n)) ||
+        blocked.some((b) => pendingNums.includes(b.cartIndex))
+      ) {
+        return '被后一句取代（撤回口令）'
+      }
+    }
+    const blockHit = blocked.find(
+      (b) => pendingNums.includes(b.cartIndex) && (b.reason === 'negation' || b.reason === 'later' || b.reason === 'finished' || b.reason === 'stock')
+    )
+    if (blockHit) return `被后一句取代（${BLOCK_REASON_TEXT[blockHit.reason]}）`
+    if (mentioned !== undefined && !pendingNums.includes(mentioned)) {
+      if (blocked.some((b) => b.cartIndex === mentioned)) return undefined
+      if (mentioned === verifiedCurrent && !explicitSwitch) return undefined
+      return `被后一句取代（改口为 ${mentioned} 号）`
+    }
+    return undefined
   }
   /** 最近说完的几句（给模型当上下文） */
   const recent: Array<{ at: number; text: string }> = []
@@ -569,10 +641,11 @@ export function createVoice(options: VoiceOptions): Voice {
       current = undefined
     }
     const cartIndex = ruleCmd?.uncertain ? undefined : ruleCmd?.cartIndex
-    const firstAt = cartIndex !== undefined && judging?.cartIndex === cartIndex ? judging.firstAt : timers.now()
-    cancelJudge('被后一句取代')
+    const sameTarget = cartIndex !== undefined && (judging?.cartIndex === cartIndex || judging?.candidates.includes(cartIndex) === true)
+    const firstAt = sameTarget && judging ? judging.firstAt : timers.now()
+    cancelJudge(sameTarget ? `被后一句取代（同号新口令 ${cartIndex} 号）` : `被后一句取代（改口为 ${candidates.join('、')} 号）`)
     const ctrl = new AbortController()
-    const mine = { ctrl, cartIndex, firstAt, current }
+    const mine = { ctrl, sentenceId: result.sentenceId, cartIndex, candidates: [...candidates], firstAt, current }
     judging = mine
     const since = result.at - contextMs
     const context = recent.filter((r) => r.at >= since).slice(-contextMax).map((r) => r.text)
@@ -583,8 +656,19 @@ export function createVoice(options: VoiceOptions): Voice {
     const base = { type: 'judged' as const, sentenceId: result.sentenceId, text: result.text, candidates, rule, ms: outcome.ms }
     // 被后一句取代，或者等模型时停了、暂停了：都不提交
     if (replaced || !running || !asrActive || !liveForJudge() || engineMode() === 'paused' || timers.now() - firstAt >= DEDUPE_MS) {
-      const why = ctrl.signal.reason ?? '等模型时已暂停或口令已过期'
-      emit({ ...base, ...(outcome.ok ? { model: { explain: outcome.explain, cartIndex: outcome.cartIndex, why: outcome.why } } : { error: outcome.error }), decidedBy: 'dropped' })
+      const why =
+        typeof ctrl.signal.reason === 'string' && ctrl.signal.reason
+          ? ctrl.signal.reason
+          : !running || !asrActive
+            ? '等模型时识别已停止'
+            : !liveForJudge()
+              ? '等模型时已下播'
+              : engineMode() === 'paused'
+                ? '等模型时已暂停'
+                : timers.now() - firstAt >= DEDUPE_MS
+                  ? '等模型时口令已过期'
+                  : '被后一句取代'
+      emit({ ...base, ...(outcome.ok ? { model: { explain: outcome.explain, cartIndex: outcome.cartIndex, why: outcome.why } } : { error: outcome.error }), decidedBy: 'dropped', dropReason: why })
       return `模型复核：没提交（${why}）`
     }
     noteJudgeHealth(outcome)
@@ -621,12 +705,28 @@ export function createVoice(options: VoiceOptions): Voice {
     const candidates = verdict?.candidates ?? []
     let judged: Promise<string | undefined> | undefined
     if (review && candidates.length > 0 && verdict?.fired?.type !== 'stop') {
-      judged = runJudge(result, candidates, fired ?? undefined).catch((err: unknown) => {
-        emit({ type: 'internalError', where: 'intentJudge', message: errText(err) })
-        return undefined
-      })
+      const verifiedCurrent = verifiedCurrentExplain()
+      const explicitSwitch = fired?.command.type === 'explain' && !fired.command.loose && !fired.command.uncertain
+      if (judging && verifiedCurrent !== undefined && candidates.every((n) => n === verifiedCurrent) && !explicitSwitch && judging.candidates.some((n) => n !== verifiedCurrent)) {
+        // 正在复核新品切品时，对已在讲商品的顺口提及或提问不能覆盖新品复核。
+        setNote(result.sentenceId, `${verifiedCurrent} 号正在讲解中，保留 ${judging.cartIndex ?? judging.candidates.join('、')} 号复核`)
+      } else if (judging?.cartIndex !== undefined && candidates.includes(judging.cartIndex) && (!fired || fired.command.uncertain || fired.command.cartIndex !== judging.cartIndex)) {
+        // 已有同号强口令在复核时，后续提问/感谢等弱句不能覆盖它（避免丢失超时按规则兜底）。
+        setNote(result.sentenceId, `${judging.cartIndex} 号正在复核，保留原口令`)
+      } else {
+        judged = runJudge(result, candidates, fired ?? undefined).catch((err: unknown) => {
+          emit({ type: 'internalError', where: 'intentJudge', message: errText(err) })
+          return undefined
+        })
+      }
     } else if (!duringMedia) {
-      if (fired || verdict?.blocked.length || verdict?.deduped) cancelJudge('被后一句取代')
+      if (judging) {
+        if (fired?.command.type === 'explain') cancelJudge(`被后一句取代（改口为 ${fired.command.cartIndex} 号）`)
+        else {
+          const why = cancelReasonForResult(result, verdict, fired, judging)
+          if (why) cancelJudge(why)
+        }
+      }
       if (fired?.command.type === 'explain') handleCommand(fired)
     }
     recent.push({ at: result.at, text: result.text })
@@ -679,11 +779,11 @@ export function createVoice(options: VoiceOptions): Voice {
       if (interrupted && result.isFinal && stream.verdictOf(result.sentenceId)?.mentioned) {
         setNote(result.sentenceId, '口令中途已接管，未执行')
       }
-      // 新号或明确撤回一出现就中止旧复核，不能在等终句期间按旧号超时执行。
+      // 新号或明确撤回一出现就中止旧复核，不能在等终句期间按旧号超时执行；
+      // 但已在讲商品的回顾/否定或同号续说不能误杀正在复核的新品切品。
       if (judging && !ignored) {
-        const mentioned = stream.verdictOf(result.sentenceId)?.mentioned
-        const withdrawn = /(?<!对)不对|说错|先别|不讲|别讲|不要(?:讲|切|上|.{1,3}号|了?$)|不用讲|先不切|别切|取消讲解/.test(result.text)
-        if (withdrawn || (mentioned !== undefined && mentioned !== judging.cartIndex)) cancelJudge('被后一句取代')
+        const why = cancelReasonForResult(result, stream.verdictOf(result.sentenceId), fired, judging)
+        if (why) cancelJudge(why)
       }
       // 复核只用终句，避免把中间结果当成改口后的超时回退。停止口令随时生效。
       if (fired && (!result.isFinal || fired.command.type === 'stop')) handleCommand(fired)
@@ -973,14 +1073,28 @@ export function createVoice(options: VoiceOptions): Voice {
             if (state.mode === 'paused' && partialId) interruptedId = partialId
             const pendingJudge = judging
             if (pendingJudge) {
-              if (state.mode === 'paused' || !liveForJudge()) cancelJudge('已暂停或下播')
+              if (state.mode === 'paused' || !liveForJudge()) cancelJudge(state.mode === 'paused' ? '等模型时已暂停' : '等模型时已下播')
               else if (state.recent?.some((r) => r.createdAt >= pendingJudge.firstAt && r.reason.type === 'manual' && r.feature === 'F2')) {
                 cancelJudge('已人工操作')
-              } else if (state.currentExplain?.cartIndex !== pendingJudge.current) {
-                // 前一个自动动作刚刚回读到，不能误当成运营手动换品。
-                const automatic = state.recent?.some((r) => r.kind === 'explain' && r.cartIndex === state.currentExplain?.cartIndex &&
-                  r.reason.type !== 'manual' && (r.status === 'executing' || r.status === 'succeeded'))
-                if (!automatic) cancelJudge('已换品')
+              } else {
+                const next = state.currentExplain
+                if (next !== undefined && next.unverifiedSince === undefined && next.cartIndex !== pendingJudge.current) {
+                  // 列表短暂丢失后恢复回原本正在持续讲解的商品，不算换品。
+                  const keepRecovered = pendingJudge.current === undefined && state.keepExplain?.cartIndex === next.cartIndex && state.keepExplain.since < pendingJudge.firstAt
+                  if (keepRecovered) {
+                    pendingJudge.current = next.cartIndex
+                  } else {
+                    // 前一个自动动作刚刚回读到，不能误当成运营手动换品（只看近期的，避免很久前的记录遮蔽手动切品）。
+                    const automatic = state.recent?.some(
+                      (r) =>
+                        r.kind === 'explain' &&
+                        r.cartIndex === next.cartIndex &&
+                        r.reason.type !== 'manual' &&
+                        (r.status === 'executing' || (r.status === 'succeeded' && r.statusAt >= pendingJudge.firstAt - 15_000))
+                    )
+                    if (!automatic) cancelJudge(`已换品（页面切到 ${next.cartIndex} 号）`)
+                  }
+                }
               }
             }
             evaluate()

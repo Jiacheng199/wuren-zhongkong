@@ -142,9 +142,8 @@ export function createCommandStream(options: CommandStreamOptions): CommandStrea
         // “讲完一号”｜“再讲”｜“七号链接”：只留一小段相邻的前文用于否决。
         const tail = ((previous?.tail ?? '') + normalizeText(result.text).text).slice(-32)
         lastFinal = { sentenceId: result.sentenceId, at: result.at, leadIn: isRespondLeadIn(result.text), tail }
-        const later = s.blocked.find((b) => b.reason === 'later')
         if (parsed) announcement = undefined
-        else if (later) announcement = { cartIndex: later.cartIndex, at: result.at }
+        else if (analysis.announcedLater !== undefined) announcement = { cartIndex: analysis.announcedLater, at: result.at }
       }
       const confident = parsed && parsed.confidence >= minConfidence ? parsed : null
 
