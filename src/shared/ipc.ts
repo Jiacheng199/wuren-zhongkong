@@ -5,6 +5,7 @@
 import type { UsageSnapshot } from '../main/admin/usage'
 import type { CommentAssistantState } from '../main/comments/types'
 import type { SelfCheckReport } from '../main/selfcheck/types'
+import type { HotfixActionResult, HotfixStatus, HotfixTarget } from './hotfix'
 import type { CommentHistory, ImportApi, RecapReport, RecapSession } from './recap'
 import type { AppSettingsInput, AppSettingsStatus, CartReadStatus, EngineState, LogEntry, ModelApiInput, ModelApiStatus, ModelApiTestResult, ModelListResult, ModelPurpose, PageProbeExportResult, PageWindowState, SessionConfig, UpdateInfo } from './types'
 
@@ -44,6 +45,12 @@ export const IPC = {
   closeBackgroundBrowse: 'pageWindow:closeBackgroundBrowse',
   /** 一键只读导出当前百应页的脱敏结构探针（仅人工点击触发，不自动抓取） */
   exportPageProbe: 'page:exportProbe',
+  /** 阿里云 OSS Ed25519 签名热更新（BAIYING_RULES 与纯静态前端 UI） */
+  getHotfixStatus: 'hotfix:status',
+  checkHotfix: 'hotfix:check',
+  applyHotfix: 'hotfix:apply',
+  rollbackHotfix: 'hotfix:rollback',
+  setHotfixChannel: 'hotfix:setChannel',
   getConfig: 'config:get',
   setConfig: 'config:set',
   configChanged: 'config:changed',
@@ -151,6 +158,16 @@ export interface WzkApi extends ImportApi {
   closeBackgroundBrowse?(): Promise<{ ok: boolean; message?: string; state?: PageWindowState }>
   /** 一键导出当前百应页的严格脱敏结构探针（本机保存，可选加密直传已配对 Mac 后台） */
   exportPageProbe?(options?: { upload?: boolean; openFolder?: boolean }): Promise<PageProbeExportResult>
+  /** 读取签名热更新当前状态（规则与前端 UI 的生效来源、暂存版本与灰度分组） */
+  getHotfixStatus?(): Promise<HotfixStatus>
+  /** 手动向 OSS 检查最新签名热更新清单并下载验签（直播中只缓存，不中断页面） */
+  checkHotfix?(): Promise<HotfixActionResult>
+  /** 应用已验签暂存的热更新（直播中拒绝，避免中断直播） */
+  applyHotfix?(target?: HotfixTarget): Promise<HotfixActionResult>
+  /** 一键回滚到安装包内置版（规则或前端 UI） */
+  rollbackHotfix?(target?: HotfixTarget): Promise<HotfixActionResult>
+  /** 设置本机热更新灰度分组（如 stable / canary / shop-2） */
+  setHotfixChannel?(channel: string): Promise<HotfixActionResult>
 
   getConfig(): Promise<SessionConfig>
   setConfig(config: SessionConfig): Promise<void>
