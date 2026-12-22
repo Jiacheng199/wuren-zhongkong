@@ -147,10 +147,12 @@ describe('createUiHotfixManager', () => {
     expect(checkRes.status.stagedVersion).toBe('20261222.1')
     expect(manager.resolveEntry('console')).toBeNull()
 
-    // 持久化状态文件权限应为 0o600
+    // 持久化状态文件权限应为 0o600（Windows 不支持 POSIX 权限位）
     const statePath = join(dir, 'hotfix', 'ui-state.json')
     expect(existsSync(statePath)).toBe(true)
-    expect(statSync(statePath).mode & 0o777).toBe(0o600)
+    if (process.platform !== 'win32') {
+      expect(statSync(statePath).mode & 0o777).toBe(0o600)
+    }
 
     // 模拟下次启动早期激活
     const bootRes = manager.activateStagedOnBoot()
