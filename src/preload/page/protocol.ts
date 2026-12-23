@@ -51,6 +51,8 @@ export interface FrameBeat {
   at: number
 }
 
+export type PageBlockerKind = 'idleProtection'
+
 /**
  * 找元素的结果。比 @shared/adapter 的 LocateResult 多一个“为什么不可见”：
  * covered = 在屏幕里、但上面压着别的东西（弹窗、浮层）——滚动也没用，要运营看一眼；
@@ -68,6 +70,8 @@ export interface LocateResultEx extends LocateResult {
   disabled?: boolean
   /** 挡在上面的东西的形状（标签、class、大小、字数；不带文字内容）。只有 covered 时才有 */
   blocker?: string
+  /** 挡在上面的元素属于已知平台保护弹窗时的脱敏枚举标识（不带任何原文） */
+  blockerKind?: PageBlockerKind
   /** 看不见的时候：按钮在哪、视口多大、中心点上是什么（只有数字和形状，不带文字内容），写进失败说明里排查用 */
   diag?: string
 }
@@ -120,6 +124,8 @@ export interface PageSnapshotEx extends PageSnapshot {
   cartRestricted?: boolean
   /** 按滚动区域的总高度估出来的商品总数（cartPartial 时才有，只是估计） */
   cartTotalEstimate?: number
+  /** 百应页面当前是否弹出“检测到您长时间未操作”全屏保护遮罩（纯只读识别，绝不自动点击） */
+  idleProtectionModal?: boolean
 }
 
 /** 购物车列表当前的“视野”：画出了哪些行、还能往哪边滚 */
@@ -171,6 +177,8 @@ export interface CartViewDiag {
   covered: number
   /** 挡在上面的那个东西的形状：标签、role、大小、里面有多少个字（不带文字内容） */
   blocker?: string
+  /** 挡在上面的元素属于已知平台保护弹窗时的脱敏枚举标识（不带任何原文） */
+  blockerKind?: PageBlockerKind
   /** 列表露在屏幕里的那一块（视口坐标）；整块都不在屏幕里就没有 */
   window?: { y: number; height: number }
   viewport: { width: number; height: number }

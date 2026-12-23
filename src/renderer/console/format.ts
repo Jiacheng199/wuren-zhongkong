@@ -133,6 +133,7 @@ export const ALERT_CODE_LABEL: Record<AlertCode, string> = {
   renderGone: '页面崩溃',
   backgroundUnavailable: '后台操作等待中',
   pageStalled: '后台页面不刷新',
+  pageBlocked: '百应弹窗遮挡',
   flashNotRestored: '改价未恢复',
   priceOutOfRange: '价格超出上下限',
   asrError: '语音识别出错',
