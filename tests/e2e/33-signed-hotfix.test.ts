@@ -171,8 +171,10 @@ describe.skipIf(!enabled)('联调：Ed25519 签名热更新、直播隔离与 5 
         return marker === '20261222.10'
       }, 15_000)
 
-      // 确认配置页重载后自动回到「这台电脑」并显示热更新版本
+      // 确认配置页重载后自动回到「这台电脑」且回退按钮已挂载可用
       await until('配置页重载后停留在热更新卡片且 UI 处于 hotfix 状态', async () => {
+        const ready = await app.js<boolean>('config', "(() => { const btn = document.querySelector('[data-testid=\"hotfix-rollback\"]'); return !!btn && !btn.disabled })()").catch(() => false)
+        if (!ready) return false
         const st = await app.js<HotfixStatus>('config', 'window.wzk.getHotfixStatus()').catch(() => null)
         return Boolean(st && st.ui.activeSource === 'hotfix' && st.ui.activeVersion === '20261222.10')
       }, 15_000)
@@ -180,9 +182,10 @@ describe.skipIf(!enabled)('联调：Ed25519 签名热更新、直播隔离与 5 
       // 点击「一键回退内置版」（stub window.confirm）→ 规则与 UI 均回退内置版
       await app.js('config', "window.confirm = () => true; document.querySelector('[data-testid=\"hotfix-rollback\"]').click(); true")
       await until('控制台已回落内置版且热更新标记消失', async () => {
-        const marker = await app.js<string | null>('console', 'document.documentElement.getAttribute("data-wzk-hotfix")').catch(() => 'loading')
+        const ready = await app.js<boolean>('console', '!!document.querySelector(".wzk") && document.documentElement.getAttribute("data-wzk-hotfix") === null').catch(() => false)
+        if (!ready) return false
         const st = await app.js<HotfixStatus>('console', 'window.wzk.getHotfixStatus()').catch(() => null)
-        return marker === null && st?.rules.activeSource === 'builtin' && st?.ui.activeSource === 'builtin'
+        return Boolean(st && st.rules.activeSource === 'builtin' && st.ui.activeSource === 'builtin')
       }, 15_000)
 
       // --- 阶段 2：5 秒白屏看门狗自动熔断（合法签名但空白页面的故障 UI 包） ---
