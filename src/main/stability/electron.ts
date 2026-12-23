@@ -51,7 +51,26 @@ export function bootStability(options: BootStabilityOptions): StabilityBoot {
   return { primary: true, crashed: marker.crashed, marker }
 }
 
+let stdioErrorGuardInstalled = false
+
+/** 安全忽略 stdout/stderr 管道断开时的 EIO/EPIPE，模块级只注册一次避免 MaxListeners 警告 */
+function installStdioErrorGuard(): void {
+  if (stdioErrorGuardInstalled) return
+  stdioErrorGuardInstalled = true
+  for (const stream of [process.stdout, process.stderr]) {
+    if (!stream || typeof stream.on !== 'function') continue
+    stream.on('error', (error: NodeJS.ErrnoException) => {
+      if (error?.code === 'EIO' || error?.code === 'EPIPE') return
+      // 非 EIO/EPIPE 错误继续抛给主进程未捕获异常处理器，避免静默吞掉
+      process.nextTick(() => {
+        throw error
+      })
+    })
+  }
+}
+
 export function createElectronPlatform(): StabilityPlatform {
+  installStdioErrorGuard()
   return {
     whenReady: () => app.whenReady(),
     isOnline: () => net.isOnline(),
