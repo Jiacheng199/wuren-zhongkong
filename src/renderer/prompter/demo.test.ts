@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { DEMO_CONFIG, demoQuestions, demoState } from './demo'
+import { DEMO_CONFIG, demoProductMetrics, demoQuestions, demoState } from './demo'
 import { activeNotices, currentProduct, nextUpcoming, pendingViews } from './logic'
 
 const start = 1_700_000_000_000
@@ -38,5 +38,15 @@ describe('演示模式的假状态', () => {
       const s = demoState(start, start + t)
       if (s.mode === 'paused') expect(s.pending).toEqual([])
     }
+  })
+
+  it('演示商品榜包含 5 个商品以及起量和点高转化低信号', () => {
+    const m = demoProductMetrics(start, start + 5_000)
+    expect(m.connected).toBe(true)
+    expect(m.ranking).toHaveLength(5)
+    expect(m.ranking.some((r) => r.signal?.kind === 'surging')).toBe(true)
+    expect(m.ranking.some((r) => r.signal?.kind === 'highClickLowConvert')).toBe(true)
+    expect(m.ranking.some((r) => r.explaining)).toBe(true)
+    expect(demoProductMetrics(start, start + 5_000)).toEqual(m)
   })
 })

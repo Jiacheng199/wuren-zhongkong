@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <title>主播大屏</title>
 <style>
-body { background:#0d1724; color:#f4f8ff; font:16px system-ui; margin:0; padding:clamp(24px,5vw,80px) }
+body { background:#0d1724; color:#f4f8ff; font:16px 'Microsoft YaHei',system-ui,sans-serif; margin:0; padding:clamp(24px,4vw,56px) }
 header,main { display:flex; align-items:center; gap:16px; flex-wrap:wrap }
 small { color:#60e6c6; border:1px solid #39716b; border-radius:5px; padding:4px 10px }
 h1 { font-size:28px }
@@ -11,11 +11,282 @@ main { margin:24px 0 }
 section { flex:1; min-width:125px; padding:26px; background:#182838; border-radius:12px; color:#a8bed3 }
 strong { display:block; font-size:clamp(28px,4vw,50px); color:#eef5fa; margin-top:10px }
 a { color:#79e5d2 }
+
+.compass-panel { margin-top:28px; background:#121f2e; border:1px solid #243649; border-radius:12px; padding:18px 20px }
+.compass-head { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:14px }
+.compass-head h2 { margin:0; font-size:18px; color:#eef5fa }
+.compass-sub { font-size:12px; color:#8ba3bb }
+.compass-tabs { display:flex; gap:8px; margin-bottom:14px }
+.compass-tab { background:#182838; color:#a8bed3; border:1px solid #294056; border-radius:8px; padding:7px 14px; font:inherit; font-size:14px; cursor:pointer }
+.compass-tab.active { background:#1f3f5f; color:#ffffff; border-color:#4cc2ff; font-weight:600 }
+.table-wrap { overflow-x:auto }
+table.compass-table { width:100%; border-collapse:collapse; font-size:14px; min-width:760px }
+table.compass-table th { text-align:left; font-weight:500; color:#8ba3bb; padding:10px 12px; border-bottom:1px solid #243649; white-space:nowrap }
+table.compass-table td { padding:12px; border-bottom:1px solid #1b2c3d; vertical-align:middle; color:#eef5fa }
+table.compass-table tr:last-child td { border-bottom:none }
+table.compass-table tr.is-explaining td { background:rgba(76,194,255,0.08) }
+.num { font-variant-numeric:tabular-nums; text-align:right; white-space:nowrap }
+.col-idx { width:56px; font-weight:700; color:#4cc2ff }
+.prod-title { font-weight:600; color:#eef5fa; max-width:260px }
+.prod-meta { display:flex; gap:6px; margin-top:4px; flex-wrap:wrap; align-items:center }
+.tag { display:inline-block; font-size:11px; padding:2px 7px; border-radius:999px; background:#1d3a53; color:#79e5d2; border:1px solid #2f6070 }
+.tag-explain { background:#13384d; color:#4cc2ff; border-color:#4cc2ff }
+.tag-rec { background:#2d2616; color:#f0b44c; border-color:#6b5221 }
+.op-btn { background:#1e354c; color:#dce9f5; border:1px solid #355473; border-radius:6px; padding:5px 10px; font-size:13px; white-space:nowrap }
+.op-btn.cancel { background:#3a2d14; color:#f0b44c; border-color:#7d6027 }
+.compass-empty { padding:36px 16px; text-align:center; color:#8ba3bb; font-size:15px; border:1px dashed #294056; border-radius:10px }
+.compass-empty[hidden], .table-wrap[hidden], .shield-mask[hidden] { display:none }
+
+.shield-mask { position:fixed; inset:0; background:rgba(6,11,18,0.72); display:flex; align-items:center; justify-content:center; z-index:99 }
+.shield-dialog { width:min(420px,90vw); background:#182838; border:1px solid #f0b44c; border-radius:12px; padding:24px; box-shadow:0 18px 48px rgba(0,0,0,0.5) }
+.shield-dialog h3 { margin:0 0 10px; font-size:18px; color:#f0b44c }
+.shield-dialog p { margin:0; line-height:1.6; color:#d7e3ee; font-size:14px }
 </style>
 <header><h1>主播大屏</h1><small>离线模拟</small></header>
 <main><section>在线人数<strong>1,284</strong></section><section>商品点击<strong>3,716</strong></section><section>成交订单<strong>206</strong></section></main>
 <a href="?detail">查看商品明细</a>
+
+<section class="compass-panel" aria-label="直播大屏·专业版商品数据">
+  <div class="compass-head">
+    <h2>直播大屏·专业版 · 商品数据</h2>
+    <span class="compass-sub">离线模拟表格 · 支持 window.__mockScreen 控制</span>
+  </div>
+  <div class="compass-tabs" role="tablist" aria-label="商品视图">
+    <button type="button" class="compass-tab active" role="tab" aria-selected="true" data-tab="cart">当前购物车商品</button>
+    <button type="button" class="compass-tab" role="tab" aria-selected="false" data-tab="recommend">商品推荐</button>
+  </div>
+  <div class="table-wrap" id="compass-table-wrap">
+    <table class="compass-table">
+      <thead id="compass-thead"></thead>
+      <tbody id="compass-tbody"></tbody>
+    </table>
+  </div>
+  <div class="compass-empty" id="compass-empty" hidden>暂未查询到符合条件的商品</div>
+</section>
+
+<div class="shield-mask" id="compass-shield" hidden>
+  <div role="dialog" aria-modal="true" aria-label="安全保护提示" class="shield-dialog">
+    <h3>检测到您长时间未操作</h3>
+    <p>检测到您长时间未操作 — 为保障您的账号安全，系统已自动唤起保护机制</p>
+  </div>
+</div>
+
 <script>
 if (location.search) document.title = document.querySelector('h1').textContent = location.search === '?detail' ? '商品明细' : '直播数据 · 本场商品销售与点击数据明细'
+</script>
+<script>
+(function () {
+  var state = {
+    tab: 'cart',
+    empty: false,
+    blocked: false,
+    columns: {
+      hasClicks5m: true,
+      hasClickRate: true,
+      hasClickConvertRate: true,
+      hasExposureConvertRate: true
+    },
+    rows: [
+      {
+        cartIndex: 1,
+        title: '纯棉圆领短袖T恤 男女同款 宽松百搭',
+        recommendTags: ['推荐引流'],
+        stock: 320,
+        clicks5m: 26,
+        clickRatePct: 11.4,
+        clickConvertRatePct: 3.12,
+        exposureConvertRatePct: 0.36,
+        gmvYuan: 18420,
+        explaining: false,
+        explainCount: 2
+      },
+      {
+        cartIndex: 2,
+        title: '冰丝阔腿裤 夏季薄款垂感显瘦',
+        recommendTags: [],
+        stock: 185,
+        clicks5m: 19,
+        clickRatePct: 9.25,
+        clickConvertRatePct: 2.84,
+        exposureConvertRatePct: 0.26,
+        gmvYuan: 12650,
+        explaining: false,
+        explainCount: 1
+      },
+      {
+        cartIndex: 3,
+        title: '经典款百搭小白鞋 透气软底板鞋',
+        recommendTags: ['推荐转化'],
+        stock: 94,
+        clicks5m: 48,
+        clickRatePct: 14.2,
+        clickConvertRatePct: 4.18,
+        exposureConvertRatePct: 0.59,
+        gmvYuan: 31280,
+        explaining: true,
+        explainCount: 4
+      },
+      {
+        cartIndex: 4,
+        title: '冰感防晒冰袖 两双装 户外骑行',
+        recommendTags: ['推荐引流'],
+        stock: 640,
+        clicks5m: 14,
+        clickRatePct: 7.6,
+        clickConvertRatePct: 1.95,
+        exposureConvertRatePct: 0.15,
+        gmvYuan: 3980,
+        explaining: false,
+        explainCount: 1
+      },
+      {
+        cartIndex: 5,
+        title: '真皮通勤托特包 大容量复古百搭',
+        recommendTags: ['推荐引流', '推荐转化'],
+        stock: 46,
+        clicks5m: 39,
+        clickRatePct: 12.6,
+        clickConvertRatePct: 0.72,
+        exposureConvertRatePct: 0.09,
+        gmvYuan: 15840,
+        explaining: false,
+        explainCount: 3
+      },
+      {
+        cartIndex: 6,
+        title: '法式碎花雪纺连衣裙 收腰显高',
+        recommendTags: ['推荐转化'],
+        stock: 128,
+        clicks5m: 8,
+        clickRatePct: 6.1,
+        clickConvertRatePct: 2.15,
+        exposureConvertRatePct: 0.13,
+        gmvYuan: 6490,
+        explaining: false,
+        explainCount: 0
+      }
+    ]
+  }
+
+  function esc(val) {
+    return String(val == null ? '' : val)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+  }
+
+  function fmtPct(v) {
+    return typeof v === 'number' && isFinite(v) ? v.toFixed(2).replace(/\.00$/, '.0') + '%' : '—'
+  }
+
+  function fmtMoney(v) {
+    return typeof v === 'number' && isFinite(v) ? '¥' + v.toLocaleString('zh-CN') : '—'
+  }
+
+  function renderTabs() {
+    var btns = document.querySelectorAll('.compass-tab')
+    for (var i = 0; i < btns.length; i++) {
+      var active = btns[i].getAttribute('data-tab') === state.tab
+      btns[i].classList.toggle('active', active)
+      btns[i].setAttribute('aria-selected', active ? 'true' : 'false')
+    }
+  }
+
+  function render() {
+    renderTabs()
+    var wrap = document.getElementById('compass-table-wrap')
+    var empty = document.getElementById('compass-empty')
+    var shield = document.getElementById('compass-shield')
+    var thead = document.getElementById('compass-thead')
+    var tbody = document.getElementById('compass-tbody')
+
+    shield.hidden = !state.blocked
+    var showEmpty = state.empty || state.rows.length === 0
+    wrap.hidden = showEmpty
+    empty.hidden = !showEmpty
+
+    var cols = state.columns
+    var headers = ['序号', '商品信息', '推荐原因', '库存']
+    if (cols.hasClicks5m) headers.push('近5分钟商品点击次数')
+    if (cols.hasClickRate) headers.push('曝光-点击转化率')
+    if (cols.hasClickConvertRate) headers.push('点击-成交转化率')
+    if (cols.hasExposureConvertRate) headers.push('曝光-成交转化率')
+    headers.push('累计成交金额', '操作')
+
+    thead.innerHTML =
+      '<tr>' +
+      headers
+        .map(function (h) {
+          var isNum = h === '库存' || h === '近5分钟商品点击次数' || h.indexOf('转化率') >= 0 || h === '累计成交金额'
+          return '<th' + (isNum ? ' class="num"' : '') + '>' + esc(h) + '</th>'
+        })
+        .join('') +
+      '</tr>'
+
+    tbody.innerHTML = state.rows
+      .map(function (r) {
+        var tags = Array.isArray(r.recommendTags) ? r.recommendTags : []
+        var meta = []
+        if (r.explaining) meta.push('<span class="tag tag-explain">讲解中</span>')
+        if (typeof r.explainCount === 'number' && r.explainCount > 0) meta.push('<span class="tag">讲解 ' + esc(r.explainCount) + ' 次</span>')
+        var recHtml = tags.length
+          ? tags.map(function (t) { return '<span class="tag tag-rec">' + esc(t) + '</span>' }).join(' ')
+          : '<span class="compass-sub">—</span>'
+        var cells = [
+          '<td class="col-idx">' + esc(r.cartIndex) + '</td>',
+          '<td><div class="prod-title">' + esc(r.title) + '</div>' + (meta.length ? '<div class="prod-meta">' + meta.join('') + '</div>' : '') + '</td>',
+          '<td>' + recHtml + '</td>',
+          '<td class="num">' + (typeof r.stock === 'number' ? esc(r.stock) : '—') + '</td>'
+        ]
+        if (cols.hasClicks5m) cells.push('<td class="num">' + (typeof r.clicks5m === 'number' ? esc(r.clicks5m) : '—') + '</td>')
+        if (cols.hasClickRate) cells.push('<td class="num">' + fmtPct(r.clickRatePct) + '</td>')
+        if (cols.hasClickConvertRate) cells.push('<td class="num">' + fmtPct(r.clickConvertRatePct) + '</td>')
+        if (cols.hasExposureConvertRate) cells.push('<td class="num">' + fmtPct(r.exposureConvertRatePct) + '</td>')
+        cells.push('<td class="num">' + fmtMoney(r.gmvYuan) + '</td>')
+        cells.push('<td><button type="button" class="op-btn' + (r.explaining ? ' cancel' : '') + '">' + (r.explaining ? '取消讲解' : '讲解') + '</button></td>')
+        return '<tr' + (r.explaining ? ' class="is-explaining"' : '') + '>' + cells.join('') + '</tr>'
+      })
+      .join('')
+  }
+
+  var tabBtns = document.querySelectorAll('.compass-tab')
+  for (var i = 0; i < tabBtns.length; i++) {
+    tabBtns[i].addEventListener('click', function () {
+      state.tab = this.getAttribute('data-tab') === 'recommend' ? 'recommend' : 'cart'
+      render()
+    })
+  }
+
+  window.__mockScreen = {
+    setRows: function (rows) {
+      state.rows = Array.isArray(rows) ? rows.slice() : []
+      render()
+    },
+    setColumns: function (cols) {
+      if (cols && typeof cols === 'object') {
+        if (typeof cols.hasClicks5m === 'boolean') state.columns.hasClicks5m = cols.hasClicks5m
+        if (typeof cols.hasClickRate === 'boolean') state.columns.hasClickRate = cols.hasClickRate
+        if (typeof cols.hasClickConvertRate === 'boolean') state.columns.hasClickConvertRate = cols.hasClickConvertRate
+        if (typeof cols.hasExposureConvertRate === 'boolean') state.columns.hasExposureConvertRate = cols.hasExposureConvertRate
+      }
+      render()
+    },
+    setTab: function (tab) {
+      state.tab = tab === 'recommend' ? 'recommend' : 'cart'
+      render()
+    },
+    setBlocked: function (on) {
+      state.blocked = Boolean(on)
+      render()
+    },
+    setEmpty: function (on) {
+      state.empty = Boolean(on)
+      render()
+    }
+  }
+
+  render()
+})()
 </script>
 </html>

@@ -2,6 +2,7 @@
  * 演示模式（网址带 ?demo=1）用的假状态：只由“演示开始时间”和“现在”决定，会自己变化。
  * 不经过 window.wzk，普通浏览器里也能打开看效果。
  */
+import { PRODUCT_METRICS_STALE_MS, type ProductMetricsState, type RankedProductMetric } from '@shared/productMetrics'
 import { DEFAULT_LIMITS, DEFAULT_VOICE, type ActionRecord, type EngineState, type SessionConfig, type UpcomingItem } from '@shared/types'
 
 export const DEMO_CONFIG: SessionConfig = {
@@ -174,4 +175,105 @@ export function demoQuestions(startedAt: number, now: number): { text: string; c
   ]
   const n = 2 + (Math.floor((now - startedAt) / (15 * SEC)) % 3)
   return all.slice(0, n)
+}
+
+/** 演示用的“近 5 分钟商品榜”：包含讲解中、正在起量、点高转化低，数字随时间平滑变化 */
+export function demoProductMetrics(startedAt: number, now: number): ProductMetricsState {
+  const t = Math.max(0, now - startedAt)
+  const phase = Math.floor(t / (3 * SEC))
+  const wave = (seed: number, amp: number): number => Math.round(amp * Math.sin(phase / 2 + seed))
+  const explainSlot = Math.floor(t / EXPLAIN_PERIOD)
+  const inGap = mod(t, EXPLAIN_PERIOD) >= EXPLAIN_PERIOD - EXPLAIN_GAP
+  const currentCart = inGap ? undefined : (explainSlot % 5) + 1
+
+  const raw: Omit<RankedProductMetric, 'rank'>[] = [
+    {
+      cartIndex: 3,
+      title: '经典款百搭小白鞋 透气板鞋',
+      explaining: currentCart === 3,
+      clicks5m: Math.max(12, 48 + wave(0.2, 6)),
+      clicksDelta: 11 + (phase % 5),
+      clicksTrend: 'up',
+      clickRatePct: 14.2,
+      conversionRatePct: 4.18,
+      conversionRateKind: 'click',
+      clickConvertRatePct: 4.18,
+      exposureConvertRatePct: 0.59,
+      signal: { kind: 'surging', label: '正在起量', detail: '近5分钟点击 ↑11' }
+    },
+    {
+      cartIndex: 5,
+      title: '真皮通勤托特包 大容量',
+      explaining: currentCart === 5,
+      clicks5m: Math.max(10, 39 + wave(1.1, 4)),
+      clicksDelta: 6,
+      clicksTrend: 'up',
+      clickRatePct: 12.6,
+      conversionRatePct: 0.72,
+      conversionRateKind: 'click',
+      clickConvertRatePct: 0.72,
+      exposureConvertRatePct: 0.09,
+      signal: { kind: 'highClickLowConvert', label: '点高转化低', detail: '点击 39 · 转化 0.72%' }
+    },
+    {
+      cartIndex: 1,
+      title: '纯棉圆领短袖T恤 男女同款 宽松百搭',
+      explaining: currentCart === 1,
+      clicks5m: Math.max(6, 24 + wave(2.0, 3)),
+      clicksDelta: -2,
+      clicksTrend: 'down',
+      clickRatePct: 9.84,
+      conversionRatePct: 3.12,
+      conversionRateKind: 'click',
+      clickConvertRatePct: 3.12,
+      exposureConvertRatePct: 0.31
+    },
+    {
+      cartIndex: 2,
+      title: '冰丝阔腿裤 夏季薄款垂感',
+      explaining: currentCart === 2,
+      clicks5m: Math.max(4, 17 + wave(2.8, 2)),
+      clicksDelta: 0,
+      clicksTrend: 'flat',
+      clickRatePct: 8.15,
+      conversionRatePct: 2.65,
+      conversionRateKind: 'click',
+      clickConvertRatePct: 2.65,
+      exposureConvertRatePct: 0.22
+    },
+    {
+      cartIndex: 4,
+      title: '防晒冰袖 两双装',
+      explaining: currentCart === 4,
+      clicks5m: Math.max(2, 11 + wave(3.6, 2)),
+      clicksDelta: 3,
+      clicksTrend: 'up',
+      clickRatePct: 6.4,
+      conversionRatePct: 1.95,
+      conversionRateKind: 'click',
+      clickConvertRatePct: 1.95,
+      exposureConvertRatePct: 0.12
+    }
+  ]
+
+  const ranking: RankedProductMetric[] = [...raw]
+    .sort((a, b) => b.clicks5m - a.clicks5m || a.cartIndex - b.cartIndex)
+    .map((item, idx) => ({ ...item, rank: idx + 1 }))
+
+  return {
+    connected: true,
+    tab: 'cart',
+    lastSampleAt: now - 2_000,
+    lastNonEmptyAt: now - 2_000,
+    columns: {
+      hasClicks5m: true,
+      hasClickRate: true,
+      hasClickConvertRate: true,
+      hasExposureConvertRate: true
+    },
+    conversionRateKind: 'click',
+    ranking,
+    totalRows: ranking.length,
+    staleAfterMs: PRODUCT_METRICS_STALE_MS
+  }
 }
