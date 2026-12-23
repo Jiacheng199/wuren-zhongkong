@@ -107,7 +107,7 @@ vi.mock('electron', () => ({
   WebContentsView: hoisted.FakeWebContentsView
 }))
 
-import { installWebTabs, liveUrl } from './webTabs'
+import { installWebTabs, isLiveScreenUrl, liveScreenUrl, liveUrl } from './webTabs'
 
 function createHost(startUrl = liveUrl, mock = false) {
   const host = Object.assign(new EventEmitter(), {
@@ -452,5 +452,82 @@ describe('webTabs：SPA 参数同步、导航中止自动恢复与 enterBrowse/g
     // 窗口关闭后再调 showHome() 安全无异常
     host.emit('closed')
     expect(() => tabs.showHome()).not.toThrow()
+  })
+
+  it('RD-0068：openLiveScreen 挂载只读 screen.js 预加载脚本、触发 wzk-screen-page 事件、复用已有大屏标签并在后台启动 5s 保活心跳', async () => {
+    vi.useFakeTimers()
+    try {
+      const { host, home, tabs, ui } = createHost()
+      const screenEvents: Array<{ id: number; attached: boolean }> = []
+      home.on('wzk-screen-page', (wc: FakeWebContents, attached: boolean) => {
+        screenEvents.push({ id: wc.id, attached })
+      })
+
+      expect(isLiveScreenUrl(liveScreenUrl, false)).toBe(true)
+      expect(tabs.openLiveScreen()).toEqual({ ok: true })
+      expect(screenEvents).toHaveLength(1)
+      expect(screenEvents[0]?.attached).toBe(true)
+
+      const screenView = hoisted.createdViews.find((v) => v.webContents.id === screenEvents[0]!.id)!
+      expect(screenView).toBeTruthy()
+      const webPrefs = screenView.options['webPreferences'] as Record<string, unknown>
+      expect(webPrefs['sandbox']).toBe(true)
+      expect(webPrefs['contextIsolation']).toBe(true)
+      expect(webPrefs['nodeIntegration']).toBe(false)
+      expect(String(webPrefs['preload'])).toMatch(/preload[\\/]screen\.js$/)
+      expect(String(webPrefs['preload'])).not.toMatch(/page\.js$/)
+      expect(webPrefs['additionalArguments']).toBeUndefined()
+
+      // 可见时不触发后台 5s 保活抓帧
+      await vi.advanceTimersByTimeAsync(11_000)
+      expect(screenView.webContents.capturePage).not.toHaveBeenCalled()
+
+      // 再次调用 openLiveScreen 直接复用已有大屏标签，不重复新建
+      const countBefore = hoisted.createdViews.length
+      expect(tabs.openLiveScreen()).toEqual({ ok: true })
+      expect(hoisted.createdViews.length).toBe(countBefore)
+
+      // 切回原页使大屏隐藏：每 5 秒触发一次 1x1 后台保活抓帧
+      ui.ipc.emit('tabs:command', { senderFrame: ui.mainFrame }, 'select', 0)
+      expect(screenView.getVisible()).toBe(false)
+      await vi.advanceTimersByTimeAsync(10_500)
+      expect(screenView.webContents.capturePage).toHaveBeenCalledTimes(2)
+      expect(screenView.webContents.capturePage).toHaveBeenCalledWith(
+        { x: 0, y: 0, width: 1, height: 1 },
+        { stayHidden: true, stayAwake: false }
+      )
+
+      // 切回大屏可见：保活心跳自动停止
+      expect(tabs.openLiveScreen()).toEqual({ ok: true })
+      expect(screenView.getVisible()).toBe(true)
+      screenView.webContents.capturePage.mockClear()
+      await vi.advanceTimersByTimeAsync(10_500)
+      expect(screenView.webContents.capturePage).not.toHaveBeenCalled()
+
+      // 导航离开大屏 URL：发出 detached 事件并停止后台保活
+      const otherUrl = 'https://buyin.jinritemai.com/dashboard/live/data'
+      screenView.webContents.setURL(otherUrl)
+      screenView.webContents.emit('did-navigate', {}, otherUrl)
+      expect(screenEvents.at(-1)).toEqual({ id: screenView.webContents.id, attached: false })
+
+      // 导航回大屏 URL：重新发出 attached 事件
+      screenView.webContents.setURL(liveScreenUrl)
+      screenView.webContents.emit('did-navigate', {}, liveScreenUrl)
+      expect(screenEvents.at(-1)).toEqual({ id: screenView.webContents.id, attached: true })
+
+      // 关闭大屏标签：发出 detached 事件并清理心跳
+      ui.ipc.emit('tabs:command', { senderFrame: ui.mainFrame }, 'close', screenView.webContents.id)
+      await Promise.resolve()
+      expect(screenEvents.at(-1)).toEqual({ id: screenView.webContents.id, attached: false })
+      screenView.webContents.capturePage.mockClear()
+      await vi.advanceTimersByTimeAsync(10_500)
+      expect(screenView.webContents.capturePage).not.toHaveBeenCalled()
+
+      // 窗口关闭后调用 openLiveScreen 返回未就绪
+      host.emit('closed')
+      expect(tabs.openLiveScreen()).toEqual({ ok: false, message: '百应页面尚未就绪' })
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

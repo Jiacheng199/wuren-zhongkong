@@ -1,0 +1,393 @@
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { describe, expect, it, vi } from 'vitest'
+import { EMPTY_SCREEN_COLUMNS, type ProductMetricsState, type ScreenProductSample } from '@shared/productMetrics'
+import { isLiveScreenUrl, liveScreenUrl } from '../webTabs'
+import {
+  buildMissingColumnHint,
+  computeClicksTrend,
+  createProductMetricsTracker,
+  evaluateProductSignal,
+  sanitizeScreenSample
+} from './productMetrics'
+
+function makeSample(overrides: Partial<ScreenProductSample> = {}): ScreenProductSample {
+  return {
+    at: 1_000_000,
+    tab: 'cart',
+    columns: {
+      hasClicks5m: true,
+      hasClickRate: true,
+      hasClickConvertRate: true,
+      hasExposureConvertRate: true
+    },
+    rows: [],
+    ...overrides
+  }
+}
+
+describe('productMetrics 时间序列、Top-N 排行与信号引擎', () => {
+  it('按近 5 分钟点击降序、转化率降序、序号升序排序并支持 topN（3–5 边界钳位）', () => {
+    let clock = 1_000_000
+    const tracker = createProductMetricsTracker({ now: () => clock })
+
+    const state = tracker.ingestSample(
+      makeSample({
+        at: clock,
+        rows: [
+          { cartIndex: 1, title: '商品1', clicks5m: 10, clickConvertRatePct: 2.0 },
+          { cartIndex: 2, title: '商品2', clicks5m: 25, clickConvertRatePct: 3.0 },
+          { cartIndex: 3, title: '商品3', clicks5m: 10, clickConvertRatePct: 5.0 },
+          { cartIndex: 4, title: '商品4', clicks5m: 10, clickConvertRatePct: 5.0 },
+          { cartIndex: 5, title: '商品5', clicks5m: 4, clickConvertRatePct: 1.0 },
+          { cartIndex: 6, title: '商品6-缺点击但有点击率', clickRatePct: 9.0 },
+          { cartIndex: 7, title: '商品7-无任何有效指标' }
+        ]
+      })
+    )
+
+    expect(state.connected).toBe(true)
+    expect(state.totalRows).toBe(7)
+    expect(state.ranking.map((r) => [r.rank, r.cartIndex, r.clicks5m])).toEqual([
+      [1, 2, 25],
+      [2, 3, 10],
+      [3, 4, 10],
+      [4, 1, 10],
+      [5, 5, 4]
+    ])
+
+    // topN 下界钳位到 3，上界钳位到 5
+    tracker.setConfig({ topN: 1 })
+    expect(tracker.getState().ranking).toHaveLength(3)
+    tracker.setConfig({ topN: 9 })
+    expect(tracker.getState().ranking).toHaveLength(5)
+  })
+
+  it('转化率口径：优先点击-成交转化率，未勾选时自动回退曝光-成交转化率并生成精确缺列提示', () => {
+    const tracker = createProductMetricsTracker({ now: () => 2_000_000 })
+
+    // 1. 缺点击率 + 缺点击转化（自动回退曝光转化）
+    const s1 = tracker.ingestSample(
+      makeSample({
+        at: 2_000_000,
+        columns: {
+          hasClicks5m: true,
+          hasClickRate: false,
+          hasClickConvertRate: false,
+          hasExposureConvertRate: true
+        },
+        rows: [{ cartIndex: 1, title: '商品A', clicks5m: 15, exposureConvertRatePct: 0.62 }]
+      })
+    )
+    expect(s1.conversionRateKind).toBe('exposure')
+    expect(s1.ranking[0]).toMatchObject({
+      conversionRatePct: 0.62,
+      conversionRateKind: 'exposure',
+      exposureConvertRatePct: 0.62
+    })
+    expect(s1.missingColumnHint).toBe(
+      '大屏未勾选“曝光-点击转化率”和“点击-成交转化率”，请在大屏右上角「配置列表」勾选（当前转化率暂按曝光-成交转化率显示）'
+    )
+
+    // 2. 仅缺点击率
+    const s2 = tracker.ingestSample(
+      makeSample({
+        at: 2_005_000,
+        columns: {
+          hasClicks5m: true,
+          hasClickRate: false,
+          hasClickConvertRate: true,
+          hasExposureConvertRate: true
+        },
+        rows: [{ cartIndex: 1, title: '商品A', clicks5m: 15, clickConvertRatePct: 3.2, exposureConvertRatePct: 0.62 }]
+      })
+    )
+    expect(s2.conversionRateKind).toBe('click')
+    expect(s2.ranking[0]).toMatchObject({
+      conversionRatePct: 3.2,
+      conversionRateKind: 'click',
+      clickConvertRatePct: 3.2,
+      exposureConvertRatePct: 0.62
+    })
+    expect(s2.missingColumnHint).toBe('大屏未勾选“曝光-点击转化率”，请在大屏右上角「配置列表」勾选以显示点击率')
+
+    // 3. 仅缺点击转化（回退曝光转化）
+    const s3 = tracker.ingestSample(
+      makeSample({
+        at: 2_010_000,
+        columns: {
+          hasClicks5m: true,
+          hasClickRate: true,
+          hasClickConvertRate: false,
+          hasExposureConvertRate: true
+        },
+        rows: [{ cartIndex: 1, title: '商品A', clicks5m: 15, clickRatePct: 11.4, exposureConvertRatePct: 0.72 }]
+      })
+    )
+    expect(s3.conversionRateKind).toBe('exposure')
+    expect(s3.missingColumnHint).toBe(
+      '大屏未勾选“点击-成交转化率”，当前暂按“曝光-成交转化率”显示，可在大屏「配置列表」切换勾选'
+    )
+
+    // 4. 三列齐全
+    const s4 = tracker.ingestSample(
+      makeSample({
+        at: 2_015_000,
+        columns: {
+          hasClicks5m: true,
+          hasClickRate: true,
+          hasClickConvertRate: true,
+          hasExposureConvertRate: true
+        },
+        rows: [{ cartIndex: 1, title: '商品A', clicks5m: 15, clickRatePct: 11.4, clickConvertRatePct: 3.4 }]
+      })
+    )
+    expect(s4.missingColumnHint).toBeUndefined()
+
+    // 无表头无行时不提示
+    expect(buildMissingColumnHint(EMPTY_SCREEN_COLUMNS, [], 'none')).toBeUndefined()
+  })
+
+  it('假时钟：30 分钟窗口修剪、基准趋势（up/down/flat/无基准）与高亮信号及并发优先级', () => {
+    let clock = 10_000_000
+    const tracker = createProductMetricsTracker({ now: () => clock, keepHistoryMs: 30 * 60_000 })
+
+    // t = 0：首次采样，无历史基准点 -> rank 1 且 clicks5m=12 触发无基准“正在起量”
+    const first = tracker.ingestSample(
+      makeSample({
+        at: clock,
+        rows: [
+          { cartIndex: 1, title: '爆款鞋', clicks5m: 12, clickRatePct: 10, clickConvertRatePct: 3.5 },
+          { cartIndex: 2, title: '防晒衣', clicks5m: 8, clickRatePct: 9, exposureConvertRatePct: 0.32 },
+          { cartIndex: 3, title: '基础T', clicks5m: 6, clickRatePct: 5, clickConvertRatePct: 4.0 }
+        ]
+      })
+    )
+    expect(first.ranking[0]?.clicksDelta).toBeUndefined()
+    expect(first.ranking[0]?.clicksTrend).toBeUndefined()
+    expect(first.ranking[0]?.signal).toMatchObject({ kind: 'surging', label: '正在起量' })
+
+    // t = +3 分钟：商品 2 从 8 涨到 19（+11），同时命中“正在起量”与“点高转化低”，优先输出“点高转化低”并在 detail 体现 +11
+    // 商品 1 从 12 降到 9（-3 -> down），商品 3 从 6 到 7（+1 -> flat）
+    clock += 3 * 60_000
+    const second = tracker.ingestSample(
+      makeSample({
+        at: clock,
+        columns: {
+          hasClicks5m: true,
+          hasClickRate: true,
+          hasClickConvertRate: false,
+          hasExposureConvertRate: true
+        },
+        rows: [
+          { cartIndex: 2, title: '防晒衣', clicks5m: 19, clickRatePct: 12, exposureConvertRatePct: 0.32 },
+          { cartIndex: 1, title: '爆款鞋', clicks5m: 9, clickRatePct: 10, exposureConvertRatePct: 1.2 },
+          { cartIndex: 3, title: '基础T', clicks5m: 7, clickRatePct: 6, exposureConvertRatePct: 1.0 }
+        ]
+      })
+    )
+    const item2 = second.ranking.find((r) => r.cartIndex === 2)!
+    expect(item2.clicksDelta).toBe(11)
+    expect(item2.clicksTrend).toBe('up')
+    expect(item2.signal).toEqual({
+      kind: 'highClickLowConvert',
+      label: '点高转化低',
+      detail: '近5分点击 19（+11），曝光转化 0.32%，建议补讲卖点/尺码'
+    })
+
+    const item1 = second.ranking.find((r) => r.cartIndex === 1)!
+    expect(item1.clicksDelta).toBe(-3)
+    expect(item1.clicksTrend).toBe('down')
+
+    const item3 = second.ranking.find((r) => r.cartIndex === 3)!
+    expect(item3.clicksDelta).toBe(1)
+    expect(item3.clicksTrend).toBe('flat')
+
+    // 关闭 highlightSignals 开关后不再输出 signal
+    tracker.setConfig({ highlightSignals: false })
+    expect(tracker.getState().ranking.every((r) => r.signal === undefined)).toBe(true)
+    tracker.setConfig({ highlightSignals: true })
+    expect(tracker.getState().ranking[0]?.signal?.kind).toBe('highClickLowConvert')
+
+    // t = +35 分钟：旧采样点超过 30 分钟被自动修剪，且超出 [at-5m, at-45s] 窗口，不再产出 delta
+    clock += 35 * 60_000
+    const afterPrune = tracker.ingestSample(
+      makeSample({
+        at: clock,
+        rows: [{ cartIndex: 2, title: '防晒衣', clicks5m: 6, clickRatePct: 9, clickConvertRatePct: 1.5 }]
+      })
+    )
+    expect(afterPrune.ranking[0]?.clicksDelta).toBeUndefined()
+    expect(afterPrune.ranking[0]?.clicksTrend).toBeUndefined()
+    // clickRatePct >= 8 && clicks5m >= 5 && clickConvertRatePct < 2.0 仍命中“点高转化低”
+    expect(afterPrune.ranking[0]?.signal?.kind).toBe('highClickLowConvert')
+  })
+
+  it('纯函数 computeClicksTrend 与 evaluateProductSignal 边界条件', () => {
+    const at = 1_000_000
+    // 窗口 [at-300s, at-45s] 内选最接近 at-180s 的点
+    const trend = computeClicksTrend(
+      [
+        { at: at - 400_000, clicks5m: 1 }, // 超出 5 分钟
+        { at: at - 240_000, clicks5m: 4 }, // 距 3m 为 60s
+        { at: at - 170_000, clicks5m: 10 }, // 距 3m 为 10s（最接近）
+        { at: at - 30_000, clicks5m: 15 } // 太近（< 45s）
+      ],
+      18,
+      at
+    )
+    expect(trend).toEqual({ base: 10, clicksDelta: 8, clicksTrend: 'up' })
+
+    // 基准为 0 时，+5 即可触发 surging
+    expect(
+      evaluateProductSignal({
+        rank: 4,
+        clicks5m: 5,
+        base: 0,
+        clicksDelta: 5,
+        conversionRatePct: 3.0,
+        conversionRateKind: 'click'
+      })
+    ).toEqual({
+      kind: 'surging',
+      label: '正在起量',
+      detail: '近5分点击 5（+5），热度上升'
+    })
+  })
+
+  it('setCurrentExplainIndex、断开保留 lastSampleAt、空表清空、blocked 保留排行与 reset', () => {
+    const changes: ProductMetricsState[] = []
+    let clock = 5_000_000
+    const tracker = createProductMetricsTracker({
+      now: () => clock,
+      onChange: (s) => changes.push(s)
+    })
+
+    tracker.ingestSample(
+      makeSample({
+        at: clock,
+        rows: [
+          { cartIndex: 1, title: '商品1', clicks5m: 15 },
+          { cartIndex: 2, title: '商品2', clicks5m: 8 }
+        ]
+      })
+    )
+    expect(tracker.getState().ranking[1]?.explaining).toBe(false)
+
+    // 同步中控台当前讲解商品
+    tracker.setCurrentExplainIndex(2)
+    expect(tracker.getState().ranking[1]?.explaining).toBe(true)
+
+    // 收到 blocked 快照：保留原排行并标 blocked=true
+    clock += 5_000
+    const blockedState = tracker.ingestSample(
+      makeSample({ at: clock, rows: [], blocked: true })
+    )
+    expect(blockedState.blocked).toBe(true)
+    expect(blockedState.ranking).toHaveLength(2)
+
+    // 大屏断开：connected=false，保留 lastSampleAt
+    tracker.setConnected(false)
+    expect(tracker.getState().connected).toBe(false)
+    expect(tracker.getState().lastSampleAt).toBe(clock)
+
+    // 非 blocked 的空表上报：清空 ranking 且 totalRows=0
+    clock += 5_000
+    const emptyState = tracker.ingestSample(
+      makeSample({ at: clock, rows: [], explicitlyEmpty: true })
+    )
+    expect(emptyState.blocked).toBeUndefined()
+    expect(emptyState.ranking).toEqual([])
+    expect(emptyState.totalRows).toBe(0)
+    expect(emptyState.lastNonEmptyAt).toBe(5_000_000)
+
+    // reset 恢复初始空状态
+    tracker.reset()
+    expect(tracker.getState()).toMatchObject({
+      connected: false,
+      tab: 'unknown',
+      ranking: [],
+      totalRows: 0
+    })
+    expect(tracker.getState().lastSampleAt).toBeUndefined()
+    expect(changes.length).toBeGreaterThanOrEqual(5)
+  })
+
+  it('防御性校验不可信 IPC 载荷：非法输入不抛错、坏字段被丢弃、重复序号合并', () => {
+    const onChange = vi.fn()
+    const tracker = createProductMetricsTracker({ now: () => 9_000_000, onChange })
+
+    for (const bad of [null, undefined, 'str', 123, [1, 2, 3]]) {
+      expect(sanitizeScreenSample(bad, 9_000_000)).toBeNull()
+      expect(() => tracker.ingestSample(bad)).not.toThrow()
+    }
+    expect(onChange).not.toHaveBeenCalled()
+
+    const state = tracker.ingestSample({
+      at: Number.NaN,
+      tab: 'evil',
+      columns: { hasClicks5m: 'yes', hasClickRate: true },
+      rows: [
+        null,
+        { cartIndex: -1, title: '负号', clicks5m: 10 },
+        { cartIndex: 1.5, title: '小数号', clicks5m: 10 },
+        {
+          cartIndex: 3,
+          title: '  正常商品  ',
+          clicks5m: 20,
+          clickRatePct: Number.POSITIVE_INFINITY,
+          clickConvertRatePct: -5,
+          exposureConvertRatePct: 0.75,
+          stock: -10,
+          gmvYuan: Number.NaN,
+          recommendTags: ['推荐引流', 123, '', '推荐引流']
+        },
+        {
+          cartIndex: 3,
+          title: '',
+          clickRatePct: 12.3,
+          explaining: true
+        }
+      ]
+    })
+
+    expect(state.lastSampleAt).toBe(9_000_000)
+    expect(state.tab).toBe('unknown')
+    expect(state.columns.hasClicks5m).toBe(false)
+    expect(state.columns.hasClickRate).toBe(true)
+    expect(state.totalRows).toBe(1)
+    expect(state.ranking[0]).toMatchObject({
+      cartIndex: 3,
+      title: '正常商品',
+      explaining: true,
+      clicks5m: 20,
+      clickRatePct: 12.3,
+      conversionRatePct: 0.75,
+      conversionRateKind: 'exposure',
+      recommendTags: ['推荐引流']
+    })
+    expect(state.ranking[0]?.stock).toBeUndefined()
+    expect(state.ranking[0]?.gmvYuan).toBeUndefined()
+    expect(state.ranking[0]?.clickConvertRatePct).toBeUndefined()
+  })
+
+  it('isLiveScreenUrl 边界测试（真实域名与 mock 模式）', () => {
+    expect(isLiveScreenUrl(liveScreenUrl, false)).toBe(true)
+    expect(isLiveScreenUrl('https://compass.jinritemai.com/screen/live?room_id=123#tab', false)).toBe(true)
+    expect(isLiveScreenUrl('https://compass.jinritemai.com/screen/live/talent?foo=bar', false)).toBe(true)
+
+    expect(isLiveScreenUrl('http://compass.jinritemai.com/screen/live/talent', false)).toBe(false)
+    expect(isLiveScreenUrl('https://buyin.jinritemai.com/screen/live/talent', false)).toBe(false)
+    expect(isLiveScreenUrl('https://compass.jinritemai.com/dashboard/live', false)).toBe(false)
+    expect(isLiveScreenUrl('https://compass.jinritemai.com:8443/screen/live/talent', false)).toBe(false)
+    expect(isLiveScreenUrl('https://user@compass.jinritemai.com/screen/live/talent', false)).toBe(false)
+    expect(isLiveScreenUrl('not-a-url', false)).toBe(false)
+
+    const mockScreen = pathToFileURL(join(__dirname, '../../../mock/zhongkong/screen.html')).href
+    const mockIndex = pathToFileURL(join(__dirname, '../../../mock/zhongkong/index.html')).href
+    expect(isLiveScreenUrl(mockScreen, true)).toBe(true)
+    expect(isLiveScreenUrl(`${mockScreen}?detail=1#top`, true)).toBe(true)
+    expect(isLiveScreenUrl(mockIndex, true)).toBe(false)
+    expect(isLiveScreenUrl(liveScreenUrl, true)).toBe(false)
+  })
+})
