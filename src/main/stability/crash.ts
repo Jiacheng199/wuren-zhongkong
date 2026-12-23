@@ -72,6 +72,24 @@ export function describeError(error: unknown): string {
   }
 }
 
+const STDIO_STACK_RE = /\b(?:console|Socket\._write|WriteStream|stdout|stderr)\b/i
+const STDIO_MESSAGE_RE = /\bwrite (?:EIO|EPIPE)\b/
+
+/**
+ * 判断是否为主进程退出或终端管道断开时写 stdout/stderr 触发的良性 EIO/EPIPE 错误。
+ * 文件/磁盘 EIO（带文件路径或非 1/2 fd）以及普通业务错误一律返回 false。
+ */
+export function isBenignStdioError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false
+  const err = error as NodeJS.ErrnoException & { fd?: unknown }
+  if (err.code !== 'EIO' && err.code !== 'EPIPE') return false
+  if (typeof err.path === 'string' && err.path.length > 0) return false
+  if (typeof err.fd === 'number' && err.fd !== 1 && err.fd !== 2) return false
+  if (err.syscall === 'write') return true
+  if (typeof err.message === 'string' && STDIO_MESSAGE_RE.test(err.message)) return true
+  return typeof err.stack === 'string' && STDIO_STACK_RE.test(err.stack)
+}
+
 export function createCrashGuard(deps: CrashGuardDeps): CrashGuard {
   const now = deps.now ?? (() => Date.now())
   const maxRestarts = deps.maxRestarts ?? 3
@@ -95,6 +113,8 @@ export function createCrashGuard(deps: CrashGuardDeps): CrashGuard {
 
   return {
     onUncaughtException(error) {
+      // 退出或终端断开后写 stdout/stderr 触发的 EIO/EPIPE 不算主进程崩溃，也不阻断后续真实异常
+      if (isBenignStdioError(error)) return
       // 退出过程中可能连着抛好几个，只处理第一个
       if (fatalHandled) return
       fatalHandled = true

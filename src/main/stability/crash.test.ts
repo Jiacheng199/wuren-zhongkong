@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createCrashGuard, type CrashGuardDeps, type CrashedPage } from './crash'
+import { createCrashGuard, isBenignStdioError, type CrashGuardDeps, type CrashedPage } from './crash'
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -99,6 +99,56 @@ describe('主进程未捕获的错误', () => {
     })
     expect(() => guard.onUncaughtException(new Error('炸了'))).not.toThrow()
     expect(steps).toEqual(['relaunch', 'exit'])
+  })
+
+  it('stdout/stderr 写入 EIO / EPIPE 被忽略，且不影响后续真实异常触发崩溃恢复', () => {
+    const t = setup()
+    const writeEio = Object.assign(new Error('write EIO'), { code: 'EIO', syscall: 'write' })
+    const writeEpipe = Object.assign(new Error('write EPIPE'), { code: 'EPIPE', syscall: 'write', fd: 2 })
+    const consoleEio = Object.assign(new Error('console write failed'), {
+      code: 'EIO',
+      stack: 'Error: console write failed\n    at Console.error (node:internal/console/constructor:1:1)'
+    })
+    const socketWriteEpipe = Object.assign(new Error('pipe closed'), {
+      code: 'EPIPE',
+      stack: 'Error: pipe closed\n    at Socket._write (node:net:1:1)'
+    })
+    const msgOnlyEio = Object.assign(new Error('write EIO'), { code: 'EIO' })
+
+    for (const err of [writeEio, writeEpipe, consoleEio, socketWriteEpipe, msgOnlyEio]) {
+      expect(isBenignStdioError(err)).toBe(true)
+      t.guard.onUncaughtException(err)
+    }
+    expect(t.steps).toEqual([])
+    expect(t.logs).toEqual([])
+
+    // 后续真实异常仍然正常触发接管、记录、重启、退出
+    t.guard.onUncaughtException(new Error('真实崩溃'))
+    expect(t.steps).toEqual(['takeover:crashRecovery', 'record', 'log', 'relaunch', 'exit:1'])
+    expect(t.logs[0]?.detail).toContain('真实崩溃')
+  })
+
+  it('非 stdio 写入的普通错误或磁盘/其他系统错误不会被误判为良性 stdio 错误', () => {
+    const nonBenign: unknown[] = [
+      null,
+      undefined,
+      'write EIO',
+      new Error('boom'),
+      new Error('write EIO'), // 缺少 errno code
+      Object.assign(new Error('EIO: i/o error, read'), { code: 'EIO', syscall: 'read' }),
+      Object.assign(new Error('EIO: i/o error, write'), { code: 'EIO', syscall: 'write', path: '/data/app.db' }),
+      Object.assign(new Error('EIO: i/o error, write'), { code: 'EIO', syscall: 'write', fd: 10 }),
+      Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES', syscall: 'write' }),
+      Object.assign(new Error('write ECONNRESET'), { code: 'ECONNRESET', syscall: 'write' })
+    ]
+    for (const err of nonBenign) {
+      expect(isBenignStdioError(err)).toBe(false)
+    }
+
+    const t = setup()
+    const diskEio = Object.assign(new Error('EIO: i/o error, write'), { code: 'EIO', syscall: 'write', path: '/data/app.db' })
+    t.guard.onUncaughtException(diskEio)
+    expect(t.steps).toEqual(['takeover:crashRecovery', 'record', 'log', 'relaunch', 'exit:1'])
   })
 })
 
