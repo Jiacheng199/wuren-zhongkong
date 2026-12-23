@@ -186,14 +186,21 @@ function start(): void {
     })
   })
   const pageInBackground = (): boolean => panelState().top !== null
+  const originalPageHidden = (): boolean => pageInBackground() || (main?.getBrowseState?.().active ?? 0) !== 0
+  const summonOriginalPage = (): void => {
+    if (main?.showOriginalPage) main.showOriginalPage()
+    else showLive()
+  }
   /**
    * 收在后台的页面出了软件处理不了的情况（不刷新了、登录失效、跳到别处、被弹窗挡住）：
    * 先暂停，再把页面调出来给运营看；之后只能由运营手动恢复。页面本来就显示着时什么都不做。
    */
-  const summonForOperator = (): boolean => {
-    if (!pageInBackground()) return false
+  const summonForOperator = (includeWebTabs = false): boolean => {
+    const hidden = includeWebTabs ? originalPageHidden() : pageInBackground()
+    if (!hidden) return false
     engine.takeover('pageSummoned')
-    showLive()
+    if (includeWebTabs) summonOriginalPage()
+    else showLive()
     return true
   }
 
@@ -499,9 +506,26 @@ function start(): void {
 
   const installPage = (mainWindow: MainWindow): void => {
     const webContents = mainWindow.page.webContents
+    const onSummonOriginal = (): void => {
+      if (originalPageHidden()) summonOriginalPage()
+    }
     const onSummonNeeded = (signal: SummonSignal): void => {
+      if (signal.reason === 'idleModal') {
+        // 百应弹出“检测到您长时间未操作”保护框：运行中立即暂停并切回原百应页让运营点弹窗“恢复”。
+        // 专用 pageBlocked 告警已由 connectPageToEngine 发出，不重复发 other 告警。
+        if (engine.getState().mode === 'running') engine.takeover('pageSummoned')
+        onSummonOriginal()
+        return
+      }
+      if (signal.reason === 'covered') {
+        const summoned = summonForOperator(true)
+        if (summoned && !backgroundInfo) {
+          engine.raiseAlert({ code: 'other', message: `${signal.message}。已把百应页面调出来并暂停，处理好后点“恢复”` })
+        }
+        return
+      }
       if (!summonForOperator()) return
-      // 登录失效引擎自己会告警；其余两种在这里说明为什么把页面调出来了
+      // 登录失效引擎自己会告警；其余在这里说明为什么把页面调出来了
       if (signal.reason !== 'loginExpired') engine.raiseAlert({ code: 'other', message: `${signal.message}。已把百应页面调出来并暂停，处理好后点“恢复”` })
     }
     const activeBaiyingRules = hotfix?.getActiveRules() ?? BAIYING_RULES_DRAFT
@@ -510,6 +534,7 @@ function start(): void {
         webContents,
         engine,
         onSummonNeeded,
+        onSummonOriginal,
         sweep: { whyNotAllowed: sweepWhyNot },
         rules: useMock ? MOCK_RULES : activeBaiyingRules,
         // 改价前核对：页面上这个序号的商品标题，要和本场商品表里的是同一个（排品对不上就不改）
@@ -523,7 +548,7 @@ function start(): void {
       // 真实页面：只接“读”的一半（当前讲解、在线人数、登录是否失效），不接执行器，所以不可能点击
       const readOnly = createPageBridge(webContents, { rules: activeBaiyingRules })
       const connection = connectPageToEngine(readOnly, engine, { onSummonNeeded })
-      const background = installBackgroundExplain(webContents, readOnly, activeBaiyingRules, engine, connection.catalog, true)
+      const background = installBackgroundExplain(webContents, readOnly, activeBaiyingRules, engine, connection.catalog, true, onSummonOriginal)
       const manual = attachCartSweeper({ bridge: readOnly, connection })
       const reader = background ? automaticCart(readOnly, background, connection, manual, () => false) : manual
       cartSweeper = reader
