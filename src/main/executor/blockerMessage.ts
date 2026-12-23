@@ -1,0 +1,55 @@
+/**
+ * 弹窗遮挡的人话提示格式化助手（RD-0066）。
+ * 所有输出仅基于脱敏枚举 PageBlockerKind，绝不拼接任何页面原文。
+ */
+import type { PageBlockerKind } from '../../preload/page/protocol'
+
+export const IDLE_MODAL_HINT = '请先在百应原页点弹窗里的“恢复”，再点控制台“恢复”'
+export const IDLE_MODAL_ALERT_MESSAGE =
+  `百应弹出“检测到您长时间未操作”保护弹窗，挡住了商品列表和讲解按钮。${IDLE_MODAL_HINT}`
+export const IDLE_MODAL_SUMMON_MESSAGE =
+  '百应弹出“检测到您长时间未操作”保护弹窗，已切回百应原页并暂停。请先点弹窗里的“恢复”，再点控制台“恢复”'
+
+export function formatCoveredMessage(options: {
+  label: string
+  waitedSec: string
+  blockerKind?: PageBlockerKind
+  diag?: string
+}): string {
+  const { label, waitedSec, blockerKind, diag } = options
+  if (blockerKind === 'idleProtection') {
+    return `百应弹出“检测到您长时间未操作”保护弹窗，挡住了${label}，等了 ${waitedSec} 秒还在，没有点。${IDLE_MODAL_HINT}`
+  }
+  const why = diag ? `（${diag}）` : ''
+  return `${label}被页面上的弹窗或浮层挡住了，等了 ${waitedSec} 秒还在，没有点${why}。请先在百应页面上把它关掉`
+}
+
+export function formatListCoveredMessage(blockerKind?: PageBlockerKind): string {
+  if (blockerKind === 'idleProtection') {
+    return `百应弹出“检测到您长时间未操作”保护弹窗，挡住了商品列表，没法滚动。${IDLE_MODAL_HINT}`
+  }
+  return '商品列表被遮住了或不在屏幕内，没法滚动'
+}
+
+export function formatReplyCoveredMessage(blockerKind?: PageBlockerKind): string {
+  if (blockerKind === 'idleProtection') {
+    return `百应弹出“检测到您长时间未操作”保护弹窗，挡住了评论回复框，没有发。${IDLE_MODAL_HINT}`
+  }
+  return '评论回复框被页面上的弹窗或浮层挡住了，没有发。请先在百应页面上把它关掉'
+}
+
+export function formatRecheckCoveredMessage(blockerKind?: PageBlockerKind, targetLabel = '讲解按钮'): string {
+  if (blockerKind === 'idleProtection') {
+    return `百应弹出“检测到您长时间未操作”保护弹窗，挡住了${targetLabel}，未点击`
+  }
+  return `${targetLabel}被页面弹窗挡住，未点击`
+}
+
+export function isModalBlockedReason(reason: string): boolean {
+  return (
+    reason.includes('长时间未操作') ||
+    reason.includes('被页面上的弹窗或浮层挡住了') ||
+    reason.includes('被页面弹窗挡住') ||
+    reason.includes('商品列表被遮住了')
+  )
+}

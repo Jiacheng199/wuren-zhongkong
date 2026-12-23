@@ -11,6 +11,7 @@ import type { PageBridgeEx } from './bridge'
 import { isLiveControlUrl } from './backgroundExplain'
 import { browseGuard } from './browseGuard'
 import { hiddenHint, originalExplain } from './hiddenWorkPage'
+import { isModalBlockedReason } from './blockerMessage'
 import { attachCartSweeper, connectPageToEngine, createExplainTracker } from './wire'
 import {
   analyzeIdentity,
@@ -1172,5 +1173,14 @@ describe('autoCart 与后台动作拦截及目标行未核实互不混淆', () =
       reason: { type: 'manual', by: 'operator' }, summary: '讲解 9 号', createdAt: 1, statusAt: 1, status: 'executing'
     }
     expect(() => originalExplain(source, BASE_SNAP, rec, undefined, () => {}, async () => {})).toThrow(/尚未在商品列表中读到/)
+  })
+
+  it('RD-0066：isModalBlockedReason 精确识别四类弹窗遮挡暂停原因，不误触发普通失败原因', () => {
+    expect(isModalBlockedReason('百应弹出“检测到您长时间未操作”保护弹窗，挡住了讲解按钮，未点击')).toBe(true)
+    expect(isModalBlockedReason('2 号商品的“讲解”按钮被页面上的弹窗或浮层挡住了，等了 5 秒还在')).toBe(true)
+    expect(isModalBlockedReason('讲解按钮被页面弹窗挡住，未点击')).toBe(true)
+    expect(isModalBlockedReason('没找到 2 号商品：商品列表被遮住了或不在屏幕内，没法滚动')).toBe(true)
+    expect(isModalBlockedReason('讲解按钮或状态已变化，未点击')).toBe(false)
+    expect(isModalBlockedReason('直播工作页登录、网络或场次已变化')).toBe(false)
   })
 })

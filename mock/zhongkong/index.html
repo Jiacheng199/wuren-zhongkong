@@ -33,6 +33,7 @@
         ?fault=noop          点击没反应
         ?fault=slow          点击后 1.5 秒才生效
         ?fault=covered       按钮被一个弹窗遮住（点“我知道了”可以关掉）
+        ?fault=idleModal     百应“检测到您长时间未操作”保护弹窗全屏遮罩（点“恢复”可以关掉）
         ?fault=offscreen     列表被挤到屏幕外，要滚动才看得到
         ?fault=login         登录失效，只显示登录框
         ?fault=renamed       按钮文字被平台改了（规则应该报“找不到”）
@@ -158,6 +159,10 @@
       .mask_J7 { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.45); display: flex; align-items: center; justify-content: center; z-index: 1000; }
       .dlg_J8 { background: #fff; border-radius: 8px; padding: 20px 24px; width: 360px; }
       .dlg_J8 p { color: #4e5969; }
+      .auxo-modal-wrap { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.52); display: flex; align-items: center; justify-content: center; z-index: 1100; }
+      .auxo-modal { background: #fff; border-radius: 8px; padding: 24px 28px; width: 380px; text-align: center; box-shadow: 0 8px 28px rgba(0, 0, 0, 0.22); }
+      .auxo-modal h3 { margin: 0 0 8px; font-size: 16px; color: #1f2329; }
+      .auxo-modal p { margin: 0 0 18px; color: #4e5969; }
       .spacer_Y1 { height: 1400px; display: flex; align-items: center; justify-content: center; color: #86909c; background: repeating-linear-gradient(45deg, #f2f3f5, #f2f3f5 20px, #e9ebef 20px, #e9ebef 40px); }
       .login_B2 { width: 340px; margin: 120px auto; background: #fff; border-radius: 8px; padding: 28px; text-align: center; }
       .qr_B3 { width: 160px; height: 160px; margin: 16px auto; background: repeating-conic-gradient(#1f2329 0% 25%, #fff 0% 50%) 0 0 / 20px 20px; }
@@ -259,6 +264,7 @@
           /** 发给主播看板的消息（不是评论；软件绝不应该往这里写东西） */
           hostMessages: [],
           overlay: faults.has('covered'),
+          idleModal: faults.has('idleModal'),
           /** 正在改价的商品序号，0 表示改价窗口没开 */
           editing: 0,
           /** 点了几次“保存”（包括没反应的），测试用 */
@@ -520,7 +526,7 @@
           root.querySelectorAll('[data-k]').forEach((el) => { els[el.getAttribute('data-k')] = el; el.removeAttribute('data-k') })
           if (els.hostWrap) els.hostWrap.appendChild(makeButton('发送', false, sendHost))
           wireBoxes(els.reply, els.host)
-          renderHeader(); renderCart(); renderGrants(); renderComments(true); renderOverlay()
+          renderHeader(); renderCart(); renderGrants(); renderComments(true); renderOverlay(); renderIdleModal()
         }
 
         /**
@@ -594,6 +600,7 @@
           renderRealComments()
           renderRealRows()
           renderOverlay()
+          renderIdleModal()
         }
 
         const real = { rows: null, comments: null, scroller: null }
@@ -774,6 +781,17 @@
           document.body.appendChild(mask)
         }
 
+        function renderIdleModal() {
+          const old = document.querySelector('.auxo-modal-wrap')
+          if (old) old.remove()
+          if (!state.idleModal || faults.has('login')) return
+          const wrap = h(`<div role="dialog" aria-modal="true" class="auxo-modal-wrap"><div class="auxo-modal"><h3>检测到您长时间未操作</h3><p>为保障您的账号安全，系统已自动唤起保护机制</p></div></div>`)
+          const btn = h(`<button type="button">恢复</button>`)
+          btn.addEventListener('click', () => { state.idleModal = false; renderIdleModal() })
+          wrap.firstElementChild.appendChild(btn)
+          document.body.appendChild(wrap)
+        }
+
         function addComment(user, text) {
           state.comments.push({ user, text })
           if (state.comments.length > MAX_COMMENTS) state.comments.shift()
@@ -785,7 +803,7 @@
           const link = (label, search) => `<a href="${location.pathname}${search}" class="${location.search === search ? 'cur' : ''}">${label}</a>`
           box.innerHTML = '测试开关：' + [
             link('正常', ''), link('改版', '?variant=v2'), link('贴近真实（没开播）', '?variant=real'), link('贴近真实（开播中）', '?variant=real&live=1'), link('贴近真实（30 个商品，虚拟列表）', '?variant=real&live=1&count=30&listHeight=420'), link('点击没反应', '?fault=noop'), link('点击慢', '?fault=slow'),
-            link('按钮被遮住', '?fault=covered'), link('列表在屏幕外', '?fault=offscreen'), link('登录失效', '?fault=login'),
+            link('按钮被遮住', '?fault=covered'), link('长时间未操作弹窗', '?fault=idleModal'), link('列表在屏幕外', '?fault=offscreen'), link('登录失效', '?fault=login'),
             link('按钮改名', '?fault=renamed'), link('保存没反应', '?fault=savenoop'), link('保存后价格没变', '?fault=savestale'),
             link('输入框填不进去', '?fault=inputlocked'), link('改版 + 屏幕外', '?variant=v2&fault=offscreen'),
             link('回车发不出去', '?fault=replynoop'), link('发了但列表里没有', '?fault=replylost'), link('回复框里有字', '?fault=replyprefill'), link('回复框限 5 个字', '?fault=replymax'), link('焦点被抢走', '?fault=replysteal')
@@ -812,6 +830,7 @@
           setOnline(n) { state.online = n; renderHeader() },
           openOverlay() { state.overlay = true; renderOverlay() },
           closeOverlay() { state.overlay = false; renderOverlay() },
+          setIdleModal(on) { state.idleModal = Boolean(on); renderIdleModal() },
           openEdit(index) { state.editing = index; renderEdit() },
           /** fault=popdisabled：让变灰的“弹出讲解卡”恢复 */
           enablePop() { state.popEnabled = true; renderCart() },

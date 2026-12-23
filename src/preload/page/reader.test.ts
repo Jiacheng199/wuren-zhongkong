@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import type { PageRules } from '@shared/adapter'
 import { BAIYING_RULES, MOCK_RULES } from './defaultRules'
-import { createPageReader, matchUrl, type PageReader } from './reader'
+import { createPageReader, detectIdleProtectionModal, isIdleProtectionOverlay, matchUrl, type PageReader } from './reader'
 import { parseRuleSet, type ListRule } from './rules'
 import { loadMock, userClick, type MockPage } from './testkit'
 
@@ -777,5 +777,93 @@ describe('RD-0058：隐藏工作页 trackScroll 与 restoreScroll 保护首次�
     expect(restoredCalls).toBe(1)
     expect([left, top]).toEqual([45, 120])
     expect(reader.restoreScroll()).toBe(0)
+  })
+})
+
+describe('RD-0066：百应“长时间未操作”保护弹窗只读识别与脱敏标识', () => {
+  it('?fault=idleModal：snapshot 报 idleProtectionModal=true，locate 与 cartView 报 blockerKind=idleProtection 且 blocker 保持脱敏形状不含原文', () => {
+    const { page, reader } = open('variant=real&live=1&count=30&listHeight=420&fault=idleModal', REAL_RULES_ON_MOCK)
+    const snap = reader.snapshot()
+    expect(snap.page).toBe('liveConsole')
+    expect(snap.loggedIn).toBe(true)
+    expect(snap.idleProtectionModal).toBe(true)
+
+    const located = reader.locate({ type: 'explainButton', cartIndex: 2 })
+    expect(located).toMatchObject({ found: true, visible: false, hidden: 'covered', blockerKind: 'idleProtection' })
+    expect(located.blocker).toMatch(/^div\[role=dialog\]\.auxo-modal-wrap \d+×\d+，\d+ 个字$/)
+    expect(located.blocker).not.toMatch(/长时间未操作|保护机制|恢复|账号安全/)
+    expect(located.diag).not.toMatch(/长时间未操作|保护机制|恢复|账号安全/)
+
+    const view = reader.cartView(true)
+    expect(view.wheelPoint).toBeUndefined()
+    expect(view.diag).toMatchObject({ blockerKind: 'idleProtection' })
+    expect(view.diag?.blocker).toMatch(/^div\[role=dialog\]\.auxo-modal-wrap \d+×\d+，\d+ 个字，不是商品列表里的东西$/)
+    expect(view.diag?.blocker).not.toMatch(/长时间未操作|保护机制|恢复|账号安全/)
+
+    // 人工点击弹窗里的“恢复”按钮后弹窗消失：snapshot 自动清除 idleProtectionModal，locate / cartView 恢复正常
+    const recoverBtn = page.buttons('恢复')[0]
+    expect(recoverBtn).toBeDefined()
+    userClick(page, recoverBtn!)
+    expect(page.mock.state.idleModal).toBe(false)
+    expect(reader.snapshot().idleProtectionModal).toBeUndefined()
+    expect(reader.locate({ type: 'explainButton', cartIndex: 2 })).toMatchObject({ found: true, visible: true })
+    expect(reader.cartView(true).wheelPoint).toBeDefined()
+  })
+
+  it('setIdleModal(true/false) 切换及隐藏态（display:none / hidden / 0×0）不会误判', () => {
+    const { page, reader } = open('variant=real&live=1', REAL_RULES_ON_MOCK)
+    expect(reader.snapshot().idleProtectionModal).toBeUndefined()
+
+    page.mock.setIdleModal(true)
+    expect(reader.snapshot().idleProtectionModal).toBe(true)
+    const modal = page.document.querySelector('.auxo-modal-wrap') as HTMLElement
+    expect(isIdleProtectionOverlay(modal, page.geometry)).toBe(true)
+    expect(detectIdleProtectionModal(page.document, page.geometry)).toBe(true)
+
+    // display: none 时不可见 -> 不应识别为激活弹窗
+    modal.style.display = 'none'
+    expect(isIdleProtectionOverlay(modal, page.geometry)).toBe(false)
+    expect(reader.snapshot().idleProtectionModal).toBeUndefined()
+
+    // 恢复可见但尺寸为 0×0 -> 不应识别
+    modal.style.display = ''
+    const zeroRectGeom = { ...page.geometry, rect: () => ({ x: 0, y: 0, width: 0, height: 0 }) }
+    expect(isIdleProtectionOverlay(modal, zeroRectGeom)).toBe(false)
+    expect(detectIdleProtectionModal(page.document, zeroRectGeom)).toBe(false)
+
+    // hidden 属性 -> 不应识别
+    modal.setAttribute('hidden', '')
+    expect(reader.snapshot().idleProtectionModal).toBeUndefined()
+    modal.removeAttribute('hidden')
+    expect(reader.snapshot().idleProtectionModal).toBe(true)
+
+    page.mock.setIdleModal(false)
+    expect(reader.snapshot().idleProtectionModal).toBeUndefined()
+  })
+
+  it('普通弹窗（?fault=covered、改价弹窗、仅含“恢复”的弹窗）绝不误判为 idleProtection；登录页不报 idleProtectionModal', () => {
+    const covered = open('variant=real&live=1&fault=covered', REAL_RULES_ON_MOCK)
+    expect(covered.reader.snapshot().idleProtectionModal).toBeUndefined()
+    const loc = covered.reader.locate({ type: 'explainButton', cartIndex: 2 })
+    expect(loc).toMatchObject({ found: true, visible: false, hidden: 'covered' })
+    expect(loc.blockerKind).toBeUndefined()
+    expect(covered.reader.cartView(true).diag?.blockerKind).toBeUndefined()
+    covered.page.close()
+
+    // 仅含“恢复”不含“检测到您长时间未操作”的普通 dialog 不误判
+    const normal = open('variant=real&live=1', REAL_RULES_ON_MOCK)
+    const fakeDlg = normal.page.document.createElement('div')
+    fakeDlg.setAttribute('role', 'dialog')
+    fakeDlg.className = 'auxo-modal'
+    fakeDlg.textContent = '系统提示：是否恢复默认设置？恢复'
+    normal.page.document.body.appendChild(fakeDlg)
+    expect(isIdleProtectionOverlay(fakeDlg, normal.page.geometry)).toBe(false)
+    expect(normal.reader.snapshot().idleProtectionModal).toBeUndefined()
+    normal.page.close()
+
+    // 登录页即使带 fault=idleModal 也不报 idleProtectionModal
+    const login = open('fault=login,idleModal')
+    expect(login.reader.snapshot()).toMatchObject({ page: 'login', loggedIn: false })
+    expect(login.reader.snapshot().idleProtectionModal).toBeUndefined()
   })
 })

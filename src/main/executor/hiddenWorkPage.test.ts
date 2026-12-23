@@ -30,6 +30,7 @@ function setupHorizontalPage(options: {
   buttonX?: number
   popButtonX?: number
   covered?: boolean
+  coverBeforeClick?: 'normal' | 'idleProtection'
   shiftBeforeClick?: boolean
 } = {}) {
   const viewport = options.viewport ?? { width: 1124, height: 773 }
@@ -39,6 +40,7 @@ function setupHorizontalPage(options: {
   const maxScrollLeft = scrollableX ? 600 : 0
   let scrollLeft = options.initialScrollLeft ?? 0
   let extraShiftX = 0
+  let activeCover: 'normal' | 'idleProtection' | undefined = options.covered ? 'normal' : undefined
 
   page = loadMock('variant=real&live=1&rowKeys=1&count=10&listHeight=420')
   const p = page
@@ -69,7 +71,11 @@ function setupHorizontalPage(options: {
     },
     topElementAt(x, y) {
       if (x < 0 || y < 0 || x >= viewport.width || y >= viewport.height) return null
-      if (options.covered) {
+      if (activeCover === 'idleProtection') {
+        const modal = p.document.querySelector('.auxo-modal-wrap')
+        if (modal) return modal
+      }
+      if (activeCover === 'normal') {
         const mask = p.document.createElement('div')
         mask.className = 'mask_J7'
         return mask
@@ -118,6 +124,12 @@ function setupHorizontalPage(options: {
     },
     clickAt: async (rect: Rect, _signal?: AbortSignal, recheck?: () => Promise<void>) => {
       if (options.shiftBeforeClick) extraShiftX += 40
+      if (options.coverBeforeClick === 'idleProtection') {
+        p.mock.setIdleModal(true)
+        activeCover = 'idleProtection'
+      } else if (options.coverBeforeClick === 'normal') {
+        activeCover = 'normal'
+      }
       await recheck?.()
       const x = rect.x + rect.width / 2
       const y = rect.y + rect.height / 2
@@ -240,6 +252,36 @@ describe('RD-0058 隐藏工作页横向越界按钮定位、护栏与滚动还�
 
     const res = await exec.execute(explain6, new AbortController().signal)
     expect(res.ok).toBe(false)
+    expect(ctx.clicks).toEqual([])
+  })
+
+  it('RD-0066：clickAt 点击前复检发现百应“长时间未操作”保护弹窗遮挡时，拒绝点击并抛出清晰人话报错（非泛化“已变化”）', async () => {
+    const ctx = setupHorizontalPage({ viewport: { width: 1124, height: 773 }, scrollableX: true, coverBeforeClick: 'idleProtection' })
+    const snap = ctx.reader.snapshot()
+    const row6 = { ...snap.cart.find((r) => r.cartIndex === 6)!, seenAt: 1 }
+    const explain6 = makeRecord('explain', 6)
+    const bridge = originalExplain(ctx.source, snap, explain6, row6, () => {}, async () => {})
+    const exec = createExecutor({ bridge, verifyPollMs: 10, verifyTimeoutMs: 200 })
+
+    const res = await exec.execute(explain6, new AbortController().signal)
+    expect(res.ok).toBe(false)
+    expect(res.detail).toContain('百应弹出“检测到您长时间未操作”保护弹窗，挡住了讲解按钮，未点击')
+    expect(res.detail).not.toContain('讲解按钮或状态已变化')
+    expect(ctx.clicks).toEqual([])
+  })
+
+  it('RD-0066：clickAt 点击前复检发现普通弹窗遮挡时，拒绝点击并抛出“讲解按钮被页面弹窗挡住，未点击”', async () => {
+    const ctx = setupHorizontalPage({ viewport: { width: 1124, height: 773 }, scrollableX: true, coverBeforeClick: 'normal' })
+    const snap = ctx.reader.snapshot()
+    const row6 = { ...snap.cart.find((r) => r.cartIndex === 6)!, seenAt: 1 }
+    const explain6 = makeRecord('explain', 6)
+    const bridge = originalExplain(ctx.source, snap, explain6, row6, () => {}, async () => {})
+    const exec = createExecutor({ bridge, verifyPollMs: 10, verifyTimeoutMs: 200 })
+
+    const res = await exec.execute(explain6, new AbortController().signal)
+    expect(res.ok).toBe(false)
+    expect(res.detail).toContain('讲解按钮被页面弹窗挡住，未点击')
+    expect(res.detail).not.toContain('讲解按钮或状态已变化')
     expect(ctx.clicks).toEqual([])
   })
 

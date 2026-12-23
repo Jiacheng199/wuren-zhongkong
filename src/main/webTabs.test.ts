@@ -425,4 +425,32 @@ describe('webTabs：SPA 参数同步、导航中止自动恢复与 enterBrowse/g
       message: '百应页面尚未就绪'
     })
   })
+
+  it('RD-0066：showHome 一键切回 active=0 原百应工作页，不销毁浏览副本或业务标签页，且窗口关闭后安全无副作用', async () => {
+    const { host, page, home, tabs } = createHost()
+    const attachedCopies: Array<FakeWebContents | null> = []
+    home.on('wzk-browse-page', (wc: FakeWebContents | null) => attachedCopies.push(wc))
+
+    home.emit('wzk-browse-ready', true)
+    // 打开浏览副本 + 一个普通业务标签页
+    expect(tabs.enterBrowse()).toEqual({ ok: true })
+    const copy = attachedCopies[0]!
+    expect(copy).toBeTruthy()
+    expect(page.getVisible()).toBe(false)
+    home.ipc.emit('tabs:link', { senderFrame: home.mainFrame }, 'https://buyin.jinritemai.com/dashboard/live/data')
+    expect(tabs.getBrowseState().active).not.toBe(0)
+    expect(tabs.getBrowseState().hasBrowse).toBe(true)
+
+    // 调用 showHome()：切回 active=0 原百应工作页，保留浏览副本与其他业务标签页
+    tabs.showHome()
+    await new Promise((r) => setTimeout(r, 20))
+    expect(tabs.getBrowseState().active).toBe(0)
+    expect(tabs.getBrowseState().hasBrowse).toBe(true)
+    expect(page.getVisible()).toBe(true)
+    expect(copy.isDestroyed()).toBe(false)
+
+    // 窗口关闭后再调 showHome() 安全无异常
+    host.emit('closed')
+    expect(() => tabs.showHome()).not.toThrow()
+  })
 })

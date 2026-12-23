@@ -5,7 +5,7 @@
 import type { CartItem, GrantItem, LocateResult, PageRules, PageSnapshot } from '@shared/adapter'
 import { collectChunks, findByText, findHeading, isDisabled, regionOf, repeatedRows, rowsOf, type Chunk } from './dom'
 import { centerOf, type Geometry } from './geometry'
-import type { CartView, FormState, InputState, LocateResultEx, LocateTargetEx, ManualActionPayload, PageSnapshotEx, SetRulesResult } from './protocol'
+import type { CartView, FormState, InputState, LocateResultEx, LocateTargetEx, ManualActionPayload, PageBlockerKind, PageSnapshotEx, SetRulesResult } from './protocol'
 import { CART_EDIT_PRICE, CART_EXPLAIN_POP, RULE_KEYS, parseRuleSet, type ElementRule, type FieldRule, type FlagCondition, type FormFieldRule, type FormRule, type InputRule, type ListRule, type RegionQuery, type Rule, type RuleSet } from './rules'
 import { capture, literalsOf, matchText, parseDuration, parseNumber, squash } from './text'
 
@@ -79,6 +79,34 @@ export interface PageReader {
 /** 网址是否符合某个模式：默认按前缀；以 * 开头表示“包含后面这一段” */
 export function matchUrl(url: string, patterns: string[] | undefined): boolean {
   return (patterns ?? []).some((p) => (p.startsWith('*') ? url.includes(p.slice(1)) : url.startsWith(p)))
+}
+
+const IDLE_MODAL_SELECTOR = '[role="dialog"], .auxo-modal-wrap, .auxo-modal'
+
+/**
+ * 纯只读识别：判断元素是否为百应“检测到您长时间未操作”可见保护弹窗/遮罩。
+ * 严禁调用任何点击或修改 DOM 的操作；仅返回布尔值，不暴露页面原文。
+ */
+export function isIdleProtectionOverlay(
+  el: Element | null | undefined,
+  geometry?: Pick<Geometry, 'rendered' | 'rect'>
+): boolean {
+  if (!el || !el.matches(IDLE_MODAL_SELECTOR)) return false
+  if (geometry) {
+    if (!geometry.rendered(el)) return false
+    const r = geometry.rect(el)
+    if (r.width <= 0 || r.height <= 0) return false
+  }
+  const text = squash(el.textContent)
+  return text.includes('检测到您长时间未操作') && (text.includes('保护机制') || text.includes('恢复'))
+}
+
+/** 纯只读识别：页面当前是否存在可见的百应“检测到您长时间未操作”保护弹窗 */
+export function detectIdleProtectionModal(doc: Document, geometry: Pick<Geometry, 'rendered' | 'rect'>): boolean {
+  for (const el of Array.from(doc.querySelectorAll(IDLE_MODAL_SELECTOR))) {
+    if (isIdleProtectionOverlay(el, geometry)) return true
+  }
+  return false
 }
 
 export function createPageReader(deps: PageReaderDeps): PageReader {
@@ -461,6 +489,7 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     if (doc.defaultView?.navigator?.onLine === false) snap.offline = true
     snap.loggedIn = snap.page !== 'login'
     if (snap.page !== 'liveConsole') return snap
+    if (snap.loggedIn && detectIdleProtectionModal(doc, geometry)) snap.idleProtectionModal = true
 
     const missing = new Set<string>()
     // 写错被丢掉的规则：对应的功能读不了，要让自检知道
@@ -613,6 +642,28 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     return `${el.tagName.toLowerCase()}${role ? `[role=${role}]` : ''}${cls ? `.${cls.slice(0, 24)}` : ''} ${Math.round(r.width)}×${Math.round(r.height)}，${squash(el.textContent).length} 个字${relation ? `，${relation}` : ''}`
   }
 
+  /** 判断遮挡元素是否属于百应“检测到您长时间未操作”保护弹窗（纯只读、脱敏枚举） */
+  const blockerKindOf = (el: Element): PageBlockerKind | undefined => {
+    for (let cur: Element | null = el.closest(IDLE_MODAL_SELECTOR); cur; cur = cur.parentElement?.closest(IDLE_MODAL_SELECTOR) ?? null) {
+      if (isIdleProtectionOverlay(cur, geometry)) return 'idleProtection'
+    }
+    if (el.matches('.auxo-modal-mask') && el.parentElement) {
+      for (const sibling of Array.from(el.parentElement.querySelectorAll(IDLE_MODAL_SELECTOR))) {
+        if (isIdleProtectionOverlay(sibling, geometry)) return 'idleProtection'
+      }
+    }
+    if (el.tagName !== 'BODY' && el.tagName !== 'HTML' && geometry.rendered(el)) {
+      const r = geometry.rect(el)
+      if (r.width > 0 && r.height > 0) {
+        const text = squash(el.textContent)
+        if (text.includes('检测到您长时间未操作') && (text.includes('保护机制') || text.includes('恢复'))) {
+          return 'idleProtection'
+        }
+      }
+    }
+    return undefined
+  }
+
   function cartView(passive = false): CartView {
     const empty: CartView = { rows: [], visibleHeight: 0, rowHeight: 0 }
     if (!rules) return empty
@@ -718,6 +769,7 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
         view.atStart = box.top <= 1
         view.atEnd = box.top + box.viewHeight >= box.contentHeight - 1
       }
+      const blockerKind = blocker ? blockerKindOf(blocker) : undefined
       view.diag = {
         full: visibility.filter((v) => v === 'full').length,
         partial: visibility.filter((v) => v === 'partial').length,
@@ -727,6 +779,7 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
         outside,
         covered,
         ...(blocker ? { blocker: shapeOf(blocker, blockerIsOuter ? '是包着商品行的外层' : '不是商品列表里的东西') } : {}),
+        ...(blockerKind ? { blockerKind } : {}),
         ...(win ? { window: { y: Math.round(win.y), height: Math.round(win.height) } } : {}),
         viewport: { width: Math.round(viewport.width), height: Math.round(viewport.height) },
         ownScroller: !!scroller
@@ -852,7 +905,18 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     const hidden = covered ? 'covered' : blocked && allIn ? 'blocked' : 'offscreen'
     const r = (n: number): number => Math.round(n)
     const diag = `按钮在 (${r(rect.x)}, ${r(rect.y)}) 宽 ${r(rect.width)} 高 ${r(rect.height)}，视口 ${r(v.width)}×${r(v.height)}，中心点${!inView(c) ? '不在视口里' : top ? `上是 ${shapeOf(top, top === el || el.contains(top) ? '是按钮自己' : top.contains(el) ? '是按钮外面那层' : '不相干')}` : '上什么都没有'}${pointerEventsNone(el) ? `，按钮本身 pointer-events: none${lockHolder(el)}` : ''}${disabled ? '，按钮是灰的' : ''}`
-    return { found: true, rect, text, visible, hidden, ...(disabled ? { disabled } : {}), ...(covered ? { blocker: shapeOf(top, '') } : {}), diag }
+    const blockerKind = covered && top ? blockerKindOf(top) : undefined
+    return {
+      found: true,
+      rect,
+      text,
+      visible,
+      hidden,
+      ...(disabled ? { disabled } : {}),
+      ...(covered ? { blocker: shapeOf(top, '') } : {}),
+      ...(blockerKind ? { blockerKind } : {}),
+      diag
+    }
   }
 
   function readComments(onRows?: (rows: Element[]) => void): RawComment[] {

@@ -8,6 +8,7 @@ import { PAGE_EVENTS_EX, type PageSnapshotEx } from '../../preload/page/protocol
 import { createPageBridge, type PageBridgeEx } from './bridge'
 import { createCartCatalog, type CartCatalog } from './cartCatalog'
 import { canRead, hiddenHint, hiddenWorkPage, originalExplain } from './hiddenWorkPage'
+import { formatRecheckCoveredMessage, isModalBlockedReason } from './blockerMessage'
 import { browseGuard } from './browseGuard'
 import { COMMENT_INPUT } from './reply'
 import type { ExecutorOptions } from './executor'
@@ -73,7 +74,7 @@ function openPage(host: BaseWindow, front: WebContents, rules: PageRules, key: s
   return { key, bridge, watch, close }
 }
 
-export function installBackgroundExplain(front: WebContents, source: PageBridgeEx, rules: PageRules, engine: Engine, catalog: CartCatalog, readOnly = false) {
+export function installBackgroundExplain(front: WebContents, source: PageBridgeEx, rules: PageRules, engine: Engine, catalog: CartCatalog, readOnly = false, onSummonOriginal?: () => void) {
   // 单页夹具只用于隔离联调的旧执行器用例，不能用于真实页面。
   if (!BaseWindow || (!app.isPackaged && process.env['WZK_MOCK'] === '1' && process.env['WZK_E2E_PIPE'] && process.env['WZK_E2E_SINGLE_PAGE'] === '1')) return
   const host = BaseWindow.getAllWindows().find(w => w.contentView.children.some(v => v instanceof WebContentsView && v.webContents === front))
@@ -120,6 +121,13 @@ export function installBackgroundExplain(front: WebContents, source: PageBridgeE
     if (engine.getState().mode === 'running') engine.takeover('pageSummoned')
     engine.stopKeepExplain()
     engine.raiseAlert({ code: 'pageActionFailed', feature: 'F2', message: reason + '，已暂停。请核对百应后手动恢复' })
+    if (isModalBlockedReason(reason)) {
+      try {
+        onSummonOriginal?.()
+      } catch (e) {
+        console.error('[background-explain] onSummonOriginal 出错:', e)
+      }
+    }
   }
   let bound = false
   const browser = browseGuard(front, rules, engine, source.getSnapshot, (attached) => {
@@ -359,6 +367,9 @@ export function installBackgroundExplain(front: WebContents, source: PageBridgeE
             await verify()
             const hit = await locate()
             check()
+            if (hit.found && !hit.visible && hit.hidden === 'covered') {
+              throw Error(formatRecheckCoveredMessage(hit.blockerKind, '评论回复框'))
+            }
             if (!hit.visible || !hit.rect || hit.rect.x !== rect.x || hit.rect.y !== rect.y ||
                 hit.rect.width !== rect.width || hit.rect.height !== rect.height) throw Error('后台回复框位置变化')
             markInput()

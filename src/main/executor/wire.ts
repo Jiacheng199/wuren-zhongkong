@@ -29,6 +29,7 @@ import { createCartSweeper, type CartSweepBridge, type CartSweeper, type CartSwe
 import { createExecutor, type ExecutorOptions } from './executor'
 import { automaticCart } from './autoCart'
 import { installBackgroundExplain } from './backgroundExplain'
+import { IDLE_MODAL_ALERT_MESSAGE, IDLE_MODAL_HINT, IDLE_MODAL_SUMMON_MESSAGE } from './blockerMessage'
 import type { BackgroundExplainState, GuardVerdict, SameSessionDiag } from './sameSessionGuard'
 
 export type EnginePort = Pick<Engine, 'reportPage' | 'noteManualAction' | 'raiseAlert' | 'clearAlert'>
@@ -229,9 +230,10 @@ export function createLiveClock(): LiveClock {
  * - loginExpired：登录失效了（快照 page 是 login，或者 loggedIn 是 false），要运营重新登录；
  * - notConsole：页面不在直播中控台上（跳到了别处），连续 NOT_CONSOLE_GRACE_MS 才报，刷新、跳转回来的那几秒不算；
  * - covered：执行动作时要点的按钮（或者整个商品列表）被弹窗、浮层压着，软件没点。
- *   只是“不在屏幕内”的不算：执行器会先滚动列表去找，找不到才失败，那是普通的执行失败。
+ *   只是“不在屏幕内”的不算：执行器会先滚动列表去找，找不到才失败，那是普通的执行失败；
+ * - idleModal：百应弹出“检测到您长时间未操作”保护弹窗，挡住了商品列表和讲解按钮，需切回原页由运营点击弹窗里的“恢复”。
  */
-export type SummonReason = 'loginExpired' | 'notConsole' | 'covered'
+export type SummonReason = 'loginExpired' | 'notConsole' | 'covered' | 'idleModal'
 
 export interface SummonSignal {
   reason: SummonReason
@@ -306,14 +308,16 @@ export function connectPageToEngine(bridge: Pick<PageBridgeEx, 'onSnapshot' | 'o
   let missingTimer: ReturnType<typeof setTimeout> | undefined
   let expiryTimer: ReturnType<typeof setTimeout> | undefined
   let loginAlert = false
+  let idleModalAlert = false
   let missingAlert = ''
   let reader: ((s: PageSnapshotEx) => void) | undefined
   const reportCart = options.cart ?? true
   const catalog = createCartCatalog()
   let lastCartKey = ''
   let lastCartUpdatedAt: number | undefined
-  /** 调出页面的信号：登录失效报过了没有；从什么时候起不在中控台、报过了没有 */
+  /** 调出页面的信号：登录失效报过了没有；长时间未操作保护弹窗报过了没有；从什么时候起不在中控台、报过了没有 */
   let loginSignaled = false
+  let idleModalSignaled = false
   let notConsoleSince: number | undefined
   let notConsoleSignaled = false
   let notConsoleTimer: ReturnType<typeof setTimeout> | undefined
@@ -340,6 +344,11 @@ export function connectPageToEngine(bridge: Pick<PageBridgeEx, 'onSnapshot' | 'o
     if (expired && !loginSignaled) signal('loginExpired', '百应登录已失效，请调出页面重新登录（登录好以后收回，再手动恢复）')
     if (!expired && loginSignaled) resolved('loginExpired')
     loginSignaled = expired
+
+    const idleModal = snap.page === 'liveConsole' && snap.loggedIn && snap.idleProtectionModal === true
+    if (idleModal && !idleModalSignaled) signal('idleModal', IDLE_MODAL_SUMMON_MESSAGE)
+    if (!idleModal && idleModalSignaled) resolved('idleModal')
+    idleModalSignaled = idleModal
 
     const elsewhere = !expired && snap.page !== 'liveConsole'
     if (!elsewhere) {
@@ -375,6 +384,11 @@ export function connectPageToEngine(bridge: Pick<PageBridgeEx, 'onSnapshot' | 'o
       if (expired && !loginAlert) engine.raiseAlert({ code: 'loginExpired', message: '百应登录已失效，请在左边的页面里重新登录', feature: 'F5' })
       if (!expired && loginAlert) engine.clearAlert('loginExpired')
       loginAlert = expired
+
+      const idleModal = snap.page === 'liveConsole' && snap.loggedIn && snap.idleProtectionModal === true
+      if (idleModal && !idleModalAlert) engine.raiseAlert({ code: 'pageBlocked', feature: 'F5', message: IDLE_MODAL_ALERT_MESSAGE })
+      if (!idleModal && idleModalAlert) engine.clearAlert('pageBlocked')
+      idleModalAlert = idleModal
 
       missingNames = snap.page === 'liveConsole' ? snap.missing : []
       checkMissing()
@@ -532,6 +546,8 @@ export interface InstallOptions {
    */
   onSummonNeeded?: (signal: SummonSignal) => void
   onSummonResolved?: (reason: SummonReason) => void
+  /** 后台工作页因弹窗遮挡触发暂停时切回原百应工作页 */
+  onSummonOriginal?: () => void
   /**
    * 读全部商品（见 ./cartSweep）。运营手动要求（adapter.sweeper.readAll()）总是可以用；
    * 传了 sweep 才会空闲时自动读，whyNotAllowed / isAllowed 由集成会话组合（比如页面收在后台、页面在刷新）。
@@ -597,17 +613,27 @@ export function installPageAdapter(options: InstallOptions): PageAdapter {
     ...(onSummonNeeded ? { onSummonNeeded } : {}),
     ...(onSummonResolved ? { onSummonResolved } : {})
   })
-  const background = installBackgroundExplain(options.webContents as Electron.WebContents, bridge, options.rules, options.engine as Engine, connection.catalog)
+  const background = installBackgroundExplain(
+    options.webContents as Electron.WebContents,
+    bridge,
+    options.rules,
+    options.engine as Engine,
+    connection.catalog,
+    false,
+    options.onSummonOriginal
+  )
   const inner = createExecutor({
     ...options.executor,
     bridge,
     backgroundAction: background?.execute,
     onCovered: (info) => {
       options.executor?.onCovered?.(info)
-      if (background) return
+      const isIdle = info.blockerKind === 'idleProtection'
       onSummonNeeded?.({
-        reason: 'covered',
-        message: `${info.label}被页面上的弹窗或浮层挡住了，软件没有点。请调出页面看一下，关掉弹窗后收回，再手动恢复`,
+        reason: isIdle ? 'idleModal' : 'covered',
+        message: isIdle
+          ? `百应弹出“检测到您长时间未操作”保护弹窗，挡住了${info.label}，软件没有点。${IDLE_MODAL_HINT}`
+          : `${info.label}被页面上的弹窗或浮层挡住了，软件没有点。请调出页面看一下，关掉弹窗后收回，再手动恢复`,
         at: Date.now(),
         ...(info.blocker ? { detail: `挡在上面的是 ${info.blocker}` } : {})
       })

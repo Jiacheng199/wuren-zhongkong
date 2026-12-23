@@ -164,6 +164,19 @@ describe('回复评论：不该发的时候不发', () => {
     expectUntouched(bridge)
   })
 
+  it('RD-0066：回复框被百应“长时间未操作”保护弹窗挡住时给出明确人话提示且不点击不输入', async () => {
+    const { bridge, run } = setup()
+    const locate = bridge.locate.bind(bridge)
+    bridge.locate = async (target) => ({ ...(await locate(target)), visible: false, hidden: 'covered', blockerKind: 'idleProtection' }) as never
+    expect(await run(reply())).toEqual({
+      ok: false,
+      verified: false,
+      pageBusy: true,
+      detail: '百应弹出“检测到您长时间未操作”保护弹窗，挡住了评论回复框，没有发。请先在百应原页点弹窗里的“恢复”，再点控制台“恢复”'
+    })
+    expectUntouched(bridge)
+  })
+
   it('页面桥不支持键盘输入：不发', async () => {
     const bridge = createFakeBridge()
     const executor = createExecutor({ bridge: { getSnapshot: () => bridge.getSnapshot(), locate: (t) => bridge.locate(t), clickAt: (r, s) => bridge.clickAt(r, s) } })

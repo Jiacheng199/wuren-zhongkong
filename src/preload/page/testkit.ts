@@ -20,8 +20,8 @@ const MOCK_HTML = readFileSync(resolve(__dirname, '../../../mock/zhongkong/index
 const BUTTONS = 'button, [role="button"]'
 /** 有位置的元素：按钮和输入框 */
 const PLACED = 'button, [role="button"], input'
-/** 盖在页面上面的层：遮挡弹窗、改价弹窗（原版）、改价抽屉（改版）。后出现的在上面 */
-const OVERLAY = '.mask_J7, .mask_E1, .drawer-Zz1'
+/** 盖在页面上面的层：遮挡弹窗、改价弹窗（原版）、改价抽屉（改版）、长时间未操作保护弹窗。后出现的在上面 */
+const OVERLAY = '.mask_J7, .mask_E1, .drawer-Zz1, .auxo-modal-wrap'
 const VIEWPORT = { width: 1000, height: 700 }
 const ROW_HEIGHT = 60
 /** 虚拟列表在假排版里的位置 */
@@ -41,6 +41,7 @@ export interface MockApi {
     saves: number
     editing: number
     overlay: boolean
+    idleModal: boolean
     cart: { index: number; title: string; price: number; stock: number }[]
     comments: { user: string; text: string }[]
     /** 从回复框发出去的评论 */
@@ -54,6 +55,7 @@ export interface MockApi {
   setOnline(n: number): void
   openOverlay(): void
   closeOverlay(): void
+  setIdleModal(on: boolean): void
   openEdit(index: number): void
   closeEdit(): void
   /** 虚拟列表：滚到指定位置（模拟运营自己滚动列表） */
@@ -147,6 +149,7 @@ export function loadMock(search = ''): MockPage {
         const owner = el.closest(PLACED)
         return owner && owner !== row ? vPlacedRect(row, owner) : vRowRect(row)
       }
+      if (el.matches('.auxo-modal-wrap')) return { x: 0, y: 0, width: VIEWPORT.width, height: VIEWPORT.height }
       const top = absoluteTop(el)
       if (top === undefined) return { x: 0, y: -scrollY, width: 10, height: 10 }
       return { x: scroller() ? 100 : 800, y: top - scrollY, width: 80, height: 30 }
@@ -196,6 +199,7 @@ export function loadMock(search = ''): MockPage {
     },
     scrollIntoView(el) {
       if (vRowOf(el)) return
+      if (el.matches('.auxo-modal-wrap')) return { x: 0, y: 0, width: VIEWPORT.width, height: VIEWPORT.height }
       const top = absoluteTop(el)
       if (top !== undefined) scrollY = Math.max(0, top - VIEWPORT.height / 2)
     },
