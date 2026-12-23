@@ -20,7 +20,8 @@ import type { ActionRecord } from '@shared/types'
 import { runFlash, type FlashBridge } from './flash'
 import { runReply, type ReplyBridge } from './reply'
 import { seekCartRow, type SeekBridge, type SeekOptions } from './seek'
-import type { LocateResultEx } from '../../preload/page/protocol'
+import type { LocateResultEx, PageBlockerKind } from '../../preload/page/protocol'
+import { formatCoveredMessage } from './blockerMessage'
 
 /** 执行器需要的桥：clickAt 可以多收一个 signal（createPageBridge 返回的桥支持） */
 export type ExecutorBridge = Pick<PageBridge, 'getSnapshot' | 'locate'> & {
@@ -103,6 +104,8 @@ export interface CoveredInfo {
   cartIndex?: number
   /** 挡在上面的东西的形状（标签、class、大小、字数；不带文字内容） */
   blocker?: string
+  /** 挡在上面的元素属于已知平台保护弹窗时的脱敏枚举标识（不带任何原文） */
+  blockerKind?: PageBlockerKind
 }
 
 export interface ExecStep {
@@ -494,7 +497,10 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
               continue
             }
             if (signal.aborted) return aborted(false)
-            covered({ label: '商品列表', cartIndex: p.cartIndex! })
+            covered({ label: '商品列表', cartIndex: p.cartIndex!, ...(seek.blockerKind ? { blockerKind: seek.blockerKind } : {}) })
+            if (seek.blockerKind === 'idleProtection') {
+              return pageBusy(formatCoveredMessage({ label: '商品列表', waitedSec: seconds(listWaitMs ?? 0), blockerKind: seek.blockerKind }))
+            }
             return pageBusy(`没找到 ${p.cartIndex} 号商品：${seek.detail}，等了 ${seconds(listWaitMs ?? 0)} 秒还是不行，没有点。要是页面上有弹窗，请先关掉`)
           }
           return fail(`没找到 ${p.cartIndex} 号商品：${seek.detail}，没有点`)
@@ -585,8 +591,13 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
       }
       if (!found.visible) {
         if (found.hidden === 'covered') {
-          covered({ label: p.label, ...(p.cartIndex !== undefined ? { cartIndex: p.cartIndex } : {}), ...(found.blocker ? { blocker: found.blocker } : {}) })
-          return pageBusy(`${p.label}被页面上的弹窗或浮层挡住了，等了 ${seconds(waitedMs)} 秒还在，没有点${why}。请先在百应页面上把它关掉`)
+          covered({
+            label: p.label,
+            ...(p.cartIndex !== undefined ? { cartIndex: p.cartIndex } : {}),
+            ...(found.blocker ? { blocker: found.blocker } : {}),
+            ...(found.blockerKind ? { blockerKind: found.blockerKind } : {})
+          })
+          return pageBusy(formatCoveredMessage({ label: p.label, waitedSec: seconds(waitedMs), blockerKind: found.blockerKind, diag: found.diag }))
         }
         if (found.hidden === 'blocked') {
           return pageBusy(`${p.label}在屏幕里，但页面暂时不收点击，等了 ${seconds(waitedMs)} 秒还是不行，没有点${why}`)

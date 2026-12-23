@@ -5,6 +5,7 @@ import type { PageBridgeEx } from './bridge'
 import type { CatalogRow } from './cartCatalog'
 import type { ExecutorBridge } from './executor'
 import { liveKey } from './pairedExplain'
+import { formatRecheckCoveredMessage } from './blockerMessage'
 import type { WorkPageState } from './sameSessionGuard'
 
 export const hiddenHint =
@@ -125,6 +126,9 @@ export function originalExplain(source: PageBridgeEx, snap: PageSnapshotEx, reco
       const item = latest.cart.find(r => r.cartIndex === n)
       const found = await locatePassive()
       check()
+      if (!clicked && found.found && !found.visible && found.hidden === 'covered') {
+        throw Error(formatRecheckCoveredMessage(found.blockerKind))
+      }
       const r = found.rect
       if (clicked || !item || item.explaining !== pop || !found.found || !found.visible || found.disabled ||
           !r || r.x !== rect.x || r.y !== rect.y || r.width !== rect.width || r.height !== rect.height ||

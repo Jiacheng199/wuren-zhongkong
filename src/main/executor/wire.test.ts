@@ -740,4 +740,57 @@ describe('该把页面调出来的信号', () => {
     expect(() => ctx.emit({ page: 'login', loggedIn: false })).not.toThrow()
     spy.mockRestore()
   })
+
+  it('RD-0066：百应“长时间未操作”保护弹窗出现时立即报 pageBlocked 告警与 idleModal 调出信号，不重复；消失/登出/离页后自动清告警与 resolved（绝不自动恢复）', () => {
+    const { engine, emit, signals, resolved } = watch()
+    emit()
+    expect(engine.raiseAlert).not.toHaveBeenCalled()
+    expect(signals).toEqual([])
+
+    // 首次检测到保护弹窗：立即发 pageBlocked（F5）与 idleModal 调出信号
+    emit({ idleProtectionModal: true })
+    expect(engine.raiseAlert).toHaveBeenCalledTimes(1)
+    expect(engine.raiseAlert).toHaveBeenLastCalledWith({
+      code: 'pageBlocked',
+      feature: 'F5',
+      message: '百应弹出“检测到您长时间未操作”保护弹窗，挡住了商品列表和讲解按钮。请先在百应原页点弹窗里的“恢复”，再点控制台“恢复”'
+    })
+    expect(signals).toEqual([
+      {
+        reason: 'idleModal',
+        message: '百应弹出“检测到您长时间未操作”保护弹窗，已切回百应原页并暂停。请先点弹窗里的“恢复”，再点控制台“恢复”',
+        at: 10_000_000
+      }
+    ])
+
+    // 弹窗持续存在：不重复告警、不重复调出
+    emit({ idleProtectionModal: true, onlineCount: 1300 })
+    expect(engine.raiseAlert).toHaveBeenCalledTimes(1)
+    expect(signals).toHaveLength(1)
+
+    // 人工点弹窗里的“恢复”后弹窗消失：自动清除 pageBlocked 并通知 idleModal 已解除（引擎对象上没有任何 resume 调用）
+    emit({ idleProtectionModal: undefined })
+    expect(engine.clearAlert).toHaveBeenCalledWith('pageBlocked')
+    expect(resolved).toEqual(['idleModal'])
+
+    // 再次弹出后若发生登出或离开中控台，同样立即清除 pageBlocked 与 resolved('idleModal')
+    emit({ idleProtectionModal: true })
+    expect(engine.raiseAlert).toHaveBeenCalledTimes(2)
+    expect(signals).toHaveLength(2)
+    emit({ page: 'login', loggedIn: false, idleProtectionModal: true })
+    expect(engine.clearAlert).toHaveBeenCalledWith('pageBlocked')
+    expect(resolved).toEqual(['idleModal', 'idleModal'])
+  })
+
+  it('RD-0066：alerts=false 时不发 pageBlocked 告警，但仍正常发送 idleModal 调出与解除信号', () => {
+    const signals: { reason: string }[] = []
+    const resolved: string[] = []
+    const { engine, emit } = setup({ alerts: false, onSummonNeeded: (s) => signals.push(s), onSummonResolved: (r) => resolved.push(r) })
+    emit({ idleProtectionModal: true })
+    expect(engine.raiseAlert).not.toHaveBeenCalled()
+    expect(signals.map((s) => s.reason)).toEqual(['idleModal'])
+    emit({ idleProtectionModal: false })
+    expect(engine.clearAlert).not.toHaveBeenCalled()
+    expect(resolved).toEqual(['idleModal'])
+  })
 })

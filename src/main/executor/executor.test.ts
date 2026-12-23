@@ -850,4 +850,31 @@ describe('执行器：其他', () => {
     await run(record('explain', { cartIndex: 3 }))
     expect(steps).toEqual(['snapshot', 'locate', 'click', 'verify', 'done'])
   })
+
+  it('RD-0066：按钮或列表被百应“长时间未操作”保护弹窗遮挡时，输出清晰人话提示并将 blockerKind=idleProtection 透传给 onCovered', async () => {
+    const covered: Array<{ label: string; blocker?: string; blockerKind?: string; cartIndex?: number }> = []
+    const { bridge, run } = setup({ blockedWaitMs: 300, onCovered: (info) => covered.push(info) })
+    const origLocate = bridge.locate.bind(bridge)
+    bridge.locate = async (t) => ({
+      ...(await origLocate(t)),
+      visible: false,
+      hidden: 'covered',
+      blocker: 'div[role=dialog].auxo-modal-wrap 1000×700，32 个字',
+      blockerKind: 'idleProtection'
+    }) as never
+
+    const res = await run(record('explain', { cartIndex: 3 }))
+    expect(res).toMatchObject({ ok: false, verified: false, pageBusy: true })
+    expect(res.detail).toMatch(/^百应弹出“检测到您长时间未操作”保护弹窗，挡住了3 号商品的“讲解”按钮，等了 [\d.]+ 秒还在，没有点。请先在百应原页点弹窗里的“恢复”，再点控制台“恢复”$/)
+    expect(bridge.clicks).toEqual([])
+    expect(covered).toEqual([
+      {
+        recordId: expect.any(String),
+        label: '3 号商品的“讲解”按钮',
+        cartIndex: 3,
+        blocker: 'div[role=dialog].auxo-modal-wrap 1000×700，32 个字',
+        blockerKind: 'idleProtection'
+      }
+    ])
+  })
 })

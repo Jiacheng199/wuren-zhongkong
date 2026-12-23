@@ -323,6 +323,24 @@ describe('虚拟列表：滚轮落点和诊断（2026-12-12 真实页面上“�
     expect(moved).toBe(0)
   })
 
+  it('RD-0066：列表被百应“长时间未操作”保护弹窗挡住时优先输出人话提示并带 blockerKind=idleProtection', async () => {
+    let moved = 0
+    const { seek, reader, bridge } = open(`${VIRTUAL}&fault=idleModal`, (g) => ({ ...g, scrollIntoView: (el) => (moved++, g.scrollIntoView(el)) }))
+    const view = reader.cartView(true)
+    expect(view.wheelPoint).toBeUndefined()
+    expect(view.diag?.blockerKind).toBe('idleProtection')
+    expect(view.diag?.blocker).toMatch(/^div\[role=dialog\]\.auxo-modal-wrap \d+×\d+，\d+ 个字，不是商品列表里的东西$/)
+
+    const result = await seek(20)
+    expect(result).toMatchObject({ status: 'blocked', steps: 0, covered: true, blockerKind: 'idleProtection' })
+    const detail = (result as { detail: string }).detail
+    expect(detail.startsWith('百应弹出“检测到您长时间未操作”保护弹窗，挡住了商品列表，没法滚动。请先在百应原页点弹窗里的“恢复”，再点控制台“恢复”（已滚 0 步')).toBe(true)
+    expect(detail).toContain('挡在上面的是 div[role=dialog].auxo-modal-wrap')
+    expect(detail).not.toContain('小白鞋')
+    expect(bridge.wheels).toEqual([])
+    expect(moved).toBe(0)
+  })
+
   it('describeView：没有诊断数字的桥也能说清楚滚了几步、画出了哪些行', () => {
     expect(describeView({ rows: [], visibleHeight: 0, rowHeight: 0 }, 0)).toBe('已滚 0 步；一行都没读到')
     const rect = { x: 0, y: 0, width: 1, height: 1 }

@@ -26,7 +26,8 @@
  * - 点完不滚回去：正在讲解的那一行留在屏幕上，运营看得到，软件也能一直读到“讲解中”；
  *   滚回去要多发一轮滚轮事件，而且会把运营正在看的位置挪走。
  */
-import type { CartView } from '../../preload/page/protocol'
+import type { CartView, PageBlockerKind } from '../../preload/page/protocol'
+import { formatListCoveredMessage } from './blockerMessage'
 
 /*
  * 2026-12-12 用户在真实页面上第一次测，“讲解 19 号”“讲解 20 号”都报“商品列表被遮住了或不在屏幕内，没法滚动”。
@@ -73,7 +74,7 @@ export type SeekResult =
   /** 没有这个号 */
   | { status: 'absent'; steps: number; detail: string }
   /** 没法滚（列表被遮住、滚轮没反应、读不到列表）或者超限 */
-  | { status: 'blocked'; steps: number; detail: string; unreadable?: boolean; covered?: boolean }
+  | { status: 'blocked'; steps: number; detail: string; unreadable?: boolean; covered?: boolean; blockerKind?: PageBlockerKind }
   /** 一键接管 */
   | { status: 'aborted'; steps: number }
 
@@ -146,9 +147,12 @@ export async function seekCartRow(bridge: SeekBridge, cartIndex: number, signal:
   const blocked = (detail: string): SeekResult => {
     const d = view.diag
     const covered = !view.wheelPoint && !!d && d.covered > 0 && d.outside === 0
+    const blockerKind = covered ? d?.blockerKind : undefined
+    const headline = covered && blockerKind === 'idleProtection' ? formatListCoveredMessage(blockerKind) : detail
     return {
-      status: 'blocked', steps, detail: `${detail}（${describeView(view, steps)}）`,
+      status: 'blocked', steps, detail: `${headline}（${describeView(view, steps)}）`,
       ...(covered ? { covered: true } : {}),
+      ...(blockerKind ? { blockerKind } : {}),
       ...(view.rows.length === 0 ? { unreadable: true } : {})
     }
   }

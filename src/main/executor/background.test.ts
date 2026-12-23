@@ -210,6 +210,31 @@ describe('后台操作页：看不见的按钮', () => {
     // 形状里没有页面上的文字
     expect(covered[0]!.blocker).not.toMatch(/公告|知道/)
   })
+
+  it('RD-0066：百应“长时间未操作”保护弹窗挡住按钮或整个列表时，透传 blockerKind=idleProtection、输出人话提示且绝不自动点弹窗', async () => {
+    // 1. 目标行画着、按钮被保护弹窗压住
+    const direct = setup('variant=real&live=1&fault=idleModal', { blockedWaitMs: 200 })
+    const res1 = await direct.run(2)
+    expect(res1).toMatchObject({ ok: false, verified: false, pageBusy: true })
+    expect(res1.detail).toMatch(/^百应弹出“检测到您长时间未操作”保护弹窗，挡住了2 号商品的“讲解”按钮，等了 [\d.]+ 秒还在，没有点。请先在百应原页点弹窗里的“恢复”，再点控制台“恢复”$/)
+    expect(direct.clicks).toEqual([])
+    expect(direct.page.mock.state.idleModal).toBe(true)
+    expect(direct.covered).toHaveLength(1)
+    expect(direct.covered[0]).toMatchObject({ recordId: 'act-2', label: '2 号商品的“讲解”按钮', cartIndex: 2, blockerKind: 'idleProtection' })
+    expect(direct.covered[0]!.blocker).toMatch(/^div\[role=dialog\]\.auxo-modal-wrap \d+×\d+，\d+ 个字$/)
+    expect(direct.covered[0]!.blocker).not.toMatch(/长时间未操作|保护机制|恢复/)
+    direct.page.close()
+
+    // 2. 整个商品列表被保护弹窗压住（目标 17 号需滚动查找）
+    const list = setup(`${VIRTUAL}&fault=idleModal`, { blockedWaitMs: 200 })
+    const res2 = await list.run(17)
+    expect(res2).toMatchObject({ ok: false, verified: false, pageBusy: true })
+    expect(res2.detail).toMatch(/^百应弹出“检测到您长时间未操作”保护弹窗，挡住了商品列表，等了 [\d.]+ 秒还在，没有点。请先在百应原页点弹窗里的“恢复”，再点控制台“恢复”$/)
+    expect(list.wheels).toEqual([])
+    expect(list.clicks).toEqual([])
+    expect(list.page.mock.state.idleModal).toBe(true)
+    expect(list.covered).toEqual([{ recordId: 'act-17', label: '商品列表', cartIndex: 17, blockerKind: 'idleProtection' }])
+  })
 })
 
 describe('installPageAdapter：执行器干活前叫停空闲滚动、被挡住时发调出信号', () => {
@@ -252,6 +277,47 @@ describe('installPageAdapter：执行器干活前叫停空闲滚动、被挡住�
     expect(adapter.isBusy()).toBe(false)
     expect(signals).toEqual([
       { reason: 'covered', message: '2 号商品的“讲解”按钮被页面上的弹窗或浮层挡住了，软件没有点。请调出页面看一下，关掉弹窗后收回，再手动恢复', at: expect.any(Number), detail: '挡在上面的是 div.mask 800×600，12 个字' }
+    ])
+    adapter.dispose()
+  })
+
+  it('RD-0066：installPageAdapter 遇到 blockerKind=idleProtection 时 onSummonNeeded 收到 idleModal 与人话提示', async () => {
+    const { installPageAdapter } = await import('./wire')
+    const listeners = new Map<string, (e: unknown, ...a: unknown[]) => void>()
+    const wc = {
+      send: (channel: string, payload: { id: number; payload: unknown }) => {
+        const reply = listeners.get('page:reply')!
+        const result =
+          channel === 'page:locate'
+            ? { found: true, rect: { x: 10, y: 10, width: 50, height: 20 }, text: '讲解', visible: false, hidden: 'covered', blocker: 'div[role=dialog].auxo-modal-wrap 1000×700，32 个字', blockerKind: 'idleProtection' }
+            : channel === 'page:snapshot'
+              ? { at: 1, url: 'x', page: 'liveConsole', loggedIn: true, live: true, cart: [{ cartIndex: 2, title: '商品2', explaining: false }], grants: [], missing: [] }
+              : channel === 'page:cartView'
+                ? { rows: [{ cartIndex: 2, rect: { x: 0, y: 0, width: 600, height: 60 }, visible: 'full' }], wheelPoint: { x: 300, y: 30 }, visibleHeight: 60, rowHeight: 60 }
+                : { ok: true, errors: [] }
+        queueMicrotask(() => reply({}, { id: payload.id, ok: true, result }))
+      },
+      ipc: { on: (c: string, l: (e: unknown, ...a: unknown[]) => void) => void listeners.set(c, l), removeListener: (c: string) => void listeners.delete(c) },
+      sendInputEvent: vi.fn(),
+      insertText: vi.fn(),
+      getZoomFactor: () => 1,
+      isDestroyed: () => false
+    }
+    let executor: { execute: (r: ActionRecord, s: AbortSignal) => Promise<{ ok: boolean; detail?: string }> } | undefined
+    const engine = { reportPage: vi.fn(), noteManualAction: vi.fn(), raiseAlert: vi.fn(), clearAlert: vi.fn(), setExecutor: (e: typeof executor) => void (executor = e) }
+    const signals: { reason: string; message: string; detail?: string }[] = []
+    const adapter = installPageAdapter({ webContents: wc as never, engine: engine as never, rules: RULES, executor: { blockedWaitMs: 200 }, onSummonNeeded: (s) => signals.push(s), sweep: { isAllowed: () => false } })
+    const result = await executor!.execute(record(2), new AbortController().signal)
+    expect(result).toMatchObject({ ok: false, pageBusy: true })
+    expect(result.detail).toContain('检测到您长时间未操作')
+    expect(wc.sendInputEvent).not.toHaveBeenCalled()
+    expect(signals).toEqual([
+      {
+        reason: 'idleModal',
+        message: '百应弹出“检测到您长时间未操作”保护弹窗，挡住了2 号商品的“讲解”按钮，软件没有点。请先在百应原页点弹窗里的“恢复”，再点控制台“恢复”',
+        at: expect.any(Number),
+        detail: '挡在上面的是 div[role=dialog].auxo-modal-wrap 1000×700，32 个字'
+      }
     ])
     adapter.dispose()
   })

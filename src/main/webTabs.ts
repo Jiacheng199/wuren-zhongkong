@@ -501,8 +501,12 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
     if (closed || home.isDestroyed()) return { ok: false, message: '百应页面尚未就绪' }
     return { ok: true, message: '已关闭直播浏览页并返回原页' }
   }
+  function showHome(): void {
+    if (closed || home.isDestroyed()) return
+    void returnHome()
+  }
   return {
-    ui, current, enterBrowse, closeBrowse, getBrowseState,
+    ui, current, enterBrowse, closeBrowse, getBrowseState, showHome,
     layout(rect: Rectangle, visible: boolean) {
       if (shown !== visible) selection++
       shown = visible
