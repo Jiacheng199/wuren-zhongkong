@@ -5,6 +5,19 @@ import { hiddenWorkBounds, isLogin, type TabState } from '../shared/webTabs'
 
 const mockUrl = (name: string) => pathToFileURL(join(__dirname, '../../mock/zhongkong', name)).href
 export const liveUrl = 'https://buyin.jinritemai.com/dashboard/live/control'
+export const liveScreenUrl = 'https://compass.jinritemai.com/screen/live/talent'
+
+export function isLiveScreenUrl(raw: string, mock = false): boolean {
+  try {
+    const url = new URL(raw)
+    if (url.username || url.password || url.port) return false
+    if (mock) {
+      url.hash = url.search = ''
+      return url.href === mockUrl('screen.html')
+    }
+    return url.protocol === 'https:' && url.hostname === 'compass.jinritemai.com' && url.pathname.startsWith('/screen/live')
+  } catch { return false }
+}
 
 export function trustedPage(raw: string, mock = false) {
   try {
@@ -56,6 +69,8 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
   let homeQuery = new URL(start).search
   const isHome = (url: string) => allowed(url) && route(new URL(url)) === startRoute && new URL(url).search === homeQuery
   const children = new Map<number, { view: WebContentsView; initial: string }>()
+  const screenPreloadIds = new Set<number>()
+  const screenTabs = new Map<number, { timer?: ReturnType<typeof setInterval>; painting: boolean }>()
   let active = 0
   let browse = 0
   let browseDocReady = false
@@ -139,6 +154,62 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
       view.setBounds(bounds)
       view.setVisible(shown && active === id)
     }
+    syncScreenKeepalive()
+  }
+  const isScreenTabUrl = (id: number): boolean => {
+    const child = children.get(id)
+    if (!child || child.view.webContents.isDestroyed()) return false
+    return isLiveScreenUrl(child.view.webContents.getURL() || child.initial, mock)
+  }
+  const stopScreenKeepalive = (id: number) => {
+    const entry = screenTabs.get(id)
+    if (entry?.timer) {
+      clearInterval(entry.timer)
+      entry.timer = undefined
+    }
+  }
+  async function paintHiddenScreen(id: number) {
+    const entry = screenTabs.get(id)
+    const child = children.get(id)
+    if (!entry || entry.painting || closed || !child) return
+    const wc = child.view.webContents
+    if (wc.isDestroyed() || child.view.getVisible() || wc.isLoadingMainFrame() || !isScreenTabUrl(id)) return
+    entry.painting = true
+    try {
+      await wc.capturePage({ x: 0, y: 0, width: 1, height: 1 }, { stayHidden: true, stayAwake: false })
+    } catch {
+      // 导航或关闭时渲染表面可能消失，忽略即可。
+    } finally {
+      entry.painting = false
+    }
+  }
+  function syncScreenKeepalive() {
+    for (const [id, entry] of screenTabs) {
+      const child = children.get(id)
+      if (closed || !child || child.view.webContents.isDestroyed() || !isScreenTabUrl(id)) {
+        stopScreenKeepalive(id)
+        continue
+      }
+      if (!shown || active !== id) {
+        if (!entry.timer) entry.timer = setInterval(() => void paintHiddenScreen(id), 5_000)
+      } else {
+        stopScreenKeepalive(id)
+      }
+    }
+  }
+  function updateScreenTabStatus(wc: Electron.WebContents, url: string) {
+    const id = wc.id
+    if (!screenPreloadIds.has(id) || closed) return
+    const isScreen = isLiveScreenUrl(url, mock)
+    if (isScreen && !screenTabs.has(id)) {
+      screenTabs.set(id, { painting: false })
+      if (!home.isDestroyed()) home.emit('wzk-screen-page', wc, true)
+    } else if (!isScreen && screenTabs.has(id)) {
+      stopScreenKeepalive(id)
+      screenTabs.delete(id)
+      if (!home.isDestroyed()) home.emit('wzk-screen-page', wc, false)
+    }
+    syncScreenKeepalive()
   }
   // 原生隐藏后 Chromium 仍会把长期未合成的页面降到约 1 帧/秒。
   // 只让合成器绘制左上角 1 个逻辑像素，结果直接丢弃，不显示页面、不阻止休眠。
@@ -216,6 +287,10 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
       lastBrowseStatus = 'checking'
       if (!home.isDestroyed()) home.emit('wzk-browse-page', null)
     }
+    stopScreenKeepalive(id)
+    const wasScreen = screenTabs.delete(id)
+    screenPreloadIds.delete(id)
+    if (wasScreen && !home.isDestroyed()) home.emit('wzk-screen-page', child.view.webContents, false)
     root.removeChildView(child.view)
     notify()
     if (!child.view.webContents.isDestroyed()) child.view.webContents.close()
@@ -248,12 +323,15 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
       if (!wc.isDestroyed() && (wc.getURL() || initial) === href) return select(id)
     }
     if (children.size >= 10) return warn('已打开 10 个业务页，请先关闭不用的标签')
-    // 普通业务页只共享会话。直播浏览副本另有身份核对和人工接管信号。
+    const isScreen = !duplicate && isLiveScreenUrl(href, mock)
+    // 普通业务页只共享会话；直播大屏仅挂载纯只读 screen.js；直播浏览副本另有身份核对和人工接管信号。
     const view = new WebContentsView({ webPreferences: {
       session: home.session, sandbox: true, contextIsolation: true, nodeIntegration: false,
       ...(duplicate ? {
         preload: join(__dirname, '../preload/page.js'),
         additionalArguments: ['--wzk-browse-only']
+      } : isScreen ? {
+        preload: join(__dirname, '../preload/screen.js')
       } : {})
     } })
     view.setBackgroundColor('#19212b')
@@ -269,6 +347,11 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
       status = 'checking'
     }
     watch(view)
+    if (isScreen) {
+      screenPreloadIds.add(id)
+      screenTabs.set(id, { painting: false })
+      if (!home.isDestroyed()) home.emit('wzk-screen-page', wc, true)
+    }
     if (duplicate) {
       // 工作页隐藏前让执行方同步锁停，直到同场检查通过。watch 先注册以保证 dom-ready 时序优先于 browseGuard。
       home.emit('wzk-browse-page', wc)
@@ -339,6 +422,7 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
         if (allowed(url) && route(new URL(url)) === startRoute) homeQuery = new URL(url).search
         queryReady()
       }
+      updateScreenTabStatus(wc, url)
       notify()
     })
     wc.on('did-navigate-in-page', (_, url, main) => {
@@ -350,6 +434,7 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
       } else if (main && wc.id === browse && !isHome(url)) {
         status = 'paused'
       }
+      if (main) updateScreenTabStatus(wc, url)
       notify()
     })
     wc.on('did-stop-loading', () => {
@@ -405,6 +490,13 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
     closed = true
     browseDocReady = false
     stopPainting()
+    for (const id of [...screenTabs.keys()]) {
+      stopScreenKeepalive(id)
+      const child = children.get(id)
+      if (child && !home.isDestroyed()) home.emit('wzk-screen-page', child.view.webContents, false)
+    }
+    screenTabs.clear()
+    screenPreloadIds.clear()
     if (browse && !home.isDestroyed()) home.emit('wzk-browse-page', null)
     clearTimeout(timeout)
     for (const wc of [ui, ...[...children.values()].map(c => c.view.webContents)]) {
@@ -505,8 +597,27 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
     if (closed || home.isDestroyed()) return
     void returnHome()
   }
+  function openLiveScreen(): EnterBrowseResult {
+    if (closed || home.isDestroyed()) return { ok: false, message: '百应页面尚未就绪' }
+    for (const id of screenTabs.keys()) {
+      const child = children.get(id)
+      if (child && !child.view.webContents.isDestroyed() && isScreenTabUrl(id)) {
+        select(id)
+        return { ok: true }
+      }
+    }
+    const target = mock ? mockUrl('screen.html') : liveScreenUrl
+    const before = screenTabs.size
+    open(target, false)
+    if (screenTabs.size > before) return { ok: true }
+    for (const id of screenTabs.keys()) {
+      const child = children.get(id)
+      if (child && !child.view.webContents.isDestroyed() && isScreenTabUrl(id)) return { ok: true }
+    }
+    return { ok: false, message: notice || '暂时无法打开直播大屏，请检查顶部提示' }
+  }
   return {
-    ui, current, enterBrowse, closeBrowse, getBrowseState, showHome,
+    ui, current, enterBrowse, closeBrowse, getBrowseState, showHome, openLiveScreen,
     layout(rect: Rectangle, visible: boolean) {
       if (shown !== visible) selection++
       shown = visible

@@ -1,0 +1,410 @@
+import { JSDOM } from 'jsdom'
+import { describe, expect, it } from 'vitest'
+import {
+  detectScreenBlocked,
+  detectScreenEmpty,
+  extractRecommendTags,
+  matchScreenColumn,
+  normalizeHeaderText,
+  parseProductTitleCell,
+  parseScreenMoney,
+  parseScreenNumber,
+  parseScreenPercent,
+  readLiveScreenSample
+} from './reader'
+
+function makeDoc(html: string): Document {
+  return new JSDOM(`<!doctype html><html lang="zh-CN"><body>${html}</body></html>`).window.document
+}
+
+describe('screen/reader 纯只读解析辅助函数', () => {
+  it('normalizeHeaderText 与 matchScreenColumn 正确区分点击率与点击-成交转化率及排除干扰列', () => {
+    expect(normalizeHeaderText('曝光—点击 转化率')).toBe('曝光-点击转化率')
+    expect(normalizeHeaderText('点击－成交\n转化率')).toBe('点击-成交转化率')
+
+    expect(matchScreenColumn('序号')).toBe('index')
+    expect(matchScreenColumn('排序')).toBeUndefined()
+    expect(matchScreenColumn('商品信息')).toBe('product')
+    expect(matchScreenColumn('商品')).toBe('product')
+    expect(matchScreenColumn('推荐原因')).toBe('recommend')
+    expect(matchScreenColumn('库存')).toBe('stock')
+    expect(matchScreenColumn('活动库存')).toBeUndefined()
+    expect(matchScreenColumn('近5分钟商品点击次数')).toBe('clicks5m')
+    expect(matchScreenColumn('近 5 分钟点击')).toBe('clicks5m')
+    expect(matchScreenColumn('曝光-点击转化率')).toBe('clickRate')
+    expect(matchScreenColumn('曝光—点击转化率')).toBe('clickRate')
+    expect(matchScreenColumn('商品点击率')).toBe('clickRate')
+    expect(matchScreenColumn('点击率')).toBe('clickRate')
+    // 绝不能把点击-成交转化率误识别成点击率
+    expect(matchScreenColumn('点击-成交转化率')).toBe('clickConvertRate')
+    expect(matchScreenColumn('点击—成交转化率')).toBe('clickConvertRate')
+    expect(matchScreenColumn('商品点击成交率')).toBe('clickConvertRate')
+    expect(matchScreenColumn('曝光-成交转化率')).toBe('exposureConvertRate')
+    expect(matchScreenColumn('累计成交金额')).toBe('gmv')
+    expect(matchScreenColumn('成交金额')).toBe('gmv')
+    expect(matchScreenColumn('分钟最高成交金额')).toBeUndefined()
+    expect(matchScreenColumn('近5分钟成交金额')).toBeUndefined()
+    expect(matchScreenColumn('操作')).toBe('action')
+  })
+
+  it('数值/百分比/金额解析：占位符返回 undefined，绝不误算为 0，支持千分位/万/货币符号', () => {
+    for (const empty of ['', ' ', '-', '--', '—', '暂无', '暂无数据', '--%']) {
+      expect(parseScreenNumber(empty)).toBeUndefined()
+      expect(parseScreenPercent(empty)).toBeUndefined()
+      expect(parseScreenMoney(empty)).toBeUndefined()
+    }
+
+    expect(parseScreenNumber('0')).toBe(0)
+    expect(parseScreenNumber('1,234')).toBe(1234)
+    expect(parseScreenNumber('1.2万')).toBe(12000)
+    expect(parseScreenNumber('2.5w')).toBe(25000)
+
+    expect(parseScreenPercent('0%')).toBe(0)
+    expect(parseScreenPercent('0.62%')).toBe(0.62)
+    expect(parseScreenPercent('12.5％')).toBe(12.5)
+    expect(parseScreenPercent('3.45')).toBe(3.45)
+
+    expect(parseScreenMoney('¥0.00')).toBe(0)
+    expect(parseScreenMoney('¥12,345.67')).toBe(12345.67)
+    expect(parseScreenMoney('￥1.2万')).toBe(12000)
+  })
+
+  it('parseProductTitleCell 剥离尾部讲解次数并保留干净标题', () => {
+    expect(parseProductTitleCell('透气百搭小白鞋 女款 讲解 3 次')).toEqual({
+      title: '透气百搭小白鞋 女款',
+      explainCount: 3
+    })
+    expect(parseProductTitleCell('夏季真丝连衣裙讲解12次')).toEqual({
+      title: '夏季真丝连衣裙',
+      explainCount: 12
+    })
+    expect(parseProductTitleCell('纯棉基础款 T 恤')).toEqual({
+      title: '纯棉基础款 T 恤'
+    })
+  })
+
+  it('extractRecommendTags 抽取并去重推荐标签', () => {
+    expect(extractRecommendTags('推荐引流 推荐转化 推荐引流')).toEqual(['推荐引流', '推荐转化'])
+    expect(extractRecommendTags('推荐留存推荐转化')).toEqual(['推荐留存', '推荐转化'])
+    expect(extractRecommendTags('-')).toEqual([])
+  })
+})
+
+describe('readLiveScreenSample DOM 结构适配与只读采集', () => {
+  it('标准 table：完整解析各列、千分位/万/破折号非零、正在讲解与跳过无效行', () => {
+    const doc = makeDoc(`
+      <div class="tabs">
+        <button role="tab" aria-selected="true">当前购物车商品</button>
+        <button role="tab" aria-selected="false">商品推荐</button>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>序号</th>
+            <th>商品信息</th>
+            <th>库存</th>
+            <th>活动库存</th>
+            <th>近5分钟商品点击次数</th>
+            <th>曝光—点击转化率</th>
+            <th>点击-成交转化率</th>
+            <th>曝光-成交转化率</th>
+            <th>累计成交金额</th>
+            <th>分钟最高成交金额</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr class="ant-table-measure-row"><td>1</td><td>测量行</td><td>10</td><td>5</td><td>99</td><td>50%</td><td>10%</td><td>5%</td><td>¥100</td><td>¥50</td><td>讲解</td></tr>
+          <tr style="display: none"><td>99</td><td>隐藏行</td><td>10</td><td>5</td><td>99</td><td>50%</td><td>10%</td><td>5%</td><td>¥100</td><td>¥50</td><td>讲解</td></tr>
+          <tr aria-hidden="true"><td>98</td><td>不可见行</td><td>10</td><td>5</td><td>99</td><td>50%</td><td>10%</td><td>5%</td><td>¥100</td><td>¥50</td><td>讲解</td></tr>
+          <tr><td>合计</td><td>汇总</td><td>-</td><td>-</td><td>200</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td></tr>
+          <tr><td>0</td><td>非法序号零</td><td>10</td><td>5</td><td>20</td><td>10%</td><td>2%</td><td>1%</td><td>¥100</td><td>¥10</td><td>讲解</td></tr>
+          <tr>
+            <td>1</td>
+            <td><div>透气百搭小白鞋</div><div>讲解 3 次</div></td>
+            <td>1,200</td>
+            <td>50</td>
+            <td>19</td>
+            <td>12.5%</td>
+            <td>3.45%</td>
+            <td>0.62%</td>
+            <td>¥1.2万</td>
+            <td>¥9,999</td>
+            <td><button>取消讲解</button></td>
+          </tr>
+          <tr data-explaining="true">
+            <td>2</td>
+            <td>冰丝防晒衣 讲解0次</td>
+            <td>-</td>
+            <td>20</td>
+            <td>1.2万</td>
+            <td>--</td>
+            <td>暂无</td>
+            <td>0.45%</td>
+            <td>￥3,450.50</td>
+            <td>¥100</td>
+            <td><button>讲解</button></td>
+          </tr>
+          <tr>
+            <td>3</td>
+            <td>基础白T</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0%</td>
+            <td>0%</td>
+            <td>0%</td>
+            <td>¥0</td>
+            <td>¥0</td>
+            <td><button>讲解</button></td>
+          </tr>
+        </tbody>
+      </table>
+    `)
+
+    const sample = readLiveScreenSample(doc, 123456)
+    expect(sample.at).toBe(123456)
+    expect(sample.tab).toBe('cart')
+    expect(sample.blocked).toBeUndefined()
+    expect(sample.explicitlyEmpty).toBeUndefined()
+    expect(sample.columns).toEqual({
+      hasClicks5m: true,
+      hasClickRate: true,
+      hasClickConvertRate: true,
+      hasExposureConvertRate: true
+    })
+    expect(sample.rows).toEqual([
+      {
+        cartIndex: 1,
+        title: '透气百搭小白鞋',
+        explaining: true,
+        explainCount: 3,
+        stock: 1200,
+        clicks5m: 19,
+        clickRatePct: 12.5,
+        clickConvertRatePct: 3.45,
+        exposureConvertRatePct: 0.62,
+        gmvYuan: 12000
+      },
+      {
+        cartIndex: 2,
+        title: '冰丝防晒衣',
+        explaining: true,
+        explainCount: 0,
+        clicks5m: 12000,
+        exposureConvertRatePct: 0.45,
+        gmvYuan: 3450.5
+      },
+      {
+        cartIndex: 3,
+        title: '基础白T',
+        stock: 0,
+        clicks5m: 0,
+        clickRatePct: 0,
+        clickConvertRatePct: 0,
+        exposureConvertRatePct: 0,
+        gmvYuan: 0
+      }
+    ])
+  })
+
+  it('分体 header + body 表格（.arco-table-header / .arco-table-body）与商品推荐子标签', () => {
+    const doc = makeDoc(`
+      <div class="nav">
+        <span class="tab">当前购物车商品</span>
+        <span class="tab tab-active">商品推荐</span>
+      </div>
+      <div class="arco-table">
+        <div class="arco-table-header">
+          <table>
+            <thead>
+              <tr>
+                <th>序号</th>
+                <th>商品信息</th>
+                <th>推荐原因</th>
+                <th>近5分钟点击</th>
+                <th>曝光-成交转化率</th>
+              </tr>
+            </thead>
+          </table>
+        </div>
+        <div class="arco-table-body">
+          <table>
+            <tbody>
+              <tr>
+                <td>5</td>
+                <td>显瘦高腰牛仔裤</td>
+                <td><span>推荐引流</span><span>推荐转化</span><span>推荐引流</span></td>
+                <td>28</td>
+                <td>0.85%</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `)
+
+    const sample = readLiveScreenSample(doc, 2000)
+    expect(sample.tab).toBe('recommend')
+    expect(sample.columns).toEqual({
+      hasClicks5m: true,
+      hasClickRate: false,
+      hasClickConvertRate: false,
+      hasExposureConvertRate: true
+    })
+    expect(sample.rows).toEqual([
+      {
+        cartIndex: 5,
+        title: '显瘦高腰牛仔裤',
+        clicks5m: 28,
+        exposureConvertRatePct: 0.85,
+        recommendTags: ['推荐引流', '推荐转化']
+      }
+    ])
+  })
+
+  it('固定列与滚动主体拆表：按 cartIndex 与 data-row-key 去重合并非 undefined 字段', () => {
+    const doc = makeDoc(`
+      <div class="ant-table">
+        <div class="ant-table-fixed-left">
+          <div class="ant-table-header">
+            <table><thead><tr><th>序号</th><th>商品信息</th></tr></thead></table>
+          </div>
+          <div class="ant-table-body">
+            <table>
+              <tbody>
+                <tr data-row-key="p-1"><td>1</td><td>云朵凉拖 讲解 2 次</td></tr>
+                <tr data-row-key="p-2"><td>2</td><td>纯棉防臭袜</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="ant-table-scroll">
+          <div class="ant-table-header">
+            <table><thead><tr><th>序号</th><th>近5分钟商品点击次数</th><th>商品点击率</th><th>点击-成交转化率</th></tr></thead></table>
+          </div>
+          <div class="ant-table-body">
+            <table>
+              <tbody>
+                <tr data-row-key="p-1"><td>1</td><td>32</td><td>14.2%</td><td>4.1%</td></tr>
+                <tr data-row-key="p-2"><td>2</td><td>11</td><td>8.5%</td><td>1.2%</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="ant-table-fixed-right">
+          <div class="ant-table-header">
+            <table><thead><tr><th>操作</th></tr></thead></table>
+          </div>
+          <div class="ant-table-body">
+            <table>
+              <tbody>
+                <tr data-row-key="p-1"><td><button>取消讲解</button></td></tr>
+                <tr data-row-key="p-2"><td><button>讲解</button></td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    `)
+
+    const sample = readLiveScreenSample(doc, 3000)
+    expect(sample.tab).toBe('cart')
+    expect(sample.rows).toEqual([
+      {
+        cartIndex: 1,
+        title: '云朵凉拖',
+        explaining: true,
+        explainCount: 2,
+        clicks5m: 32,
+        clickRatePct: 14.2,
+        clickConvertRatePct: 4.1
+      },
+      {
+        cartIndex: 2,
+        title: '纯棉防臭袜',
+        clicks5m: 11,
+        clickRatePct: 8.5,
+        clickConvertRatePct: 1.2
+      }
+    ])
+  })
+
+  it('ARIA role="table" 与推荐原因列兜底识别 tab=recommend', () => {
+    const doc = makeDoc(`
+      <div role="table">
+        <div role="row">
+          <div role="columnheader">序号</div>
+          <div role="columnheader">商品信息</div>
+          <div role="columnheader">推荐原因</div>
+          <div role="columnheader">近5分钟点击</div>
+        </div>
+        <div role="row">
+          <div role="cell">7</div>
+          <div role="cell">防滑瑜伽垫 讲解中</div>
+          <div role="cell">推荐留存</div>
+          <div role="cell">16</div>
+        </div>
+      </div>
+    `)
+
+    const sample = readLiveScreenSample(doc, 4000)
+    expect(sample.tab).toBe('recommend')
+    expect(sample.rows).toEqual([
+      {
+        cartIndex: 7,
+        title: '防滑瑜伽垫 讲解中',
+        explaining: true,
+        clicks5m: 16,
+        recommendTags: ['推荐留存']
+      }
+    ])
+  })
+
+  it('弹窗遮挡与登录失效只读检测：仅返回布尔值 blocked，隐藏弹窗不误报', () => {
+    const hiddenModalDoc = makeDoc(`
+      <div class="auxo-modal-wrap" style="display: none">
+        <div role="dialog">检测到您长时间未操作，已触发保护机制，点击恢复</div>
+      </div>
+    `)
+    expect(detectScreenBlocked(hiddenModalDoc)).toBe(false)
+
+    const visibleIdleModalDoc = makeDoc(`
+      <div class="arco-modal-wrapper">
+        <div role="dialog">检测到您长时间未操作，系统已启动保护机制，请点击恢复查看</div>
+      </div>
+    `)
+    const idleSample = readLiveScreenSample(visibleIdleModalDoc, 5000)
+    expect(idleSample.blocked).toBe(true)
+    expect(JSON.stringify(idleSample)).not.toContain('检测到您长时间未操作')
+
+    const loginDoc = makeDoc(`<div class="login-box">登录已失效，请使用抖音 App 扫码登录</div>`)
+    expect(detectScreenBlocked(loginDoc)).toBe(true)
+    expect(readLiveScreenSample(loginDoc, 6000).blocked).toBe(true)
+  })
+
+  it('空表检测：有空提示且无商品行时返回 explicitlyEmpty=true，有行时不误报', () => {
+    const emptyDoc = makeDoc(`
+      <table>
+        <thead><tr><th>序号</th><th>商品信息</th><th>近5分钟商品点击</th></tr></thead>
+        <tbody><tr class="ant-table-placeholder"><td colspan="3">暂未查询到符合条件的商品</td></tr></tbody>
+      </table>
+    `)
+    expect(detectScreenEmpty(emptyDoc)).toBe(true)
+    const sample = readLiveScreenSample(emptyDoc, 7000)
+    expect(sample.explicitlyEmpty).toBe(true)
+    expect(sample.rows).toEqual([])
+    expect(sample.columns.hasClicks5m).toBe(true)
+
+    const nonEmptyDoc = makeDoc(`
+      <div>图表区：暂无数据</div>
+      <table>
+        <thead><tr><th>序号</th><th>商品信息</th><th>近5分钟商品点击</th></tr></thead>
+        <tbody><tr><td>1</td><td>爆款卫衣</td><td>12</td></tr></tbody>
+      </table>
+    `)
+    const nonEmptySample = readLiveScreenSample(nonEmptyDoc, 8000)
+    expect(nonEmptySample.rows).toHaveLength(1)
+    expect(nonEmptySample.explicitlyEmpty).toBeUndefined()
+  })
+})

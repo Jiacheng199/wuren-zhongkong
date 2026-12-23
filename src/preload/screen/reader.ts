@@ -1,0 +1,755 @@
+/**
+ * 抖音罗盘「直播大屏·专业版」商品表纯只读 DOM 解析器（RD-0068）。
+ *
+ * 严格遵循 CLAUDE.md 安全红线：
+ * - 100% 纯只读：绝不点击、绝不修改 DOM、绝不向 window 挂载任何属性；
+ * - 仅依赖标准 DOM API，不引入 node:* 模块（兼容 Electron sandbox preload 与 jsdom 单测）；
+ * - 绝不采集账号、Cookie、观众昵称或 URL 查询参数；弹窗/登录遮挡仅返回布尔值。
+ */
+import {
+  EMPTY_SCREEN_COLUMNS,
+  type ScreenProductColumns,
+  type ScreenProductRow,
+  type ScreenProductSample,
+  type ScreenProductTab
+} from '@shared/productMetrics'
+
+export type ScreenColumnKey =
+  | 'index'
+  | 'product'
+  | 'recommend'
+  | 'stock'
+  | 'clicks5m'
+  | 'clickRate'
+  | 'clickConvertRate'
+  | 'exposureConvertRate'
+  | 'gmv'
+  | 'action'
+
+export type ScreenColumnMap = Partial<Record<ScreenColumnKey, number>>
+
+const MODAL_SELECTOR = '[role="dialog"], .auxo-modal-wrap, .auxo-modal, .arco-modal-wrapper, .ant-modal-wrap, .ant-modal'
+const MEASURE_OR_PLACEHOLDER_SELECTOR =
+  '.ant-table-measure-row, .arco-table-measure-row, .auxo-table-measure-row, .ant-table-placeholder, .arco-table-placeholder, .auxo-table-placeholder'
+const EMPTY_TEXT_PATTERNS = ['暂未查询到符合条件的商品', '暂无商品', '暂无数据'] as const
+const LOGIN_BLOCK_PATTERNS = ['扫码登录', '登录已失效', '请重新登录'] as const
+const KNOWN_RECOMMEND_TAG_RE = /推荐(?:引流|留存|转化|讲解|补库存|加库存|爆品|主推)/g
+const BLOCK_TAGS = new Set(['DIV', 'P', 'BR', 'LI', 'TR', 'SECTION', 'ARTICLE', 'HEADER', 'FOOTER', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6'])
+
+/** 归一化表头文字：全角/中文破折号统一为 `-`，并移除全部空白 */
+export function normalizeHeaderText(raw: string | null | undefined): string {
+  if (!raw) return ''
+  return raw
+    .replace(/[—–－﹣‑−]/g, '-')
+    .replace(/\s+/g, '')
+    .trim()
+}
+
+/** 根据归一化后的表头文本匹配列角色（严格区分点击率与点击-成交转化率） */
+export function matchScreenColumn(rawHeader: string): ScreenColumnKey | undefined {
+  const text = normalizeHeaderText(rawHeader)
+  if (!text) return undefined
+
+  if (text.includes('序号') && !text.includes('排序')) return 'index'
+  if (text.includes('商品信息') || text === '商品' || text === '商品名称') return 'product'
+  if (text.includes('推荐原因')) return 'recommend'
+  if (text.includes('库存') && !text.includes('活动库存')) return 'stock'
+  if (text.includes('近5分钟商品点击') || text.includes('近5分钟点击') || text.includes('5分钟点击')) {
+    return 'clicks5m'
+  }
+  // 必须先判断“点击-成交转化率”和“曝光-成交转化率”，避免被“点击率”误匹配
+  if (text.includes('点击-成交转化率') || text.includes('商品点击成交率') || text.includes('点击成交转化率')) {
+    return 'clickConvertRate'
+  }
+  if (text.includes('曝光-成交转化率') || text.includes('曝光成交转化率')) {
+    return 'exposureConvertRate'
+  }
+  if (
+    !text.includes('点击-成交') &&
+    !text.includes('点击成交') &&
+    !text.includes('成交转化') &&
+    (text.includes('曝光-点击转化率') || text.includes('商品点击率') || text.includes('点击率'))
+  ) {
+    return 'clickRate'
+  }
+  if (
+    (text.includes('累计成交金额') || text === '成交金额') &&
+    !text.includes('分钟最高成交金额') &&
+    !text.includes('近5分钟成交金额')
+  ) {
+    return 'gmv'
+  }
+  if (text.includes('操作')) return 'action'
+
+  return undefined
+}
+
+function normalizeNumericInput(raw: string | null | undefined): string | null {
+  if (!raw) return null
+  const text = raw
+    .replace(/[％]/g, '%')
+    .replace(/[，]/g, ',')
+    .replace(/[￥]/g, '¥')
+    .replace(/\s+/g, '')
+    .trim()
+  if (!text) return null
+  if (/^[-—–－﹣‑−]+%?$/.test(text)) return null
+  if (/^(?:暂无|暂无数据|无|N\/A|NA|null|undefined)$/i.test(text)) return null
+  return text
+}
+
+/** 解析通用数值（支持千分位逗号、万/w 单位；`-` / `--` / `暂无` / 空字符串返回 undefined，绝不误算为 0） */
+export function parseScreenNumber(raw: string | null | undefined): number | undefined {
+  const text = normalizeNumericInput(raw)
+  if (!text) return undefined
+  const cleaned = text.replace(/,/g, '').replace(/[¥元次件个笔人]/g, '')
+  const match = cleaned.match(/^(\d+(?:\.\d+)?)(万|w|W)?$/)
+  if (!match) return undefined
+  const base = Number(match[1])
+  if (!Number.isFinite(base) || base < 0) return undefined
+  if (match[2]) {
+    return Math.round(base * 10_000 * 100) / 100
+  }
+  return base
+}
+
+/** 解析百分比数值（如 `0.62%` → `0.62`；`-` / `--` / `暂无` 返回 undefined） */
+export function parseScreenPercent(raw: string | null | undefined): number | undefined {
+  const text = normalizeNumericInput(raw)
+  if (!text) return undefined
+  const cleaned = text.replace(/,/g, '')
+  const match = cleaned.match(/^(\d+(?:\.\d+)?)%?$/)
+  if (!match) return undefined
+  const val = Number(match[1])
+  if (!Number.isFinite(val) || val < 0) return undefined
+  return Math.round(val * 10_000) / 10_000
+}
+
+/** 解析金额数值（支持 `¥`/`￥`、千分位逗号、`万` 单位；`-` / `--` / `暂无` 返回 undefined） */
+export function parseScreenMoney(raw: string | null | undefined): number | undefined {
+  const text = normalizeNumericInput(raw)
+  if (!text) return undefined
+  const cleaned = text.replace(/,/g, '').replace(/^[¥]+/, '').replace(/元$/, '')
+  const match = cleaned.match(/^(\d+(?:\.\d+)?)(万|w|W)?$/)
+  if (!match) return undefined
+  const base = Number(match[1])
+  if (!Number.isFinite(base) || base < 0) return undefined
+  const scaled = match[2] ? base * 10_000 : base
+  return Math.round(scaled * 100) / 100
+}
+
+/** 解析购物车序号（必须是 >= 1 的正整数） */
+export function parseCartIndex(raw: string | null | undefined): number | undefined {
+  if (!raw) return undefined
+  const text = raw
+    .replace(/讲解中|置顶|热卖|爆款/g, ' ')
+    .replace(/\s+/g, '')
+    .trim()
+  const match = text.match(/^#?(\d+)号?$/)
+  if (!match) return undefined
+  const n = Number(match[1])
+  if (!Number.isInteger(n) || n < 1) return undefined
+  return n
+}
+
+/** 清洗商品信息单元格：剥离尾部 `讲解 N 次` 到 explainCount，保留干净主标题 */
+export function parseProductTitleCell(raw: string | null | undefined): { title: string; explainCount?: number } {
+  if (!raw) return { title: '' }
+  let text = raw.replace(/\s+/g, ' ').trim()
+  let explainCount: number | undefined
+  const match = text.match(/(?:\s*[|·•-]\s*|\s*)讲解\s*(\d+)\s*次\s*$/)
+  if (match) {
+    const count = Number(match[1])
+    if (Number.isInteger(count) && count >= 0) {
+      explainCount = count
+    }
+    text = text.slice(0, match.index).replace(/\s*[|·•-]\s*$/, '').trim()
+  }
+  return explainCount !== undefined ? { title: text, explainCount } : { title: text }
+}
+
+/** 识别推荐原因标签并去重 */
+export function extractRecommendTags(raw: string | null | undefined, cell?: Element): string[] {
+  const tags: string[] = []
+  const seen = new Set<string>()
+  const pushTag = (candidate: string): void => {
+    const clean = candidate.replace(/\s+/g, '').trim()
+    if (!clean) return
+    if (/^[-—–－﹣‑−]+$/.test(clean)) return
+    if (/^(?:暂无|无|N\/A)$/i.test(clean)) return
+    if (!seen.has(clean)) {
+      seen.add(clean)
+      tags.push(clean)
+    }
+  }
+
+  const fullText = (raw ?? '').replace(/\s+/g, ' ').trim()
+  if (!fullText) return []
+
+  // 1. 优先用正则直接抽取标准官方推荐标签（即使多个 span 无空格拼接也能准确拆分）
+  let matchedKnown = false
+  for (const m of fullText.matchAll(KNOWN_RECOMMEND_TAG_RE)) {
+    matchedKnown = true
+    pushTag(m[0])
+  }
+
+  // 2. 若单元格内存在独立标签节点，补充抽取其他合法短标签
+  if (cell) {
+    const tagEls = Array.from(cell.querySelectorAll('[class*="tag"], [class*="badge"], [class*="chip"], span'))
+    for (const el of tagEls) {
+      if (el.children.length > 0) continue
+      if (!isOwnVisible(el)) continue
+      const t = (el.textContent ?? '').replace(/\s+/g, '').trim()
+      if (!t || t.length > 16) continue
+      const knownInChip = [...t.matchAll(KNOWN_RECOMMEND_TAG_RE)]
+      if (knownInChip.length > 0) {
+        for (const m of knownInChip) pushTag(m[0])
+      } else if (!matchedKnown || !tags.some((existing) => existing.includes(t))) {
+        pushTag(t)
+      }
+    }
+  }
+
+  // 3. 纯文本无命中标准标签时，按常见分隔符拆分
+  if (tags.length === 0) {
+    for (const part of fullText.split(/[\s、,，/|;；]+/)) {
+      if (part.length <= 16) pushTag(part)
+    }
+  }
+
+  return tags
+}
+
+function isOwnVisible(el: Element): boolean {
+  if (el.hasAttribute('hidden')) return false
+  if (el.getAttribute('aria-hidden') === 'true') return false
+  const view = el.ownerDocument?.defaultView
+  if (view) {
+    try {
+      const style = view.getComputedStyle(el)
+      if (style.display === 'none' || style.visibility === 'hidden') return false
+    } catch {
+      // 忽略样式读取异常
+    }
+  }
+  return true
+}
+
+function isElementVisible(el: Element | null | undefined): boolean {
+  if (!el) return false
+  let cur: Element | null = el
+  while (cur && cur.tagName !== 'HTML') {
+    if (!isOwnVisible(cur)) return false
+    cur = cur.parentElement
+  }
+  return true
+}
+
+function isSkippedRow(row: Element): boolean {
+  if (row.matches(MEASURE_OR_PLACEHOLDER_SELECTOR)) return true
+  if (!isOwnVisible(row)) return true
+  return false
+}
+
+/** 读取节点可见文本：对块级子节点插空格防止标题与“讲解 N 次”粘连，行内节点保持原样避免拆散数字 */
+function readVisibleText(root: Element, separateBlocks: boolean): string {
+  const parts: string[] = []
+  const walk = (node: Node): void => {
+    if (node.nodeType === 3) {
+      const val = node.nodeValue ?? ''
+      if (val) parts.push(val)
+      return
+    }
+    if (node.nodeType !== 1) return
+    const el = node as Element
+    const tag = el.tagName
+    if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE') return
+    if (!isOwnVisible(el)) return
+    const isBlock = separateBlocks && BLOCK_TAGS.has(tag)
+    if (isBlock) parts.push(' ')
+    for (let child = el.firstChild; child; child = child.nextSibling) {
+      walk(child)
+    }
+    if (isBlock) parts.push(' ')
+  }
+  walk(root)
+  return parts.join('').replace(/\s+/g, ' ').trim()
+}
+
+function mapHeaderCells(cells: Element[]): { map: ScreenColumnMap; count: number } {
+  const map: ScreenColumnMap = {}
+  let colIdx = 0
+  let count = 0
+  for (const cell of cells) {
+    const spanAttr = Number(cell.getAttribute('colspan') ?? '1')
+    const colSpan = Number.isInteger(spanAttr) && spanAttr > 1 ? spanAttr : 1
+    const key = matchScreenColumn(readVisibleText(cell, true) || cell.textContent || '')
+    if (key && map[key] === undefined) {
+      map[key] = colIdx
+      count++
+    }
+    colIdx += colSpan
+  }
+  return { map, count }
+}
+
+function isProductHeaderMap(map: ScreenColumnMap): boolean {
+  const keys = Object.keys(map) as ScreenColumnKey[]
+  if (keys.length === 0) return false
+  if (
+    map.clicks5m !== undefined ||
+    map.clickRate !== undefined ||
+    map.clickConvertRate !== undefined ||
+    map.exposureConvertRate !== undefined
+  ) {
+    return true
+  }
+  if (map.index !== undefined && keys.length >= 2) return true
+  if (map.product !== undefined && (map.stock !== undefined || map.gmv !== undefined || map.recommend !== undefined || map.action !== undefined)) {
+    return true
+  }
+  return false
+}
+
+function extractNativeTableHeader(table: HTMLTableElement): { map: ScreenColumnMap; headerRow?: Element } {
+  const theadRows = Array.from(table.querySelectorAll('thead tr')).filter((tr) => !tr.matches(MEASURE_OR_PLACEHOLDER_SELECTOR))
+  let bestMap: ScreenColumnMap = {}
+  let bestCount = 0
+  let bestRow: Element | undefined
+
+  const candidates = theadRows.length > 0 ? theadRows : Array.from(table.querySelectorAll('tr')).slice(0, 2)
+  for (const tr of candidates) {
+    if (tr.closest('table') !== table) continue
+    const cells = Array.from(tr.children).filter((c) => c.tagName === 'TH' || (theadRows.length > 0 && c.tagName === 'TD'))
+    if (cells.length === 0) continue
+    const { map, count } = mapHeaderCells(cells)
+    if (count > bestCount) {
+      bestCount = count
+      bestMap = map
+      bestRow = tr
+    }
+  }
+  return { map: bestMap, headerRow: bestRow }
+}
+
+function extractNativeTableBodyRows(table: HTMLTableElement, headerRow?: Element): Element[] {
+  const bodies = Array.from(table.tBodies)
+  const rawRows =
+    bodies.length > 0
+      ? bodies.flatMap((tb) => Array.from(tb.rows))
+      : Array.from(table.rows).filter((tr) => tr !== headerRow)
+  return rawRows.filter((tr) => {
+    if (tr.closest('table') !== table) return false
+    if (tr === headerRow) return false
+    if (isSkippedRow(tr)) return false
+    const cells = Array.from(tr.children).filter((c) => c.tagName === 'TD' || c.tagName === 'TH')
+    if (cells.length === 0) return false
+    // 跳过全是 th 的非数据表头行
+    if (cells.every((c) => c.tagName === 'TH')) return false
+    return true
+  })
+}
+
+interface TableUnit {
+  wrapper: Element | null
+  map: ScreenColumnMap
+  rows: Array<{ el: Element; cells: Element[]; rowKey?: string }>
+}
+
+function findTableWrapper(el: Element): Element | null {
+  return (
+    el.closest('.ant-table, .arco-table, .auxo-table, [class*="table-container"], [class*="table-wrapper"]') ??
+    el.parentElement
+  )
+}
+
+function findSplitBodyTable(
+  headerTable: HTMLTableElement,
+  allTables: HTMLTableElement[],
+  usedBodies: Set<HTMLTableElement>
+): HTMLTableElement | undefined {
+  // 1. 常见 UI 库分体结构：*-table-header + *-table-body
+  const headerBox = headerTable.closest('.ant-table-header, .arco-table-header, .auxo-table-header, [class*="table-header"]')
+  if (headerBox?.parentElement) {
+    const bodyBox = Array.from(headerBox.parentElement.children).find(
+      (el) =>
+        el !== headerBox &&
+        el.matches('.ant-table-body, .arco-table-body, .auxo-table-body, [class*="table-body"]') &&
+        isElementVisible(el)
+    )
+    const bodyTable = bodyBox?.querySelector('table') as HTMLTableElement | null
+    if (bodyTable && bodyTable !== headerTable && !usedBodies.has(bodyTable) && isElementVisible(bodyTable)) {
+      return bodyTable
+    }
+  }
+
+  // 2. 同一表格容器内紧邻的下一个 <table>
+  const idx = allTables.indexOf(headerTable)
+  const headerWrapper = findTableWrapper(headerTable)
+  for (let i = idx + 1; i < allTables.length; i++) {
+    const cand = allTables[i]!
+    if (usedBodies.has(cand) || !isElementVisible(cand)) continue
+    const candHeader = extractNativeTableHeader(cand)
+    const candRows = extractNativeTableBodyRows(cand, candHeader.headerRow)
+    if (candRows.length === 0) continue
+    // 如果候选项本身就有完整表头（且不是纯空/隐藏表头），则它是独立表而非分体表体
+    if (Object.keys(candHeader.map).length > 0 && isElementVisible(candHeader.headerRow)) break
+    const candWrapper = findTableWrapper(cand)
+    if (
+      cand.parentElement === headerTable.parentElement ||
+      (headerWrapper && candWrapper && (headerWrapper === candWrapper || headerWrapper.contains(cand)))
+    ) {
+      return cand
+    }
+    break
+  }
+
+  return undefined
+}
+
+function collectNativeTableUnits(doc: Document): TableUnit[] {
+  const allTables = Array.from(doc.querySelectorAll('table')) as HTMLTableElement[]
+  const usedBodies = new Set<HTMLTableElement>()
+  const units: TableUnit[] = []
+
+  for (const table of allTables) {
+    if (usedBodies.has(table) || !isElementVisible(table)) continue
+    const { map, headerRow } = extractNativeTableHeader(table)
+    if (Object.keys(map).length === 0) continue
+
+    const ownRows = extractNativeTableBodyRows(table, headerRow)
+    if (ownRows.length > 0) {
+      units.push({
+        wrapper: findTableWrapper(table),
+        map,
+        rows: ownRows.map((tr) => ({
+          el: tr,
+          cells: Array.from(tr.children).filter((c) => c.tagName === 'TD' || c.tagName === 'TH'),
+          rowKey: tr.getAttribute('data-row-key') ?? tr.getAttribute('data-key') ?? undefined
+        }))
+      })
+      continue
+    }
+
+    // 表头表（无数据行）：尝试匹配分体表体表
+    const bodyTable = findSplitBodyTable(table, allTables, usedBodies)
+    if (bodyTable) {
+      usedBodies.add(bodyTable)
+      const bodyHeader = extractNativeTableHeader(bodyTable)
+      const bodyRows = extractNativeTableBodyRows(bodyTable, bodyHeader.headerRow)
+      units.push({
+        wrapper: findTableWrapper(table) ?? findTableWrapper(bodyTable),
+        map,
+        rows: bodyRows.map((tr) => ({
+          el: tr,
+          cells: Array.from(tr.children).filter((c) => c.tagName === 'TD' || c.tagName === 'TH'),
+          rowKey: tr.getAttribute('data-row-key') ?? tr.getAttribute('data-key') ?? undefined
+        }))
+      })
+    } else {
+      // 保留空表头单元（便于感知已勾选列与空表状态）
+      units.push({
+        wrapper: findTableWrapper(table),
+        map,
+        rows: []
+      })
+    }
+  }
+
+  return units
+}
+
+function collectAriaTableUnits(doc: Document): TableUnit[] {
+  const containers = Array.from(doc.querySelectorAll('[role="table"], [role="grid"]')).filter(
+    (el) => el.tagName !== 'TABLE' && isElementVisible(el)
+  )
+  const units: TableUnit[] = []
+
+  for (const container of containers) {
+    const allRows = Array.from(container.querySelectorAll('[role="row"]')).filter(
+      (r) => r.closest('[role="table"], [role="grid"]') === container && !isSkippedRow(r)
+    )
+    let bestMap: ScreenColumnMap = {}
+    let bestCount = 0
+    const headerRowSet = new Set<Element>()
+
+    for (const row of allRows) {
+      const colHeaders = Array.from(row.querySelectorAll('[role="columnheader"]')).filter(
+        (c) => c.closest('[role="row"]') === row
+      )
+      if (colHeaders.length === 0) continue
+      headerRowSet.add(row)
+      const { map, count } = mapHeaderCells(colHeaders)
+      if (count > bestCount) {
+        bestCount = count
+        bestMap = map
+      }
+    }
+
+    if (Object.keys(bestMap).length === 0) continue
+
+    const dataRows: Array<{ el: Element; cells: Element[]; rowKey?: string }> = []
+    for (const row of allRows) {
+      if (headerRowSet.has(row)) continue
+      const cells = Array.from(row.querySelectorAll('[role="cell"], [role="gridcell"]')).filter(
+        (c) => c.closest('[role="row"]') === row
+      )
+      if (cells.length === 0) continue
+      dataRows.push({
+        el: row,
+        cells,
+        rowKey: row.getAttribute('data-row-key') ?? row.getAttribute('data-key') ?? undefined
+      })
+    }
+
+    units.push({
+      wrapper: container,
+      map: bestMap,
+      rows: dataRows
+    })
+  }
+
+  return units
+}
+
+function detectRowExplaining(rowEl: Element, actionCell?: Element): boolean {
+  if (rowEl.getAttribute('data-explaining') === 'true') return true
+  if (rowEl.querySelector('[data-explaining="true"]')) return true
+  const actionText = actionCell ? readVisibleText(actionCell, true) : ''
+  if (actionText.includes('取消讲解') || actionText.includes('讲解中')) return true
+  const rowText = readVisibleText(rowEl, true)
+  return rowText.includes('取消讲解') || rowText.includes('讲解中')
+}
+
+function parseRowFromUnit(
+  row: { el: Element; cells: Element[]; rowKey?: string },
+  map: ScreenColumnMap,
+  fallbackCartIndex?: number
+): ScreenProductRow | undefined {
+  const cellAt = (key: ScreenColumnKey): Element | undefined => {
+    const idx = map[key]
+    return idx !== undefined ? row.cells[idx] : undefined
+  }
+
+  const indexCell = cellAt('index')
+  const cartIndex = indexCell ? parseCartIndex(readVisibleText(indexCell, true)) : fallbackCartIndex
+  if (cartIndex === undefined || !Number.isInteger(cartIndex) || cartIndex < 1) return undefined
+
+  const productCell = cellAt('product')
+  const { title, explainCount } = parseProductTitleCell(productCell ? readVisibleText(productCell, true) : '')
+
+  const stockCell = cellAt('stock')
+  const stockNum = stockCell ? parseScreenNumber(readVisibleText(stockCell, false)) : undefined
+  const stock = stockNum !== undefined ? Math.round(stockNum) : undefined
+
+  const clicksCell = cellAt('clicks5m')
+  const clicksNum = clicksCell ? parseScreenNumber(readVisibleText(clicksCell, false)) : undefined
+  const clicks5m = clicksNum !== undefined ? Math.round(clicksNum) : undefined
+
+  const clickRateCell = cellAt('clickRate')
+  const clickRatePct = clickRateCell ? parseScreenPercent(readVisibleText(clickRateCell, false)) : undefined
+
+  const clickConvertCell = cellAt('clickConvertRate')
+  const clickConvertRatePct = clickConvertCell ? parseScreenPercent(readVisibleText(clickConvertCell, false)) : undefined
+
+  const exposureConvertCell = cellAt('exposureConvertRate')
+  const exposureConvertRatePct = exposureConvertCell
+    ? parseScreenPercent(readVisibleText(exposureConvertCell, false))
+    : undefined
+
+  const gmvCell = cellAt('gmv')
+  const gmvYuan = gmvCell ? parseScreenMoney(readVisibleText(gmvCell, false)) : undefined
+
+  const recommendCell = cellAt('recommend')
+  const recommendTags = recommendCell ? extractRecommendTags(readVisibleText(recommendCell, true), recommendCell) : []
+
+  const actionCell = cellAt('action')
+  const explaining = detectRowExplaining(row.el, actionCell)
+
+  const parsed: ScreenProductRow = {
+    cartIndex,
+    title
+  }
+  if (explaining) parsed.explaining = true
+  if (explainCount !== undefined) parsed.explainCount = explainCount
+  if (stock !== undefined) parsed.stock = stock
+  if (clicks5m !== undefined) parsed.clicks5m = clicks5m
+  if (clickRatePct !== undefined) parsed.clickRatePct = clickRatePct
+  if (clickConvertRatePct !== undefined) parsed.clickConvertRatePct = clickConvertRatePct
+  if (exposureConvertRatePct !== undefined) parsed.exposureConvertRatePct = exposureConvertRatePct
+  if (gmvYuan !== undefined) parsed.gmvYuan = gmvYuan
+  if (recommendTags.length > 0) parsed.recommendTags = recommendTags
+
+  return parsed
+}
+
+function mergeProductRow(existing: ScreenProductRow, incoming: ScreenProductRow): ScreenProductRow {
+  const merged: ScreenProductRow = {
+    cartIndex: existing.cartIndex,
+    title: existing.title || incoming.title
+  }
+  if (existing.explaining || incoming.explaining) merged.explaining = true
+  const explainCount = existing.explainCount ?? incoming.explainCount
+  if (explainCount !== undefined) merged.explainCount = explainCount
+  const stock = existing.stock ?? incoming.stock
+  if (stock !== undefined) merged.stock = stock
+  const clicks5m = existing.clicks5m ?? incoming.clicks5m
+  if (clicks5m !== undefined) merged.clicks5m = clicks5m
+  const clickRatePct = existing.clickRatePct ?? incoming.clickRatePct
+  if (clickRatePct !== undefined) merged.clickRatePct = clickRatePct
+  const clickConvertRatePct = existing.clickConvertRatePct ?? incoming.clickConvertRatePct
+  if (clickConvertRatePct !== undefined) merged.clickConvertRatePct = clickConvertRatePct
+  const exposureConvertRatePct = existing.exposureConvertRatePct ?? incoming.exposureConvertRatePct
+  if (exposureConvertRatePct !== undefined) merged.exposureConvertRatePct = exposureConvertRatePct
+  const gmvYuan = existing.gmvYuan ?? incoming.gmvYuan
+  if (gmvYuan !== undefined) merged.gmvYuan = gmvYuan
+
+  if (existing.recommendTags?.length || incoming.recommendTags?.length) {
+    merged.recommendTags = Array.from(new Set([...(existing.recommendTags ?? []), ...(incoming.recommendTags ?? [])]))
+  }
+  return merged
+}
+
+/** 纯只读识别：大屏当前是否被保护弹窗遮挡或登录失效（仅返回布尔值，不暴露原文） */
+export function detectScreenBlocked(doc: Document): boolean {
+  for (const modal of Array.from(doc.querySelectorAll(MODAL_SELECTOR))) {
+    if (!isElementVisible(modal)) continue
+    const text = readVisibleText(modal, true).replace(/\s+/g, '')
+    if (text.includes('检测到您长时间未操作') && (text.includes('保护机制') || text.includes('恢复'))) {
+      return true
+    }
+  }
+  const body = doc.body
+  if (body) {
+    const bodyText = readVisibleText(body, true).replace(/\s+/g, '')
+    if (LOGIN_BLOCK_PATTERNS.some((pattern) => bodyText.includes(pattern))) {
+      return true
+    }
+  }
+  return false
+}
+
+/** 纯只读识别：页面是否明确显示无符合条件商品 / 暂无数据 */
+export function detectScreenEmpty(doc: Document): boolean {
+  const body = doc.body
+  if (!body) return false
+  const text = readVisibleText(body, true).replace(/\s+/g, '')
+  return EMPTY_TEXT_PATTERNS.some((pattern) => text.includes(pattern))
+}
+
+/** 纯只读识别：大屏商品区当前激活子标签 */
+export function detectScreenTab(doc: Document, hasRecommendCol: boolean, hasRows: boolean): ScreenProductTab {
+  const selectorGroups = [
+    '[role="tab"][aria-selected="true"], [aria-selected="true"]',
+    '[data-active="true"]',
+    '.active, [class*="active"], [class*="selected"]'
+  ]
+
+  for (const selector of selectorGroups) {
+    for (const el of Array.from(doc.querySelectorAll(selector))) {
+      if (!isElementVisible(el)) continue
+      const text = readVisibleText(el, true).replace(/\s+/g, '')
+      if (!text || text.length > 48) continue
+      const isRecommend = text.includes('商品推荐')
+      const isCart = text.includes('当前购物车商品')
+      if (isRecommend && !isCart) return 'recommend'
+      if (isCart && !isRecommend) return 'cart'
+    }
+  }
+
+  if (hasRecommendCol) return 'recommend'
+  if (hasRows) return 'cart'
+  return 'unknown'
+}
+
+/**
+ * 读取直播大屏当前一帧商品快照（100% 纯只读）。
+ */
+export function readLiveScreenSample(doc: Document, now = Date.now()): ScreenProductSample {
+  const allUnits = [...collectNativeTableUnits(doc), ...collectAriaTableUnits(doc)]
+  // 先过滤出与商品指标相关的表格单元（同时保留同 wrapper 下只含操作列的固定右列单元）
+  const productUnits = allUnits.filter((u) => isProductHeaderMap(u.map))
+  const productWrappers = new Set(productUnits.map((u) => u.wrapper).filter((w): w is Element => w !== null))
+  const companionUnits = allUnits.filter(
+    (u) => !isProductHeaderMap(u.map) && u.map.action !== undefined && u.wrapper !== null && productWrappers.has(u.wrapper)
+  )
+  const units = [...productUnits, ...companionUnits]
+
+  const columns: ScreenProductColumns = { ...EMPTY_SCREEN_COLUMNS }
+  let hasRecommendCol = false
+
+  for (const unit of units) {
+    if (unit.map.clicks5m !== undefined) columns.hasClicks5m = true
+    if (unit.map.clickRate !== undefined) columns.hasClickRate = true
+    if (unit.map.clickConvertRate !== undefined) columns.hasClickConvertRate = true
+    if (unit.map.exposureConvertRate !== undefined) columns.hasExposureConvertRate = true
+    if (unit.map.recommend !== undefined) hasRecommendCol = true
+  }
+
+  // 记录同 wrapper 下的行键/行序号映射，支持固定左列（含序号）与主表/固定右列（无序号）合并
+  const wrapperKeyToCartIndex = new Map<Element, Map<string, number>>()
+  const wrapperPosToCartIndex = new Map<Element, number[]>()
+
+  const rowsByCartIndex = new Map<number, ScreenProductRow>()
+
+  // 第一轮：解析自带“序号”列的表单元，同时建立 wrapper 映射
+  for (const unit of units) {
+    if (unit.map.index === undefined) continue
+    const keyMap = unit.wrapper ? (wrapperKeyToCartIndex.get(unit.wrapper) ?? new Map<string, number>()) : undefined
+    const posList: number[] = []
+    if (unit.wrapper && keyMap) wrapperKeyToCartIndex.set(unit.wrapper, keyMap)
+
+    for (const row of unit.rows) {
+      const parsed = parseRowFromUnit(row, unit.map)
+      if (!parsed) {
+        posList.push(-1)
+        continue
+      }
+      posList.push(parsed.cartIndex)
+      if (row.rowKey && keyMap) keyMap.set(row.rowKey, parsed.cartIndex)
+      const prev = rowsByCartIndex.get(parsed.cartIndex)
+      rowsByCartIndex.set(parsed.cartIndex, prev ? mergeProductRow(prev, parsed) : parsed)
+    }
+
+    if (unit.wrapper && posList.some((n) => n > 0) && !wrapperPosToCartIndex.has(unit.wrapper)) {
+      wrapperPosToCartIndex.set(unit.wrapper, posList)
+    }
+  }
+
+  // 第二轮：合并同 wrapper 下不含“序号”列的拆分表单元（如固定右列“操作”或拆分指标列）
+  for (const unit of units) {
+    if (unit.map.index !== undefined || !unit.wrapper) continue
+    const keyMap = wrapperKeyToCartIndex.get(unit.wrapper)
+    const posList = wrapperPosToCartIndex.get(unit.wrapper)
+    if (!keyMap && !posList) continue
+
+    unit.rows.forEach((row, idx) => {
+      let cartIndex: number | undefined
+      if (row.rowKey && keyMap?.has(row.rowKey)) {
+        cartIndex = keyMap.get(row.rowKey)
+      } else if (posList && posList.length === unit.rows.length && posList[idx]! > 0) {
+        cartIndex = posList[idx]
+      }
+      if (cartIndex === undefined) return
+      const parsed = parseRowFromUnit(row, unit.map, cartIndex)
+      if (!parsed) return
+      const prev = rowsByCartIndex.get(parsed.cartIndex)
+      rowsByCartIndex.set(parsed.cartIndex, prev ? mergeProductRow(prev, parsed) : parsed)
+    })
+  }
+
+  const rows = Array.from(rowsByCartIndex.values())
+  const blocked = detectScreenBlocked(doc)
+  const explicitlyEmpty = rows.length === 0 && detectScreenEmpty(doc)
+  const tab = detectScreenTab(doc, hasRecommendCol, rows.length > 0)
+
+  const sample: ScreenProductSample = {
+    at: now,
+    tab,
+    columns,
+    rows
+  }
+  if (blocked) sample.blocked = true
+  if (explicitlyEmpty) sample.explicitlyEmpty = true
+  return sample
+}
