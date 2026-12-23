@@ -19,12 +19,21 @@
   display: grid;
   gap: clamp(10px, 2vmin, 28px);
   grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    'top top'
+    'current side'
+    'rank side'
+    'notices side';
+  transition: box-shadow 0.3s;
+}
+
+.pp.pp-no-rank {
   grid-template-rows: auto minmax(0, 1fr) auto;
   grid-template-areas:
     'top top'
     'current side'
     'notices side';
-  transition: box-shadow 0.3s;
 }
 
 /* 已暂停：窗口内圈一道琥珀色细框 + 顶部标记，不闪烁 */
@@ -221,6 +230,258 @@
   }
 }
 
+/* ───── 近 5 分钟商品榜（RD-0068）：大字高对比，2–3 米远扫读 ───── */
+
+.pp-rank {
+  grid-area: rank;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: clamp(6px, 1.1vmin, 16px);
+  overflow: hidden;
+  padding: clamp(10px, 1.6vmin, 22px) clamp(12px, 1.8vmin, 24px);
+}
+
+.pp-rank-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: clamp(6px, 1vmin, 14px);
+}
+
+.pp-rank-title {
+  margin-bottom: 0;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.pp-rank-conv-badge {
+  font-size: clamp(11px, 1.7vmin, 20px);
+  padding: 0.14em 0.55em;
+  border-radius: 999px;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+.pp-rank-conv-badge.is-fallback {
+  color: var(--amber);
+  border-color: rgba(240, 180, 76, 0.5);
+  background: rgba(240, 180, 76, 0.1);
+}
+
+.pp-rank-fresh {
+  font-size: clamp(11px, 1.8vmin, 22px);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.pp-rank-fresh.is-stale {
+  color: #1a1204;
+  background: var(--amber);
+  padding: 0.16em 0.65em;
+  border-radius: 999px;
+  font-weight: 700;
+}
+
+.pp-rank-state {
+  font-size: clamp(14px, 2.5vmin, 32px);
+  color: var(--muted);
+  padding: clamp(8px, 1.6vmin, 22px) 0;
+}
+
+.pp-rank-state-warn {
+  color: var(--amber);
+  font-weight: 600;
+  padding: 0.4em 0.7em;
+  border-radius: 0.35em;
+  border: 1px solid rgba(240, 180, 76, 0.55);
+  background: rgba(240, 180, 76, 0.1);
+}
+
+.pp-rank-table {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: clamp(4px, 0.7vmin, 10px);
+  overflow: hidden;
+}
+
+.pp-rank-cols,
+.pp-rank-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(4.8em, 0.34fr) minmax(3.4em, 0.23fr) minmax(3.6em, 0.25fr);
+  align-items: center;
+  gap: clamp(6px, 1.1vmin, 18px);
+}
+
+.pp-rank-cols {
+  font-size: clamp(11px, 1.7vmin, 20px);
+  color: var(--muted);
+  padding: 0 clamp(8px, 1.2vmin, 16px);
+}
+
+.pp-rank-col-num {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.pp-rank-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: clamp(4px, 0.75vmin, 10px);
+  min-height: 0;
+  overflow: hidden;
+}
+
+.pp-rank-row {
+  font-size: clamp(15px, 2.7vmin, 38px);
+  padding: clamp(5px, 0.9vmin, 12px) clamp(8px, 1.2vmin, 16px);
+  border-radius: clamp(6px, 1vmin, 12px);
+  background: rgba(255, 255, 255, 0.03);
+  border-left: clamp(4px, 0.55vmin, 7px) solid transparent;
+  transition: opacity 0.2s, background 0.2s;
+}
+
+.pp-rank-row-explaining {
+  background: rgba(76, 194, 255, 0.08);
+}
+
+.pp-rank-row-surging {
+  border-left-color: var(--green);
+  background: rgba(61, 220, 132, 0.1);
+}
+
+.pp-rank-row-warn {
+  border-left-color: var(--amber);
+  background: rgba(240, 180, 76, 0.1);
+}
+
+.pp-rank-info {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.35em;
+}
+
+.pp-rank-no {
+  flex: none;
+  font-size: 0.78em;
+  color: var(--muted);
+  min-width: 1.6em;
+}
+
+.pp-rank-cart {
+  flex: none;
+  font-weight: 700;
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.pp-rank-name {
+  min-width: 0;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pp-rank-pill {
+  flex: none;
+  font-size: 0.56em;
+  font-weight: 700;
+  padding: 0.14em 0.5em;
+  border-radius: 999px;
+  white-space: nowrap;
+  line-height: 1.2;
+}
+
+.pp-rank-pill-explaining {
+  color: #082032;
+  background: var(--accent);
+}
+
+.pp-rank-pill-surging {
+  color: #072414;
+  background: var(--green);
+}
+
+.pp-rank-pill-warn {
+  color: #241704;
+  background: var(--amber);
+}
+
+.pp-rank-metric {
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 0.25em;
+  white-space: nowrap;
+}
+
+.pp-rank-val {
+  font-weight: 700;
+}
+
+.pp-rank-delta {
+  font-size: 0.68em;
+  font-weight: 700;
+}
+
+.pp-rank-delta-up {
+  color: var(--green);
+}
+
+.pp-rank-delta-down {
+  color: var(--red);
+}
+
+.pp-rank-delta-flat {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.pp-rank-conv {
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0;
+}
+
+.pp-rank-sub {
+  font-size: 0.48em;
+  color: var(--amber);
+  line-height: 1.1;
+}
+
+.pp-rank-hint {
+  font-size: clamp(11px, 1.7vmin, 20px);
+  color: var(--muted);
+  padding-top: clamp(2px, 0.4vmin, 6px);
+  border-top: 1px solid var(--line);
+}
+
+/* 过期与遮挡态：保留上一帧供参考，但整体明确置灰，绝不伪装成实时数据 */
+.pp-rank-stale {
+  border-color: rgba(240, 180, 76, 0.65);
+}
+
+.pp-rank-stale .pp-rank-table {
+  opacity: 0.48;
+  filter: grayscale(0.45);
+}
+
+.pp-rank-blocked {
+  border-color: rgba(240, 180, 76, 0.7);
+}
+
+.pp-rank-blocked .pp-rank-table {
+  opacity: 0.36;
+  filter: grayscale(0.6);
+}
+
 /* ───── 给主播的提醒 ───── */
 
 .pp-notices {
@@ -368,6 +629,16 @@
 @media (orientation: portrait) {
   .pp {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto auto auto minmax(0, 1fr);
+    grid-template-areas:
+      'top'
+      'current'
+      'rank'
+      'notices'
+      'side';
+  }
+
+  .pp.pp-no-rank {
     grid-template-rows: auto auto auto minmax(0, 1fr);
     grid-template-areas:
       'top'

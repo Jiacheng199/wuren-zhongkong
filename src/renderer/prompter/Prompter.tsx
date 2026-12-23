@@ -1,5 +1,6 @@
 /** 提词屏的界面：只负责显示，数据由 main.tsx 传进来（真实状态或演示状态）。 */
 import { useRef } from 'react'
+import type { ProductMetricsState } from '@shared/productMetrics'
 import type { EngineState, SessionConfig } from '@shared/types'
 import { countdownNumber } from '../../main/media/countdown'
 import type { ProductHint } from '../../main/media/product/types'
@@ -18,6 +19,8 @@ import {
   sparklinePoints,
   type OnlineSample
 } from './logic'
+import { ProductRankCard } from './ProductRankCard'
+import { buildProductRankView } from './productRankLogic'
 
 export interface PrompterProps {
   state: EngineState | null
@@ -27,6 +30,8 @@ export interface PrompterProps {
   productHint?: ProductHint
   /** 正在播的素材预计什么时候播完（只有拿得准、并且这一类开了倒计时才有） */
   mediaEnding?: MediaEnding
+  /** 直播大屏近 5 分钟商品榜（可选，缺省时按未连接大屏展示） */
+  productMetrics?: ProductMetricsState | null
   now: number
   demo?: boolean
 }
@@ -38,7 +43,7 @@ export interface MediaEnding {
   endsAt: number
 }
 
-export function Prompter({ state, config, comments, productHint, mediaEnding, now, demo }: PrompterProps) {
+export function Prompter({ state, config, comments, productHint, mediaEnding, productMetrics, now, demo }: PrompterProps) {
   const samples = useRef<OnlineSample[]>([])
   if (!state) {
     return (
@@ -57,9 +62,10 @@ export function Prompter({ state, config, comments, productHint, mediaEnding, no
   const notices = activeNotices(state, config, now).slice(0, hint ? 1 : 2)
   const trend = onlineTrend(samples.current, now)
   const countdown = mediaEnding ? countdownNumber(mediaEnding.endsAt, now) : undefined
+  const rankView = buildProductRankView(productMetrics, config, current?.cartIndex, now)
 
   return (
-    <main className={`pp${paused ? ' pp-paused' : ''}`}>
+    <main className={`pp${paused ? ' pp-paused' : ''}${rankView.visible ? '' : ' pp-no-rank'}`}>
       <header className="pp-top">
         {paused ? (
           <span className="pp-badge pp-badge-paused" role="status">
@@ -112,6 +118,8 @@ export function Prompter({ state, config, comments, productHint, mediaEnding, no
           <div className="pp-product pp-empty-product">暂无讲解商品</div>
         )}
       </section>
+
+      <ProductRankCard view={rankView} />
 
       {countdown !== undefined && mediaEnding && (
         <div className="pp-media-countdown" role="timer" aria-label={`素材还剩 ${countdown} 秒`}>

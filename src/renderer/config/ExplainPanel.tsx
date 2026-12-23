@@ -1,6 +1,7 @@
 /** “讲解”一页：听到“N 号链接”以后怎么做、持续讲解、口令词、让模型判断（只显示状态）、话术记录 */
 import { useState } from 'react'
 import type { ConfigSection } from '@shared/ipc'
+import { DEFAULT_PROMPTER_PRODUCT_RANK, PROMPTER_PRODUCT_RANK_TOP_N } from '@shared/productMetrics'
 import type { SessionConfig } from '@shared/types'
 import { DEFAULT_KEEP_EXPLAIN, KEEP_EXPLAIN_INTERVAL } from '../../main/config/sanitize'
 import { Choice, Fold, NumberInput, Row, Section, Toggle, WordList } from './fields'
@@ -33,6 +34,7 @@ export function ExplainPanel({ config, onPatch, onGo }: Props) {
     <>
       <ModeSection config={config} onPatch={onPatch} />
       <KeepSection config={config} onPatch={onPatch} />
+      <PrompterRankSection config={config} onPatch={onPatch} />
       <WordsSection config={config} onPatch={onPatch} onGo={onGo} />
       <TranscriptSection />
     </>
@@ -122,6 +124,55 @@ function KeepSection({ config, onPatch }: Pick<Props, 'config' | 'onPatch'>) {
           现在用不了：上面选的是{mode === 'off' ? '关着' : '“只提示”'}，要先换成另外三项之一。{keep.enabled && '开关还留着，换了以后就起作用。'}
         </p>
       )}
+    </Section>
+  )
+}
+
+/** 提词屏“近 5 分钟商品榜”开关与展示设置（RD-0068） */
+export function PrompterRankSection({ config, onPatch }: Pick<Props, 'config' | 'onPatch'>) {
+  const rank = { ...DEFAULT_PROMPTER_PRODUCT_RANK, ...config.prompterProductRank }
+  const topNOptions = Array.from(
+    { length: PROMPTER_PRODUCT_RANK_TOP_N.max - PROMPTER_PRODUCT_RANK_TOP_N.min + 1 },
+    (_, i) => PROMPTER_PRODUCT_RANK_TOP_N.min + i
+  )
+  const update = (patch: Partial<NonNullable<SessionConfig['prompterProductRank']>>): void => {
+    onPatch({ prompterProductRank: { ...rank, ...patch } })
+  }
+  return (
+    <Section title="提词屏 · 近 5 分钟商品榜">
+      <Toggle
+        label="在提词屏显示近 5 分钟商品榜"
+        desc="在主播提词屏左侧展示点击排行、点击率和转化率。"
+        checked={rank.enabled}
+        onChange={(enabled) => update({ enabled })}
+      />
+      <Row label="展示条数">
+        <div className="radios" role="radiogroup" aria-label="商品榜展示条数">
+          {topNOptions.map((n) => (
+            <button
+              key={n}
+              type="button"
+              role="radio"
+              aria-checked={rank.topN === n}
+              className={rank.topN === n ? 'primary' : undefined}
+              disabled={!rank.enabled}
+              onClick={() => update({ topN: n })}
+            >
+              {n} 个
+            </button>
+          ))}
+        </div>
+      </Row>
+      <Toggle
+        label="高亮「正在起量 / 点高转化低」提醒"
+        desc="对点击突然上涨或点击高但转化偏低的商品做色条和胶囊高亮。"
+        checked={rank.highlightSignals}
+        disabled={!rank.enabled}
+        onChange={(highlightSignals) => update({ highlightSignals })}
+      />
+      <p className="hint note">
+        需在内置浏览器打开「直播大屏」标签纯只读采集（不点击、不修改页面）。建议在大屏右上角「配置列表」勾选「曝光-点击转化率」和「点击-成交转化率」；未勾选点击转化时，提词屏会自动回退显示曝光-成交转化率。
+      </p>
     </Section>
   )
 }

@@ -4,6 +4,7 @@
  */
 import { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import type { ProductMetricsState } from '@shared/productMetrics'
 import type { SessionConfig } from '@shared/types'
 import type { ProductHint } from '../../main/media/product/types'
 import '../shared.css'
@@ -12,7 +13,7 @@ import './comments/comments.css'
 import { useEngineState } from '../useEngineState'
 import { demoCommentState } from './comments/demo'
 import { useCommentState } from './comments/useCommentState'
-import { DEMO_CONFIG, demoState } from './demo'
+import { DEMO_CONFIG, demoProductMetrics, demoState } from './demo'
 import { Prompter, type MediaEnding } from './Prompter'
 
 /** 倒数、淡出都靠这个时钟刷新（素材倒计时的 3、2、1 也靠它，换数字最多晚 0.25 秒） */
@@ -36,10 +37,23 @@ function useSessionConfig(): SessionConfig | null {
   return config
 }
 
+function useProductMetrics(): ProductMetricsState | null {
+  const [metrics, setMetrics] = useState<ProductMetricsState | null>(null)
+  useEffect(() => {
+    const api = window.wzk
+    if (typeof api?.getProductMetrics === 'function') {
+      void api.getProductMetrics().then(setMetrics).catch(() => undefined)
+    }
+    return api?.onProductMetrics?.(setMetrics)
+  }, [])
+  return metrics
+}
+
 function LiveApp() {
   const state = useEngineState()
   const config = useSessionConfig()
   const comments = useCommentState()
+  const productMetrics = useProductMetrics()
   const [productHint, setProductHint] = useState<ProductHint>()
   // 素材快播完时的倒计时（RD-0037）：主进程给出预计播完的时间，提词屏在最后 3 秒显示 3、2、1
   const [mediaEnding, setMediaEnding] = useState<MediaEnding>()
@@ -53,13 +67,32 @@ function LiveApp() {
     []
   )
   const now = useNow()
-  return <Prompter state={state} config={config} comments={comments} productHint={productHint} mediaEnding={mediaEnding} now={now} />
+  return (
+    <Prompter
+      state={state}
+      config={config}
+      comments={comments}
+      productHint={productHint}
+      mediaEnding={mediaEnding}
+      productMetrics={productMetrics}
+      now={now}
+    />
+  )
 }
 
 function DemoApp() {
   const [startedAt] = useState(() => Date.now())
   const now = useNow()
-  return <Prompter state={demoState(startedAt, now)} config={DEMO_CONFIG} comments={demoCommentState(startedAt, now)} now={now} demo />
+  return (
+    <Prompter
+      state={demoState(startedAt, now)}
+      config={DEMO_CONFIG}
+      comments={demoCommentState(startedAt, now)}
+      productMetrics={demoProductMetrics(startedAt, now)}
+      now={now}
+      demo
+    />
+  )
 }
 
 const demo = new URLSearchParams(window.location.search).get('demo') === '1'
