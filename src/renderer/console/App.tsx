@@ -25,6 +25,7 @@ import { showDismissAll, summarizeDismissAll, type DismissResult } from './alert
 import { isReply, recentLines, replyCardView, sortPending } from './reply'
 import { mediaLogLabel, mediaLogLines, mergeMediaRows } from './media'
 import { MediaSection } from './MediaSection'
+import { LiveScreenBar } from './LiveScreenBar'
 import { OperatorPanel } from './OperatorPanel'
 import { backgroundGuideView, type BackgroundGuideView } from './backgroundGuide'
 import { pageBarView } from './pageWindow'
@@ -75,6 +76,7 @@ export function ConsoleApp({ source, selfCheck, demo }: { source: ConsoleSource;
       <div className="wzk-scroll">
         <OperatorPanel state={state} page={source.pageWindow.state} pageControl={source.pageWindow} actions={actions} readOnly={readOnly} now={now} cartRead={source.cartRead} />
         <MediaSection media={source.media} onOpenSettings={() => actions.openWindow('config', 'media')} />
+        {!demo && <LiveScreenBar enabled={source.config?.prompterProductRank?.enabled !== false} now={now} />}
         {showSelfCheck && <SelfCheckPanel source={selfCheck} onClose={() => setShowSelfCheck(false)} />}
         <UpcomingPanel items={state.upcoming} timeline={source.config?.timeline} actions={actions} now={now} />
         <RecentPanel records={state.recent} mediaLogs={source.mediaLogs} now={now}>

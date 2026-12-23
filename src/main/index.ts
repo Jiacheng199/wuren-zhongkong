@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { mkdirSync } from 'node:fs'
 import { app, BaseWindow, BrowserWindow, globalShortcut, ipcMain, safeStorage, shell } from 'electron'
 import { CONFIG_SECTIONS, IPC, type ConfigSection, type WindowName } from '@shared/ipc'
+import { PRODUCT_METRICS_IPC } from '@shared/productMetrics'
 import type { EngineState, ModelPurpose, PageProbeExportResult, PageWindowState, SessionConfig, UpdateInfo } from '@shared/types'
 import { createCommentAssistant, createCommentRecorder, createReplyProposer, wireCommentIpc, type CommentAssistant, type CommentRecorder } from './comments'
 import { createConfigStore } from './config'
@@ -42,6 +43,7 @@ import { usageMeter } from './admin/usage'
 import { allUiWebContents, closeWindow, configWindowOpen, createMainWindow, openWindow, panelState, setUiHotfixProvider, showLive, takeConfigSection, windowMode, type MainWindow } from './windows'
 import { createHotfixController, type HotfixController } from './hotfix'
 import type { HotfixTarget } from '@shared/hotfix'
+import { createProductMetricsTracker } from './metrics/productMetrics'
 
 const TAKEOVER_HOTKEY = 'F12'
 // 只该开发时生效的开关，在安装版里一律不认
@@ -161,6 +163,14 @@ function start(): void {
     if (!main) return
     for (const wc of allUiWebContents(main)) if (!wc.isDestroyed()) wc.send(channel, payload)
   }
+
+  /** 直播大屏近 5 分钟商品排行追踪器（RD-0068）：仅接收来自内置浏览器大屏标签的纯只读快照 */
+  const productMetrics = createProductMetricsTracker({
+    onChange: (state) => broadcast(IPC.productMetricsChanged, state)
+  })
+  productMetrics.setConfig(config.get().prompterProductRank)
+  const activeScreenTabs = new Set<Electron.WebContents>()
+  const screenSampleListeners = new WeakMap<Electron.WebContents, (event: Electron.IpcMainEvent, sample: unknown) => void>()
 
   // 开播自检：只读页面，不点。找不到元素的功能会被关掉（档位变成 off），重新检查找到了再恢复
   /** 切到其他业务页后仍监测百应渲染。 */
@@ -501,11 +511,47 @@ function start(): void {
     })
     ipcMain.handle(IPC.getPanels, () => panelState())
     ipcMain.handle(IPC.takeConfigSection, () => takeConfigSection())
+    ipcMain.handle(IPC.productMetricsGetState, () => productMetrics.getState())
+    ipcMain.handle(IPC.openLiveScreen, () => (main?.openLiveScreen ? main.openLiveScreen() : { ok: false, message: '主窗口尚未就绪' }))
     return { imageRelay: device.imageRelay, acceptanceRelay: device.acceptanceRelay }
   }
 
   const installPage = (mainWindow: MainWindow): void => {
     const webContents = mainWindow.page.webContents
+    const onScreenPage = (screenWc: Electron.WebContents, attached: boolean): void => {
+      if (attached) {
+        if (screenWc.isDestroyed() || activeScreenTabs.has(screenWc)) return
+        const handler = (event: Electron.IpcMainEvent, sample: unknown): void => {
+          if (screenWc.isDestroyed() || event.senderFrame !== screenWc.mainFrame) return
+          productMetrics.ingestSample(sample)
+        }
+        screenSampleListeners.set(screenWc, handler)
+        screenWc.ipc.on(PRODUCT_METRICS_IPC.screenSample, handler)
+        activeScreenTabs.add(screenWc)
+        productMetrics.setConnected(true)
+        screenWc.once('destroyed', () => {
+          activeScreenTabs.delete(screenWc)
+          if (activeScreenTabs.size === 0) productMetrics.setConnected(false)
+        })
+        return
+      }
+      const prev = screenSampleListeners.get(screenWc)
+      if (prev && !screenWc.isDestroyed()) screenWc.ipc.removeListener(PRODUCT_METRICS_IPC.screenSample, prev)
+      screenSampleListeners.delete(screenWc)
+      activeScreenTabs.delete(screenWc)
+      if (activeScreenTabs.size === 0) productMetrics.setConnected(false)
+    }
+    const pageEvents: NodeJS.EventEmitter = webContents
+    pageEvents.on('wzk-screen-page', onScreenPage)
+    webContents.once('destroyed', () => {
+      pageEvents.off('wzk-screen-page', onScreenPage)
+      for (const wc of activeScreenTabs) {
+        const prev = screenSampleListeners.get(wc)
+        if (prev && !wc.isDestroyed()) wc.ipc.removeListener(PRODUCT_METRICS_IPC.screenSample, prev)
+      }
+      activeScreenTabs.clear()
+      productMetrics.setConnected(false)
+    })
     const onSummonOriginal = (): void => {
       if (originalPageHidden()) summonOriginalPage()
     }
@@ -686,6 +732,7 @@ function start(): void {
       })
       transcript = tr
       const syncTranscriptLive = (st: EngineState): void => {
+        productMetrics.setCurrentExplainIndex(st.currentExplain?.cartIndex)
         const comments = recorder?.setLive(st.liveStartedAt, st.liveStartSource)
         const ended = tr.setLive(st.liveStartedAt, st.liveStartSource)
         if (ended) void recap.finish(ended, comments).catch(() => {
@@ -743,7 +790,10 @@ function start(): void {
         raiseAlert: (message) => engine.raiseAlert({ code: 'backupFailed', feature: 'F5', message }),
         clearAlert: () => engine.clearAlert('backupFailed')
       })
-      config.subscribe(() => cloud?.backup.noteConfigChanged())
+      config.subscribe((next) => {
+        productMetrics.setConfig(next.prompterProductRank)
+        cloud?.backup.noteConfigChanged()
+      })
       feedback = installFeedback({
         useMock,
         imageRelay,
@@ -758,6 +808,10 @@ function start(): void {
             // 麦克风排查线索（RD-0036）：设备名、采集状态、最后有声音的时间、重新接过几次
             micLine(voice?.getMicDiagnostics()),
             `百应页面：${page.separate ? `独立窗口，${page.summoned ? '显示着' : '收在后台'}` : '嵌在主窗口里'}，${{ ok: '在正常刷新', stalled: '没在刷新', unknown: '还没量到刷新状态' }[page.rendering ?? 'unknown']}`,
+            (() => {
+              const pm = productMetrics.getState()
+              return `大屏商品榜：${pm.connected ? `已连接（${pm.tab}，${pm.ranking.length}/${pm.totalRows} 品，口径 ${pm.conversionRateKind}${pm.blocked ? '，遮挡' : ''}）` : '未连接'}`
+            })(),
             ...formatBackgroundFeedbackLines({
               bgState: backgroundInfo?.getState(),
               tabState: main?.getBrowseState?.(),

@@ -203,6 +203,8 @@ export interface MainWindow {
   getBrowseState?: () => WebTabsBrowseState
   /** 一键切回原百应工作页（若有遮挡面板先切回 live，再切回 active = 0，不销毁其他业务标签页） */
   showOriginalPage?: () => void
+  /** 一键在内置浏览器打开（或切到）巨量百应直播大屏标签，只读不点（RD-0068） */
+  openLiveScreen?: () => EnterBrowseResult
   /** 应用或回滚纯静态 UI 热更新后重新加载所有界面视图（不触碰百应页面） */
   reloadUi?: () => void
 }
@@ -468,6 +470,11 @@ export function createMainWindow(shopId = 'default'): MainWindow {
     if (selected() !== null) show('live')
     tabs.showHome()
   }
+  const openLiveScreen = (): EnterBrowseResult => {
+    if (window.isDestroyed()) return { ok: false, message: '主窗口尚未就绪' }
+    if (selected() !== null) show('live')
+    return tabs.openLiveScreen()
+  }
   const reloadUi = (): void => {
     if (window.isDestroyed()) return
     loadRenderer(navigation.webContents, 'navigation')
@@ -482,7 +489,7 @@ export function createMainWindow(shopId = 'default'): MainWindow {
       if (!win.isDestroyed()) loadRenderer(win, name)
     }
   }
-  return { window, page, console: consoleView, navigation, enterBrowse, closeBrowse, getBrowseState: tabs.getBrowseState, showOriginalPage, reloadUi }
+  return { window, page, console: consoleView, navigation, enterBrowse, closeBrowse, getBrowseState: tabs.getBrowseState, showOriginalPage, openLiveScreen, reloadUi }
 }
 
 export const showLive = (): void => panelHost?.navigate('live')

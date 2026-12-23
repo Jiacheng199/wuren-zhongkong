@@ -372,6 +372,14 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
       if (!allowed(event.url)) {
         event.preventDefault()
         warn('已拦截不受信任的重定向')
+        return
+      }
+      // 真实百应点击“直播大屏”若先经过站内跳转页再重定向到 compass 直播大屏，自动交接给挂有纯只读 screen.js 的大屏标签
+      if (view !== page && wc.id !== browse && !screenPreloadIds.has(wc.id) && isLiveScreenUrl(event.url, mock)) {
+        event.preventDefault()
+        const oldId = wc.id
+        open(event.url, false)
+        void remove(oldId)
       }
     })
     wc.on('will-navigate', event => {

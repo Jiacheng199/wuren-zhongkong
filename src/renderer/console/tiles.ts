@@ -10,7 +10,7 @@ import type { MediaCueSettings } from '../../main/media/types'
 import type { Tone } from './format'
 
 /** 状态区用到的那几项本场配置；取不到的项按引擎状态显示 */
-export type ModeConfig = Partial<Pick<SessionConfig, 'levels' | 'limits' | 'timeline' | 'voiceDirectExplain' | 'keepExplain' | 'commentReply' | 'voiceIntentModel'>>
+export type ModeConfig = Partial<Pick<SessionConfig, 'levels' | 'limits' | 'timeline' | 'voiceDirectExplain' | 'keepExplain' | 'commentReply' | 'voiceIntentModel' | 'prompterProductRank'>>
 
 export interface StatusTile {
   key: 'explain' | 'comments' | 'media' | 'price' | 'grant'
