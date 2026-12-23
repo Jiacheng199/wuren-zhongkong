@@ -21,6 +21,7 @@ export default defineConfig({
           console: resolve(__dirname, 'src/preload/console.ts'),
           webTabs: resolve(__dirname, 'src/preload/webTabs.ts'),
           page: resolve(__dirname, 'src/preload/page.ts'),
+          screen: resolve(__dirname, 'src/preload/screen.ts'),
           voice: resolve(__dirname, 'src/preload/voice.ts'),
           // P 路：素材播放窗口和素材设置窗口
           player: resolve(__dirname, 'src/preload/player.ts')

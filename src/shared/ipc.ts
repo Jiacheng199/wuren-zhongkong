@@ -6,6 +6,7 @@ import type { UsageSnapshot } from '../main/admin/usage'
 import type { CommentAssistantState } from '../main/comments/types'
 import type { SelfCheckReport } from '../main/selfcheck/types'
 import type { HotfixActionResult, HotfixStatus, HotfixTarget } from './hotfix'
+import type { ProductMetricsState } from './productMetrics'
 import type { CommentHistory, ImportApi, RecapReport, RecapSession } from './recap'
 import type { AppSettingsInput, AppSettingsStatus, CartReadStatus, EngineState, LogEntry, ModelApiInput, ModelApiStatus, ModelApiTestResult, ModelListResult, ModelPurpose, PageProbeExportResult, PageWindowState, SessionConfig, UpdateInfo } from './types'
 
@@ -82,7 +83,11 @@ export const IPC = {
   selfCheckChanged: 'selfCheck:changed',
   // 评论助手（和 src/main/comments/ipc.ts 的 COMMENT_IPC 是同一组通道）
   commentsGetState: 'comments:getState',
-  commentsChanged: 'comments:stateChanged'
+  commentsChanged: 'comments:stateChanged',
+  // 直播大屏近 5 分钟商品排行（和 src/shared/productMetrics.ts 的 PRODUCT_METRICS_IPC 保持一致，RD-0068）
+  productMetricsGetState: 'productMetrics:getState',
+  productMetricsChanged: 'productMetrics:stateChanged',
+  openLiveScreen: 'productMetrics:openLiveScreen'
 } as const
 
 /** 开播配置的几页（左边的菜单） */
@@ -204,6 +209,12 @@ export interface WzkApi extends ImportApi {
   /** 评论助手：高频问题、建议回复、标红评论（只读评论，不往页面上做任何操作） */
   getComments(): Promise<CommentAssistantState>
   onComments(listener: (state: CommentAssistantState) => void): () => void
+
+  /** 直播大屏近 5 分钟商品排行、点击率、转化率（纯只读采集，供提词屏与控制台展示，RD-0068） */
+  getProductMetrics?(): Promise<ProductMetricsState>
+  onProductMetrics?(listener: (state: ProductMetricsState) => void): () => void
+  /** 在内置浏览器中打开（或切到）巨量百应直播大屏标签，只读不点 */
+  openLiveScreen?(): Promise<{ ok: boolean; message?: string }>
 }
 
 declare global {

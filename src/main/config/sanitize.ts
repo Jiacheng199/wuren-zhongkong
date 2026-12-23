@@ -2,6 +2,7 @@
  * 配置的默认值和校验。读盘、界面保存都要过这一道：坏数据不能让软件起不来，也不能绕过护栏。
  * 纯函数，不依赖 electron；配置界面也用这里的 LIMIT_RULES 显示范围。
  */
+import { DEFAULT_PROMPTER_PRODUCT_RANK, PROMPTER_PRODUCT_RANK_TOP_N, type PrompterProductRankConfig } from '@shared/productMetrics'
 import { DEFAULT_LIMITS, DEFAULT_VOICE, type AutomationLevel, type Product, type ProductKnowledge, type SessionConfig, type TimelineRule } from '@shared/types'
 
 export function defaultConfig(): SessionConfig {
@@ -14,6 +15,7 @@ export function defaultConfig(): SessionConfig {
     voiceDirectExplain: { enabled: false },
     voiceIntentModel: { enabled: false },
     commentReply: { ...DEFAULT_COMMENT_REPLY },
+    prompterProductRank: { ...DEFAULT_PROMPTER_PRODUCT_RANK },
     limits: { ...DEFAULT_LIMITS }
   }
 }
@@ -85,6 +87,30 @@ function sanitizeVoiceIntentModel(raw: unknown, problems: string[]): NonNullable
   if (raw.enabled !== undefined && typeof raw.enabled !== 'boolean') problems.push('「口令用模型复核」开关格式不对，已改成关闭')
   if (raw.media !== undefined && typeof raw.media !== 'boolean') problems.push('「播素材用模型复核」开关格式不对，已改成关闭')
   return { enabled: raw.enabled === true, ...(raw.media === true ? { media: true } : {}) }
+}
+
+function sanitizePrompterProductRank(raw: unknown, problems: string[]): PrompterProductRankConfig {
+  const out: PrompterProductRankConfig = { ...DEFAULT_PROMPTER_PRODUCT_RANK }
+  if (raw === undefined) return out // 旧配置文件没有这个字段：默认开启，不算问题
+  if (!isObj(raw)) {
+    problems.push('「提词屏近5分钟商品榜」格式不对，已恢复成默认（开启，Top 5）')
+    return out
+  }
+  if (typeof raw.enabled === 'boolean') out.enabled = raw.enabled
+  else if (raw.enabled !== undefined) problems.push('「提词屏近5分钟商品榜」开关格式不对，已改成开启')
+  if (typeof raw.highlightSignals === 'boolean') out.highlightSignals = raw.highlightSignals
+  else if (raw.highlightSignals !== undefined) problems.push('「提词屏商品高亮提醒」开关格式不对，已改成开启')
+  if (raw.topN !== undefined) {
+    const n = typeof raw.topN === 'number' && Number.isFinite(raw.topN) ? Math.round(raw.topN) : NaN
+    const fixed = Number.isNaN(n)
+      ? DEFAULT_PROMPTER_PRODUCT_RANK.topN
+      : Math.min(PROMPTER_PRODUCT_RANK_TOP_N.max, Math.max(PROMPTER_PRODUCT_RANK_TOP_N.min, n))
+    if (fixed !== raw.topN) {
+      problems.push(`「提词屏商品榜条数」${String(raw.topN)} 超出允许范围（${PROMPTER_PRODUCT_RANK_TOP_N.min}–${PROMPTER_PRODUCT_RANK_TOP_N.max} 的整数），已改成 ${fixed}`)
+    }
+    out.topN = fixed
+  }
+  return out
 }
 
 function sanitizeKeepExplain(raw: unknown, problems: string[]): NonNullable<SessionConfig['keepExplain']> {
@@ -348,6 +374,7 @@ export function sanitizeConfig(raw: unknown, options: SanitizeOptions = {}): San
   config.voiceDirectExplain = sanitizeVoiceDirectExplain(raw.voiceDirectExplain, problems)
   config.voiceIntentModel = sanitizeVoiceIntentModel(raw.voiceIntentModel, problems)
   config.commentReply = sanitizeCommentReply(raw.commentReply, problems)
+  config.prompterProductRank = sanitizePrompterProductRank(raw.prompterProductRank, problems)
 
   if (isObj(raw.limits)) {
     for (const key of Object.keys(LIMIT_RULES) as LimitKey[]) {

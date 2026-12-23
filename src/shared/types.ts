@@ -3,6 +3,8 @@
  * 需求文档：https://claude.ai/artifact/QJChKnun1qvKPH76kHpncs
  */
 
+import type { PrompterProductRankConfig } from './productMetrics'
+
 export type FeatureId = 'F0' | 'F1' | 'F2' | 'F3' | 'F4' | 'F5'
 
 /**
@@ -387,6 +389,8 @@ export interface SessionConfig {
     /** 知识库：给回复模型看的资料（店铺政策、尺码、发货、售后、话术要求等），运营自己写。标准答案库和本场商品表也会一起给模型 */
     knowledge?: { text: string }
   }
+  /** 提词屏“近 5 分钟商品榜”显示与高亮设置（RD-0068）。不填等于默认开启 Top 5 + 信号高亮 */
+  prompterProductRank?: PrompterProductRankConfig
   limits: {
     /** 两次页面点击的最小间隔，毫秒，不得低于 1000 */
     minClickIntervalMs: number

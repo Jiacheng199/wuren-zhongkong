@@ -4,6 +4,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { IPC } from '@shared/ipc'
+import { PRODUCT_METRICS_IPC } from '@shared/productMetrics'
 import { COMMENT_IPC } from '../src/main/comments/ipc'
 import { SELF_CHECK_IPC } from '../src/main/selfcheck/types'
 
@@ -13,5 +14,12 @@ describe('IPC 通道名对得上', () => {
   })
   it('评论助手', () => {
     expect([IPC.commentsGetState, IPC.commentsChanged]).toEqual([COMMENT_IPC.getState, COMMENT_IPC.stateChanged])
+  })
+  it('直播大屏商品排行（RD-0068）', () => {
+    expect([IPC.productMetricsGetState, IPC.productMetricsChanged, IPC.openLiveScreen]).toEqual([
+      PRODUCT_METRICS_IPC.getState,
+      PRODUCT_METRICS_IPC.stateChanged,
+      PRODUCT_METRICS_IPC.openLiveScreen
+    ])
   })
 })

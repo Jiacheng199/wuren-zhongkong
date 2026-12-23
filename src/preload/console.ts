@@ -1,6 +1,7 @@
 /** 给控制台、配置页、提词屏用的桥：window.wzk */
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import { IPC, type ConfigSection, type PanelState, type WzkApi } from '@shared/ipc'
+import type { ProductMetricsState } from '@shared/productMetrics'
 import type { EngineState, SessionConfig } from '@shared/types'
 import type { CommentAssistantState } from '../main/comments/types'
 import type { SelfCheckReport } from '../main/selfcheck/types'
@@ -83,7 +84,10 @@ const api: WzkApi = {
   lastSelfCheck: () => ipcRenderer.invoke(IPC.selfCheckLast),
   onSelfCheck: (listener) => on<SelfCheckReport>(IPC.selfCheckChanged, listener),
   getComments: () => ipcRenderer.invoke(IPC.commentsGetState),
-  onComments: (listener) => on<CommentAssistantState>(IPC.commentsChanged, listener)
+  onComments: (listener) => on<CommentAssistantState>(IPC.commentsChanged, listener),
+  getProductMetrics: () => ipcRenderer.invoke(IPC.productMetricsGetState),
+  onProductMetrics: (listener) => on<ProductMetricsState>(IPC.productMetricsChanged, listener),
+  openLiveScreen: () => ipcRenderer.invoke(IPC.openLiveScreen)
 }
 
 contextBridge.exposeInMainWorld('wzk', api)

@@ -25,6 +25,7 @@ const required = [
   'out/main/index.js',
   'out/preload/console.js',
   'out/preload/page.js',
+  'out/preload/screen.js',
   // 语音：隐藏的麦克风采集窗口（src/main/voice/electronMic.ts 按 ../preload/voice.js、../renderer/voice/index.html 找）
   'out/preload/voice.js',
   'out/renderer/voice/index.html',
@@ -46,7 +47,7 @@ for (const rel of ['../preload/console.js', '../preload/page.js', '../renderer/c
 }
 
 // 预加载脚本跑在沙箱里，只能 require('electron')；引用了别的文件（比如被拆出去的 chunks/）窗口会起不来
-for (const name of ['console', 'page', 'voice', 'player']) {
+for (const name of ['console', 'page', 'screen', 'voice', 'player']) {
   const rel = `out/preload/${name}.js`
   if (!files.has(rel)) continue
   const code = asar.extractFile(asarPath, join('out', 'preload', `${name}.js`)).toString('utf8')

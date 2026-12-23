@@ -246,7 +246,7 @@ export function dirtySections(draft: SessionConfig, saved: SessionConfig, mediaD
   const diff = (pick: (c: SessionConfig) => unknown): boolean => !sameValue(pick(draft), pick(saved))
   const out: ConfigSection[] = []
   if (diff((c) => c.products)) out.push('products')
-  if (diff((c) => [c.voice, c.levels.F2, c.voiceDirectExplain, c.keepExplain, EXPLAIN_LIMITS.map((k) => c.limits[k])])) out.push('explain')
+  if (diff((c) => [c.voice, c.levels.F2, c.voiceDirectExplain, c.keepExplain, c.prompterProductRank, EXPLAIN_LIMITS.map((k) => c.limits[k])])) out.push('explain')
   if (diff((c) => [c.comments, c.commentReply, c.limits.autoCountdownSec])) out.push('comments')
   if (mediaDirty) out.push('media')
   if (diff((c) => [c.timeline, c.levels.F1, c.levels.F3, PAUSED_LIMITS.map((k) => c.limits[k])])) out.push('script')
