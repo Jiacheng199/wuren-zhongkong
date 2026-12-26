@@ -177,6 +177,7 @@ export function installWebTabs(
   }
   const isolatedShopTabIds = new Set<number>()
   const screenPreloadIds = new Set<number>()
+  const failedScreenTabIds = new Set<number>()
   const screenTabs = new Map<number, { timer?: ReturnType<typeof setInterval>; painting: boolean }>()
   let active = 0
   let browse = 0
@@ -303,13 +304,30 @@ export function installWebTabs(
     if (attached) home.emit('wzk-screen-page', wc, true, url, meta)
     else home.emit('wzk-screen-page', wc, false)
   }
+  const resolveOriginReferrer = (rawUrl: string | undefined): string | undefined => {
+    if (mock || !rawUrl || !allowed(rawUrl)) return undefined
+    try {
+      const parsed = new URL(rawUrl)
+      if (parsed.protocol !== 'https:') return undefined
+      return `${parsed.origin}/`
+    } catch {
+      return undefined
+    }
+  }
   const handoffToScreenTab = (view: WebContentsView, url: string): boolean => {
     const wc = view.webContents
     if (closed || !wcAlive(wc) || view === page || wc.id === browse || screenPreloadIds.has(wc.id) || !isLiveScreenUrl(url, mock)) {
       return false
     }
     const oldId = wc.id
-    open(url, false, { inheritIsolatedShop: isolatedShopTabIds.has(oldId) })
+    const sourceUrl = wc.getURL() || children.get(oldId)?.initial
+    open(url, false, {
+      inheritIsolatedShop: isolatedShopTabIds.has(oldId),
+      referrer: resolveOriginReferrer(sourceUrl),
+      fromNavigation: true
+    })
+    const nextScreenId = findScreenTab()
+    if (nextScreenId === undefined || nextScreenId === oldId) return false
     void remove(oldId)
     return true
   }
@@ -445,17 +463,19 @@ export function installWebTabs(
     stopScreenKeepalive(id)
     const wasScreen = screenTabs.delete(id)
     screenPreloadIds.delete(id)
+    failedScreenTabIds.delete(id)
     isolatedShopTabIds.delete(id)
     if (wasScreen) emitScreenPage(child.wc, false)
     root.removeChildView(child.view)
     notify()
     if (wcAlive(child.wc)) child.wc.close()
   }
-  function load(view: WebContentsView, url: string) {
+  function load(view: WebContentsView, url: string, referrer?: string) {
     if (!allowed(url)) return warn('已拦截不受信任的链接')
     const wc = view.webContents
     if (!wcAlive(wc)) return
-    void wc.loadURL(url).catch(() => {
+    const loadPromise = referrer ? wc.loadURL(url, { httpReferrer: referrer }) : wc.loadURL(url)
+    void loadPromise.catch(() => {
       if (!closed && wcAlive(wc) && current() === view) warn('页面未能打开，可刷新重试或返回直播中控台')
     })
   }
@@ -470,13 +490,23 @@ export function installWebTabs(
     if (index >= 0 && index !== history.getActiveIndex()) history.goToIndex(index)
     else load(page, start)
   }
-  function open(url: string, duplicate = false, openOpts?: { inheritIsolatedShop?: boolean; explicitVariant?: boolean }) {
+  function open(
+    url: string,
+    duplicate = false,
+    openOpts?: { inheritIsolatedShop?: boolean; explicitVariant?: boolean; referrer?: string; fromNavigation?: boolean }
+  ) {
     if (!allowed(url)) return warn('已拦截不受信任的链接')
     if (duplicate) {
       if (!canBrowse() || active || restoring || !shown || browse || url !== home.getURL()) return
     } else if (isHome(url)) return browse ? select(browse) : returnHome()
-    const href = new URL(url).href
-    const isShopEntry = !duplicate && !mock && isShopCompassEntryUrl(href) && Boolean(openOpts?.explicitVariant)
+    const parsedTarget = new URL(url)
+    const href = parsedTarget.href
+    const isShopEntry =
+      !duplicate &&
+      !mock &&
+      isShopCompassEntryUrl(href) &&
+      (Boolean(openOpts?.explicitVariant) ||
+        (findScreenTab() === undefined && parsedTarget.pathname.startsWith('/shop/live-list')))
     const isScreen = !duplicate && (isLiveScreenUrl(href, mock) || isShopEntry)
     const { targetSession, isolatedShop } = duplicate
       ? { targetSession: home.session, isolatedShop: false }
@@ -496,16 +526,26 @@ export function installWebTabs(
             const cur = new URL(currentHref)
             const next = new URL(href)
             const curIsScreen = isLiveScreenUrl(currentHref, mock)
-            // 仅当新地址带不同子路径或非空 query 参数（如百应跳转带入 room_id），
-            // 或原大屏标签停在罗盘主页/登录回调后用户显式点击切大屏时才导航；
-            // 已停在带 live_room_id 的商家大屏时再次点“商家罗盘”不回退到列表页；
-            // 裸地址再次点“打开/查看大屏”不重刷，避免重置「商品」页或冲掉登录二维码。
-            const shouldNavigate = curIsScreen
-              ? !isShopEntry &&
-                href !== currentHref &&
-                (next.pathname !== cur.pathname || (next.search !== '' && next.search !== cur.search))
-              : isLiveScreenUrl(href, mock) && !isLogin(cur)
-            if (shouldNavigate) load(existing.view, href)
+            const prevLoadFailed = failedScreenTabIds.has(existingId)
+            // 仅当以下场景才重新导航，避免日常点「查看大屏」重置「商品」页或冲掉登录二维码：
+            // 1) 上次主帧加载失败（空白错页）→ 自动重载恢复；
+            // 2) 新地址带不同子路径或非空 query（如罗盘/百应带入 live_room_id）；
+            // 3) 用户停在无参裸商家大屏 /screen/live/shop 时点「商家罗盘」→ 回到 /shop/live-list 选场；
+            // 4) 从罗盘/百应页主动跳转进入裸地址大屏，且当前大屏也停在无参裸地址（可能首次空白）→ 带源站 Referer 重载；
+            // 5) 原大屏标签停在罗盘非登录页（如 /shop/live-list）时点进大屏或切回直播列表。
+            const shouldNavigate = prevLoadFailed
+              ? !isLogin(cur)
+              : curIsScreen
+                ? isShopEntry
+                  ? cur.search === ''
+                  : href !== currentHref
+                    ? next.pathname !== cur.pathname || (next.search !== '' && next.search !== cur.search)
+                    : Boolean(openOpts?.fromNavigation) && cur.search === ''
+                : !isLogin(cur) && (isLiveScreenUrl(href, mock) || (isShopEntry && next.pathname !== cur.pathname))
+            if (shouldNavigate) {
+              failedScreenTabIds.delete(existingId)
+              load(existing.view, href, openOpts?.referrer)
+            }
           } catch {
             // 忽略异常 URL，保留已打开的大屏标签
           }
@@ -557,7 +597,7 @@ export function installWebTabs(
     wc.once('destroyed', () => remove(id))
     wc.once('render-process-gone', () => { remove(id); warn('业务页已意外关闭') })
     select(id)
-    load(view, href)
+    load(view, href, openOpts?.referrer)
     if (swapOutScreenId !== undefined) void remove(swapOutScreenId)
   }
   function watch(view: WebContentsView) {
@@ -565,7 +605,13 @@ export function installWebTabs(
     wc.setWindowOpenHandler(({url, postBody}) => {
       if (isExternalProtocol(url)) return {action:'deny'}
       if (postBody || !allowed(url)) warn('已拦截无法安全打开的弹窗')
-      else open(url, false, { inheritIsolatedShop: isolatedShopTabIds.has(wc.id) })
+      else {
+        open(url, false, {
+          inheritIsolatedShop: isolatedShopTabIds.has(wc.id),
+          referrer: resolveOriginReferrer(wc.getURL()),
+          fromNavigation: true
+        })
+      }
       return {action:'deny'}
     })
     // 百应登录后常通过隐藏 iframe 发起 bytedance:// 等外部自定义协议探测，
@@ -612,7 +658,7 @@ export function installWebTabs(
         else returnHome()
       } else if (view === page && allowed(wc.getURL()) && !isLogin(new URL(wc.getURL())) && !isHome(url) && !isLogin(new URL(url))) {
         event.preventDefault()
-        open(url)
+        open(url, false, { referrer: resolveOriginReferrer(wc.getURL()), fromNavigation: true })
       }
     })
     wc.on('did-start-navigation', event => {
@@ -636,13 +682,21 @@ export function installWebTabs(
       notify()
     }
     wc.on('dom-ready', markBrowseDocReady)
-    wc.on('did-finish-load', markBrowseDocReady)
+    wc.on('did-finish-load', () => {
+      markBrowseDocReady()
+      if (screenPreloadIds.has(wc.id)) {
+        failedScreenTabIds.delete(wc.id)
+        const settledUrl = wc.getURL()
+        if (settledUrl) updateScreenTabStatus(wc, settledUrl)
+      }
+    })
     wc.on('page-title-updated', notify)
     wc.on('did-navigate', (_, url) => {
       if (wc === home) {
         if (allowed(url) && route(new URL(url)) === startRoute) homeQuery = new URL(url).search
         queryReady()
       }
+      if (screenPreloadIds.has(wc.id)) failedScreenTabIds.delete(wc.id)
       if (handoffToScreenTab(view, url)) return
       updateScreenTabStatus(wc, url)
       notify()
@@ -668,15 +722,18 @@ export function installWebTabs(
       }
       notify()
     })
-    wc.on('did-fail-load', (_event, _code, _desc, _url, isMainFrame) => {
+    wc.on('did-fail-load', (_event, code, _desc, _url, isMainFrame) => {
       if (wc === home && isMainFrame !== false) queryReady()
+      if (screenPreloadIds.has(wc.id) && isMainFrame !== false && code !== -3) {
+        failedScreenTabIds.add(wc.id)
+      }
       notify()
     })
   }
   watch(page)
   home.ipc.on('tabs:link', (event, url) => {
     if (closed || event.senderFrame !== home.mainFrame || typeof url !== 'string' || !allowed(home.getURL())) return
-    open(url)
+    open(url, false, { referrer: resolveOriginReferrer(home.getURL()), fromNavigation: true })
   })
   ui.setWindowOpenHandler(() => ({action:'deny'}))
   ui.on('will-navigate', event => event.preventDefault())
@@ -720,6 +777,7 @@ export function installWebTabs(
     }
     screenTabs.clear()
     screenPreloadIds.clear()
+    failedScreenTabIds.clear()
     isolatedShopTabIds.clear()
     if (browse && !home.isDestroyed()) home.emit('wzk-browse-page', null)
     clearTimeout(timeout)

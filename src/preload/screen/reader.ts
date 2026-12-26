@@ -35,7 +35,11 @@ const MEASURE_OR_PLACEHOLDER_SELECTOR =
 const EMPTY_TEXT_PATTERNS = ['暂未查询到符合条件的商品', '暂无商品', '暂无数据'] as const
 const LOGIN_BLOCK_PATTERNS = ['扫码登录', '登录已失效', '请重新登录'] as const
 const SOFT_LOGIN_BLOCK_PATTERNS = ['短信登录', '验证码登录', '账号密码登录', '密码登录', '抖音扫码登录', '立即登录'] as const
+const LOAD_FAILED_PATTERNS = ['加载失败', '网络异常', '请求失败', '服务异常', '系统异常', '当前环境存在风险'] as const
 const LOAD_FAILED_RETRY_PATTERNS = ['重新加载', '点击重试', '刷新重试', '稍后重试', '重试'] as const
+const BLANK_VISIBLE_TEXT_MIN_CHARS = 4
+const ACTIVE_CLASS_TOKEN_RE = /^(?:.*[-_])?(?:active|selected)(?:[-_].*)?$/i
+const INACTIVE_CLASS_TOKEN_RE = /(?:^|[-_])(?:in|de|non|un)[-_]?(?:active|selected)|interactive/i
 const KNOWN_RECOMMEND_TAG_RE = /推荐(?:引流|留存|转化|讲解|补库存|加库存|爆品|主推)/g
 const BLOCK_TAGS = new Set(['DIV', 'P', 'BR', 'LI', 'TR', 'SECTION', 'ARTICLE', 'HEADER', 'FOOTER', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6'])
 
@@ -278,7 +282,7 @@ function isOwnVisible(el: Element): boolean {
   if (view) {
     try {
       const style = view.getComputedStyle(el)
-      if (style.display === 'none' || style.visibility === 'hidden') return false
+      if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false
     } catch {
       // 忽略样式读取异常
     }
@@ -796,11 +800,34 @@ export function detectScreenBlockedReason(doc: Document, hasRows = false): Scree
     if (!hasRows && SOFT_LOGIN_BLOCK_PATTERNS.some((pattern) => bodyText.includes(pattern))) {
       return 'loginRequired'
     }
-    if (!hasRows && bodyText.includes('加载失败') && LOAD_FAILED_RETRY_PATTERNS.some((pattern) => bodyText.includes(pattern))) {
+    if (
+      !hasRows &&
+      LOAD_FAILED_PATTERNS.some((pattern) => bodyText.includes(pattern)) &&
+      LOAD_FAILED_RETRY_PATTERNS.some((pattern) => bodyText.includes(pattern))
+    ) {
       return 'loadFailed'
     }
   }
   return undefined
+}
+
+/** 纯只读识别：大屏当前是否处于全空白/未渲染出可见正文状态（用于防止将空白页误判为商品页，RD-0078） */
+export function isBlankScreenDocument(doc: Document): boolean {
+  const body = doc.body
+  if (!body) return true
+  const visibleText = readVisibleText(body, true).replace(/\s+/g, '')
+  return visibleText.length < BLANK_VISIBLE_TEXT_MIN_CHARS
+}
+
+function hasActiveClassToken(el: Element): boolean {
+  const rawClass = typeof el.className === 'string' ? el.className : el.getAttribute('class') ?? ''
+  if (!rawClass) return false
+  for (const token of rawClass.split(/\s+/)) {
+    if (!token) continue
+    if (INACTIVE_CLASS_TOKEN_RE.test(token)) continue
+    if (ACTIVE_CLASS_TOKEN_RE.test(token)) return true
+  }
+  return false
 }
 
 /** 纯只读识别：大屏当前是否被保护弹窗遮挡、未登录、身份不符或加载失败（仅返回布尔值，不暴露原文） */
@@ -823,15 +850,21 @@ export function detectScreenTab(
   hasRows: boolean,
   hasProductTable = false
 ): ScreenProductTab {
-  const selectorGroups = [
-    '[role="tab"][aria-selected="true"], [aria-selected="true"]',
-    '[data-active="true"]',
-    '.active, [class*="active"], [class*="selected"]'
+  if (!hasRows && !hasProductTable && isBlankScreenDocument(doc)) {
+    return 'unknown'
+  }
+
+  const selectorGroups: Array<{ selector: string; requireActiveClassToken: boolean }> = [
+    { selector: '[role="tab"][aria-selected="true"], [aria-selected="true"]', requireActiveClassToken: false },
+    { selector: '[data-active="true"]', requireActiveClassToken: false },
+    { selector: '.active, [class*="active"], [class*="selected"]', requireActiveClassToken: true }
   ]
 
-  for (const selector of selectorGroups) {
+  for (const { selector, requireActiveClassToken } of selectorGroups) {
     for (const el of Array.from(doc.querySelectorAll(selector))) {
       if (!isElementVisible(el)) continue
+      if (el.getAttribute('aria-selected') === 'false' || el.getAttribute('data-active') === 'false') continue
+      if (requireActiveClassToken && !hasActiveClassToken(el)) continue
       const text = readVisibleText(el, true).replace(/\s+/g, '')
       if (!text || text.length > 48) continue
       const isRecommend = text.includes('商品推荐') || text.includes('推荐商品')
@@ -940,7 +973,10 @@ export function readLiveScreenSample(doc: Document, now = Date.now()): ScreenPro
   const blockedReason = detectScreenBlockedReason(doc, rows.length > 0)
   const blocked = blockedReason !== undefined
   const explicitlyEmpty = rows.length === 0 && detectScreenEmpty(doc)
-  const tab = detectScreenTab(doc, hasRecommendCol, rows.length > 0, productUnits.length > 0)
+  const hasMetricColumns =
+    columns.hasClicks5m || columns.hasClickRate || columns.hasClickConvertRate || columns.hasExposureConvertRate
+  const hasProductTable = productUnits.length > 0 && (rows.length > 0 || hasMetricColumns || explicitlyEmpty)
+  const tab = detectScreenTab(doc, hasRecommendCol, rows.length > 0, hasProductTable)
 
   const sample: ScreenProductSample = {
     at: now,

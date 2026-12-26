@@ -21,11 +21,35 @@ if (window.top === window) {
   let pollTimer: ReturnType<typeof setInterval> | undefined
   let debounceTimer: ReturnType<typeof setTimeout> | undefined
   let observer: MutationObserver | undefined
+  let observedTarget: Node | undefined
+
+  const resolveObserveTarget = (): Node | undefined => document.body ?? document.documentElement ?? undefined
+
+  const attachObserver = (): void => {
+    if (disposed || typeof MutationObserver === 'undefined') return
+    const target = resolveObserveTarget()
+    if (!target) return
+    if (observer && observedTarget === target) return
+    if (observer) {
+      observer.disconnect()
+      observer = undefined
+      observedTarget = undefined
+    }
+    observer = new MutationObserver(() => {
+      scheduleDebouncedEmit()
+    })
+    observer.observe(target, {
+      childList: true,
+      subtree: true,
+      characterData: true
+    })
+    observedTarget = target
+  }
 
   const emitSample = (): void => {
     if (disposed) return
     try {
-      if (!observer && document.body) attachObserver()
+      attachObserver()
       const now = Date.now()
       const sample = readLiveScreenSample(document, now)
       lastSentAt = now
@@ -46,24 +70,25 @@ if (window.top === window) {
     }, delay)
   }
 
-  const attachObserver = (): void => {
-    if (disposed || observer || !document.body || typeof MutationObserver === 'undefined') return
-    observer = new MutationObserver(() => {
-      scheduleDebouncedEmit()
-    })
-    observer.observe(document.body, {
-      childList: true,
-      subtree: true,
-      characterData: true
-    })
+  const onRouteOrVisibility = (): void => {
+    if (disposed) return
+    attachObserver()
+    scheduleDebouncedEmit()
+  }
+
+  const onVisibilityChange = (): void => {
+    if (!document.hidden) onRouteOrVisibility()
   }
 
   const start = (): void => {
     if (disposed || started) return
     started = true
-    emitSample()
     attachObserver()
+    emitSample()
     pollTimer = setInterval(emitSample, POLL_INTERVAL_MS)
+    window.addEventListener('popstate', onRouteOrVisibility)
+    window.addEventListener('hashchange', onRouteOrVisibility)
+    document.addEventListener('visibilitychange', onVisibilityChange)
   }
 
   const cleanup = (): void => {
@@ -80,7 +105,11 @@ if (window.top === window) {
     if (observer) {
       observer.disconnect()
       observer = undefined
+      observedTarget = undefined
     }
+    window.removeEventListener('popstate', onRouteOrVisibility)
+    window.removeEventListener('hashchange', onRouteOrVisibility)
+    document.removeEventListener('visibilitychange', onVisibilityChange)
   }
 
   if (document.readyState === 'loading') {
@@ -97,6 +126,15 @@ if (window.top === window) {
     }
   }, { once: true })
 
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted && !disposed) {
+      attachObserver()
+      emitSample()
+    }
+  })
+
   window.addEventListener('beforeunload', cleanup, { once: true })
-  window.addEventListener('pagehide', cleanup, { once: true })
+  window.addEventListener('pagehide', (event) => {
+    if (!event.persisted) cleanup()
+  })
 }
