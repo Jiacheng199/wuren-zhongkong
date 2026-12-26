@@ -460,4 +460,60 @@ describe('productMetrics 时间序列、Top-N 排行与信号引擎', () => {
     expect(tracker.getState().screenVariant).toBeUndefined()
     expect(states.length).toBeGreaterThanOrEqual(3)
   })
+
+  it('RD-0075：tracker 维护 blockedReason、isolatedShopSession 与脱敏 networkDiagnostic 并在断开时清理', () => {
+    const tracker = createProductMetricsTracker({ now: () => 5_000_000 })
+    tracker.setIsolatedShopSession(true)
+    tracker.setScreenVariant('shop')
+    tracker.setConnected(true)
+    tracker.setNetworkDiagnostic({
+      okCount: 4,
+      failCount: 2,
+      lastAt: 5_000_000,
+      recentErrors: [
+        {
+          path: 'compass.jinritemai.com/compass_api/shop/live/product_list',
+          statusCode: 403,
+          resourceType: 'xhr',
+          count: 2,
+          lastAt: 5_000_000
+        }
+      ]
+    })
+
+    tracker.ingestSample({
+      at: 5_000_100,
+      tab: 'unknown',
+      columns: { hasClicks5m: false, hasClickRate: false, hasClickConvertRate: false, hasExposureConvertRate: false },
+      rows: [],
+      blocked: true,
+      blockedReason: 'roleMismatch'
+    })
+
+    expect(tracker.getState()).toMatchObject({
+      connected: true,
+      screenVariant: 'shop',
+      isolatedShopSession: true,
+      blocked: true,
+      blockedReason: 'roleMismatch',
+      networkDiagnostic: {
+        okCount: 4,
+        failCount: 2
+      }
+    })
+
+    // 非法 blockedReason 被静默过滤，恢复正常快照时清空 blocked / blockedReason
+    tracker.ingestSample({
+      at: 5_000_200,
+      tab: 'cart',
+      columns: { hasClicks5m: true, hasClickRate: false, hasClickConvertRate: false, hasExposureConvertRate: false },
+      rows: [{ cartIndex: 2, title: '主推单品', clicks5m: 12 }]
+    })
+    expect(tracker.getState().blocked).toBeUndefined()
+    expect(tracker.getState().blockedReason).toBeUndefined()
+
+    tracker.setConnected(false)
+    expect(tracker.getState().isolatedShopSession).toBeUndefined()
+    expect(tracker.getState().networkDiagnostic).toBeUndefined()
+  })
 })

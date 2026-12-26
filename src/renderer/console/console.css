@@ -399,6 +399,7 @@ button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 .ls-bar-ok .ls-bar-title { color: var(--ok); }
 .ls-bar-warn .ls-bar-title { color: #ffc76a; }
 .ls-bar-sub { font-size: 12px; color: var(--sub); margin-top: 2px; line-height: 1.35; word-break: break-word; }
+.ls-bar-diag { font-size: 11px; color: #f7c97e; margin-top: 3px; line-height: 1.35; font-family: var(--font-num); word-break: break-all; }
 .ls-bar-actions { flex: none; display: flex; flex-direction: column; gap: 4px; align-items: stretch; }
 .ls-bar-btn { flex: none; padding: 5px 10px; font-size: 12px; white-space: nowrap; }
 .ls-bar-btn-sub { opacity: .82; font-size: 11px; padding: 3px 8px; }

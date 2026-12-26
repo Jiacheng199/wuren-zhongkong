@@ -512,4 +512,61 @@ describe('readLiveScreenSample DOM 结构适配与只读采集', () => {
       }
     ])
   })
+
+  it('RD-0075：细分识别身份不符（roleMismatch）、待登录（loginRequired）、加载失败（loadFailed）与保护弹窗（modal）', () => {
+    const roleDoc = makeDoc(`
+      <div class="arco-modal-wrapper">
+        <div role="dialog">
+          <h3>当前账号类型不支持访问直播大屏</h3>
+          <p>身份不符，商家请访问罗盘·经营版大屏，达人请访问罗盘·达人版大屏</p>
+          <button>返回首页</button>
+        </div>
+      </div>
+    `)
+    expect(readLiveScreenSample(roleDoc, 9300)).toMatchObject({
+      blocked: true,
+      blockedReason: 'roleMismatch',
+      rows: []
+    })
+
+    const loginDoc = makeDoc(`
+      <div>
+        <h2>抖店商家登录</h2>
+        <button>手机验证码登录</button>
+      </div>
+    `)
+    expect(readLiveScreenSample(loginDoc, 9301)).toMatchObject({
+      blocked: true,
+      blockedReason: 'loginRequired',
+      rows: []
+    })
+
+    const loadFailDoc = makeDoc(`
+      <div>
+        <div>收支概况</div>
+        <div>加载失败</div>
+        <button>重新加载</button>
+      </div>
+    `)
+    expect(readLiveScreenSample(loadFailDoc, 9302)).toMatchObject({
+      blocked: true,
+      blockedReason: 'loadFailed',
+      rows: []
+    })
+
+    // 已有有效商品行时，旁侧小卡片出现“加载失败 重新加载”不应误阻断提词屏榜单
+    const partialLoadFailWithRows = makeDoc(`
+      <div>
+        <div>收支概况 加载失败 重新加载</div>
+        <table>
+          <thead><tr><th>序号</th><th>商品信息</th><th>近5分钟商品点击次数</th></tr></thead>
+          <tbody><tr><td>8</td><td>复古小黑鞋</td><td>19</td></tr></tbody>
+        </table>
+      </div>
+    `)
+    const withRows = readLiveScreenSample(partialLoadFailWithRows, 9303)
+    expect(withRows.blocked).toBeUndefined()
+    expect(withRows.blockedReason).toBeUndefined()
+    expect(withRows.rows).toHaveLength(1)
+  })
 })

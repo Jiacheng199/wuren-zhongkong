@@ -47,14 +47,47 @@ export type ScreenProductTab = 'cart' | 'recommend' | 'unknown'
 /** 直播大屏入口视角：shop = 罗盘·经营（商家版，店铺自播首选）；talent = 罗盘·达人（百应达人版） */
 export type LiveScreenVariant = 'shop' | 'talent'
 
+/** 大屏阻断/异常原因枚举（纯脱敏状态，绝不包含账号、弹窗全文或业务数据） */
+export type ScreenBlockedReason = 'modal' | 'loginRequired' | 'roleMismatch' | 'loadFailed'
+
+/** 单条脱敏后的罗盘接口网络异常记录（仅含域名+脱敏路径与状态码/错误码，不含 query/cookie/header/body） */
+export interface ScreenNetworkErrorEntry {
+  /** 脱敏路径（如 compass.jinritemai.com/compass_api/...），长数字段已脱敏为 :id */
+  path: string
+  /** HTTP 状态码（>= 400）；底层网络错误时为 undefined */
+  statusCode?: number
+  /** Chromium 网络错误码（如 net::ERR_FAILED）；HTTP 响应时为 undefined */
+  netError?: string
+  /** 请求资源类型（xhr / fetch / webSocket / mainFrame / subFrame 等） */
+  resourceType?: string
+  /** 累计命中次数 */
+  count: number
+  /** 最近一次发生时间戳（ms） */
+  lastAt: number
+}
+
+/** 罗盘大屏标签的被动只读网络诊断摘要（RD-0075） */
+export interface ScreenNetworkDiagnostic {
+  /** 观测到的罗盘接口正常响应次数（HTTP 2xx/3xx） */
+  okCount: number
+  /** 观测到的罗盘接口异常次数（HTTP >= 400 或底层网络错误，排除正常取消 ERR_ABORTED） */
+  failCount: number
+  /** 最近一次观测时间戳（ms） */
+  lastAt?: number
+  /** 最近发生的脱敏错误条目（最多 5 条，按最近时间倒序） */
+  recentErrors: ScreenNetworkErrorEntry[]
+}
+
 /** 只读预加载脚本向主进程上报的一帧大屏商品快照 */
 export interface ScreenProductSample {
   at: number
   tab: ScreenProductTab
   columns: ScreenProductColumns
   rows: ScreenProductRow[]
-  /** 大屏页面是否被平台保护弹窗遮挡或未登录（仅布尔值，不采集弹窗原文） */
+  /** 大屏页面是否被平台保护弹窗遮挡、未登录、身份不符或加载失败（仅布尔值，不采集弹窗原文） */
   blocked?: boolean
+  /** 脱敏后的阻断原因枚举（仅在 blocked 为 true 时携带） */
+  blockedReason?: ScreenBlockedReason
   /** 页面是否明确显示暂无商品 */
   explicitlyEmpty?: boolean
 }
@@ -108,14 +141,20 @@ export interface ProductMetricsState {
   connected: boolean
   /** 当前接入的大屏视角（脱敏路径枚举，不含任何查询参数） */
   screenVariant?: LiveScreenVariant
+  /** 当前大屏是否运行在独立商家会话分区（与百应达人会话物理隔离，RD-0075） */
+  isolatedShopSession?: boolean
   /** 大屏商品区当前子标签 */
   tab: ScreenProductTab
   /** 最近一次收到大屏快照的时间戳（ms） */
   lastSampleAt?: number
   /** 最近一次读到非空商品行的时间戳（ms） */
   lastNonEmptyAt?: number
-  /** 大屏是否疑似被保护弹窗遮挡或未登录 */
+  /** 大屏是否疑似被保护弹窗遮挡、未登录、身份不符或加载失败 */
   blocked?: boolean
+  /** 脱敏后的阻断原因枚举（RD-0075） */
+  blockedReason?: ScreenBlockedReason
+  /** 被动只读罗盘网络诊断摘要（仅含脱敏路径与状态码/错误码，RD-0075） */
+  networkDiagnostic?: ScreenNetworkDiagnostic
   /** 大屏列勾选能力 */
   columns: ScreenProductColumns
   /** 当前整体采用的转化率口径 */

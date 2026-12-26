@@ -17,6 +17,8 @@ import {
   type ProductSignal,
   type PrompterProductRankConfig,
   type RankedProductMetric,
+  type ScreenBlockedReason,
+  type ScreenNetworkDiagnostic,
   type ScreenProductColumns,
   type ScreenProductRow,
   type ScreenProductSample,
@@ -45,6 +47,8 @@ export interface ProductMetricsTrackerOptions {
 export interface ProductMetricsTracker {
   setConnected(connected: boolean): void
   setScreenVariant(variant?: LiveScreenVariant): void
+  setIsolatedShopSession(isolated: boolean): void
+  setNetworkDiagnostic(diagnostic?: ScreenNetworkDiagnostic): void
   setConfig(config?: Partial<PrompterProductRankConfig>): void
   setCurrentExplainIndex(cartIndex?: number): void
   ingestSample(raw: unknown): ProductMetricsState
@@ -70,6 +74,12 @@ function asNonNegativeInt(value: unknown, max: number): number | undefined {
 
 function sanitizeTab(raw: unknown): ScreenProductTab {
   return raw === 'cart' || raw === 'recommend' || raw === 'unknown' ? raw : 'unknown'
+}
+
+function sanitizeBlockedReason(raw: unknown): ScreenBlockedReason | undefined {
+  return raw === 'modal' || raw === 'loginRequired' || raw === 'roleMismatch' || raw === 'loadFailed'
+    ? raw
+    : undefined
 }
 
 function sanitizeColumns(raw: unknown): ScreenProductColumns {
@@ -138,6 +148,7 @@ export function sanitizeScreenSample(raw: unknown, fallbackAt: number): ScreenPr
   const tab = sanitizeTab(obj['tab'])
   const columns = sanitizeColumns(obj['columns'])
   const blocked = obj['blocked'] === true ? true : undefined
+  const blockedReason = blocked ? sanitizeBlockedReason(obj['blockedReason']) : undefined
   const explicitlyEmpty = obj['explicitlyEmpty'] === true ? true : undefined
 
   const rowsByIndex = new Map<number, ScreenProductRow>()
@@ -183,7 +194,10 @@ export function sanitizeScreenSample(raw: unknown, fallbackAt: number): ScreenPr
     columns,
     rows: Array.from(rowsByIndex.values())
   }
-  if (blocked) sample.blocked = true
+  if (blocked) {
+    sample.blocked = true
+    if (blockedReason) sample.blockedReason = blockedReason
+  }
   if (explicitlyEmpty) sample.explicitlyEmpty = true
   return sample
 }
@@ -350,6 +364,14 @@ function cloneState(state: ProductMetricsState): ProductMetricsState {
   return {
     ...state,
     columns: { ...state.columns },
+    ...(state.networkDiagnostic
+      ? {
+          networkDiagnostic: {
+            ...state.networkDiagnostic,
+            recentErrors: state.networkDiagnostic.recentErrors.map((e) => ({ ...e }))
+          }
+        }
+      : {}),
     ranking: state.ranking.map((item) => ({
       ...item,
       ...(item.recommendTags ? { recommendTags: [...item.recommendTags] } : {}),
@@ -367,10 +389,13 @@ export function createProductMetricsTracker(options: ProductMetricsTrackerOption
   let config: PrompterProductRankConfig = { ...DEFAULT_PROMPTER_PRODUCT_RANK }
   let connected = false
   let screenVariant: LiveScreenVariant | undefined
+  let isolatedShopSession = false
   let tab: ScreenProductTab = 'unknown'
   let lastSampleAt: number | undefined
   let lastNonEmptyAt: number | undefined
   let blocked: boolean | undefined
+  let blockedReason: ScreenBlockedReason | undefined
+  let networkDiagnostic: ScreenNetworkDiagnostic | undefined
   let columns: ScreenProductColumns = { ...EMPTY_SCREEN_COLUMNS }
   let currentRows: ScreenProductRow[] = []
   let currentExplainIndex: number | undefined
@@ -481,9 +506,19 @@ export function createProductMetricsTracker(options: ProductMetricsTrackerOption
       staleAfterMs
     }
     if (screenVariant) state.screenVariant = screenVariant
+    if (isolatedShopSession) state.isolatedShopSession = true
     if (lastSampleAt !== undefined) state.lastSampleAt = lastSampleAt
     if (lastNonEmptyAt !== undefined) state.lastNonEmptyAt = lastNonEmptyAt
-    if (blocked) state.blocked = true
+    if (blocked) {
+      state.blocked = true
+      if (blockedReason) state.blockedReason = blockedReason
+    }
+    if (networkDiagnostic) {
+      state.networkDiagnostic = {
+        ...networkDiagnostic,
+        recentErrors: networkDiagnostic.recentErrors.map((e) => ({ ...e }))
+      }
+    }
     if (missingColumnHint) state.missingColumnHint = missingColumnHint
     return state
   }
@@ -503,7 +538,13 @@ export function createProductMetricsTracker(options: ProductMetricsTrackerOption
       const value = nextConnected === true
       if (connected === value) return
       connected = value
-      if (!value) screenVariant = undefined
+      if (!value) {
+        screenVariant = undefined
+        isolatedShopSession = false
+        blocked = undefined
+        blockedReason = undefined
+        networkDiagnostic = undefined
+      }
       commit()
     },
 
@@ -511,6 +552,23 @@ export function createProductMetricsTracker(options: ProductMetricsTrackerOption
       const value = nextVariant === 'shop' || nextVariant === 'talent' ? nextVariant : undefined
       if (screenVariant === value) return
       screenVariant = value
+      commit()
+    },
+
+    setIsolatedShopSession(isolated: boolean): void {
+      const value = isolated === true
+      if (isolatedShopSession === value) return
+      isolatedShopSession = value
+      commit()
+    },
+
+    setNetworkDiagnostic(nextDiagnostic?: ScreenNetworkDiagnostic): void {
+      networkDiagnostic = nextDiagnostic
+        ? {
+            ...nextDiagnostic,
+            recentErrors: nextDiagnostic.recentErrors.map((e) => ({ ...e }))
+          }
+        : undefined
       commit()
     },
 
@@ -543,11 +601,13 @@ export function createProductMetricsTracker(options: ProductMetricsTrackerOption
 
       if (sample.blocked) {
         blocked = true
+        blockedReason = sample.blockedReason
         if (sample.tab !== 'unknown') tab = sample.tab
         return commit(sample.at)
       }
 
       blocked = undefined
+      blockedReason = undefined
       tab = sample.tab
       columns = { ...sample.columns }
 
@@ -574,10 +634,13 @@ export function createProductMetricsTracker(options: ProductMetricsTrackerOption
     reset(): void {
       connected = false
       screenVariant = undefined
+      isolatedShopSession = false
       tab = 'unknown'
       lastSampleAt = undefined
       lastNonEmptyAt = undefined
       blocked = undefined
+      blockedReason = undefined
+      networkDiagnostic = undefined
       columns = { ...EMPTY_SCREEN_COLUMNS }
       currentRows = []
       currentExplainIndex = undefined

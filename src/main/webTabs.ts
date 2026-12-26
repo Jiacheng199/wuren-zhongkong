@@ -1,4 +1,4 @@
-import { WebContentsView, type BaseWindow, type Rectangle } from 'electron'
+import { WebContentsView, session, type BaseWindow, type Rectangle } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { hiddenWorkBounds, isLogin, type TabState } from '../shared/webTabs'
@@ -6,12 +6,14 @@ import type { LiveScreenVariant } from '../shared/productMetrics'
 
 const mockUrl = (name: string) => pathToFileURL(join(__dirname, '../../mock/zhongkong', name)).href
 export const liveUrl = 'https://buyin.jinritemai.com/dashboard/live/control'
-/** 罗盘·经营（商家版）直播大屏：店铺自播号完整展示当前购物车商品、讲解成交与实时识别（RD-0074） */
+/** 罗盘·经营（商家版）直播大屏基地址（需带 live_room_id 参数，通常从罗盘直播列表进入） */
 export const liveScreenShopUrl = 'https://compass.jinritemai.com/screen/live/shop'
-/** 罗盘·达人（百应达人版）直播大屏 */
+/** 罗盘·经营（商家版）直播列表入口：免填 room_id，进入后从实时直播间点「直播大屏」自动带入 live_room_id（RD-0075） */
+export const liveScreenShopEntryUrl = 'https://compass.jinritemai.com/shop/live-list'
+/** 罗盘·达人（百应达人/店铺自播）直播大屏：直接复用百应登录态并自动匹配当前直播间，无需额外扫码或 room_id */
 export const liveScreenTalentUrl = 'https://compass.jinritemai.com/screen/live/talent'
-/** 默认打开罗盘·经营商家大屏，兼容通过 openLiveScreen('talent') 一键切换达人版 */
-export const liveScreenUrl = liveScreenShopUrl
+/** 默认打开罗盘·达人直播大屏（复用左侧百应登录态一键直达），同时支持切到独立会话的罗盘·经营商家入口 */
+export const liveScreenUrl = liveScreenTalentUrl
 
 export function isLiveScreenUrl(raw: string, mock = false): boolean {
   try {
@@ -39,6 +41,47 @@ export function detectLiveScreenVariant(raw: string): LiveScreenVariant | undefi
     return undefined
   } catch {
     return undefined
+  }
+}
+
+/** 判断是否为罗盘·经营（商家版）入口或子页（使用独立持久化会话隔离百应达人 Cookie） */
+export function isShopCompassEntryUrl(raw: string): boolean {
+  try {
+    const url = new URL(raw)
+    if (url.protocol !== 'https:' || url.username || url.password || url.port) return false
+    return (
+      url.hostname.toLowerCase() === 'compass.jinritemai.com' &&
+      (url.pathname === '/shop' || url.pathname.startsWith('/shop/'))
+    )
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 判断 URL 是否属于独立商家大屏会话的正常登录/导航流（抖店登录、SSO、罗盘·经营主页/直播列表等）。
+ * 在此链路内保持只读大屏预加载连接，以便及时提示“待登录抖店”与被动诊断罗盘接口状态，
+ * 而切回百应业务页（buyin.jinritemai.com）时则照常断开大屏连接。
+ */
+export function isIsolatedShopFlowUrl(raw: string): boolean {
+  try {
+    const url = new URL(raw)
+    if (url.protocol !== 'https:' || url.username || url.password || url.port) return false
+    const host = url.hostname.toLowerCase()
+    if (host === 'compass.jinritemai.com') {
+      return detectLiveScreenVariant(raw) !== 'talent'
+    }
+    if (
+      host === 'fxg.jinritemai.com' ||
+      host === 'passport.jinritemai.com' ||
+      host === 'sso.jinritemai.com' ||
+      host === 'login.douyinec.com'
+    ) {
+      return true
+    }
+    return isLogin(url)
+  } catch {
+    return false
   }
 }
 
@@ -87,7 +130,24 @@ export interface EnterBrowseResult {
   message?: string
 }
 
-export function installWebTabs(host: BaseWindow, page: WebContentsView, start: string, mock: boolean) {
+export interface InstallWebTabsOptions {
+  /** 罗盘·经营商家大屏独立持久化分区名（默认 persist:compass-shop-default，与百应达人会话物理隔离，RD-0075） */
+  shopScreenPartition?: string
+  /** 仅单测注入用：直接指定独立商家大屏会话对象 */
+  shopScreenSession?: Electron.Session
+}
+
+export interface ScreenPageEventMeta {
+  isolatedShopSession: boolean
+}
+
+export function installWebTabs(
+  host: BaseWindow,
+  page: WebContentsView,
+  start: string,
+  mock: boolean,
+  options?: InstallWebTabsOptions
+) {
   const root = host.contentView
   const home = page.webContents
   let restoring: Promise<void> | undefined
@@ -104,6 +164,18 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
   const isHome = (url: string) => allowed(url) && route(new URL(url)) === startRoute && new URL(url).search === homeQuery
   const children = new Map<number, { view: WebContentsView; wc: Electron.WebContents; initial: string }>()
   const wcAlive = (wc: Electron.WebContents | undefined | null): wc is Electron.WebContents => !!wc && !wc.isDestroyed()
+  const shopScreenPartition = options?.shopScreenPartition ?? 'persist:compass-shop-default'
+  let cachedShopSession: Electron.Session | undefined
+  const getShopScreenSession = (): Electron.Session => {
+    if (mock) return home.session
+    if (options?.shopScreenSession) return options.shopScreenSession
+    if (!cachedShopSession) {
+      cachedShopSession =
+        typeof session?.fromPartition === 'function' ? session.fromPartition(shopScreenPartition) : home.session
+    }
+    return cachedShopSession
+  }
+  const isolatedShopTabIds = new Set<number>()
   const screenPreloadIds = new Set<number>()
   const screenTabs = new Map<number, { timer?: ReturnType<typeof setInterval>; painting: boolean }>()
   let active = 0
@@ -196,16 +268,40 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
     if (!child || !wcAlive(child.wc)) return false
     return isLiveScreenUrl(child.wc.getURL() || child.initial, mock)
   }
+  const isAttachedScreenFlowUrl = (id: number, rawUrl: string): boolean =>
+    isLiveScreenUrl(rawUrl, mock) || (!mock && isolatedShopTabIds.has(id) && isIsolatedShopFlowUrl(rawUrl))
   const findScreenTab = (): number | undefined => {
     for (const id of screenTabs.keys()) {
       const child = children.get(id)
-      if (child && wcAlive(child.wc) && isScreenTabUrl(id)) return id
+      if (child && wcAlive(child.wc) && isAttachedScreenFlowUrl(id, child.wc.getURL() || child.initial)) return id
     }
     for (const id of screenPreloadIds) {
       const child = children.get(id)
-      if (child && wcAlive(child.wc) && isScreenTabUrl(id)) return id
+      if (child && wcAlive(child.wc) && isAttachedScreenFlowUrl(id, child.wc.getURL() || child.initial)) return id
     }
     return undefined
+  }
+  const resolveSessionForUrl = (href: string, inheritIsolatedShop = false): { targetSession: Electron.Session; isolatedShop: boolean } => {
+    if (mock) return { targetSession: home.session, isolatedShop: false }
+    const variant = detectLiveScreenVariant(href)
+    if (variant === 'shop' || isShopCompassEntryUrl(href)) {
+      const shopSes = getShopScreenSession()
+      return { targetSession: shopSes, isolatedShop: shopSes !== home.session }
+    }
+    if (variant === 'talent') {
+      return { targetSession: home.session, isolatedShop: false }
+    }
+    if (inheritIsolatedShop && !isHome(href)) {
+      const shopSes = getShopScreenSession()
+      return { targetSession: shopSes, isolatedShop: shopSes !== home.session }
+    }
+    return { targetSession: home.session, isolatedShop: false }
+  }
+  const emitScreenPage = (wc: Electron.WebContents, attached: boolean, url?: string): void => {
+    if (home.isDestroyed()) return
+    const meta: ScreenPageEventMeta = { isolatedShopSession: isolatedShopTabIds.has(wc.id) }
+    if (attached) home.emit('wzk-screen-page', wc, true, url, meta)
+    else home.emit('wzk-screen-page', wc, false)
   }
   const handoffToScreenTab = (view: WebContentsView, url: string): boolean => {
     const wc = view.webContents
@@ -213,7 +309,7 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
       return false
     }
     const oldId = wc.id
-    open(url, false)
+    open(url, false, { inheritIsolatedShop: isolatedShopTabIds.has(oldId) })
     void remove(oldId)
     return true
   }
@@ -256,17 +352,17 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
   function updateScreenTabStatus(wc: Electron.WebContents, url: string) {
     const id = wc.id
     if (!screenPreloadIds.has(id) || closed) return
-    const isScreen = isLiveScreenUrl(url, mock)
-    if (isScreen && !screenTabs.has(id)) {
+    const attached = isAttachedScreenFlowUrl(id, url)
+    if (attached && !screenTabs.has(id)) {
       screenTabs.set(id, { painting: false })
-      if (!home.isDestroyed()) home.emit('wzk-screen-page', wc, true, url)
-    } else if (isScreen && screenTabs.has(id)) {
-      // 同标签内切换 shop/talent 视角时同步刷新主进程 screenVariant
-      if (!home.isDestroyed()) home.emit('wzk-screen-page', wc, true, url)
-    } else if (!isScreen && screenTabs.has(id)) {
+      emitScreenPage(wc, true, url)
+    } else if (attached && screenTabs.has(id)) {
+      // 同标签内切换路径或从登录页回到商家大屏时同步刷新主进程元信息
+      emitScreenPage(wc, true, url)
+    } else if (!attached && screenTabs.has(id)) {
       stopScreenKeepalive(id)
       screenTabs.delete(id)
-      if (!home.isDestroyed()) home.emit('wzk-screen-page', wc, false)
+      emitScreenPage(wc, false)
     }
     syncScreenKeepalive()
   }
@@ -349,7 +445,8 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
     stopScreenKeepalive(id)
     const wasScreen = screenTabs.delete(id)
     screenPreloadIds.delete(id)
-    if (wasScreen && !home.isDestroyed()) home.emit('wzk-screen-page', child.wc, false)
+    isolatedShopTabIds.delete(id)
+    if (wasScreen) emitScreenPage(child.wc, false)
     root.removeChildView(child.view)
     notify()
     if (wcAlive(child.wc)) child.wc.close()
@@ -373,44 +470,59 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
     if (index >= 0 && index !== history.getActiveIndex()) history.goToIndex(index)
     else load(page, start)
   }
-  function open(url: string, duplicate = false) {
+  function open(url: string, duplicate = false, openOpts?: { inheritIsolatedShop?: boolean; explicitVariant?: boolean }) {
     if (!allowed(url)) return warn('已拦截不受信任的链接')
     if (duplicate) {
       if (!canBrowse() || active || restoring || !shown || browse || url !== home.getURL()) return
     } else if (isHome(url)) return browse ? select(browse) : returnHome()
     const href = new URL(url).href
-    const isScreen = !duplicate && isLiveScreenUrl(href, mock)
+    const isShopEntry = !duplicate && !mock && isShopCompassEntryUrl(href) && Boolean(openOpts?.explicitVariant)
+    const isScreen = !duplicate && (isLiveScreenUrl(href, mock) || isShopEntry)
+    const { targetSession, isolatedShop } = duplicate
+      ? { targetSession: home.session, isolatedShop: false }
+      : resolveSessionForUrl(href, openOpts?.inheritIsolatedShop)
+    let swapOutScreenId: number | undefined
     // 真实罗盘直播大屏按入口全局去重为单标签（避免不同 query 参数开出多个“直播大屏-专业版”）；
-    // mock 模式保留不同 query 作为多业务标签联调夹具（控制台 openLiveScreen 仍复用已有大屏标签）。
+    // 商家大屏与达人版分别运行在独立/共享会话，跨视角切换时自动原地替换为目标会话的单标签。
     if (isScreen && !mock) {
       const existingId = findScreenTab()
       if (existingId !== undefined) {
         const existing = children.get(existingId)!
         const existingWc = existing.wc
-        select(existingId)
-        try {
-          const currentHref = existingWc.getURL() || existing.initial
-          const cur = new URL(currentHref)
-          const next = new URL(href)
-          // 仅当新地址带不同子路径或非空 query 参数（如百应跳转带入 room_id）时复用同一标签加载，
-          // 裸地址再次点“打开/查看大屏”不重刷，避免把已切到「商品」页的大屏重置回默认「数据」页。
-          const shouldNavigate =
-            href !== currentHref &&
-            (next.pathname !== cur.pathname || (next.search !== '' && next.search !== cur.search))
-          if (shouldNavigate) load(existing.view, href)
-        } catch {
-          // 忽略异常 URL，保留已打开的大屏标签
+        if (existingWc.session === targetSession) {
+          select(existingId)
+          try {
+            const currentHref = existingWc.getURL() || existing.initial
+            const cur = new URL(currentHref)
+            const next = new URL(href)
+            const curIsScreen = isLiveScreenUrl(currentHref, mock)
+            // 仅当新地址带不同子路径或非空 query 参数（如百应跳转带入 room_id），
+            // 或原大屏标签停在罗盘主页/登录回调后用户显式点击切大屏时才导航；
+            // 已停在带 live_room_id 的商家大屏时再次点“商家罗盘”不回退到列表页；
+            // 裸地址再次点“打开/查看大屏”不重刷，避免重置「商品」页或冲掉登录二维码。
+            const shouldNavigate = curIsScreen
+              ? !isShopEntry &&
+                href !== currentHref &&
+                (next.pathname !== cur.pathname || (next.search !== '' && next.search !== cur.search))
+              : isLiveScreenUrl(href, mock) && !isLogin(cur)
+            if (shouldNavigate) load(existing.view, href)
+          } catch {
+            // 忽略异常 URL，保留已打开的大屏标签
+          }
+          return
         }
-        return
+        // 会话不同（例如从共享会话达人版切到独立会话商家大屏，或反向切换）：建新会话标签并平滑关闭旧大屏标签
+        swapOutScreenId = existingId
       }
     }
     if (!duplicate) for (const [id, {wc, initial}] of children) {
-      if (wcAlive(wc) && (wc.getURL() || initial) === href) return select(id)
+      if (wcAlive(wc) && wc.session === targetSession && (wc.getURL() || initial) === href) return select(id)
     }
-    if (children.size >= 10) return warn('已打开 10 个业务页，请先关闭不用的标签')
-    // 普通业务页只共享会话；直播大屏仅挂载纯只读 screen.js 并禁止后台节流（避免采集心跳过期发黄及罗盘长连接断连报“网络拥堵”）；直播浏览副本另有身份核对和人工接管信号。
+    if (children.size >= 10 && swapOutScreenId === undefined) return warn('已打开 10 个业务页，请先关闭不用的标签')
+    // 普通业务页共享百应会话；罗盘商家大屏使用独立持久化会话（persist:compass-shop-*）隔离达人 Cookie；
+    // 直播大屏挂载纯只读 screen.js 并禁止后台节流；直播浏览副本另有身份核对和人工接管信号。
     const view = new WebContentsView({ webPreferences: {
-      session: home.session, sandbox: true, contextIsolation: true, nodeIntegration: false,
+      session: targetSession, sandbox: true, contextIsolation: true, nodeIntegration: false,
       ...(duplicate ? {
         preload: join(__dirname, '../preload/page.js'),
         additionalArguments: ['--wzk-browse-only']
@@ -423,6 +535,7 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
     const wc = view.webContents
     const id = wc.id
     children.set(id, {view, wc, initial:href})
+    if (isolatedShop) isolatedShopTabIds.add(id)
     view.setVisible(false)
     root.addChildView(view)
     if (duplicate) {
@@ -435,7 +548,7 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
     if (isScreen) {
       screenPreloadIds.add(id)
       screenTabs.set(id, { painting: false })
-      if (!home.isDestroyed()) home.emit('wzk-screen-page', wc, true, href)
+      emitScreenPage(wc, true, href)
     }
     if (duplicate) {
       // 工作页隐藏前让执行方同步锁停，直到同场检查通过。watch 先注册以保证 dom-ready 时序优先于 browseGuard。
@@ -445,13 +558,14 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
     wc.once('render-process-gone', () => { remove(id); warn('业务页已意外关闭') })
     select(id)
     load(view, href)
+    if (swapOutScreenId !== undefined) void remove(swapOutScreenId)
   }
   function watch(view: WebContentsView) {
     const wc = view.webContents
     wc.setWindowOpenHandler(({url, postBody}) => {
       if (isExternalProtocol(url)) return {action:'deny'}
       if (postBody || !allowed(url)) warn('已拦截无法安全打开的弹窗')
-      else open(url)
+      else open(url, false, { inheritIsolatedShop: isolatedShopTabIds.has(wc.id) })
       return {action:'deny'}
     })
     // 百应登录后常通过隐藏 iframe 发起 bytedance:// 等外部自定义协议探测，
@@ -606,6 +720,7 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
     }
     screenTabs.clear()
     screenPreloadIds.clear()
+    isolatedShopTabIds.clear()
     if (browse && !home.isDestroyed()) home.emit('wzk-browse-page', null)
     clearTimeout(timeout)
     for (const wc of [ui, ...[...children.values()].map(c => c.wc)]) {
@@ -718,8 +833,8 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
       return findScreenTab() !== undefined ? { ok: true } : { ok: false, message: notice || '暂时无法打开直播大屏，请检查顶部提示' }
     }
     if (variant === 'shop' || variant === 'talent') {
-      const target = variant === 'talent' ? liveScreenTalentUrl : liveScreenShopUrl
-      open(target, false)
+      const target = variant === 'shop' ? liveScreenShopEntryUrl : liveScreenTalentUrl
+      open(target, false, { explicitVariant: true })
       return findScreenTab() !== undefined ? { ok: true } : { ok: false, message: notice || '暂时无法打开直播大屏，请检查顶部提示' }
     }
     const existingId = findScreenTab()
