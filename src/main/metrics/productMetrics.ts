@@ -544,6 +544,15 @@ export function createProductMetricsTracker(options: ProductMetricsTrackerOption
         blocked = undefined
         blockedReason = undefined
         networkDiagnostic = undefined
+      } else {
+        // 新接入大屏时清理上一次关闭会话遗留的过期时间戳与遮挡态，避免新开大屏瞬间误报过期/旧状态（RD-0078）
+        lastSampleAt = undefined
+        blocked = undefined
+        blockedReason = undefined
+        if (currentRows.length === 0) {
+          tab = 'unknown'
+          columns = { ...EMPTY_SCREEN_COLUMNS }
+        }
       }
       commit()
     },
@@ -551,7 +560,18 @@ export function createProductMetricsTracker(options: ProductMetricsTrackerOption
     setScreenVariant(nextVariant?: LiveScreenVariant): void {
       const value = nextVariant === 'shop' || nextVariant === 'talent' ? nextVariant : undefined
       if (screenVariant === value) return
+      const switchedBetweenVariants = screenVariant !== undefined && value !== undefined && screenVariant !== value
       screenVariant = value
+      if (switchedBetweenVariants) {
+        // 切换商家罗盘/达人版时重置上一视角的阻断、空表与样本时间，确保新视角从干净状态起步（RD-0078）
+        tab = 'unknown'
+        lastSampleAt = undefined
+        lastNonEmptyAt = undefined
+        blocked = undefined
+        blockedReason = undefined
+        columns = { ...EMPTY_SCREEN_COLUMNS }
+        currentRows = []
+      }
       commit()
     },
 

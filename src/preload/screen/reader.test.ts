@@ -3,7 +3,9 @@ import { describe, expect, it } from 'vitest'
 import {
   detectScreenBlocked,
   detectScreenEmpty,
+  detectScreenTab,
   extractRecommendTags,
+  isBlankScreenDocument,
   matchScreenColumn,
   normalizeHeaderText,
   parseProductTitleCell,
@@ -568,5 +570,66 @@ describe('readLiveScreenSample DOM 结构适配与只读采集', () => {
     expect(withRows.blocked).toBeUndefined()
     expect(withRows.blockedReason).toBeUndefined()
     expect(withRows.rows).toHaveLength(1)
+  })
+
+  it('RD-0078：全空白 DOM、空壳骨架表、非激活 class（inactive/interactive/unselected）绝不误判为 tab=cart', () => {
+    // 1. 完全空白页面或仅空 #root / script / 隐藏元素
+    for (const html of [
+      '',
+      '   ',
+      '<div id="root"></div>',
+      '<script>window.__boot = 1</script><style>body{background:#fff}</style><div id="app"></div>',
+      '<div style="opacity: 0"><span class="active">当前购物车商品</span></div>'
+    ]) {
+      const blankDoc = makeDoc(html)
+      expect(isBlankScreenDocument(blankDoc)).toBe(true)
+      const sample = readLiveScreenSample(blankDoc, 9400)
+      expect(sample.tab).toBe('unknown')
+      expect(sample.rows).toEqual([])
+      expect(sample.blocked).toBeUndefined()
+      expect(sample.columns).toEqual({
+        hasClicks5m: false,
+        hasClickRate: false,
+        hasClickConvertRate: false,
+        hasExposureConvertRate: false
+      })
+    }
+
+    // 2. inactive / interactive / unselected / aria-selected="false" 不能误判为已激活商品标签
+    const inactiveDoc = makeDoc(`
+      <div class="interactive-panel">
+        <div class="tab-inactive">当前购物车商品</div>
+        <div class="tab-unselected">全部商品</div>
+        <button role="tab" class="active" aria-selected="false">直播间商品</button>
+        <div data-active="false" class="selected">挂车商品</div>
+      </div>
+    `)
+    expect(isBlankScreenDocument(inactiveDoc)).toBe(false)
+    expect(detectScreenTab(inactiveDoc, false, false, false)).toBe('unknown')
+    expect(readLiveScreenSample(inactiveDoc, 9401).tab).toBe('unknown')
+
+    // 3. 空骨架表（仅有“序号+商品信息”且无任何点击/转化指标列、无商品行、无 explicitlyEmpty）绝不误判为 cart
+    const skeletonTableDoc = makeDoc(`
+      <table>
+        <thead><tr><th>序号</th><th>商品信息</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    `)
+    const skeletonSample = readLiveScreenSample(skeletonTableDoc, 9402)
+    expect(skeletonSample.tab).toBe('unknown')
+    expect(skeletonSample.rows).toEqual([])
+
+    // 4. 罗盘风控/网络异常页（无商品行 + 稍后重试/点击重试）准确识别为 loadFailed
+    const riskDoc = makeDoc(`
+      <div class="error-page">
+        <p>当前环境存在风险，请稍后重试</p>
+      </div>
+    `)
+    expect(readLiveScreenSample(riskDoc, 9403)).toMatchObject({
+      tab: 'unknown',
+      blocked: true,
+      blockedReason: 'loadFailed',
+      rows: []
+    })
   })
 })

@@ -516,4 +516,82 @@ describe('productMetrics 时间序列、Top-N 排行与信号引擎', () => {
     expect(tracker.getState().isolatedShopSession).toBeUndefined()
     expect(tracker.getState().networkDiagnostic).toBeUndefined()
   })
+
+  it('RD-0078：空白快照 → 切罗盘重进恢复、断开重连清旧过期时间戳、切换视角清旧阻断态', () => {
+    let clock = 8_000_000
+    const tracker = createProductMetricsTracker({ now: () => clock })
+
+    // 1. 首次打开达人版收到全空白快照（tab=unknown，0/0，口径 none）
+    tracker.setScreenVariant('talent')
+    tracker.setConnected(true)
+    const blankState = tracker.ingestSample({
+      at: clock,
+      tab: 'unknown',
+      columns: EMPTY_SCREEN_COLUMNS,
+      rows: []
+    })
+    expect(blankState).toMatchObject({
+      connected: true,
+      screenVariant: 'talent',
+      tab: 'unknown',
+      totalRows: 0,
+      ranking: [],
+      conversionRateKind: 'none',
+      lastSampleAt: clock
+    })
+    expect(blankState.lastNonEmptyAt).toBeUndefined()
+
+    // 2. 切到商家罗盘：立即清空旧视角的 tab/lastSampleAt/blocked，确保新视角起步干净
+    tracker.ingestSample({
+      at: clock + 1_000,
+      tab: 'cart',
+      columns: EMPTY_SCREEN_COLUMNS,
+      rows: [],
+      blocked: true,
+      blockedReason: 'roleMismatch'
+    })
+    expect(tracker.getState().blocked).toBe(true)
+    tracker.setIsolatedShopSession(true)
+    tracker.setScreenVariant('shop')
+    expect(tracker.getState()).toMatchObject({
+      connected: true,
+      screenVariant: 'shop',
+      isolatedShopSession: true,
+      tab: 'unknown',
+      totalRows: 0,
+      ranking: []
+    })
+    expect(tracker.getState().blocked).toBeUndefined()
+    expect(tracker.getState().blockedReason).toBeUndefined()
+    expect(tracker.getState().lastSampleAt).toBeUndefined()
+
+    // 3. 从罗盘进入大屏后恢复正常商品数据
+    clock += 10_000
+    const recovered = tracker.ingestSample(
+      makeSample({
+        at: clock,
+        tab: 'cart',
+        rows: [
+          { cartIndex: 1, title: '主推鞋', clicks5m: 30, clickRatePct: 14, clickConvertRatePct: 3.8 }
+        ]
+      })
+    )
+    expect(recovered).toMatchObject({
+      connected: true,
+      tab: 'cart',
+      totalRows: 1,
+      conversionRateKind: 'click',
+      lastSampleAt: clock,
+      lastNonEmptyAt: clock
+    })
+    expect(recovered.ranking).toHaveLength(1)
+
+    // 4. 断开后隔 5 分钟重新连接：断开时保留 lastSampleAt，重连瞬间清理旧 lastSampleAt 防止误报“已超 5 分钟未更新”
+    tracker.setConnected(false)
+    expect(tracker.getState().lastSampleAt).toBe(clock)
+    clock += 5 * 60_000
+    tracker.setConnected(true)
+    expect(tracker.getState().connected).toBe(true)
+    expect(tracker.getState().lastSampleAt).toBeUndefined()
+  })
 })
