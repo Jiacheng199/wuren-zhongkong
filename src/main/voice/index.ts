@@ -399,7 +399,11 @@ export function createVoice(options: VoiceOptions): Voice {
       summary: why ? `${summary}？（拿不准：${why}，请确认）` : summary,
       reason
     })
-    stream.markSubmitted(cartIndex, fired.at)
+    if (record?.status === 'blocked' && engineMode() === 'paused') {
+      stream.clearDedupe(cartIndex)
+    } else {
+      stream.markSubmitted(cartIndex, fired.at)
+    }
     setNote(
       fired.sentenceId,
       record?.status === 'blocked'
@@ -771,6 +775,7 @@ export function createVoice(options: VoiceOptions): Voice {
       if (partialId && engineMode() === 'paused') interruptedId = partialId
       // 仍在暂停时照旧交给引擎拦截并记日志；恢复后不能把暂停前的半句当成新指令。
       const interrupted = result.sentenceId === interruptedId && engineMode() !== 'paused'
+      if (result.isFinal && result.sentenceId === interruptedId) interruptedId = undefined
       emit({ type: 'result', result })
       const ignored = markIgnored(result)
       // 忽略的句子：讲解口令丢掉，停止口令照常接管
@@ -1068,8 +1073,11 @@ export function createVoice(options: VoiceOptions): Voice {
       activeModel = asrModel
       idleReason = initialIdle
       if ((useIdle || judge) && typeof engine.subscribe === 'function') {
+        let prevSubscribedMode = engineMode()
         try {
           unsubs.push(engine.subscribe(guard('engineState', (state) => {
+            if (prevSubscribedMode === 'paused' && state.mode !== 'paused') stream.clearDedupe()
+            prevSubscribedMode = state.mode
             if (state.mode === 'paused' && partialId) interruptedId = partialId
             const pendingJudge = judging
             if (pendingJudge) {

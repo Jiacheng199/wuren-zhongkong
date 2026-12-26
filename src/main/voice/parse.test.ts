@@ -457,3 +457,126 @@ describe('isRespondLeadIn：被识别切开的引子', () => {
     expect(isRespondLeadIn(t)).toBe(false)
   })
 })
+
+describe('RD-0079：鞋服自然口语指代词、防非商品误触与自问自答分句', () => {
+  it.each([
+    ['给大家讲一下5号这双', 5],
+    ['来看5号这个', 5],
+    ['看5号这个', 5],
+    ['切5号鞋', 5],
+    ['切到5号这双靴子', 5],
+    ['介绍下5号这双鞋', 5],
+    ['讲解5号，牛反绒材质特别软', 5],
+    ['来看5号，我给大家上脚看一下', 5],
+    ['5号这双靴子给大家介绍一下', 5],
+    ['5号我给大家展示一下', 5],
+    ['5号咱们试穿一下', 5],
+    ['讲解5号小黄车', 5]
+  ])('带动作词的自然口语“%s”不再被 hit.bad 静默丢弃 → %i 号', (text, cartIndex) => {
+    const a = analyzeVoiceCommand(text, T)
+    expect(a.command, text).toMatchObject({ type: 'explain', cartIndex })
+    expect(a.command!.confidence, text).toBeGreaterThanOrEqual(THRESHOLD)
+    expect(a.command!.uncertain, text).toBeUndefined()
+  })
+
+  it.each(['5号这双靴子', '5号鞋面是牛反绒的', '5号这个颜色特别显白', '5号加绒款很暖和'])('不带“链接”且无动作词的指代句“%s”：规则不乱触发，但进入模型候选', (text) => {
+    const a = analyzeVoiceCommand(text, T)
+    expect(a.command).toBeNull()
+    expect(a.candidates).toEqual([5])
+  })
+
+  it.each(['5号牛反绒', '5号加绒', '5号咱们穿一下', '5号是牛反绒的', '5号可以拍正常码', '5号上脚很好看', '5号看着不错', '你看5号这个'])(
+    '只说“5 号”不带“链接”且无有效动作词的“%s”绝不误触发',
+    (text) => {
+      expect(parseVoiceCommand(text, T)).toBeNull()
+    }
+  )
+
+  it.each([
+    '讲解3号楼',
+    '讲解5号线',
+    '讲解3号门',
+    '讲解3号仓',
+    '讲解3号库',
+    '讲解3号厅',
+    '讲解3号口',
+    '讲解3号桌',
+    '讲解3号窗',
+    '讲解3号路',
+    '讲解3号站',
+    '讲解3号院',
+    '讲解3号室',
+    '讲解3号栋',
+    '讲解3号座',
+    '讲解3号排',
+    '讲解3号台',
+    '讲解3号机',
+    '讲解5号电池',
+    '讲解3号发货',
+    '讲解3号到货',
+    '讲解3号寄出',
+    '讲解5号色',
+    '讲解5号色号',
+    '讲解色号5号',
+    '讲解5号字',
+    '讲解5号球',
+    '讲解5号位',
+    '讲解5号段',
+    '讲解5号房',
+    '讲解5号车',
+    '讲解12月3号',
+    '讲解2026年5号',
+    '讲解第5号'
+  ])('明确非商品词/日期前缀“%s”仍保持过滤，不触发也不进候选', (text) => {
+    const a = analyzeVoiceCommand(text, T)
+    expect(a.command, text).toBeNull()
+    expect(a.candidates, text).toEqual([])
+    expect(a.blocked, text).toEqual([])
+  })
+
+  it('带指代词但明确否定/预告/已讲完的句子：不触发且不漏进模型候选', () => {
+    for (const [text, reason] of [
+      ['不要5号这双', 'negation'],
+      ['5号这双讲完了', 'finished'],
+      ['讲完1号再讲5号这双', 'later']
+    ] as Array<[string, BlockReason]>) {
+      const a = analyzeVoiceCommand(text, T)
+      expect(a.command, text).toBeNull()
+      expect(a.candidates, text).toEqual([])
+      expect(a.blocked, text).toContainEqual({ cartIndex: 5, reason })
+    }
+    const thanks = analyzeVoiceCommand('感谢下单5号这双', T)
+    expect(thanks.command).toBeNull()
+    expect(thanks.blocked).toContainEqual({ cartIndex: 5, reason: 'thanks' })
+  })
+
+  it.each([
+    '来，我们看5号链接，这双鞋是什么皮的呢？它是牛反绒的',
+    '5号链接多少钱？今天直播间拍只要199',
+    '来5号链接，有加绒的吗？有的，皮里绒里都有',
+    '5号链接呢，是牛反绒的，鞋底非常软',
+    '5号链接，今天穿着特别舒服，一点不累脚呢',
+    '5号链接价格只要199，今天拍还送袜子',
+    '5号链接特别软特别舒服',
+    '特别保暖的5号链接'
+  ])('自问自答/跨分句商品介绍与含“特别”的句式“%s”不再被误判拦截', (text) => {
+    const a = analyzeVoiceCommand(text, T)
+    expect(a.command, text).toMatchObject({ type: 'explain', cartIndex: 5 })
+    expect(a.command!.uncertain, text).toBeUndefined()
+    expect(a.blocked, text).toEqual([])
+  })
+
+  it.each([
+    '5号链接多少钱',
+    '5号链接多少钱？',
+    '5号链接，多少钱？',
+    '5号链接，有加绒的吗？',
+    '5号链接是吧，我看看有没有货',
+    '5号链接多少钱？有宝宝问吗？',
+    '8号链接？'
+  ])('纯粹复述或核对观众问题的“%s”仍然拦截为 question', (text) => {
+    const a = analyzeVoiceCommand(text, T)
+    expect(a.command, text).toBeNull()
+    expect(a.blocked.some((b) => b.reason === 'question'), text).toBe(true)
+  })
+})

@@ -1563,6 +1563,88 @@ describe('口令复核模型（intentJudge）', () => {
     expect(everything).not.toContain(KEY)
     await voice.stop()
   })
+
+  it('RD-0079：鞋服自然口语“5 号这双 / 来看 5 号这个 / 自问自答”能正常触发或进入复核切到 5 号', async () => {
+    const { engine, state, model, say, voice } = await setup({ level: 'auto' })
+    state.currentExplain = { cartIndex: 1 }
+
+    // 1) 无动作词的自然口语指代句：不盲目走规则，但进入模型候选，模型结合上下文确认正在讲 5 号时切品
+    say('5号这双鞋面是牛反绒的，鞋底非常软')
+    expect(model.waiting).toBe(1)
+    expect(model.bodies.at(-1)).toContain('候选号码：5')
+    expect(model.bodies.at(-1)).toContain('正在讲解：1 号')
+    await model.answer(yes(5))
+    expect(engine.submit).toHaveBeenCalledTimes(1)
+    expect(engine.submit.mock.calls[0]![0]).toMatchObject({ cartIndex: 5, level: 'auto' })
+
+    // 2) 带动作词的自然口语指代句（超时也可按规则兜底切到 5 号）
+    await vi.advanceTimersByTimeAsync(6000)
+    say('给大家讲一下5号这双')
+    expect(model.waiting).toBe(1)
+    expect(model.bodies.at(-1)).toContain('规则的判断：要讲 5 号')
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(engine.submit).toHaveBeenCalledTimes(2)
+    expect(engine.submit.mock.calls[1]![0]).toMatchObject({ cartIndex: 5, level: 'auto' })
+
+    // 3) 自问自答式介绍：规则原判为“要讲 5 号”，不再误标“在确认、复述观众的问题”
+    await vi.advanceTimersByTimeAsync(6000)
+    say('5号链接多少钱？今天直播间拍只要199')
+    expect(model.waiting).toBe(1)
+    expect(model.bodies.at(-1)).toContain('规则的判断：要讲 5 号')
+    expect(model.bodies.at(-1)).not.toContain('在确认、复述观众的问题')
+    await model.answer(yes(5))
+    expect(engine.submit).toHaveBeenCalledTimes(3)
+    await voice.stop()
+  })
+
+  it('RD-0079：暂停期间说过的 5 号被引擎拦截后，立即恢复再说 5 号不被 5 秒去重吞掉', async () => {
+    const engine = createEngine()
+    const session: SessionConfig = {
+      ...config,
+      products: [],
+      levels: { ...config.levels, F2: 'confirm' },
+      voiceDirectExplain: { enabled: true }
+    }
+    engine.setConfig(session)
+    const clicks: number[] = []
+    engine.setExecutor({
+      execute: async (r) => {
+        clicks.push(r.cartIndex!)
+        return { ok: true, verified: true }
+      }
+    })
+    engine.reportPage({
+      liveStartedAt: Date.now() - 60_000,
+      currentExplain: { cartIndex: 1 },
+      cart: [1, 5].map((cartIndex) => ({ cartIndex, title: `商品${cartIndex}`, explaining: cartIndex === 1, pageRowId: `row-${cartIndex}` }))
+    })
+    // 初始为 paused 状态
+    const p = manualProvider()
+    const model = fakeModel()
+    const voice = createVoice({
+      engine,
+      getConfig: () => session,
+      provider: p.provider,
+      timers,
+      isLive: () => engine.getState().liveStartedAt !== undefined,
+      intentJudge: { enabled: () => true, getModelApi: () => API, fetch: model.fetch as never }
+    })
+    await voice.start()
+
+    // 暂停时说了一句 5 号（被引擎拦下，未实际执行）
+    p.l.onResult({ sentenceId: 's-paused', text: '讲解5号链接', isFinal: true, at: Date.now() })
+    expect(clicks).toEqual([])
+
+    // 1 秒后运营恢复，主播立刻再说 5 号（不应被暂停期间的 5 秒去重吞掉）
+    await vi.advanceTimersByTimeAsync(1000)
+    engine.resume()
+    p.l.onResult({ sentenceId: 's-resumed', text: '讲解5号链接', isFinal: true, at: Date.now() })
+    expect(model.waiting).toBe(1)
+    await model.answer(yes(5))
+    await vi.advanceTimersByTimeAsync(100)
+    expect(clicks).toEqual([5])
+    await voice.stop()
+  })
 })
 
 describe('麦克风采集失效时自己重新接（RD-0036）', () => {
