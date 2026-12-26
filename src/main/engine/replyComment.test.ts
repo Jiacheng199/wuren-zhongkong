@@ -17,6 +17,7 @@ type ReplyCfg = NonNullable<SessionConfig['commentReply']>
 interface Over {
   commentReply?: Partial<ReplyCfg> | null
   limits?: Partial<SessionConfig['limits']>
+  overrideManualWhileRunning?: boolean
   allowAuto?: boolean
   resume?: boolean
 }
@@ -27,6 +28,7 @@ function makeConfig(over: Over = {}): SessionConfig {
     voice: DEFAULT_VOICE,
     timeline: [],
     levels: { F1: 'confirm', F2: 'confirm', F3: 'confirm' },
+    ...(over.overrideManualWhileRunning !== undefined ? { overrideManualWhileRunning: over.overrideManualWhileRunning } : {}),
     limits: { ...DEFAULT_LIMITS, ...over.limits }
   }
   // null 表示配置里根本没有这一项
@@ -285,13 +287,36 @@ describe('回复评论：护栏', () => {
     expect(t.calls).toHaveLength(0)
   })
 
-  it('运营刚在页面上手动回复过：manualPrioritySec 内拦下，过了放行', async () => {
-    const t = setup()
+  it('关闭接管覆盖手动操作时，运营刚在页面上手动回复过：manualPrioritySec 内拦下，过了放行', async () => {
+    const t = setup({ overrideManualWhileRunning: false })
     t.engine.noteManualAction('replyComment')
     await tick(9_999)
     expect(t.engine.submit(reply())).toMatchObject({ status: 'blocked', detail: expect.stringContaining('手动') })
     await tick(1)
     expect(t.engine.submit(reply()).status).toBe('pendingConfirm')
+  })
+
+  it('RD-0081：默认开启接管覆盖手动操作时，运营手动回复评论后 1 秒内自动回复评论不被拦截且不被取消', async () => {
+    const t = setup({ commentReply: { enabled: true, level: 'auto', minIntervalSec: 10, maxPerSession: 60 } })
+    t.engine.noteManualAction('replyComment')
+    expect(t.logs().some((l) => l.kind === 'replyComment' && l.summary === '运营在页面上手动操作')).toBe(true)
+
+    await tick(1000)
+    const r = t.engine.submit(reply('48小时内发货'))
+    expect(r.status).toBe('countdown')
+    await tick(1000)
+    // 倒数中再次手动回复评论也不取消自动回复
+    t.engine.noteManualAction('replyComment')
+    expect(t.find(r.id)?.status).toBe('countdown')
+    await tick(COUNTDOWN_MS - 1000)
+    expect(t.calls).toHaveLength(1)
+    expect(t.find(r.id)?.status).toBe('succeeded')
+
+    // 一键接管后立刻停下
+    t.engine.takeover('button')
+    expect(t.engine.submit(reply('七天无理由'))).toMatchObject({ status: 'blocked', detail: expect.stringContaining('已暂停') })
+    await tick(60_000)
+    expect(t.calls).toHaveLength(1)
   })
 
   it('遵守两次页面点击间隔：前一个动作刚点完，回复排队等够 1 秒', async () => {
@@ -548,8 +573,8 @@ describe('回复评论：自动档（不看 allowAuto）', () => {
     expect(t.engine.submit(reply('第三段'))).toMatchObject({ status: 'blocked', detail: expect.stringContaining('单场上限') })
   })
 
-  it('倒数中运营在页面上手动回复了：这条自动回复作废', async () => {
-    const t = setup(auto())
+  it('关闭接管覆盖手动操作时，倒数中运营在页面上手动回复了：这条自动回复作废', async () => {
+    const t = setup({ ...auto(), overrideManualWhileRunning: false })
     const r = t.engine.submit(reply())
     await tick(1000)
     t.engine.noteManualAction('replyComment')

@@ -12,12 +12,15 @@ const products: Product[] = [
   { id: 'p3', cartIndex: 3, title: '袜子', aliases: [], price: 20 }
 ]
 
-function makeConfig(over: { levels?: Partial<EngineState['levels']>; limits?: Partial<SessionConfig['limits']> } = {}): SessionConfig {
+function makeConfig(
+  over: { levels?: Partial<EngineState['levels']>; limits?: Partial<SessionConfig['limits']>; overrideManualWhileRunning?: boolean } = {}
+): SessionConfig {
   return {
     products,
     voice: DEFAULT_VOICE,
     timeline: [],
     levels: { F1: 'confirm', F2: 'confirm', F3: 'confirm', ...over.levels },
+    ...(over.overrideManualWhileRunning !== undefined ? { overrideManualWhileRunning: over.overrideManualWhileRunning } : {}),
     limits: { ...DEFAULT_LIMITS, ...over.limits }
   }
 }
@@ -547,9 +550,9 @@ describe('护栏：限速排队', () => {
   })
 })
 
-describe('护栏：人工优先', () => {
+describe('护栏：人工优先（关闭接管中覆盖手动操作时）', () => {
   it('运营手动点过后 manualPrioritySec 内同类动作不执行；过了可以；别的动作不受影响', async () => {
-    const { engine } = setup()
+    const { engine } = setup({ overrideManualWhileRunning: false })
     engine.noteManualAction('explain')
     await tick(9000)
     expect(engine.submit(explain(3))).toMatchObject({ status: 'blocked', detail: expect.stringContaining('手动') })
@@ -559,7 +562,7 @@ describe('护栏：人工优先', () => {
   })
 
   it('倒数中运营手动点了同类按钮：倒数作废，不执行', async () => {
-    const { engine, calls, find } = setup({ allowAuto: true, levels: { F3: 'auto' } })
+    const { engine, calls, find } = setup({ allowAuto: true, levels: { F3: 'auto' }, overrideManualWhileRunning: false })
     const r = engine.submit(luckyBag('福袋A', 'auto'))
     await tick(1000)
     engine.noteManualAction('grantLuckyBag')
@@ -569,10 +572,50 @@ describe('护栏：人工优先', () => {
   })
 
   it('运营自己在控制台发起的动作不受人工优先和去重限制', () => {
-    const { engine } = setup()
+    const { engine } = setup({ overrideManualWhileRunning: false })
     engine.noteManualAction('explain')
     const r = engine.submit({ ...explain(3), reason: { type: 'manual', by: 'operator' } })
     expect(r.status).toBe('pendingConfirm')
+  })
+})
+
+describe('RD-0081：接管中默认允许覆盖手动操作', () => {
+  it('默认配置下，运营在百应页面手动点讲解后 1 秒内，自动档讲解可立即覆盖执行且保留手动操作日志', async () => {
+    const { engine, calls, logs, find } = setup({ allowAuto: true, levels: { F2: 'auto' } })
+    engine.noteManualAction('explain')
+    expect(logs().some((l) => l.kind === 'explain' && l.summary === '运营在页面上手动操作')).toBe(true)
+
+    await tick(1000)
+    const r = engine.submit(explain(3, 'auto'))
+    expect(r.status).toBe('countdown')
+    await tick(COUNTDOWN_MS)
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.record.cartIndex).toBe(3)
+    expect(find(r.id)?.status).toBe('succeeded')
+  })
+
+  it('默认配置下，倒数中的自动动作不会被 noteManualAction 取消', async () => {
+    const { engine, calls, logs, find } = setup({ allowAuto: true, levels: { F2: 'auto' } })
+    const r = engine.submit(explain(2, 'auto'))
+    await tick(1000)
+    engine.noteManualAction('explain')
+    expect(logs().some((l) => l.kind === 'explain' && l.summary === '运营在页面上手动操作')).toBe(true)
+    expect(find(r.id)?.status).toBe('countdown')
+    await tick(COUNTDOWN_MS - 1000)
+    expect(calls).toHaveLength(1)
+    expect(find(r.id)?.status).toBe('succeeded')
+  })
+
+  it('安全红线：即使默认允许覆盖手动操作，一键接管后仍立即全部停下不再执行', async () => {
+    const { engine, calls, find } = setup({ allowAuto: true, levels: { F2: 'auto' } })
+    const r = engine.submit(explain(3, 'auto'))
+    await tick(1000)
+    engine.takeover('button')
+    expect(engine.getState()).toMatchObject({ mode: 'paused', pausedBy: 'button' })
+    expect(find(r.id)?.status).toBe('cancelled')
+    expect(engine.submit(explain(2, 'auto'))).toMatchObject({ status: 'blocked', detail: expect.stringContaining('已暂停') })
+    await tick(600_000)
+    expect(calls).toHaveLength(0)
   })
 })
 

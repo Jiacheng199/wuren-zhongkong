@@ -22,6 +22,7 @@ interface Over {
   levels?: Partial<EngineState['levels']>
   limits?: Partial<SessionConfig['limits']>
   keepExplain?: SessionConfig['keepExplain'] | null
+  overrideManualWhileRunning?: boolean
   products?: Product[]
   resume?: boolean
 }
@@ -32,6 +33,7 @@ function makeConfig(over: Over = {}): SessionConfig {
     voice: DEFAULT_VOICE,
     timeline: [],
     levels: { F1: 'confirm', F2: 'confirm', F3: 'confirm', ...over.levels },
+    ...(over.overrideManualWhileRunning !== undefined ? { overrideManualWhileRunning: over.overrideManualWhileRunning } : {}),
     limits: { ...DEFAULT_LIMITS, ...over.limits }
   }
   // null 表示配置里根本没有这一项
@@ -330,8 +332,8 @@ describe('持续讲解：按时续弹', () => {
 })
 
 describe('持续讲解：顺延，不丢', () => {
-  it('运营刚手动点过讲解类按钮：manualPrioritySec 内不点，过了再点', async () => {
-    const t = setup()
+  it('关闭接管覆盖手动操作时，运营刚手动点过讲解类按钮：manualPrioritySec 内不点，过了再点', async () => {
+    const t = setup({ overrideManualWhileRunning: false })
     await explainOk(t, 3)
     await tick(55_000)
     t.engine.noteManualAction('explain')
@@ -344,6 +346,23 @@ describe('持续讲解：顺延，不丢', () => {
     expect(t.pops().map((c) => c.at - T0)).toEqual([65_000])
     // 之后还是按间隔走
     expect(t.keep()?.nextPopAt).toBe(T0 + 125_000)
+  })
+
+  it('RD-0081：默认开启接管覆盖手动操作时，运营手动点讲解后 1 秒内持续讲解续弹照常按点触发不被延后 10 秒', async () => {
+    const t = setup()
+    await explainOk(t, 3)
+    await tick(59_000)
+    t.engine.noteManualAction('explain')
+    expect(t.logs().some((l) => l.kind === 'explain' && l.summary === '运营在页面上手动操作')).toBe(true)
+    await tick(1000) // 原定的 60 秒
+    expect(t.pops().map((c) => c.at - T0)).toEqual([60_000])
+    expect(t.keep()).toMatchObject({ count: 1, nextPopAt: T0 + 120_000 })
+
+    // 一键接管后立刻停止续弹
+    t.engine.takeover('button')
+    expect(t.keep()).toBeUndefined()
+    await tick(600_000)
+    expect(t.pops()).toHaveLength(1)
   })
 
   it('运营手动点的是别的按钮（福袋）：不影响续弹', async () => {
@@ -639,7 +658,7 @@ describe('持续讲解：一键接管', () => {
   })
 
   it('顺延中的续弹（等人工优先过去）也不会在接管后补上', async () => {
-    const t = setup()
+    const t = setup({ overrideManualWhileRunning: false })
     await explainOk(t, 3)
     await tick(58_000)
     t.engine.noteManualAction('explain')

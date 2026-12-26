@@ -491,7 +491,13 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     return undefined
   }
 
+  /** 接管中（运行中）是否允许软件覆盖运营在百应页面上的手动操作（RD-0081，默认 true） */
+  function overrideManual(): boolean {
+    return config?.overrideManualWhileRunning !== false
+  }
+
   function manualBlock(kind: ActionKind, at: number): string | undefined {
+    if (overrideManual() && state.mode === 'running') return undefined
     const last = lastManual.get(kind)
     if (last !== undefined && at - last < limits.manualPrioritySec * 1000) {
       return `运营刚手动操作过，${limits.manualPrioritySec} 秒内同类动作不自动执行`
@@ -1226,7 +1232,9 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     }
     // 执行器正忙、或还有确认过的动作在排队：等它们做完，pump 收尾时会再来
     if (running || queue.length > 0) return
-    const manualAt = Math.max(lastManual.get('explain') ?? Number.NEGATIVE_INFINITY, lastManual.get('explainPop') ?? Number.NEGATIVE_INFINITY)
+    const manualAt = overrideManual()
+      ? Number.NEGATIVE_INFINITY
+      : Math.max(lastManual.get('explain') ?? Number.NEGATIVE_INFINITY, lastManual.get('explainPop') ?? Number.NEGATIVE_INFINITY)
     const earliest = Math.max(lastExecEndAt + limits.minClickIntervalMs, manualAt + limits.manualPrioritySec * 1000)
     if (at < earliest) {
       scheduleKeep(earliest)
@@ -1483,6 +1491,8 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
         const at = now()
         lastManual.set(kind, at)
         writeLog({ at, feature: FEATURE_OF[kind], kind, reason: { type: 'manual', by: 'operator' }, summary: '运营在页面上手动操作' })
+        // RD-0081：接管中允许覆盖手动操作时，保留操作日志，但不再取消正在倒数或排队的自动动作
+        if (overrideManual() && state.mode === 'running') return
         // 正在倒数、或倒数完在排队的同类动作让路；运营亲手确认过的不动
         for (const record of [...live.values()]) {
           if (record.kind !== kind || running?.id === record.id) continue

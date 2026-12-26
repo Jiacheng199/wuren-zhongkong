@@ -24,6 +24,7 @@ interface Over {
   levels?: Partial<EngineState['levels']>
   products?: Product[]
   keepExplain?: SessionConfig['keepExplain']
+  overrideManualWhileRunning?: boolean
   allowAuto?: boolean
   resume?: boolean
 }
@@ -34,6 +35,7 @@ function makeConfig(over: Over = {}): SessionConfig {
     voice: DEFAULT_VOICE,
     timeline: [],
     levels: { F1: 'confirm', F2: 'confirm', F3: 'confirm', ...over.levels },
+    ...(over.overrideManualWhileRunning !== undefined ? { overrideManualWhileRunning: over.overrideManualWhileRunning } : {}),
     limits: { ...DEFAULT_LIMITS }
   }
   // null 表示配置里根本没有这一项
@@ -227,8 +229,8 @@ describe('听到口令直接讲解：护栏照旧', () => {
     expect(t.engine.submit(voice(3)).status).toBe('executing')
   })
 
-  it('运营手动点过讲解的 10 秒内不直接执行，退回出确认卡片；过了又直接执行', async () => {
-    const t = setup()
+  it('关闭接管覆盖手动操作时，运营手动点过讲解的 10 秒内不直接执行，退回出确认卡片；过了又直接执行', async () => {
+    const t = setup({ overrideManualWhileRunning: false })
     t.engine.noteManualAction('explain')
     await tick(9_999)
     const r = t.engine.submit(voice(3))
@@ -238,14 +240,14 @@ describe('听到口令直接讲解：护栏照旧', () => {
     expect(t.engine.submit(voice(2)).status).toBe('executing')
   })
 
-  it('没开直接讲解时，人工优先还是原来的做法：拦下', () => {
-    const t = setup({ direct: false })
+  it('关闭接管覆盖手动操作且没开直接讲解时，人工优先还是原来的做法：拦下', () => {
+    const t = setup({ direct: false, overrideManualWhileRunning: false })
     t.engine.noteManualAction('explain')
     expect(t.engine.submit(voice(3))).toMatchObject({ status: 'blocked', detail: expect.stringContaining('手动') })
   })
 
-  it('排队等间隔的时候运营手动点了讲解：这次直接执行作废', async () => {
-    const t = setup()
+  it('关闭接管覆盖手动操作时，排队等间隔的时候运营手动点了讲解：这次直接执行作废', async () => {
+    const t = setup({ overrideManualWhileRunning: false })
     t.engine.submit(voice(1))
     const b = t.engine.submit(voice(2))
     await tick(500)
@@ -253,6 +255,31 @@ describe('听到口令直接讲解：护栏照旧', () => {
     expect(t.find(b.id)).toMatchObject({ status: 'blocked', detail: expect.stringContaining('手动') })
     await tick(60_000)
     expect(t.calls).toHaveLength(1)
+  })
+
+  it('RD-0081：默认开启接管覆盖手动操作时，运营手动点讲解后 1 秒内语音直接讲解可立即覆盖执行、排队中也不取消', async () => {
+    const t = setup()
+    t.engine.noteManualAction('explain')
+    expect(t.logs().some((l) => l.kind === 'explain' && l.summary === '运营在页面上手动操作')).toBe(true)
+
+    await tick(1000)
+    const first = t.engine.submit(voice(1))
+    expect(first).toMatchObject({ status: 'executing', level: 'auto' })
+    const second = t.engine.submit(voice(2))
+    expect(second).toMatchObject({ status: 'executing', level: 'auto' })
+
+    // 排队等 1 秒间隔期间运营在页面上手动点过讲解：不取消队列里的自动动作
+    await tick(500)
+    t.engine.noteManualAction('explain')
+    expect(t.find(second.id)?.status).toBe('executing')
+    await tick(500)
+    expect(t.calls.map((c) => c.record.cartIndex)).toEqual([1, 2])
+
+    // 一键接管后立即停下不再执行
+    t.engine.takeover('button')
+    expect(t.engine.submit(voice(3))).toMatchObject({ status: 'blocked', detail: expect.stringContaining('已暂停') })
+    await tick(60_000)
+    expect(t.calls).toHaveLength(2)
   })
 
   it('两次点击间隔不小于 1 秒：连着两句口令，第二个排队', async () => {
