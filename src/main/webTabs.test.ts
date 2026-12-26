@@ -125,11 +125,13 @@ import {
   isIsolatedShopFlowUrl,
   isLiveScreenUrl,
   isShopCompassEntryUrl,
+  isShopLiveListUrl,
   liveScreenShopEntryUrl,
   liveScreenShopUrl,
   liveScreenTalentUrl,
   liveScreenUrl,
-  liveUrl
+  liveUrl,
+  type ScreenPageEventMeta
 } from './webTabs'
 
 function createHost(startUrl = liveUrl, mock = false) {
@@ -851,5 +853,166 @@ describe('webTabs：SPA 参数同步、导航中止自动恢复与 enterBrowse/g
     await Promise.resolve()
     expect(blockedHandoff.preventDefault).not.toHaveBeenCalled()
     expect(tenthView.webContents.isDestroyed()).toBe(false)
+  })
+
+  it('RD-0082：后台静默打开直播大屏不抢占前台、启动 5s 保活心跳、准确上报 background 状态并支持 hideLiveScreen 收回后台', async () => {
+    vi.useFakeTimers()
+    try {
+      const { page, home, tabs, lastTabState } = createHost()
+      const events: Array<{ id: number; attached: boolean; url?: string; meta?: ScreenPageEventMeta }> = []
+      home.on('wzk-screen-page', (wc: FakeWebContents, attached: boolean, url?: string, meta?: ScreenPageEventMeta) => {
+        events.push({ id: wc.id, attached, url, meta })
+      })
+
+      expect(tabs.hasLiveScreen()).toBe(false)
+
+      // 1. 后台静默打开达人版大屏：不切走前台（active 保持 0，原百应页保持可见），大屏离屏绘制并启动 5s 保活
+      expect(tabs.openLiveScreen('talent', { background: true })).toEqual({ ok: true })
+      expect(tabs.hasLiveScreen()).toBe(true)
+      expect(tabs.getBrowseState().active).toBe(0)
+      expect(lastTabState().active).toBe(0)
+      expect(page.getVisible()).toBe(true)
+
+      expect(events).toHaveLength(1)
+      expect(events[0]).toMatchObject({
+        attached: true,
+        url: liveScreenTalentUrl,
+        meta: { isolatedShopSession: false, background: true }
+      })
+
+      const talentView = hoisted.createdViews.find((v) => v.webContents.id === events[0]!.id)!
+      expect(talentView.getVisible()).toBe(false)
+      expect(talentView.getBounds().width).toBeGreaterThan(0)
+      expect(talentView.getBounds().height).toBeGreaterThan(0)
+      const webPrefs = talentView.options['webPreferences'] as Record<string, unknown>
+      expect(webPrefs['backgroundThrottling']).toBe(false)
+      expect(String(webPrefs['preload'])).toMatch(/preload[\\/]screen\.js$/)
+
+      // 后台保活每 5 秒触发一次 1x1 抓帧
+      await vi.advanceTimersByTimeAsync(10_500)
+      expect(talentView.webContents.capturePage).toHaveBeenCalledTimes(2)
+
+      // 2. 后台主帧加载失败后，再次后台调用 openLiveScreen('talent', { background: true }) 在后台重载恢复且不切前台
+      talentView.webContents.loadURL.mockClear()
+      talentView.webContents.emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', liveScreenTalentUrl, true)
+      expect(tabs.openLiveScreen('talent', { background: true })).toEqual({ ok: true })
+      expect(talentView.webContents.loadURL).toHaveBeenCalledTimes(1)
+      expect(tabs.getBrowseState().active).toBe(0)
+      expect(talentView.getVisible()).toBe(false)
+
+      // 3. 用户点击“查看大屏”切到前台：上报 background: false，并停止后台保活定时器
+      expect(tabs.openLiveScreen()).toEqual({ ok: true })
+      expect(tabs.getBrowseState().active).toBe(talentView.webContents.id)
+      expect(talentView.getVisible()).toBe(true)
+      expect(events.at(-1)?.meta).toEqual({ isolatedShopSession: false, background: false })
+      talentView.webContents.capturePage.mockClear()
+      await vi.advanceTimersByTimeAsync(10_500)
+      expect(talentView.webContents.capturePage).not.toHaveBeenCalled()
+
+      // 4. 面板切走（layout visible=false）与切回（visible=true）同步 background 元信息
+      tabs.layout({ x: 0, y: 0, width: 1200, height: 800 }, false)
+      expect(events.at(-1)?.meta).toEqual({ isolatedShopSession: false, background: true })
+      tabs.layout({ x: 0, y: 0, width: 1200, height: 800 }, true)
+      expect(events.at(-1)?.meta).toEqual({ isolatedShopSession: false, background: false })
+
+      // 5. hideLiveScreen / openLiveScreen(undefined, { hide: true }) 收回后台，回到原百应页且不销毁大屏、重启保活
+      expect(tabs.openLiveScreen(undefined, { hide: true })).toEqual({ ok: true })
+      expect(tabs.getBrowseState().active).toBe(0)
+      expect(page.getVisible()).toBe(true)
+      expect(talentView.getVisible()).toBe(false)
+      expect(talentView.webContents.isDestroyed()).toBe(false)
+      expect(events.at(-1)?.meta).toEqual({ isolatedShopSession: false, background: true })
+      await vi.advanceTimersByTimeAsync(5_500)
+      expect(talentView.webContents.capturePage).toHaveBeenCalledTimes(1)
+
+      // 6. 若存在直播浏览副本，查看大屏后再调 hideLiveScreen 自动切回 browse 而非强退到 0
+      home.emit('wzk-browse-ready', true)
+      expect(tabs.enterBrowse()).toEqual({ ok: true })
+      const browseId = tabs.getBrowseState().active
+      expect(browseId).not.toBe(0)
+      expect(tabs.openLiveScreen()).toEqual({ ok: true })
+      expect(tabs.getBrowseState().active).toBe(talentView.webContents.id)
+      expect(tabs.hideLiveScreen()).toEqual({ ok: true })
+      expect(tabs.getBrowseState().active).toBe(browseId)
+      expect(talentView.getVisible()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('RD-0082：后台跨视角切到商家罗盘 + /shop/live-list 纯只读自动跟随进入大屏不抢占前台、拒绝非法 URL', async () => {
+    const { home, tabs } = createHost()
+    const events: Array<{ id: number; attached: boolean; url?: string; meta?: ScreenPageEventMeta }> = []
+    home.on('wzk-screen-page', (wc: FakeWebContents, attached: boolean, url?: string, meta?: ScreenPageEventMeta) => {
+      events.push({ id: wc.id, attached, url, meta })
+    })
+
+    expect(isShopLiveListUrl(liveScreenShopEntryUrl)).toBe(true)
+    expect(isShopLiveListUrl(`${liveScreenShopEntryUrl}?tab=live`)).toBe(true)
+    expect(isShopLiveListUrl(liveScreenShopUrl)).toBe(false)
+
+    // 先后台打开达人版，再后台切到商家罗盘：不切走 active=0，平滑替换旧达人标签
+    expect(tabs.openLiveScreen('talent', { background: true })).toEqual({ ok: true })
+    const talentId = events[0]!.id
+    const talentView = hoisted.createdViews.find((v) => v.webContents.id === talentId)!
+
+    expect(tabs.openLiveScreen('shop', { background: true })).toEqual({ ok: true })
+    await Promise.resolve()
+    expect(tabs.getBrowseState().active).toBe(0)
+    expect(talentView.webContents.isDestroyed()).toBe(true)
+
+    const shopEvent = events.find((e) => e.attached && e.url === liveScreenShopEntryUrl)!
+    expect(shopEvent.meta).toEqual({ isolatedShopSession: true, background: true })
+    const shopView = hoisted.createdViews.find((v) => v.webContents.id === shopEvent.id)!
+    expect(shopView.getVisible()).toBe(false)
+    shopView.webContents.loadURL.mockClear()
+
+    // 非法 URL 或达人版 URL 被静默拒绝
+    shopView.webContents.ipc.emit(
+      'wzk-screen:auto-follow',
+      { senderFrame: shopView.webContents.mainFrame },
+      'https://evil.example/screen/live/shop?live_room_id=1'
+    )
+    shopView.webContents.ipc.emit(
+      'wzk-screen:auto-follow',
+      { senderFrame: shopView.webContents.mainFrame },
+      `${liveScreenTalentUrl}?room_id=1`
+    )
+    expect(shopView.webContents.loadURL).not.toHaveBeenCalled()
+
+    // 合法商家大屏带参 URL：在后台原地平滑跟随导航，保留 origin Referer 且不切前台
+    const targetShopScreen = `${liveScreenShopUrl}?live_room_id=987654321`
+    shopView.webContents.ipc.emit(
+      'wzk-screen:auto-follow',
+      { senderFrame: shopView.webContents.mainFrame },
+      targetShopScreen
+    )
+    expect(shopView.webContents.loadURL).toHaveBeenCalledWith(targetShopScreen, {
+      httpReferrer: 'https://compass.jinritemai.com/'
+    })
+    expect(tabs.getBrowseState().active).toBe(0)
+    expect(shopView.getVisible()).toBe(false)
+  })
+
+  it('RD-0082：mock 模式下同样支持后台静默打开与 hideLiveScreen', () => {
+    const mockStart = 'file:///mock/index.html'
+    const { home, tabs } = createHost(mockStart, true)
+    const events: Array<{ attached: boolean; meta?: ScreenPageEventMeta }> = []
+    home.on('wzk-screen-page', (_wc: FakeWebContents, attached: boolean, _url?: string, meta?: ScreenPageEventMeta) => {
+      events.push({ attached, meta })
+    })
+
+    expect(tabs.openLiveScreen(undefined, { background: true })).toEqual({ ok: true })
+    expect(tabs.hasLiveScreen()).toBe(true)
+    expect(tabs.getBrowseState().active).toBe(0)
+    expect(events.at(-1)).toEqual({ attached: true, meta: { isolatedShopSession: false, background: true } })
+
+    expect(tabs.openLiveScreen()).toEqual({ ok: true })
+    expect(tabs.getBrowseState().active).not.toBe(0)
+    expect(events.at(-1)).toEqual({ attached: true, meta: { isolatedShopSession: false, background: false } })
+
+    expect(tabs.hideLiveScreen()).toEqual({ ok: true })
+    expect(tabs.getBrowseState().active).toBe(0)
+    expect(events.at(-1)).toEqual({ attached: true, meta: { isolatedShopSession: false, background: true } })
   })
 })
