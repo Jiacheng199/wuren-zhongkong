@@ -7,6 +7,7 @@ import {
   buildMissingColumnHint,
   computeClicksTrend,
   createProductMetricsTracker,
+  createScreenSampleArbiter,
   evaluateProductSignal,
   sanitizeScreenSample
 } from './productMetrics'
@@ -389,5 +390,52 @@ describe('productMetrics 时间序列、Top-N 排行与信号引擎', () => {
     expect(isLiveScreenUrl(`${mockScreen}?detail=1#top`, true)).toBe(true)
     expect(isLiveScreenUrl(mockIndex, true)).toBe(false)
     expect(isLiveScreenUrl(liveScreenUrl, true)).toBe(false)
+  })
+
+  it('RD-0073：createScreenSampleArbiter 防止后台非商品页空快照覆盖另一个有效商品页榜单，同时不阻断单标签清空', () => {
+    let t = 1_000_000
+    const arbiter = createScreenSampleArbiter({ now: () => t, activeWindowMs: 15_000 })
+    const tracker = createProductMetricsTracker({ now: () => t })
+
+    const goodSample = {
+      at: t,
+      tab: 'cart' as const,
+      columns: { hasClicks5m: true, hasClickRate: true, hasClickConvertRate: true, hasExposureConvertRate: false },
+      rows: [{ cartIndex: 5, title: '主推德训鞋', clicks5m: 25, clickRatePct: 12, clickConvertRatePct: 3.2 }]
+    }
+    const emptyUnknownSample = {
+      at: t,
+      tab: 'unknown' as const,
+      columns: { hasClicks5m: false, hasClickRate: false, hasClickConvertRate: false, hasExposureConvertRate: false },
+      rows: []
+    }
+
+    expect(arbiter.accept(1, null)).toBe(false)
+    expect(arbiter.accept(1, goodSample)).toBe(true)
+    tracker.ingestSample(goodSample)
+    expect(tracker.getState().ranking).toHaveLength(1)
+
+    // 2.5 秒后标签 2（停在「数据」页）上报空快照 → 必须被抑制，不覆盖标签 1 的有效榜单
+    t += 2_500
+    expect(arbiter.accept(2, { ...emptyUnknownSample, at: t })).toBe(false)
+    expect(tracker.getState().ranking).toHaveLength(1)
+    expect(tracker.getState().ranking[0]?.cartIndex).toBe(5)
+
+    // 标签 2 报 blocked: true → 放行
+    t += 500
+    expect(arbiter.accept(2, { ...emptyUnknownSample, at: t, blocked: true })).toBe(true)
+
+    // 标签 1 自身真正清空商品行（单源真实清空）→ 放行
+    t += 1_000
+    expect(arbiter.accept(1, { ...emptyUnknownSample, at: t, tab: 'cart', explicitlyEmpty: true })).toBe(true)
+    tracker.ingestSample({ ...emptyUnknownSample, at: t, tab: 'cart', explicitlyEmpty: true })
+    expect(tracker.getState().ranking).toHaveLength(0)
+
+    // 标签 1 再次上报有效商品后被关闭（remove(1)）→ 标签 2 的空快照恢复放行
+    t += 1_000
+    expect(arbiter.accept(1, { ...goodSample, at: t })).toBe(true)
+    arbiter.remove(1)
+    t += 1_000
+    expect(arbiter.accept(2, { ...emptyUnknownSample, at: t })).toBe(true)
   })
 })

@@ -55,7 +55,11 @@ export function LiveScreenBar({ enabled, now }: Props) {
   } else if (metrics?.connected) {
     const kindText = metrics.conversionRateKind === 'click' ? '点击转化' : metrics.conversionRateKind === 'exposure' ? '曝光转化' : '待勾列'
     title = metrics.ranking.length > 0 ? `提词屏商品榜 · 实时同步 Top ${metrics.ranking.length}（${kindText}）` : '提词屏商品榜 · 已连大屏，等待商品数据'
-    sub = metrics.missingColumnHint ?? '切回中控台/浏览页时后台持续只读同步，绝不点击大屏'
+    sub =
+      metrics.missingColumnHint ??
+      (metrics.ranking.length === 0 && metrics.tab === 'unknown'
+        ? '请在大屏左侧切到「商品」页以同步近 5 分钟商品榜'
+        : '切回中控台/浏览页时后台持续只读同步，绝不点击大屏')
     btnLabel = metrics.missingColumnHint ? '去大屏配置' : '查看大屏'
   }
 

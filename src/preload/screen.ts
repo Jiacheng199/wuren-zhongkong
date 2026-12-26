@@ -25,6 +25,7 @@ if (window.top === window) {
   const emitSample = (): void => {
     if (disposed) return
     try {
+      if (!observer && document.body) attachObserver()
       const now = Date.now()
       const sample = readLiveScreenSample(document, now)
       lastSentAt = now
