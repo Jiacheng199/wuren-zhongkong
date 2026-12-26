@@ -207,7 +207,8 @@ it.skipIf(!enabled)('没有跨页标识仅确认当前一对，切回保留绑�
 for (const trigger of ['人工回复','人工切品','换场'] as const) {
   it.skipIf(!enabled)(trigger+'取消已排队的操作，迟到确认不补发',async()=>{
     requireBuild()
-    const app=await launchApp({config,replay:'01:59 欢迎大家'})
+    // 人工回复/人工切品验证关闭覆盖开关（overrideManualWhileRunning: false）的传统护栏；换场在默认开启覆盖（true）下也必须立刻暂停
+    const app=await launchApp({config: { ...config, overrideManualWhileRunning: trigger === '换场' }, replay:'01:59 欢迎大家'})
     try {
       const k=await attachCopy(app)
       if (trigger==='人工回复') {
@@ -461,7 +462,8 @@ it.skipIf(!enabled)('RD-0058：超宽横向滚动容器隐藏页可安全滚入�
     expect(await app.js('page', '[document.scrollingElement.scrollLeft, __mock.listScrollTop()]')).toEqual([0, 0])
     await app.run("h.home.setZoomFactor(1)")
 
-    // 切换为不可横向滚动（overflow-x: clip 禁止脚本与用户横向滚动），按钮仍在视口外：必须严格拒点（clicks 不增加）
+    // 切换为不可横向滚动（overflow-x: clip 禁止脚本与用户横向滚动），按钮仍在视口外：必须严格拒点（clicks 不增加）；
+    // RD-0081 默认接管覆盖模式下，单次按钮不在屏幕内仅单条失败拒点，不误退出接管
     const clicksBefore = (await k.page()).clicks
     await app.js('page', `(() => {
       document.getElementById('rd58-hscroll').textContent = 'html, body { overflow-x: clip !important; } .rl-list { overflow-x: clip !important; max-width: 900px !important; } .rl-vscroll { width: 1750px !important; min-width: 1750px !important; } .rl-list [role="button"] { width: 1720px !important; min-width: 1720px !important; }'
@@ -471,8 +473,10 @@ it.skipIf(!enabled)('RD-0058：超宽横向滚动容器隐藏页可安全滚入�
     await app.js('page', "(()=>{const a=document.createElement('a');a.href='screen.html';a.target='_blank';document.body.append(a);a.click()})()")
     await until('再次隐藏原页', () => app.run('return !h.visible()'))
     expect(await app.js('console', 'window.wzk.explainNow(2)')).toMatchObject({ ok: true })
-    await until('不可横向滚动时拒点并暂停', async () => (await k.state()).mode === 'paused', 15000)
+    const r2 = await k.waitRecent('不可横向滚动时严格拒点', r => r.cartIndex === 2 && r.kind === 'explain' && r.status !== 'executing', 15000)
+    expect(r2.status).toBe('failed')
+    expect(r2.detail).toContain('不在屏幕内')
     expect((await k.page()).clicks).toBe(clicksBefore)
-    expect((await k.state()).alerts.some(a => a.message.includes('不在屏幕内'))).toBe(true)
+    expect((await k.state()).mode).toBe('running')
   } finally { await app.close() }
 })

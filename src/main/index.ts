@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { mkdirSync } from 'node:fs'
 import { app, BaseWindow, BrowserWindow, globalShortcut, ipcMain, safeStorage, shell } from 'electron'
 import { CONFIG_SECTIONS, IPC, type ConfigSection, type WindowName } from '@shared/ipc'
-import { PRODUCT_METRICS_IPC } from '@shared/productMetrics'
+import { PRODUCT_METRICS_IPC, type OpenLiveScreenOptions } from '@shared/productMetrics'
 import type { EngineState, ModelPurpose, PageProbeExportResult, PageWindowState, SessionConfig, UpdateInfo } from '@shared/types'
 import { createCommentAssistant, createCommentRecorder, createReplyProposer, wireCommentIpc, type CommentAssistant, type CommentRecorder } from './comments'
 import { createConfigStore } from './config'
@@ -180,6 +180,23 @@ function start(): void {
   const activeScreenTabIds = new Set<number>()
   const screenDiagCleanups = new Map<Electron.Session, () => void>()
   const screenSampleListeners = new WeakMap<Electron.WebContents, (event: Electron.IpcMainEvent, sample: unknown) => void>()
+  // RD-0082：进入中控台后自动后台连接大屏数据页；用户手动关闭后本场不再反复强开，重新登录或手动点开/改开关后重置
+  let onLiveConsole = false
+  let autoScreenTriggered = false
+  let userClosedScreen = false
+  let lastAutoConnectPref = config.get().prompterProductRank?.autoConnect !== false
+  let lastProductRankEnabled = config.get().prompterProductRank?.enabled !== false
+
+  const tryAutoConnectLiveScreen = (): void => {
+    if (!main?.openLiveScreen || !onLiveConsole) return
+    if (autoScreenTriggered || userClosedScreen || activeScreenTabs.size > 0 || main.hasLiveScreen?.()) return
+    const pmCfg = config.get().prompterProductRank
+    if (pmCfg?.enabled === false || pmCfg?.autoConnect === false) return
+    autoScreenTriggered = true
+    const variant = pmCfg?.sourceVariant === 'shop' ? 'shop' : 'talent'
+    const res = main.openLiveScreen(variant, { background: true })
+    if (!res.ok) autoScreenTriggered = false
+  }
 
   // 开播自检：只读页面，不点。找不到元素的功能会被关掉（档位变成 off），重新检查找到了再恢复
   /** 切到其他业务页后仍监测百应渲染。 */
@@ -521,9 +538,20 @@ function start(): void {
     ipcMain.handle(IPC.getPanels, () => panelState())
     ipcMain.handle(IPC.takeConfigSection, () => takeConfigSection())
     ipcMain.handle(IPC.productMetricsGetState, () => productMetrics.getState())
-    ipcMain.handle(IPC.openLiveScreen, (_e, rawVariant?: unknown) => {
+    ipcMain.handle(IPC.openLiveScreen, (_e, rawVariant?: unknown, rawOptions?: unknown) => {
       const variant = rawVariant === 'shop' || rawVariant === 'talent' ? rawVariant : undefined
-      return main?.openLiveScreen ? main.openLiveScreen(variant) : { ok: false, message: '主窗口尚未就绪' }
+      let options: OpenLiveScreenOptions | undefined
+      if (rawOptions && typeof rawOptions === 'object' && !Array.isArray(rawOptions)) {
+        const obj = rawOptions as Record<string, unknown>
+        const parsed: OpenLiveScreenOptions = {}
+        if (typeof obj['background'] === 'boolean') parsed.background = obj['background']
+        if (typeof obj['hide'] === 'boolean') parsed.hide = obj['hide']
+        if (parsed.background !== undefined || parsed.hide !== undefined) options = parsed
+      }
+      if (options?.hide !== true) {
+        userClosedScreen = false
+      }
+      return main?.openLiveScreen ? main.openLiveScreen(variant, options) : { ok: false, message: '主窗口尚未就绪' }
     })
     return { imageRelay: device.imageRelay, acceptanceRelay: device.acceptanceRelay, getAdminPeerIp: device.getPeerIp }
   }
@@ -551,6 +579,8 @@ function start(): void {
         const isolated = meta?.isolatedShopSession === true
         productMetrics.setIsolatedShopSession(isolated)
         productMetrics.setScreenVariant(resolvedVariant ?? (isolated ? 'shop' : undefined))
+        productMetrics.setBackground(meta?.background === true)
+        userClosedScreen = false
         if (activeScreenTabs.has(screenWc)) return
         const sourceId = screenWc.id
         // 新大屏标签接入时重置被动网络诊断，避免旧会话历史错误串入新会话
@@ -571,6 +601,7 @@ function start(): void {
           activeScreenTabIds.delete(sourceId)
           screenSampleArbiter.remove(sourceId)
           if (activeScreenTabs.size === 0) {
+            if (!webContents.isDestroyed() && onLiveConsole) userClosedScreen = true
             screenNetworkDiag.reset()
             productMetrics.setConnected(false)
           }
@@ -584,6 +615,7 @@ function start(): void {
       activeScreenTabIds.delete(screenWc.id)
       screenSampleArbiter.remove(screenWc.id)
       if (activeScreenTabs.size === 0) {
+        if (!webContents.isDestroyed() && onLiveConsole) userClosedScreen = true
         screenNetworkDiag.reset()
         productMetrics.setConnected(false)
       }
@@ -628,6 +660,7 @@ function start(): void {
       if (signal.reason !== 'loginExpired') engine.raiseAlert({ code: 'other', message: `${signal.message}。已把百应页面调出来并暂停，处理好后点“恢复”` })
     }
     const activeBaiyingRules = hotfix?.getActiveRules() ?? BAIYING_RULES_DRAFT
+    const overrideManualWhileRunning = (): boolean => config.get().overrideManualWhileRunning !== false
     if (useMock || allowRealClicks) {
       const adapter = installPageAdapter({
         webContents,
@@ -635,6 +668,7 @@ function start(): void {
         log: (entry) => logStore.append(entry),
         onSummonNeeded,
         onSummonOriginal,
+        overrideManualWhileRunning,
         sweep: { whyNotAllowed: sweepWhyNot },
         rules: useMock ? MOCK_RULES : activeBaiyingRules,
         // 改价前核对：页面上这个序号的商品标题，要和本场商品表里的是同一个（排品对不上就不改）
@@ -648,7 +682,7 @@ function start(): void {
       // 真实页面：只接“读”的一半（当前讲解、在线人数、登录是否失效），不接执行器，所以不可能点击
       const readOnly = createPageBridge(webContents, { rules: activeBaiyingRules })
       const connection = connectPageToEngine(readOnly, engine, { onSummonNeeded })
-      const background = installBackgroundExplain(webContents, readOnly, activeBaiyingRules, engine, connection.catalog, true, onSummonOriginal)
+      const background = installBackgroundExplain(webContents, readOnly, activeBaiyingRules, engine, connection.catalog, true, onSummonOriginal, overrideManualWhileRunning)
       const manual = attachCartSweeper({ bridge: readOnly, connection })
       const reader = background ? automaticCart(readOnly, background, connection, manual, () => false) : manual
       cartSweeper = reader
@@ -662,7 +696,17 @@ function start(): void {
     // 大模型没接（默认不发任何请求），建议回复只来自标准答案库。
     // 每场评论记成 CSV，本机用户数据目录的 comments 文件夹保留 90 天。
     const pageBridge = bridge
-    pageBridge.onSnapshot((snap) => transcript?.observeTalk(snap))
+    pageBridge.onSnapshot((snap) => {
+      transcript?.observeTalk(snap)
+      if (snap.page === 'liveConsole' && snap.loggedIn) {
+        onLiveConsole = true
+        tryAutoConnectLiveScreen()
+      } else if (snap.page === 'login' || !snap.loggedIn) {
+        onLiveConsole = false
+        autoScreenTriggered = false
+        userClosedScreen = false
+      }
+    })
     webContents.on('did-start-loading', () => transcript?.observeTalk())
     webContents.on('render-process-gone', () => transcript?.observeTalk())
     // 帧心跳：收在后台的页面不刷新了，软件就滚不动列表、点不准 —— 马上调出并暂停
@@ -852,6 +896,15 @@ function start(): void {
       })
       config.subscribe((next) => {
         productMetrics.setConfig(next.prompterProductRank)
+        const nextAutoConnect = next.prompterProductRank?.autoConnect !== false
+        const nextEnabled = next.prompterProductRank?.enabled !== false
+        if ((nextAutoConnect && !lastAutoConnectPref) || (nextEnabled && !lastProductRankEnabled)) {
+          userClosedScreen = false
+          autoScreenTriggered = false
+        }
+        lastAutoConnectPref = nextAutoConnect
+        lastProductRankEnabled = nextEnabled
+        tryAutoConnectLiveScreen()
         cloud?.backup.noteConfigChanged()
       })
       feedback = installFeedback({
@@ -870,7 +923,8 @@ function start(): void {
             `百应页面：${page.separate ? `独立窗口，${page.summoned ? '显示着' : '收在后台'}` : '嵌在主窗口里'}，${{ ok: '在正常刷新', stalled: '没在刷新', unknown: '还没量到刷新状态' }[page.rendering ?? 'unknown']}`,
             (() => {
               const pm = productMetrics.getState()
-              return `大屏商品榜：${pm.connected ? `已连接（${pm.tab}，${pm.ranking.length}/${pm.totalRows} 品，口径 ${pm.conversionRateKind}${pm.blocked ? '，遮挡' : ''}）` : '未连接'}`
+              const pos = pm.background === true ? '后台，' : pm.background === false ? '前台，' : ''
+              return `大屏商品榜：${pm.connected ? `已连接（${pos}${pm.tab}，${pm.ranking.length}/${pm.totalRows} 品，口径 ${pm.conversionRateKind}${pm.blocked ? '，遮挡' : ''}）` : '未连接'}`
             })(),
             ...formatBackgroundFeedbackLines({
               bgState: backgroundInfo?.getState(),

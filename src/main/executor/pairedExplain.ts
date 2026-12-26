@@ -3,6 +3,7 @@ import type { ActionRecord } from '@shared/types'
 import type { LocateTargetEx, PageSnapshotEx } from '../../preload/page/protocol'
 import type { PageBridgeEx } from './bridge'
 import type { CatalogRow } from './cartCatalog'
+import { formatRecheckCoveredMessage } from './blockerMessage'
 import type { ExecutorBridge } from './executor'
 
 export function liveKey(snap: PageSnapshotEx): string | undefined {
@@ -131,6 +132,9 @@ export function pairedBridge(
         }
         const found = await back.locate(button)
         checkActive()
+        if (found.found && !found.visible && found.hidden === 'covered') {
+          throw Error(formatRecheckCoveredMessage(found.blockerKind, '讲解按钮'))
+        }
         const r = found.rect
         if (!found.found || !found.visible || found.disabled || !r || r.x !== rect.x || r.y !== rect.y ||
             r.width !== rect.width || r.height !== rect.height || found.text?.trim() !== (pop ? '弹出讲解卡' : '讲解')) {

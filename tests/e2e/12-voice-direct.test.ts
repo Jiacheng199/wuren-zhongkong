@@ -29,7 +29,8 @@ describe.skipIf(!enabled)('联调：听到口令直接讲解', { timeout: 120_00
       replay.push(`${String(Math.floor(at / 60)).padStart(2, '0')}:${String(at % 60).padStart(2, '0')} 来看${n}号链接`)
     }
     app = await launchWithScreen({
-      config: { ...base, levels: { F1: 'confirm', F2: 'confirm', F3: 'confirm' }, voiceDirectExplain: { enabled: true }, limits: { ...base.limits, explainDedupeSec: 0, confirmExpireSec: 5 } },
+      // 本套用例专项覆盖“关闭 RD-0081 覆盖开关（overrideManualWhileRunning: false）”时人工点击后 10 秒退回确认卡片的护栏
+      config: { ...base, overrideManualWhileRunning: false, levels: { F1: 'confirm', F2: 'confirm', F3: 'confirm' }, voiceDirectExplain: { enabled: true }, limits: { ...base.limits, explainDedupeSec: 0, confirmExpireSec: 5 } },
       replay: replay.join('\n')
     })
     k = kit(app)

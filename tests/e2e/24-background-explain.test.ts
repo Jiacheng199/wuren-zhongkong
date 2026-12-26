@@ -96,6 +96,7 @@ it.skipIf(!enabled)('后台已就绪时，前台人工切号和接管中断旧�
   requireBuild()
   const app = await launchApp({
     config: mockConfig({
+      overrideManualWhileRunning: false,
       levels, commentReply: { enabled: true, level: 'auto', minIntervalSec: 10, maxPerSession: 60 },
       comments: { answers: [{ id: 'invoice', keywords: ['开票'], answer: '下单后可申请开票' }] }
     }),
@@ -166,8 +167,14 @@ it.skipIf(!enabled)('后台失效或出现遮挡时不改点前台，不残留�
     await k.switchPage('?static=1&pair=1')
     await app.js('page', `document.querySelectorAll('.mt_v3')[7].lastElementChild.textContent = '未提供编号'`)
     await k.resume()
+    const afterMissingId = Date.now()
     expect(await explain(8)).toMatchObject({ ok: true })
-    await paused()
+    // RD-0081：单条商品缺少稳定编号属于非致命单次动作失败，拒点但保持接管运行中（不误退出接管）；
+    // 下方的遮挡弹窗与登录失效等致命故障仍立即暂停并释放后台页
+    const missingIdRes = await k.waitRecent('8 号缺少商品编号拒点', r => r.cartIndex === 8 && r.kind === 'explain' && r.createdAt >= afterMissingId && r.status !== 'executing')
+    expect(missingIdRes.status).toBe('failed')
+    expect(missingIdRes.detail).toContain('8 号缺少稳定商品编号')
+    expect((await k.state()).mode).toBe('running')
     await until('直播控制显示缺少商品编号', async () => (await k.consoleText()).includes('8 号缺少稳定商品编号'))
     expect((await k.page()).clicks).toBe(0)
     await k.switchPage('?static=1&pair=1')

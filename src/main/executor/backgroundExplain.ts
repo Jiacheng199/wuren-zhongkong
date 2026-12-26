@@ -31,6 +31,7 @@ export function isFatalBackgroundReason(reason: string): boolean {
   if (isModalBlockedReason(reason)) return true
   return (
     reason.includes('后台讲解按钮被遮挡') ||
+    reason.includes('讲解按钮已变化或被遮挡') ||
     reason.includes('登录已失效') ||
     reason.includes('登录失效') ||
     reason.includes('登录状态') ||

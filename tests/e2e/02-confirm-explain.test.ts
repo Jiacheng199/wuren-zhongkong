@@ -22,7 +22,8 @@ describe.skipIf(!enabled)('联调：确认档讲解、人工优先', { timeout: 
     app = await launchWithScreen({
       // 档位在界面上调（见第一个用例），这里先是默认的提示档。
       // 确认请求 5 秒作废：同一个号每 9 秒说一次，上一张卡片一定已经作废，不会被“相同的动作正在处理中”挡掉
-      config: { ...base, limits: { ...base.limits, confirmExpireSec: 5 } },
+      // 本套用例专项覆盖“关闭 RD-0081 覆盖开关（overrideManualWhileRunning: false）”时的 10 秒人工优先护栏
+      config: { ...base, overrideManualWhileRunning: false, limits: { ...base.limits, confirmExpireSec: 5 } },
       replay: cycleScript(['讲解3号链接', '讲解7号链接', '讲解 8 号链接'], 3)
     })
     k = kit(app)
