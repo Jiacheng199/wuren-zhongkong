@@ -1,7 +1,14 @@
 /** “讲解”一页：听到“N 号链接”以后怎么做、持续讲解、口令词、让模型判断（只显示状态）、话术记录 */
 import { useState } from 'react'
 import type { ConfigSection } from '@shared/ipc'
-import { DEFAULT_PROMPTER_PRODUCT_RANK, PROMPTER_PRODUCT_RANK_TOP_N } from '@shared/productMetrics'
+import {
+  DEFAULT_PRODUCT_COLLECT_FIELDS,
+  DEFAULT_PROMPTER_PRODUCT_RANK,
+  PROMPTER_PRODUCT_RANK_TOP_N,
+  type LiveScreenVariant,
+  type ProductCollectFields,
+  type ProductRankSortBy
+} from '@shared/productMetrics'
 import type { SessionConfig } from '@shared/types'
 import { DEFAULT_KEEP_EXPLAIN, KEEP_EXPLAIN_INTERVAL } from '../../main/config/sanitize'
 import { Choice, Fold, NumberInput, Row, Section, Toggle, WordList } from './fields'
@@ -41,10 +48,11 @@ export function ExplainPanel({ config, onPatch, onGo }: Props) {
   )
 }
 
-function ModeSection({ config, onPatch }: Pick<Props, 'config' | 'onPatch'>) {
+export function ModeSection({ config, onPatch }: Pick<Props, 'config' | 'onPatch'>) {
   const mode = explainMode(config)
   const { limits } = config
   const sec = limits.autoCountdownSec
+  const overrideManual = config.overrideManualWhileRunning !== false
   const scriptExplains = config.timeline.some((r) => r.enabled && r.action.kind === 'explain')
   const setLimits = (next: SessionConfig['limits']): void => onPatch({ limits: next })
   // 倒数秒数紧跟在“倒数后自动讲”下面；没选它的时候收在“间隔和限制”里，照样能改
@@ -77,9 +85,15 @@ function ModeSection({ config, onPatch }: Pick<Props, 'config' | 'onPatch'>) {
       )}
       {(mode === 'auto' || mode === 'direct') && directExplainHint(config.products) && <p className="warn note">{directExplainHint(config.products)}</p>}
       {directExplainUnused(config) && mode !== 'off' && <p className="hint note">以前打开过“听到就直接讲”，但没有起作用，现在按上面选中的来。想直接讲，选最后一项。</p>}
+      <Toggle
+        label="接管中允许覆盖我在百应页面上的手动操作"
+        desc="默认开启：运行中讲解状态变化不退出接管，自动讲解与续弹可直接覆盖你在百应页面上的点击，直到你主动点「一键接管 / 暂停」。关闭后恢复“手动点过后让 10 秒”。"
+        checked={overrideManual}
+        onChange={(next) => onPatch({ overrideManualWhileRunning: next })}
+      />
       <Fold
         title="间隔和限制"
-        summary={`同一个商品 ${limitText(limits, 'explainDedupeSec')}内不重复 · 卡片 ${limitText(limits, 'confirmExpireSec')}作废 · 你点过后让 ${limitText(limits, 'manualPrioritySec')} · 点击隔 ${limitText(limits, 'minClickIntervalMs')}`}
+        summary={`同一个商品 ${limitText(limits, 'explainDedupeSec')}内不重复 · 卡片 ${limitText(limits, 'confirmExpireSec')}作废 · ${overrideManual ? '运行中直接覆盖手动操作' : `你点过后让 ${limitText(limits, 'manualPrioritySec')}`} · 点击隔 ${limitText(limits, 'minClickIntervalMs')}`}
       >
         {folded.map((k) => (
           <LimitRow key={k} limitKey={k} limits={limits} onChange={setLimits} desc={k === 'autoCountdownSec' ? `自动讲解、自动发评论回复时用。填 0 就是不倒数。` : undefined} />
@@ -128,9 +142,40 @@ function KeepSection({ config, onPatch }: Pick<Props, 'config' | 'onPatch'>) {
   )
 }
 
-/** 提词屏“近 5 分钟商品榜”开关与展示设置（RD-0068） */
+const SOURCE_VARIANT_OPTIONS: readonly { value: LiveScreenVariant; label: string }[] = [
+  { value: 'talent', label: '达人版' },
+  { value: 'shop', label: '商家罗盘' }
+]
+
+const SORT_BY_OPTIONS: readonly { value: ProductRankSortBy; label: string }[] = [
+  { value: 'clicks5m', label: '近 5 分钟点击' },
+  { value: 'clickRate', label: '点击率' },
+  { value: 'conversionRate', label: '转化率' },
+  { value: 'gmv', label: '累计成交额' }
+]
+
+const COLLECT_FIELD_OPTIONS: readonly { key: keyof ProductCollectFields; label: string }[] = [
+  { key: 'clicks5m', label: '近5分点击' },
+  { key: 'clickRate', label: '点击率' },
+  { key: 'conversionRate', label: '转化率' },
+  { key: 'gmv', label: '成交额' },
+  { key: 'stock', label: '库存' },
+  { key: 'overview', label: '大盘实时概况' }
+]
+
+/** 提词屏“直播大屏后台采集”开关与展示设置（RD-0068 / RD-0082） */
 export function PrompterRankSection({ config, onPatch }: Pick<Props, 'config' | 'onPatch'>) {
-  const rank = { ...DEFAULT_PROMPTER_PRODUCT_RANK, ...config.prompterProductRank }
+  const rank = {
+    ...DEFAULT_PROMPTER_PRODUCT_RANK,
+    ...config.prompterProductRank,
+    autoConnect: config.prompterProductRank?.autoConnect ?? DEFAULT_PROMPTER_PRODUCT_RANK.autoConnect ?? true,
+    sourceVariant: config.prompterProductRank?.sourceVariant ?? DEFAULT_PROMPTER_PRODUCT_RANK.sourceVariant ?? 'talent',
+    sortBy: config.prompterProductRank?.sortBy ?? DEFAULT_PROMPTER_PRODUCT_RANK.sortBy ?? 'clicks5m',
+    collectFields: {
+      ...DEFAULT_PRODUCT_COLLECT_FIELDS,
+      ...config.prompterProductRank?.collectFields
+    }
+  }
   const topNOptions = Array.from(
     { length: PROMPTER_PRODUCT_RANK_TOP_N.max - PROMPTER_PRODUCT_RANK_TOP_N.min + 1 },
     (_, i) => PROMPTER_PRODUCT_RANK_TOP_N.min + i
@@ -138,14 +183,43 @@ export function PrompterRankSection({ config, onPatch }: Pick<Props, 'config' | 
   const update = (patch: Partial<NonNullable<SessionConfig['prompterProductRank']>>): void => {
     onPatch({ prompterProductRank: { ...rank, ...patch } })
   }
+  const activeFieldCount = COLLECT_FIELD_OPTIONS.filter((o) => rank.collectFields[o.key]).length
+  const toggleField = (key: keyof ProductCollectFields, checked: boolean): void => {
+    if (!checked && activeFieldCount <= 1) return
+    update({ collectFields: { ...rank.collectFields, [key]: checked } })
+  }
   return (
-    <Section title="提词屏 · 近 5 分钟商品榜">
+    <Section title="提词屏 · 直播大屏后台采集">
       <Toggle
         label="在提词屏显示近 5 分钟商品榜"
-        desc="在主播提词屏左侧展示点击排行、点击率和转化率。"
+        desc="在主播提词屏左侧展示直播大屏商品排行、点击率、转化率与大盘实时概况。"
         checked={rank.enabled}
         onChange={(enabled) => update({ enabled })}
       />
+      <Toggle
+        label="进入中控台后自动后台连接直播大屏"
+        desc="进入百应直播中控台后自动在后台静默连接大屏数据页并保活采数，不切走当前操作页面。"
+        checked={rank.autoConnect}
+        disabled={!rank.enabled}
+        onChange={(autoConnect) => update({ autoConnect })}
+      />
+      <Row label="默认大屏来源" desc="达人版复用百应登录；商家罗盘使用独立商家会话。">
+        <div className="radios" role="radiogroup" aria-label="默认大屏来源">
+          {SOURCE_VARIANT_OPTIONS.map((opt) => (
+            <button
+              key={opt.value}
+              type="button"
+              role="radio"
+              aria-checked={rank.sourceVariant === opt.value}
+              className={rank.sourceVariant === opt.value ? 'primary' : undefined}
+              disabled={!rank.enabled}
+              onClick={() => update({ sourceVariant: opt.value })}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      </Row>
       <Row label="展示条数">
         <div className="radios" role="radiogroup" aria-label="商品榜展示条数">
           {topNOptions.map((n) => (
@@ -163,6 +237,42 @@ export function PrompterRankSection({ config, onPatch }: Pick<Props, 'config' | 
           ))}
         </div>
       </Row>
+      <Row label="排序口径">
+        <div className="radios" role="radiogroup" aria-label="商品榜排序口径">
+          {SORT_BY_OPTIONS.map((opt) => (
+            <button
+              key={opt.value}
+              type="button"
+              role="radio"
+              aria-checked={rank.sortBy === opt.value}
+              className={rank.sortBy === opt.value ? 'primary' : undefined}
+              disabled={!rank.enabled}
+              onClick={() => update({ sortBy: opt.value })}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      </Row>
+      <Row label="采集与展示内容" desc="至少保留一项；勾选后提词屏与大屏采集同步生效。">
+        <div className="radios" role="group" aria-label="采集与展示内容">
+          {COLLECT_FIELD_OPTIONS.map((opt) => {
+            const checked = rank.collectFields[opt.key]
+            const lockedLast = checked && activeFieldCount <= 1
+            return (
+              <label key={opt.key} className={`radio${checked ? ' on' : ''}${!rank.enabled ? ' disabled' : ''}`} title={lockedLast ? '至少保留一项采集内容' : undefined}>
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  disabled={!rank.enabled || lockedLast}
+                  onChange={(e) => toggleField(opt.key, e.target.checked)}
+                />
+                <span>{opt.label}</span>
+              </label>
+            )
+          })}
+        </div>
+      </Row>
       <Toggle
         label="高亮「正在起量 / 点高转化低」提醒"
         desc="对点击突然上涨或点击高但转化偏低的商品做色条和胶囊高亮。"
@@ -171,7 +281,7 @@ export function PrompterRankSection({ config, onPatch }: Pick<Props, 'config' | 
         onChange={(highlightSignals) => update({ highlightSignals })}
       />
       <p className="hint note">
-        需在内置浏览器打开「直播大屏」标签纯只读采集（不点击、不修改页面）。建议在大屏右上角「配置列表」勾选「曝光-点击转化率」和「点击-成交转化率」；未勾选点击转化时，提词屏会自动回退显示曝光-成交转化率。
+        内置浏览器「直播大屏」标签采用纯只读采集（不点击、不修改页面）。也可以直接在主控制台「直播大屏状态条」随时切换采集内容、排序口径与前后台视图，无需进配置页。建议在大屏右上角「配置列表」勾选「曝光-点击转化率」和「点击-成交转化率」；未勾选点击转化时，提词屏会自动回退显示曝光-成交转化率。
       </p>
     </Section>
   )

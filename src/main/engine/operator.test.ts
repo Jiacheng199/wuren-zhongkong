@@ -28,6 +28,7 @@ interface Over {
   levels?: Partial<EngineState['levels']>
   direct?: boolean
   keepExplain?: SessionConfig['keepExplain']
+  overrideManualWhileRunning?: boolean
   executor?: boolean
   live?: boolean
   resume?: boolean
@@ -39,6 +40,7 @@ function makeConfig(over: Over = {}): SessionConfig {
     voice: DEFAULT_VOICE,
     timeline: [],
     levels: { F1: 'confirm', F2: 'confirm', F3: 'confirm', ...over.levels },
+    ...(over.overrideManualWhileRunning !== undefined ? { overrideManualWhileRunning: over.overrideManualWhileRunning } : {}),
     limits: { ...DEFAULT_LIMITS }
   }
   if (over.direct) config.voiceDirectExplain = { enabled: true }
@@ -248,17 +250,26 @@ describe('操作台点讲解：护栏', () => {
     expect(t.calls).toHaveLength(1)
   })
 
-  it('算“运营手动点过讲解”：10 秒内的口令讲解让路（开了直接讲解的退回出卡片）', async () => {
-    const t = setup({ direct: true })
+  it('关闭接管覆盖手动操作时，算“运营手动点过讲解”：10 秒内的口令讲解让路（开了直接讲解的退回出卡片）', async () => {
+    const t = setup({ direct: true, overrideManualWhileRunning: false })
     t.engine.explainByOperator(1)
     await tick(5000)
     expect(t.engine.submit(voice(2))).toMatchObject({ status: 'pendingConfirm', detail: expect.stringContaining('手动') })
     await tick(5000)
     expect(t.engine.submit(voice(3)).status).toBe('executing')
 
-    const plain = setup()
+    const plain = setup({ overrideManualWhileRunning: false })
     plain.engine.explainByOperator(1)
     expect(plain.engine.submit(voice(2))).toMatchObject({ status: 'blocked', detail: expect.stringContaining('手动') })
+  })
+
+  it('RD-0081：默认开启接管覆盖手动操作时，操作台点过讲解后 1 秒内语音直接讲解可直接覆盖执行', async () => {
+    const t = setup({ direct: true })
+    t.engine.explainByOperator(1)
+    await tick(1000)
+    expect(t.engine.submit(voice(2)).status).toBe('executing')
+    await tick(0)
+    expect(t.calls.map((c) => c.record.cartIndex)).toEqual([1, 2])
   })
 
   it('同一个商品的口令卡片作废；排队中的直接讲解取消', async () => {
