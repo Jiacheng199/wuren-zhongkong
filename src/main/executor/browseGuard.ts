@@ -274,7 +274,10 @@ export function browseGuard(
     }
     const onHomeLoaded = () => { evaluate() }
     const lost = () => stop('浏览页已断开，请返回原页核对')
-    const manual = () => stop('已优先让人工操作，请核对原页同步结果')
+    const manual = () => {
+      if (copy !== wc || observer !== bridge || denied) return
+      stop('已优先让人工操作，请核对原页同步结果')
+    }
     bridge.onReady(() => {
       if (copy !== wc || observer !== bridge || denied) return
       readyReceived = true
@@ -283,6 +286,7 @@ export function browseGuard(
     })
     bridge.onSnapshot(ingestSnapshot)
     bridge.onManualAction(action => {
+      if (copy !== wc || observer !== bridge || denied) return
       engine.noteManualAction(action.kind)
       manual()
     })

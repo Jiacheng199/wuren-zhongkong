@@ -1,4 +1,5 @@
 import type { BaseWindow, WebContents, WebContentsView } from 'electron'
+import type { CartItem } from '@shared/adapter'
 import type { ActionRecord } from '@shared/types'
 import type { PageSnapshotEx } from '../../preload/page/protocol'
 import type { PageBridgeEx } from './bridge'
@@ -79,8 +80,46 @@ export function hiddenWorkPage(host: BaseWindow | undefined, front: WebContents,
   }
 }
 
+export type ExplainBaseline = Pick<CatalogRow, 'cartIndex' | 'productId' | 'pageRowId' | 'title'>
+
+export interface OriginalExplainContext {
+  previousExplain?: ExplainBaseline
+  catalogRows?: readonly CatalogRow[]
+}
+
+function matchesExplainRow(expected: ExplainBaseline, actual: Pick<CartItem, 'cartIndex' | 'productId' | 'pageRowId' | 'title'>): boolean {
+  if (expected.cartIndex !== actual.cartIndex) return false
+  if (expected.title && actual.title !== expected.title) return false
+  if (expected.productId && actual.productId !== expected.productId) return false
+  if (expected.pageRowId && actual.pageRowId !== expected.pageRowId) return false
+  return true
+}
+
+function conflictsWithCatalog(catalogRows: readonly CatalogRow[] | undefined, actual: Pick<CartItem, 'cartIndex' | 'productId' | 'pageRowId' | 'title'>): boolean {
+  if (!catalogRows || catalogRows.length === 0) return false
+  const sameIndex = catalogRows.find(r => r.cartIndex === actual.cartIndex)
+  if (sameIndex) {
+    if (sameIndex.productId && actual.productId !== sameIndex.productId) return true
+    if (sameIndex.pageRowId && actual.pageRowId !== sameIndex.pageRowId) return true
+    if (sameIndex.title && actual.title !== sameIndex.title) return true
+  }
+  return catalogRows.some(r => r.cartIndex !== actual.cartIndex && (
+    (actual.productId !== undefined && r.productId === actual.productId) ||
+    (actual.pageRowId !== undefined && r.pageRowId === actual.pageRowId)
+  ))
+}
+
 /** 原直播文档自行采集和执行，页内行号不会用于另一个页面。 */
-export function originalExplain(source: PageBridgeEx, snap: PageSnapshotEx, record: ActionRecord, row: CatalogRow | undefined, check: () => void, verifyBrowser: () => Promise<void>, onInputSent?: () => void): ExecutorBridge {
+export function originalExplain(
+  source: PageBridgeEx,
+  snap: PageSnapshotEx,
+  record: ActionRecord,
+  row: CatalogRow | undefined,
+  check: () => void,
+  verifyBrowser: () => Promise<void>,
+  onInputSent?: () => void,
+  context?: OriginalExplainContext
+): ExecutorBridge {
   const n = record.cartIndex
   const pop = record.kind === 'explainPop'
   if (!n) throw Error('讲解动作缺少商品序号，未执行')
@@ -90,6 +129,19 @@ export function originalExplain(source: PageBridgeEx, snap: PageSnapshotEx, reco
       (record.pageTarget && (record.pageTarget.rowId !== row.pageRowId || record.pageTarget.title !== row.title))) {
     throw Error(`目标商品 ${n} 号的商品编号、行标识或标题已变化，未执行`)
   }
+  const initialRow = snap.currentExplainCartIndex === undefined
+    ? undefined
+    : snap.cart.find(r => r.cartIndex === snap.currentExplainCartIndex && r.explaining)
+  let baselineExplain: ExplainBaseline | undefined = initialRow
+    ? {
+        cartIndex: initialRow.cartIndex,
+        ...(initialRow.productId ? { productId: initialRow.productId } : {}),
+        ...(initialRow.pageRowId ? { pageRowId: initialRow.pageRowId } : {}),
+        title: initialRow.title
+      }
+    : snap.currentExplainCartIndex !== undefined
+      ? { cartIndex: snap.currentExplainCartIndex, title: '' }
+      : undefined
   let clicked = false
   const getSnapshot = async () => {
     check()
@@ -100,8 +152,40 @@ export function originalExplain(source: PageBridgeEx, snap: PageSnapshotEx, reco
     if (matches.length > 1 || matches.some(r => r.cartIndex !== n || r.productId !== row.productId || r.pageRowId !== row.pageRowId || r.title !== row.title)) {
       throw Error('商品身份或排序变化，未继续操作')
     }
-    if (s.cart.filter(r => r.explaining).length > 1 || (!clicked && s.currentExplainCartIndex !== undefined &&
-        s.currentExplainCartIndex !== snap.currentExplainCartIndex && s.currentExplainCartIndex !== n)) throw Error('讲解状态变化，未继续操作')
+    const explainingRows = s.cart.filter(r => r.explaining)
+    const explainingRow = explainingRows[0]
+    if (explainingRows.length > 1 || explainingRow?.cartIndex !== s.currentExplainCartIndex) {
+      throw Error('讲解状态变化，未继续操作')
+    }
+    if (!clicked && s.currentExplainCartIndex !== undefined && s.currentExplainCartIndex !== n) {
+      if (baselineExplain !== undefined) {
+        if (!explainingRow || !matchesExplainRow(baselineExplain, explainingRow)) {
+          throw Error('讲解状态变化，未继续操作')
+        }
+      } else {
+        // 虚拟列表（或未显式标为完整列表的部分视图）滚动把原本离屏的在讲商品滚回视口时，
+        // 若为切品（非续弹）且与切品前已知在讲商品及目录不冲突，首次锁定为本次动作基线；后续再变仍严格拦截。
+        const wasOffscreen = snap.cartPartial !== false && !snap.cart.some(r => r.cartIndex === s.currentExplainCartIndex)
+        if (pop || !wasOffscreen || !explainingRow) {
+          throw Error('讲解状态变化，未继续操作')
+        }
+        const prev = context?.previousExplain
+        if (prev) {
+          const hasIdentity = !!(prev.productId || prev.pageRowId || prev.title)
+          if (!hasIdentity || !matchesExplainRow(prev, explainingRow) || conflictsWithCatalog(context?.catalogRows, explainingRow)) {
+            throw Error('讲解状态变化，未继续操作')
+          }
+        } else if (conflictsWithCatalog(context?.catalogRows, explainingRow)) {
+          throw Error('讲解状态变化，未继续操作')
+        }
+        baselineExplain = {
+          cartIndex: explainingRow.cartIndex,
+          ...(explainingRow.productId ? { productId: explainingRow.productId } : {}),
+          ...(explainingRow.pageRowId ? { pageRowId: explainingRow.pageRowId } : {}),
+          title: explainingRow.title
+        }
+      }
+    }
     return s
   }
   const button = pop

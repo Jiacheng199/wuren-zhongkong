@@ -663,14 +663,16 @@ describe('webTabs：SPA 参数同步、导航中止自动恢复与 enterBrowse/g
     expect((screenView.options['webPreferences'] as Record<string, unknown>)['backgroundThrottling']).toBe(false)
     expect(lastTabState().tabs).toHaveLength(1)
 
-    // 2. 百应页面打开带 query 参数的直播大屏链接：复用同一个大屏标签并加载带参地址，绝不开第二个大屏标签
+    // 2. 百应页面打开带 query 参数的直播大屏链接：复用同一个大屏标签并保留来源站 origin Referer，绝不开第二个大屏标签
     const viewsBeforeQuery = hoisted.createdViews.length
     const withQuery = `${liveScreenUrl}?room_id=998877&from=buyin`
     home.ipc.emit('tabs:link', { senderFrame: home.mainFrame }, withQuery)
     expect(hoisted.createdViews.length).toBe(viewsBeforeQuery)
     expect(lastTabState().tabs).toHaveLength(1)
     expect(lastTabState().active).toBe(screenId)
-    expect(screenView.webContents.loadURL).toHaveBeenLastCalledWith(withQuery)
+    expect(screenView.webContents.loadURL).toHaveBeenLastCalledWith(withQuery, {
+      httpReferrer: 'https://buyin.jinritemai.com/'
+    })
 
     // 3. 再次点控制台“查看大屏”（裸地址）：只切换激活，不重复 loadURL 重置用户的「商品」子页
     const loadCountAfterQuery = screenView.webContents.loadURL.mock.calls.length
@@ -678,7 +680,7 @@ describe('webTabs：SPA 参数同步、导航中止自动恢复与 enterBrowse/g
     expect(screenView.webContents.loadURL).toHaveBeenCalledTimes(loadCountAfterQuery)
     expect(lastTabState().tabs).toHaveLength(1)
 
-    // 4. 普通业务页通过 will-navigate 进入直播大屏：自动交接给单一大屏标签并关闭旧普通标签
+    // 4. 普通业务页通过 will-navigate 进入直播大屏：自动交接给单一大屏标签、保留源站 Referer 并关闭旧普通标签
     home.ipc.emit('tabs:link', { senderFrame: home.mainFrame }, 'https://compass.jinritemai.com/home')
     const normalNavView = hoisted.createdViews.at(-1)!
     expect(normalNavView.webContents.id).not.toBe(screenId)
@@ -689,7 +691,9 @@ describe('webTabs：SPA 参数同步、导航中止自动恢复与 enterBrowse/g
     expect(normalNavView.webContents.isDestroyed()).toBe(true)
     expect(lastTabState().tabs).toHaveLength(1)
     expect(lastTabState().active).toBe(screenId)
-    expect(screenView.webContents.loadURL).toHaveBeenLastCalledWith(`${liveScreenUrl}?from=nav`)
+    expect(screenView.webContents.loadURL).toHaveBeenLastCalledWith(`${liveScreenUrl}?from=nav`, {
+      httpReferrer: 'https://compass.jinritemai.com/'
+    })
 
     // 5. 普通业务页通过 SPA did-navigate-in-page 跳入直播大屏：同样交接给单一大屏标签并关闭旧普通标签
     home.ipc.emit('tabs:link', { senderFrame: home.mainFrame }, 'https://compass.jinritemai.com/overview')
@@ -701,7 +705,9 @@ describe('webTabs：SPA 参数同步、导航中止自动恢复与 enterBrowse/g
     expect(spaView.webContents.isDestroyed()).toBe(true)
     expect(lastTabState().tabs).toHaveLength(1)
     expect(lastTabState().active).toBe(screenId)
-    expect(screenView.webContents.loadURL).toHaveBeenLastCalledWith(`${liveScreenUrl}?from=spa`)
+    expect(screenView.webContents.loadURL).toHaveBeenLastCalledWith(`${liveScreenUrl}?from=spa`, {
+      httpReferrer: 'https://compass.jinritemai.com/'
+    })
   })
 
   it('RD-0074 / RD-0075：默认打开罗盘·达人直播大屏（复用百应登录免 room_id），切「商家罗盘」进入独立会话 /shop/live-list 并支持带参商家大屏单标签去重', async () => {
@@ -749,12 +755,14 @@ describe('webTabs：SPA 参数同步、导航中止自动恢复与 enterBrowse/g
     expect(tabs.openLiveScreen()).toEqual({ ok: true })
     expect(shopView.webContents.loadURL).toHaveBeenCalledTimes(loadsBeforeRecheck)
 
-    // 2c. 登录后在罗盘直播列表通过 window.open 进入带 live_room_id 的商家大屏：复用同一独立商家会话单标签并加载带参地址
+    // 2c. 登录后在罗盘直播列表通过 window.open 进入带 live_room_id 的商家大屏：复用同一独立商家会话单标签、加载带参地址并保留脱敏 origin Referer
     const openHandler = shopView.webContents.setWindowOpenHandler.mock.calls.at(-1)![0] as (d: { url: string }) => { action: string }
     const withRoomId = `${liveScreenShopUrl}?live_room_id=7654321`
-    shopView.webContents.setURL('https://compass.jinritemai.com/shop/live-overview')
+    shopView.webContents.setURL('https://compass.jinritemai.com/shop/live-overview?secret=1')
     openHandler({ url: withRoomId })
-    expect(shopView.webContents.loadURL).toHaveBeenLastCalledWith(withRoomId)
+    expect(shopView.webContents.loadURL).toHaveBeenLastCalledWith(withRoomId, {
+      httpReferrer: 'https://compass.jinritemai.com/'
+    })
 
     // 2d. 停在带 live_room_id 的商家大屏时再次点“商家罗盘”：不回退到列表页冲掉当前大屏
     const loadsOnScreen = shopView.webContents.loadURL.mock.calls.length
@@ -774,5 +782,74 @@ describe('webTabs：SPA 参数同步、导航中止自动恢复与 enterBrowse/g
     expect(talentView2.webContents.session).toBe(home.session)
     expect(shopView.webContents.isDestroyed()).toBe(true)
     expect(lastTabState().active).toBe(talentView2.webContents.id)
+  })
+
+  it('RD-0078：从罗盘直播列表原地进大屏不重建 view、主帧加载失败自动重载恢复、裸商家大屏点商家罗盘可回到列表页', async () => {
+    const { home, tabs } = createHost()
+    const events: Array<{ id: number; attached: boolean; url?: string; isolated?: boolean }> = []
+    home.on('wzk-screen-page', (wc: FakeWebContents, attached: boolean, url?: string, meta?: { isolatedShopSession?: boolean }) => {
+      events.push({ id: wc.id, attached, url, isolated: meta?.isolatedShopSession })
+    })
+
+    // 1. 直接从百应/链接进入 /shop/live-list（当前尚无大屏标签）：直接挂 screen.js 与独立商家会话，原地跳转 /screen/live/shop 不销毁重建 view
+    home.ipc.emit('tabs:link', { senderFrame: home.mainFrame }, liveScreenShopEntryUrl)
+    const shopView = hoisted.createdViews.at(-1)!
+    expect(shopView.webContents.session).not.toBe(home.session)
+    const viewsAfterShopEntry = hoisted.createdViews.length
+    const inPlaceNav = { url: `${liveScreenShopUrl}?live_room_id=8888`, preventDefault: vi.fn() }
+    shopView.webContents.emit('will-navigate', inPlaceNav)
+    expect(inPlaceNav.preventDefault).not.toHaveBeenCalled()
+    expect(hoisted.createdViews.length).toBe(viewsAfterShopEntry)
+    expect(shopView.webContents.isDestroyed()).toBe(false)
+
+    // 2. 导航落定到无参裸 /screen/live/shop 后，再点「商家罗盘」允许回到 /shop/live-list 选直播间，不再被锁死在裸空白页
+    shopView.webContents.setURL(liveScreenShopUrl)
+    shopView.webContents.emit('did-navigate', {}, liveScreenShopUrl)
+    shopView.webContents.loadURL.mockClear()
+    expect(tabs.openLiveScreen('shop')).toEqual({ ok: true })
+    expect(shopView.webContents.loadURL).toHaveBeenLastCalledWith(liveScreenShopEntryUrl)
+
+    // 3. 大屏主帧发生真实加载失败（非 ERR_ABORTED -3）：再次点开大屏自动重载恢复；而 ERR_ABORTED 不触发无谓重刷
+    shopView.webContents.setURL(`${liveScreenShopUrl}?live_room_id=8888`)
+    shopView.webContents.emit('did-finish-load')
+    shopView.webContents.loadURL.mockClear()
+
+    shopView.webContents.emit('did-fail-load', {}, -3, 'ERR_ABORTED', `${liveScreenShopUrl}?live_room_id=8888`, true)
+    expect(tabs.openLiveScreen('shop')).toEqual({ ok: true })
+    expect(shopView.webContents.loadURL).not.toHaveBeenCalled()
+
+    shopView.webContents.emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', `${liveScreenShopUrl}?live_room_id=8888`, true)
+    expect(tabs.openLiveScreen('shop')).toEqual({ ok: true })
+    expect(shopView.webContents.loadURL).toHaveBeenCalledTimes(1)
+
+    // 4. 切到达人版裸地址（首次可能空白），从百应/罗盘导航再次进入达人版裸地址时带源站 origin Referer 重载恢复
+    expect(tabs.openLiveScreen('talent')).toEqual({ ok: true })
+    await Promise.resolve()
+    const talentView = hoisted.createdViews.at(-1)!
+    talentView.webContents.setURL(liveScreenTalentUrl)
+    talentView.webContents.emit('did-finish-load')
+    talentView.webContents.loadURL.mockClear()
+
+    // 控制台普通查看大屏不重刷
+    expect(tabs.openLiveScreen()).toEqual({ ok: true })
+    expect(talentView.webContents.loadURL).not.toHaveBeenCalled()
+
+    // 从罗盘/百应主动跳转进入裸地址时，带 Referer 重载以恢复冷启动空白页
+    home.ipc.emit('tabs:link', { senderFrame: home.mainFrame }, liveScreenTalentUrl)
+    expect(talentView.webContents.loadURL).toHaveBeenLastCalledWith(liveScreenTalentUrl, {
+      httpReferrer: 'https://buyin.jinritemai.com/'
+    })
+
+    // 5. 达到 10 个业务标签上限且尚未存在大屏标签时，handoffToScreenTab 绝不误删来源标签
+    const { home: home2 } = createHost()
+    for (let i = 0; i < 10; i++) {
+      home2.ipc.emit('tabs:link', { senderFrame: home2.mainFrame }, `https://compass.jinritemai.com/overview?p=${i}`)
+    }
+    const tenthView = hoisted.createdViews.at(-1)!
+    const blockedHandoff = { url: `${liveScreenTalentUrl}?live_room_id=1`, preventDefault: vi.fn() }
+    tenthView.webContents.emit('will-navigate', blockedHandoff)
+    await Promise.resolve()
+    expect(blockedHandoff.preventDefault).not.toHaveBeenCalled()
+    expect(tenthView.webContents.isDestroyed()).toBe(false)
   })
 })

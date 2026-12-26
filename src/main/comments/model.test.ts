@@ -69,6 +69,24 @@ describe('提示词', () => {
     expect(noReplyStatus('问尺码，资料没有选码建议')).toBe('模型判断不回 · 问尺码，资料没有选码建议')
     expect(noReplyStatus('随便编的理由')).toBe('模型判断不回 · 原因无效或不符合安全要求')
   })
+
+  it('按 maxChars 动态收紧系统提示词字数预算，并限制在 1..50 整数内', () => {
+    const [s41, u41] = buildReplyMessages({ ...INPUT, maxChars: 41 })
+    expect(s41!.content).toContain('不超过 41 个字')
+    expect(s41!.content).not.toContain('不超过 50 个字')
+    expect(u41!.content).not.toContain('maxChars')
+
+    const [sFloor] = buildReplyMessages({ ...INPUT, maxChars: 28.9, avoid: ['不能说假话'] })
+    expect(sFloor!.content).toContain('不超过 28 个字')
+    expect(sFloor!.content).toContain('不能说假话')
+
+    for (const bad of [undefined, 0, -5, Number.NaN, 80]) {
+      const [s] = buildReplyMessages({ ...INPUT, maxChars: bad })
+      expect(s!.content).toContain('不超过 50 个字')
+    }
+    // 原始常量保持不变
+    expect(REPLY_SYSTEM_PROMPT).toContain('不超过 50 个字')
+  })
 })
 
 describe('解析输出', () => {

@@ -143,6 +143,69 @@ describe('模型起草回复', () => {
     expect(JSON.stringify(inputs)).not.toContain('测试用户甲乙')
   })
 
+  it('RD-0080：@昵称（9 字）+ 42 字正文 = 51 字时，给模型传 maxChars=41 且不带昵称，超限时去掉 @昵称 发送完整正文', async () => {
+    const body42 = '5号这款是加绒的，加绒款比普通款更保暖一些，平时穿运动鞋42码建议拍41码脚宽拍42'
+    expect([...body42].length).toBe(42)
+    expect([...'@你是一个大笨蛋 ' + body42].length).toBe(51)
+    const { say, submitted, inputs, records } = setup({ reply: () => ({ reply: true, text: body42 }) })
+    say('你是一个大笨蛋', '5号加绒吗')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(inputs[0]!.maxChars).toBe(41)
+    expect(JSON.stringify(inputs)).not.toContain('你是一个大笨蛋')
+    expect(submitted).toHaveLength(1)
+    expect(submitted[0]!.replyText).toBe(body42)
+    expect([...submitted[0]!.replyText!].length).toBeLessThanOrEqual(50)
+    expect(records[0]!.reply!.text).toBe(body42)
+    expect(JSON.stringify(submitted[0]!.reason)).not.toContain('你是一个大笨蛋')
+    expect(submitted[0]!.summary).not.toContain('你是一个大笨蛋')
+  })
+
+  it('RD-0080：@昵称 + 41 字正文正好 50 字时保留 @昵称', async () => {
+    const body41 = '5号这款是加绒的，加绒款比普通款更保暖，平时穿运动鞋42码建议拍41码脚宽拍42。'
+    expect([...body41].length).toBe(41)
+    const { say, submitted, inputs } = setup({ reply: () => ({ reply: true, text: body41 }) })
+    say('你是一个大笨蛋', '5号加绒吗')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(inputs[0]!.maxChars).toBe(41)
+    expect(submitted).toHaveLength(1)
+    expect(submitted[0]!.replyText).toBe(`@你是一个大笨蛋 ${body41}`)
+    expect([...submitted[0]!.replyText!].length).toBe(50)
+  })
+
+  it('RD-0080：模型正文自身超过 50 字时不截断直接拒发', async () => {
+    const body51 = '5号这款包邮。新疆西藏等偏远地区需要补运费十五元，拍下后四十八小时内发中通快递，预计三到五天左右能到。'
+    expect([...body51].length).toBe(51)
+    const { say, submitted, records } = setup({ reply: () => ({ reply: true, text: body51 }) })
+    say('测试用户A', '包邮吗')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(submitted).toEqual([])
+    expect(records[0]!.reply!.getStatus()).toEqual({ label: '回复超过 50 字', final: true })
+  })
+
+  it('RD-0080：20 字长昵称按剩余预算 28 字传给模型；超出 28 但 <=50 时去掉 @昵称 发送；21 字昵称仍拒发', async () => {
+    const long20 = '一'.repeat(20)
+    const body35 = '款'.repeat(35)
+    const case1 = setup({ reply: () => ({ reply: true, text: body35 }) })
+    case1.say(long20, '尺码怎么选')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(case1.inputs[0]!.maxChars).toBe(28)
+    expect(JSON.stringify(case1.inputs)).not.toContain(long20)
+    expect(case1.submitted[0]!.replyText).toBe(body35)
+
+    const body28 = '码'.repeat(28)
+    const case2 = setup({ reply: () => ({ reply: true, text: body28 }) })
+    case2.say(long20, '尺码怎么选')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(case2.submitted[0]!.replyText).toBe(`@${long20} ${body28}`)
+    expect([...case2.submitted[0]!.replyText!].length).toBe(50)
+
+    const case3 = setup({ reply: () => ({ reply: true, text: '好的' }) })
+    case3.say('一'.repeat(21), '尺码怎么选')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(case3.inputs).toEqual([])
+    expect(case3.submitted).toEqual([])
+  })
+
   it('自动发送没有可供起草的资料时不请求模型，也不把判断归给模型', () => {
     const fe = fakeEngine()
     const draft = vi.fn()

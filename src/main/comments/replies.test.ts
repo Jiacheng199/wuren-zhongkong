@@ -318,6 +318,16 @@ describe('@ 对应的观众', () => {
     expect(off.submitted).toHaveLength(1)
   })
 
+  it('RD-0080：标准答案本身 <= 50 字但拼上 @昵称 超过 50 字时，去掉 @昵称 发送原文', () => {
+    const answer42 = '5号这款是加绒的，加绒款比普通款更保暖一些，平时穿运动鞋42码建议拍41码脚宽拍42'
+    expect([...answer42].length).toBe(42)
+    const { say, submitted } = setup(on, [{ id: 'a42', cartIndex: 5, keywords: ['加绒'], answer: answer42 }])
+    say('你是一个大笨蛋', '5号加绒吗？')
+    expect(submitted).toHaveLength(1)
+    expect(submitted[0]!.replyText).toBe(answer42)
+    expect([...submitted[0]!.replyText!].length).toBeLessThanOrEqual(50)
+  })
+
   it('同一条答案按“答案 + 昵称”冷却：不同的人都能回', () => {
     const { say, submitted, settle } = setup(on)
     say('测试用户A', '什么时候发货？')

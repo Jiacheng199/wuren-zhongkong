@@ -192,4 +192,21 @@ describe('被识别切成两句的引子（只能否决，不能凑出口令）'
     s.push(r('a', '谢谢宝宝', true, 1000))
     expect(s.push(r('b', '停一下', true, 1500))).toMatchObject({ command: { type: 'stop' } })
   })
+
+  it('clearDedupe 可清除未真正执行（如暂停拦截）导致的跨句去重', () => {
+    const s = make()
+    expect(s.push(r('a', '讲解5号链接', true, 1000))).not.toBeNull()
+    expect(s.push(r('b', '讲解5号链接', true, 2000))).toBeNull()
+    s.clearDedupe(5)
+    expect(s.push(r('c', '讲解5号链接', true, 2500))).toMatchObject({ command: { cartIndex: 5 } })
+    s.clearDedupe()
+    expect(s.push(r('d', '讲解5号链接', true, 3000))).toMatchObject({ command: { cartIndex: 5 } })
+  })
+
+  it('改口流式中间结果“弹一下5号，不对”不会抢跑旧号，终句正确命中新号', () => {
+    const s = make()
+    expect(s.push(r('a', '弹一下5号，', false, 1000))).toBeNull()
+    expect(s.push(r('a', '弹一下5号，不对，', false, 1200))).toBeNull()
+    expect(s.push(r('a', '弹一下5号，不对，7号链接', true, 1500))).toMatchObject({ command: { cartIndex: 7 } })
+  })
 })
