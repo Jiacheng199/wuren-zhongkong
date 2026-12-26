@@ -44,6 +44,7 @@ export interface HotfixControllerOptions {
   env?: Record<string, string | undefined>
   readUpdateConfigFile?: () => string | null
   readBakedUpdateConfig?: () => string | null
+  readAdminIp?: () => string | null | undefined
   publicKeyPem?: string
   fetcher?: HotfixFetcher
   /** 安装版后台定时巡检间隔（毫秒）；传 0 禁用定时巡检 */
@@ -202,7 +203,8 @@ export function createHotfixController(options: HotfixControllerOptions): Hotfix
     const resolved = resolveUpdateSource({
       env: options.isPackaged ? { ...env, WZK_UPDATE_URL: undefined } : env,
       readConfigFile: readUpdateConfig,
-      readBakedConfig
+      readBakedConfig,
+      readAdminIp: options.readAdminIp
     })
     if (!resolved) return null
     return resolved.headers ? { url: resolved.url, headers: resolved.headers } : { url: resolved.url }

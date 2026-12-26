@@ -19,6 +19,7 @@ import {
   type SignedHotfixEnvelope
 } from '@shared/hotfix'
 import { parseRuleSet, RULE_KEYS } from '../../preload/page/rules'
+import { isPrivateLanHost } from '../updater/config'
 import {
   isAppVersionCompatible,
   isSafeArtifactPath,
@@ -178,6 +179,10 @@ export function validateHotfixRules(raw: unknown): { ok: true; rules: PageRules 
   return { ok: true, rules: candidate }
 }
 
+function isAllowedHotfixProtocol(parsed: URL): boolean {
+  return parsed.protocol === 'https:' || (parsed.protocol === 'http:' && isPrivateLanHost(parsed.hostname))
+}
+
 function normalizeHttpsBaseUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim()
   let parsed: URL
@@ -186,13 +191,13 @@ function normalizeHttpsBaseUrl(rawUrl: string): string {
   } catch {
     throw new Error('热更新源地址无效')
   }
-  if (parsed.protocol !== 'https:') {
-    throw new Error('热更新源地址仅允许 HTTPS 协议')
+  if (!isAllowedHotfixProtocol(parsed)) {
+    throw new Error('热更新源地址仅允许 HTTPS 或受信任的局域网地址')
   }
   return parsed.href.endsWith('/') ? parsed.href : `${parsed.href}/`
 }
 
-/** 默认 HTTPS 拉取器：强制校验 https: 协议并按流式字节上限截断拒绝超限响应 */
+/** 默认拉取器：允许 HTTPS 与受信任私网局域网 HTTP（后续强制 Ed25519 验签），按流式字节上限截断拒绝超限响应 */
 export async function defaultHttpsFetcher(
   url: string,
   headers?: Record<string, string>,
@@ -204,8 +209,8 @@ export async function defaultHttpsFetcher(
   } catch {
     throw new Error('热更新下载地址无效')
   }
-  if (parsed.protocol !== 'https:') {
-    throw new Error('热更新下载地址仅允许 HTTPS 协议')
+  if (!isAllowedHotfixProtocol(parsed)) {
+    throw new Error('热更新下载地址仅允许 HTTPS 或受信任的局域网地址')
   }
   if (!Number.isFinite(maxBytes) || maxBytes <= 0) {
     throw new Error('热更新字节上限配置无效')
@@ -227,8 +232,8 @@ export async function defaultHttpsFetcher(
       } catch {
         throw new Error('热更新重定向地址无效')
       }
-      if (finalUrl.protocol !== 'https:') {
-        throw new Error('热更新重定向目标非 HTTPS 协议')
+      if (!isAllowedHotfixProtocol(finalUrl)) {
+        throw new Error('热更新重定向目标非 HTTPS 或受信任局域网地址')
       }
     }
     if (!res.ok) {

@@ -456,5 +456,5 @@ export function createDevice(o: DeviceOptions) {
     }
     return { address: peer?.ip ?? '', online }
   }
-  return { manage, stop, snapshot, apply, imageRelay, acceptanceRelay, probeRelay }
+  return { manage, stop, snapshot, apply, imageRelay, acceptanceRelay, probeRelay, getPeerIp: () => peer?.ip }
 }

@@ -15,6 +15,7 @@ import {
   type SignedHotfixEnvelope,
   type UiHotfixManifest
 } from '@shared/hotfix'
+import { isPrivateLanHost } from '../updater/config'
 import {
   isAppVersionCompatible,
   isSafeArtifactPath,
@@ -165,8 +166,8 @@ async function defaultHttpsFetcher(url: string, headers?: Record<string, string>
   } catch {
     throw new Error('热更新地址格式无效')
   }
-  if (parsed.protocol !== 'https:') {
-    throw new Error('热更新仅允许使用 HTTPS 协议')
+  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isPrivateLanHost(parsed.hostname))) {
+    throw new Error('热更新仅允许使用 HTTPS 或受信任的局域网地址')
   }
 
   const response = await fetch(parsed.href, {

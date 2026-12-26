@@ -13,7 +13,8 @@ import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { app, dialog, net, type BaseWindow } from 'electron'
 import { CancellationToken, autoUpdater } from 'electron-updater'
-import { parseBakedUrl, resolveUpdateSourceWithReason, type UpdateSource } from './config'
+import { isLanHttpUrl, parseBakedUrl, resolveUpdateSourceWithReason, type UpdateSource } from './config'
+import { verifyLanUpdateManifest } from './signature'
 import { parsePolicy, required, startupPolicy, validTarget, type Policy } from './policy'
 import { updatePrompt } from './prompt'
 import { describeUpdateError } from './errors'
@@ -27,6 +28,8 @@ export interface StartUpdaterOptions {
   isLive: () => boolean
   /** 提示框挂在哪个窗口上；不给就是独立的提示框 */
   parent?: () => BaseWindow | undefined
+  /** 当前已配对的 Mac mini 管理后台内网 IP（用于自动接入局域网签名升级源） */
+  readAdminIp?: () => string | null | undefined
   /** 另外再打一份日志到哪（默认打到控制台） */
   log?: (message: string) => void
 }
@@ -58,6 +61,7 @@ export function startUpdater(options: StartUpdaterOptions): UpdaterHandle {
     readConfigFile: () => readOptional(join(app.getPath('userData'), 'update.json')),
     // electron-builder 把打包时的 UPDATE_BASE_URL 写进这里（没配时是占位地址，当作没有）
     readBakedConfig: () => readOptional(join(process.resourcesPath, 'app-update.yml')),
+    readAdminIp: options.readAdminIp,
     warn: log
   })
   if (!('source' in resolved)) {
@@ -92,11 +96,46 @@ function configureBackend(source: UpdateSource, log: (line: string) => void) {
   autoUpdater.setFeedURL({ provider: 'generic', url: source.url })
   if (source.headers) autoUpdater.requestHeaders = source.headers
 
+  const requireLanSignature = isLanHttpUrl(source.url)
+  const fetchLanText = async (url: string, headers?: Record<string, string>, maxBytes = 64 * 1024): Promise<string> => {
+    const res = await net.fetch(url, {
+      method: 'GET',
+      headers,
+      cache: 'no-store',
+      redirect: 'error',
+      credentials: 'omit',
+      signal: AbortSignal.timeout(10_000)
+    })
+    if (!res.ok) {
+      throw Object.assign(new Error(`${res.status} 无法读取局域网升级文件`), { statusCode: res.status })
+    }
+    const buf = Buffer.from(await res.arrayBuffer())
+    if (buf.byteLength > maxBytes) {
+      throw Object.assign(new Error('局域网升级清单体积超过安全上限'), { code: 'ERR_UPDATER_INVALID_SIGNATURE' })
+    }
+    return buf.toString('utf8')
+  }
+
   return {
     async check() {
+      let signedManifest: { version: string; file: string; sha512: string } | undefined
+      if (requireLanSignature) {
+        signedManifest = await verifyLanUpdateManifest({
+          sourceUrl: source.url,
+          headers: source.headers,
+          fetchText: fetchLanText
+        })
+        log(`局域网升级清单 Ed25519 验签通过：${signedManifest.version}`)
+      }
       const result = await autoUpdater.checkForUpdates()
       // 返回 null 只有一种情况：electron-updater 认为这不是安装版（不该发生）；别当成“已经最新”
       if (!result) throw Object.assign(new Error('升级模块没有在工作'), { code: 'ERR_UPDATER_INACTIVE' })
+      if (requireLanSignature && signedManifest) {
+        const fileSha = result.updateInfo.files?.[0]?.sha512
+        if (result.updateInfo.version !== signedManifest.version || (fileSha && fileSha !== signedManifest.sha512)) {
+          throw Object.assign(new Error('局域网升级清单与验签结果不一致'), { code: 'ERR_UPDATER_INVALID_SIGNATURE' })
+        }
+      }
       log(`升级清单里的版本 ${result.updateInfo.version}，现在 ${app.getVersion()}`)
       return result.isUpdateAvailable ? result.updateInfo : null
     },
@@ -125,7 +164,9 @@ export async function blockForImportantUpdate(): Promise<boolean> {
     console.warn('[updater] 无法读取重要更新缓存')
   }
   try {
-    url = parseBakedUrl(readOptional(join(process.resourcesPath, 'app-update.yml')) ?? '')
+    const parsedBaked = parseBakedUrl(readOptional(join(process.resourcesPath, 'app-update.yml')) ?? '')
+    // 重要更新门槛仅信任 HTTPS 内置源，避免明文源触发强制弹窗
+    url = parsedBaked && !isLanHttpUrl(parsedBaked) ? parsedBaked : null
   } catch {
     console.warn('[updater] 无法读取内置升级地址')
   }

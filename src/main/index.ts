@@ -513,7 +513,7 @@ function start(): void {
     ipcMain.handle(IPC.takeConfigSection, () => takeConfigSection())
     ipcMain.handle(IPC.productMetricsGetState, () => productMetrics.getState())
     ipcMain.handle(IPC.openLiveScreen, () => (main?.openLiveScreen ? main.openLiveScreen() : { ok: false, message: '主窗口尚未就绪' }))
-    return { imageRelay: device.imageRelay, acceptanceRelay: device.acceptanceRelay }
+    return { imageRelay: device.imageRelay, acceptanceRelay: device.acceptanceRelay, getAdminPeerIp: device.getPeerIp }
   }
 
   const installPage = (mainWindow: MainWindow): void => {
@@ -654,7 +654,7 @@ function start(): void {
     .whenReady()
     .then(async () => {
       if (app.isPackaged && await blockForImportantUpdate()) return
-      const { imageRelay, acceptanceRelay } = registerIpc()
+      const { imageRelay, acceptanceRelay, getAdminPeerIp } = registerIpc()
       logStore.prune()
       // 软件一打开就是暂停：留一条，复盘时算得清哪段时间没在自动工作
       logStore.append({ feature: 'F5', kind: 'appStart', summary: boot.crashed ? '软件重新打开（上次异常退出），已暂停' : '软件打开，已暂停' })
@@ -693,6 +693,7 @@ function start(): void {
         isPackaged: app.isPackaged,
         builtinRules: BAIYING_RULES_DRAFT,
         isLive: () => engine.getState().liveStartedAt !== undefined,
+        readAdminIp: getAdminPeerIp,
         onRulesApplied: (rules) => {
           if (!useMock && bridge) void bridge.setRules(rules).catch(() => undefined)
         },
@@ -832,8 +833,12 @@ function start(): void {
         extraSecrets,
         broadcast
       })
-      // 在线升级：只在安装版里、配了升级地址才启动；直播中也能检查和安装，但不自己弹提示框（CLAUDE.md 第 12 条）
-      updater = startUpdater({ isLive: () => engine.getState().liveStartedAt !== undefined, parent: () => main?.window })
+      // 在线升级：只在安装版里、配了升级地址或已配对 Mac mini 局域网源才启动；直播中也能检查和安装，但不自己弹提示框（CLAUDE.md 第 12 条）
+      updater = startUpdater({
+        isLive: () => engine.getState().liveStartedAt !== undefined,
+        parent: () => main?.window,
+        readAdminIp: getAdminPeerIp
+      })
 
       // 一键接管：全局快捷键，软件不在前台也生效。
       // 不抢前台的开发模式（WZK_WINDOW，自动化测试用）不注册：全局快捷键全系统只有一个程序能占，
