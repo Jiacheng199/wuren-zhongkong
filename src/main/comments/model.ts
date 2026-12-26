@@ -35,6 +35,8 @@ export interface ReplyModelInput {
   currentExplain?: { cartIndex: number; title?: string }
   /** 不能说的话（全店规则和挑出来的商品的“不能说”）：作为硬约束写进提示词 */
   avoid?: string[]
+  /** 允许模型输出的正文最大字数（纯数字，不含任何昵称；默认 50，受百应评论框硬上限约束） */
+  maxChars?: number
 }
 
 export interface ReplyModelOutput {
@@ -61,6 +63,8 @@ export const notConfiguredModel: ReplyModel = {
 const MAX_KNOWLEDGE_CHARS = 6000
 const MAX_PRODUCTS = 80
 const MAX_ANSWERS = 60
+/** 抖音/百应直播中控台评论回复输入框硬上限（超过会被受控输入框整段拒收） */
+export const MAX_PLATFORM_REPLY_CHARS = 50
 
 // 提示词和保存边界共用短句，避免把模型回显的评论、凭据或推理写入状态。
 const noReplyReasons = [
@@ -150,7 +154,15 @@ export function buildReplyMessages(input: ReplyModelInput): { role: 'system' | '
   // 评论里的尖括号换掉，免得评论自己“关上”标签
   const comment = input.comment.replace(/[<>]/g, ' ').trim()
   const avoid = (input.avoid ?? []).map((a) => a.trim()).filter(Boolean)
-  const system = avoid.length > 0 ? `${REPLY_SYSTEM_PROMPT}\n\n不能说（硬性要求，回复里绝不能出现）：\n${avoid.map((a) => `- ${a}`).join('\n')}` : REPLY_SYSTEM_PROMPT
+  const maxChars =
+    typeof input.maxChars === 'number' && Number.isFinite(input.maxChars) && input.maxChars >= 1
+      ? Math.min(MAX_PLATFORM_REPLY_CHARS, Math.floor(input.maxChars))
+      : MAX_PLATFORM_REPLY_CHARS
+  const baseSystem =
+    maxChars === MAX_PLATFORM_REPLY_CHARS
+      ? REPLY_SYSTEM_PROMPT
+      : REPLY_SYSTEM_PROMPT.replace(`不超过 ${MAX_PLATFORM_REPLY_CHARS} 个字`, `不超过 ${maxChars} 个字`)
+  const system = avoid.length > 0 ? `${baseSystem}\n\n不能说（硬性要求，回复里绝不能出现）：\n${avoid.map((a) => `- ${a}`).join('\n')}` : baseSystem
   return [
     { role: 'system', content: system },
     { role: 'user', content: `资料：\n${parts.join('\n\n')}\n\n<评论>${comment}</评论>\n\n按规则判断，只输出 JSON。` }
