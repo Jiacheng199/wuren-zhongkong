@@ -6,6 +6,7 @@
  * - 转化率优先采用「点击-成交转化率」，未勾选时自动回退「曝光-成交转化率」并给出温和缺列提示。
  */
 import {
+  DEFAULT_PRODUCT_COLLECT_FIELDS,
   DEFAULT_PROMPTER_PRODUCT_RANK,
   EMPTY_SCREEN_COLUMNS,
   PRODUCT_METRICS_STALE_MS,
@@ -13,12 +14,15 @@ import {
   emptyProductMetricsState,
   type ConversionRateKind,
   type LiveScreenVariant,
+  type ProductCollectFields,
   type ProductMetricsState,
+  type ProductRankSortBy,
   type ProductSignal,
   type PrompterProductRankConfig,
   type RankedProductMetric,
   type ScreenBlockedReason,
   type ScreenNetworkDiagnostic,
+  type ScreenOverviewMetrics,
   type ScreenProductColumns,
   type ScreenProductRow,
   type ScreenProductSample,
@@ -46,6 +50,7 @@ export interface ProductMetricsTrackerOptions {
 
 export interface ProductMetricsTracker {
   setConnected(connected: boolean): void
+  setBackground(background: boolean): void
   setScreenVariant(variant?: LiveScreenVariant): void
   setIsolatedShopSession(isolated: boolean): void
   setNetworkDiagnostic(diagnostic?: ScreenNetworkDiagnostic): void
@@ -80,6 +85,42 @@ function sanitizeBlockedReason(raw: unknown): ScreenBlockedReason | undefined {
   return raw === 'modal' || raw === 'loginRequired' || raw === 'roleMismatch' || raw === 'loadFailed'
     ? raw
     : undefined
+}
+
+function sanitizeSortBy(raw: unknown, fallback: ProductRankSortBy): ProductRankSortBy {
+  return raw === 'clicks5m' || raw === 'clickRate' || raw === 'conversionRate' || raw === 'gmv'
+    ? raw
+    : fallback
+}
+
+function sanitizeCollectFields(
+  raw: Partial<ProductCollectFields> | undefined,
+  fallback: ProductCollectFields
+): ProductCollectFields {
+  if (!raw || typeof raw !== 'object') return { ...fallback }
+  return {
+    clicks5m: typeof raw.clicks5m === 'boolean' ? raw.clicks5m : fallback.clicks5m,
+    clickRate: typeof raw.clickRate === 'boolean' ? raw.clickRate : fallback.clickRate,
+    conversionRate: typeof raw.conversionRate === 'boolean' ? raw.conversionRate : fallback.conversionRate,
+    gmv: typeof raw.gmv === 'boolean' ? raw.gmv : fallback.gmv,
+    stock: typeof raw.stock === 'boolean' ? raw.stock : fallback.stock,
+    overview: typeof raw.overview === 'boolean' ? raw.overview : fallback.overview
+  }
+}
+
+function sanitizeOverview(raw: unknown): ScreenOverviewMetrics | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const obj = raw as Record<string, unknown>
+  const out: ScreenOverviewMetrics = {}
+  const onlineCount = asNonNegativeInt(obj['onlineCount'], 1_000_000_000)
+  if (onlineCount !== undefined) out.onlineCount = onlineCount
+  const productClicks = asNonNegativeInt(obj['productClicks'], 1_000_000_000)
+  if (productClicks !== undefined) out.productClicks = productClicks
+  const orderCount = asNonNegativeInt(obj['orderCount'], 1_000_000_000)
+  if (orderCount !== undefined) out.orderCount = orderCount
+  const gmvYuan = asNonNegativeNumber(obj['gmvYuan'], 100_000_000_000)
+  if (gmvYuan !== undefined) out.gmvYuan = Math.round(gmvYuan * 100) / 100
+  return Object.keys(out).length > 0 ? out : undefined
 }
 
 function sanitizeColumns(raw: unknown): ScreenProductColumns {
@@ -194,6 +235,8 @@ export function sanitizeScreenSample(raw: unknown, fallbackAt: number): ScreenPr
     columns,
     rows: Array.from(rowsByIndex.values())
   }
+  const overview = sanitizeOverview(obj['overview'])
+  if (overview) sample.overview = overview
   if (blocked) {
     sample.blocked = true
     if (blockedReason) sample.blockedReason = blockedReason
@@ -216,11 +259,12 @@ export function resolveConversionRateKind(
   return 'none'
 }
 
-/** 根据大屏已勾选列与回退口径生成温和的缺列引导文案 */
+/** 根据大屏已勾选列、前置 UI 采集勾选与回退口径生成温和的缺列引导文案 */
 export function buildMissingColumnHint(
   columns: ScreenProductColumns,
   rows: readonly ScreenProductRow[],
-  conversionRateKind: ConversionRateKind
+  conversionRateKind: ConversionRateKind,
+  collectFields: ProductCollectFields = DEFAULT_PRODUCT_COLLECT_FIELDS
 ): string | undefined {
   const hasTableInfo =
     rows.length > 0 ||
@@ -230,19 +274,22 @@ export function buildMissingColumnHint(
     columns.hasExposureConvertRate
   if (!hasTableInfo) return undefined
 
-  const hasClickRate = columns.hasClickRate || rows.some((r) => r.clickRatePct !== undefined)
-  const hasClickConvert = columns.hasClickConvertRate || rows.some((r) => r.clickConvertRatePct !== undefined)
+  const missingClickRate =
+    collectFields.clickRate && !(columns.hasClickRate || rows.some((r) => r.clickRatePct !== undefined))
+  const missingClickConvert =
+    collectFields.conversionRate &&
+    !(columns.hasClickConvertRate || rows.some((r) => r.clickConvertRatePct !== undefined))
 
-  if (!hasClickRate && !hasClickConvert) {
+  if (missingClickRate && missingClickConvert) {
     if (conversionRateKind === 'exposure') {
       return '大屏未勾选“曝光-点击转化率”和“点击-成交转化率”，请在大屏右上角「配置列表」勾选（当前转化率暂按曝光-成交转化率显示）'
     }
     return '大屏未勾选“曝光-点击转化率”和“点击-成交转化率”，请在大屏右上角「配置列表」勾选'
   }
-  if (!hasClickRate) {
+  if (missingClickRate) {
     return '大屏未勾选“曝光-点击转化率”，请在大屏右上角「配置列表」勾选以显示点击率'
   }
-  if (!hasClickConvert) {
+  if (missingClickConvert) {
     if (conversionRateKind === 'exposure') {
       return '大屏未勾选“点击-成交转化率”，当前暂按“曝光-成交转化率”显示，可在大屏「配置列表」切换勾选'
     }
@@ -340,7 +387,8 @@ export function evaluateProductSignal(params: {
   return undefined
 }
 
-function hasAnyValidMetric(row: ScreenProductRow): boolean {
+function hasAnyValidMetric(row: ScreenProductRow, collectFields: ProductCollectFields): boolean {
+  if (collectFields.stock && row.stock !== undefined) return true
   return (
     row.clicks5m !== undefined ||
     row.clickRatePct !== undefined ||
@@ -364,6 +412,8 @@ function cloneState(state: ProductMetricsState): ProductMetricsState {
   return {
     ...state,
     columns: { ...state.columns },
+    ...(state.overview ? { overview: { ...state.overview } } : {}),
+    ...(state.collectFields ? { collectFields: { ...state.collectFields } } : {}),
     ...(state.networkDiagnostic
       ? {
           networkDiagnostic: {
@@ -380,14 +430,29 @@ function cloneState(state: ProductMetricsState): ProductMetricsState {
   }
 }
 
+interface EffectiveProductRankConfig {
+  enabled: boolean
+  topN: number
+  highlightSignals: boolean
+  sortBy: ProductRankSortBy
+  collectFields: ProductCollectFields
+}
+
 export function createProductMetricsTracker(options: ProductMetricsTrackerOptions = {}): ProductMetricsTracker {
   const now = options.now ?? Date.now
   const staleAfterMs = options.staleAfterMs ?? PRODUCT_METRICS_STALE_MS
   const keepHistoryMs = options.keepHistoryMs ?? DEFAULT_KEEP_HISTORY_MS
   const onChange = options.onChange
 
-  let config: PrompterProductRankConfig = { ...DEFAULT_PROMPTER_PRODUCT_RANK }
+  let config: EffectiveProductRankConfig = {
+    enabled: DEFAULT_PROMPTER_PRODUCT_RANK.enabled,
+    topN: DEFAULT_PROMPTER_PRODUCT_RANK.topN,
+    highlightSignals: DEFAULT_PROMPTER_PRODUCT_RANK.highlightSignals,
+    sortBy: DEFAULT_PROMPTER_PRODUCT_RANK.sortBy ?? 'clicks5m',
+    collectFields: { ...DEFAULT_PRODUCT_COLLECT_FIELDS }
+  }
   let connected = false
+  let background: boolean | undefined
   let screenVariant: LiveScreenVariant | undefined
   let isolatedShopSession = false
   let tab: ScreenProductTab = 'unknown'
@@ -398,11 +463,16 @@ export function createProductMetricsTracker(options: ProductMetricsTrackerOption
   let networkDiagnostic: ScreenNetworkDiagnostic | undefined
   let columns: ScreenProductColumns = { ...EMPTY_SCREEN_COLUMNS }
   let currentRows: ScreenProductRow[] = []
+  let currentOverview: ScreenOverviewMetrics | undefined
   let currentExplainIndex: number | undefined
 
   const history = new Map<number, ClickHistoryPoint[]>()
   let lastSerialized = ''
-  let cachedState: ProductMetricsState = emptyProductMetricsState(staleAfterMs)
+  let cachedState: ProductMetricsState = {
+    ...emptyProductMetricsState(staleAfterMs),
+    sortBy: config.sortBy,
+    collectFields: { ...config.collectFields }
+  }
 
   const pruneHistory = (at: number): void => {
     const cutoff = at - keepHistoryMs
@@ -435,15 +505,38 @@ export function createProductMetricsTracker(options: ProductMetricsTrackerOption
 
   const buildState = (refAt?: number): ProductMetricsState => {
     const conversionRateKind = resolveConversionRateKind(columns, currentRows)
-    const missingColumnHint = buildMissingColumnHint(columns, currentRows, conversionRateKind)
+    const missingColumnHint = buildMissingColumnHint(columns, currentRows, conversionRateKind, config.collectFields)
     const trendAt = refAt ?? lastSampleAt ?? now()
 
-    const eligible = currentRows.filter(hasAnyValidMetric).map((row) => {
-      const conv = resolveRowConversion(row)
-      return { row, conv }
-    })
+    const eligible = currentRows
+      .filter((row) => hasAnyValidMetric(row, config.collectFields))
+      .map((row) => {
+        const conv = resolveRowConversion(row)
+        return { row, conv }
+      })
 
     eligible.sort((a, b) => {
+      if (config.sortBy === 'clickRate') {
+        const rateDiff = (b.row.clickRatePct ?? -1) - (a.row.clickRatePct ?? -1)
+        if (rateDiff !== 0) return rateDiff
+        const clicksDiff = (b.row.clicks5m ?? -1) - (a.row.clicks5m ?? -1)
+        if (clicksDiff !== 0) return clicksDiff
+        return a.row.cartIndex - b.row.cartIndex
+      }
+      if (config.sortBy === 'conversionRate') {
+        const convDiff = (b.conv.pct ?? -1) - (a.conv.pct ?? -1)
+        if (convDiff !== 0) return convDiff
+        const clicksDiff = (b.row.clicks5m ?? -1) - (a.row.clicks5m ?? -1)
+        if (clicksDiff !== 0) return clicksDiff
+        return a.row.cartIndex - b.row.cartIndex
+      }
+      if (config.sortBy === 'gmv') {
+        const gmvDiff = (b.row.gmvYuan ?? -1) - (a.row.gmvYuan ?? -1)
+        if (gmvDiff !== 0) return gmvDiff
+        const clicksDiff = (b.row.clicks5m ?? -1) - (a.row.clicks5m ?? -1)
+        if (clicksDiff !== 0) return clicksDiff
+        return a.row.cartIndex - b.row.cartIndex
+      }
       const clicksDiff = (b.row.clicks5m ?? -1) - (a.row.clicks5m ?? -1)
       if (clicksDiff !== 0) return clicksDiff
       const convDiff = (b.conv.pct ?? -1) - (a.conv.pct ?? -1)
@@ -451,6 +544,7 @@ export function createProductMetricsTracker(options: ProductMetricsTrackerOption
       return a.row.cartIndex - b.row.cartIndex
     })
 
+    const fields = config.collectFields
     const topRows = eligible.slice(0, config.topN)
     const ranking: RankedProductMetric[] = topRows.map(({ row, conv }, idx) => {
       const rank = idx + 1
@@ -468,9 +562,9 @@ export function createProductMetricsTracker(options: ProductMetricsTrackerOption
               clicks5m: row.clicks5m,
               base: trend.base,
               clicksDelta: trend.clicksDelta,
-              clickRatePct: row.clickRatePct,
-              conversionRatePct: conv.pct,
-              conversionRateKind: conv.kind
+              clickRatePct: fields.clickRate ? row.clickRatePct : undefined,
+              conversionRatePct: fields.conversionRate ? conv.pct : undefined,
+              conversionRateKind: fields.conversionRate ? conv.kind : 'none'
             })
           : undefined
 
@@ -480,16 +574,20 @@ export function createProductMetricsTracker(options: ProductMetricsTrackerOption
         title: row.title,
         explaining,
         clicks5m,
-        conversionRateKind: conv.kind
+        conversionRateKind: fields.conversionRate ? conv.kind : 'none'
       }
-      if (trend.clicksDelta !== undefined) metric.clicksDelta = trend.clicksDelta
-      if (trend.clicksTrend !== undefined) metric.clicksTrend = trend.clicksTrend
-      if (row.clickRatePct !== undefined) metric.clickRatePct = row.clickRatePct
-      if (conv.pct !== undefined) metric.conversionRatePct = conv.pct
-      if (row.clickConvertRatePct !== undefined) metric.clickConvertRatePct = row.clickConvertRatePct
-      if (row.exposureConvertRatePct !== undefined) metric.exposureConvertRatePct = row.exposureConvertRatePct
-      if (row.stock !== undefined) metric.stock = row.stock
-      if (row.gmvYuan !== undefined) metric.gmvYuan = row.gmvYuan
+      if (fields.clicks5m) {
+        if (trend.clicksDelta !== undefined) metric.clicksDelta = trend.clicksDelta
+        if (trend.clicksTrend !== undefined) metric.clicksTrend = trend.clicksTrend
+      }
+      if (fields.clickRate && row.clickRatePct !== undefined) metric.clickRatePct = row.clickRatePct
+      if (fields.conversionRate) {
+        if (conv.pct !== undefined) metric.conversionRatePct = conv.pct
+        if (row.clickConvertRatePct !== undefined) metric.clickConvertRatePct = row.clickConvertRatePct
+        if (row.exposureConvertRatePct !== undefined) metric.exposureConvertRatePct = row.exposureConvertRatePct
+      }
+      if (fields.stock && row.stock !== undefined) metric.stock = row.stock
+      if (fields.gmv && row.gmvYuan !== undefined) metric.gmvYuan = row.gmvYuan
       if (row.recommendTags?.length) metric.recommendTags = [...row.recommendTags]
       if (signal) metric.signal = signal
 
@@ -499,14 +597,18 @@ export function createProductMetricsTracker(options: ProductMetricsTrackerOption
     const state: ProductMetricsState = {
       connected,
       tab,
+      sortBy: config.sortBy,
+      collectFields: { ...fields },
       columns: { ...columns },
       conversionRateKind,
       ranking,
       totalRows: currentRows.length,
       staleAfterMs
     }
+    if (background !== undefined) state.background = background
     if (screenVariant) state.screenVariant = screenVariant
     if (isolatedShopSession) state.isolatedShopSession = true
+    if (fields.overview && currentOverview) state.overview = { ...currentOverview }
     if (lastSampleAt !== undefined) state.lastSampleAt = lastSampleAt
     if (lastNonEmptyAt !== undefined) state.lastNonEmptyAt = lastNonEmptyAt
     if (blocked) {
@@ -539,6 +641,8 @@ export function createProductMetricsTracker(options: ProductMetricsTrackerOption
       if (connected === value) return
       connected = value
       if (!value) {
+        background = undefined
+        currentOverview = undefined
         screenVariant = undefined
         isolatedShopSession = false
         blocked = undefined
@@ -557,6 +661,13 @@ export function createProductMetricsTracker(options: ProductMetricsTrackerOption
       commit()
     },
 
+    setBackground(nextBackground: boolean): void {
+      const value = nextBackground === true
+      if (background === value) return
+      background = value
+      commit()
+    },
+
     setScreenVariant(nextVariant?: LiveScreenVariant): void {
       const value = nextVariant === 'shop' || nextVariant === 'talent' ? nextVariant : undefined
       if (screenVariant === value) return
@@ -571,6 +682,7 @@ export function createProductMetricsTracker(options: ProductMetricsTrackerOption
         blockedReason = undefined
         columns = { ...EMPTY_SCREEN_COLUMNS }
         currentRows = []
+        currentOverview = undefined
       }
       commit()
     },
@@ -594,11 +706,16 @@ export function createProductMetricsTracker(options: ProductMetricsTrackerOption
 
     setConfig(next?: Partial<PrompterProductRankConfig>): void {
       if (!next) return
-      const updated: PrompterProductRankConfig = {
+      const updated: EffectiveProductRankConfig = {
         enabled: typeof next.enabled === 'boolean' ? next.enabled : config.enabled,
         topN: next.topN !== undefined ? clampProductRankTopN(next.topN) : config.topN,
         highlightSignals:
-          typeof next.highlightSignals === 'boolean' ? next.highlightSignals : config.highlightSignals
+          typeof next.highlightSignals === 'boolean' ? next.highlightSignals : config.highlightSignals,
+        sortBy: next.sortBy !== undefined ? sanitizeSortBy(next.sortBy, config.sortBy) : config.sortBy,
+        collectFields:
+          next.collectFields !== undefined
+            ? sanitizeCollectFields(next.collectFields, config.collectFields)
+            : { ...config.collectFields }
       }
       config = updated
       commit()
@@ -630,6 +747,7 @@ export function createProductMetricsTracker(options: ProductMetricsTrackerOption
       blockedReason = undefined
       tab = sample.tab
       columns = { ...sample.columns }
+      currentOverview = sample.overview ? { ...sample.overview } : undefined
 
       if (sample.rows.length > 0) {
         lastNonEmptyAt = sample.at
@@ -653,6 +771,7 @@ export function createProductMetricsTracker(options: ProductMetricsTrackerOption
 
     reset(): void {
       connected = false
+      background = undefined
       screenVariant = undefined
       isolatedShopSession = false
       tab = 'unknown'
@@ -663,6 +782,7 @@ export function createProductMetricsTracker(options: ProductMetricsTrackerOption
       networkDiagnostic = undefined
       columns = { ...EMPTY_SCREEN_COLUMNS }
       currentRows = []
+      currentOverview = undefined
       currentExplainIndex = undefined
       history.clear()
       commit()
@@ -672,12 +792,12 @@ export function createProductMetricsTracker(options: ProductMetricsTrackerOption
 
 export interface ScreenSampleArbiterOptions {
   now?: () => number
-  /** 其他大屏标签在窗口内刚上报过有效商品行时，忽略当前标签的空快照，防止后台“数据”页覆盖“商品”页榜单 */
+  /** 其他大屏标签在窗口内刚上报过有效商品行或大盘概况时，忽略当前标签的空快照，防止后台空页覆盖有效数据 */
   activeWindowMs?: number
 }
 
 export interface ScreenSampleArbiter {
-  /** 返回 true 表示应交给 tracker 处理；false 表示忽略（畸形包或被其他有效商品页标签抑制） */
+  /** 返回 true 表示应交给 tracker 处理；false 表示忽略（畸形包或被其他有效标签抑制） */
   accept(sourceId: number, raw: unknown): boolean
   remove(sourceId: number): void
   clear(): void
@@ -686,7 +806,7 @@ export interface ScreenSampleArbiter {
 export function createScreenSampleArbiter(options: ScreenSampleArbiterOptions = {}): ScreenSampleArbiter {
   const now = options.now ?? Date.now
   const activeWindowMs = options.activeWindowMs ?? 15_000
-  const sources = new Map<number, { hasRows: boolean; at: number }>()
+  const sources = new Map<number, { hasRows: boolean; hasOverview: boolean; at: number }>()
 
   return {
     accept(sourceId: number, raw: unknown): boolean {
@@ -694,17 +814,28 @@ export function createScreenSampleArbiter(options: ScreenSampleArbiterOptions = 
       const sample = sanitizeScreenSample(raw, at)
       if (!sample) return false
       const hasRows = sample.rows.length > 0
+      const hasOverview = sample.overview !== undefined && Object.keys(sample.overview).length > 0
       if (hasRows || sample.blocked) {
-        sources.set(sourceId, { hasRows, at })
+        sources.set(sourceId, { hasRows, hasOverview, at })
+        return true
+      }
+      if (hasOverview) {
+        for (const [otherId, info] of sources) {
+          if (otherId !== sourceId && info.hasRows && at - info.at < activeWindowMs) {
+            sources.set(sourceId, { hasRows: false, hasOverview: true, at })
+            return false
+          }
+        }
+        sources.set(sourceId, { hasRows: false, hasOverview: true, at })
         return true
       }
       for (const [otherId, info] of sources) {
-        if (otherId !== sourceId && info.hasRows && at - info.at < activeWindowMs) {
-          sources.set(sourceId, { hasRows: false, at })
+        if (otherId !== sourceId && (info.hasRows || info.hasOverview) && at - info.at < activeWindowMs) {
+          sources.set(sourceId, { hasRows: false, hasOverview: false, at })
           return false
         }
       }
-      sources.set(sourceId, { hasRows: false, at })
+      sources.set(sourceId, { hasRows: false, hasOverview: false, at })
       return true
     },
     remove(sourceId: number): void {

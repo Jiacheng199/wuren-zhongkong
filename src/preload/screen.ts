@@ -8,7 +8,7 @@
  */
 import { ipcRenderer } from 'electron'
 import { PRODUCT_METRICS_IPC } from '@shared/productMetrics'
-import { readLiveScreenSample } from './screen/reader'
+import { findShopLiveScreenHref, readLiveScreenSample } from './screen/reader'
 
 const POLL_INTERVAL_MS = 2_500
 const MUTATION_DEBOUNCE_MS = 400
@@ -18,6 +18,7 @@ if (window.top === window) {
   let disposed = false
   let started = false
   let lastSentAt = 0
+  let lastAutoFollowHref = ''
   let pollTimer: ReturnType<typeof setInterval> | undefined
   let debounceTimer: ReturnType<typeof setTimeout> | undefined
   let observer: MutationObserver | undefined
@@ -54,6 +55,12 @@ if (window.top === window) {
       const sample = readLiveScreenSample(document, now)
       lastSentAt = now
       ipcRenderer.send(PRODUCT_METRICS_IPC.screenSample, sample)
+      // 商家罗盘 /shop/live-list 纯只读扫描：若页面已出现带参数的直播大屏链接，通知 webTabs 平滑跟随进入（绝不点击任何按钮）
+      const followHref = findShopLiveScreenHref(document, window.location.href)
+      if (followHref && followHref !== lastAutoFollowHref) {
+        lastAutoFollowHref = followHref
+        ipcRenderer.send('wzk-screen:auto-follow', followHref)
+      }
     } catch {
       // 只读采样绝不向大屏宿主页面抛错
     }

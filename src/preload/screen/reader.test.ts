@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { JSDOM } from 'jsdom'
 import { describe, expect, it } from 'vitest'
 import {
@@ -5,14 +7,17 @@ import {
   detectScreenEmpty,
   detectScreenTab,
   extractRecommendTags,
+  findShopLiveScreenHref,
   isBlankScreenDocument,
+  matchOverviewMetricKey,
   matchScreenColumn,
   normalizeHeaderText,
   parseProductTitleCell,
   parseScreenMoney,
   parseScreenNumber,
   parseScreenPercent,
-  readLiveScreenSample
+  readLiveScreenSample,
+  readScreenOverview
 } from './reader'
 
 function makeDoc(html: string): Document {
@@ -631,5 +636,161 @@ describe('readLiveScreenSample DOM 结构适配与只读采集', () => {
       blockedReason: 'loadFailed',
       rows: []
     })
+  })
+
+  it('RD-0082：readScreenOverview 从 mock/zhongkong/screen.html 与真实罗盘卡片提取大盘概况，严格排除表格与干扰项', () => {
+    // 1. 直接解析仓库内的离线模拟页 mock/zhongkong/screen.html
+    const mockHtml = readFileSync(join(__dirname, '../../../mock/zhongkong/screen.html'), 'utf-8')
+    const mockDom = new JSDOM(mockHtml, { runScripts: 'dangerously' })
+    const mockSample = readLiveScreenSample(mockDom.window.document, 10_000)
+    expect(mockSample.overview).toEqual({
+      onlineCount: 1284,
+      productClicks: 3716,
+      orderCount: 206
+    })
+    // 商品表中的累计成交金额绝不会被误当全直播间大盘 gmvYuan
+    expect(mockSample.overview?.gmvYuan).toBeUndefined()
+    expect(mockSample.rows.length).toBeGreaterThanOrEqual(6)
+
+    // 2. 模拟真实抖音罗盘卡片（含千分位、¥、万/w 单位、嵌套标签、数值在前、隐藏卡片、干扰指标与商品表）
+    const compassDoc = makeDoc(`
+      <div class="overview-grid">
+        <div class="kpi-card">
+          <div class="kpi-header"><span>实时在线</span><i class="help">?</i></div>
+          <div class="kpi-val">2,450</div>
+          <div class="kpi-sub">较上分 +8%</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">累计观看人数</div>
+          <div class="kpi-val">98,000</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">人均观看时长</div>
+          <div class="kpi-val">185</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">累计商品点击次数</div>
+          <div class="kpi-val">1.35万</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-val">418单</div>
+          <div class="kpi-label">有效订单数</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">累计成交金额（元）</div>
+          <div class="kpi-val"><span>¥</span><span>12.8万</span></div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">分钟最高成交金额</div>
+          <div class="kpi-val">¥99,999</div>
+        </div>
+        <div class="kpi-card" style="display: none">
+          <div class="kpi-label">在线人数</div>
+          <div class="kpi-val">999,999</div>
+        </div>
+      </div>
+      <table>
+        <thead>
+          <tr><th>序号</th><th>商品信息</th><th>近5分钟商品点击次数</th><th>累计成交金额</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>1</td><td>单品A</td><td>55</td><td>¥88,888</td></tr>
+        </tbody>
+      </table>
+    `)
+    const compassSample = readLiveScreenSample(compassDoc, 10_100)
+    expect(compassSample.overview).toEqual({
+      onlineCount: 2450,
+      productClicks: 13500,
+      orderCount: 418,
+      gmvYuan: 128000
+    })
+
+    // 3. 仅有商品表（含“累计成交金额”“近5分钟商品点击次数”）或 ARIA/DIV 虚拟表，无表外大盘卡 → overview 必须为 undefined
+    const tableOnlyDoc = makeDoc(`
+      <div role="table">
+        <div role="row">
+          <div role="columnheader">序号</div>
+          <div role="columnheader">商品信息</div>
+          <div role="columnheader">商品点击</div>
+          <div role="columnheader">成交金额</div>
+        </div>
+        <div role="row">
+          <div role="cell">1</div>
+          <div role="cell">单品B</div>
+          <div role="cell">999</div>
+          <div role="cell">¥66,666</div>
+        </div>
+      </div>
+    `)
+    expect(readScreenOverview(tableOnlyDoc)).toBeUndefined()
+    expect(readLiveScreenSample(tableOnlyDoc, 10_200).overview).toBeUndefined()
+
+    // 4. 占位符 "-" / "--" / "暂无" 省略对应字段，0 正常保留；4 字段全无时返回 undefined
+    const placeholderDoc = makeDoc(`
+      <div class="card"><div>当前在线</div><div>--</div></div>
+      <div class="card"><div>成交GMV</div><div>￥0.00</div></div>
+      <div class="card"><div>商品点击人数</div><div>暂无</div></div>
+      <div class="card"><div>成交件数</div><div>-</div></div>
+    `)
+    expect(readScreenOverview(placeholderDoc)).toEqual({ gmvYuan: 0 })
+
+    const allEmptyDoc = makeDoc(`
+      <dl>
+        <dt>在线人数</dt><dd>--</dd>
+        <dt>成交订单</dt><dd>暂无</dd>
+      </dl>
+    `)
+    expect(readScreenOverview(allEmptyDoc)).toBeUndefined()
+
+    // 5. 纯“数据概览页”（有 overview 数值但暂无商品表）：isBlankScreenDocument 为 false，且旁侧小卡片报错不误阻断
+    const overviewOnlyDoc = makeDoc(`
+      <div class="panel">
+        <div class="item">在线人数：860</div>
+        <div class="item">支付金额 ￥3.5w</div>
+        <div class="side-widget">流量来源 加载失败 重新加载</div>
+      </div>
+    `)
+    expect(isBlankScreenDocument(overviewOnlyDoc)).toBe(false)
+    const overviewOnlySample = readLiveScreenSample(overviewOnlyDoc, 10_300)
+    expect(overviewOnlySample.overview).toEqual({
+      onlineCount: 860,
+      gmvYuan: 35000
+    })
+    expect(overviewOnlySample.rows).toEqual([])
+    expect(overviewOnlySample.blocked).toBeUndefined()
+
+    // 6. 标签匹配负例校验
+    expect(matchOverviewMetricKey('累计观看人数')).toBeUndefined()
+    expect(matchOverviewMetricKey('人均观看时长')).toBeUndefined()
+    expect(matchOverviewMetricKey('近5分钟商品点击次数')).toBeUndefined()
+    expect(matchOverviewMetricKey('分钟最高成交金额')).toBeUndefined()
+    expect(matchOverviewMetricKey('成交GMV')).toBe('gmvYuan')
+  })
+
+  it('RD-0082：findShopLiveScreenHref 仅在 /shop/live-list 纯只读识别带参商家直播大屏链接并优先直播中场次', () => {
+    const listDoc = makeDoc(`
+      <div class="live-row">
+        <span>已结束</span>
+        <a href="/screen/live/shop?live_room_id=1001">查看大屏</a>
+      </div>
+      <div class="live-row">
+        <span>直播中</span>
+        <a href="https://compass.jinritemai.com/screen/live/shop?live_room_id=2002">进入直播大屏</a>
+      </div>
+      <div class="live-row" style="display: none">
+        <span>直播中</span>
+        <a href="/screen/live/shop?live_room_id=3003">进入直播大屏</a>
+      </div>
+    `)
+    expect(findShopLiveScreenHref(listDoc, 'https://compass.jinritemai.com/shop/live-list')).toBe(
+      'https://compass.jinritemai.com/screen/live/shop?live_room_id=2002'
+    )
+    // 非 /shop/live-list 页面不触发
+    expect(findShopLiveScreenHref(listDoc, 'https://compass.jinritemai.com/screen/live/shop?live_room_id=2002')).toBeUndefined()
+
+    // 仅有裸地址（无 live_room_id 查询参数）不触发自动跟随
+    const bareDoc = makeDoc(`<a href="/screen/live/shop">直播大屏</a>`)
+    expect(findShopLiveScreenHref(bareDoc, 'https://compass.jinritemai.com/shop/live-list')).toBeUndefined()
   })
 })

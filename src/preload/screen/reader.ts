@@ -9,6 +9,7 @@
 import {
   EMPTY_SCREEN_COLUMNS,
   type ScreenBlockedReason,
+  type ScreenOverviewMetrics,
   type ScreenProductColumns,
   type ScreenProductRow,
   type ScreenProductSample,
@@ -30,6 +31,9 @@ export type ScreenColumnKey =
 export type ScreenColumnMap = Partial<Record<ScreenColumnKey, number>>
 
 const MODAL_SELECTOR = '[role="dialog"], .auxo-modal-wrap, .auxo-modal, .arco-modal-wrapper, .ant-modal-wrap, .ant-modal'
+const OVERVIEW_TABLE_EXCLUSION_SELECTOR =
+  'table, [role="table"], [role="grid"], .ant-table, .arco-table, .auxo-table, [class*="table-header"], [class*="table-body"], [class*="table-row"], [class*="table-container"], [class*="table-wrapper"], [class*="list-header"], [class*="list-row"]'
+const OVERVIEW_SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'PATH', 'HEAD', 'META', 'LINK'])
 const MEASURE_OR_PLACEHOLDER_SELECTOR =
   '.ant-table-measure-row, .arco-table-measure-row, .auxo-table-measure-row, .ant-table-placeholder, .arco-table-placeholder, .auxo-table-placeholder'
 const EMPTY_TEXT_PATTERNS = ['暂未查询到符合条件的商品', '暂无商品', '暂无数据'] as const
@@ -811,12 +815,423 @@ export function detectScreenBlockedReason(doc: Document, hasRows = false): Scree
   return undefined
 }
 
+type OverviewMetricKey = keyof ScreenOverviewMetrics
+
+function normalizeOverviewLabel(raw: string | null | undefined): string {
+  if (!raw) return ''
+  return raw
+    .replace(/[—–－﹣‑−]/g, '-')
+    .replace(/[（(][^）)]{1,10}[）)]/g, '')
+    .replace(/[:：?？\s]+/g, '')
+    .trim()
+}
+
+/** 严格匹配直播大屏实时核心大盘概况指标标签（排除累计观看/人均观看时长/近5分钟/分钟最高等干扰项） */
+export function matchOverviewMetricKey(rawLabel: string | null | undefined): OverviewMetricKey | undefined {
+  const text = normalizeOverviewLabel(rawLabel)
+  if (!text || text.length < 2 || text.length > 20) return undefined
+
+  if (
+    !text.includes('累计观看') &&
+    !text.includes('总观看') &&
+    !text.includes('人均') &&
+    !text.includes('时长') &&
+    !text.includes('最高') &&
+    !text.includes('峰值') &&
+    !text.includes('平均') &&
+    !text.includes('趋势') &&
+    !text.includes('占比') &&
+    !text.includes('率') &&
+    (text === '在线人数' ||
+      text === '实时在线' ||
+      text === '实时在线人数' ||
+      text === '当前在线' ||
+      text === '当前在线人数' ||
+      text === '直播间在线人数' ||
+      text === '观看人数' ||
+      text === '实时观看人数' ||
+      text === '当前观看人数')
+  ) {
+    return 'onlineCount'
+  }
+
+  if (
+    !text.includes('5分钟') &&
+    !text.includes('5分') &&
+    !text.includes('1分钟') &&
+    !text.includes('点击率') &&
+    !text.includes('转化率') &&
+    !text.includes('点击-成交') &&
+    !text.includes('点击成交') &&
+    !text.includes('曝光-点击') &&
+    !text.includes('曝光点击') &&
+    !text.includes('人均') &&
+    !text.includes('占比') &&
+    !text.includes('最高') &&
+    !text.includes('峰值') &&
+    (text === '商品点击' ||
+      text === '商品点击次数' ||
+      text === '累计商品点击' ||
+      text === '累计商品点击次数' ||
+      text === '商品点击人数' ||
+      text === '累计商品点击人数' ||
+      text === '直播间商品点击' ||
+      text === '直播间商品点击次数')
+  ) {
+    return 'productClicks'
+  }
+
+  if (
+    !text.includes('5分钟') &&
+    !text.includes('5分') &&
+    !text.includes('1分钟') &&
+    !text.includes('客单') &&
+    !text.includes('转化率') &&
+    !text.includes('率') &&
+    !text.includes('取消') &&
+    !text.includes('退款') &&
+    !text.includes('退单') &&
+    !text.includes('最高') &&
+    !text.includes('峰值') &&
+    !text.includes('人均') &&
+    !text.includes('占比') &&
+    !text.includes('金额') &&
+    (text === '成交订单' ||
+      text === '成交订单数' ||
+      text === '累计成交订单' ||
+      text === '累计成交订单数' ||
+      text === '成交件数' ||
+      text === '累计成交件数' ||
+      text === '有效订单数' ||
+      text === '有效成交订单数' ||
+      text === '成交单数' ||
+      text === '支付订单数' ||
+      text === '成交笔数')
+  ) {
+    return 'orderCount'
+  }
+
+  if (
+    !text.includes('分钟最高') &&
+    !text.includes('最高成交') &&
+    !text.includes('5分钟') &&
+    !text.includes('5分') &&
+    !text.includes('1分钟') &&
+    !text.includes('千次') &&
+    !text.toUpperCase().includes('GPM') &&
+    !text.includes('人均') &&
+    !text.includes('客单') &&
+    !text.includes('退款') &&
+    !text.includes('退单') &&
+    !text.includes('目标') &&
+    !text.includes('预计') &&
+    !text.includes('环比') &&
+    !text.includes('同比') &&
+    !text.includes('占比') &&
+    !text.includes('率') &&
+    (text === '成交金额' ||
+      text === '累计成交金额' ||
+      text === '支付金额' ||
+      text === '累计支付金额' ||
+      text === '实时成交额' ||
+      text === '实时成交金额' ||
+      text === '成交额' ||
+      text === '累计成交额' ||
+      /^(?:成交|实时|累计|直播间)?gmv$/i.test(text))
+  ) {
+    return 'gmvYuan'
+  }
+
+  return undefined
+}
+
+function parseOverviewValue(key: OverviewMetricKey, raw: string | null | undefined, exactOnly = false): number | undefined {
+  if (!raw) return undefined
+  const trimmed = raw.trim()
+  if (!trimmed) return undefined
+
+  const tryOne = (input: string): number | undefined => {
+    const normalized = input.replace(/^([¥￥])\s+/, '$1').trim()
+    if (!normalized) return undefined
+    if (/[%％]/.test(normalized)) return undefined
+    if (key === 'gmvYuan') {
+      const compact = normalizeNumericInput(normalized)
+      if (!compact) return undefined
+      const cleaned = compact.replace(/,/g, '').replace(/^[¥]+/, '').replace(/元$/, '')
+      const match = cleaned.match(/^(\d+(?:\.\d+)?)(万|w|W)?$/)
+      if (!match) return undefined
+      const base = Number(match[1])
+      if (!Number.isFinite(base) || base < 0) return undefined
+      const scaled = match[2] ? base * 10_000 : base
+      return Math.round(scaled * 100) / 100
+    }
+    if (/[¥￥]/.test(normalized)) return undefined
+    const compact = normalizeNumericInput(normalized)
+    if (!compact) return undefined
+    const cleaned = compact.replace(/,/g, '').replace(/[次件个笔人单]$/, '')
+    const match = cleaned.match(/^(\d+(?:\.\d+)?)(万|w|W)?$/)
+    if (!match) return undefined
+    const base = Number(match[1])
+    if (!Number.isFinite(base) || base < 0) return undefined
+    const scaled = match[2] ? base * 10_000 : base
+    return Math.round(scaled)
+  }
+
+  const direct = tryOne(trimmed)
+  if (direct !== undefined) return direct
+  if (exactOnly) return undefined
+  const normalizedLeadSource = trimmed.replace(/^([¥￥])\s+/, '$1')
+  const lead = leadingSegment(normalizedLeadSource)
+  return lead ? tryOne(lead) : undefined
+}
+
+function isInsideExcludedOverviewZone(el: Element, excludedContainers?: ReadonlySet<Element>): boolean {
+  if (el.closest(OVERVIEW_TABLE_EXCLUSION_SELECTOR)) return true
+  if (el.closest(MODAL_SELECTOR)) return true
+  if (excludedContainers && excludedContainers.size > 0) {
+    let cur: Element | null = el
+    while (cur) {
+      if (excludedContainers.has(cur)) return true
+      cur = cur.parentElement
+    }
+  }
+  return false
+}
+
+function readDirectText(el: Element): string {
+  const parts: string[] = []
+  for (let child = el.firstChild; child; child = child.nextSibling) {
+    if (child.nodeType === 3) {
+      const val = child.nodeValue ?? ''
+      if (val) parts.push(val)
+    }
+  }
+  return parts.join(' ').replace(/\s+/g, ' ').trim()
+}
+
+function containerHasOtherOverviewLabel(container: Element, labelEl: Element, ownKey: OverviewMetricKey): boolean {
+  const descendants = Array.from(container.querySelectorAll('*'))
+  for (const el of descendants) {
+    if (el === labelEl || labelEl.contains(el) || el.contains(labelEl)) continue
+    if (OVERVIEW_SKIP_TAGS.has(el.tagName) || !isOwnVisible(el)) continue
+    const text = readVisibleText(el, true)
+    if (text && text.length <= 24) {
+      const otherKey = matchOverviewMetricKey(text)
+      if (otherKey && otherKey !== ownKey) return true
+    }
+    const direct = readDirectText(el)
+    if (direct && direct.length <= 24) {
+      const otherDirectKey = matchOverviewMetricKey(direct)
+      if (otherDirectKey && otherDirectKey !== ownKey) return true
+    }
+  }
+  return false
+}
+
+function extractValueFromCandidateNodes(
+  candidates: Element[],
+  key: OverviewMetricKey,
+  skipRoot?: Element
+): number | undefined {
+  let fallback: number | undefined
+  for (const cand of candidates) {
+    if (skipRoot && (cand === skipRoot || cand.contains(skipRoot) || skipRoot.contains(cand))) continue
+    if (OVERVIEW_SKIP_TAGS.has(cand.tagName) || !isOwnVisible(cand)) continue
+    const compactText = readVisibleText(cand, false)
+    if (!compactText || compactText.length > 48) continue
+    if (matchOverviewMetricKey(compactText) !== undefined) continue
+    const exact = parseOverviewValue(key, compactText, true)
+    if (exact !== undefined) return exact
+    if (fallback === undefined) {
+      const blockText = readVisibleText(cand, true)
+      const loose = parseOverviewValue(key, blockText, false)
+      if (loose !== undefined) fallback = loose
+    }
+  }
+  return fallback
+}
+
+/**
+ * 纯只读采集直播大屏实时核心大盘概况（在线人数 / 商品点击 / 成交订单 / 成交金额，RD-0082）。
+ * 严格排除商品表（table / role=table / role=grid / 虚拟表）与弹窗区域，仅读取可见元素；
+ * 解析不到合法非负数则省略该字段；4 个字段全无时返回 undefined。
+ */
+export function readScreenOverview(
+  doc: Document,
+  excludedContainers?: ReadonlySet<Element>
+): ScreenOverviewMetrics | undefined {
+  const body = doc.body
+  if (!body) return undefined
+
+  const result: ScreenOverviewMetrics = {}
+  const allElements = Array.from(body.querySelectorAll('*'))
+
+  for (const el of allElements) {
+    if (OVERVIEW_SKIP_TAGS.has(el.tagName)) continue
+    if (
+      result.onlineCount !== undefined &&
+      result.productClicks !== undefined &&
+      result.orderCount !== undefined &&
+      result.gmvYuan !== undefined
+    ) {
+      break
+    }
+    if (!isElementVisible(el) || isInsideExcludedOverviewZone(el, excludedContainers)) continue
+
+    // 1. 容器直接文本节点为标签 + 子节点为数值（兼容 mock/zhongkong/screen.html 的 <section>在线人数<strong>1,284</strong></section>）
+    const directText = readDirectText(el)
+    if (directText && el.children.length > 0) {
+      const directKey = matchOverviewMetricKey(directText)
+      if (directKey && result[directKey] === undefined) {
+        const children = Array.from(el.children)
+        const val =
+          extractValueFromCandidateNodes(children, directKey) ??
+          extractValueFromCandidateNodes(Array.from(el.querySelectorAll('*')), directKey)
+        if (val !== undefined) {
+          result[directKey] = val
+          continue
+        }
+      }
+    }
+
+    const visibleText = readVisibleText(el, true)
+    if (!visibleText || visibleText.length > 48) continue
+
+    // 2. 独立标签元素 + 兄弟/同卡片数值节点（常见 Arco / Auxo / 罗盘指标卡）
+    const labelKey = matchOverviewMetricKey(visibleText)
+    if (labelKey && result[labelKey] === undefined) {
+      // 跳过仅包裹更深层同类标签的外层元素，优先从最内层标签元素出发
+      const hasInnerMatchingChild = Array.from(el.children).some(
+        (child) => isOwnVisible(child) && matchOverviewMetricKey(readVisibleText(child, true)) === labelKey
+      )
+      if (hasInnerMatchingChild) continue
+
+      let found: number | undefined
+
+      // 2a. 优先检查紧邻下一个兄弟元素（兼容 <dl><dt>标签</dt><dd>数值</dd></dl>）
+      const nextSib = el.nextElementSibling
+      if (nextSib && isOwnVisible(nextSib) && !isInsideExcludedOverviewZone(nextSib, excludedContainers)) {
+        const nextText = readVisibleText(nextSib, true)
+        if (matchOverviewMetricKey(nextText) === undefined) {
+          found =
+            extractValueFromCandidateNodes([nextSib], labelKey) ??
+            extractValueFromCandidateNodes(Array.from(nextSib.querySelectorAll('*')), labelKey)
+        }
+      }
+
+      // 2b. 沿父容器向上最多找 2 层独立指标卡（禁止跨越包含其他指标标签的多卡容器）
+      let container: Element | null = el.parentElement
+      for (let depth = 0; found === undefined && depth < 2 && container && container !== body; depth++) {
+        if (isInsideExcludedOverviewZone(container, excludedContainers)) break
+        if (containerHasOtherOverviewLabel(container, el, labelKey)) break
+
+        // 独立单卡内兼容“数值在前、标签在后”的布局
+        if (depth === 0 && el.previousElementSibling && isOwnVisible(el.previousElementSibling)) {
+          found =
+            extractValueFromCandidateNodes([el.previousElementSibling], labelKey) ??
+            extractValueFromCandidateNodes(Array.from(el.previousElementSibling.querySelectorAll('*')), labelKey)
+        }
+        if (found === undefined) {
+          const siblings = Array.from(container.children).filter((c) => c !== el && !c.contains(el))
+          found =
+            extractValueFromCandidateNodes(siblings, labelKey, el) ??
+            extractValueFromCandidateNodes(Array.from(container.querySelectorAll('*')), labelKey, el)
+        }
+        if (found === undefined) {
+          const parentDirect = readDirectText(container)
+          if (parentDirect) found = parseOverviewValue(labelKey, parentDirect, false)
+        }
+        container = container.parentElement
+      }
+
+      if (found !== undefined) {
+        result[labelKey] = found
+        continue
+      }
+    }
+
+    // 3. 单行内联节点：“在线人数：1,284” / “成交金额 ¥1.2万”
+    if (el.children.length === 0) {
+      const inlineMatch = visibleText.match(
+        /^([^\d¥￥:：\s]{2,16})\s*[:：]?\s*([¥￥]?\s*\d[\d,.]*(?:\s*[万wW])?(?:\s*[元次件个笔人单])?)$/
+      )
+      if (inlineMatch) {
+        const inlineKey = matchOverviewMetricKey(inlineMatch[1])
+        if (inlineKey && result[inlineKey] === undefined) {
+          const val = parseOverviewValue(inlineKey, inlineMatch[2], true)
+          if (val !== undefined) result[inlineKey] = val
+        }
+      }
+    }
+  }
+
+  return Object.keys(result).length > 0 ? result : undefined
+}
+
+/**
+ * 纯只读扫描罗盘·经营 `/shop/live-list` 中的合法商家直播大屏链接（绝不点击任何按钮，RD-0082）。
+ * 仅在当前页为 `https://compass.jinritemai.com/shop/live-list` 且页面存在带查询参数（如 live_room_id）的
+ * `/screen/live/shop` 可见链接时返回目标 URL；否则返回 undefined。
+ */
+export function findShopLiveScreenHref(doc: Document, currentHref?: string): string | undefined {
+  const baseRaw = currentHref ?? doc.location?.href ?? ''
+  if (!baseRaw) return undefined
+  let baseUrl: URL
+  try {
+    baseUrl = new URL(baseRaw)
+  } catch {
+    return undefined
+  }
+  if (
+    baseUrl.protocol !== 'https:' ||
+    baseUrl.hostname.toLowerCase() !== 'compass.jinritemai.com' ||
+    !(baseUrl.pathname === '/shop/live-list' || baseUrl.pathname.startsWith('/shop/live-list/'))
+  ) {
+    return undefined
+  }
+
+  let bestHref: string | undefined
+  let bestScore = -1
+  for (const anchor of Array.from(doc.querySelectorAll('a[href]'))) {
+    if (!isElementVisible(anchor)) continue
+    const rawHref = anchor.getAttribute('href')?.trim()
+    if (!rawHref) continue
+    let resolved: URL
+    try {
+      resolved = new URL(rawHref, baseUrl)
+    } catch {
+      continue
+    }
+    if (resolved.protocol !== 'https:' || resolved.username || resolved.password || resolved.port) continue
+    if (resolved.hostname.toLowerCase() !== 'compass.jinritemai.com') continue
+    if (!resolved.pathname.startsWith('/screen/live/shop') && !resolved.pathname.startsWith('/live/screen/shop')) {
+      continue
+    }
+    if (!resolved.search) continue
+
+    let score = 10
+    const linkText = readVisibleText(anchor, true)
+    if (linkText.includes('直播大屏') || linkText.includes('进入大屏') || linkText.includes('看大屏')) score += 3
+    const rowContext = anchor.closest('tr, [role="row"], [class*="row"], [class*="card"], [class*="item"], li')
+    const contextText = rowContext ? readVisibleText(rowContext, true) : linkText
+    if (contextText.includes('直播中') || contextText.includes('正在直播') || contextText.includes('开播中')) {
+      score += 5
+    }
+    if (score > bestScore) {
+      bestScore = score
+      bestHref = resolved.href
+    }
+  }
+  return bestHref
+}
+
 /** 纯只读识别：大屏当前是否处于全空白/未渲染出可见正文状态（用于防止将空白页误判为商品页，RD-0078） */
 export function isBlankScreenDocument(doc: Document): boolean {
   const body = doc.body
   if (!body) return true
   const visibleText = readVisibleText(body, true).replace(/\s+/g, '')
-  return visibleText.length < BLANK_VISIBLE_TEXT_MIN_CHARS
+  if (visibleText.length >= BLANK_VISIBLE_TEXT_MIN_CHARS) return false
+  return readScreenOverview(doc) === undefined
 }
 
 function hasActiveClassToken(el: Element): boolean {
@@ -889,7 +1304,10 @@ export function detectScreenTab(
  * 读取直播大屏当前一帧商品快照（100% 纯只读）。
  */
 export function readLiveScreenSample(doc: Document, now = Date.now()): ScreenProductSample {
-  const allUnits = [...collectNativeTableUnits(doc), ...collectAriaTableUnits(doc), ...collectDivTableUnits(doc)]
+  const nativeUnits = collectNativeTableUnits(doc)
+  const ariaUnits = collectAriaTableUnits(doc)
+  const divUnits = collectDivTableUnits(doc)
+  const allUnits = [...nativeUnits, ...ariaUnits, ...divUnits]
   // 先过滤出与商品指标相关的表格单元（同时保留同 wrapper 下只含操作列的固定右列单元）
   const productUnits = allUnits.filter((u) => isProductHeaderMap(u.map))
   const productWrappers = new Set(productUnits.map((u) => u.wrapper).filter((w): w is Element => w !== null))
@@ -970,7 +1388,13 @@ export function readLiveScreenSample(doc: Document, now = Date.now()): ScreenPro
   }
 
   const rows = Array.from(rowsByCartIndex.values())
-  const blockedReason = detectScreenBlockedReason(doc, rows.length > 0)
+  const divTableContainers = new Set<Element>(
+    divUnits
+      .map((u) => u.wrapper)
+      .filter((w): w is Element => w !== null && w !== doc.body && w !== doc.documentElement)
+  )
+  const overview = readScreenOverview(doc, divTableContainers)
+  const blockedReason = detectScreenBlockedReason(doc, rows.length > 0 || overview !== undefined)
   const blocked = blockedReason !== undefined
   const explicitlyEmpty = rows.length === 0 && detectScreenEmpty(doc)
   const hasMetricColumns =
@@ -984,6 +1408,7 @@ export function readLiveScreenSample(doc: Document, now = Date.now()): ScreenPro
     columns,
     rows
   }
+  if (overview) sample.overview = overview
   if (blocked) {
     sample.blocked = true
     sample.blockedReason = blockedReason
