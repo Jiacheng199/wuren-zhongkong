@@ -202,6 +202,11 @@ export function App() {
   const counts: Partial<Record<ConfigSection, number>> = { products: draft.products.length, comments: draft.comments?.answers.length ?? 0, script: draft.timeline.length }
   const problems: Partial<Record<ConfigSection, number>> = { products: productIssues.length, comments: answerIssues, script: ruleIssues }
 
+  const applyKnowledgeImport = (next: SessionConfig, message: string): void => {
+    setDraft(next)
+    setStatus({ kind: 'ok', text: message })
+  }
+
   const page = (s: ConfigSection) => {
     switch (s) {
       case 'products':
@@ -211,10 +216,7 @@ export function App() {
             importing={importing}
             onImport={() => void importProducts()}
             onChange={(products) => patch({ products })}
-            onKnowledgeImport={(next, message) => {
-              setDraft(next)
-              setStatus({ kind: 'ok', text: message })
-            }}
+            onKnowledgeImport={applyKnowledgeImport}
           />
         )
       case 'explain':
@@ -227,6 +229,7 @@ export function App() {
             onKnowledge={(text) => patch({ comments: { ...(draft.comments ?? {}), answers: draft.comments?.answers ?? [], knowledge: { text } } })}
             onReply={(commentReply) => patch({ commentReply })}
             onLimits={(limits) => patch({ limits })}
+            onKnowledgeImport={applyKnowledgeImport}
             onGo={go}
           />
         )

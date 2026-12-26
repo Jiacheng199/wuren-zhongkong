@@ -4,6 +4,7 @@ import type { SessionConfig } from '@shared/types'
 import { splitAliases } from '../../main/config/products'
 import { ANSWER_MAX_CHARS, COMMENT_REPLY_RANGES, DEFAULT_COMMENT_REPLY, KNOWLEDGE_MAX_CHARS } from '../../main/config/sanitize'
 import { Choice, Fold, NumberInput, Row, Section, TextInput, Toggle } from './fields'
+import { KnowledgeImportButton } from './KnowledgeImport'
 import { LimitRow } from './limits'
 import { useModelApiStatus } from './ModelApiPanel'
 import { modelApiLine } from './modelLine'
@@ -77,6 +78,7 @@ export function CommentsPanel(props: {
   onKnowledge: (text: string) => void
   onReply: (r: Reply) => void
   onLimits: (l: SessionConfig['limits']) => void
+  onKnowledgeImport?: (next: SessionConfig, message: string) => void
   onGo: (section: ConfigSection) => void
 }) {
   const { config } = props
@@ -181,7 +183,12 @@ export function CommentsPanel(props: {
       <Section
         title="标准答案库"
         hint={`${useModel ? '模型会参考这里的回答。' : '观众问到这些，就用对应的回答。'}不要写联系方式和站外链接，平台可能判违规。`}
-        actions={<button onClick={() => props.onAnswers([...answers, newAnswer()])}>+ 添加回答</button>}
+        actions={
+          <>
+            {props.onKnowledgeImport && !useModel && <KnowledgeImportButton config={config} onApply={props.onKnowledgeImport} />}
+            <button onClick={() => props.onAnswers([...answers, newAnswer()])}>+ 添加回答</button>
+          </>
+        }
       >
         {answers.map((a) => (
           <AnswerRow
@@ -219,7 +226,11 @@ export function CommentsPanel(props: {
       </Section>
 
       {useModel ? (
-        <Section title="知识库" hint="给模型看的资料：发货、退换、尺码、说话要求。也可以在“商品”页导入飞书表格。">
+        <Section
+          title="知识库"
+          hint="给模型看的资料：发货、退换、尺码、说话要求。支持直接粘贴文字，或点右侧导入 Excel 知识库表格（含全店规则、通用问答和商品知识）。"
+          actions={props.onKnowledgeImport ? <KnowledgeImportButton primary config={config} onApply={props.onKnowledgeImport} /> : undefined}
+        >
           {knowledgeEditor}
         </Section>
       ) : (
@@ -234,6 +245,11 @@ export function CommentsPanel(props: {
               </>
             }
           >
+            {props.onKnowledgeImport && (
+              <Row label="导入知识库表格" desc="飞书导出的 .xlsx，一次导入全店规则、通用问答和商品知识，要点“保存”才生效。">
+                <KnowledgeImportButton config={config} onApply={props.onKnowledgeImport} />
+              </Row>
+            )}
             {knowledgeEditor}
           </Fold>
         </div>
