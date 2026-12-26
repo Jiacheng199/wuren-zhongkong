@@ -57,26 +57,26 @@ export function LiveScreenBar({ enabled, now }: Props) {
   const isolated = metrics?.isolatedShopSession === true
 
   let title = '提词屏商品榜 · 未开直播大屏'
-  let sub = '优先打开罗盘「商家大屏」（独立商家会话，不与百应达人串号）同步近 5 分钟点击排行'
-  let btnLabel = '打开商家大屏'
-  let primaryVariant: LiveScreenVariant | undefined = 'shop'
-  let secondaryBtn: { label: string; variant: LiveScreenVariant } | undefined = { label: '达人版', variant: 'talent' }
+  let sub = '点「打开直播大屏」复用百应登录一键同步近 5 分钟点击排行，或切独立会话「商家罗盘」'
+  let btnLabel = '打开直播大屏'
+  let primaryVariant: LiveScreenVariant | undefined = 'talent'
+  let secondaryBtn: { label: string; variant: LiveScreenVariant } | undefined = { label: '商家罗盘', variant: 'shop' }
 
   if (metrics?.blocked) {
     if (metrics.blockedReason === 'loginRequired') {
-      title = isolated ? '提词屏商品榜 · 商家大屏待登录抖店' : '提词屏商品榜 · 大屏登录已失效'
+      title = isolated ? '提词屏商品榜 · 商家罗盘待登录抖店' : '提词屏商品榜 · 大屏登录已失效'
       sub = isolated
-        ? '独立商家会话首次使用，请切到大屏登录一次抖店商家号（与左侧百应达人完全隔离）'
+        ? '独立商家会话首次使用，请切到商家罗盘登录一次抖店（与左侧百应达人完全隔离）'
         : '请切到大屏重新登录后自动恢复同步'
       btnLabel = '去登录大屏'
       primaryVariant = undefined
-      secondaryBtn = variant === 'shop' ? { label: '达人版', variant: 'talent' } : { label: '商家大屏', variant: 'shop' }
+      secondaryBtn = variant === 'shop' ? { label: '达人版', variant: 'talent' } : { label: '商家罗盘', variant: 'shop' }
     } else if (metrics.blockedReason === 'roleMismatch') {
       title = '提词屏商品榜 · 罗盘提示账号身份不符'
       sub = isolated
         ? '当前独立商家会话账号类型与大屏不匹配，请改用店铺商家主/子号登录，或切「达人版」'
-        : '当前会话混用了达人身份，请切「商家大屏」（独立会话）登录抖店，或切「达人版」'
-      btnLabel = isolated ? '查看大屏' : '切商家大屏'
+        : '当前会话混用了达人身份，请切「商家罗盘」（独立会话）登录抖店，或切「达人版」'
+      btnLabel = isolated ? '查看大屏' : '切商家罗盘'
       primaryVariant = isolated ? undefined : 'shop'
       secondaryBtn = { label: '达人版', variant: 'talent' }
     } else if (metrics.blockedReason === 'loadFailed') {
@@ -84,7 +84,7 @@ export function LiveScreenBar({ enabled, now }: Props) {
       sub = '请切回大屏点「重新加载」或核对下方脱敏接口诊断'
       btnLabel = '查看大屏'
       primaryVariant = undefined
-      secondaryBtn = variant === 'shop' ? { label: '达人版', variant: 'talent' } : { label: '切商家大屏', variant: 'shop' }
+      secondaryBtn = variant === 'shop' ? { label: '达人版', variant: 'talent' } : { label: '商家罗盘', variant: 'shop' }
     } else {
       title = '提词屏商品榜 · 大屏被弹窗遮挡'
       sub = '大屏数据已暂停更新，切回大屏处理弹窗后自动恢复'
@@ -98,10 +98,10 @@ export function LiveScreenBar({ enabled, now }: Props) {
     sub = '请确认直播大屏标签处于商品列表页并正常刷新'
     btnLabel = '查看大屏'
     primaryVariant = undefined
-    secondaryBtn = variant === 'talent' ? { label: '切商家版', variant: 'shop' } : undefined
+    secondaryBtn = variant === 'talent' ? { label: '商家罗盘', variant: 'shop' } : { label: '达人版', variant: 'talent' }
   } else if (metrics?.connected) {
     const kindText = metrics.conversionRateKind === 'click' ? '点击转化' : metrics.conversionRateKind === 'exposure' ? '曝光转化' : '待勾列'
-    const variantTag = variant === 'shop' ? (isolated ? '商家大屏·独立会话' : '商家大屏') : variant === 'talent' ? '达人大屏' : '大屏'
+    const variantTag = variant === 'shop' ? (isolated ? '商家罗盘·独立会话' : '商家大屏') : variant === 'talent' ? '直播大屏' : '大屏'
     title =
       metrics.ranking.length > 0
         ? `提词屏商品榜 · 实时同步 Top ${metrics.ranking.length}（${kindText}）`
@@ -112,25 +112,23 @@ export function LiveScreenBar({ enabled, now }: Props) {
       primaryVariant = undefined
       secondaryBtn = undefined
     } else if (metrics.ranking.length === 0) {
-      if (variant === 'talent') {
-        sub = '达人版购物车为空时，店铺自播请切「商家大屏」（独立会话），或在大屏点「商品推荐」'
-        btnLabel = '切商家大屏'
-        primaryVariant = 'shop'
-        secondaryBtn = { label: '查看大屏', variant: 'talent' }
-      } else if (metrics.tab === 'unknown') {
+      if (variant === 'shop') {
         sub = isolated
-          ? '独立商家会话已就绪：若尚未登录请先扫码，已登录请在大屏左侧切到「商品」页'
+          ? '独立商家会话已就绪：请在实时直播间列表点「直播大屏」进入后切到「商品」页'
           : '请在大屏左侧切到「商品」页以同步近 5 分钟商品榜'
         btnLabel = '查看大屏'
         primaryVariant = undefined
-        secondaryBtn = variant === 'shop' ? { label: '达人版', variant: 'talent' } : undefined
-      } else {
-        sub = isolated
-          ? '已连独立会话商品页，等待数据加载（未显示商品时可查看下方接口诊断）'
-          : '已连商品页，等待数据加载（首次进商家版若需登录抖店请扫码一次）'
+        secondaryBtn = { label: '切达人版', variant: 'talent' }
+      } else if (metrics.tab === 'unknown') {
+        sub = '请在大屏左侧切到「商品」页以同步近 5 分钟商品榜'
         btnLabel = '查看大屏'
         primaryVariant = undefined
-        secondaryBtn = variant === 'shop' ? { label: '达人版', variant: 'talent' } : undefined
+        secondaryBtn = { label: '商家罗盘', variant: 'shop' }
+      } else {
+        sub = '已连商品页，等待实时商品数据（或在大屏点「商品推荐」/ 切「商家罗盘」）'
+        btnLabel = '查看大屏'
+        primaryVariant = undefined
+        secondaryBtn = { label: '商家罗盘', variant: 'shop' }
       }
     } else {
       sub = '切回中控台/浏览页时后台持续只读同步，绝不点击大屏'

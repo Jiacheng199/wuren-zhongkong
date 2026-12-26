@@ -45,6 +45,7 @@ import { createHotfixController, type HotfixController } from './hotfix'
 import type { HotfixTarget } from '@shared/hotfix'
 import { createProductMetricsTracker, createScreenSampleArbiter } from './metrics/productMetrics'
 import { attachSessionScreenNetworkDiag, createScreenNetworkDiagTracker } from './metrics/screenNetworkDiag'
+import { sanitizeAppUserAgent } from './userAgent'
 import { detectLiveScreenVariant, type ScreenPageEventMeta } from './webTabs'
 
 const TAKEOVER_HOTKEY = 'F12'
@@ -706,6 +707,11 @@ function start(): void {
   void app
     .whenReady()
     .then(async () => {
+      // 仅将 Electron 默认 UA 中由中文 productName（无人中控台）带入的非 ASCII 字符规范为合法 ASCII 包名（wuren-zhongkong），
+      // 完整保留 Electron/Chrome 真实标识且不改动 app.getName() / userData 目录（RD-0075）。
+      if (app.userAgentFallback) {
+        app.userAgentFallback = sanitizeAppUserAgent(app.userAgentFallback, app.getName(), 'wuren-zhongkong')
+      }
       if (app.isPackaged && await blockForImportantUpdate()) return
       const { imageRelay, acceptanceRelay, getAdminPeerIp } = registerIpc()
       logStore.prune()

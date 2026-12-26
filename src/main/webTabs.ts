@@ -6,12 +6,14 @@ import type { LiveScreenVariant } from '../shared/productMetrics'
 
 const mockUrl = (name: string) => pathToFileURL(join(__dirname, '../../mock/zhongkong', name)).href
 export const liveUrl = 'https://buyin.jinritemai.com/dashboard/live/control'
-/** 罗盘·经营（商家版）直播大屏：店铺自播号完整展示当前购物车商品、讲解成交与实时识别（RD-0074） */
+/** 罗盘·经营（商家版）直播大屏基地址（需带 live_room_id 参数，通常从罗盘直播列表进入） */
 export const liveScreenShopUrl = 'https://compass.jinritemai.com/screen/live/shop'
-/** 罗盘·达人（百应达人版）直播大屏 */
+/** 罗盘·经营（商家版）直播列表入口：免填 room_id，进入后从实时直播间点「直播大屏」自动带入 live_room_id（RD-0075） */
+export const liveScreenShopEntryUrl = 'https://compass.jinritemai.com/shop/live-list'
+/** 罗盘·达人（百应达人/店铺自播）直播大屏：直接复用百应登录态并自动匹配当前直播间，无需额外扫码或 room_id */
 export const liveScreenTalentUrl = 'https://compass.jinritemai.com/screen/live/talent'
-/** 默认打开罗盘·经营商家大屏，兼容通过 openLiveScreen('talent') 一键切换达人版 */
-export const liveScreenUrl = liveScreenShopUrl
+/** 默认打开罗盘·达人直播大屏（复用左侧百应登录态一键直达），同时支持切到独立会话的罗盘·经营商家入口 */
+export const liveScreenUrl = liveScreenTalentUrl
 
 export function isLiveScreenUrl(raw: string, mock = false): boolean {
   try {
@@ -42,8 +44,22 @@ export function detectLiveScreenVariant(raw: string): LiveScreenVariant | undefi
   }
 }
 
+/** 判断是否为罗盘·经营（商家版）入口或子页（使用独立持久化会话隔离百应达人 Cookie） */
+export function isShopCompassEntryUrl(raw: string): boolean {
+  try {
+    const url = new URL(raw)
+    if (url.protocol !== 'https:' || url.username || url.password || url.port) return false
+    return (
+      url.hostname.toLowerCase() === 'compass.jinritemai.com' &&
+      (url.pathname === '/shop' || url.pathname.startsWith('/shop/'))
+    )
+  } catch {
+    return false
+  }
+}
+
 /**
- * 判断 URL 是否属于独立商家大屏会话的正常登录/导航流（抖店登录、SSO、罗盘·经营主页等）。
+ * 判断 URL 是否属于独立商家大屏会话的正常登录/导航流（抖店登录、SSO、罗盘·经营主页/直播列表等）。
  * 在此链路内保持只读大屏预加载连接，以便及时提示“待登录抖店”与被动诊断罗盘接口状态，
  * 而切回百应业务页（buyin.jinritemai.com）时则照常断开大屏连接。
  */
@@ -268,7 +284,7 @@ export function installWebTabs(
   const resolveSessionForUrl = (href: string, inheritIsolatedShop = false): { targetSession: Electron.Session; isolatedShop: boolean } => {
     if (mock) return { targetSession: home.session, isolatedShop: false }
     const variant = detectLiveScreenVariant(href)
-    if (variant === 'shop') {
+    if (variant === 'shop' || isShopCompassEntryUrl(href)) {
       const shopSes = getShopScreenSession()
       return { targetSession: shopSes, isolatedShop: shopSes !== home.session }
     }
@@ -460,7 +476,8 @@ export function installWebTabs(
       if (!canBrowse() || active || restoring || !shown || browse || url !== home.getURL()) return
     } else if (isHome(url)) return browse ? select(browse) : returnHome()
     const href = new URL(url).href
-    const isScreen = !duplicate && isLiveScreenUrl(href, mock)
+    const isShopEntry = !duplicate && !mock && isShopCompassEntryUrl(href) && Boolean(openOpts?.explicitVariant)
+    const isScreen = !duplicate && (isLiveScreenUrl(href, mock) || isShopEntry)
     const { targetSession, isolatedShop } = duplicate
       ? { targetSession: home.session, isolatedShop: false }
       : resolveSessionForUrl(href, openOpts?.inheritIsolatedShop)
@@ -481,11 +498,13 @@ export function installWebTabs(
             const curIsScreen = isLiveScreenUrl(currentHref, mock)
             // 仅当新地址带不同子路径或非空 query 参数（如百应跳转带入 room_id），
             // 或原大屏标签停在罗盘主页/登录回调后用户显式点击切大屏时才导航；
+            // 已停在带 live_room_id 的商家大屏时再次点“商家罗盘”不回退到列表页；
             // 裸地址再次点“打开/查看大屏”不重刷，避免重置「商品」页或冲掉登录二维码。
             const shouldNavigate = curIsScreen
-              ? href !== currentHref &&
+              ? !isShopEntry &&
+                href !== currentHref &&
                 (next.pathname !== cur.pathname || (next.search !== '' && next.search !== cur.search))
-              : Boolean(openOpts?.explicitVariant && !isLogin(cur))
+              : isLiveScreenUrl(href, mock) && !isLogin(cur)
             if (shouldNavigate) load(existing.view, href)
           } catch {
             // 忽略异常 URL，保留已打开的大屏标签
@@ -814,7 +833,7 @@ export function installWebTabs(
       return findScreenTab() !== undefined ? { ok: true } : { ok: false, message: notice || '暂时无法打开直播大屏，请检查顶部提示' }
     }
     if (variant === 'shop' || variant === 'talent') {
-      const target = variant === 'talent' ? liveScreenTalentUrl : liveScreenShopUrl
+      const target = variant === 'shop' ? liveScreenShopEntryUrl : liveScreenTalentUrl
       open(target, false, { explicitVariant: true })
       return findScreenTab() !== undefined ? { ok: true } : { ok: false, message: notice || '暂时无法打开直播大屏，请检查顶部提示' }
     }
