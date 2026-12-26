@@ -1,14 +1,18 @@
 /**
- * 提词屏「近 5 分钟商品榜」纯函数视图模型（RD-0068）。
+ * 提词屏「近 5 分钟商品榜」纯函数视图模型（RD-0068 / RD-0082）。
  * 不碰 DOM、不读系统时钟，所有时间由调用方传入 `now`，便于单测。
  */
 import {
+  DEFAULT_PRODUCT_COLLECT_FIELDS,
   DEFAULT_PROMPTER_PRODUCT_RANK,
   PRODUCT_METRICS_STALE_MS,
   PROMPTER_PRODUCT_RANK_TOP_N,
   type ConversionRateKind,
+  type ProductCollectFields,
   type ProductMetricsState,
-  type ProductSignal
+  type ProductRankSortBy,
+  type ProductSignal,
+  type ScreenOverviewMetrics
 } from '@shared/productMetrics'
 import type { SessionConfig } from '@shared/types'
 import { productName } from './logic'
@@ -28,6 +32,19 @@ export interface FreshnessView {
   label: string
 }
 
+export type ProductRankColumnKey = 'clicks5m' | 'clickRate' | 'conversionRate' | 'gmv' | 'stock'
+
+export interface ProductRankColumnDef {
+  key: ProductRankColumnKey
+  label: string
+}
+
+export interface ProductOverviewItem {
+  key: 'online' | 'productClicks' | 'orderCount' | 'gmvYuan'
+  label: string
+  value: string
+}
+
 export interface ProductRankRowView {
   rank: number
   cartIndex: number
@@ -39,6 +56,8 @@ export interface ProductRankRowView {
   conversionRateText: string
   conversionRateKind: ConversionRateKind
   isConversionFallback: boolean
+  gmvText: string
+  stockText: string
   signal?: ProductSignal
 }
 
@@ -49,8 +68,14 @@ export type ProductRankView =
   | {
       visible: true
       status: ProductRankStatus
+      title: string
+      sortBy: ProductRankSortBy
+      sortBadge: string | null
       topN: number
       highlightSignals: boolean
+      collectFields: ProductCollectFields
+      columns: ProductRankColumnDef[]
+      overviewItems: ProductOverviewItem[]
       conversionKind: ConversionRateKind
       conversionBadge: ConversionKindBadge
       freshness: FreshnessView
@@ -67,6 +92,81 @@ export function formatRatePct(pct: number | undefined): string {
   const text = normalized.toFixed(decimals)
   // 避免极端情况下出现 "-0.0" / "-0.00"
   return `${/^-0(?:\.0+)?$/.test(text) ? text.slice(1) : text}%`
+}
+
+/** 金额格式化：undefined 或非有限数返回 '—'；< 1万 显示 `¥3,980`，>= 1万 显示 `¥1.8万`。 */
+export function formatYuan(yuan: number | undefined): string {
+  if (yuan === undefined || !Number.isFinite(yuan)) return '—'
+  const safe = Math.max(0, yuan)
+  if (safe >= 1_000_000) return `¥${Math.round(safe / 10_000)}万`
+  if (safe >= 10_000) {
+    const w = (safe / 10_000).toFixed(1).replace(/\.0$/, '')
+    return `¥${w}万`
+  }
+  return `¥${Math.round(safe).toLocaleString('en-US')}`
+}
+
+/** 库存数字格式化 */
+export function formatStock(stock: number | undefined): string {
+  if (stock === undefined || !Number.isFinite(stock)) return '—'
+  return Math.max(0, Math.round(stock)).toLocaleString('en-US')
+}
+
+function formatInteger(value: number): string {
+  return Math.max(0, Math.round(value)).toLocaleString('en-US')
+}
+
+/** 实时大盘概况条目（仅在 collectFields.overview 开启且有有效数值时返回） */
+export function buildOverviewItems(
+  overview: ScreenOverviewMetrics | undefined,
+  enabled: boolean
+): ProductOverviewItem[] {
+  if (!enabled || !overview) return []
+  const items: ProductOverviewItem[] = []
+  if (overview.onlineCount !== undefined && Number.isFinite(overview.onlineCount)) {
+    items.push({ key: 'online', label: '在线', value: formatInteger(overview.onlineCount) })
+  }
+  if (overview.productClicks !== undefined && Number.isFinite(overview.productClicks)) {
+    items.push({ key: 'productClicks', label: '点击', value: formatInteger(overview.productClicks) })
+  }
+  if (overview.orderCount !== undefined && Number.isFinite(overview.orderCount)) {
+    items.push({ key: 'orderCount', label: '订单', value: formatInteger(overview.orderCount) })
+  }
+  if (overview.gmvYuan !== undefined && Number.isFinite(overview.gmvYuan)) {
+    items.push({ key: 'gmvYuan', label: '成交', value: formatYuan(overview.gmvYuan) })
+  }
+  return items
+}
+
+/** 合并生效的采集/展示字段：本场配置优先，其次主进程回传字段，最后默认契约 */
+export function resolveCollectFields(
+  cfgFields: Partial<ProductCollectFields> | undefined,
+  metricsFields: Partial<ProductCollectFields> | undefined
+): ProductCollectFields {
+  const src = cfgFields ?? metricsFields
+  return {
+    clicks5m: src?.clicks5m ?? DEFAULT_PRODUCT_COLLECT_FIELDS.clicks5m,
+    clickRate: src?.clickRate ?? DEFAULT_PRODUCT_COLLECT_FIELDS.clickRate,
+    conversionRate: src?.conversionRate ?? DEFAULT_PRODUCT_COLLECT_FIELDS.conversionRate,
+    gmv: src?.gmv ?? DEFAULT_PRODUCT_COLLECT_FIELDS.gmv,
+    stock: src?.stock ?? DEFAULT_PRODUCT_COLLECT_FIELDS.stock,
+    overview: src?.overview ?? DEFAULT_PRODUCT_COLLECT_FIELDS.overview
+  }
+}
+
+/** 非默认排序口径的胶囊文案（默认 clicks5m 返回 null） */
+export function sortByBadgeLabel(sortBy: ProductRankSortBy): string | null {
+  switch (sortBy) {
+    case 'clickRate':
+      return '按点击率'
+    case 'conversionRate':
+      return '按转化率'
+    case 'gmv':
+      return '按成交额'
+    case 'clicks5m':
+    default:
+      return null
+  }
 }
 
 /** 点击变化量格式化：上升 `↑11`，下降 `↓3`，持平 `持平`；无数据时返回 null。 */
@@ -126,7 +226,22 @@ function clampTopN(value: number | undefined): number {
   return Math.min(PROMPTER_PRODUCT_RANK_TOP_N.max, Math.max(PROMPTER_PRODUCT_RANK_TOP_N.min, n))
 }
 
-/** 从主进程状态 + 本场配置构建提词屏近 5 分钟商品榜视图模型 */
+function buildColumns(fields: ProductCollectFields, conversionBadge: ConversionKindBadge): ProductRankColumnDef[] {
+  const cols: ProductRankColumnDef[] = []
+  if (fields.clicks5m) cols.push({ key: 'clicks5m', label: '近5分点击' })
+  if (fields.clickRate) cols.push({ key: 'clickRate', label: '点击率' })
+  if (fields.conversionRate) {
+    cols.push({
+      key: 'conversionRate',
+      label: conversionBadge.isFallback ? '曝光转化' : '转化率'
+    })
+  }
+  if (fields.gmv) cols.push({ key: 'gmv', label: '成交额' })
+  if (fields.stock) cols.push({ key: 'stock', label: '库存' })
+  return cols
+}
+
+/** 从主进程状态 + 本场配置构建提词屏商品榜视图模型 */
 export function buildProductRankView(
   metrics: ProductMetricsState | null | undefined,
   config: Pick<SessionConfig, 'products' | 'prompterProductRank'> | null,
@@ -138,9 +253,15 @@ export function buildProductRankView(
 
   const topN = clampTopN(rankCfg?.topN)
   const highlightSignals = rankCfg?.highlightSignals !== false
+  const collectFields = resolveCollectFields(rankCfg?.collectFields, metrics?.collectFields)
+  const sortBy: ProductRankSortBy = rankCfg?.sortBy ?? metrics?.sortBy ?? DEFAULT_PROMPTER_PRODUCT_RANK.sortBy ?? 'clicks5m'
+  const sortBadge = sortByBadgeLabel(sortBy)
+  const title = sortBy === 'clicks5m' ? '近 5 分钟商品榜' : '实时商品榜'
   const freshness = formatFreshness(metrics?.lastSampleAt, metrics?.staleAfterMs ?? PRODUCT_METRICS_STALE_MS, now)
   const conversionKind: ConversionRateKind = metrics?.conversionRateKind ?? 'none'
   const conversionBadge = conversionKindBadge(conversionKind)
+  const columns = buildColumns(collectFields, conversionBadge)
+  const overviewItems = buildOverviewItems(metrics?.overview, collectFields.overview)
 
   const items: ProductRankRowView[] = (metrics?.ranking ?? []).slice(0, topN).map((row) => {
     const explaining =
@@ -156,6 +277,8 @@ export function buildProductRankView(
       conversionRateText: formatRatePct(row.conversionRatePct),
       conversionRateKind: row.conversionRateKind,
       isConversionFallback: row.conversionRateKind === 'exposure',
+      gmvText: formatYuan(row.gmvYuan),
+      stockText: formatStock(row.stock),
       signal: highlightSignals ? row.signal : undefined
     }
   })
@@ -176,8 +299,14 @@ export function buildProductRankView(
   return {
     visible: true,
     status,
+    title,
+    sortBy,
+    sortBadge,
     topN,
     highlightSignals,
+    collectFields,
+    columns,
+    overviewItems,
     conversionKind,
     conversionBadge,
     freshness,
