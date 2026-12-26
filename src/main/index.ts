@@ -43,7 +43,7 @@ import { usageMeter } from './admin/usage'
 import { allUiWebContents, closeWindow, configWindowOpen, createMainWindow, openWindow, panelState, setUiHotfixProvider, showLive, takeConfigSection, windowMode, type MainWindow } from './windows'
 import { createHotfixController, type HotfixController } from './hotfix'
 import type { HotfixTarget } from '@shared/hotfix'
-import { createProductMetricsTracker } from './metrics/productMetrics'
+import { createProductMetricsTracker, createScreenSampleArbiter } from './metrics/productMetrics'
 
 const TAKEOVER_HOTKEY = 'F12'
 // 只该开发时生效的开关，在安装版里一律不认
@@ -168,6 +168,7 @@ function start(): void {
   const productMetrics = createProductMetricsTracker({
     onChange: (state) => broadcast(IPC.productMetricsChanged, state)
   })
+  const screenSampleArbiter = createScreenSampleArbiter()
   productMetrics.setConfig(config.get().prompterProductRank)
   const activeScreenTabs = new Set<Electron.WebContents>()
   const screenSampleListeners = new WeakMap<Electron.WebContents, (event: Electron.IpcMainEvent, sample: unknown) => void>()
@@ -521,8 +522,10 @@ function start(): void {
     const onScreenPage = (screenWc: Electron.WebContents, attached: boolean): void => {
       if (attached) {
         if (screenWc.isDestroyed() || activeScreenTabs.has(screenWc)) return
+        const sourceId = screenWc.id
         const handler = (event: Electron.IpcMainEvent, sample: unknown): void => {
           if (screenWc.isDestroyed() || event.senderFrame !== screenWc.mainFrame) return
+          if (!screenSampleArbiter.accept(sourceId, sample)) return
           productMetrics.ingestSample(sample)
         }
         screenSampleListeners.set(screenWc, handler)
@@ -531,6 +534,7 @@ function start(): void {
         productMetrics.setConnected(true)
         screenWc.once('destroyed', () => {
           activeScreenTabs.delete(screenWc)
+          screenSampleArbiter.remove(sourceId)
           if (activeScreenTabs.size === 0) productMetrics.setConnected(false)
         })
         return
@@ -539,6 +543,7 @@ function start(): void {
       if (prev && !screenWc.isDestroyed()) screenWc.ipc.removeListener(PRODUCT_METRICS_IPC.screenSample, prev)
       screenSampleListeners.delete(screenWc)
       activeScreenTabs.delete(screenWc)
+      screenSampleArbiter.remove(screenWc.id)
       if (activeScreenTabs.size === 0) productMetrics.setConnected(false)
     }
     const pageEvents: NodeJS.EventEmitter = webContents
@@ -550,6 +555,7 @@ function start(): void {
         if (prev && !wc.isDestroyed()) wc.ipc.removeListener(PRODUCT_METRICS_IPC.screenSample, prev)
       }
       activeScreenTabs.clear()
+      screenSampleArbiter.clear()
       productMetrics.setConnected(false)
     })
     const onSummonOriginal = (): void => {

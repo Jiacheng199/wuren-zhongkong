@@ -474,6 +474,7 @@ describe('webTabs：SPA 参数同步、导航中止自动恢复与 enterBrowse/g
       expect(webPrefs['sandbox']).toBe(true)
       expect(webPrefs['contextIsolation']).toBe(true)
       expect(webPrefs['nodeIntegration']).toBe(false)
+      expect(webPrefs['backgroundThrottling']).toBe(false)
       expect(String(webPrefs['preload'])).toMatch(/preload[\\/]screen\.js$/)
       expect(String(webPrefs['preload'])).not.toMatch(/page\.js$/)
       expect(webPrefs['additionalArguments']).toBeUndefined()
@@ -623,5 +624,60 @@ describe('webTabs：SPA 参数同步、导航中止自动恢复与 enterBrowse/g
       // 重置 notice，避免干扰下一个循环视图的空 notice 断言
       ui.ipc.emit('tabs:command', { senderFrame: ui.mainFrame }, 'select', 0)
     }
+  })
+
+  it('RD-0073：直播大屏全局单标签去重、保留百应跳转 query 参数，并覆盖 will-navigate 与 SPA did-navigate-in-page 交接', async () => {
+    const { home, tabs, lastTabState } = createHost()
+    const screenEvents: Array<{ id: number; attached: boolean }> = []
+    home.on('wzk-screen-page', (wc: FakeWebContents, attached: boolean) => {
+      screenEvents.push({ id: wc.id, attached })
+    })
+
+    // 1. 控制台一键打开裸地址直播大屏：挂载 screen.js 且关闭后台节流
+    expect(tabs.openLiveScreen()).toEqual({ ok: true })
+    const screenId = screenEvents[0]!.id
+    const screenView = hoisted.createdViews.find((v) => v.webContents.id === screenId)!
+    expect((screenView.options['webPreferences'] as Record<string, unknown>)['backgroundThrottling']).toBe(false)
+    expect(lastTabState().tabs).toHaveLength(1)
+
+    // 2. 百应页面打开带 query 参数的直播大屏链接：复用同一个大屏标签并加载带参地址，绝不开第二个大屏标签
+    const viewsBeforeQuery = hoisted.createdViews.length
+    const withQuery = `${liveScreenUrl}?room_id=998877&from=buyin`
+    home.ipc.emit('tabs:link', { senderFrame: home.mainFrame }, withQuery)
+    expect(hoisted.createdViews.length).toBe(viewsBeforeQuery)
+    expect(lastTabState().tabs).toHaveLength(1)
+    expect(lastTabState().active).toBe(screenId)
+    expect(screenView.webContents.loadURL).toHaveBeenLastCalledWith(withQuery)
+
+    // 3. 再次点控制台“查看大屏”（裸地址）：只切换激活，不重复 loadURL 重置用户的「商品」子页
+    const loadCountAfterQuery = screenView.webContents.loadURL.mock.calls.length
+    expect(tabs.openLiveScreen()).toEqual({ ok: true })
+    expect(screenView.webContents.loadURL).toHaveBeenCalledTimes(loadCountAfterQuery)
+    expect(lastTabState().tabs).toHaveLength(1)
+
+    // 4. 普通业务页通过 will-navigate 进入直播大屏：自动交接给单一大屏标签并关闭旧普通标签
+    home.ipc.emit('tabs:link', { senderFrame: home.mainFrame }, 'https://compass.jinritemai.com/home')
+    const normalNavView = hoisted.createdViews.at(-1)!
+    expect(normalNavView.webContents.id).not.toBe(screenId)
+    const navToScreen = { url: `${liveScreenUrl}?from=nav`, preventDefault: vi.fn() }
+    normalNavView.webContents.emit('will-navigate', navToScreen)
+    await Promise.resolve()
+    expect(navToScreen.preventDefault).toHaveBeenCalledTimes(1)
+    expect(normalNavView.webContents.isDestroyed()).toBe(true)
+    expect(lastTabState().tabs).toHaveLength(1)
+    expect(lastTabState().active).toBe(screenId)
+    expect(screenView.webContents.loadURL).toHaveBeenLastCalledWith(`${liveScreenUrl}?from=nav`)
+
+    // 5. 普通业务页通过 SPA did-navigate-in-page 跳入直播大屏：同样交接给单一大屏标签并关闭旧普通标签
+    home.ipc.emit('tabs:link', { senderFrame: home.mainFrame }, 'https://compass.jinritemai.com/overview')
+    const spaView = hoisted.createdViews.at(-1)!
+    expect(spaView.webContents.id).not.toBe(screenId)
+    spaView.webContents.setURL(`${liveScreenUrl}?from=spa`)
+    spaView.webContents.emit('did-navigate-in-page', {}, `${liveScreenUrl}?from=spa`, true)
+    await Promise.resolve()
+    expect(spaView.webContents.isDestroyed()).toBe(true)
+    expect(lastTabState().tabs).toHaveLength(1)
+    expect(lastTabState().active).toBe(screenId)
+    expect(screenView.webContents.loadURL).toHaveBeenLastCalledWith(`${liveScreenUrl}?from=spa`)
   })
 })

@@ -573,3 +573,49 @@ export function createProductMetricsTracker(options: ProductMetricsTrackerOption
     }
   }
 }
+
+export interface ScreenSampleArbiterOptions {
+  now?: () => number
+  /** 其他大屏标签在窗口内刚上报过有效商品行时，忽略当前标签的空快照，防止后台“数据”页覆盖“商品”页榜单 */
+  activeWindowMs?: number
+}
+
+export interface ScreenSampleArbiter {
+  /** 返回 true 表示应交给 tracker 处理；false 表示忽略（畸形包或被其他有效商品页标签抑制） */
+  accept(sourceId: number, raw: unknown): boolean
+  remove(sourceId: number): void
+  clear(): void
+}
+
+export function createScreenSampleArbiter(options: ScreenSampleArbiterOptions = {}): ScreenSampleArbiter {
+  const now = options.now ?? Date.now
+  const activeWindowMs = options.activeWindowMs ?? 15_000
+  const sources = new Map<number, { hasRows: boolean; at: number }>()
+
+  return {
+    accept(sourceId: number, raw: unknown): boolean {
+      const at = now()
+      const sample = sanitizeScreenSample(raw, at)
+      if (!sample) return false
+      const hasRows = sample.rows.length > 0
+      if (hasRows || sample.blocked) {
+        sources.set(sourceId, { hasRows, at })
+        return true
+      }
+      for (const [otherId, info] of sources) {
+        if (otherId !== sourceId && info.hasRows && at - info.at < activeWindowMs) {
+          sources.set(sourceId, { hasRows: false, at })
+          return false
+        }
+      }
+      sources.set(sourceId, { hasRows: false, at })
+      return true
+    },
+    remove(sourceId: number): void {
+      sources.delete(sourceId)
+    },
+    clear(): void {
+      sources.clear()
+    }
+  }
+}

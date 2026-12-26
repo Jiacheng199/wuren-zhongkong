@@ -79,7 +79,8 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
   const startRoute = route(new URL(start))
   let homeQuery = new URL(start).search
   const isHome = (url: string) => allowed(url) && route(new URL(url)) === startRoute && new URL(url).search === homeQuery
-  const children = new Map<number, { view: WebContentsView; initial: string }>()
+  const children = new Map<number, { view: WebContentsView; wc: Electron.WebContents; initial: string }>()
+  const wcAlive = (wc: Electron.WebContents | undefined | null): wc is Electron.WebContents => !!wc && !wc.isDestroyed()
   const screenPreloadIds = new Set<number>()
   const screenTabs = new Map<number, { timer?: ReturnType<typeof setInterval>; painting: boolean }>()
   let active = 0
@@ -131,12 +132,12 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
     bar.setBounds({...rect, height})
     bounds = {...rect, y: rect.y + height, height: rect.height - height}
     page.setBounds(page.getVisible() ? bounds : workBounds())
-    for (const {view} of children.values()) if (!view.webContents.isDestroyed()) view.setBounds(bounds)
+    for (const {view, wc} of children.values()) if (wcAlive(wc)) view.setBounds(bounds)
   }
   function notify() {
     if (closed || ui.isDestroyed() || home.isDestroyed()) return
     const wc = current().webContents
-    if (wc.isDestroyed()) return
+    if (!wcAlive(wc)) return
     const ask = !!browse && shown && (!active || active === browse) && status === 'confirmable'
     if (pending !== ask) {
       pending = ask
@@ -147,8 +148,8 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
     const state: TabState = {
       active, notice, browse, status, prompt: pending ? prompt : 0, canBrowse: canBrowse(), away: !isHome(home.getURL()),
       back: history.canGoBack(), forward: history.canGoForward(),
-      tabs: [...children].map(([id, {view}]) => ({
-        id, title: id === browse ? '直播浏览' : view.webContents.isDestroyed() ? '' : view.webContents.getTitle().trim().slice(0, 90) || '业务页面'
+      tabs: [...children].map(([id, {wc: childWc}]) => ({
+        id, title: id === browse ? '直播浏览' : !wcAlive(childWc) ? '' : childWc.getTitle().trim().slice(0, 90) || '业务页面'
       }))
     }
     ui.send('tabs:state', state)
@@ -160,8 +161,8 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
     notify()
   }
   function display() {
-    for (const [id, {view}] of children) {
-      if (view.webContents.isDestroyed()) continue
+    for (const [id, {view, wc}] of children) {
+      if (!wcAlive(wc)) continue
       view.setBounds(bounds)
       view.setVisible(shown && active === id)
     }
@@ -169,8 +170,29 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
   }
   const isScreenTabUrl = (id: number): boolean => {
     const child = children.get(id)
-    if (!child || child.view.webContents.isDestroyed()) return false
-    return isLiveScreenUrl(child.view.webContents.getURL() || child.initial, mock)
+    if (!child || !wcAlive(child.wc)) return false
+    return isLiveScreenUrl(child.wc.getURL() || child.initial, mock)
+  }
+  const findScreenTab = (): number | undefined => {
+    for (const id of screenTabs.keys()) {
+      const child = children.get(id)
+      if (child && wcAlive(child.wc) && isScreenTabUrl(id)) return id
+    }
+    for (const id of screenPreloadIds) {
+      const child = children.get(id)
+      if (child && wcAlive(child.wc) && isScreenTabUrl(id)) return id
+    }
+    return undefined
+  }
+  const handoffToScreenTab = (view: WebContentsView, url: string): boolean => {
+    const wc = view.webContents
+    if (closed || !wcAlive(wc) || view === page || wc.id === browse || screenPreloadIds.has(wc.id) || !isLiveScreenUrl(url, mock)) {
+      return false
+    }
+    const oldId = wc.id
+    open(url, false)
+    void remove(oldId)
+    return true
   }
   const stopScreenKeepalive = (id: number) => {
     const entry = screenTabs.get(id)
@@ -183,8 +205,8 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
     const entry = screenTabs.get(id)
     const child = children.get(id)
     if (!entry || entry.painting || closed || !child) return
-    const wc = child.view.webContents
-    if (wc.isDestroyed() || child.view.getVisible() || wc.isLoadingMainFrame() || !isScreenTabUrl(id)) return
+    const wc = child.wc
+    if (!wcAlive(wc) || child.view.getVisible() || wc.isLoadingMainFrame() || !isScreenTabUrl(id)) return
     entry.painting = true
     try {
       await wc.capturePage({ x: 0, y: 0, width: 1, height: 1 }, { stayHidden: true, stayAwake: false })
@@ -197,7 +219,7 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
   function syncScreenKeepalive() {
     for (const [id, entry] of screenTabs) {
       const child = children.get(id)
-      if (closed || !child || child.view.webContents.isDestroyed() || !isScreenTabUrl(id)) {
+      if (closed || !child || !wcAlive(child.wc) || !isScreenTabUrl(id)) {
         stopScreenKeepalive(id)
         continue
       }
@@ -301,15 +323,17 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
     stopScreenKeepalive(id)
     const wasScreen = screenTabs.delete(id)
     screenPreloadIds.delete(id)
-    if (wasScreen && !home.isDestroyed()) home.emit('wzk-screen-page', child.view.webContents, false)
+    if (wasScreen && !home.isDestroyed()) home.emit('wzk-screen-page', child.wc, false)
     root.removeChildView(child.view)
     notify()
-    if (!child.view.webContents.isDestroyed()) child.view.webContents.close()
+    if (wcAlive(child.wc)) child.wc.close()
   }
   function load(view: WebContentsView, url: string) {
     if (!allowed(url)) return warn('已拦截不受信任的链接')
-    void view.webContents.loadURL(url).catch(() => {
-      if (!closed && !view.webContents.isDestroyed() && current() === view) warn('页面未能打开，可刷新重试或返回直播中控台')
+    const wc = view.webContents
+    if (!wcAlive(wc)) return
+    void wc.loadURL(url).catch(() => {
+      if (!closed && wcAlive(wc) && current() === view) warn('页面未能打开，可刷新重试或返回直播中控台')
     })
   }
   async function returnHome() {
@@ -329,26 +353,50 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
       if (!canBrowse() || active || restoring || !shown || browse || url !== home.getURL()) return
     } else if (isHome(url)) return browse ? select(browse) : returnHome()
     const href = new URL(url).href
-    if (!duplicate) for (const [id, {view, initial}] of children) {
-      const wc = view.webContents
-      if (!wc.isDestroyed() && (wc.getURL() || initial) === href) return select(id)
+    const isScreen = !duplicate && isLiveScreenUrl(href, mock)
+    // 真实罗盘直播大屏按入口全局去重为单标签（避免不同 query 参数开出多个“直播大屏-专业版”）；
+    // mock 模式保留不同 query 作为多业务标签联调夹具（控制台 openLiveScreen 仍复用已有大屏标签）。
+    if (isScreen && !mock) {
+      const existingId = findScreenTab()
+      if (existingId !== undefined) {
+        const existing = children.get(existingId)!
+        const existingWc = existing.wc
+        select(existingId)
+        try {
+          const currentHref = existingWc.getURL() || existing.initial
+          const cur = new URL(currentHref)
+          const next = new URL(href)
+          // 仅当新地址带不同子路径或非空 query 参数（如百应跳转带入 room_id）时复用同一标签加载，
+          // 裸地址再次点“打开/查看大屏”不重刷，避免把已切到「商品」页的大屏重置回默认「数据」页。
+          const shouldNavigate =
+            href !== currentHref &&
+            (next.pathname !== cur.pathname || (next.search !== '' && next.search !== cur.search))
+          if (shouldNavigate) load(existing.view, href)
+        } catch {
+          // 忽略异常 URL，保留已打开的大屏标签
+        }
+        return
+      }
+    }
+    if (!duplicate) for (const [id, {wc, initial}] of children) {
+      if (wcAlive(wc) && (wc.getURL() || initial) === href) return select(id)
     }
     if (children.size >= 10) return warn('已打开 10 个业务页，请先关闭不用的标签')
-    const isScreen = !duplicate && isLiveScreenUrl(href, mock)
-    // 普通业务页只共享会话；直播大屏仅挂载纯只读 screen.js；直播浏览副本另有身份核对和人工接管信号。
+    // 普通业务页只共享会话；直播大屏仅挂载纯只读 screen.js 并禁止后台节流（避免采集心跳过期发黄及罗盘长连接断连报“网络拥堵”）；直播浏览副本另有身份核对和人工接管信号。
     const view = new WebContentsView({ webPreferences: {
       session: home.session, sandbox: true, contextIsolation: true, nodeIntegration: false,
       ...(duplicate ? {
         preload: join(__dirname, '../preload/page.js'),
         additionalArguments: ['--wzk-browse-only']
       } : isScreen ? {
-        preload: join(__dirname, '../preload/screen.js')
+        preload: join(__dirname, '../preload/screen.js'),
+        backgroundThrottling: false
       } : {})
     } })
     view.setBackgroundColor('#19212b')
     const wc = view.webContents
     const id = wc.id
-    children.set(id, {view, initial:href})
+    children.set(id, {view, wc, initial:href})
     view.setVisible(false)
     root.addChildView(view)
     if (duplicate) {
@@ -396,12 +444,9 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
         warn('已拦截不受信任的重定向')
         return
       }
-      // 真实百应点击“直播大屏”若先经过站内跳转页再重定向到 compass 直播大屏，自动交接给挂有纯只读 screen.js 的大屏标签
-      if (view !== page && wc.id !== browse && !screenPreloadIds.has(wc.id) && isLiveScreenUrl(event.url, mock)) {
+      // 真实百应点击“直播大屏”若先经过站内跳转页再重定向到 compass 直播大屏，自动交接给挂有纯只读 screen.js 的单一大屏标签
+      if (handoffToScreenTab(view, event.url)) {
         event.preventDefault()
-        const oldId = wc.id
-        open(event.url, false)
-        void remove(oldId)
       }
     })
     wc.on('will-navigate', event => {
@@ -419,6 +464,8 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
         event.preventDefault()
         if (isLogin(new URL(url))) warn('请返回原页重新登录')
         else open(url)
+      } else if (handoffToScreenTab(view, url)) {
+        event.preventDefault()
       } else if (view !== page && isHome(url)) {
         event.preventDefault()
         if (browse) select(browse)
@@ -456,6 +503,7 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
         if (allowed(url) && route(new URL(url)) === startRoute) homeQuery = new URL(url).search
         queryReady()
       }
+      if (handoffToScreenTab(view, url)) return
       updateScreenTabStatus(wc, url)
       notify()
     })
@@ -468,6 +516,7 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
       } else if (main && wc.id === browse && !isHome(url)) {
         status = 'paused'
       }
+      if (main && handoffToScreenTab(view, url)) return
       if (main) updateScreenTabStatus(wc, url)
       notify()
     })
@@ -514,7 +563,7 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
     if (action === 'select') return id === 0 ? returnHome() : select(id)
     if (active !== id || restoring) return
     const wc = current().webContents
-    if (wc.isDestroyed()) return
+    if (!wcAlive(wc)) return
     const history = wc.navigationHistory
     if (action === 'reload') wc.reload()
     if (action === 'back' && history.canGoBack()) history.goBack()
@@ -527,14 +576,14 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
     for (const id of [...screenTabs.keys()]) {
       stopScreenKeepalive(id)
       const child = children.get(id)
-      if (child && !home.isDestroyed()) home.emit('wzk-screen-page', child.view.webContents, false)
+      if (child && !home.isDestroyed()) home.emit('wzk-screen-page', child.wc, false)
     }
     screenTabs.clear()
     screenPreloadIds.clear()
     if (browse && !home.isDestroyed()) home.emit('wzk-browse-page', null)
     clearTimeout(timeout)
-    for (const wc of [ui, ...[...children.values()].map(c => c.view.webContents)]) {
-      if (!wc.isDestroyed()) wc.close()
+    for (const wc of [ui, ...[...children.values()].map(c => c.wc)]) {
+      if (wcAlive(wc)) wc.close()
     }
     children.clear()
   })
@@ -633,21 +682,14 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
   }
   function openLiveScreen(): EnterBrowseResult {
     if (closed || home.isDestroyed()) return { ok: false, message: '百应页面尚未就绪' }
-    for (const id of screenTabs.keys()) {
-      const child = children.get(id)
-      if (child && !child.view.webContents.isDestroyed() && isScreenTabUrl(id)) {
-        select(id)
-        return { ok: true }
-      }
+    const existingId = findScreenTab()
+    if (existingId !== undefined) {
+      select(existingId)
+      return { ok: true }
     }
     const target = mock ? mockUrl('screen.html') : liveScreenUrl
-    const before = screenTabs.size
     open(target, false)
-    if (screenTabs.size > before) return { ok: true }
-    for (const id of screenTabs.keys()) {
-      const child = children.get(id)
-      if (child && !child.view.webContents.isDestroyed() && isScreenTabUrl(id)) return { ok: true }
-    }
+    if (findScreenTab() !== undefined) return { ok: true }
     return { ok: false, message: notice || '暂时无法打开直播大屏，请检查顶部提示' }
   }
   return {

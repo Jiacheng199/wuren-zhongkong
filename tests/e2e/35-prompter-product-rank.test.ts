@@ -63,6 +63,15 @@ describe.skipIf(!enabled)('联调：直播大屏近5分钟商品榜只读采集�
         return true
       }, 15_000)
 
+      // RD-0073：重复调用 openLiveScreen 必须直接复用同一个大屏标签，不开第二个标签
+      const openAgain = await app.js<{ ok: boolean }>('console', 'window.wzk.openLiveScreen()')
+      expect(openAgain.ok).toBe(true)
+      expect(
+        await app.run<number>(
+          "return h.electron.webContents.getAllWebContents().filter(w => w.getURL().includes('/zhongkong/screen.html')).length"
+        )
+      ).toBe(1)
+
       // 挂载只读保护：记录对大屏发出的鼠标点击次数（必须始终为 0）
       await app.run(`
         const sw = h.electron.webContents.getAllWebContents().find(w => w.getURL().includes('/zhongkong/screen.html'))
@@ -161,6 +170,36 @@ describe.skipIf(!enabled)('联调：直播大屏近5分钟商品榜只读采集�
         `)
         return !!first && first.idx === '3' && first.text.includes('39')
       }, 15_000)
+
+      // 5.5 RD-0073：即使存在另一个空表大屏标签（模拟“数据”页空快照），主进程仲裁器也绝不把有效商品榜覆盖清空
+      await app.run(`
+        const home = h.need('page')
+        const sw = h.electron.webContents.getAllWebContents().find(w => w.getURL().includes('/zhongkong/screen.html'))
+        home.ipc.emit('tabs:link', { senderFrame: home.mainFrame }, sw.getURL().split('?')[0] + '?empty=1')
+      `)
+      await until('第二个空大屏标签加载完毕并清空其表格', async () => {
+        return app.run<boolean>(`
+          const second = h.electron.webContents.getAllWebContents().find(w => w.getURL().includes('/zhongkong/screen.html?empty=1'))
+          if (!second || second.isLoading()) return false
+          await second.executeJavaScript('window.__mockScreen.setRows([]); true', true)
+          return true
+        `)
+      }, 15_000)
+      await app.run('await h.wait(3000)')
+      const survived = await app.run<{ status: string | null; idx: string | null }>(`
+        const pw = h.electron.webContents.getAllWebContents().find(w => w.getURL().includes('/prompter/index.html'))
+        return pw.executeJavaScript(\`(() => {
+          const box = document.querySelector('[data-testid="prompter-product-rank"]')
+          const row = document.querySelector('[data-testid="prompter-rank-row"]')
+          return { status: box?.getAttribute('data-status') ?? null, idx: row?.getAttribute('data-cart-index') ?? null }
+        })()\`, true)
+      `)
+      expect(survived).toEqual({ status: 'ready', idx: '3' })
+      // 关闭第二个辅助空大屏标签，恢复单大屏继续验证遮挡态
+      await app.run(`
+        const second = h.electron.webContents.getAllWebContents().find(w => w.getURL().includes('/zhongkong/screen.html?empty=1'))
+        if (second && !second.isDestroyed()) second.close()
+      `)
 
       // 6. 大屏弹出“检测到您长时间未操作”保护框：提词屏明确标注遮挡，软件绝不点击大屏
       await app.run(`
