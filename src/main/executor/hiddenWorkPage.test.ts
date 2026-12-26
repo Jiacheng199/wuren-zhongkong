@@ -327,3 +327,315 @@ describe('RD-0058 隐藏工作页横向越界按钮定位、护栏与滚动还�
     work.dispose()
   })
 })
+
+describe('RD-0076 隐藏工作页虚拟列表滚回旧在讲商品与并发讲解状态变更护栏', () => {
+  const URL = 'https://buyin.jinritemai.com/dashboard/live/control'
+  const ROW_RECT: Rect = { x: 200, y: 200, width: 68, height: 32 }
+
+  function makeCatalog(count = 10, withProductId = false) {
+    return Array.from({ length: count }, (_, idx) => {
+      const n = idx + 1
+      return {
+        cartIndex: n,
+        title: `${n}号商品`,
+        pageRowId: `180000000000001000${n}`,
+        ...(withProductId ? { productId: `prod-${n}` } : {}),
+        seenAt: 1000
+      }
+    })
+  }
+
+  function makeSnap(
+    indexes: number[],
+    explaining: number | number[] | undefined,
+    catalog: ReturnType<typeof makeCatalog>,
+    options: { cartPartial?: boolean; overrides?: Record<number, Partial<{ pageRowId?: string; productId?: string; title?: string }>> } = {}
+  ) {
+    const expSet = new Set(Array.isArray(explaining) ? explaining : explaining !== undefined ? [explaining] : [])
+    const cart = indexes.map((i) => {
+      const base = catalog.find((r) => r.cartIndex === i)!
+      const ov = options.overrides?.[i]
+      return {
+        cartIndex: i,
+        title: ov?.title ?? base.title,
+        ...('pageRowId' in (ov ?? {}) ? (ov?.pageRowId !== undefined ? { pageRowId: ov.pageRowId } : {}) : base.pageRowId ? { pageRowId: base.pageRowId } : {}),
+        ...('productId' in (ov ?? {}) ? (ov?.productId !== undefined ? { productId: ov.productId } : {}) : base.productId ? { productId: base.productId } : {}),
+        explaining: expSet.has(i)
+      }
+    })
+    const firstExp = cart.find((r) => r.explaining)
+    return {
+      at: Date.now(),
+      url: URL,
+      page: 'liveConsole' as const,
+      loggedIn: true,
+      live: true,
+      ...(options.cartPartial !== undefined ? { cartPartial: options.cartPartial } : {}),
+      cart,
+      ...(firstExp ? { currentExplainCartIndex: firstExp.cartIndex } : {}),
+      grants: [],
+      missing: []
+    }
+  }
+
+  function makeVirtualSource(
+    catalog: ReturnType<typeof makeCatalog>,
+    initialWindow: number[],
+    initialExplaining: number | undefined,
+    options: {
+      cartPartial?: boolean
+      onBeforeClickSnap?: () => ReturnType<typeof makeSnap> | undefined
+    } = {}
+  ) {
+    let windowIndexes = [...initialWindow]
+    let explaining: number | undefined = initialExplaining
+    const clicks: number[] = []
+    let scrollSteps = 0
+
+    const currentSnap = () => makeSnap(windowIndexes, explaining, catalog, { cartPartial: options.cartPartial })
+
+    const source = {
+      getSnapshot: async () => options.onBeforeClickSnap?.() ?? currentSnap(),
+      cartView: async () => ({
+        rows: windowIndexes.map((cartIndex, idx) => ({
+          cartIndex,
+          rect: { x: 0, y: 100 + idx * 60, width: 600, height: 56 },
+          visible: 'full' as const
+        })),
+        wheelPoint: { x: 300, y: 200 },
+        visibleHeight: 240,
+        rowHeight: 60,
+        scrollTop: (windowIndexes[0]! - 1) * 60,
+        atStart: windowIndexes[0] === 1,
+        atEnd: windowIndexes[windowIndexes.length - 1] === catalog.length
+      }),
+      scrollCartBy: async (deltaY: number) => {
+        scrollSteps++
+        const shift = deltaY < 0 ? -4 : 4
+        const start = Math.max(1, Math.min(catalog.length - 3, windowIndexes[0]! + shift))
+        windowIndexes = [start, start + 1, start + 2, start + 3]
+        return deltaY
+      },
+      locate: async (target: { cartIndex?: number; type?: string; button?: string }) => {
+        if (!target.cartIndex || !windowIndexes.includes(target.cartIndex)) return { found: false }
+        const isExp = explaining === target.cartIndex
+        const text = target.type === 'cartButton' && target.button === 'explainPop'
+          ? (isExp ? '弹出讲解卡' : '')
+          : (isExp ? '取消讲解' : '讲解')
+        return text ? { found: true, visible: true, rect: ROW_RECT, text } : { found: false }
+      },
+      clickAt: async (_rect: Rect, _signal?: AbortSignal, recheck?: () => Promise<void>) => {
+        await recheck?.()
+        // 点击目标按钮：找到当前被定位的目标（通过外层传入的测试记录校验）
+        clicks.push(1)
+      }
+    }
+
+    return {
+      source: source as unknown as PageBridgeEx,
+      currentSnap,
+      setExplaining: (n: number | undefined) => { explaining = n },
+      setWindow: (w: number[]) => { windowIndexes = w },
+      clicks,
+      getScrollSteps: () => scrollSteps
+    }
+  }
+
+  it('5 号在讲但滚出虚拟列表视口（snap.currentExplainCartIndex=undefined），切品 explain#3 与 explain#6 滚回 5 号必须成功且不抛“讲解状态变化”', async () => {
+    const catalog = makeCatalog(10)
+    // 复现生产：5 号在讲，但当前视口停在 7–10 号，snap 里完全看不到 5 号
+    const ctx = makeVirtualSource(catalog, [7, 8, 9, 10], 5, { cartPartial: true })
+    const origClick = ctx.source.clickAt
+    ctx.source.clickAt = async (rect, signal, recheck) => {
+      await origClick(rect, signal, recheck)
+      ctx.setExplaining(3)
+    }
+
+    const snap0 = ctx.currentSnap()
+    expect(snap0.currentExplainCartIndex).toBeUndefined()
+    const explain3 = makeRecord('explain', 3)
+    const bridge3 = originalExplain(ctx.source, snap0, explain3, catalog[2], () => {}, async () => {}, undefined, {
+      previousExplain: catalog[4],
+      catalogRows: catalog
+    })
+    const exec3 = createExecutor({ bridge: bridge3, verifyPollMs: 10, verifyTimeoutMs: 300, seek: { settlePollMs: 10, settleTimeoutMs: 50 } })
+    const res3 = await exec3.execute(explain3, new AbortController().signal)
+
+    expect(res3).toMatchObject({ ok: true, verified: true })
+    expect(ctx.clicks).toHaveLength(1)
+    expect(ctx.getScrollSteps()).toBeGreaterThan(0)
+
+    // 再复现一次：当前 3 号在讲，但视口滚到 7–10 号，切品 explain#6 滚回 3–6 号看到 3 号在讲，也必须成功
+    ctx.setWindow([7, 8, 9, 10])
+    ctx.source.clickAt = async (rect, signal, recheck) => {
+      await origClick(rect, signal, recheck)
+      ctx.setExplaining(6)
+    }
+    const snap1 = ctx.currentSnap()
+    expect(snap1.currentExplainCartIndex).toBeUndefined()
+    const explain6 = makeRecord('explain', 6)
+    const bridge6 = originalExplain(ctx.source, snap1, explain6, catalog[5], () => {}, async () => {}, undefined, {
+      previousExplain: catalog[2],
+      catalogRows: catalog
+    })
+    const exec6 = createExecutor({ bridge: bridge6, verifyPollMs: 10, verifyTimeoutMs: 300, seek: { settlePollMs: 10, settleTimeoutMs: 50 } })
+    const res6 = await exec6.execute(explain6, new AbortController().signal)
+
+    expect(res6).toMatchObject({ ok: true, verified: true })
+    expect(ctx.clicks).toHaveLength(2)
+  })
+
+  it('真实百应未标 cartPartial=true（cartPartial=undefined）但 5 号确实不在 snap.cart 时，滚回 5 号同样放行；显式 cartPartial=false 则严格拦截', async () => {
+    const catalog = makeCatalog(8)
+    const snapUndef = makeSnap([1, 2, 3, 4], undefined, catalog)
+    expect(snapUndef.cartPartial).toBeUndefined()
+    const scrolledBack = makeSnap([3, 4, 5, 6], 5, catalog)
+
+    const source = {
+      getSnapshot: async () => scrolledBack
+    } as unknown as PageBridgeEx
+    const explain3 = makeRecord('explain', 3)
+
+    const allowed = originalExplain(source, snapUndef, explain3, catalog[2], () => {}, async () => {}, undefined, {
+      previousExplain: catalog[4],
+      catalogRows: catalog
+    })
+    await expect(allowed.getSnapshot()).resolves.toEqual(scrolledBack)
+
+    // 显式完整列表（cartPartial: false）时，5 号原本不在列表里却突然冒出在讲 -> 严格拦截
+    const snapFull = makeSnap([1, 2, 3, 4], undefined, catalog, { cartPartial: false })
+    const rejected = originalExplain(source, snapFull, explain3, catalog[2], () => {}, async () => {}, undefined, {
+      previousExplain: catalog[4],
+      catalogRows: catalog
+    })
+    await expect(rejected.getSnapshot()).rejects.toThrow('讲解状态变化，未继续操作')
+  })
+
+  it('已知 previousExplain（含 productId 与仅 pageRowId）滚回 5 号锁定基线后，再次切到 2 号仍严格拦截', async () => {
+    const catalog = makeCatalog(10, true)
+    const snap0 = makeSnap([7, 8, 9, 10], undefined, catalog, { cartPartial: true })
+    const back5 = makeSnap([3, 4, 5, 6], 5, catalog, { cartPartial: true })
+    const switched2 = makeSnap([2, 3, 4, 5], 2, catalog, { cartPartial: true })
+
+    let current = back5
+    const source = { getSnapshot: async () => current } as unknown as PageBridgeEx
+    const explain3 = makeRecord('explain', 3)
+    const bridge = originalExplain(source, snap0, explain3, catalog[2], () => {}, async () => {}, undefined, {
+      previousExplain: catalog[4],
+      catalogRows: catalog
+    })
+    // 带 productId 的 5 号滚回视口 → 放行并锁定基线
+    await expect(bridge.getSnapshot()).resolves.toEqual(back5)
+    // 锁定基线后若点击前突然变成 2 号在讲 → 严格拦截
+    current = switched2
+    await expect(bridge.getSnapshot()).rejects.toThrow('讲解状态变化，未继续操作')
+  })
+
+  it('无 previousExplain（刚启动/刚恢复）时：切品 explain 首次滚回离屏在讲行可锁定基线，但随后再换品、与目录冲突或续弹 explainPop 仍严格拦截', async () => {
+    const catalog = makeCatalog(10)
+    const snap0 = makeSnap([7, 8, 9, 10], undefined, catalog, { cartPartial: true })
+    const back5 = makeSnap([3, 4, 5, 6], 5, catalog, { cartPartial: true })
+    const switched2 = makeSnap([2, 3, 4, 5], 2, catalog, { cartPartial: true })
+
+    // 1. 切品 explain#3：首次滚回 5 号锁定基线，再次读到 5 号仍通过，若突然变成 2 号则严格拦截
+    let nextSnap = back5
+    const source = { getSnapshot: async () => nextSnap } as unknown as PageBridgeEx
+    const explain3 = makeRecord('explain', 3)
+    const bridge = originalExplain(source, snap0, explain3, catalog[2], () => {}, async () => {}, undefined, {
+      catalogRows: catalog
+    })
+    await expect(bridge.getSnapshot()).resolves.toEqual(back5)
+    await expect(bridge.getSnapshot()).resolves.toEqual(back5)
+    nextSnap = switched2
+    await expect(bridge.getSnapshot()).rejects.toThrow('讲解状态变化，未继续操作')
+
+    // 2. 与目录中 5 号行标识冲突：拒绝锁定
+    const swapped5 = makeSnap([3, 4, 5, 6], 5, catalog, {
+      cartPartial: true,
+      overrides: { 5: { pageRowId: '1800000000000099999' } }
+    })
+    const conflictBridge = originalExplain(
+      { getSnapshot: async () => swapped5 } as unknown as PageBridgeEx,
+      snap0,
+      explain3,
+      catalog[2],
+      () => {},
+      async () => {},
+      undefined,
+      { catalogRows: catalog }
+    )
+    await expect(conflictBridge.getSnapshot()).rejects.toThrow('讲解状态变化，未继续操作')
+
+    // 3. 续弹 explainPop#3：滚出 5 号在讲必须严格拦截（续弹只接受目标 3 号自己在讲）
+    const pop3 = makeRecord('explainPop', 3)
+    const popBridge = originalExplain(
+      { getSnapshot: async () => back5 } as unknown as PageBridgeEx,
+      snap0,
+      pop3,
+      catalog[2],
+      () => {},
+      async () => {},
+      undefined,
+      { catalogRows: catalog }
+    )
+    await expect(popBridge.getSnapshot()).rejects.toThrow('讲解状态变化，未继续操作')
+  })
+
+  it.each([
+    '起手可见5号突变为2号',
+    '起手可见2号未讲突变为在讲',
+    '已知旧在讲5号但滚出2号在讲',
+    '已知旧在讲5号但行标识变化',
+    '已知旧在讲5号但标题变化',
+    '两行同时在讲',
+    '已知旧在讲带productId但编号不符'
+  ])('真实并发讲解状态变化严格拦截：%s', async (scenario) => {
+    const withPid = scenario === '已知旧在讲带productId但编号不符'
+    const catalog = makeCatalog(10, withPid)
+    const explain3 = makeRecord('explain', 3)
+
+    let snap0 = makeSnap([7, 8, 9, 10], undefined, catalog, { cartPartial: true })
+    let snapNext = makeSnap([3, 4, 5, 6], 5, catalog, { cartPartial: true })
+    let previousExplain: (typeof catalog)[number] | undefined = catalog[4]
+
+    if (scenario === '起手可见5号突变为2号') {
+      snap0 = makeSnap([3, 4, 5, 6], 5, catalog, { cartPartial: true })
+      snapNext = makeSnap([2, 3, 4, 5], 2, catalog, { cartPartial: true })
+    } else if (scenario === '起手可见2号未讲突变为在讲') {
+      snap0 = makeSnap([1, 2, 3, 4], undefined, catalog, { cartPartial: true })
+      snapNext = makeSnap([1, 2, 3, 4], 2, catalog, { cartPartial: true })
+      previousExplain = undefined
+    } else if (scenario === '已知旧在讲5号但滚出2号在讲') {
+      snapNext = makeSnap([2, 3, 4, 5], 2, catalog, { cartPartial: true })
+    } else if (scenario === '已知旧在讲5号但行标识变化') {
+      snapNext = makeSnap([3, 4, 5, 6], 5, catalog, {
+        cartPartial: true,
+        overrides: { 5: { pageRowId: '1800000000000088888' } }
+      })
+    } else if (scenario === '已知旧在讲5号但标题变化') {
+      snapNext = makeSnap([3, 4, 5, 6], 5, catalog, {
+        cartPartial: true,
+        overrides: { 5: { title: '被替换的5号商品' } }
+      })
+    } else if (scenario === '两行同时在讲') {
+      snapNext = makeSnap([3, 4, 5, 6], [4, 5], catalog, { cartPartial: true })
+    } else if (scenario === '已知旧在讲带productId但编号不符') {
+      snapNext = makeSnap([3, 4, 5, 6], 5, catalog, {
+        cartPartial: true,
+        overrides: { 5: { productId: 'prod-other' } }
+      })
+    }
+
+    const bridge = originalExplain(
+      { getSnapshot: async () => snapNext } as unknown as PageBridgeEx,
+      snap0,
+      explain3,
+      catalog[2],
+      () => {},
+      async () => {},
+      undefined,
+      { previousExplain, catalogRows: catalog }
+    )
+    await expect(bridge.getSnapshot()).rejects.toThrow('讲解状态变化，未继续操作')
+  })
+})

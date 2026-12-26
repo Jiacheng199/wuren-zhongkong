@@ -119,7 +119,6 @@ export function installBackgroundExplain(front: WebContents, source: PageBridgeE
     blocked = engine.getState().pausedBy !== 'startup' && !readOnly
     if (!blocked) return
     if (engine.getState().mode === 'running') engine.takeover('pageSummoned')
-    engine.stopKeepExplain()
     engine.raiseAlert({ code: 'pageActionFailed', feature: 'F2', message: reason + '，已暂停。请核对百应后手动恢复' })
     if (isModalBlockedReason(reason)) {
       try {
@@ -319,8 +318,20 @@ export function installBackgroundExplain(front: WebContents, source: PageBridgeE
       const key = liveKey(snap)
       if (!snap.live || snap.offline || !snap.loggedIn || snap.page !== 'liveConsole' || key !== catalogKey) throw Error('直播工作页登录、网络或场次已变化')
       const useWork = !key || originalOnly()
-      const target = (useWork ? catalog : seen).rows().find(r => r.cartIndex === record.cartIndex)
-      const row = target ?? catalog.rows().find(r => r.cartIndex === record.cartIndex)
+      const catalogRows = catalog.rows()
+      const target = (useWork ? catalogRows : seen.rows()).find(r => r.cartIndex === record.cartIndex)
+      const row = target ?? catalogRows.find(r => r.cartIndex === record.cartIndex)
+      const previousExplain = useWork && before && record.kind === 'explain'
+        ? (catalogRows.find(r =>
+            r.cartIndex === before.cartIndex &&
+            (!before.productId || r.productId === before.productId) &&
+            (!before.title || r.title === before.title)
+          ) ?? {
+            cartIndex: before.cartIndex,
+            ...(before.productId ? { productId: before.productId } : {}),
+            title: before.title ?? ''
+          })
+        : undefined
       let lease: (() => boolean) | undefined
       if (useWork) {
         if (page || !work.allowed()) {
@@ -382,7 +393,12 @@ export function installBackgroundExplain(front: WebContents, source: PageBridgeE
         return replyResult
       }
       if (useWork && !canRead(snap)) throw Error('直播工作页商品列表未就绪')
-      const result = await run(useWork ? originalExplain(source, snap, record, row, check, browser.recheck, markInput) : pairedBridge(source, back, key!, record, row, check, snap, previous, markInput), signal)
+      const result = await run(
+        useWork
+          ? originalExplain(source, snap, record, row, check, browser.recheck, markInput, { previousExplain, catalogRows })
+          : pairedBridge(source, back, key!, record, row, check, snap, previous, markInput),
+        signal
+      )
       if (signal.aborted) {
         recordDiag(snap, inputSent, 'none', 'aborted')
         return cancelled
