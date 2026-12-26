@@ -45,35 +45,57 @@ export function normalizeHeaderText(raw: string | null | undefined): string {
     .trim()
 }
 
-/** 根据归一化后的表头文本匹配列角色（严格区分点击率与点击-成交转化率） */
+/** 根据归一化后的表头文本匹配列角色（严格区分点击率与点击-成交转化率，兼容罗盘商家版/达人版/新版） */
 export function matchScreenColumn(rawHeader: string): ScreenColumnKey | undefined {
   const text = normalizeHeaderText(rawHeader)
   if (!text) return undefined
 
-  if (text.includes('序号') && !text.includes('排序')) return 'index'
-  if (text.includes('商品信息') || text === '商品' || text === '商品名称') return 'product'
+  if ((text.includes('序号') && !text.includes('排序')) || text === '编号') return 'index'
+  if (text.includes('商品信息') || text === '商品' || text === '商品名称' || text === '直播商品') return 'product'
   if (text.includes('推荐原因')) return 'recommend'
   if (text.includes('库存') && !text.includes('活动库存')) return 'stock'
-  if (text.includes('近5分钟商品点击') || text.includes('近5分钟点击') || text.includes('5分钟点击')) {
+  if (
+    text.includes('近5分钟商品点击') ||
+    text.includes('近5分钟点击') ||
+    text.includes('5分钟点击') ||
+    text.includes('近5分商品点击') ||
+    text.includes('近5分点击') ||
+    ((text.includes('商品点击') || text.includes('点击次数') || text.includes('点击人数')) && text.includes('5分钟'))
+  ) {
     return 'clicks5m'
   }
   // 必须先判断“点击-成交转化率”和“曝光-成交转化率”，避免被“点击率”误匹配
-  if (text.includes('点击-成交转化率') || text.includes('商品点击成交率') || text.includes('点击成交转化率')) {
+  if (
+    text.includes('点击-成交转化率') ||
+    text.includes('商品点击-成交转化率') ||
+    text.includes('商品点击成交率') ||
+    text.includes('点击成交转化率') ||
+    text.includes('点击成交率')
+  ) {
     return 'clickConvertRate'
   }
-  if (text.includes('曝光-成交转化率') || text.includes('曝光成交转化率')) {
+  if (
+    text.includes('曝光-成交转化率') ||
+    text.includes('商品曝光-成交转化率') ||
+    text.includes('曝光成交转化率') ||
+    text.includes('曝光成交率')
+  ) {
     return 'exposureConvertRate'
   }
   if (
     !text.includes('点击-成交') &&
     !text.includes('点击成交') &&
     !text.includes('成交转化') &&
-    (text.includes('曝光-点击转化率') || text.includes('商品点击率') || text.includes('点击率'))
+    (text.includes('曝光-点击转化率') ||
+      text.includes('商品曝光-点击') ||
+      text.includes('曝光点击率') ||
+      text.includes('商品点击率') ||
+      text.includes('点击率'))
   ) {
     return 'clickRate'
   }
   if (
-    (text.includes('累计成交金额') || text === '成交金额') &&
+    (text.includes('累计成交金额') || text === '成交金额' || text === '商品成交金额' || text.includes('讲解成交')) &&
     !text.includes('分钟最高成交金额') &&
     !text.includes('近5分钟成交金额')
   ) {
@@ -82,6 +104,14 @@ export function matchScreenColumn(rawHeader: string): ScreenColumnKey | undefine
   if (text.includes('操作')) return 'action'
 
   return undefined
+}
+
+function leadingSegment(raw: string | null | undefined): string | null {
+  if (!raw) return null
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  const idx = trimmed.search(/[\s\n\r]+/)
+  return idx > 0 ? trimmed.slice(0, idx) : null
 }
 
 function normalizeNumericInput(raw: string | null | undefined): string | null {
@@ -98,44 +128,62 @@ function normalizeNumericInput(raw: string | null | undefined): string | null {
   return text
 }
 
-/** 解析通用数值（支持千分位逗号、万/w 单位；`-` / `--` / `暂无` / 空字符串返回 undefined，绝不误算为 0） */
+/** 解析通用数值（支持千分位逗号、万/w 单位及主值+环比副文本；`-` / `--` / `暂无` / 空字符串返回 undefined，绝不误算为 0） */
 export function parseScreenNumber(raw: string | null | undefined): number | undefined {
-  const text = normalizeNumericInput(raw)
-  if (!text) return undefined
-  const cleaned = text.replace(/,/g, '').replace(/[¥元次件个笔人]/g, '')
-  const match = cleaned.match(/^(\d+(?:\.\d+)?)(万|w|W)?$/)
-  if (!match) return undefined
-  const base = Number(match[1])
-  if (!Number.isFinite(base) || base < 0) return undefined
-  if (match[2]) {
-    return Math.round(base * 10_000 * 100) / 100
+  const parseExact = (input: string | null | undefined): number | undefined => {
+    const text = normalizeNumericInput(input)
+    if (!text) return undefined
+    const cleaned = text.replace(/,/g, '').replace(/[¥元次件个笔人]/g, '')
+    const match = cleaned.match(/^(\d+(?:\.\d+)?)(万|w|W)?$/)
+    if (!match) return undefined
+    const base = Number(match[1])
+    if (!Number.isFinite(base) || base < 0) return undefined
+    if (match[2]) {
+      return Math.round(base * 10_000 * 100) / 100
+    }
+    return base
   }
-  return base
+  const direct = parseExact(raw)
+  if (direct !== undefined) return direct
+  const lead = leadingSegment(raw)
+  return lead ? parseExact(lead) : undefined
 }
 
-/** 解析百分比数值（如 `0.62%` → `0.62`；`-` / `--` / `暂无` 返回 undefined） */
+/** 解析百分比数值（如 `0.62%` 或 `0.62% ↑0.1%` → `0.62`；`-` / `--` / `暂无` 返回 undefined） */
 export function parseScreenPercent(raw: string | null | undefined): number | undefined {
-  const text = normalizeNumericInput(raw)
-  if (!text) return undefined
-  const cleaned = text.replace(/,/g, '')
-  const match = cleaned.match(/^(\d+(?:\.\d+)?)%?$/)
-  if (!match) return undefined
-  const val = Number(match[1])
-  if (!Number.isFinite(val) || val < 0) return undefined
-  return Math.round(val * 10_000) / 10_000
+  const parseExact = (input: string | null | undefined): number | undefined => {
+    const text = normalizeNumericInput(input)
+    if (!text) return undefined
+    const cleaned = text.replace(/,/g, '')
+    const match = cleaned.match(/^(\d+(?:\.\d+)?)%?$/)
+    if (!match) return undefined
+    const val = Number(match[1])
+    if (!Number.isFinite(val) || val < 0) return undefined
+    return Math.round(val * 10_000) / 10_000
+  }
+  const direct = parseExact(raw)
+  if (direct !== undefined) return direct
+  const lead = leadingSegment(raw)
+  return lead ? parseExact(lead) : undefined
 }
 
-/** 解析金额数值（支持 `¥`/`￥`、千分位逗号、`万` 单位；`-` / `--` / `暂无` 返回 undefined） */
+/** 解析金额数值（支持 `¥`/`￥`、千分位逗号、`万` 单位及主值+环比副文本；`-` / `--` / `暂无` 返回 undefined） */
 export function parseScreenMoney(raw: string | null | undefined): number | undefined {
-  const text = normalizeNumericInput(raw)
-  if (!text) return undefined
-  const cleaned = text.replace(/,/g, '').replace(/^[¥]+/, '').replace(/元$/, '')
-  const match = cleaned.match(/^(\d+(?:\.\d+)?)(万|w|W)?$/)
-  if (!match) return undefined
-  const base = Number(match[1])
-  if (!Number.isFinite(base) || base < 0) return undefined
-  const scaled = match[2] ? base * 10_000 : base
-  return Math.round(scaled * 100) / 100
+  const parseExact = (input: string | null | undefined): number | undefined => {
+    const text = normalizeNumericInput(input)
+    if (!text) return undefined
+    const cleaned = text.replace(/,/g, '').replace(/^[¥]+/, '').replace(/元$/, '')
+    const match = cleaned.match(/^(\d+(?:\.\d+)?)(万|w|W)?$/)
+    if (!match) return undefined
+    const base = Number(match[1])
+    if (!Number.isFinite(base) || base < 0) return undefined
+    const scaled = match[2] ? base * 10_000 : base
+    return Math.round(scaled * 100) / 100
+  }
+  const direct = parseExact(raw)
+  if (direct !== undefined) return direct
+  const lead = leadingSegment(raw)
+  return lead ? parseExact(lead) : undefined
 }
 
 /** 解析购物车序号（必须是 >= 1 的正整数） */
@@ -512,6 +560,95 @@ function collectAriaTableUnits(doc: Document): TableUnit[] {
   return units
 }
 
+function collectDivTableUnits(doc: Document): TableUnit[] {
+  const headerContainers = Array.from(
+    doc.querySelectorAll('[class*="table-header"], [class*="table-thead"], [class*="list-header"]')
+  ).filter(
+    (el) =>
+      el.tagName !== 'TABLE' &&
+      !el.closest('table, [role="table"], [role="grid"]') &&
+      !el.querySelector('table, [role="table"], [role="grid"]') &&
+      isElementVisible(el)
+  )
+
+  const units: TableUnit[] = []
+  const seenWrappers = new Set<Element>()
+
+  for (const headerEl of headerContainers) {
+    const headerRow =
+      headerEl.querySelector('[class*="header-row"], [class*="table-row"], [class*="tr"]') ?? headerEl
+    const headerCells = Array.from(headerRow.children).filter((c) => isElementVisible(c))
+    if (headerCells.length < 2) continue
+    const { map } = mapHeaderCells(headerCells)
+    if (!isProductHeaderMap(map)) continue
+
+    const wrapper = findTableWrapper(headerEl) ?? headerEl.parentElement
+    if (!wrapper || seenWrappers.has(wrapper)) continue
+    seenWrappers.add(wrapper)
+
+    const bodyRows = Array.from(
+      wrapper.querySelectorAll('[class*="table-row"], [class*="list-row"], [class*="table-tr"]')
+    ).filter((r) => {
+      if (headerEl.contains(r) || r === headerRow || isSkippedRow(r)) return false
+      const cells = Array.from(r.children).filter((c) => isElementVisible(c))
+      return cells.length >= 2
+    })
+
+    units.push({
+      wrapper,
+      map,
+      rows: bodyRows.map((el) => ({
+        el,
+        cells: Array.from(el.children).filter((c) => isElementVisible(c)),
+        rowKey: el.getAttribute('data-row-key') ?? el.getAttribute('data-key') ?? undefined
+      }))
+    })
+  }
+
+  return units
+}
+
+function extractEmbeddedCartIndex(
+  rowEl: Element,
+  productCell?: Element,
+  productRawText?: string
+): { cartIndex: number; strippedTitle?: string } | undefined {
+  for (const attr of ['data-cart-index', 'data-index', 'data-seq']) {
+    const raw = rowEl.getAttribute(attr)?.trim()
+    if (raw && /^\d{1,3}$/.test(raw)) {
+      const n = Number(raw)
+      if (Number.isInteger(n) && n >= 1 && n <= 999) return { cartIndex: n }
+    }
+  }
+
+  if (productCell) {
+    const badges = Array.from(
+      productCell.querySelectorAll('[class*="index"], [class*="seq"], [class*="num"], [class*="badge"], [class*="order"], [class*="rank"]')
+    )
+    for (const badge of badges) {
+      if (!isOwnVisible(badge)) continue
+      const n = parseCartIndex(readVisibleText(badge, false))
+      if (n !== undefined && n <= 999) {
+        const text = (productRawText ?? readVisibleText(productCell, true)).trim()
+        const stripped = text.replace(new RegExp(`^#?${n}号?\\s+`), '').trim()
+        return { cartIndex: n, ...(stripped && stripped !== text ? { strippedTitle: stripped } : {}) }
+      }
+    }
+  }
+
+  if (productRawText) {
+    const leadMatch = productRawText.trim().match(/^#?(\d{1,3})号?\s+(.+)$/)
+    if (leadMatch) {
+      const n = Number(leadMatch[1])
+      if (Number.isInteger(n) && n >= 1 && n <= 999) {
+        return { cartIndex: n, strippedTitle: leadMatch[2]!.trim() }
+      }
+    }
+  }
+
+  return undefined
+}
+
 function detectRowExplaining(rowEl: Element, actionCell?: Element): boolean {
   if (rowEl.getAttribute('data-explaining') === 'true') return true
   if (rowEl.querySelector('[data-explaining="true"]')) return true
@@ -532,33 +669,43 @@ function parseRowFromUnit(
   }
 
   const indexCell = cellAt('index')
-  const cartIndex = indexCell ? parseCartIndex(readVisibleText(indexCell, true)) : fallbackCartIndex
+  const productCell = cellAt('product')
+  const productRawText = productCell ? readVisibleText(productCell, true) : ''
+
+  let cartIndex = indexCell ? parseCartIndex(readVisibleText(indexCell, true)) : fallbackCartIndex
+  let titleInput = productRawText
+  if (cartIndex === undefined && !indexCell && productCell) {
+    const embedded = extractEmbeddedCartIndex(row.el, productCell, productRawText)
+    if (embedded) {
+      cartIndex = embedded.cartIndex
+      if (embedded.strippedTitle) titleInput = embedded.strippedTitle
+    }
+  }
   if (cartIndex === undefined || !Number.isInteger(cartIndex) || cartIndex < 1) return undefined
 
-  const productCell = cellAt('product')
-  const { title, explainCount } = parseProductTitleCell(productCell ? readVisibleText(productCell, true) : '')
+  const { title, explainCount } = parseProductTitleCell(titleInput)
 
   const stockCell = cellAt('stock')
-  const stockNum = stockCell ? parseScreenNumber(readVisibleText(stockCell, false)) : undefined
+  const stockNum = stockCell ? parseScreenNumber(readVisibleText(stockCell, true)) : undefined
   const stock = stockNum !== undefined ? Math.round(stockNum) : undefined
 
   const clicksCell = cellAt('clicks5m')
-  const clicksNum = clicksCell ? parseScreenNumber(readVisibleText(clicksCell, false)) : undefined
+  const clicksNum = clicksCell ? parseScreenNumber(readVisibleText(clicksCell, true)) : undefined
   const clicks5m = clicksNum !== undefined ? Math.round(clicksNum) : undefined
 
   const clickRateCell = cellAt('clickRate')
-  const clickRatePct = clickRateCell ? parseScreenPercent(readVisibleText(clickRateCell, false)) : undefined
+  const clickRatePct = clickRateCell ? parseScreenPercent(readVisibleText(clickRateCell, true)) : undefined
 
   const clickConvertCell = cellAt('clickConvertRate')
-  const clickConvertRatePct = clickConvertCell ? parseScreenPercent(readVisibleText(clickConvertCell, false)) : undefined
+  const clickConvertRatePct = clickConvertCell ? parseScreenPercent(readVisibleText(clickConvertCell, true)) : undefined
 
   const exposureConvertCell = cellAt('exposureConvertRate')
   const exposureConvertRatePct = exposureConvertCell
-    ? parseScreenPercent(readVisibleText(exposureConvertCell, false))
+    ? parseScreenPercent(readVisibleText(exposureConvertCell, true))
     : undefined
 
   const gmvCell = cellAt('gmv')
-  const gmvYuan = gmvCell ? parseScreenMoney(readVisibleText(gmvCell, false)) : undefined
+  const gmvYuan = gmvCell ? parseScreenMoney(readVisibleText(gmvCell, true)) : undefined
 
   const recommendCell = cellAt('recommend')
   const recommendTags = recommendCell ? extractRecommendTags(readVisibleText(recommendCell, true), recommendCell) : []
@@ -637,8 +784,13 @@ export function detectScreenEmpty(doc: Document): boolean {
   return EMPTY_TEXT_PATTERNS.some((pattern) => text.includes(pattern))
 }
 
-/** 纯只读识别：大屏商品区当前激活子标签 */
-export function detectScreenTab(doc: Document, hasRecommendCol: boolean, hasRows: boolean): ScreenProductTab {
+/** 纯只读识别：大屏商品区当前激活子标签（兼容罗盘旧版、新版“全部商品”与商家版） */
+export function detectScreenTab(
+  doc: Document,
+  hasRecommendCol: boolean,
+  hasRows: boolean,
+  hasProductTable = false
+): ScreenProductTab {
   const selectorGroups = [
     '[role="tab"][aria-selected="true"], [aria-selected="true"]',
     '[data-active="true"]',
@@ -650,15 +802,21 @@ export function detectScreenTab(doc: Document, hasRecommendCol: boolean, hasRows
       if (!isElementVisible(el)) continue
       const text = readVisibleText(el, true).replace(/\s+/g, '')
       if (!text || text.length > 48) continue
-      const isRecommend = text.includes('商品推荐')
-      const isCart = text.includes('当前购物车商品')
+      const isRecommend = text.includes('商品推荐') || text.includes('推荐商品')
+      const isCart =
+        text.includes('当前购物车商品') ||
+        text.includes('全部商品') ||
+        text.includes('直播间商品') ||
+        text.includes('挂车商品') ||
+        text.includes('在售商品') ||
+        text.includes('实时商品')
       if (isRecommend && !isCart) return 'recommend'
       if (isCart && !isRecommend) return 'cart'
     }
   }
 
   if (hasRecommendCol) return 'recommend'
-  if (hasRows) return 'cart'
+  if (hasRows || hasProductTable) return 'cart'
   return 'unknown'
 }
 
@@ -666,7 +824,7 @@ export function detectScreenTab(doc: Document, hasRecommendCol: boolean, hasRows
  * 读取直播大屏当前一帧商品快照（100% 纯只读）。
  */
 export function readLiveScreenSample(doc: Document, now = Date.now()): ScreenProductSample {
-  const allUnits = [...collectNativeTableUnits(doc), ...collectAriaTableUnits(doc)]
+  const allUnits = [...collectNativeTableUnits(doc), ...collectAriaTableUnits(doc), ...collectDivTableUnits(doc)]
   // 先过滤出与商品指标相关的表格单元（同时保留同 wrapper 下只含操作列的固定右列单元）
   const productUnits = allUnits.filter((u) => isProductHeaderMap(u.map))
   const productWrappers = new Set(productUnits.map((u) => u.wrapper).filter((w): w is Element => w !== null))
@@ -689,12 +847,20 @@ export function readLiveScreenSample(doc: Document, now = Date.now()): ScreenPro
   // 记录同 wrapper 下的行键/行序号映射，支持固定左列（含序号）与主表/固定右列（无序号）合并
   const wrapperKeyToCartIndex = new Map<Element, Map<string, number>>()
   const wrapperPosToCartIndex = new Map<Element, number[]>()
+  const wrappersWithExplicitIndex = new Set(
+    units.filter((u) => u.map.index !== undefined && u.wrapper !== null).map((u) => u.wrapper!)
+  )
+  const primaryUnits = new Set<TableUnit>()
 
   const rowsByCartIndex = new Map<number, ScreenProductRow>()
 
-  // 第一轮：解析自带“序号”列的表单元，同时建立 wrapper 映射
+  // 第一轮：解析自带“序号”列的表单元；若某容器无独立序号列，则兼容从“商品信息”列内嵌角标抽取序号
   for (const unit of units) {
-    if (unit.map.index === undefined) continue
+    const canBePrimary =
+      unit.map.index !== undefined ||
+      (unit.map.product !== undefined && (!unit.wrapper || !wrappersWithExplicitIndex.has(unit.wrapper)))
+    if (!canBePrimary) continue
+    primaryUnits.add(unit)
     const keyMap = unit.wrapper ? (wrapperKeyToCartIndex.get(unit.wrapper) ?? new Map<string, number>()) : undefined
     const posList: number[] = []
     if (unit.wrapper && keyMap) wrapperKeyToCartIndex.set(unit.wrapper, keyMap)
@@ -718,7 +884,7 @@ export function readLiveScreenSample(doc: Document, now = Date.now()): ScreenPro
 
   // 第二轮：合并同 wrapper 下不含“序号”列的拆分表单元（如固定右列“操作”或拆分指标列）
   for (const unit of units) {
-    if (unit.map.index !== undefined || !unit.wrapper) continue
+    if (primaryUnits.has(unit) || !unit.wrapper) continue
     const keyMap = wrapperKeyToCartIndex.get(unit.wrapper)
     const posList = wrapperPosToCartIndex.get(unit.wrapper)
     if (!keyMap && !posList) continue
@@ -741,7 +907,7 @@ export function readLiveScreenSample(doc: Document, now = Date.now()): ScreenPro
   const rows = Array.from(rowsByCartIndex.values())
   const blocked = detectScreenBlocked(doc)
   const explicitlyEmpty = rows.length === 0 && detectScreenEmpty(doc)
-  const tab = detectScreenTab(doc, hasRecommendCol, rows.length > 0)
+  const tab = detectScreenTab(doc, hasRecommendCol, rows.length > 0, productUnits.length > 0)
 
   const sample: ScreenProductSample = {
     at: now,

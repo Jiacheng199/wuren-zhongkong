@@ -407,4 +407,109 @@ describe('readLiveScreenSample DOM 结构适配与只读采集', () => {
     expect(nonEmptySample.rows).toHaveLength(1)
     expect(nonEmptySample.explicitlyEmpty).toBeUndefined()
   })
+
+  it('RD-0074：兼容新版“全部商品”标签、商家版无独立序号列（商品信息内嵌角标）、带环比副文本指标列及 DIV 虚拟表', () => {
+    // 1. 新版“全部商品”空表：识别为 cart 而非 unknown（避免控制台误提示“请切到商品页”）
+    const newEmptyDoc = makeDoc(`
+      <div class="tabs">
+        <div role="tab" aria-selected="true">全部商品</div>
+        <div role="tab" aria-selected="false">直播间订单</div>
+      </div>
+      <div>暂未查询到符合条件的商品</div>
+    `)
+    const newEmpty = readLiveScreenSample(newEmptyDoc, 9000)
+    expect(newEmpty.tab).toBe('cart')
+    expect(newEmpty.explicitlyEmpty).toBe(true)
+
+    // 2. 商家版 / 新版：无独立“序号”列（序号在商品信息角标中）、指标格含环比副文本、“讲解成交”列
+    const shopDoc = makeDoc(`
+      <div class="tabs">
+        <button role="tab" aria-selected="true">全部商品</button>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>商品信息</th>
+            <th>商品点击次数(近5分钟)</th>
+            <th>商品曝光-点击率</th>
+            <th>点击成交率</th>
+            <th>讲解成交</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><span class="goods-index-badge">5</span><div>德训复古男鞋 讲解 2 次</div></td>
+            <td><div>24</div><div>较上5分 +6</div></td>
+            <td><div>11.8%</div><div>↑1.2%</div></td>
+            <td><div>3.5%</div><div>环比+0.4%</div></td>
+            <td><div>¥409</div><div>环比+20%</div></td>
+          </tr>
+          <tr>
+            <td><div>12 胎甩牛皮短靴</div></td>
+            <td>9 +2</td>
+            <td>8.4% ↑0.5%</td>
+            <td>2.1%</td>
+            <td>¥1,299</td>
+          </tr>
+        </tbody>
+      </table>
+    `)
+    const shopSample = readLiveScreenSample(shopDoc, 9100)
+    expect(shopSample.tab).toBe('cart')
+    expect(shopSample.columns).toEqual({
+      hasClicks5m: true,
+      hasClickRate: true,
+      hasClickConvertRate: true,
+      hasExposureConvertRate: false
+    })
+    expect(shopSample.rows).toEqual([
+      {
+        cartIndex: 5,
+        title: '德训复古男鞋',
+        explainCount: 2,
+        clicks5m: 24,
+        clickRatePct: 11.8,
+        clickConvertRatePct: 3.5,
+        gmvYuan: 409
+      },
+      {
+        cartIndex: 12,
+        title: '胎甩牛皮短靴',
+        clicks5m: 9,
+        clickRatePct: 8.4,
+        clickConvertRatePct: 2.1,
+        gmvYuan: 1299
+      }
+    ])
+
+    // 3. DIV 虚拟列表表格（非 table / 非 role=table）
+    const divTableDoc = makeDoc(`
+      <div class="compass-table-container">
+        <div class="compass-table-header">
+          <div class="header-cell">序号</div>
+          <div class="header-cell">商品信息</div>
+          <div class="header-cell">近5分钟点击</div>
+          <div class="header-cell">曝光-成交转化率</div>
+        </div>
+        <div class="compass-table-body">
+          <div class="compass-table-row">
+            <div>3</div>
+            <div>围缝套脚休闲鞋</div>
+            <div>15</div>
+            <div>1.45%</div>
+          </div>
+        </div>
+      </div>
+    `)
+    const divSample = readLiveScreenSample(divTableDoc, 9200)
+    expect(divSample.tab).toBe('cart')
+    expect(divSample.rows).toEqual([
+      {
+        cartIndex: 3,
+        title: '围缝套脚休闲鞋',
+        clicks5m: 15,
+        exposureConvertRatePct: 1.45
+      }
+    ])
+  })
 })

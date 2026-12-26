@@ -3,6 +3,7 @@ import { pathToFileURL } from 'node:url'
 import { join } from 'node:path'
 import { app, BaseWindow, BrowserWindow, WebContentsView, dialog, ipcMain, screen } from 'electron'
 import { IPC, CONFIG_SECTIONS, WORKSPACES, type Workspace, type ConfigSection, type PanelName, type PanelState, type WindowName } from '@shared/ipc'
+import type { LiveScreenVariant } from '@shared/productMetrics'
 import { installWebTabs, liveUrl, trustedPage, type EnterBrowseResult, type WebTabsBrowseState } from './webTabs'
 
 const CONSOLE_WIDTH = 420
@@ -203,8 +204,8 @@ export interface MainWindow {
   getBrowseState?: () => WebTabsBrowseState
   /** 一键切回原百应工作页（若有遮挡面板先切回 live，再切回 active = 0，不销毁其他业务标签页） */
   showOriginalPage?: () => void
-  /** 一键在内置浏览器打开（或切到）巨量百应直播大屏标签，只读不点（RD-0068） */
-  openLiveScreen?: () => EnterBrowseResult
+  /** 一键在内置浏览器打开（或切到）抖音罗盘直播大屏标签，只读不点（支持 shop/talent 切换） */
+  openLiveScreen?: (variant?: LiveScreenVariant) => EnterBrowseResult
   /** 应用或回滚纯静态 UI 热更新后重新加载所有界面视图（不触碰百应页面） */
   reloadUi?: () => void
 }
@@ -470,10 +471,10 @@ export function createMainWindow(shopId = 'default'): MainWindow {
     if (selected() !== null) show('live')
     tabs.showHome()
   }
-  const openLiveScreen = (): EnterBrowseResult => {
+  const openLiveScreen = (variant?: LiveScreenVariant): EnterBrowseResult => {
     if (window.isDestroyed()) return { ok: false, message: '主窗口尚未就绪' }
     if (selected() !== null) show('live')
-    return tabs.openLiveScreen()
+    return tabs.openLiveScreen(variant)
   }
   const reloadUi = (): void => {
     if (window.isDestroyed()) return

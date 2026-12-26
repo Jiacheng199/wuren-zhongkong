@@ -44,6 +44,7 @@ import { allUiWebContents, closeWindow, configWindowOpen, createMainWindow, open
 import { createHotfixController, type HotfixController } from './hotfix'
 import type { HotfixTarget } from '@shared/hotfix'
 import { createProductMetricsTracker, createScreenSampleArbiter } from './metrics/productMetrics'
+import { detectLiveScreenVariant } from './webTabs'
 
 const TAKEOVER_HOTKEY = 'F12'
 // 只该开发时生效的开关，在安装版里一律不认
@@ -513,15 +514,20 @@ function start(): void {
     ipcMain.handle(IPC.getPanels, () => panelState())
     ipcMain.handle(IPC.takeConfigSection, () => takeConfigSection())
     ipcMain.handle(IPC.productMetricsGetState, () => productMetrics.getState())
-    ipcMain.handle(IPC.openLiveScreen, () => (main?.openLiveScreen ? main.openLiveScreen() : { ok: false, message: '主窗口尚未就绪' }))
+    ipcMain.handle(IPC.openLiveScreen, (_e, rawVariant?: unknown) => {
+      const variant = rawVariant === 'shop' || rawVariant === 'talent' ? rawVariant : undefined
+      return main?.openLiveScreen ? main.openLiveScreen(variant) : { ok: false, message: '主窗口尚未就绪' }
+    })
     return { imageRelay: device.imageRelay, acceptanceRelay: device.acceptanceRelay, getAdminPeerIp: device.getPeerIp }
   }
 
   const installPage = (mainWindow: MainWindow): void => {
     const webContents = mainWindow.page.webContents
-    const onScreenPage = (screenWc: Electron.WebContents, attached: boolean): void => {
+    const onScreenPage = (screenWc: Electron.WebContents, attached: boolean, navUrl?: string): void => {
       if (attached) {
-        if (screenWc.isDestroyed() || activeScreenTabs.has(screenWc)) return
+        if (screenWc.isDestroyed()) return
+        productMetrics.setScreenVariant(detectLiveScreenVariant(navUrl || screenWc.getURL()))
+        if (activeScreenTabs.has(screenWc)) return
         const sourceId = screenWc.id
         const handler = (event: Electron.IpcMainEvent, sample: unknown): void => {
           if (screenWc.isDestroyed() || event.senderFrame !== screenWc.mainFrame) return

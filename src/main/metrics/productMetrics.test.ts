@@ -2,7 +2,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
 import { EMPTY_SCREEN_COLUMNS, type ProductMetricsState, type ScreenProductSample } from '@shared/productMetrics'
-import { isLiveScreenUrl, liveScreenUrl } from '../webTabs'
+import { detectLiveScreenVariant, isLiveScreenUrl, liveScreenShopUrl, liveScreenTalentUrl, liveScreenUrl } from '../webTabs'
 import {
   buildMissingColumnHint,
   computeClicksTrend,
@@ -437,5 +437,27 @@ describe('productMetrics 时间序列、Top-N 排行与信号引擎', () => {
     arbiter.remove(1)
     t += 1_000
     expect(arbiter.accept(2, { ...emptyUnknownSample, at: t })).toBe(true)
+  })
+
+  it('RD-0074：detectLiveScreenVariant 与 tracker.setScreenVariant 同步商家/达人视角并在断开后清空', () => {
+    expect(detectLiveScreenVariant(liveScreenShopUrl)).toBe('shop')
+    expect(detectLiveScreenVariant(`${liveScreenShopUrl}?live_room_id=999`)).toBe('shop')
+    expect(detectLiveScreenVariant(liveScreenTalentUrl)).toBe('talent')
+    expect(detectLiveScreenVariant('https://compass.jinritemai.com/dashboard')).toBeUndefined()
+
+    const states: Array<{ connected: boolean; screenVariant?: string }> = []
+    const tracker = createProductMetricsTracker({
+      onChange: (s) => states.push({ connected: s.connected, screenVariant: s.screenVariant })
+    })
+    tracker.setScreenVariant('shop')
+    tracker.setConnected(true)
+    expect(tracker.getState().screenVariant).toBe('shop')
+
+    tracker.setScreenVariant('talent')
+    expect(tracker.getState().screenVariant).toBe('talent')
+
+    tracker.setConnected(false)
+    expect(tracker.getState().screenVariant).toBeUndefined()
+    expect(states.length).toBeGreaterThanOrEqual(3)
   })
 })

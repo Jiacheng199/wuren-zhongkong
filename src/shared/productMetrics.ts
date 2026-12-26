@@ -44,6 +44,9 @@ export interface ScreenProductColumns {
 /** 大屏商品区当前所处的子标签 */
 export type ScreenProductTab = 'cart' | 'recommend' | 'unknown'
 
+/** 直播大屏入口视角：shop = 罗盘·经营（商家版，店铺自播首选）；talent = 罗盘·达人（百应达人版） */
+export type LiveScreenVariant = 'shop' | 'talent'
+
 /** 只读预加载脚本向主进程上报的一帧大屏商品快照 */
 export interface ScreenProductSample {
   at: number
@@ -103,6 +106,8 @@ export interface RankedProductMetric {
 export interface ProductMetricsState {
   /** 大屏标签页是否已打开并接入只读采集 */
   connected: boolean
+  /** 当前接入的大屏视角（脱敏路径枚举，不含任何查询参数） */
+  screenVariant?: LiveScreenVariant
   /** 大屏商品区当前子标签 */
   tab: ScreenProductTab
   /** 最近一次收到大屏快照的时间戳（ms） */
