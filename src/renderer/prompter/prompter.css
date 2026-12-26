@@ -292,6 +292,17 @@
   color: var(--text);
 }
 
+.pp-rank-sort-badge {
+  font-size: clamp(11px, 1.7vmin, 20px);
+  padding: 0.14em 0.55em;
+  border-radius: 999px;
+  color: var(--accent);
+  border: 1px solid rgba(76, 194, 255, 0.5);
+  background: rgba(76, 194, 255, 0.1);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
 .pp-rank-conv-badge {
   font-size: clamp(11px, 1.7vmin, 20px);
   padding: 0.14em 0.55em;
@@ -299,6 +310,40 @@
   color: var(--muted);
   border: 1px solid var(--line);
   white-space: nowrap;
+}
+
+.pp-rank-overview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: clamp(8px, 1.4vmin, 20px);
+  padding: clamp(4px, 0.7vmin, 10px) clamp(8px, 1.2vmin, 16px);
+  border-radius: clamp(6px, 0.9vmin, 10px);
+  background: rgba(76, 194, 255, 0.08);
+  border: 1px solid rgba(76, 194, 255, 0.22);
+}
+
+.pp-rank-ov-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.3em;
+  white-space: nowrap;
+  font-size: clamp(13px, 2.2vmin, 28px);
+}
+
+.pp-rank-ov-label {
+  color: var(--muted);
+  font-size: 0.78em;
+}
+
+.pp-rank-ov-val {
+  color: var(--text);
+  font-weight: 700;
+}
+
+.pp-rank-state-compact {
+  padding: clamp(4px, 0.9vmin, 12px) 0;
+  font-size: clamp(13px, 2.1vmin, 26px);
 }
 
 .pp-rank-conv-badge.is-fallback {
@@ -381,6 +426,17 @@
   background: rgba(255, 255, 255, 0.03);
   border-left: clamp(4px, 0.55vmin, 7px) solid transparent;
   transition: opacity 0.2s, background 0.2s;
+}
+
+.pp-rank[data-col-count='4'] .pp-rank-row,
+.pp-rank[data-col-count='5'] .pp-rank-row {
+  font-size: clamp(13px, 2.25vmin, 31px);
+  gap: clamp(4px, 0.85vmin, 14px);
+}
+
+.pp-rank[data-col-count='4'] .pp-rank-cols,
+.pp-rank[data-col-count='5'] .pp-rank-cols {
+  gap: clamp(4px, 0.85vmin, 14px);
 }
 
 .pp-rank-row-explaining {

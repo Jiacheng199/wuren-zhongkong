@@ -390,19 +390,41 @@ button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 .bk-notice-main { flex: 1; min-width: 0; word-break: break-word; }
 .bk-notice .btn { flex: none; }
 
-/* 提词屏 · 直播大屏近 5 分钟商品榜快捷状态条（RD-0068） */
-.ls-bar { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); }
-.ls-bar-ok { border-color: rgba(52, 199, 123, .4); }
-.ls-bar-warn { border-color: rgba(245, 166, 35, .6); background: rgba(245, 166, 35, .09); }
+/* 提词屏 · 直播大屏近 5 分钟商品榜快捷状态条与前置采集设置（RD-0068 / RD-0082） */
+.ls-bar-wrap { border-radius: 8px; border: 1px solid var(--line); background: var(--panel); overflow: hidden; }
+.ls-bar-wrap.ls-bar-ok { border-color: rgba(52, 199, 123, .4); }
+.ls-bar-wrap.ls-bar-warn { border-color: rgba(245, 166, 35, .6); background: rgba(245, 166, 35, .09); }
+.ls-bar-wrap.ls-bar-disabled { opacity: .88; }
+.ls-bar { display: flex; align-items: center; gap: 8px; padding: 7px 10px; }
 .ls-bar-main { flex: 1; min-width: 0; }
-.ls-bar-title { font-size: 13px; font-weight: 600; color: var(--text); }
+.ls-bar-title { display: flex; align-items: center; gap: 5px; font-size: 13px; font-weight: 600; color: var(--text); }
 .ls-bar-ok .ls-bar-title { color: var(--ok); }
 .ls-bar-warn .ls-bar-title { color: #ffc76a; }
+.ls-bar-bg-badge { flex: none; padding: 0 5px; border-radius: 4px; font-size: 10px; font-weight: 700; line-height: 16px; color: #9ccaff; border: 1px solid rgba(78, 161, 255, .45); background: rgba(78, 161, 255, .14); }
 .ls-bar-sub { font-size: 12px; color: var(--sub); margin-top: 2px; line-height: 1.35; word-break: break-word; }
+.ls-bar-overview { font-size: 11px; color: #cfe4ff; margin-top: 3px; line-height: 1.35; font-family: var(--font-num); font-variant-numeric: tabular-nums; }
 .ls-bar-diag { font-size: 11px; color: #f7c97e; margin-top: 3px; line-height: 1.35; font-family: var(--font-num); word-break: break-all; }
 .ls-bar-actions { flex: none; display: flex; flex-direction: column; gap: 4px; align-items: stretch; }
+.ls-bar-sub-actions { display: flex; gap: 4px; }
 .ls-bar-btn { flex: none; padding: 5px 10px; font-size: 12px; white-space: nowrap; }
-.ls-bar-btn-sub { opacity: .82; font-size: 11px; padding: 3px 8px; }
+.ls-bar-btn-sub { flex: 1 1 auto; opacity: .88; font-size: 11px; padding: 3px 7px; }
+.ls-bar-btn-sub.is-active { opacity: 1; border-color: var(--info); color: #9ccaff; background: rgba(78, 161, 255, .12); }
+.ls-bar-btn-enable { border-color: var(--ok); color: var(--ok); background: rgba(52, 199, 123, .12); }
+
+/* 前置 UI「采集设置」紧凑折叠抽屉（RD-0082） */
+.ls-settings { display: flex; flex-direction: column; gap: 7px; padding: 8px 10px 9px; border-top: 1px solid var(--line); background: rgba(0, 0, 0, .18); }
+.ls-settings-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 8px; font-size: 12px; }
+.ls-settings-label { flex: none; width: 48px; color: var(--muted); font-size: 11px; }
+.ls-check-inline { display: inline-flex; align-items: center; gap: 5px; color: var(--text); font-size: 12px; cursor: pointer; }
+.ls-check-inline input { accent-color: var(--info); margin: 0; }
+.ls-chip-group { flex: 1 1 auto; display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.ls-chip { padding: 2px 7px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel-2); color: var(--sub); font-size: 11px; line-height: 1.45; cursor: pointer; white-space: nowrap; }
+.ls-chip:hover:not(:disabled) { border-color: #50565f; color: var(--text); }
+.ls-chip.is-on { border-color: rgba(78, 161, 255, .75); background: rgba(78, 161, 255, .18); color: #cfe4ff; font-weight: 600; }
+.ls-chip:disabled { opacity: .65; cursor: not-allowed; }
+.ls-chip-num { min-width: 28px; text-align: center; font-family: var(--font-num); }
+.ls-pause-link { margin-left: auto; padding: 2px 6px; border: 0; background: none; color: var(--muted); font-size: 11px; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.ls-pause-link:hover { color: var(--warn); }
 
 /* 窗口矮：状态区压紧，把地方留给待处理和告警；接管按钮不变。还放不下时整个固定区能滚 */
 @media (max-height: 760px) {
