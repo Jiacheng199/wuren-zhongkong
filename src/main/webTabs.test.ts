@@ -96,6 +96,7 @@ const hoisted = await vi.hoisted(async () => {
     FakeWebContents,
     FakeWebContentsView,
     createdViews,
+    partitionSessions: new Map<string, { id: string }>(),
     resetIds: () => { nextWcId = 100; createdViews.length = 0 }
   }
 })
@@ -104,13 +105,24 @@ type FakeWebContents = InstanceType<typeof hoisted.FakeWebContents>
 type FakeWebContentsView = InstanceType<typeof hoisted.FakeWebContentsView>
 
 vi.mock('electron', () => ({
-  WebContentsView: hoisted.FakeWebContentsView
+  WebContentsView: hoisted.FakeWebContentsView,
+  session: {
+    fromPartition: vi.fn((partition: string) => {
+      let ses = hoisted.partitionSessions.get(partition)
+      if (!ses) {
+        ses = { id: partition }
+        hoisted.partitionSessions.set(partition, ses)
+      }
+      return ses
+    })
+  }
 }))
 
 import {
   detectLiveScreenVariant,
   installWebTabs,
   isExternalProtocol,
+  isIsolatedShopFlowUrl,
   isLiveScreenUrl,
   liveScreenShopUrl,
   liveScreenTalentUrl,
@@ -690,39 +702,70 @@ describe('webTabs：SPA 参数同步、导航中止自动恢复与 enterBrowse/g
     expect(screenView.webContents.loadURL).toHaveBeenLastCalledWith(`${liveScreenUrl}?from=spa`)
   })
 
-  it('RD-0074：默认打开罗盘·经营商家大屏（/screen/live/shop），支持一键切换达人版与商家版且保持单标签去重', () => {
+  it('RD-0074 / RD-0075：默认打开罗盘·经营商家大屏（独立持久化会话），跨视角切换自动切换会话且保持全局单标签', async () => {
     const { home, tabs, lastTabState } = createHost()
-    const events: Array<{ id: number; attached: boolean; url?: string }> = []
-    home.on('wzk-screen-page', (wc: FakeWebContents, attached: boolean, url?: string) => {
-      events.push({ id: wc.id, attached, url })
+    const events: Array<{ id: number; attached: boolean; url?: string; isolated?: boolean }> = []
+    home.on('wzk-screen-page', (wc: FakeWebContents, attached: boolean, url?: string, meta?: { isolatedShopSession?: boolean }) => {
+      events.push({ id: wc.id, attached, url, isolated: meta?.isolatedShopSession })
     })
 
     expect(liveScreenUrl).toBe(liveScreenShopUrl)
     expect(detectLiveScreenVariant(liveScreenShopUrl)).toBe('shop')
     expect(detectLiveScreenVariant(`${liveScreenTalentUrl}?room_id=1`)).toBe('talent')
     expect(isLiveScreenUrl('https://compass.jinritemai.com/live/screen/shop', false)).toBe(true)
+    expect(isIsolatedShopFlowUrl('https://fxg.jinritemai.com/login/common')).toBe(true)
+    expect(isIsolatedShopFlowUrl('https://compass.jinritemai.com/shop')).toBe(true)
+    expect(isIsolatedShopFlowUrl('https://buyin.jinritemai.com/dashboard/live/data')).toBe(false)
 
-    // 1. 默认打开商家版
+    // 1. 默认打开商家版：使用与百应达人隔离的独立持久化会话 persist:compass-shop-default
     expect(tabs.openLiveScreen()).toEqual({ ok: true })
     expect(events[0]?.url).toBe(liveScreenShopUrl)
-    const screenView = hoisted.createdViews.find((v) => v.webContents.id === events[0]!.id)!
-    expect(screenView.webContents.loadURL).toHaveBeenLastCalledWith(liveScreenShopUrl)
+    expect(events[0]?.isolated).toBe(true)
+    const shopView = hoisted.createdViews.find((v) => v.webContents.id === events[0]!.id)!
+    expect(shopView.webContents.session).not.toBe(home.session)
+    expect(shopView.webContents.session.id).toBe('persist:compass-shop-default')
+    expect(shopView.webContents.loadURL).toHaveBeenLastCalledWith(liveScreenShopUrl)
 
-    // 2. 显式切到达人版：复用同一标签并切换到 /screen/live/talent
-    screenView.webContents.setURL(liveScreenShopUrl)
-    const countBefore = hoisted.createdViews.length
-    expect(tabs.openLiveScreen('talent')).toEqual({ ok: true })
-    expect(hoisted.createdViews.length).toBe(countBefore)
-    expect(lastTabState().tabs).toHaveLength(1)
-    expect(screenView.webContents.loadURL).toHaveBeenLastCalledWith(liveScreenTalentUrl)
+    // 1b. 商家大屏首次跳转到抖店登录页：保持大屏连接不断开，再次点击“查看大屏”不重刷冲掉扫码页
+    const loginUrl = 'https://fxg.jinritemai.com/login/common?redirect=compass'
+    shopView.webContents.setURL(loginUrl)
+    shopView.webContents.emit('did-navigate', {}, loginUrl)
+    expect(events.at(-1)).toMatchObject({ id: shopView.webContents.id, attached: true, isolated: true })
+    const loadsBeforeRecheck = shopView.webContents.loadURL.mock.calls.length
+    expect(tabs.openLiveScreen()).toEqual({ ok: true })
+    expect(shopView.webContents.loadURL).toHaveBeenCalledTimes(loadsBeforeRecheck)
 
-    // 模拟导航完成后切回商家版
-    screenView.webContents.setURL(liveScreenTalentUrl)
-    screenView.webContents.emit('did-navigate', {}, liveScreenTalentUrl)
-    expect(events.at(-1)?.url).toBe(liveScreenTalentUrl)
-
+    // 1c. 登录后落到罗盘·经营主页，再显式点“打开商家大屏”时自动原地跳回 /screen/live/shop
+    const compassHome = 'https://compass.jinritemai.com/shop'
+    shopView.webContents.setURL(compassHome)
+    shopView.webContents.emit('did-navigate', {}, compassHome)
     expect(tabs.openLiveScreen('shop')).toEqual({ ok: true })
-    expect(hoisted.createdViews.length).toBe(countBefore)
-    expect(screenView.webContents.loadURL).toHaveBeenLastCalledWith(liveScreenShopUrl)
+    expect(shopView.webContents.loadURL).toHaveBeenLastCalledWith(liveScreenShopUrl)
+
+    // 1d. 独立商家会话内 window.open 打开罗盘其他页，继承独立商家会话不串回百应达人
+    const openHandler = shopView.webContents.setWindowOpenHandler.mock.calls.at(-1)![0] as (d: { url: string }) => { action: string }
+    openHandler({ url: 'https://compass.jinritemai.com/shop/live/list' })
+    const shopSubView = hoisted.createdViews.at(-1)!
+    expect(shopSubView.webContents.session).toBe(shopView.webContents.session)
+
+    // 2. 显式切到达人版：自动切换回 home.session，平滑销毁旧商家大屏标签，保持大屏标签去重
+    shopView.webContents.setURL(liveScreenShopUrl)
+    expect(tabs.openLiveScreen('talent')).toEqual({ ok: true })
+    await Promise.resolve()
+    const talentEvent = events.find((e) => e.attached && e.url === liveScreenTalentUrl)!
+    const talentView = hoisted.createdViews.find((v) => v.webContents.id === talentEvent.id)!
+    expect(talentView.webContents.session).toBe(home.session)
+    expect(talentEvent.isolated).toBe(false)
+    expect(shopView.webContents.isDestroyed()).toBe(true)
+    expect(talentView.webContents.loadURL).toHaveBeenLastCalledWith(liveScreenTalentUrl)
+
+    // 3. 再切回商家版：自动切换回独立持久化会话并关闭旧达人版标签
+    expect(tabs.openLiveScreen('shop')).toEqual({ ok: true })
+    await Promise.resolve()
+    const shopEvent2 = events.filter((e) => e.attached && e.url === liveScreenShopUrl).at(-1)!
+    const shopView2 = hoisted.createdViews.find((v) => v.webContents.id === shopEvent2.id)!
+    expect(shopView2.webContents.session.id).toBe('persist:compass-shop-default')
+    expect(talentView.webContents.isDestroyed()).toBe(true)
+    expect(lastTabState().active).toBe(shopView2.webContents.id)
   })
 })

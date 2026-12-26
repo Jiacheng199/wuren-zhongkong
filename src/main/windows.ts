@@ -303,7 +303,13 @@ export function createMainWindow(shopId = 'default'): MainWindow {
   navigation.setBackgroundColor(UI_BACKGROUND)
   const customUrl = packaged ? undefined : process.env['WZK_PAGE_URL']
   const pageUrl = customUrl && isAllowedUrl(customUrl) ? customUrl : liveUrl
-  const tabs = installWebTabs(window, page, useMock ? pathToFileURL(join(__dirname, '../../mock/zhongkong/index.html')).href : pageUrl, useMock)
+  const tabs = installWebTabs(
+    window,
+    page,
+    useMock ? pathToFileURL(join(__dirname, '../../mock/zhongkong/index.html')).href : pageUrl,
+    useMock,
+    { shopScreenPartition: `persist:compass-shop-${shopId}` }
+  )
   loadRenderer(tabs.ui, 'webTabs')
   let current: Workspace = 'live'
   let settings: ConfigSection = 'explain'

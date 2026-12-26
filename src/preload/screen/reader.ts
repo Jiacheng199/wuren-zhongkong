@@ -8,6 +8,7 @@
  */
 import {
   EMPTY_SCREEN_COLUMNS,
+  type ScreenBlockedReason,
   type ScreenProductColumns,
   type ScreenProductRow,
   type ScreenProductSample,
@@ -33,6 +34,8 @@ const MEASURE_OR_PLACEHOLDER_SELECTOR =
   '.ant-table-measure-row, .arco-table-measure-row, .auxo-table-measure-row, .ant-table-placeholder, .arco-table-placeholder, .auxo-table-placeholder'
 const EMPTY_TEXT_PATTERNS = ['暂未查询到符合条件的商品', '暂无商品', '暂无数据'] as const
 const LOGIN_BLOCK_PATTERNS = ['扫码登录', '登录已失效', '请重新登录'] as const
+const SOFT_LOGIN_BLOCK_PATTERNS = ['短信登录', '验证码登录', '账号密码登录', '密码登录', '抖音扫码登录', '立即登录'] as const
+const LOAD_FAILED_RETRY_PATTERNS = ['重新加载', '点击重试', '刷新重试', '稍后重试', '重试'] as const
 const KNOWN_RECOMMEND_TAG_RE = /推荐(?:引流|留存|转化|讲解|补库存|加库存|爆品|主推)/g
 const BLOCK_TAGS = new Set(['DIV', 'P', 'BR', 'LI', 'TR', 'SECTION', 'ARTICLE', 'HEADER', 'FOOTER', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6'])
 
@@ -757,23 +760,52 @@ function mergeProductRow(existing: ScreenProductRow, incoming: ScreenProductRow)
   return merged
 }
 
-/** 纯只读识别：大屏当前是否被保护弹窗遮挡或登录失效（仅返回布尔值，不暴露原文） */
-export function detectScreenBlocked(doc: Document): boolean {
+/**
+ * 纯只读识别：大屏当前是否处于阻断/异常态，并返回脱敏枚举原因（绝不暴露弹窗原文或账号信息，RD-0075）。
+ * - roleMismatch：罗盘提示“当前账号类型不支持访问直播大屏 / 身份不符”
+ * - modal：平台“检测到您长时间未操作”等保护弹窗遮挡
+ * - loginRequired：未登录或登录态失效（独立商家会话首次登录抖店时常见）
+ * - loadFailed：无商品行且页面明确出现“加载失败 + 重新加载/重试”
+ */
+export function detectScreenBlockedReason(doc: Document, hasRows = false): ScreenBlockedReason | undefined {
   for (const modal of Array.from(doc.querySelectorAll(MODAL_SELECTOR))) {
     if (!isElementVisible(modal)) continue
     const text = readVisibleText(modal, true).replace(/\s+/g, '')
+    if (
+      text.includes('当前账号类型不支持访问直播大屏') ||
+      (text.includes('身份不符') && (text.includes('罗盘') || text.includes('商家请访问') || text.includes('达人请访问')))
+    ) {
+      return 'roleMismatch'
+    }
     if (text.includes('检测到您长时间未操作') && (text.includes('保护机制') || text.includes('恢复'))) {
-      return true
+      return 'modal'
     }
   }
   const body = doc.body
   if (body) {
     const bodyText = readVisibleText(body, true).replace(/\s+/g, '')
+    if (
+      bodyText.includes('当前账号类型不支持访问直播大屏') ||
+      (bodyText.includes('身份不符') && (bodyText.includes('商家请访问罗盘') || bodyText.includes('达人请访问罗盘')))
+    ) {
+      return 'roleMismatch'
+    }
     if (LOGIN_BLOCK_PATTERNS.some((pattern) => bodyText.includes(pattern))) {
-      return true
+      return 'loginRequired'
+    }
+    if (!hasRows && SOFT_LOGIN_BLOCK_PATTERNS.some((pattern) => bodyText.includes(pattern))) {
+      return 'loginRequired'
+    }
+    if (!hasRows && bodyText.includes('加载失败') && LOAD_FAILED_RETRY_PATTERNS.some((pattern) => bodyText.includes(pattern))) {
+      return 'loadFailed'
     }
   }
-  return false
+  return undefined
+}
+
+/** 纯只读识别：大屏当前是否被保护弹窗遮挡、未登录、身份不符或加载失败（仅返回布尔值，不暴露原文） */
+export function detectScreenBlocked(doc: Document): boolean {
+  return detectScreenBlockedReason(doc, false) !== undefined
 }
 
 /** 纯只读识别：页面是否明确显示无符合条件商品 / 暂无数据 */
@@ -905,7 +937,8 @@ export function readLiveScreenSample(doc: Document, now = Date.now()): ScreenPro
   }
 
   const rows = Array.from(rowsByCartIndex.values())
-  const blocked = detectScreenBlocked(doc)
+  const blockedReason = detectScreenBlockedReason(doc, rows.length > 0)
+  const blocked = blockedReason !== undefined
   const explicitlyEmpty = rows.length === 0 && detectScreenEmpty(doc)
   const tab = detectScreenTab(doc, hasRecommendCol, rows.length > 0, productUnits.length > 0)
 
@@ -915,7 +948,10 @@ export function readLiveScreenSample(doc: Document, now = Date.now()): ScreenPro
     columns,
     rows
   }
-  if (blocked) sample.blocked = true
+  if (blocked) {
+    sample.blocked = true
+    sample.blockedReason = blockedReason
+  }
   if (explicitlyEmpty) sample.explicitlyEmpty = true
   return sample
 }

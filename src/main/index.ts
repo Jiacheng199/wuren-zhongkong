@@ -44,7 +44,8 @@ import { allUiWebContents, closeWindow, configWindowOpen, createMainWindow, open
 import { createHotfixController, type HotfixController } from './hotfix'
 import type { HotfixTarget } from '@shared/hotfix'
 import { createProductMetricsTracker, createScreenSampleArbiter } from './metrics/productMetrics'
-import { detectLiveScreenVariant } from './webTabs'
+import { attachSessionScreenNetworkDiag, createScreenNetworkDiagTracker } from './metrics/screenNetworkDiag'
+import { detectLiveScreenVariant, type ScreenPageEventMeta } from './webTabs'
 
 const TAKEOVER_HOTKEY = 'F12'
 // 只该开发时生效的开关，在安装版里一律不认
@@ -170,8 +171,13 @@ function start(): void {
     onChange: (state) => broadcast(IPC.productMetricsChanged, state)
   })
   const screenSampleArbiter = createScreenSampleArbiter()
+  const screenNetworkDiag = createScreenNetworkDiagTracker({
+    onChange: (diag) => productMetrics.setNetworkDiagnostic(diag)
+  })
   productMetrics.setConfig(config.get().prompterProductRank)
   const activeScreenTabs = new Set<Electron.WebContents>()
+  const activeScreenTabIds = new Set<number>()
+  const screenDiagCleanups = new Map<Electron.Session, () => void>()
   const screenSampleListeners = new WeakMap<Electron.WebContents, (event: Electron.IpcMainEvent, sample: unknown) => void>()
 
   // 开播自检：只读页面，不点。找不到元素的功能会被关掉（档位变成 off），重新检查找到了再恢复
@@ -523,12 +529,33 @@ function start(): void {
 
   const installPage = (mainWindow: MainWindow): void => {
     const webContents = mainWindow.page.webContents
-    const onScreenPage = (screenWc: Electron.WebContents, attached: boolean, navUrl?: string): void => {
+    const ensureSessionDiag = (ses: Electron.Session): void => {
+      if (useMock || screenDiagCleanups.has(ses)) return
+      const detach = attachSessionScreenNetworkDiag(
+        ses.webRequest,
+        (webContentsId) => webContentsId !== undefined && activeScreenTabIds.has(webContentsId),
+        screenNetworkDiag
+      )
+      screenDiagCleanups.set(ses, detach)
+    }
+    const onScreenPage = (
+      screenWc: Electron.WebContents,
+      attached: boolean,
+      navUrl?: string,
+      meta?: ScreenPageEventMeta
+    ): void => {
       if (attached) {
         if (screenWc.isDestroyed()) return
-        productMetrics.setScreenVariant(detectLiveScreenVariant(navUrl || screenWc.getURL()))
+        const resolvedVariant = detectLiveScreenVariant(navUrl || screenWc.getURL())
+        const isolated = meta?.isolatedShopSession === true
+        productMetrics.setIsolatedShopSession(isolated)
+        productMetrics.setScreenVariant(resolvedVariant ?? (isolated ? 'shop' : undefined))
         if (activeScreenTabs.has(screenWc)) return
         const sourceId = screenWc.id
+        // 新大屏标签接入时重置被动网络诊断，避免旧会话历史错误串入新会话
+        screenNetworkDiag.reset()
+        activeScreenTabIds.add(sourceId)
+        ensureSessionDiag(screenWc.session)
         const handler = (event: Electron.IpcMainEvent, sample: unknown): void => {
           if (screenWc.isDestroyed() || event.senderFrame !== screenWc.mainFrame) return
           if (!screenSampleArbiter.accept(sourceId, sample)) return
@@ -540,8 +567,12 @@ function start(): void {
         productMetrics.setConnected(true)
         screenWc.once('destroyed', () => {
           activeScreenTabs.delete(screenWc)
+          activeScreenTabIds.delete(sourceId)
           screenSampleArbiter.remove(sourceId)
-          if (activeScreenTabs.size === 0) productMetrics.setConnected(false)
+          if (activeScreenTabs.size === 0) {
+            screenNetworkDiag.reset()
+            productMetrics.setConnected(false)
+          }
         })
         return
       }
@@ -549,8 +580,12 @@ function start(): void {
       if (prev && !screenWc.isDestroyed()) screenWc.ipc.removeListener(PRODUCT_METRICS_IPC.screenSample, prev)
       screenSampleListeners.delete(screenWc)
       activeScreenTabs.delete(screenWc)
+      activeScreenTabIds.delete(screenWc.id)
       screenSampleArbiter.remove(screenWc.id)
-      if (activeScreenTabs.size === 0) productMetrics.setConnected(false)
+      if (activeScreenTabs.size === 0) {
+        screenNetworkDiag.reset()
+        productMetrics.setConnected(false)
+      }
     }
     const pageEvents: NodeJS.EventEmitter = webContents
     pageEvents.on('wzk-screen-page', onScreenPage)
@@ -560,8 +595,12 @@ function start(): void {
         const prev = screenSampleListeners.get(wc)
         if (prev && !wc.isDestroyed()) wc.ipc.removeListener(PRODUCT_METRICS_IPC.screenSample, prev)
       }
+      for (const detach of screenDiagCleanups.values()) detach()
+      screenDiagCleanups.clear()
       activeScreenTabs.clear()
+      activeScreenTabIds.clear()
       screenSampleArbiter.clear()
+      screenNetworkDiag.reset()
       productMetrics.setConnected(false)
     })
     const onSummonOriginal = (): void => {
