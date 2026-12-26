@@ -2,6 +2,7 @@ import { createElement as h } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import {
+  DEFAULT_PRODUCT_COLLECT_FIELDS,
   DEFAULT_PROMPTER_PRODUCT_RANK,
   PRODUCT_METRICS_STALE_MS,
   type ProductMetricsState,
@@ -11,11 +12,15 @@ import type { SessionConfig } from '@shared/types'
 import { DEMO_CONFIG, demoProductMetrics, demoState } from './demo'
 import { Prompter } from './Prompter'
 import {
+  buildOverviewItems,
   buildProductRankView,
   conversionKindBadge,
   formatClicksDelta,
   formatFreshness,
-  formatRatePct
+  formatRatePct,
+  formatStock,
+  formatYuan,
+  sortByBadgeLabel
 } from './productRankLogic'
 
 const NOW = 1_700_000_120_000
@@ -293,28 +298,40 @@ describe('buildProductRankView', () => {
     expect(view.items[0]!.isConversionFallback).toBe(true)
   })
 
-  it('Top N 切片并钳制在 3..5', () => {
+  it('Top N 切片并钳制在 3..10（RD-0082）', () => {
+    const twelveRows = Array.from({ length: 12 }, (_, idx) =>
+      makeRow({ rank: idx + 1, cartIndex: idx + 1, clicks5m: 50 - idx })
+    )
+    const bigMetrics = makeMetrics({ ranking: twelveRows, totalRows: 12 })
+
     const top3 = buildProductRankView(
-      makeMetrics(),
+      bigMetrics,
       makeConfig({ prompterProductRank: { enabled: true, topN: 3, highlightSignals: true } }),
       undefined,
       NOW
     )
     const tooSmall = buildProductRankView(
-      makeMetrics(),
+      bigMetrics,
       makeConfig({ prompterProductRank: { enabled: true, topN: 1, highlightSignals: true } }),
       undefined,
       NOW
     )
+    const top8 = buildProductRankView(
+      bigMetrics,
+      makeConfig({ prompterProductRank: { enabled: true, topN: 8, highlightSignals: true } }),
+      undefined,
+      NOW
+    )
     const tooLarge = buildProductRankView(
-      makeMetrics(),
-      makeConfig({ prompterProductRank: { enabled: true, topN: 9, highlightSignals: true } }),
+      bigMetrics,
+      makeConfig({ prompterProductRank: { enabled: true, topN: 15, highlightSignals: true } }),
       undefined,
       NOW
     )
     expect(top3.visible && top3.items).toHaveLength(3)
     expect(tooSmall.visible && tooSmall.items).toHaveLength(3)
-    expect(tooLarge.visible && tooLarge.items).toHaveLength(5)
+    expect(top8.visible && top8.items).toHaveLength(8)
+    expect(tooLarge.visible && tooLarge.items).toHaveLength(10)
   })
 
   it('关闭 highlightSignals 时清空行高亮信号', () => {
@@ -376,5 +393,119 @@ describe('Prompter 渲染商品榜', () => {
     )
     expect(hiddenHtml).not.toContain('data-testid="prompter-product-rank"')
     expect(hiddenHtml).toContain('pp-no-rank')
+  })
+
+  it('RD-0082：支持金额/库存/大盘概况格式化与动态列、排序口径联动展示', () => {
+    expect(formatYuan(undefined)).toBe('—')
+    expect(formatYuan(3980)).toBe('¥3,980')
+    expect(formatYuan(18450)).toBe('¥1.8万')
+    expect(formatYuan(10000)).toBe('¥1万')
+    expect(formatStock(85)).toBe('85')
+    expect(formatStock(undefined)).toBe('—')
+    expect(sortByBadgeLabel('clicks5m')).toBeNull()
+    expect(sortByBadgeLabel('clickRate')).toBe('按点击率')
+    expect(sortByBadgeLabel('conversionRate')).toBe('按转化率')
+    expect(sortByBadgeLabel('gmv')).toBe('按成交额')
+    expect(buildOverviewItems({ onlineCount: 1284, orderCount: 206, productClicks: 3716, gmvYuan: 18450 }, false)).toEqual([])
+
+    const startedAt = NOW - 5_000
+    const state = demoState(startedAt, NOW)
+    const baseMetrics = makeMetrics({
+      overview: { onlineCount: 1284, productClicks: 3716, orderCount: 206, gmvYuan: 18450 },
+      ranking: [
+        makeRow({
+          rank: 1,
+          cartIndex: 3,
+          title: '小白鞋',
+          clicks5m: 48,
+          clickRatePct: 12.4,
+          conversionRatePct: 3.45,
+          gmvYuan: 18450,
+          stock: 85
+        }),
+        makeRow({
+          rank: 2,
+          cartIndex: 5,
+          title: '托特包',
+          clicks5m: 39,
+          clickRatePct: 10.0,
+          conversionRatePct: 2.1,
+          gmvYuan: 3980,
+          stock: 12
+        })
+      ]
+    })
+
+    // 默认配置：显示 3 列（clicks5m / clickRate / conversionRate）+ 大盘概况，不显示成交额/库存列与排序胶囊
+    const defaultHtml = renderToStaticMarkup(
+      h(Prompter, { state, config: DEMO_CONFIG, comments: null, productMetrics: baseMetrics, now: NOW })
+    )
+    expect(defaultHtml).toContain('data-testid="prompter-rank-overview"')
+    expect(defaultHtml).toContain('1,284')
+    expect(defaultHtml).toContain('3,716')
+    expect(defaultHtml).toContain('206')
+    expect(defaultHtml).toContain('¥1.8万')
+    expect(defaultHtml).toContain('近 5 分钟商品榜')
+    expect(defaultHtml).not.toContain('data-testid="prompter-rank-sort-badge"')
+    expect(defaultHtml).not.toContain('data-testid="prompter-rank-col-gmv"')
+    expect(defaultHtml).not.toContain('data-testid="prompter-rank-col-stock"')
+
+    // 勾选成交额 + 库存，关闭点击率与大盘概况，排序切换为成交额
+    const customHtml = renderToStaticMarkup(
+      h(Prompter, {
+        state,
+        config: {
+          ...DEMO_CONFIG,
+          prompterProductRank: {
+            enabled: true,
+            topN: 5,
+            highlightSignals: true,
+            sortBy: 'gmv',
+            collectFields: {
+              ...DEFAULT_PRODUCT_COLLECT_FIELDS,
+              clickRate: false,
+              conversionRate: false,
+              gmv: true,
+              stock: true,
+              overview: false
+            }
+          }
+        },
+        comments: null,
+        productMetrics: baseMetrics,
+        now: NOW
+      })
+    )
+    expect(customHtml).not.toContain('data-testid="prompter-rank-overview"')
+    expect(customHtml).not.toContain('data-testid="prompter-rank-col-clickRate"')
+    expect(customHtml).not.toContain('data-testid="prompter-rank-col-conversionRate"')
+    expect(customHtml).toContain('data-testid="prompter-rank-col-gmv"')
+    expect(customHtml).toContain('data-testid="prompter-rank-col-stock"')
+    expect(customHtml).toContain('data-testid="prompter-rank-sort-badge"')
+    expect(customHtml).toContain('按成交额')
+    expect(customHtml).toContain('¥1.8万')
+    expect(customHtml).toContain('¥3,980')
+    expect(customHtml).toContain('>85<')
+    expect(customHtml).toContain('data-col-count="3"')
+    expect(customHtml).toContain('实时商品榜')
+
+    // 当大屏还在“数据”页（ranking 为空但已采到大盘概况）时仍展示大盘概况条
+    const overviewOnlyHtml = renderToStaticMarkup(
+      h(Prompter, {
+        state,
+        config: DEMO_CONFIG,
+        comments: null,
+        productMetrics: makeMetrics({
+          ranking: [],
+          totalRows: 0,
+          overview: { onlineCount: 888, orderCount: 12 }
+        }),
+        now: NOW
+      })
+    )
+    expect(overviewOnlyHtml).toContain('data-status="empty"')
+    expect(overviewOnlyHtml).toContain('data-testid="prompter-rank-overview"')
+    expect(overviewOnlyHtml).toContain('888')
+    expect(overviewOnlyHtml).toContain('12')
   })
 })

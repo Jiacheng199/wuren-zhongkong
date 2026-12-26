@@ -2,7 +2,7 @@ import { WebContentsView, session, type BaseWindow, type Rectangle } from 'elect
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { hiddenWorkBounds, isLogin, type TabState } from '../shared/webTabs'
-import type { LiveScreenVariant } from '../shared/productMetrics'
+import type { LiveScreenVariant, OpenLiveScreenOptions } from '../shared/productMetrics'
 
 const mockUrl = (name: string) => pathToFileURL(join(__dirname, '../../mock/zhongkong', name)).href
 export const liveUrl = 'https://buyin.jinritemai.com/dashboard/live/control'
@@ -137,9 +137,27 @@ export interface InstallWebTabsOptions {
   shopScreenSession?: Electron.Session
 }
 
+/** 判断是否为罗盘·经营（商家版）直播列表页（用于只读自动跟随进入直播大屏，绝不点击） */
+export function isShopLiveListUrl(raw: string): boolean {
+  try {
+    const url = new URL(raw)
+    if (url.protocol !== 'https:' || url.username || url.password || url.port) return false
+    return (
+      url.hostname.toLowerCase() === 'compass.jinritemai.com' &&
+      (url.pathname === '/shop/live-list' || url.pathname.startsWith('/shop/live-list/'))
+    )
+  } catch {
+    return false
+  }
+}
+
 export interface ScreenPageEventMeta {
   isolatedShopSession: boolean
+  /** true = 大屏当前在后台静默运行（!shown || active !== id）；false = 前台展示中（RD-0082） */
+  background: boolean
 }
+
+const DEFAULT_SCREEN_BOUNDS: Rectangle = { x: 0, y: 0, width: 1280, height: 800 }
 
 export function installWebTabs(
   host: BaseWindow,
@@ -178,7 +196,7 @@ export function installWebTabs(
   const isolatedShopTabIds = new Set<number>()
   const screenPreloadIds = new Set<number>()
   const failedScreenTabIds = new Set<number>()
-  const screenTabs = new Map<number, { timer?: ReturnType<typeof setInterval>; painting: boolean }>()
+  const screenTabs = new Map<number, { timer?: ReturnType<typeof setInterval>; painting: boolean; background?: boolean }>()
   let active = 0
   let browse = 0
   let browseDocReady = false
@@ -220,9 +238,11 @@ export function installWebTabs(
   let notice = ''
   let timeout: ReturnType<typeof setTimeout> | undefined
   const current = () => children.get(active)?.view ?? page
+  const effectiveBounds = (): Rectangle =>
+    bounds && bounds.width > 0 && bounds.height > 0 ? bounds : DEFAULT_SCREEN_BOUNDS
   // 原页隐藏后保留足够容纳真实百应右侧按钮的桌面布局（含 1124×773、1280×800 等窗口），浏览页始终按窗口显示。
   // 已有足够桌面尺寸（>= workPageMinimum）时不重新排版；返回可见时恢复原浏览尺寸 bounds。
-  const workBounds = () => hiddenWorkBounds(bounds)
+  const workBounds = () => hiddenWorkBounds(effectiveBounds())
   function arrange(rect: Rectangle) {
     const height = Math.min(rect.height, pending ? 80 : 40)
     bar.setBounds({...rect, height})
@@ -257,20 +277,29 @@ export function installWebTabs(
     notify()
   }
   function display() {
+    const rect = effectiveBounds()
     for (const [id, {view, wc}] of children) {
       if (!wcAlive(wc)) continue
-      view.setBounds(bounds)
+      view.setBounds(rect)
       view.setVisible(shown && active === id)
     }
     syncScreenKeepalive()
+    syncScreenVisibilityMeta()
   }
   const isScreenTabUrl = (id: number): boolean => {
     const child = children.get(id)
     if (!child || !wcAlive(child.wc)) return false
     return isLiveScreenUrl(child.wc.getURL() || child.initial, mock)
   }
+  const isScreenKeepaliveUrl = (id: number): boolean => {
+    if (isScreenTabUrl(id)) return true
+    const child = children.get(id)
+    if (!child || !wcAlive(child.wc)) return false
+    return !mock && isolatedShopTabIds.has(id) && isShopCompassEntryUrl(child.wc.getURL() || child.initial)
+  }
   const isAttachedScreenFlowUrl = (id: number, rawUrl: string): boolean =>
     isLiveScreenUrl(rawUrl, mock) || (!mock && isolatedShopTabIds.has(id) && isIsolatedShopFlowUrl(rawUrl))
+  const isScreenBackground = (id: number): boolean => !shown || active !== id
   const findScreenTab = (): number | undefined => {
     for (const id of screenTabs.keys()) {
       const child = children.get(id)
@@ -300,9 +329,26 @@ export function installWebTabs(
   }
   const emitScreenPage = (wc: Electron.WebContents, attached: boolean, url?: string): void => {
     if (home.isDestroyed()) return
-    const meta: ScreenPageEventMeta = { isolatedShopSession: isolatedShopTabIds.has(wc.id) }
+    const background = isScreenBackground(wc.id)
+    const entry = screenTabs.get(wc.id)
+    if (attached && entry) entry.background = background
+    const meta: ScreenPageEventMeta = {
+      isolatedShopSession: isolatedShopTabIds.has(wc.id),
+      background
+    }
     if (attached) home.emit('wzk-screen-page', wc, true, url, meta)
     else home.emit('wzk-screen-page', wc, false)
+  }
+  function syncScreenVisibilityMeta() {
+    if (closed) return
+    for (const [id, entry] of screenTabs) {
+      const child = children.get(id)
+      if (!child || !wcAlive(child.wc)) continue
+      const nextBackground = isScreenBackground(id)
+      if (entry.background !== nextBackground) {
+        emitScreenPage(child.wc, true, child.wc.getURL() || child.initial)
+      }
+    }
   }
   const resolveOriginReferrer = (rawUrl: string | undefined): string | undefined => {
     if (mock || !rawUrl || !allowed(rawUrl)) return undefined
@@ -343,7 +389,7 @@ export function installWebTabs(
     const child = children.get(id)
     if (!entry || entry.painting || closed || !child) return
     const wc = child.wc
-    if (!wcAlive(wc) || child.view.getVisible() || wc.isLoadingMainFrame() || !isScreenTabUrl(id)) return
+    if (!wcAlive(wc) || child.view.getVisible() || wc.isLoadingMainFrame() || !isScreenKeepaliveUrl(id)) return
     entry.painting = true
     try {
       await wc.capturePage({ x: 0, y: 0, width: 1, height: 1 }, { stayHidden: true, stayAwake: false })
@@ -356,7 +402,7 @@ export function installWebTabs(
   function syncScreenKeepalive() {
     for (const [id, entry] of screenTabs) {
       const child = children.get(id)
-      if (closed || !child || !wcAlive(child.wc) || !isScreenTabUrl(id)) {
+      if (closed || !child || !wcAlive(child.wc) || !isScreenKeepaliveUrl(id)) {
         stopScreenKeepalive(id)
         continue
       }
@@ -493,7 +539,13 @@ export function installWebTabs(
   function open(
     url: string,
     duplicate = false,
-    openOpts?: { inheritIsolatedShop?: boolean; explicitVariant?: boolean; referrer?: string; fromNavigation?: boolean }
+    openOpts?: {
+      inheritIsolatedShop?: boolean
+      explicitVariant?: boolean
+      referrer?: string
+      fromNavigation?: boolean
+      background?: boolean
+    }
   ) {
     if (!allowed(url)) return warn('已拦截不受信任的链接')
     if (duplicate) {
@@ -508,6 +560,7 @@ export function installWebTabs(
       (Boolean(openOpts?.explicitVariant) ||
         (findScreenTab() === undefined && parsedTarget.pathname.startsWith('/shop/live-list')))
     const isScreen = !duplicate && (isLiveScreenUrl(href, mock) || isShopEntry)
+    const isBackgroundScreen = isScreen && openOpts?.background === true
     const { targetSession, isolatedShop } = duplicate
       ? { targetSession: home.session, isolatedShop: false }
       : resolveSessionForUrl(href, openOpts?.inheritIsolatedShop)
@@ -520,7 +573,7 @@ export function installWebTabs(
         const existing = children.get(existingId)!
         const existingWc = existing.wc
         if (existingWc.session === targetSession) {
-          select(existingId)
+          if (!isBackgroundScreen) select(existingId)
           try {
             const currentHref = existingWc.getURL() || existing.initial
             const cur = new URL(currentHref)
@@ -549,6 +602,10 @@ export function installWebTabs(
           } catch {
             // 忽略异常 URL，保留已打开的大屏标签
           }
+          if (isBackgroundScreen) {
+            syncScreenKeepalive()
+            syncScreenVisibilityMeta()
+          }
           return
         }
         // 会话不同（例如从共享会话达人版切到独立会话商家大屏，或反向切换）：建新会话标签并平滑关闭旧大屏标签
@@ -556,7 +613,14 @@ export function installWebTabs(
       }
     }
     if (!duplicate) for (const [id, {wc, initial}] of children) {
-      if (wcAlive(wc) && wc.session === targetSession && (wc.getURL() || initial) === href) return select(id)
+      if (wcAlive(wc) && wc.session === targetSession && (wc.getURL() || initial) === href) {
+        if (isBackgroundScreen && screenPreloadIds.has(id)) {
+          syncScreenKeepalive()
+          syncScreenVisibilityMeta()
+          return
+        }
+        return select(id)
+      }
     }
     if (children.size >= 10 && swapOutScreenId === undefined) return warn('已打开 10 个业务页，请先关闭不用的标签')
     // 普通业务页共享百应会话；罗盘商家大屏使用独立持久化会话（persist:compass-shop-*）隔离达人 Cookie；
@@ -576,6 +640,7 @@ export function installWebTabs(
     const id = wc.id
     children.set(id, {view, wc, initial:href})
     if (isolatedShop) isolatedShopTabIds.add(id)
+    if (isScreen) view.setBounds(effectiveBounds())
     view.setVisible(false)
     root.addChildView(view)
     if (duplicate) {
@@ -588,7 +653,6 @@ export function installWebTabs(
     if (isScreen) {
       screenPreloadIds.add(id)
       screenTabs.set(id, { painting: false })
-      emitScreenPage(wc, true, href)
     }
     if (duplicate) {
       // 工作页隐藏前让执行方同步锁停，直到同场检查通过。watch 先注册以保证 dom-ready 时序优先于 browseGuard。
@@ -596,7 +660,14 @@ export function installWebTabs(
     }
     wc.once('destroyed', () => remove(id))
     wc.once('render-process-gone', () => { remove(id); warn('业务页已意外关闭') })
-    select(id)
+    if (isBackgroundScreen) {
+      notify()
+      syncScreenKeepalive()
+      syncScreenVisibilityMeta()
+    } else {
+      select(id)
+      if (isScreen) syncScreenVisibilityMeta()
+    }
     load(view, href, openOpts?.referrer)
     if (swapOutScreenId !== undefined) void remove(swapOutScreenId)
   }
@@ -728,6 +799,24 @@ export function installWebTabs(
         failedScreenTabIds.add(wc.id)
       }
       notify()
+    })
+    // 商家罗盘 /shop/live-list 纯只读自动跟随进入直播大屏（由 screen.js 扫到合法大屏链接后触发，不点击任何按钮，不抢占前台焦点，RD-0082）
+    wc.ipc.on('wzk-screen:auto-follow', (event, targetUrl) => {
+      if (
+        closed ||
+        mock ||
+        event.senderFrame !== wc.mainFrame ||
+        typeof targetUrl !== 'string' ||
+        !screenPreloadIds.has(wc.id) ||
+        !isolatedShopTabIds.has(wc.id)
+      ) {
+        return
+      }
+      const currentHref = wc.getURL() || children.get(wc.id)?.initial || ''
+      if (!isShopLiveListUrl(currentHref)) return
+      if (!isLiveScreenUrl(targetUrl, false) || detectLiveScreenVariant(targetUrl) !== 'shop') return
+      failedScreenTabIds.delete(wc.id)
+      load(view, targetUrl, resolveOriginReferrer(currentHref))
     })
   }
   watch(page)
@@ -879,33 +968,76 @@ export function installWebTabs(
     if (closed || home.isDestroyed()) return
     void returnHome()
   }
-  function openLiveScreen(variant?: LiveScreenVariant): EnterBrowseResult {
+  function openLiveScreen(variant?: LiveScreenVariant, openOptions?: OpenLiveScreenOptions): EnterBrowseResult {
     if (closed || home.isDestroyed()) return { ok: false, message: '百应页面尚未就绪' }
+    if (openOptions?.hide === true) {
+      const existingId = findScreenTab()
+      if (existingId === undefined) return { ok: true }
+      if (active === existingId) {
+        const fallbackTab = browse && children.has(browse) ? browse : 0
+        select(fallbackTab)
+      } else {
+        syncScreenKeepalive()
+        syncScreenVisibilityMeta()
+      }
+      return { ok: true }
+    }
+    const background = openOptions?.background === true
     if (mock) {
       const existingId = findScreenTab()
       if (existingId !== undefined) {
-        select(existingId)
+        if (!background) select(existingId)
+        if (failedScreenTabIds.has(existingId)) {
+          failedScreenTabIds.delete(existingId)
+          const existing = children.get(existingId)!
+          load(existing.view, existing.wc.getURL() || existing.initial)
+        }
+        if (background) {
+          syncScreenKeepalive()
+          syncScreenVisibilityMeta()
+        }
         return { ok: true }
       }
-      open(mockUrl('screen.html'), false)
+      open(mockUrl('screen.html'), false, { background })
       return findScreenTab() !== undefined ? { ok: true } : { ok: false, message: notice || '暂时无法打开直播大屏，请检查顶部提示' }
     }
     if (variant === 'shop' || variant === 'talent') {
       const target = variant === 'shop' ? liveScreenShopEntryUrl : liveScreenTalentUrl
-      open(target, false, { explicitVariant: true })
+      open(target, false, { explicitVariant: true, background })
       return findScreenTab() !== undefined ? { ok: true } : { ok: false, message: notice || '暂时无法打开直播大屏，请检查顶部提示' }
     }
     const existingId = findScreenTab()
     if (existingId !== undefined) {
-      select(existingId)
+      if (!background) select(existingId)
+      if (failedScreenTabIds.has(existingId)) {
+        const existing = children.get(existingId)!
+        const currentHref = existing.wc.getURL() || existing.initial
+        let onLogin = false
+        try { onLogin = isLogin(new URL(currentHref)) } catch { onLogin = false }
+        if (!onLogin) {
+          failedScreenTabIds.delete(existingId)
+          load(existing.view, currentHref)
+        }
+      }
+      if (background) {
+        syncScreenKeepalive()
+        syncScreenVisibilityMeta()
+      }
       return { ok: true }
     }
-    open(liveScreenUrl, false)
+    open(liveScreenUrl, false, { background })
     if (findScreenTab() !== undefined) return { ok: true }
     return { ok: false, message: notice || '暂时无法打开直播大屏，请检查顶部提示' }
   }
+  function hideLiveScreen(): EnterBrowseResult {
+    return openLiveScreen(undefined, { hide: true })
+  }
+  function hasLiveScreen(): boolean {
+    if (closed || home.isDestroyed()) return false
+    return findScreenTab() !== undefined
+  }
   return {
-    ui, current, enterBrowse, closeBrowse, getBrowseState, showHome, openLiveScreen,
+    ui, current, enterBrowse, closeBrowse, getBrowseState, showHome, openLiveScreen, hideLiveScreen, hasLiveScreen,
     layout(rect: Rectangle, visible: boolean) {
       if (shown !== visible) selection++
       shown = visible

@@ -2,8 +2,22 @@
  * 配置的默认值和校验。读盘、界面保存都要过这一道：坏数据不能让软件起不来，也不能绕过护栏。
  * 纯函数，不依赖 electron；配置界面也用这里的 LIMIT_RULES 显示范围。
  */
-import { DEFAULT_PROMPTER_PRODUCT_RANK, PROMPTER_PRODUCT_RANK_TOP_N, type PrompterProductRankConfig } from '@shared/productMetrics'
+import {
+  DEFAULT_PRODUCT_COLLECT_FIELDS,
+  DEFAULT_PROMPTER_PRODUCT_RANK,
+  PROMPTER_PRODUCT_RANK_TOP_N,
+  type ProductCollectFields,
+  type ProductRankSortBy,
+  type PrompterProductRankConfig
+} from '@shared/productMetrics'
 import { DEFAULT_LIMITS, DEFAULT_VOICE, type AutomationLevel, type Product, type ProductKnowledge, type SessionConfig, type TimelineRule } from '@shared/types'
+
+function cloneDefaultPrompterProductRank(): PrompterProductRankConfig {
+  return {
+    ...DEFAULT_PROMPTER_PRODUCT_RANK,
+    collectFields: { ...DEFAULT_PRODUCT_COLLECT_FIELDS }
+  }
+}
 
 export function defaultConfig(): SessionConfig {
   return {
@@ -15,7 +29,8 @@ export function defaultConfig(): SessionConfig {
     voiceDirectExplain: { enabled: false },
     voiceIntentModel: { enabled: false },
     commentReply: { ...DEFAULT_COMMENT_REPLY },
-    prompterProductRank: { ...DEFAULT_PROMPTER_PRODUCT_RANK },
+    prompterProductRank: cloneDefaultPrompterProductRank(),
+    overrideManualWhileRunning: true,
     limits: { ...DEFAULT_LIMITS }
   }
 }
@@ -89,8 +104,26 @@ function sanitizeVoiceIntentModel(raw: unknown, problems: string[]): NonNullable
   return { enabled: raw.enabled === true, ...(raw.media === true ? { media: true } : {}) }
 }
 
+const PRODUCT_RANK_SORT_BY = new Set<ProductRankSortBy>(['clicks5m', 'clickRate', 'conversionRate', 'gmv'])
+const PRODUCT_COLLECT_FIELD_KEYS: readonly (keyof ProductCollectFields)[] = [
+  'clicks5m',
+  'clickRate',
+  'conversionRate',
+  'gmv',
+  'stock',
+  'overview'
+]
+
+/** 接管中是否允许覆盖百应页面上的手动操作（RD-0081）：默认 true，仅显式 false 时关闭 */
+function sanitizeOverrideManualWhileRunning(raw: unknown, problems: string[]): boolean {
+  if (raw === undefined) return true // 旧配置文件没有这个字段：默认开启，不算问题
+  if (typeof raw === 'boolean') return raw
+  problems.push('「接管中允许覆盖手动操作」开关格式不对，已改成开启')
+  return true
+}
+
 function sanitizePrompterProductRank(raw: unknown, problems: string[]): PrompterProductRankConfig {
-  const out: PrompterProductRankConfig = { ...DEFAULT_PROMPTER_PRODUCT_RANK }
+  const out = cloneDefaultPrompterProductRank()
   if (raw === undefined) return out // 旧配置文件没有这个字段：默认开启，不算问题
   if (!isObj(raw)) {
     problems.push('「提词屏近5分钟商品榜」格式不对，已恢复成默认（开启，Top 5）')
@@ -109,6 +142,32 @@ function sanitizePrompterProductRank(raw: unknown, problems: string[]): Prompter
       problems.push(`「提词屏商品榜条数」${String(raw.topN)} 超出允许范围（${PROMPTER_PRODUCT_RANK_TOP_N.min}–${PROMPTER_PRODUCT_RANK_TOP_N.max} 的整数），已改成 ${fixed}`)
     }
     out.topN = fixed
+  }
+  if (typeof raw.autoConnect === 'boolean') out.autoConnect = raw.autoConnect
+  else if (raw.autoConnect !== undefined) problems.push('「进入中控台后自动后台连接直播大屏」开关格式不对，已改成开启')
+  if (raw.sourceVariant === 'talent' || raw.sourceVariant === 'shop') out.sourceVariant = raw.sourceVariant
+  else if (raw.sourceVariant !== undefined) problems.push('「默认大屏来源」填得不对，已改成达人版')
+  if (typeof raw.sortBy === 'string' && PRODUCT_RANK_SORT_BY.has(raw.sortBy as ProductRankSortBy)) out.sortBy = raw.sortBy as ProductRankSortBy
+  else if (raw.sortBy !== undefined) problems.push('「商品榜排序口径」填得不对，已改成近 5 分钟点击')
+  if (raw.collectFields !== undefined) {
+    if (!isObj(raw.collectFields)) {
+      problems.push('「大屏采集与展示内容」格式不对，已恢复成默认')
+    } else {
+      const fields: ProductCollectFields = { ...DEFAULT_PRODUCT_COLLECT_FIELDS }
+      let badField = false
+      for (const key of PRODUCT_COLLECT_FIELD_KEYS) {
+        const val = raw.collectFields[key]
+        if (typeof val === 'boolean') fields[key] = val
+        else if (val !== undefined) badField = true
+      }
+      if (badField) problems.push('「大屏采集与展示内容」部分选项格式不对，已恢复成默认')
+      if (!PRODUCT_COLLECT_FIELD_KEYS.some((key) => fields[key])) {
+        out.collectFields = { ...DEFAULT_PRODUCT_COLLECT_FIELDS }
+        problems.push('「大屏采集与展示内容」不能全部关闭，已恢复成默认勾选')
+      } else {
+        out.collectFields = fields
+      }
+    }
   }
   return out
 }
@@ -375,6 +434,7 @@ export function sanitizeConfig(raw: unknown, options: SanitizeOptions = {}): San
   config.voiceIntentModel = sanitizeVoiceIntentModel(raw.voiceIntentModel, problems)
   config.commentReply = sanitizeCommentReply(raw.commentReply, problems)
   config.prompterProductRank = sanitizePrompterProductRank(raw.prompterProductRank, problems)
+  config.overrideManualWhileRunning = sanitizeOverrideManualWhileRunning(raw.overrideManualWhileRunning, problems)
 
   if (isObj(raw.limits)) {
     for (const key of Object.keys(LIMIT_RULES) as LimitKey[]) {

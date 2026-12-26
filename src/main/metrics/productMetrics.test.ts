@@ -1,7 +1,12 @@
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
-import { EMPTY_SCREEN_COLUMNS, type ProductMetricsState, type ScreenProductSample } from '@shared/productMetrics'
+import {
+  DEFAULT_PRODUCT_COLLECT_FIELDS,
+  EMPTY_SCREEN_COLUMNS,
+  type ProductMetricsState,
+  type ScreenProductSample
+} from '@shared/productMetrics'
 import { detectLiveScreenVariant, isLiveScreenUrl, liveScreenShopUrl, liveScreenTalentUrl, liveScreenUrl } from '../webTabs'
 import {
   buildMissingColumnHint,
@@ -28,7 +33,7 @@ function makeSample(overrides: Partial<ScreenProductSample> = {}): ScreenProduct
 }
 
 describe('productMetrics 时间序列、Top-N 排行与信号引擎', () => {
-  it('按近 5 分钟点击降序、转化率降序、序号升序排序并支持 topN（3–5 边界钳位）', () => {
+  it('按近 5 分钟点击降序、转化率降序、序号升序排序并支持 topN（3–10 边界钳位）', () => {
     let clock = 1_000_000
     const tracker = createProductMetricsTracker({ now: () => clock })
 
@@ -42,13 +47,18 @@ describe('productMetrics 时间序列、Top-N 排行与信号引擎', () => {
           { cartIndex: 4, title: '商品4', clicks5m: 10, clickConvertRatePct: 5.0 },
           { cartIndex: 5, title: '商品5', clicks5m: 4, clickConvertRatePct: 1.0 },
           { cartIndex: 6, title: '商品6-缺点击但有点击率', clickRatePct: 9.0 },
-          { cartIndex: 7, title: '商品7-无任何有效指标' }
+          { cartIndex: 7, title: '商品7-无任何有效指标' },
+          { cartIndex: 8, title: '商品8', clicks5m: 3 },
+          { cartIndex: 9, title: '商品9', clicks5m: 2 },
+          { cartIndex: 10, title: '商品10', clicks5m: 2 },
+          { cartIndex: 11, title: '商品11', clicks5m: 1 },
+          { cartIndex: 12, title: '商品12', clicks5m: 1 }
         ]
       })
     )
 
     expect(state.connected).toBe(true)
-    expect(state.totalRows).toBe(7)
+    expect(state.totalRows).toBe(12)
     expect(state.ranking.map((r) => [r.rank, r.cartIndex, r.clicks5m])).toEqual([
       [1, 2, 25],
       [2, 3, 10],
@@ -57,11 +67,13 @@ describe('productMetrics 时间序列、Top-N 排行与信号引擎', () => {
       [5, 5, 4]
     ])
 
-    // topN 下界钳位到 3，上界钳位到 5
+    // topN 下界钳位到 3，中间值 8 生效，上界钳位到 10
     tracker.setConfig({ topN: 1 })
     expect(tracker.getState().ranking).toHaveLength(3)
-    tracker.setConfig({ topN: 9 })
-    expect(tracker.getState().ranking).toHaveLength(5)
+    tracker.setConfig({ topN: 8 })
+    expect(tracker.getState().ranking).toHaveLength(8)
+    tracker.setConfig({ topN: 15 })
+    expect(tracker.getState().ranking).toHaveLength(10)
   })
 
   it('转化率口径：优先点击-成交转化率，未勾选时自动回退曝光-成交转化率并生成精确缺列提示', () => {
@@ -593,5 +605,202 @@ describe('productMetrics 时间序列、Top-N 排行与信号引擎', () => {
     tracker.setConnected(true)
     expect(tracker.getState().connected).toBe(true)
     expect(tracker.getState().lastSampleAt).toBeUndefined()
+  })
+
+  it('RD-0082：动态切换 sortBy、collectFields（overview/gmv/stock/缺列提示）与 topN（3..10）无需新快照立即重算广播', () => {
+    const broadcasts: ProductMetricsState[] = []
+    const tracker = createProductMetricsTracker({
+      now: () => 20_000_000,
+      onChange: (s) => broadcasts.push(s)
+    })
+
+    tracker.setBackground(true)
+    tracker.ingestSample(
+      makeSample({
+        at: 20_000_000,
+        columns: {
+          hasClicks5m: true,
+          hasClickRate: false,
+          hasClickConvertRate: false,
+          hasExposureConvertRate: true
+        },
+        overview: {
+          onlineCount: 1560,
+          productClicks: 4200,
+          orderCount: 215,
+          gmvYuan: 68420.5
+        },
+        rows: [
+          { cartIndex: 1, title: '点击高', clicks5m: 50, clickRatePct: 8.0, exposureConvertRatePct: 0.4, gmvYuan: 12000, stock: 300 },
+          { cartIndex: 2, title: '点击率高', clicks5m: 20, clickRatePct: 18.5, exposureConvertRatePct: 0.9, gmvYuan: 9500, stock: 120 },
+          { cartIndex: 3, title: '转化率高', clicks5m: 15, clickRatePct: 10.0, exposureConvertRatePct: 2.6, gmvYuan: 18000, stock: 80 },
+          { cartIndex: 4, title: 'GMV高', clicks5m: 12, clickRatePct: 7.5, exposureConvertRatePct: 1.1, gmvYuan: 45000, stock: 45 },
+          { cartIndex: 5, title: '仅库存', stock: 999 }
+        ]
+      })
+    )
+
+    // 默认配置：sortBy=clicks5m，overview=true，gmv=false，stock=false
+    const initial = tracker.getState()
+    expect(initial.background).toBe(true)
+    expect(initial.sortBy).toBe('clicks5m')
+    expect(initial.collectFields).toEqual(DEFAULT_PRODUCT_COLLECT_FIELDS)
+    expect(initial.overview).toEqual({
+      onlineCount: 1560,
+      productClicks: 4200,
+      orderCount: 215,
+      gmvYuan: 68420.5
+    })
+    expect(initial.ranking.map((r) => r.cartIndex)).toEqual([1, 2, 3, 4])
+    expect(initial.ranking[0]?.gmvYuan).toBeUndefined()
+    expect(initial.ranking[0]?.stock).toBeUndefined()
+    // 有点击率数值但缺少点击-成交转化率列 → 提示缺点击-成交转化率
+    expect(initial.missingColumnHint).toContain('点击-成交转化率')
+
+    const countBeforeSwitch = broadcasts.length
+
+    // 1. 切换 sortBy='clickRate' → 立即重算并广播
+    tracker.setConfig({ sortBy: 'clickRate' })
+    expect(broadcasts.length).toBe(countBeforeSwitch + 1)
+    expect(tracker.getState().sortBy).toBe('clickRate')
+    expect(tracker.getState().ranking.map((r) => r.cartIndex)).toEqual([2, 3, 1, 4])
+
+    // 2. 切换 sortBy='conversionRate'
+    tracker.setConfig({ sortBy: 'conversionRate' })
+    expect(tracker.getState().ranking.map((r) => r.cartIndex)).toEqual([3, 4, 2, 1])
+
+    // 3. 切换 sortBy='gmv' 并开启 gmv + stock，同时关闭 overview
+    tracker.setConfig({
+      sortBy: 'gmv',
+      collectFields: {
+        ...DEFAULT_PRODUCT_COLLECT_FIELDS,
+        gmv: true,
+        stock: true,
+        overview: false
+      }
+    })
+    const gmvState = tracker.getState()
+    expect(gmvState.overview).toBeUndefined()
+    // 开启 stock 后，仅含 stock 的 5 号商品也能进入排行（排在有 GMV 的 4 个品之后）
+    expect(gmvState.ranking.map((r) => r.cartIndex)).toEqual([4, 3, 1, 2, 5])
+    expect(gmvState.ranking[0]).toMatchObject({ cartIndex: 4, gmvYuan: 45000, stock: 45 })
+    expect(gmvState.ranking[4]).toMatchObject({ cartIndex: 5, stock: 999 })
+
+    // 重新打开 overview：直接从内存 currentOverview 立即恢复，无需等新快照
+    tracker.setConfig({ collectFields: { ...gmvState.collectFields!, overview: true } })
+    expect(tracker.getState().overview).toEqual({
+      onlineCount: 1560,
+      productClicks: 4200,
+      orderCount: 215,
+      gmvYuan: 68420.5
+    })
+
+    // 4. 关闭 conversionRate 与 clickRate 收集后，不再输出对应缺列提示且隐藏两列数值
+    tracker.ingestSample(
+      makeSample({
+        at: 20_005_000,
+        columns: {
+          hasClicks5m: true,
+          hasClickRate: false,
+          hasClickConvertRate: false,
+          hasExposureConvertRate: false
+        },
+        rows: [{ cartIndex: 1, title: '无转化率列商品', clicks5m: 30 }]
+      })
+    )
+    expect(tracker.getState().missingColumnHint).toContain('曝光-点击转化率')
+    expect(tracker.getState().missingColumnHint).toContain('点击-成交转化率')
+
+    tracker.setConfig({
+      collectFields: {
+        ...DEFAULT_PRODUCT_COLLECT_FIELDS,
+        clickRate: false,
+        conversionRate: true
+      }
+    })
+    expect(tracker.getState().missingColumnHint).not.toContain('曝光-点击转化率')
+    expect(tracker.getState().missingColumnHint).toContain('点击-成交转化率')
+
+    tracker.setConfig({
+      collectFields: {
+        ...DEFAULT_PRODUCT_COLLECT_FIELDS,
+        clickRate: false,
+        conversionRate: false
+      }
+    })
+    expect(tracker.getState().missingColumnHint).toBeUndefined()
+
+    // 5. 断开连接后清理 background 与 overview
+    tracker.setConnected(false)
+    expect(tracker.getState().background).toBeUndefined()
+    expect(tracker.getState().overview).toBeUndefined()
+  })
+
+  it('RD-0082：sanitizeScreenSample 清洗异常 overview，createScreenSampleArbiter 保护大盘概况页不被空帧覆盖', () => {
+    const cleaned = sanitizeScreenSample(
+      {
+        at: 30_000_000,
+        tab: 'unknown',
+        columns: EMPTY_SCREEN_COLUMNS,
+        rows: [],
+        overview: {
+          onlineCount: 1200.6,
+          productClicks: -5,
+          orderCount: Number.NaN,
+          gmvYuan: 12345.678
+        }
+      },
+      30_000_000
+    )
+    expect(cleaned?.overview).toEqual({
+      onlineCount: 1201,
+      gmvYuan: 12345.68
+    })
+
+    const allBadOverview = sanitizeScreenSample(
+      {
+        at: 30_000_000,
+        tab: 'unknown',
+        columns: EMPTY_SCREEN_COLUMNS,
+        rows: [],
+        overview: { onlineCount: -1, gmvYuan: Number.POSITIVE_INFINITY }
+      },
+      30_000_000
+    )
+    expect(allBadOverview?.overview).toBeUndefined()
+
+    let t = 40_000_000
+    const arbiter = createScreenSampleArbiter({ now: () => t, activeWindowMs: 15_000 })
+    const overviewSample = {
+      at: t,
+      tab: 'unknown' as const,
+      columns: EMPTY_SCREEN_COLUMNS,
+      rows: [],
+      overview: { onlineCount: 888, gmvYuan: 15000 }
+    }
+    const emptySample = {
+      at: t,
+      tab: 'unknown' as const,
+      columns: EMPTY_SCREEN_COLUMNS,
+      rows: []
+    }
+
+    // 标签 1 上报纯大盘概况帧 → 放行并保护，不被标签 2 的空帧覆盖
+    expect(arbiter.accept(1, overviewSample)).toBe(true)
+    t += 2_000
+    expect(arbiter.accept(2, { ...emptySample, at: t })).toBe(false)
+
+    // 标签 2 上报有效商品行 → 放行，并此后保护有效商品行不被仅有 overview 的标签 1 覆盖
+    t += 1_000
+    expect(
+      arbiter.accept(2, {
+        ...emptySample,
+        at: t,
+        tab: 'cart',
+        rows: [{ cartIndex: 1, title: '主推', clicks5m: 22 }]
+      })
+    ).toBe(true)
+    t += 1_000
+    expect(arbiter.accept(1, { ...overviewSample, at: t })).toBe(false)
   })
 })

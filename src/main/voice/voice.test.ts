@@ -1352,10 +1352,14 @@ describe('口令复核模型（intentJudge）', () => {
     await voice.stop()
   })
 
-  it.each(['直接讲解', '连续切品', '接管后恢复', '说到一半接管', '操作台手动', '页面手动', '重新开播', '断开识别', '无法核对商品'])('真实引擎、模拟页面与复核超时：%s', async (scenario) => {
+  it.each(['直接讲解', '连续切品', '接管后恢复', '说到一半接管', '操作台手动', '页面手动', '页面手动（关闭覆盖）', '重新开播', '断开识别', '无法核对商品'])('真实引擎、模拟页面与复核超时：%s', async (scenario) => {
     const engine = createEngine()
     const session: SessionConfig = {
-      ...config, products: [], levels: { ...config.levels, F2: 'confirm' }, voiceDirectExplain: { enabled: true }
+      ...config,
+      products: [],
+      levels: { ...config.levels, F2: 'confirm' },
+      voiceDirectExplain: { enabled: true },
+      ...(scenario === '页面手动（关闭覆盖）' ? { overrideManualWhileRunning: false } : {})
     }
     engine.setConfig(session)
     const clicks: number[] = []
@@ -1395,7 +1399,7 @@ describe('口令复核模型（intentJudge）', () => {
       engine.takeover('hotkey')
       engine.resume()
     } else if (scenario === '操作台手动') engine.explainByOperator!(6)
-    else if (scenario === '页面手动') engine.noteManualAction('explain')
+    else if (scenario === '页面手动' || scenario === '页面手动（关闭覆盖）') engine.noteManualAction('explain')
     else if (scenario === '重新开播') {
       engine.reportPage({ liveStartedAt: undefined })
       engine.reportPage({ liveStartedAt: Date.now() })
@@ -1408,7 +1412,8 @@ describe('口令复核模型（intentJudge）', () => {
       engine.reportPage({ currentExplain: { cartIndex: 5 } })
     }
     await vi.advanceTimersByTimeAsync(12000)
-    const expected: Record<string, number[]> = { 直接讲解: [5], 连续切品: [5, 6], 操作台手动: [6] }
+    // RD-0081：默认开启接管覆盖（页面手动）时语音口令照常覆盖执行 [5]；关闭覆盖时退让不执行 []
+    const expected: Record<string, number[]> = { 直接讲解: [5], 连续切品: [5, 6], 操作台手动: [6], 页面手动: [5] }
     expect(clicks).toEqual(expected[scenario] ?? [])
     await voice.stop()
   })

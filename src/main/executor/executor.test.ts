@@ -714,6 +714,16 @@ describe('执行器：续弹（持续讲解，点“弹出讲解卡”）', () =
       expect(bridge.state.window!.top).toBe(2)
     })
 
+    it('RD-0081：overrideManualWhileRunning=true 时，即使运营刚动过页面也不阻塞持续讲解续弹滚动', async () => {
+      const { bridge, run } = away(2, { overrideManualWhileRunning: () => true })
+      bridge.state.operatorInputAt = Date.now()
+      const timer = setInterval(() => void (bridge.state.operatorInputAt = Date.now()), 400)
+      const result = await run(pop(20))
+      clearInterval(timer)
+      expect(result).toMatchObject({ ok: true, verified: true })
+      expect(bridge.hits).toEqual(['pop:20'])
+    })
+
     it('滚过去之后运营自己动了页面：不滚回去（位置听运营的）', async () => {
       const { bridge, run } = away(2)
       bridge.hooks.afterHit = () => void (bridge.state.operatorInputAt = Date.now())

@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } fro
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { DEFAULT_PRODUCT_COLLECT_FIELDS, DEFAULT_PROMPTER_PRODUCT_RANK } from '@shared/productMetrics'
 import type { SessionConfig } from '@shared/types'
 import { defaultConfig, sanitizeConfig } from './sanitize'
 import { createFileConfigStore, type ImportReport } from './store'
@@ -49,6 +50,123 @@ describe('sanitizeConfig', () => {
   it('不是对象时用默认配置', () => {
     expect(sanitizeConfig(null).config).toEqual(defaultConfig())
     expect(sanitizeConfig([1, 2]).problems).toHaveLength(1)
+  })
+})
+
+describe('sanitizeConfig：RD-0081 接管中覆盖手动操作', () => {
+  it('缺省为 true，旧配置文件不报错；仅显式 false 时为 false', () => {
+    expect(defaultConfig().overrideManualWhileRunning).toBe(true)
+    expect(sanitizeConfig({})).toEqual({ config: defaultConfig(), problems: [] })
+    expect(sanitizeConfig({ overrideManualWhileRunning: true })).toMatchObject({ config: { overrideManualWhileRunning: true }, problems: [] })
+    expect(sanitizeConfig({ overrideManualWhileRunning: false })).toMatchObject({ config: { overrideManualWhileRunning: false }, problems: [] })
+  })
+
+  it('非布尔值回退为 true 并给出提示', () => {
+    for (const bad of ['false', 0, null, {}]) {
+      const r = sanitizeConfig({ overrideManualWhileRunning: bad })
+      expect(r.config.overrideManualWhileRunning).toBe(true)
+      expect(r.problems).toEqual(['「接管中允许覆盖手动操作」开关格式不对，已改成开启'])
+    }
+  })
+})
+
+describe('sanitizeConfig：RD-0082 提词屏与直播大屏后台采集', () => {
+  it('默认补全全部 RD-0082 字段，且不共享 collectFields 对象引用', () => {
+    const a = defaultConfig()
+    const b = defaultConfig()
+    expect(a.prompterProductRank).toEqual(DEFAULT_PROMPTER_PRODUCT_RANK)
+    a.prompterProductRank!.collectFields!.gmv = true
+    expect(b.prompterProductRank!.collectFields!.gmv).toBe(false)
+    expect(DEFAULT_PRODUCT_COLLECT_FIELDS.gmv).toBe(false)
+  })
+
+  it('旧版 3 字段配置无损补全默认值且不报无谓错误', () => {
+    const res = sanitizeConfig({ prompterProductRank: { enabled: true, topN: 4, highlightSignals: false } })
+    expect(res.problems).toEqual([])
+    expect(res.config.prompterProductRank).toEqual({
+      enabled: true,
+      topN: 4,
+      highlightSignals: false,
+      autoConnect: true,
+      sourceVariant: 'talent',
+      sortBy: 'clicks5m',
+      collectFields: { ...DEFAULT_PRODUCT_COLLECT_FIELDS }
+    })
+  })
+
+  it('合法 RD-0082 全量字段原样保留', () => {
+    const custom = {
+      enabled: true,
+      topN: 8,
+      highlightSignals: false,
+      autoConnect: false,
+      sourceVariant: 'shop' as const,
+      sortBy: 'conversionRate' as const,
+      collectFields: {
+        clicks5m: true,
+        clickRate: false,
+        conversionRate: true,
+        gmv: true,
+        stock: true,
+        overview: false
+      }
+    }
+    const res = sanitizeConfig({ prompterProductRank: custom })
+    expect(res.problems).toEqual([])
+    expect(res.config.prompterProductRank).toEqual(custom)
+  })
+
+  it('非法枚举、越界 topN、错误类型都会修正并记录提示', () => {
+    const res = sanitizeConfig({
+      prompterProductRank: {
+        enabled: 'yes',
+        topN: 15,
+        highlightSignals: 1,
+        autoConnect: 'no',
+        sourceVariant: 'unknown',
+        sortBy: 'profit',
+        collectFields: { clicks5m: 'yes', gmv: true }
+      }
+    })
+    expect(res.config.prompterProductRank).toEqual({
+      enabled: true,
+      topN: 10,
+      highlightSignals: true,
+      autoConnect: true,
+      sourceVariant: 'talent',
+      sortBy: 'clicks5m',
+      collectFields: { ...DEFAULT_PRODUCT_COLLECT_FIELDS, gmv: true }
+    })
+    expect(res.problems).toHaveLength(7)
+  })
+
+  it('collectFields 全部 6 项均为 false 时修正回默认勾选并温和提示', () => {
+    const res = sanitizeConfig({
+      prompterProductRank: {
+        enabled: true,
+        topN: 5,
+        highlightSignals: true,
+        collectFields: {
+          clicks5m: false,
+          clickRate: false,
+          conversionRate: false,
+          gmv: false,
+          stock: false,
+          overview: false
+        }
+      }
+    })
+    expect(res.config.prompterProductRank?.collectFields).toEqual(DEFAULT_PRODUCT_COLLECT_FIELDS)
+    expect(res.problems).toEqual(['「大屏采集与展示内容」不能全部关闭，已恢复成默认勾选'])
+  })
+
+  it('topN 低于 3 或非整数时夹在 3..10；collectFields 非对象时回退默认', () => {
+    const res = sanitizeConfig({
+      prompterProductRank: { topN: 2, collectFields: 'all' }
+    })
+    expect(res.config.prompterProductRank?.topN).toBe(3)
+    expect(res.config.prompterProductRank?.collectFields).toEqual(DEFAULT_PRODUCT_COLLECT_FIELDS)
+    expect(res.problems).toHaveLength(2)
   })
 })
 

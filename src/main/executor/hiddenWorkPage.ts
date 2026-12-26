@@ -85,6 +85,8 @@ export type ExplainBaseline = Pick<CatalogRow, 'cartIndex' | 'productId' | 'page
 export interface OriginalExplainContext {
   previousExplain?: ExplainBaseline
   catalogRows?: readonly CatalogRow[]
+  /** 接管中是否允许覆盖运营手动操作，默认 true（RD-0081） */
+  overrideManualWhileRunning?: () => boolean
 }
 
 function matchesExplainRow(expected: ExplainBaseline, actual: Pick<CartItem, 'cartIndex' | 'productId' | 'pageRowId' | 'title'>): boolean {
@@ -122,6 +124,7 @@ export function originalExplain(
 ): ExecutorBridge {
   const n = record.cartIndex
   const pop = record.kind === 'explainPop'
+  const overrideManual = () => context?.overrideManualWhileRunning ? context.overrideManualWhileRunning() : true
   if (!n) throw Error('讲解动作缺少商品序号，未执行')
   if (!row) throw Error(`目标商品 ${n} 号尚未在商品列表中读到（读表未全），等读全商品后再试`)
   if (!row.title || !(row.productId || row.pageRowId)) throw Error(`目标商品 ${n} 号缺少可核对的商品编号或页面行标识，未执行`)
@@ -157,7 +160,7 @@ export function originalExplain(
     if (explainingRows.length > 1 || explainingRow?.cartIndex !== s.currentExplainCartIndex) {
       throw Error('讲解状态变化，未继续操作')
     }
-    if (!clicked && s.currentExplainCartIndex !== undefined && s.currentExplainCartIndex !== n) {
+    if (!overrideManual() && !clicked && s.currentExplainCartIndex !== undefined && s.currentExplainCartIndex !== n) {
       if (baselineExplain !== undefined) {
         if (!explainingRow || !matchesExplainRow(baselineExplain, explainingRow)) {
           throw Error('讲解状态变化，未继续操作')
@@ -202,7 +205,13 @@ export function originalExplain(
   const locatePassive = () => { check(); return source.locate({ ...button, passive: true }) }
   return {
     getSnapshot, locate,
-    cartView: () => { check(); return source.cartView({ passive: true }) },
+    cartView: async () => {
+      check()
+      const view = await source.cartView({ passive: true })
+      if (!overrideManual()) return view
+      const { operatorInputAgoMs: _ignored, ...rest } = view
+      return rest
+    },
     scrollAt: async (_point, delta, signal) => { check(); onInputSent?.(); await source.scrollCartBy(delta, signal, Date.now() + 200) },
     clickAt: (rect, signal) => source.clickAt(rect, signal, async () => {
       await verifyBrowser()
@@ -212,6 +221,9 @@ export function originalExplain(
       check()
       if (!clicked && found.found && !found.visible && found.hidden === 'covered') {
         throw Error(formatRecheckCoveredMessage(found.blockerKind))
+      }
+      if (!clicked && pop && (!item || !item.explaining)) {
+        throw Error(`${n} 号现在不在讲解中，没有点“弹出讲解卡”`)
       }
       const r = found.rect
       if (clicked || !item || item.explaining !== pop || !found.found || !found.visible || found.disabled ||

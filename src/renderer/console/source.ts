@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { WzkApi } from '@shared/ipc'
 import type { MediaCue, MediaCueSettings, MediaStatus } from '../../main/media/types'
-import type { AppSettingsStatus, CartReadStatus, EngineState, LogEntry, PageWindowState } from '@shared/types'
+import type { AppSettingsStatus, CartReadStatus, EngineState, LogEntry, PageWindowState, SessionConfig } from '@shared/types'
 import { useEngineState } from '../useEngineState'
 import { createDemo, createDemoCartRead, createDemoPageWindow, demoMediaLogs, type ConsoleActions, type DemoOptions } from './demo'
 import { cartReadPollMs, hasCartReadApi, loadCartRead, readAllCart, readAllMessage, type ReadAllResult } from './cartRead'
@@ -39,6 +39,10 @@ export interface ConsoleSource {
   appSettings: AppSettingsStatus | null
   /** 本场配置：状态区的格子据此显示每个功能现在的方式。取不到为 null */
   config: ModeConfig | null
+  /** 完整本场配置（供前置 UI 快捷修改如大屏采集内容）。演示或未取到时为 null */
+  sessionConfig?: SessionConfig | null
+  /** 乐观更新完整本场配置（写回主进程仍由 window.wzk.setConfig 负责） */
+  onConfigChange?: (next: SessionConfig) => void
   /** 语音播素材的设置和状态。没有接口（旧版本）时都是 null */
   media: MediaSource
   /** 百应渲染状态。没有接口时 state 为 null。 */
@@ -172,8 +176,8 @@ const getLiveApi = (): PageWindowApi | undefined => window.wzk
 const getLiveCartApi = (): CartReadApi | undefined => window.wzk
 
 /** 订阅本场配置：启动时取一次，配置一变就更新；没有接口或出错为 null */
-function useModeConfig(): ModeConfig | null {
-  const [config, setConfig] = useState<ModeConfig | null>(null)
+function useSessionConfig(): [SessionConfig | null, (next: SessionConfig) => void] {
+  const [config, setConfig] = useState<SessionConfig | null>(null)
   useEffect(() => {
     const api = window.wzk
     if (!api || typeof api.getConfig !== 'function') return
@@ -188,7 +192,7 @@ function useModeConfig(): ModeConfig | null {
       off?.()
     }
   }, [])
-  return config
+  return [config, setConfig]
 }
 
 /** 演示模式：直接讲解和评论自动发送都开着，方便看状态区；网址带 modes=off 时都关，modes=countdown 时讲解是倒数自动 */
@@ -332,7 +336,19 @@ export function createLiveActions(getApi: () => WzkApi): ConsoleActions {
 const liveActions = createLiveActions(() => window.wzk)
 
 export function useLiveSource(): ConsoleSource {
-  return { state: useEngineState(), actions: liveActions, mediaLogs: useMediaLogs(), appSettings: useAppSettings(), config: useModeConfig(), media: useMedia(), pageWindow: usePageWindow(getLiveApi), cartRead: useCartRead(getLiveCartApi) }
+  const [sessionConfig, setSessionConfig] = useSessionConfig()
+  return {
+    state: useEngineState(),
+    actions: liveActions,
+    mediaLogs: useMediaLogs(),
+    appSettings: useAppSettings(),
+    config: sessionConfig,
+    sessionConfig,
+    onConfigChange: setSessionConfig,
+    media: useMedia(),
+    pageWindow: usePageWindow(getLiveApi),
+    cartRead: useCartRead(getLiveCartApi)
+  }
 }
 
 export function demoOptions(search: string): DemoOptions {

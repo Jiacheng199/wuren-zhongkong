@@ -389,8 +389,14 @@ export interface SessionConfig {
     /** 知识库：给回复模型看的资料（店铺政策、尺码、发货、售后、话术要求等），运营自己写。标准答案库和本场商品表也会一起给模型 */
     knowledge?: { text: string }
   }
-  /** 提词屏“近 5 分钟商品榜”显示与高亮设置（RD-0068）。不填等于默认开启 Top 5 + 信号高亮 */
+  /** 提词屏“近 5 分钟商品榜”显示与高亮设置（RD-0068 / RD-0082）。不填等于默认开启 Top 5 + 信号高亮 + 自动后台大屏 */
   prompterProductRank?: PrompterProductRankConfig
+  /**
+   * 接管中（运行中）是否允许软件覆盖运营在百应页面上的手动操作，且讲解状态变化不退出接管（RD-0081）。
+   * 默认 true：只有运营主动点「一键接管 / 暂停」、按快捷键或喊停止口令才退出接管；
+   * 设为 false 时恢复旧版“人工优先 10 秒”退让行为。
+   */
+  overrideManualWhileRunning?: boolean
   limits: {
     /** 两次页面点击的最小间隔，毫秒，不得低于 1000 */
     minClickIntervalMs: number

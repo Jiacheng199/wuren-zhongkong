@@ -6,6 +6,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ActionRecord, EngineState, SessionConfig } from '@shared/types'
 import { DEFAULT_LIMITS, DEFAULT_VOICE } from '@shared/types'
+import { DEFAULT_PROMPTER_PRODUCT_RANK } from '@shared/productMetrics'
 import { outDir, sleep, until, type App } from './app'
 
 /** 默认跳过；WZK_E2E=1 打开（用 tests/e2e/vitest.config.ts 跑，它会先构建） */
@@ -35,6 +36,8 @@ export function mockConfig(patch: Partial<SessionConfig> = {}): SessionConfig {
     timeline: [],
     levels: { F1: 'hint', F2: 'hint', F3: 'hint' },
     limits: { ...DEFAULT_LIMITS },
+    // 历史 E2E 用例默认自行管理大屏标签（或断言未连接初始态），RD-0082 专项用例会显式验证默认 autoConnect: true
+    prompterProductRank: { ...DEFAULT_PROMPTER_PRODUCT_RANK, autoConnect: false },
     ...patch
   }
 }

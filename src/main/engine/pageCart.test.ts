@@ -16,6 +16,7 @@ interface Over {
   levels?: Partial<EngineState['levels']>
   direct?: boolean
   keep?: boolean
+  overrideManualWhileRunning?: boolean
 }
 
 function makeConfig(over: Over = {}): SessionConfig {
@@ -24,6 +25,7 @@ function makeConfig(over: Over = {}): SessionConfig {
     voice: DEFAULT_VOICE,
     timeline: [],
     levels: { F1: 'confirm', F2: 'confirm', F3: 'confirm', ...over.levels },
+    ...(over.overrideManualWhileRunning !== undefined ? { overrideManualWhileRunning: over.overrideManualWhileRunning } : {}),
     limits: { ...DEFAULT_LIMITS }
   }
   if (over.direct) config.voiceDirectExplain = { enabled: true }
@@ -145,11 +147,20 @@ describe('没有商品表、页面列表里有这个序号并且有商品编号'
     expect(t.calls).toHaveLength(0)
   })
 
-  it('护栏照旧：运营手动点过讲解的 10 秒内，直接讲解退回出卡片', () => {
-    const t = setup({ direct: true })
+  it('关闭接管覆盖手动操作时，护栏照旧：运营手动点过讲解的 10 秒内，直接讲解退回出卡片', () => {
+    const t = setup({ direct: true, overrideManualWhileRunning: false })
     t.engine.reportPage({ cart: rows([3, '防晒衣', 'x3']), cartUpdatedAt: T0 })
     t.engine.noteManualAction('explain')
     expect(t.engine.submit(explain(3, 'confirm'))).toMatchObject({ status: 'pendingConfirm', detail: expect.stringContaining('手动') })
+  })
+
+  it('RD-0081：默认开启接管覆盖手动操作时，按页面列表识别的直接讲解在手动操作后 1 秒内照常直接执行', async () => {
+    const t = setup({ direct: true })
+    t.engine.reportPage({ cart: rows([3, '防晒衣', 'x3']), cartUpdatedAt: T0 })
+    t.engine.noteManualAction('explain')
+    await tick(1000)
+    expect(t.engine.submit(explain(3, 'confirm')).status).toBe('executing')
+    expect(t.calls).toHaveLength(1)
   })
 })
 

@@ -76,7 +76,15 @@ export function ConsoleApp({ source, selfCheck, demo }: { source: ConsoleSource;
       <div className="wzk-scroll">
         <OperatorPanel state={state} page={source.pageWindow.state} pageControl={source.pageWindow} actions={actions} readOnly={readOnly} now={now} cartRead={source.cartRead} />
         <MediaSection media={source.media} onOpenSettings={() => actions.openWindow('config', 'media')} />
-        {!demo && <LiveScreenBar enabled={source.config?.prompterProductRank?.enabled !== false} now={now} />}
+        {!demo && (
+          <LiveScreenBar
+            enabled={source.config?.prompterProductRank?.enabled !== false}
+            allowDisabledBar
+            config={source.sessionConfig ?? null}
+            onConfigChange={source.onConfigChange}
+            now={now}
+          />
+        )}
         {showSelfCheck && <SelfCheckPanel source={selfCheck} onClose={() => setShowSelfCheck(false)} />}
         <UpcomingPanel items={state.upcoming} timeline={source.config?.timeline} actions={actions} now={now} />
         <RecentPanel records={state.recent} mediaLogs={source.mediaLogs} now={now}>

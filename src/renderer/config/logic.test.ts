@@ -255,7 +255,19 @@ describe('有没有改动、在哪几页', () => {
     expect(at({ voice: { ...saved.voice, stopWords: ['停'] } })).toEqual(['explain'])
     expect(at({ levels: { ...saved.levels, F2: 'confirm' } })).toEqual(['explain'])
     expect(at({ voiceDirectExplain: { enabled: true } })).toEqual(['explain'])
+    expect(at({ overrideManualWhileRunning: false })).toEqual(['explain'])
     expect(at({ keepExplain: { enabled: true, intervalSec: 60 } })).toEqual(['explain'])
+    expect(at({ prompterProductRank: { ...saved.prompterProductRank!, autoConnect: false } })).toEqual(['explain'])
+    expect(at({ prompterProductRank: { ...saved.prompterProductRank!, sourceVariant: 'shop' } })).toEqual(['explain'])
+    expect(at({ prompterProductRank: { ...saved.prompterProductRank!, sortBy: 'gmv' } })).toEqual(['explain'])
+    expect(
+      at({
+        prompterProductRank: {
+          ...saved.prompterProductRank!,
+          collectFields: { ...saved.prompterProductRank!.collectFields!, stock: true }
+        }
+      })
+    ).toEqual(['explain'])
     expect(at({ commentReply: { ...saved.commentReply!, enabled: true } })).toEqual(['comments'])
     expect(at({ comments: { answers: [], knowledge: { text: 'x' } } })).toEqual(['comments'])
     expect(at({}, true)).toEqual(['media'])
