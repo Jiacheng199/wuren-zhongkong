@@ -36,7 +36,7 @@
 import type { ActionRecord, ActionRequest, ActionStatus, EngineState, Product, SessionConfig } from '@shared/types'
 import { buildModelInput } from './knowledge'
 import { createClassifier, type ClassifyBatch } from './classification'
-import { createLimitedModel, createOpenAiCompatibleModel, type LimitedModel, type LimitedModelOptions, type ModelApi, type ReplyModelInput } from './model'
+import { createLimitedModel, createOpenAiCompatibleModel, MAX_PLATFORM_REPLY_CHARS, type LimitedModel, type LimitedModelOptions, type ModelApi, type ReplyModelInput } from './model'
 import { normalizeText } from './rules'
 import { noReplyStatus } from './model'
 import type { CommentCategory, StandardAnswer } from './types'
@@ -131,6 +131,8 @@ export const BANNED_REPLY_WORDS = [
 ]
 export const DEFAULT_MAX_COMMENT_AGE_SEC = 60
 export const MAX_MENTION_NAME_CHARS = 20
+/** 拼上 @昵称 后留给正文的最小合理预算；低于此值时本条自动省略 @昵称 */
+const MIN_MENTION_BODY_CHARS = 15
 const MAX_REPLY_CHARS = 100
 /** 关键词写 "*"：任何评论都命中（只在 requireQuestion 为 false 时认） */
 export const WILDCARD = '*'
@@ -352,6 +354,10 @@ export function createReplyProposer(options: {
     const mention = config.mentionAuthor === true
     const name = mentionName(candidate.user)
     if (mention && !name) return skip(candidate, '无法确认要提及的昵称')
+    const prefix = mention ? `@${name} ` : ''
+    const prefixLen = [...prefix].length
+    const canMention = mention && MAX_PLATFORM_REPLY_CHARS - prefixLen >= MIN_MENTION_BODY_CHARS
+    const bodyBudget = canMention ? MAX_PLATFORM_REPLY_CHARS - prefixLen : MAX_PLATFORM_REPLY_CHARS
     const userCooling = (): boolean => {
       const last = name !== undefined ? lastByUser.get(name) : undefined
       return last !== undefined && now() - last < userCooldownMs
@@ -365,9 +371,9 @@ export function createReplyProposer(options: {
       ctx = {}
     }
     const explain = engine.getState().currentExplain
-    // 按评论挑资料：只用评论文字，不带昵称、账号、店铺 ID
+    // 按评论挑资料：只用评论文字，不带昵称、账号、店铺 ID；只把纯数字字数预算传给模型
     const built = buildModelInput(comment, answers, ctx, explain ? { cartIndex: explain.cartIndex, ...(explain.title ? { title: explain.title } : {}) } : undefined)
-    const input: ReplyModelInput = built.input
+    const input: ReplyModelInput = bodyBudget < MAX_PLATFORM_REPLY_CHARS ? { ...built.input, maxChars: bodyBudget } : built.input
     // 只有评论或讲解位置、没有任何可供起草的资料时，不让模型自行补全事实。
     const hasMaterial = !!input.knowledge.trim() || input.answers.length > 0 || input.products.length > 0 || !!input.productIndex
     if (config.level === 'auto' && !hasMaterial) return skip(candidate, '没有可用的回复资料')
@@ -401,8 +407,8 @@ export function createReplyProposer(options: {
         if (!out.reply) return settle(noReplyStatus(out.why))
         const body = validateModelReply(out.text, built.avoid)
         if (!body) return settle('模型起草的回复没通过检查')
-        const full = mention ? `@${name} ${body}` : body
-        if ([...full].length > MAX_REPLY_CHARS) return settle('回复超过 100 字')
+        // 百应评论框硬上限 50 字：正文自身超限时拒发，不做截断以免丢失限制条件或尺码数字
+        if ([...body].length > MAX_PLATFORM_REPLY_CHARS) return settle(`回复超过 ${MAX_PLATFORM_REPLY_CHARS} 字`)
         // 模型回来时重新检查：配置、运行状态、待确认的回复、评论有没有超时、昵称冷却
         const cfg = options.getConfig()
         const st = engine.getState()
@@ -412,6 +418,10 @@ export function createReplyProposer(options: {
         if (hasOpenRequest(st)) return settle('没有提出（已有待确认的回复）')
         if (tooOld()) return settle('没有提出（评论已过时）')
         if (userCooling()) return settle('没有提出（同一位观众刚回过）')
+        const useMention = canMention && cfg.mentionAuthor === true
+        const withMention = useMention ? `${prefix}${body}` : body
+        // 模型偶发超出 bodyBudget 时，正文本身 <= 50 字则去掉 @昵称 直接发完整正文
+        const full = [...withMention].length <= MAX_PLATFORM_REPLY_CHARS ? withMention : body
         const request: ActionRequest = {
           kind: 'replyComment',
           feature: 'F4',
@@ -487,8 +497,13 @@ export function createReplyProposer(options: {
       if (lastUser !== undefined && t - lastUser < userCooldownMs) return skip(candidate, '观众回复冷却中')
 
       const answerText = answer.answer.trim()
-      const replyText = mention ? `@${name} ${answerText}` : answerText
-      if ([...replyText].length > MAX_REPLY_CHARS) return skip(candidate, '回复超过 100 字')
+      const mentionPrefix = mention ? `@${name} ` : ''
+      const withMention = mentionPrefix ? `${mentionPrefix}${answerText}` : answerText
+      if ([...withMention].length > MAX_REPLY_CHARS) return skip(candidate, '回复超过 100 字')
+      const replyText =
+        mentionPrefix && [...withMention].length > MAX_PLATFORM_REPLY_CHARS && [...answerText].length <= MAX_PLATFORM_REPLY_CHARS
+          ? answerText
+          : withMention
       const request: ActionRequest = {
         kind: 'replyComment',
         feature: 'F4',
