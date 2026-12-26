@@ -10,6 +10,8 @@ import { analyzeIdentity, type BrowseGuardInfo, type BrowseStatus } from './same
 export interface BrowseGuardOptions {
   checkTimeoutMs?: number
   probeIntervalMs?: number
+  /** 接管中是否允许软件覆盖运营手动操作且不因讲解状态暂未同步退出接管，默认 true（RD-0081） */
+  overrideManualWhileRunning?: () => boolean
 }
 
 type Status = BrowseStatus
@@ -49,6 +51,7 @@ export function browseGuard(
   const events: NodeJS.EventEmitter = home
   const checkTimeoutMs = options?.checkTimeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS
   const probeIntervalMs = options?.probeIntervalMs ?? DEFAULT_PROBE_INTERVAL_MS
+  const overrideManual = () => options?.overrideManualWhileRunning ? options.overrideManualWhileRunning() : true
   let work: PageSnapshotEx | undefined
   let copy: WebContents | undefined
   let last: PageSnapshotEx | undefined
@@ -123,7 +126,7 @@ export function browseGuard(
     if (copyNavigating) return 'mainFrameLoading'
     if (!home.isDestroyed() && home.isLoadingMainFrame()) return 'homeLoading'
     const product = work?.cart.find(r => r.explaining)?.productId
-    if (mismatch !== undefined || (product && snap.currentProduct && product !== snap.currentProduct)) {
+    if (!overrideManual() && (mismatch !== undefined || (product && snap.currentProduct && product !== snap.currentProduct))) {
       return 'syncMismatch'
     }
     return 'ok'
@@ -145,7 +148,7 @@ export function browseGuard(
     clearDeadline()
     clearProbeTimer()
     const product = work.cart.find(r => r.explaining)?.productId
-    if (product && last.currentProduct && product !== last.currentProduct) {
+    if (!overrideManual() && product && last.currentProduct && product !== last.currentProduct) {
       status('checking')
       if (!mismatch) {
         mismatch = setTimeout(() => stop('两页讲解状态没有同步'), 2500)
@@ -276,6 +279,7 @@ export function browseGuard(
     const lost = () => stop('浏览页已断开，请返回原页核对')
     const manual = () => {
       if (copy !== wc || observer !== bridge || denied) return
+      if (overrideManual()) return
       stop('已优先让人工操作，请核对原页同步结果')
     }
     bridge.onReady(() => {

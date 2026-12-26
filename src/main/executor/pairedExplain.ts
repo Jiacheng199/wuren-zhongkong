@@ -23,7 +23,14 @@ function offscreen(snap: PageSnapshotEx, index: number | undefined): boolean {
 }
 
 /** 两页独立读取。只接受本场已核实的商品，不把相同序号或相同标题当作同一商品。 */
-export function checkPair(front: PageSnapshotEx, back: PageSnapshotEx, key: string, record: ActionRecord, cached?: CatalogRow): void {
+export function checkPair(
+  front: PageSnapshotEx,
+  back: PageSnapshotEx,
+  key: string,
+  record: ActionRecord,
+  cached?: CatalogRow,
+  options?: { overrideManual?: boolean }
+): void {
   if (liveKey(front) !== key || liveKey(back) !== key) throw Error('两页账号、店铺或直播场次无法核对')
   if ([front, back].some(p => p.cartRestricted || p.missing.some(m => ['cart', 'cart.index', 'cart.title'].includes(m)))) throw Error('商品列表无法核实，请恢复全部商品和默认排序')
   const n = record.cartIndex
@@ -43,10 +50,13 @@ export function checkPair(front: PageSnapshotEx, back: PageSnapshotEx, key: stri
     if (active.length > 1 || active[0]?.cartIndex !== page.currentExplainCartIndex) throw Error('页面讲解状态不明确')
   }
   if (rows[0] && rows[0].explaining !== b.explaining) throw Error('两页目标商品讲解状态不同步')
-  const f = front.currentExplainCartIndex
-  const g = back.currentExplainCartIndex
-  if (f !== g && !((f === undefined && front.cartPartial && !front.cart.some(r => r.cartIndex === g)) ||
-    (g === undefined && back.cartPartial && !back.cart.some(r => r.cartIndex === f)))) throw Error('两页正在讲解的商品不同步')
+  const allowExplainDrift = options?.overrideManual === true && record.kind === 'explain'
+  if (!allowExplainDrift) {
+    const f = front.currentExplainCartIndex
+    const g = back.currentExplainCartIndex
+    if (f !== g && !((f === undefined && front.cartPartial && !front.cart.some(r => r.cartIndex === g)) ||
+      (g === undefined && back.cartPartial && !back.cart.some(r => r.cartIndex === f)))) throw Error('两页正在讲解的商品不同步')
+  }
 }
 
 /** 只把查行、定位、滚轮和一次讲解点击交给原执行器。评论、键盘、表单没有后台入口。 */
@@ -59,34 +69,47 @@ export function pairedBridge(
   checkActive: () => void,
   startingPage?: PageSnapshotEx,
   previous?: CatalogRow,
-  onInputSent?: () => void
+  onInputSent?: () => void,
+  overrideManualWhileRunning?: () => boolean
 ): ExecutorBridge & Pick<PageBridgeEx, 'locate'> {
+  const overrideManual = () => overrideManualWhileRunning ? overrideManualWhileRunning() : true
   let target: LocateTargetEx | undefined
   let clicked = false
   let initial = startingPage
+  const pop = record.kind === 'explainPop'
   const read = async (required = false) => {
     checkActive()
     const [a, b] = await Promise.all([front.getSnapshot(), back.getSnapshot()])
     checkActive()
     if (liveKey(a) !== key || liveKey(b) !== key) throw Error('后台讲解的登录状态或直播场次已变化')
     initial ??= a
+    const allowOverride = overrideManual()
     if (!clicked && a.currentExplainCartIndex !== initial.currentExplainCartIndex && !offscreen(a, initial.currentExplainCartIndex)) {
-      // 切品前，虚拟列表也可能重新画出正在讲解的旧商品。只接受指令开始前本场已核实的那一行。
-      const pop = record.kind === 'explainPop'
-      const n = pop ? record.cartIndex : previous?.cartIndex
-      const id = pop ? record.productId ?? (cached?.cartIndex === n ? cached?.productId : undefined) : previous?.productId
-      if (liveKey(initial) !== key || !offscreen(initial, n) || !id || a.currentExplainCartIndex !== n ||
-          !a.cart.some(r => r.cartIndex === n && r.explaining && r.productId === id && (pop || r.title === previous?.title)) ||
-          (!pop && !offscreen(b, n) && !b.cart.some(r => r.cartIndex === n && r.explaining && r.productId === id && r.title === previous?.title))) {
-        throw Error('等待期间前台已切换讲解商品')
+      if (!(allowOverride && !pop)) {
+        // 切品前，虚拟列表也可能重新画出正在讲解的旧商品。只接受指令开始前本场已核实的那一行。
+        const n = pop ? record.cartIndex : previous?.cartIndex
+        const id = pop ? record.productId ?? (cached?.cartIndex === n ? cached?.productId : undefined) : previous?.productId
+        if (liveKey(initial) !== key || !offscreen(initial, n) || !id || a.currentExplainCartIndex !== n ||
+            !a.cart.some(r => r.cartIndex === n && r.explaining && r.productId === id && (pop || r.title === previous?.title)) ||
+            (!pop && !offscreen(b, n) && !b.cart.some(r => r.cartIndex === n && r.explaining && r.productId === id && r.title === previous?.title))) {
+          throw Error('等待期间前台已切换讲解商品')
+        }
       }
     }
-    if (required || b.cart.some(r => r.cartIndex === record.cartIndex)) checkPair(a, b, key, record, cached)
+    if (required || b.cart.some(r => r.cartIndex === record.cartIndex)) {
+      checkPair(a, b, key, record, cached, { overrideManual: allowOverride })
+    }
     return b
   }
   return {
     getSnapshot: () => read(clicked),
-    cartView: back.cartView,
+    cartView: async (o) => {
+      checkActive()
+      const view = await back.cartView(o)
+      if (!overrideManual()) return view
+      const { operatorInputAgoMs: _ignored, ...rest } = view
+      return rest
+    },
     scrollAt: (point, delta, signal) => {
       checkActive()
       return back.scrollAt(point, delta, signal, () => { checkActive(); onInputSent?.(); return true })
@@ -99,12 +122,13 @@ export function pairedBridge(
     },
     async clickAt(rect, signal) {
       const button = target
-      const pop = record.kind === 'explainPop'
       if (!button || (pop ? button.type !== 'cartButton' || button.button !== 'explainPop' : button.type !== 'explainButton') ||
           !('cartIndex' in button) || button.cartIndex !== record.cartIndex || clicked) throw Error('后台拒绝重复或非讲解操作')
       await back.clickAt(rect, signal, async () => {
         const page = await read(true)
-        if ((page.currentExplainCartIndex === record.cartIndex) !== pop) throw Error('点击前讲解状态已变化')
+        if ((page.currentExplainCartIndex === record.cartIndex) !== pop) {
+          throw Error(pop ? `${record.cartIndex} 号现在不在讲解中，没有点“弹出讲解卡”` : '点击前讲解状态已变化')
+        }
         const found = await back.locate(button)
         checkActive()
         const r = found.rect

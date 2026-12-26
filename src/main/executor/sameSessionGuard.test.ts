@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PageRules } from '@shared/adapter'
 import type { ActionExecutor, ExecResult } from '@shared/engine'
 import { DEFAULT_LIMITS, DEFAULT_VOICE, type ActionRecord, type SessionConfig } from '@shared/types'
-import type { PageSnapshotEx } from '../../preload/page/protocol'
+import { PAGE_EVENTS_EX, type PageSnapshotEx } from '../../preload/page/protocol'
 import { createEngine } from '../engine'
 import { createMemoryLogStore } from '../store'
 import { automaticCart } from './autoCart'
@@ -886,19 +886,22 @@ describe('RD-0063 browseGuard 浏览副本握手修复、长加载放行、in-pa
     copy5.ipc.emit('page:snapshotChanged', {}, { ...workSnap, url: copy5.getURL(), cart: [], browsing: true, missing: [] })
     expect(guard.info()).toMatchObject({ status: 'paused', probeStage: 'urlMismatch' })
 
-    // 6. syncMismatch 诊断
+    // 6. syncMismatch 诊断（仅在关闭覆盖模式 overrideManualWhileRunning=false 时生效）
+    const legacyGuard = browseGuard(home as never, RULES, engine, async () => workSnap, () => {}, (why) => pauses.push(why), undefined, {
+      overrideManualWhileRunning: () => false
+    })
     const workWithProd: PageSnapshotEx = {
       ...workSnap,
       cart: [{ cartIndex: 5, title: '5号短靴', productId: 'prod-A', explaining: true }]
     }
-    guard.observe(workWithProd)
+    legacyGuard.observe(workWithProd)
     const copy6 = makeFakeWebContents(secretUrl, home.session)
     home.emit('wzk-browse-page', copy6)
     copy6.ipc.emit('page:snapshotChanged', {}, { ...workWithProd, cart: [], browsing: true, currentProduct: 'prod-B', missing: [] })
-    expect(guard.info()).toMatchObject({ status: 'checking', probeStage: 'syncMismatch' })
+    expect(legacyGuard.info()).toMatchObject({ status: 'checking', probeStage: 'syncMismatch' })
 
     // 整体信息脱敏断言
-    const serialized = JSON.stringify({ info: guard.info(), pauses })
+    const serialized = JSON.stringify({ info: legacyGuard.info(), pauses })
     expect(serialized).not.toContain('SECRET_ROOM_777')
     expect(serialized).not.toContain('SECRET_SHOP_888')
     expect(serialized).not.toContain('SECRET_ACC_111')
@@ -906,7 +909,70 @@ describe('RD-0063 browseGuard 浏览副本握手修复、长加载放行、in-pa
     expect(serialized).not.toContain('prod-A')
     expect(serialized).not.toContain('prod-B')
 
+    legacyGuard.dispose()
     guard.dispose()
+  })
+
+  it('RD-0081 browseGuard：默认 overrideManual=true 时人工操作与两页讲解商品暂不同步不退出接管；关闭时保留旧版停机，真实冲突始终立刻停止', async () => {
+    const home = makeFakeWebContents(BASE_SNAP.url)
+    const copy = makeFakeWebContents(BASE_SNAP.url, home.session)
+    const pauses: string[] = []
+    const workSnap: PageSnapshotEx = {
+      ...BASE_SNAP,
+      liveIdentity: { account: '1001', shop: '2002', room: '3003' },
+      cart: [{ cartIndex: 5, title: '5号短靴', productId: 'prod-A', explaining: true }]
+    }
+    const copySnap: PageSnapshotEx = { ...workSnap, cart: [], browsing: true, currentProduct: 'prod-A', missing: [] }
+    const engine = createEngine({ logStore: createMemoryLogStore() })
+    const noteSpy = vi.spyOn(engine, 'noteManualAction')
+
+    const guard = browseGuard(home as never, RULES, engine, async () => workSnap, () => {}, (why) => pauses.push(why))
+    guard.observe(workSnap)
+    home.emit('wzk-browse-page', copy)
+    copy.ipc.emit('page:snapshotChanged', {}, copySnap)
+    expect(guard.allowed()).toBe(true)
+    expect(guard.info().status).toBe('ready')
+
+    // 1. 运营在浏览页点讲解/续弹/发评论与 explainIntent：仍记 noteManualAction，但不暂停、保持 ready
+    copy.ipc.emit('page:manualAction', {}, { kind: 'explain', text: '讲解', at: 2000 })
+    copy.ipc.emit(PAGE_EVENTS_EX.explainIntent, {})
+    expect(noteSpy).toHaveBeenCalledWith('explain')
+    expect(pauses).toEqual([])
+    expect(guard.allowed()).toBe(true)
+    expect(guard.info().status).toBe('ready')
+
+    // 2. 两页讲解商品短暂不一致超过 2.5 秒：仍保持 ready、不暂停
+    copy.ipc.emit('page:snapshotChanged', {}, { ...copySnap, currentProduct: 'prod-B' })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(pauses).toEqual([])
+    expect(guard.allowed()).toBe(true)
+    expect(guard.info().status).toBe('ready')
+
+    // 3. 真实账号/店铺/场次冲突仍必须立刻停止并标 conflict=true
+    const conflictCopy = makeFakeWebContents(BASE_SNAP.url, home.session)
+    home.emit('wzk-browse-page', conflictCopy)
+    conflictCopy.ipc.emit('page:snapshotChanged', {}, {
+      ...copySnap,
+      liveIdentity: { account: '1001', shop: '9999', room: '3003' }
+    })
+    expect(guard.allowed()).toBe(false)
+    expect(guard.info()).toMatchObject({ status: 'paused', conflict: true })
+    expect(pauses.at(-1)).toContain('账号、店铺或直播场次不同')
+    guard.dispose()
+
+    // 4. 显式传入 overrideManualWhileRunning: () => false 保留旧版人工停机与 2.5s syncMismatch 停机
+    const legacyPauses: string[] = []
+    const legacyGuard = browseGuard(home as never, RULES, engine, async () => workSnap, () => {}, (why) => legacyPauses.push(why), undefined, {
+      overrideManualWhileRunning: () => false
+    })
+    legacyGuard.observe(workSnap)
+    const legacyCopy = makeFakeWebContents(BASE_SNAP.url, home.session)
+    home.emit('wzk-browse-page', legacyCopy)
+    legacyCopy.ipc.emit('page:snapshotChanged', {}, { ...copySnap, currentProduct: 'prod-B' })
+    expect(legacyGuard.info()).toMatchObject({ status: 'checking', probeStage: 'syncMismatch' })
+    await vi.advanceTimersByTimeAsync(2600)
+    expect(legacyPauses.at(-1)).toContain('两页讲解状态没有同步')
+    legacyGuard.dispose()
   })
 })
 

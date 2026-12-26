@@ -147,7 +147,7 @@ describe('RD-0066：后台工作页弹窗遮挡自动切回原百应页并清晰
     bg.dispose()
   })
 
-  it('clickAt 点击前复检遇到普通坐标变化（非弹窗遮挡）：暂停但不误触发 onSummonOriginal', async () => {
+  it('clickAt 点击前复检遇到普通坐标变化（非弹窗遮挡）：默认 overrideManual=true 不退出接管也不调用 onSummonOriginal；关闭覆盖模式时暂停但不误触发 onSummonOriginal', async () => {
     const { front } = makeFront()
     const engine = createEngine({ logStore: createMemoryLogStore(), allowAuto: true })
     engine.setConfig({ products: [], voice: DEFAULT_VOICE, timeline: [], levels: { F1: 'hint', F2: 'confirm', F3: 'hint' }, limits: DEFAULT_LIMITS })
@@ -174,8 +174,21 @@ describe('RD-0066：后台工作页弹窗遮挡自动切回原百应页并清晰
       }
     } as unknown as PageBridgeEx
 
+    // 1. 默认 overrideManualWhileRunning=true：坐标漂移不点击，也不退出接管、不触发 onSummonOriginal
+    const onSummonDefault = vi.fn()
+    const bgDefault = installBackgroundExplain(front as never, source, RULES, engine, catalog, false, onSummonDefault)!
+    onSnap?.(SNAP)
+    const execDefault = createExecutor({ bridge: source, backgroundAction: bgDefault.execute, verifyPollMs: 10, verifyTimeoutMs: 100 })
+    const resDefault = await execDefault.execute(RECORD, new AbortController().signal)
+    expect(resDefault.ok).toBe(false)
+    expect(resDefault.detail).toContain('讲解按钮或状态已变化，未点击')
+    expect(engine.getState().mode).toBe('running')
+    expect(onSummonDefault).not.toHaveBeenCalled()
+    bgDefault.dispose()
+
+    // 2. 显式传入 overrideManualWhileRunning=false：保留旧版暂停行为，但仍不误触发 onSummonOriginal
     const onSummonOriginal = vi.fn()
-    const bg = installBackgroundExplain(front as never, source, RULES, engine, catalog, false, onSummonOriginal)!
+    const bg = installBackgroundExplain(front as never, source, RULES, engine, catalog, false, onSummonOriginal, () => false)!
     onSnap?.(SNAP)
 
     const exec = createExecutor({ bridge: source, backgroundAction: bg.execute, verifyPollMs: 10, verifyTimeoutMs: 100 })

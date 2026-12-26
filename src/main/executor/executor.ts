@@ -91,6 +91,11 @@ export interface ExecutorOptions {
   /** 每一步的记录（调试和日志用） */
   onStep?: (step: ExecStep) => void
   /**
+   * 接管中是否允许软件覆盖运营在百应页面上的手动操作（RD-0081）。
+   * 为 true 时，续弹滚动前与轻滚解除锁定时不因运营刚动过页面而跳过/退让。
+   */
+  overrideManualWhileRunning?: () => boolean
+  /**
    * 要点的按钮（或者整个商品列表）被弹窗、浮层压着，没有点。后台操作页用它把页面调出来给运营看。
    * 只是“不在屏幕内”的不调：那种先滚动列表去找，找不到是普通的失败。
    */
@@ -177,6 +182,7 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
   const popSeekMaxTotalMs = options.pop?.seekMaxTotalMs ?? DEFAULTS.popSeekMaxTotalMs
   const blockedWaitMs = options.blockedWaitMs ?? DEFAULTS.blockedWaitMs
   const disabledSkipLimit = Math.max(0, options.pop?.disabledSkipLimit ?? 6)
+  const overrideManual = () => options.overrideManualWhileRunning?.() === true
   /** 每个商品的“弹出讲解卡”连着灰了几次（点成功或者按钮恢复了就清零） */
   const disabledStreak = new Map<number, number>()
   /** 续弹：同一个商品连着几次赶上页面不收点击或者被弹窗挡住。和上面一样，前 disabledSkipLimit 次跳过，之后算失败 */
@@ -363,7 +369,7 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
     }
     /** 运营这一秒里动过页面（多半正在关弹窗）：先不去找按钮，免得和运营抢着挪列表 */
     const operatorActive = async (): Promise<boolean> => {
-      if (p.cartIndex === undefined || !bridge.cartView) return false
+      if (overrideManual() || p.cartIndex === undefined || !bridge.cartView) return false
       const ago = (await bridge.cartView({ passive: true })).operatorInputAgoMs
       return ago !== undefined && ago < 1000
     }
@@ -393,7 +399,7 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
       if (p.cartIndex === undefined || !bridge.cartView || !bridge.scrollAt) return
       const view = await bridge.cartView({ passive: true })
       if (s.aborted || !view.wheelPoint) return
-      if (view.operatorInputAgoMs !== undefined && view.operatorInputAgoMs < 2000) return
+      if (!overrideManual() && view.operatorInputAgoMs !== undefined && view.operatorInputAgoMs < 2000) return
       step('scroll', '页面一直不收点击，把列表轻轻滚一小下再看')
       await bridge.scrollAt(view.wheelPoint, view.atEnd === true ? -NUDGE_PX : NUDGE_PX, s)
     }
@@ -418,17 +424,19 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
       let view = await bridge.cartView!({ passive: true })
       if (signal.aborted) return aborted(false)
       if (view.rows.find((r) => r.cartIndex === cartIndex)?.visible === 'full') return 'visible'
-      const deadline = now() + popQuietMaxWaitMs
-      while (view.operatorInputAgoMs !== undefined && view.operatorInputAgoMs < popQuietMs) {
-        if (now() >= deadline) {
-          step('scroll', `运营 ${Math.round(view.operatorInputAgoMs / 100) / 10} 秒前动过页面，这次不滚动`)
-          // skipped：这次是让着运营没去做，不是页面出了问题（@shared/engine 的 ExecResult 里还没有这个字段）
-          return { ...fail(`运营刚动过页面，这次没有滚动列表去点 ${cartIndex} 号的“弹出讲解卡”`), skipped: true } as ExecResult
+      if (!overrideManual()) {
+        const deadline = now() + popQuietMaxWaitMs
+        while (view.operatorInputAgoMs !== undefined && view.operatorInputAgoMs < popQuietMs) {
+          if (now() >= deadline) {
+            step('scroll', `运营 ${Math.round(view.operatorInputAgoMs / 100) / 10} 秒前动过页面，这次不滚动`)
+            // skipped：这次是让着运营没去做，不是页面出了问题（@shared/engine 的 ExecResult 里还没有这个字段）
+            return { ...fail(`运营刚动过页面，这次没有滚动列表去点 ${cartIndex} 号的“弹出讲解卡”`), skipped: true } as ExecResult
+          }
+          await sleep(Math.min(500, popQuietMs - view.operatorInputAgoMs, Math.max(1, deadline - now())), signal)
+          if (signal.aborted) return aborted(false)
+          view = await bridge.cartView!({ passive: true })
+          if (signal.aborted) return aborted(false)
         }
-        await sleep(Math.min(500, popQuietMs - view.operatorInputAgoMs, Math.max(1, deadline - now())), signal)
-        if (signal.aborted) return aborted(false)
-        view = await bridge.cartView!({ passive: true })
-        if (signal.aborted) return aborted(false)
       }
       if (scrolledFrom === undefined && view.scrollTop !== undefined) {
         scrolledFrom = view.scrollTop

@@ -25,6 +25,37 @@ import {
 
 type GuardExecResult = ExecResult & { guardBlockKey?: string }
 
+/** 判断后台动作失败原因是否属于必须暂停并 reset 的致命会话/安全故障（RD-0081）。 */
+export function isFatalBackgroundReason(reason: string): boolean {
+  if (!reason) return false
+  if (isModalBlockedReason(reason)) return true
+  return (
+    reason.includes('后台讲解按钮被遮挡') ||
+    reason.includes('登录已失效') ||
+    reason.includes('登录失效') ||
+    reason.includes('登录状态') ||
+    reason.includes('网络已断开') ||
+    reason.includes('不在直播中控台') ||
+    reason.includes('直播工作页已变化') ||
+    reason.includes('直播工作页登录、网络或场次已变化') ||
+    reason.includes('账号、店铺或直播场次') ||
+    reason.includes('账号或场次变化') ||
+    reason.includes('直播场次变化') ||
+    reason.includes('已下播') ||
+    reason.includes('已重新加载') ||
+    reason.includes('后台讲解页') ||
+    reason.includes('非联调页面') ||
+    reason.includes('无法核实直播中控台网址') ||
+    reason.includes('未找到百应主窗口') ||
+    reason.includes('浏览页已失效') ||
+    reason.includes('浏览页已切换')
+  )
+}
+
+function isTargetNotExplainingReason(reason: string): boolean {
+  return reason.includes('不在讲解中') || reason.includes('等待期间前台已切换讲解商品')
+}
+
 export function isLiveControlUrl(raw: string): boolean {
   try {
     const url = new URL(raw)
@@ -74,9 +105,19 @@ function openPage(host: BaseWindow, front: WebContents, rules: PageRules, key: s
   return { key, bridge, watch, close }
 }
 
-export function installBackgroundExplain(front: WebContents, source: PageBridgeEx, rules: PageRules, engine: Engine, catalog: CartCatalog, readOnly = false, onSummonOriginal?: () => void) {
+export function installBackgroundExplain(
+  front: WebContents,
+  source: PageBridgeEx,
+  rules: PageRules,
+  engine: Engine,
+  catalog: CartCatalog,
+  readOnly = false,
+  onSummonOriginal?: () => void,
+  overrideManualWhileRunning?: () => boolean
+) {
   // 单页夹具只用于隔离联调的旧执行器用例，不能用于真实页面。
   if (!BaseWindow || (!app.isPackaged && process.env['WZK_MOCK'] === '1' && process.env['WZK_E2E_PIPE'] && process.env['WZK_E2E_SINGLE_PAGE'] === '1')) return
+  const overrideManual = () => overrideManualWhileRunning ? overrideManualWhileRunning() : true
   const host = BaseWindow.getAllWindows().find(w => w.contentView.children.some(v => v instanceof WebContentsView && v.webContents === front))
   let page: ReturnType<typeof openPage> | undefined
   let original = false
@@ -97,6 +138,9 @@ export function installBackgroundExplain(front: WebContents, source: PageBridgeE
   const interrupt = () => {
     cutoff = Date.now()
     active?.abort()
+  }
+  const onExplainIntent = () => {
+    if (!overrideManual()) interrupt()
   }
   const work = hiddenWorkPage(host, front, source, visible => {
     if (visible && (original || !page)) interrupt()
@@ -146,7 +190,7 @@ export function installBackgroundExplain(front: WebContents, source: PageBridgeE
       lastBlockKey = undefined
       engine.clearAlert('backgroundUnavailable')
     }
-  })
+  }, { overrideManualWhileRunning: overrideManual })
   const originalOnly = () => bound || (!page && work.allowed())
   const describeGuard = (snap?: PageSnapshotEx): GuardVerdict | undefined => classifyBackgroundGuard({
     snap: snap ?? lastSnap,
@@ -251,7 +295,7 @@ export function installBackgroundExplain(front: WebContents, source: PageBridgeE
       }
     }),
     source.onManualAction(action => {
-      if (action.kind === 'explain' || action.kind === 'explainPop' || action.kind === 'replyComment') interrupt()
+      if (!overrideManual() && (action.kind === 'explain' || action.kind === 'explainPop' || action.kind === 'replyComment')) interrupt()
     })
   ]
   const execute: NonNullable<ExecutorOptions['backgroundAction']> = async (record, parent, run) => {
@@ -348,8 +392,14 @@ export function installBackgroundExplain(front: WebContents, source: PageBridgeE
         return cancelled
       }
       const check = () => {
-        if (signal.aborted || blocked || !browser.allowed() || engine.getState().mode !== 'running' ||
-            (lease ? !lease() : !current || page !== current || current.watch.getStatus() !== 'ok')) throw Error('后台工作页尚未就绪')
+        if (signal.aborted || blocked || !browser.allowed() || engine.getState().mode !== 'running') {
+          throw Error('后台工作页尚未就绪')
+        }
+        if (lease) {
+          if (!lease()) throw Error('后台工作页尚未就绪')
+        } else if (!current || page !== current || current.watch.getStatus() !== 'ok') {
+          throw Error('后台讲解页停止刷新或未就绪')
+        }
       }
       check()
       lastPopGuardAlertKey = undefined
@@ -395,8 +445,12 @@ export function installBackgroundExplain(front: WebContents, source: PageBridgeE
       if (useWork && !canRead(snap)) throw Error('直播工作页商品列表未就绪')
       const result = await run(
         useWork
-          ? originalExplain(source, snap, record, row, check, browser.recheck, markInput, { previousExplain, catalogRows })
-          : pairedBridge(source, back, key!, record, row, check, snap, previous, markInput),
+          ? originalExplain(source, snap, record, row, check, browser.recheck, markInput, {
+              previousExplain,
+              catalogRows,
+              overrideManualWhileRunning: overrideManual
+            })
+          : pairedBridge(source, back, key!, record, row, check, snap, previous, markInput, overrideManual),
         signal
       )
       if (signal.aborted) {
@@ -404,11 +458,28 @@ export function installBackgroundExplain(front: WebContents, source: PageBridgeE
         return cancelled
       }
       recordDiag(snap, inputSent, result.ok && result.verified ? 'verified' : result.ok ? 'mismatch' : inputSent ? 'unchanged' : 'none', result.ok ? undefined : result.skipped ? 'skipped' : 'execFailed')
-      if (!result.ok && !result.skipped) reset(result.detail || '后台讲解未能确认结果')
+      if (!result.ok && !result.skipped) {
+        const reason = result.detail || '后台讲解未能确认结果'
+        if (!overrideManual() || isFatalBackgroundReason(reason)) {
+          reset(reason)
+        } else if (record.kind === 'explainPop' && isTargetNotExplainingReason(reason)) {
+          return { ...result, skipped: true }
+        }
+      }
       return result
     } catch (e) {
       recordDiag(currentSnap, inputSent, 'error', signal.aborted ? 'aborted' : 'exception')
-      if (!signal.aborted) reset(e instanceof Error ? e.message : '后台讲解不可用')
+      if (!signal.aborted) {
+        const reason = e instanceof Error ? e.message : '后台讲解不可用'
+        if (!overrideManual() || isFatalBackgroundReason(reason)) {
+          reset(reason)
+          return cancelled
+        }
+        if (record.kind === 'explainPop' && isTargetNotExplainingReason(reason)) {
+          return { ok: false, verified: false, skipped: true, detail: reason }
+        }
+        return { ok: false, verified: false, detail: reason }
+      }
       return cancelled
     } finally {
       original = false
@@ -425,14 +496,14 @@ export function installBackgroundExplain(front: WebContents, source: PageBridgeE
     front.off('did-navigate-in-page', onNavigateInPage)
     front.off('did-stop-loading', refresh)
     front.off('destroyed', dispose)
-    if (!front.isDestroyed()) front.ipc.removeListener(PAGE_EVENTS_EX.explainIntent, interrupt)
+    if (!front.isDestroyed()) front.ipc.removeListener(PAGE_EVENTS_EX.explainIntent, onExplainIntent)
     off.forEach(unsubscribe => unsubscribe())
     reset()
   }
   front.on('did-start-navigation', onStartNavigation)
   front.on('did-navigate-in-page', onNavigateInPage)
   front.on('did-stop-loading', refresh)
-  front.ipc.on(PAGE_EVENTS_EX.explainIntent, interrupt)
+  front.ipc.on(PAGE_EVENTS_EX.explainIntent, onExplainIntent)
   front.once('destroyed', dispose)
   host?.once('closed', dispose)
   return {

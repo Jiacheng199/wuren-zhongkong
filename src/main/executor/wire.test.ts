@@ -794,3 +794,82 @@ describe('该把页面调出来的信号', () => {
     expect(resolved).toEqual(['idleModal'])
   })
 })
+
+describe('RD-0081：installPageAdapter 透传 overrideManualWhileRunning', () => {
+  it('默认 overrideManualWhileRunning=true 时，续弹遇到运营刚动过页面不跳过滚动；显式传 () => false 恢复跳过', async () => {
+    const { installPageAdapter } = await import('./wire')
+    const { MOCK_RULES } = await import('../../preload/page/defaultRules')
+    const runCase = async (overrideManualWhileRunning?: () => boolean) => {
+      const listeners = new Map<string, (e: unknown, ...a: unknown[]) => void>()
+      let scrollTop = 0
+      const wc = {
+        send: (channel: string, payload: { id: number; payload?: unknown }) => {
+          const reply = listeners.get('page:reply')!
+          let result: unknown = { ok: true, errors: [] }
+          if (channel === 'page:snapshot') {
+            result = {
+              at: Date.now(),
+              url: 'file:///mock',
+              page: 'liveConsole',
+              loggedIn: true,
+              live: true,
+              cart: scrollTop > 0
+                ? [{ cartIndex: 20, title: '20号商品', explaining: true }]
+                : [{ cartIndex: 1, title: '1号商品', explaining: false }],
+              currentExplainCartIndex: scrollTop > 0 ? 20 : undefined,
+              grants: [],
+              missing: []
+            }
+          } else if (channel === 'page:cartView') {
+            result = {
+              rows: scrollTop > 0
+                ? [{ cartIndex: 20, rect: { x: 0, y: 100, width: 600, height: 60 }, visible: 'full' }]
+                : [{ cartIndex: 1, rect: { x: 0, y: 100, width: 600, height: 60 }, visible: 'full' }],
+              wheelPoint: { x: 300, y: 200 },
+              visibleHeight: 240,
+              rowHeight: 60,
+              scrollTop,
+              operatorInputAgoMs: 100
+            }
+          } else if (channel === 'page:locate') {
+            result = { found: true, visible: true, rect: { x: 200, y: 120, width: 80, height: 30 }, text: '弹出讲解卡' }
+          }
+          queueMicrotask(() => reply({}, { id: payload.id, ok: true, result }))
+        },
+        ipc: { on: (c: string, l: (e: unknown, ...a: unknown[]) => void) => void listeners.set(c, l), removeListener: (c: string) => void listeners.delete(c) },
+        sendInputEvent: (ev: { type?: string }) => {
+          if (ev.type === 'mouseWheel') scrollTop = 1000
+        },
+        insertText: vi.fn(),
+        getZoomFactor: () => 1,
+        isDestroyed: () => false
+      }
+      let exec: { execute: (r: unknown, s: AbortSignal) => Promise<{ ok: boolean; skipped?: boolean; detail?: string }> } | undefined
+      const engine = { reportPage: vi.fn(), noteManualAction: vi.fn(), raiseAlert: vi.fn(), clearAlert: vi.fn(), setExecutor: (e: typeof exec) => void (exec = e) }
+      const adapter = installPageAdapter({
+        webContents: wc as never,
+        engine: engine as never,
+        rules: MOCK_RULES,
+        executor: { verifyPollMs: 10, verifyTimeoutMs: 100, pop: { quietMs: 5000, quietMaxWaitMs: 60 }, seek: { settlePollMs: 10, settleTimeoutMs: 30 } },
+        ...(overrideManualWhileRunning ? { overrideManualWhileRunning } : {})
+      })
+      const res = await exec!.execute({
+        id: 'pop-20',
+        kind: 'explainPop',
+        feature: 'F2',
+        level: 'confirm',
+        cartIndex: 20,
+        reason: { type: 'keepExplain', cartIndex: 20, round: 1 },
+        summary: '续弹 20 号',
+        createdAt: 1,
+        status: 'executing',
+        statusAt: 1
+      }, new AbortController().signal)
+      adapter.dispose()
+      return res
+    }
+
+    expect(await runCase(undefined)).toMatchObject({ ok: true })
+    expect(await runCase(() => false)).toMatchObject({ ok: false, skipped: true })
+  })
+})
