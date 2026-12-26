@@ -61,26 +61,61 @@ const PUNCT = /[\s,，.。!！?？、~～…:：;；"“”'‘’()（）[\]【
 
 /** 号码后面紧跟这些 = 明确指商品链接 */
 const LINK_STRONG = /^(的)?(链接|链子|链)/
-const LINK_WEAK = /^(的)?(宝贝|商品|产品|款|小黄车)/
-/** 号码后面紧跟这些也可以（句子到头、语气词、或者紧接着动作词） */
-const AFTER_OK_CHARS = new Set('吧啊呀哈了哦嘛呢来给上讲看弹切置'.split(''))
+/** 常见鞋服/直播商品指代词，用于识别“5 号这双鞋 / 5 号这个 / 5 号短靴”等自然口语（仍按号码识别，不按商品名匹配） */
+const ITEM_NOUN =
+  /(?:短|长|马丁|雪地|切尔西|过膝|中筒|高筒|低筒|棉|单|女|男)?靴(?:子)?|(?:休闲|运动|板|皮|拖|凉|老爹|小白|帆布|乐福|豆豆|单|棉|布|网|男|女|童)?鞋(?:子|面|底)?|衣服|外套|上衣|裤子|裙子|包包|卫衣|毛衣|针织衫|羽绒服|棉服|大衣|夹克|衬衫|衬衣|t恤/
+const LINK_WEAK = new RegExp(
+  `^(?:的)?(?:宝贝(?!们)|商品|产品|小黄车|购物车|(?:加绒|加厚|薄|厚|单里|绒里|棉|新|老|爆|主推|福利|经典|升级)?款|(?:这|那)(?:一)?(?:双|个|款|件|条|只|套|瓶|盒|袋|支|张|把|顶|副|组)(?:${ITEM_NOUN.source})?|${ITEM_NOUN.source})`
+)
+/** 号码后面紧跟这些（且没有分句标点隔开）= 明确的非商品量词/日期/编号（三号楼、5 号线、3 号发货、5 号电池、5 号色等） */
+const BAD_AFTER_HAO =
+  /^(?:楼|线|门|仓|库|厅|口(?!红)|桌|窗|路|站|院|室|栋|座|排|台|机|房|馆|区|床|车|位|段|道|字|球|电池|色号?|发|到|寄|晚上|晚间|早上|早晨|上午|下午|中午|凌晨|零点|开抢|开售|预售|截单)/
 /** 动作词和号码之间允许夹的虚词（单字动作词只允许夹这些） */
-const FILLER = /^(一下|下|咱们|我们|大家|给|把|到|这个|那个|咱|的|再|先|来|去|赶紧|马上)*$/
+const FILLER = /^(一下|下|咱们|我们|大家|我|给|把|到|这个|那个|咱|的|再|先|来|去|赶紧|马上)*$/
 /** 动作词前面出现这些 = 否定 */
 const NEGATION = /(不|别|没|甭|不要|不用)$/
-/** 数字前面紧挨着这些 = 日期、序数，不算号码 */
-const DATE_PREFIX = /(月|年|期|第)$/
-/** “上”这个单字动作词前后的组合词（“晚上”“上次”“上架”），不算动作 */
+/** 数字前面紧挨着这些 = 日期、序数、色号，不算号码 */
+const DATE_PREFIX = /(月|年|期|第|色号)$/
+/** “上”这个单字动作词前后的组合词（“晚上”“上次”“上架”“上脚”），不算动作 */
 const SHANG_BAD_PREV = new Set('晚早马身楼线路桌网'.split(''))
 /** 改口：“3 号，不对，5 号链接”。前一个号码的动作词顺延给后一个 */
 const CORRECTION = /(不对|不是|错了|说错|口误|搞错)/
 const MAX_CORRECTION_GAP = 8
-const SHANG_BAD_NEXT = new Set('架次面个边午周线回期班车楼去来'.split(''))
+const SHANG_BAD_NEXT = new Set('架次面个边午周线回期班车楼去来脚身'.split(''))
+/** 单字动作词“看 / 讲 / 切”的防误触搭配，仅允许出现在号码之前 */
+const KAN_BAD_PREV = new Set('好难耐查观偷你您谁'.split(''))
+const KAN_BAD_NEXT = new Set('不到见清完过着起似的了'.split(''))
+const JIANG_BAD_PREV = new Set('听主演宣你您谁'.split(''))
+const JIANG_BAD_NEXT = new Set('完过解究理话的了着'.split(''))
+const QIE_BAD_PREV = new Set('一亲密急迫关恳确贴真刀你您'.split(''))
+const QIE_BAD_NEXT = new Set('完过实片割忌记勿莫不没的了'.split(''))
+const BEFORE_ONLY_VERBS = new Set(['看', '讲', '切'])
 
 /** 宽松模式下没有动作词时 verb 填这个；界面显示它，自动档据此不自动执行 */
 export const LOOSE_EXPLAIN_VERB = '提到链接'
 /** 宽松模式额外认的动作词（用户配置里已有的不动，只是多认这些） */
-export const LOOSE_EXTRA_VERBS = ['介绍', '看一下', '看看', '说一下', '讲一下', '聊一下', '来到', '现在讲']
+export const LOOSE_EXTRA_VERBS = [
+  '介绍',
+  '看一下',
+  '看下',
+  '看看',
+  '说一下',
+  '说下',
+  '讲一下',
+  '讲下',
+  '聊一下',
+  '来到',
+  '现在讲',
+  '切到',
+  '切换',
+  '切回',
+  '展示',
+  '试穿',
+  '过一下',
+  '看',
+  '讲',
+  '切'
+]
 /** 宽松模式下没有动作词的把握分（有动作词通常 0.85 以上），扣分项照扣 */
 const LOOSE_BASE_CONFIDENCE = 0.75
 /** 看号码前后多少个字找反话 */
@@ -93,8 +128,12 @@ const BAD_AFTER =
   /(不讲|不说|不看|不介绍|不上|先不|不要|不用|别|讲解完|讲完|说完|介绍完|看完|讲解过|讲过|说过|介绍过|已经讲|已经说|补货|卖完|没货|抢完|抢光|卖光|拍完|下架|没有了|没了|售罄|断货|空了|已经拍)/
 /** 反话分类：[原因, 号码前（窗口内）, 号码后（窗口内）] */
 const CONTEXT_RULES: Array<[BlockReason, RegExp | null, RegExp | null]> = [
-  // “是不是 8 号链接”是在确认，不算否定（下面按提问处理）
-  ['negation', /((?<!是)不是|不要|不用|不讲|不说|不看|不介绍|不上|先不|暂时不|别|没)/, /(不讲|不说|不看|不介绍|不上|先不|不要|不用|别)/],
+  // “是不是 8 号链接”是在确认，不算否定（下面按提问处理）；“特别 / 区别 / 别的”里的“别”不是否定
+  [
+    'negation',
+    /((?<!是)不是|不要|不用|不讲|不说|不看|不介绍|不上|先不|暂时不|(?<!特|区|差|分|级|类|性|个|识|辨)别(?!人|的)|没)/,
+    /(不讲|不说|不看|不介绍|不上|先不|不要|不用|(?<!特|区|差|分|级|类|性|个|识|辨)别(?!人|的))/
+  ],
   [
     'finished',
     /(讲解完|讲完|说完|介绍完|看完|讲解过|讲过|说过|介绍过|看过|刚才|刚刚|之前|前面那|已经讲|已经说|已经介绍)/,
@@ -116,9 +155,11 @@ const ORDER_AFTER = /(又出单|出单了|又拍|又一单|拍了一单|下了�
 /** 确认、复述观众的问题（号码前面整段里有就算） */
 const CONFIRM_BEFORE =
   /(你问的是|你说的是|你是说|你要的是|你想要的是|想要的是|你是要|你是想|你想看|你要看|你问|是不是|是问|想问|问的是|说的是|有宝宝问|有人问|宝宝问|姐妹问|家人问|有人说|有宝宝说|有人要|有宝宝要|请问|问一下|哪个|哪一个)/g
+/** 纯确认反问（“是吧 / 对吧 / 对吗 / 是吗 / 对不对”）：即使后面还有话，也是在跟观众核对号码 */
+const CONFIRM_TAG_AFTER = /(?:是吧|对吧|对吗|是吗|对不对)/
 /** 号码后面的提问语气、问价（先去掉“好吗 / 好不好”这类征求意见） */
 const QUESTION_AFTER =
-  /(吗|么|嘛|呢|是吧|对吧|对吗|是吗|对不对|是不是|有没有|多少钱|什么价|价格|多少|怎么样|怎么卖|几码|什么码|什么颜色|能不能|可不可以|是什么|是啥|啥)/
+  /(吗|么|嘛|呢|是吧|对吧|对吗|是吗|对不对|是不是|有没有|多少钱|什么价|什么价格|啥价格|价格多少|价格是多少|多少|怎么样|怎么卖|几码|什么码|什么颜色|能不能|可不可以|是什么|是啥|啥)/
 const POLITE_PROPOSAL = /(好吗|好不好|行吗|行不行|可以吗|好吧|好嘛)/g
 /** 动作词前面是这些：另起的话，是主播自己要讲 */
 const TURN_MARKER = /(我们|咱们|接下来|下面|现在|今天|那么|然后|那|好|来)$/
@@ -231,7 +272,7 @@ interface NumberHit {
   bad: boolean
 }
 
-function findNumberHits(text: string): NumberHit[] {
+function findNumberHits(text: string, breaks: number[] = []): NumberHit[] {
   const re = new RegExp(`([0-9]{1,3}|[${CN_NUMBER_CHARS}]{1,4})号`, 'g')
   const hits: NumberHit[] = []
   for (const m of text.matchAll(re)) {
@@ -240,9 +281,10 @@ function findNumberHits(text: string): NumberHit[] {
     if (cartIndex === null) continue
     if (DATE_PREFIX.test(text.slice(0, start))) continue
     const afterHao = start + m[0].length
+    const hasBreakAfter = breaks.includes(afterHao)
     const rest = text.slice(afterHao)
     const strong = LINK_STRONG.exec(rest)
-    const weak = strong ? null : LINK_WEAK.exec(rest)
+    const weak = strong || hasBreakAfter ? null : LINK_WEAK.exec(rest)
     let link: NumberHit['link'] = 'none'
     let end = afterHao
     let bad = false
@@ -252,8 +294,8 @@ function findNumberHits(text: string): NumberHit[] {
     } else if (weak) {
       link = 'weak'
       end += weak[0].length
-    } else if (rest.length > 0 && !AFTER_OK_CHARS.has(rest[0]!)) {
-      // “三号楼”“3 号发货”“5 号线”
+    } else if (!hasBreakAfter && rest.length > 0 && BAD_AFTER_HAO.test(rest)) {
+      // “三号楼”“3 号发货”“5 号线”“5 号电池”“5 号色”
       bad = true
     }
     hits.push({ start, afterHao, end, cartIndex, link, bad })
@@ -284,10 +326,19 @@ function verbUsable(text: string, verb: string, at: number): boolean {
   if (NEGATION.test(text.slice(Math.max(0, at - 2), at))) return false
   const next = text[at + verb.length]
   if (next === '完' || next === '过') return false
+  const prev = at > 0 ? text[at - 1] : undefined
   if (verb === '上') {
-    const prev = at > 0 ? text[at - 1] : undefined
     if (prev && SHANG_BAD_PREV.has(prev)) return false
     if (next && SHANG_BAD_NEXT.has(next)) return false
+  } else if (verb === '看') {
+    if (prev && KAN_BAD_PREV.has(prev)) return false
+    if (next && KAN_BAD_NEXT.has(next)) return false
+  } else if (verb === '讲') {
+    if (prev && JIANG_BAD_PREV.has(prev)) return false
+    if (next && JIANG_BAD_NEXT.has(next)) return false
+  } else if (verb === '切') {
+    if (prev && QIE_BAD_PREV.has(prev)) return false
+    if (next && QIE_BAD_NEXT.has(next)) return false
   }
   return true
 }
@@ -306,7 +357,7 @@ function findVerb(text: string, hit: NumberHit, verbs: string[]): VerbHit | null
         if (gapText.includes('号')) continue
         if (verb.length === 1 && !FILLER.test(gapText)) continue
         candidate = { verb, position: 'before', gap: gapText.length, at }
-      } else if (at >= hit.end) {
+      } else if (at >= hit.end && !BEFORE_ONLY_VERBS.has(verb)) {
         const gapText = text.slice(hit.end, at)
         if (gapText.length > MAX_GAP_AFTER || !FILLER.test(gapText)) continue
         candidate = { verb, position: 'after', gap: gapText.length, at }
@@ -362,22 +413,47 @@ interface Respond {
   triggerEnd: number
 }
 
+/** 问句后紧跟完整陈述介绍/回答（自问自答式讲品，如“5 号链接多少钱？今天直播间拍只要 199”） */
+function hasSelfAnswer(text: string, from: number, segEnd: number, questions: number[]): boolean {
+  const tail = text.slice(from, segEnd)
+  if (tail.length < 4) return false
+  if (questions.some((q) => q > from && q <= segEnd)) return false
+  if (QUESTION_AFTER.test(tail.replace(POLITE_PROPOSAL, ''))) return false
+  if (ORDER_AFTER.test(tail)) return false
+  if (lastMatchEnd(CONFIRM_BEFORE, tail) >= 0) return false
+  if (lastMatchEnd(THANKS, tail) >= 0 || lastMatchEnd(WELCOME_ORDER, tail) >= 0 || lastMatchEnd(ORDER_BEFORE, tail) >= 0) return false
+  return true
+}
+
 /** 这个号码是不是在回应观众（感谢、播报订单、确认问题）。看它自己那一段：前一个号码之后到后一个号码之前 */
-function respondOf(text: string, hits: NumberHit[], i: number, questions: number[]): Respond | null {
+function respondOf(text: string, hits: NumberHit[], i: number, breaks: number[], questions: number[]): Respond | null {
   const hit = hits[i]!
   const segStart = i > 0 ? hits[i - 1]!.end : 0
   const segEnd = i + 1 < hits.length ? hits[i + 1]!.start : text.length
   const pre = text.slice(segStart, hit.start)
-  const post = text.slice(hit.end, segEnd)
   const thanksEnd = Math.max(lastMatchEnd(THANKS, pre), lastMatchEnd(WELCOME_ORDER, pre), lastMatchEnd(ORDER_BEFORE, pre))
   const confirmEnd = lastMatchEnd(CONFIRM_BEFORE, pre)
   // 两种都有时，取离号码近的那个
   if (thanksEnd >= 0 || confirmEnd >= 0) {
     return thanksEnd > confirmEnd ? { kind: 'thanks', triggerEnd: segStart + thanksEnd } : { kind: 'question', triggerEnd: segStart + confirmEnd }
   }
+  // 号码自身紧跟问号（“8 号链接？”“哪个？8 号链接？”）
+  if (questions.includes(hit.end)) return { kind: 'question', triggerEnd: -1 }
+  // post 仅扫描号码后的当前分句（到下一个分句标点为止），避免后半句的商品介绍或语气词误伤开场口令
+  const nextBreak = breaks.find((b) => b > hit.end && b < segEnd)
+  const clauseEnd = nextBreak ?? segEnd
+  const post = text.slice(hit.end, clauseEnd)
   if (ORDER_AFTER.test(post)) return { kind: 'thanks', triggerEnd: -1 }
-  if (QUESTION_AFTER.test(post.replace(POLITE_PROPOSAL, ''))) return { kind: 'question', triggerEnd: -1 }
-  if (questions.some((q) => q >= hit.end && q <= segEnd)) return { kind: 'question', triggerEnd: -1 }
+  const postClean = post.replace(POLITE_PROPOSAL, '')
+  const hasQuestion = QUESTION_AFTER.test(postClean) || questions.some((q) => q > hit.end && q <= clauseEnd)
+  if (hasQuestion) {
+    // 主播自问自答式介绍（如“5 号链接多少钱？今天直播间拍只要 199”“来 5 号链接，有加绒的吗？有的，皮里绒里都有”），
+    // 且不是单纯向观众核对号码的确认反问（“是吧 / 对吧”），不算复述观众问题
+    if (nextBreak !== undefined && !CONFIRM_TAG_AFTER.test(postClean) && hasSelfAnswer(text, nextBreak, segEnd, questions)) {
+      return null
+    }
+    return { kind: 'question', triggerEnd: -1 }
+  }
   return null
 }
 
@@ -406,7 +482,7 @@ export function analyzeVoiceCommand(raw: string, template: VoiceCommandTemplate,
   const verbList = loose ? [...template.explainVerbs, ...LOOSE_EXTRA_VERBS] : template.explainVerbs
   const verbs = verbList.map((v) => normalizeText(v).text).filter(Boolean)
   const verbOriginal = new Map(verbList.map((v) => [normalizeText(v).text, v]))
-  const hits = findNumberHits(text)
+  const hits = findNumberHits(text, breaks)
   let announced = previous?.announced
   let announcedLater: number | undefined
   const matched: Array<{ hit: NumberHit; verb: VerbHit | null; inherited: boolean; uncertain?: BlockReason }> = []
@@ -436,9 +512,12 @@ export function analyzeVoiceCommand(raw: string, template: VoiceCommandTemplate,
       blocked.push({ cartIndex: hit.cartIndex, reason: 'later' })
       return
     }
-    // 句尾撤回可能隔着逗号，不能只看句内窗口。
-    if (/^(?:先)?(?:不|别|不要|不用)(?:讲|切|上)/.test(after) ||
-      (hits[i + 1] && /^(?:不对|说错了?|错了|搞错了?|口误)/.test(after))) {
+    // 句尾撤回或改口可能隔着逗号，不能只看句内窗口；流式中间结果刚出“，不对 / ，不”时也先拦下，避免抢跑旧号。
+    if (
+      /^(?:先)?(?:不|别|不要|不用)(?:讲|切|上)/.test(after) ||
+      /^(?:不对|说错了?|错了|搞错了?|口误|不$|不是$)/.test(after) ||
+      (hits[i + 1] && /^不是/.test(after))
+    ) {
       blocked.push({ cartIndex: hit.cartIndex, reason: 'negation' })
       return
     }
@@ -446,7 +525,7 @@ export function analyzeVoiceCommand(raw: string, template: VoiceCommandTemplate,
       blocked.push({ cartIndex: hit.cartIndex, reason: 'finished' })
       return
     }
-    const relevant = Boolean(verb) || hit.link === 'strong'
+    const relevant = Boolean(verb) || hit.link !== 'none'
     const block = (reason: BlockReason): void => {
       if (relevant) blocked.push({ cartIndex: hit.cartIndex, reason })
     }
@@ -462,7 +541,7 @@ export function analyzeVoiceCommand(raw: string, template: VoiceCommandTemplate,
       if (verb) matched.push({ hit, verb, inherited })
       return
     }
-    const respond = respondOf(text, hits, i, questions)
+    const respond = respondOf(text, hits, i, breaks, questions)
     if (!respond) {
       if (verb) matched.push({ hit, verb, inherited })
       else if (hit.link === 'strong') matched.push({ hit, verb: null, inherited: false })
@@ -527,7 +606,7 @@ const LEAD_IN_MAX_LEN = 10
 export function isRespondLeadIn(raw: string): boolean {
   const { text, breaks } = normalizeText(raw)
   if (!text) return false
-  if (findNumberHits(text).some((h) => !h.bad)) return false
+  if (findNumberHits(text, breaks).some((h) => !h.bad)) return false
   const lastBreak = breaks.filter((b) => b < text.length).pop() ?? 0
   const tail = text.slice(lastBreak)
   if (tail.length > LEAD_IN_MAX_LEN) return false

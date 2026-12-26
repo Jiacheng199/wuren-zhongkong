@@ -51,9 +51,11 @@ describe('createIntentJudge', () => {
     expect(init.body).toContain('正在讲解：3 号')
   })
 
-  it('提示词写明要区分的几种情况', () => {
+  it('提示词写明要区分的几种情况，并覆盖持续讲品与自问自答切品场景', () => {
     const sys = buildIntentMessages(input)[0]!.content
-    for (const w of ['感谢下单', '确认或复述', '讲完、卖完', '顺口提到', '只输出一行 JSON']) expect(sys).toContain(w)
+    for (const w of ['感谢下单', '确认或复述', '讲完、卖完', '顺口提到', '只输出一行 JSON', '正在讲解', '之前几句', '自问自答']) {
+      expect(sys).toContain(w)
+    }
   })
 
   it('超时：到点中止，返回 timeout（请求不理会中止也不会一直等）', async () => {

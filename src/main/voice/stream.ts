@@ -85,6 +85,8 @@ export interface CommandStream {
   /** 这句话的结论；最终结果 push 之后再查 */
   verdictOf(sentenceId: string): SentenceVerdict | undefined
   markSubmitted(cartIndex: number, at: number): void
+  /** 清除去重记录（暂停拦截未真正提交，或恢复运行时避免吞掉紧邻的新口令） */
+  clearDedupe(cartIndex?: number): void
   reset(): void
 }
 
@@ -115,6 +117,10 @@ export function createCommandStream(options: CommandStreamOptions): CommandStrea
   return {
     markSubmitted(cartIndex, at) {
       lastFiredAt.set(`explain:${cartIndex}`, at)
+    },
+    clearDedupe(cartIndex) {
+      if (cartIndex === undefined) lastFiredAt.clear()
+      else lastFiredAt.delete(`explain:${cartIndex}`)
     },
     push(result, opts) {
       const s = stateOf(result.sentenceId)
