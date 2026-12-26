@@ -304,3 +304,81 @@ it.skipIf(!enabled)('共享会话的业务标签不接控制链，平台更新�
     expect(await k.problems()).toEqual({blocked:[],mainErrors:[],uiErrors:[]})
   } finally { await app.close() }
 })
+
+it.skipIf(!enabled)('RD-0069：主工作页与业务标签页静默拦截 iframe/主帧/弹窗中的 bytedance:// 外部协议且不误拦正常子框架', {timeout:45000}, async () => {
+  requireBuild()
+  const app = await launchApp({config:mockConfig(), replay:'01:59 欢迎大家'})
+  try {
+    const k = kit(app)
+    await k.switchPage('?static=1')
+    await app.run(`
+      h.home = h.need('page')
+      h.host = h.electron.BaseWindow.getAllWindows().find(w=>w.contentView.children.some(v=>v.webContents===h.home))
+      h.host.setOpacity(0); h.host.setIgnoreMouseEvents(true); h.host.showInactive()
+      h.bar = h.electron.webContents.getAllWebContents().find(w=>w.getURL().includes('/webTabs/index.html'))
+      h.screens = () => h.electron.webContents.getAllWebContents().filter(c=>c.getURL().includes('screen.html'))
+      h.homeEvents = []
+      h.home.on('will-frame-navigate', e => h.homeEvents.push({ url: e.url, isMainFrame: e.isMainFrame, prevented: e.defaultPrevented }))
+      await h.wait(500)
+    `)
+    const bar = <T = boolean>(code:string) => app.run<T>('return h.bar.executeJavaScript(arg,true)',code)
+
+    // 主工作页：同时触发隐藏 iframe、window.open、location 跳转外部协议，以及一个正常的 data: 子框架
+    await app.js('page', `(() => {
+      window.__keepMarker = 'ok'
+      const fExt = document.createElement('iframe')
+      fExt.src = 'bytedance://detect-client?from=home'
+      document.body.appendChild(fExt)
+      const fOk = document.createElement('iframe')
+      fOk.src = 'data:text/html,<span>safe-subframe</span>'
+      document.body.appendChild(fOk)
+      window.open('bytedance://open-desktop')
+      setTimeout(() => { location.href = 'bytedance://direct-nav' }, 80)
+      return true
+    })()`)
+    await until('主工作页拦截全部外部协议', () =>
+      app.run('return h.homeEvents.some(e=>e.url==="bytedance://detect-client?from=home") && h.homeEvents.some(e=>e.url==="bytedance://direct-nav") && h.homeEvents.some(e=>e.url.startsWith("data:text/html"))')
+    )
+    const homeEvents = await app.run<Array<{ url: string; isMainFrame: boolean; prevented: boolean }>>('return h.homeEvents')
+    expect(homeEvents.find((e) => e.url === 'bytedance://detect-client?from=home')).toEqual({
+      url: 'bytedance://detect-client?from=home',
+      isMainFrame: false,
+      prevented: true
+    })
+    expect(homeEvents.find((e) => e.url === 'bytedance://direct-nav')).toEqual({
+      url: 'bytedance://direct-nav',
+      isMainFrame: true,
+      prevented: true
+    })
+    expect(homeEvents.find((e) => e.url.startsWith('data:text/html'))?.prevented).toBe(false)
+    expect(await bar("document.querySelector('#notice').textContent")).toBe('')
+    expect(await app.js('page', 'window.__keepMarker')).toBe('ok')
+
+    // 业务标签页（类似百应「达人首页」）：同样静默拦截隐藏 iframe 与弹窗中的 bytedance:// 协议
+    await app.js('page', "window.open('screen.html'); true")
+    await until('打开业务标签页', () => app.run('return h.screens().length===1 && !h.screens()[0].isLoading()'))
+    await app.run(`
+      h.child = h.screens()[0]
+      h.childEvents = []
+      h.child.on('will-frame-navigate', e => h.childEvents.push({ url: e.url, isMainFrame: e.isMainFrame, prevented: e.defaultPrevented }))
+      await h.child.executeJavaScript(\`(() => {
+        const f = document.createElement('iframe')
+        f.src = 'bytedance://detect-client?from=dashboard'
+        document.body.appendChild(f)
+        window.open('bytedance://child-popup')
+        return true
+      })()\`, true)
+    `)
+    await until('业务标签页拦截外部协议', () =>
+      app.run('return h.childEvents.some(e=>e.url==="bytedance://detect-client?from=dashboard")')
+    )
+    const childEvents = await app.run<Array<{ url: string; isMainFrame: boolean; prevented: boolean }>>('return h.childEvents')
+    expect(childEvents.find((e) => e.url === 'bytedance://detect-client?from=dashboard')).toEqual({
+      url: 'bytedance://detect-client?from=dashboard',
+      isMainFrame: false,
+      prevented: true
+    })
+    expect(await bar("document.querySelector('#notice').textContent")).toBe('')
+    expect(await k.problems()).toEqual({blocked:[],mainErrors:[],uiErrors:[]})
+  } finally { await app.close() }
+})

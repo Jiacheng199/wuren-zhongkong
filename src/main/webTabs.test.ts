@@ -107,7 +107,7 @@ vi.mock('electron', () => ({
   WebContentsView: hoisted.FakeWebContentsView
 }))
 
-import { installWebTabs, isLiveScreenUrl, liveScreenUrl, liveUrl } from './webTabs'
+import { installWebTabs, isExternalProtocol, isLiveScreenUrl, liveScreenUrl, liveUrl } from './webTabs'
 
 function createHost(startUrl = liveUrl, mock = false) {
   const host = Object.assign(new EventEmitter(), {
@@ -528,6 +528,100 @@ describe('webTabs：SPA 参数同步、导航中止自动恢复与 enterBrowse/g
       expect(tabs.openLiveScreen()).toEqual({ ok: false, message: '百应页面尚未就绪' })
     } finally {
       vi.useRealTimers()
+    }
+  })
+
+  it('RD-0069：isExternalProtocol 识别外部自定义协议并放行正常网页及内嵌协议', () => {
+    for (const url of [
+      'bytedance://open?from=buyin',
+      'BYTEDANCE://UPPER/CASE',
+      'douyin://live',
+      'snssdk1128://aweme/detail',
+      'feishu://open',
+      'mailto:test@example.com',
+      'tel:10086',
+      'ms-windows-store://pdp/?productid=1'
+    ]) {
+      expect(isExternalProtocol(url)).toBe(true)
+    }
+    for (const url of [
+      'https://buyin.jinritemai.com/dashboard',
+      'https://verify.snssdk.com/captcha',
+      'http://127.0.0.1:8080/page',
+      'about:blank',
+      'about:srcdoc',
+      'blob:https://buyin.jinritemai.com/1234',
+      'data:text/html,<h1>ok</h1>',
+      'javascript:void(0)',
+      'file:///tmp/index.html',
+      '',
+      'not-a-valid-url'
+    ]) {
+      expect(isExternalProtocol(url)).toBe(false)
+    }
+  })
+
+  it('RD-0069：主工作页与业务标签页静默拦截子框架/主帧/重定向/弹窗中的外部自定义协议，不触发告警条且放行正常 https 子框架', () => {
+    const { home, ui, lastTabState } = createHost()
+    // 同步打开一个业务标签页（如百应「达人首页」），确认主工作页与子标签均具备完整拦截
+    home.ipc.emit('tabs:link', { senderFrame: home.mainFrame }, 'https://buyin.jinritemai.com/dashboard')
+    const child = hoisted.createdViews.at(-1)!.webContents
+    expect(child.id).not.toBe(home.id)
+
+    for (const wc of [home, child]) {
+      // 1. 子框架 will-frame-navigate 发起 bytedance:// 探测 → 静默拦截，不弹顶部告警条
+      const subframeExternal = { url: 'bytedance://detect?from=dashboard', isMainFrame: false, preventDefault: vi.fn() }
+      wc.emit('will-frame-navigate', subframeExternal)
+      expect(subframeExternal.preventDefault).toHaveBeenCalledTimes(1)
+      expect(lastTabState().notice).toBe('')
+
+      // 2. 主帧 will-frame-navigate 发起 douyin:// → 静默拦截，不弹顶部告警条
+      const mainExternal = { url: 'douyin://live', isMainFrame: true, preventDefault: vi.fn() }
+      wc.emit('will-frame-navigate', mainExternal)
+      expect(mainExternal.preventDefault).toHaveBeenCalledTimes(1)
+      expect(lastTabState().notice).toBe('')
+
+      // 3. 正常第三方 https 子框架（登录、滑块验证码等）与 about:blank 必须完全放行
+      const captchaFrame = { url: 'https://verify.snssdk.com/captcha', isMainFrame: false, preventDefault: vi.fn() }
+      const blankFrame = { url: 'about:blank', isMainFrame: false, preventDefault: vi.fn() }
+      wc.emit('will-frame-navigate', captchaFrame)
+      wc.emit('will-frame-navigate', blankFrame)
+      expect(captchaFrame.preventDefault).not.toHaveBeenCalled()
+      expect(blankFrame.preventDefault).not.toHaveBeenCalled()
+
+      // 4. will-navigate / will-redirect 遇到外部自定义协议同样静默拦截
+      const navExternal = { url: 'bytedance://nav', isMainFrame: true, preventDefault: vi.fn() }
+      wc.emit('will-navigate', navExternal)
+      expect(navExternal.preventDefault).toHaveBeenCalledTimes(1)
+      expect(lastTabState().notice).toBe('')
+
+      const redirExternal = { url: 'bytedance://redirect', isMainFrame: false, preventDefault: vi.fn() }
+      wc.emit('will-redirect', redirExternal)
+      expect(redirExternal.preventDefault).toHaveBeenCalledTimes(1)
+      expect(lastTabState().notice).toBe('')
+
+      // 5. setWindowOpenHandler 遇到外部自定义协议静默拒绝，不弹告警条
+      const openHandler = wc.setWindowOpenHandler.mock.calls.at(-1)![0] as (d: { url: string; postBody?: unknown }) => { action: string }
+      expect(openHandler({ url: 'bytedance://popup' })).toEqual({ action: 'deny' })
+      expect(lastTabState().notice).toBe('')
+
+      // 6. 原有不受信任 https 链接/重定向/弹窗仍按原策略拦截并给出告警提示
+      const evilPopup = openHandler({ url: 'https://evil.example/popup' })
+      expect(evilPopup).toEqual({ action: 'deny' })
+      expect(lastTabState().notice).toBe('已拦截无法安全打开的弹窗')
+
+      const evilRedir = { url: 'https://evil.example/redir', isMainFrame: true, preventDefault: vi.fn() }
+      wc.emit('will-redirect', evilRedir)
+      expect(evilRedir.preventDefault).toHaveBeenCalledTimes(1)
+      expect(lastTabState().notice).toBe('已拦截不受信任的重定向')
+
+      const evilNav = { url: 'https://evil.example/page', isMainFrame: true, preventDefault: vi.fn() }
+      wc.emit('will-navigate', evilNav)
+      expect(evilNav.preventDefault).toHaveBeenCalledTimes(1)
+      expect(lastTabState().notice).toBe('已拦截不受信任的链接')
+
+      // 重置 notice，避免干扰下一个循环视图的空 notice 断言
+      ui.ipc.emit('tabs:command', { senderFrame: ui.mainFrame }, 'select', 0)
     }
   })
 })

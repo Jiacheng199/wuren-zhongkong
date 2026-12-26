@@ -19,6 +19,17 @@ export function isLiveScreenUrl(raw: string, mock = false): boolean {
   } catch { return false }
 }
 
+const WEB_PROTOCOLS = new Set(['http:', 'https:', 'about:', 'blob:', 'data:', 'javascript:', 'file:'])
+
+/** 判断是否为需要交给操作系统处理的外部自定义协议（如 bytedance://、douyin://、mailto: 等）。 */
+export function isExternalProtocol(raw: string): boolean {
+  try {
+    return !WEB_PROTOCOLS.has(new URL(raw).protocol)
+  } catch {
+    return false
+  }
+}
+
 export function trustedPage(raw: string, mock = false) {
   try {
     const url = new URL(raw)
@@ -364,11 +375,22 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
   function watch(view: WebContentsView) {
     const wc = view.webContents
     wc.setWindowOpenHandler(({url, postBody}) => {
+      if (isExternalProtocol(url)) return {action:'deny'}
       if (postBody || !allowed(url)) warn('已拦截无法安全打开的弹窗')
       else open(url)
       return {action:'deny'}
     })
+    // 百应登录后常通过隐藏 iframe 发起 bytedance:// 等外部自定义协议探测，
+    // 仅靠主帧 will-navigate 拦不到子框架；此处对所有帧的非网页外部协议静默拦截，
+    // 避免交给 Windows 弹出“获取打开此链接的应用”，同时保留正常 https 子框架（登录/验证码等）。
+    wc.on('will-frame-navigate', event => {
+      if (isExternalProtocol(event.url)) event.preventDefault()
+    })
     wc.on('will-redirect', event => {
+      if (isExternalProtocol(event.url)) {
+        event.preventDefault()
+        return
+      }
       if (!allowed(event.url)) {
         event.preventDefault()
         warn('已拦截不受信任的重定向')
@@ -384,6 +406,10 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
     })
     wc.on('will-navigate', event => {
       const url = event.url
+      if (isExternalProtocol(url)) {
+        event.preventDefault()
+        return
+      }
       if (!allowed(url)) {
         event.preventDefault()
         warn('已拦截不受信任的链接')
