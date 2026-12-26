@@ -107,7 +107,16 @@ vi.mock('electron', () => ({
   WebContentsView: hoisted.FakeWebContentsView
 }))
 
-import { installWebTabs, isExternalProtocol, isLiveScreenUrl, liveScreenUrl, liveUrl } from './webTabs'
+import {
+  detectLiveScreenVariant,
+  installWebTabs,
+  isExternalProtocol,
+  isLiveScreenUrl,
+  liveScreenShopUrl,
+  liveScreenTalentUrl,
+  liveScreenUrl,
+  liveUrl
+} from './webTabs'
 
 function createHost(startUrl = liveUrl, mock = false) {
   const host = Object.assign(new EventEmitter(), {
@@ -679,5 +688,41 @@ describe('webTabs：SPA 参数同步、导航中止自动恢复与 enterBrowse/g
     expect(lastTabState().tabs).toHaveLength(1)
     expect(lastTabState().active).toBe(screenId)
     expect(screenView.webContents.loadURL).toHaveBeenLastCalledWith(`${liveScreenUrl}?from=spa`)
+  })
+
+  it('RD-0074：默认打开罗盘·经营商家大屏（/screen/live/shop），支持一键切换达人版与商家版且保持单标签去重', () => {
+    const { home, tabs, lastTabState } = createHost()
+    const events: Array<{ id: number; attached: boolean; url?: string }> = []
+    home.on('wzk-screen-page', (wc: FakeWebContents, attached: boolean, url?: string) => {
+      events.push({ id: wc.id, attached, url })
+    })
+
+    expect(liveScreenUrl).toBe(liveScreenShopUrl)
+    expect(detectLiveScreenVariant(liveScreenShopUrl)).toBe('shop')
+    expect(detectLiveScreenVariant(`${liveScreenTalentUrl}?room_id=1`)).toBe('talent')
+    expect(isLiveScreenUrl('https://compass.jinritemai.com/live/screen/shop', false)).toBe(true)
+
+    // 1. 默认打开商家版
+    expect(tabs.openLiveScreen()).toEqual({ ok: true })
+    expect(events[0]?.url).toBe(liveScreenShopUrl)
+    const screenView = hoisted.createdViews.find((v) => v.webContents.id === events[0]!.id)!
+    expect(screenView.webContents.loadURL).toHaveBeenLastCalledWith(liveScreenShopUrl)
+
+    // 2. 显式切到达人版：复用同一标签并切换到 /screen/live/talent
+    screenView.webContents.setURL(liveScreenShopUrl)
+    const countBefore = hoisted.createdViews.length
+    expect(tabs.openLiveScreen('talent')).toEqual({ ok: true })
+    expect(hoisted.createdViews.length).toBe(countBefore)
+    expect(lastTabState().tabs).toHaveLength(1)
+    expect(screenView.webContents.loadURL).toHaveBeenLastCalledWith(liveScreenTalentUrl)
+
+    // 模拟导航完成后切回商家版
+    screenView.webContents.setURL(liveScreenTalentUrl)
+    screenView.webContents.emit('did-navigate', {}, liveScreenTalentUrl)
+    expect(events.at(-1)?.url).toBe(liveScreenTalentUrl)
+
+    expect(tabs.openLiveScreen('shop')).toEqual({ ok: true })
+    expect(hoisted.createdViews.length).toBe(countBefore)
+    expect(screenView.webContents.loadURL).toHaveBeenLastCalledWith(liveScreenShopUrl)
   })
 })

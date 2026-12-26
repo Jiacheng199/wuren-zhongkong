@@ -12,6 +12,7 @@ import {
   PROMPTER_PRODUCT_RANK_TOP_N,
   emptyProductMetricsState,
   type ConversionRateKind,
+  type LiveScreenVariant,
   type ProductMetricsState,
   type ProductSignal,
   type PrompterProductRankConfig,
@@ -43,6 +44,7 @@ export interface ProductMetricsTrackerOptions {
 
 export interface ProductMetricsTracker {
   setConnected(connected: boolean): void
+  setScreenVariant(variant?: LiveScreenVariant): void
   setConfig(config?: Partial<PrompterProductRankConfig>): void
   setCurrentExplainIndex(cartIndex?: number): void
   ingestSample(raw: unknown): ProductMetricsState
@@ -364,6 +366,7 @@ export function createProductMetricsTracker(options: ProductMetricsTrackerOption
 
   let config: PrompterProductRankConfig = { ...DEFAULT_PROMPTER_PRODUCT_RANK }
   let connected = false
+  let screenVariant: LiveScreenVariant | undefined
   let tab: ScreenProductTab = 'unknown'
   let lastSampleAt: number | undefined
   let lastNonEmptyAt: number | undefined
@@ -477,6 +480,7 @@ export function createProductMetricsTracker(options: ProductMetricsTrackerOption
       totalRows: currentRows.length,
       staleAfterMs
     }
+    if (screenVariant) state.screenVariant = screenVariant
     if (lastSampleAt !== undefined) state.lastSampleAt = lastSampleAt
     if (lastNonEmptyAt !== undefined) state.lastNonEmptyAt = lastNonEmptyAt
     if (blocked) state.blocked = true
@@ -499,6 +503,14 @@ export function createProductMetricsTracker(options: ProductMetricsTrackerOption
       const value = nextConnected === true
       if (connected === value) return
       connected = value
+      if (!value) screenVariant = undefined
+      commit()
+    },
+
+    setScreenVariant(nextVariant?: LiveScreenVariant): void {
+      const value = nextVariant === 'shop' || nextVariant === 'talent' ? nextVariant : undefined
+      if (screenVariant === value) return
+      screenVariant = value
       commit()
     },
 
@@ -561,6 +573,7 @@ export function createProductMetricsTracker(options: ProductMetricsTrackerOption
 
     reset(): void {
       connected = false
+      screenVariant = undefined
       tab = 'unknown'
       lastSampleAt = undefined
       lastNonEmptyAt = undefined

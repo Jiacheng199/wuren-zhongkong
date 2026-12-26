@@ -2,10 +2,16 @@ import { WebContentsView, type BaseWindow, type Rectangle } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { hiddenWorkBounds, isLogin, type TabState } from '../shared/webTabs'
+import type { LiveScreenVariant } from '../shared/productMetrics'
 
 const mockUrl = (name: string) => pathToFileURL(join(__dirname, '../../mock/zhongkong', name)).href
 export const liveUrl = 'https://buyin.jinritemai.com/dashboard/live/control'
-export const liveScreenUrl = 'https://compass.jinritemai.com/screen/live/talent'
+/** 罗盘·经营（商家版）直播大屏：店铺自播号完整展示当前购物车商品、讲解成交与实时识别（RD-0074） */
+export const liveScreenShopUrl = 'https://compass.jinritemai.com/screen/live/shop'
+/** 罗盘·达人（百应达人版）直播大屏 */
+export const liveScreenTalentUrl = 'https://compass.jinritemai.com/screen/live/talent'
+/** 默认打开罗盘·经营商家大屏，兼容通过 openLiveScreen('talent') 一键切换达人版 */
+export const liveScreenUrl = liveScreenShopUrl
 
 export function isLiveScreenUrl(raw: string, mock = false): boolean {
   try {
@@ -15,8 +21,25 @@ export function isLiveScreenUrl(raw: string, mock = false): boolean {
       url.hash = url.search = ''
       return url.href === mockUrl('screen.html')
     }
-    return url.protocol === 'https:' && url.hostname === 'compass.jinritemai.com' && url.pathname.startsWith('/screen/live')
+    return (
+      url.protocol === 'https:' &&
+      url.hostname === 'compass.jinritemai.com' &&
+      (url.pathname.startsWith('/screen/live') || url.pathname.startsWith('/live/screen'))
+    )
   } catch { return false }
+}
+
+/** 从大屏网址路径提取脱敏视角枚举（仅读 pathname，不触碰 query/hash） */
+export function detectLiveScreenVariant(raw: string): LiveScreenVariant | undefined {
+  try {
+    const url = new URL(raw)
+    if (url.protocol !== 'https:' || url.hostname !== 'compass.jinritemai.com') return undefined
+    if (url.pathname.startsWith('/screen/live/shop') || url.pathname.startsWith('/live/screen/shop')) return 'shop'
+    if (url.pathname.startsWith('/screen/live/talent') || url.pathname.startsWith('/live/screen/talent')) return 'talent'
+    return undefined
+  } catch {
+    return undefined
+  }
 }
 
 const WEB_PROTOCOLS = new Set(['http:', 'https:', 'about:', 'blob:', 'data:', 'javascript:', 'file:'])
@@ -236,7 +259,10 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
     const isScreen = isLiveScreenUrl(url, mock)
     if (isScreen && !screenTabs.has(id)) {
       screenTabs.set(id, { painting: false })
-      if (!home.isDestroyed()) home.emit('wzk-screen-page', wc, true)
+      if (!home.isDestroyed()) home.emit('wzk-screen-page', wc, true, url)
+    } else if (isScreen && screenTabs.has(id)) {
+      // 同标签内切换 shop/talent 视角时同步刷新主进程 screenVariant
+      if (!home.isDestroyed()) home.emit('wzk-screen-page', wc, true, url)
     } else if (!isScreen && screenTabs.has(id)) {
       stopScreenKeepalive(id)
       screenTabs.delete(id)
@@ -409,7 +435,7 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
     if (isScreen) {
       screenPreloadIds.add(id)
       screenTabs.set(id, { painting: false })
-      if (!home.isDestroyed()) home.emit('wzk-screen-page', wc, true)
+      if (!home.isDestroyed()) home.emit('wzk-screen-page', wc, true, href)
     }
     if (duplicate) {
       // 工作页隐藏前让执行方同步锁停，直到同场检查通过。watch 先注册以保证 dom-ready 时序优先于 browseGuard。
@@ -680,15 +706,28 @@ export function installWebTabs(host: BaseWindow, page: WebContentsView, start: s
     if (closed || home.isDestroyed()) return
     void returnHome()
   }
-  function openLiveScreen(): EnterBrowseResult {
+  function openLiveScreen(variant?: LiveScreenVariant): EnterBrowseResult {
     if (closed || home.isDestroyed()) return { ok: false, message: '百应页面尚未就绪' }
+    if (mock) {
+      const existingId = findScreenTab()
+      if (existingId !== undefined) {
+        select(existingId)
+        return { ok: true }
+      }
+      open(mockUrl('screen.html'), false)
+      return findScreenTab() !== undefined ? { ok: true } : { ok: false, message: notice || '暂时无法打开直播大屏，请检查顶部提示' }
+    }
+    if (variant === 'shop' || variant === 'talent') {
+      const target = variant === 'talent' ? liveScreenTalentUrl : liveScreenShopUrl
+      open(target, false)
+      return findScreenTab() !== undefined ? { ok: true } : { ok: false, message: notice || '暂时无法打开直播大屏，请检查顶部提示' }
+    }
     const existingId = findScreenTab()
     if (existingId !== undefined) {
       select(existingId)
       return { ok: true }
     }
-    const target = mock ? mockUrl('screen.html') : liveScreenUrl
-    open(target, false)
+    open(liveScreenUrl, false)
     if (findScreenTab() !== undefined) return { ok: true }
     return { ok: false, message: notice || '暂时无法打开直播大屏，请检查顶部提示' }
   }

@@ -87,7 +87,7 @@ const api: WzkApi = {
   onComments: (listener) => on<CommentAssistantState>(IPC.commentsChanged, listener),
   getProductMetrics: () => ipcRenderer.invoke(IPC.productMetricsGetState),
   onProductMetrics: (listener) => on<ProductMetricsState>(IPC.productMetricsChanged, listener),
-  openLiveScreen: () => ipcRenderer.invoke(IPC.openLiveScreen)
+  openLiveScreen: (variant) => ipcRenderer.invoke(IPC.openLiveScreen, variant)
 }
 
 contextBridge.exposeInMainWorld('wzk', api)

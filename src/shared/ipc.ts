@@ -6,7 +6,7 @@ import type { UsageSnapshot } from '../main/admin/usage'
 import type { CommentAssistantState } from '../main/comments/types'
 import type { SelfCheckReport } from '../main/selfcheck/types'
 import type { HotfixActionResult, HotfixStatus, HotfixTarget } from './hotfix'
-import type { ProductMetricsState } from './productMetrics'
+import type { LiveScreenVariant, ProductMetricsState } from './productMetrics'
 import type { CommentHistory, ImportApi, RecapReport, RecapSession } from './recap'
 import type { AppSettingsInput, AppSettingsStatus, CartReadStatus, EngineState, LogEntry, ModelApiInput, ModelApiStatus, ModelApiTestResult, ModelListResult, ModelPurpose, PageProbeExportResult, PageWindowState, SessionConfig, UpdateInfo } from './types'
 
@@ -213,8 +213,8 @@ export interface WzkApi extends ImportApi {
   /** 直播大屏近 5 分钟商品排行、点击率、转化率（纯只读采集，供提词屏与控制台展示，RD-0068） */
   getProductMetrics?(): Promise<ProductMetricsState>
   onProductMetrics?(listener: (state: ProductMetricsState) => void): () => void
-  /** 在内置浏览器中打开（或切到）巨量百应直播大屏标签，只读不点 */
-  openLiveScreen?(): Promise<{ ok: boolean; message?: string }>
+  /** 在内置浏览器中打开（或切到）抖音罗盘直播大屏标签，只读不点（默认商家大屏，可指定 shop/talent 切换） */
+  openLiveScreen?(variant?: LiveScreenVariant): Promise<{ ok: boolean; message?: string }>
 }
 
 declare global {
