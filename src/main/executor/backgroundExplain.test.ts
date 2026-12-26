@@ -277,7 +277,7 @@ describe('RD-0076：后台原页虚拟列表切品与 reset 后恢复持续讲�
     } as unknown as PageBridgeEx
 
     const connection = connectPageToEngine(source, engine)
-    const bg = installBackgroundExplain(front as never, source, RULES, engine, connection.catalog)!
+    const bg = installBackgroundExplain(front as never, source, RULES, engine, connection.catalog, false, undefined, () => false)!
     for (const fn of snapListeners) fn(snap)
 
     // 5 号在讲，持续讲解已启动
@@ -309,7 +309,7 @@ describe('RD-0076：后台原页虚拟列表切品与 reset 后恢复持续讲�
     connection.dispose()
   })
 
-  it('browseGuard 收到浏览页人工操作暂停后不重复记账，且恢复后正常接上持续讲解', () => {
+  it('关闭覆盖模式（overrideManualWhileRunning=false）时 browseGuard 收到浏览页人工操作暂停后不重复记账，且恢复后正常接上持续讲解', () => {
     const { front, session } = makeFront()
     const logStore = createMemoryLogStore()
     const engine = createEngine({ logStore, allowAuto: true })
@@ -336,7 +336,7 @@ describe('RD-0076：后台原页虚拟列表切品与 reset 后恢复持续讲�
     } as unknown as PageBridgeEx
 
     const connection = connectPageToEngine(source, engine)
-    const bg = installBackgroundExplain(front as never, source, RULES, engine, connection.catalog)!
+    const bg = installBackgroundExplain(front as never, source, RULES, engine, connection.catalog, false, undefined, () => false)!
     for (const fn of snapListeners) fn(snap)
     expect(engine.getState().keepExplain?.cartIndex).toBe(5)
 
@@ -367,6 +367,361 @@ describe('RD-0076：后台原页虚拟列表切品与 reset 后恢复持续讲�
     engine.resume()
     expect(engine.getState().keepExplain?.cartIndex).toBe(5)
     expect(logStore.recent(50).some((l) => l.summary.includes('暂停期间运营点了“停止持续讲解”'))).toBe(false)
+
+    bg.dispose()
+    connection.dispose()
+  })
+})
+
+describe('RD-0081：接管中覆盖运营手动操作、非致命失败不退出接管与致命安全护栏', () => {
+  function makePopRecord(cartIndex: number, createdAt = 2000): ActionRecord {
+    return {
+      id: `act-pop-${cartIndex}-${createdAt}`,
+      kind: 'explainPop',
+      feature: 'F2',
+      level: 'confirm',
+      cartIndex,
+      reason: { type: 'keepExplain', cartIndex, round: 1 },
+      summary: `续弹 ${cartIndex} 号`,
+      createdAt,
+      status: 'executing',
+      statusAt: createdAt
+    }
+  }
+
+  it('接管中运营在原页或浏览页手动切换讲解商品：不中断、不退出接管、browseGuard 保持 ready，后续切品成功覆盖', async () => {
+    const { front, session } = makeFront()
+    const engine = createEngine({ logStore: createMemoryLogStore(), allowAuto: true })
+    engine.setConfig({
+      products: [],
+      voice: DEFAULT_VOICE,
+      timeline: [],
+      levels: { F1: 'hint', F2: 'confirm', F3: 'hint' },
+      limits: DEFAULT_LIMITS,
+      keepExplain: { enabled: true, intervalSec: 10 }
+    })
+    engine.resume()
+
+    const items = makeItems(6)
+    let explaining: number | undefined = 5
+    let tick = 1000
+    let pendingTarget: number | undefined
+    const snapListeners = new Set<(s: PageSnapshotEx) => void>()
+    const manualListeners = new Set<(a: { kind: 'explain' | 'explainPop' | 'replyComment'; text: string; at: number }) => void>()
+    const currentSnap = (): PageSnapshotEx => ({
+      ...buildSnap(items, [1, 2, 3, 4, 5, 6], explaining, ++tick),
+      cartPartial: false,
+      liveIdentity: { account: '1001', shop: '2002', room: '3003' }
+    })
+    const emitSnap = () => {
+      const s = currentSnap()
+      for (const fn of snapListeners) fn(s)
+      return s
+    }
+
+    const source = {
+      getSnapshot: async () => currentSnap(),
+      onSnapshot: (fn: (s: PageSnapshotEx) => void) => { snapListeners.add(fn); return () => { snapListeners.delete(fn) } },
+      onManualAction: (fn: (a: { kind: 'explain' | 'explainPop' | 'replyComment'; text: string; at: number }) => void) => {
+        manualListeners.add(fn)
+        return () => { manualListeners.delete(fn) }
+      },
+      cartView: async () => ({
+        rows: items.map((r, idx) => ({ cartIndex: r.cartIndex, rect: { x: 0, y: 100 + idx * 50, width: 600, height: 48 }, visible: 'full' as const })),
+        wheelPoint: { x: 300, y: 200 },
+        visibleHeight: 400,
+        rowHeight: 50,
+        scrollTop: 0,
+        operatorInputAgoMs: 100
+      }),
+      scrollCartBy: async () => 0,
+      locate: async (target: { cartIndex?: number; type?: string; button?: string }) => {
+        if (!target.cartIndex) return { found: false }
+        pendingTarget = target.cartIndex
+        const isExp = explaining === target.cartIndex
+        const text = target.type === 'cartButton' && target.button === 'explainPop'
+          ? (isExp ? '弹出讲解卡' : '')
+          : (isExp ? '取消讲解' : '讲解')
+        return text ? { found: true, visible: true, rect: BTN_RECT, text } : { found: false }
+      },
+      clickAt: async (_rect: Rect, _signal?: AbortSignal, recheck?: () => Promise<void>) => {
+        // 模拟执行期间运营在百应原页/浏览页点击手动切到了 2 号
+        explaining = 2
+        for (const fn of manualListeners) fn({ kind: 'explain', text: '讲解', at: Date.now() })
+        front.ipc.emit(PAGE_EVENTS_EX.explainIntent, {})
+        await recheck?.()
+        if (pendingTarget !== undefined) explaining = pendingTarget
+      }
+    } as unknown as PageBridgeEx
+
+    const connection = connectPageToEngine(source, engine)
+    const bg = installBackgroundExplain(front as never, source, RULES, engine, connection.catalog)!
+    const exec = createExecutor({ bridge: source, backgroundAction: bg.execute, verifyPollMs: 10, verifyTimeoutMs: 300 })
+    const initialSnap = emitSnap()
+
+    // 绑定浏览页并进入 ready
+    const copy = Object.assign(new EventEmitter(), {
+      session,
+      ipc: new EventEmitter(),
+      getURL: () => LIVE_URL,
+      isDestroyed: () => false,
+      isLoadingMainFrame: () => false,
+      send: vi.fn((channel: string, msg: { id: number }) => {
+        if (channel === 'page:snapshot') {
+          queueMicrotask(() => copy.ipc.emit('page:reply', {}, { id: msg.id, ok: true, result: { ...initialSnap, cart: [], browsing: true, currentProduct: 'prod-2' } }))
+        }
+      }),
+      sendInputEvent: vi.fn(),
+      insertText: vi.fn(),
+      getZoomFactor: () => 1
+    })
+    front.emit('wzk-browse-page', copy)
+    copy.ipc.emit('page:snapshotChanged', {}, { ...initialSnap, cart: [], browsing: true, currentProduct: 'prod-2' })
+    expect(bg.getState().browse.status).toBe('ready')
+
+    // 运营在浏览页点手动讲解：browseGuard 保持 ready，引擎保持 running
+    copy.ipc.emit('page:manualAction', {}, { kind: 'explain', text: '讲解', at: 2000 })
+    copy.ipc.emit(PAGE_EVENTS_EX.explainIntent, {})
+    expect(engine.getState().mode).toBe('running')
+    expect(bg.getState().browse.status).toBe('ready')
+
+    // 语音/自动切品到 6 号：即使执行中运营手动点到了 2 号，仍不中断、不退接管，最终成功覆盖为 6 号
+    const res = await exec.execute(makeExplainRecord(6, Date.now() + 1000), new AbortController().signal)
+    expect(res).toMatchObject({ ok: true, verified: true })
+    expect(explaining).toBe(6)
+    expect(engine.getState().mode).toBe('running')
+    expect(bg.getState().browse.status).toBe('ready')
+
+    bg.dispose()
+    connection.dispose()
+  })
+
+  it('后台 explainPop 执行期间目标商品已不在讲解中（precheck 或 clickAt 前复检）：0 次点击、返回 skipped、不退出接管', async () => {
+    const { front } = makeFront()
+    const engine = createEngine({ logStore: createMemoryLogStore(), allowAuto: true })
+    engine.setConfig({
+      products: [],
+      voice: DEFAULT_VOICE,
+      timeline: [],
+      levels: { F1: 'hint', F2: 'confirm', F3: 'hint' },
+      limits: DEFAULT_LIMITS,
+      keepExplain: { enabled: true, intervalSec: 10 }
+    })
+    engine.resume()
+
+    const items = makeItems(6)
+    let explaining: number | undefined = 5
+    let switchBeforeClick = false
+    let clicks = 0
+    const snapListeners = new Set<(s: PageSnapshotEx) => void>()
+    const makeSnap = () => ({ ...buildSnap(items, [1, 2, 3, 4, 5, 6], explaining, Date.now()), cartPartial: false })
+    const source = {
+      getSnapshot: async () => makeSnap(),
+      onSnapshot: (fn: (s: PageSnapshotEx) => void) => { snapListeners.add(fn); return () => { snapListeners.delete(fn) } },
+      onManualAction: () => () => {},
+      cartView: async () => ({
+        rows: items.map((r, idx) => ({ cartIndex: r.cartIndex, rect: { x: 0, y: 100 + idx * 50, width: 600, height: 48 }, visible: 'full' as const })),
+        wheelPoint: { x: 300, y: 200 },
+        visibleHeight: 400,
+        rowHeight: 50,
+        scrollTop: 0
+      }),
+      scrollCartBy: async () => 0,
+      locate: async (target: { cartIndex?: number; type?: string; button?: string }) => {
+        if (target.type === 'cartButton' && target.button === 'explainPop' && explaining === target.cartIndex) {
+          return { found: true, visible: true, rect: BTN_RECT, text: '弹出讲解卡' }
+        }
+        return { found: false }
+      },
+      clickAt: async (_rect: Rect, _signal?: AbortSignal, recheck?: () => Promise<void>) => {
+        if (switchBeforeClick) explaining = 2
+        await recheck?.()
+        clicks++
+      }
+    } as unknown as PageBridgeEx
+
+    const connection = connectPageToEngine(source, engine)
+    const bg = installBackgroundExplain(front as never, source, RULES, engine, connection.catalog)!
+    for (const fn of snapListeners) fn(makeSnap())
+    const exec = createExecutor({ bridge: source, backgroundAction: bg.execute, verifyPollMs: 10, verifyTimeoutMs: 200 })
+
+    // 场景 1：precheck 阶段发现 5 号已被运营切到 2 号
+    explaining = 2
+    const res1 = await exec.execute(makePopRecord(5, Date.now() + 1000), new AbortController().signal)
+    expect(res1).toMatchObject({ ok: false, verified: false, skipped: true })
+    expect(res1.detail).toContain('5 号现在不在讲解中')
+    expect(engine.getState().mode).toBe('running')
+    expect(clicks).toBe(0)
+
+    // 场景 2：locate 时 5 号仍在讲，clickAt 前复检瞬间被运营切到 2 号
+    explaining = 5
+    switchBeforeClick = true
+    const res2 = await exec.execute(makePopRecord(5, Date.now() + 2000), new AbortController().signal)
+    expect(res2).toMatchObject({ ok: false, verified: false, skipped: true })
+    expect(res2.detail).toContain('5 号现在不在讲解中')
+    expect(engine.getState().mode).toBe('running')
+    expect(clicks).toBe(0)
+
+    bg.dispose()
+    connection.dispose()
+  })
+
+  it('非致命动作失败（按钮找不到/文字不符/超时未变）不退出接管；真实致命故障（登录失效/断网/跨店铺冲突/一键接管）立刻停止并暂停', async () => {
+    const { front, session } = makeFront()
+    const engine = createEngine({ logStore: createMemoryLogStore(), allowAuto: true })
+    engine.setConfig({
+      products: [],
+      voice: DEFAULT_VOICE,
+      timeline: [],
+      levels: { F1: 'hint', F2: 'confirm', F3: 'hint' },
+      limits: DEFAULT_LIMITS
+    })
+    engine.resume()
+
+    const items = makeItems(6)
+    let snap: PageSnapshotEx = {
+      ...buildSnap(items, [1, 2, 3, 4, 5, 6], 5, 1000),
+      cartPartial: false,
+      liveIdentity: { account: '1001', shop: '2002', room: '3003' }
+    }
+    let locateMode: 'missing' | 'wrongText' | 'ok' = 'missing'
+    const snapListeners = new Set<(s: PageSnapshotEx) => void>()
+
+    const source = {
+      getSnapshot: async () => snap,
+      onSnapshot: (fn: (s: PageSnapshotEx) => void) => { snapListeners.add(fn); return () => { snapListeners.delete(fn) } },
+      onManualAction: () => () => {},
+      cartView: async () => ({
+        rows: items.map((r, idx) => ({ cartIndex: r.cartIndex, rect: { x: 0, y: 100 + idx * 50, width: 600, height: 48 }, visible: 'full' as const })),
+        wheelPoint: { x: 300, y: 200 },
+        visibleHeight: 400,
+        rowHeight: 50,
+        scrollTop: 0
+      }),
+      scrollCartBy: async () => 0,
+      locate: async () => {
+        if (locateMode === 'missing') return { found: false }
+        if (locateMode === 'wrongText') return { found: true, visible: true, rect: BTN_RECT, text: '未知按钮' }
+        return { found: true, visible: true, rect: BTN_RECT, text: '讲解' }
+      },
+      clickAt: async (_rect: Rect, _signal?: AbortSignal, recheck?: () => Promise<void>) => {
+        await recheck?.()
+        // 不改变 explaining，触发点击后回读超时未变
+      }
+    } as unknown as PageBridgeEx
+
+    const connection = connectPageToEngine(source, engine)
+    const bg = installBackgroundExplain(front as never, source, RULES, engine, connection.catalog)!
+    for (const fn of snapListeners) fn(snap)
+    const exec = createExecutor({ bridge: source, backgroundAction: bg.execute, verifyPollMs: 10, verifyTimeoutMs: 40 })
+
+    // 1. 按钮找不到 → 非致命，保持 running
+    locateMode = 'missing'
+    const rMissing = await exec.execute(makeExplainRecord(3, Date.now() + 1000), new AbortController().signal)
+    expect(rMissing.ok).toBe(false)
+    expect(engine.getState().mode).toBe('running')
+
+    // 2. 按钮文字不符 → 非致命，保持 running
+    locateMode = 'wrongText'
+    const rWrong = await exec.execute(makeExplainRecord(3, Date.now() + 1100), new AbortController().signal)
+    expect(rWrong.ok).toBe(false)
+    expect(engine.getState().mode).toBe('running')
+
+    // 3. 点击后超时未变 → 非致命，保持 running
+    locateMode = 'ok'
+    const rTimeout = await exec.execute(makeExplainRecord(3, Date.now() + 1200), new AbortController().signal)
+    expect(rTimeout.ok).toBe(false)
+    expect(engine.getState().mode).toBe('running')
+
+    // 4. 真实致命故障：登录失效 → 立刻暂停
+    snap = { ...snap, loggedIn: false, page: 'login' }
+    for (const fn of snapListeners) fn(snap)
+    expect(engine.getState().mode).toBe('paused')
+
+    // 恢复后：断网 → 立刻暂停
+    snap = { ...buildSnap(items, [1, 2, 3, 4, 5, 6], 5, 3000), cartPartial: false, liveIdentity: { account: '1001', shop: '2002', room: '3003' } }
+    engine.resume()
+    for (const fn of snapListeners) fn(snap)
+    expect(engine.getState().mode).toBe('running')
+    snap = { ...snap, offline: true }
+    for (const fn of snapListeners) fn(snap)
+    expect(engine.getState().mode).toBe('paused')
+
+    // 恢复后：跨店铺/账号冲突 → 立刻暂停
+    snap = { ...buildSnap(items, [1, 2, 3, 4, 5, 6], 5, 4000), cartPartial: false, liveIdentity: { account: '1001', shop: '2002', room: '3003' } }
+    engine.resume()
+    for (const fn of snapListeners) fn(snap)
+    const conflictCopy = Object.assign(new EventEmitter(), {
+      session,
+      ipc: new EventEmitter(),
+      getURL: () => LIVE_URL,
+      isDestroyed: () => false,
+      isLoadingMainFrame: () => false,
+      send: vi.fn(),
+      sendInputEvent: vi.fn(),
+      insertText: vi.fn(),
+      getZoomFactor: () => 1
+    })
+    front.emit('wzk-browse-page', conflictCopy)
+    conflictCopy.ipc.emit('page:snapshotChanged', {}, { ...snap, cart: [], browsing: true, liveIdentity: { account: '1001', shop: '9999', room: '3003' } })
+    expect(engine.getState().mode).toBe('paused')
+    expect(bg.getState().browse.conflict).toBe(true)
+
+    // 恢复并关闭冲突浏览页后：用户主动一键接管（engine.takeover('button')）立刻中止
+    front.emit('wzk-browse-page', null)
+    engine.resume()
+    expect(engine.getState().mode).toBe('running')
+    engine.takeover('button')
+    expect(engine.getState().mode).toBe('paused')
+    expect(engine.getState().pausedBy).toBe('button')
+
+    bg.dispose()
+    connection.dispose()
+  })
+
+  it('显式传入 overrideManualWhileRunning: () => false 时，原页人工操作仍立即中断正在执行的自动讲解', async () => {
+    const { front } = makeFront()
+    const engine = createEngine({ logStore: createMemoryLogStore(), allowAuto: true })
+    engine.setConfig({ products: [], voice: DEFAULT_VOICE, timeline: [], levels: { F1: 'hint', F2: 'confirm', F3: 'hint' }, limits: DEFAULT_LIMITS })
+    engine.resume()
+
+    const items = makeItems(6)
+    const snap = { ...buildSnap(items, [1, 2, 3, 4, 5, 6], 5, 1000), cartPartial: false }
+    const snapListeners = new Set<(s: PageSnapshotEx) => void>()
+    const manualListeners = new Set<(a: { kind: 'explain'; text: string; at: number }) => void>()
+    let clicks = 0
+
+    const source = {
+      getSnapshot: async () => snap,
+      onSnapshot: (fn: (s: PageSnapshotEx) => void) => { snapListeners.add(fn); return () => { snapListeners.delete(fn) } },
+      onManualAction: (fn: (a: { kind: 'explain'; text: string; at: number }) => void) => {
+        manualListeners.add(fn)
+        return () => { manualListeners.delete(fn) }
+      },
+      cartView: async () => ({
+        rows: items.map((r, idx) => ({ cartIndex: r.cartIndex, rect: { x: 0, y: 100 + idx * 50, width: 600, height: 48 }, visible: 'full' as const })),
+        wheelPoint: { x: 300, y: 200 },
+        visibleHeight: 400,
+        rowHeight: 50,
+        scrollTop: 0
+      }),
+      scrollCartBy: async () => 0,
+      locate: async () => {
+        // 定位期间收到运营手动操作 → 应立即中断
+        for (const fn of manualListeners) fn({ kind: 'explain', text: '讲解', at: Date.now() })
+        return { found: true, visible: true, rect: BTN_RECT, text: '讲解' }
+      },
+      clickAt: async () => { clicks++ }
+    } as unknown as PageBridgeEx
+
+    const connection = connectPageToEngine(source, engine)
+    const bg = installBackgroundExplain(front as never, source, RULES, engine, connection.catalog, false, undefined, () => false)!
+    for (const fn of snapListeners) fn(snap)
+    const exec = createExecutor({ bridge: source, backgroundAction: bg.execute, verifyPollMs: 10, verifyTimeoutMs: 200 })
+
+    const res = await exec.execute(makeExplainRecord(3, Date.now() + 1000), new AbortController().signal)
+    expect(res).toMatchObject({ ok: false, skipped: true })
+    expect(clicks).toBe(0)
 
     bg.dispose()
     connection.dispose()

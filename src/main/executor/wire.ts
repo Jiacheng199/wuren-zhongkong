@@ -561,6 +561,11 @@ export interface InstallOptions {
   /** 后台工作页因弹窗遮挡触发暂停时切回原百应工作页 */
   onSummonOriginal?: () => void
   /**
+   * 接管中（运行中）是否允许软件覆盖运营在百应页面上的手动操作，且讲解状态变化不退出接管（RD-0081）。
+   * 不传默认返回 true；集成会话可传入 `() => config.get().overrideManualWhileRunning !== false`。
+   */
+  overrideManualWhileRunning?: () => boolean
+  /**
    * 读全部商品（见 ./cartSweep）。运营手动要求（adapter.sweeper.readAll()）总是可以用；
    * 传了 sweep 才会空闲时自动读，whyNotAllowed / isAllowed 由集成会话组合（比如页面收在后台、页面在刷新）。
    */
@@ -643,6 +648,7 @@ export function installPageAdapter(options: InstallOptions): PageAdapter {
         ...(options.idleModal?.verifyPollMs !== undefined ? { verifyPollMs: options.idleModal.verifyPollMs } : {})
       })
     : undefined
+  const overrideManual = options.overrideManualWhileRunning ?? (() => true)
   const background = installBackgroundExplain(
     options.webContents as Electron.WebContents,
     bridge,
@@ -650,10 +656,12 @@ export function installPageAdapter(options: InstallOptions): PageAdapter {
     options.engine as Engine,
     connection.catalog,
     false,
-    options.onSummonOriginal
+    options.onSummonOriginal,
+    overrideManual
   )
   const inner = createExecutor({
     ...options.executor,
+    overrideManualWhileRunning: options.executor?.overrideManualWhileRunning ?? overrideManual,
     bridge,
     backgroundAction: background?.execute,
     onCovered: (info) => {

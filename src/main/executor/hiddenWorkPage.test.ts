@@ -502,16 +502,17 @@ describe('RD-0076 隐藏工作页虚拟列表滚回旧在讲商品与并发讲�
     })
     await expect(allowed.getSnapshot()).resolves.toEqual(scrolledBack)
 
-    // 显式完整列表（cartPartial: false）时，5 号原本不在列表里却突然冒出在讲 -> 严格拦截
+    // 显式完整列表（cartPartial: false）且关闭覆盖模式时，5 号原本不在列表里却突然冒出在讲 -> 严格拦截
     const snapFull = makeSnap([1, 2, 3, 4], undefined, catalog, { cartPartial: false })
     const rejected = originalExplain(source, snapFull, explain3, catalog[2], () => {}, async () => {}, undefined, {
       previousExplain: catalog[4],
-      catalogRows: catalog
+      catalogRows: catalog,
+      overrideManualWhileRunning: () => false
     })
     await expect(rejected.getSnapshot()).rejects.toThrow('讲解状态变化，未继续操作')
   })
 
-  it('已知 previousExplain（含 productId 与仅 pageRowId）滚回 5 号锁定基线后，再次切到 2 号仍严格拦截', async () => {
+  it('已知 previousExplain（含 productId 与仅 pageRowId）滚回 5 号锁定基线后，关闭覆盖模式时再次切到 2 号仍严格拦截', async () => {
     const catalog = makeCatalog(10, true)
     const snap0 = makeSnap([7, 8, 9, 10], undefined, catalog, { cartPartial: true })
     const back5 = makeSnap([3, 4, 5, 6], 5, catalog, { cartPartial: true })
@@ -522,7 +523,8 @@ describe('RD-0076 隐藏工作页虚拟列表滚回旧在讲商品与并发讲�
     const explain3 = makeRecord('explain', 3)
     const bridge = originalExplain(source, snap0, explain3, catalog[2], () => {}, async () => {}, undefined, {
       previousExplain: catalog[4],
-      catalogRows: catalog
+      catalogRows: catalog,
+      overrideManualWhileRunning: () => false
     })
     // 带 productId 的 5 号滚回视口 → 放行并锁定基线
     await expect(bridge.getSnapshot()).resolves.toEqual(back5)
@@ -531,7 +533,7 @@ describe('RD-0076 隐藏工作页虚拟列表滚回旧在讲商品与并发讲�
     await expect(bridge.getSnapshot()).rejects.toThrow('讲解状态变化，未继续操作')
   })
 
-  it('无 previousExplain（刚启动/刚恢复）时：切品 explain 首次滚回离屏在讲行可锁定基线，但随后再换品、与目录冲突或续弹 explainPop 仍严格拦截', async () => {
+  it('无 previousExplain（刚启动/刚恢复）且关闭覆盖模式时：切品 explain 首次滚回离屏在讲行可锁定基线，但随后再换品、与目录冲突或续弹 explainPop 仍严格拦截', async () => {
     const catalog = makeCatalog(10)
     const snap0 = makeSnap([7, 8, 9, 10], undefined, catalog, { cartPartial: true })
     const back5 = makeSnap([3, 4, 5, 6], 5, catalog, { cartPartial: true })
@@ -542,7 +544,8 @@ describe('RD-0076 隐藏工作页虚拟列表滚回旧在讲商品与并发讲�
     const source = { getSnapshot: async () => nextSnap } as unknown as PageBridgeEx
     const explain3 = makeRecord('explain', 3)
     const bridge = originalExplain(source, snap0, explain3, catalog[2], () => {}, async () => {}, undefined, {
-      catalogRows: catalog
+      catalogRows: catalog,
+      overrideManualWhileRunning: () => false
     })
     await expect(bridge.getSnapshot()).resolves.toEqual(back5)
     await expect(bridge.getSnapshot()).resolves.toEqual(back5)
@@ -562,7 +565,7 @@ describe('RD-0076 隐藏工作页虚拟列表滚回旧在讲商品与并发讲�
       () => {},
       async () => {},
       undefined,
-      { catalogRows: catalog }
+      { catalogRows: catalog, overrideManualWhileRunning: () => false }
     )
     await expect(conflictBridge.getSnapshot()).rejects.toThrow('讲解状态变化，未继续操作')
 
@@ -576,7 +579,7 @@ describe('RD-0076 隐藏工作页虚拟列表滚回旧在讲商品与并发讲�
       () => {},
       async () => {},
       undefined,
-      { catalogRows: catalog }
+      { catalogRows: catalog, overrideManualWhileRunning: () => false }
     )
     await expect(popBridge.getSnapshot()).rejects.toThrow('讲解状态变化，未继续操作')
   })
@@ -589,7 +592,7 @@ describe('RD-0076 隐藏工作页虚拟列表滚回旧在讲商品与并发讲�
     '已知旧在讲5号但标题变化',
     '两行同时在讲',
     '已知旧在讲带productId但编号不符'
-  ])('真实并发讲解状态变化严格拦截：%s', async (scenario) => {
+  ])('关闭覆盖模式（overrideManualWhileRunning=false）时真实并发讲解状态变化严格拦截：%s', async (scenario) => {
     const withPid = scenario === '已知旧在讲带productId但编号不符'
     const catalog = makeCatalog(10, withPid)
     const explain3 = makeRecord('explain', 3)
@@ -634,8 +637,103 @@ describe('RD-0076 隐藏工作页虚拟列表滚回旧在讲商品与并发讲�
       () => {},
       async () => {},
       undefined,
-      { previousExplain, catalogRows: catalog }
+      { previousExplain, catalogRows: catalog, overrideManualWhileRunning: () => false }
     )
     await expect(bridge.getSnapshot()).rejects.toThrow('讲解状态变化，未继续操作')
+  })
+
+  it('RD-0081：默认 overrideManual=true 时，切品 explain#3 期间讲解商品从 5 号变成 2 号照常覆盖点击；多行同时讲解与目标身份变化仍严格拦截', async () => {
+    const catalog = makeCatalog(10, true)
+    const ctx = makeVirtualSource(catalog, [2, 3, 4, 5], 5, { cartPartial: false })
+    const origClick = ctx.source.clickAt
+    ctx.source.clickAt = async (rect, signal, recheck) => {
+      await origClick(rect, signal, recheck)
+      ctx.setExplaining(3)
+    }
+
+    const snap0 = ctx.currentSnap()
+    // 模拟运营在百应手动切到了 2 号
+    ctx.setExplaining(2)
+    const explain3 = makeRecord('explain', 3)
+    const bridge3 = originalExplain(ctx.source, snap0, explain3, catalog[2], () => {}, async () => {}, undefined, {
+      previousExplain: catalog[4],
+      catalogRows: catalog
+    })
+    const exec = createExecutor({ bridge: bridge3, verifyPollMs: 10, verifyTimeoutMs: 300 })
+    const res = await exec.execute(explain3, new AbortController().signal)
+    expect(res).toMatchObject({ ok: true, verified: true })
+    expect(ctx.clicks).toHaveLength(1)
+
+    // 目标 3 号自己已经变成讲解中：precheck 安全跳过，绝不点灭讲解
+    const snapAlready3 = makeSnap([2, 3, 4, 5], 3, catalog, { cartPartial: false })
+    const alreadyBridge = originalExplain(
+      {
+        ...ctx.source,
+        getSnapshot: async () => snapAlready3
+      } as unknown as PageBridgeEx,
+      snap0,
+      explain3,
+      catalog[2],
+      () => {},
+      async () => {}
+    )
+    const alreadyExec = createExecutor({ bridge: alreadyBridge, verifyPollMs: 10, verifyTimeoutMs: 200 })
+    const alreadyRes = await alreadyExec.execute(explain3, new AbortController().signal)
+    expect(alreadyRes).toMatchObject({ ok: true, verified: true, detail: '3 号已经在讲解中，没有重复点击' })
+    expect(ctx.clicks).toHaveLength(1)
+
+    // 多行同时讲解仍必须严格拦截
+    const multiSnap = makeSnap([2, 3, 4, 5], [2, 5], catalog, { cartPartial: false })
+    const multiBridge = originalExplain(
+      { getSnapshot: async () => multiSnap } as unknown as PageBridgeEx,
+      snap0,
+      explain3,
+      catalog[2],
+      () => {},
+      async () => {}
+    )
+    await expect(multiBridge.getSnapshot()).rejects.toThrow('讲解状态变化，未继续操作')
+
+    // 目标商品 3 号自身标题/productId 变化仍必须严格拦截
+    const mutated3 = makeSnap([2, 3, 4, 5], 2, catalog, { cartPartial: false, overrides: { 3: { title: '被替换的3号商品' } } })
+    const mutatedBridge = originalExplain(
+      { getSnapshot: async () => mutated3 } as unknown as PageBridgeEx,
+      snap0,
+      explain3,
+      catalog[2],
+      () => {},
+      async () => {}
+    )
+    await expect(mutatedBridge.getSnapshot()).rejects.toThrow('商品身份或排序变化，未继续操作')
+  })
+
+  it('RD-0081：默认 overrideManual=true 时，续弹 explainPop#3 目标已不在讲解中时 precheck 安全返回失败不抛异常；clickAt 前突变为不在讲解则抛出可识别非致命错误', async () => {
+    const catalog = makeCatalog(10, true)
+    const snap0 = makeSnap([2, 3, 4, 5], 3, catalog, { cartPartial: false })
+    const snapSwitched5 = makeSnap([2, 3, 4, 5], 5, catalog, { cartPartial: false })
+
+    // 1. precheck 阶段目标已切到 5 号：getSnapshot 不抛异常，由 precheck 返回清晰失败，0 次点击
+    const ctx1 = makeVirtualSource(catalog, [2, 3, 4, 5], 5, { cartPartial: false })
+    const pop3 = makeRecord('explainPop', 3)
+    const bridge1 = originalExplain(ctx1.source, snap0, pop3, catalog[2], () => {}, async () => {})
+    const exec1 = createExecutor({ bridge: bridge1, verifyPollMs: 10, verifyTimeoutMs: 200 })
+    const res1 = await exec1.execute(pop3, new AbortController().signal)
+    expect(res1).toMatchObject({ ok: false, verified: false, detail: '3 号现在不在讲解中，没有点“弹出讲解卡”' })
+    expect(ctx1.clicks).toHaveLength(0)
+
+    // 2. locate 时 3 号仍在讲，但 clickAt 前复检发现 3 号已切到 5 号：0 次点击且抛出明确错误
+    let readCount = 0
+    const ctx2 = makeVirtualSource(catalog, [2, 3, 4, 5], 3, {
+      cartPartial: false,
+      onBeforeClickSnap: () => {
+        readCount++
+        return readCount >= 2 ? snapSwitched5 : snap0
+      }
+    })
+    const bridge2 = originalExplain(ctx2.source, snap0, pop3, catalog[2], () => {}, async () => {})
+    await bridge2.getSnapshot()
+    await bridge2.locate({ type: 'cartButton', cartIndex: 3, button: 'explainPop' } as never)
+    await expect(bridge2.clickAt(ROW_RECT)).rejects.toThrow('3 号现在不在讲解中，没有点“弹出讲解卡”')
+    expect(ctx2.clicks).toHaveLength(0)
   })
 })
