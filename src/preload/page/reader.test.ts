@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import type { PageRules } from '@shared/adapter'
 import { BAIYING_RULES, MOCK_RULES } from './defaultRules'
-import { createPageReader, detectIdleProtectionModal, isIdleProtectionOverlay, matchUrl, type PageReader } from './reader'
+import { createPageReader, detectIdleProtectionModal, findIdleProtectionResumeButton, isIdleProtectionOverlay, matchUrl, type PageReader } from './reader'
 import { parseRuleSet, type ListRule } from './rules'
 import { loadMock, userClick, type MockPage } from './testkit'
 
@@ -865,5 +865,49 @@ describe('RD-0066：百应“长时间未操作”保护弹窗只读识别与脱
     const login = open('fault=login,idleModal')
     expect(login.reader.snapshot()).toMatchObject({ page: 'login', loggedIn: false })
     expect(login.reader.snapshot().idleProtectionModal).toBeUndefined()
+  })
+
+  it('RD-0072：idleProtectionResume 仅定位闲置保护弹窗内唯一可见“恢复”按钮，拒绝验证码/多按钮/普通弹窗', () => {
+    const { page, reader } = open('variant=real&live=1&fault=idleModal', REAL_RULES_ON_MOCK)
+    const loc = reader.locate({ type: 'idleProtectionResume' }, true)
+    expect(loc).toMatchObject({ found: true, visible: true, text: '恢复' })
+    expect(loc.rect).toBeDefined()
+    expect(loc.disabled).toBeUndefined()
+
+    // 按钮内部嵌套 span 时仍按 1 个按钮识别
+    const btn = page.document.querySelector('.auxo-modal-wrap button') as HTMLButtonElement
+    btn.innerHTML = '<span>恢复</span>'
+    expect(findIdleProtectionResumeButton(page.document, page.geometry)).toBe(btn)
+    expect(reader.locate({ type: 'idleProtectionResume' }, true)).toMatchObject({ found: true, visible: true, text: '恢复' })
+
+    // 禁用态如实标记 disabled=true
+    btn.disabled = true
+    expect(reader.locate({ type: 'idleProtectionResume' }, true)).toMatchObject({ found: true, visible: true, disabled: true, text: '恢复' })
+    btn.disabled = false
+
+    // 多个“恢复”按钮存在歧义 -> 拒找
+    const extraBtn = page.document.createElement('button')
+    extraBtn.textContent = '恢复'
+    page.document.querySelector('.auxo-modal')!.appendChild(extraBtn)
+    expect(reader.locate({ type: 'idleProtectionResume' }, true)).toEqual({ found: false })
+    extraBtn.remove()
+
+    // 出现验证码/滑块/重新登录关键词 -> 绝不定位
+    const hint = page.document.createElement('p')
+    hint.textContent = '请拖动滑块完成图形验证后恢复'
+    page.document.querySelector('.auxo-modal')!.appendChild(hint)
+    expect(reader.locate({ type: 'idleProtectionResume' }, true)).toEqual({ found: false })
+    hint.remove()
+    expect(reader.locate({ type: 'idleProtectionResume' }, true)).toMatchObject({ found: true, visible: true, text: '恢复' })
+
+    // 普通遮罩或不含“检测到您长时间未操作”的弹窗 -> 绝不定位
+    page.mock.setIdleModal(false)
+    expect(reader.locate({ type: 'idleProtectionResume' }, true)).toEqual({ found: false })
+    const fakeDlg = page.document.createElement('div')
+    fakeDlg.setAttribute('role', 'dialog')
+    fakeDlg.className = 'auxo-modal'
+    fakeDlg.innerHTML = '<p>是否恢复默认配置？</p><button type="button">恢复</button>'
+    page.document.body.appendChild(fakeDlg)
+    expect(reader.locate({ type: 'idleProtectionResume' }, true)).toEqual({ found: false })
   })
 })

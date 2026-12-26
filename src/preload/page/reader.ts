@@ -82,6 +82,20 @@ export function matchUrl(url: string, patterns: string[] | undefined): boolean {
 }
 
 const IDLE_MODAL_SELECTOR = '[role="dialog"], .auxo-modal-wrap, .auxo-modal'
+/** 验证码/滑块/登录类安全校验弹窗排除词：出现任意关键词绝不定位“恢复”按钮 */
+const IDLE_MODAL_SECURITY_EXCLUSIONS = [
+  '验证码',
+  '滑块',
+  '拼图',
+  '图形验证',
+  '安全验证',
+  '人机验证',
+  '人机',
+  '扫码',
+  '重新登录',
+  '短信验证',
+  '手机验证'
+]
 
 /**
  * 纯只读识别：判断元素是否为百应“检测到您长时间未操作”可见保护弹窗/遮罩。
@@ -107,6 +121,39 @@ export function detectIdleProtectionModal(doc: Document, geometry: Pick<Geometry
     if (isIdleProtectionOverlay(el, geometry)) return true
   }
   return false
+}
+
+/**
+ * 纯只读定位：在已核实的百应“检测到您长时间未操作”闲置保护弹窗内，定位唯一可见且文本精确为“恢复”的按钮。
+ * 遇到验证码/滑块/登录类弹窗、多弹窗歧义、或多个/零个“恢复”按钮时一律返回 undefined。
+ */
+export function findIdleProtectionResumeButton(
+  doc: Document,
+  geometry: Pick<Geometry, 'rendered' | 'rect' | 'looksClickable'>
+): Element | undefined {
+  const overlays = Array.from(doc.querySelectorAll(IDLE_MODAL_SELECTOR)).filter((el) => isIdleProtectionOverlay(el, geometry))
+  if (overlays.length === 0) return undefined
+  for (const el of overlays) {
+    const text = squash(el.textContent)
+    if (IDLE_MODAL_SECURITY_EXCLUSIONS.some((word) => text.includes(word))) return undefined
+  }
+  // 去掉外层包装节点（如 .auxo-modal-wrap 包含 .auxo-modal），只保留最内层的弹窗本体
+  const innermost = overlays.filter((el) => !overlays.some((other) => other !== el && el.contains(other)))
+  if (innermost.length !== 1) return undefined
+  const modal = innermost[0]!
+
+  const nativeButtons = Array.from(modal.querySelectorAll('button, [role="button"]')).filter(
+    (el) => geometry.rendered(el) && squash(el.textContent) === '恢复'
+  )
+  const rawCandidates =
+    nativeButtons.length > 0
+      ? nativeButtons
+      : findByText(collectChunks(modal, geometry.rendered), { equals: ['恢复'] }).filter(
+          (el) => geometry.looksClickable(el) && squash(el.textContent) === '恢复'
+        )
+  // 同一按钮内若同时命中外层 button 与内层元素，保留最外层可点击元素避免重复计数
+  const deduped = rawCandidates.filter((el) => !rawCandidates.some((other) => other !== el && other.contains(el)))
+  return deduped.length === 1 ? deduped[0] : undefined
 }
 
 export function createPageReader(deps: PageReaderDeps): PageReader {
@@ -826,6 +873,7 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
       if (expected && (row.fields['pageRowId'] !== expected.rowId || row.fields['title'] !== expected.title)) return undefined
       return target.type === 'cartButton' ? row.buttons[target.button] : row.anchor
     }
+    if (target.type === 'idleProtectionResume') return findIdleProtectionResumeButton(doc, geometry)
     if (target.type === 'input') {
       const hits = inputsOf(s, target.key)
       return hits.length === 1 ? hits[0] : undefined

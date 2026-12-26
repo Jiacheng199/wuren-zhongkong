@@ -7,6 +7,12 @@ import type { PageBlockerKind } from '../../preload/page/protocol'
 export const IDLE_MODAL_HINT = '请先在百应原页点弹窗里的“恢复”，再点控制台“恢复”'
 export const IDLE_MODAL_ALERT_MESSAGE =
   `百应弹出“检测到您长时间未操作”保护弹窗，挡住了商品列表和讲解按钮。${IDLE_MODAL_HINT}`
+export const IDLE_MODAL_PAUSED_ALERT_MESSAGE =
+  '百应弹出“检测到您长时间未操作”保护弹窗（当前已暂停，软件未点击）。点控制台“恢复”后会自动尝试点击弹窗“恢复”，也可先在百应原页手动点击'
+export const IDLE_MODAL_AUTO_FAIL_ALERT_MESSAGE =
+  `自动点击百应“检测到您长时间未操作”保护弹窗“恢复”未成功，已切回百应原页并暂停。${IDLE_MODAL_HINT}`
+export const IDLE_MODAL_COOLDOWN_ALERT_MESSAGE =
+  `百应“检测到您长时间未操作”保护弹窗短时间内再次弹出，为防止循环点击已切回百应原页并暂停。${IDLE_MODAL_HINT}`
 export const IDLE_MODAL_SUMMON_MESSAGE =
   '百应弹出“检测到您长时间未操作”保护弹窗，已切回百应原页并暂停。请先点弹窗里的“恢复”，再点控制台“恢复”'
 

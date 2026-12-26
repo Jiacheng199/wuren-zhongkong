@@ -557,8 +557,9 @@ function start(): void {
     }
     const onSummonNeeded = (signal: SummonSignal): void => {
       if (signal.reason === 'idleModal') {
-        // 百应弹出“检测到您长时间未操作”保护框：运行中立即暂停并切回原百应页让运营点弹窗“恢复”。
-        // 专用 pageBlocked 告警已由 connectPageToEngine 发出，不重复发 other 告警。
+        // 百应弹出“检测到您长时间未操作”保护框：运行中已先尝试自动点击“恢复”（RD-0072）；
+        // 仅在只读模式、点击失败、冷却期内重现或无法定位唯一“恢复”按钮时回退到这里：立刻暂停并切回原百应页让运营处理。
+        // 专用 pageBlocked 告警已由保护弹窗控制器或 connectPageToEngine 发出，不重复发 other 告警。
         if (engine.getState().mode === 'running') engine.takeover('pageSummoned')
         onSummonOriginal()
         return
@@ -579,6 +580,7 @@ function start(): void {
       const adapter = installPageAdapter({
         webContents,
         engine,
+        log: (entry) => logStore.append(entry),
         onSummonNeeded,
         onSummonOriginal,
         sweep: { whyNotAllowed: sweepWhyNot },

@@ -9,6 +9,7 @@
  * - 该调出页面的信号：installPageAdapter 的 onSummonNeeded（登录失效、跳到别处、按钮被弹窗挡住）
  */
 export { createPageBridge, ClickAbortedError, type PageBridgeEx, type PageBridgeOptions, type PageWebContents } from './bridge'
+export { IDLE_MODAL_DEFAULTS, createIdleModalDismisser, type IdleModalDismisser, type IdleModalDismisserOptions } from './idleModalDismiss'
 export { createExecutor, type CoveredInfo, type ExecStep, type ExecutorBridge, type ExecutorOptions } from './executor'
 export { RENDER_STALL_MS, createRenderWatch, type RenderRecoverInfo, type RenderStallInfo, type RenderStatus, type RenderWatch, type RenderWatchContents, type RenderWatchOptions } from './renderWatch'
 export { createCartCatalog, type CartCatalog, type CatalogRow } from './cartCatalog'

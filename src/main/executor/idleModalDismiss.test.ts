@@ -1,0 +1,311 @@
+import { describe, expect, it, vi } from 'vitest'
+import type { Engine } from '@shared/engine'
+import type { EngineState, LogEntry } from '@shared/types'
+import type { LocateResultEx, LocateTargetEx, PageSnapshotEx } from '../../preload/page/protocol'
+import { ClickAbortedError, type PageBridgeEx } from './bridge'
+import { createIdleModalDismisser } from './idleModalDismiss'
+import type { SummonSignal } from './wire'
+
+const BTN_RECT = { x: 420, y: 310, width: 88, height: 36 }
+
+function makeSnap(overrides: Partial<PageSnapshotEx> = {}): PageSnapshotEx {
+  return {
+    at: 10_000,
+    url: 'https://buyin.jinritemai.com/dashboard/live/control',
+    page: 'liveConsole',
+    loggedIn: true,
+    live: true,
+    cart: [],
+    grants: [],
+    missing: [],
+    ...overrides
+  }
+}
+
+function makeHarness(options?: {
+  mode?: EngineState['mode']
+  liveStartedAt?: number
+  allowAutoClick?: boolean
+  cooldownMs?: number
+  verifyTimeoutMs?: number
+  verifyPollMs?: number
+  sticky?: boolean
+  locateResult?: LocateResultEx
+  clickThrows?: Error
+  loginAfterClick?: boolean
+}) {
+  let currentNow = 100_000
+  let modalOpen = false
+  let loggedIn = true
+  let pageKind: PageSnapshotEx['page'] = 'liveConsole'
+  let live = true
+  let mode: EngineState['mode'] = options?.mode ?? 'running'
+  let liveStartedAt: number | undefined = options && 'liveStartedAt' in options ? options.liveStartedAt : 1000
+  const sticky = options?.sticky ?? false
+  const snapListeners = new Set<(s: PageSnapshotEx) => void>()
+  const stateListeners = new Set<(s: EngineState) => void>()
+  const alerts: Array<{ code: string; message: string }> = []
+  const clearedAlerts: string[] = []
+  const logs: Array<Omit<LogEntry, 'id' | 'at'>> = []
+  const summons: SummonSignal[] = []
+  let resolvedCount = 0
+  let clicks = 0
+
+  const currentSnap = (): PageSnapshotEx =>
+    makeSnap({
+      at: currentNow,
+      page: pageKind,
+      loggedIn,
+      live,
+      ...(modalOpen ? { idleProtectionModal: true } : {})
+    })
+
+  const engineState = (): EngineState =>
+    ({
+      mode,
+      liveStartedAt,
+      levels: { F1: 'hint', F2: 'confirm', F3: 'hint' },
+      upcoming: [],
+      pending: [],
+      recent: [],
+      alerts: [],
+      mic: { ok: true, level: 0, speaking: false }
+    }) as EngineState
+
+  const engine: Pick<Engine, 'getState' | 'subscribe' | 'raiseAlert' | 'clearAlert'> = {
+    getState: engineState,
+    subscribe(fn) {
+      stateListeners.add(fn)
+      return () => stateListeners.delete(fn)
+    },
+    raiseAlert(a) {
+      alerts.push({ code: a.code, message: a.message })
+    },
+    clearAlert(code) {
+      clearedAlerts.push(code)
+    }
+  }
+
+  const bridge: Pick<PageBridgeEx, 'getSnapshot' | 'locate' | 'clickAt' | 'onSnapshot'> = {
+    async getSnapshot() {
+      return currentSnap()
+    },
+    async locate(target: LocateTargetEx & { passive?: boolean }) {
+      expect(target).toEqual({ type: 'idleProtectionResume', passive: true })
+      if (options?.locateResult) return options.locateResult
+      if (!modalOpen) return { found: false }
+      return { found: true, visible: true, rect: BTN_RECT, text: '恢复' }
+    },
+    async clickAt(rect, signal, recheck) {
+      if (signal?.aborted) throw new ClickAbortedError()
+      await recheck?.()
+      if (signal?.aborted) throw new ClickAbortedError()
+      if (options?.clickThrows) throw options.clickThrows
+      expect(rect).toEqual(BTN_RECT)
+      clicks++
+      if (options?.loginAfterClick) {
+        loggedIn = false
+        pageKind = 'login'
+      } else if (!sticky) {
+        modalOpen = false
+      }
+    },
+    onSnapshot(fn) {
+      snapListeners.add(fn)
+      return () => snapListeners.delete(fn)
+    }
+  }
+
+  const dismisser = createIdleModalDismisser({
+    bridge,
+    engine,
+    allowAutoClick: options?.allowAutoClick ?? true,
+    cooldownMs: options?.cooldownMs ?? 60_000,
+    verifyTimeoutMs: options?.verifyTimeoutMs ?? 300,
+    verifyPollMs: options?.verifyPollMs ?? 30,
+    onFallbackSummon: (s) => summons.push(s),
+    onResolved: () => { resolvedCount++ },
+    log: (e) => logs.push(e),
+    now: () => currentNow,
+    sleep: async (ms, signal) => {
+      if (signal?.aborted) return
+      currentNow += ms
+      await Promise.resolve()
+    }
+  })
+
+  const emitSnap = (patch?: Partial<{ modalOpen: boolean; loggedIn: boolean; pageKind: PageSnapshotEx['page']; live: boolean }>) => {
+    if (patch?.modalOpen !== undefined) modalOpen = patch.modalOpen
+    if (patch?.loggedIn !== undefined) loggedIn = patch.loggedIn
+    if (patch?.pageKind !== undefined) pageKind = patch.pageKind
+    if (patch?.live !== undefined) live = patch.live
+    const snap = currentSnap()
+    for (const fn of snapListeners) fn(snap)
+  }
+
+  const setMode = (next: EngineState['mode']) => {
+    mode = next
+    const st = engineState()
+    for (const fn of stateListeners) fn(st)
+  }
+
+  const advance = (ms: number) => {
+    currentNow += ms
+  }
+
+  const flush = async () => {
+    for (let i = 0; i < 40; i++) await Promise.resolve()
+  }
+
+  return {
+    dismisser,
+    emitSnap,
+    setMode,
+    advance,
+    flush,
+    get clicks() { return clicks },
+    get modalOpen() { return modalOpen },
+    alerts,
+    clearedAlerts,
+    logs,
+    summons,
+    get resolvedCount() { return resolvedCount }
+  }
+}
+
+describe('RD-0072：百应“长时间未操作”闲置保护弹窗自动点击“恢复”控制器', () => {
+  it('运行中且已开播时自动定位并点击“恢复”，回读关闭后记录审计日志、不暂停也不切回原页', async () => {
+    const h = makeHarness({ mode: 'running' })
+    h.emitSnap({ modalOpen: true })
+    await h.flush()
+
+    expect(h.clicks).toBe(1)
+    expect(h.modalOpen).toBe(false)
+    expect(h.summons).toEqual([])
+    expect(h.alerts).toEqual([])
+    expect(h.logs).toHaveLength(1)
+    expect(h.logs[0]!.summary).toContain('已自动点击百应“长时间未操作”保护弹窗“恢复”并确认关闭')
+    h.dismisser.dispose()
+  })
+
+  it('暂停态严格零点击并仅发告警提醒；运营点击控制台“恢复”切入运行态后立即自动点击并清告警', async () => {
+    const h = makeHarness({ mode: 'paused' })
+    h.emitSnap({ modalOpen: true })
+    await h.flush()
+
+    expect(h.clicks).toBe(0)
+    expect(h.modalOpen).toBe(true)
+    expect(h.summons).toEqual([])
+    expect(h.alerts).toHaveLength(1)
+    expect(h.alerts[0]!.code).toBe('pageBlocked')
+    expect(h.alerts[0]!.message).toContain('当前已暂停，软件未点击')
+
+    // 运营点击控制台“恢复”进入 running -> 立刻自动点击百应弹窗“恢复”
+    h.setMode('running')
+    await h.flush()
+
+    expect(h.clicks).toBe(1)
+    expect(h.modalOpen).toBe(false)
+    expect(h.clearedAlerts).toContain('pageBlocked')
+    expect(h.summons).toEqual([])
+    expect(h.logs.some((l) => l.summary.includes('已自动点击'))).toBe(true)
+    h.dismisser.dispose()
+  })
+
+  it('只读模式（allowAutoClick=false）严格零点击，保持 RD-0066 告警与调出原页行为', async () => {
+    const h = makeHarness({ mode: 'running', allowAutoClick: false })
+    h.emitSnap({ modalOpen: true })
+    await h.flush()
+
+    expect(h.clicks).toBe(0)
+    expect(h.alerts).toHaveLength(1)
+    expect(h.alerts[0]!.code).toBe('pageBlocked')
+    expect(h.summons).toHaveLength(1)
+    expect(h.summons[0]!.reason).toBe('idleModal')
+
+    h.emitSnap({ modalOpen: false })
+    expect(h.clearedAlerts).toContain('pageBlocked')
+    expect(h.resolvedCount).toBe(1)
+    h.dismisser.dispose()
+  })
+
+  it('未开播时严格零点击', async () => {
+    const h = makeHarness({ mode: 'running', liveStartedAt: undefined as unknown as number })
+    h.emitSnap({ modalOpen: true, live: false })
+    await h.flush()
+
+    expect(h.clicks).toBe(0)
+    expect(h.alerts).toHaveLength(1)
+    h.dismisser.dispose()
+  })
+
+  it('点击后弹窗未关闭（sticky）：最多点 1 次，回读超时后立即降级发 pageBlocked 告警、调出原页并记失败日志', async () => {
+    const h = makeHarness({ mode: 'running', sticky: true, verifyTimeoutMs: 120, verifyPollMs: 30 })
+    h.emitSnap({ modalOpen: true })
+    await h.flush()
+
+    expect(h.clicks).toBe(1)
+    expect(h.modalOpen).toBe(true)
+    expect(h.alerts).toHaveLength(1)
+    expect(h.alerts[0]!.code).toBe('pageBlocked')
+    expect(h.alerts[0]!.message).toContain('未成功')
+    expect(h.summons).toHaveLength(1)
+    expect(h.summons[0]!.reason).toBe('idleModal')
+    expect(h.logs.some((l) => l.summary.includes('未能自动恢复'))).toBe(true)
+
+    // 同一轮弹窗持续上报快照不会再次点击
+    h.emitSnap({ modalOpen: true })
+    await h.flush()
+    expect(h.clicks).toBe(1)
+    h.dismisser.dispose()
+  })
+
+  it('冷却期防循环：60 秒内再次弹出直接降级不重复点击；满冷却期后恢复自动点击', async () => {
+    const h = makeHarness({ mode: 'running', cooldownMs: 60_000 })
+    // 第一次成功自动关闭
+    h.emitSnap({ modalOpen: true })
+    await h.flush()
+    expect(h.clicks).toBe(1)
+    expect(h.modalOpen).toBe(false)
+
+    // 10 秒后再次弹出 -> 命中冷却期，零点击，立刻降级调出
+    h.advance(10_000)
+    h.emitSnap({ modalOpen: true })
+    await h.flush()
+    expect(h.clicks).toBe(1)
+    expect(h.summons).toHaveLength(1)
+    expect(h.alerts[0]!.message).toContain('短时间内再次弹出')
+
+    // 人工关闭后，再过 60 秒以上再次弹出 -> 冷却结束，可再次自动关闭
+    h.emitSnap({ modalOpen: false })
+    h.advance(61_000)
+    h.emitSnap({ modalOpen: true })
+    await h.flush()
+    expect(h.clicks).toBe(2)
+    expect(h.modalOpen).toBe(false)
+    h.dismisser.dispose()
+  })
+
+  it('找不到唯一“恢复”按钮（如验证码弹窗）或按钮被禁用时：零点击并立即降级', async () => {
+    const h = makeHarness({ mode: 'running', locateResult: { found: false } })
+    h.emitSnap({ modalOpen: true })
+    await h.flush()
+
+    expect(h.clicks).toBe(0)
+    expect(h.summons).toHaveLength(1)
+    expect(h.alerts[0]!.code).toBe('pageBlocked')
+    expect(h.logs[0]!.detail).toContain('未定位到唯一可点击的“恢复”按钮')
+    h.dismisser.dispose()
+  })
+
+  it('点击后跳转到登录页：立即降级交由人工处理', async () => {
+    const h = makeHarness({ mode: 'running', loginAfterClick: true })
+    h.emitSnap({ modalOpen: true })
+    await h.flush()
+
+    expect(h.clicks).toBe(1)
+    expect(h.summons).toHaveLength(1)
+    expect(h.logs[0]!.detail).toContain('登录状态')
+    h.dismisser.dispose()
+  })
+})

@@ -265,6 +265,7 @@
           hostMessages: [],
           overlay: faults.has('covered'),
           idleModal: faults.has('idleModal'),
+          idleModalSticky: false,
           /** 正在改价的商品序号，0 表示改价窗口没开 */
           editing: 0,
           /** 点了几次“保存”（包括没反应的），测试用 */
@@ -787,7 +788,11 @@
           if (!state.idleModal || faults.has('login')) return
           const wrap = h(`<div role="dialog" aria-modal="true" class="auxo-modal-wrap"><div class="auxo-modal"><h3>检测到您长时间未操作</h3><p>为保障您的账号安全，系统已自动唤起保护机制</p></div></div>`)
           const btn = h(`<button type="button">恢复</button>`)
-          btn.addEventListener('click', () => { state.idleModal = false; renderIdleModal() })
+          btn.addEventListener('click', () => {
+            if (state.idleModalSticky) return
+            state.idleModal = false
+            renderIdleModal()
+          })
           wrap.firstElementChild.appendChild(btn)
           document.body.appendChild(wrap)
         }
@@ -830,7 +835,11 @@
           setOnline(n) { state.online = n; renderHeader() },
           openOverlay() { state.overlay = true; renderOverlay() },
           closeOverlay() { state.overlay = false; renderOverlay() },
-          setIdleModal(on) { state.idleModal = Boolean(on); renderIdleModal() },
+          setIdleModal(on, opts) {
+            state.idleModal = Boolean(on)
+            state.idleModalSticky = Boolean(opts && opts.sticky)
+            renderIdleModal()
+          },
           openEdit(index) { state.editing = index; renderEdit() },
           /** fault=popdisabled：让变灰的“弹出讲解卡”恢复 */
           enablePop() { state.popEnabled = true; renderCart() },

@@ -42,6 +42,7 @@ export interface MockApi {
     editing: number
     overlay: boolean
     idleModal: boolean
+    idleModalSticky?: boolean
     cart: { index: number; title: string; price: number; stock: number }[]
     comments: { user: string; text: string }[]
     /** 从回复框发出去的评论 */
@@ -55,7 +56,7 @@ export interface MockApi {
   setOnline(n: number): void
   openOverlay(): void
   closeOverlay(): void
-  setIdleModal(on: boolean): void
+  setIdleModal(on: boolean, opts?: { sticky?: boolean }): void
   openEdit(index: number): void
   closeEdit(): void
   /** 虚拟列表：滚到指定位置（模拟运营自己滚动列表） */
@@ -150,6 +151,13 @@ export function loadMock(search = ''): MockPage {
         return owner && owner !== row ? vPlacedRect(row, owner) : vRowRect(row)
       }
       if (el.matches('.auxo-modal-wrap')) return { x: 0, y: 0, width: VIEWPORT.width, height: VIEWPORT.height }
+      if (el.closest('.auxo-modal-wrap')) {
+        const modal = el.closest('.auxo-modal-wrap')!
+        const btns = Array.from(modal.querySelectorAll(PLACED))
+        const idx = btns.indexOf(el)
+        if (idx >= 0) return { x: Math.round(VIEWPORT.width / 2) - 40 + idx * 96, y: Math.round(VIEWPORT.height / 2) - 15, width: 80, height: 30 }
+        return { x: Math.round(VIEWPORT.width / 2) - 180, y: Math.round(VIEWPORT.height / 2) - 100, width: 360, height: 200 }
+      }
       const top = absoluteTop(el)
       if (top === undefined) return { x: 0, y: -scrollY, width: 10, height: 10 }
       return { x: scroller() ? 100 : 800, y: top - scrollY, width: 80, height: 30 }
@@ -164,6 +172,25 @@ export function loadMock(search = ''): MockPage {
         if (inside({ x: TEXTAREA.x, y: TEXTAREA.y + i * TEXTAREA.gap, width: TEXTAREA.width, height: TEXTAREA.height }, x, y)) return overlay && !overlay.contains(el) ? overlay : el
       }
       const box = scroller()
+      const outer = outerPlaced()
+      const left = box ? 100 : 800
+      if (overlay) {
+        if (overlay.matches('.auxo-modal-wrap')) {
+          const btns = Array.from(overlay.querySelectorAll(PLACED))
+          for (let i = 0; i < btns.length; i++) {
+            const el = btns[i]!
+            const r = { x: Math.round(VIEWPORT.width / 2) - 40 + i * 96, y: Math.round(VIEWPORT.height / 2) - 15, width: 80, height: 30 }
+            if (x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height) return pointable(el)
+          }
+          return overlay
+        }
+        for (let i = 0; i < outer.length; i++) {
+          const el = outer[i]!
+          if (!overlay.contains(el)) continue
+          const r = { x: left, y: 40 + i * ROW_HEIGHT - scrollY, width: 80, height: 30 }
+          if (x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height) return pointable(el)
+        }
+      }
       if (box && inList(x, y)) {
         if (overlay) return overlay
         // 列表里那一整层暂时不收点击（scrolllock）：点到的是外面的滚动容器
@@ -178,8 +205,6 @@ export function loadMock(search = ''): MockPage {
         return box
       }
       // 和 rect() 算的一样（第 i 个列表外的按钮在 40 + i × 行高），只是不再每个元素都重新查一遍列表
-      const outer = outerPlaced()
-      const left = box ? 100 : 800
       for (let i = 0; i < outer.length; i++) {
         const el = outer[i]!
         const r = { x: left, y: 40 + i * ROW_HEIGHT - scrollY, width: 80, height: 30 }
@@ -199,7 +224,7 @@ export function loadMock(search = ''): MockPage {
     },
     scrollIntoView(el) {
       if (vRowOf(el)) return
-      if (el.matches('.auxo-modal-wrap')) return { x: 0, y: 0, width: VIEWPORT.width, height: VIEWPORT.height }
+      if (el.matches('.auxo-modal-wrap') || el.closest('.auxo-modal-wrap')) return
       const top = absoluteTop(el)
       if (top !== undefined) scrollY = Math.max(0, top - VIEWPORT.height / 2)
     },

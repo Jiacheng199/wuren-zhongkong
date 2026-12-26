@@ -124,7 +124,7 @@ export interface PageSnapshotEx extends PageSnapshot {
   cartRestricted?: boolean
   /** 按滚动区域的总高度估出来的商品总数（cartPartial 时才有，只是估计） */
   cartTotalEstimate?: number
-  /** 百应页面当前是否弹出“检测到您长时间未操作”全屏保护遮罩（纯只读识别，绝不自动点击） */
+  /** 百应页面当前是否弹出“检测到您长时间未操作”全屏保护遮罩（预加载侧纯只读识别，是否自动点击由主进程受控决定） */
   idleProtectionModal?: boolean
 }
 
@@ -213,6 +213,8 @@ export type LocateTargetEx =
   | { type: 'formButton'; form: string; button: string }
   /** 单独的输入框，key 是输入框规则的 key（评论回复框是 commentInput）。返回的 text 是它的提示文字 */
   | { type: 'input'; key: string }
+  /** 百应“检测到您长时间未操作”闲置保护弹窗内唯一可见的“恢复”按钮（严禁匹配验证码、登录或其他弹窗） */
+  | { type: 'idleProtectionResume' }
 
 /** 一个表单 / 弹窗当前的状态 */
 export interface FormState {

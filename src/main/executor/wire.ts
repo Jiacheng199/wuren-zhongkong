@@ -21,7 +21,7 @@
  */
 import type { PageRules } from '@shared/adapter'
 import type { ActionExecutor, Engine } from '@shared/engine'
-import type { CartRow } from '@shared/types'
+import type { CartRow, LogEntry } from '@shared/types'
 import type { ManualActionPayload, PageSnapshotEx } from '../../preload/page/protocol'
 import { createPageBridge, type PageBridgeEx, type PageWebContents } from './bridge'
 import { createCartCatalog, type CartCatalog } from './cartCatalog'
@@ -30,6 +30,7 @@ import { createExecutor, type ExecutorOptions } from './executor'
 import { automaticCart } from './autoCart'
 import { installBackgroundExplain } from './backgroundExplain'
 import { IDLE_MODAL_ALERT_MESSAGE, IDLE_MODAL_HINT, IDLE_MODAL_SUMMON_MESSAGE } from './blockerMessage'
+import { createIdleModalDismisser, type IdleModalDismisserOptions } from './idleModalDismiss'
 import type { BackgroundExplainState, GuardVerdict, SameSessionDiag } from './sameSessionGuard'
 
 export type EnginePort = Pick<Engine, 'reportPage' | 'noteManualAction' | 'raiseAlert' | 'clearAlert'>
@@ -266,6 +267,8 @@ export interface ConnectOptions {
   onSummonNeeded?: (signal: SummonSignal) => void
   /** 上面那种情况过去了（重新登录了、回到中控台了）。covered 没有“过去了”，下一次点击成功就算过去 */
   onSummonResolved?: (reason: SummonReason) => void
+  /** 是否由 connectPageToEngine 直接发 idleModal 的告警与调出信号（默认 true；installPageAdapter 接入自动恢复控制器时置 false） */
+  manageIdleModal?: boolean
 }
 
 /** connectPageToEngine 的返回值：本身是“取消接线”的函数（老用法照旧），另外带两个方法 */
@@ -294,6 +297,7 @@ export interface PageConnection {
  */
 export function connectPageToEngine(bridge: Pick<PageBridgeEx, 'onSnapshot' | 'onManualAction'>, engine: EnginePort, options: ConnectOptions = {}): PageConnection {
   const alerts = options.alerts ?? true
+  const manageIdleModal = options.manageIdleModal ?? true
   let lastReported = ''
   const liveClock = createLiveClock()
   /** 最近一份中控台快照里要上报的东西（手动校正后要立刻重报一次，用得上） */
@@ -345,10 +349,12 @@ export function connectPageToEngine(bridge: Pick<PageBridgeEx, 'onSnapshot' | 'o
     if (!expired && loginSignaled) resolved('loginExpired')
     loginSignaled = expired
 
-    const idleModal = snap.page === 'liveConsole' && snap.loggedIn && snap.idleProtectionModal === true
-    if (idleModal && !idleModalSignaled) signal('idleModal', IDLE_MODAL_SUMMON_MESSAGE)
-    if (!idleModal && idleModalSignaled) resolved('idleModal')
-    idleModalSignaled = idleModal
+    if (manageIdleModal) {
+      const idleModal = snap.page === 'liveConsole' && snap.loggedIn && snap.idleProtectionModal === true
+      if (idleModal && !idleModalSignaled) signal('idleModal', IDLE_MODAL_SUMMON_MESSAGE)
+      if (!idleModal && idleModalSignaled) resolved('idleModal')
+      idleModalSignaled = idleModal
+    }
 
     const elsewhere = !expired && snap.page !== 'liveConsole'
     if (!elsewhere) {
@@ -385,10 +391,12 @@ export function connectPageToEngine(bridge: Pick<PageBridgeEx, 'onSnapshot' | 'o
       if (!expired && loginAlert) engine.clearAlert('loginExpired')
       loginAlert = expired
 
-      const idleModal = snap.page === 'liveConsole' && snap.loggedIn && snap.idleProtectionModal === true
-      if (idleModal && !idleModalAlert) engine.raiseAlert({ code: 'pageBlocked', feature: 'F5', message: IDLE_MODAL_ALERT_MESSAGE })
-      if (!idleModal && idleModalAlert) engine.clearAlert('pageBlocked')
-      idleModalAlert = idleModal
+      if (manageIdleModal) {
+        const idleModal = snap.page === 'liveConsole' && snap.loggedIn && snap.idleProtectionModal === true
+        if (idleModal && !idleModalAlert) engine.raiseAlert({ code: 'pageBlocked', feature: 'F5', message: IDLE_MODAL_ALERT_MESSAGE })
+        if (!idleModal && idleModalAlert) engine.clearAlert('pageBlocked')
+        idleModalAlert = idleModal
+      }
 
       missingNames = snap.page === 'liveConsole' ? snap.missing : []
       checkMissing()
@@ -536,10 +544,14 @@ export function connectPageToEngine(bridge: Pick<PageBridgeEx, 'onSnapshot' | 'o
 
 export interface InstallOptions {
   webContents: PageWebContents
-  engine: EnginePort & Pick<Engine, 'setExecutor'>
+  engine: EnginePort & Pick<Engine, 'setExecutor'> & Partial<Pick<Engine, 'getState' | 'subscribe'>>
   rules: PageRules
   executor?: Omit<ExecutorOptions, 'bridge'>
   connect?: ConnectOptions
+  /** 可审计日志写入回调（供闲置保护弹窗自动恢复等记录操作日志） */
+  log?: (entry: Omit<LogEntry, 'id' | 'at'>) => void
+  /** 百应“检测到您长时间未操作”闲置保护弹窗自动点击“恢复”控制器参数（RD-0072） */
+  idleModal?: Partial<Pick<IdleModalDismisserOptions, 'enabled' | 'cooldownMs' | 'verifyTimeoutMs' | 'verifyPollMs'>>
   /**
    * 该把收在后台的页面调出来给运营看的情况：登录失效、跳到别处（来自页面快照），
    * 执行动作时按钮或整个商品列表被弹窗挡住（来自执行器）。见 SummonSignal
@@ -608,11 +620,29 @@ export function installPageAdapter(options: InstallOptions): PageAdapter {
   })
   const onSummonNeeded = options.onSummonNeeded ?? options.connect?.onSummonNeeded
   const onSummonResolved = options.onSummonResolved ?? options.connect?.onSummonResolved
+  const hasEngineState = typeof options.engine.getState === 'function' && typeof options.engine.subscribe === 'function'
+  const idleModalManaged = hasEngineState && options.connect?.manageIdleModal !== true
   const connection = connectPageToEngine(bridge, options.engine, {
     ...options.connect,
+    ...(idleModalManaged ? { manageIdleModal: false } : {}),
     ...(onSummonNeeded ? { onSummonNeeded } : {}),
     ...(onSummonResolved ? { onSummonResolved } : {})
   })
+  const idleDismisser = idleModalManaged
+    ? createIdleModalDismisser({
+        bridge,
+        engine: options.engine as Pick<Engine, 'getState' | 'subscribe' | 'raiseAlert' | 'clearAlert'>,
+        allowAutoClick: true,
+        enabled: options.idleModal?.enabled ?? true,
+        alerts: options.connect?.alerts ?? true,
+        ...(onSummonNeeded ? { onFallbackSummon: onSummonNeeded } : {}),
+        ...(onSummonResolved ? { onResolved: () => onSummonResolved('idleModal') } : {}),
+        ...(options.log ? { log: options.log } : {}),
+        ...(options.idleModal?.cooldownMs !== undefined ? { cooldownMs: options.idleModal.cooldownMs } : {}),
+        ...(options.idleModal?.verifyTimeoutMs !== undefined ? { verifyTimeoutMs: options.idleModal.verifyTimeoutMs } : {}),
+        ...(options.idleModal?.verifyPollMs !== undefined ? { verifyPollMs: options.idleModal.verifyPollMs } : {})
+      })
+    : undefined
   const background = installBackgroundExplain(
     options.webContents as Electron.WebContents,
     bridge,
@@ -675,6 +705,7 @@ export function installPageAdapter(options: InstallOptions): PageAdapter {
       : {}),
     isBusy: () => busy > 0,
     dispose() {
+      idleDismisser?.dispose()
       background?.dispose()
       sweeper.stop()
       connection.dispose()
