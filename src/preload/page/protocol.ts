@@ -55,7 +55,7 @@ export interface FrameBeat {
 export interface PageCommentEx extends PageComment {
   /** 确定是在列表末尾新追加的 */
   appended?: boolean
-  /** 运营翻评论时露出来的、以前没读到过的旧评论。同时带 snapshotIndex：只记录、不回复，也不当成最新的显示 */
+  /** 运营翻评论时露出来的、以前没读到过的旧评论，排在同一次重读里读过的那些后面。同时带 snapshotIndex：只记录、不回复，也不当成最新的显示 */
   history?: boolean
 }
 

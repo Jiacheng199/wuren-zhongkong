@@ -263,6 +263,7 @@ describe('运营翻评论，百应结构', { timeout: 30_000 }, () => {
     let nodes = new Map<[string, string], Element>()
     let first = 0
     const draw = () => {
+      list.box.scrollTop = first * 30
       const old = nodes
       nodes = new Map(all.slice(first, first + SIZE).map((c) => [c, (how === 'kept' && old.get(c)) || list.row(...c)]))
       list.box.replaceChildren(...nodes.values())
@@ -284,6 +285,14 @@ describe('运营翻评论，百应结构', { timeout: 30_000 }, () => {
         first = Math.min(Math.max(0, first + by), all.length - SIZE)
         draw()
         await tick(ms)
+      },
+      /** 列表没变，页面上别处变了（计时每秒都在走） */
+      async idle(ms: number) {
+        for (let t = 0; t < ms; t += 1000) {
+          tab.page.document.body.toggleAttribute('hidden')
+          tab.page.document.body.toggleAttribute('hidden')
+          await tick(1000)
+        }
       },
       get first() { return first }
     }
@@ -356,20 +365,34 @@ describe('运营翻评论，百应结构', { timeout: 30_000 }, () => {
     tab.close()
   })
 
-  it('一下跳到很早以前没读过的地方，再慢慢往下翻：每条只记一次，不回复', async () => {
+  it('一下跳到很早以前没读过的地方，停一会儿，再慢慢往下翻：每条只记一次，不回复，提词屏不重排', async () => {
     const t = await setup()
     const tab = t.open(true)
     const all = Array.from({ length: 120 }, (_, i): [string, string] => (i % 15 === 5 ? [`观众${i}`, ASK] : ['观众', `第 ${i} 条`]))
     const list = virtualList(tab, 'kept', all)
     await tick(200_000)
+    const shown = t.shown()
     await list.scroll(-100)
+    await list.idle(8000)
     while (list.first < 100) await list.scroll(3)
     expect((await t.rows()).sort()).toEqual(text(all).sort())
     expect(t.replies).toHaveLength(0)
+    expect(t.shown()).toEqual(shown)
     await tick(4000)
     await list.add([['新来的', ASK]])
     expect(t.replies).toHaveLength(1)
     expect(t.shown().at(-1)).toBe(`新来的:${ASK}`)
+    tab.close()
+  })
+
+  it('跳上去的时候来了不止一屏新评论，再一下跳回底部：新评论照记、照显示', async () => {
+    const { t, tab, all, list } = await opened('kept')
+    await list.scroll(-40)
+    const added = Array.from({ length: 30 }, (_, i): [string, string] => ['观众', `刚说的 ${i}`])
+    await list.add(added, false)
+    await list.scroll(1000)
+    expect((await t.rows()).slice(-20)).toEqual(text(all.slice(-20)))
+    expect(t.shown().slice(-20)).toEqual(text(all.slice(-20)))
     tab.close()
   })
 
@@ -411,14 +434,111 @@ describe('运营翻评论，百应结构', { timeout: 30_000 }, () => {
     tab.close()
   })
 
+  it.each([
+    ['按住滚动条不放，刷新后还没来过新评论', 0, 'mousedown', 2000],
+    ['按住滚动条不放', 2, 'mousedown', 2000],
+    ['每滚一下滚轮，3.2 秒后才加载出来', 2, 'wheel', 3200]
+  ] as const)('一批接一批加载出更早的，%s：都认得出是旧的；之后的新评论一条不漏', async (_name, came, how, wait) => {
+    const t = await setup()
+    const tab = t.open(true)
+    const list = realList(tab)
+    const { WheelEvent, MouseEvent } = tab.page.window as Window & typeof globalThis
+    const touch = () => list.box.dispatchEvent(how === 'wheel' ? new WheelEvent('wheel', { bubbles: true, deltaY: -300 }) : new MouseEvent('mousedown', { bubbles: true }))
+    await tick(10_000)
+    for (let i = 0; i < came; i++) {
+      list.box.append(list.row('甲', `先来的 ${i}`))
+      await tick(5000)
+    }
+    const before = await t.counts()
+    touch()
+    await tick(4000)
+    for (let k = 4; k >= 0; k--) {
+      if (how === 'wheel') touch()
+      await tick(wait)
+      list.box.prepend(...Array.from({ length: 10 }, (_, i) => list.row(`老观众${k * 10 + i}`, i === 3 ? ASK : `旧的 ${k * 10 + i}`)))
+      await tick(200)
+    }
+    expect(await t.counts()).toMatchObject({ rows: before.rows + 50, replies: 0, shown: before.shown })
+    for (let i = 1; i <= 4; i++) {
+      await tick(130_000)
+      list.box.append(list.row(`新观众${i}`, ASK))
+      await tick(200)
+      expect(t.replies).toHaveLength(i)
+      expect(t.shown().at(-1)).toBe(`新观众${i}:${ASK}`)
+    }
+    tab.close()
+  })
+
+  it('翻出来的旧评论里有和屏上读过的一字不差的：多记一条，提词屏不变', async () => {
+    const t = await setup()
+    const tab = t.open(true)
+    const list = realList(tab)
+    await tick(10_000)
+    for (const [user, text] of [['甲', '1'], ['乙', '好看']] as const) {
+      list.box.append(list.row(user, text))
+      await tick(2000)
+    }
+    const [rows, shown] = [await t.rows(), t.shown()]
+    list.box.dispatchEvent(new (tab.page.window as Window & typeof globalThis).WheelEvent('wheel', { bubbles: true, deltaY: -300 }))
+    list.box.prepend(list.row('丁', '早的'), list.row('甲', '1'))
+    await tick(200)
+    expect(await t.rows()).toEqual([...rows, '丁:早的', '甲:1'])
+    expect(t.shown()).toEqual(shown)
+    tab.close()
+  })
+
+  it.each([
+    ['平台删的', false],
+    ['运营在列表上点着删的', true]
+  ] as const)('最后一条被删掉（%s），过一阵同一个人又说一遍：照记、照显示、照回复', async (_name, click) => {
+    const t = await setup()
+    const tab = t.open(true)
+    const list = realList(tab)
+    await tick(10_000)
+    list.box.append(list.row('甲', ASK))
+    await tick(200_000)
+    const before = await t.counts()
+    expect(before.replies).toBe(1)
+    const last = list.box.lastElementChild!
+    const { MouseEvent } = tab.page.window as Window & typeof globalThis
+    if (click) for (const type of ['mousedown', 'mouseup']) last.dispatchEvent(new MouseEvent(type, { bubbles: true }))
+    last.remove()
+    await tick(200_000)
+    list.box.append(list.row('甲', ASK), list.row('丙', '新的'))
+    await tick(200)
+    expect(await t.counts()).toMatchObject({ rows: before.rows + 2, replies: 2, shown: before.shown + 2 })
+    tab.close()
+  })
+
+  it('往上翻了一点，只有最后一行出了屏幕，停一会儿再翻回来：不当成新说的', async () => {
+    const t = await setup()
+    const tab = t.open(true)
+    const list = realList(tab)
+    const wheel = () => list.box.dispatchEvent(new (tab.page.window as Window & typeof globalThis).WheelEvent('wheel', { bubbles: true, deltaY: 30 }))
+    await tick(10_000)
+    list.box.append(list.row('甲', ASK))
+    await tick(200_000)
+    const before = await t.counts()
+    wheel()
+    list.box.lastElementChild!.remove()
+    await tick(200_000)
+    wheel()
+    list.box.append(list.row('甲', ASK))
+    await tick(200)
+    expect(await t.counts()).toMatchObject({ rows: before.rows, replies: before.replies, shown: before.shown })
+    tab.close()
+  })
+
   it('新评论从顶上来的列表：正在翻的时候来的新评论也不漏，底下翻出来的旧评论不显示、不回复', async () => {
     const t = await setup()
     const tab = t.open(true)
     const list = realList(tab)
     const wheel = () => list.box.firstElementChild!.dispatchEvent(new (tab.page.window as Window & typeof globalThis).WheelEvent('wheel', { bubbles: true, deltaY: 300 }))
     await tick(10_000)
-    list.box.prepend(list.row('甲', '好看'))
-    await tick(5000)
+    for (const text of ['好看', '多少钱']) {
+      list.box.prepend(list.row('甲', text))
+      await tick(5000)
+    }
     const before = await t.counts()
     wheel()
     list.box.append(...Array.from({ length: 20 }, (_, i) => list.row(...line(i))))

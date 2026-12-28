@@ -16,6 +16,8 @@ export interface CommentTrail {
    * 接不上又不是运营跳过去的（比如中间删了一条），从这一屏重新记，返回 undefined
    */
   move(keys: string[], moved: number | undefined, scrolling: boolean, jumped: boolean): ScreenPlace | undefined
+  /** 当前这一屏原来有 count 行，删掉几行后剩下这些 */
+  replace(count: number, keys: string[]): void
   clear(): void
 }
 
@@ -61,6 +63,9 @@ export function createCommentTrail(): CommentTrail {
         at -= 2000
       }
       return { above, below }
+    },
+    replace(count, keys) {
+      if (!adrift) rows.splice(at, count, ...keys)
     },
     clear() {
       rows = []

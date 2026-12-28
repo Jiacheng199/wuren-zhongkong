@@ -45,6 +45,16 @@ describe('读到过的评论排成一条', () => {
     expect(t.move(screen(50, 60), undefined, false, false)).toBeUndefined()
   })
 
+  it('删掉几行后，被删的不再占位置，前面读过的还在', () => {
+    const t = createCommentTrail()
+    t.move(screen(0, 10), undefined, false, false)
+    t.move(screen(5, 15), 5, false, false)
+    t.replace(10, screen(5, 14))
+    expect(t.move(screen(5, 14), 0, false, false)).toEqual(read)
+    expect(t.move(screen(5, 15), 0, false, false)).toEqual({ above: 0, below: 1 })
+    expect(t.move(screen(0, 10), -5, true, true)).toEqual(read)
+  })
+
   it('读了几万条以后，近处的照样认得出', () => {
     const t = createCommentTrail()
     t.move(screen(0, 20), undefined, false, false)

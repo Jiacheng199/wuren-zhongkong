@@ -45,6 +45,7 @@ const snapshots = (): PageSnapshot[] => of<PageSnapshot>(PAGE_EVENTS.snapshotCha
 const comments = (): PageCommentEx[] => of<PageCommentEx>(PAGE_EVENTS.comment)
 const manual = (): ManualActionPayload[] => of<ManualActionPayload>(PAGE_EVENTS.manualAction)
 const userWheel = (page: MockPage, on: Element): boolean => on.dispatchEvent(new (page.window as Window & typeof globalThis).WheelEvent('wheel', { bubbles: true, deltaY: -100 }))
+const mouse = (page: MockPage, on: Element, type: string, buttons = 0): boolean => on.dispatchEvent(new (page.window as Window & typeof globalThis).MouseEvent(type, { bubbles: true, buttons }))
 /** 让页面变化的通知（微任务）和节流定时器都跑完 */
 const settle = (ms = 500): Promise<unknown> => vi.advanceTimersByTimeAsync(ms)
 
@@ -226,7 +227,7 @@ describe('页面代理：上报', () => {
     await show(3)
     expect(comments()).toHaveLength(6)
     await show(0)
-    expect(comments().slice(6).map((c) => [c.text, c.snapshotIndex, c.history])).toEqual([['0', 0, true], ['1', 1, true], ['2', 2, undefined], ['3', 3, undefined], ['4', 4, undefined]])
+    expect(comments().slice(6).map((c) => [c.text, c.snapshotIndex, c.history])).toEqual([['2', 0, undefined], ['3', 1, undefined], ['4', 2, undefined], ['0', 3, true], ['1', 4, true]])
     await show(3)
     await show(4)
     expect(comments()).toHaveLength(12)
@@ -244,6 +245,26 @@ describe('页面代理：上报', () => {
     await settle(100)
     expect(comments().at(-1)).toMatchObject({ text: '顶上来的' })
     expect(comments().at(-1)).not.toHaveProperty('history')
+  })
+
+  it.each([
+    ['一直按着', () => undefined, true],
+    ['按着时鼠标动了', (p: MockPage, box: Element) => mouse(p, box, 'mousemove', 1), true],
+    ['松开了', (p: MockPage, box: Element) => mouse(p, box, 'mouseup'), false],
+    ['松开时没收到 mouseup，之后鼠标动了', (p: MockPage, box: Element) => mouse(p, box, 'mousemove'), false]
+  ] as const)('在评论列表上按下鼠标，%s：过了 31 秒顶上多出来的行算不算翻出来的', async (_name, then, history) => {
+    const { page } = start()
+    await settle()
+    const box = page.document.querySelector('.cl_w8')!
+    mouse(page, box, 'mousedown', 1)
+    await settle()
+    then(page, box)
+    await settle(31_000)
+    const row = box.firstElementChild!.cloneNode(true) as Element
+    row.lastElementChild!.textContent = '顶上来的'
+    box.prepend(row)
+    await settle(100)
+    expect(comments().find((c) => c.text === '顶上来的')!.history ?? false).toBe(history)
   })
 
   it('运营在评论列表上点着时中间少了一行（删评、拉黑），新评论仍算追加', async () => {
