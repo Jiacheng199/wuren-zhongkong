@@ -50,13 +50,20 @@ function formatFeishuTime(raw: string): string {
 
 export function AcceptanceTab({ api, state, openConfig, onOpenFeedback, onSubmitted }: AcceptanceTabProps) {
   const [filter, setFilter] = useState<AcceptanceFilter>({ scope: 'pending', type: 'all', query: '' })
-  const [activeAction, setActiveAction] = useState<{ rdId: string; outcome: AcceptanceOutcome } | null>(null)
+  const [activeAction, setActiveAction] = useState<{ rdId: string; outcome: AcceptanceOutcome; isStale: boolean } | null>(null)
   const [recentRdIds, setRecentRdIds] = useState<Set<string>>(() => new Set())
   const [banner, setBanner] = useState<{ tone: 'ok' | 'warn'; text: string } | null>(null)
   const [expandedCriteria, setExpandedCriteria] = useState<Record<string, boolean>>({})
   const [staleOpen, setStaleOpen] = useState(false)
 
-  const rows = useMemo(() => (state ? mergeAcceptanceRows(state) : []), [state])
+  // 正在填的那条留在打开时的那一组：换组会重建卡片，写到一半的就丢了
+  const rows = useMemo(
+    () =>
+      (state ? mergeAcceptanceRows(state) : []).map((row) =>
+        row.item.rdId === activeAction?.rdId ? { ...row, isStale: activeAction.isStale } : row
+      ),
+    [state, activeAction]
+  )
   const counts = useMemo(() => pendingCounts(state), [state])
   const groups = useMemo(
     () => (state ? groupAcceptanceRows(rows, filter, state.appVersion, recentRdIds) : []),
@@ -96,7 +103,8 @@ export function AcceptanceTab({ api, state, openConfig, onOpenFeedback, onSubmit
   const staleGroup = groups.find((g) => g.id === 'stale-pending')
   // 搜索命中收起的条目时直接展开，不然会以为没搜到
   const searching = filter.query.trim().length > 0
-  const staleShown = staleOpen || searching
+  const staleCards =
+    staleOpen || searching ? staleGroup?.rows : staleGroup?.rows.filter((row) => row.item.rdId === activeAction?.rdId)
 
   const renderCards = (cards: AcceptanceRow[]) => (
     <ul className="ac-card-list">
@@ -115,7 +123,9 @@ export function AcceptanceTab({ api, state, openConfig, onOpenFeedback, onSubmit
             activeOutcome={isActive ? activeAction.outcome : null}
             onSelectOutcome={(outcome) =>
               setActiveAction((cur) =>
-                cur && cur.rdId === row.item.rdId && cur.outcome === outcome ? null : { rdId: row.item.rdId, outcome }
+                cur && cur.rdId === row.item.rdId && cur.outcome === outcome
+                  ? null
+                  : { rdId: row.item.rdId, outcome, isStale: row.isStale }
               )
             }
             onCancelAction={() => setActiveAction(null)}
@@ -265,9 +275,9 @@ export function AcceptanceTab({ api, state, openConfig, onOpenFeedback, onSubmit
             )}
           </div>
           <p className="ac-stale-hint">
-            发布满 7 天、之后又出了好几个新版的，或者一直没有发布版本的，只要没人报过没修好，就自动收到这里，不用再逐条测。飞书里仍是“待验证”。想再测哪一条，点它的“待复测”写一句原因，它就回到上面。
+            发布满 7 天、之后又出了好几个新版的，只要没人报过没修好，就自动收到这里，不用再逐条测。飞书里仍是“待验证”。想再测哪一条，点它的“待复测”写一句原因，它就回到上面。
           </p>
-          {staleShown && renderCards(staleGroup.rows)}
+          {!!staleCards?.length && renderCards(staleCards)}
         </section>
       )}
     </main>

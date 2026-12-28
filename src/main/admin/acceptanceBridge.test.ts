@@ -277,7 +277,7 @@ describe('staleAcceptance 老验收判断', () => {
   const released = ['0.1.97', '0.1.98', '0.1.99', '0.1.100', '0.1.145']
   const rel = (version: string, over: Record<string, unknown> = {}) => ({ version, released: true, releasedAt: now - 15 * 86_400_000, ...over })
   const rd = (over: Record<string, unknown> = {}) => ({
-    status: '待验证', notes: ['Windows 检查 #180 未通过，到 0.1.97 已通过', null], releases: [rel('0.1.97')], feedbacks: [], updatedAt: now - 12 * 86_400_000, ...over
+    status: '待验证', notes: ['Windows 检查 #180 未通过，到 0.1.97 已通过', null], releases: [rel('0.1.97')], feedbacks: [], ...over
   })
   const kind = (over: Record<string, unknown> = {}, versions = released) => staleAcceptance(rd(over), versions, now)?.kind ?? null
 
@@ -308,16 +308,11 @@ describe('staleAcceptance 老验收判断', () => {
     expect(kind({ releases: [rel('0.1.97'), rel('0.1.98', { releasedAt: now - 1 })] }, ['0.1.99', '0.1.100', '0.1.145'])).toBeNull()
   })
 
-  it('版本对不上、还没发布、没有发布日期的拿不准，留着', () => {
+  it('没填发布版本、版本对不上、还没发布、没有发布日期的拿不准，留着', () => {
+    expect(kind({ releases: [] })).toBeNull()
     expect(kind({ releases: [rel('0.1.97'), undefined] })).toBeNull()
     expect(kind({ releases: [rel('0.1.97', { released: false })] })).toBeNull()
     expect(kind({ releases: [rel('0.1.97', { releasedAt: null })] })).toBeNull()
-  })
-
-  it('没有发布版本的看多久没更新', () => {
-    expect(kind({ releases: [], updatedAt: now - STALE_AFTER_MS })).toBe('unreleased')
-    expect(kind({ releases: [], updatedAt: now - STALE_AFTER_MS + 1 })).toBeNull()
-    expect(kind({ releases: [], updatedAt: null })).toBeNull()
   })
 
   it('关联反馈还在处理、读不到，或者是用这一版及以后的版本报的，留着', () => {
@@ -340,7 +335,7 @@ describe('staleAcceptance 老验收判断', () => {
         task('0017', {}),
         task('0018', { 验收结果: '[实际测试结果 · 2026-12-20 10:00 · v0.1.98] 测试失败：没弹' }),
         task('0019', { 用户反馈: [{ id: 'fbLate' }] }),
-        task('0024', { 发布版本: null }),
+        task('0024', { 发布版本: null, 更新时间: '2026-11-20T10:00:00.000+08:00' }),
         task('0009', { 发布版本: [{ id: 'v80' }] }),
         task('0087', { 发布版本: [{ id: 'v145' }], 更新时间: '2026-12-28T23:00:00.000+08:00' })
       ],
@@ -354,8 +349,8 @@ describe('staleAcceptance 老验收判断', () => {
     const bridge = createAcceptanceBridge(dir, { run: createFakeLarkRun(state), now: () => now })
     const summary = await bridge.refresh()
     const byId = Object.fromEntries(bridge.catalog().items.map((i: { rdId: string; stale?: string }) => [i.rdId, i.stale ?? '']))
-    expect(byId).toEqual({ 'RD-0017': 'old', 'RD-0018': '', 'RD-0019': '', 'RD-0024': 'unreleased', 'RD-0087': '' })
-    expect(summary).toMatchObject({ total: 5, pendingCount: 3, staleCount: 2, error: '' })
+    expect(byId).toEqual({ 'RD-0017': 'old', 'RD-0018': '', 'RD-0019': '', 'RD-0024': '', 'RD-0087': '' })
+    expect(summary).toMatchObject({ total: 5, pendingCount: 4, staleCount: 1, error: '' })
     expect(state.upserts).toEqual([])
     expect(now - Date.parse('2026-11-20T00:00:00.000+08:00')).toBeGreaterThan(STALE_DROP_MS)
   })

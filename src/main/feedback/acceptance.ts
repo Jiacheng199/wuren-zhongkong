@@ -113,7 +113,7 @@ function sanitizeRdItem(raw: unknown): AcceptanceRdItem | undefined {
     releaseVersions: [...versions],
     acceptanceCriteria,
     ...(latestResult ? { latestResult } : {}),
-    ...(raw['stale'] === 'old' || raw['stale'] === 'unreleased' ? { stale: raw['stale'] } : {}),
+    ...(raw['stale'] === 'old' ? { stale: raw['stale'] } : {}),
     updatedAt
   }
 }
@@ -209,7 +209,7 @@ export function createAcceptanceService(options: AcceptanceServiceOptions): Acce
   const saveCatalog = (): void => {
     if (!catalog) return
     try {
-      writeJsonAtomic(options.dir, catalogFile, catalog)
+      writeJsonAtomic(options.dir, catalogFile, { ...catalog, savedBy: options.version })
     } catch {
       // 磁盘暂不可写时保留内存快照，等待下次更新重试落盘
     }
@@ -244,7 +244,10 @@ export function createAcceptanceService(options: AcceptanceServiceOptions): Acce
 
   const loadFromDisk = (): void => {
     try {
-      catalog = sanitizeCatalog(JSON.parse(readFileSync(catalogFile, 'utf8')))
+      const saved: unknown = JSON.parse(readFileSync(catalogFile, 'utf8'))
+      catalog = sanitizeCatalog(saved)
+      // 换过软件版本就不认存下来的 rev：上一版会丢掉它不认识的字段，要让后台重发一次
+      if (catalog && isRecord(saved) && saved['savedBy'] !== options.version) catalog.rev = ''
     } catch {
       catalog = undefined
     }
