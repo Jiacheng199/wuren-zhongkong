@@ -47,6 +47,11 @@ button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 .wzk-fixed > * { flex: none; }
 .wzk-fixed > .pending { flex: 0 1 auto; min-height: 190px; }
 .wzk-fixed > .alerts { flex: 0 1 auto; min-height: 54px; }
+/* 回复评论的卡片高一截；只有一张时整张露着，不压 */
+.wzk-fixed > .pending:has(.pcard-reply:first-child) { min-height: 276px; }
+.wzk-fixed > .pending:has(.pcard:only-child) { flex-shrink: 0; min-height: 0; }
+/* 有等你处理的动作时，滚动区先让出一点地方 */
+.wzk-fixed:has(> .pending) + .wzk-scroll { min-height: 76px; }
 
 /* 色调 */
 .tone-ok { color: var(--ok); }
@@ -71,8 +76,8 @@ button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 .dot.tone-ok { box-shadow: 0 0 0 4px rgba(52, 199, 123, .18); }
 .dot.tone-warn { box-shadow: 0 0 0 4px rgba(245, 166, 35, .2); }
 .dot.tone-danger { box-shadow: 0 0 0 4px rgba(255, 77, 79, .22); animation: blink 1s steps(2) infinite; }
-.status-title { font-size: 20px; font-weight: 700; letter-spacing: 1px; }
-.status-meta { margin-left: auto; color: var(--sub); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.status-title { font-size: 20px; font-weight: 700; letter-spacing: 1px; white-space: nowrap; }
+.status-meta { margin-left: auto; min-width: 0; color: var(--sub); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .status-detail { margin: 0; color: var(--sub); font-size: 13px; line-height: 1.4; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 6px; }
 /* 每格：左上是功能名，右上是小字（持续讲解、几条素材），下面是现在的方式。点了去设置 */
@@ -426,16 +431,39 @@ button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 .ls-pause-link { margin-left: auto; padding: 2px 6px; border: 0; background: none; color: var(--muted); font-size: 11px; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
 .ls-pause-link:hover { color: var(--warn); }
 
-/* 窗口矮：状态区压紧，把地方留给待处理和告警；接管按钮不变。还放不下时整个固定区能滚 */
-@media (max-height: 760px) {
-  .wzk-fixed { gap: 8px; padding-block: 8px; }
-  .status { gap: 6px; }
+/*
+ * 窗口矮（最小窗口里只有 550 像素高）：接管按钮和待处理挪到最上面，始终完整可见；
+ * 其余的按急不急往下排，放不下就在固定区里滚。
+ */
+@media (max-height: 820px) {
+  .wzk-fixed { gap: 7px; padding-block: 6px; }
+  .status { display: contents; }
+  .appmode { order: -6; padding-block: 3px; }
+  .appmode-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .appmode-btn { padding-block: 1px; }
+  .appmode-detail { display: none; }
+  /* 只读时反正发不了，“将发送到评论区”这些先不占地方 */
+  .appmode-readOnly ~ .pending :is(.reply-label, .reply-hint) { display: none; }
+  .status-head, .status-detail { order: -5; }
+  .takeover, .resume { order: -4; padding-block: 8px; }
+  .pending, .pending-empty { order: -3; }
+  .keep, .keep-resume, .keep-resume-msg { order: -2; padding-block: 4px; }
+  .alerts, .bk-notice { order: -1; }
+  .pcard { padding-block: 8px; }
+  .pcard-actions { margin-top: 8px; }
+  .reply-label { margin-top: 5px; }
+  .wzk-fixed > .pending { flex: none; gap: 4px; }
+  .wzk-fixed:has(.pcard-reply:first-child) + .wzk-scroll { min-height: 48px; }
+  .pending-list { max-height: max(40vh, 250px); }
   .wzk:not(.is-paused) .status-detail { display: none; }
   .tile { padding-block: 3px; }
-  .keep { padding-block: 4px; }
+  .wzk-footer { padding-block: 6px; }
 }
 
-/* 小屏放大时，档位和麦克风信息会把停止按钮挤到滚动区外。 */
+/* 小屏放大时，接管和停止按钮排在最前面，不会被挤到滚动区外。 */
 @media (max-width: 320px) and (max-height: 480px) {
-  .status > .keep, .status > .keep-resume { order: -1; }
+  .status-head, .status-detail { order: -4; }
+  .takeover, .resume { order: -6; }
+  .keep, .keep-resume { order: -5; }
+  .takeover-sub { display: none; }
 }
