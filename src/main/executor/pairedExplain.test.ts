@@ -3,6 +3,7 @@ import type { ActionRecord } from '@shared/types'
 import type { PageSnapshotEx } from '../../preload/page/protocol'
 import { createExecutor } from './executor'
 import { createFakeBridge } from './fakeBridge'
+import { PageNotReadyError } from './pageNotReady'
 import { checkPair, liveKey, pairedBridge } from './pairedExplain'
 
 const row = { cartIndex: 8, productId: 'test8', title: '方巾', explaining: true }
@@ -82,6 +83,15 @@ describe('双页讲解', () => {
       .catch((e: Error) => ({ ok: false, detail: e.message }))
     expect(result.ok, result.detail).toBe(ok)
     expect(clicks).toBe(1)
+  })
+  it.each(['前台', '后台'])('%s的商品序号暂时断开：不算换场，这一次不操作；读全以后照常', async which => {
+    let broken = true
+    const page = (name: string) => ({ ...live, ...(broken && name === which ? { cartRestricted: true } : {}) })
+    const back = { ...createFakeBridge(), getSnapshot: async () => page('后台') }
+    const pair = pairedBridge({ getSnapshot: async () => page('前台') }, back, key, pop, { ...row, seenAt: 1 }, () => {})
+    await expect(pair.getSnapshot()).rejects.toBeInstanceOf(PageNotReadyError)
+    broken = false
+    await expect(pair.getSnapshot()).resolves.toMatchObject({ currentExplainCartIndex: 8 })
   })
   it.each(['换品', '停止后重开', '完整列表', '身份缺失', '同号换货', '离开直播页', '切换场次', '首次讲解'])('重新出现时仍拦截%s', async reason => {
     const initial: PageSnapshotEx = { ...live, cartPartial: true, cart: [], currentExplainCartIndex: undefined }

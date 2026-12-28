@@ -5,9 +5,10 @@ import type { PageSnapshotEx } from '../../preload/page/protocol'
 import type { PageBridgeEx } from './bridge'
 import type { CatalogRow } from './cartCatalog'
 import { explainingRows, rowNames, type ExecutorBridge } from './executor'
-import { liveKey, settleExplain } from './pairedExplain'
+import { settleExplain } from './pairedExplain'
 import { formatRecheckCoveredMessage } from './blockerMessage'
-import type { WorkPageState } from './sameSessionGuard'
+import { PageNotReadyError } from './pageNotReady'
+import { identityChanged, type WorkPageState } from './sameSessionGuard'
 
 export const hiddenHint =
   '原直播页当前在前台显示（未隐藏），前台不会自动点击或滚动；百应页面暂未提供自动核验所需的账号、店铺或直播场次（无法核实账号、店铺或直播场次）。请点“开启后台运行”，或切到其他标签隐藏原页'
@@ -16,6 +17,26 @@ export function canRead(s: PageSnapshotEx) {
   return s.page === 'liveConsole' && s.loggedIn && s.live && !s.offline && !s.cartRestricted &&
     !s.missing.some(m => ['rules', 'cart', 'cart.index', 'cart.title'].includes(m))
 }
+
+/**
+ * 动作进行中原页出了必须停掉全部的事，返回原因；只是商品列表这一下没读全，返回 undefined（RD-0087）。
+ * 规则还没生效时什么都读不出来，不能据此说下播；页面真的重新加载由导航事件管。
+ */
+export function workPageFault(from: PageSnapshotEx, s: PageSnapshotEx): string | undefined {
+  if (s.offline) return '直播工作页网络已断开'
+  if (!s.loggedIn || s.page === 'login') return '直播工作页登录失效'
+  if (s.url !== from.url) return '直播工作页已变化'
+  if (s.missing.includes('rules')) return
+  if (s.page !== 'liveConsole' || !s.live || identityChanged(from, s)) return '直播工作页已变化'
+  return
+}
+
+export function unreadableHint(s: PageSnapshotEx): string {
+  return s.cartRestricted ? '商品列表这会儿没读全，或者被搜索、筛选、排序过' : '商品列表这会儿没读全'
+}
+
+/** 点完以后列表一直读不全，最多接着等这么久（和执行器等回读的时间一样） */
+const READBACK_SETTLE_MS = 3000
 
 // Electron 隐藏原生视图时 document.visibilityState 仍可能是 visible。只信绑定的视图及这一次隐藏。
 export function hiddenWorkPage(host: BaseWindow | undefined, front: WebContents, source: PageBridgeEx, interrupt: (visible: boolean) => void) {
@@ -64,10 +85,10 @@ export function hiddenWorkPage(host: BaseWindow | undefined, front: WebContents,
     async lease() {
       const token = epoch
       const current = () => token === epoch && allowed()
-      if (!current()) throw Error(hiddenHint)
+      if (!current()) throw new PageNotReadyError(hiddenHint)
       if (position === undefined) {
         const box = await source.cartView({ passive: true })
-        if (!current()) throw Error(hiddenHint)
+        if (!current()) throw new PageNotReadyError(hiddenHint)
         position = box.scrollTop
       }
       return current
@@ -146,20 +167,25 @@ export function originalExplain(
       ? { cartIndex: snap.currentExplainCartIndex, title: '' }
       : undefined
   let clicked = false
-  // 点之前读到新旧两行同时在讲：等它稳定。点完以后不在这里等，交给执行器的回读
-  const read = settleExplain(async () => {
+  const readOnce = async () => {
     check()
     const s = await source.getSnapshot()
     check()
-    if (!canRead(s) || s.url !== snap.url || liveKey(s) !== liveKey(snap)) throw Error('直播工作页已变化')
+    const fault = workPageFault(snap, s)
+    if (fault) throw Error(fault)
+    if (!canRead(s)) return s
     const matches = s.cart.filter(r => r.cartIndex === n || (row.productId ? r.productId === row.productId : r.pageRowId === row.pageRowId))
     if (matches.length > 1 || matches.some(r => r.cartIndex !== n || r.productId !== row.productId || r.pageRowId !== row.pageRowId || r.title !== row.title)) {
       throw Error('商品身份或排序变化，未继续操作')
     }
     return s
-  }, s => !clicked && explainingRows(s).length > 1)
+  }
+  // 商品列表这一下没读全：等它读全。点之前读到新旧两行同时在讲：等它稳定；点完以后这种不在这里等，交给执行器的回读
+  const readBefore = settleExplain(readOnce, s => !canRead(s) || explainingRows(s).length > 1)
+  const readAfter = settleExplain(readOnce, s => !canRead(s), READBACK_SETTLE_MS)
   const getSnapshot = async (signal?: AbortSignal) => {
-    const s = await read(signal)
+    const s = await (clicked ? readAfter : readBefore)(signal)
+    if (!canRead(s)) throw new PageNotReadyError(unreadableHint(s))
     const explaining = explainingRows(s)
     const explainingRow = explaining[0]
     if (!clicked && explaining.length > 1) throw Error(`讲解状态变化，未继续操作（页面同时显示 ${rowNames(explaining)}在讲解）`)

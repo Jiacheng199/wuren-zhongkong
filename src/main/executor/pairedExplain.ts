@@ -5,11 +5,17 @@ import type { PageBridgeEx } from './bridge'
 import type { CatalogRow } from './cartCatalog'
 import { formatRecheckCoveredMessage } from './blockerMessage'
 import { explainingRows, sleep, type ExecutorBridge } from './executor'
+import { PageNotReadyError } from './pageNotReady'
 
 export function liveKey(snap: PageSnapshotEx): string | undefined {
   const id = snap.liveIdentity
   if (snap.cartRestricted || snap.offline || snap.page !== 'liveConsole' || !snap.live || !snap.loggedIn || !id?.account || !id.shop || !id.room) return
   return JSON.stringify([id.account, id.shop, id.room])
+}
+
+/** 只认是不是同一场。商品序号暂时断开、列表被筛选（cartRestricted）不算换场，由核对商品的地方拦 */
+export function sessionKey(snap: PageSnapshotEx): string | undefined {
+  return liveKey({ ...snap, cartRestricted: false })
 }
 
 /** 点之前等讲解状态稳定：一次动作总共最多等 1 秒。页面只认登记后 2 秒内的软件点击，不能再长 */
@@ -20,8 +26,8 @@ const SETTLE_POLL_MS = 100
  * 切换商品时页面会短暂同时亮着新旧两行，这时不能点：点到正在讲解的商品会变成“取消讲解”。
  * 返回的函数会重读到 unclear 不成立为止；等不到、或者被接管了，就交回最后读到的，由调用方拒点。
  */
-export function settleExplain<T>(read: () => Promise<T>, unclear: (value: T) => boolean): (signal?: AbortSignal) => Promise<T> {
-  let left = SETTLE_MS
+export function settleExplain<T>(read: () => Promise<T>, unclear: (value: T) => boolean, maxMs = SETTLE_MS): (signal?: AbortSignal) => Promise<T> {
+  let left = maxMs
   return async signal => {
     let value = await read()
     while (unclear(value) && left > 0) {
@@ -64,7 +70,7 @@ export function checkPair(
   cached?: CatalogRow,
   options?: { overrideManual?: boolean; clicked?: boolean }
 ): void {
-  if (liveKey(front) !== key || liveKey(back) !== key) throw Error('两页账号、店铺或直播场次无法核对')
+  if (sessionKey(front) !== key || sessionKey(back) !== key) throw Error('两页账号、店铺或直播场次无法核对')
   if ([front, back].some(p => p.cartRestricted || p.missing.some(m => ['cart', 'cart.index', 'cart.title'].includes(m)))) throw Error('商品列表无法核实，请恢复全部商品和默认排序')
   const n = record.cartIndex
   const rows = front.cart.filter(r => r.cartIndex === n)
@@ -118,7 +124,8 @@ export function pairedBridge(
     checkActive()
     const pages = await Promise.all([front.getSnapshot(), back.getSnapshot()])
     checkActive()
-    if (pages.some(p => liveKey(p) !== key)) throw Error('后台讲解的登录状态或直播场次已变化')
+    if (pages.some(p => sessionKey(p) !== key)) throw Error('后台讲解的登录状态或直播场次已变化')
+    if (pages.some(p => p.cartRestricted)) throw new PageNotReadyError('商品列表无法核实，请恢复全部商品和默认排序')
     return pages
   }, pages => !clicked && pages.some(p => explainingRows(p).length > 1))
   const read = async (required = false, signal?: AbortSignal) => {
@@ -181,7 +188,7 @@ export function pairedBridge(
         const r = found.rect
         if (!found.found || !found.visible || found.disabled || !r || r.x !== rect.x || r.y !== rect.y ||
             r.width !== rect.width || r.height !== rect.height || found.text?.trim() !== (pop ? '弹出讲解卡' : '讲解')) {
-          throw Error('讲解按钮已变化或被遮挡')
+          throw Error('讲解按钮或状态已变化，未点击')
         }
         clicked = true
         onInputSent?.()

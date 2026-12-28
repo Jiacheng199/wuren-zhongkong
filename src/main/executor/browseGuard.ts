@@ -4,6 +4,7 @@ import type { Engine } from '@shared/engine'
 import type { BrowseProbeStage } from '@shared/types'
 import { PAGE_EVENTS_EX, type PageSnapshotEx } from '../../preload/page/protocol'
 import { createPageBridge } from './bridge'
+import { PageNotReadyError } from './pageNotReady'
 import { analyzeIdentity, identityChanged, identityConflict, type BrowseGuardInfo, type BrowseStatus } from './sameSessionGuard'
 
 export interface BrowseGuardOptions {
@@ -337,7 +338,7 @@ export function browseGuard(
     if (identityChanged(last, fresh)) stop('浏览页账号或场次变化')
     last = fresh
     evaluate()
-    if (state !== 'ready') throw Error('浏览页和原页状态待核对')
+    if (state !== 'ready') throw new PageNotReadyError('浏览页和原页状态待核对')
   }
   let lastLoading = !home.isDestroyed() && home.isLoadingMainFrame()
   const queryReady = () => {
