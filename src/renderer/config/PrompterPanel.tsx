@@ -102,9 +102,13 @@ function ObsSection({ obs, ready, onChange, onGo }: { obs: ObsConfig; ready: boo
   )
 }
 
-/** OBS 里的场景和来源。连上或断开时自动重读：多半是先去“播素材”页接好 OBS 再回来选 */
-function useObsSources(): { list: ObsSourceList | null; loading: boolean; reload(): void } {
+/**
+ * OBS 里的场景和来源。连接状态或没连上的原因变了就自动重读：运营多半是去“播素材”页接好 OBS 再回来，这一页切走后还挂着。
+ * off = OBS 连接没打开。
+ */
+function useObsSources(): { list: ObsSourceList | null; off: boolean; loading: boolean; reload(): void } {
   const [list, setList] = useState<ObsSourceList | null>(null)
+  const [off, setOff] = useState(false)
   const [loading, setLoading] = useState(false)
   const turn = useRef(0)
   const reload = useCallback(() => {
@@ -123,31 +127,32 @@ function useObsSources(): { list: ObsSourceList | null; loading: boolean; reload
   }, [])
   useEffect(() => {
     reload()
-    let connected: boolean | undefined
-    const off = window.wzkMedia?.onStatus((s) => {
-      const now = s.obs?.state === 'connected'
-      if (now === connected) return
-      connected = now
+    let last: string | undefined
+    const unsubscribe = window.wzkMedia?.onStatus(({ obs }) => {
+      const now = `${obs?.state} ${obs?.message}`
+      if (now === last) return
+      last = now
+      setOff(obs?.state === 'off')
       reload()
     })
     return () => {
       turn.current++
-      off?.()
+      unsubscribe?.()
     }
   }, [reload])
-  return { list, loading, reload }
+  return { list, off, loading, reload }
 }
 
 function SourceRows({ obs, onChange, onGo }: { obs: ObsConfig; onChange(next: ObsConfig): void; onGo: Props['onGo'] }) {
-  const { list, loading, reload } = useObsSources()
+  const { list, off, loading, reload } = useObsSources()
   const { unlisted, missing, groups } = obsSourceOptions(list, obs.source)
   const note = missing ? (
     <span className="warn">选的这个在 OBS 里没找到，提词屏上不会有画面。换一个，或者在 OBS 里把名字改回来。</span>
-  ) : list && !list.ok ? (
+  ) : off || (list && !list.ok) ? (
     <span className="warn">
-      {list.message || '没读到 OBS 里的场景和来源。'}
+      {off ? 'OBS 连接没打开。在“播素材”页的“画面怎么进直播间”里选“用 OBS”，再点“保存”。' : list?.message || '没读到 OBS 里的场景和来源。'}
       <button className="link" onClick={() => onGo('media')}>
-        去“播素材”页打开 OBS 连接
+        去“播素材”页{off ? '打开' : '看'} OBS 连接
       </button>
     </span>
   ) : undefined

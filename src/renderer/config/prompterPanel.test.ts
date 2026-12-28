@@ -116,7 +116,7 @@ describe('OBS 画面', () => {
     await render(source({ source: '小动画' }))
     expect(host.textContent).toContain('没连上 OBS')
     expect(select().selectedOptions[0]!.textContent).toBe('小动画')
-    await click(button('去“播素材”页打开 OBS 连接'))
+    await click(button('去“播素材”页看 OBS 连接'))
     expect(onGo).toHaveBeenCalledWith('media')
 
     listObsSources.mockImplementation(async () => LIST)
@@ -126,6 +126,35 @@ describe('OBS 画面', () => {
     const times = listObsSources.mock.calls.length
     await act(async () => mediaStatus({ obs: { state: 'connected' } }))
     expect(listObsSources).toHaveBeenCalledTimes(times)
+  })
+  it('没连上的原因变了（没打开 → 密码没填 → 密码不对），这里跟着变；没变就不重读', async () => {
+    let message = '没打开'
+    const push = (obs: { state: string; message?: string }) => act(async () => mediaStatus({ obs }))
+    listObsSources.mockImplementation(async () => ({ ...DOWN, message }))
+    await render(source())
+    await push({ state: 'off' })
+    message = 'OBS 设了密码，软件里还没填'
+    await push({ state: 'connecting' })
+    await push({ state: 'authFailed', message })
+    expect(host.textContent).toContain('软件里还没填')
+    message = 'OBS 的密码不对'
+    await push({ state: 'authFailed', message })
+    expect(host.textContent).toContain('OBS 的密码不对')
+    const times = listObsSources.mock.calls.length
+    await push({ state: 'authFailed', message })
+    expect(listObsSources).toHaveBeenCalledTimes(times)
+  })
+  it('OBS 连接没打开：写明在“播素材”页的哪里打开、要保存；打开了没连上的不这么说', async () => {
+    listObsSources.mockImplementation(async () => DOWN)
+    await render(source())
+    await act(async () => mediaStatus({ obs: { state: 'off' } }))
+    expect(host.textContent).toContain('在“播素材”页的“画面怎么进直播间”里选“用 OBS”，再点“保存”')
+    expect(host.textContent).not.toContain('没连上 OBS')
+    await click(button('去“播素材”页打开 OBS 连接'))
+    expect(onGo).toHaveBeenCalledWith('media')
+    await act(async () => mediaStatus({ obs: { state: 'reconnecting', message: '没连上 OBS' } }))
+    expect(host.textContent).toContain('没连上 OBS')
+    expect(host.textContent).not.toContain('画面怎么进直播间')
   })
   it('读取时报错也只是显示原因', async () => {
     listObsSources.mockImplementation(async () => Promise.reject(new Error("Error invoking remote method 'x': Error: 读不到")))
