@@ -5,7 +5,7 @@ import { enabled, kit, mockConfig, requireBuild } from './kit'
 
 const levels = { F1: 'hint', F2: 'confirm', F3: 'hint' } as const
 
-it.skipIf(!enabled)('缺身份前台拦截不刷屏、5→6→1状态回读可追溯，后台运行一次确认/取消与切页恢复正常', { timeout: 95_000 }, async () => {
+it.skipIf(!enabled)('缺身份前台拦截不刷屏、5→6→1状态回读可追溯，后台运行自动就绪、关闭副本与切页恢复正常', { timeout: 95_000 }, async () => {
   requireBuild()
   const app = await launchApp({
     config: mockConfig({
@@ -106,24 +106,10 @@ it.skipIf(!enabled)('缺身份前台拦截不刷屏、5→6→1状态回读可�
     expect((await k.state()).recent.find(r => r.id === r1.id)?.status).toBe('failed')
     expect(app.logs().some(l => l.kind === 'explainPop' && String(l.summary ?? '').includes('开始持续讲解 1 号') && String(l.detail ?? '').includes('页面回读'))).toBe(true)
 
-    // 点“后台运行”进入待确认同场 → 先点“取消”，确认回到原页且关闭副本、不残留旧指令
+    // 点一次“后台运行”，不用再点确认 → 后台就绪、告警清除、1 号续弹在隐藏原页成功执行
     await until('显示后台运行入口', () => app.run("return h.jsBar(\"!document.querySelector('#browse').hidden\")"))
     await app.run("await h.jsBar(\"document.querySelector('#browse').click()\")")
-    await until('出现待确认同场条', () => app.run("return h.jsBar(\"!document.querySelector('#check').hidden\")"))
-    // 待确认期间发起 2 号操作：明确提示“浏览页待确认同场”，零点击
-    expect(await explain(2)).toMatchObject({ ok: true })
-    const r2Before = await k.waitRecent('待确认前拦截 2 号', r => r.kind === 'explain' && r.cartIndex === 2 && r.status !== 'executing')
-    expect(r2Before.status).toBe('failed')
-    expect(r2Before.detail).toContain('确认同一场')
-
-    await app.run("await h.jsBar(\"document.querySelector('#cancel').click()\")")
-    await until('取消后关闭副本并回到原页', () => app.run('return h.copy === null && h.view.getVisible()'))
-
-    // 再次点“后台运行” → 点“确认同一场” → 后台就绪、告警清除、1 号续弹在隐藏原页成功执行
-    await app.run("await h.jsBar(\"document.querySelector('#browse').click()\")")
-    await until('再次出现待确认同场条', () => app.run("return h.jsBar(\"!document.querySelector('#check').hidden\")"))
-    await app.run("await h.jsBar(\"document.querySelector('#confirm').click()\")")
-    await until('确认后后台就绪且清掉等待告警', async () =>
+    await until('自动就绪且清掉等待告警', async () =>
       (await app.run("return h.jsBar(\"document.querySelector('#browse').dataset.status === 'ready'\")")) &&
       !(await k.state()).alerts.some(a => a.code === 'backgroundUnavailable')
     )
@@ -139,7 +125,7 @@ it.skipIf(!enabled)('缺身份前台拦截不刷屏、5→6→1状态回读可�
     await app.js('page', "(()=>{const a=document.createElement('a');a.href='screen.html';a.target='_blank';document.body.append(a);a.click()})()")
     await until('切到主播大屏隐藏原页', () => app.run('return !h.view.getVisible()'))
     expect(await explain(2)).toMatchObject({ ok: true })
-    const r2Ok = await k.waitRecent('切页后隐藏原页讲 2 号成功', r => r.kind === 'explain' && r.cartIndex === 2 && r.id !== r2Before.id && r.status !== 'executing')
+    const r2Ok = await k.waitRecent('切页后隐藏原页讲 2 号成功', r => r.kind === 'explain' && r.cartIndex === 2 && r.status !== 'executing')
     expect(r2Ok.status).toBe('succeeded')
     expect(await app.run('return h.frontInputs.filter(([, visible]) => visible)')).toEqual([])
     expect(await k.problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
@@ -163,7 +149,7 @@ it.skipIf(!enabled)('缺身份前台拦截不刷屏、5→6→1状态回读可�
   }
 })
 
-it.skipIf(!enabled)('关闭浏览副本后解除原页绑定限制，已知场次冲突强制暂停且迟到确认无效', { timeout: 75_000 }, async () => {
+it.skipIf(!enabled)('关闭浏览副本后解除原页绑定限制，已知场次冲突强制暂停且不自己恢复', { timeout: 75_000 }, async () => {
   requireBuild()
   const app = await launchApp({
     config: mockConfig({ levels }),
@@ -195,15 +181,18 @@ it.skipIf(!enabled)('关闭浏览副本后解除原页绑定限制，已知场�
     expect(ok3.status).toBe('succeeded')
     expect((await k.page()).clicks).toBe(0)
 
-    // 再次打开浏览副本并注入场次冲突：必须立即暂停且迟到确认无效
+    // 再次打开浏览副本并注入场次冲突：必须立即暂停，值改回来也不自己恢复
     await app.run("await h.jsBar(\"document.querySelector('#browse').click()\")")
     await until('浏览副本就绪', () => app.run("return h.jsBar(\"document.querySelector('#browse').dataset.status === 'ready'\")"))
     await app.run(`await h.copy.executeJavaScript("document.documentElement.dataset.shopId='conflict-shop'")`)
     await until('场次冲突强制暂停', async () =>
       (await k.state()).mode === 'paused' &&
-      (await app.run("return h.jsBar(\"document.querySelector('#browse').dataset.status === 'paused' && document.querySelector('#check').hidden\")"))
+      (await app.run("return h.jsBar(\"document.querySelector('#browse').dataset.status === 'paused'\")"))
     )
-    await app.run('h.home.emit("wzk-browse-confirm", h.copy); await h.wait(300)')
+    await app.run(`
+      await h.copy.executeJavaScript("document.documentElement.dataset.shopId=" + JSON.stringify(await h.home.executeJavaScript("document.documentElement.dataset.shopId")))
+      await h.wait(800)
+    `)
     expect((await k.state()).mode).toBe('paused')
     expect(await app.run("return h.jsBar(\"document.querySelector('#browse').dataset.status\")")).toBe('paused')
     expect(await k.problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
@@ -227,7 +216,7 @@ it.skipIf(!enabled)('关闭浏览副本后解除原页绑定限制，已知场�
   }
 })
 
-it.skipIf(!enabled)('RD-0062：SPA 参数更新保持后台入口可用，操作台一键开启后台运行、确认同场后可讲解且反馈诊断严格脱敏', { timeout: 80_000 }, async () => {
+it.skipIf(!enabled)('RD-0062：SPA 参数更新保持后台入口可用，操作台一键开启后台运行后直接可讲解且反馈诊断严格脱敏', { timeout: 80_000 }, async () => {
   requireBuild()
   const app = await launchApp({
     config: mockConfig({ levels, products: [] }),
@@ -288,25 +277,17 @@ it.skipIf(!enabled)('RD-0062：SPA 参数更新保持后台入口可用，操作
     expect(basicText).not.toContain('SECRET_QUERY_9988')
     expect(basicText).not.toContain('spa_room')
 
-    // 直接在控制台操作台一键点“开启后台运行”：打开浏览副本、隐藏原页、进入待确认同场（不跳过人工确认）
+    // 直接在控制台操作台一键点“开启后台运行”：打开浏览副本、隐藏原页、自动就绪，引导条收起、等待告警清除，随后 1 号讲解在隐藏原页成功执行
     await app.js('console', "document.querySelector('.op-bg-guide button[data-action=\"enter-background-browse\"]').click(); true")
-    await until('控制台一键开启后台运行后进入待确认同场', async () => {
-      const checkVisible = await app.run<boolean>("return h.jsBar(\"!document.querySelector('#check').hidden\")")
+    await until('一键开启后自动就绪且引导条收起', async () => {
       const hiddenWork = await app.run<boolean>('return !!h.copy && !h.view.getVisible()')
-      const guideText = await app.js<string>('console', "document.querySelector('.op-bg-guide')?.textContent ?? ''")
-      return checkVisible && hiddenWork && guideText.includes('待确认同场')
-    })
-
-    // 在左侧 webTabs 点“确认同一场”：控制台引导条自动消失、等待告警清除，随后 1 号讲解在隐藏原页成功执行
-    await app.run("await h.jsBar(\"document.querySelector('#confirm').click()\")")
-    await until('确认同场后后台就绪且引导条收起', async () => {
       const ready = await app.run<boolean>("return h.jsBar(\"document.querySelector('#browse').dataset.status === 'ready'\")")
       const guideGone = await app.js<boolean>('console', "!document.querySelector('.op-bg-guide')")
       const alertGone = !(await k.state()).alerts.some(a => a.code === 'backgroundUnavailable')
-      return ready && guideGone && alertGone
+      return hiddenWork && ready && guideGone && alertGone
     })
     expect(await app.js('console', 'window.wzk.explainNow(1)')).toMatchObject({ ok: true })
-    const ok1 = await k.waitRecent('确认同场后 1 号讲解成功', r => r.kind === 'explain' && r.cartIndex === 1 && r.id !== failed1.id && r.status !== 'executing')
+    const ok1 = await k.waitRecent('后台就绪后 1 号讲解成功', r => r.kind === 'explain' && r.cartIndex === 1 && r.id !== failed1.id && r.status !== 'executing')
     expect(ok1.status).toBe('succeeded')
     expect(await app.run('return h.frontInputs.filter(([, visible]) => visible)')).toEqual([])
     expect(await k.problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
@@ -325,7 +306,7 @@ it.skipIf(!enabled)('RD-0062：SPA 参数更新保持后台入口可用，操作
   }
 })
 
-it.skipIf(!enabled)('RD-0063：浏览副本 dom-ready 后慢子资源不阻断确认同场，暂停态控制台可一键关闭浏览页返回原页且反馈带核验阶段码', { timeout: 85_000 }, async () => {
+it.skipIf(!enabled)('RD-0063：浏览副本 dom-ready 后慢子资源不阻断后台就绪，暂停态控制台可一键关闭浏览页返回原页且反馈带核验阶段码', { timeout: 85_000 }, async () => {
   requireBuild()
   const app = await launchApp({
     config: mockConfig({ levels, products: [] }),
@@ -364,20 +345,14 @@ it.skipIf(!enabled)('RD-0063：浏览副本 dom-ready 后慢子资源不阻断�
     await until('原页取得首屏行标识', async () => (await k.state()).cart?.some(r => r.cartIndex === 1 && r.pageRowId))
     await k.resume()
 
-    // 1. 一键开启后台运行：即使浏览副本 isLoadingMainFrame() 恒为 true，dom-ready + 直播快照到达后必须正常进入待确认同场
+    // 1. 一键开启后台运行：即使浏览副本 isLoadingMainFrame() 恒为 true，dom-ready + 直播快照到达后必须正常就绪
     await until('操作台出现开启后台运行按钮', () => app.js<boolean>('console', "!!document.querySelector('.op-bg-guide button[data-action=\"enter-background-browse\"]')"))
     await app.js('console', "document.querySelector('.op-bg-guide button[data-action=\"enter-background-browse\"]').click(); true")
-    await until('慢子资源场景下仍进入待确认同场（不 12s 卡死）', async () => {
-      const checkVisible = await app.run<boolean>("return h.jsBar(\"!document.querySelector('#check').hidden\")")
-      const status = await app.run<string>("return h.jsBar(\"document.querySelector('#browse').dataset.status\")")
-      return checkVisible && status === 'confirmable'
-    }, 15_000)
+    await until('慢子资源场景下仍自动就绪（不 12s 卡死）', () => app.run<boolean>("return h.jsBar(\"document.querySelector('#browse').dataset.status === 'ready'\")"), 15_000)
 
-    // 2. 点击「确认同一场」不被慢子资源吞掉，确认后隐藏原页可正常讲解 1 号
-    await app.run("await h.jsBar(\"document.querySelector('#confirm').click()\")")
-    await until('慢子资源场景下确认同场后后台就绪', () => app.run<boolean>("return h.jsBar(\"document.querySelector('#browse').dataset.status === 'ready'\")"))
+    // 2. 就绪后隐藏原页可正常讲解 1 号
     expect(await app.js('console', 'window.wzk.explainNow(1)')).toMatchObject({ ok: true })
-    const ok1 = await k.waitRecent('确认同场后 1 号讲解成功', r => r.kind === 'explain' && r.cartIndex === 1 && r.status !== 'executing')
+    const ok1 = await k.waitRecent('后台就绪后 1 号讲解成功', r => r.kind === 'explain' && r.cartIndex === 1 && r.status !== 'executing')
     expect(ok1.status).toBe('succeeded')
     expect(await app.run('return h.frontInputs.filter(([, visible]) => visible)')).toEqual([])
 
@@ -400,7 +375,6 @@ it.skipIf(!enabled)('RD-0063：浏览副本 dom-ready 后慢子资源不阻断�
   } catch (err) {
     console.log('RD-0063 E2E 诊断:', {
       barStatus: await app.run("return h.jsBar(\"document.querySelector('#browse')?.dataset.status\")").catch(() => null),
-      checkHidden: await app.run("return h.jsBar(\"document.querySelector('#check')?.hidden\")").catch(() => null),
       pageWindow: await app.js('console', 'window.wzk.getPageWindowState()').catch(() => null),
       guideText: await app.js('console', "document.querySelector('.op-bg-guide')?.textContent ?? null").catch(() => null),
       state: await kit(app).state().then(s => ({ mode: s.mode, alerts: s.alerts.slice(0, 3) })).catch(() => null)

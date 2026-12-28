@@ -28,12 +28,3 @@ svg { width: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-l
 #browse[data-status="paused"], #browse[data-status="checking"] { background:#ffda9e; color:#402e14 }
 #browse:hover { background:#b5f6e7; color:#102b29 }
 @media (max-width: 410px) { #browse { padding:0 4px } .tab { flex-shrink:1 } }
-
-body:has(#check:not([hidden])) #toolbar { height:50vh }
-#check:not([hidden]) { display:flex; height:50vh; align-items:center; gap:6px; padding:0 10px; background:#3e301c; color:#ffe3b3; white-space:nowrap }
-#check strong { margin-right:auto }
-#check span { margin-right:auto }
-#confirm { background:#ffda9e; color:#3a2912; font-weight:600 }
-#compare { border:1px solid #907851 }
-@media (max-width: 690px) { #check span { display:none } }
-@media (max-width: 410px) { #check:not([hidden]) { padding:0 3px; gap:2px; font-size:12px } #check button { padding:0 5px } }

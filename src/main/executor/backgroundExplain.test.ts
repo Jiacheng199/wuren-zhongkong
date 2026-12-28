@@ -727,3 +727,132 @@ describe('RD-0081：接管中覆盖运营手动操作、非致命失败不退出
     connection.dispose()
   })
 })
+
+describe('RD-0083：读不到账号、店铺、场次时后台照常讲解，后来补上不算换场', () => {
+  type Id = { account?: string; shop?: string; room?: string }
+  const FULL = { account: '1001', shop: '2002', room: '3003' }
+  const withId = (id?: Id): Partial<PageSnapshotEx> => ({
+    observedIdentity: id,
+    liveIdentity: id?.account && id.shop && id.room ? { account: id.account, shop: id.shop, room: id.room } : undefined
+  })
+
+  function setup() {
+    const { front, session } = makeFront()
+    const engine = createEngine({ logStore: createMemoryLogStore(), allowAuto: true })
+    engine.setConfig({ products: [], voice: DEFAULT_VOICE, timeline: [], levels: { F1: 'hint', F2: 'confirm', F3: 'hint' }, limits: DEFAULT_LIMITS })
+    engine.resume()
+
+    const items = makeItems(6)
+    let explaining = 5
+    let tick = 1000
+    let clicks = 0
+    let target: number | undefined
+    let id: Id | undefined
+    const listeners = new Set<(s: PageSnapshotEx) => void>()
+    const current = (): PageSnapshotEx => ({ ...buildSnap(items, [1, 2, 3, 4, 5, 6], explaining, ++tick), cartPartial: false, ...withId(id) })
+    const source = {
+      getSnapshot: async () => current(),
+      onSnapshot: (fn: (s: PageSnapshotEx) => void) => { listeners.add(fn); return () => { listeners.delete(fn) } },
+      onManualAction: () => () => {},
+      cartView: async () => ({
+        rows: items.map((r, idx) => ({ cartIndex: r.cartIndex, rect: { x: 0, y: 100 + idx * 50, width: 600, height: 48 }, visible: 'full' as const })),
+        wheelPoint: { x: 300, y: 200 },
+        visibleHeight: 400,
+        rowHeight: 50,
+        scrollTop: 0
+      }),
+      scrollCartBy: async () => 0,
+      locate: async (t: { cartIndex?: number }) => {
+        target = t.cartIndex
+        return { found: true, visible: true, rect: BTN_RECT, text: explaining === t.cartIndex ? '取消讲解' : '讲解' }
+      },
+      clickAt: async (_rect: Rect, _signal?: AbortSignal, recheck?: () => Promise<void>) => {
+        await recheck?.()
+        clicks++
+        explaining = target!
+      }
+    } as unknown as PageBridgeEx
+    const connection = connectPageToEngine(source, engine)
+    const bg = installBackgroundExplain(front as never, source, RULES, engine, connection.catalog)!
+    const exec = createExecutor({ bridge: source, backgroundAction: bg.execute, verifyPollMs: 10, verifyTimeoutMs: 300 })
+
+    const copySnap = (copyId?: Id): PageSnapshotEx => ({ ...current(), cart: [], browsing: true, ...withId(copyId) })
+    const copy = Object.assign(new EventEmitter(), {
+      session,
+      ipc: new EventEmitter(),
+      getURL: () => LIVE_URL,
+      isDestroyed: () => false,
+      isLoadingMainFrame: () => false,
+      send: vi.fn((channel: string, msg: { id: number }) => {
+        if (channel === 'page:snapshot') queueMicrotask(() => copy.ipc.emit('page:reply', {}, { id: msg.id, ok: true, result: copySnap() }))
+      }),
+      sendInputEvent: vi.fn(),
+      insertText: vi.fn(),
+      getZoomFactor: () => 1
+    })
+    return {
+      engine,
+      bg,
+      copy,
+      clicks: () => clicks,
+      setId: (next?: Id) => { id = next },
+      push: () => { const s = current(); for (const fn of listeners) fn(s) },
+      openCopy: () => {
+        front.emit('wzk-browse-page', copy)
+        copy.ipc.emit('page:snapshotChanged', {}, copySnap())
+      },
+      explain: (n: number) => exec.execute(makeExplainRecord(n, Date.now() + 1000), new AbortController().signal),
+      dispose: () => { bg.dispose(); connection.dispose() }
+    }
+  }
+
+  it('打开浏览副本后不用人工确认，切品在原页点一次成功，副本没有输入', async () => {
+    const t = setup()
+    t.push()
+    t.openCopy()
+    expect(t.bg.getState().browse.status).toBe('ready')
+    expect(await t.explain(3)).toMatchObject({ ok: true, verified: true })
+    expect(t.clicks()).toBe(1)
+    expect(t.copy.sendInputEvent).not.toHaveBeenCalled()
+    expect(t.engine.getState().mode).toBe('running')
+    expect(t.engine.getState().alerts).toEqual([])
+    t.dispose()
+  })
+
+  it.each([false, true])('原页的账号、店铺、场次后来补上（开着浏览副本：%s）：不暂停，照常讲解；之后换了场次才停', async (withCopy) => {
+    const t = setup()
+    t.push()
+    if (withCopy) t.openCopy()
+    t.setId({ account: '1001' })
+    t.push()
+    // 执行前重新读原页时才发现补全了，也不算换场
+    t.setId(FULL)
+    expect(await t.explain(3)).toMatchObject({ ok: true, verified: true })
+    t.push()
+    expect(t.engine.getState().mode).toBe('running')
+    expect(t.engine.getState().alerts).toEqual([])
+    expect(await t.explain(6)).toMatchObject({ ok: true, verified: true })
+    expect(t.clicks()).toBe(2)
+
+    t.setId({ ...FULL, room: '9999' })
+    t.push()
+    expect(t.engine.getState().mode).toBe('paused')
+    expect((await t.explain(2)).ok).toBe(false)
+    expect(t.clicks()).toBe(2)
+    t.dispose()
+  })
+
+  it.each<[string, Id | undefined]>([
+    ['补全时账号换了一个', { ...FULL, account: '1009' }],
+    ['补全以后又读不到', undefined]
+  ])('%s：仍然停', (_name, next) => {
+    const t = setup()
+    t.setId(next ? { account: '1001' } : FULL)
+    t.push()
+    expect(t.engine.getState().mode).toBe('running')
+    t.setId(next)
+    t.push()
+    expect(t.engine.getState().mode).toBe('paused')
+    t.dispose()
+  })
+})

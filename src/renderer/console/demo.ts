@@ -483,7 +483,7 @@ export function createDemoPageWindow(demo: Pick<Demo, 'pause'>, now: () => numbe
       state = {
         ...state,
         summoned: false,
-        background: state.background ? { ...state.background, phase: 'confirmable', hasBrowseCopy: true, canEnterBrowse: false } : undefined
+        background: state.background ? { ...state.background, phase: 'ready', hasBrowseCopy: true, canEnterBrowse: false } : undefined
       }
       return { ok: true, state }
     },

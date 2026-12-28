@@ -10,8 +10,7 @@ export function hiddenWorkBounds<T extends { width: number; height: number }>(bo
 export interface TabState {
   canBrowse: boolean
   browse: number
-  prompt: number
-  status: 'confirmable' | 'checking' | 'ready' | 'paused'
+  status: 'checking' | 'ready' | 'paused'
   active: number
   away: boolean
   notice: string

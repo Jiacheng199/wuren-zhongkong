@@ -39,7 +39,7 @@ const RENDERING_LABELS = { ok: '正常', stalled: '停刷新', unknown: '未测�
 const BG_PHASE_LABELS = {
   ready: '后台就绪',
   visible: '原页在前台',
-  confirmable: '浏览页待确认同场',
+  confirmable: '浏览页待确认同场', // 只有 0.1.143 及更早的版本会报
   checking: '正在核验同场',
   paused: '后台已暂停',
   loading: '页面加载中',

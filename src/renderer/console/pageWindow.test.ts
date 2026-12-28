@@ -58,7 +58,7 @@ describe('一键开启后台运行', () => {
     const state = {
       separate: false,
       summoned: true,
-      background: { phase: 'confirmable' as const, canEnterBrowse: false, hasBrowseCopy: true }
+      background: { phase: 'checking' as const, canEnterBrowse: false, hasBrowseCopy: true }
     }
     const api = { enterBackgroundBrowse: vi.fn().mockResolvedValue({ ok: true, state }) }
     await expect(enterBackgroundBrowse(api)).resolves.toEqual({ ok: true, state })

@@ -16,6 +16,7 @@ const offline = d => !d.seen || Date.now() - d.seen > 18000
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const PAGE_RENDERING_SET = new Set(['ok', 'stalled', 'unknown'])
+// confirmable 新版不再上报，留着认旧版本
 const BG_PHASE_SET = new Set(['ready', 'visible', 'confirmable', 'checking', 'paused', 'loading', 'focused', 'idle'])
 const PROBE_STAGE_SET = new Set([
   'waitingReady', 'rulesPending', 'loginPage', 'pageOther', 'notLiveYet',

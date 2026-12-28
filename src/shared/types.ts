@@ -553,7 +553,7 @@ export interface UpdateInfo {
 }
 
 /** 后台工作页与同场浏览副本的脱敏运行状态（严禁包含 URL 参数、账号/店铺/场次原值） */
-export type BackgroundWorkPhase = 'ready' | 'visible' | 'confirmable' | 'checking' | 'paused' | 'loading' | 'focused' | 'idle'
+export type BackgroundWorkPhase = 'ready' | 'visible' | 'checking' | 'paused' | 'loading' | 'focused' | 'idle'
 
 /** 浏览副本握手与核验阶段的固定脱敏枚举（严禁包含任何 URL、query 或身份原值） */
 export type BrowseProbeStage =

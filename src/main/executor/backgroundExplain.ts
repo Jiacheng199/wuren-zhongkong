@@ -19,6 +19,7 @@ import {
   buildSameSessionDiag,
   classifyBackgroundGuard,
   createDiagnosticLog,
+  identityChanged,
   type BackgroundExplainState,
   type GuardVerdict
 } from './sameSessionGuard'
@@ -174,7 +175,7 @@ export function installBackgroundExplain(
     }
   }
   let bound = false
-  const browser = browseGuard(front, rules, engine, source.getSnapshot, (attached) => {
+  const browser = browseGuard(front, rules, engine, (attached) => {
     bound = attached
     interrupt()
     const old = page
@@ -192,6 +193,9 @@ export function installBackgroundExplain(
       engine.clearAlert('backgroundUnavailable')
     }
   }, { overrideManualWhileRunning: overrideManual })
+  // 上一次没读全账号、店铺、场次，这次补上了，不算换场（RD-0083）；已经读到的换了值或又读不到，仍然算。
+  const sceneChanged = (snap: PageSnapshotEx) =>
+    liveKey(snap) !== catalogKey && (!lastLive || !!lastSnap?.liveIdentity || identityChanged(lastSnap, snap))
   const originalOnly = () => bound || (!page && work.allowed())
   const describeGuard = (snap?: PageSnapshotEx): GuardVerdict | undefined => classifyBackgroundGuard({
     snap: snap ?? lastSnap,
@@ -281,10 +285,11 @@ export function installBackgroundExplain(
       active?.abort()
     }),
     source.onSnapshot(snap => {
+      const changed = sceneChanged(snap)
       lastSnap = snap
       browser.observe(snap)
       const key = liveKey(snap)
-      if (lastLive && (catalogKey !== key || !snap.live || snap.offline || !snap.loggedIn || snap.page !== 'liveConsole')) {
+      if (lastLive && (changed || !snap.live || snap.offline || !snap.loggedIn || snap.page !== 'liveConsole')) {
         reset(snap.offline ? '直播工作页网络已断开' : '前台已下播、登录失效或场次变化')
       }
       lastLive = snap.live && !snap.offline && snap.loggedIn && snap.page === 'liveConsole'
@@ -361,7 +366,7 @@ export function installBackgroundExplain(
         return cancelled
       }
       const key = liveKey(snap)
-      if (!snap.live || snap.offline || !snap.loggedIn || snap.page !== 'liveConsole' || key !== catalogKey) throw Error('直播工作页登录、网络或场次已变化')
+      if (!snap.live || snap.offline || !snap.loggedIn || snap.page !== 'liveConsole' || sceneChanged(snap)) throw Error('直播工作页登录、网络或场次已变化')
       const useWork = !key || originalOnly()
       const catalogRows = catalog.rows()
       const target = (useWork ? catalogRows : seen.rows()).find(r => r.cartIndex === record.cartIndex)
