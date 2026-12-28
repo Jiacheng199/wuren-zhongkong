@@ -92,6 +92,7 @@
 
 /* 素材快播完的数字排成一行、小一号：它盖住的那块变矮了，不盖到上下的 */
 .pp-screen:has(.pm) .ps-body > .pp-media-countdown,
+.pp-no-rank.ps-obs-wide:has(.pm) .ps-hero .pp-media-countdown,
 .pp:not(.pp-screen):has(.pm) > .pp-media-countdown {
   flex-direction: row;
   gap: 0.6em;
@@ -109,9 +110,22 @@
   min-width: 0;
 }
 
-/* 没有评论和商品榜时，横的画面让一点，不压住等确认 */
-.pp-no-rank.ps-obs-wide:has(.pm-item + .pm-item) .ps-hero > .ps-obs {
-  max-height: 20vh;
+/* 没有评论和商品榜、画面是横的：放不下时先缩画面，缩没了才收等确认，画面不盖到下面的提醒和等确认上 */
+.pp-no-rank.ps-obs-wide:has(.pm) .ps-hero {
+  display: flex;
+  flex-direction: column;
+}
+
+.pp-no-rank.ps-obs-wide:has(.pm) .ps-hero > .pp-current {
+  flex: 1 0 auto;
+}
+
+.pp-no-rank.ps-obs-wide:has(.pm) .ps-hero > .ps-obs {
+  flex: 0 99999 auto;
+}
+
+.pp-no-rank.ps-obs-wide:has(.pm) .ps-hero > :is(.pp-notices, .ps-pendings) {
+  order: 1;
 }
 
 /* 三块都没开的原来的排版：数字盖在商品榜中间，没有商品榜时放在“正在讲解”底下 */
@@ -146,16 +160,19 @@
   width: 100%;
 }
 
-/* 短的竖屏里话多又有等确认：先不显示商品榜，不然等确认会被挤出去 */
-@media (min-aspect-ratio: 2/3) and (max-aspect-ratio: 6/5) {
-  .pp:not(.pp-screen):has(.pm-item + .pm-item, .pm-long):has(.pp-pending) .pp-rank {
+/* 短的竖屏里有等确认：先不显示商品榜，不然等确认会被挤出去；空出来的那一行放素材倒计时，它也写着名字和秒数，“正在播”那一行就收起来 */
+@media (min-aspect-ratio: 2/3) and (max-aspect-ratio: 1/1) {
+  .pp:not(.pp-screen):has(.pm):has(.pp-pending) > .pp-rank {
     display: none;
   }
 
-  .pp:not(.pp-screen):has(.pm-item + .pm-item, .pm-long):has(.pp-pending) > .pp-media-countdown {
-    grid-area: current;
-    top: auto;
-    bottom: 0;
-    transform: translateX(-50%);
+  .pp:not(.pp-screen, .pp-no-rank):has(.pm):has(.pp-pending) > .pp-media-countdown {
+    position: static;
+    justify-self: center;
+    transform: none;
+  }
+
+  .pp:not(.pp-screen, .pp-no-rank):has(.pm):has(.pp-pending):has(> .pp-media-countdown) .pp-media-now {
+    display: none;
   }
 }

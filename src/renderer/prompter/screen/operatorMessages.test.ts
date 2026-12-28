@@ -80,6 +80,44 @@ describe('提词屏上显示中控的话', () => {
   })
 })
 
+/**
+ * 小窗口里只发一条短消息，下面的提醒和等确认也不能被盖住、挤出去。
+ * 这里只看样式有没有生效（jsdom 不排版、不看窗口大小，短竖屏那一段当成生效）；真的量位置在 layout/layout.test.ts。
+ */
+describe('只有一条短消息也要给等确认让地方', () => {
+  const style = document.createElement('style')
+  style.textContent = readFileSync(join(import.meta.dirname, 'operatorMessages.css'), 'utf8').replace(/@media \(min-aspect-ratio[^{]*\{([\s\S]*?\n)\}/g, '$1')
+  const message = renderToStaticMarkup(h(OperatorMessages, { messages: [NORMAL], now: AT }))
+  const look = (html: string, selector: string): CSSStyleDeclaration => {
+    document.body.innerHTML = html
+    return getComputedStyle(document.querySelector(selector)!)
+  }
+  beforeEach(() => document.head.append(style))
+  afterEach(() => {
+    style.remove()
+    document.body.innerHTML = ''
+  })
+
+  it('三块全关的短竖屏：有等确认时先不显示商品榜，素材倒计时用空出来的那一行', () => {
+    const page = (said: string, pending: string): string =>
+      `<main class="pp"><header class="pp-top">${said}</header><section class="pp-rank"></section><div class="pp-media-countdown"></div><aside class="pp-side">${pending}</aside></main>`
+    const waiting = '<section class="pp-pending"></section>'
+    expect(look(page(message, waiting), '.pp-rank').display).toBe('none')
+    expect(look(page(message, waiting), '.pp-media-countdown').position).toBe('static')
+    expect(look(page(message, ''), '.pp-rank').display).not.toBe('none')
+    expect(look(page('', waiting), '.pp-rank').display).not.toBe('none')
+  })
+
+  it('不看评论、没有商品榜、画面是横的：放不下时缩的是画面', () => {
+    const page = (said: string): string =>
+      `<main class="pp pp-screen pp-no-rank ps-obs-wide"><header class="pp-top">${said}</header><div class="ps-hero"><div class="ps-pendings"></div><div class="ps-obs"></div></div></main>`
+    expect(look(page(message), '.ps-hero').display).toBe('flex')
+    expect(Number(look(page(message), '.ps-obs').flexShrink)).toBeGreaterThan(1000)
+    expect(look(page(message), '.ps-pendings').order).toBe('1')
+    expect(look(page(''), '.ps-hero').display).not.toBe('flex')
+  })
+})
+
 describe('画出来以后回报', () => {
   let frames: (() => void)[]
   let root: Root
