@@ -56,7 +56,7 @@ describe('时间格式化', () => {
 
 describe('状态文案', () => {
   it('暂停来源', () => {
-    expect(pausedByLabel('hotkey')).toBe('快捷键 F12')
+    expect(pausedByLabel('hotkey')).toBe('快捷键')
     expect(pausedByLabel('voice')).toBe('口令“停一下”')
     expect(pausedByLabel('offline')).toBe('断网')
     expect(pausedByLabel('startup')).toBe('刚启动')

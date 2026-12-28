@@ -9,7 +9,7 @@
  *     getConfig: () => config.get(),
  *     getSnapshot: () => bridge.getSnapshot(),
  *     getAsrStatus: () => asrStatusFromEnv(process.env, voice !== null),
- *     getHotkeyStatus: () => ({ key: TAKEOVER_HOTKEY, registered: globalShortcut.isRegistered(TAKEOVER_HOTKEY) }),
+ *     getHotkeyStatus: () => hotkeySelfCheck(hotkeys.getState()),
  *     getRuleKeys: () => Object.keys(当前下发的 PageRules.rules),
  *     getPageWindow: () => pageWindowState(),
  *     testAsr: voice?.testConnection   // 语音模块提供后再接；不接就不连识别服务

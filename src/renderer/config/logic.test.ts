@@ -181,7 +181,7 @@ describe('这台电脑的设置', () => {
     expect(hasAppSettingsApi()).toBe(false)
   })
   it('二次确认的文字写清楚会真的点、能接管、只在自己账号上用', () => {
-    for (const w of ['真的点击、输入、发送', '持续讲解', 'F12 一键接管', '只在你自己的账号上用']) expect(ALLOW_PAGE_ACTIONS_CONFIRM).toContain(w)
+    for (const w of ['真的点击、输入、发送', '持续讲解', '随时可以一键接管', '只在你自己的账号上用']) expect(ALLOW_PAGE_ACTIONS_CONFIRM).toContain(w)
   })
 })
 

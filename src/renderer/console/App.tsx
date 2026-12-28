@@ -1,6 +1,6 @@
 /** 播中控制台（F5）。布局：顶部状态 + 一键接管（固定）→ 待确认（固定、最醒目）→ 告警（固定）→ 可滚动的操作台、素材、即将执行和最近操作 → 底部入口 */
 import { useEffect, useState } from 'react'
-import type { ActionRecord, Alert, EngineState, LogEntry, TimelineRule, UpcomingItem } from '@shared/types'
+import type { ActionRecord, Alert, EngineState, LogEntry, TakeoverHotkeyState, TimelineRule, UpcomingItem } from '@shared/types'
 import type { PanelState } from '@shared/ipc'
 import {
   ALERT_CODE_LABEL,
@@ -37,6 +37,7 @@ import { alertSection, backupNotice, plainText, upcomingMode } from './notices'
 import { BackupNotice, BackupStatusBadge, useBackupStatus } from '../backup-config/BackupStatusBadge'
 import { READ_ONLY_CONFIRM_LABEL, READ_ONLY_COUNTDOWN_NOTE, appModeBanner, confirmBlocked, isReadOnly, type AppMode } from './readOnly'
 import { liveClockView } from './liveClock'
+import { takeoverHint } from './takeoverKey'
 import { SelfCheckPanel } from './selfcheck/SelfCheckPanel'
 import type { SelfCheckSource } from './selfcheck/source'
 import { useNow, type ConsoleActions, type ConsoleSource } from './source'
@@ -68,7 +69,7 @@ export function ConsoleApp({ source, selfCheck, demo }: { source: ConsoleSource;
       <div className="wzk-fixed">
         <AppModeBar mode={source.appSettings} actions={actions} />
         <StatusPanel state={state} now={now} demo={demo} actions={actions} config={source.config} media={source.media} readOnly={readOnly} />
-        <TakeoverButton state={state} actions={actions} now={now} />
+        <TakeoverButton state={state} actions={actions} now={now} hotkey={source.appSettings?.takeoverHotkey} />
         <PendingPanel pending={state.pending} actions={actions} now={now} mode={source.appSettings} />
         <AlertsPanel alerts={state.alerts} now={now} actions={actions} bgGuide={bgGuide} pageWindow={source.pageWindow} />
         <BackupNotice view={backupNotice(backup, state.alerts, now)} onClick={() => actions.openWindow('config', 'computer')} />
@@ -289,7 +290,7 @@ function KeepExplainBar({ state, now, onStop }: { state: EngineState; now: numbe
   )
 }
 
-function TakeoverButton({ state, actions, now }: { state: EngineState; actions: ConsoleActions; now: number }) {
+function TakeoverButton({ state, actions, now, hotkey }: { state: EngineState; actions: ConsoleActions; now: number; hotkey: TakeoverHotkeyState | undefined }) {
   const [armedAt, setArmedAt] = useState<number | null>(null)
   const paused = state.mode === 'paused'
   // 状态一变（被接管、被恢复）就取消“待二次确认”
@@ -297,10 +298,12 @@ function TakeoverButton({ state, actions, now }: { state: EngineState; actions: 
   const armed = armedAt !== null && now - armedAt <= RESUME_WINDOW_MS
 
   if (!paused) {
+    const hint = takeoverHint(hotkey)
     return (
       <button className="takeover" onClick={actions.takeover}>
         <span className="takeover-main">一键接管</span>
-        <span className="takeover-sub">F12（笔记本可能要按 Fn + F12）· 立刻停下全部自动操作</span>
+        <span className="takeover-sub">{hint.main}</span>
+        {hint.note && <span className="takeover-note">{hint.note}</span>}
       </button>
     )
   }

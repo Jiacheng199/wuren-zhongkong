@@ -114,6 +114,43 @@ describe.skipIf(!enabled)('联调：一键接管', () => {
     expect(app.logs().filter((l) => l['kind'] === 'resume')).toHaveLength(2)
   })
 
+  it('在本软件任何窗口里按 F12（百应页面、控制台、开播配置、提词屏）：1 秒内停下，等确认的取消；页面收不到这个键', async () => {
+    await k.clickFooter('开播配置')
+    await k.clickFooter('提词屏')
+    await until('开播配置和提词屏都打开', async () => !!(await k.prompterText()) && !!(await app.js('config', 'document.body.innerText')), 30_000)
+    for (const [i, name] of ['page', 'console', 'config', 'prompter'].entries()) {
+      if ((await k.state()).mode === 'paused') await k.resume()
+      await k.waitPending('讲解 9 号', (r) => r.kind === 'explain' && r.cartIndex === 9, 30_000)
+      // 按住不放：按下、重复、松开
+      const pressedAt = await app.run<number>(
+        `const wc = h.need(arg), at = Date.now()
+         for (const e of [{ type: 'keyDown' }, { type: 'keyDown', modifiers: ['isautorepeat'] }, { type: 'keyUp' }]) wc.sendInputEvent({ ...e, keyCode: 'F12' })
+         return at`,
+        name
+      )
+      const s = await until(`${name} 里按 F12 后暂停`, async () => {
+        const now = await k.state()
+        return now.mode === 'paused' ? now : undefined
+      })
+      expect(s, name).toMatchObject({ pausedBy: 'hotkey', pending: [] })
+      expect(s.pausedAt! - pressedAt, name).toBeLessThan(1000)
+      expect(app.logs().filter((l) => l['kind'] === 'takeover' && String(l['summary']).includes('快捷键')), name).toHaveLength(i + 1)
+    }
+    // 整段时间百应页面没收到任何按键和点击
+    expect(await k.inputs()).toHaveLength(inputCount)
+    // 别的键照常到页面，也不会接管
+    await k.resume()
+    await app.run(`h.need('page').sendInputEvent({ type: 'keyDown', keyCode: 'F8' })`)
+    await until('页面收到 F8', async () => (await k.inputs()).length === inputCount + 1)
+    expect((await k.state()).mode).toBe('running')
+  })
+
+  it('接管按钮如实写：测试实例没注册全局键，叫运营点按钮', async () => {
+    expect(await app.js('console', 'window.wzk.getAppSettings()')).toMatchObject({ takeoverHotkey: { active: [], failed: ['F12', 'Ctrl + F12'] } })
+    expect(await app.js('console', 'window.wzk.setAppSettings({})')).toMatchObject({ takeoverHotkey: { active: [] } })
+    await until('按钮上写着快捷键用不了', () => app.js<boolean>('console', `(document.querySelector('button.takeover')?.innerText ?? '').includes('快捷键用不了')`))
+  })
+
   it('全程没有往外发任何网络请求，主进程和界面没有报错', async () => {
     expect(await k.problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
   })
