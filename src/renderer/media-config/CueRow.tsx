@@ -1,5 +1,6 @@
 /** 素材列表里的一条：收起时一行看完，点开编辑 */
 import { useId } from 'react'
+import { cueCountdownSec, type CountdownSettings } from '../../main/media/countdown'
 import { AUDIO_EXTS, CUE_LIMITS, TTS_VOICES, VIDEO_EXTS, type CueKind, type MediaCue, type MediaCueSettings, type PlayMode, type TtsVoiceId } from '../../main/media/types'
 import { WordList } from '../config/fields'
 import { countdownOptions } from './CountdownSection'
@@ -23,6 +24,8 @@ export interface CueRowProps {
   /** 素材文件在这台电脑上找不到了 */
   fileProblem?: string
   obsEnabled: boolean
+  /** 提词屏倒计时的统一设置 */
+  countdown?: CountdownSettings
   ttsAvailable: boolean
   /** 能不能点“重新合成”（没有别的改动、没在保存时） */
   canResynthesize: boolean
@@ -157,7 +160,7 @@ function CueFields(props: CueRowProps & { blocker: string | null }) {
       </div>
 
       {isObs ? (
-        <ObsCueFields cue={cue} onChange={onChange} />
+        <ObsCueFields cue={cue} counts={cueCountdownSec(cue, props.countdown) !== undefined} onChange={onChange} />
       ) : s.type === 'tts' ? (
         <div className="mc-field">
           <label htmlFor={`${id}-text`}>要说的话</label>
@@ -316,7 +319,7 @@ function CueFields(props: CueRowProps & { blocker: string | null }) {
 }
 
 /** 播放方式选“OBS 切场景”时的设置 */
-function ObsCueFields(props: { cue: MediaCue; onChange(change: (c: MediaCue) => MediaCue): void }) {
+function ObsCueFields(props: { cue: MediaCue; /** 提词屏会不会倒数这一条 */ counts: boolean; onChange(change: (c: MediaCue) => MediaCue): void }) {
   const { cue, onChange } = props
   const id = useId()
   const blank: NonNullable<MediaCue['obs']> = { scene: '', durationSec: CUE_LIMITS.defaultObsDurationSec }
@@ -348,7 +351,7 @@ function ObsCueFields(props: { cue: MediaCue; onChange(change: (c: MediaCue) => 
           <span className="mc-label">多久切回</span>
           <div className="mc-inline">
             <LimitedNumber title="多少秒后切回" value={target.durationSec} min={CUE_LIMITS.minObsDurationSec} max={CUE_LIMITS.maxObsDurationSec} onCommit={(v) => set({ durationSec: Math.round(v) })} />
-            <span className="muted">秒，提词屏按这个时间倒数</span>
+            <span className="muted">{props.counts ? '秒，提词屏按这个时间倒数' : '秒'}</span>
           </div>
         </div>
       )}
