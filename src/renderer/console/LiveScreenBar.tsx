@@ -9,6 +9,8 @@ import {
   type ProductMetricsState,
   type ProductRankSortBy,
   type PrompterProductRankConfig,
+  type ScreenAutoReason,
+  type ScreenAutoState,
   type ScreenNetworkDiagnostic,
   type ScreenOverviewMetrics
 } from '@shared/productMetrics'
@@ -70,6 +72,10 @@ export interface LiveScreenBarView {
 export interface DeriveLiveScreenBarOptions {
   collectOverview?: boolean
   enabled?: boolean
+  /** 下单提示开着：商品榜关了，软件照样要用大屏读成交数（RD-0089） */
+  orderAlert?: boolean
+  /** 软件会不会自己连大屏；不传按会 */
+  autoConnect?: boolean
 }
 
 function formatInt(value: number): string {
@@ -148,6 +154,83 @@ function formatNetworkDiagLine(diag: ScreenNetworkDiagnostic | undefined, showAl
   return null
 }
 
+const AUTO_REASON_TEXT: Record<ScreenAutoReason, string> = {
+  noRoom: '没读到这场的编号',
+  transitStuck: '卡在登录跳转的页面上，没进到大屏',
+  login: '大屏要重新登录',
+  role: '大屏提示账号身份不符',
+  loadFailed: '大屏页面没打开',
+  crashed: '大屏页面崩溃了',
+  left: '大屏跳到别的页面去了',
+  blank: '大屏打开了，但一直没有数据',
+  noProducts: '大屏的商品列表是空的',
+  locked: '大屏要求人工验证',
+  tabsFull: '业务页开满了，请先关掉几个不用的'
+}
+
+/** 软件自己连大屏走到哪一步了。只在还没读到商品时用；没什么可说的返回 null，按读到的数据写 */
+function describeAuto(
+  auto: ScreenAutoState | undefined,
+  now: number,
+  rankOn: boolean,
+  tab: 'closed' | 'background' | 'foreground'
+): { warn: boolean; title: string; sub: string } | null {
+  if (!auto) return null
+  const why = auto.reason ? AUTO_REASON_TEXT[auto.reason] : '大屏没连上'
+  switch (auto.step) {
+    case 'waitLive':
+      return { warn: false, title: '等开播', sub: '开播后自动连大屏' }
+    case 'waitRoom':
+      return auto.reason === 'noRoom'
+        ? {
+            warn: true,
+            title: '还没连上大屏',
+            sub: `没读到这场的编号，请在百应页面点一次「直播大屏」${rankOn ? '，后面会自己切到商品' : ''}`
+          }
+        : { warn: false, title: '正在读这场的编号', sub: '读到这场的编号就自动连大屏，不用点' }
+    case 'landed':
+    case 'ok':
+      if (auto.reason === 'blank' || auto.reason === 'left') {
+        return { warn: true, title: '大屏没连上', sub: `${why}。你正看着它，软件先不动，收到后台后会自己重新连` }
+      }
+      if (auto.reason) return null
+      if (tab === 'foreground') {
+        return { warn: false, title: '大屏已连上，还没读到商品', sub: '你正看着大屏，软件不切页；点「收至后台」后会自己切到商品' }
+      }
+      if (tab === 'background') return { warn: false, title: '大屏已连上，正在切到商品', sub: '不用点，读到商品后自动显示' }
+      if (auto.step === 'ok') return null
+    // 落地了、还没接上读数，和正在打开一样写
+    case 'opening':
+    case 'transit':
+      return {
+        warn: false,
+        title: '正在自动连大屏…',
+        sub: rankOn ? '不用点，连上后自己切到商品' : '不用点，连上后自己读成交数'
+      }
+    case 'retrying': {
+      const sec = auto.nextAt === undefined ? 0 : Math.ceil((auto.nextAt - now) / 1000)
+      return {
+        warn: true,
+        title: '大屏没连上，等着再试',
+        sub: `${why}。第 ${auto.attempt}/${auto.max} 次，${sec > 0 ? `${sec} 秒后再试` : '马上再试'}`
+      }
+    }
+    case 'gaveUp': {
+      // 有 nextAt 是一小时内重开太多次，先停一停；没有就是不再自己试
+      const min = auto.nextAt === undefined ? undefined : Math.max(1, Math.ceil((auto.nextAt - now) / 60_000))
+      return {
+        warn: true,
+        title: '大屏没连上，已停下',
+        sub: min === undefined ? `${why}。软件不再自己试，处理好后点「重新连大屏」` : `${why}。重开了好几次还是断，${min} 分钟后再自动连`
+      }
+    }
+    case 'userClosed':
+      return { warn: false, title: '大屏已被关掉', sub: '这一场软件不再自己打开，要用就点「打开直播大屏」' }
+    default:
+      return null
+  }
+}
+
 export function deriveLiveScreenBarView(
   metrics: ProductMetricsState | null,
   now: number,
@@ -159,7 +242,8 @@ export function deriveLiveScreenBarView(
   const collectOverview =
     options?.collectOverview ?? metrics?.collectFields?.overview ?? DEFAULT_PRODUCT_COLLECT_FIELDS.overview
 
-  if (options?.enabled === false) {
+  const rankOn = options?.enabled !== false
+  if (!rankOn && !options?.orderAlert) {
     return {
       tone: 'neutral',
       title: '提词屏商品榜 · 已暂停采集',
@@ -171,7 +255,7 @@ export function deriveLiveScreenBarView(
     }
   }
 
-  const stale = metrics?.lastSampleAt !== undefined && now - metrics.lastSampleAt >= metrics.staleAfterMs
+  const stale = metrics?.connected === true && metrics.lastSampleAt !== undefined && now - metrics.lastSampleAt >= metrics.staleAfterMs
   const hasNetFailures = (metrics?.networkDiagnostic?.failCount ?? 0) > 0
   const variant = metrics?.screenVariant
   const isolated = metrics?.isolatedShopSession === true
@@ -188,26 +272,46 @@ export function deriveLiveScreenBarView(
   const hasRanking = Boolean(metrics?.connected && metrics.ranking.length > 0)
   const focusOpts: OpenLiveScreenOptions | undefined = isBackground ? { background: false } : undefined
   const hideOpts: OpenLiveScreenOptions = { hide: true }
+  const hideBtn: LiveScreenBarSecondaryAction | undefined = isForeground
+    ? { label: '收至后台', options: hideOpts, testId: 'console-screen-hide-bg' }
+    : undefined
+  const head = rankOn ? '提词屏商品榜' : '直播大屏'
+  const locked = rankOn && Boolean(metrics?.connected && metrics.productsLocked)
+  // 读到数据以后以数据为准；没连上、或连上了还一片空时，写软件自己连到哪一步了
+  const step = metrics?.auto?.step
+  const stuck = step === 'retrying' || step === 'gaveUp' || metrics?.auto?.reason === 'blank'
+  // 商家罗盘开着的是直播列表，要运营自己点进大屏，软件不会切过去
+  const connecting = variant !== 'shop' && rankOn && connectedEmpty
+  const auto =
+    !metrics?.connected || (!metrics.blocked && !stale && !locked && (connecting || (stuck && (!rankOn || connectedEmpty))))
+      ? describeAuto(metrics?.auto, now, rankOn, !metrics?.connected ? 'closed' : isForeground ? 'foreground' : 'background')
+      : null
 
   const warn = Boolean(
     metrics?.blocked ||
       stale ||
-      metrics?.missingColumnHint ||
-      emptyConfirmed ||
-      rowsWithoutMetrics
+      locked ||
+      auto?.warn ||
+      (rankOn && !auto && (metrics?.missingColumnHint || rowsWithoutMetrics || emptyConfirmed))
   )
 
-  let title = '提词屏商品榜 · 未开直播大屏'
+  let title = `${head} · 未开直播大屏`
   let sub = '点「打开直播大屏」复用百应登录一键同步近 5 分钟点击排行，或切独立会话「商家罗盘」'
   let btnLabel = '打开直播大屏'
   let primaryVariant: LiveScreenVariant | undefined = 'talent'
   let primaryOptions: OpenLiveScreenOptions | undefined
   let primaryTestId: string | undefined
   let secondaryBtn: LiveScreenBarSecondaryAction | undefined = { label: '商家罗盘', variant: 'shop' }
+  const viewOrHide = (): void => {
+    btnLabel = hideBtn?.label ?? '查看大屏'
+    primaryVariant = undefined
+    primaryOptions = hideBtn?.options ?? focusOpts
+    primaryTestId = hideBtn?.testId
+  }
 
   if (metrics?.blocked) {
     if (metrics.blockedReason === 'loginRequired') {
-      title = isolated ? '提词屏商品榜 · 商家罗盘待登录抖店' : '提词屏商品榜 · 大屏登录已失效'
+      title = isolated ? `${head} · 商家罗盘待登录抖店` : `${head} · 大屏登录已失效`
       sub = isolated
         ? '独立商家会话首次使用，请切到商家罗盘登录一次抖店（与左侧百应达人完全隔离）'
         : '请切到大屏重新登录后自动恢复同步'
@@ -220,7 +324,7 @@ export function deriveLiveScreenBarView(
           ? { label: '达人版', variant: 'talent' }
           : { label: '商家罗盘', variant: 'shop' }
     } else if (metrics.blockedReason === 'roleMismatch') {
-      title = '提词屏商品榜 · 罗盘提示账号身份不符'
+      title = `${head} · 罗盘提示账号身份不符`
       sub = isolated
         ? '当前独立商家会话账号类型与大屏不匹配，请改用店铺商家主/子号登录，或切「达人版」'
         : '当前会话混用了达人身份，请切「商家罗盘」（独立会话）登录抖店，或切「达人版」'
@@ -231,7 +335,7 @@ export function deriveLiveScreenBarView(
         ? { label: '收至后台', options: hideOpts, testId: 'console-screen-hide-bg' }
         : { label: '达人版', variant: 'talent' }
     } else if (metrics.blockedReason === 'loadFailed') {
-      title = '提词屏商品榜 · 罗盘部分接口加载失败'
+      title = `${head} · 罗盘部分接口加载失败`
       sub = '请切回大屏点「重新加载」或核对下方脱敏接口诊断，也可切「商家罗盘」从直播列表重进'
       btnLabel = '查看大屏'
       primaryVariant = undefined
@@ -242,7 +346,7 @@ export function deriveLiveScreenBarView(
           ? { label: '达人版', variant: 'talent' }
           : { label: '商家罗盘', variant: 'shop' }
     } else {
-      title = '提词屏商品榜 · 大屏被弹窗遮挡'
+      title = `${head} · 大屏被弹窗遮挡`
       sub = '大屏数据已暂停更新，切回大屏处理弹窗后自动恢复'
       btnLabel = '查看大屏'
       primaryVariant = undefined
@@ -253,16 +357,37 @@ export function deriveLiveScreenBarView(
     }
   } else if (stale) {
     const mins = Math.max(1, Math.floor((now - (metrics?.lastSampleAt ?? now)) / 60_000))
-    title = `提词屏商品榜 · 数据已超过 ${mins} 分钟未更新`
-    sub = '请确认直播大屏标签处于商品列表页并正常刷新，或切「商家罗盘」从直播列表重新点进'
+    title = `${head} · 数据已超过 ${mins} 分钟未更新`
+    sub = '大屏页面可能卡住了，点「查看大屏」看看，或在大屏标签上点刷新'
     btnLabel = '查看大屏'
     primaryVariant = undefined
     primaryOptions = focusOpts
-    secondaryBtn = isForeground
-      ? { label: '收至后台', options: hideOpts, testId: 'console-screen-hide-bg' }
-      : variant === 'talent'
-        ? { label: '商家罗盘', variant: 'shop' }
-        : { label: '达人版', variant: 'talent' }
+    secondaryBtn = hideBtn ?? (variant === 'talent' ? undefined : { label: '达人版', variant: 'talent' })
+  } else if (locked) {
+    title = '提词屏商品榜 · 大屏要求人工验证'
+    sub = '大屏要求人工验证，请打开大屏点「立即验证」'
+    btnLabel = '查看大屏'
+    primaryVariant = undefined
+    primaryOptions = focusOpts
+    secondaryBtn = hideBtn
+  } else if (!rankOn) {
+    // 商品榜关着、下单提示开着：只用大屏的成交数，缺商品列、0 个商品都不算问题
+    title = metrics?.connected && !auto ? '商品榜已关 · 下单提示还在读直播大屏' : '商品榜已关 · 下单提示要连直播大屏'
+    const howToStop = '不需要就到开播配置的「提词屏」里关掉「下单提示」'
+    sub =
+      auto?.sub ??
+      (metrics?.connected
+        ? howToStop
+        : options?.autoConnect === false
+          ? `软件不会自己连，打开直播大屏后才有下单提示；${howToStop}`
+          : `开播后软件会在后台打开大屏读成交数；${howToStop}`)
+    secondaryBtn = undefined
+    if (metrics?.connected) viewOrHide()
+  } else if (auto) {
+    title = `提词屏商品榜 · ${auto.title}`
+    sub = auto.sub
+    secondaryBtn = undefined
+    if (metrics?.connected) viewOrHide()
   } else if (metrics?.connected) {
     const kindText = metrics.conversionRateKind === 'click' ? '点击转化' : metrics.conversionRateKind === 'exposure' ? '曝光转化' : '待勾列'
     if (metrics.missingColumnHint) {
@@ -334,15 +459,19 @@ export function deriveLiveScreenBarView(
       } else {
         const likelyBlank =
           metrics.lastNonEmptyAt === undefined || metrics.tab === 'unknown' || metrics.conversionRateKind === 'none'
-        title = likelyBlank
-          ? '提词屏商品榜 · 大屏暂无商品数据（页面可能空白或未进商品页）'
-          : '提词屏商品榜 · 大屏当前暂无商品数据'
-        sub = '建议点「商家罗盘」从罗盘直播列表重新点进「直播大屏」，或在左侧大屏标签点刷新并切到「商品」页'
-        btnLabel = '商家罗盘'
-        primaryVariant = 'shop'
-        secondaryBtn = isForeground
-          ? { label: '收至后台', options: hideOpts, testId: 'console-screen-hide-bg' }
-          : { label: '查看大屏', options: focusOpts, testId: 'console-open-live-screen-view' }
+        const noProducts = metrics.auto?.reason === 'noProducts'
+        title = noProducts
+          ? '提词屏商品榜 · 大屏已连上，商品列表是空的'
+          : likelyBlank
+            ? '提词屏商品榜 · 大屏暂无商品数据（页面可能空白或未进商品页）'
+            : '提词屏商品榜 · 大屏当前暂无商品数据'
+        sub = noProducts
+          ? '停在「商品」页也没读到商品，点「查看大屏」核对一下'
+          : '点「查看大屏」，切到左边的「商品」；页面是空白的就点刷新'
+        btnLabel = '查看大屏'
+        primaryVariant = undefined
+        primaryOptions = focusOpts
+        secondaryBtn = hideBtn
       }
     } else {
       // 刚打开大屏的前几秒且尚未收到首帧快照：保持中性态（绝不显示绿色 ls-bar-ok）
@@ -352,16 +481,20 @@ export function deriveLiveScreenBarView(
       sub =
         variant === 'shop'
           ? '独立商家会话加载中：进入罗盘直播列表后请点「直播大屏」并切到「商品」页'
-          : '正在等待页面加载并同步商品数据；若页面长时间空白，请点「商家罗盘」从直播列表进入或点刷新'
+          : '正在等页面加载，读到商品后自动显示'
       btnLabel = '查看大屏'
       primaryVariant = undefined
       primaryOptions = focusOpts
-      secondaryBtn = isForeground
-        ? { label: '收至后台', options: hideOpts, testId: 'console-screen-hide-bg' }
-        : variant === 'shop'
-          ? { label: '切达人版', variant: 'talent' }
-          : { label: '商家罗盘', variant: 'shop' }
+      secondaryBtn = hideBtn ?? (variant === 'shop' ? { label: '切达人版', variant: 'talent' } : undefined)
     }
+  }
+  if (auto && step === 'gaveUp') {
+    btnLabel = '重新连大屏'
+    primaryVariant = variant ?? 'talent'
+    primaryOptions = { background: !isForeground }
+    primaryTestId = undefined
+    secondaryBtn =
+      hideBtn ?? (metrics?.connected ? { label: '查看大屏', options: focusOpts, testId: 'console-open-live-screen-view' } : undefined)
   }
 
   const overviewLine =
@@ -377,7 +510,7 @@ export function deriveLiveScreenBarView(
         )
       : null
 
-  const tone: LiveScreenBarView['tone'] = warn ? 'warn' : hasRanking ? 'ok' : 'neutral'
+  const tone: LiveScreenBarView['tone'] = warn ? 'warn' : rankOn && hasRanking ? 'ok' : 'neutral'
   return {
     tone,
     title,
@@ -400,6 +533,8 @@ export function LiveScreenBar({ enabled, now, allowDisabledBar = false, config, 
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [draftRank, setDraftRank] = useState<PrompterProductRankConfig | null>(null)
   const hasApi = typeof window !== 'undefined' && typeof window.wzk?.getProductMetrics === 'function'
+  // 没有这一项 = 主程序是旧版，它不会为下单提示连大屏，不能按默认值当成开着
+  const orderAlert = config?.prompterScreen?.orderAlert.enabled === true
 
   // 配置变更时同步本地草稿，避免切回旧值
   useEffect(() => {
@@ -407,7 +542,7 @@ export function LiveScreenBar({ enabled, now, allowDisabledBar = false, config, 
   }, [config?.prompterProductRank])
 
   useEffect(() => {
-    if (!hasApi || !enabled) return
+    if (!hasApi || !(enabled || orderAlert)) return
     let alive = true
     void window.wzk.getProductMetrics?.().then((s) => {
       if (alive && s) setMetrics(s)
@@ -419,7 +554,7 @@ export function LiveScreenBar({ enabled, now, allowDisabledBar = false, config, 
       alive = false
       off?.()
     }
-  }, [hasApi, enabled])
+  }, [hasApi, enabled, orderAlert])
 
   const isConnected = metrics?.connected === true
   const currentVariant = metrics?.screenVariant
@@ -438,6 +573,8 @@ export function LiveScreenBar({ enabled, now, allowDisabledBar = false, config, 
   const fields = normalizeCollectFields(rankCfg.collectFields)
   const activeFieldCount = COLLECT_FIELD_OPTIONS.filter((opt) => fields[opt.key]).length
   const effectiveEnabled = draftRank ? draftRank.enabled : enabled
+  /** 软件还在用大屏：商品榜或下单提示任意一个开着 */
+  const reading = effectiveEnabled || orderAlert
 
   const openScreen = (variant?: LiveScreenVariant, options?: OpenLiveScreenOptions): void => {
     setError(null)
@@ -506,21 +643,23 @@ export function LiveScreenBar({ enabled, now, allowDisabledBar = false, config, 
 
   const view = deriveLiveScreenBarView(metrics, now, connectedSince, {
     collectOverview: fields.overview,
-    enabled: effectiveEnabled
+    enabled: effectiveEnabled,
+    orderAlert,
+    autoConnect: rankCfg.autoConnect !== false
   })
   const toneClass = view.tone === 'warn' ? ' ls-bar-warn' : view.tone === 'ok' ? ' ls-bar-ok' : ''
   const showSettingsBtn = typeof window.wzk.setConfig === 'function' || Boolean(config)
 
   return (
     <section
-      className={`ls-bar-wrap${toneClass}${!effectiveEnabled ? ' ls-bar-disabled' : ''}`}
+      className={`ls-bar-wrap${toneClass}${!reading ? ' ls-bar-disabled' : ''}`}
       data-testid="console-live-screen-bar"
       aria-label="直播大屏商品榜状态"
     >
       <div className="ls-bar">
         <div className="ls-bar-main">
           <div className="ls-bar-title">
-            {view.isBackground && effectiveEnabled ? (
+            {view.isBackground && reading ? (
               <span className="ls-bar-bg-badge">后台</span>
             ) : null}
             <span>{view.title}</span>
@@ -538,7 +677,7 @@ export function LiveScreenBar({ enabled, now, allowDisabledBar = false, config, 
           ) : null}
         </div>
         <div className="ls-bar-actions">
-          {effectiveEnabled ? (
+          {reading ? (
             <button
               type="button"
               className="btn btn-small ls-bar-btn"
@@ -558,7 +697,7 @@ export function LiveScreenBar({ enabled, now, allowDisabledBar = false, config, 
             </button>
           )}
           <div className="ls-bar-sub-actions">
-            {effectiveEnabled && view.secondaryBtn ? (
+            {reading && view.secondaryBtn ? (
               <button
                 type="button"
                 className="btn btn-small ls-bar-btn ls-bar-btn-sub"
@@ -566,6 +705,16 @@ export function LiveScreenBar({ enabled, now, allowDisabledBar = false, config, 
                 onClick={() => openScreen(view.secondaryBtn!.variant, view.secondaryBtn!.options)}
               >
                 {view.secondaryBtn.label}
+              </button>
+            ) : null}
+            {reading && !effectiveEnabled ? (
+              <button
+                type="button"
+                className="btn btn-small ls-bar-btn ls-bar-btn-sub"
+                data-testid="console-screen-enable"
+                onClick={() => persistRankPatch({ enabled: true })}
+              >
+                重新开启商品榜
               </button>
             ) : null}
             {showSettingsBtn ? (
@@ -593,7 +742,7 @@ export function LiveScreenBar({ enabled, now, allowDisabledBar = false, config, 
                 checked={rankCfg.autoConnect !== false}
                 onChange={(e) => persistRankPatch({ autoConnect: e.target.checked })}
               />
-              <span>进入中控台自动后台进大屏</span>
+              <span>开播后自动在后台连大屏</span>
             </label>
             <label className="ls-check-inline">
               <input
@@ -699,7 +848,7 @@ export function LiveScreenBar({ enabled, now, allowDisabledBar = false, config, 
                 data-testid="console-screen-pause"
                 onClick={() => persistRankPatch({ enabled: false })}
               >
-                暂停采集
+                {orderAlert ? '关掉商品榜' : '暂停采集'}
               </button>
             ) : null}
           </div>

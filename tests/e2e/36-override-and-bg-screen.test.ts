@@ -12,7 +12,8 @@
  *    - 后台大屏 100% 纯只读零点击、零全局污染，自动采集大盘实时概况与商品榜并同步到控制台和提词屏；
  *    - 通过控制台前置 UI「采集设置」抽屉动态修改收集内容（开关成交额、大盘概况、排序口径、榜单条数），提词屏与主进程状态实时响应；
  *    - 点击「查看大屏 / 收至后台」前后台一键平滑切换，收至后台后数据变更仍持续同步；
- *    - 用户手动关闭大屏标签后，停留在同一中控台页内不再反复强开大屏。
+ *    - 用户手动关闭大屏标签后，停留在同一中控台页内不再反复强开大屏；
+ *    - 关掉商品榜再点“重新开启商品榜”，大屏自己重新连上（RD-0089 之后曾经要再点一次“打开直播大屏”）。
  */
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_PROMPTER_PRODUCT_RANK, type ProductMetricsState } from '@shared/productMetrics'
@@ -274,6 +275,18 @@ describe.skipIf(!enabled)('联调：RD-0081 接管覆盖手动操作与 RD-0082 
           "return h.electron.webContents.getAllWebContents().filter(w => w.getURL().includes('/zhongkong/screen.html')).length"
         )
       ).toBe(0)
+
+      // 7. 关掉商品榜再点“重新开启商品榜”：运营要的就是恢复采集，关过标签也要自己重新连上
+      expect(await k.clickConsole('[data-testid="console-screen-pause"]')).toBe(true)
+      await until('状态条写着商品榜关了、下单提示还要用大屏', async () =>
+        (await app.js<string>('console', `document.querySelector('[data-testid="console-live-screen-bar"]')?.textContent || ''`)).includes('下单提示要连直播大屏')
+      )
+      expect(await k.clickConsole('[data-testid="console-screen-enable"]')).toBe(true)
+      await until('重新开启后大屏自己在后台打开，榜单恢复', async () => {
+        const pm = await app.js<ProductMetricsState>('console', 'window.wzk.getProductMetrics()')
+        const text = await app.js<string>('console', `document.querySelector('[data-testid="console-live-screen-bar"]')?.textContent || ''`)
+        return pm.connected && pm.background === true && text.includes('后台采集中 Top 3')
+      }, 15_000)
 
       expect(await app.run<number>('return h.screenClicks')).toBe(0)
       expect(await k.problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
