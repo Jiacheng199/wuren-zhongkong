@@ -1012,26 +1012,36 @@ function containerHasOtherOverviewLabel(container: Element, labelEl: Element, ow
 const isMetricName = (text: string): boolean =>
   /^(?!不?含|剔除)[^\d¥%]{2,14}(?:数|额|率|量|价|值|时长|gmv)(?:[（(][^）)]*[）)])?$/i.test(text)
 
-/** 标签旁边的一小段文字。N 数，P 百分比，B 明写着没有数（“-”“暂无”），M 别的指标名，R 别的比率名，T 其他 */
+/** 标签旁边的一小段文字。N 数，P 百分比，B 没有数（“-”“暂无”“加载中”，或者滚到一半读不成的数），M 别的指标名，R 别的比率名，T 其他 */
 interface OverviewToken {
   kind: 'N' | 'P' | 'B' | 'M' | 'R' | 'T'
   text: string
 }
 
+/** 数字、货币符号、单位，或者它们拆开的一截 */
+const NUMERIC_PIECE_RE = /^[¥\d.,万wW亿元次件个笔人单%]+$/
+
 function overviewTokenKind(text: string): OverviewToken['kind'] {
-  if (/^¥?(?:-+|暂无|暂无数据|无|N\/A|NA|null|undefined)[%元次件个笔人单]?$/i.test(text)) return 'B'
+  if (/^¥?(?:-+|暂无|暂无数据|无|N\/A|NA|null|undefined|加载中[.…]*)[%元次件个笔人单]?$/i.test(text)) return 'B'
   if (/^\d+(?:\.\d+)?%$/.test(text)) return 'P'
   if (OVERVIEW_NUMBER_RE.test(text)) return 'N'
+  if (NUMERIC_PIECE_RE.test(text) && /\d/.test(text)) return 'B'
   const name = text.replace(/[:：?？]+$/, '')
   if (!isMetricName(name) && matchOverviewMetricKey(name) === undefined) return 'T'
   return /率(?:[（(].*)?$/.test(name) ? 'R' : 'M'
 }
 
-/** 后面跟的是对比值，不是这个指标的数：“较昨日 +3”“昨日 206”“↑ 5” */
-const COMPARE_RE = /^(?:较|昨|环比|同比|对比|上[一场周月次]|[↑↓▲▼+]$)/
-const NUMERIC_PIECE_RE = /^[¥\d.,万wW亿元次件个笔人单%]+$/
+/** 后面跟的是参照值，不是这个指标的数：“较昨日 +3”“昨日 206”“近7场均值 180”“↑ 5” */
+const COMPARE_RE = /^(?:(?:较|昨|环比|同比|对比|目标|均值|上[一场周月次]|近\d+)(?:[上前近]?\d+[秒分时日天场])?[^\d-]*|[↑↓▲▼+])$/
 
-/** 把相邻的几个节点拆成一段段文字，每个节点一组。拆成几个 span 的数字拼回去；对比值、图标、自带数字的说明不要 */
+/** 下一段是不是同一个数的后半截：单位、小数点、逗号，或者一位一位拆开的数字（“61”后面的“56”不是） */
+function continuesNumber(prev: { text: string; group: number }, next: { text: string; group: number }): boolean {
+  if (!NUMERIC_PIECE_RE.test(next.text) || next.text.startsWith('¥')) return false
+  if (!/^\d/.test(next.text) || /[¥.,]$/.test(prev.text)) return true
+  return prev.group === next.group && /^\d$/.test(prev.text) && /^\d$/.test(next.text)
+}
+
+/** 把相邻的几个节点拆成一段段文字，每个节点一组。拆成几个 span 的数字拼回去；参照值、图标不要 */
 function readOverviewTokens(nodes: Node[], excludedContainers?: ReadonlySet<Element>): OverviewToken[][] {
   const pieces: Array<{ text: string; group: number }> = []
   const walk = (node: Node, group: number): void => {
@@ -1055,60 +1065,48 @@ function readOverviewTokens(nodes: Node[], excludedContainers?: ReadonlySet<Elem
   }
   nodes.forEach(walk)
 
-  const groups: OverviewToken[][] = []
-  let lastGroup = -1
+  const groups: OverviewToken[][] = nodes.map(() => [])
   let comparing = false
   for (let i = 0; i < pieces.length; i++) {
-    const group = pieces[i]!.group
-    let text = pieces[i]!.text
+    const { group } = pieces[i]!
+    let { text } = pieces[i]!
     while (NUMERIC_PIECE_RE.test(text) && i + 1 < pieces.length && continuesNumber(pieces[i]!, pieces[i + 1]!)) {
       text += pieces[++i]!.text
     }
     const kind = overviewTokenKind(text)
-    const selfContained = kind === 'T' && /[\d-]/.test(text)
-    if (kind === 'T' && !selfContained && COMPARE_RE.test(text)) {
-      // “-- 较上场”“+3 较昨日”：词写在后面，下一个节点里的数不归它，前面的“--”才归它
+    const own = groups[group]!
+    if (kind === 'T' && COMPARE_RE.test(text)) {
       const next = pieces[i + 1]
       comparing = pieces[i - 1]?.group !== group || next?.group === group
-      const own = groups.at(-1)
-      if (!comparing && next && /^[¥\d]/.test(next.text) && lastGroup === group && own?.at(-1)?.kind === 'B') own.pop()
-      continue
+      // “-- 较上场”：词写在后面，后面那个节点里的数不归它，前面的“--”才归它
+      if (!comparing && next && /^[¥\d]/.test(next.text) && own.at(-1)?.kind === 'B') own.pop()
+    } else if (comparing && kind !== 'M' && kind !== 'R') {
+      if (kind !== 'T' || /[\d-]/.test(text)) comparing = false
+    } else {
+      comparing = false
+      if (kind !== 'T' || /\p{L}/u.test(text)) own.push({ kind, text })
     }
-    if (comparing && kind !== 'M' && kind !== 'R') {
-      if (kind !== 'T' || selfContained) comparing = false
-      continue
-    }
-    comparing = false
-    if (selfContained || (kind === 'T' && !/\p{L}/u.test(text))) continue
-    if (group !== lastGroup) groups.push([])
-    lastGroup = group
-    groups[groups.length - 1]!.push({ kind, text })
   }
   return groups.filter((g) => g.length > 0)
 }
 
-/** 下一段是不是同一个数的后半截：单位、小数点、逗号，或者一位一位拆开的数字（“61”后面的“56”不是） */
-function continuesNumber(prev: { text: string; group: number }, next: { text: string; group: number }): boolean {
-  if (!NUMERIC_PIECE_RE.test(next.text) || next.text.startsWith('¥')) return false
-  if (!/^\d/.test(next.text) || /[¥.,]$/.test(prev.text)) return true
-  return prev.group === next.group && /^\d$/.test(prev.text) && /^\d$/.test(next.text)
-}
+const tokenKinds = (tokens: OverviewToken[]): string => tokens.map((t) => t.kind).join('')
 
 /** 数值块里带着小指标：打头的是主数字，后面每个名字都另有自己的数（“61 / 成交人数 / 56”）。不是这样的就是别的指标卡 */
-const MAIN_VALUE_FIRST_RE = /^[NB](?:(?:[TNPB]*(?:M[NB]|R[PB]))+[TNPB]*|(?:T*(?:NM|PR))+T*)$/
+const MAIN_VALUE_FIRST_RE = /^[NB](?:(?:[TNPB]*(?:M[NB]|R[PB]))+[TNPB]*|(?:[TPB]*(?:NM|PR))+[TPB]*)$/
 
-/** 由近到远取属于这个标签的文字，碰到别的指标就停。bareName：停在一个光有名字的地方，中间的数可能是它的 */
-function takeOwnTokens(groups: OverviewToken[][]): { tokens: OverviewToken[]; bareName: boolean } {
+/** 由近到远取属于这个标签的文字，碰到别的指标就停 */
+function takeOwnTokens(groups: OverviewToken[][]): OverviewToken[] {
   const tokens: OverviewToken[] = []
   for (const group of groups) {
-    const kinds = group.map((t) => t.kind).join('')
+    const kinds = tokenKinds(group)
     if (/[MR]/.test(kinds)) {
       if (MAIN_VALUE_FIRST_RE.test(kinds)) tokens.push(group[0]!)
-      return { tokens, bareName: !/[NPB]/.test(kinds) }
+      break
     }
     tokens.push(...group)
   }
-  return { tokens, bareName: false }
+  return tokens
 }
 
 /** 从标签往外找它自己的数。'blank'：位置上明写着没有数，不能再去认旁边别的卡片的数字（RD-0089） */
@@ -1118,45 +1116,48 @@ function findOverviewValue(
   levels: number,
   excludedContainers?: ReadonlySet<Element>
 ): number | 'blank' | undefined {
-  const firstMark = (tokens: OverviewToken[]): { value: number | 'blank'; near: boolean } | undefined => {
-    for (const [i, token] of tokens.entries()) {
+  /** 这一侧最先碰到的数或者“-”；next：紧挨着标签 */
+  const firstMark = (groups: OverviewToken[][]): { value: number | 'blank'; next: boolean } | undefined => {
+    for (const [i, token] of takeOwnTokens(groups).entries()) {
       const value = token.kind === 'B' ? 'blank' : token.kind === 'N' ? parseOverviewValue(key, token.text) : undefined
-      if (value !== undefined) return { value, near: i === 0 }
+      if (value !== undefined) return { value, next: i === 0 }
     }
     return undefined
   }
 
-  let blank = false
+  let blankTitle = false
   let node = label
   for (let level = 0; level < levels; level++) {
     const box = node.parentElement
     if (!box || isInsideExcludedOverviewZone(box, excludedContainers)) break
-    // 这一层还有别的大盘指标：只认紧跟在标签后面的那一个（<dl> 平铺），不再往外找
+    // 这一层还有别的大盘指标：只认紧挨着标签的那一个（<dl> 平铺），不再往外找
     const shared = label.nodeType === 1 && (box.tagName === 'BODY' || containerHasOtherOverviewLabel(box, label as Element, key))
     if (shared && level > 0) break
     const siblings = Array.from(box.childNodes)
     const at = siblings.indexOf(node as ChildNode)
-    const afterGroups = readOverviewTokens(siblings.slice(at + 1), excludedContainers)
-    const after = takeOwnTokens(shared ? afterGroups.slice(0, 1) : afterGroups).tokens
-    const a = firstMark(after)
-    if (blank) {
+    const before = readOverviewTokens(siblings.slice(0, at), excludedContainers)
+    const after = readOverviewTokens(siblings.slice(at + 1), excludedContainers)
+    if (blankTitle) {
       // “成交订单数 --”是标题行（“--”是对比值），数值单独在下一行
-      if (after.length === 1 && a) return a.value
-      break
+      const line = after.slice(0, 1)
+      return (takeOwnTokens(line).length === 1 ? firstMark(line)?.value : undefined) ?? 'blank'
     }
-    let b: typeof a
-    if (!shared) {
-      const before = takeOwnTokens(readOverviewTokens(siblings.slice(0, at), excludedContainers).reverse())
-      // 平铺的“成交人数 / 56 / 成交订单数 / -”：56 是前一个指标的；“56 / 成交人数 / 61 / 成交订单数”才是自己的
-      const first = before.bareName ? readOverviewTokens(siblings, excludedContainers).flat().find((t) => t.kind !== 'T') : undefined
-      if (!first || !/[MR]/.test(first.kind)) b = firstMark(before.tokens)
-    }
-    const found = typeof b?.value === 'number' && !(a?.near && a.value !== 'blank') ? b : (a ?? b)
+
+    let left = firstMark(shared ? before.slice(-1) : [...before].reverse())
+    let right = firstMark(shared ? after.slice(0, 1) : after)
+    // 几个指标平铺在一层：看打头的是名字还是数，名字在前就只认后面的数，数在前就只认前面的
+    const flat = shared || [...before, ...after].some((g) => /^T*[MR][TMR]*$/.test(tokenKinds(g)))
+    const nameFirst = !/^[NPB]/.test(tokenKinds(before.flat()))
+    if (nameFirst && (flat || right?.value === 'blank')) left = undefined
+    if (!nameFirst && flat) right = undefined
+
+    const found = right?.next && right.value !== 'blank' ? right : (left ?? right)
     if (found && found.value !== 'blank') return found.value
-    blank = found !== undefined
+    if (left) return 'blank'
+    blankTitle = found !== undefined
     node = box
   }
-  return blank ? 'blank' : undefined
+  return blankTitle ? 'blank' : undefined
 }
 
 /**
