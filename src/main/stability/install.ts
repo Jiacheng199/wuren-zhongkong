@@ -46,6 +46,8 @@ export interface InstallStabilityOptions {
   marker: Pick<RunMarker, 'crashed' | 'recordCrash' | 'end'>
   platform: StabilityPlatform
   getMainWindow: () => MainWindowLike | undefined
+  /** 只读、不参与执行的页面（直播大屏）：崩了只记日志，不暂停 */
+  isReadOnlyPage?: (id: number) => boolean
   now?: () => number
   network?: Pick<NetworkWatchOptions, 'pollMs' | 'offlineConfirmMs' | 'onlineConfirmMs'>
   /** 改价未恢复：只看多久以内的改价（默认 48 小时），最多读多少条日志（默认 20000） */
@@ -94,6 +96,7 @@ export function installStabilityCore(options: InstallStabilityOptions): Stabilit
     exit: (code) => platform.exit(code),
     showError: (title, message) => platform.showError(title, message),
     labelOf,
+    readOnlyPage: (page) => options.isReadOnlyPage?.(page.id) === true,
     now,
     maxRestarts: options.maxRestarts
   })

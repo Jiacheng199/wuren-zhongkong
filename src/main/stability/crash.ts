@@ -34,6 +34,8 @@ export interface CrashGuardDeps {
   showError?: (title: string, message: string) => void
   /** 给页面起个运营看得懂的名字：百应页面 / 控制台 / 界面窗口 */
   labelOf?: (page: CrashedPage) => string
+  /** 只读、不参与执行的页面：崩了只记日志，由打开它的模块自己重开 */
+  readOnlyPage?: (page: CrashedPage) => boolean
   now?: () => number
   /** 时间窗口内（见 runMarker 的 crashWindowMs，默认 10 分钟）最多自动重启几次，默认 3 */
   maxRestarts?: number
@@ -148,6 +150,11 @@ export function createCrashGuard(deps: CrashGuardDeps): CrashGuard {
       if (details.reason === 'clean-exit') return
       const label = deps.labelOf?.(page) ?? '界面'
       const reason = REASON_LABEL[details.reason] ?? details.reason
+      let readOnly = false
+      attempt(() => {
+        readOnly = deps.readOnlyPage?.(page) === true
+      })
+      if (readOnly) return log(`直播大屏崩溃了（${reason}），没有暂停`)
       attempt(() => deps.engine.takeover('crashRecovery'))
 
       const at = now()

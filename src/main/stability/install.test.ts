@@ -11,12 +11,12 @@ beforeEach(() => {
 })
 afterEach(() => vi.useRealTimers())
 
-function setup(over: { crashed?: boolean; crashCount?: number; logStore?: LogStore } = {}) {
+function setup(over: { crashed?: boolean; crashCount?: number; logStore?: LogStore; isReadOnlyPage?: (id: number) => boolean } = {}) {
   const logStore = over.logStore ?? createMemoryLogStore()
   const engine = createEngine({ logStore })
   const fake = createFakePlatform()
   const marker = { crashed: over.crashed ?? false, recordCrash: vi.fn(() => over.crashCount ?? 1), end: vi.fn() }
-  const handle = installStabilityCore({ engine, logStore, marker, platform: fake.platform, getMainWindow: fakeMainWindow })
+  const handle = installStabilityCore({ engine, logStore, marker, platform: fake.platform, getMainWindow: fakeMainWindow, isReadOnlyPage: over.isReadOnlyPage })
   const alerts = (): string[] => engine.getState().alerts.map((a) => a.message)
   const codes = (): string[] => engine.getState().alerts.map((a) => a.code)
   const logs = (): string[] => logStore.recent(1000).map((l) => l.summary)
@@ -185,6 +185,27 @@ describe('崩溃', () => {
     expect(t.engine.getState().mode).toBe('paused')
     t.engine.resume()
     expect(t.alerts()).toEqual([])
+  })
+
+  it('直播大屏崩溃：只记日志，自动操作接着跑；中控台原页、控制台、浏览副本崩溃仍然暂停', () => {
+    const SCREEN = 9
+    const BROWSE_COPY = 5
+    const t = setup({ isReadOnlyPage: (id) => id === SCREEN })
+    t.engine.resume()
+    const screen = fakePage(SCREEN)
+    t.fake.emitRenderGone(screen, { reason: 'oom' })
+    vi.advanceTimersByTime(5000)
+    expect(t.engine.getState().mode).toBe('running')
+    expect(t.alerts()).toEqual([])
+    expect(t.logs()).toContain('直播大屏崩溃了（内存不足），没有暂停')
+    expect(screen.reloads).toBe(0)
+
+    for (const id of [1, 2, BROWSE_COPY]) {
+      t.engine.resume()
+      expect(t.engine.getState().mode).toBe('running')
+      t.fake.emitRenderGone(fakePage(id), { reason: 'oom' })
+      expect(t.engine.getState()).toMatchObject({ mode: 'paused', pausedBy: 'crashRecovery' })
+    }
   })
 
   it('控制台界面、其他窗口崩溃时名字不一样', () => {
