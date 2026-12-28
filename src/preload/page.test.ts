@@ -17,14 +17,18 @@ vi.mock('electron', () => ({
     send: (_channel: string, reply: unknown) => h.replies.push({ at: Date.now(), reply })
   }
 }))
-vi.mock('./page/geometry', () => ({ browserGeometry: () => ({}) }))
+vi.mock('./page/geometry', () => ({ browserGeometry: () => ({ scrollIntoView() {} }) }))
 vi.mock('./page/agent', () => ({
-  createPageAgent: () => ({
+  createPageAgent: ({ geometry }: { geometry: { scrollIntoView(el: unknown): void } }) => ({
     start() {},
     reader: { scrollEpoch: () => h.epoch },
     handle(channel: string, payload: { passive?: boolean }) {
+      // 和 ./page/reader 一样：找按钮、读商品列表时东西不在屏幕里，都用 scrollIntoView 挪进来；只有找按钮记次数
+      if (h.scrolls && !payload.passive && ['page:locate', 'page:cartView'].includes(channel)) {
+        geometry.scrollIntoView({})
+        if (channel === 'page:locate') h.epoch++
+      }
       if (channel !== 'page:locate') return 120
-      if (h.scrolls && !payload.passive) h.epoch++
       return { found: true, visible: true, text: '讲解', rect: { x: h.x, y: 1, width: 68, height: 32 } }
     }
   })
@@ -89,15 +93,45 @@ it('RD-0086：滚过以后一直不出帧：1.1 秒后回“暂时点不了”�
   expect(last()).toMatchObject({ result: { visible: true } })
 })
 
-it('RD-0086：滚动列表之后还没出帧就问按钮位置，也要等；固定在屏幕上的保护弹窗不等', () => {
-  ask(PAGE_CHANNELS_EX.scrollCart, { deltaY: 120, before: 200 })
+it.each([
+  ['滚动列表', PAGE_CHANNELS_EX.scrollCart, { deltaY: 120, before: 200 }],
+  ['还原滚动位置', PAGE_CHANNELS_EX.restoreScroll, { before: 400 }]
+])('RD-0086：%s之后还没出帧就问按钮位置，也要等；不跟着列表滚动的保护弹窗、评论回复框不等', (_what, channel, payload) => {
+  ask(channel, payload)
   ask(PAGE_CHANNELS.locate, button)
   expect(h.replies).toEqual([])
   ask(PAGE_CHANNELS.locate, { type: 'idleProtectionResume', passive: true })
   expect(h.replies).toHaveLength(1)
   expect(last()).toMatchObject({ result: { visible: true } })
+  ask(PAGE_CHANNELS.locate, { type: 'input', key: 'commentInput', passive: true })
+  expect(h.replies).toHaveLength(2)
+  expect(last()).toMatchObject({ result: { visible: true } })
   frame()
+  expect(h.replies).toHaveLength(4)
+})
+
+it('RD-0086：独立后台页读商品列表时把列表挪进了屏幕，还没出帧就问按钮位置，也要等', async () => {
+  process.argv.push('--wzk-explain-only')
+  try {
+    vi.resetModules()
+    await import('./page')
+  } finally {
+    process.argv.pop()
+  }
+  const plain = { type: 'explainButton', cartIndex: 4 }
+  ask(PAGE_CHANNELS_EX.cartView, { passive: false })
+  ask(PAGE_CHANNELS.locate, plain)
+  expect(h.replies).toHaveLength(2)
+  // 上面这次列表本来就在屏幕里，没挪；下面这次挪了
+  h.scrolls = true
+  ask(PAGE_CHANNELS_EX.cartView, { passive: false })
+  h.scrolls = false
+  ask(PAGE_CHANNELS.locate, plain)
   expect(h.replies).toHaveLength(3)
+  h.x = 944
+  frame()
+  expect(h.replies).toHaveLength(4)
+  expect(last()).toMatchObject({ result: { visible: true, rect: { x: 944 } } })
 })
 
 it('联调的单页模式（窗口没显示过，一帧都不出）照旧：只在这一次滚过时等 200 毫秒，位置照给', () => {

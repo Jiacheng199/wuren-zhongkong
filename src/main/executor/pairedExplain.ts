@@ -185,11 +185,12 @@ export function pairedBridge(
         if (found.found && !found.visible && found.hidden === 'covered') {
           throw Error(formatRecheckCoveredMessage(found.blockerKind, '讲解按钮'))
         }
-        const r = found.rect
-        if (!found.found || !found.visible || found.disabled || !r || found.text?.trim() !== (pop ? '弹出讲解卡' : '讲解')) {
+        if (!found.found || found.disabled || !found.rect || found.text?.trim() !== (pop ? '弹出讲解卡' : '讲解')) {
           throw Error('讲解按钮或状态已变化，未点击')
         }
-        if (r.x !== rect.x || r.y !== rect.y || r.width !== rect.width || r.height !== rect.height) throw buttonMoved(rect, r)
+        const moved = buttonMoved(rect, found)
+        if (moved) throw moved
+        if (!found.visible) throw Error('讲解按钮或状态已变化，未点击')
         clicked = true
         onInputSent?.()
       })

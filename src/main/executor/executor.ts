@@ -386,10 +386,10 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
     }
     /**
      * 点不了是因为页面这会儿不让点（整层锁着、被弹窗挡住），一下都没点：不是“点了对不上”。
-     * 续弹前几次跳过，下一轮再试；别的动作标 pageBusy，引擎照常告警，但不计入连续失败
+     * 续弹前几次跳过，下一轮再试；别的动作（包括运营自己要求的再弹一次）标 pageBusy，引擎照常告警，但不计入连续失败
      */
     const pageBusy = (detail: string): ExecResult => {
-      if (p.courteous && p.cartIndex !== undefined) {
+      if (record.reason.type === 'keepExplain' && p.cartIndex !== undefined) {
         const n = (blockedStreak.get(p.cartIndex) ?? 0) + 1
         blockedStreak.set(p.cartIndex, n)
         return { ...fail(detail), ...(n <= disabledSkipLimit ? { skipped: true } : {}) }
@@ -658,8 +658,9 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
         }
         if (found.hidden === 'offscreen') {
           const detail = `${p.label}不在屏幕内，滚动之后也没露出来，没有点${why}`
-          // 隐藏的原页上滚不进来，多半是页面这会儿忙、错过了滚动的时限：只算这一次没成
-          return bridge.scrollsInPage ? pageBusy(detail) : fail(detail)
+          // 隐藏的原页上滚不进来，多半是页面这会儿忙、错过了滚动的时限：只算这一次没成。
+          // 续弹不跳过：窗口太窄时每一轮都这样，要像以前那样连续 2 次就停下告警，不能悄悄地一直不弹
+          return bridge.scrollsInPage && !p.courteous ? pageBusy(detail) : fail(detail)
         }
         return fail(`${p.label}被遮住了或不在屏幕内，没有点`)
       }

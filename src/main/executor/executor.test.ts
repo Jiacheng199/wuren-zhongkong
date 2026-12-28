@@ -107,7 +107,7 @@ describe('执行器：讲解', () => {
   })
 
   describe('RD-0086：点之前核对发现按钮挪了位置', () => {
-    const moved = buttonMoved({ x: 1, y: 2, width: 3, height: 4 }, { x: 5, y: 6, width: 3, height: 4 })
+    const moved = buttonMoved({ x: 1, y: 2, width: 3, height: 4 }, { rect: { x: 5, y: 6, width: 3, height: 4 } })!
 
     it('重新找的时候页面已经在讲这个商品了：不点（再点会变成取消讲解）', async () => {
       const { bridge, run } = setup()
@@ -153,7 +153,7 @@ describe('执行器：讲解', () => {
       bridge.state.cart[2]!.explaining = true
       const click = bridge.clickAt
       bridge.clickAt = async () => { throw moved }
-      const pop = (): ActionRecord => record('explainPop', { cartIndex: 3 })
+      const pop = (): ActionRecord => record('explainPop', { cartIndex: 3, reason: { type: 'keepExplain', cartIndex: 3, round: 1 } })
       for (let n = 0; n < 6; n++) expect(await run(pop())).toMatchObject({ ok: false, skipped: true })
       expect(await run(pop())).not.toHaveProperty('skipped')
       bridge.clickAt = click
@@ -161,6 +161,18 @@ describe('执行器：讲解', () => {
       bridge.clickAt = async () => { throw moved }
       expect(await run(pop())).toMatchObject({ ok: false, skipped: true })
       expect(bridge.hits).toEqual(['pop:3'])
+    })
+
+    it('运营自己要求的“再弹一次讲解卡”不跳过：引擎要告警，也不占续弹的次数', async () => {
+      const { bridge, run } = setup()
+      bridge.state.cart[2]!.explaining = true
+      bridge.clickAt = async () => { throw moved }
+      for (let n = 0; n < 7; n++) {
+        const result = await run(record('explainPop', { cartIndex: 3 }))
+        expect(result).toMatchObject({ ok: false, detail: expect.stringContaining('位置有变化') })
+        expect(result).not.toHaveProperty('skipped')
+      }
+      expect(await run(record('explainPop', { cartIndex: 3, reason: { type: 'keepExplain', cartIndex: 3, round: 1 } }))).toMatchObject({ skipped: true })
     })
   })
 

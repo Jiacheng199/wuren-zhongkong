@@ -257,10 +257,11 @@ export function originalExplain(
       if (!clicked && pop && (!item || !item.explaining)) {
         throw Error(`${n} 号现在不在讲解中，没有点“弹出讲解卡”`)
       }
-      const r = found.rect
-      if (clicked || !item || item.explaining !== pop || !found.found || !found.visible || found.disabled ||
-          !r || found.text?.trim() !== (pop ? '弹出讲解卡' : '讲解')) throw Error('讲解按钮或状态已变化，未点击')
-      if (r.x !== rect.x || r.y !== rect.y || r.width !== rect.width || r.height !== rect.height) throw buttonMoved(rect, r)
+      if (clicked || !item || item.explaining !== pop || !found.found || found.disabled ||
+          !found.rect || found.text?.trim() !== (pop ? '弹出讲解卡' : '讲解')) throw Error('讲解按钮或状态已变化，未点击')
+      const moved = buttonMoved(rect, found)
+      if (moved) throw moved
+      if (!found.visible) throw Error('讲解按钮或状态已变化，未点击')
       clicked = true
       onInputSent?.()
     })

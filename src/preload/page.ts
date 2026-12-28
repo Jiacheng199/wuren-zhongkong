@@ -15,20 +15,21 @@ import { createFrameGate, FRAME_WAIT_MS, stalePosition } from './page/frameGate'
 import { PAGE_CHANNELS_EX, PAGE_REPLY_CHANNEL, type LocateResultEx, type PageReply, type PageRequest } from './page/protocol'
 
 const explainOnly = process.argv.includes('--wzk-explain-only')
+const gate = createFrameGate({
+  requestFrame: (cb) => requestAnimationFrame(cb),
+  setTimeout: (cb, ms) => setTimeout(cb, ms),
+  clearTimeout: (h) => clearTimeout(h as number)
+})
+const geometry = browserGeometry(window)
 const agent = createPageAgent({
   explainOnly,
   browseOnly: process.argv.includes('--wzk-browse-only'),
   frameReportMs: explainOnly ? 500 : undefined,
   window,
   document,
-  geometry: browserGeometry(window),
+  // 找按钮、读商品列表时东西不在屏幕里都会自己滚进来，两处都从这里过，不会漏记
+  geometry: { ...geometry, scrollIntoView: (el) => { geometry.scrollIntoView(el); gate.scrolled() } },
   send: (channel, payload) => ipcRenderer.send(channel, payload)
-})
-
-const gate = createFrameGate({
-  requestFrame: (cb) => requestAnimationFrame(cb),
-  setTimeout: (cb, ms) => setTimeout(cb, ms),
-  clearTimeout: (h) => clearTimeout(h as number)
 })
 
 // 主进程 → 页面：一问一答。主进程发 { id, payload }，这里带同一个 id 回 PAGE_REPLY_CHANNEL
@@ -44,16 +45,17 @@ for (const channel of channels) {
     } catch (error) {
       reply = { id: request.id, ok: false, error: error instanceof Error ? error.message : String(error) }
     }
-    if (channel === PAGE_CHANNELS_EX.scrollCart && reply.ok && reply.result) gate.scrolled()
+    if ((channel === PAGE_CHANNELS_EX.scrollCart || channel === PAGE_CHANNELS_EX.restoreScroll) && reply.ok && reply.result) gate.scrolled()
     if (channel === PAGE_CHANNELS.locate && reply.ok && request.payload && typeof request.payload === 'object') {
       const target = request.payload as { type?: string; passive?: boolean; before?: number }
       const scrolled = agent.reader.scrollEpoch() !== beforeScroll
-      if (scrolled) gate.scrolled()
-      // 滚过之后（定位滚入、滚动列表）要等页面真的画出一帧，再按只读方式复读坐标：滚动事件和列表重画都在下一帧，
+      // 滚过之后（滚进按钮、挪动或滚动列表）要等页面真的画出一帧，再按只读方式复读坐标：滚动事件和列表重画都在下一帧，
       // 之前读到的位置是旧的，照着点会点偏。一直没有新的一帧就不给能点的坐标（RD-0086）。
-      // 软件只会点隐藏的原页（主进程带 before 或 passive 来问）和独立后台页，保护弹窗固定在屏幕上、不随列表滚动，不用等。
+      // 只管商品列表里的按钮：保护弹窗、评论回复框不跟着列表滚动，不等。
+      // 软件只会点隐藏的原页（主进程带 before 或 passive 来问）和独立后台页。
       // 剩下的只有联调的单页模式在用：窗口没显示过，一帧都不出，照旧最多等 200 毫秒。
-      const strict = target.type !== 'idleProtectionResume' && (explainOnly || target.before !== undefined || target.passive === true)
+      const inList = target.type === 'explainButton' || target.type === 'cartButton'
+      const strict = inList && (explainOnly || target.before !== undefined || target.passive === true)
       if (strict ? gate.pending() : scrolled) {
         gate.wait((drawn) => {
           let settled: PageReply
