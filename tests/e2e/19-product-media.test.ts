@@ -70,15 +70,17 @@ describe.skipIf(!enabled)('货号素材联调', () => {
     expect(await k.clickFooter('提词屏')).toBe(true)
     await until('提词屏就绪', async () => (await k.prompterText()).includes('已暂停'))
     await k.resume()
+    // 隐藏窗口里的假页面没人碰会“睡着”（macOS 上十几秒才反应一次），等的时候每次都读它一下
+    const explaining = async (n: number) => (await k.page()).explaining === n && (await k.state()).currentExplain?.cartIndex === n
     if ((await k.page()).explaining !== 1) await k.operatorClicksExplain(1)
-    await until('开始讲解 1 号', async () => (await k.state()).currentExplain?.cartIndex === 1)
+    await until('开始讲解 1 号', () => explaining(1), 20000)
     await until('1 号对应的 SKU 音频已完整播放', async () => {
       const result = app.logs().find(l => l['kind'] === 'mediaCue' && l['cartIndex'] === 1 && l['status'] !== 'blocked')
       if (result?.['status'] === 'failed') throw new Error(String(result['detail']) + JSON.stringify(await k.problems()))
       return result?.['status'] === 'succeeded' && String(result['detail']).includes('S001/上脚.wav')
     }, 20000)
     await k.operatorClicksExplain(2)
-    await until('开始讲解 2 号', async () => (await k.state()).currentExplain?.cartIndex === 2)
+    await until('开始讲解 2 号', () => explaining(2), 20000)
     await until('主播大屏出现 2 号缺素材提示', async () => /2 号链接.*没有上脚效果的素材/.test(await k.prompterText()), 20000)
     expect(app.logs().some(l => l['kind'] === 'mediaCue' && l['cartIndex'] === 2 && l['status'] === 'succeeded')).toBe(false)
     expect(await k.problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })

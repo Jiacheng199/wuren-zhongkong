@@ -15,6 +15,8 @@
  * - 每次播放（以及语音命中但被拦下）记一条日志。
  * - 循环播放（素材勾了“循环播放”）：播放窗口无缝重播，直到停止口令、运营点停止、一键接管、下播，
  *   或者到了“循环最长时长”（到了就停并告警）。
+ * - 没收到“播完”也停得下来：按时长 + 3 秒停；超过 10 分钟的，要看到播放位置一直往前走才继续等，
+ *   10 分钟没往前走就停（不知道时长的也是 10 分钟）。按设定秒数切回的（多久切回）等到点。
  * - 停止口令：正在播放时，识别结果（先挖掉素材自己说的话）里包含停止口令就停。回声保护期不挡它，暂停期间也认
  *   （停比播安全）；中间结果一出现就停，不等一句话说完。每次因口令停止记一条日志，写明听到的是哪个词。
  * - 下播：引擎的开播时间变成“没开播”并且持续 10 秒（页面刷新时会短暂读不到），停止正在播的。
@@ -29,7 +31,7 @@
  */
 import { createCueTrigger, type CueAsrResult } from './trigger'
 import { isPlayable, matchStopWord, type CueMatch } from './match'
-import { cueCountdownSec } from './countdown'
+import { cueCountdownSec, readableDuration } from './countdown'
 import type { MediaJudgeInput, MediaJudgeOutcome } from './intentJudge'
 import { CUE_LIMITS, type CueKind, type MediaCue, type MediaCueSettings, type MediaStatus, type PlayCommand, type PlayOrigin, type PlayerReport } from './types'
 
@@ -102,7 +104,7 @@ export interface MediaControllerDeps {
   timers?: Timers
   /** 发出播放指令后多久还没开始就算失败，默认 5000 */
   startTimeoutMs?: number
-  /** 拿不到时长时最多等多久算播完，默认 10 分钟（知道时长的按时长，不受它限制） */
+  /** 没看到素材在往前播，最多等多久就停，默认 10 分钟。位置一直往前走的、按设定秒数切回的不受它限制 */
   maxPlayMs?: number
   /** 模型判断“是不是真要播”；不传就不问 */
   judge?: ControllerJudge
@@ -122,8 +124,8 @@ interface Current {
   timer?: unknown
   /** 预计播完的时间（算倒计时用，见 countdown.ts）；拿不准为 undefined */
   endsAt?: number
-  /** 没收到“播完”时最晚到这个时间停 */
-  stopAt?: number
+  /** 报上来过的最靠后的播放位置 */
+  position: number
 }
 
 export interface MediaController {
@@ -153,7 +155,7 @@ export interface MediaController {
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 
-/** 知道时长的，到点后再多等这么久还没报“播完”就自己停 */
+/** 到了该播完的时候，再多等这么久还没报“播完”就自己停 */
 const END_SLACK_MS = 3000
 
 export function createMediaController(deps: MediaControllerDeps): MediaController {
@@ -237,10 +239,9 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
     c.timer = undefined
   }
 
-  /** 到这么久还没收到“播完”就按播完算 */
+  /** 到这么久还没收到“播完”就按播完算。只传时间段、不传时刻：系统时间被改了也不影响 */
   const armEnd = (c: Current, ms: number): void => {
     clearTimer(c)
-    c.stopAt = timers.now() + ms
     c.timer = timers.setTimeout(() => {
       if (current !== c) return
       safe('停止播放', () => deps.player.stop(c.playId))
@@ -280,7 +281,7 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
     if (target.localFile && (!cue.source.file || deps.resolveFile(cue.source.file) !== target.localFile)) {
       return fail(cue, origin, '货号素材文件已变化或无法读取，请重新扫描，画面没切')
     }
-    const c: Current = { playId: `play-${++seq}`, cue, origin, since: timers.now(), started: false }
+    const c: Current = { playId: `play-${++seq}`, cue, origin, since: timers.now(), started: false, position: -1 }
     current = c
     lastPlayedAt.set(cue.id, c.since)
     try {
@@ -318,7 +319,7 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
     const path = deps.resolveFile(file)
     if (!path) return fail(cue, origin, `素材文件找不到了（${cue.source.type === 'tts' ? '合成的音频' : cue.source.originalName || file}），请重新选择或重新保存`)
     const settings = deps.getSettings()
-    const c: Current = { playId: `play-${++seq}`, cue, origin, since: timers.now(), started: false }
+    const c: Current = { playId: `play-${++seq}`, cue, origin, since: timers.now(), started: false, position: -1 }
     current = c
     lastPlayedAt.set(cue.id, c.since)
     try {
@@ -498,15 +499,24 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
         if (report.type === 'progress') {
           // 循环的结束时间是“循环最长时长”，不跟着视频位置走
           if (c.cue.loop || !c.started) return
-          // 已经到点了：OBS 里的媒体源自己勾了循环时会从头又报一遍，不能当成还没播完
-          if (c.endsAt !== undefined && c.endsAt <= timers.now()) return
-          const { positionMs: p, durationMs: d } = report
-          const next = p !== undefined && d !== undefined && Number.isFinite(p) && Number.isFinite(d) && d > 0 && p >= 0 ? timers.now() + Math.max(0, d - p) : undefined
-          // 只在变化明显（超过 200 毫秒）或拿不准时推一次状态，免得每次进度都推
-          if (next === undefined ? c.endsAt !== undefined : c.endsAt === undefined || Math.abs(next - c.endsAt) > 200) {
+          const d = readableDuration(report.durationMs)
+          const p = report.positionMs
+          if (d === undefined || p === undefined || !Number.isFinite(p)) {
+            // 拿不准还剩多久。停的时间不动
+            if (c.endsAt === undefined) return
+            c.endsAt = undefined
+            notify()
+            return
+          }
+          // 比之前更靠后才算在往前播，才能把停的时间往后挪。不然卡着不动的、OBS 里的媒体源自己勾了循环又从头来的，会永远停不下来
+          if (p <= c.position) return
+          c.position = p
+          const left = Math.max(0, d - p)
+          if (left > 0) armEnd(c, Math.min(left, maxPlayMs) + END_SLACK_MS)
+          const next = timers.now() + left
+          // 只在变化明显（超过 200 毫秒）时推一次状态，免得每次进度都推
+          if (c.endsAt === undefined || Math.abs(next - c.endsAt) > 200) {
             c.endsAt = next
-            // 兜底的停止时间只往后挪：开始时没读到时长、中间卡过的，不能没播完就停
-            if (next !== undefined && next + END_SLACK_MS > (c.stopAt ?? Infinity)) armEnd(c, next - timers.now() + END_SLACK_MS)
             notify()
           }
           return
@@ -528,12 +538,12 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
             }, minutes * 60_000)
             c.endsAt = timers.now() + minutes * 60_000
           } else {
-            const d = report.durationMs
+            const d = readableDuration(report.durationMs)
             const fallback = c.cue.unknownDurationSec ? Math.min(c.cue.unknownDurationSec * 1000, maxPlayMs) : maxPlayMs
-            const known = d !== undefined && Number.isFinite(d) && d > 0
             // 知道时长：开始 + 时长；不知道但设了“最多播多久”：到那时调度会停，也算确定；只有 10 分钟兜底时不显示倒计时
-            c.endsAt = known ? timers.now() + d : c.cue.unknownDurationSec ? timers.now() + fallback : undefined
-            armEnd(c, known ? d + END_SLACK_MS : fallback)
+            c.endsAt = d !== undefined ? timers.now() + d : c.cue.unknownDurationSec ? timers.now() + fallback : undefined
+            // 超过 10 分钟的先只等 10 分钟，看到它在往前播再往后挪；按设定秒数切回的后面不报进度，直接等到点
+            armEnd(c, d === undefined ? fallback : (report.timed ? d : Math.min(d, maxPlayMs)) + END_SLACK_MS)
           }
           notify()
         } else if (report.type === 'ended') {
@@ -548,7 +558,8 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
     },
 
     onPlayerClosed() {
-      if (current) finish(current, 'cancelled', '播放窗口被关掉了')
+      // OBS 切场景的不在播放窗口里放，窗口关了、崩了和它无关。当成停了的话，就没人再让 OBS 切回去了
+      if (current && current.cue.playMode !== 'obs') finish(current, 'cancelled', '播放窗口被关掉了')
       else notify()
     },
 

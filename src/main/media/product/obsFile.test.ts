@@ -139,8 +139,8 @@ describe('OBS 方式播货号素材', () => {
     const order = t.obs.requests.map((r) => r.type)
     expect(order.lastIndexOf('SetCurrentProgramScene')).toBeLessThan(order.lastIndexOf('SetInputSettings'))
   })
-  it('读不到素材时长：到设置的最长秒数切回并换回文件，不等 10 分钟', async () => {
-    const t = await setup((o) => (o.mediaDuration = null))
+  it.each([null, 9e15])('读不到素材时长（%s）：到设置的最长秒数切回并换回文件，不等 10 分钟', async (duration) => {
+    const t = await setup((o) => (o.mediaDuration = duration))
     await t.say('看一下上脚')
     expect(t.obs.program).toBe('货号素材')
     t.timers.advance(t.pm.maxPlaySec * 1000)

@@ -413,3 +413,123 @@ describe('OBS 方式的倒计时（RD-0037）', () => {
     expect(t.obs.requests.filter((r) => r.type === 'GetMediaInputStatus')).toHaveLength(before)
   })
 })
+
+describe('去掉 10 分钟上限以后，什么情况都切得回来（RD-0094）', () => {
+  const MIN = 60_000
+  type T = Awaited<ReturnType<typeof setup>>
+  /** 一秒一秒往前走，media 给出 OBS 那边现在的样子；返回第几秒切回“直播”，到头还没切回是 undefined */
+  const run = async (t: T, sec: number, media?: (s: number) => void): Promise<number | undefined> => {
+    for (let s = 1; s <= sec; s++) {
+      media?.(s)
+      t.timers.advance(1000)
+      await flush(6)
+      if (t.obs.program === '直播') return s
+    }
+    return undefined
+  }
+  const start = async (durationMs: number | null, patch: Partial<MediaCue> = {}): Promise<T> => {
+    const obs = new FakeObs()
+    obs.mediaDuration = durationMs
+    const t = await setup({ obs, cues: [away(patch)] })
+    await t.say('去趟洗手间')
+    expect(obs.program).toBe('离开画面')
+    return t
+  }
+
+  it('15 分钟的媒体一直在播、OBS 没报“播完”：播完才切回，不在 10 分钟切', async () => {
+    const t = await start(15 * MIN)
+    const at = await run(t, 1000, (s) => (t.obs.mediaCursor = Math.min(s * 1000, 15 * MIN)))
+    expect(at).toBeGreaterThanOrEqual(900)
+    expect(at).toBeLessThanOrEqual(905)
+  })
+  it('说自己在播、位置却不动：不会一直往后拖', async () => {
+    const t = await start(MIN)
+    expect(await run(t, 200, () => (t.obs.mediaCursor = 20_000))).toBeLessThanOrEqual(63)
+  })
+  it('播放位置再也读不到了（来源被删、OBS 报错）：10 分钟内切回', async () => {
+    const t = await start(50 * MIN)
+    expect(await run(t, 700, () => t.obs.inputs.clear())).toBeLessThanOrEqual(603)
+  })
+  it('时长读成很大的数：不显示还剩多久，10 分钟内切回', async () => {
+    const t = await start(9e15)
+    expect(t.controller.getStatus().playing?.endsAt).toBeUndefined()
+    const at = await run(t, 700)
+    expect(at).toBeGreaterThan(500)
+    expect(at).toBeLessThanOrEqual(600)
+  })
+  it('暂停在 OBS 里不动：到原来该播完的时候切回', async () => {
+    const t = await start(MIN)
+    const at = await run(t, 200, (s) => {
+      if (s <= 20) t.obs.mediaCursor = s * 1000
+      else t.obs.mediaState = 'OBS_MEDIA_STATE_PAUSED'
+    })
+    expect(at).toBeLessThanOrEqual(63)
+  })
+  it('断线再连上：不再管原来那条，也不会过一会儿突然去切运营的场景；新的一条照常切过去、切回来', async () => {
+    const t = await start(null, { obs: { scene: '离开画面', durationSec: 900 } })
+    t.obs.sockets.find((s) => s.identified && !s.closed)!.drop(1006)
+    await flush()
+    expect(t.controller.getStatus().playing).toBeUndefined()
+    expect(t.alerts.join()).toMatch(/请在 OBS 里手动切回“直播”/)
+    t.timers.advance(2000)
+    await flush()
+    expect(t.controller.getStatus().obs).toMatchObject({ state: 'connected' })
+    t.obs.operatorSwitch('直播')
+    const sets = () => t.obs.requests.filter((r) => r.type === 'SetCurrentProgramScene').length
+    const before = sets()
+    t.timers.advance(20 * MIN)
+    await flush()
+    expect(sets()).toBe(before)
+    await t.say('去趟洗手间')
+    expect(t.obs.program).toBe('离开画面')
+    expect(await run(t, 901)).toBe(900)
+  })
+  it('切场景时 OBS 卡住没回应，缓过来以后才真的切过去：马上又切回来', async () => {
+    for (const how of ['wait', 'takeover'] as const) {
+      const t = await setup()
+      t.obs.hold = true
+      t.controller.play('away')
+      await flush()
+      t.obs.held.shift()!() // 只回“现在是哪个场景”，切场景的请求挂着
+      await flush()
+      if (how === 'takeover') t.controller.onEngineMode('paused')
+      t.timers.advance(5000)
+      await flush()
+      expect(t.controller.getStatus().playing).toBeUndefined()
+      const seen: string[] = []
+      const off = t.service.connection.onEvent((type, d) => void (type === 'CurrentProgramSceneChanged' && seen.push(String(d['sceneName']))))
+      t.obs.release()
+      await flush()
+      off()
+      expect(seen).toEqual(['离开画面', '直播'])
+      expect(t.obs.program).toBe('直播')
+    }
+  })
+  it('播放窗口被关掉、崩了：OBS 照放，一键接管照样切回', async () => {
+    const t = await start(8000, { loop: true })
+    t.controller.onPlayerClosed()
+    await flush()
+    expect(t.controller.getStatus().playing).toMatchObject({ cueId: 'away' })
+    t.controller.onEngineMode('paused')
+    await flush()
+    expect(t.obs.program).toBe('直播')
+  })
+  it('播过 10 分钟以后：一键接管、停止口令、点停止不用等，马上切回；下播 10 秒后切回', async () => {
+    for (const how of ['takeover', 'word', 'stop', 'offline'] as const) {
+      const t = await start(null, { obs: { scene: '离开画面', durationSec: 3600 } })
+      t.controller.onLive(true)
+      t.timers.advance(30 * MIN)
+      await flush()
+      expect(t.obs.program).toBe('离开画面')
+      if (how === 'takeover') t.controller.onEngineMode('paused')
+      else if (how === 'word') await t.say('好了我回来了')
+      else if (how === 'stop') t.controller.stop()
+      else {
+        t.controller.onLive(false)
+        t.timers.advance(10_000)
+      }
+      await flush()
+      expect(t.obs.program).toBe('直播')
+    }
+  })
+})

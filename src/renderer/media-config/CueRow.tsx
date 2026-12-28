@@ -348,7 +348,7 @@ function ObsCueFields(props: { cue: MediaCue; onChange(change: (c: MediaCue) => 
           <span className="mc-label">多久切回</span>
           <div className="mc-inline">
             <LimitedNumber title="多少秒后切回" value={target.durationSec} min={CUE_LIMITS.minObsDurationSec} max={CUE_LIMITS.maxObsDurationSec} onCommit={(v) => set({ durationSec: Math.round(v) })} />
-            <span className="muted">秒，提词屏按这个时间倒数</span>
+            <span className="muted">{cue.countdownSec === 0 ? '秒' : '秒，提词屏按这个时间倒数'}</span>
           </div>
         </div>
       )}

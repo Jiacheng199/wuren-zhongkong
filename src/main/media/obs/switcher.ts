@@ -21,6 +21,7 @@
  */
 import type { Timers } from '../controller'
 import { realTimers } from '../controller'
+import { readableDuration } from '../countdown'
 import type { PlayCommand, PlayerReport } from '../types'
 import { withoutRetry, type ObsConnection } from './connection'
 import { MEDIA_RESTART, STATUS } from './protocol'
@@ -140,12 +141,17 @@ export function createObsSwitcher(options: ObsSwitcherOptions): ObsSwitcher {
         .request<{ mediaState?: string; mediaDuration?: number | null; mediaCursor?: number | null }>('GetMediaInputStatus', { inputName: input })
         .then((st) => {
           if (current !== c) return
-          const ok = st.mediaState === 'OBS_MEDIA_STATE_PLAYING' && typeof st.mediaCursor === 'number' && typeof st.mediaDuration === 'number' && st.mediaDuration > 0
-          if (ok && !known) {
-            known = true
-            nearEnd((st.mediaDuration as number) - (st.mediaCursor as number))
+          const durationMs = readableDuration(st.mediaDuration)
+          const positionMs = st.mediaCursor
+          if (st.mediaState !== 'OBS_MEDIA_STATE_PLAYING' || typeof positionMs !== 'number' || durationMs === undefined) {
+            report({ type: 'progress', playId: c.playId })
+            return
           }
-          report(ok ? { type: 'progress', playId: c.playId, positionMs: st.mediaCursor as number, durationMs: st.mediaDuration as number } : { type: 'progress', playId: c.playId })
+          if (!known) {
+            known = true
+            nearEnd(durationMs - positionMs)
+          }
+          report({ type: 'progress', playId: c.playId, positionMs, durationMs })
         })
         .catch(() => {
           if (current === c) report({ type: 'progress', playId: c.playId })
@@ -156,6 +162,7 @@ export function createObsSwitcher(options: ObsSwitcherOptions): ObsSwitcher {
     }
     const tick = (): void => {
       c.progressTick = timers.setTimeout(() => {
+        if (current !== c) return
         poll()
         tick()
       }, known ? 5000 : 1000)
@@ -270,7 +277,16 @@ export function createObsSwitcher(options: ObsSwitcherOptions): ObsSwitcher {
           return
         }
       }
-      await connection.request('SetCurrentProgramScene', { sceneName: c.scene })
+      try {
+        await connection.request('SetCurrentProgramScene', { sceneName: c.scene })
+      } catch (e) {
+        // OBS 卡住没回话，不等于没切：它缓过来以后可能真的切过去，那时已经没人管了。补一条切回去的，排在后面做
+        if (codeOf(e) === 0 && connection.status().state === 'connected') {
+          c.switched = true
+          switchBack(c, 'OBS 没回应，怕它晚点才切过去')
+        }
+        throw e
+      }
       c.switched = true
       log(`OBS 切场景“${prev}” → “${c.scene}”（播放素材“${c.name}”）`, true)
       if (current !== c || c.stopRequested) {
@@ -297,9 +313,7 @@ export function createObsSwitcher(options: ObsSwitcherOptions): ObsSwitcher {
             if (current !== c) return
             try {
               const st = await connection.request<{ mediaDuration?: number | null }>('GetMediaInputStatus', { inputName: c.mediaInput })
-              if (typeof st.mediaDuration === 'number' && st.mediaDuration > 0) {
-                durationMs = st.mediaDuration
-              }
+              durationMs = readableDuration(st.mediaDuration)
             } catch {
               // 读不到时长不要紧，等“播完”事件
             }
@@ -316,7 +330,7 @@ export function createObsSwitcher(options: ObsSwitcherOptions): ObsSwitcher {
         c.timer = timers.setTimeout(() => finish(c, { type: 'ended', playId: c.playId, detail: `到了设定的 ${c.durationSec} 秒，切回“${c.prev}”` }, '到了设定时长'), durationMs)
       }
       if (current !== c) return
-      report({ type: 'started', playId: c.playId, ...(durationMs !== undefined ? { durationMs } : {}) })
+      report({ type: 'started', playId: c.playId, ...(durationMs !== undefined ? { durationMs } : {}), ...(followMedia || c.loop ? {} : { timed: true }) })
       if (followMedia) watchProgress(c, durationMs)
     } catch (e) {
       if (codeOf(e) === STATUS.ResourceNotFound) fail(`OBS 里没有场景“${c.scene}”，画面没切`)

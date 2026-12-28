@@ -1,10 +1,10 @@
 /**
- * 素材快播完时的倒计时（RD-0037，2026-12-19）：视频播到最后 3 秒，提词屏上显示 3、2、1，控制台素材条上显示还剩几秒。
+ * 素材倒计时（RD-0037、RD-0094）：提词屏整段显示还剩多久，最后几秒放大数数（默认 3 秒，可设）；控制台素材条上显示还剩几秒。
  * 只是显示，不改播放、触发、冷却、防回声。
  *
  * 结束时间（endsAt，主进程时钟的毫秒时间戳）由调度在播放中算出来放进状态；拿不准就不给，界面就不显示倒计时：
  * - 循环播放：到“循环最长时长”调度会停，结束时间是确定的。
- * - 不循环、知道时长：开始时间 + 时长；播放中播放窗口会报当前位置、OBS 会在快结束前读两次真实位置，按位置重算。
+ * - 不循环、知道时长：开始时间 + 时长；播放中播放窗口会报当前位置、OBS 会隔几秒读一次真实位置，按位置重算。
  * - 不循环、不知道时长、但设了“读不到时长时最多播多久”（货号素材）：到那个时间调度会停，算确定的。
  * - 其余（读不到时长、只有 10 分钟兜底）：不显示。
  * 界面拿到 endsAt 后自己按本机时钟每 100–250 毫秒刷新；主进程和界面在同一台电脑上，用的是同一个时钟。
@@ -53,6 +53,11 @@ export const DEFAULT_COUNTDOWN: CountdownSettings = { video: true, audio: false 
 export function cueCountdownSec(cue: MediaCue, settings: CountdownSettings = DEFAULT_COUNTDOWN): number | undefined {
   if (cue.countdownSec !== undefined) return cue.countdownSec > 0 ? cue.countdownSec : undefined
   return (isVideoCue(cue) ? settings.video : settings.audio) ? (settings.lastSec ?? COUNTDOWN_SEC) : undefined
+}
+
+/** 读到的时长能不能用：没有、不是正数、长得离谱（超过一天，多半是读错了）都当没读到 */
+export function readableDuration(ms: unknown): number | undefined {
+  return typeof ms === 'number' && ms > 0 && ms < 86_400_000 ? ms : undefined
 }
 
 /** 提词屏上的“还剩多久”：0:12、4:05、1:02:03 */

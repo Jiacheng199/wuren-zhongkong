@@ -8,9 +8,10 @@ import { FakeObs } from '../../src/main/media/obs/fakeObs'
 import { launchApp, until, type App } from './app'
 import { enabled, kit, mockConfig, requireBuild } from './kit'
 
-it.skipIf(!enabled)('货号素材接入模拟 OBS，语音换源后接管会切回并还原文件', async () => {
+it.skipIf(!enabled)('货号素材接入模拟 OBS，语音换源后提词屏有倒计时，接管会切回并还原文件', async () => {
   requireBuild()
   const obs = new FakeObs()
+  obs.mediaDuration = 60_000
   const before = { local_file: '/obs/占位.mp4', looping: true, is_local_file: false, speed_percent: 90 }
   obs.inputSettings.set('离开视频', { ...before })
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
@@ -41,10 +42,14 @@ it.skipIf(!enabled)('货号素材接入模拟 OBS，语音换源后接管会切�
     expect(await app.js('console', `window.wzkMedia.productGetSettings().then(s => window.wzkMedia.productSaveSettings({...s, enabled: true, folder: ${JSON.stringify(folder)}, playMode: 'obs', obs: { scene: '离开画面', mediaInput: '离开视频' }}))`)).toMatchObject({ ok: true })
     const running = app
     await until('模拟 OBS 连上、扫描完成', () => running.js<boolean>('console', "window.wzkMedia.getStatus().then(s => s.obs?.currentScene === '直播' && s.product.scan?.files === 1)"))
+    expect(await k.clickFooter('提词屏')).toBe(true)
+    await until('提词屏就绪', async () => (await k.prompterText()).includes('已暂停'))
+    expect(await k.prompterText()).not.toContain('正在播')
     await k.resume()
     if ((await k.page()).explaining !== 1) await k.operatorClicksExplain(1)
     await until('模拟 OBS 切到正确文件并开始播放', async () => obs.program === '离开画面' && obs.requests.some(r => r.type === 'TriggerMediaInputAction'), 20000)
     expect(obs.inputSettings.get('离开视频')).toMatchObject({ local_file: video, looping: false, is_local_file: true, speed_percent: 90 })
+    await until('提词屏显示正在播什么、还剩多久', async () => /正在播[\s\S]*细节[\s\S]*还剩\s*(1:00|0:[0-5]\d)/.test(await k.prompterText()))
     await running.js('navigation', "document.querySelector('[data-nav=feedback]').click()")
     await until('切到反馈，仍可接管', () => running.js('navigation', "!!document.querySelector('[data-nav=feedback][aria-current=page]') && !!document.querySelector('.stop')"))
     expect(obs.program).toBe('离开画面')
@@ -53,6 +58,7 @@ it.skipIf(!enabled)('货号素材接入模拟 OBS，语音换源后接管会切�
     await until('直播操作已暂停', async () => (await k.state()).mode === 'paused')
     await until('接管后原场景、原文件恢复', async () => obs.program === '直播' && obs.inputSettings.get('离开视频')?.['local_file'] === before['local_file'])
     expect(obs.inputSettings.get('离开视频')).toEqual(before)
+    await until('停止后提词屏上那一行没了', async () => !/正在播|还剩/.test(await k.prompterText()))
     expect(await k.problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
   } finally {
     await app?.close()

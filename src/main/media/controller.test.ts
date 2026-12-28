@@ -769,28 +769,6 @@ describe('快播完时的倒计时（RD-0037）', () => {
     t.startLast(3000)
     expect(t.c.getStatus().playing).toMatchObject({ countdownSec: 5, endsAt: t.timers.now() + 3000 })
   })
-  it('知道时长的不在 10 分钟被提前停掉；开始时不知道、后来读到了的也一样', () => {
-    for (const first of [900_000, undefined]) {
-      const t = setup({ settings: vid() })
-      t.c.play('v')
-      const p = t.startLast(first)
-      t.c.onPlayerReport({ type: 'progress', playId: p.playId, positionMs: 0, durationMs: 900_000 })
-      t.timers.advance(899_000)
-      expect(t.c.getStatus().playing).toBeDefined()
-      t.timers.advance(4_000)
-      expect(t.c.getStatus().playing).toBeUndefined()
-    }
-  })
-  it('后来读到的时长比兜底的早：不提前停，还是等“播完”', () => {
-    const t = setup({ settings: vid() })
-    t.c.play('v')
-    const p = t.startLast()
-    t.c.onPlayerReport({ type: 'progress', playId: p.playId, positionMs: 0, durationMs: 5000 })
-    t.timers.advance(20_000)
-    expect(t.c.getStatus().playing).toBeDefined()
-    t.timers.advance(10 * 60_000)
-    expect(t.c.getStatus().playing).toBeUndefined()
-  })
   it('只是显示：有没有倒计时，播完、冷却、回声保护都和原来一样 ', () => {
     const t = setup({ settings: vid() })
     t.say('带大家看开箱')
@@ -801,5 +779,125 @@ describe('快播完时的倒计时（RD-0037）', () => {
     t.timers.advance(1000)
     t.say('看开箱')
     expect(t.player.plays).toHaveLength(1)
+  })
+})
+
+describe('去掉 10 分钟上限以后，什么情况都停得下来（RD-0094）', () => {
+  const MIN = 60_000
+  const settings = () =>
+    settingsWith([
+      cue({ id: 'v', name: '休息视频', triggers: ['休息一下'], source: { type: 'video', file: 'v.mp4', originalName: '休息.mp4' } }),
+      cue({ id: 'obs', name: '离开画面', playMode: 'obs', obs: { scene: '离开画面', durationSec: 900 }, source: { type: 'video', file: '', originalName: '' } })
+    ])
+  const play = (durationMs?: number) => {
+    const t = setup({ settings: settings() })
+    t.c.play('v')
+    const { playId } = t.startLast(durationMs)
+    /** 每秒报一次进度，position 给出播到哪、时长多少；返回停下时过了几毫秒（没停是 undefined） */
+    const run = (ms: number, position: (elapsed: number) => { positionMs?: number; durationMs?: number } | undefined): number | undefined => {
+      for (let at = 1000; at <= ms; at += 1000) {
+        t.timers.advance(1000)
+        if (!t.c.getStatus().playing) return at
+        const p = position(at)
+        if (p) t.c.onPlayerReport({ type: 'progress', playId, ...p })
+      }
+      return undefined
+    }
+    return { ...t, playId, run }
+  }
+
+  it.each([['开始就读到时长', 15 * MIN], ['播起来才读到时长', undefined]])('15 分钟的视频一直在往前播：不在 10 分钟停；%s', (_name, first) => {
+    const t = play(first)
+    expect(t.run(15 * MIN - 1000, (at) => ({ positionMs: at, durationMs: 15 * MIN }))).toBeUndefined()
+    expect(t.c.getStatus().playing).toBeDefined()
+    // 没报“播完”也会停
+    expect(t.run(MIN, () => undefined)).toBeLessThanOrEqual(5000)
+    expect(t.player.stops).toEqual([t.playId])
+  })
+  it('按设定秒数切回的（多久切回 15 分钟）：没有进度也等到点', () => {
+    const t = setup({ settings: settings() })
+    t.c.play('obs')
+    t.c.onPlayerReport({ type: 'started', playId: t.player.plays[0]!.playId, durationMs: 15 * MIN, timed: true })
+    t.timers.advance(15 * MIN)
+    expect(t.c.getStatus().playing).toBeDefined()
+    t.timers.advance(3000)
+    expect(t.c.getStatus().playing).toBeUndefined()
+  })
+  it('进度再也不报了：10 分钟内停', () => {
+    expect(play(50 * MIN).run(60 * MIN, () => undefined)).toBeLessThanOrEqual(10 * MIN + 3000)
+    expect(play(50 * MIN).run(60 * MIN, (at) => (at <= 5 * MIN ? { positionMs: at, durationMs: 50 * MIN } : undefined))).toBeLessThanOrEqual(15 * MIN + 3000)
+  })
+  it('一直报“拿不准”（暂停、卡住、读不到）：到时间照样停', () => {
+    expect(play(MIN).run(60 * MIN, () => ({}))).toBeLessThanOrEqual(MIN + 3000)
+    expect(play().run(60 * MIN, () => ({}))).toBeLessThanOrEqual(10 * MIN + 1000)
+  })
+  it('位置卡住不动、还说自己在播：不会一直往后拖', () => {
+    expect(play(MIN).run(60 * MIN, () => ({ positionMs: 20_000, durationMs: MIN }))).toBeLessThanOrEqual(MIN + 3000)
+    expect(play(50 * MIN).run(60 * MIN, () => ({ positionMs: 0, durationMs: 50 * MIN }))).toBeLessThanOrEqual(10 * MIN + 4000)
+  })
+  it('播完又从头来（OBS 里的媒体源自己勾了循环）：播一遍就停，包括正好在接头处读到的', () => {
+    for (const lag of [0, 700, 1500]) expect(play(20_000).run(60 * MIN, (at) => ({ positionMs: Math.max(0, at - lag) % 20_000, durationMs: 20_000 }))).toBeLessThanOrEqual(25_000)
+    // 接头前刚好“拿不准”过一次，从头来的那一遍也不算
+    expect(play(20_000).run(60 * MIN, (at) => (at === 19_000 ? {} : { positionMs: at % 20_000, durationMs: 20_000 }))).toBeLessThanOrEqual(25_000)
+  })
+  it('位置超过了时长还在涨：停', () => {
+    expect(play(20_000).run(60 * MIN, (at) => ({ positionMs: at, durationMs: 20_000 }))).toBeLessThanOrEqual(24_000)
+  })
+  it.each([9e15, 30 * 86_400_000, Infinity, NaN, -1, 0])('时长读成 %s：当没读到，不显示还剩多久，既不会马上停、也不会停不下来', (bad) => {
+    const t = play(bad)
+    expect(t.c.getStatus().playing?.endsAt).toBeUndefined()
+    const at = t.run(60 * MIN, () => ({ positionMs: 0, durationMs: bad }))
+    expect(at).toBeGreaterThan(9 * MIN)
+    expect(at).toBeLessThanOrEqual(10 * MIN + 1000)
+  })
+  it('时长先读错（上一个文件的），后来读对了：按后来的停，长了短了都一样', () => {
+    expect(play(50 * MIN).run(60 * MIN, (at) => (at <= 8000 ? { positionMs: at, durationMs: 8000 } : undefined))).toBeLessThanOrEqual(12_000)
+    const t = play(4000)
+    expect(t.run(MIN - 1000, (at) => ({ positionMs: at, durationMs: MIN }))).toBeUndefined()
+  })
+  it('播放中系统时间往前、往后跳了几个小时：该停的时候停，倒计时跟着改过来', () => {
+    for (const jump of [3 * 60 * MIN, -3 * 60 * MIN]) {
+      const t = play(MIN)
+      t.run(20_000, (at) => ({ positionMs: at, durationMs: MIN }))
+      t.timers.jump(jump)
+      t.c.onPlayerReport({ type: 'progress', playId: t.playId, positionMs: 20_500, durationMs: MIN })
+      expect(t.c.getStatus().playing?.endsAt).toBe(t.timers.now() + 39_500)
+      const rest = t.run(60 * MIN, () => undefined)
+      expect(rest).toBeGreaterThan(39_000)
+      expect(rest).toBeLessThanOrEqual(43_000)
+    }
+  })
+  it('播放窗口崩了：马上放开；OBS 在切场景的不受影响，接管时还切得回去', () => {
+    const t = play(15 * MIN)
+    t.c.onPlayerClosed()
+    expect(t.c.getStatus().playing).toBeUndefined()
+    t.c.play('obs')
+    const id = t.player.plays.at(-1)!.playId
+    t.startLast(15 * MIN)
+    t.c.onPlayerClosed()
+    expect(t.c.getStatus().playing).toMatchObject({ cueId: 'obs' })
+    t.c.onEngineMode('paused')
+    expect(t.player.stops).toContain(id)
+  })
+  it('播过 10 分钟以后，一键接管、停止口令、点停止马上停，下播 10 秒后停；停了以后不会再停到下一条', () => {
+    for (const how of ['takeover', 'word', 'stop', 'offline'] as const) {
+      const t = play(15 * MIN)
+      t.c.onLive(true)
+      t.run(12 * MIN, (at) => ({ positionMs: at, durationMs: 15 * MIN }))
+      expect(t.c.getStatus().playing).toBeDefined()
+      if (how === 'takeover') t.c.onEngineMode('paused')
+      else if (how === 'word') t.say('我回来了')
+      else if (how === 'stop') t.c.stop()
+      else {
+        t.c.onLive(false)
+        t.timers.advance(10_000)
+      }
+      expect(t.c.getStatus().playing).toBeUndefined()
+      expect(t.player.stops).toEqual([t.playId])
+      t.c.play('v')
+      t.startLast(5 * MIN)
+      t.timers.advance(4 * MIN)
+      expect(t.c.getStatus().playing).toBeDefined()
+    }
   })
 })
