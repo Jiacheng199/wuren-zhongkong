@@ -140,6 +140,7 @@ export const ALERT_CODE_LABEL: Record<AlertCode, string> = {
   mediaPlayFailed: '素材播放失败',
   backupFailed: '云端备份没传上去',
   voiceJudgeDown: 'AI 模型连不上，按规则判断',
+  takeoverHotkeyDown: '接管快捷键用不了',
   other: '其他'
 }
 

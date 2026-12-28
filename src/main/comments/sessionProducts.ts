@@ -58,5 +58,5 @@ export function buildSessionProducts(input: SessionProductsInput): SessionProduc
 /** 给开播配置“商品”页看的：只有序号、页面标题、资料，不带商品 ID 和手动表里的价格 */
 export function sessionProductsView(products: readonly SessionProduct[], catalog: CatalogStatus): SessionProductsView {
   const rows = products.map((p) => ({ cartIndex: p.cartIndex, title: p.title, info: p.info, ...(p.facts ? { facts: p.facts } : {}) }))
-  return { rows, linked: rows.filter((r) => r.info === 'linked').length, catalog }
+  return { rows, linked: rows.filter((r) => r.info === 'linked').length, withId: 0, catalog }
 }

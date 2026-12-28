@@ -81,13 +81,24 @@ export interface ProductCatalog {
 
 // ───── 本场商品（页面上读到的列表）挂上了哪些产品信息，给开播配置看 ─────
 
-/** linked = 挂上了；empty = 产品信息表还是空的；notFound = 表里没有；ambiguous = 对上不止一个，不猜 */
-export type ProductInfoStatus = 'linked' | 'empty' | 'notFound' | 'ambiguous'
+/** linked = 挂上了；empty = 产品信息表还是空的；notFound = 表里没有这个商品 ID；noId = 页面这一行没读到商品编号，别的办法也没对上；ambiguous = 对上不止一个，不猜 */
+export type ProductInfoStatus = 'linked' | 'empty' | 'notFound' | 'noId' | 'ambiguous'
+
+/**
+ * 页面这一行的抖店商品 ID。真实百应的行上没有写明商品 ID，但行标识（data-rbd-draggable-id）就是它
+ * （2026-12-29 核对：百应商品接口 14 万多行里推广 ID 和商品 ID 全部相同）。只用来查产品资料，不用来决定点哪里。
+ */
+export function pageProductId(row: { productId?: string; pageRowId?: string } | null | undefined): string | undefined {
+  const id = row?.productId ?? row?.pageRowId
+  return id && /^[1-9]\d{14,21}$/.test(id) ? id : undefined
+}
 
 export interface SessionProductRow {
   cartIndex: number
   title: string
   info: ProductInfoStatus
+  /** 只在 notFound 时有：给运营复制去补飞书表 */
+  productId?: string
   facts?: readonly ProductFact[]
 }
 
@@ -95,6 +106,8 @@ export interface SessionProductsView {
   rows: SessionProductRow[]
   /** 挂上了几个 */
   linked: number
+  /** 读到商品编号的有几个 */
+  withId: number
   catalog: CatalogStatus
 }
 
