@@ -49,7 +49,7 @@ export type AcceptanceRdWireItem = {
   releaseVersions: string[]
   acceptanceCriteria: string
   latestResult?: { summary: string; updatedAt: string }
-  stale?: 'old' | 'unreleased'
+  stale?: 'old'
   updatedAt: string
 }
 export type AcceptanceCatalogWire = { rev: string; syncedAt: number; items: AcceptanceRdWireItem[] }

@@ -35,8 +35,13 @@ export function createPrompterMessages(options: PrompterMessagesOptions): Prompt
     for (const id of names.keys()) if (!messages.some((m) => m.id === id) && !timers.has(id)) names.delete(id)
     options.onChange(getState())
   }
-  const log = (m: PrompterMessage, what: string, status: 'succeeded' | 'failed' | 'cancelled', detail: string, at = m.at): void =>
-    options.log?.({ at, feature: 'F4', kind: 'prompterMessage', summary: `${what}${names.get(m.id) ?? ''}`, status, detail })
+  const log = (m: PrompterMessage, what: string, status: 'succeeded' | 'failed' | 'cancelled', detail: string, at = m.at): void => {
+    try {
+      options.log?.({ at, feature: 'F4', kind: 'prompterMessage', summary: `${what}${names.get(m.id) ?? ''}`, status, detail })
+    } catch {
+      // 日志写不进去（磁盘满、文件被占用）不影响发消息，也不能让主程序退出
+    }
+  }
   const settle = (m: PrompterMessage, status: 'succeeded' | 'failed', detail: string): void => {
     clearTimeout(timers.get(m.id))
     if (timers.delete(m.id)) log(m, '给主播发消息', status, detail)

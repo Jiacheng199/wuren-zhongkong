@@ -170,7 +170,7 @@ export function checkAnswer(a: StandardAnswer, products: Product[], maxChars: nu
   if (!len) errors.push('回答是空的，保存时会丢掉这一条')
   else if (len > maxChars) errors.push(`回答 ${len} 字，超过 ${maxChars} 字，保存时会截掉后面的部分`)
   if (!a.keywords?.length) warnings.push('没填“观众会怎么问”，很难匹配到这条回答')
-  if (a.cartIndex !== undefined && !products.some((p) => p.cartIndex === a.cartIndex)) warnings.push(`本场商品表里没有 ${a.cartIndex} 号`)
+  if (a.cartIndex !== undefined && products.length > 0 && !products.some((p) => p.cartIndex === a.cartIndex)) warnings.push(`本场商品表里没有 ${a.cartIndex} 号`)
   if (CONTACT_PATTERNS.some((re) => re.test(text))) warnings.push('回答里像是有联系方式或站外链接，平台可能判违规')
   return { errors, warnings }
 }

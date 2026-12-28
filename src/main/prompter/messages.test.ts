@@ -45,4 +45,14 @@ describe('给主播发消息', () => {
   it('提词屏关了再开：没过期的还在', () => {
     const m = make(); m.send({ text: 'a', level: 'urgent' }); m.setScreenOpen(false); expect(states.at(-1)).toMatchObject({ screenOpen: false }); m.setScreenOpen(true); expect(texts(m)).toEqual(['a'])
   })
+  it('日志写不进去：发、显示、撤回、超时都不往外抛，状态照样通知', () => {
+    const m = createPrompterMessages({ onChange: (s) => states.push(s), log: () => { throw new Error('磁盘满') } })
+    m.setScreenOpen(true)
+    const a = m.send({ text: 'a', level: 'normal' }) as { id: string }
+    expect(() => m.shown([a.id])).not.toThrow()
+    const b = m.send({ text: 'b', level: 'urgent' }) as { id: string }
+    expect(() => vi.advanceTimersByTime(3_000)).not.toThrow()
+    expect(() => m.withdraw(b.id)).not.toThrow()
+    expect(states.at(-1)!.messages.map((x) => x.text)).toEqual(['a'])
+  })
 })

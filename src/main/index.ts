@@ -281,6 +281,8 @@ function start(): void {
     getHotkeyStatus: () => hotkeySelfCheck(hotkeys.getState()),
     getRuleKeys: () => Object.keys((useMock ? MOCK_RULES : (hotfix?.getActiveRules() ?? BAIYING_RULES_DRAFT)).rules),
     getPageWindow: () => pageWindowState(),
+    getSessionProducts: () => sessionProductsView(sessionProducts(), catalog?.getStatus() ?? { count: 0 }),
+    getCartRead: () => cartSweeper?.getStatus(),
     onReport: (report) => broadcast(IPC.selfCheckChanged, report)
   })
 
@@ -800,7 +802,7 @@ function start(): void {
       getModelApi: () => getModelApi?.('reply'),
       modelLimits: { onAlert: (message) => engine.raiseAlert({ code: 'other', feature: 'F4', message }) },
       // 给模型的只有知识库、商品表和产品信息表里能公开的几列（连同评论文字），不带昵称、账号、店铺 ID
-      getContext: () => ({ knowledge: config.get().comments?.knowledge?.text, products: sessionProducts() })
+      getContext: () => ({ knowledge: config.get().comments?.knowledge?.text, products: sessionProducts(), productsComplete: cartSweeper?.getStatus().complete === true })
     })
     comments = createCommentAssistant({
       onComment: (listener) => pageBridge.onComment(listener),

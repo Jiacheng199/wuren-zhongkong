@@ -21,7 +21,8 @@
  */
 import type { PageSnapshot } from '@shared/adapter'
 import type { Engine, LogStore } from '@shared/engine'
-import type { PageWindowState, SessionConfig } from '@shared/types'
+import type { SessionProductsView } from '@shared/productCatalog'
+import type { CartReadStatus, PageWindowState, SessionConfig } from '@shared/types'
 import { FEATURE_NAMES, applyDisabled, runChecks } from './checks'
 import { SELF_CHECK_IPC, type AsrStatus, type AsrTestResult, type HotkeyStatus, type LeveledFeature, type SelfCheckReport } from './types'
 
@@ -43,6 +44,10 @@ export interface SelfCheckOptions {
   getRuleKeys?: () => readonly string[]
   /** 百应页面在哪、还在不在刷新。不传 = 嵌在主窗口左边 */
   getPageWindow?: () => PageWindowState
+  /** 本场商品挂上了哪些产品信息，见 SelfCheckInput.sessionProducts */
+  getSessionProducts?: () => SessionProductsView
+  /** 页面商品列表读全了没有 */
+  getCartRead?: () => CartReadStatus | undefined
   /**
    * 语音识别连接测试（可选，由语音模块提供）。只在运营点“开播自检”时调一次，语音识别配置好了才调。
    * 约定：没开播、识别没连着时，连一下、确认连上就断开，不上传音频；已经连着（直播中）就直接报现状，不另开连接。
@@ -166,6 +171,8 @@ export function createSelfCheck(options: SelfCheckOptions): SelfCheck {
     const config = options.getConfig()
     const ruleKeys = options.getRuleKeys ? safe(options.getRuleKeys, () => undefined) : undefined
     const pageWindow = options.getPageWindow ? safe(options.getPageWindow, () => undefined) : undefined
+    const sessionProducts = options.getSessionProducts ? safe(options.getSessionProducts, () => undefined) : undefined
+    const cartRead = options.getCartRead ? safe(options.getCartRead, () => undefined) : undefined
     const report = runChecks({
       now: now(),
       ...(snapshot ? { snapshot } : {}),
@@ -176,6 +183,8 @@ export function createSelfCheck(options: SelfCheckOptions): SelfCheck {
       hotkey: safe(options.getHotkeyStatus, () => ({ key: '一键接管快捷键', registered: false })),
       ...(ruleKeys ? { ruleKeys } : {}),
       ...(pageWindow ? { pageWindow } : {}),
+      ...(sessionProducts ? { sessionProducts } : {}),
+      ...(cartRead ? { cartRead } : {}),
       ...(asrTest ? { asrTest } : {})
     })
 

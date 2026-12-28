@@ -200,7 +200,7 @@ export function App() {
     setStatus(null)
   }
 
-  const counts: Partial<Record<ConfigSection, number>> = { products: draft.products.length, comments: draft.comments?.answers.length ?? 0, script: draft.timeline.length }
+  const counts: Partial<Record<ConfigSection, number>> = { ...(draft.products.length ? { products: draft.products.length } : {}), comments: draft.comments?.answers.length ?? 0, script: draft.timeline.length }
   const problems: Partial<Record<ConfigSection, number>> = { products: productIssues.length, comments: answerIssues, script: ruleIssues }
 
   const applyKnowledgeImport = (next: SessionConfig, message: string): void => {
