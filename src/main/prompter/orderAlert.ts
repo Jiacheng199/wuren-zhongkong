@@ -5,15 +5,16 @@
  *   两个都没有准确的数（都带“万”）就没法盯，状态如实给 noData。
  * - 接上以后先等数字停住再当基准：刚打开、刚刷新的页面会自己从 0 或小的数滚到真实的数，那不是来单。
  * - 看到变化先不提示，等下一份快照（约 2.5 秒一份）还是这个数再提示：数字滚动的途中会读到中间的数。
- *   一直在变，或者成交额、商品行晚到，最多等到 MAX_WAIT_MS，从大屏上的数涨了算起 5 秒内出来。
+ *   一直在变，或者商品行晚到，最多等到 MAX_WAIT_MS，从大屏上的数涨了算起 5 秒内出来。
  * - 读数变小、或一下子涨得离谱，先当没读到：页面重新加载会先显示 0；单数还是“-”的时候，读取会认到旁边别的数字。
- *   一直这样才认，认的时候只重新取基准，不提示。宁可少提示一次，不误报；中间可能漏了几单，记在 missed 里如实说。
+ *   一直这样才认，认的时候只重新取基准，不提示。宁可少提示一次，不误报。
+ * - 不管断了多久、换了哪个大屏标签，同一场里重新取基准时，比报到过的多出来几单，就在 missed 里如实说可能漏了几单。
  * - 新来的几单多少钱、是几号商品，见 orderMatch.ts：对得上才写。
  */
 import { DEFAULT_PROMPTER_SCREEN, ORDER_ALERT_KEEP, type OrderAlert, type OrderAlertState } from '@shared/prompterScreen'
 import { realTimers, type Timers } from '../media/controller'
 import { sanitizeScreenSample } from '../metrics/productMetrics'
-import { createOrderMatcher, type OrderMatcher, type Rows } from './orderMatch'
+import { createOrderMatcher, type Rows } from './orderMatch'
 
 /** 大屏断过一阵、重新取了基准：中间可能有这么多单没提示到。公共约定里还没有这一项，加上以后界面才显示得出来 */
 export interface OrderAlertTrackerState extends OrderAlertState {
@@ -104,8 +105,6 @@ interface Track {
   /** 已经报过的数（刚接上时是基准），和最后一次读到它的时间 */
   good: number
   goodAt: number
-  /** 重新取基准之前到过的数。再回到这个数是恢复，不是来单 */
-  peak?: number
   odd: Partial<Record<Key, { since: number; high: boolean }>>
   /** 涨了还没提示的。reads = 看到变化以后来过几份快照；still = 连着两次读到的都是它 */
   pending?: { value: number; since: number; readAt: number; reads: number; still: boolean }
@@ -113,7 +112,6 @@ interface Track {
   flow: Array<{ at: number; by: number }>
   /** 上一次认下来的成交额，用来看新读到的可不可疑 */
   yuan?: number
-  matcher: OrderMatcher
 }
 
 const cents = (n: number): number => Math.round(n * 100) / 100
@@ -129,6 +127,8 @@ export function createOrderAlertTracker(options: { onChange(state: OrderAlertTra
   let seq = 0
   let lastAlertAt = -Infinity
   let missed: OrderAlertTrackerState['missed']
+  /** 这一场报到过的最大的数，当过基准的也算。基准掉下去以后再回到这里是恢复，不是来单 */
+  let reached: Partial<Record<Key, number>> = {}
 
   let source: { id: number; at: number } | undefined
   const olderSources = new Set<number>()
@@ -186,7 +186,9 @@ export function createOrderAlertTracker(options: { onChange(state: OrderAlertTra
   const sure = (key: Key, value: number | undefined): value is number =>
     value !== undefined && (value < 10_000 || value % 100 !== 0 || value < exactBelow[key])
 
-  const begin = (r: Reading, from?: Pick<Track, 'key' | 'guardUntil' | 'peak' | 'flow' | 'matcher'>): void => {
+  const matcher = createOrderMatcher((yuan) => sure('yuan', yuan))
+
+  const begin = (r: Reading, from?: Pick<Track, 'key' | 'guardUntil' | 'flow'>): void => {
     stop()
     const key = KEYS.find((k) => sure(k, r[k])) ?? KEYS.find((k) => r[k] !== undefined)
     if (!key) return
@@ -201,10 +203,13 @@ export function createOrderAlertTracker(options: { onChange(state: OrderAlertTra
       goodAt: r.at,
       odd: {},
       flow: [],
-      matcher: createOrderMatcher((yuan) => sure('yuan', yuan)),
       ...(from?.key === key ? from : {})
     }
     settleBase(track, r)
+  }
+
+  const reach = (key: Key, value: number): void => {
+    reached[key] = Math.max(value, reached[key] ?? 0)
   }
 
   /** 基准还没定：跟着读数走，直到它停住 */
@@ -220,7 +225,7 @@ export function createOrderAlertTracker(options: { onChange(state: OrderAlertTra
     t.good = value
     t.goodAt = r.at
     t.yuan = r.yuan
-    t.matcher.start({ at: r.at, count: value, yuan: r.yuan, rows: r.rows })
+    matcher.start({ at: r.at, count: value, yuan: r.yuan, rows: r.rows })
     const still = r.at - t.stillSince
     t.based =
       value === 0
@@ -228,8 +233,8 @@ export function createOrderAlertTracker(options: { onChange(state: OrderAlertTra
         : still >= (loading ? BASE_STILL_MS : BASE_QUICK_MS) || r.at - t.movingSince >= BASE_MAX_MS
     if (!t.based) return
     t.guardUntil ??= r.at + GUARD_MS
-    if (t.key === 'orders' && value > t.peak!) missed = { at: r.at, orders: value - t.peak! }
-    if (value >= t.peak!) t.peak = undefined
+    if (t.key === 'orders' && value > reached.orders!) missed = { at: r.at, orders: value - reached.orders! }
+    reach(t.key, value)
   }
 
   /** 可疑的读数从这份快照里拿掉；返回 true = 已经持续够久，该认下来重新取基准了 */
@@ -242,7 +247,7 @@ export function createOrderAlertTracker(options: { onChange(state: OrderAlertTra
     const limit = r.at < t.guardUntil! || good === 0 ? small : Math.max(BIG_STEP[key], good / 2)
     // 从上一份读到的数算一步，不从报过的数算：等着提示的那几单已经认下来了
     const before = (key === t.key && t.pending?.value) || good
-    const high = value - before > limit || (key === t.key && value >= (t.peak ?? Infinity))
+    const high = value - before > limit || (key === t.key && good < reached[key]! && value >= reached[key]!)
     if (value >= good && !high) {
       t.odd[key] = undefined
       return false
@@ -263,9 +268,9 @@ export function createOrderAlertTracker(options: { onChange(state: OrderAlertTra
     const t = track
     const p = t?.pending
     const at = now()
-    if (!t || !p || (t.key === 'yuan' && !p.still && at - t.goodAt < YUAN_WAIT_MS)) return
+    if (!t || !p) return
     const orders = p.value - t.good
-    const { yuan, cartIndexes } = t.matcher.match(t.good, p.value)
+    const { yuan, cartIndexes } = matcher.match(t.good, p.value)
     const amountYuan = t.key === 'yuan' ? cents(orders) : yuan
     recent = [
       {
@@ -282,14 +287,18 @@ export function createOrderAlertTracker(options: { onChange(state: OrderAlertTra
     t.good = p.value
     t.goodAt = p.readAt
     t.pending = undefined
-    t.matcher.reported()
+    matcher.reported()
+    reach(t.key, p.value)
+    // 单数读不到时按成交额报过的，也至少是一单
+    if (t.key === 'yuan' && reached.orders !== undefined) reached.orders++
   }
 
-  /** 单数连着两份一样就提示；成交额、商品行有希望对上的，等它们一下 */
+  /** 连着两份一样就提示；商品行还没跟上的，等它一下 */
   const arm = (t: Track, at: number): void => {
     const p = t.pending!
-    const latest = t.goodAt + MAX_WAIT_MS
-    const settled = p.reads < 2 ? p.since + QUIET_MS : p.still && !t.matcher.match(t.good, p.value).waiting ? at : latest
+    const moving = t.key === 'yuan' && !p.still
+    const latest = t.goodAt + (moving ? YUAN_WAIT_MS : MAX_WAIT_MS)
+    const settled = p.still && !matcher.match(t.good, p.value).waiting ? at : p.reads < 2 && !moving ? p.since + QUIET_MS : latest
     const due = Math.max(settled, Math.min(lastAlertAt + MIN_INTERVAL_MS, latest))
     timers.clearTimeout(alertTimer)
     if (due <= at) return flush()
@@ -321,7 +330,7 @@ export function createOrderAlertTracker(options: { onChange(state: OrderAlertTra
       t.lostAt ??= r.at
       return unread(t, r.at)
     }
-    const again = { key, guardUntil: t.guardUntil, peak: t.based ? Math.max(t.good, t.peak ?? 0) : t.peak, flow: t.flow, matcher: t.matcher }
+    const again = { key, guardUntil: t.guardUntil, flow: t.flow }
     if (t.lostAt !== undefined && r.at - t.lostAt >= NO_DATA_GRACE_MS) return begin(r, { ...again, guardUntil: undefined })
     if (t.based && (t.lostAt !== undefined || r.at - t.readAt > GAP_MS)) t.guardUntil = r.at + GUARD_MS
     t.lostAt = undefined
@@ -330,7 +339,7 @@ export function createOrderAlertTracker(options: { onChange(state: OrderAlertTra
 
     if (doubt(t, key, r)) {
       // 涨得多到不敢认，其实可能是来单快：记下来，下一步的上限跟着放宽
-      if (value > t.good && t.good > 0 && t.peak === undefined) again.flow = [...t.flow, { at: r.at, by: value - t.good }]
+      if (value > t.good && t.good > 0 && t.good === reached[key]) again.flow = [...t.flow, { at: r.at, by: value - t.good }]
       return begin(r, again)
     }
     if (r.odd[key]) {
@@ -338,10 +347,10 @@ export function createOrderAlertTracker(options: { onChange(state: OrderAlertTra
       if (t.odd[key]?.high) return drop(t)
       return unread(t, r.at)
     }
-    if (key === 'orders' && doubt(t, 'yuan', r)) t.matcher.start({ at: r.at, count: value, yuan: r.yuan, rows: r.rows })
+    if (key === 'orders' && doubt(t, 'yuan', r)) matcher.start({ at: r.at, count: value, yuan: r.yuan, rows: r.rows })
     if (value !== t.good && (!sure(key, value) || !sure(key, t.good))) return
     t.yuan = r.yuan ?? t.yuan
-    t.matcher.see({ at: r.at, count: value, yuan: r.yuan, rows: r.rows }, value === t.good)
+    matcher.see({ at: r.at, count: value, yuan: r.yuan, rows: r.rows }, value === t.good)
     if (value === t.good) {
       t.goodAt = r.at
       return drop(t)
@@ -357,6 +366,8 @@ export function createOrderAlertTracker(options: { onChange(state: OrderAlertTra
       if (value === enabled) return
       enabled = value
       forget()
+      // 自己关掉的那一阵不算漏
+      reached = {}
       loading = true
       update()
     },
@@ -371,7 +382,10 @@ export function createOrderAlertTracker(options: { onChange(state: OrderAlertTra
       live = at
       if (fresh) missed = undefined
       if (fresh && recent.length > 0) recent = []
-      if (fresh || at === undefined) stop()
+      if (fresh || at === undefined) {
+        stop()
+        reached = {}
+      }
       update()
     },
     ingest(raw, sourceId) {
