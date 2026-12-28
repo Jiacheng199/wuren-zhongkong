@@ -165,6 +165,8 @@ export interface ScreenPageEventMeta {
   isolatedShopSession: boolean
   /** true = 大屏当前在后台静默运行（!shown || active !== id）；false = 前台展示中（RD-0082） */
   background: boolean
+  /** 只在断开时有：user = 运营点了标签上的“×”；other = 崩溃、自己跳走、被替换 */
+  closedBy?: 'user' | 'other'
 }
 
 const DEFAULT_SCREEN_BOUNDS: Rectangle = { x: 0, y: 0, width: 1280, height: 800 }

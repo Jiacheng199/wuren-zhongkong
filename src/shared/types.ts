@@ -143,6 +143,7 @@ export type AlertCode =
   | 'mediaPlayFailed' // 语音播素材：播放失败、输出设备找不到、本机素材服务没起来
   | 'backupFailed' // 云端备份：连续传不上去，或者备份位置公开可读（不暂停，直播不受影响）
   | 'voiceJudgeDown' // 口令复核模型连续出错或超时：暂时只按规则判断（不暂停；模型恢复后自动清掉）
+  | 'screenDown' // 直播大屏崩溃后正在重开，或自动连了几次都没连上（不暂停，讲解和回复不受影响；读到数据后自动清掉）
   | 'takeoverHotkeyDown' // 接管快捷键一个都没注册上（注册上后自动清掉）
   | 'other'
 

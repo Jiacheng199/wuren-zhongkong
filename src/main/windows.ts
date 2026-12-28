@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url'
 import { join } from 'node:path'
 import { app, BaseWindow, BrowserWindow, WebContentsView, dialog, ipcMain, screen } from 'electron'
 import { IPC, CONFIG_SECTIONS, WORKSPACES, type Workspace, type ConfigSection, type PanelName, type PanelState, type WindowName } from '@shared/ipc'
-import type { LiveScreenVariant, OpenLiveScreenOptions } from '@shared/productMetrics'
+import type { LiveScreenVariant, OpenLiveScreenOptions, ScreenSection, ScreenTabInfo } from '@shared/productMetrics'
 import { installWebTabs, liveUrl, trustedPage, type EnterBrowseResult, type WebTabsBrowseState } from './webTabs'
 import { PROMPTER_MIN_SIZE, keepPrompterWindow, loadPrompterWindow } from './prompter/window'
 
@@ -209,6 +209,11 @@ export interface MainWindow {
   openLiveScreen?: (variant?: LiveScreenVariant, options?: OpenLiveScreenOptions) => EnterBrowseResult
   /** 当前是否已打开直播大屏标签 */
   hasLiveScreen?: () => boolean
+  /** 本场的场次号（从百应页面自己的请求里旁观到的），打开大屏时带上 */
+  setLiveRoom?: (roomId: string | undefined) => void
+  getLiveScreenInfo?: () => ScreenTabInfo
+  /** 大屏收在后台时用网址锚点切“数据 / 商品”，不点击；切不了返回 false */
+  gotoScreenSection?: (section: ScreenSection) => boolean
   /** 应用或回滚纯静态 UI 热更新后重新加载所有界面视图（不触碰百应页面） */
   reloadUi?: () => void
 }
