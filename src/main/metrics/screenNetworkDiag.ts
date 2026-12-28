@@ -23,6 +23,9 @@ const OK_COUNT_RESOURCE_TYPES = new Set(['xhr', 'fetch', 'websocket', 'webSocket
 const IGNORED_NET_ERRORS = new Set(['net::ERR_ABORTED', 'net::ERR_CACHE_MISS'])
 const MAX_RECENT_ERRORS = 5
 const MAX_PATH_LEN = 120
+/** 大屏卡在哪一步，看这三个接口最近成功过没有就知道：概况（页面活着）、成交数据（“数据”屏）、商品列表（“商品”屏） */
+const KEY_API_RE = /\/(live_base_info|core_data|product_list)(?:_v\d+)?$/
+const KEY_API = { live_base_info: 'base', core_data: 'core', product_list: 'products' } as const
 
 function matchesTrackedDomain(hostname: string): boolean {
   const lower = hostname.toLowerCase()
@@ -81,7 +84,8 @@ function cloneDiagnostic(diag: ScreenNetworkDiagnostic): ScreenNetworkDiagnostic
     okCount: diag.okCount,
     failCount: diag.failCount,
     ...(diag.lastAt !== undefined ? { lastAt: diag.lastAt } : {}),
-    recentErrors: diag.recentErrors.map((e) => ({ ...e }))
+    recentErrors: diag.recentErrors.map((e) => ({ ...e })),
+    ...(diag.lastOk ? { lastOk: { ...diag.lastOk } } : {})
   }
 }
 
@@ -94,6 +98,7 @@ export function createScreenNetworkDiagTracker(
   let okCount = 0
   let failCount = 0
   let lastAt: number | undefined
+  let lastOk: ScreenNetworkDiagnostic['lastOk']
   const errors = new Map<string, ScreenNetworkErrorEntry>()
   let lastEmittedFailCount = -1
   let lastEmittedOkBucket = -1
@@ -107,7 +112,8 @@ export function createScreenNetworkDiagTracker(
       okCount,
       failCount,
       ...(lastAt !== undefined ? { lastAt } : {}),
-      recentErrors
+      recentErrors,
+      ...(lastOk ? { lastOk } : {})
     }
   }
 
@@ -157,6 +163,8 @@ export function createScreenNetworkDiagTracker(
         if (!resourceType || OK_COUNT_RESOURCE_TYPES.has(resourceType) || normalizedType === 'xhr' || normalizedType === 'fetch' || normalizedType === 'websocket') {
           okCount += 1
           lastAt = ts
+          const key = KEY_API_RE.exec(path)?.[1] as keyof typeof KEY_API | undefined
+          if (key) lastOk = { ...lastOk, [KEY_API[key]]: ts }
           emitIfNeeded(false)
         }
         return
@@ -202,6 +210,7 @@ export function createScreenNetworkDiagTracker(
       okCount = 0
       failCount = 0
       lastAt = undefined
+      lastOk = undefined
       errors.clear()
       lastEmittedFailCount = -1
       lastEmittedOkBucket = -1

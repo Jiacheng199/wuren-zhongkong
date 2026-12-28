@@ -108,6 +108,33 @@ describe('screenNetworkDiag (RD-0075)', () => {
     expect(changes.at(-1)).toBeUndefined()
   })
 
+  it('记下概况、成交、商品三个接口各自最近一次成功的时间，失败和名字相近的接口不算（RD-0082）', () => {
+    let t = 1_000
+    const tracker = createScreenNetworkDiagTracker({ now: () => t })
+    const hit = (path: string, statusCode = 200, resourceType = 'xhr'): void =>
+      tracker.recordCompleted({ url: `https://compass.jinritemai.com/compass_api/live_screen/${path}?room_id=1`, statusCode, resourceType })
+    hit('product')
+    hit('label_product_list')
+    hit('product_list_after_live')
+    expect(tracker.getSnapshot()).not.toHaveProperty('lastOk')
+    hit('live_base_info')
+    t = 2_000
+    hit('core_data')
+    t = 3_000
+    hit('product_list')
+    hit('live_base_info', 500)
+    expect(tracker.getSnapshot()?.lastOk).toEqual({ base: 1_000, core: 2_000, products: 3_000 })
+    t = 4_000
+    hit('core_data')
+    const snap = tracker.getSnapshot()!
+    expect(snap.lastOk).toEqual({ base: 1_000, core: 4_000, products: 3_000 })
+    snap.lastOk!.core = 0
+    expect(tracker.getSnapshot()?.lastOk?.core).toBe(4_000)
+    tracker.reset()
+    hit('product')
+    expect(tracker.getSnapshot()?.lastOk).toBeUndefined()
+  })
+
   it('attachSessionScreenNetworkDiag 仅观测指定大屏 webContentsId，绝不记录百应原页且支持清理', () => {
     type CompletedFn = (d: { url: string; statusCode: number; resourceType?: string; webContentsId?: number }) => void
     type ErrorFn = (d: { url: string; error: string; resourceType?: string; webContentsId?: number }) => void
