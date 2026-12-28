@@ -106,8 +106,8 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
   // 虚拟列表上下滚动可能重建全部节点。只缓存近期的整屏顺序，跨重连由记录器核对。
   const screens = new Set<string>()
   const trail = createCommentTrail()
-  /** 新评论是不是从列表顶上来。先当从底下来，读着再改 */
-  let newestOnTop = false
+  /** 新评论从哪头来：没人翻时底下多出行加 1，顶上多出行减 1。到 ±2 算确定，最多记到 ±5，偶尔一次看错翻不了面。真实百应从底下来 */
+  let lean = 0
   /** 运营上一次在评论列表上滚轮、按下鼠标的时刻 */
   let listTouchedAt = -Infinity
   function resetComments(): void {
@@ -183,7 +183,8 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
     const previous = lastComments
     lastComments = keys
     const scrolling = timers.now() - listTouchedAt < SCROLLBACK_MS
-    const place = keys.length ? trail.move(keys, top > from ? top - keys.length : from ? previous.length - from : undefined, scrolling) : undefined
+    const place = keys.length ? trail.move(keys, top > from ? top - keys.length : from ? previous.length - from : undefined, scrolling, !retained.some(Boolean)) : undefined
+    const newestOnTop = lean < 0
     /** 没读过的行有几条在来新评论的那头，几条在另一头 */
     const newer = (newestOnTop ? place?.above : place?.below) ?? 0
     const older = (newestOnTop ? place?.below : place?.above) ?? 0
@@ -191,10 +192,9 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
     const follows = place && (scrolling || (newer > 0 && !older))
     if (keys.length && (!previous.length || (!follows && keys.length < previous.length && !retained.some(Boolean)))) rereadAt = timers.now()
     const rereading = timers.now() - rereadAt < rereadMs
-    // 没人翻，却只在另一头多出行：新评论是从那头来的
-    if (older && !newer && !scrolling && !rereading) newestOnTop = !newestOnTop
-    /** 运营翻出来的、以前没读到过的旧评论有几行 */
-    const history = scrolling ? older : 0
+    /** 以前没读到过的旧评论有几行：运营翻出来的，或者方向已经确定（拖着滚动条慢慢翻时，早过了 SCROLLBACK_MS） */
+    const history = scrolling || Math.abs(lean) >= 2 ? older : 0
+    if (!scrolling && !rereading && place && !place.above !== !place.below) lean = Math.max(-5, Math.min(5, lean + (place.below ? 1 : -1)))
     // 只有上一屏末行仍在原处、逐行重合，才把无消息编号的同文当成新追加。
     const appended = !rereading && !history && !place?.adrift && top <= from && tail >= 0 && tail + 1 === from && keys[tail] === previous.at(-1)
     const priorBodies = previousBodies

@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { BAIYING_RULES } from '../../src/preload/page/defaultRules'
-import { launchApp, until, sleep } from './app'
+import { launchApp, sleep, until } from './app'
 import { enabled, kit, mockConfig, renderWorkPage, requireBuild } from './kit'
 
 for (const [count, height] of [[51, 96], [54, 96], [54, 147]] as const) {

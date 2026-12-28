@@ -11,8 +11,11 @@ export interface ScreenPlace {
 }
 
 export interface CommentTrail {
-  /** 换了一屏。moved = 比上一屏往下挪了几行，对不出来就不给。接不上又不是运营在翻时，从这一屏重新记，返回 undefined */
-  move(keys: string[], moved: number | undefined, scrolling: boolean): ScreenPlace | undefined
+  /**
+   * 换了一屏。moved = 比上一屏往下挪了几行，对不出来就不给；jumped = 这一屏的行全是新画的。
+   * 接不上又不是运营跳过去的（比如中间删了一条），从这一屏重新记，返回 undefined
+   */
+  move(keys: string[], moved: number | undefined, scrolling: boolean, jumped: boolean): ScreenPlace | undefined
   clear(): void
 }
 
@@ -38,9 +41,9 @@ export function createCommentTrail(): CommentTrail {
   }
 
   return {
-    move(keys, moved, scrolling) {
+    move(keys, moved, scrolling, jumped) {
       const p = !adrift && moved !== undefined && fits(keys, at + moved) ? at + moved : find(keys)
-      adrift = p === undefined && scrolling && rows.length > 0
+      adrift = p === undefined && scrolling && (adrift || jumped) && rows.length > 0
       if (adrift) return { above: 0, below: 0, adrift }
       if (p === undefined) {
         rows = [...keys]

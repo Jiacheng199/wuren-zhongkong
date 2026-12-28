@@ -246,6 +246,20 @@ describe('页面代理：上报', () => {
     expect(comments().at(-1)).not.toHaveProperty('history')
   })
 
+  it('运营在评论列表上点着时中间少了一行（删评、拉黑），新评论仍算追加', async () => {
+    const { page } = start()
+    await settle()
+    const box = page.document.querySelector('.cl_w8')!
+    const count = comments().length
+    box.children[2]!.dispatchEvent(new (page.window as Window & typeof globalThis).MouseEvent('mousedown', { bubbles: true }))
+    box.children[2]!.remove()
+    await settle(100)
+    page.mock.addComment('甲', '新发言')
+    await settle()
+    expect(comments()).toHaveLength(count + 1)
+    expect(comments().at(-1)).toMatchObject({ text: '新发言', appended: true })
+  })
+
   it('百应结构的模拟页整屏重绘时只上报新评论，隐藏行不采集', async () => {
     const { page, agent } = start('variant=real&live=1', { rules: false })
     agent.handle(PAGE_CHANNELS.setRules, { ...BAIYING_RULES, urlPatterns: MOCK_RULES.urlPatterns })

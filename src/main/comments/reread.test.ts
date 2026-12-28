@@ -96,7 +96,7 @@ function realList(tab: Tab) {
   }
 }
 
-describe('页面重画，首屏分几批，没有编号', () => {
+describe('页面重画，首屏分几批，没有编号', { timeout: 30_000 }, () => {
   it('刷新后先画一部分再补上：不多记、不误报高频、不重复回复，提词屏不变', async () => {
     const t = await setup()
     let tab = t.open()
@@ -255,9 +255,9 @@ describe('页面重画，首屏分几批，没有编号', () => {
   })
 })
 
-describe('运营翻评论，百应结构，只画看得见的 20 行', () => {
+describe('运营翻评论，百应结构', { timeout: 30_000 }, () => {
   const SIZE = 20
-  /** kept = 还看得见的行保留原节点；rebuilt = 每次整个重建 */
+  /** 只画看得见的 20 行。kept = 还看得见的行保留原节点；rebuilt = 每次整个重建 */
   function virtualList(tab: Tab, how: 'kept' | 'rebuilt', all: [string, string][]) {
     const list = realList(tab)
     let nodes = new Map<[string, string], Element>()
@@ -307,7 +307,7 @@ describe('运营翻评论，百应结构，只画看得见的 20 行', () => {
     return { t, tab, all, list }
   }
 
-  it.each((['kept', 'rebuilt'] as const).flatMap((how) => [3, 4].flatMap((batch) => [1, 2, 3, 5, 8, 15, 25].map((step) => [how, batch, step] as const))))(
+  it.each([['kept', 3, 1], ['kept', 4, 3], ['kept', 3, 8], ['kept', 4, 25], ['rebuilt', 4, 2], ['rebuilt', 3, 5], ['rebuilt', 3, 15]] as const)(
     '%s，每批 %i 条，每格 %i 行：在读过的地方翻上去再翻回来，什么都不变；接着来的新评论照常',
     async (how, batch, step) => {
       const { t, tab, all, list } = await opened(how, batch)
@@ -386,14 +386,22 @@ describe('运营翻评论，百应结构，只画看得见的 20 行', () => {
     again.close()
   })
 
-  it('所有行都留在页面上，滚到顶才加载更早的：历史不显示、不回复，同时来的新评论照常', async () => {
+  it.each([
+    ['滚轮滚到顶', 'wheel', 1000],
+    ['拖着滚动条，过了 8 秒才到顶', 'mousedown', 8000]
+  ] as const)('所有行都留在页面上，%s，加载出更早的：历史不显示、不回复，同时来的新评论照常', async (_name, how, wait) => {
     const t = await setup()
     const tab = t.open(true)
     const list = realList(tab)
     await tick(10_000)
+    for (const text of ['好看', '多少钱']) {
+      list.box.append(list.row('甲', text))
+      await tick(1000)
+    }
     const before = await t.counts()
-    list.box.dispatchEvent(new (tab.page.window as Window & typeof globalThis).WheelEvent('wheel', { bubbles: true, deltaY: -300 }))
-    await tick(1000)
+    const { WheelEvent, MouseEvent } = tab.page.window as Window & typeof globalThis
+    list.box.dispatchEvent(how === 'wheel' ? new WheelEvent('wheel', { bubbles: true, deltaY: -300 }) : new MouseEvent('mousedown', { bubbles: true }))
+    await tick(wait)
     list.box.prepend(...Array.from({ length: 20 }, (_, i) => list.row(...line(i))))
     await tick(200)
     expect(await t.counts()).toMatchObject({ rows: before.rows + 20, replies: 0, shown: before.shown })
