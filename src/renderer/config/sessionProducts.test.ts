@@ -1,0 +1,186 @@
+// @vitest-environment jsdom
+/** “商品”页的本场商品（自动）和手动商品表；“评论回复”页没有依据的提醒 */
+import { act, createElement as h, type ReactNode } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { SessionProductsView } from '@shared/productCatalog'
+import type { CartReadStatus, Product, SessionConfig } from '@shared/types'
+import { defaultConfig } from '../../main/config/sanitize'
+import { CommentsPanel } from './CommentsPanel'
+import { ProductsPanel } from './ProductsPanel'
+import { SESSION_POLL_MS } from './useSessionProducts'
+
+const VIEW: SessionProductsView = {
+  rows: [
+    { cartIndex: 1, title: '小白鞋', info: 'linked', facts: [{ label: '鞋面材料', value: '牛反绒' }] },
+    { cartIndex: 2, title: '乐福鞋', info: 'linked' },
+    { cartIndex: 3, title: '短靴', info: 'notFound' },
+    { cartIndex: 4, title: '凉鞋', info: 'ambiguous' },
+    // 只写在手动表里，页面上没有
+    { cartIndex: 9, title: '手动表里的老商品', info: 'linked' }
+  ],
+  linked: 3,
+  catalog: { count: 12, updatedAt: new Date(2026, 11, 28, 9, 5).getTime(), source: '飞书' }
+}
+const READ: CartReadStatus = { known: 4, totalConfirmed: true, total: 4, missing: 0, complete: true, state: 'idle', manual: false }
+const PRODUCT: Product = { id: 'p1', cartIndex: 1, title: '手动小白鞋', aliases: ['小白'], knowledge: { material: '真皮' } }
+
+const getSessionProducts = vi.fn(async () => VIEW)
+const getCartRead = vi.fn(async (): Promise<CartReadStatus | null> => READ)
+const getState = vi.fn(async () => ({ cart: [1, 2, 3, 4].map((cartIndex) => ({ cartIndex, title: '', explaining: false })) }))
+let top: string | null
+
+let host: HTMLDivElement
+let root: Root
+beforeEach(() => {
+  vi.useFakeTimers()
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  top = 'config'
+  vi.stubGlobal('wzk', { getSessionProducts, getCartRead, getState, getPanels: async () => ({ open: ['config'], top }) })
+  host = document.createElement('div')
+  document.body.appendChild(host)
+  root = createRoot(host)
+})
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+  vi.resetAllMocks()
+})
+
+const onChange = vi.fn<(products: Product[]) => void>()
+const config = (patch: Partial<SessionConfig> = {}): SessionConfig => ({ ...defaultConfig(), ...patch })
+/** 和 App 一样：切走的页加 hidden，还挂着 */
+const render = (page: ReactNode, hidden = false) => act(async () => root.render(h('div', { hidden }, page)))
+const products = (c = config()) => h(ProductsPanel, { config: c, onChange, onImport: vi.fn(), importing: false, onKnowledgeImport: vi.fn() })
+const tick = (n = 1) => act(() => vi.advanceTimersByTimeAsync(SESSION_POLL_MS * n))
+const button = (text: string) => [...host.querySelectorAll('button')].find((b) => b.textContent?.includes(text))
+const click = (el: HTMLElement | undefined) => act(async () => el!.click())
+const rows = () => [...host.querySelectorAll('.session-products tbody tr')].map((r) => [...r.querySelectorAll('td')].map((d) => d.textContent))
+
+describe('本场商品（自动）', () => {
+  it('第一块就是它：只算页面上读到的，每一行写明挂没挂上，点开看资料', async () => {
+    await render(products())
+    expect(host.querySelector('h2')!.textContent).toBe('本场商品（自动）')
+    expect(host.querySelector('.session-count')!.textContent).toBe('读到 4 个，挂上 2 个')
+    expect(host.textContent).toContain('产品信息更新于 12/28 09:05，共 12 款（飞书）')
+    expect(host.textContent).not.toContain('还没读全')
+    expect(rows()).toEqual([
+      ['1', '小白鞋', '已挂上，看资料'],
+      ['2', '乐福鞋', '已挂上，资料是空的'],
+      ['3', '短靴', '信息表里没有'],
+      ['4', '凉鞋', '对上不止一个，没挂']
+    ])
+    await click(button('看资料'))
+    expect(rows()[1]).toEqual(['鞋面材料牛反绒'])
+    await tick()
+    expect(rows()[1]).toEqual(['鞋面材料牛反绒'])
+    await click(button('收起'))
+    expect(rows()).toHaveLength(4)
+  })
+
+  it('打开取一次，之后每 5 秒取一次；切到别的页、主窗口切走就停，切回来马上取', async () => {
+    await render(products())
+    expect(getSessionProducts).toHaveBeenCalledTimes(1)
+    await tick(2)
+    expect(getSessionProducts).toHaveBeenCalledTimes(3)
+    await render(products(), true)
+    await tick(3)
+    expect(getSessionProducts).toHaveBeenCalledTimes(3)
+    await render(products())
+    expect(getSessionProducts).toHaveBeenCalledTimes(4)
+    top = null
+    await tick(3)
+    expect(getSessionProducts).toHaveBeenCalledTimes(4)
+    top = 'config'
+    await tick()
+    expect(getSessionProducts).toHaveBeenCalledTimes(5)
+  })
+
+  it('没读全、信息表是空的、还没读到、取失败、旧版主程序，都说得清楚', async () => {
+    getCartRead.mockResolvedValueOnce({ ...READ, complete: false, missing: 3 })
+    getSessionProducts.mockResolvedValueOnce({ rows: [{ cartIndex: 1, title: '小白鞋', info: 'empty' }], linked: 0, catalog: { count: 0, error: '缓存读不出来' } })
+    await render(products())
+    expect(host.textContent).toContain('还缺 3 个。到直播控制的操作台点“读全部商品”')
+    expect(host.textContent).toContain('产品信息表还是空的　⚠ 缓存读不出来')
+    expect(rows()).toEqual([['1', '小白鞋', '信息表还是空的']])
+
+    getState.mockResolvedValueOnce({ cart: [] })
+    await tick()
+    expect(host.textContent).toContain('还没读到商品')
+    expect(host.querySelector('.session-count')).toBeNull()
+
+    await tick()
+    getSessionProducts.mockRejectedValueOnce(new Error('x'))
+    await tick()
+    expect(host.textContent).toContain('暂时读不到本场商品')
+    expect(rows()).toHaveLength(4)
+    await tick()
+    expect(host.textContent).not.toContain('暂时读不到本场商品')
+
+    vi.stubGlobal('wzk', { getState })
+    await render(null)
+    await render(products())
+    expect(host.textContent).toContain('升级软件后才有')
+  })
+})
+
+describe('手动商品表', () => {
+  const fold = () => host.querySelector('.manual-products .ui-fold-head')!
+
+  it('空的时候收着，有内容时展开，并说明讲解只认表里的序号', async () => {
+    await render(products())
+    expect(fold().getAttribute('aria-expanded')).toBe('false')
+    expect(fold().textContent).toContain('手动商品表（一般不用填）空着，讲解按页面上的商品来')
+    await render(null)
+    await render(products(config({ products: [PRODUCT, { ...PRODUCT, id: 'p2' }] })))
+    expect(fold().getAttribute('aria-expanded')).toBe('true')
+    expect(fold().textContent).toContain('填了 2 个，讲解只认表里的序号　有 1 处要改')
+    expect(host.querySelector('.session-products')!.textContent).toContain('手动商品表填着 2 个商品，讲解现在只认那张表')
+    expect(host.querySelector('.manual-products')!.textContent).toContain('填了这张表，讲解只认表里的序号')
+  })
+
+  it('清空要确认，写清别名、商品知识和用到它们的脚本；点取消不动', async () => {
+    const ask = vi.fn<(m: string) => boolean>(() => false)
+    vi.stubGlobal('confirm', ask)
+    const timeline: SessionConfig['timeline'] = [{ id: 'r1', name: '到点讲小白鞋', enabled: true, trigger: { type: 'atMinute', minute: 1 }, action: { kind: 'explain', productId: 'p1' } }]
+    await render(products(config({ products: [PRODUCT], timeline })))
+    await click(button('清空手动表，改用页面上的商品'))
+    expect(ask.mock.calls[0]![0]).toMatch(/别名.*商品知识（1 个商品有）会一起清掉[^]*「到点讲小白鞋」[^]*保存/)
+    expect(onChange).not.toHaveBeenCalled()
+    ask.mockReturnValue(true)
+    await click(button('清空手动表，改用页面上的商品'))
+    expect(onChange).toHaveBeenCalledWith([])
+  })
+})
+
+describe('评论回复：模型没有依据的提醒', () => {
+  const WARN = '知识库、标准答案库和产品信息都是空的'
+  const reply = { ...defaultConfig().commentReply!, enabled: true, source: 'model' as const }
+  const comments = (patch: Partial<SessionConfig> = {}) =>
+    h(CommentsPanel, { config: config({ commentReply: reply, ...patch }), onAnswers: vi.fn(), onKnowledge: vi.fn(), onReply: vi.fn(), onLimits: vi.fn(), onGo: vi.fn() })
+  beforeEach(() => {
+    Object.assign(window.wzk, { getModelApi: async () => null })
+  })
+
+  it('三样都没有才提醒；还没读到页面时看信息表里有没有', async () => {
+    await render(comments())
+    expect(host.textContent).not.toContain(WARN)
+
+    getSessionProducts.mockResolvedValue({ rows: [{ cartIndex: 1, title: '小白鞋', info: 'notFound' }], linked: 0, catalog: { count: 12 } })
+    await tick()
+    expect(host.textContent).toContain(WARN)
+
+    getSessionProducts.mockResolvedValue({ rows: [], linked: 0, catalog: { count: 12 } })
+    await tick()
+    expect(host.textContent).not.toContain(WARN)
+
+    getSessionProducts.mockResolvedValue({ rows: [], linked: 0, catalog: { count: 0 } })
+    await tick()
+    expect(host.textContent).toContain(WARN)
+
+    await render(comments({ comments: { answers: [], knowledge: { text: '48 小时发货' } } }))
+    expect(host.textContent).not.toContain(WARN)
+  })
+})

@@ -1,4 +1,4 @@
-/** “商品”一页：两个导入入口、商品表和本场排品 */
+/** “商品”一页：上面是自动读到的本场商品，手动商品表（导入、排品）收在下面的折叠块里 */
 import type { Product, SessionConfig } from '@shared/types'
 import { checkProductList, FIELD_LABEL, PRODUCT_COLUMNS, productTemplateCsv, splitAliases } from '../../main/config/products'
 import { hasKnowledge, KNOWLEDGE_FIELDS } from '../../main/config/knowledge'
@@ -6,6 +6,7 @@ import { Fragment, useState } from 'react'
 import { KnowledgeImportButton, KnowledgeTemplateLink } from './KnowledgeImport'
 import { Fold, NumberInput, Row, Section, TextInput } from './fields'
 import { byCart, moveProduct, nextCartIndex, renumber } from './logic'
+import { SessionProductsList } from './SessionProductsList'
 
 type Field = keyof typeof FIELD_LABEL
 
@@ -22,13 +23,39 @@ function downloadTemplate(): void {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-export function ProductsPanel(props: {
+interface Props {
   config: SessionConfig
   onChange: (products: Product[]) => void
   onImport: () => void
   importing: boolean
   onKnowledgeImport: (next: SessionConfig, message: string) => void
-}) {
+}
+
+export function ProductsPanel(props: Props) {
+  const count = props.config.products.length
+  const wrong = checkProductList(props.config.products).length
+  return (
+    <>
+      <SessionProductsList manualCount={count} />
+      <div className="section-fold manual-products">
+        <Fold
+          title="手动商品表（一般不用填）"
+          defaultOpen={count > 0}
+          summary={
+            <>
+              {count ? `填了 ${count} 个，讲解只认表里的序号` : '空着，讲解按页面上的商品来'}
+              {wrong > 0 && <span className="error">　有 {wrong} 处要改</span>}
+            </>
+          }
+        >
+          <ManualProducts {...props} />
+        </Fold>
+      </div>
+    </>
+  )
+}
+
+function ManualProducts(props: Props) {
   const { products } = props.config
   const [openKnowledge, setOpenKnowledge] = useState<number | null>(null)
   const issues = checkProductList(products)
@@ -67,13 +94,31 @@ export function ProductsPanel(props: {
     </td>
   )
 
+  const clear = (): void => {
+    const used = [...new Set(products.flatMap((p) => usedBy(p.id)))]
+    const known = products.filter(hasKnowledge).length
+    const msg = [
+      `确定清空手动商品表里的 ${products.length} 个商品？`,
+      `别名、短名、价格和手动写的商品知识${known ? `（${known} 个商品有）` : ''}会一起清掉。`,
+      ...(used.length ? [`直播脚本里的「${used.join('」「')}」用到了这些商品，清空后会失效。`] : []),
+      '清空后讲解按页面上的商品来，模型回复评论时也不再知道价格。点右上角“保存”才生效，保存后找不回来。'
+    ]
+    if (window.confirm(msg.join('\n'))) props.onChange([])
+  }
+
   return (
     <>
-    <Section title="导入商品">
-      <Row label="知识库表格（开播前用这个）" desc="飞书里填好再导出的 Excel，带商品、全店规则和问答。按序号合并，要点“保存”才生效。">
-        <KnowledgeImportButton primary config={props.config} onApply={props.onKnowledgeImport} />
+    <p className={products.length ? 'warn note' : 'hint'}>填了这张表，讲解只认表里的序号，页面上的其他商品讲不了。改价、秒杀、直播脚本里选商品，或者想让模型回复时能说价格，才用得到。</p>
+    {products.length > 0 && (
+      <div className="row-actions">
+        <button onClick={clear}>清空手动表，改用页面上的商品</button>
+      </div>
+    )}
+    <Section title="导入">
+      <Row label="知识库表格" desc="飞书里填好再导出的 Excel，带商品、全店规则和问答。按序号合并，要点“保存”才生效。">
+        <KnowledgeImportButton config={props.config} onApply={props.onKnowledgeImport} />
       </Row>
-      <Row label="商品表（只换商品时用）" desc="会整个换掉下面的商品表，选完文件马上保存。">
+      <Row label="商品表" desc="会整个换掉下面的商品表，选完文件马上保存。">
         <button disabled={props.importing} onClick={props.onImport}>
           {props.importing ? '正在导入…' : '导入商品表'}
         </button>
@@ -102,7 +147,7 @@ export function ProductsPanel(props: {
       </Fold>
     </Section>
     <Section
-      title="本场商品"
+      title="表里的商品"
       hint="序号要和百应页面上的一样，主播说的“3 号链接”就是它。用 ↑ ↓ 换顺序，序号会跟着互换。"
       actions={
         <button aria-expanded={flashOpen} disabled={flashIssue} onClick={() => setShowFlash(!showFlash)} title="价格上下限、秒杀价、秒杀库存，只有改价和秒杀用得到">

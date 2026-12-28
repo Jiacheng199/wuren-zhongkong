@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import type { ProductInfoStatus, SessionProductsView } from '@shared/productCatalog'
 import type { Alert } from '@shared/types'
 import {
   checkAlerts,
@@ -114,8 +115,28 @@ describe('3. 排品对应', () => {
     expect(item.status).toBe('warn')
     expect(item.rows?.[0]).toMatchObject({ label: '4 号', actual: '帆布包', severity: 'warn' })
   })
-  it('配置里没有商品：提醒去导入', () => {
-    expect(checkProducts(fakeSnapshot(), fakeConfig({ products: [] }))).toMatchObject({ status: 'warn', summary: '开播配置里还没有本场商品' })
+  it('没填手动商品表：不叫人导入，报产品信息挂上了几个，没挂上的只提醒', () => {
+    const empty = fakeConfig({ products: [] })
+    const view = (infos: ProductInfoStatus[], count = 5): SessionProductsView => ({
+      rows: infos.map((info, i) => ({ cartIndex: i + 1, title: `商品${i + 1}`, info })),
+      linked: infos.filter((i) => i === 'linked').length,
+      catalog: { count }
+    })
+    expect(checkProducts(fakeSnapshot(), empty, view(['linked', 'linked']))).toEqual({ id: 'products', title: '排品对应', status: 'pass', summary: '按页面商品列表，产品信息挂上 2/2 个', details: [] })
+    expect(checkProducts(fakeSnapshot(), empty, view(['linked', 'notFound', 'ambiguous', 'notFound']))).toMatchObject({
+      status: 'info',
+      summary: '按页面商品列表，产品信息挂上 1/4 个',
+      details: ['产品信息表里没有：2、4 号', '对上不止一个，没挂：3 号'],
+      advice: expect.stringContaining('不影响讲解')
+    })
+    expect(checkProducts(fakeSnapshot(), empty, view(['empty', 'empty'], 0))).toMatchObject({ status: 'info', summary: '按页面商品列表，读到 2 个；产品信息表还是空的' })
+    expect(checkProducts(fakeSnapshot(), empty, view([]))).toMatchObject({ status: 'warn', summary: '页面上还没读到商品' })
+    expect(checkProducts(fakeSnapshot(), empty)).toMatchObject({ status: 'pass', summary: '按页面商品列表，不用填商品表' })
+    expect(checkProducts(fakeSnapshot({ cart: [] }), empty).status).toBe('warn')
+  })
+  it('自检把本场商品交给这一项', () => {
+    const report = runChecks(fakeInput({ config: fakeConfig({ products: [] }), sessionProducts: { rows: [{ cartIndex: 1, title: '小白鞋', info: 'linked' }], linked: 1, catalog: { count: 1 } } }))
+    expect(report.items.find((i) => i.id === 'products')?.summary).toBe('按页面商品列表，产品信息挂上 1/1 个')
   })
   it('读不出购物车：没法核对', () => {
     expect(checkProducts(fakeSnapshot({ missing: ['cart'] }), fakeConfig()).status).toBe('skip')

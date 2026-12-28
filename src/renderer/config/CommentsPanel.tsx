@@ -9,6 +9,7 @@ import { LimitRow } from './limits'
 import { useModelApiStatus } from './ModelApiPanel'
 import { modelApiLine } from './modelLine'
 import { ANSWER_CATEGORIES, ANSWER_EXAMPLES, AUTO_REPLY_CONFIRM, KNOWLEDGE_PLACEHOLDER, checkAnswer, confirmToEnable, newAnswer, type StandardAnswer } from './logic'
+import { useSessionProducts } from './useSessionProducts'
 
 type Reply = NonNullable<SessionConfig['commentReply']>
 
@@ -70,6 +71,13 @@ function AnswerRow(props: { a: StandardAnswer; config: SessionConfig; onChange: 
       ))}
     </div>
   )
+}
+
+/** 知识库和标准答案都空着时才用：本场商品有产品信息，模型就有依据，不提醒 */
+function NoMaterialNote() {
+  const { ref, data, problem } = useSessionProducts<HTMLDivElement>()
+  const none = data ? (data.rows.length ? !data.rows.some((r) => r.facts) : !data.catalog.count) : !!problem
+  return <div ref={ref}>{none && <p className="warn note">⚠ 知识库、标准答案库和产品信息都是空的，模型没有依据，不会有回复。</p>}</div>
 }
 
 export function CommentsPanel(props: {
@@ -158,10 +166,11 @@ export function CommentsPanel(props: {
             value={useModel ? 'model' : 'answers'}
             options={[
               { value: 'answers', label: '标准答案库', desc: '评论里有填好的问法，就发对应回答的原文。' },
-              { value: 'model', label: '让模型起草', desc: '模型只按知识库、标准答案和商品表写，没有的不编。' }
+              { value: 'model', label: '让模型起草', desc: '模型只按知识库、标准答案、商品表和产品信息写，没有的不编。' }
             ]}
             onChange={(source) => setReply({ source })}
           />
+          {reply.enabled && useModel && !knowledge.trim() && !usableAnswers && <NoMaterialNote />}
           {useModel && (
             <Row label="AI 模型" desc="每条评论的文字会发给模型，不带观众昵称。">
               {line && <span className={line.ready ? 'ok' : 'warn'}>{line.ready ? line.text : `⚠ ${line.text}，现在不会有回复`}</span>}
@@ -171,7 +180,6 @@ export function CommentsPanel(props: {
             </Row>
           )}
           {reply.enabled && !useModel && !usableAnswers && <p className="warn note">⚠ 标准答案库里还没有能用的回答，现在不会有回复。</p>}
-          {reply.enabled && useModel && !knowledge.trim() && !usableAnswers && <p className="warn note">⚠ 知识库和标准答案库都是空的，模型没有依据，不会有回复。</p>}
         </div>
         <Toggle label="回复前面加上 @昵称" desc="读不到昵称的评论就不回复。" checked={reply.mentionAuthor === true} onChange={(mentionAuthor) => setReply({ mentionAuthor })} />
         <Fold title="间隔和上限" summary={`两条至少隔 ${reply.minIntervalSec} 秒 · 一场最多 ${reply.maxPerSession} 条`}>
@@ -228,7 +236,7 @@ export function CommentsPanel(props: {
       {useModel ? (
         <Section
           title="知识库"
-          hint="给模型看的资料：发货、退换、尺码、说话要求。支持直接粘贴文字，或点右侧导入 Excel 知识库表格（含全店规则、通用问答和商品知识）。"
+          hint="给模型看的资料：发货、退换、尺码、说话要求。支持直接粘贴文字，或点右侧导入 Excel 知识库表格（含全店规则、通用问答和商品知识）。表里有商品时会填进“商品”页的手动商品表，讲解就只认那张表。"
           actions={props.onKnowledgeImport ? <KnowledgeImportButton primary config={config} onApply={props.onKnowledgeImport} /> : undefined}
         >
           {knowledgeEditor}
