@@ -937,11 +937,19 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     return a.cartIndex === b.cartIndex && a.productId === b.productId && a.pageRowId === b.pageRowId && a.title === b.title && a.unverifiedSince === b.unverifiedSince
   }
 
+  /** 在线人数：页面读得到用页面的；读不到、又在直播，用直播大屏的。没开播时大屏上可能还是上一场，不用 */
+  let pageOnline: number | undefined
+  let screenOnline: number | undefined
+  const onlineNow = (liveStartedAt: number | undefined): number | undefined => pageOnline ?? (liveStartedAt !== undefined ? screenOnline : undefined)
+
   /** reportPage 报上来的几项里真正变了的；cart 内容没变时 cartUpdatedAt 隔 CART_TOUCH_MS 才更新一次 */
   function pagePatch(patch: Parameters<Engine['reportPage']>[0]): Partial<EngineState> {
     const out: Partial<EngineState> = {}
-    const keys = ['onlineCount', 'liveStartedAt', 'liveStartSource'] as const
+    const keys = ['liveStartedAt', 'liveStartSource'] as const
     for (const key of keys) if (key in patch && patch[key] !== state[key]) (out as Record<string, unknown>)[key] = patch[key]
+    if ('onlineCount' in patch) pageOnline = patch.onlineCount
+    const online = onlineNow('liveStartedAt' in patch ? patch.liveStartedAt : state.liveStartedAt)
+    if (online !== state.onlineCount) out.onlineCount = online
     if ('currentExplain' in patch && !sameExplain(patch.currentExplain, state.currentExplain)) out.currentExplain = patch.currentExplain
     const cartChanged = 'cart' in patch && !sameCart(patch.cart, state.cart)
     if (cartChanged) out.cart = patch.cart
@@ -1532,6 +1540,11 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
           if (!startKeep(cur, false, '来源：页面回读到该商品正在讲解（非本次软件点击）')) stopKeep(`页面上换到了 ${cur.cartIndex} 号`)
         }
       })
+    },
+    reportScreenOnline(count) {
+      screenOnline = count
+      const online = onlineNow(state.liveStartedAt)
+      if (online !== state.onlineCount) touch({ onlineCount: online })
     },
     reportMic(mic) {
       touch({ mic })
