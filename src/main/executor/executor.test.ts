@@ -113,6 +113,33 @@ describe('执行器：讲解', () => {
     expect(bridge.clicks).toHaveLength(1)
   })
 
+  it('RD-0084：点完新旧两行短暂都亮，等到只剩新的一行才算成功，不多点', async () => {
+    let verifiedAt = 0
+    const { bridge, run } = setup({ onStep: (s) => void (s.step === 'verify' && (verifiedAt = Date.now())) })
+    bridge.state.cart[4]!.explaining = true
+    bridge.faults.overlapMs = 800
+    expect(await run(record('explain', { cartIndex: 1 }))).toEqual({ ok: true, verified: true, detail: '已点击 1 号“讲解”，页面显示讲解中' })
+    expect(bridge.clicks).toHaveLength(1)
+    expect(verifiedAt - bridge.clicks[0]!.at).toBeGreaterThanOrEqual(800)
+  })
+
+  it.each([0, 1])('RD-0084：点完一直两行都亮，超时报失败并写明是哪两号，只点一次（重试 %i 次）', async (explainRetries) => {
+    const { bridge, run } = setup({ explainRetries })
+    bridge.state.cart[4]!.explaining = true
+    bridge.faults.overlapMs = Infinity
+    const result = await run(record('explain', { cartIndex: 1 }))
+    expect(result).toEqual({ ok: false, verified: false, detail: '点了 1 号的“讲解”，但等了 3 秒页面还是同时显示 1、5 号在讲解' })
+    expect(bridge.clicks).toHaveLength(1)
+  })
+
+  it('RD-0084：点了没反应、还是原来的商品在讲：写明是几号', async () => {
+    const { bridge, run } = setup()
+    bridge.state.cart[4]!.explaining = true
+    bridge.faults.noop = true
+    expect(await run(record('explain', { cartIndex: 1 }))).toEqual({ ok: false, verified: false, detail: '点了 1 号的“讲解”，但等了 3 秒页面显示在讲解的是 5 号' })
+    expect(bridge.clicks).toHaveLength(1)
+  })
+
   it.each([['取消讲解'], ['弹讲解卡'], ['']])('按钮上的文字是“%s”，和“讲解”对不上：不点', async (text) => {
     const { bridge, run } = setup()
     bridge.faults.textOverride = text
