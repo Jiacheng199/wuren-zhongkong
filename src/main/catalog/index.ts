@@ -28,7 +28,7 @@ async function readRows(path: string): Promise<SheetRows> {
 
 export interface LocalProductCatalog extends ProductCatalog {
   importFile(path: string): Promise<void>
-  /** 本机存着的飞书表的版本；没有是空字符串 */
+  /** 这次启动后收到的飞书表的版本；还没收到是空字符串，Mac 会发一遍 */
   feishuRev(): string
   /** Mac 发来新表：建好索引、存盘、整份换掉内存里的。表用不了会抛错，旧的不动。返回有没有变化 */
   applyFeishu(table: ProductTableWire, syncedAt: number): boolean
@@ -60,6 +60,8 @@ export function createProductCatalog(dir: string, getProducts: () => readonly Pr
   const feishuFile = join(dir, 'product-catalog-feishu.json')
   let table: Table | undefined
   let feishu: FeishuTable | undefined
+  // 存盘的那份是当时的软件筛过的，升级后能收的列可能多了，所以每次启动都重收一遍（几十 KB）
+  let received = false
   let status: CatalogStatus = { count: 0 }
   let importing = false
 
@@ -106,12 +108,14 @@ export function createProductCatalog(dir: string, getProducts: () => readonly Pr
     getByStyleNo: (s) => current()?.getByStyleNo(s),
     list: () => current()?.items ?? [],
     resolve: (q) => current()?.resolve(q, getProducts) ?? { ok: false, reason: 'empty' },
-    feishuRev: () => feishu?.wire.rev ?? '',
+    feishuRev: () => (received && feishu ? feishu.wire.rev : ''),
     sources: () => ({ using: using(), fileCount: table?.items.length ?? 0, feishuCount: feishu?.table.items.length ?? 0 }),
     applyFeishu(raw, syncedAt) {
-      if (raw.rev === feishu?.wire.rev) return false
-      feishu = { ...buildFeishu(raw), syncedAt, active: feishu?.active ?? !table }
-      // 存不进去也先用新的；下次启动版本对不上，会再收一遍
+      const next = buildFeishu(raw)
+      received = true
+      if (JSON.stringify(next.wire) === JSON.stringify(feishu?.wire)) return false
+      feishu = { ...next, syncedAt, active: feishu?.active ?? !table }
+      // 存不进去也先用新的；下次启动会再收一遍
       try { saveFeishu(feishu) } catch { console.warn('飞书产品信息表没能存到本机') }
       if (using() === 'feishu') notify()
       return true

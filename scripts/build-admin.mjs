@@ -11,7 +11,7 @@ import { stripTypeScriptTypes } from 'node:module'
 import { fileURLToPath } from 'node:url'
 
 const [live, out, productTable] = process.argv.slice(2)
-assert(live && out && live !== out, '用法：node scripts/build-admin.mjs <现在部署的 server.mjs> <输出文件>')
+assert(live && out && live !== out, '用法：node scripts/build-admin.mjs <现在部署的 server.mjs> <输出文件> [多维表格编号/数据表编号]')
 const root = fileURLToPath(new URL('..', import.meta.url))
 const read = f => readFileSync(root + f, 'utf8')
 const old = readFileSync(live, 'utf8')

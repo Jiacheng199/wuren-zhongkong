@@ -2,7 +2,7 @@
  * “按商品找素材”（货号素材，S 路）的设置面板：素材总文件夹、重新扫描、素材类型和口令、动作词、播放方式（播放窗口 / OBS 场景和媒体源）、测试。
  * 挂到开播配置的“播素材”页（比如放进 MediaCuePanel 的 extra）。设置单独存一份，所以和素材列表一样：
  * 传 onHandle 就由顶上的“保存”来存（顶栏要同时存素材列表和这一份）；不传就显示自己的保存按钮。依赖 window.wzkMedia。
- * 产品信息表由主进程统一导入，在本机缓存，供各功能共用。
+ * 产品信息表平时由 Mac 管理后台从飞书读好发过来（RD-0092），这里的导入是备用；都由主进程存在本机，供各功能共用。
  */
 import { useEffect, useState } from 'react'
 import type { WzkMediaApi } from '../../main/media/preloadApi'
@@ -150,11 +150,11 @@ function Inner(props: ProductMediaPanelProps & { api: WzkMediaApi }) {
         {error && <p className="error">{error}</p>}
         <Toggle label="按商品找素材" desc="打开后，听到“动作词 + 类型”就播现在讲解商品的素材。默认关。" checked={draft.enabled} onChange={(enabled) => patch({ enabled })} />
         {draft.enabled && status?.voiceTrigger === false && <p className="warn">语音触发总开关已关闭，货号素材也不会自动播放。</p>}
-        <Row label="产品信息表" desc="选用 Excel 第一张表、CSV 或文本表。导入后立即保存在本机，替换上次导入的表。">
+        <Row label="产品信息表" desc="平时不用导：和 Mac 管理后台配对后，自动用飞书那份。导入文件后改用文件，要换回去到“商品”页点“改用飞书这份”。">
           <button
             disabled={!!busy}
             onClick={() => {
-              if (status?.product?.catalog.count && !window.confirm('导入成功后会立即替换这台电脑上的产品信息表。继续吗？')) return
+              if (status?.product?.catalog.count && !window.confirm('导入成功后会马上改用这份文件，替换上次导入的表，也不再用飞书那份（可以到“商品”页换回来）。继续吗？')) return
               void run('catalog', () => api.productImportCatalog()).then((ok) => {
                 if (ok) setTest(null)
               })
@@ -164,7 +164,7 @@ function Inner(props: ProductMediaPanelProps & { api: WzkMediaApi }) {
           </button>
         </Row>
         <p className={catalog.ok ? 'muted' : 'warn'}>{catalog.text}</p>
-        <p className="hint">文件不超过 20 MB。第一行写列名，必填“货号”，另填“商品ID”“商品标题”“SKU货号”中的至少一列。编号列请用文本格式，避免丢失数字。</p>
+        <p className="hint">可以导入 Excel 第一张表、CSV 或文本表，不超过 20 MB。第一行写列名，必填“货号”，另填“商品ID”“商品标题”“SKU货号”中的至少一列。编号列请用文本格式，避免丢失数字。</p>
 
         <Row label="素材总文件夹" desc={folderDirty ? '换了文件夹，保存后扫描新文件夹。' : describeScan(scan)}>
           <span className={draft.folder ? 'mc-file mc-folder' : 'muted'} title={draft.folder}>

@@ -2,8 +2,8 @@ import { randomBytes } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { cleanProductTable, isPublicProductColumn, PRODUCT_FACT_COLUMNS, PRODUCT_KEY_COLUMNS, PRODUCT_TABLE_MAX_BYTES, productHeaderKey } from '../src/shared/productCatalog.ts'
-import { errorMessage, firstSelect, parseRecords, runLark, sanitizePublicText, sha256 } from './acceptance.mjs'
+import { cleanProductTable, isPublicProductColumn, PRODUCT_FACT_COLUMNS, PRODUCT_KEY_COLUMNS, PRODUCT_TABLE_MAX_BYTES, PRODUCT_TABLE_MAX_ROWS, productHeaderKey } from '../src/shared/productCatalog.ts'
+import { firstSelect, parseRecords, runLark, sanitizePublicText, sha256 } from './acceptance.mjs'
 
 // 是哪张表只写在 Mac 部署的那份里（仓库是公开的）：WZK_PRODUCT_TABLE=多维表格编号/数据表编号
 const productPlace = () => /^([A-Za-z0-9]{10,64})\/(tbl[A-Za-z0-9]{6,64})$/.exec(process.env.WZK_PRODUCT_TABLE ?? '')
@@ -14,9 +14,20 @@ const PRODUCT_LISTED = '店铺上架状态'
 const PRODUCT_STAGE = '推进阶段'
 const PRODUCT_RETRY_MS = 60 * 1000
 
-// 断网、超时的原文里带着表的网址，不往直播电脑上显示
+const PRODUCT_KEYS = new Set(PRODUCT_KEY_COLUMNS.map(productHeaderKey))
+/** 能不能下发。白名单比表头时不看括号里的字，这里括号里只放行单位，免得“颜色（工厂）”这种新列跟着出去 */
+function productSendable(name) {
+  if (PRODUCT_KEYS.has(productHeaderKey(name))) return PRODUCT_KEY_COLUMNS.includes(name)
+  return isPublicProductColumn(name) && !/[(（【[]/.test(name.replace(/[(（](cm|厘米|g|克)[)）]$/i, ''))
+}
+// 这里的话会显示到直播电脑上，飞书给的原文可能带着表的网址和编号，不照搬
 function productError(res) {
-  return new Error(!res || res.error?.type === 'network' ? '连不上飞书，稍后自动再试' : errorMessage(res, '读取飞书产品信息表失败'))
+  const { type, subtype, code } = res?.error ?? {}
+  if (!res || type === 'network') return new Error('连不上飞书，稍后自动再试')
+  if (type === 'authentication' || type === 'authorization' || subtype === 'permission_denied' || code === 91403) {
+    return new Error('飞书登录失效了，或者没有读这张表的权限，要在 Mac 上重新登录飞书')
+  }
+  return new Error('飞书没给产品信息表' + (Number.isInteger(code) ? `（错误码 ${code}）` : ''))
 }
 function productCell(v) {
   if (Array.isArray(v)) return v.map(x => typeof x === 'object' ? (x?.text ?? x?.name ?? '') : String(x)).filter(Boolean).join('、')
@@ -27,7 +38,7 @@ function productCell(v) {
 /** 飞书记录 → 下发的表：只留白名单列；没有唯一商品 ID 的行、已放弃或已下架的颜色（同一商品还有别的颜色在卖时）不要 */
 export function productRows(names, records) {
   // 飞书每次给的列、行顺序不固定，排好序再算版本，不然没改也会反复重发
-  const columns = names.filter(isPublicProductColumn).sort()
+  const columns = names.filter(productSendable).sort()
   const groups = new Map()
   let listedWithoutId = 0
   for (const { fields: f } of records) {
@@ -52,14 +63,18 @@ async function readProductTable(run) {
   const place = productPlace()
   if (!place) throw new Error('Mac 管理后台还没设置飞书产品信息表是哪一张')
   const where = ['--base-token', place[1], '--table-id', place[2], '--as', 'user', '--format', 'json']
-  const list = await run(['base', '+field-list', ...where])
+  const list = await run(['base', '+field-list', ...where, '--limit', '200'])
   if (!list || list.ok !== true || !Array.isArray(list.data?.fields)) throw productError(list)
   const all = list.data.fields.map(f => f?.name).filter(n => typeof n === 'string')
-  const names = all.filter(isPublicProductColumn)
+  const names = all.filter(productSendable)
   if (!names.includes(PRODUCT_ID)) throw new Error(`飞书产品信息表里没有“${PRODUCT_ID}”这一列`)
   const have = new Set(names.map(productHeaderKey))
   // “材质”一栏是给别的表留的写法，这张表拆成了鞋面、内里、大底，不算缺
-  const missingColumns = PRODUCT_FACT_COLUMNS.filter(c => c.label !== '材质' && !c.columns.some(n => have.has(productHeaderKey(n)))).map(c => c.columns[0])
+  const missingColumns = [
+    // 商品名称本来就几乎是空的，没有也不影响；另外两列没了会认不出货号、把已放弃的颜色也发出去
+    ...[PRODUCT_KEY_COLUMNS[1], PRODUCT_LISTED, PRODUCT_STAGE].filter(n => !all.includes(n)),
+    ...PRODUCT_FACT_COLUMNS.filter(c => c.label !== '材质' && !c.columns.some(n => have.has(productHeaderKey(n)))).map(c => c.columns[0])
+  ]
   const asked = [...names, ...[PRODUCT_LISTED, PRODUCT_STAGE].filter(n => all.includes(n))]
   for (let attempt = 0; attempt < 3; attempt++) {
     const records = []
@@ -73,6 +88,7 @@ async function readProductTable(run) {
       records.push(...got.records)
       if (!got.hasMore) return { names, records, missingColumns }
       if (!got.records.length) break
+      if (page === 19) throw new Error('飞书产品信息表太大，没有更新')
     }
   }
   throw new Error('飞书产品信息表正在被修改，稍后再试')
@@ -90,6 +106,7 @@ export function createProductBridge(dir, deps = {}) {
   } catch { /* 坏了就等下一次从飞书重读 */ }
   let error = ''
   let running = null
+  let wanted = false
   let triedAt = -Infinity
 
   const status = () => ({
@@ -100,18 +117,24 @@ export function createProductBridge(dir, deps = {}) {
 
   async function read(force) {
     triedAt = now()
+    wanted = false
     const { names, records, missingColumns } = await readProductTable(run)
     const { columns, rows, products, listedWithoutId } = productRows(names, records)
+    if (rows.length > PRODUCT_TABLE_MAX_ROWS) throw new Error('飞书产品信息表太大，没有更新')
     const table = cleanProductTable({ rev: sha256(JSON.stringify([columns, rows])).slice(0, 16), columns, rows })
     if (!table) throw new Error('飞书产品信息表里没有填了抖店商品 ID 的商品')
     if (Buffer.byteLength(JSON.stringify(table)) > PRODUCT_TABLE_MAX_BYTES) throw new Error('飞书产品信息表太大，没有更新')
     const before = saved?.products ?? 0
-    if (!force && before >= 10 && products < before / 2) throw new Error(`飞书里的商品从 ${before} 个变成 ${products} 个，少了一半以上，先没更新`)
+    if (!force && before >= 10 && products < before / 2) throw new Error(`飞书里的商品从 ${before} 个变成 ${products} 个，少了一半以上，先没更新。确实删了的话，到 Mac 的管理页点“刷新产品信息表”确认`)
     const next = { syncedAt: now(), products, listedWithoutId, missingColumns, table }
-    await mkdir(dir, { recursive: true, mode: 0o700 })
-    const tmp = `${file}.${randomBytes(4).toString('hex')}.tmp`
-    await writeFile(tmp, JSON.stringify(next), { mode: 0o600 })
-    await rename(tmp, file)
+    try {
+      await mkdir(dir, { recursive: true, mode: 0o700 })
+      const tmp = `${file}.${randomBytes(4).toString('hex')}.tmp`
+      await writeFile(tmp, JSON.stringify(next), { mode: 0o600 })
+      await rename(tmp, file)
+    } catch {
+      throw new Error('产品信息表没能存到 Mac 上，请检查磁盘空间')
+    }
     saved = next
   }
   function refresh(force = false) {
@@ -125,8 +148,11 @@ export function createProductBridge(dir, deps = {}) {
     status,
     refresh,
     /** 定时器每分钟叫一次：成功的隔 5 分钟读一次，失败的 1 分钟后就重试 */
-    tick() { if (now() - triedAt >= (error ? PRODUCT_RETRY_MS : 5 * PRODUCT_RETRY_MS)) void refresh() },
-    /** 直播电脑点了“马上同步”：30 秒内最多读一次飞书 */
-    requested() { if (now() - triedAt >= PRODUCT_RETRY_MS / 2) void refresh() }
+    tick() { if (wanted || now() - triedAt >= (error ? PRODUCT_RETRY_MS : 5 * PRODUCT_RETRY_MS)) void refresh() },
+    /** 直播电脑点了“马上同步”：30 秒内最多读一次飞书，来早了的留给下一次定时 */
+    requested() {
+      wanted = true
+      if (now() - triedAt >= PRODUCT_RETRY_MS / 2) void refresh()
+    }
   }
 }

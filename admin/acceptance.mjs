@@ -84,7 +84,7 @@ export function parseRecords(res) {
   return { records, hasMore: Boolean(data.has_more) }
 }
 
-export function errorMessage(res, fallback) {
+function errorMessage(res, fallback) {
   const msg = res?.error?.message || res?.message
   return typeof msg === 'string' && msg.trim() ? msg.trim().slice(0, 120) : fallback
 }
