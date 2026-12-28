@@ -50,9 +50,9 @@ import { installPrompterScreen } from './prompter'
 import { createProductMetricsTracker, createScreenSampleArbiter } from './metrics/productMetrics'
 import { attachSessionScreenNetworkDiag, createScreenNetworkDiagTracker } from './metrics/screenNetworkDiag'
 import { sanitizeAppUserAgent } from './userAgent'
+import { createTakeoverHotkeys, hotkeySelfCheck } from './takeoverHotkey'
 import { detectLiveScreenVariant, liveScreenRoomKey, type ScreenPageEventMeta } from './webTabs'
 
-const TAKEOVER_HOTKEY = 'F12'
 // 只该开发时生效的开关，在安装版里一律不认
 const useMock = !app.isPackaged && process.env['WZK_MOCK'] === '1'
 /**
@@ -122,6 +122,20 @@ function start(): void {
   const logStore = createLogStore({ dir: join(app.getPath('userData'), 'logs') })
   // 自动档 2026-12-14 起放开（CLAUDE.md 第 17 条）：默认仍是“确认”，运营在开播配置里手动选了“自动”才走倒数后自动执行
   const engine = createEngine({ logStore, allowAuto: true, initialPausedBy: boot.crashed ? 'crashRecovery' : 'startup' })
+  const hotkeys = createTakeoverHotkeys({
+    shortcuts: globalShortcut,
+    onTakeover: () => engine.takeover('hotkey'),
+    onState: (s) => {
+      if (s.active.length) engine.clearAlert('takeoverHotkeyDown')
+      else engine.raiseAlert({ code: 'takeoverHotkeyDown', feature: 'F5', message: `接管快捷键都没注册上：切到别的软件时按 ${s.failed.join(' 或 ')} 没反应，请点控制台的“一键接管”。软件会自动再试，不用重开` })
+    }
+  })
+  // 本软件任何窗口里按 F12 都能接管（含百应页面、提词屏和以后新开的），要在建窗口之前挂上。只在主进程看按键，不往页面里注入东西
+  app.on('web-contents-created', (_e, wc) => {
+    wc.on('before-input-event', (e, input) => {
+      if (hotkeys.handleInput(input)) e.preventDefault()
+    })
+  })
   const config = createConfigStore()
   // 直播脚本：到点把动作交给引擎，并告诉引擎未来 5 分钟要做什么
   const timeline = createTimeline({ engine, getConfig: () => config.get(), log: (e) => logStore.append(e) })
@@ -264,7 +278,7 @@ function start(): void {
     getConfig: () => config.get(),
     getSnapshot: () => (bridge ? bridge.getSnapshot() : Promise.reject(new Error('中控台页面还没准备好'))),
     getAsrStatus: () => asrStatusFromEnv(process.env, voice !== null),
-    getHotkeyStatus: () => ({ key: TAKEOVER_HOTKEY, registered: globalShortcut.isRegistered(TAKEOVER_HOTKEY) }),
+    getHotkeyStatus: () => hotkeySelfCheck(hotkeys.getState()),
     getRuleKeys: () => Object.keys((useMock ? MOCK_RULES : (hotfix?.getActiveRules() ?? BAIYING_RULES_DRAFT)).rules),
     getPageWindow: () => pageWindowState(),
     onReport: (report) => broadcast(IPC.selfCheckChanged, report)
@@ -359,7 +373,7 @@ function start(): void {
       meter.flush()
     })
     // 模型保存后单独切换识别连接，页面开关和密钥仍在重开后生效
-    ipcMain.handle(IPC.getAppSettings, () => appSettings.getStatus())
+    ipcMain.handle(IPC.getAppSettings, () => ({ ...appSettings.getStatus(), takeoverHotkey: hotkeys.getState() }))
     ipcMain.handle(IPC.setAppSettings, (_e, input: unknown) => {
       const raw = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>
       const before = appSettings.getStatus()
@@ -374,7 +388,7 @@ function start(): void {
       if (status.allowPageActions !== before.allowPageActions) {
         engine.raiseAlert({ code: 'other', message: status.allowPageActions ? '已设为“允许软件在百应页面上操作”，重开软件后生效' : '已设为“不允许软件在百应页面上操作”，重开软件后生效' })
       }
-      return status
+      return { ...status, takeoverHotkey: hotkeys.getState() }
     })
     ipcMain.handle(IPC.getPageWindowState, () => pageWindowState())
     ipcMain.handle(IPC.explainNow, (_e, cartIndex: unknown) => {
@@ -942,7 +956,7 @@ function start(): void {
           readOnly: !useMock && !allowRealClicks,
           page: pageWindowState(),
           voice: voice ? voice.getStatus() : { code: 'off', text: '语音没启动' },
-          takeoverHotkey: globalShortcut.isRegistered(TAKEOVER_HOTKEY),
+          takeoverHotkey: hotkeys.getState(),
           update: updater?.getInfo().phase ?? 'disabled'
         }),
         // 别的模块的密钥：上传前从文字里抹掉
@@ -997,7 +1011,7 @@ function start(): void {
                   ]
                 })()
               : []),
-            `接管快捷键：${globalShortcut.isRegistered(TAKEOVER_HOTKEY) ? '可用' : '没注册上'}`
+            hotkeys.feedbackLine()
           ]
         },
         backupSettings: () => cloud?.settings,
@@ -1013,10 +1027,8 @@ function start(): void {
 
       // 一键接管：全局快捷键，软件不在前台也生效。
       // 不抢前台的开发模式（WZK_WINDOW，自动化测试用）不注册：全局快捷键全系统只有一个程序能占，
-      // 测试实例占了 F12，用户正在直播用的那个实例就接管不了了
-      if (windowMode === 'normal' && !globalShortcut.register(TAKEOVER_HOTKEY, () => engine.takeover('hotkey'))) {
-        engine.raiseAlert({ code: 'other', feature: 'F5', message: `一键接管快捷键 ${TAKEOVER_HOTKEY} 被其他程序占用，请用控制台的按钮` })
-      }
+      // 测试实例占了，用户正在直播用的那个实例就接管不了了
+      if (windowMode === 'normal') hotkeys.start()
     })
     .catch((error: unknown) => {
       console.error('[main] 启动失败:', error)
@@ -1056,6 +1068,7 @@ function start(): void {
     comments?.stop()
     void Promise.resolve(voice?.stop()).catch(() => undefined)
     void Promise.resolve(media?.stop()).catch(() => undefined)
+    hotkeys.dispose()
     globalShortcut.unregisterAll()
   })
   app.on('window-all-closed', () => app.quit())

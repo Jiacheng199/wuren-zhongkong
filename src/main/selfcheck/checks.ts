@@ -349,7 +349,7 @@ export function checkMic(mic: EngineState['mic'], asr: AsrStatus, f2: LevelValue
     // 讲解关掉时，语音只用来“停一下”，不拦开播
     status: f2 === 'off' ? 'warn' : 'fail',
     summary: '麦克风没有信号',
-    details: f2 === 'off' ? ['讲解已关闭；语音“停一下”也用不了，请用 F12 或控制台按钮接管'] : ['听不到主播说话，语音口令（讲解 N 号链接、停一下）都用不了'],
+    details: f2 === 'off' ? ['讲解已关闭；语音“停一下”也用不了，请用快捷键或控制台按钮接管'] : ['听不到主播说话，语音口令（讲解 N 号链接、停一下）都用不了'],
     advice: '检查麦克风有没有插好、是不是选对了设备（Windows 设置 → 系统 → 声音 → 输入），对着麦克风说句话再点“重新检查”'
   }
 }
@@ -388,18 +388,18 @@ export function checkAsr(asr: AsrStatus, alerts: readonly Alert[], f2: LevelValu
 
 export function checkHotkey(hotkey: HotkeyStatus): CheckItem {
   const base = { id: 'hotkey', title: '一键接管快捷键' } as const
-  if (hotkey.registered) return { ...base, status: 'pass', summary: `${hotkey.key} 已注册，软件不在前台也能用`, details: [] }
+  if (hotkey.registered) return { ...base, status: 'pass', summary: `${hotkey.key} 已注册，软件不在前台也能用`, details: hotkey.note ? [hotkey.note] : [] }
   return {
     ...base,
     status: 'fail',
     summary: `${hotkey.key} 没有注册成功`,
-    details: [`${hotkey.key} 可能被其他程序占用了（录屏软件、输入法、直播伴侣等）`],
-    advice: `关掉占用 ${hotkey.key} 的程序后重启本软件。在那之前，接管请点控制台上的“一键接管”大按钮`
+    details: ['单独的 F12 被 Windows 留给了调试程序；Ctrl + F12 可能被别的软件占用了（录屏软件、输入法、直播伴侣等）'],
+    advice: '软件会每 10 秒自动再试，不用重开。在那之前，切到别的软件时按快捷键没反应，接管请点控制台上的“一键接管”大按钮'
   }
 }
 
 /** 其他检查项已经覆盖的告警，这里不重复说 */
-const COVERED: readonly AlertCode[] = ['loginExpired', 'elementMissing', 'micSilent', 'asrError']
+const COVERED: readonly AlertCode[] = ['loginExpired', 'elementMissing', 'micSilent', 'asrError', 'takeoverHotkeyDown']
 /** 开播前必须处理的告警 → 处理建议 */
 const MUST_HANDLE: Partial<Record<AlertCode, string>> = {
   flashNotRestored: '到中控台核对这些商品的价格，手动改回原价',
@@ -414,13 +414,11 @@ const MUST_HANDLE: Partial<Record<AlertCode, string>> = {
   pageBlocked: '百应页面弹出了“长时间未操作”保护弹窗或全屏遮罩：先在百应原页点弹窗里的“恢复”或关闭弹窗，再点控制台“恢复”'
 }
 
-export function checkAlerts(alerts: readonly Alert[], hotkey: HotkeyStatus, pageWindow?: PageWindowState): CheckItem {
+export function checkAlerts(alerts: readonly Alert[], pageWindow?: PageWindowState): CheckItem {
   const base = { id: 'alerts', title: '没处理的告警' } as const
-  // 快捷键被占用的告警归“一键接管快捷键”那一项；页面现在还停着刷新时，归“百应页面窗口”那一项
+  // 页面现在还停着刷新时，归“百应页面窗口”那一项
   const stalledNow = pageWindow?.rendering === 'stalled'
-  const rest = alerts.filter(
-    (a) => !COVERED.includes(a.code) && !(a.code === 'other' && a.message.includes(hotkey.key) && a.message.includes('快捷键')) && !(stalledNow && a.code === 'pageStalled')
-  )
+  const rest = alerts.filter((a) => !COVERED.includes(a.code) && !(stalledNow && a.code === 'pageStalled'))
   if (!rest.length) return { ...base, status: 'pass', summary: '没有没处理的告警', details: [] }
   const serious = rest.filter((a) => MUST_HANDLE[a.code])
   const advice = [...new Set(serious.map((a) => MUST_HANDLE[a.code]!))]
@@ -481,7 +479,7 @@ export function runChecks(input: SelfCheckInput): SelfCheckReport {
     checkMic(input.engine.mic, input.asr, levels.F2),
     checkAsr(input.asr, input.engine.alerts, levels.F2, input.asrTest),
     checkHotkey(input.hotkey),
-    checkAlerts(input.engine.alerts, input.hotkey, input.pageWindow),
+    checkAlerts(input.engine.alerts, input.pageWindow),
     remindOtherConsole(),
     remindLevels(configLevels, disabled, input.engine.mode)
   ]

@@ -189,27 +189,31 @@ describe('5. 麦克风和语音识别', () => {
 
 describe('6. 快捷键和告警', () => {
   it('快捷键注册了：通过', () => {
-    expect(checkHotkey({ key: 'F12', registered: true }).status).toBe('pass')
+    expect(checkHotkey({ key: 'F12、Ctrl + F12', registered: true })).toMatchObject({ status: 'pass', details: [] })
   })
-  it('快捷键没注册：不通过，让运营先用控制台按钮', () => {
-    const item = checkHotkey({ key: 'F12', registered: false })
-    expect(item).toMatchObject({ status: 'fail', summary: 'F12 没有注册成功' })
+  it('只有 Ctrl + F12 管用：也算通过，写明单独按 F12 不行', () => {
+    expect(checkHotkey({ key: 'Ctrl + F12', registered: true, note: '单独按 F12 不行' })).toMatchObject({ status: 'pass', summary: 'Ctrl + F12 已注册，软件不在前台也能用', details: ['单独按 F12 不行'] })
+  })
+  it('一个都没注册上：不通过，说明会自动再试，让运营先用控制台按钮', () => {
+    const item = checkHotkey({ key: 'F12、Ctrl + F12', registered: false })
+    expect(item).toMatchObject({ status: 'fail', summary: 'F12、Ctrl + F12 没有注册成功' })
+    expect(item.advice).toContain('自动再试')
     expect(item.advice).toContain('一键接管')
   })
   it('没有告警：通过', () => {
-    expect(checkAlerts([], { key: 'F12', registered: true }).status).toBe('pass')
+    expect(checkAlerts([]).status).toBe('pass')
   })
   it('改价未恢复、上次异常退出：不通过，列出告警并给处理办法', () => {
-    const item = checkAlerts([alert('flashNotRestored', '3 号还是秒杀价'), alert('crashRecovery', '上次异常退出')], { key: 'F12', registered: true })
+    const item = checkAlerts([alert('flashNotRestored', '3 号还是秒杀价'), alert('crashRecovery', '上次异常退出')])
     expect(item).toMatchObject({ status: 'fail', details: ['3 号还是秒杀价', '上次异常退出'] })
     expect(item.advice).toContain('改回原价')
   })
-  it('其他检查项已经说过的告警（登录、元素、语音）和快捷键被占用的告警不重复列', () => {
-    const alerts = [alert('loginExpired', 'x'), alert('elementMissing', 'y'), alert('asrError', 'z'), alert('other', '一键接管快捷键 F12 被其他程序占用')]
-    expect(checkAlerts(alerts, { key: 'F12', registered: false }).status).toBe('pass')
+  it('其他检查项已经说过的告警（登录、元素、语音）和快捷键用不了的告警不重复列', () => {
+    const alerts = [alert('loginExpired', 'x'), alert('elementMissing', 'y'), alert('asrError', 'z'), alert('takeoverHotkeyDown', '接管快捷键都没注册上')]
+    expect(checkAlerts(alerts).status).toBe('pass')
   })
   it('一般的“其他”告警：只提醒', () => {
-    expect(checkAlerts([alert('other', '页面规则有 1 处写错了')], { key: 'F12', registered: true }).status).toBe('warn')
+    expect(checkAlerts([alert('other', '页面规则有 1 处写错了')]).status).toBe('warn')
   })
 })
 
@@ -312,15 +316,15 @@ describe('百应页面放进独立窗口 / 收到后台', () => {
     expect(item.advice).not.toContain('左边')
   })
   it('pageStalled 告警：开播前必须处理，并给处理办法', () => {
-    const item = checkAlerts([alert('pageStalled', '收在后台的百应页面停止刷新了，已自动调出')], { key: 'F12', registered: true })
+    const item = checkAlerts([alert('pageStalled', '收在后台的百应页面停止刷新了，已自动调出')])
     expect(item.status).toBe('fail')
     expect(item.advice).toContain('再收到后台')
   })
   it('页面现在还停着：pageStalled 告警归“百应页面窗口”那一项，不重复列', () => {
     const alerts = [alert('pageStalled', '停止刷新了')]
-    expect(checkAlerts(alerts, { key: 'F12', registered: true }, { separate: true, summoned: true, rendering: 'stalled' }).status).toBe('pass')
+    expect(checkAlerts(alerts, { separate: true, summoned: true, rendering: 'stalled' }).status).toBe('pass')
     // 页面已经恢复刷新、告警还挂着：照样要处理
-    expect(checkAlerts(alerts, { key: 'F12', registered: true }, { separate: true, summoned: true, rendering: 'ok' }).status).toBe('fail')
+    expect(checkAlerts(alerts, { separate: true, summoned: true, rendering: 'ok' }).status).toBe('fail')
   })
 })
 

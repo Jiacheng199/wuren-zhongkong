@@ -62,7 +62,7 @@ export function demoProblemReport(at: number): SelfCheckReport {
         advice: '检查麦克风有没有插好、是不是选对了设备（Windows 设置 → 系统 → 声音 → 输入），对着麦克风说句话再点“重新检查”'
       },
       { id: 'asr', title: '语音识别', status: 'pass', summary: '已配置，正在工作', details: [] },
-      { id: 'hotkey', title: '一键接管快捷键', status: 'pass', summary: 'F12 已注册，软件不在前台也能用', details: [] },
+      { id: 'hotkey', title: '一键接管快捷键', status: 'pass', summary: 'Ctrl + F12 已注册，软件不在前台也能用', details: ['单独按 F12 只在本软件窗口里管用：Windows 把它留给了调试程序，不是软件冲突'] },
       {
         id: 'alerts',
         title: '没处理的告警',
@@ -95,7 +95,7 @@ export function demoPassReport(at: number): SelfCheckReport {
       { id: 'grants', title: '福袋和券', status: 'pass', summary: '脚本用到的 2 个福袋和券都能发', details: [] },
       { id: 'mic', title: '麦克风', status: 'pass', summary: '有信号', details: ['音量 32%'] },
       { id: 'asr', title: '语音识别', status: 'pass', summary: '已配置，正在工作', details: [] },
-      { id: 'hotkey', title: '一键接管快捷键', status: 'pass', summary: 'F12 已注册，软件不在前台也能用', details: [] },
+      { id: 'hotkey', title: '一键接管快捷键', status: 'pass', summary: 'Ctrl + F12 已注册，软件不在前台也能用', details: ['单独按 F12 只在本软件窗口里管用：Windows 把它留给了调试程序，不是软件冲突'] },
       { id: 'alerts', title: '没处理的告警', status: 'pass', summary: '没有没处理的告警', details: [] },
       otherConsole,
       {

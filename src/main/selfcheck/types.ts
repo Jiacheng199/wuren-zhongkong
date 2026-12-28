@@ -87,8 +87,11 @@ export interface AsrTestResult {
 
 /** 一键接管快捷键的注册情况 */
 export interface HotkeyStatus {
+  /** 管用的键；一个都没注册上时是想注册的键。给人看的写法，例如“Ctrl + F12” */
   key: string
   registered: boolean
+  /** 通过了也要说明的事，例如单独按 F12 不管用 */
+  note?: string
 }
 
 export type LevelValue = AutomationLevel | 'off'

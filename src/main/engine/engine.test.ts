@@ -344,6 +344,17 @@ describe('一键接管', () => {
     expect(takeover).toMatchObject({ feature: 'F5', summary: expect.stringContaining('快捷键'), detail: expect.stringContaining('1') })
     expect(takeover.at).toBe(Date.now())
   })
+
+  it('连着接管几次和一次一样：不重复记日志，暂停时间和来源不变', async () => {
+    const { engine, logs } = setup()
+    engine.takeover('hotkey')
+    const first = engine.getState()
+    await tick(300)
+    engine.takeover('hotkey')
+    engine.takeover('button')
+    expect(engine.getState()).toMatchObject({ mode: 'paused', pausedBy: 'hotkey', pausedAt: first.pausedAt })
+    expect(logs().filter((l) => l.kind === 'takeover')).toHaveLength(1)
+  })
 })
 
 describe('护栏：讲解去重', () => {
@@ -882,6 +893,13 @@ describe('其他接口', () => {
     expect(logs().filter((l) => l.kind === 'alert')).toHaveLength(2)
     engine.clearAlert('micSilent')
     expect(engine.getState().alerts.map((a) => a.code)).toEqual(['loginExpired'])
+  })
+
+  it('接管快捷键用不了的告警：不会被别的 F5 告警顶掉', () => {
+    const { engine } = setup()
+    engine.raiseAlert({ code: 'takeoverHotkeyDown', feature: 'F5', message: '接管快捷键都没注册上' })
+    engine.raiseAlert({ code: 'other', feature: 'F5', message: '界面有更新' })
+    expect(engine.getState().alerts.map((a) => a.code)).toEqual(['other', 'takeoverHotkeyDown'])
   })
 
   it('recent 只保留最近 20 条，新的在前', () => {

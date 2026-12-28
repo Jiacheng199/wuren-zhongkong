@@ -49,7 +49,7 @@ export function formatClock(at: number): string {
 }
 
 export const PAUSED_BY_LABEL: Record<TakeoverSource, string> = {
-  hotkey: '快捷键 F12',
+  hotkey: '快捷键',
   button: '控制台按钮',
   voice: '口令“停一下”',
   offline: '断网',

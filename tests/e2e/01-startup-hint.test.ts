@@ -40,7 +40,7 @@ describe.skipIf(!enabled)('联调：启动和提示档', () => {
         { title: '素材播放', visible: false, focused: false }
       ].sort((x, y) => x.title.localeCompare(y.title))
     )
-    expect(await app.run('return h.electron.globalShortcut.isRegistered("F12")')).toBe(false)
+    expect(await app.run('return ["F12", "Control+F12"].map((k) => h.electron.globalShortcut.isRegistered(k))')).toEqual([false, false])
   })
 
   it('启动时是“已暂停”，控制台显示引擎状态和页面上读到的在线人数、开播时间', async () => {

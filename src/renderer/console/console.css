@@ -106,6 +106,7 @@ button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 .takeover:active { transform: translateY(1px); box-shadow: none; }
 .takeover-main { font-size: 24px; font-weight: 700; letter-spacing: 4px; }
 .takeover-sub { font-size: 12px; opacity: .85; }
+.takeover-note { font-size: 12px; font-weight: 700; }
 .resume { background: transparent; border: 2px solid var(--warn); color: var(--warn); padding: 10px; }
 .resume .takeover-main { font-size: 20px; }
 .resume.is-armed { background: var(--warn); color: #1a1200; }
