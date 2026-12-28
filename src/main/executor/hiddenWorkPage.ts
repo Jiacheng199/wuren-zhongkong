@@ -216,6 +216,8 @@ export function originalExplain(
       const { operatorInputAgoMs: _ignored, ...rest } = view
       return rest
     },
+    // 这里的滚动是页面内滚动、不看落点：行都不在可视区时找行的代码照样可以往目标滚（见 ./seek）
+    scrollsInPage: true,
     scrollAt: async (_point, delta, signal) => { check(); onInputSent?.(); await source.scrollCartBy(delta, signal, Date.now() + 200) },
     clickAt: (rect, signal) => source.clickAt(rect, signal, async () => {
       await verifyBrowser()

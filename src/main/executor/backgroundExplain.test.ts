@@ -856,3 +856,106 @@ describe('RD-0083：读不到账号、店铺、场次时后台照常讲解，后
     t.dispose()
   })
 })
+
+describe('RD-0085：找不到目标商品时，没有东西挡着就不接管；真的被挡住才暂停', () => {
+  type Cover = { covered: number; outside: number }
+  /** 目标 1 号没画出来，画着的 5～8 号都不在可视区。cover 说有没有东西挡着；滚动永远没反应 */
+  function setup(cover: Cover) {
+    const { front } = makeFront()
+    const engine = createEngine({ logStore: createMemoryLogStore(), allowAuto: true })
+    engine.setConfig({ products: [], voice: DEFAULT_VOICE, timeline: [], levels: { F1: 'hint', F2: 'confirm', F3: 'hint' }, limits: DEFAULT_LIMITS, keepExplain: { enabled: true, intervalSec: 10 } })
+    engine.resume()
+    const items = makeItems(10)
+    const snapListeners = new Set<(s: PageSnapshotEx) => void>()
+    const clicks = vi.fn()
+    const hooks: { read?: () => void; scroll?: () => void } = {}
+    const scrolls: number[] = []
+    const source = {
+      getSnapshot: async () => buildSnap(items, [5, 6, 7, 8], undefined, Date.now()),
+      onSnapshot: (fn: (s: PageSnapshotEx) => void) => { snapListeners.add(fn); return () => { snapListeners.delete(fn) } },
+      onManualAction: () => () => {},
+      cartView: async () => {
+        hooks.read?.()
+        return {
+          rows: [5, 6, 7, 8].map((cartIndex, i) => ({ cartIndex, rect: { x: 0, y: 900 + i * 60, width: 600, height: 60 }, visible: 'none' as const })),
+          visibleHeight: 0, rowHeight: 60, scrollTop: 100, atStart: false, atEnd: false,
+          diag: { full: 0, partial: 0, hidden: 4, tried: cover.covered + cover.outside, ...cover, window: { y: 403, height: 397 }, viewport: { width: 1500, height: 800 }, ownScroller: true }
+        }
+      },
+      scrollCartBy: async (delta: number) => { scrolls.push(delta); hooks.scroll?.(); return 0 },
+      locate: async () => ({ found: false }),
+      clickAt: clicks
+    } as unknown as PageBridgeEx
+    const connection = connectPageToEngine(source, engine)
+    const onSummonOriginal = vi.fn()
+    const bg = installBackgroundExplain(front as never, source, RULES, engine, connection.catalog, false, onSummonOriginal)!
+    for (const shown of [[1, 2, 3, 4], [5, 6, 7, 8]]) for (const fn of snapListeners) fn(buildSnap(items, shown, undefined, Date.now()))
+    const exec = createExecutor({ bridge: source, backgroundAction: bg.execute, blockedWaitMs: 50, seek: { settlePollMs: 5, settleTimeoutMs: 20 } })
+    let at = Date.now() + 1000
+    const run = (kind: 'explain' | 'explainPop') => {
+      const record = makeExplainRecord(1, ++at)
+      return exec.execute(kind === 'explain' ? record : { ...record, id: `act-pop-${at}`, kind, reason: { type: 'keepExplain', cartIndex: 1, round: 1 } }, new AbortController().signal)
+    }
+    return { engine, run, clicks, scrolls, hooks, onSummonOriginal, dispose: () => { bg.dispose(); connection.dispose() } }
+  }
+
+  it('没有东西挡着、一直找不到：续弹前 6 次跳过，第 7 次算失败，都不接管、不调出原页', async () => {
+    const t = setup({ covered: 0, outside: 0 })
+    for (let n = 1; n <= 7; n++) {
+      const result = await t.run('explainPop')
+      expect(result.ok).toBe(false)
+      expect(result.skipped === true).toBe(n <= 6)
+      expect(result.detail).toContain('没找到 1 号商品')
+      expect(result.detail).not.toContain('遮住')
+    }
+    expect(t.scrolls.length).toBeGreaterThan(0)
+    expect(t.engine.getState().mode).toBe('running')
+    expect(t.engine.getState().alerts).toEqual([])
+    expect(t.onSummonOriginal).not.toHaveBeenCalled()
+    expect(t.clicks).not.toHaveBeenCalled()
+    t.dispose()
+  })
+
+  it('没有东西挡着、一直找不到：讲解这一次如实失败，不接管、不调出原页', async () => {
+    const t = setup({ covered: 0, outside: 0 })
+    const result = await t.run('explain')
+    expect(result).toMatchObject({ ok: false, verified: false, pageBusy: true })
+    expect(result).not.toHaveProperty('skipped')
+    expect(t.engine.getState().mode).toBe('running')
+    expect(t.onSummonOriginal).not.toHaveBeenCalled()
+    expect(t.clicks).not.toHaveBeenCalled()
+    t.dispose()
+  })
+
+  it.each([
+    ['讲解，全被挡住', 'explain', { covered: 5, outside: 0 }],
+    ['讲解，一部分在屏幕外、一部分被挡住', 'explain', { covered: 2, outside: 3 }],
+    ['续弹，一部分在屏幕外、一部分被挡住', 'explainPop', { covered: 2, outside: 3 }]
+  ] as const)('有东西挡着（%s）：不滚不点，仍然暂停并调出原页', async (_name, kind, cover) => {
+    const t = setup(cover)
+    expect((await t.run(kind)).ok).toBe(false)
+    expect(t.engine.getState().mode).toBe('paused')
+    expect(t.engine.getState().alerts.find((a) => a.code === 'pageActionFailed')?.message).toContain('商品列表被遮住了，没法滚动')
+    expect(t.onSummonOriginal).toHaveBeenCalledTimes(1)
+    expect(t.scrolls).toEqual([])
+    expect(t.clicks).not.toHaveBeenCalled()
+    t.dispose()
+  })
+
+  it.each(['等重画', '滚动'] as const)('%s的时候一键接管：立刻停，不点，之后也不再滚', async (when) => {
+    const t = setup({ covered: 0, outside: 0 })
+    let reads = 0
+    if (when === '滚动') t.hooks.scroll = () => t.engine.takeover('button')
+    // 前两次读是租约和续弹、找行开头的读
+    else t.hooks.read = () => { if (++reads === 4) t.engine.takeover('button') }
+    const result = await t.run('explain')
+    expect(result).toMatchObject({ ok: false, skipped: true })
+    expect(t.engine.getState().pausedBy).toBe('button')
+    expect(t.scrolls).toHaveLength(when === '滚动' ? 1 : 0)
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(t.scrolls).toHaveLength(when === '滚动' ? 1 : 0)
+    expect(t.clicks).not.toHaveBeenCalled()
+    expect(t.onSummonOriginal).not.toHaveBeenCalled()
+    t.dispose()
+  })
+})
