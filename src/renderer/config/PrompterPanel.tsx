@@ -142,11 +142,40 @@ function MessagesSection({ messages, onChange }: { messages: MessagesConfig; onC
   )
 }
 
+/**
+ * 左键按着时等松开再做：按下和松开之间下面的内容一移动，这一下就点不中了。
+ * 松开在 click 之前，所以点的是“保存”也赶得上。
+ */
+function useAfterPress(): (run: () => void) => void {
+  const press = useRef<{ down: boolean; run?: (() => void) | undefined }>({ down: false })
+  useEffect(() => {
+    const on = (e: PointerEvent): void => {
+      const { run } = press.current
+      // 下拉框一按就弹出来，松开不一定收得到，也不怕移动
+      press.current = { down: e.type === 'pointerdown' && e.button === 0 && !(e.target instanceof HTMLSelectElement) }
+      run?.()
+    }
+    const types = ['pointerdown', 'pointerup', 'pointercancel'] as const
+    for (const t of types) window.addEventListener(t, on, true)
+    return () => {
+      for (const t of types) window.removeEventListener(t, on, true)
+    }
+  }, [])
+  return useCallback((run) => {
+    if (press.current.down) press.current.run = run
+    else run()
+  }, [])
+}
+
 /** 一句话的输入框：离开或回车才提交，满了字数就打不进去。value 是空的 = 用来加新的那一格，提交后清空 */
 function PresetText({ label, value, placeholder, onCommit }: { label: string; value: string; placeholder?: string; onCommit(text: string): void }) {
   const [text, setText] = useState(value)
   const [cut, setCut] = useState(false)
-  useEffect(() => setText(value), [value])
+  const afterPress = useAfterPress()
+  useEffect(() => {
+    setText(value)
+    setCut(false)
+  }, [value])
   const fit = (el: HTMLInputElement): void => {
     const next = fitPresetText(el.value, el.selectionEnd ?? el.value.length)
     if (next.cut) {
@@ -160,8 +189,14 @@ function PresetText({ label, value, placeholder, onCommit }: { label: string; va
   const commit = (el: HTMLInputElement): void => {
     const next = cleanPresetText(el.value)
     setText(value && next)
-    if (!value) setCut(false)
+    setCut(false)
     if (next !== value) onCommit(next)
+  }
+  const leave = (el: HTMLInputElement): void => {
+    // 切到别的软件、点到别的窗口时光标还在这个框里，多半没写完：会增删一行的先不交，回来接着写
+    const away = document.activeElement === el
+    if (away && !(value && cleanPresetText(el.value))) return
+    afterPress(() => commit(el))
   }
   return (
     <span className="preset-text">
@@ -172,7 +207,7 @@ function PresetText({ label, value, placeholder, onCommit }: { label: string; va
         // 拼音还没上屏时先不管字数，上屏了再算
         onChange={(e) => ((e.nativeEvent as InputEvent).isComposing ? setText(e.target.value) : fit(e.target))}
         onCompositionEnd={(e) => fit(e.currentTarget)}
-        onBlur={(e) => commit(e.currentTarget)}
+        onBlur={(e) => leave(e.currentTarget)}
         onKeyDown={(e) => {
           if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) commit(e.currentTarget)
         }}
