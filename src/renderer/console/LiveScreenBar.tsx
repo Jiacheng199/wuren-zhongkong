@@ -1,5 +1,5 @@
 /** 控制台里极克制的“提词屏 · 直播大屏商品榜”前置状态条与快捷采集设置抽屉：提示后台采集中/前台查看、大盘实时概况、空白/0商品告警、缺列引导、独立商家会话登录与被动网络诊断，支持一键前后台切换与动态修改采集内容（只读不点，RD-0068 / RD-0074 / RD-0075 / RD-0078 / RD-0082） */
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   DEFAULT_PRODUCT_COLLECT_FIELDS,
   DEFAULT_PROMPTER_PRODUCT_RANK,
@@ -535,9 +535,12 @@ export function LiveScreenBar({ enabled, now, allowDisabledBar = false, config, 
   // 没有这一项 = 主程序是旧版，它不会为下单提示连大屏，不能按默认值当成开着
   const orderAlert = config?.prompterScreen?.orderAlert.enabled === true
 
+  /** 还没存完的有几次。没存完就丢掉草稿，晚到的回传会把后面点的冲掉 */
+  const saving = useRef(0)
+
   // 配置变更时同步本地草稿，避免切回旧值
   useEffect(() => {
-    setDraftRank(null)
+    if (saving.current === 0) setDraftRank(null)
   }, [config?.prompterProductRank])
 
   useEffect(() => {
@@ -603,9 +606,14 @@ export function LiveScreenBar({ enabled, now, allowDisabledBar = false, config, 
     const applySave = (base: SessionConfig): void => {
       const nextConfig: SessionConfig = { ...base, prompterProductRank: nextRank }
       onConfigChange?.(nextConfig)
+      saving.current++
       void Promise.resolve(window.wzk.setConfig?.(nextConfig)).then(
-        () => afterSave?.(nextRank),
         () => {
+          if (--saving.current === 0) setDraftRank(null)
+          afterSave?.(nextRank)
+        },
+        () => {
+          saving.current--
           setDraftRank(null)
           setError('保存采集设置失败，请重试')
         }

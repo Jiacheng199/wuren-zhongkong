@@ -459,6 +459,43 @@ describe('LiveScreenBar 后台采集中、前后台切换与前置采集设置�
   })
 })
 
+describe('采集设置连着点几下', () => {
+  it('前一次保存的回传晚到，不能把后面点的冲掉', async () => {
+    const saves: Array<{ next: SessionConfig; done: () => void }> = []
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    vi.stubGlobal('wzk', {
+      getProductMetrics: async () => makeMetrics({ background: true }),
+      onProductMetrics: () => () => {},
+      openLiveScreen: vi.fn(async () => ({ ok: true })),
+      setConfig: (next: SessionConfig) => new Promise<void>((done) => saves.push({ next, done }))
+    })
+    const render = (config: SessionConfig) => act(async () => root.render(createElement(LiveScreenBar, { enabled: true, allowDisabledBar: true, config, now: NOW })))
+    const click = (id: string) => act(async () => host.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!.click())
+    try {
+      await render(makeConfig())
+      await click('console-screen-settings-toggle')
+      await click('console-screen-field-gmv')
+      await click('console-screen-sort-gmv')
+      // 主进程这时才把第一次保存的配置推回来
+      await render(saves[0]!.next)
+      await act(async () => saves[0]!.done())
+      await click('console-screen-topn-3')
+      expect(saves[2]!.next.prompterProductRank).toMatchObject({ sortBy: 'gmv', topN: 3, collectFields: { gmv: true } })
+
+      // 都存完以后跟着配置走，别处改的看得到
+      await render(saves[2]!.next)
+      await act(async () => saves.forEach((s) => s.done()))
+      await render(makeConfig({ topN: 10 }))
+      expect(host.querySelector('[data-testid="console-screen-topn-10"]')?.getAttribute('aria-pressed')).toBe('true')
+    } finally {
+      act(() => root.unmount())
+      vi.unstubAllGlobals()
+    }
+  })
+})
+
 describe('软件自己连大屏走到哪一步（RD-0082 返工）', () => {
   const auto = (patch: Partial<ScreenAutoState>): ScreenAutoState => ({ step: 'waitLive', attempt: 0, max: 4, ...patch })
   /** 大屏没开时 */
