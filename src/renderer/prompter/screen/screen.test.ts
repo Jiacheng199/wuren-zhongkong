@@ -1,12 +1,15 @@
 import { createElement as h } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { DEFAULT_PROMPTER_SCREEN, type LiveCommentsState, type OrderAlert, type OrderAlertState, type PrompterScreenConfig, type PrompterScreenState } from '@shared/prompterScreen'
 import type { SessionConfig } from '@shared/types'
 import { DEMO_CONFIG, demoProductMetrics, demoPrompterScreen, demoState } from '../demo'
 import { isWidePicture, Prompter } from '../Prompter'
 import { LIVE_COMMENTS_SHOW, LiveComments } from './LiveComments'
 import { ORDER_ALERT_SHOW_MS, OrderAlertBanner, orderAlertView } from './OrderAlertBanner'
+
+// 联调按这个标记找 OBS 画面、读 data-mode 和 data-state，它在 ObsView 自己的根元素上
+vi.mock('./ObsView', () => ({ ObsView: () => h('div', { 'data-testid': 'prompter-obs', 'data-mode': 'camera', 'data-state': 'ok' }) }))
 
 const AT = 1_700_000_000_000
 
@@ -63,6 +66,12 @@ describe('提词屏三块新内容的开关（RD-0088～0090）', () => {
           expect([html.includes(OBS), html.includes(COMMENTS), html.includes(ORDER)]).toEqual([obs, comments, withOrders])
           expect(html.includes('pp-screen')).toBe(obs || comments || withOrders)
         }
+  })
+
+  it('OBS 画面的标记只有 ObsView 自己那一个，外框不能重名', () => {
+    const html = show({ obs: true, comments: true, orders: true })
+    expect(html.split(OBS).length - 1).toBe(1)
+    expect(html).toMatch(/data-testid="prompter-obs" data-mode="camera" data-state="ok"/)
   })
 
   it('原有的内容在每种组合里都只出现一次', () => {

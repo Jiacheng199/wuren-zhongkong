@@ -1,12 +1,14 @@
 /*
  * 提词屏当主播副屏用（RD-0088～0090）：OBS 画面、实时评论、下单提示，以及有这几块时的排版。
  * 排版都写在 .pp-screen 下面：三块都没开时没有这个类，还是 prompter.css 原来的样子。
- * 内容多的时候：正在讲解、等确认、提醒、下单提示的高度不让；评论从最早的开始让；商品榜、观众问题整条整条地少；下一个脚本动作最先让掉。
+ * 内容多的时候：正在讲解、等确认、提醒、下单提示要多高给多高；评论从最早的开始让，剩下的高度按商品榜、观众问题、下一个脚本动作的先后分，
+ * 不够一块的最小高度就整块不显示（见 .ps-flow）。
  */
 
 .pp.pp-screen {
   --ps-gap: clamp(8px, 1.5vmin, 24px);
-  position: relative;
+  /* 商品榜至少要这么高：留得下表头和第一行 */
+  --ps-rank-min: clamp(95px, 16.8vmin, 250px);
   gap: var(--ps-gap);
   padding: clamp(10px, 1.9vmin, 30px);
   grid-template-columns: minmax(0, 11fr) minmax(0, 9fr);
@@ -14,6 +16,10 @@
   grid-template-areas:
     'top top'
     'main side';
+}
+
+.pp-screen:has(.pp-rank-overview + .pp-rank-table) {
+  --ps-rank-min: clamp(118px, 21vmin, 316px);
 }
 
 .ps-col {
@@ -43,6 +49,7 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+  container-type: size;
 }
 
 /* 竖的画面占右边一整列 */
@@ -53,10 +60,10 @@
     'main side right';
 }
 
-/* 横的画面在右上角：它下面放商品榜，或者观众问题这些 */
+/* 横的画面在右上角：它下面放商品榜，或者等确认、观众问题这些（等确认多了画面让出高度） */
 .pp.pp-screen.ps-obs-wide {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  grid-template-rows: auto auto minmax(0, 1fr);
+  grid-template-rows: auto fit-content(46vh) minmax(min-content, 1fr);
   grid-template-areas:
     'top top'
     'main right'
@@ -72,10 +79,42 @@
 }
 
 .ps-obs-wide .ps-obs {
-  flex: none;
+  flex: 0 1 auto;
   width: 100%;
   aspect-ratio: 16 / 9;
   max-height: 46vh;
+}
+
+/* 评论，或者没开评论时的商品榜；没开 OBS 画面时素材倒计时盖在它上面 */
+.ps-body {
+  flex: 1 1 0;
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.ps-body:empty {
+  display: none;
+}
+
+/*
+ * 竖着排的商品榜、观众问题、下一个脚本动作（竖屏时第一块是 .ps-hero）。
+ * 各自的 flex-basis 是最小高度：剩下的地方放不下这么高，就从它开始换到看不见的第二列去；放得下的再按比例长高，最多长到内容那么高。
+ */
+.ps-flow {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-flow: column wrap;
+  align-content: flex-start;
+  gap: var(--ps-gap);
+  overflow: hidden;
+}
+
+.ps-flow > * {
+  width: 100%;
 }
 
 /* ───── 原有的几块在这个排版里收紧一些 ───── */
@@ -116,14 +155,14 @@
   font-size: clamp(16px, 3.2vmin, 52px);
 }
 
-/* 等确认：一条一行；太多时整条整条地收，不挤掉下面的 */
+/* 等确认：要多高给多高；连整列都放不下时才整条整条地收 */
 .ps-pendings {
-  flex: none;
+  flex: 0 1 auto;
+  min-height: 0;
   display: flex;
   flex-flow: column wrap;
   align-content: flex-start;
   gap: clamp(6px, 1vmin, 14px);
-  max-height: 34vh;
   overflow: hidden;
 }
 
@@ -154,17 +193,21 @@
   container-type: inline-size;
 }
 
-/* 至少留得下表头和第一行 */
-.pp-screen .pp-rank:has(.pp-rank-table) {
-  min-height: clamp(95px, 16.8vmin, 250px);
+.pp-screen .ps-flow > .pp-rank {
+  flex: none;
 }
 
-.pp-screen .pp-rank:has(.pp-rank-overview + .pp-rank-table) {
-  min-height: clamp(118px, 21vmin, 316px);
+.pp-screen .ps-flow > .pp-rank:has(.pp-rank-table) {
+  flex: 1000 0 var(--ps-rank-min);
+  max-height: max-content;
 }
 
-.pp-screen .ps-main > .pp-rank {
-  flex: 1 1 0;
+.pp-screen .ps-right > .pp-rank:has(.pp-rank-table) {
+  min-height: var(--ps-rank-min);
+}
+
+.pp-screen .ps-body > .pp-rank {
+  flex: 1 1 var(--ps-rank-min);
 }
 
 .pp-screen .pp-rank-list {
@@ -228,10 +271,15 @@
 }
 
 /* 占住第一个位置：每一列的第一个总会留下，没有它的话第一条放不下时会露半条 */
+.ps-side > .ps-flow::before,
 .pp-screen .pp-rank-list::before,
 .pp-screen .pc-list::before {
   content: '';
   width: 100%;
+}
+
+.ps-side > .ps-flow::before {
+  margin-bottom: calc(-1 * var(--ps-gap));
 }
 
 .pp-screen .pp-rank-list::before {
@@ -240,9 +288,12 @@
 
 /* 观众在问什么：放不下的问题整条不显示，标红评论留着 */
 .pp-screen .pp-questions {
-  flex: 1 1 0;
-  min-height: clamp(78px, 15vmin - 0.6vmin * var(--ps-load), 210px);
+  flex: 1 0 clamp(78px, 15vmin, 210px);
   container-type: inline-size;
+}
+
+.pp-screen .pp-questions:has(.pc-flag + .pc-flag) {
+  flex-basis: clamp(108px, 19.5vmin, 270px);
 }
 
 .pp-screen .pc-list {
@@ -304,11 +355,8 @@
 }
 
 /* 下一个脚本动作：一行；窄了标签自己占一行 */
-.ps-next {
-  flex: none;
-}
-
 .pp-screen .pp-next {
+  flex: none;
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
@@ -343,28 +391,56 @@
   font-size: clamp(15px, 2.7vmin, 36px);
 }
 
-/* 素材快播完：开了 OBS 画面就盖在画面上，没开就盖在评论上；正在讲解、等确认、提醒和下单提示都不盖 */
+/* 素材快播完：开了 OBS 画面就盖在画面上，没开就盖在评论（没开评论就是商品榜）上，正在讲解、等确认、提醒和下单提示都不盖 */
 .pp-screen .pp-media-countdown {
   position: absolute;
-  grid-area: main;
-  top: 55%;
-  transform: translate(-50%, -50%);
+  inset: 50% 3% auto;
+  width: fit-content;
+  max-width: 94%;
+  margin-inline: auto;
+  transform: translateY(-50%);
   white-space: nowrap;
-}
-
-.ps-obs .pp-media-countdown {
-  top: 50%;
 }
 
 .pp-screen .pp-media-countdown-num {
   font-size: clamp(72px, 16vmin, 260px);
 }
 
+/* 名字放不下：两行，再放不下用省略号 */
+.pp-screen .pp-media-countdown-name {
+  max-width: 100%;
+  white-space: normal;
+  text-align: center;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+/* 横的画面在小窗口里很矮：按画面的高度缩小 */
+.ps-obs .pp-media-countdown {
+  padding-inline: 0.5em;
+  font-size: clamp(12px, min(3.6vmin, 9cqh), 56px);
+}
+
+.ps-obs .pp-media-countdown-num {
+  font-size: clamp(40px, min(16vmin, 42cqh), 260px);
+}
+
+/* 评论和商品榜都没有：自己占一行，不盖住放大的“正在讲解” */
+.pp-screen.pp-no-rank .ps-body {
+  flex: none;
+}
+
+.pp-screen.pp-no-rank .ps-body > .pp-media-countdown {
+  position: static;
+  transform: none;
+}
+
 /* ───── 实时评论 ───── */
 
 .ps-comments {
-  grid-area: comments;
-  flex: 1 1 0;
+  flex: 1 1 var(--ps-comments-min, 0px);
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -511,234 +587,153 @@
 }
 
 /*
- * 竖屏和接近方形的窗口：两列的外框在这里不起作用（display: contents），每一块直接排进网格。
- * 行距写成各块的上边距，没有内容的行就不会空出一道。
+ * 竖屏和接近方形的窗口（宽不超过高的 1.2 倍，见 Prompter.tsx）：一列排下来。
+ * 第一块 .ps-hero 放正在讲解、下单提示、提醒、等确认、评论和 OBS 画面，总是留着；下面几块按先后，放得下几块放几块，空出来的高度还给评论和画面。
  */
-@media (max-aspect-ratio: 6/5) {
-  .pp.pp-screen {
-    /* 等确认、提醒、下单提示每多一条，下面几块就各让一点 */
-    --ps-stage: calc(24% - 2.7% * var(--ps-load));
-    --ps-rank: min(27.5% - 1.6% * var(--ps-load), 36% - 4.8% * var(--ps-load));
-    --ps-ask: calc(21% - 1.3% * var(--ps-load));
-    /* 下一个脚本动作：刚好一行高；多到四五条时不再给它留 */
-    --ps-next: clamp(0px, (4.5 - var(--ps-load)) * 100px, 7.2vmin + var(--ps-gap));
-    gap: 0 var(--ps-gap);
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: repeat(4, max-content) minmax(var(--ps-stage), 1fr) max-content fit-content(var(--ps-ask)) minmax(var(--ps-next), max-content);
-    grid-template-areas:
-      'top'
-      'current'
-      'pending'
-      'order'
-      'rank'
-      'notices'
-      'questions'
-      'next';
-  }
-
-  .pp.pp-screen.ps-has-comments {
-    grid-template-rows: repeat(4, max-content) minmax(var(--ps-stage), 1fr) max-content fit-content(var(--ps-rank)) fit-content(var(--ps-ask)) minmax(var(--ps-next), max-content);
-    grid-template-areas:
-      'top'
-      'current'
-      'pending'
-      'order'
-      'comments'
-      'notices'
-      'rank'
-      'questions'
-      'next';
-  }
-
-  /* 竖的画面：从正在讲解一直占到评论底下，左边排别的 */
-  .pp.pp-screen.ps-obs-tall {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 35%);
-    grid-template-rows: repeat(4, max-content) minmax(var(--ps-stage), 1fr) max-content fit-content(var(--ps-ask)) minmax(var(--ps-next), max-content);
-    grid-template-areas:
-      'top top'
-      'current obs'
-      'pending obs'
-      'order obs'
-      'rank obs'
-      'notices notices'
-      'questions questions'
-      'next next';
-  }
-
-  .pp.pp-screen.ps-obs-tall.ps-has-comments {
-    grid-template-rows: repeat(4, max-content) minmax(var(--ps-stage), 1fr) max-content fit-content(var(--ps-rank)) fit-content(var(--ps-ask)) minmax(var(--ps-next), max-content);
-    grid-template-areas:
-      'top top'
-      'current obs'
-      'pending obs'
-      'order obs'
-      'comments obs'
-      'notices notices'
-      'rank rank'
-      'questions questions'
-      'next next';
-  }
-
-  /* 横的画面：放在正在讲解旁边 */
-  .pp.pp-screen.ps-obs-wide,
-  .pp.pp-screen.ps-obs-wide.ps-has-comments {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 50%);
-    grid-template-rows: repeat(4, max-content) minmax(var(--ps-stage), 1fr) max-content fit-content(var(--ps-ask)) minmax(var(--ps-next), max-content);
-    grid-template-areas:
-      'top top'
-      'current obs'
-      'pending obs'
-      'order obs'
-      'rank rank'
-      'notices notices'
-      'questions questions'
-      'next next';
-  }
-
-  .pp.pp-screen.ps-obs-wide.ps-has-comments {
-    grid-template-rows: repeat(4, max-content) minmax(var(--ps-stage), 1fr) max-content fit-content(var(--ps-rank)) fit-content(var(--ps-ask)) minmax(var(--ps-next), max-content);
-    grid-template-areas:
-      'top top'
-      'current obs'
-      'pending obs'
-      'order obs'
-      'comments comments'
-      'notices notices'
-      'rank rank'
-      'questions questions'
-      'next next';
-  }
-
-  /* 商品榜那一行空着，高度给正在讲解 */
-  .pp.pp-screen.pp-no-rank {
-    grid-template-rows: max-content minmax(var(--ps-stage), 1fr) repeat(4, max-content) fit-content(var(--ps-ask)) minmax(var(--ps-next), max-content);
-  }
-
-  .pp.pp-screen.pp-no-rank.ps-obs-wide {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: max-content minmax(var(--ps-stage), 1fr) repeat(4, max-content) fit-content(var(--ps-ask)) minmax(var(--ps-next), max-content);
-    grid-template-areas:
-      'top'
-      'current'
-      'pending'
-      'order'
-      'obs'
-      'notices'
-      'questions'
-      'next';
-  }
-
-  .pp-no-rank.ps-obs-wide .ps-obs {
-    max-height: 35vh;
-  }
-
-  .ps-col {
-    display: contents;
-  }
-
-  .pp-screen > .ps-col > * {
-    margin-top: var(--ps-gap);
-  }
-
-  .ps-obs {
-    grid-area: obs;
-  }
-
-  .ps-pendings {
-    grid-area: pending;
-  }
-
-  .pp-screen .ps-order-slot,
-  .pp-screen .ps-order-nodata {
-    grid-area: order;
-  }
-
-  .pp-screen .pp-questions {
-    grid-area: questions;
-  }
-
-  /* 剩下的高度不够一整条就整条不显示 */
-  .ps-next {
-    grid-area: next;
-    min-height: 0;
-    display: flex;
-    flex-flow: column wrap;
-    overflow: hidden;
-  }
-
-  .ps-next::before {
-    content: '';
-    width: 100%;
-  }
-
-  .pp-screen .pp-next {
-    flex: none;
-    width: 100%;
-  }
-
-  /* 没开画面：横着排成一条，盖在评论或商品榜上 */
-  .pp-screen > .pp-media-countdown {
-    grid-area: rank;
-    top: 50%;
-    flex-direction: row;
-    gap: 0.6em;
-    padding: 0.1em 0.9em;
-  }
-
-  .ps-has-comments > .pp-media-countdown {
-    grid-area: comments;
-  }
+.pp.pp-screen.ps-portrait {
+  /* 评论至少留这么高：标题加两条 */
+  --ps-comments-min: max(14vh, 17.5vmin);
+  display: flex;
+  flex-direction: column;
 }
 
-/* 够高的竖屏：竖的画面再宽一点；横的画面占满一行 */
+/* 间距写成各块的上边距：没有内容的行就不会空出一道 */
+.ps-hero {
+  flex: 8 1 auto;
+  min-height: 0;
+  margin-top: calc(-1 * var(--ps-gap));
+  display: grid;
+  gap: 0 var(--ps-gap);
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: repeat(3, max-content) minmax(0, max-content) minmax(0, 1fr);
+  grid-template-areas:
+    'current'
+    'order'
+    'notices'
+    'pending'
+    'body';
+}
+
+.ps-hero > * {
+  margin-top: var(--ps-gap);
+}
+
+.ps-hero > .ps-order-slot,
+.ps-hero > .ps-order-nodata {
+  grid-area: order;
+}
+
+.ps-hero > .ps-pendings {
+  grid-area: pending;
+}
+
+.ps-hero > .ps-body {
+  grid-area: body;
+}
+
+.ps-hero > .ps-obs {
+  grid-area: obs;
+}
+
+/* 竖的画面：占右边，从上到下和左边一样高 */
+.ps-obs-tall .ps-hero {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 37%);
+  grid-template-areas:
+    'current obs'
+    'order obs'
+    'notices obs'
+    'pending obs'
+    'body obs';
+}
+
+/* 横的画面：放在正在讲解旁边 */
+.ps-obs-wide .ps-hero {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 50%);
+  grid-template-areas:
+    'current obs'
+    'order obs'
+    'notices notices'
+    'pending pending'
+    'body body';
+}
+
+.pp-screen .ps-hero ~ .pp-rank:has(.pp-rank-table) {
+  flex-grow: 3;
+}
+
+.pp-screen .ps-hero ~ .pp-questions {
+  flex-grow: 4;
+  max-height: max-content;
+}
+
+/* 没开画面：横着排成一条，少盖几条评论 */
+.ps-hero > .ps-body > .pp-media-countdown {
+  flex-direction: row;
+  gap: 0.6em;
+  padding: 0.1em 0.9em;
+}
+
+.ps-hero > .ps-body .pp-media-countdown-num {
+  font-size: clamp(60px, 12vmin, 200px);
+}
+
+.ps-hero > .ps-body .pp-media-countdown-name {
+  min-width: 0;
+  text-align: left;
+}
+
+/* 评论和商品榜都没有：高度给正在讲解 */
+.pp-no-rank .ps-hero {
+  grid-template-rows: minmax(max-content, 1fr) repeat(2, max-content) minmax(0, max-content) max-content;
+}
+
+/* 横的画面占满一行：够高的竖屏，或者没有评论和商品榜 */
+.pp-no-rank.ps-obs-wide .ps-hero {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(max-content, 1fr) max-content minmax(0, max-content) max-content minmax(0, max-content);
+  grid-template-areas:
+    'current'
+    'order'
+    'obs'
+    'notices'
+    'pending';
+}
+
+.pp-no-rank.ps-obs-wide .ps-hero > .ps-obs {
+  max-height: 35vh;
+}
+
 @media (max-aspect-ratio: 2/3) {
-  .pp.pp-screen {
-    --ps-stage: calc(20% - 1.6% * var(--ps-load));
-    --ps-rank: calc(26% - 1.6% * var(--ps-load));
-    --ps-ask: calc(18% - 1% * var(--ps-load));
+  .pp.pp-screen.ps-portrait {
+    --ps-comments-min: 12vh;
   }
 
-  .pp.pp-screen.ps-obs-wide.ps-has-comments {
-    --ps-rank: calc(20% - 2.5% * var(--ps-load));
-    --ps-ask: calc(14% - 2% * var(--ps-load));
-  }
-
-  .ps-obs-wide .ps-obs {
-    max-height: 28vh;
-  }
-
-  .pp.pp-screen.ps-obs-tall {
+  .ps-obs-tall .ps-hero {
     grid-template-columns: minmax(0, 1fr) minmax(0, 42%);
   }
 
-  .pp.pp-screen.ps-obs-wide,
-  .pp.pp-screen.ps-obs-wide.ps-has-comments {
+  .ps-obs-wide:not(.pp-no-rank) .ps-hero {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: repeat(5, max-content) minmax(var(--ps-stage), 1fr) max-content fit-content(var(--ps-ask)) minmax(var(--ps-next), max-content);
+    grid-template-rows: repeat(2, max-content) minmax(0, max-content) max-content minmax(0, max-content) minmax(0, 1fr);
     grid-template-areas:
-      'top'
       'current'
-      'pending'
       'order'
       'obs'
-      'rank'
       'notices'
-      'questions'
-      'next';
+      'pending'
+      'body';
   }
 
-  .pp.pp-screen.ps-obs-wide.ps-has-comments {
-    grid-template-rows: repeat(5, max-content) minmax(var(--ps-stage), 1fr) max-content fit-content(var(--ps-rank)) fit-content(var(--ps-ask)) minmax(var(--ps-next), max-content);
-    grid-template-areas:
-      'top'
-      'current'
-      'pending'
-      'order'
-      'obs'
-      'comments'
-      'notices'
-      'rank'
-      'questions'
-      'next';
+  .ps-obs-wide:not(.pp-no-rank) .ps-hero > .ps-obs {
+    max-height: 29vh;
+  }
+
+  /* 有等确认时让一点给下面几块 */
+  .ps-obs-wide:not(.pp-no-rank):has(.pp-pending) .ps-hero > .ps-obs {
+    max-height: 23vh;
+  }
+
+  .ps-obs-wide:not(.pp-no-rank):has(.pp-pending + .pp-pending) .ps-hero > .ps-obs {
+    max-height: 19vh;
   }
 }

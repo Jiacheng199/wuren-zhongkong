@@ -1,5 +1,5 @@
 /** 提词屏的界面：只负责显示，数据由 main.tsx 传进来（真实状态或演示状态）。 */
-import { useEffect, useRef, useState, type CSSProperties, type RefObject } from 'react'
+import { useEffect, useRef, useState, type RefObject } from 'react'
 import type { ProductMetricsState } from '@shared/productMetrics'
 import { DEFAULT_PROMPTER_SCREEN, type PrompterScreenState } from '@shared/prompterScreen'
 import type { EngineState, SessionConfig } from '@shared/types'
@@ -24,7 +24,7 @@ import { ProductRankCard } from './ProductRankCard'
 import { buildProductRankView } from './productRankLogic'
 import { LiveComments } from './screen/LiveComments'
 import { ObsView } from './screen/ObsView'
-import { OrderAlertBanner, orderAlertView } from './screen/OrderAlertBanner'
+import { OrderAlertBanner } from './screen/OrderAlertBanner'
 import './screen/screen.css'
 
 export interface PrompterProps {
@@ -79,6 +79,9 @@ function usePictureWide(box: RefObject<HTMLDivElement | null>): boolean {
   })
   return wide
 }
+
+/** 竖屏和接近方形的窗口。界面每 0.25 秒重画一次，不用另外听窗口大小 */
+const isPortrait = (): boolean => typeof window !== 'undefined' && window.matchMedia('(max-aspect-ratio: 6/5)').matches
 
 export function Prompter({ state, config, comments, productHint, mediaEnding, productMetrics, screen, now, demo }: PrompterProps) {
   const samples = useRef<OnlineSample[]>([])
@@ -190,15 +193,15 @@ export function Prompter({ state, config, comments, productHint, mediaEnding, pr
     </div>
   )
 
-  const noticeItems = (
-    <>
+  const noticeList = (
+    <section className="pp-notices" aria-label="提醒" aria-live="polite">
       {hint && <div key={hint.id} className="pp-notice pp-notice-product">{hint.text}</div>}
       {notices.map((n) => (
         <div key={n.id} className={`pp-notice pp-notice-${n.type}`} style={{ opacity: n.opacity }}>
           {n.text}
         </div>
       ))}
-    </>
+    </section>
   )
 
   const pendingCards = pending.map((p) => (
@@ -243,9 +246,7 @@ export function Prompter({ state, config, comments, productHint, mediaEnding, pr
         {currentBlock}
         {rankCard}
         {mediaCountdown}
-        <section className="pp-notices" aria-label="提醒" aria-live="polite">
-          {noticeItems}
-        </section>
+        {noticeList}
         <aside className="pp-side">
           {pendingCards}
           {nextCard}
@@ -255,41 +256,71 @@ export function Prompter({ state, config, comments, productHint, mediaEnding, pr
     )
   }
 
+  const orderBanner = orderOn && <OrderAlertBanner state={screen?.orders} now={now} />
+  const pendingList = pending.length > 0 && <div className="ps-pendings">{pendingCards}</div>
+  /** 占中间一大块的：评论，没开评论就是商品榜 */
+  const body = (
+    <div className="ps-body">
+      {commentsOn ? <LiveComments state={screen?.comments} now={now} /> : rankCard}
+      {!obsOn && mediaCountdown}
+    </div>
+  )
+  const picture = obsOn && (
+    <div className="ps-obs" ref={obsBox}>
+      <ObsView config={screenConfig.obs} status={screen?.obs} demo={demo} />
+      {mediaCountdown}
+    </div>
+  )
+  const obsClass = obsOn ? (obsWide ? ' ps-obs-wide' : ' ps-obs-tall') : ''
+  const mainClass = `pp pp-screen${paused ? ' pp-paused' : ''}${commentsOn || rankView.visible ? '' : ' pp-no-rank'}${obsClass}`
+
+  // 横屏分两三列，竖屏一列排下来。窗口从横拉成竖时 OBS 画面会重新接一次
+  if (isPortrait()) {
+    return (
+      <main className={`${mainClass} ps-portrait`}>
+        {top}
+        <div className="ps-flow">
+          <div className="ps-hero">
+            {currentBlock}
+            {orderBanner}
+            {noticeList}
+            {pendingList}
+            {body}
+            {picture}
+          </div>
+          {commentsOn && rankCard}
+          {questions}
+          {nextCard}
+        </div>
+      </main>
+    )
+  }
+
   // 横的画面矮：开了评论时，它下面空出来的地方放商品榜；竖的画面自己占一整列
   const rankUnderObs = obsOn && obsWide && commentsOn && rankView.visible
-  /** 等确认、提醒、下单提示、正在播的素材一共几条：越多，竖屏里给商品榜和观众问题的高度越少（见 screen.css） */
-  const load = pending.length + (hint ? 1 : 0) + notices.length + (mediaEnding ? 1 : 0) + (orderOn && orderAlertView(screen?.orders.recent ?? [], now) ? 1 : 0)
-
   return (
-    <main
-      className={`pp pp-screen${paused ? ' pp-paused' : ''}${commentsOn ? ' ps-has-comments' : rankView.visible ? '' : ' pp-no-rank'}${obsOn ? (obsWide ? ' ps-obs-wide' : ' ps-obs-tall') : ''}${rankUnderObs ? ' ps-rank-under' : ''}`}
-      style={{ '--ps-load': load } as CSSProperties}
-    >
+    <main className={`${mainClass}${rankUnderObs ? ' ps-rank-under' : ''}`}>
       {top}
       <div className="ps-col ps-main">
         {currentBlock}
-        {orderOn && <OrderAlertBanner state={screen?.orders} now={now} />}
-        {commentsOn ? <LiveComments state={screen?.comments} now={now} /> : rankCard}
-        <section className="pp-notices" aria-label="提醒" aria-live="polite">
-          {noticeItems}
-        </section>
+        {orderBanner}
+        {body}
+        {noticeList}
       </div>
       <aside className="ps-col ps-side">
-        {pending.length > 0 && <div className="ps-pendings">{pendingCards}</div>}
-        {!rankUnderObs && commentsOn && rankCard}
-        {questions}
-        <div className="ps-next">{nextCard}</div>
+        {pendingList}
+        <div className="ps-flow">
+          {commentsOn && !rankUnderObs && rankCard}
+          {questions}
+          {nextCard}
+        </div>
       </aside>
-      {obsOn && (
+      {picture && (
         <div className="ps-col ps-right">
-          <div className="ps-obs" ref={obsBox}>
-            <ObsView config={screenConfig.obs} status={screen?.obs} demo={demo} />
-            {mediaCountdown}
-          </div>
+          {picture}
           {rankUnderObs && rankCard}
         </div>
       )}
-      {!obsOn && mediaCountdown}
     </main>
   )
 }
