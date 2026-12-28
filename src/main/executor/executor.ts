@@ -22,7 +22,7 @@ import { runReply, type ReplyBridge } from './reply'
 import { listCover, seekCartRow, type SeekBridge, type SeekOptions } from './seek'
 import type { LocateResultEx, PageBlockerKind } from '../../preload/page/protocol'
 import { formatCoveredMessage } from './blockerMessage'
-import { PageNotReadyError } from './pageNotReady'
+import { ButtonMovedError, PageNotReadyError } from './pageNotReady'
 
 /** 执行器需要的桥：clickAt 可以多收一个 signal（createPageBridge 返回的桥支持） */
 export type ExecutorBridge = Pick<PageBridge, 'locate'> & {
@@ -127,6 +127,8 @@ const DEFAULTS = { verifyTimeoutMs: 3000, verifyPollMs: 250, minClickIntervalMs:
 const POP_BUTTON = 'explainPop'
 /** 页面一直不收点击时，让列表滚的那一小下，像素 */
 const NUDGE_PX = 40
+/** 点之前核对发现按钮只是挪了位置（一下都没点）：最多重新找这么多次 */
+const MOVED_RETRIES = 2
 const seconds = (ms: number): string => String(Math.round(ms / 100) / 10)
 const squash = (s: string | undefined): string => (s ?? '').replace(/\s+/g, '')
 
@@ -193,7 +195,7 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
   const overrideManual = () => options.overrideManualWhileRunning?.() === true
   /** 每个商品的“弹出讲解卡”连着灰了几次（点成功或者按钮恢复了就清零） */
   const disabledStreak = new Map<number, number>()
-  /** 续弹：同一个商品连着几次赶上页面不收点击或者被弹窗挡住。和上面一样，前 disabledSkipLimit 次跳过，之后算失败 */
+  /** 续弹：同一个商品连着几次赶上页面不收点击、被弹窗挡住，或者点之前核对没通过。和上面一样，前 disabledSkipLimit 次跳过，之后算失败 */
   const blockedStreak = new Map<number, number>()
 
   let lastClickAt = -Infinity
@@ -384,10 +386,10 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
     }
     /**
      * 点不了是因为页面这会儿不让点（整层锁着、被弹窗挡住），一下都没点：不是“点了对不上”。
-     * 续弹前几次跳过，下一轮再试；别的动作标 pageBusy，引擎照常告警，但不计入连续失败
+     * 续弹前几次跳过，下一轮再试；别的动作（包括运营自己要求的再弹一次）标 pageBusy，引擎照常告警，但不计入连续失败
      */
     const pageBusy = (detail: string): ExecResult => {
-      if (p.courteous && p.cartIndex !== undefined) {
+      if (record.reason.type === 'keepExplain' && p.cartIndex !== undefined) {
         const n = (blockedStreak.get(p.cartIndex) ?? 0) + 1
         blockedStreak.set(p.cartIndex, n)
         return { ...fail(detail), ...(n <= disabledSkipLimit ? { skipped: true } : {}) }
@@ -507,6 +509,8 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
     return result
 
     async function perform(): Promise<ExecResult> {
+    /** 点之前核对发现按钮挪了位置，已经重新找过几次 */
+    let moved = 0
     for (let attempt = 0; ; attempt++) {
       // 1. 读页面
       let snap: PageSnapshot
@@ -638,10 +642,7 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
         }
         return fail(`${p.label}是灰的（页面现在不让点），没有点`)
       }
-      if (p.cartIndex !== undefined) {
-        disabledStreak.delete(p.cartIndex)
-        if (found.visible) blockedStreak.delete(p.cartIndex)
-      }
+      if (p.cartIndex !== undefined) disabledStreak.delete(p.cartIndex)
       if (!found.visible) {
         if (found.hidden === 'covered') {
           covered({
@@ -655,7 +656,12 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
         if (found.hidden === 'blocked') {
           return pageBusy(`${p.label}在屏幕里，但页面暂时不收点击，等了 ${seconds(waitedMs)} 秒还是不行，没有点${why}`)
         }
-        if (found.hidden === 'offscreen') return fail(`${p.label}不在屏幕内，滚动之后也没露出来，没有点${why}`)
+        if (found.hidden === 'offscreen') {
+          const detail = `${p.label}不在屏幕内，滚动之后也没露出来，没有点${why}`
+          // 隐藏的原页上滚不进来，多半是页面这会儿忙、错过了滚动的时限：只算这一次没成。
+          // 续弹不跳过：窗口太窄时每一轮都这样，要像以前那样连续 2 次就停下告警，不能悄悄地一直不弹
+          return bridge.scrollsInPage && !p.courteous ? pageBusy(detail) : fail(detail)
+        }
         return fail(`${p.label}被遮住了或不在屏幕内，没有点`)
       }
 
@@ -664,10 +670,19 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
         await bridge.clickAt(found.rect, signal)
       } catch (error) {
         if (signal.aborted) return aborted(clicks > 0)
+        // 前面已经花了很久就不再找：引擎只等 15 秒，要给点击和回读留时间
+        if (error instanceof ButtonMovedError && clicks === 0 && moved < MOVED_RETRIES && now() - startedAt < DEFAULTS.blockedLatestMs) {
+          moved++
+          step('locate', `${error.message}，没有点，重新找第 ${moved} 次`)
+          attempt--
+          continue
+        }
         throw error
       }
       lastClickAt = now()
       clicks++
+      // 真的点出去了才清零：找得到按钮、点之前核对又没通过的，也算在“连着几次”里，不能一直跳过
+      if (p.cartIndex !== undefined) blockedStreak.delete(p.cartIndex)
       step('click', `第 ${clicks} 次点击 (${Math.round(found.rect.x + found.rect.width / 2)}, ${Math.round(found.rect.y + found.rect.height / 2)})`)
 
       // 4. 回读确认
