@@ -103,7 +103,7 @@ export function UsagePanel({ active }: { active: boolean }) {
           </div>
           {total.priced < total.calls && <p className="note warn">
             {total.missing > 0 && `${total.missing} 次没有返回完整用量。`}
-            共 {total.calls - total.priced} 次无法估价。* 仅合计已知部分，— 表示缺少数据。
+            共 {total.calls - total.priced} 次无法估价。* 仅合计已知部分，— 表示没有这项数据。
           </p>}
           <Trend name={current === all ? '全部' + heading : current.name} total={current.total} daily={current.daily} />
         </> : <p className="empty">这段时间没有记录。用过模型或语音识别后，点“刷新”查看。</p>}
@@ -114,7 +114,7 @@ export function UsagePanel({ active }: { active: boolean }) {
           DeepSeek 官方 Flash 和 V4 Pro 按响应时间区分峰谷，周一至周五 9–12 点、14–18 点按峰价，未校正节假日。
           百炼北京站 qwen-flash 按单次输入量分档。其他接口、未知模型或缺少缓存数据的响应不估价。
           语音按 2026-12-28 百炼北京站单价：paraformer-realtime-v2 每小时约 0.86 元，fun-asr-realtime 每小时约 1.19 元，素材配音每万字符 1 元（一个汉字算 2 个字符）。连着但没人说话的时间也按时长收费。
-          语音时长约每分钟记一次，软件被强制关闭时最多少记约 1 分钟。
+          语音时长约每分钟记一次，直播中关掉软件或崩溃时，最后不到 1 分钟可能没记上。
           未扣免费额度和账户优惠，实付以服务商账单为准。
         </details>
         {data.lifetime.length > 0 && <details className="hint">

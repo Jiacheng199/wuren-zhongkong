@@ -67,13 +67,13 @@ export interface AsrUsage {
 const USAGE_STEP_SEC = 60
 
 /**
- * 一次识别任务用了多少秒。百炼按输入音频的秒数计费，静音也算。
- * 每句话说完时服务端给出这个任务的累计计费秒数（payload.usage.duration），以它为准；
- * 它之后又发出去的、一直没人说话的、断线前没等到结果的，按本机真的发出去的音频补。
+ * 一次识别任务用了多少秒。百炼按输入音频的秒数计费，静音也算，所以按本机真的发出去的音频算。
+ * 每句话说完时服务端给出计费秒数（payload.usage.duration），比本机算的多就补上差额；
+ * 比本机少不往下减：文档没写明它含不含句子之间的静音，结果也总比刚发出去的音频晚一点。
  */
 export function createAudioTally(sampleRate: number, report: (seconds: number) => void) {
-  let billed = 0
-  let samples = 0 // 上次拿到计费秒数以后又发了多少
+  let sent = 0
+  let extra = 0 // 服务端比本机多算的，也按采样点数记
   let reported = 0
   const settle = (total: number): void => {
     if (total <= reported) return
@@ -82,18 +82,17 @@ export function createAudioTally(sampleRate: number, report: (seconds: number) =
     report(seconds)
   }
   return {
-    sent(n: number): void {
-      samples += n
-      const total = Math.floor(billed + samples / sampleRate)
+    sent(samples: number): void {
+      sent += samples
+      const total = Math.floor((sent + extra) / sampleRate)
       if (total - reported >= USAGE_STEP_SEC) settle(total)
     },
     billed(duration: unknown): void {
-      if (typeof duration !== 'number' || !Number.isSafeInteger(duration) || duration < billed) return
-      billed = duration
-      samples = 0
+      if (typeof duration === 'number' && Number.isSafeInteger(duration)) extra = Math.max(extra, duration * sampleRate - sent)
     },
+    /** 连接结束，不足一秒的进一。可以重复调用 */
     finish(): void {
-      settle(Math.ceil(billed + samples / sampleRate))
+      settle(Math.ceil((sent + extra) / sampleRate))
     }
   }
 }

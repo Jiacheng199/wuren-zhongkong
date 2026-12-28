@@ -50,7 +50,8 @@ export function usageMeter(dir: string) {
     const today = now.toISOString().slice(0, 10)
     if (days.at(-1) === today) return
     days = Array.from({ length: 30 }, (_, i) => new Date(now.getTime() - (29 - i) * 86400_000).toISOString().slice(0, 10))
-    for (const [key, row] of daily) if (!days.includes(row.day)) daily.delete(key)
+    // 只清 30 天以前的：零点刚过又被系统校时拨回去，零点后记的不能丢
+    for (const [key, row] of daily) if (row.day < days[0]!) daily.delete(key)
   }
   try {
     for (const [name, row] of JSON.parse(readFileSync(file, 'utf8')) as [string, Totals][]) {

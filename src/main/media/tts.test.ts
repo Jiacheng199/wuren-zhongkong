@@ -36,8 +36,8 @@ class FakeSock implements TtsSocket {
   close() {
     this.closed = true
   }
-  event(name: string, extra: Record<string, unknown> = {}) {
-    this.emit('message', Buffer.from(JSON.stringify({ header: { event: name, ...extra }, payload: {} })), false)
+  event(name: string, extra: Record<string, unknown> = {}, payload: Record<string, unknown> = {}) {
+    this.emit('message', Buffer.from(JSON.stringify({ header: { event: name, ...extra }, payload })), false)
   }
 }
 
@@ -97,6 +97,64 @@ describe('语音合成（CosyVoice WebSocket）', () => {
     expect(isTrustedTtsUrl('wss://ws-abc.cn-beijing.maas.aliyuncs.com/api-ws/v1/inference')).toBe(true)
     expect(isTrustedTtsUrl('wss://aliyuncs.com.evil.com/')).toBe(false)
     expect(isTrustedTtsUrl('ws://dashscope.aliyuncs.com/')).toBe(false)
+  })
+})
+
+describe('语音合成用量', () => {
+  type Usage = { task: string; model: string; url: string; characters?: number }
+  async function usageOf(script: Parameters<typeof fakeServer>[0], timeoutMs?: number) {
+    const used: Usage[] = []
+    const error = await synthesizeSpeech({ apiKey: 'x', text: '你好', voice: 'longanwen_v3', socketFactory: fakeServer(script).factory, timeoutMs, onUsage: (u) => used.push(u) }).then(
+      () => undefined,
+      (e: Error) => e.message
+    )
+    return { used, error }
+  }
+  const started = (sock: FakeSock, msg: Record<string, any>): boolean => {
+    if (msg['header']['action'] === 'run-task') sock.event('task-started')
+    return msg['header']['action'] === 'finish-task'
+  }
+
+  it('服务端给的是累计字符数，只取最后一次', async () => {
+    const { used, error } = await usageOf((sock, msg) => {
+      if (!started(sock, msg)) return
+      sock.event('result-generated', {}, { usage: { characters: 2 } })
+      sock.emit('message', Buffer.from('mp3'), true)
+      sock.event('task-finished', {}, { usage: { characters: 4 } })
+    })
+    expect(error).toBeUndefined()
+    expect(used).toEqual([{ task: expect.any(String), model: DEFAULT_TTS_MODEL, url: DEFAULT_TTS_URL, characters: 4 }])
+  })
+  it('文字发出去以后失败、超时：也记一次，服务端报过多少算多少，没报就不填', async () => {
+    const failed = await usageOf((sock, msg) => {
+      if (started(sock, msg)) sock.event('task-failed', { error_code: 'X' })
+    })
+    expect(failed.used.map((u) => u.characters)).toEqual([undefined])
+    const timeout = await usageOf((sock, msg) => {
+      if (started(sock, msg)) sock.event('result-generated', {}, { usage: { characters: 4 } })
+    }, 20)
+    expect(timeout.error).toMatch('没完成')
+    expect(timeout.used.map((u) => u.characters)).toEqual([4])
+  })
+  it('文字没发出去就失败：不记', async () => {
+    const refused = await usageOf((sock, msg) => {
+      if (msg['header']['action'] === 'run-task') sock.event('task-failed', { error_code: 'InvalidApiKey' })
+    })
+    const broken = await usageOf((sock) => {
+      sock.send = () => {
+        throw new Error('连接断了')
+      }
+      sock.event('task-started')
+    })
+    expect(broken.error).toMatch('发送失败')
+    expect([...refused.used, ...broken.used]).toEqual([])
+  })
+  it('记账回调抛错：合成照常成功', async () => {
+    const onUsage = () => {
+      throw new Error('记账坏了')
+    }
+    const audio = await synthesizeSpeech({ apiKey: 'x', text: '你好', voice: 'longanwen_v3', socketFactory: fakeServer(happy).factory, onUsage })
+    expect(audio.toString()).toBe('ID3mp3data')
   })
 })
 
