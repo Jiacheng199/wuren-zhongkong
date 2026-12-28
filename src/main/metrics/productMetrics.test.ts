@@ -529,6 +529,30 @@ describe('productMetrics 时间序列、Top-N 排行与信号引擎', () => {
     expect(tracker.getState().networkDiagnostic).toBeUndefined()
   })
 
+  it('RD-0082：“需验证查看”带进状态，读到商品或断开就清掉；自动连大屏的进度断开时保留', () => {
+    const changes: ProductMetricsState[] = []
+    const tracker = createProductMetricsTracker({ now: () => 1_000_000, onChange: (s) => changes.push(s) })
+    const locked = makeSample({ productsLocked: true })
+    expect(sanitizeScreenSample(locked, 0)?.productsLocked).toBe(true)
+    expect(sanitizeScreenSample({ ...locked, productsLocked: 'true' }, 0)).not.toHaveProperty('productsLocked')
+
+    expect(tracker.ingestSample(locked).productsLocked).toBe(true)
+    expect(tracker.ingestSample(makeSample({ rows: [{ cartIndex: 1, title: '商品1', clicks5m: 3 }] }))).not.toHaveProperty('productsLocked')
+    tracker.ingestSample(locked)
+    tracker.setAuto({ step: 'retrying', attempt: 2, max: 4, reason: 'crashed', nextAt: 1_030_000 })
+    tracker.setConnected(false)
+    expect(tracker.getState()).not.toHaveProperty('productsLocked')
+    expect(tracker.getState().auto).toEqual({ step: 'retrying', attempt: 2, max: 4, reason: 'crashed', nextAt: 1_030_000 })
+
+    // 每秒设一次，没变就不广播；拿出去的改了不影响里面
+    const before = changes.length
+    tracker.getState().auto!.attempt = 9
+    tracker.setAuto({ step: 'retrying', attempt: 2, max: 4, reason: 'crashed', nextAt: 1_030_000 })
+    expect(changes).toHaveLength(before)
+    tracker.setAuto(undefined)
+    expect(changes.at(-1)).not.toHaveProperty('auto')
+  })
+
   it('RD-0078：空白快照 → 切罗盘重进恢复、断开重连清旧过期时间戳、切换视角清旧阻断态', () => {
     let clock = 8_000_000
     const tracker = createProductMetricsTracker({ now: () => clock })
