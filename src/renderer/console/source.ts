@@ -4,15 +4,18 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { WzkApi } from '@shared/ipc'
 import type { MediaCue, MediaCueSettings, MediaStatus } from '../../main/media/types'
+import { DEFAULT_PROMPTER_PRESETS } from '@shared/prompterMessage'
 import type { AppSettingsStatus, CartReadStatus, EngineState, LogEntry, PageWindowState, SessionConfig } from '@shared/types'
 import { useEngineState } from '../useEngineState'
-import { createDemo, createDemoCartRead, createDemoPageWindow, demoMediaLogs, type ConsoleActions, type DemoOptions } from './demo'
+import { usePrompterMessages } from '../usePrompterMessages'
+import { createDemo, createDemoCartRead, createDemoPageWindow, createDemoPrompterMessages, demoMediaLogs, type ConsoleActions, type DemoOptions } from './demo'
 import { cartReadPollMs, hasCartReadApi, loadCartRead, readAllCart, readAllMessage, type ReadAllResult } from './cartRead'
 import { PAGE_WINDOW_POLL_MS, closeBackgroundBrowse as closeBackgroundBrowseCall, enterBackgroundBrowse, loadPageWindowState, togglePageWindow } from './pageWindow'
 import { recentMediaLogs } from './media'
 import { dismissAlert as dismissAlertCall } from './alerts'
 import type { ModeConfig } from './tiles'
 import { hasMediaApi } from './media'
+import type { PrompterMessageBarProps } from './PrompterMessageBar'
 
 export type { ConsoleActions } from './demo'
 
@@ -49,6 +52,8 @@ export interface ConsoleSource {
   pageWindow: PageWindowControl
   /** 操作台：商品列表读到哪了、读全部商品。没有接口（旧版本）时 available 为 false，整块不显示 */
   cartRead: CartReadControl
+  /** 给主播发消息。没有接口（旧版本）时 state 为 null，整行不显示 */
+  prompterMessages: Pick<PrompterMessageBarProps, 'state' | 'api' | 'presets'>
 }
 
 export interface MediaSource {
@@ -335,6 +340,12 @@ export function createLiveActions(getApi: () => WzkApi): ConsoleActions {
 
 const liveActions = createLiveActions(() => window.wzk)
 
+/** 只有拿到过 state 才会显示发送按钮，那时接口一定在 */
+const livePrompterMessages: ConsoleSource['prompterMessages']['api'] = {
+  send: (input) => window.wzkPrompter!.messages!.send(input),
+  withdraw: (id) => window.wzkPrompter!.messages!.withdraw(id)
+}
+
 export function useLiveSource(): ConsoleSource {
   const [sessionConfig, setSessionConfig] = useSessionConfig()
   return {
@@ -347,7 +358,8 @@ export function useLiveSource(): ConsoleSource {
     onConfigChange: setSessionConfig,
     media: useMedia(),
     pageWindow: usePageWindow(getLiveApi),
-    cartRead: useCartRead(getLiveCartApi)
+    cartRead: useCartRead(getLiveCartApi),
+    prompterMessages: { state: usePrompterMessages(), api: livePrompterMessages, presets: sessionConfig?.prompterScreen?.messages?.presets ?? DEFAULT_PROMPTER_PRESETS }
   }
 }
 
@@ -385,5 +397,15 @@ export function useDemoSource(): ConsoleSource {
   const demoCartRead = useMemo(() => createDemoCartRead(demo), [demo])
   const getDemoCartApi = useCallback(() => demoCartRead, [demoCartRead])
   const cartRead = useCartRead(getDemoCartApi)
-  return { state, actions, mediaLogs, appSettings, config, media, pageWindow, cartRead }
+  const prompterMessages = useDemoPrompterMessages()
+  return { state, actions, mediaLogs, appSettings, config, media, pageWindow, cartRead, prompterMessages }
+}
+
+/** 网址带 msg=closed 时提词屏没开；msg=empty 时预设删光了；msg=stuck 时发出去显示不出来 */
+function useDemoPrompterMessages(): ConsoleSource['prompterMessages'] {
+  const mode = useMemo(() => new URLSearchParams(window.location.search).get('msg'), [])
+  const demo = useMemo(() => createDemoPrompterMessages({ open: mode !== 'closed', stuck: mode === 'stuck' }), [mode])
+  const [state, setState] = useState(demo.getState)
+  useEffect(() => demo.subscribe(setState), [demo])
+  return { state, api: demo, presets: mode === 'empty' ? [] : DEFAULT_PROMPTER_PRESETS }
 }

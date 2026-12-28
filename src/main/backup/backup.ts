@@ -26,7 +26,7 @@
 import type { EngineState } from '@shared/types'
 import { createOssClient, type FetchLike, type OssClient, type OssCredentials } from './oss'
 import { createBackupQueue, newStreamState, type BackupQueue, type ChunkRef, type SessionState } from './queue'
-import { scrubText, stripSecretFields } from './scrub'
+import { dropQuery, scrubText, stripSecretFields } from './scrub'
 import type { BackupSettingsStore } from './settings'
 import { dayKey, findLogOffset, listLogFiles, readNew, routeLogLines, splitByLines } from './tail'
 import { INFO_OBJECT, STREAMS, STREAM_IDS, streamObjectName, type BackupPhase, type BackupStatus, type BackupTestResult, type StreamId } from './types'
@@ -811,8 +811,8 @@ export function createCloudBackup(options: CloudBackupOptions): CloudBackup {
         source: error.source,
         level: error.level,
         ...(error.where ? { where: error.where } : {}),
-        message: String(error.message).slice(0, 4000),
-        ...(error.detail ? { detail: String(error.detail).slice(0, 8000) } : {})
+        message: dropQuery(String(error.message)).slice(0, 4000),
+        ...(error.detail ? { detail: dropQuery(String(error.detail)).slice(0, 8000) } : {})
       })
       if (error.fatal) collect()
     },

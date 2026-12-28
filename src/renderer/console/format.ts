@@ -49,7 +49,7 @@ export function formatClock(at: number): string {
 }
 
 export const PAUSED_BY_LABEL: Record<TakeoverSource, string> = {
-  hotkey: '快捷键 F12',
+  hotkey: '快捷键',
   button: '控制台按钮',
   voice: '口令“停一下”',
   offline: '断网',
@@ -140,6 +140,8 @@ export const ALERT_CODE_LABEL: Record<AlertCode, string> = {
   mediaPlayFailed: '素材播放失败',
   backupFailed: '云端备份没传上去',
   voiceJudgeDown: 'AI 模型连不上，按规则判断',
+  takeoverHotkeyDown: '接管快捷键用不了',
+  screenDown: '直播大屏没连上',
   other: '其他'
 }
 

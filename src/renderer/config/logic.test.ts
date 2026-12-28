@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Product, TimelineRule } from '@shared/types'
 import { defaultConfig } from '../../main/config/sanitize'
-import { adjustedOnSave, dirtySections, pausedRuleCount, sameValue, sectionNames, TRANSCRIPT_NOTE, hasTranscriptApi, transcriptFolderError, ALLOW_PAGE_ACTIONS_CONFIRM, INTENT_MODEL_CONFIRM, hasAppSettingsApi, buildModelApiInput, hasModelApi, ipcErrorText, modelApiReady, KNOWLEDGE_PLACEHOLDER, unsavedOnClose, hasMediaApi, ANSWER_CATEGORIES, ANSWER_EXAMPLES, RULE_ACTIONS, applyTemplate, checkAnswer, newAnswer, AUTO_REPLY_CONFIRM, DIRECT_EXPLAIN_CONFIRM, autoLevelConfirm, directExplainHint, confirmToEnable, makeTemplate, moveProduct, nextCartIndex, parseOptionalNumber, parseTemplates, renumber, ruleProblem } from './logic'
+import { adjustedOnSave, dirtySections, pausedRuleCount, sameValue, sectionNames, TRANSCRIPT_NOTE, hasTranscriptApi, transcriptFolderError, ALLOW_PAGE_ACTIONS_CONFIRM, INTENT_MODEL_CONFIRM, hasAppSettingsApi, buildModelApiInput, hasModelApi, ipcErrorText, modelApiReady, KNOWLEDGE_PLACEHOLDER, unsavedOnClose, hasMediaApi, ANSWER_CATEGORIES, ANSWER_EXAMPLES, RULE_ACTIONS, applyTemplate, checkAnswer, newAnswer, AUTO_REPLY_CONFIRM, DIRECT_EXPLAIN_CONFIRM, autoLevelConfirm, confirmToEnable, makeTemplate, moveProduct, nextCartIndex, parseOptionalNumber, parseTemplates, renumber, ruleProblem } from './logic'
 import { modelApiLine } from './modelLine'
 
 const p = (id: string, cartIndex: number): Product => ({ id, cartIndex, title: id, aliases: [] })
@@ -181,7 +181,7 @@ describe('这台电脑的设置', () => {
     expect(hasAppSettingsApi()).toBe(false)
   })
   it('二次确认的文字写清楚会真的点、能接管、只在自己账号上用', () => {
-    for (const w of ['真的点击、输入、发送', '持续讲解', 'F12 一键接管', '只在你自己的账号上用']) expect(ALLOW_PAGE_ACTIONS_CONFIRM).toContain(w)
+    for (const w of ['真的点击、输入、发送', '持续讲解', '随时可以一键接管', '只在你自己的账号上用']) expect(ALLOW_PAGE_ACTIONS_CONFIRM).toContain(w)
   })
 })
 
@@ -213,10 +213,6 @@ describe('直接讲解和回复评论自动档', () => {
     expect(autoLevelConfirm('F2')).not.toContain('还没有验证过')
     expect(autoLevelConfirm('F1')).toContain('改价和秒杀在真实的百应页面上还没有验证过')
     expect(autoLevelConfirm('F3')).toContain('福袋和优惠券在真实的百应页面上还没有验证过')
-  })
-  it('商品表是空的时候提示', () => {
-    expect(directExplainHint([])).toContain('认不准就出确认卡片')
-    expect(directExplainHint([{ id: 'a', cartIndex: 1, title: '鞋', aliases: [] }])).toBeNull()
   })
 })
 
@@ -257,17 +253,11 @@ describe('有没有改动、在哪几页', () => {
     expect(at({ voiceDirectExplain: { enabled: true } })).toEqual(['explain'])
     expect(at({ overrideManualWhileRunning: false })).toEqual(['explain'])
     expect(at({ keepExplain: { enabled: true, intervalSec: 60 } })).toEqual(['explain'])
-    expect(at({ prompterProductRank: { ...saved.prompterProductRank!, autoConnect: false } })).toEqual(['explain'])
-    expect(at({ prompterProductRank: { ...saved.prompterProductRank!, sourceVariant: 'shop' } })).toEqual(['explain'])
-    expect(at({ prompterProductRank: { ...saved.prompterProductRank!, sortBy: 'gmv' } })).toEqual(['explain'])
-    expect(
-      at({
-        prompterProductRank: {
-          ...saved.prompterProductRank!,
-          collectFields: { ...saved.prompterProductRank!.collectFields!, stock: true }
-        }
-      })
-    ).toEqual(['explain'])
+    expect(at({ prompterProductRank: { ...saved.prompterProductRank!, sortBy: 'gmv' } })).toEqual(['prompter'])
+    expect(at({ prompterScreen: { ...saved.prompterScreen!, orderAlert: { enabled: false } } })).toEqual(['prompter'])
+    expect(at({ prompterScreen: { ...saved.prompterScreen!, obs: { ...saved.prompterScreen!.obs, source: '动画' } } })).toEqual(['prompter'])
+    // 保存提示里的页名按菜单的顺序
+    expect(sectionNames(dirtySections({ ...saved, voiceIntentModel: { enabled: true }, prompterScreen: { ...saved.prompterScreen!, orderAlert: { enabled: false } } }, saved, true))).toBe('“播素材”、“提词屏”、“AI 模型”')
     expect(at({ commentReply: { ...saved.commentReply!, enabled: true } })).toEqual(['comments'])
     expect(at({ comments: { answers: [], knowledge: { text: 'x' } } })).toEqual(['comments'])
     expect(at({}, true)).toEqual(['media'])

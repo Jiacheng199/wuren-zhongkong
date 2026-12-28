@@ -1,5 +1,5 @@
 /**
- * “播素材”这一页。从上到下：素材列表、（按商品找素材）、触发和停止、声音和画面。
+ * “播素材”这一页。从上到下：素材列表、（按商品找素材）、触发和停止、提词屏倒计时、声音和画面。
  * 素材配置单独存成一份，自己读写；挂在开播配置里时传 onHandle，由顶上唯一的“保存”来存，
  * 单独的素材窗口（main.tsx）不传，用页面自己的保存按钮。依赖 window.wzkMedia。
  */
@@ -8,6 +8,7 @@ import type { WzkMediaApi } from '../../main/media/preloadApi'
 import { checkSettings } from '../../main/media/settings'
 import { CUE_LIMITS, type MediaCue, type MediaStatus } from '../../main/media/types'
 import { Section } from '../config/fields'
+import { CountdownSection } from './CountdownSection'
 import { CueRow, type CuePreview } from './CueRow'
 import { cueIssues, exampleCue, mediaApi, newCue, plainText } from './logic'
 import { NowPlaying } from './MediaQuickBar'
@@ -200,6 +201,7 @@ function MediaCuePanelInner(props: MediaCuePanelProps & { api: WzkMediaApi }) {
                   issues={cueIssues(cue, issues)}
                   {...(fileProblem ? { fileProblem } : {})}
                   obsEnabled={draft.obs.enabled}
+                  {...(draft.countdown ? { countdown: draft.countdown } : {})}
                   ttsAvailable={tts.available}
                   canResynthesize={!dirty && !saving}
                   playing={status?.playing?.cueId === cue.id}
@@ -233,6 +235,7 @@ function MediaCuePanelInner(props: MediaCuePanelProps & { api: WzkMediaApi }) {
       {props.extra}
 
       <TriggerSection draft={draft} onPatch={patch} />
+      <CountdownSection draft={draft} onPatch={patch} />
       <OutputSection api={api} draft={draft} status={status} onPatch={patch} onScenes={setTestScenes} />
       <datalist id="mc-obs-scenes">
         {[...new Set([...(status?.obs?.scenes ?? []), ...testScenes])].map((n) => (

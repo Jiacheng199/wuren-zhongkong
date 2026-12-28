@@ -173,6 +173,32 @@ describe('页面 / 界面进程崩溃', () => {
     expect(p.reloads).toBe(1)
   })
 
+  it('直播大屏崩了：只写日志，不接管、不告警、不重新加载；别的页面照旧', () => {
+    const t = setup({ readOnlyPage: (p) => p.id === 9 })
+    const screen = page(9)
+    t.guard.onRenderGone(screen, { reason: 'oom' })
+    vi.advanceTimersByTime(5000)
+    expect(t.steps).toEqual(['log'])
+    expect(t.logs[0]?.summary).toBe('直播大屏崩溃了（内存不足），没有暂停')
+    expect(screen.reloads).toBe(0)
+
+    const work = page(1)
+    t.guard.onRenderGone(work, { reason: 'oom' })
+    vi.advanceTimersByTime(1000)
+    expect(t.steps).toEqual(['log', 'takeover:crashRecovery', 'alert'])
+    expect(work.reloads).toBe(1)
+  })
+
+  it('分不清是不是大屏（判断时出错）：按普通页面暂停', () => {
+    const t = setup({
+      readOnlyPage: () => {
+        throw new Error('窗口没了')
+      }
+    })
+    expect(() => t.guard.onRenderGone(page(), { reason: 'crashed' })).not.toThrow()
+    expect(t.steps).toEqual(['takeover:crashRecovery', 'alert'])
+  })
+
   it('正常关闭（clean-exit）不算崩溃', () => {
     const t = setup()
     const p = page()

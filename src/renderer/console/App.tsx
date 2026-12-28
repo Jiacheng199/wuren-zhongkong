@@ -1,6 +1,6 @@
-/** 播中控制台（F5）。布局：顶部状态 + 一键接管（固定）→ 待确认（固定、最醒目）→ 告警（固定）→ 可滚动的操作台、素材、即将执行和最近操作 → 底部入口 */
-import { useEffect, useState } from 'react'
-import type { ActionRecord, Alert, EngineState, LogEntry, TimelineRule, UpcomingItem } from '@shared/types'
+/** 播中控制台（F5）。布局：顶部状态 + 一键接管（固定）→ 待确认（固定、最醒目）→ 告警（固定）→ 可滚动的操作台、素材、即将执行和最近操作 → 给主播发消息 → 底部入口。窗口矮的时候接管、停止和待确认挪到最上面（console.css） */
+import { useEffect, useRef, useState } from 'react'
+import type { ActionRecord, Alert, EngineState, LogEntry, TakeoverHotkeyState, TimelineRule, UpcomingItem } from '@shared/types'
 import type { PanelState } from '@shared/ipc'
 import {
   ALERT_CODE_LABEL,
@@ -19,6 +19,7 @@ import {
   upcomingWithin
 } from './format'
 import { CommentActivity } from './CommentActivity'
+import { ExplainInfoTag } from './ExplainInfoTag'
 import { LiveClockNote } from './LiveClockNote'
 import { keepExplainView, keepResumeEntry, type KeepResumeEntry } from './keepExplain'
 import { showDismissAll, summarizeDismissAll, type DismissResult } from './alerts'
@@ -27,6 +28,7 @@ import { mediaLogLabel, mediaLogLines, mergeMediaRows } from './media'
 import { MediaSection } from './MediaSection'
 import { LiveScreenBar } from './LiveScreenBar'
 import { OperatorPanel } from './OperatorPanel'
+import { PrompterMessageBar } from './PrompterMessageBar'
 import { backgroundGuideView, type BackgroundGuideView } from './backgroundGuide'
 import { pageBarView } from './pageWindow'
 import { NO_PANELS, footerMark, loadPanels } from './panels'
@@ -37,6 +39,7 @@ import { alertSection, backupNotice, plainText, upcomingMode } from './notices'
 import { BackupNotice, BackupStatusBadge, useBackupStatus } from '../backup-config/BackupStatusBadge'
 import { READ_ONLY_CONFIRM_LABEL, READ_ONLY_COUNTDOWN_NOTE, appModeBanner, confirmBlocked, isReadOnly, type AppMode } from './readOnly'
 import { liveClockView } from './liveClock'
+import { takeoverHint } from './takeoverKey'
 import { SelfCheckPanel } from './selfcheck/SelfCheckPanel'
 import type { SelfCheckSource } from './selfcheck/source'
 import { useNow, type ConsoleActions, type ConsoleSource } from './source'
@@ -68,7 +71,7 @@ export function ConsoleApp({ source, selfCheck, demo }: { source: ConsoleSource;
       <div className="wzk-fixed">
         <AppModeBar mode={source.appSettings} actions={actions} />
         <StatusPanel state={state} now={now} demo={demo} actions={actions} config={source.config} media={source.media} readOnly={readOnly} />
-        <TakeoverButton state={state} actions={actions} now={now} />
+        <TakeoverButton state={state} actions={actions} now={now} hotkey={source.appSettings?.takeoverHotkey} />
         <PendingPanel pending={state.pending} actions={actions} now={now} mode={source.appSettings} />
         <AlertsPanel alerts={state.alerts} now={now} actions={actions} bgGuide={bgGuide} pageWindow={source.pageWindow} />
         <BackupNotice view={backupNotice(backup, state.alerts, now)} onClick={() => actions.openWindow('config', 'computer')} />
@@ -93,6 +96,7 @@ export function ConsoleApp({ source, selfCheck, demo }: { source: ConsoleSource;
           )}
         </RecentPanel>
       </div>
+      <PrompterMessageBar {...source.prompterMessages} now={now} onOpenPrompter={() => actions.openWindow('prompter')} onEditPresets={() => actions.openWindow('config', 'prompter')} />
       <PageBar control={source.pageWindow} />
       <footer className="wzk-footer">
         <button className={`btn btn-ghost btn-selfcheck${selfCheckFailed ? ' has-problem' : ''}`} onClick={openSelfCheck} title={selfCheckFailed ? '上一次自检有没通过的项' : '开播前检查登录、页面元素、排品、麦克风、快捷键'}>
@@ -218,13 +222,16 @@ function StatusPanel({ state, now, demo, actions, config, media, readOnly }: { s
         {/* 下面的持续讲解条、“接上持续讲解”已经写了是哪个商品，就不再重复 */}
         {state.currentExplain && !resumeEntry && state.keepExplain?.cartIndex !== state.currentExplain.cartIndex && (
           <div className="explaining">
-            正在讲解 <b>{state.currentExplain.cartIndex} 号</b>
-            {state.currentExplain.title && ` ${state.currentExplain.title}`}
+            <span className="explaining-text">
+              正在讲解 <b>{state.currentExplain.cartIndex} 号</b>
+              {state.currentExplain.title && ` ${state.currentExplain.title}`}
+            </span>
+            <ExplainInfoTag state={state} cartIndex={state.currentExplain.cartIndex} />
           </div>
         )}
       </div>
       <KeepExplainBar state={state} now={now} onStop={actions.stopKeepExplain} />
-      <KeepResumeBar entry={resumeEntry} actions={actions} />
+      <KeepResumeBar state={state} entry={resumeEntry} actions={actions} />
     </section>
   )
 }
@@ -242,7 +249,7 @@ function keepResumeFor(state: EngineState, keepEnabled: boolean | undefined, rea
 }
 
 /** 有商品在讲解、但没在持续讲解时：一个明显的“接上持续讲解”（等于在操作台点这一行的“再弹一次”） */
-function KeepResumeBar({ entry, actions }: { entry: KeepResumeEntry | null; actions: ConsoleActions }) {
+function KeepResumeBar({ state, entry, actions }: { state: EngineState; entry: KeepResumeEntry | null; actions: ConsoleActions }) {
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<{ text: string; ok: boolean } | null>(null)
   // 接上以后入口就消失了，说明留在持续讲解条上意义不大，这里只在失败时留着
@@ -258,7 +265,10 @@ function KeepResumeBar({ entry, actions }: { entry: KeepResumeEntry | null; acti
   return (
     <div className="keep-resume">
       <div className="keep-resume-main">
-        <div className="keep-resume-text">{entry.text}</div>
+        <div className="keep-resume-text">
+          <span>{entry.text}</span>
+          <ExplainInfoTag state={state} cartIndex={entry.cartIndex} />
+        </div>
         {entry.disabledReason ? <div className="keep-resume-sub">{entry.disabledReason}</div> : msg && <div className={`keep-resume-sub${msg.ok ? '' : ' is-error'}`}>{msg.text}</div>}
       </div>
       <button className="btn keep-resume-btn" disabled={busy || !!entry.disabledReason} onClick={onClick} title="再弹一次讲解卡，并接上持续讲解">
@@ -280,6 +290,7 @@ function KeepExplainBar({ state, now, onStop }: { state: EngineState; now: numbe
         <div className="keep-sub">
           {view.count}
           {view.next && <> · <b>{view.next}</b></>}
+          {state.keepExplain && <ExplainInfoTag state={state} cartIndex={state.keepExplain.cartIndex} />}
         </div>
       </div>
       <button className="btn keep-stop" onClick={onStop} aria-label="停止持续讲解" title="不再自动弹讲解卡；页面上的讲解不动">
@@ -289,7 +300,7 @@ function KeepExplainBar({ state, now, onStop }: { state: EngineState; now: numbe
   )
 }
 
-function TakeoverButton({ state, actions, now }: { state: EngineState; actions: ConsoleActions; now: number }) {
+function TakeoverButton({ state, actions, now, hotkey }: { state: EngineState; actions: ConsoleActions; now: number; hotkey: TakeoverHotkeyState | undefined }) {
   const [armedAt, setArmedAt] = useState<number | null>(null)
   const paused = state.mode === 'paused'
   // 状态一变（被接管、被恢复）就取消“待二次确认”
@@ -297,10 +308,12 @@ function TakeoverButton({ state, actions, now }: { state: EngineState; actions: 
   const armed = armedAt !== null && now - armedAt <= RESUME_WINDOW_MS
 
   if (!paused) {
+    const hint = takeoverHint(hotkey)
     return (
       <button className="takeover" onClick={actions.takeover}>
         <span className="takeover-main">一键接管</span>
-        <span className="takeover-sub">F12（笔记本可能要按 Fn + F12）· 立刻停下全部自动操作</span>
+        <span className="takeover-sub">{hint.main}</span>
+        {hint.note && <span className="takeover-note">{hint.note}</span>}
       </button>
     )
   }
@@ -330,9 +343,19 @@ function TakeoverButton({ state, actions, now }: { state: EngineState; actions: 
 
 function PendingPanel({ pending, actions, now, mode }: { pending: ActionRecord[]; actions: ConsoleActions; now: number; mode: AppMode | null }) {
   const list = sortPending(pending)
+  const box = useRef<HTMLElement>(null)
+  const known = useRef<string[]>([])
+  const ids = list.map((p) => p.id).join()
+  // 往下滚着看告警时来了新的：滚回最上面，不然它在看不见的地方等到作废。后面的顶上来不算，那时动了会点错
+  useEffect(() => {
+    const before = known.current
+    known.current = ids.split(',')
+    const fixed = box.current?.closest('.wzk-fixed')
+    if (fixed && !before.includes(known.current[0]!)) fixed.scrollTop = 0
+  }, [ids])
   if (list.length === 0) return <div className="pending-empty">没有等你处理的动作</div>
   return (
-    <section className="pending">
+    <section className="pending" ref={box}>
       <h2 className="section-title tone-warn">
         等你处理 <span className="count">{list.length}</span>
       </h2>
@@ -426,26 +449,28 @@ function ReplyCard({ record, actions, now, mode }: { record: ActionRecord; actio
         </span>
       </div>
       {v.source.hint && <div className="reply-hint">{v.source.hint}</div>}
-      <div className="reply-text">{v.replyText}</div>
-      <div className="bar">
-        <i style={{ width: `${ratio * 100}%` }} />
-      </div>
-      {blocked && record.status === 'countdown' && <div className="pcard-readonly">{READ_ONLY_COUNTDOWN_NOTE}</div>}
-      <div className="pcard-actions">
-        {v.auto ? (
-          <button className="btn btn-cancel btn-wide btn-cancel-auto" onClick={() => actions.cancel(record.id)}>
-            {v.cancelLabel}
-          </button>
-        ) : (
-          <>
-            <button className={`btn btn-confirm btn-send${blocked ? ' is-blocked' : ''}`} disabled={blocked} aria-label={blocked ? READ_ONLY_CONFIRM_LABEL : undefined} onClick={() => actions.confirm(record.id)} title={blocked ? '只读模式：到开播配置里打开“允许软件在百应页面上操作”，再重开软件' : undefined}>
-              {blocked ? READ_ONLY_CONFIRM_LABEL : v.confirmLabel}
+      <div className="reply-foot">
+        <div className="reply-text">{v.replyText}</div>
+        <div className="bar">
+          <i style={{ width: `${ratio * 100}%` }} />
+        </div>
+        {blocked && record.status === 'countdown' && <div className="pcard-readonly">{READ_ONLY_COUNTDOWN_NOTE}</div>}
+        <div className="pcard-actions">
+          {v.auto ? (
+            <button className="btn btn-cancel btn-wide btn-cancel-auto" onClick={() => actions.cancel(record.id)}>
+              {v.cancelLabel}
             </button>
-            <button className="btn btn-cancel" onClick={() => actions.cancel(record.id)}>
-              取消
-            </button>
-          </>
-        )}
+          ) : (
+            <>
+              <button className={`btn btn-confirm btn-send${blocked ? ' is-blocked' : ''}`} disabled={blocked} aria-label={blocked ? READ_ONLY_CONFIRM_LABEL : undefined} onClick={() => actions.confirm(record.id)} title={blocked ? '只读模式：到开播配置里打开“允许软件在百应页面上操作”，再重开软件' : undefined}>
+                {blocked ? READ_ONLY_CONFIRM_LABEL : v.confirmLabel}
+              </button>
+              <button className="btn btn-cancel" onClick={() => actions.cancel(record.id)}>
+                取消
+              </button>
+            </>
+          )}
+        </div>
       </div>
     </div>
   )

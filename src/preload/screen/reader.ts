@@ -819,6 +819,8 @@ type OverviewMetricKey = keyof ScreenOverviewMetrics
 
 function normalizeOverviewLabel(raw: string | null | undefined): string {
   if (!raw) return ''
+  // 括号里写着“近5分钟”“退款”之类的是另一个指标，不能去掉括号后当成累计值（RD-0089）
+  if (/[（(][^）)]*(?:分钟|小时|昨|退|取消|目标|预计|最高|峰值|人均)[^）)]*[）)]/.test(raw)) return ''
   return raw
     .replace(/[—–－﹣‑−]/g, '-')
     .replace(/[（(][^）)]{1,10}[）)]/g, '')
@@ -848,7 +850,6 @@ export function matchOverviewMetricKey(rawLabel: string | null | undefined): Ove
       text === '当前在线' ||
       text === '当前在线人数' ||
       text === '直播间在线人数' ||
-      text === '观看人数' ||
       text === '实时观看人数' ||
       text === '当前观看人数')
   ) {
@@ -897,6 +898,8 @@ export function matchOverviewMetricKey(rawLabel: string | null | undefined): Ove
     !text.includes('占比') &&
     !text.includes('金额') &&
     (text === '成交订单' ||
+      text === '直播间成交订单数' ||
+      text === '本场成交订单数' ||
       text === '成交订单数' ||
       text === '累计成交订单' ||
       text === '累计成交订单数' ||
@@ -933,6 +936,10 @@ export function matchOverviewMetricKey(rawLabel: string | null | undefined): Ove
       text === '累计成交金额' ||
       text === '支付金额' ||
       text === '累计支付金额' ||
+      text === '用户支付金额' ||
+      text === '直播间成交金额' ||
+      text === '直播间用户支付金额' ||
+      text === '本场成交金额' ||
       text === '实时成交额' ||
       text === '实时成交金额' ||
       text === '成交额' ||
@@ -945,44 +952,16 @@ export function matchOverviewMetricKey(rawLabel: string | null | undefined): Ove
   return undefined
 }
 
-function parseOverviewValue(key: OverviewMetricKey, raw: string | null | undefined, exactOnly = false): number | undefined {
-  if (!raw) return undefined
-  const trimmed = raw.trim()
-  if (!trimmed) return undefined
+/** 一个写完整的数：逗号按三位分，“万”前面不过四位，整数不过 9 位。数字滚到一半、滚动列里的 0123456789 都不算 */
+const OVERVIEW_NUMBER_RE =
+  /^¥?(?:(?:0|[1-9]\d{0,8}|[1-9]\d{0,2}(?:,\d{3}){1,3})(?:\.\d+)?|(?:\d{1,4}|\d,\d{3})(?:\.\d+)?[万wW])(?:人次|[元次件个笔人单])?$/
 
-  const tryOne = (input: string): number | undefined => {
-    const normalized = input.replace(/^([¥￥])\s+/, '$1').trim()
-    if (!normalized) return undefined
-    if (/[%％]/.test(normalized)) return undefined
-    if (key === 'gmvYuan') {
-      const compact = normalizeNumericInput(normalized)
-      if (!compact) return undefined
-      const cleaned = compact.replace(/,/g, '').replace(/^[¥]+/, '').replace(/元$/, '')
-      const match = cleaned.match(/^(\d+(?:\.\d+)?)(万|w|W)?$/)
-      if (!match) return undefined
-      const base = Number(match[1])
-      if (!Number.isFinite(base) || base < 0) return undefined
-      const scaled = match[2] ? base * 10_000 : base
-      return Math.round(scaled * 100) / 100
-    }
-    if (/[¥￥]/.test(normalized)) return undefined
-    const compact = normalizeNumericInput(normalized)
-    if (!compact) return undefined
-    const cleaned = compact.replace(/,/g, '').replace(/[次件个笔人单]$/, '')
-    const match = cleaned.match(/^(\d+(?:\.\d+)?)(万|w|W)?$/)
-    if (!match) return undefined
-    const base = Number(match[1])
-    if (!Number.isFinite(base) || base < 0) return undefined
-    const scaled = match[2] ? base * 10_000 : base
-    return Math.round(scaled)
-  }
-
-  const direct = tryOne(trimmed)
-  if (direct !== undefined) return direct
-  if (exactOnly) return undefined
-  const normalizedLeadSource = trimmed.replace(/^([¥￥])\s+/, '$1')
-  const lead = leadingSegment(normalizedLeadSource)
-  return lead ? tryOne(lead) : undefined
+function parseOverviewValue(key: OverviewMetricKey, raw: string | null | undefined): number | undefined {
+  const text = normalizeNumericInput(raw)
+  if (!text || !OVERVIEW_NUMBER_RE.test(text)) return undefined
+  if ((key === 'gmvYuan' ? /[次件个笔人单]$/ : /[¥元]/).test(text)) return undefined
+  const value = Number(text.replace(/[^\d.]/g, '')) * (/[万wW]/.test(text) ? 10_000 : 1)
+  return key === 'gmvYuan' ? Math.round(value * 100) / 100 : Math.round(value)
 }
 
 function isInsideExcludedOverviewZone(el: Element, excludedContainers?: ReadonlySet<Element>): boolean {
@@ -1028,27 +1007,294 @@ function containerHasOtherOverviewLabel(container: Element, labelEl: Element, ow
   return false
 }
 
-function extractValueFromCandidateNodes(
-  candidates: Element[],
-  key: OverviewMetricKey,
-  skipRoot?: Element
-): number | undefined {
-  let fallback: number | undefined
-  for (const cand of candidates) {
-    if (skipRoot && (cand === skipRoot || cand.contains(skipRoot) || skipRoot.contains(cand))) continue
-    if (OVERVIEW_SKIP_TAGS.has(cand.tagName) || !isOwnVisible(cand)) continue
-    const compactText = readVisibleText(cand, false)
-    if (!compactText || compactText.length > 48) continue
-    if (matchOverviewMetricKey(compactText) !== undefined) continue
-    const exact = parseOverviewValue(key, compactText, true)
-    if (exact !== undefined) return exact
-    if (fallback === undefined) {
-      const blockText = readVisibleText(cand, true)
-      const loose = parseOverviewValue(key, blockText, false)
-      if (loose !== undefined) fallback = loose
-    }
+/** 像另一个指标的名字，例如“成交人数”“退款金额”“点击率” */
+const isMetricName = (text: string): boolean => /^[^\d¥%]{2,14}(?:数|额|率|量|价|价值|时长|gmv)(?:[（(][^）)]*[）)])?$/i.test(text)
+
+/**
+ * 标签旁边的一小段文字。
+ * N 数；P 百分比；S 别的量（带正负号的、时长）；B 没有数（“-”“暂无”“加载中”，或者滚到一半读不成的数）；
+ * M 别的指标名；R 别的比率名；T 其他；E 空着的位置，数值还没画出来；
+ * W、F 后面可能跟着不属于这个指标的数，见 dropComparisons；X 跟这个指标的数无关，最后去掉；
+ * D 像是变化了多少的数（“↑ 3”），没有别的数时才当主数字
+ */
+type OverviewTokenKind = 'N' | 'P' | 'S' | 'B' | 'M' | 'R' | 'T' | 'E' | 'W' | 'F' | 'X' | 'D'
+interface OverviewToken {
+  kind: OverviewTokenKind
+  text: string
+  /** 第几个兄弟节点 */
+  group: number
+  /** 跟前一段文字之间隔着去掉的对比、说明 */
+  apart?: boolean
+}
+
+/** 数字、货币符号、单位，或者它们拆开的一截 */
+const NUMERIC_PIECE_RE = /^[¥\d.,万wW亿元次件个笔人单%]+$/
+const CHANGE_WORD_RE = /^(?:较|环比|同比|对比|[↑↓▲▼+])/
+const REFERENCE_WORD_RE = /^(?:昨|目标|均值|其中|上[一场周月次]|近\d)/
+/** 对主数字的说明，不是指标名：“含预售金额”“已扣退款金额”“高于同行均价” */
+const REMARK_RE = /^(?:不?含|包含|剔除|扣除|已[扣达超剔去]|高于|低于|超过|达到)/
+
+function overviewTokenKind(text: string): OverviewTokenKind {
+  if (/^¥?(?:-+|暂无|暂无数据|无|N\/A|NA|null|undefined|加载中[.…]*)[%元次件个笔人单]?$/i.test(text)) return 'B'
+  if (/^[+-]?\d+(?:\.\d+)?%$/.test(text)) return 'P'
+  if (OVERVIEW_NUMBER_RE.test(text)) return 'N'
+  if (NUMERIC_PIECE_RE.test(text) && /\d/.test(text)) return 'B'
+  if (/^(?:[+-]¥?|¥[+-])\d[\d,.]*[^\d\s]{0,2}$/.test(text) || /^(?:\d+(?:\.\d+)?(?:天|小?时|分钟?|秒))+$/.test(text)) return 'S'
+  if (/^(?:当前|今日|本场|全场|累计|实时|总计|合计|共|约)+$/.test(text)) return 'X'
+  if (REMARK_RE.test(text)) return 'X'
+  const name = text.replace(/[:：?？]+$/, '')
+  if (isMetricName(name) || matchOverviewMetricKey(name) !== undefined) return /率(?:[（(].*)?$/.test(name) ? 'R' : 'M'
+  // “昨日206”“成交人数：56”“较上场--”：词和数连着写，数不单独拿出来
+  if (/(?:\d[\d,.]*[万wW]?(?:人次|[%元次件个笔人单])?|-)$/.test(text)) return 'X'
+  if (REFERENCE_WORD_RE.test(text)) return 'F'
+  return CHANGE_WORD_RE.test(text) ? 'W' : 'T'
+}
+
+const kindsOf = (tokens: OverviewToken[]): string => tokens.map((t) => t.kind).join('')
+
+/** 一个节点里的文字，按空格拆成小段；拆成几个元素写的同一个数拼回去 */
+function readTextPieces(node: Node, excludedContainers?: ReadonlySet<Element>): string[] {
+  if (node.nodeType === 3) {
+    const text = (node.nodeValue ?? '').replace(/[—–－﹣‑−]/g, '-').replace(/％/g, '%').replace(/，/g, ',').replace(/￥/g, '¥')
+    const words = text.split(/\s+/).filter(Boolean)
+    const lead = words[0]
+    if (!lead) return []
+    // “共 61 单”“3 分钟前更新”是一整句，里面的数不单独拿出来
+    const sentence =
+      /^\s*\d+\s*(?:秒|分|小?时|天)/.test(text) ||
+      (/[TX]/.test(overviewTokenKind(lead)) && !CHANGE_WORD_RE.test(lead) && !REFERENCE_WORD_RE.test(lead) && !NUMERIC_PIECE_RE.test(lead))
+    return sentence ? [words.join('')] : words
   }
-  return fallback
+  if (node.nodeType !== 1) return []
+  const el = node as Element
+  if (OVERVIEW_SKIP_TAGS.has(el.tagName.toUpperCase()) || !isOwnVisible(el)) return []
+  // 罗盘大数字底下垫的占位数字和“万”角标
+  if (/fakeNumbers/.test(el.getAttribute('class') ?? '')) return []
+  // 滚动数字滚动的那 2 秒里，每一位叠着从旧到新的一串数：往上滚的最后一个是新数，往下滚的第一个是
+  if (el.classList.contains('odometer-ribbon-inner') && el.children.length > 1) {
+    return readTextPieces((el.closest('.odometer-animating-down') ? el.firstElementChild : el.lastElementChild)!, excludedContainers)
+  }
+  if (el.matches(OVERVIEW_TABLE_EXCLUSION_SELECTOR) || el.matches(MODAL_SELECTOR) || excludedContainers?.has(el)) return []
+
+  const parts = Array.from(el.childNodes, (child) => ({ tag: child.nodeName, pieces: readTextPieces(child, excludedContainers) })).filter(
+    (part) => part.pieces.length > 0
+  )
+  // 一位一个元素的数字：同样的元素挨着排。后面同样的元素里是名字的不算（“5 / 3 / 成交人数”是两个数）
+  for (let i = 0; i < parts.length; i++) {
+    const { tag, pieces } = parts[i]!
+    const after = parts[i + 1]
+    // 负号单独一个元素：“-”“12%”。竖着排的两行不是
+    if (pieces.length === 1 && pieces[0] === '-' && after?.tag === tag && !BLOCK_TAGS.has(tag) && /^\d[\d.]*%$/.test(after.pieces[0]!)) {
+      parts.splice(i, 2, { tag, pieces: ['-' + after.pieces[0]!, ...after.pieces.slice(1)] })
+      continue
+    }
+    let end = i
+    while (parts[end]?.tag === tag && parts[end]!.pieces.length === 1 && /^[\d.,]$/.test(parts[end]!.pieces[0]!)) end++
+    if (end - i < 2 || (parts[end]?.tag === tag && /[MRT]/.test(overviewTokenKind(parts[end]!.pieces[0]!)))) continue
+    parts.splice(i, end - i, { tag: '', pieces: [parts.slice(i, end).map((part) => part.pieces[0]).join('')] })
+  }
+  return joinNumberPieces(parts.flatMap((part) => part.pieces))
+}
+
+/** 单位、小数点、逗号跟前面的数是一个数，“¥”跟后面的是一个数；“61”后面的“56”不是 */
+function continuesNumber(prev: string, next: string): boolean {
+  if (!NUMERIC_PIECE_RE.test(prev) || !NUMERIC_PIECE_RE.test(next) || next.startsWith('¥')) return false
+  return !/^\d/.test(next) || /[¥.,]$/.test(prev)
+}
+
+function joinNumberPieces(pieces: string[]): string[] {
+  const joined: string[] = []
+  for (const piece of pieces) {
+    if (joined.length > 0 && continuesNumber(joined.at(-1)!, piece)) joined[joined.length - 1] += piece
+    else joined.push(piece)
+  }
+  return joined
+}
+
+/** 数值还没画出来时空着的那一格（骨架）。图标、圆点、分隔线不算；空的 span 多半是图标，写明是数值的才算 */
+function isEmptySlot(node: Node): boolean {
+  if (node.nodeType !== 1) return false
+  const el = node as Element
+  const name = el.getAttribute('class') ?? ''
+  return (
+    !OVERVIEW_SKIP_TAGS.has(el.tagName.toUpperCase()) &&
+    !/^(?:I|IMG|BR|HR|CANVAS|INPUT|BUTTON)$/.test(el.tagName) &&
+    !/icon|tip|help|point|dot|arrow|divider|underline/i.test(name) &&
+    (el.tagName !== 'SPAN' || !name || /num|val|data|count|amount|skeleton|placeholder/i.test(name)) &&
+    isOwnVisible(el) &&
+    !el.querySelector('svg, img, canvas, input, button, [class*="icon"]') &&
+    !readVisibleText(el, false)
+  )
+}
+
+/** 把对比、参照值和它们的数标成 X，剩下的才可能是这个指标自己的数 */
+function dropComparisons(tokens: OverviewToken[]): void {
+  /** “较昨日”“↑”后面的数：挨着另一个数时是变化（“较昨日 / 3 / 61”）；后面跟着名字的是小指标（“↑ / 3 / 成交人数”） */
+  const changeKind = (at: number): OverviewTokenKind => {
+    const following = kindsOf(tokens.slice(at + 1, at + 4))
+    if (/^[MRT](?![NSPB])/.test(following)) return 'N'
+    return /^N(?![MRT](?![NSPB]))/.test(following) || /NX*$/.test(kindsOf(tokens.slice(0, at))) ? 'X' : 'D'
+  }
+
+  tokens.forEach((token, i) => {
+    const { kind, group } = token
+    const prev = tokens[i - 1]
+    const next = tokens[i + 1]
+    if (kind !== 'W' && kind !== 'F') return
+    token.kind = 'X'
+    if (prev?.group === group) {
+      // 词写在后面：“+3 较昨日”；“-- 较上场”后面另有数时，“--”是对比值
+      if (next?.group !== group) {
+        if (prev.kind === 'B' && next?.kind === 'N') prev.kind = 'X'
+        return
+      }
+      if (kind === 'W' && /[SP]/.test(prev.kind)) return
+    }
+    if (!next) return
+    if (/[SP]/.test(next.kind)) next.kind = 'X'
+    // “对比”可能只是个按钮，隔开写的“-”后面另有数才是它的
+    else if (next.kind === 'B' && (next.group === group || tokens[i + 2]?.kind === 'N')) next.kind = 'X'
+    // “昨日 206”的数一定不是自己的；环比、同比、对比只会跟百分比
+    else if (next.kind === 'N' && kind === 'F') next.kind = 'X'
+    else if (next.kind === 'N' && !/^[环同对]比/.test(token.text)) next.kind = changeKind(i + 1)
+  })
+}
+
+/** 打头的一格空着 */
+function startsWithEmptySlot(node: Node): boolean {
+  if (isEmptySlot(node)) return true
+  const first = Array.from(node.childNodes).find((child) => child.nodeType !== 3 || child.nodeValue?.trim())
+  return first !== undefined && startsWithEmptySlot(first)
+}
+
+/** 标签一侧的文字，每个兄弟节点一组，空着的位置自己一组；对比、说明去掉 */
+function readOverviewSide(nodes: Node[], excludedContainers?: ReadonlySet<Element>): OverviewToken[][] {
+  const tokens: OverviewToken[] = []
+  nodes.forEach((node, index) => {
+    const group = index * 2 + 1
+    const pieces = readTextPieces(node, excludedContainers)
+    // 整块都空着；或者数值还没画出来，下面的对比已经有了
+    if ((!pieces[0] || /[WFXPS]/.test(overviewTokenKind(pieces[0]))) && startsWithEmptySlot(node)) tokens.push({ kind: 'E', text: '', group: group - 1 })
+    for (const text of pieces) {
+      const last = tokens.at(-1)
+      if (last && continuesNumber(last.text, text)) {
+        last.text += text
+        last.kind = overviewTokenKind(last.text)
+        continue
+      }
+      const kind = overviewTokenKind(text)
+      if (kind !== 'T' || /[\p{L}¥]/u.test(text)) tokens.push({ kind, text, group })
+    }
+  })
+  dropComparisons(tokens)
+  const groups: OverviewToken[][] = Array.from({ length: nodes.length * 2 }, () => [])
+  tokens.forEach((token, i) => {
+    if (token.kind !== 'X' && token.text !== '¥') groups[token.group]!.push({ ...token, apart: tokens[i - 1]?.kind === 'X' })
+  })
+  return groups.filter((group) => group.length > 0)
+}
+
+/** 数值块里带着小指标：打头的是主数字，后面每个名字都另有自己的数（“61 / 成交人数 / 56”“61 / 56 / 成交人数”）。不是这样的就是别的指标卡 */
+const MAIN_VALUE_FIRST_RE =
+  /^([PS]*)[NBD](?:(?:[TNPSBD]*(?:M[NSBD]|R[NPSBD]))+[TNPSBD]*|(?:[TNPSBD]*(?:[NSBD]M|[NPSBD]R))+[TNPSBD]*)$/
+
+/** 由近到远取属于这个标签的文字，碰到别的指标就停。strict：只看最近的一组，并且里面只能有一个数 */
+function takeOwnTokens(groups: OverviewToken[][], strict: boolean): OverviewToken[] {
+  const tokens: OverviewToken[] = []
+  for (const group of groups) {
+    let kinds = kindsOf(group)
+    const named = /[MR]/.test(kinds)
+    if (named) {
+      // 旁边“56 / 成交人数 / +3”这样的卡片跟带小指标的数值块分不清，strict 时不认
+      if (strict) kinds = kinds.replace(/(?!^)[SBD]/g, 'P')
+      const main = MAIN_VALUE_FIRST_RE.exec(kinds)
+      if (main) tokens.push(group[main[1]!.length]!)
+    } else tokens.push(...group)
+    if (named || strict) break
+  }
+  return strict && tokens.length !== 1 ? [] : tokens
+}
+
+/**
+ * 从标签往外找它自己的数。没有数时不能去认旁边别的卡片的数字（RD-0089）：
+ * 'blank' 位置上明写着没有数；'empty' 数值的位置空着，还没画出来；undefined 标签旁边没有数值的位置。
+ */
+function findOverviewValue(
+  label: Node,
+  key: OverviewMetricKey,
+  levels: number,
+  excludedContainers?: ReadonlySet<Element>,
+  labelHasSlot = false
+): number | 'blank' | 'empty' | undefined {
+  /** 标签这一行已经有别的东西、没有数：再往外只认单独放着的一个数，“成交订单数 --”下面一行的“61” */
+  let titleRow: 'blank' | 'empty' | 'other' | undefined = labelHasSlot ? 'empty' : undefined
+  /** “↑ 61”这样的数 */
+  let doubtful: number | undefined
+
+  /** 这一侧最先碰到的数或者“-”；next：紧挨着标签 */
+  const firstMark = (groups: OverviewToken[][]): { value: number | 'blank'; next: boolean } | undefined => {
+    const slot = groups[0]?.[0]?.kind === 'E'
+    const tokens = takeOwnTokens(slot ? groups.slice(1) : groups, slot || titleRow !== undefined)
+    const at = tokens.findIndex((t) => t.kind === 'B' || (t.kind === 'N' && parseOverviewValue(key, t.text) !== undefined))
+    if (at < 0) return undefined
+    if (tokens[at]!.kind === 'B') return { value: 'blank', next: false }
+    // “↑ 61 / 转粉 / 12”：前面那个更可能是自己的
+    if (tokens.slice(0, at).some((t) => t.kind === 'D')) return undefined
+    return { value: parseOverviewValue(key, tokens[at]!.text)!, next: at === 0 && !slot && !tokens[at]!.apart }
+  }
+
+  let node = label
+  for (let level = 0; level < levels; level++) {
+    const box = node.parentElement
+    if (!box || isInsideExcludedOverviewZone(box, excludedContainers)) break
+    // 这一层还有别的大盘指标：只认紧挨着标签的那一个（<dl> 平铺），不再往外找
+    const shared = label.nodeType === 1 && (box.tagName === 'BODY' || containerHasOtherOverviewLabel(box, label as Element, key))
+    if (shared && level > 0) break
+    const siblings = Array.from(box.childNodes)
+    const at = siblings.indexOf(node as ChildNode)
+    const before = readOverviewSide(siblings.slice(0, at), excludedContainers).reverse()
+    const after = readOverviewSide(siblings.slice(at + 1), excludedContainers)
+    node = box
+    if (before.length + after.length === 0) continue
+
+    let left = firstMark(shared ? before.slice(0, 1) : before)
+    let right = firstMark(shared ? after.slice(0, 1) : after)
+
+    // 几个指标平铺在一层：看打头的是名字还是数，名字在前就只认后面的数，数在前就只认前面的
+    const row = [...before.map(kindsOf).reverse(), 'L', ...after.map(kindsOf)].join('|')
+    const valueFirst = /^(?:[NPSBD]|E\|L.*[MR]$)/.test(row)
+    const flat = shared || /(?:^|\|)T*[MR][TMR]*(?:\||$)/.test(row) || /^(?:[NPSBD]\|?[LT](?:\||$))+$/.test(row)
+    if (!valueFirst && (flat || titleRow || right?.value === 'blank' || (!right && /L\|E/.test(row)))) left = undefined
+    if (valueFirst && flat) right = undefined
+    // “61 / -- / 成交订单数”：中间的“--”是对比值
+    if (left?.value === 'blank' && /^N\|B\|L/.test(row)) left = firstMark(before.slice(1))
+
+    const found = left && right ? ((right.next || !valueFirst) && right.value !== 'blank' ? right : left) : (left ?? right)
+    if (found && found.value !== 'blank') return found.value
+    const lastLook = titleRow !== undefined
+    if (found) titleRow = 'blank'
+    else if (/L\|E/.test(row)) titleRow = 'empty'
+    if (/E/.test(row)) doubtful = undefined
+    else {
+      const change = takeOwnTokens(valueFirst ? before : after, lastLook).find((t) => t.kind === 'D')
+      doubtful ??= parseOverviewValue(key, change?.text)
+    }
+    if (!titleRow && /[MRNED]/.test(row)) titleRow = 'other'
+    // 数在前、名字在后的，名字下面不会再有数
+    if (lastLook || left) break
+  }
+  return titleRow === 'other' ? doubtful : titleRow
+}
+
+/** “正在讲解的商品”那张卡：里面的累计成交金额、累计成交件数是这一个商品的，不是全场的 */
+function inProductCard(label: Element): boolean {
+  let box = label.parentElement
+  for (let i = 0; box && box.tagName !== 'BODY' && i < 10; i++, box = box.parentElement) {
+    const text = readVisibleText(box, false).replace(/\s+/g, '')
+    if (/直播间(?:用户支付|成交)金额|在线人数|人均观看时长/.test(text)) return false
+    if (/近5分钟|未支付订单数|购物车序号|曝光-成交转化率/.test(text)) return true
+  }
+  return false
 }
 
 /**
@@ -1064,6 +1310,19 @@ export function readScreenOverview(
   if (!body) return undefined
 
   const result: ScreenOverviewMetrics = {}
+  /**
+   * 件数、用户支付金额跟订单数、成交金额不是一个数，整页都没有后者时才拿来顶：混着认，数字会来回跳（RD-0089）。
+   * 只有名字、旁边没有数值位置的不算有（趋势图上方的“成交金额”是选项）
+   */
+  const substitutes: ScreenOverviewMetrics = {}
+  const seen = new Set<OverviewMetricKey>()
+  const put = (key: OverviewMetricKey, label: string, value: number | 'blank' | 'empty' | undefined): void => {
+    const substitute = /件数|用户支付金额/.test(label.replace(/\s+/g, ''))
+    if (!substitute && value !== undefined) seen.add(key)
+    if (typeof value !== 'number') return
+    if (substitute) substitutes[key] ??= value
+    else result[key] = value
+  }
   const allElements = Array.from(body.querySelectorAll('*'))
 
   for (const el of allElements) {
@@ -1079,16 +1338,16 @@ export function readScreenOverview(
     if (!isElementVisible(el) || isInsideExcludedOverviewZone(el, excludedContainers)) continue
 
     // 1. 容器直接文本节点为标签 + 子节点为数值（兼容 mock/zhongkong/screen.html 的 <section>在线人数<strong>1,284</strong></section>）
+    let labelHasSlot = false
     const directText = readDirectText(el)
     if (directText && el.children.length > 0) {
       const directKey = matchOverviewMetricKey(directText)
-      if (directKey && result[directKey] === undefined) {
-        const children = Array.from(el.children)
-        const val =
-          extractValueFromCandidateNodes(children, directKey) ??
-          extractValueFromCandidateNodes(Array.from(el.querySelectorAll('*')), directKey)
-        if (val !== undefined) {
-          result[directKey] = val
+      const labelNode = Array.from(el.childNodes).find((n) => n.nodeType === 3 && n.nodeValue?.trim())
+      if (directKey && labelNode && result[directKey] === undefined) {
+        const found = findOverviewValue(labelNode, directKey, 1, excludedContainers)
+        labelHasSlot = found === 'empty'
+        if (found !== undefined && !labelHasSlot) {
+          put(directKey, directText, found)
           continue
         }
       }
@@ -1099,72 +1358,36 @@ export function readScreenOverview(
 
     // 2. 独立标签元素 + 兄弟/同卡片数值节点（常见 Arco / Auxo / 罗盘指标卡）
     const labelKey = matchOverviewMetricKey(visibleText)
-    if (labelKey && result[labelKey] === undefined) {
+    if (labelKey && result[labelKey] === undefined && !inProductCard(el)) {
       // 跳过仅包裹更深层同类标签的外层元素，优先从最内层标签元素出发
       const hasInnerMatchingChild = Array.from(el.children).some(
         (child) => isOwnVisible(child) && matchOverviewMetricKey(readVisibleText(child, true)) === labelKey
       )
       if (hasInnerMatchingChild) continue
 
-      let found: number | undefined
-
-      // 2a. 优先检查紧邻下一个兄弟元素（兼容 <dl><dt>标签</dt><dd>数值</dd></dl>）
-      const nextSib = el.nextElementSibling
-      if (nextSib && isOwnVisible(nextSib) && !isInsideExcludedOverviewZone(nextSib, excludedContainers)) {
-        const nextText = readVisibleText(nextSib, true)
-        if (matchOverviewMetricKey(nextText) === undefined) {
-          found =
-            extractValueFromCandidateNodes([nextSib], labelKey) ??
-            extractValueFromCandidateNodes(Array.from(nextSib.querySelectorAll('*')), labelKey)
-        }
-      }
-
-      // 2b. 沿父容器向上最多找 2 层独立指标卡（禁止跨越包含其他指标标签的多卡容器）
-      let container: Element | null = el.parentElement
-      for (let depth = 0; found === undefined && depth < 2 && container && container !== body; depth++) {
-        if (isInsideExcludedOverviewZone(container, excludedContainers)) break
-        if (containerHasOtherOverviewLabel(container, el, labelKey)) break
-
-        // 独立单卡内兼容“数值在前、标签在后”的布局
-        if (depth === 0 && el.previousElementSibling && isOwnVisible(el.previousElementSibling)) {
-          found =
-            extractValueFromCandidateNodes([el.previousElementSibling], labelKey) ??
-            extractValueFromCandidateNodes(Array.from(el.previousElementSibling.querySelectorAll('*')), labelKey)
-        }
-        if (found === undefined) {
-          const siblings = Array.from(container.children).filter((c) => c !== el && !c.contains(el))
-          found =
-            extractValueFromCandidateNodes(siblings, labelKey, el) ??
-            extractValueFromCandidateNodes(Array.from(container.querySelectorAll('*')), labelKey, el)
-        }
-        if (found === undefined) {
-          const parentDirect = readDirectText(container)
-          if (parentDirect) found = parseOverviewValue(labelKey, parentDirect, false)
-        }
-        container = container.parentElement
-      }
-
-      if (found !== undefined) {
-        result[labelKey] = found
-        continue
-      }
+      // 全场那张大卡的名字外面包了四层；别的“成交金额”还是只往外找两层，免得找到旁边别的数
+      const found = findOverviewValue(el, labelKey, labelKey === 'gmvYuan' && /^直播间/.test(visibleText) ? 5 : 2, excludedContainers, labelHasSlot)
+      put(labelKey, visibleText, found)
+      if (found !== undefined) continue
     }
 
-    // 3. 单行内联节点：“在线人数：1,284” / “成交金额 ¥1.2万”
+    // 3. 单行内联节点：“在线人数：1,284” / “成交金额 ¥1.2万” / “成交金额：--”
     if (el.children.length === 0) {
       const inlineMatch = visibleText.match(
-        /^([^\d¥￥:：\s]{2,16})\s*[:：]?\s*([¥￥]?\s*\d[\d,.]*(?:\s*[万wW])?(?:\s*[元次件个笔人单])?)$/
+        /^([^\d¥￥:：\s]{2,16}?)\s*[:：]?\s*([¥￥]?\s*\d[\d,.]*(?:\s*[万wW])?(?:\s*(?:人次|[元次件个笔人单]))?|[¥￥]?\s*[—–－﹣‑−-]+|暂无(?:数据)?)$/
       )
       if (inlineMatch) {
         const inlineKey = matchOverviewMetricKey(inlineMatch[1])
         if (inlineKey && result[inlineKey] === undefined) {
-          const val = parseOverviewValue(inlineKey, inlineMatch[2], true)
-          if (val !== undefined) result[inlineKey] = val
+          put(inlineKey, inlineMatch[1]!, /\d/.test(inlineMatch[2]!) ? parseOverviewValue(inlineKey, inlineMatch[2]) : 'blank')
         }
       }
     }
   }
 
+  for (const key of Object.keys(substitutes) as OverviewMetricKey[]) {
+    if (!seen.has(key)) result[key] = substitutes[key]
+  }
   return Object.keys(result).length > 0 ? result : undefined
 }
 

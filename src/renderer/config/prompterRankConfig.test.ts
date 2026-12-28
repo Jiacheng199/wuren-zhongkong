@@ -3,10 +3,12 @@ import { act, createElement as h } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_PRODUCT_COLLECT_FIELDS, DEFAULT_PROMPTER_PRODUCT_RANK } from '@shared/productMetrics'
+import { DEFAULT_PROMPTER_SCREEN } from '@shared/prompterScreen'
 import type { SessionConfig } from '@shared/types'
 import { defaultConfig, sanitizeConfig } from '../../main/config/sanitize'
-import { ModeSection, PrompterRankSection } from './ExplainPanel'
+import { ExplainPanel, ModeSection } from './ExplainPanel'
 import { dirtySections } from './logic'
+import { PrompterPanel, PrompterRankSection } from './PrompterPanel'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -43,7 +45,7 @@ describe('提词屏 · 直播大屏后台采集配置（RD-0068 / RD-0082）', (
     renderSection(base, onPatch)
 
     expect(host.textContent).toContain('提词屏 · 直播大屏后台采集')
-    expect(host.textContent).toContain('进入中控台后自动后台连接直播大屏')
+    expect(host.textContent).toContain('开播后自动在后台连直播大屏')
     expect(host.textContent).toContain('直播大屏状态条')
 
     // 三个开关：显示商品榜 / 自动后台连接 / 高亮提醒
@@ -132,9 +134,10 @@ describe('提词屏 · 直播大屏后台采集配置（RD-0068 / RD-0082）', (
     expect(onPatch).not.toHaveBeenCalled()
   })
 
-  it('关闭商品榜后禁用自动连接、来源、条数、排序、采集字段与高亮开关', () => {
+  it('关闭商品榜、也关了下单提示时，禁用自动连接、来源、条数、排序、采集字段与高亮开关', () => {
     const cfg: SessionConfig = {
       ...defaultConfig(),
+      prompterScreen: { ...DEFAULT_PROMPTER_SCREEN, orderAlert: { enabled: false } },
       prompterProductRank: { ...DEFAULT_PROMPTER_PRODUCT_RANK, enabled: false, topN: 4 }
     }
     renderSection(cfg, vi.fn())
@@ -149,7 +152,14 @@ describe('提词屏 · 直播大屏后台采集配置（RD-0068 / RD-0082）', (
     expect(fieldCheckboxes().every((f) => f.disabled)).toBe(true)
   })
 
-  it('dirtySections 能识别 prompterProductRank 任意字段变化并归类到 explain 页', () => {
+  it('只关商品榜、下单提示还开着：大屏照样要连，连接和来源还能改', () => {
+    renderSection({ ...defaultConfig(), prompterProductRank: { ...DEFAULT_PROMPTER_PRODUCT_RANK, enabled: false } }, vi.fn())
+    expect(switches()[1]!.disabled).toBe(false)
+    expect(groupRadios('默认大屏来源').every((b) => !b.disabled)).toBe(true)
+    expect(groupRadios('商品榜展示条数').every((b) => b.disabled)).toBe(true)
+  })
+
+  it('dirtySections 能识别 prompterProductRank 任意字段变化并归类到“提词屏”页', () => {
     const saved = defaultConfig()
     expect(dirtySections(saved, saved, false)).toEqual([])
 
@@ -167,7 +177,7 @@ describe('提词屏 · 直播大屏后台采集配置（RD-0068 / RD-0082）', (
         ...saved,
         prompterProductRank: { ...DEFAULT_PROMPTER_PRODUCT_RANK, ...patch }
       }
-      expect(dirtySections(changed, saved, false)).toEqual(['explain'])
+      expect(dirtySections(changed, saved, false)).toEqual(['prompter'])
     }
   })
 
@@ -192,6 +202,15 @@ describe('提词屏 · 直播大屏后台采集配置（RD-0068 / RD-0082）', (
     expect(host.textContent).toContain('点击-成交转化率')
     expect(host.textContent).toContain('曝光-成交转化率')
   })
+})
+
+it('商品榜的设置在“提词屏”页，“讲解”页不再有', () => {
+  const props = { config: defaultConfig(), onPatch: vi.fn(), onGo: vi.fn() }
+  act(() => root.render(h(PrompterPanel, props)))
+  expect(groupRadios('商品榜展示条数')).toHaveLength(8)
+  act(() => root.render(h(ExplainPanel, props)))
+  expect(host.textContent).toContain('持续讲解')
+  expect(host.textContent).not.toContain('直播大屏')
 })
 
 describe('讲解页 · RD-0081 接管中覆盖手动操作开关', () => {

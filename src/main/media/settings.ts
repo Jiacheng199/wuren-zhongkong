@@ -6,7 +6,7 @@
  * - checkSettings：保存前用。errors 有内容就不保存（触发词太短、没选文件……），warnings 只提醒。
  */
 import { echoPhraseOf, normalizeCueText, triggerProblem } from './match'
-import { DEFAULT_COUNTDOWN } from './countdown'
+import { COUNTDOWN_MAX_SEC, COUNTDOWN_SEC, DEFAULT_COUNTDOWN } from './countdown'
 import { obsUrlProblem } from './obs/url'
 import { CUE_LIMITS, IDLE_LOOKS, TTS_VOICES, defaultMediaSettings, type CueIssue, type IdleLook, type CueSource, type MediaCue, type MediaCueSettings, type TtsVoiceId } from './types'
 
@@ -72,6 +72,7 @@ function sanitizeCue(raw: unknown, seen: Set<string>): MediaCue {
   // 文字合成的素材用它自己的文字防回声；OBS 切场景时素材声音来自 OBS，用“素材里说的话”
   if (echo && (cue.source.type !== 'tts' || cue.playMode === 'obs')) cue.echoText = echo
   if (r['loop'] === true) cue.loop = true
+  if (typeof r['countdownSec'] === 'number') cue.countdownSec = clampInt(r['countdownSec'], 0, COUNTDOWN_MAX_SEC, COUNTDOWN_SEC)
   return cue
 }
 
@@ -101,7 +102,8 @@ export function sanitizeSettings(raw: unknown): MediaCueSettings {
       ? {
           countdown: {
             video: typeof raw['countdown']['video'] === 'boolean' ? raw['countdown']['video'] : DEFAULT_COUNTDOWN.video,
-            audio: typeof raw['countdown']['audio'] === 'boolean' ? raw['countdown']['audio'] : DEFAULT_COUNTDOWN.audio
+            audio: typeof raw['countdown']['audio'] === 'boolean' ? raw['countdown']['audio'] : DEFAULT_COUNTDOWN.audio,
+            ...(typeof raw['countdown']['lastSec'] === 'number' ? { lastSec: clampInt(raw['countdown']['lastSec'], 1, COUNTDOWN_MAX_SEC, COUNTDOWN_SEC) } : {})
           }
         }
       : {}),

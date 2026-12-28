@@ -128,12 +128,39 @@ describe('快捷播放条', () => {
   })
 })
 
+describe('提词屏倒计时关掉以后', () => {
+  it('控制台素材条上照样有还剩多久', async () => {
+    const api = fakeApi(settingsWith([cue({ id: 'a', name: '休息视频' })]))
+    const playing = { playId: 'p', cueId: 'a', name: '休息视频', kind: 'video' as const, origin: { type: 'manual' as const }, since: Date.now(), started: true, loop: false, consoleEndsAt: Date.now() + 300_000 }
+    api.onStatus = (l) => {
+      l({ paused: false, voiceTrigger: true, tts: { available: true }, playerOpen: true, playing })
+      return () => undefined
+    }
+    window.wzkMedia = api
+    await render(h(MediaQuickBar, {}))
+    expect(host.textContent).toMatch(/正在播放：休息视频.*还剩 (5:00|4:59)/)
+  })
+  it('“多久切回”后面只在真会倒数时写“提词屏按这个时间倒数”', async () => {
+    const obs = (id: string, countdownSec?: number) => cue({ id, playMode: 'obs', obs: { scene: '离开画面', durationSec: 30 }, ...(countdownSec !== undefined ? { countdownSec } : {}) })
+    const says = async (video: boolean): Promise<boolean[]> => {
+      window.wzkMedia = fakeApi(settingsWith([obs('auto'), obs('on', 5), obs('off', 0)], { countdown: { video, audio: false } }))
+      act(() => root.unmount())
+      root = createRoot(host)
+      await render(h(MediaCuePanel, {}))
+      for (const i of [0, 1, 2]) await openCue(i)
+      return [...host.querySelectorAll('.mc-cue')].map((x) => x.textContent!.includes('提词屏按这个时间倒数'))
+    }
+    expect(await says(true)).toEqual([true, true, false])
+    expect(await says(false)).toEqual([false, true, false])
+  })
+})
+
 describe('素材列表', () => {
   it('素材排在最前面；收起时看得到名字、触发词、播放方式和问题，点开才有编辑框', async () => {
     const api = fakeApi(settingsWith([cue({ id: 'a', name: '加急', triggers: ['备注加急', '加急'] }), cue({ id: 'b', name: '离开', enabled: false, playMode: 'obs' })]))
     window.wzkMedia = api
     await render(h(MediaCuePanel, {}))
-    expect([...host.querySelectorAll('h2')].map((x) => x.textContent)).toEqual(['素材', '触发和停止', '声音和画面'])
+    expect([...host.querySelectorAll('h2')].map((x) => x.textContent)).toEqual(['素材', '触发和停止', '提词屏倒计时', '声音和画面'])
     const rows = [...host.querySelectorAll('.mc-cue')].map((x) => x.textContent!)
     expect(rows[0]).toMatch(/加急.*备注加急、加急.*音频文件.*播放.*删除/)
     expect(host.querySelector('.mc-cue .mc-tag')!.closest('.mc-cue')!.getAttribute('data-cue')).toBe('b')
@@ -202,7 +229,7 @@ describe('素材列表', () => {
   it('extra 放在素材列表和“触发和停止”中间', async () => {
     window.wzkMedia = fakeApi(settingsWith([]))
     await render(h(MediaCuePanel, { extra: h('h2', null, '按商品找素材') }))
-    expect([...host.querySelectorAll('h2')].map((x) => x.textContent)).toEqual(['素材', '按商品找素材', '触发和停止', '声音和画面'])
+    expect([...host.querySelectorAll('h2')].map((x) => x.textContent)).toEqual(['素材', '按商品找素材', '触发和停止', '提词屏倒计时', '声音和画面'])
   })
 })
 
@@ -386,5 +413,37 @@ describe('面板：OBS', () => {
     expect(pw.value).toBe('')
     expect(host.textContent).not.toContain('obs-pw')
     expect(buttonOf('保存素材')!.disabled).toBe(true)
+  })
+})
+
+describe('提词屏倒计时', () => {
+  const pick = async (el: HTMLSelectElement, value: string): Promise<void> =>
+    act(async () => {
+      el.value = value
+      el.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+  it('老配置显示视频开、声音关、最后 3 秒；改了秒数存进 countdown', async () => {
+    const api = fakeApi(settingsWith([cue({ id: 'a', name: '休息' })]))
+    window.wzkMedia = api
+    await render(h(MediaCuePanel, {}))
+    const sec = host.querySelector<HTMLSelectElement>('select[aria-label="最后几秒放大数数"]')!
+    expect(sec.value).toBe('3')
+    await pick(sec, '10')
+    await click(buttonOf('保存素材'))
+    expect(vi.mocked(api.saveSettings).mock.calls[0]![0].countdown).toEqual({ video: true, audio: false, lastSec: 10 })
+  })
+  it('单条素材另设：选“不显示”存 0，选回“按统一设置”就去掉', async () => {
+    const api = fakeApi(settingsWith([cue({ id: 'a', name: '休息', triggers: ['休息一下'] })]))
+    window.wzkMedia = api
+    await render(h(MediaCuePanel, {}))
+    await openCue()
+    const own = [...host.querySelectorAll<HTMLLabelElement>('.mc-field label')].find((l) => l.textContent === '提词屏倒计时')!
+    const select = host.querySelector<HTMLSelectElement>(`#${CSS.escape(own.htmlFor)}`)!
+    await pick(select, '0')
+    await click(buttonOf('保存素材'))
+    expect(vi.mocked(api.saveSettings).mock.calls[0]![0].cues[0]).toMatchObject({ countdownSec: 0 })
+    await pick(select, '')
+    await click(buttonOf('保存素材'))
+    expect(vi.mocked(api.saveSettings).mock.calls[1]![0].cues[0]).not.toHaveProperty('countdownSec')
   })
 })

@@ -19,6 +19,8 @@ export interface AcceptanceRow {
   submissions: AcceptanceTestResult[]
   isCurrentVersion: boolean
   isPending: boolean
+  /** Mac 后台判定的老验收，本机没提交过、也不是当前版本：收进折叠组 */
+  isStale: boolean
   isLocallyPassed: boolean
   hasUnsyncedSubmission: boolean
   effectiveStatus: string
@@ -26,7 +28,7 @@ export interface AcceptanceRow {
   catalogMissing?: boolean
 }
 
-export type AcceptanceGroupId = 'current-pending' | 'earlier-pending' | 'done-or-submitted'
+export type AcceptanceGroupId = 'current-pending' | 'earlier-pending' | 'done-or-submitted' | 'stale-pending'
 
 export interface AcceptanceGroup {
   id: AcceptanceGroupId
@@ -37,6 +39,8 @@ export interface AcceptanceGroup {
 export interface AcceptancePendingCounts {
   current: number
   earlier: number
+  /** 自动收起的，不计入 total 和徽标 */
+  stale: number
   total: number
   badge: number
 }
@@ -232,6 +236,7 @@ export function mergeAcceptanceRows(state: AcceptanceState): AcceptanceRow[] {
       submissions,
       isCurrentVersion,
       isPending,
+      isStale: isPending && !!item.stale && !isCurrentVersion && !latestSubmission,
       isLocallyPassed,
       hasUnsyncedSubmission,
       effectiveStatus: eff.text,
@@ -319,6 +324,7 @@ function compareDoneOrSubmitted(a: AcceptanceRow, b: AcceptanceRow): number {
  * 1. 当前版本 <appVersion> 待验收（RD 编号倒序）
  * 2. 更早版本待验收（最新版本号倒序，无版本排后，再按 RD 编号倒序）
  * 3. 近期已完成 / 本机已提交（all/tested 显示；pending 下保留本机刚提交待同步或刚通过的条目防止瞬间消失）
+ * 4. 较早版本，已自动收起（最后，界面上默认折叠）
  */
 export function groupAcceptanceRows(
   rows: AcceptanceRow[],
@@ -337,11 +343,13 @@ export function groupAcceptanceRows(
   const currentPending: AcceptanceRow[] = []
   const earlierPending: AcceptanceRow[] = []
   const doneOrSubmitted: AcceptanceRow[] = []
+  const stalePending: AcceptanceRow[] = []
 
   for (const row of filtered) {
     const activelyPending = row.isPending && !row.isLocallyPassed
     if (activelyPending) {
-      if (row.isCurrentVersion) currentPending.push(row)
+      if (row.isStale) stalePending.push(row)
+      else if (row.isCurrentVersion) currentPending.push(row)
       else earlierPending.push(row)
       continue
     }
@@ -364,6 +372,7 @@ export function groupAcceptanceRows(
   currentPending.sort(compareRdDesc)
   earlierPending.sort(compareEarlierPending)
   doneOrSubmitted.sort(compareDoneOrSubmitted)
+  stalePending.sort(compareEarlierPending)
 
   const groups: AcceptanceGroup[] = []
   if (currentPending.length > 0) {
@@ -387,22 +396,31 @@ export function groupAcceptanceRows(
       rows: doneOrSubmitted
     })
   }
+  if (stalePending.length > 0) {
+    groups.push({
+      id: 'stale-pending',
+      title: '较早版本，已自动收起',
+      rows: stalePending
+    })
+  }
   return groups
 }
 
 /** 计算待验收计数明细（排除本机已点“测试通过”的条目） */
 export function pendingCounts(state: AcceptanceState | null): AcceptancePendingCounts {
-  if (!state) return { current: 0, earlier: 0, total: 0, badge: 0 }
+  if (!state) return { current: 0, earlier: 0, stale: 0, total: 0, badge: 0 }
   const rows = mergeAcceptanceRows(state)
   let current = 0
   let earlier = 0
+  let stale = 0
   for (const row of rows) {
     if (!row.isPending || row.isLocallyPassed) continue
-    if (row.isCurrentVersion) current++
+    if (row.isStale) stale++
+    else if (row.isCurrentVersion) current++
     else earlier++
   }
   const total = current + earlier
-  return { current, earlier, total, badge: current > 0 ? current : total }
+  return { current, earlier, stale, total, badge: current > 0 ? current : total }
 }
 
 /** 顶栏「测试验收」页签徽标数：优先显示当前版本待验收数；当前版本为 0 时回退总待验收数 */

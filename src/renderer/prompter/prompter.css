@@ -26,6 +26,9 @@
     'rank side'
     'notices side';
   transition: box-shadow 0.3s;
+  /* 双击是切全屏，别顺带选中字留一块高亮 */
+  user-select: none;
+  cursor: default;
 }
 
 .pp.pp-no-rank {
@@ -763,6 +766,37 @@
   .pp.pp-no-rank .pp-name {
     font-size: clamp(18px, 4.4vmin, 58px);
   }
+}
+
+/* ───── 正在播的素材：整段都在，写在“正在讲解”下面，一行，放不下时名字省略、时间不省 ───── */
+.pp-media-now {
+  display: flex;
+  align-items: center;
+  gap: 0.5em;
+  margin-top: 0.35em;
+  padding: 0.12em 0.6em;
+  border-radius: 0.3em;
+  border: 1px solid rgba(245, 165, 36, 0.55);
+  background: rgba(245, 165, 36, 0.12);
+  color: #f5a524;
+  font-size: clamp(16px, 3.2vmin, 48px);
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.pp-media-now-label,
+.pp-media-now-left {
+  flex: none;
+  font-size: 0.75em;
+}
+.pp-media-now-name {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text);
+}
+.pp-media-now-left b {
+  font-size: 1.75em;
 }
 
 /* ───── 素材快播完的倒计时（RD-0037）：最后 3 秒盖在上半部分，播完、被停就消失 ───── */

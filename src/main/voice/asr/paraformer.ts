@@ -22,7 +22,8 @@ import { realTimers, type AsrError, type AsrListeners, type AsrState, type Strea
 
 /** ws 库的 WebSocket 刚好满足这个形状；测试里换成假的 */
 export interface MiniSocket {
-  send(data: string | Uint8Array): void
+  /** cb：数据交给系统发出去了（出错时带 err） */
+  send(data: string | Uint8Array, cb?: (err?: Error) => void): void
   close(): void
   on(event: 'open', fn: () => void): unknown
   on(event: 'message', fn: (data: unknown, isBinary: boolean) => void): unknown
@@ -52,6 +53,48 @@ export interface ParaformerOptions {
   timers?: Timers
   reconnectBaseMs?: number
   reconnectMaxMs?: number
+  /** 新发出去的音频秒数（计费用量）。每约 1 分钟报一次，连接结束时补齐 */
+  onUsage?: (usage: AsrUsage) => void
+}
+
+export interface AsrUsage {
+  task: string
+  model: string
+  url: string
+  seconds: number
+}
+
+const USAGE_STEP_SEC = 60
+
+/**
+ * 一次识别任务用了多少秒。百炼按输入音频的秒数计费，静音也算，所以按本机真的发出去的音频算。
+ * 每句话说完时服务端给出计费秒数（payload.usage.duration），比本机算的多就补上差额；
+ * 比本机少不往下减：文档没写明它含不含句子之间的静音，结果也总比刚发出去的音频晚一点。
+ */
+export function createAudioTally(sampleRate: number, report: (seconds: number) => void) {
+  let sent = 0
+  let extra = 0 // 服务端比本机多算的，也按采样点数记
+  let reported = 0
+  const settle = (total: number): void => {
+    if (total <= reported) return
+    const seconds = total - reported
+    reported = total
+    report(seconds)
+  }
+  return {
+    sent(samples: number): void {
+      sent += samples
+      const total = Math.floor((sent + extra) / sampleRate)
+      if (total - reported >= USAGE_STEP_SEC) settle(total)
+    },
+    billed(duration: unknown): void {
+      if (typeof duration === 'number' && Number.isSafeInteger(duration)) extra = Math.max(extra, duration * sampleRate - sent)
+    },
+    /** 连接结束，不足一秒的进一。可以重复调用 */
+    finish(): void {
+      settle(Math.ceil((sent + extra) / sampleRate))
+    }
+  }
 }
 
 /** 这些错误码重连也没用，要人处理 */
@@ -59,7 +102,7 @@ const FATAL_CODE = /(InvalidApiKey|Unauthorized|AccessDenied|Arrearage|NoPermiss
 
 interface ServerMessage {
   header?: { event?: string; task_id?: string; error_code?: string; error_message?: string }
-  payload?: { output?: { sentence?: { text?: string; sentence_end?: boolean; heartbeat?: boolean } } }
+  payload?: { output?: { sentence?: { text?: string; sentence_end?: boolean; heartbeat?: boolean } }; usage?: { duration?: unknown } | null }
 }
 
 async function defaultSocketFactory(url: string, headers: Record<string, string>): Promise<MiniSocket> {
@@ -83,6 +126,7 @@ export function createParaformerAsr(options: ParaformerOptions): StreamingAsr {
   let attempt = 0
   let sentenceSeq = 0
   let reconnectTimer: unknown = null
+  let tally: ReturnType<typeof createAudioTally> | null = null
   let state: AsrState = 'idle'
 
   const setState = (s: AsrState): void => {
@@ -101,9 +145,10 @@ export function createParaformerAsr(options: ParaformerOptions): StreamingAsr {
       // 上层回调出错不影响识别
     }
   }
-  const safeSend = (ws: MiniSocket, data: string | Uint8Array): void => {
+  const safeSend = (ws: MiniSocket, data: string | Uint8Array, onSent?: () => void): void => {
     try {
-      ws.send(data)
+      if (onSent) ws.send(data, (err) => { if (!err) onSent() })
+      else ws.send(data)
     } catch (err) {
       // 连接正在关：这一帧丢掉，close 事件会触发重连
       emitError({ code: 'SendFailed', message: err instanceof Error ? err.message : String(err), fatal: false })
@@ -173,6 +218,7 @@ export function createParaformerAsr(options: ParaformerOptions): StreamingAsr {
       attempt = 0
       setState('open')
     } else if (event === 'result-generated') {
+      tally?.billed(msg.payload?.usage?.duration)
       const sentence = msg.payload?.output?.sentence
       if (!sentence || sentence.heartbeat) return
       const text = sentence.text ?? ''
@@ -232,6 +278,16 @@ export function createParaformerAsr(options: ParaformerOptions): StreamingAsr {
       return
     }
     socket = ws
+    const usageOf = { task: connectingTask, model, url }
+    const mine = createAudioTally(options.sampleRate ?? 16000, (seconds) => {
+      try {
+        options.onUsage?.({ ...usageOf, seconds })
+      } catch {
+        // 记账出错不影响识别
+      }
+    })
+    tally = mine
+    ws.on('close', () => mine.finish())
     ws.on('open', guarded(() => {
       if (socket === ws && !stopping) safeSend(ws, runTask())
     }))
@@ -259,7 +315,8 @@ export function createParaformerAsr(options: ParaformerOptions): StreamingAsr {
     },
     sendAudio(pcm) {
       if (!socket || !started) return
-      safeSend(socket, new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength))
+      const mine = tally
+      safeSend(socket, new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength), () => mine?.sent(pcm.length))
     },
     async stop() {
       stopping = true
@@ -292,6 +349,8 @@ export function createParaformerAsr(options: ParaformerOptions): StreamingAsr {
           // 忽略
         }
       }
+      tally?.finish()
+      tally = null
       socket = null
       started = false
       setState('closed')
@@ -301,13 +360,14 @@ export function createParaformerAsr(options: ParaformerOptions): StreamingAsr {
 }
 
 /** 从环境变量建：DASHSCOPE_API_KEY（必需）、WZK_ASR_URL、WZK_ASR_VOCABULARY_ID、WZK_ASR_MODEL。没有密钥返回 null */
-export function createParaformerFromEnv(env: Record<string, string | undefined> = process.env): StreamingAsr | null {
+export function createParaformerFromEnv(env: Record<string, string | undefined> = process.env, onUsage?: ParaformerOptions['onUsage']): StreamingAsr | null {
   const apiKey = env['DASHSCOPE_API_KEY']
   if (!apiKey) return null
   return createParaformerAsr({
     apiKey,
     url: env['WZK_ASR_URL'] || undefined,
     vocabularyId: env['WZK_ASR_VOCABULARY_ID'] || undefined,
-    model: env['WZK_ASR_MODEL'] || undefined
+    model: env['WZK_ASR_MODEL'] || undefined,
+    onUsage
   })
 }

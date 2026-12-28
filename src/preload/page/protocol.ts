@@ -2,7 +2,7 @@
  * D 路自己加的约定（@shared/adapter 里还没有的部分）。集成时建议并进 src/shared/adapter.ts。
  * 这个文件不依赖 electron，主进程和预加载脚本都能引用。
  */
-import type { LocateResult, LocateTarget, PageRules, PageSnapshot, Rect } from '@shared/adapter'
+import type { LocateResult, LocateTarget, PageComment, PageRules, PageSnapshot, Rect } from '@shared/adapter'
 import type { ActionKind, PageRowTarget } from '@shared/types'
 
 /** 主进程 → 页面的补充通道（和 PAGE_CHANNELS 一样是一问一答） */
@@ -49,6 +49,14 @@ export interface FrameBeat {
   visible: boolean
   /** 报的时刻（页面的时钟） */
   at: number
+}
+
+/** 上报的评论。比 @shared/adapter 的 PageComment 多两个标记 */
+export interface PageCommentEx extends PageComment {
+  /** 确定是在列表末尾新追加的 */
+  appended?: boolean
+  /** 运营翻评论时露出来的、以前没读到过的旧评论，排在同一次重读里读过的那些后面。同时带 snapshotIndex：只记录、不回复，也不当成最新的显示 */
+  history?: boolean
 }
 
 export type PageBlockerKind = 'idleProtection'

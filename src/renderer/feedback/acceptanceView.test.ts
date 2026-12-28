@@ -183,7 +183,7 @@ describe('acceptanceView 纯视图模型', () => {
       ],
       submissions: [sub({ rdId: 'RD-0060', outcome: 'passed', syncStatus: 'pending' })]
     })
-    expect(pendingCounts(mixed)).toEqual({ current: 1, earlier: 1, total: 2, badge: 1 })
+    expect(pendingCounts(mixed)).toEqual({ current: 1, earlier: 1, stale: 0, total: 2, badge: 1 })
     expect(pendingBadgeCount(mixed)).toBe(1)
 
     const onlyEarlier = makeState({
@@ -194,8 +194,32 @@ describe('acceptanceView 纯视图模型', () => {
         item({ rdId: 'RD-0049', releaseVersions: ['0.1.99'], status: '待验证' })
       ]
     })
-    expect(pendingCounts(onlyEarlier)).toEqual({ current: 0, earlier: 2, total: 2, badge: 2 })
+    expect(pendingCounts(onlyEarlier)).toEqual({ current: 0, earlier: 2, stale: 0, total: 2, badge: 2 })
     expect(pendingBadgeCount(onlyEarlier)).toBe(2)
+  })
+
+  it('老验收单独收在最后一组，不计入徽标；本机提交过或就是当前版本的不收', () => {
+    const items = [
+      item({ rdId: 'RD-0061' }),
+      item({ rdId: 'RD-0017', releaseVersions: ['0.1.97'], stale: 'old' }),
+      item({ rdId: 'RD-0016', releaseVersions: ['0.1.96'], stale: 'old' }),
+      item({ rdId: 'RD-0060', releaseVersions: ['0.1.126'], stale: 'old' })
+    ]
+    const ids = (state: AcceptanceState, scope: 'pending' | 'all' | 'tested' = 'pending', query = '') =>
+      Object.fromEntries(groupAcceptanceRows(mergeAcceptanceRows(state), { scope, type: 'all', query }).map((g) => [g.id, g.rows.map((r) => r.item.rdId)]))
+
+    const state = makeState({ items })
+    expect(ids(state)).toEqual({ 'current-pending': ['RD-0061', 'RD-0060'], 'stale-pending': ['RD-0017', 'RD-0016'] })
+    expect(ids(state, 'all')['stale-pending']).toEqual(['RD-0017', 'RD-0016'])
+    expect(ids(state, 'pending', '17')).toEqual({ 'stale-pending': ['RD-0017'] })
+    expect(pendingCounts(state)).toEqual({ current: 2, earlier: 0, stale: 2, total: 2, badge: 2 })
+    expect(pendingBadgeCount(makeState({ items: [items[1]!, items[2]!] }))).toBe(0)
+
+    for (const outcome of ['retest', 'failed'] as const) {
+      const back = makeState({ items, submissions: [sub({ rdId: 'RD-0017', outcome, syncStatus: 'localOnly' })] })
+      expect(ids(back)['earlier-pending']).toEqual(['RD-0017'])
+      expect(ids(back)['stale-pending']).toEqual(['RD-0016'])
+    }
   })
 
   it('正确生成 Mac 后台连接态文案', () => {

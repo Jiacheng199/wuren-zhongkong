@@ -10,7 +10,10 @@ import {
   type ProductRankSortBy,
   type PrompterProductRankConfig
 } from '@shared/productMetrics'
+import { PROMPTER_MESSAGE_MAX, PROMPTER_PRESETS_MAX, type PrompterPreset } from '@shared/prompterMessage'
+import { DEFAULT_PROMPTER_SCREEN, OBS_PICTURE_FPS, OBS_SOURCE_NAME_MAX, type PrompterScreenConfig } from '@shared/prompterScreen'
 import { DEFAULT_LIMITS, DEFAULT_VOICE, type AutomationLevel, type Product, type ProductKnowledge, type SessionConfig, type TimelineRule } from '@shared/types'
+import { clean } from '../prompter/liveComments'
 
 function cloneDefaultPrompterProductRank(): PrompterProductRankConfig {
   return {
@@ -18,6 +21,8 @@ function cloneDefaultPrompterProductRank(): PrompterProductRankConfig {
     collectFields: { ...DEFAULT_PRODUCT_COLLECT_FIELDS }
   }
 }
+
+const cloneDefaultPrompterScreen = (): PrompterScreenConfig => structuredClone(DEFAULT_PROMPTER_SCREEN)
 
 export function defaultConfig(): SessionConfig {
   return {
@@ -30,6 +35,7 @@ export function defaultConfig(): SessionConfig {
     voiceIntentModel: { enabled: false },
     commentReply: { ...DEFAULT_COMMENT_REPLY },
     prompterProductRank: cloneDefaultPrompterProductRank(),
+    prompterScreen: cloneDefaultPrompterScreen(),
     overrideManualWhileRunning: true,
     limits: { ...DEFAULT_LIMITS }
   }
@@ -170,6 +176,77 @@ function sanitizePrompterProductRank(raw: unknown, problems: string[]): Prompter
     }
   }
   return out
+}
+
+/** 提词屏上的实时评论、下单提示、OBS 画面（RD-0088～0090） */
+function sanitizePrompterScreen(raw: unknown, problems: string[]): PrompterScreenConfig {
+  const out = cloneDefaultPrompterScreen()
+  if (raw === undefined) return out // 旧配置文件没有这个字段：用默认，不算问题
+  if (!isObj(raw)) {
+    problems.push('「提词屏」的设置格式不对，已恢复成默认')
+    return out
+  }
+  const group = (key: keyof PrompterScreenConfig, label: string): Record<string, unknown> => {
+    const v = raw[key]
+    if (isObj(v)) return v
+    if (v !== undefined) problems.push(`「${label}」格式不对，已恢复成默认`)
+    return {}
+  }
+  const flag = (v: unknown, label: string, fallback: boolean): boolean => {
+    if (typeof v === 'boolean') return v
+    if (v !== undefined) problems.push(`「${label}」开关格式不对，已改成${fallback ? '开启' : '关闭'}`)
+    return fallback
+  }
+  const comments = group('liveComments', '提词屏实时评论')
+  out.liveComments.enabled = flag(comments.enabled, '提词屏实时评论', out.liveComments.enabled)
+  out.liveComments.showUser = flag(comments.showUser, '提词屏评论显示昵称', out.liveComments.showUser)
+  out.orderAlert.enabled = flag(group('orderAlert', '提词屏下单提示').enabled, '提词屏下单提示', out.orderAlert.enabled)
+
+  const obs = group('obs', '提词屏 OBS 画面')
+  out.obs.enabled = flag(obs.enabled, '提词屏 OBS 画面', out.obs.enabled)
+  if (obs.mode === 'camera' || obs.mode === 'source') out.obs.mode = obs.mode
+  else if (obs.mode !== undefined) problems.push('「OBS 画面从哪来」填得不对，已改成整个直播画面')
+  if (typeof obs.source === 'string') {
+    out.obs.source = obs.source.trim()
+    if (Array.from(out.obs.source).length > OBS_SOURCE_NAME_MAX) {
+      out.obs.source = Array.from(out.obs.source).slice(0, OBS_SOURCE_NAME_MAX).join('').trim()
+      problems.push(`「OBS 画面看哪个来源」超过 ${OBS_SOURCE_NAME_MAX} 字，已截掉后面的部分`)
+    }
+  } else if (obs.source !== undefined) problems.push('「OBS 画面看哪个来源」格式不对，已改成跟着 OBS 现在的场景')
+  if (obs.fps !== undefined) {
+    const { min, max } = OBS_PICTURE_FPS
+    const n = typeof obs.fps === 'number' && Number.isFinite(obs.fps) ? Math.round(obs.fps) : NaN
+    out.obs.fps = Number.isNaN(n) ? OBS_PICTURE_FPS.default : Math.min(max, Math.max(min, n))
+    if (out.obs.fps !== obs.fps) problems.push(`「OBS 画面每秒几帧」${String(obs.fps)} 超出允许范围（${min}–${max} 的整数），已改成 ${out.obs.fps}`)
+  }
+  const presets = sanitizePresets(raw.messages, problems)
+  if (presets) out.messages = { presets }
+  return out
+}
+
+/** 中控发给主播的话。没写过、格式不对都返回 undefined（用自带的几条）；空数组是运营自己删光的，照留 */
+function sanitizePresets(raw: unknown, problems: string[]): PrompterPreset[] | undefined {
+  if (raw === undefined) return undefined
+  if (!isObj(raw) || !Array.isArray(raw.presets)) {
+    problems.push('「中控发给主播的话」格式不对，已恢复成自带的几条')
+    return undefined
+  }
+  const out: PrompterPreset[] = []
+  const ids = new Set<string>()
+  let cut = 0
+  for (const p of raw.presets) {
+    // 和真发出去时（prompter/messages.ts）用同一套清理，免得存下的话发不出去
+    const full = clean(isObj(p) ? p.text : undefined, Infinity)
+    if (!full) continue
+    if ([...full].length > PROMPTER_MESSAGE_MAX) cut++
+    let id = typeof p.id === 'string' ? p.id : ''
+    for (let n = 1; !id || ids.has(id); n++) id = `preset-${n}`
+    ids.add(id)
+    out.push({ id, text: clean(full, PROMPTER_MESSAGE_MAX), level: p.level === 'urgent' ? 'urgent' : 'normal' })
+  }
+  if (cut) problems.push(`「中控发给主播的话」有 ${cut} 条超过 ${PROMPTER_MESSAGE_MAX} 字，已截掉后面的部分`)
+  if (out.length > PROMPTER_PRESETS_MAX) problems.push(`「中控发给主播的话」最多 ${PROMPTER_PRESETS_MAX} 条，多出来的没留`)
+  return out.slice(0, PROMPTER_PRESETS_MAX)
 }
 
 function sanitizeKeepExplain(raw: unknown, problems: string[]): NonNullable<SessionConfig['keepExplain']> {
@@ -434,6 +511,7 @@ export function sanitizeConfig(raw: unknown, options: SanitizeOptions = {}): San
   config.voiceIntentModel = sanitizeVoiceIntentModel(raw.voiceIntentModel, problems)
   config.commentReply = sanitizeCommentReply(raw.commentReply, problems)
   config.prompterProductRank = sanitizePrompterProductRank(raw.prompterProductRank, problems)
+  config.prompterScreen = sanitizePrompterScreen(raw.prompterScreen, problems)
   config.overrideManualWhileRunning = sanitizeOverrideManualWhileRunning(raw.overrideManualWhileRunning, problems)
 
   if (isObj(raw.limits)) {

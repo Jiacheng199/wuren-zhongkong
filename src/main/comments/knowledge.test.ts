@@ -47,6 +47,14 @@ describe('按需挑商品资料', () => {
     expect(productIndexText(many).length).toBeLessThanOrEqual(MAX_INDEX_CHARS)
   })
 
+  it('简表里的名字：放得下就写全名，放不下才截短，好多放几行', () => {
+    const long = (n: number): Product[] => Array.from({ length: n }, (_, i) => P(i + 1, '测试款头层牛皮男士商务休闲德比鞋春秋百搭英伦风系带款'))
+    expect(productIndexText(long(3))).toBe([1, 2, 3].map((n) => `${n} 号：测试款头层牛皮男士商务休闲德比鞋春秋百搭英伦风系带款`).join('\n'))
+    const many = productIndexText(long(64)).split('\n')
+    expect(many).toHaveLength(64)
+    expect(many[0]).toBe('1 号：测试款头层牛皮男士商务休闲德比鞋春秋百搭英伦风系…')
+  })
+
   it('全店规则和通用问答每次都给；* 关键词不给', () => {
     const { input } = buildModelInput('3号什么皮的', [{ id: 'a', keywords: ['*'], answer: '好的' }, { id: 'b', answer: '停用', enabled: false }], { knowledge: SHOP, products: PRODUCTS })
     expect(input.knowledge).toBe(SHOP)

@@ -2,6 +2,7 @@
  * 配置界面的纯逻辑：排品、规则默认值、脚本模板。不碰 DOM，方便测试。
  */
 import type { ConfigSection } from '@shared/ipc'
+import type { ObsSourceList } from '@shared/prompterScreen'
 import type { ActionKind, ModelApiInput, ModelApiStatus, Product, SessionConfig, TimelineRule } from '@shared/types'
 import { buildRequest } from '../../main/timeline/schedule'
 
@@ -169,7 +170,7 @@ export function checkAnswer(a: StandardAnswer, products: Product[], maxChars: nu
   if (!len) errors.push('回答是空的，保存时会丢掉这一条')
   else if (len > maxChars) errors.push(`回答 ${len} 字，超过 ${maxChars} 字，保存时会截掉后面的部分`)
   if (!a.keywords?.length) warnings.push('没填“观众会怎么问”，很难匹配到这条回答')
-  if (a.cartIndex !== undefined && !products.some((p) => p.cartIndex === a.cartIndex)) warnings.push(`本场商品表里没有 ${a.cartIndex} 号`)
+  if (a.cartIndex !== undefined && products.length > 0 && !products.some((p) => p.cartIndex === a.cartIndex)) warnings.push(`本场商品表里没有 ${a.cartIndex} 号`)
   if (CONTACT_PATTERNS.some((re) => re.test(text))) warnings.push('回答里像是有联系方式或站外链接，平台可能判违规')
   return { errors, warnings }
 }
@@ -192,11 +193,6 @@ export const DIRECT_EXPLAIN_CONFIRM = '打开后，主播说到“N 号链接”
 export const INTENT_MODEL_CONFIRM =
   '打开后，主播的话里提到“N 号链接”时，软件把这句话和前面几句的文字发给你在“AI 模型”页里选的那个模型，让它判断是不是真要讲这个品（感谢下单、向观众确认这类不算）。\n\n要知道的：\n1. 每次复核会让讲解晚大约半秒到一秒；按调用次数向模型服务商付费，只有提到号码的句子才调用，没开播不调用。\n2. 发出去的只有主播说的话的文字和号码，不带音频、账号、店铺信息；主播口头念出的观众昵称会在这段文字里。\n3. 模型超时、出错或没填接口时，按原来的规则判断。'
 
-/** 空表也能通过页面核对语音讲解。 */
-export function directExplainHint(products: Product[]): string | null {
-  return products.length ? null : '还没有商品表：能在百应页面上认准是哪个商品时自己讲，认不准就出确认卡片。'
-}
-
 /** 打开要先确认，关掉直接关：返回要不要改 */
 export function confirmToEnable(next: boolean, ask: () => boolean): boolean {
   return next ? ask() : true
@@ -209,6 +205,7 @@ export const SECTION_LABEL: Record<ConfigSection, string> = {
   explain: '讲解',
   comments: '评论回复',
   media: '播素材',
+  prompter: '提词屏',
   script: '直播脚本',
   ai: 'AI 模型',
   computer: '这台电脑'
@@ -246,9 +243,10 @@ export function dirtySections(draft: SessionConfig, saved: SessionConfig, mediaD
   const diff = (pick: (c: SessionConfig) => unknown): boolean => !sameValue(pick(draft), pick(saved))
   const out: ConfigSection[] = []
   if (diff((c) => c.products)) out.push('products')
-  if (diff((c) => [c.voice, c.levels.F2, c.voiceDirectExplain, c.overrideManualWhileRunning !== false, c.keepExplain, c.prompterProductRank, EXPLAIN_LIMITS.map((k) => c.limits[k])])) out.push('explain')
+  if (diff((c) => [c.voice, c.levels.F2, c.voiceDirectExplain, c.overrideManualWhileRunning !== false, c.keepExplain, EXPLAIN_LIMITS.map((k) => c.limits[k])])) out.push('explain')
   if (diff((c) => [c.comments, c.commentReply, c.limits.autoCountdownSec])) out.push('comments')
   if (mediaDirty) out.push('media')
+  if (diff((c) => [c.prompterScreen, c.prompterProductRank])) out.push('prompter')
   if (diff((c) => [c.timeline, c.levels.F1, c.levels.F3, PAUSED_LIMITS.map((k) => c.limits[k])])) out.push('script')
   if (diff((c) => c.voiceIntentModel)) out.push('ai')
   return out
@@ -314,6 +312,32 @@ export function hasMediaApi(w: unknown = globalThis): boolean {
   return !!api && typeof api.getSettings === 'function'
 }
 
+// ---------- 提词屏 ----------
+
+/** 有没有 window.wzkPrompter（旧版主程序配新界面时没有，这时实时评论、下单提示、OBS 画面都用不了） */
+export function hasPrompterScreenApi(w: unknown = globalThis): boolean {
+  const api = (w as { wzkPrompter?: { listObsSources?: unknown } } | undefined)?.wzkPrompter
+  return !!api && typeof api.listObsSources === 'function'
+}
+
+/**
+ * 选 OBS 来源的下拉里有哪些。unlisted：已保存的名字不在列表里，要单独加一项，不能让下拉显示成别的；
+ * missing：读到了列表、确实没有这个名字。没读到列表时说不准，只显示名字。
+ */
+export function obsSourceOptions(list: ObsSourceList | null, saved: string): { unlisted: boolean; missing: boolean; groups: { label: string; names: string[] }[] } {
+  const groups = [
+    { label: '场景', names: list?.scenes ?? [] },
+    { label: '来源', names: list?.inputs ?? [] }
+  ].filter((g) => g.names.length)
+  const unlisted = saved !== '' && !groups.some((g) => g.names.includes(saved))
+  return { unlisted, missing: unlisted && list?.ok === true, groups }
+}
+
+/** 可以选的帧数。保存的不是这三个之一时也列出来 */
+export function obsFpsOptions(saved: number): number[] {
+  return [...new Set([5, 10, 15, saved])].sort((a, b) => a - b)
+}
+
 /**
  * 关配置窗口前的提醒文字：哪几页没保存、去哪里保存；都保存了返回 null。
  * pages：归右上角“保存”管的几页；aiDirty：“AI 模型”页的接口和模型，由那一页自己的按钮保存。
@@ -373,7 +397,7 @@ export function hasAppSettingsApi(w: unknown = globalThis): boolean {
 
 /** 打开“允许软件在百应页面上操作”前的二次确认文字 */
 export const ALLOW_PAGE_ACTIONS_CONFIRM =
-  '打开后，你点“确认”的讲解、弹讲解卡、回复评论，软件会在百应页面上真的点击、输入、发送；持续讲解打开时会自动续弹。随时可以按 F12 一键接管。只在你自己的账号上用。'
+  '打开后，你点“确认”的讲解、弹讲解卡、回复评论，软件会在百应页面上真的点击、输入、发送；持续讲解打开时会自动续弹。随时可以一键接管（控制台的红色按钮，或按钮上写的快捷键）。只在你自己的账号上用。'
 
 // ---------- 话术记录（CLAUDE.md 第 15 条） ----------
 

@@ -86,7 +86,15 @@ export async function launchApp(options: LaunchOptions = {}): Promise<App> {
   Object.assign(env, { WZK_MOCK: '1', WZK_USER_DATA: userData, WZK_WINDOW: 'hidden', WZK_E2E_PIPE: pipe }, options.env)
 
   const electron = createRequire(import.meta.url)('electron') as unknown as string
-  const child: ChildProcess = spawn(electron, ['-r', join(here, 'harness.cjs'), join(outDir, 'main', 'index.js')], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] })
+  // Mac 锁屏或屏幕睡了以后，系统把显示着的窗口也当成被挡住、一帧都不出，要显示窗口的几条会一直等。Windows 上不加，照实测
+  const visible = process.platform === 'darwin' ? ['--disable-backgrounding-occluded-windows'] : []
+  const child: ChildProcess = spawn(electron, [...visible, '-r', join(here, 'harness.cjs'), join(outDir, 'main', 'index.js')], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] })
+  /** 没起来就收拾干净再报错：不然整套进程和临时目录会一直留着，拖慢后面的测试 */
+  const giveUp = (why: string): Error => {
+    child.kill('SIGKILL')
+    if (!options.dataRoot) rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
+    return new Error(why)
+  }
   let out = ''
   child.stdout?.on('data', (chunk: Buffer) => (out += chunk.toString('utf8')))
   child.stderr?.on('data', (chunk: Buffer) => (out += chunk.toString('utf8')))
@@ -102,7 +110,7 @@ export async function launchApp(options: LaunchOptions = {}): Promise<App> {
       s.once('connect', () => resolveSocket(s))
       s.once('error', () => {
         s.destroy()
-        if (Date.now() > deadline) reject(new Error(`${START_MS / 1000} 秒没连上软件的测试管道：\n${out}`))
+        if (Date.now() > deadline) reject(giveUp(`${START_MS / 1000} 秒没连上软件的测试管道：\n${out}`))
         else setTimeout(attempt, 100)
       })
     }
@@ -155,7 +163,7 @@ export async function launchApp(options: LaunchOptions = {}): Promise<App> {
        return (await c.executeJavaScript('!!window.wzk && !!document.querySelector(".wzk")', true)) && (await p.executeJavaScript('!!window.__mock', true))`
     ).catch(() => false)
     if (ready) break
-    if (exited || Date.now() > readyDeadline) throw new Error(`软件启动后 ${START_MS / 1000} 秒界面还没准备好：\n${out}`)
+    if (exited || Date.now() > readyDeadline) throw giveUp(`软件启动后 ${START_MS / 1000} 秒界面还没准备好：\n${out}`)
     await sleep(100)
   }
 

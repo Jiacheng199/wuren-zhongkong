@@ -4,6 +4,7 @@
  */
 
 import type { PrompterProductRankConfig } from './productMetrics'
+import type { PrompterScreenConfig } from './prompterScreen'
 
 export type FeatureId = 'F0' | 'F1' | 'F2' | 'F3' | 'F4' | 'F5'
 
@@ -142,6 +143,8 @@ export type AlertCode =
   | 'mediaPlayFailed' // 语音播素材：播放失败、输出设备找不到、本机素材服务没起来
   | 'backupFailed' // 云端备份：连续传不上去，或者备份位置公开可读（不暂停，直播不受影响）
   | 'voiceJudgeDown' // 口令复核模型连续出错或超时：暂时只按规则判断（不暂停；模型恢复后自动清掉）
+  | 'screenDown' // 直播大屏崩溃后正在重开，或自动连了几次都没连上（不暂停，讲解和回复不受影响；读到数据后自动清掉）
+  | 'takeoverHotkeyDown' // 接管快捷键一个都没注册上（注册上后自动清掉）
   | 'other'
 
 export interface Alert {
@@ -227,7 +230,7 @@ export interface EngineState {
    */
   degraded?: { directExplain?: true; replyAuto?: true; reply?: true }
   /** unverifiedSince：讲解中的那一行滚出了屏幕，这是上一次读到的值，从这个时间起没法核对。有值时不要据此拦“正在讲解中，不重复点” */
-  currentExplain?: { cartIndex: number; productId?: string; title?: string; unverifiedSince?: number }
+  currentExplain?: { cartIndex: number; productId?: string; /** 页面的行标识，只用来查产品资料，不用来点击 */ pageRowId?: string; title?: string; unverifiedSince?: number }
   /**
    * 持续讲解（2026-12-12 定）：某个商品讲解成功后（口令确认，或运营手动点了讲解），引擎每隔 intervalSec
    * 自动点一次这一行的“弹出讲解卡”，不再逐次确认。没有在持续讲解为 undefined。
@@ -269,7 +272,7 @@ export interface LogEntry {
   id: string
   at: number
   feature: FeatureId
-  kind: ActionKind | 'takeover' | 'resume' | 'alert' | 'selfCheck' | 'skipUpcoming' | 'mediaCue' | 'appStart'
+  kind: ActionKind | 'takeover' | 'resume' | 'alert' | 'selfCheck' | 'skipUpcoming' | 'mediaCue' | 'prompterMessage' | 'appStart'
   reason?: TriggerReason
   summary: string
   status?: ActionStatus
@@ -391,6 +394,8 @@ export interface SessionConfig {
   }
   /** 提词屏“近 5 分钟商品榜”显示与高亮设置（RD-0068 / RD-0082）。不填等于默认开启 Top 5 + 信号高亮 + 自动后台大屏 */
   prompterProductRank?: PrompterProductRankConfig
+  /** 提词屏当主播副屏：OBS 画面、下单提示、实时评论（RD-0088～0090）。不填等于 DEFAULT_PROMPTER_SCREEN */
+  prompterScreen?: PrompterScreenConfig
   /**
    * 接管中（运行中）是否允许软件覆盖运营在百应页面上的手动操作，且讲解状态变化不退出接管（RD-0081）。
    * 默认 true：只有运营主动点「一键接管 / 暂停」、按快捷键或喊停止口令才退出接管；
@@ -518,6 +523,16 @@ export interface AppSettingsStatus {
   pageWindow?: boolean
   /** 这次启动百应页面是不是在独立窗口里 */
   pageWindowActive?: boolean
+  /** 一键接管的快捷键现在哪些管用；旧版主程序没有这一项，界面不能说哪个键能用 */
+  takeoverHotkey?: TakeoverHotkeyState
+}
+
+/** 键名都是给人看的写法，例如“F12”“Ctrl + F12” */
+export interface TakeoverHotkeyState {
+  /** 切到别的软件也管用的键；空 = 一个都没注册上 */
+  active: string[]
+  /** 想注册但没注册上的 */
+  failed: string[]
 }
 
 export interface AppSettingsInput {

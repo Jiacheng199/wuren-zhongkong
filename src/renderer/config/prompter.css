@@ -1,0 +1,16 @@
+/* “提词屏”一页：窗口窄时，一行放不下的按钮和下拉换到下一行，不把页面撑宽 */
+.prompter-page div.ui-row-main { flex-wrap: wrap; }
+.prompter-page div.ui-row-main .ui-row-text { flex: 1 1 200px; }
+.prompter-page .ui-row-ctl { flex: 0 1 auto; max-width: 100%; }
+.prompter-page select { min-width: 0; }
+.prompter-page .ui-row-ctl button { flex: none; white-space: nowrap; }
+/* 中控发给主播的话：一条一行，文字占满剩下的宽度 */
+.preset-row { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; margin-top: 8px; }
+.preset-row > * { flex: none; }
+.preset-row select, .preset-row button, .preset-row input { height: 32px; box-sizing: border-box; }
+.preset-row select, .preset-add { width: 64px; }
+.preset-row select.is-urgent { color: #f3a49c; border-color: #b4453c; }
+.preset-add { line-height: 32px; color: #aab0ba; }
+.preset-text { flex: 1 1 200px; min-width: 0; }
+.preset-text input { width: 100%; }
+.preset-text small { display: block; margin-top: 2px; font-size: 13px; }

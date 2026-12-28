@@ -141,12 +141,10 @@ describe.skipIf(!enabled)('联调：百应长时间未操作保护弹窗自动�
           const original = host.contentView.children.find(v => v.webContents === page)
           return !!original && original.getVisible()
         `)
-        return (
-          visible &&
-          st.mode === 'paused' &&
-          st.pausedBy === 'pageSummoned' &&
-          st.alerts.some((a) => a.code === 'pageBlocked' && a.message.includes('未成功'))
-        )
+        const ok = visible && st.mode === 'paused' && st.pausedBy === 'pageSummoned' && st.alerts.some((a) => a.code === 'pageBlocked' && a.message.includes('未成功'))
+        // 等不到时写清停在哪一步
+        if (!ok) throw new Error(JSON.stringify({ visible, mode: st.mode, pausedBy: st.pausedBy, alerts: st.alerts.map((a) => a.message.slice(0, 40)), clicks: await app.run('return h.frontClicks') }))
+        return true
       }, 15_000)
 
       // 最多点击 1 次（防死循环）

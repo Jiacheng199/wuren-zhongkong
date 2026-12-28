@@ -1,0 +1,130 @@
+/** 提词屏的 OBS 画面、下单提示、实时评论：装配和 IPC。各块的逻辑在同目录的三个文件里。 */
+import { BrowserWindow, type IpcMain, type WebContents } from 'electron'
+import type { PageComment } from '@shared/adapter'
+import { PROMPTER_MESSAGE_IPC } from '@shared/prompterMessage'
+import { DEFAULT_PROMPTER_SCREEN, PROMPTER_SCREEN_IPC, type PrompterScreenConfig, type PrompterScreenState } from '@shared/prompterScreen'
+import { createLiveCommentFeed } from './liveComments'
+import { createObsPicture, type ObsReader } from './obsPicture'
+import { createPrompterMessages, type PrompterMessagesOptions } from './messages'
+import { createOrderAlertTracker } from './orderAlert'
+
+export interface PrompterScreen {
+  getState(): PrompterScreenState
+  setConfig(config: PrompterScreenConfig | undefined): void
+  setLive(liveStartedAt: number | undefined): void
+  setScreenConnected(connected: boolean): void
+  /** resumed：大屏刚从“商品”切回“数据”后第一份读到数的快照 */
+  ingestScreenSample(sample: unknown, sourceId: number, opts?: { resumed?: boolean; rowsStale?: boolean }): void
+  /** 大屏换到另一场了 */
+  screenRoomChanged(): void
+  ingestComment(comment: PageComment): void
+  obsChanged(): void
+  dispose(): void
+}
+
+export function installPrompterScreen(options: { ipcMain: Pick<IpcMain, 'handle' | 'on' | 'removeHandler' | 'removeListener'>; getObs(): ObsReader | undefined; log?: PrompterMessagesOptions['log'] }): PrompterScreen {
+  const { ipcMain } = options
+  /** 只往订阅过的窗口推：评论带昵称，不广播给所有界面 */
+  const subscribers = new Set<WebContents>()
+  const watchers = new Set<WebContents>()
+  /** 收中控消息的界面：提词屏和控制台 */
+  const messageViews = new Set<WebContents>()
+  const send = (targets: Set<WebContents>, channel: string, payload: unknown): void => {
+    for (const wc of targets) if (!wc.isDestroyed()) wc.send(channel, payload)
+  }
+
+  const orders = createOrderAlertTracker({ onChange: (s) => send(subscribers, PROMPTER_SCREEN_IPC.orders, s) })
+  const comments = createLiveCommentFeed({ onChange: (s) => send(subscribers, PROMPTER_SCREEN_IPC.comments, s) })
+  const obs = createObsPicture({
+    getObs: options.getObs,
+    onStatus: (s) => send(subscribers, PROMPTER_SCREEN_IPC.obsStatus, s),
+    onFrame: (f) => send(watchers, PROMPTER_SCREEN_IPC.obsFrame, f)
+  })
+
+  const messages = createPrompterMessages({ onChange: (s) => send(messageViews, PROMPTER_MESSAGE_IPC.changed, s), ...(options.log ? { log: options.log } : {}) })
+
+  const forget = (wc: WebContents): void => {
+    subscribers.delete(wc)
+    messageViews.delete(wc)
+    messages.setScreenOpen(subscribers.size > 0)
+    if (watchers.delete(wc)) obs.setWatching(watchers.size > 0)
+  }
+  const known = new WeakSet<WebContents>()
+  /** 窗口关了、重新加载了，都要重新订阅 */
+  const track = (wc: WebContents): void => {
+    if (known.has(wc)) return
+    known.add(wc)
+    wc.once('destroyed', () => forget(wc))
+    wc.on('did-start-navigation', (e) => {
+      if (e.isMainFrame && !e.isSameDocument) forget(wc)
+    })
+  }
+  const getState = (): PrompterScreenState => ({ orders: orders.getState(), comments: comments.getState(), obs: obs.getStatus() })
+
+  ipcMain.handle(PROMPTER_SCREEN_IPC.subscribe, (e) => {
+    track(e.sender)
+    subscribers.add(e.sender)
+    // 只有提词屏会订阅，订阅了就是开着
+    messages.setScreenOpen(true)
+    return getState()
+  })
+  ipcMain.handle(PROMPTER_MESSAGE_IPC.get, (e) => {
+    track(e.sender)
+    messageViews.add(e.sender)
+    return messages.getState()
+  })
+  ipcMain.handle(PROMPTER_MESSAGE_IPC.send, (_e, input: unknown) => messages.send(input))
+  ipcMain.handle(PROMPTER_MESSAGE_IPC.withdraw, (_e, id: unknown) => messages.withdraw(id))
+  // 只认提词屏自己的回报
+  const onShown = (e: Electron.IpcMainEvent, ids: unknown): void => {
+    if (subscribers.has(e.sender)) messages.shown(ids)
+  }
+  ipcMain.on(PROMPTER_MESSAGE_IPC.shown, onShown)
+  ipcMain.handle(PROMPTER_SCREEN_IPC.obsSources, () => obs.listSources())
+  const onWatch = (e: Electron.IpcMainEvent, on: unknown): void => {
+    track(e.sender)
+    if (on === true) watchers.add(e.sender)
+    else watchers.delete(e.sender)
+    obs.setWatching(watchers.size > 0)
+  }
+  ipcMain.on(PROMPTER_SCREEN_IPC.obsWatch, onWatch)
+  const onToggle = (e: Electron.IpcMainEvent): void => {
+    const win = BrowserWindow.fromWebContents(e.sender)
+    // 主窗口里的面板不是独立窗口，这里找不到，不会被切成全屏
+    if (win && !win.isDestroyed()) win.setFullScreen(!win.isFullScreen())
+  }
+  ipcMain.on(PROMPTER_SCREEN_IPC.toggleFullScreen, onToggle)
+
+  return {
+    getState,
+    setConfig(config) {
+      const c = config ?? DEFAULT_PROMPTER_SCREEN
+      orders.setEnabled(c.orderAlert.enabled)
+      comments.setConfig(c.liveComments)
+      obs.setConfig(c.obs)
+    },
+    setLive(at) {
+      orders.setLive(at)
+      comments.setLive(at)
+    },
+    setScreenConnected: (connected) => orders.setConnected(connected),
+    ingestScreenSample: orders.ingest,
+    screenRoomChanged: orders.newRoom,
+    ingestComment: (comment) => comments.ingest(comment),
+    obsChanged: () => obs.obsChanged(),
+    dispose() {
+      ipcMain.removeHandler(PROMPTER_SCREEN_IPC.subscribe)
+      ipcMain.removeHandler(PROMPTER_SCREEN_IPC.obsSources)
+      ipcMain.removeListener(PROMPTER_SCREEN_IPC.obsWatch, onWatch)
+      ipcMain.removeListener(PROMPTER_SCREEN_IPC.toggleFullScreen, onToggle)
+      for (const c of [PROMPTER_MESSAGE_IPC.get, PROMPTER_MESSAGE_IPC.send, PROMPTER_MESSAGE_IPC.withdraw]) ipcMain.removeHandler(c)
+      ipcMain.removeListener(PROMPTER_MESSAGE_IPC.shown, onShown)
+      messages.dispose()
+      comments.dispose()
+      obs.dispose()
+      subscribers.clear()
+      watchers.clear()
+      messageViews.clear()
+    }
+  }
+}

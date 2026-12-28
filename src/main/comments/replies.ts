@@ -9,7 +9,7 @@
  * 3. 评论不长（不超过 40 个字）、没有被标红。
  * 4. 某条启用的标准答案写了关键词，并且关键词出现在评论里。只按类别（没写关键词）的答案永远不提，只在提词屏显示。
  * 5. 答案写了类别的，评论归到的类别必须相同（评论归不了类时，以关键词为准）。
- * 6. 链接号：答案写了号的，评论里必须是同一个号；评论里提了号、答案没写号的，不提（问的是具体商品，通用答案可能答非所问）。
+ * 6. 链接号：答案写了号的，评论里必须是同一个号；评论里提了号（或者提了但认不准是几号）、答案没写号的，不提（问的是具体商品，通用答案可能答非所问）。
  * 7. 只有一条答案命中；两条不同的答案同样命中，说明拿不准，不提。
  * 8. 答案原文 1–100 字，不含链接、联系方式。
  * 9. 评论里没有 @（别人 @ 了我们、或者“@某人 好的”这种，都不回，免得来回触发）。
@@ -33,12 +33,13 @@
  *
  * 隐私：reason 和 summary 会进操作日志，都不带昵称；只有要发出去的 replyText 里有“@昵称”。
  */
-import type { ActionRecord, ActionRequest, ActionStatus, EngineState, Product, SessionConfig } from '@shared/types'
-import { buildModelInput } from './knowledge'
+import type { ActionRecord, ActionRequest, ActionStatus, EngineState, SessionConfig } from '@shared/types'
+import { buildModelInput, type ContextProduct } from './knowledge'
 import { createClassifier, type ClassifyBatch } from './classification'
 import { createLimitedModel, createOpenAiCompatibleModel, MAX_PLATFORM_REPLY_CHARS, type LimitedModel, type LimitedModelOptions, type ModelApi, type ReplyModelInput } from './model'
 import { normalizeText } from './rules'
 import { noReplyStatus } from './model'
+import { productsFor } from './sessionProducts'
 import type { CommentCategory, StandardAnswer } from './types'
 
 export type CommentReplyConfig = NonNullable<SessionConfig['commentReply']>
@@ -58,6 +59,8 @@ export interface ReplyCandidate {
   user?: string
   category: CommentCategory
   cartIndex?: number
+  /** 评论提到了某个号，但认不准是几号 */
+  cartUnsure?: boolean
   flagged: boolean
   /** 只传固定原因，不传昵称、评论或模型原文。 */
   onSkip?: (reason: string) => void
@@ -137,6 +140,8 @@ const MAX_REPLY_CHARS = 100
 /** 关键词写 "*"：任何评论都命中（只在 requireQuestion 为 false 时认） */
 export const WILDCARD = '*'
 const MAX_QUESTION_CHARS = 40
+/** 讲解中的那一行滚出屏幕、核对不到超过这么久，就不再当它是“正在讲解”：宁可不回，不拿别的商品的资料去答 */
+export const STALE_EXPLAIN_MS = 3 * 60_000
 const OWN_TEXT_MEMORY_MS = 10 * 60 * 1000
 
 const QUESTION_PATTERN = /[?？]|吗|嘛|什么|怎么|多少|几|哪|有没有|能不能|可不可以|是不是|啥|咋|呢/
@@ -198,7 +203,7 @@ export function matchReplyAnswer(candidate: ReplyCandidate, answers: readonly St
   const basic = (a: StandardAnswer): boolean =>
     a.enabled !== false && isSendableAnswer(a.answer) && (a.category === undefined || candidate.category === 'other' || a.category === candidate.category)
   const fits = (a: StandardAnswer): boolean =>
-    basic(a) && (a.cartIndex !== undefined ? a.cartIndex === candidate.cartIndex : candidate.cartIndex === undefined)
+    basic(a) && (a.cartIndex !== undefined ? a.cartIndex === candidate.cartIndex : candidate.cartIndex === undefined && !candidate.cartUnsure)
   // 测试模式的 "*" 答案不看“评论问了具体的号、答案没写号”这一条（答案自己写了号的仍要对上）
   const fitsWildcard = (a: StandardAnswer): boolean => basic(a) && (a.cartIndex === undefined || a.cartIndex === candidate.cartIndex)
   const hits: StandardAnswer[] = []
@@ -257,8 +262,10 @@ function clip(text: string, max: number): string {
 export interface ReplyContext {
   /** 知识库（SessionConfig.comments.knowledge.text） */
   knowledge?: string
-  /** 本场商品表 */
-  products?: readonly Product[]
+  /** 本场商品：页面上读到的列表，挂好产品信息（sessionProducts.ts） */
+  products?: readonly (ContextProduct & { unverified?: true })[]
+  /** 本场的商品列表读全了（没读全时没见过的号也可能是真链接） */
+  productsComplete?: boolean
 }
 
 export function createReplyProposer(options: {
@@ -370,12 +377,17 @@ export function createReplyProposer(options: {
     } catch {
       ctx = {}
     }
-    const explain = engine.getState().currentExplain
+    const current = engine.getState().currentExplain
+    const explain = current?.unverifiedSince !== undefined && now() - current.unverifiedSince > STALE_EXPLAIN_MS ? undefined : current
     // 按评论挑资料：只用评论文字，不带昵称、账号、店铺 ID；只把纯数字字数预算传给模型
+    if (ctx.products) ctx = { ...ctx, products: productsFor(comment, ctx.products, explain?.cartIndex, ctx.productsComplete) }
     const built = buildModelInput(comment, answers, ctx, explain ? { cartIndex: explain.cartIndex, ...(explain.title ? { title: explain.title } : {}) } : undefined)
     const input: ReplyModelInput = bodyBudget < MAX_PLATFORM_REPLY_CHARS ? { ...built.input, maxChars: bodyBudget } : built.input
     // 只有评论或讲解位置、没有任何可供起草的资料时，不让模型自行补全事实。
-    const hasMaterial = !!input.knowledge.trim() || input.answers.length > 0 || input.products.length > 0 || !!input.productIndex
+    // 只有标题、只有“不能说”也不算资料：页面上读到的商品都有标题，没挂上产品信息的也有。简表里除了标题只有价格
+    const hasMaterial = !!input.knowledge.trim() || input.answers.length > 0 ||
+      input.products.some((p) => !!p.facts?.length || p.price !== undefined || Object.entries(p.knowledge ?? {}).some(([key, v]) => key !== 'avoid' && !!v)) ||
+      (!!input.productIndex && !!ctx.products?.some((p) => p.price !== undefined))
     if (config.level === 'auto' && !hasMaterial) return skip(candidate, '没有可用的回复资料')
 
     let text = ''

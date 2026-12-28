@@ -51,6 +51,8 @@ export interface MediaCue {
    * 不填等于 window。
    */
   playMode?: PlayMode
+  /** 提词屏上最后几秒放大数数（1–30）；0 = 这条不显示倒计时；不填按统一设置（MediaCueSettings.countdown） */
+  countdownSec?: number
   /** 临时货号素材的播放窗口读不到时长时，按这个秒数停。普通条目仍用调度的上限。 */
   unknownDurationSec?: number
   /** playMode 为 obs 时用 */
@@ -117,8 +119,8 @@ export interface MediaCueSettings {
   idleLook: IdleLook
   /** 循环播放最长多少分钟，默认 15，范围 1–60；到了就停并告警 */
   maxLoopMinutes: number
-  /** 快播完时的倒计时（最后 3 秒）：视频默认开，音频默认关。老配置没有这一项按默认 */
-  countdown?: { video: boolean; audio: boolean }
+  /** 提词屏上的素材倒计时：视频默认开，音频默认关，最后 lastSec 秒放大数数（没有按 3）。老配置没有这一项按默认 */
+  countdown?: { video: boolean; audio: boolean; lastSec?: number }
   /** 停止播放口令：正在播放时主播说到其中一个就停（播放期间、暂停期间都认）。默认“我回来了”，可以清空 */
   stopWords: string[]
   /** OBS 连接（默认关）。密码不在配置文件里 */
@@ -216,7 +218,8 @@ export interface PlayCommand {
 
 /** 播放窗口报回来的事 */
 export type PlayerReport =
-  | { type: 'started'; playId: string; durationMs?: number }
+  /** timed：按设定秒数切回的（到点由 OBS 切换那边自己停），后面不会再报进度 */
+  | { type: 'started'; playId: string; durationMs?: number; timed?: true }
   | { type: 'ended'; playId: string; detail?: string }
   | { type: 'error'; playId: string; message: string }
   /** 选的输出设备找不到，已退回系统默认 */
@@ -226,10 +229,11 @@ export type PlayerReport =
   /** 只告警、不影响播放（比如 OBS 里的媒体来源没能从头播） */
   | { type: 'warn'; playId: string; message: string }
   /**
-   * 播放进度（算倒计时用）：播放窗口播放中隔一会儿报一次，OBS 快结束前读两次。
+   * 播放进度：算倒计时用，也用来判断是不是还在往前播（controller 的兜底停止）。播放窗口每半秒报一次，OBS 隔几秒读一次。
    * positionMs、durationMs 都给：按“时长 − 位置”重算结束时间；都不给：现在拿不准什么时候结束，不显示倒计时。
+   * paused：运营在 OBS 里按了暂停，暂停的时间不算。
    */
-  | { type: 'progress'; playId: string; positionMs?: number; durationMs?: number }
+  | { type: 'progress'; playId: string; positionMs?: number; durationMs?: number; paused?: true }
 
 export interface OutputDevice {
   deviceId: string
@@ -248,10 +252,14 @@ export interface MediaStatus {
     started: boolean
     loop: boolean
     /**
-     * 预计什么时候播完（主进程时钟的毫秒时间戳，界面用本机 Date.now() 比）。拿不准、或者这一类素材没开倒计时就不给。
-     * 提词屏在最后 3 秒显示 3、2、1（见 countdown.ts 的 countdownNumber），控制台显示还剩几秒
+     * 预计什么时候播完（主进程时钟的毫秒时间戳，界面用本机 Date.now() 比）。拿不准、或者这条没开提词屏倒计时就不给。
+     * 提词屏显示还剩多久（见 countdown.ts）
      */
     endsAt?: number
+    /** 同一个时间，给控制台素材条用：不管提词屏倒计时开没开都给，运营得知道什么时候切回 */
+    consoleEndsAt?: number
+    /** 这条开了倒计时才有：最后几秒放大数数。有它、没有 endsAt = 开了，但现在拿不准还剩多久 */
+    countdownSec?: number
   }
   /** 引擎是不是暂停（一键接管中）：暂停时语音不触发，手动播放照常 */
   paused: boolean

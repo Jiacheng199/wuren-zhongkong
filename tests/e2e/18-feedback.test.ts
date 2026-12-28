@@ -77,7 +77,8 @@ describe.skipIf(!enabled)('联调：反馈', { timeout: 120_000 }, () => {
     await until('已更新预览', async () => (await text()).includes('已重新采集'))
     expect(await records()).toHaveLength(0)
     expect(await text()).toContain('采集时间')
-    await until('确认提交', () => click('确认提交'))
+    // 窗口重新得到焦点时会重新采集、要再核对一次，和人操作时一样
+    await until('确认提交', async () => (await click('确认提交')) || ((await click('核对提交内容')), false))
     await until('存好了', async () => (await text()).includes('只存在这台电脑上（提交时还没配置送到哪里）'))
     const [r] = await records()
     expect(r!.attached).toEqual(expect.arrayContaining(['软件和运行状态', '操作日志']))

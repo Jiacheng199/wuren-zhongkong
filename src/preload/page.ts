@@ -11,16 +11,25 @@ import { isLogin } from '@shared/webTabs'
 import { PAGE_CHANNELS } from '@shared/adapter'
 import { createPageAgent } from './page/agent'
 import { browserGeometry } from './page/geometry'
-import { PAGE_CHANNELS_EX, PAGE_REPLY_CHANNEL, type PageReply, type PageRequest } from './page/protocol'
+import { createFrameGate, FRAME_WAIT_MS, stalePosition } from './page/frameGate'
+import { PAGE_CHANNELS_EX, PAGE_REPLY_CHANNEL, type LocateResultEx, type PageReply, type PageRequest } from './page/protocol'
 
 const explainOnly = process.argv.includes('--wzk-explain-only')
+const gate = createFrameGate({
+  requestFrame: (cb) => requestAnimationFrame(cb),
+  setTimeout: (cb, ms) => setTimeout(cb, ms),
+  clearTimeout: (h) => clearTimeout(h as number)
+})
+const geometry = browserGeometry(window)
 const agent = createPageAgent({
   explainOnly,
   browseOnly: process.argv.includes('--wzk-browse-only'),
   frameReportMs: explainOnly ? 500 : undefined,
+  throttleMs: process.argv.includes('--wzk-browse-only') ? 2000 : undefined,
   window,
   document,
-  geometry: browserGeometry(window),
+  // 找按钮、读商品列表时东西不在屏幕里都会自己滚进来，两处都从这里过，不会漏记
+  geometry: { ...geometry, scrollIntoView: (el) => { geometry.scrollIntoView(el); gate.scrolled() } },
   send: (channel, payload) => ipcRenderer.send(channel, payload)
 })
 
@@ -37,20 +46,30 @@ for (const channel of channels) {
     } catch (error) {
       reply = { id: request.id, ok: false, error: error instanceof Error ? error.message : String(error) }
     }
-    // 定位滚入后（尤其是高缩放或横向滚动容器）等一帧排版与滚动钳位落定，再按只读方式复读最终坐标，避免点击前重检因帧间漂移误拒。
-    if (channel === PAGE_CHANNELS.locate && reply.ok && agent.reader.scrollEpoch() !== beforeScroll && request.payload && typeof request.payload === 'object') {
-      const finish = (): void => {
-        let settled: PageReply
-        try {
-          settled = { id: request.id, ok: true, result: agent.handle(channel, { ...(request.payload as Record<string, unknown>), passive: true }) }
-        } catch (error) {
-          settled = { id: request.id, ok: false, error: error instanceof Error ? error.message : String(error) }
-        }
-        ipcRenderer.send(PAGE_REPLY_CHANNEL, settled)
+    if ((channel === PAGE_CHANNELS_EX.scrollCart || channel === PAGE_CHANNELS_EX.restoreScroll) && reply.ok && reply.result) gate.scrolled()
+    if (channel === PAGE_CHANNELS.locate && reply.ok && request.payload && typeof request.payload === 'object') {
+      const target = request.payload as { type?: string; passive?: boolean; before?: number }
+      const scrolled = agent.reader.scrollEpoch() !== beforeScroll
+      // 滚过之后（滚进按钮、挪动或滚动列表）要等页面真的画出一帧，再按只读方式复读坐标：滚动事件和列表重画都在下一帧，
+      // 之前读到的位置是旧的，照着点会点偏。一直没有新的一帧就不给能点的坐标（RD-0086）。
+      // 只管商品列表里的按钮：保护弹窗、评论回复框不跟着列表滚动，不等。
+      // 软件只会点隐藏的原页（主进程带 before 或 passive 来问）和独立后台页。
+      // 剩下的只有联调的单页模式在用：窗口没显示过，一帧都不出，照旧最多等 200 毫秒。
+      const inList = target.type === 'explainButton' || target.type === 'cartButton'
+      const strict = inList && (explainOnly || target.before !== undefined || target.passive === true)
+      if (strict ? gate.pending() : scrolled) {
+        gate.wait((drawn) => {
+          let settled: PageReply
+          try {
+            const result = agent.handle(channel, { ...target, passive: true }) as LocateResultEx
+            settled = { id: request.id, ok: true, result: drawn || !strict ? result : stalePosition(result) }
+          } catch (error) {
+            settled = { id: request.id, ok: false, error: error instanceof Error ? error.message : String(error) }
+          }
+          ipcRenderer.send(PAGE_REPLY_CHANNEL, settled)
+        }, strict ? FRAME_WAIT_MS : 200)
+        return
       }
-      const timer = setTimeout(() => { cancelAnimationFrame(frame); finish() }, 200)
-      const frame = requestAnimationFrame(() => { clearTimeout(timer); finish() })
-      return
     }
     // 隐藏视图中的虚拟列表可能到下一帧才换行，不能让后续滚动越过尚未画出的商品。
     if (channel === PAGE_CHANNELS_EX.scrollCart && reply.ok && reply.result && typeof request.payload === 'object') {

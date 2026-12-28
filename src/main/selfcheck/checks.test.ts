@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { Alert } from '@shared/types'
+import type { ProductInfoStatus } from '@shared/productCatalog'
+import type { Alert, CartReadStatus } from '@shared/types'
 import {
   checkAlerts,
   checkAsr,
@@ -114,8 +115,43 @@ describe('3. 排品对应', () => {
     expect(item.status).toBe('warn')
     expect(item.rows?.[0]).toMatchObject({ label: '4 号', actual: '帆布包', severity: 'warn' })
   })
-  it('配置里没有商品：提醒去导入', () => {
-    expect(checkProducts(fakeSnapshot(), fakeConfig({ products: [] }))).toMatchObject({ status: 'warn', summary: '开播配置里还没有本场商品' })
+  const view = (infos: ProductInfoStatus[], count = 5) => ({
+    rows: infos.map((info, i) => ({ cartIndex: i + 1, title: `商品${i + 1}`, info })),
+    linked: infos.filter((i) => i === 'linked').length,
+    withId: infos.length,
+    catalog: { count }
+  })
+  it('没填手动商品表：不叫人导入，报产品信息挂上了几个，没挂上的只提醒', () => {
+    const empty = fakeConfig({ products: [] })
+    expect(checkProducts(fakeSnapshot(), empty, view(['linked', 'linked']))).toEqual({ id: 'products', title: '排品对应', status: 'pass', summary: '按页面商品列表，产品信息挂上 2/2 个', details: [] })
+    expect(checkProducts(fakeSnapshot(), empty, view(['linked', 'notFound', 'ambiguous', 'notFound']))).toMatchObject({
+      status: 'info',
+      summary: '按页面商品列表，产品信息挂上 1/4 个',
+      details: ['产品信息表里没有：2、4 号', '对上不止一个，没挂：3 号'],
+      advice: expect.stringContaining('不影响讲解')
+    })
+    expect(checkProducts(fakeSnapshot(), empty, view(['empty', 'empty'], 0))).toMatchObject({ status: 'info', summary: '按页面商品列表，读到 2 个；产品信息表还是空的' })
+    expect(checkProducts(fakeSnapshot(), empty, view([]))).toMatchObject({ status: 'warn', summary: '页面上还没读到商品' })
+    expect(checkProducts(fakeSnapshot(), empty)).toMatchObject({ status: 'pass', summary: '按页面商品列表，不用填商品表' })
+    expect(checkProducts(fakeSnapshot({ cart: [] }), empty).status).toBe('warn')
+  })
+  it('没填手动商品表、页面商品没读全：不能报“都挂上了”，写明只读到几个', () => {
+    const empty = fakeConfig({ products: [] })
+    const both = view(['linked', 'linked'])
+    const partial = (live: boolean, cartTotalEstimate = 60) => ({ ...fakeSnapshot({ live }), cartPartial: true, cartTotalEstimate })
+    expect(checkProducts(partial(false), empty, both)).toMatchObject({ status: 'info', summary: '按页面商品列表，只读到 2 个（一共约 60 个），产品信息挂上 2 个', advice: expect.stringContaining('开播后软件会接着读') })
+    expect(checkProducts(partial(true), empty, both).advice).toContain('读全部商品')
+    expect(checkProducts(partial(true), empty, view(['linked', 'linked'], 0)).summary).toBe('按页面商品列表，只读到 2 个（一共约 60 个）；产品信息表还是空的')
+    // 滚一遍读全以后，页面一屏仍然只画几行
+    expect(checkProducts(partial(true, 2), empty, both).status).toBe('pass')
+    // 总数只是按高度估的：软件说读全了就算读全
+    const read: CartReadStatus = { known: 2, total: 2, totalConfirmed: true, missing: 0, complete: true, state: 'idle', manual: false }
+    expect(checkProducts(partial(true, 3), empty, both, read).status).toBe('pass')
+    expect(runChecks(fakeInput({ config: empty, snapshot: partial(true, 2), sessionProducts: both, cartRead: { ...read, total: 9, complete: false } })).items.find((i) => i.id === 'products')?.summary).toContain('只读到 2 个（一共约 9 个）')
+  })
+  it('自检把本场商品交给这一项', () => {
+    const report = runChecks(fakeInput({ config: fakeConfig({ products: [] }), sessionProducts: view(['linked']) }))
+    expect(report.items.find((i) => i.id === 'products')?.summary).toBe('按页面商品列表，产品信息挂上 1/1 个')
   })
   it('读不出购物车：没法核对', () => {
     expect(checkProducts(fakeSnapshot({ missing: ['cart'] }), fakeConfig()).status).toBe('skip')
@@ -189,27 +225,31 @@ describe('5. 麦克风和语音识别', () => {
 
 describe('6. 快捷键和告警', () => {
   it('快捷键注册了：通过', () => {
-    expect(checkHotkey({ key: 'F12', registered: true }).status).toBe('pass')
+    expect(checkHotkey({ key: 'F12、Ctrl + F12', registered: true })).toMatchObject({ status: 'pass', details: [] })
   })
-  it('快捷键没注册：不通过，让运营先用控制台按钮', () => {
-    const item = checkHotkey({ key: 'F12', registered: false })
-    expect(item).toMatchObject({ status: 'fail', summary: 'F12 没有注册成功' })
+  it('只有 Ctrl + F12 管用：也算通过，写明单独按 F12 不行', () => {
+    expect(checkHotkey({ key: 'Ctrl + F12', registered: true, note: '单独按 F12 不行' })).toMatchObject({ status: 'pass', summary: 'Ctrl + F12 已注册，软件不在前台也能用', details: ['单独按 F12 不行'] })
+  })
+  it('一个都没注册上：不通过，说明会自动再试，让运营先用控制台按钮', () => {
+    const item = checkHotkey({ key: 'F12、Ctrl + F12', registered: false })
+    expect(item).toMatchObject({ status: 'fail', summary: 'F12、Ctrl + F12 没有注册成功' })
+    expect(item.advice).toContain('自动再试')
     expect(item.advice).toContain('一键接管')
   })
   it('没有告警：通过', () => {
-    expect(checkAlerts([], { key: 'F12', registered: true }).status).toBe('pass')
+    expect(checkAlerts([]).status).toBe('pass')
   })
   it('改价未恢复、上次异常退出：不通过，列出告警并给处理办法', () => {
-    const item = checkAlerts([alert('flashNotRestored', '3 号还是秒杀价'), alert('crashRecovery', '上次异常退出')], { key: 'F12', registered: true })
+    const item = checkAlerts([alert('flashNotRestored', '3 号还是秒杀价'), alert('crashRecovery', '上次异常退出')])
     expect(item).toMatchObject({ status: 'fail', details: ['3 号还是秒杀价', '上次异常退出'] })
     expect(item.advice).toContain('改回原价')
   })
-  it('其他检查项已经说过的告警（登录、元素、语音）和快捷键被占用的告警不重复列', () => {
-    const alerts = [alert('loginExpired', 'x'), alert('elementMissing', 'y'), alert('asrError', 'z'), alert('other', '一键接管快捷键 F12 被其他程序占用')]
-    expect(checkAlerts(alerts, { key: 'F12', registered: false }).status).toBe('pass')
+  it('其他检查项已经说过的告警（登录、元素、语音）和快捷键用不了的告警不重复列', () => {
+    const alerts = [alert('loginExpired', 'x'), alert('elementMissing', 'y'), alert('asrError', 'z'), alert('takeoverHotkeyDown', '接管快捷键都没注册上')]
+    expect(checkAlerts(alerts).status).toBe('pass')
   })
   it('一般的“其他”告警：只提醒', () => {
-    expect(checkAlerts([alert('other', '页面规则有 1 处写错了')], { key: 'F12', registered: true }).status).toBe('warn')
+    expect(checkAlerts([alert('other', '页面规则有 1 处写错了')]).status).toBe('warn')
   })
 })
 
@@ -312,15 +352,15 @@ describe('百应页面放进独立窗口 / 收到后台', () => {
     expect(item.advice).not.toContain('左边')
   })
   it('pageStalled 告警：开播前必须处理，并给处理办法', () => {
-    const item = checkAlerts([alert('pageStalled', '收在后台的百应页面停止刷新了，已自动调出')], { key: 'F12', registered: true })
+    const item = checkAlerts([alert('pageStalled', '收在后台的百应页面停止刷新了，已自动调出')])
     expect(item.status).toBe('fail')
     expect(item.advice).toContain('再收到后台')
   })
   it('页面现在还停着：pageStalled 告警归“百应页面窗口”那一项，不重复列', () => {
     const alerts = [alert('pageStalled', '停止刷新了')]
-    expect(checkAlerts(alerts, { key: 'F12', registered: true }, { separate: true, summoned: true, rendering: 'stalled' }).status).toBe('pass')
+    expect(checkAlerts(alerts, { separate: true, summoned: true, rendering: 'stalled' }).status).toBe('pass')
     // 页面已经恢复刷新、告警还挂着：照样要处理
-    expect(checkAlerts(alerts, { key: 'F12', registered: true }, { separate: true, summoned: true, rendering: 'ok' }).status).toBe('fail')
+    expect(checkAlerts(alerts, { separate: true, summoned: true, rendering: 'ok' }).status).toBe('fail')
   })
 })
 

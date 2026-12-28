@@ -762,6 +762,7 @@ describe('readLiveScreenSample DOM 结构适配与只读采集', () => {
 
     // 6. 标签匹配负例校验
     expect(matchOverviewMetricKey('累计观看人数')).toBeUndefined()
+    expect(matchOverviewMetricKey('观看人数')).toBeUndefined()
     expect(matchOverviewMetricKey('人均观看时长')).toBeUndefined()
     expect(matchOverviewMetricKey('近5分钟商品点击次数')).toBeUndefined()
     expect(matchOverviewMetricKey('分钟最高成交金额')).toBeUndefined()
@@ -792,5 +793,45 @@ describe('readLiveScreenSample DOM 结构适配与只读采集', () => {
     // 仅有裸地址（无 live_room_id 查询参数）不触发自动跟随
     const bareDoc = makeDoc(`<a href="/screen/live/shop">直播大屏</a>`)
     expect(findShopLiveScreenHref(bareDoc, 'https://compass.jinritemai.com/shop/live-list')).toBeUndefined()
+  })
+})
+
+describe('RD-0089：下单提示靠累计成交数，没有数时不能认成旁边别的数', () => {
+  const read = (html: string) => {
+    const doc = makeDoc(html)
+    return readScreenOverview(doc)
+  }
+  const card = (name: string, value: string, sub = '') => `<div class="card"><div class="name">${name}</div><div class="value">${value}</div>${sub}</div>`
+
+  it.each([
+    ['旁边是成交人数', `<div>${card('成交订单数', '-')}${card('成交人数', '56')}</div>`],
+    ['旁边是累计观看人数', `<div>${card('累计观看人数', '98,000')}${card('成交订单数', '--')}</div>`],
+    ['主值是“-”，下面有昨日的数', card('成交订单数', '-', '<div class="sub">昨日 206</div>')],
+    ['数值还没画出来，旁边卡片有数', `<div><div><span>成交订单数</span></div><div><span>成交人数</span><b>56</b></div></div>`],
+    ['一排平铺，自己的位置是“-”', `<dl><dt>成交订单数</dt><dd>-</dd><dt>成交人数</dt><dd>56</dd></dl>`],
+    ['标签直接写在容器里', `<section>成交订单数<strong>暂无</strong><em>昨日 206</em></section>`]
+  ])('%s：算没读到', (_name, html) => expect(read(html)?.orderCount).toBeUndefined())
+
+  it('有数时照常读，旁边的卡片和昨日对比不影响', () => {
+    expect(read(`<div>${card('成交人数', '56')}${card('成交订单数', '61', '<div>昨日 206</div>')}</div>`)?.orderCount).toBe(61)
+    expect(read(`<div><b>61</b><span>成交订单数</span></div>`)?.orderCount).toBe(61)
+    expect(read(`<div><div><b>61</b></div><div><span>成交订单数</span></div></div>`)?.orderCount).toBe(61)
+  })
+
+  it.each(['成交订单数(近5分钟)', '成交金额（近5分钟）', '成交金额(退款)', '成交订单数（昨日）'])('“%s”不是本场累计', (name) => {
+    expect(matchOverviewMetricKey(name)).toBeUndefined()
+    expect(read(card(name, '88'))).toBeUndefined()
+  })
+  it('单位括号照样认；直播间、本场开头的写法也认', () => {
+    expect(matchOverviewMetricKey('成交金额（元）')).toBe('gmvYuan')
+    expect(matchOverviewMetricKey('直播间用户支付金额')).toBe('gmvYuan')
+    expect(matchOverviewMetricKey('直播间成交订单数')).toBe('orderCount')
+    expect(matchOverviewMetricKey('成交人数')).toBeUndefined()
+  })
+
+  it('订单数和件数都有时只认订单数；订单数临时没有数也不换成件数；只有件数时才用件数', () => {
+    expect(read(card('成交件数', '90') + card('成交订单数', '61'))?.orderCount).toBe(61)
+    expect(read(card('成交件数', '90') + card('成交订单数', '-'))?.orderCount).toBeUndefined()
+    expect(read(card('成交件数', '90'))?.orderCount).toBe(90)
   })
 })

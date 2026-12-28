@@ -1,5 +1,5 @@
 /**
- * 开播配置（F0）：左边菜单七页，右上角一个“保存”，同时管本场配置和素材（CLAUDE.md 第 29 条）。
+ * 开播配置（F0）：左边菜单八页，右上角一个“保存”，同时管本场配置和素材（CLAUDE.md 第 29 条）。
  * 密钥、这台电脑的开关是各自那一块自己存的，不归这个“保存”管。
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -15,6 +15,7 @@ import { ComputerPanel } from './ComputerPanel'
 import { ExplainPanel } from './ExplainPanel'
 import { SECTION_LABEL, adjustedOnSave, checkAnswer, dirtySections, hasMediaApi, ipcErrorText, ruleProblem, sameValue, sectionNames, unsavedOnClose } from './logic'
 import { ProductsPanel } from './ProductsPanel'
+import { PrompterPanel } from './PrompterPanel'
 import { saveSections, type SideResult } from './save'
 import { TimelinePanel } from './TimelinePanel'
 
@@ -199,7 +200,7 @@ export function App() {
     setStatus(null)
   }
 
-  const counts: Partial<Record<ConfigSection, number>> = { products: draft.products.length, comments: draft.comments?.answers.length ?? 0, script: draft.timeline.length }
+  const counts: Partial<Record<ConfigSection, number>> = { ...(draft.products.length ? { products: draft.products.length } : {}), comments: draft.comments?.answers.length ?? 0, script: draft.timeline.length }
   const problems: Partial<Record<ConfigSection, number>> = { products: productIssues.length, comments: answerIssues, script: ruleIssues }
 
   const applyKnowledgeImport = (next: SessionConfig, message: string): void => {
@@ -239,6 +240,8 @@ export function App() {
         ) : (
           <p className="empty">这个环境里不能播素材，请在软件里打开开播配置。</p>
         )
+      case 'prompter':
+        return <PrompterPanel config={draft} onPatch={patch} onGo={go} />
       case 'script':
         return <TimelinePanel config={draft} onChange={(timeline) => patch({ timeline })} onPatch={patch} onGo={go} />
       case 'ai':

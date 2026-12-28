@@ -1,11 +1,13 @@
-/** “商品”一页：两个导入入口、商品表和本场排品 */
+/** “商品”一页：上面是自动读到的本场商品，手动商品表（导入、排品）收在下面的折叠块里 */
 import type { Product, SessionConfig } from '@shared/types'
 import { checkProductList, FIELD_LABEL, PRODUCT_COLUMNS, productTemplateCsv, splitAliases } from '../../main/config/products'
 import { hasKnowledge, KNOWLEDGE_FIELDS } from '../../main/config/knowledge'
-import { Fragment, useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 import { KnowledgeImportButton, KnowledgeTemplateLink } from './KnowledgeImport'
 import { Fold, NumberInput, Row, Section, TextInput } from './fields'
-import { byCart, moveProduct, nextCartIndex, renumber } from './logic'
+import { byCart, moveProduct, nextCartIndex, renumber, sameValue } from './logic'
+import { ProductTableSection } from './ProductTableSection'
+import { SessionProductsList } from './SessionProductsList'
 
 type Field = keyof typeof FIELD_LABEL
 
@@ -22,13 +24,58 @@ function downloadTemplate(): void {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-export function ProductsPanel(props: {
+interface Props {
   config: SessionConfig
   onChange: (products: Product[]) => void
   onImport: () => void
   importing: boolean
   onKnowledgeImport: (next: SessionConfig, message: string) => void
-}) {
+}
+
+/** 已经保存的手动商品表：讲解、查产品信息都按它来，这一页上没保存的改动不算 */
+function useSavedProducts(): Product[] | undefined {
+  const [saved, setSaved] = useState<Product[]>()
+  useEffect(() => {
+    void window.wzk.getConfig().then((c) => setSaved(c.products), () => undefined)
+    return window.wzk.onConfig((c) => setSaved(c.products))
+  }, [])
+  return saved
+}
+
+export function ProductsPanel(props: Props) {
+  const count = props.config.products.length
+  const wrong = checkProductList(props.config.products).length
+  const saved = useSavedProducts() ?? props.config.products
+  const now = count
+    ? `填了 ${count} 个，${sameValue(saved, props.config.products) ? '' : '改动还没保存，保存后'}讲解只认表里的序号`
+    : saved.length
+      ? `清空了，还没保存；保存前讲解还是只认原来那 ${saved.length} 个`
+      : '空着，讲解按页面上的商品来'
+  return (
+    <>
+      <SessionProductsList manual={saved} clearing={!count} />
+      <ProductTableSection />
+      <div className="section-fold manual-products">
+        {/* Fold 只在挂上时看 defaultOpen：表里从没有到有（比如在“评论回复”页导入）时换个 key，让它重新展开 */}
+        <Fold
+          key={count ? 'filled' : 'empty'}
+          title="手动商品表（一般不用填）"
+          defaultOpen={count > 0}
+          summary={
+            <>
+              {now}
+              {wrong > 0 && <span className="error">　有 {wrong} 处要改</span>}
+            </>
+          }
+        >
+          <ManualProducts {...props} />
+        </Fold>
+      </div>
+    </>
+  )
+}
+
+function ManualProducts(props: Props) {
   const { products } = props.config
   const [openKnowledge, setOpenKnowledge] = useState<number | null>(null)
   const issues = checkProductList(products)
@@ -67,13 +114,32 @@ export function ProductsPanel(props: {
     </td>
   )
 
+  const clear = (): void => {
+    const used = [...new Set(products.flatMap((p) => usedBy(p.id)))]
+    const known = products.filter(hasKnowledge).length
+    const msg = [
+      `确定清空手动商品表里的 ${products.length} 个商品？`,
+      `别名、短名（提词屏上显示的）、价格和手动写的商品知识${known ? `（${known} 个商品有）` : ''}会一起清掉。`,
+      ...(used.length ? [`直播脚本里的「${used.join('」「')}」用到了这些商品，清空后会失效。`] : []),
+      '页面上读不到商品编号的，产品信息和“按商品找素材”要靠表里的商品 ID、SKU 和标题来对；清空后这些商品可能挂不上产品信息、播不出素材。',
+      '清空后讲解按页面上的商品来，模型回复评论时也不再知道价格。点右上角“保存”才生效，保存后找不回来。'
+    ]
+    if (window.confirm(msg.join('\n'))) props.onChange([])
+  }
+
   return (
     <>
-    <Section title="导入商品">
-      <Row label="知识库表格（开播前用这个）" desc="飞书里填好再导出的 Excel，带商品、全店规则和问答。按序号合并，要点“保存”才生效。">
-        <KnowledgeImportButton primary config={props.config} onApply={props.onKnowledgeImport} />
+    <p className={products.length ? 'warn note' : 'hint'}>填了这张表，讲解只认表里的序号，页面上的其他商品讲不了。这些时候才用得到：改价、秒杀、直播脚本里选商品；想让模型回复时能说价格；想在提词屏上显示短名；上面有商品没挂上，或者“按商品找素材”找不到，要用表里的商品 ID、SKU 来对。</p>
+    {products.length > 0 && (
+      <div className="row-actions">
+        <button onClick={clear}>清空手动表，改用页面上的商品</button>
+      </div>
+    )}
+    <Section title="导入">
+      <Row label="知识库表格" desc="飞书里填好再导出的 Excel，带商品、全店规则和问答。按序号合并，要点“保存”才生效。">
+        <KnowledgeImportButton config={props.config} onApply={props.onKnowledgeImport} />
       </Row>
-      <Row label="商品表（只换商品时用）" desc="会整个换掉下面的商品表，选完文件马上保存。">
+      <Row label="商品表" desc="会整个换掉下面的商品表，选完文件马上保存。">
         <button disabled={props.importing} onClick={props.onImport}>
           {props.importing ? '正在导入…' : '导入商品表'}
         </button>
@@ -102,7 +168,7 @@ export function ProductsPanel(props: {
       </Fold>
     </Section>
     <Section
-      title="本场商品"
+      title="表里的商品"
       hint="序号要和百应页面上的一样，主播说的“3 号链接”就是它。用 ↑ ↓ 换顺序，序号会跟着互换。"
       actions={
         <button aria-expanded={flashOpen} disabled={flashIssue} onClick={() => setShowFlash(!showFlash)} title="价格上下限、秒杀价、秒杀库存，只有改价和秒杀用得到">

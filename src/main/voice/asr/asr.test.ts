@@ -1,5 +1,11 @@
+import type { AddressInfo } from 'node:net'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createParaformerAsr, createParaformerFromEnv, type MiniSocket } from './paraformer'
+import { WebSocketServer } from 'ws'
+import type { Engine } from '@shared/engine'
+import { DEFAULT_LIMITS, DEFAULT_VOICE, type EngineState } from '@shared/types'
+import type { MicSource } from '../channels'
+import { createVoice } from '../index'
+import { createParaformerAsr, createParaformerFromEnv, DEFAULT_PARAFORMER_URL, type AsrUsage, type MiniSocket } from './paraformer'
 import { createReplayAsr, parseReplayScript } from './replay'
 import type { AsrError, AsrListeners, AsrResult, AsrState, Timers } from './types'
 
@@ -78,6 +84,8 @@ describe('createReplayAsr', () => {
 class FakeSocket implements MiniSocket {
   sent: Array<string | Uint8Array> = []
   closed = false
+  /** 设成 true：发出去的都失败（连接已经断了） */
+  broken = false
   private handlers: Record<string, Array<(...a: unknown[]) => void>> = {}
   constructor(
     public url: string,
@@ -90,8 +98,9 @@ class FakeSocket implements MiniSocket {
   emit(event: string, ...args: unknown[]): void {
     this.handlers[event]?.forEach((h) => h(...args))
   }
-  send(data: string | Uint8Array): void {
+  send(data: string | Uint8Array, cb?: (err?: Error) => void): void {
     this.sent.push(data)
+    cb?.(this.broken ? new Error('连接断了') : undefined)
   }
   close(): void {
     if (this.closed) return
@@ -380,5 +389,267 @@ describe('createParaformerAsr 错误都被接住', () => {
     await asr.stop()
     await vi.advanceTimersByTimeAsync(60_000)
     expect(sockets).toHaveLength(1)
+  })
+})
+
+/** 发几秒静音，每帧 100 毫秒 */
+const talk = (send: (pcm: Int16Array) => void, seconds: number): void => {
+  for (let i = 0; i < seconds * 10; i++) send(new Int16Array(1600))
+}
+const total = (used: AsrUsage[]): number => used.reduce((sum, u) => sum + u.seconds, 0)
+const accept = (s: FakeSocket): void => {
+  s.emit('open')
+  s.server('task-started')
+}
+/** 说完一句，服务端带回计费秒数 */
+const billed = (s: FakeSocket, duration: number): void =>
+  s.server('result-generated', { payload: { output: { sentence: { text: '你好', sentence_end: true } }, usage: { duration } } })
+
+describe('语音识别用量', () => {
+  async function connected() {
+    const used: AsrUsage[] = []
+    const { asr, sockets } = makeParaformer({ onUsage: (u) => used.push(u) })
+    await asr.start(collect())
+    return { asr, sockets, used, say: (seconds: number) => talk((pcm) => asr.sendAudio(pcm), seconds) }
+  }
+
+  it('没连上、连上了但没发音频：都不记', async () => {
+    const { asr, sockets, used, say } = await connected()
+    say(5) // 还没 task-started，音频是丢掉的
+    accept(sockets[0]!)
+    const stopped = asr.stop()
+    sockets[0]!.close()
+    await stopped
+    expect(used).toEqual([])
+  })
+
+  it('一直没人说话也按发出去的时长记：每 60 秒一次，结束时补上零头，不足一秒进一', async () => {
+    const { asr, sockets, used, say } = await connected()
+    accept(sockets[0]!)
+    say(130.5)
+    expect(used.map((u) => u.seconds)).toEqual([60, 60])
+    const stopped = asr.stop()
+    sockets[0]!.close()
+    await stopped
+    expect(used.map((u) => u.seconds)).toEqual([60, 60, 11])
+    expect(used[0]).toMatchObject({ model: 'paraformer-realtime-v2', url: DEFAULT_PARAFORMER_URL })
+    expect(new Set(used.map((u) => u.task)).size).toBe(1)
+  })
+
+  it('服务端给的计费秒数不和本机的相加，比本机多就补上差额', async () => {
+    const { sockets, used, say } = await connected()
+    accept(sockets[0]!)
+    say(10)
+    billed(sockets[0]!, 10)
+    say(10)
+    billed(sockets[0]!, 22)
+    say(3)
+    sockets[0]!.close()
+    expect(total(used)).toBe(25)
+  })
+
+  it('服务端给的比本机少（比如只算说话的那几秒）：不把已经发出去的冲掉', async () => {
+    const { sockets, used, say } = await connected()
+    accept(sockets[0]!)
+    say(20)
+    billed(sockets[0]!, 3)
+    say(20)
+    billed(sockets[0]!, 5)
+    sockets[0]!.close()
+    expect(total(used)).toBe(40)
+  })
+
+  it('断线重连：每次连接各算各的，发送失败的、重连期间丢掉的不算', async () => {
+    const { asr, sockets, used, say } = await connected()
+    accept(sockets[0]!)
+    say(7)
+    sockets[0]!.broken = true
+    say(30)
+    sockets[0]!.close()
+    expect(total(used)).toBe(7)
+    say(20)
+    await vi.advanceTimersByTimeAsync(1000)
+    accept(sockets[1]!)
+    say(4)
+    sockets[1]!.close()
+    expect(used.map((u) => u.seconds)).toEqual([7, 4])
+    expect(used[0]!.task).not.toBe(used[1]!.task)
+    await asr.stop()
+    expect(total(used)).toBe(11)
+  })
+
+  it('服务端报错断开（task-failed）：已经发出去的照记', async () => {
+    const { sockets, used, say } = await connected()
+    accept(sockets[0]!)
+    say(5)
+    sockets[0]!.server('task-failed', { header: { error_code: 'Arrearage', error_message: 'x' } })
+    expect(total(used)).toBe(5)
+  })
+
+  it('停止时服务端没回应，2 秒后先记上；之后连接才真的断开，不重复记', async () => {
+    const { asr, sockets, used, say } = await connected()
+    const s = sockets[0]!
+    accept(s)
+    say(7)
+    const close = s.close.bind(s)
+    s.close = () => undefined
+    const stopped = asr.stop()
+    await vi.advanceTimersByTimeAsync(2000)
+    await stopped
+    expect(total(used)).toBe(7)
+    close()
+    expect(total(used)).toBe(7)
+  })
+
+  it('记账回调抛错：识别照常，不报错误', async () => {
+    const { asr, sockets } = makeParaformer({
+      onUsage: () => {
+        throw new Error('记账坏了')
+      }
+    })
+    const l = collect()
+    await asr.start(l)
+    accept(sockets[0]!)
+    talk((pcm) => asr.sendAudio(pcm), 61)
+    sockets[0]!.sentence('讲解3号链接', true)
+    sockets[0]!.close()
+    expect(l.results.map((r) => r.text)).toEqual(['讲解3号链接'])
+    expect(l.errors).toEqual([])
+    expect(l.states.at(-1)).toBe('reconnecting')
+    await asr.stop()
+  })
+
+  it('真的 ws 库：对方中途断开，记的不超过真正发出去的', async () => {
+    vi.useRealTimers()
+    const server = new WebSocketServer({ port: 0, host: '127.0.0.1' })
+    await new Promise((resolve) => server.once('listening', resolve))
+    let received = 0
+    server.on('connection', (client) =>
+      client.on('message', (data: Buffer, isBinary) => {
+        if (!isBinary) return client.send(JSON.stringify({ header: { event: 'task-started' } }))
+        received += data.length / 2
+        if (received === 16000) client.terminate()
+      })
+    )
+    const used: AsrUsage[] = []
+    const l = collect()
+    const asr = createParaformerAsr({
+      apiKey: 'test-key',
+      url: `ws://127.0.0.1:${(server.address() as AddressInfo).port}`,
+      reconnectBaseMs: 60_000,
+      onUsage: (u) => used.push(u)
+    })
+    try {
+      await asr.start(l)
+      await vi.waitFor(() => expect(l.states.at(-1)).toBe('open'))
+      for (let i = 0; i < 40; i++) {
+        asr.sendAudio(new Int16Array(1600))
+        await new Promise((resolve) => setTimeout(resolve, 5))
+      }
+      await vi.waitFor(() => expect(l.states.at(-1)).toBe('reconnecting'))
+      expect(total(used)).toBeGreaterThanOrEqual(1)
+      expect(total(used)).toBeLessThanOrEqual(2)
+    } finally {
+      await asr.stop()
+      server.close()
+    }
+  })
+})
+
+describe('语音识别用量：跟着开播、暂停、换模型走', () => {
+  async function setup(live: boolean) {
+    const state = { mode: 'running', levels: { F1: 'hint', F2: 'hint', F3: 'hint' } } as EngineState
+    const engine = { getState: () => state, submit: vi.fn(), takeover: vi.fn(), reportMic: vi.fn(), raiseAlert: vi.fn(), clearAlert: vi.fn() } as unknown as Engine
+    let push: (pcm: Int16Array) => void = () => undefined
+    const mic: MicSource = {
+      listDevices: async () => [],
+      start: async () => undefined,
+      stop: async () => undefined,
+      onFrame: (fn) => {
+        push = fn
+        return () => undefined
+      },
+      onError: () => () => undefined
+    }
+    const used: AsrUsage[] = []
+    const { asr, sockets } = makeParaformer({ onUsage: (u) => used.push(u) })
+    const env = { live, state, used, sockets }
+    const voice = createVoice({
+      engine,
+      getConfig: () => ({ products: [], voice: DEFAULT_VOICE, timeline: [], levels: { F1: 'hint', F2: 'hint', F3: 'hint' }, limits: DEFAULT_LIMITS }),
+      provider: asr,
+      mic,
+      timers: fakeTimers,
+      isLive: () => env.live
+    })
+    await voice.start()
+    return {
+      ...env,
+      voice,
+      setLive: (on: boolean) => {
+        env.live = on
+      },
+      /** 边走时间边从麦克风进声音 */
+      async speak(seconds: number) {
+        for (let i = 0; i < seconds * 10; i++) {
+          push(Int16Array.from({ length: 1600 }, (_, k) => Math.round(8000 * Math.sin(k / 3))))
+          await vi.advanceTimersByTimeAsync(100)
+        }
+      }
+    }
+  }
+
+  it('没开播不连也不记；开播后开始记，下播断开时补齐，之后不再加', async () => {
+    const v = await setup(false)
+    await v.speak(120)
+    expect(v.sockets).toHaveLength(0)
+    v.setLive(true)
+    await vi.advanceTimersByTimeAsync(1000)
+    accept(v.sockets[0]!)
+    // 开播前缓冲的一小段连上后会补发，也是真的发出去的
+    const preroll = v.sockets[0]!.sent.filter((d) => typeof d !== 'string').length / 10
+    await v.speak(30)
+    v.setLive(false)
+    await vi.advanceTimersByTimeAsync(1000)
+    v.sockets[0]!.server('task-finished')
+    await v.speak(120)
+    expect(preroll).toBeLessThanOrEqual(1.5)
+    expect(total(v.used)).toBe(Math.ceil(30 + preroll))
+    expect(v.sockets).toHaveLength(1)
+    await v.voice.stop()
+  })
+
+  it('暂停满 3 分钟断开：断开前的照算，断开后有人说话也不算', async () => {
+    const v = await setup(true)
+    accept(v.sockets[0]!)
+    v.state.mode = 'paused'
+    v.state.pausedAt = Date.now()
+    await v.speak(180)
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(v.sockets[0]!.closed).toBe(true)
+    const atPause = total(v.used)
+    expect(atPause).toBeGreaterThanOrEqual(179)
+    expect(atPause).toBeLessThanOrEqual(181)
+    await v.speak(120)
+    expect(total(v.used)).toBe(atPause)
+    await v.voice.stop()
+  })
+
+  it('换模型：前后两次连接分别记在各自的模型上', async () => {
+    const v = await setup(true)
+    accept(v.sockets[0]!)
+    await v.speak(10)
+    v.voice.setAsrModel('fun-asr-realtime')
+    v.sockets[0]!.server('task-finished')
+    await vi.advanceTimersByTimeAsync(1000)
+    accept(v.sockets[1]!)
+    await v.speak(5)
+    const stopped = v.voice.stop()
+    await vi.advanceTimersByTimeAsync(2000)
+    await stopped
+    expect(v.used.map((u) => [u.model, u.seconds])).toEqual([
+      ['paraformer-realtime-v2', 10],
+      ['fun-asr-realtime', 5]
+    ])
   })
 })

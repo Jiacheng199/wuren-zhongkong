@@ -1,39 +1,50 @@
 /**
  * 给回复模型挑资料（2026-12-12 定，知识库从飞书表格导入，见 docs/知识库模版.md）：
  * 1. 全店规则（comments.knowledge.text）和通用问答每次都给。
- * 2. 商品资料按需给：评论点了序号 → 那个序号的商品；评论里出现商品短名 / 别名 → 命中的商品（最多 3 个）；
+ * 2. 商品资料按需给：评论点了序号 → 那几个序号的商品（最多 3 个）；评论里出现商品短名 / 别名 → 命中的商品（最多 3 个）；
  *    都没有 → 正在讲解的商品；都拿不到 → 只给“序号 + 名字 + 价格”的简表（2000 字以内）。
- *    评论点了序号但商品表里没有这个号 → 一个商品都不给（模型按规则不回）。
+ *    评论点了序号但本场没有这个号、或者分不清“42 号”说的是链接还是鞋码 → 一个商品都不给（模型按规则不回）。
+ *    商品列表没读全（productsComplete 不为 true）时，没见过的号也可能是真链接，不能当成鞋码去答正在讲解的。
+ *    本场商品来自 sessionProducts.ts：页面上读到的列表，挂上产品信息表里的公开资料（facts）。
  * 3. “不能说”：全店规则里“不能说”那几行 + 挑出来的商品的 knowledge.avoid，写进提示词作硬约束，本地校验也拦。
  */
+import type { ProductFact } from '@shared/productCatalog'
 import type { Product } from '@shared/types'
 import type { ReplyModelInput, ReplyModelProduct } from './model'
-import { extractCartIndex, normalizeText } from './rules'
+import { extractCartIndexes, normalizeText } from './rules'
 import type { StandardAnswer } from './types'
 
 export const MAX_NAME_MATCHES = 3
 export const MAX_INDEX_CHARS = 2000
+/** 简表放不下时，名字截到几个字：页面标题动辄三十个字，截短了才放得下更多行 */
+const MAX_INDEX_NAME = 24
+
+/** 带公开资料的商品；没有 facts 的就是普通商品 */
+export type ContextProduct = Product & { facts?: readonly ProductFact[] }
 
 export interface KnowledgeContext {
   /** 全店规则 */
   knowledge?: string
-  products?: readonly Product[]
+  products?: readonly ContextProduct[]
+  /** 本场的商品列表读全了。不知道就不写，当作没读全 */
+  productsComplete?: boolean
 }
 
-function toModelProduct(p: Product, withKnowledge: boolean): ReplyModelProduct {
+function toModelProduct(p: ContextProduct, withKnowledge: boolean): ReplyModelProduct {
   return {
     cartIndex: p.cartIndex,
     title: p.title,
     ...(p.shortName ? { shortName: p.shortName } : {}),
     ...(p.price !== undefined ? { price: p.price } : {}),
+    ...(withKnowledge && p.facts?.length ? { facts: p.facts } : {}),
     ...(withKnowledge && p.knowledge ? { knowledge: p.knowledge } : {})
   }
 }
 
 /** 评论里提到的商品（按短名、别名；长的名字先匹配，最多 3 个） */
-export function productsByName(comment: string, products: readonly Product[]): Product[] {
+export function productsByName<T extends Product>(comment: string, products: readonly T[]): T[] {
   const norm = normalizeText(comment)
-  const hits: { p: Product; len: number }[] = []
+  const hits: { p: T; len: number }[] = []
   for (const p of products) {
     const names = [p.shortName, ...(p.aliases ?? [])].filter((n): n is string => typeof n === 'string').map(normalizeText).filter((n) => n.length >= 2)
     const best = names.filter((n) => norm.includes(n)).sort((a, b) => b.length - a.length)[0]
@@ -46,13 +57,17 @@ export function productsByName(comment: string, products: readonly Product[]): P
 }
 
 /** 简表：每个商品一行“N 号：名字，价格 X 元”，控制在 2000 字内 */
-export function productIndexText(products: readonly Product[]): string {
+export function productIndexText(products: readonly Product[], maxName = Infinity): string {
   const lines: string[] = []
   let total = 0
   for (const p of [...products].sort((a, b) => a.cartIndex - b.cartIndex)) {
     const price = typeof p.price === 'number' && Number.isFinite(p.price) ? `，价格 ${p.price} 元` : ''
-    const line = `${p.cartIndex} 号：${p.shortName || p.title}${price}`
-    if (total + line.length + 1 > MAX_INDEX_CHARS) break
+    const name = p.shortName || (p.title.length > maxName ? `${p.title.slice(0, maxName)}…` : p.title)
+    const line = `${p.cartIndex} 号：${name}${price}`
+    if (total + line.length + 1 > MAX_INDEX_CHARS) {
+      if (maxName === Infinity) return productIndexText(products, MAX_INDEX_NAME)
+      break
+    }
     lines.push(line)
     total += line.length + 1
   }
@@ -109,12 +124,12 @@ export function buildModelInput(
 ): BuiltModelInput {
   const products = ctx.products ?? []
   const shopRules = typeof ctx.knowledge === 'string' ? ctx.knowledge : ''
-  let picked: Product[] = []
+  let picked: ContextProduct[] = []
   let index: string | undefined
-  const asked = extractCartIndex(comment)
-  if (asked !== undefined) {
-    // 点了序号：只给那一个；表里没有就一个都不给
-    picked = products.filter((p) => p.cartIndex === asked).slice(0, 1)
+  const asked = extractCartIndexes(comment, new Set(products.map((p) => p.cartIndex)), ctx.productsComplete)
+  if (asked.indexes.length > 0 || asked.unsure) {
+    // 点了序号：只给点到的（最多 3 个）；本场没有就一个都不给，不拿正在讲解的顶替
+    picked = asked.indexes.slice(0, MAX_NAME_MATCHES).flatMap((n) => products.filter((p) => p.cartIndex === n).slice(0, 1))
   } else {
     picked = productsByName(comment, products)
     if (picked.length === 0 && currentExplain) picked = products.filter((p) => p.cartIndex === currentExplain.cartIndex).slice(0, 1)

@@ -8,7 +8,7 @@ import { readCommentHistory } from './history'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createReplyProposer, validateModelReply } from './replies'
+import { createReplyProposer, STALE_EXPLAIN_MS, validateModelReply, type ReplyContext } from './replies'
 import { createModelSuggester } from './suggest'
 import type { StandardAnswer } from './types'
 
@@ -59,7 +59,7 @@ const ANSWERS: StandardAnswer[] = [{ id: 'ship', category: 'shipping', keywords:
 
 type Reply = (input: ReplyModelInput) => ReplyModelOutput | Promise<ReplyModelOutput>
 
-function setup(opts: { config?: Partial<NonNullable<SessionConfig['commentReply']>>; reply?: Reply; model?: ReplyModel; perMinute?: number; productsOnly?: boolean } = {}) {
+function setup(opts: { config?: Partial<NonNullable<SessionConfig['commentReply']>>; reply?: Reply; model?: ReplyModel; perMinute?: number; productsOnly?: boolean; context?: () => ReplyContext; answers?: StandardAnswer[] } = {}) {
   const fe = fakeEngine()
   const inputs: ReplyModelInput[] = []
   const reply: Reply = opts.reply ?? (() => ({ reply: true, text: '下单后 48 小时内发货' }))
@@ -76,7 +76,7 @@ function setup(opts: { config?: Partial<NonNullable<SessionConfig['commentReply'
     engine: fe.engine,
     getConfig: () => config,
     model,
-    getContext: () => ({ knowledge: opts.productsOnly ? '' : '下单后 48 小时内发货，默认中通。', products: PRODUCTS })
+    getContext: opts.context ?? (() => ({ knowledge: opts.productsOnly ? '' : '下单后 48 小时内发货，默认中通。', products: PRODUCTS }))
   })
   let listener: ((c: PageComment) => void) | undefined
   const records: RecordEntry[] = []
@@ -86,7 +86,7 @@ function setup(opts: { config?: Partial<NonNullable<SessionConfig['commentReply'
       listener = l
       return () => undefined
     },
-    getAnswers: () => opts.productsOnly ? [] : ANSWERS,
+    getAnswers: () => opts.answers ?? (opts.productsOnly ? [] : ANSWERS),
     replier,
     recorder: {
       record(e, accepted) {
@@ -446,7 +446,96 @@ describe('模型起草回复', () => {
   })
 })
 
+describe('按商品带上产品信息', () => {
+  const FACTS = [{ label: '鞋面材料', value: '黑色 牛反绒；棕色 头层牛皮' }]
+  const item = (cartIndex: number, extra: Partial<NonNullable<ReplyContext['products']>[number]> = {}) => ({ id: '', cartIndex, title: `页面标题${cartIndex}`, aliases: [], ...extra })
+  const asked = async (s: ReturnType<typeof setup>, user: string, text: string): Promise<ReplyModelInput | undefined> => {
+    const n = s.inputs.length
+    s.say(user, text)
+    await vi.advanceTimersByTimeAsync(0)
+    return s.inputs[n]
+  }
+
+  it('讲解中的那一行滚出屏幕：3 分钟以内照用，超过就不当它是正在讲解，不拿它的资料去答', async () => {
+    const s = setup({ context: () => ({ knowledge: '48 小时内发货', products: [item(3, { facts: FACTS }), item(5)] }), reply: () => ({ reply: false, why: '闲聊' }) })
+    s.state.currentExplain = { cartIndex: 3, title: '页面标题3', unverifiedSince: Date.now() }
+    expect(await asked(s, '甲', '这个什么材质')).toMatchObject({ products: [{ cartIndex: 3, facts: FACTS }], currentExplain: { cartIndex: 3 } })
+    await vi.advanceTimersByTimeAsync(STALE_EXPLAIN_MS)
+    expect(await asked(s, '乙', '这双什么材质')).toMatchObject({ products: [{ cartIndex: 3 }], currentExplain: { cartIndex: 3 } })
+    await vi.advanceTimersByTimeAsync(1)
+    const stale = await asked(s, '丙', '这款什么材质')
+    expect(stale).toMatchObject({ products: [], productIndex: '3 号：页面标题3\n5 号：页面标题5' })
+    expect(stale).not.toHaveProperty('currentExplain')
+    // 点了号的不受影响；重新读到讲解行就恢复
+    expect(await asked(s, '丁', '3号什么材质')).toMatchObject({ products: [{ cartIndex: 3, facts: FACTS }] })
+    s.state.currentExplain = { cartIndex: 3, title: '页面标题3' }
+    expect(await asked(s, '戊', '这鞋什么材质')).toMatchObject({ products: [{ cartIndex: 3 }], currentExplain: { cartIndex: 3 } })
+  })
+
+  it('自动发送：商品只有标题、没有别的资料，不问模型；挂上产品信息、有知识库或标准答案就问', async () => {
+    const auto = (context: ReplyContext, answers: StandardAnswer[] = []) => setup({ config: { level: 'auto' }, context: () => context, answers, reply: () => ({ reply: false, why: '闲聊' }) })
+    const bare = auto({ knowledge: ' ', products: [item(3), item(5, { facts: FACTS })] })
+    for (const [i, text] of ['这个什么材质', '3号什么材质', '9号什么材质', '42号有吗'].entries()) {
+      expect(await asked(bare, `观众${i}`, text)).toBeUndefined()
+      expect(bare.records.at(-1)!.skipReason).toBe('没有可用的回复资料')
+    }
+    expect(await asked(bare, '观众甲', '5号什么材质')).toMatchObject({ products: [{ cartIndex: 5 }] })
+    // 没在讲解，只给得出一份全是标题的简表：也不算有资料；有价格才算
+    delete bare.state.currentExplain
+    expect(await asked(bare, '观众乙', '什么材质')).toBeUndefined()
+    const priced = auto({ products: [item(3, { price: 99 })] })
+    delete priced.state.currentExplain
+    expect(await asked(priced, '观众丙', '多少钱')).toMatchObject({ productIndex: '3 号：页面标题3，价格 99 元' })
+    expect(await asked(auto({ knowledge: '48 小时内发货', products: [item(3)] }), '观众丁', '几天发货')).toBeDefined()
+    expect(await asked(auto({ products: [item(3)] }, ANSWERS), '观众戊', '几天发货')).toBeDefined()
+  })
+
+  it('自动发送：只剩“不能说”的商品也不算有资料', async () => {
+    const s = setup({ config: { level: 'auto' }, context: () => ({ products: [item(3, { knowledge: { avoid: '不能说纯羊毛' } })] }), answers: [] })
+    expect(await asked(s, '甲', '3号什么材质')).toBeUndefined()
+    expect(s.records.at(-1)!.skipReason).toBe('没有可用的回复资料')
+  })
+
+  it('确认档不受影响：只有标题也照样问模型，由运营看着办', async () => {
+    const s = setup({ context: () => ({ products: [item(3)] }), answers: [], reply: () => ({ reply: false, why: '闲聊' }) })
+    expect(await asked(s, '甲', '这个什么材质')).toMatchObject({ products: [{ cartIndex: 3, title: '页面标题3' }] })
+  })
+
+  it('用了产品信息，“不能说”、50 字上限、不回原因照旧管用', async () => {
+    const context = (): ReplyContext => ({ knowledge: '不能说的话：真皮、全网第一', products: [item(3, { facts: FACTS, knowledge: { avoid: '不能说头层' } })] })
+    const run = async (out: ReplyModelOutput) => {
+      const s = setup({ context, reply: () => out, config: { mentionAuthor: false } })
+      const input = await asked(s, '甲', '这个什么材质')
+      return { input, sent: s.submitted[0]?.replyText, status: s.records[0]!.reply!.getStatus()!.label }
+    }
+    const good = await run({ reply: true, text: '3 号链接黑色鞋面是牛反绒' })
+    expect(good).toMatchObject({ sent: '3 号链接黑色鞋面是牛反绒', status: '等运营确认' })
+    expect(good.input!.avoid).toEqual(['真皮', '全网第一', '不能说头层'])
+    for (const text of ['3 号链接是真 皮的', '3 号链接棕色是头层牛皮']) expect(await run({ reply: true, text })).toMatchObject({ sent: undefined, status: '模型起草的回复没通过检查' })
+    expect(await run({ reply: true, text: '3 号链接黑色鞋面是牛反绒，'.repeat(4) })).toMatchObject({ sent: undefined, status: '回复超过 50 字' })
+    expect(await run({ reply: false, why: '问内里，资料没有说明' })).toMatchObject({ sent: undefined, status: '模型判断不回 · 问内里，资料没有说明' })
+  })
+
+  it('操作日志里只有评论和回复，不带产品信息原文、商品 ID', async () => {
+    const s = setup({ context: () => ({ products: [item(3, { id: '3800000000000000001', facts: [{ label: '卖点', value: '资料原文' }] })] }), reply: () => ({ reply: true, text: '3 号链接是牛反绒' }) })
+    expect(JSON.stringify(await asked(s, '甲', '这个什么材质'))).not.toContain('3800000000000000001')
+    expect(JSON.stringify(s.submitted)).not.toMatch(/资料原文|3800000000000000001/)
+  })
+})
+
 describe('提词屏的建议回复共用模型', () => {
+  it('问的是某个号时带上那个号的产品信息', async () => {
+    const draft = vi.fn(async (_input: ReplyModelInput) => ({ reply: true, text: '5 号链接是牛反绒' }))
+    const facts = [{ label: '鞋面材料', value: '牛反绒' }]
+    const suggester = createModelSuggester({
+      model: createLimitedModel({ configured: true, draft }),
+      getContext: () => ({ products: [3, 5].map((n) => ({ id: '', cartIndex: n, title: `页面标题${n}`, aliases: [], facts })) }),
+      getCurrentExplain: () => ({ cartIndex: 3 })
+    })
+    await suggester.suggest({ category: 'other', categoryLabel: '其他', cartIndex: 5, questions: ['链接5什么材质', '链接5是皮的吗'] })
+    expect(draft.mock.calls[0]![0].products).toEqual([{ cartIndex: 5, title: '页面标题5', facts }])
+  })
+
   it('高频问题没命中标准答案时问同一个模型，结果过校验', async () => {
     const draft = vi.fn(async () => ({ reply: true, text: '按平时码数拍就行' }))
     const model = createLimitedModel({ configured: true, draft })

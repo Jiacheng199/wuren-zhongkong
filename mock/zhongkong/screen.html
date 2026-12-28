@@ -35,7 +35,10 @@ table.compass-table tr.is-explaining td { background:rgba(76,194,255,0.08) }
 .op-btn { background:#1e354c; color:#dce9f5; border:1px solid #355473; border-radius:6px; padding:5px 10px; font-size:13px; white-space:nowrap }
 .op-btn.cancel { background:#3a2d14; color:#f0b44c; border-color:#7d6027 }
 .compass-empty { padding:36px 16px; text-align:center; color:#8ba3bb; font-size:15px; border:1px dashed #294056; border-radius:10px }
-.compass-empty[hidden], .table-wrap[hidden], .shield-mask[hidden] { display:none }
+.compass-empty[hidden], .table-wrap[hidden], .shield-mask[hidden], .verify-mask[hidden], .screen-nav[hidden] { display:none }
+.verify-mask { padding:36px 16px; text-align:center; background:#333747; border-radius:10px; font-size:15px }
+.verify-btn { display:inline-block; margin-top:12px; padding:6px 16px; border-radius:6px; background:#1f3f5f }
+.screen-nav { display:flex; gap:18px; margin-top:14px }
 
 .shield-mask { position:fixed; inset:0; background:rgba(6,11,18,0.72); display:flex; align-items:center; justify-content:center; z-index:99 }
 .shield-dialog { width:min(420px,90vw); background:#182838; border:1px solid #f0b44c; border-radius:12px; padding:24px; box-shadow:0 18px 48px rgba(0,0,0,0.5) }
@@ -45,6 +48,7 @@ table.compass-table tr.is-explaining td { background:rgba(76,194,255,0.08) }
 <header><h1>主播大屏</h1><small>离线模拟</small></header>
 <main><section>在线人数<strong>1,284</strong></section><section>商品点击<strong>3,716</strong></section><section>成交订单<strong>206</strong></section></main>
 <a href="?detail">查看商品明细</a>
+<nav class="screen-nav" hidden><a href="#data">数据</a><a href="#product">商品</a><a href="#crowd">人群</a><a href="#ad">千川</a></nav>
 
 <section class="compass-panel" aria-label="直播大屏·专业版商品数据">
   <div class="compass-head">
@@ -62,6 +66,7 @@ table.compass-table tr.is-explaining td { background:rgba(76,194,255,0.08) }
     </table>
   </div>
   <div class="compass-empty" id="compass-empty" hidden>暂未查询到符合条件的商品</div>
+  <div class="verify-mask" id="compass-verify" hidden><div>此处数据涉及敏感信息，需验证查看</div><div><div class="verify-btn">立即验证</div></div></div>
 </section>
 
 <div class="shield-mask" id="compass-shield" hidden>
@@ -72,14 +77,27 @@ table.compass-table tr.is-explaining td { background:rgba(76,194,255,0.08) }
 </div>
 
 <script>
-if (location.search) document.title = document.querySelector('h1').textContent = location.search === '?detail' ? '商品明细' : '直播数据 · 本场商品销售与点击数据明细'
+if (location.search && !/[?&]real=1(&|$)/.test(location.search)) document.title = document.querySelector('h1').textContent = location.search === '?detail' ? '商品明细' : '直播数据 · 本场商品销售与点击数据明细'
 </script>
 <script>
 (function () {
+  /**
+   * ?real=1 照真实大屏的行为来（依据是 2026-12 的页面代码和请求记录）：
+   * - 场次只从网址参数 live_room_id 认，没有就当没在播，整页是空的；
+   * - 看哪一屏只看网址锚点，没有锚点停在“数据”；
+   * - 每 3 秒取一次数，只取当前这一屏的；切回“数据”时数字先变成“-”，取到了才有。
+   * 这时 __mockScreen 改的是“服务器上”的数，页面下一次取数才显示出来。不带 real=1 时一改就显示，两屏一起更新。
+   */
+  var real = new URLSearchParams(location.search).get('real') === '1'
+  var room = new URLSearchParams(location.search).get('live_room_id') || ''
+  var living = real && room !== '' && room !== '0'
+  var POLL_MS = 3000
+  var FIRST_MS = 500
   var state = {
     tab: 'cart',
     empty: false,
     blocked: false,
+    locked: false,
     columns: {
       hasClicks5m: true,
       hasClickRate: true,
@@ -203,8 +221,9 @@ if (location.search) document.title = document.querySelector('h1').textContent =
 
     shield.hidden = !state.blocked
     var showEmpty = state.empty || state.rows.length === 0
-    wrap.hidden = showEmpty
-    empty.hidden = !showEmpty
+    wrap.hidden = showEmpty || state.locked
+    empty.hidden = !showEmpty || state.locked
+    document.getElementById('compass-verify').hidden = !state.locked
 
     var cols = state.columns
     var headers = ['序号', '商品信息', '推荐原因', '库存']
@@ -258,9 +277,65 @@ if (location.search) document.title = document.querySelector('h1').textContent =
     })
   }
 
+  var LABELS = { onlineCount: '在线人数', productClicks: '商品点击', orderCount: '成交订单', gmvYuan: '成交金额' }
+  /** 成交金额平时不显示，第一次有数才多出这张卡片 */
+  function showOverview(next) {
+    var main = document.querySelector('main')
+    Object.keys(LABELS).forEach(function (key) {
+      var value = next && next[key]
+      if (typeof value !== 'number' && value !== '-') return
+      var card = Array.prototype.find.call(main.children, function (c) { return c.firstChild.nodeValue === LABELS[key] })
+      if (!card) {
+        if (value === '-') return
+        card = document.createElement('section')
+        card.append(LABELS[key], document.createElement('strong'))
+        main.append(card)
+      }
+      card.querySelector('strong').textContent =
+        value === '-' ? '-' : key === 'gmvYuan' ? '¥' + value.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : value.toLocaleString('zh-CN')
+    })
+  }
+
+  /** real=1 时“服务器上”的数 */
+  var server = { rows: state.rows, overview: { onlineCount: 1284, productClicks: 3716, orderCount: 206 } }
+  /** 取数次数：成交数据、商品列表。测试拿它确认只取了当前这一屏 */
+  var requests = { core: 0, products: 0 }
+  var pollTimer
+  function enterSection() {
+    clearTimeout(pollTimer)
+    var section = location.hash || '#data'
+    if (section === '#data') showOverview({ onlineCount: '-', productClicks: '-', orderCount: '-', gmvYuan: '-' })
+    if (!living || (section !== '#data' && section !== '#product')) return
+    var poll = function () {
+      if (section === '#data') {
+        requests.core++
+        showOverview(server.overview)
+      } else {
+        requests.products++
+        state.rows = server.rows
+        render()
+      }
+      pollTimer = setTimeout(poll, POLL_MS)
+    }
+    pollTimer = setTimeout(poll, FIRST_MS)
+  }
+
+  /** 页面收到的鼠标、滚轮、按键：软件不该对大屏发任何一个 */
+  var inputs = []
+  ;['mousedown', 'mouseup', 'click', 'wheel', 'keydown'].forEach(function (type) {
+    window.addEventListener(type, function () { inputs.push(type) }, true)
+  })
+
   window.__mockScreen = {
+    requests: requests,
+    inputs: inputs,
     setRows: function (rows) {
-      state.rows = Array.isArray(rows) ? rows.slice() : []
+      var next = Array.isArray(rows) ? rows.slice() : []
+      if (real) {
+        server.rows = next
+        return
+      }
+      state.rows = next
       render()
     },
     setColumns: function (cols) {
@@ -280,12 +355,32 @@ if (location.search) document.title = document.querySelector('h1').textContent =
       state.blocked = Boolean(on)
       render()
     },
+    /** 商品区被“需验证查看 / 立即验证”盖住 */
+    setLocked: function (on) {
+      state.locked = Boolean(on)
+      render()
+    },
     setEmpty: function (on) {
       state.empty = Boolean(on)
       render()
+    },
+    /** 改大盘概况的数字，只改传了的几项 */
+    setOverview: function (next) {
+      if (real) Object.assign(server.overview, next)
+      else showOverview(next)
     }
   }
 
+  if (real) {
+    document.title = document.querySelector('h1').textContent = '直播大屏'
+    document.querySelector('.screen-nav').hidden = false
+    // 没在播时商品区换成“全部商品”
+    if (!living) document.querySelector('[data-tab="cart"]').textContent = '全部商品'
+    state.rows = []
+    window.addEventListener('hashchange', enterSection)
+    showOverview({ onlineCount: '-', productClicks: '-', orderCount: '-' })
+    enterSection()
+  }
   render()
 })()
 </script>

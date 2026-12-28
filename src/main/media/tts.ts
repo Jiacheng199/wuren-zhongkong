@@ -90,6 +90,8 @@ export interface SynthesizeOptions {
   url?: string
   socketFactory?: TtsSocketFactory
   timeoutMs?: number
+  /** 文字发出去以后，不管成没成都报一次：计费字符数（服务端没给是 undefined） */
+  onUsage?: (usage: { task: string; model: string; url: string; characters?: number }) => void
 }
 
 const toBuffer = (data: unknown): Buffer | null => {
@@ -115,10 +117,19 @@ export async function synthesizeSpeech(options: SynthesizeOptions): Promise<Buff
   return new Promise<Buffer>((resolve, reject) => {
     const chunks: Buffer[] = []
     let settled = false
+    let textSent = false
+    let characters: number | undefined
     const done = (err: Error | null, data?: Buffer): void => {
       if (settled) return
       settled = true
       clearTimeout(timer)
+      if (textSent) {
+        try {
+          options.onUsage?.({ task: taskId, model, url, characters })
+        } catch {
+          // 记账出错不影响合成
+        }
+      }
       try {
         socket.close()
       } catch {
@@ -155,15 +166,19 @@ export async function synthesizeSpeech(options: SynthesizeOptions): Promise<Buff
         if (buf) chunks.push(buf)
         return
       }
-      let msg: { header?: { event?: string; error_code?: string; error_message?: string } }
+      let msg: { header?: { event?: string; error_code?: string; error_message?: string }; payload?: { usage?: { characters?: unknown } | null } }
       try {
         msg = JSON.parse(String(toBuffer(data)?.toString('utf8') ?? data))
       } catch {
         return
       }
       const event = msg.header?.event
+      // 累计值，以最后一次为准
+      const used = msg.payload?.usage?.characters
+      if (typeof used === 'number') characters = used
       if (event === 'task-started') {
         send({ header: { action: 'continue-task', task_id: taskId, streaming: 'duplex' }, payload: { input: { text } } })
+        textSent = true
         send({ header: { action: 'finish-task', task_id: taskId, streaming: 'duplex' }, payload: { input: {} } })
       } else if (event === 'task-finished') {
         const audio = Buffer.concat(chunks)

@@ -20,6 +20,7 @@ import {
   type ProductSignal,
   type PrompterProductRankConfig,
   type RankedProductMetric,
+  type ScreenAutoState,
   type ScreenBlockedReason,
   type ScreenNetworkDiagnostic,
   type ScreenOverviewMetrics,
@@ -54,6 +55,8 @@ export interface ProductMetricsTracker {
   setScreenVariant(variant?: LiveScreenVariant): void
   setIsolatedShopSession(isolated: boolean): void
   setNetworkDiagnostic(diagnostic?: ScreenNetworkDiagnostic): void
+  /** 自动连大屏走到哪一步了。和大屏接没接上无关，断开时保留 */
+  setAuto(auto?: ScreenAutoState): void
   setConfig(config?: Partial<PrompterProductRankConfig>): void
   setCurrentExplainIndex(cartIndex?: number): void
   ingestSample(raw: unknown): ProductMetricsState
@@ -242,6 +245,7 @@ export function sanitizeScreenSample(raw: unknown, fallbackAt: number): ScreenPr
     if (blockedReason) sample.blockedReason = blockedReason
   }
   if (explicitlyEmpty) sample.explicitlyEmpty = true
+  if (obj['productsLocked'] === true) sample.productsLocked = true
   return sample
 }
 
@@ -413,6 +417,7 @@ function cloneState(state: ProductMetricsState): ProductMetricsState {
     ...state,
     columns: { ...state.columns },
     ...(state.overview ? { overview: { ...state.overview } } : {}),
+    ...(state.auto ? { auto: { ...state.auto } } : {}),
     ...(state.collectFields ? { collectFields: { ...state.collectFields } } : {}),
     ...(state.networkDiagnostic
       ? {
@@ -460,6 +465,8 @@ export function createProductMetricsTracker(options: ProductMetricsTrackerOption
   let lastNonEmptyAt: number | undefined
   let blocked: boolean | undefined
   let blockedReason: ScreenBlockedReason | undefined
+  let productsLocked = false
+  let auto: ScreenAutoState | undefined
   let networkDiagnostic: ScreenNetworkDiagnostic | undefined
   let columns: ScreenProductColumns = { ...EMPTY_SCREEN_COLUMNS }
   let currentRows: ScreenProductRow[] = []
@@ -608,6 +615,8 @@ export function createProductMetricsTracker(options: ProductMetricsTrackerOption
     if (background !== undefined) state.background = background
     if (screenVariant) state.screenVariant = screenVariant
     if (isolatedShopSession) state.isolatedShopSession = true
+    if (auto) state.auto = { ...auto }
+    if (productsLocked) state.productsLocked = true
     if (fields.overview && currentOverview) state.overview = { ...currentOverview }
     if (lastSampleAt !== undefined) state.lastSampleAt = lastSampleAt
     if (lastNonEmptyAt !== undefined) state.lastNonEmptyAt = lastNonEmptyAt
@@ -647,6 +656,7 @@ export function createProductMetricsTracker(options: ProductMetricsTrackerOption
         isolatedShopSession = false
         blocked = undefined
         blockedReason = undefined
+        productsLocked = false
         networkDiagnostic = undefined
       } else {
         // 新接入大屏时清理上一次关闭会话遗留的过期时间戳与遮挡态，避免新开大屏瞬间误报过期/旧状态（RD-0078）
@@ -680,6 +690,7 @@ export function createProductMetricsTracker(options: ProductMetricsTrackerOption
         lastNonEmptyAt = undefined
         blocked = undefined
         blockedReason = undefined
+        productsLocked = false
         columns = { ...EMPTY_SCREEN_COLUMNS }
         currentRows = []
         currentOverview = undefined
@@ -701,6 +712,11 @@ export function createProductMetricsTracker(options: ProductMetricsTrackerOption
             recentErrors: nextDiagnostic.recentErrors.map((e) => ({ ...e }))
           }
         : undefined
+      commit()
+    },
+
+    setAuto(next?: ScreenAutoState): void {
+      auto = next ? { ...next } : undefined
       commit()
     },
 
@@ -745,6 +761,7 @@ export function createProductMetricsTracker(options: ProductMetricsTrackerOption
 
       blocked = undefined
       blockedReason = undefined
+      productsLocked = sample.productsLocked === true
       tab = sample.tab
       columns = { ...sample.columns }
       currentOverview = sample.overview ? { ...sample.overview } : undefined
@@ -779,6 +796,8 @@ export function createProductMetricsTracker(options: ProductMetricsTrackerOption
       lastNonEmptyAt = undefined
       blocked = undefined
       blockedReason = undefined
+      productsLocked = false
+      auto = undefined
       networkDiagnostic = undefined
       columns = { ...EMPTY_SCREEN_COLUMNS }
       currentRows = []

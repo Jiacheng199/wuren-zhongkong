@@ -3,10 +3,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { usageMeter } from './usage'
-import { costText, tokenText, usageSummary } from '../../renderer/config/usage'
+import { costText, durationText, tokenText, trendUnit, usageSummary, usageText } from '../../renderer/config/usage'
 
 const ds = 'https://api.deepseek.com/v1'
 const bl = 'https://dashscope.aliyuncs.com/compatible-mode/v1'
+const speech = 'wss://dashscope.aliyuncs.com/api-ws/v1/inference'
 const flash = 'deepseek-flash'
 const usage = { prompt_tokens: 100, completion_tokens: 3, prompt_cache_hit_tokens: 40, prompt_cache_miss_tokens: 60 }
 let dir: string
@@ -103,7 +104,87 @@ it('损坏的统计文件不被空数据覆盖，界面可以提示，当前运�
   writeFileSync(file, '{')
   const meter = usageMeter(dir)
   meter.add(flash, usage, 'test', ds)
+  meter.addSpeech({ task: 'a', model: 'paraformer-realtime-v2', url: speech, feature: 'asr', amount: 60 })
   meter.flush()
-  expect(meter.recent()).toMatchObject({ storageError: true, rows: [{ calls: 1, priced: 1 }] })
+  expect(meter.recent()).toMatchObject({ storageError: true, rows: [{ calls: 1, priced: 1 }, { calls: 1, seconds: 60 }] })
   expect(readFileSync(file, 'utf8')).toBe('{')
+})
+
+it('语音识别跨北京时间零点：同一次连接每天各算一次，时长和费用记在当天，重启后还在', () => {
+  writeFileSync(join(dir, 'model-usage.json'), JSON.stringify([['qwen-flash', { calls: 3, input: 30, output: 3, missing: 1 }]]))
+  const old = { day: '2026-12-17', model: 'qwen-flash', feature: 'reply', calls: 1, input: 10, output: 1, missing: 0, priced: 1, costE8: 5 }
+  writeFileSync(join(dir, 'model-usage-daily.json'), JSON.stringify([old]))
+  vi.setSystemTime(new Date('2026-12-17T15:59:00Z'))
+  const meter = usageMeter(dir)
+  const asr = { task: 't1', model: 'paraformer-realtime-v2', url: speech, feature: 'asr' as const }
+  meter.addSpeech({ ...asr, amount: 60 })
+  meter.addSpeech({ ...asr, amount: 60 })
+  vi.setSystemTime(new Date('2026-12-17T16:00:30Z'))
+  meter.addSpeech({ ...asr, amount: 3480 })
+  meter.addSpeech({ ...asr, task: 't2', amount: 20 }) // 断线重连
+  meter.flush()
+
+  const again = usageMeter(dir)
+  expect(again.recent()).toEqual(meter.recent())
+  const row = { model: 'paraformer-realtime-v2', feature: 'asr', input: 0, output: 0, missing: 0 }
+  expect(again.recent().rows).toEqual([
+    old, // 旧文件里的行原样保留，不多出语音字段
+    { ...row, day: '2026-12-17', calls: 1, priced: 1, seconds: 120, costE8: 120 * 24_000 },
+    { ...row, day: '2026-12-18', calls: 2, priced: 2, seconds: 3500, costE8: 3500 * 24_000 }
+  ])
+  expect(again.read()).toEqual([
+    { model: 'qwen-flash', calls: 3, input: 30, output: 3, missing: 1 },
+    { model: 'paraformer-realtime-v2', calls: 2, input: 0, output: 0, missing: 0, seconds: 3620 }
+  ])
+  expect(readFileSync(join(dir, 'model-usage-daily.json'), 'utf8')).not.toMatch(/wss|t1/)
+})
+
+it('零点刚过，系统校时又拨回昨天：零点后记的不丢', () => {
+  const meter = usageMeter(dir)
+  const asr = { task: 't1', model: 'paraformer-realtime-v2', url: speech, feature: 'asr' as const, amount: 60 }
+  vi.setSystemTime(new Date('2026-12-17T16:00:05Z'))
+  meter.addSpeech(asr)
+  vi.setSystemTime(new Date('2026-12-17T15:59:58Z'))
+  meter.addSpeech(asr)
+  vi.setSystemTime(new Date('2026-12-17T16:01:00Z'))
+  meter.addSpeech(asr)
+  expect(meter.recent().rows.map((r) => [r.day, r.calls, r.seconds])).toEqual([['2026-12-18', 1, 120], ['2026-12-17', 1, 60]])
+  meter.flush()
+})
+
+it('语音费用：没登记的模型、北京以外的站点不估价；没返回字符数的只计次数', () => {
+  const meter = usageMeter(dir)
+  meter.addSpeech({ task: 'a', model: 'fun-asr-realtime', url: speech.replace('dashscope.', 'ws-abc.cn-beijing.maas.'), feature: 'asr', amount: 10 })
+  meter.addSpeech({ task: 'b', model: 'fun-asr-realtime', url: speech.replace('dashscope.', 'dashscope-intl.'), feature: 'asr', amount: 5 })
+  meter.addSpeech({ task: 'c', model: '别的', url: speech, feature: 'asr', amount: 5 })
+  meter.addSpeech({ task: 'd', model: 'cosyvoice-v3-flash', url: speech, feature: 'tts', amount: 22 })
+  meter.addSpeech({ task: 'e', model: 'cosyvoice-v3-flash', url: speech, feature: 'tts' })
+  meter.addSpeech({ task: 'f', model: 'cosyvoice-v3-flash', url: speech, feature: 'tts', amount: -1 })
+  expect(meter.recent().rows).toMatchObject([
+    { model: 'fun-asr-realtime', calls: 2, priced: 1, seconds: 15, costE8: 330_000 },
+    { model: '别的', calls: 1, priced: 0, seconds: 5, costE8: 0 },
+    { model: 'cosyvoice-v3-flash', calls: 3, missing: 2, priced: 1, characters: 22, costE8: 220_000 }
+  ])
+  meter.flush()
+  expect(usageMeter(dir).recent().rows).toEqual(meter.recent().rows)
+})
+
+it('语音的显示文字：各用各的单位，合计并列，趋势图跟着换', () => {
+  const meter = usageMeter(dir)
+  const show = () => {
+    const { all, groups } = usageSummary(meter.recent(), 7, 'feature')
+    return [...groups.values(), all].map((g) => [g.name, usageText(g.total), costText(g.total), trendUnit(g.total).label])
+  }
+  meter.addSpeech({ task: 'a', model: 'paraformer-realtime-v2', url: speech, feature: 'asr', amount: 11_520 })
+  meter.addSpeech({ task: 'b', model: 'cosyvoice-v3-flash', url: speech, feature: 'tts', amount: 1234 })
+  meter.addSpeech({ task: 'c', model: 'cosyvoice-v3-flash', url: speech, feature: 'tts' })
+  expect(show()).toEqual([
+    ['语音识别', '3 小时 12 分', '¥2.7648', '时长'],
+    ['素材配音', '1,234 字符*', '¥0.1234*', '字符'],
+    ['合计', '3 小时 12 分，1,234 字符*', '¥2.8882*', '时长']
+  ])
+  meter.add(flash, usage, 'reply', ds)
+  expect(show().at(-1)).toEqual(['合计', '103 Token，3 小时 12 分，1,234 字符*', '¥2.8882728*', 'Token'])
+  expect([59, 60, 3599, 3600].map(durationText)).toEqual(['59 秒', '1 分 0 秒', '59 分 59 秒', '1 小时 0 分'])
+  meter.flush()
 })

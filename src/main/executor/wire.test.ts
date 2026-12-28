@@ -283,6 +283,13 @@ describe('页面上报 → 引擎', () => {
       // 之后再开播、还是看不到那一行：不会凭空冒出来
       expect(tracker.update({ at: 4, cart: scrolledAway.cart }, true)).toBeUndefined()
     })
+
+    it('行标识一起记下，滚出屏幕后还在', () => {
+      const tracker = createExplainTracker()
+      const cart = [{ cartIndex: 3, title: '防晒衣', pageRowId: '3800000000000000001', explaining: true }]
+      expect(tracker.update({ at: 1, cart, currentExplainCartIndex: 3 }, true)).toEqual({ cartIndex: 3, title: '防晒衣', pageRowId: '3800000000000000001' })
+      expect(tracker.update({ at: 2, cart: scrolledAway.cart }, true)).toMatchObject({ pageRowId: '3800000000000000001', unverifiedSince: 2 })
+    })
   })
 
   it('手动点击的详情（几号、按钮文字、离软件点击多久多远）交给 onManualAction', () => {

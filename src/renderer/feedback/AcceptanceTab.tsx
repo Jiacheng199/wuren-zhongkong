@@ -50,12 +50,20 @@ function formatFeishuTime(raw: string): string {
 
 export function AcceptanceTab({ api, state, openConfig, onOpenFeedback, onSubmitted }: AcceptanceTabProps) {
   const [filter, setFilter] = useState<AcceptanceFilter>({ scope: 'pending', type: 'all', query: '' })
-  const [activeAction, setActiveAction] = useState<{ rdId: string; outcome: AcceptanceOutcome } | null>(null)
+  const [activeAction, setActiveAction] = useState<{ rdId: string; outcome: AcceptanceOutcome; isStale: boolean } | null>(null)
   const [recentRdIds, setRecentRdIds] = useState<Set<string>>(() => new Set())
   const [banner, setBanner] = useState<{ tone: 'ok' | 'warn'; text: string } | null>(null)
   const [expandedCriteria, setExpandedCriteria] = useState<Record<string, boolean>>({})
+  const [staleOpen, setStaleOpen] = useState(false)
 
-  const rows = useMemo(() => (state ? mergeAcceptanceRows(state) : []), [state])
+  // 正在填的那条留在打开时的那一组：换组会重建卡片，写到一半的就丢了
+  const rows = useMemo(
+    () =>
+      (state ? mergeAcceptanceRows(state) : []).map((row) =>
+        row.item.rdId === activeAction?.rdId ? { ...row, isStale: activeAction.isStale } : row
+      ),
+    [state, activeAction]
+  )
   const counts = useMemo(() => pendingCounts(state), [state])
   const groups = useMemo(
     () => (state ? groupAcceptanceRows(rows, filter, state.appVersion, recentRdIds) : []),
@@ -91,6 +99,43 @@ export function AcceptanceTab({ api, state, openConfig, onOpenFeedback, onSubmit
 
   const conn = connectionSummary(state)
   const hasFilter = filter.type !== 'all' || filter.query.trim().length > 0
+  const mainGroups = groups.filter((g) => g.id !== 'stale-pending')
+  const staleGroup = groups.find((g) => g.id === 'stale-pending')
+  // 搜索命中收起的条目时直接展开，不然会以为没搜到
+  const searching = filter.query.trim().length > 0
+  const staleCards =
+    staleOpen || searching ? staleGroup?.rows : staleGroup?.rows.filter((row) => row.item.rdId === activeAction?.rdId)
+
+  const renderCards = (cards: AcceptanceRow[]) => (
+    <ul className="ac-card-list">
+      {cards.map((row) => {
+        const isActive = activeAction?.rdId === row.item.rdId
+        return (
+          <AcceptanceCard
+            key={row.item.rdId}
+            api={api}
+            row={row}
+            appVersion={state.appVersion}
+            criteriaExpanded={!!expandedCriteria[row.item.rdId]}
+            onToggleCriteria={() =>
+              setExpandedCriteria((prev) => ({ ...prev, [row.item.rdId]: !prev[row.item.rdId] }))
+            }
+            activeOutcome={isActive ? activeAction.outcome : null}
+            onSelectOutcome={(outcome) =>
+              setActiveAction((cur) =>
+                cur && cur.rdId === row.item.rdId && cur.outcome === outcome
+                  ? null
+                  : { rdId: row.item.rdId, outcome, isStale: row.isStale }
+              )
+            }
+            onCancelAction={() => setActiveAction(null)}
+            onOpenFeedback={onOpenFeedback}
+            onSubmitted={(result, outcome) => handleSubmitted(result, row.item.rdId, outcome)}
+          />
+        )
+      })}
+    </ul>
+  )
 
   return (
     <main className="ac-root">
@@ -100,6 +145,7 @@ export function AcceptanceTab({ api, state, openConfig, onOpenFeedback, onSubmit
           <span className="ac-pending-summary">
             当前版本待验收 {counts.current}
             {counts.earlier > 0 ? ` · 更早版本 ${counts.earlier}` : ''}
+            {counts.stale > 0 ? ` · 已收起 ${counts.stale}` : ''}
           </span>
         </div>
         <div className="ac-conn-row">
@@ -175,7 +221,7 @@ export function AcceptanceTab({ api, state, openConfig, onOpenFeedback, onSubmit
         </div>
       </section>
 
-      {groups.length === 0 ? (
+      {mainGroups.length === 0 && !(staleGroup && hasFilter) ? (
         <div className="ac-empty">
           {state.items.length === 0 && state.submissions.length === 0 ? (
             <p>
@@ -205,41 +251,34 @@ export function AcceptanceTab({ api, state, openConfig, onOpenFeedback, onSubmit
         </div>
       ) : (
         <div className="ac-groups">
-          {groups.map((group) => (
+          {mainGroups.map((group) => (
             <section key={group.id} className="ac-group" data-group={group.id}>
               <div className="ac-group-head">
                 <h2>{group.title}</h2>
                 <span className="ac-group-count">{group.rows.length}</span>
               </div>
-              <ul className="ac-card-list">
-                {group.rows.map((row) => {
-                  const isActive = activeAction?.rdId === row.item.rdId
-                  return (
-                    <AcceptanceCard
-                      key={row.item.rdId}
-                      api={api}
-                      row={row}
-                      appVersion={state.appVersion}
-                      criteriaExpanded={!!expandedCriteria[row.item.rdId]}
-                      onToggleCriteria={() =>
-                        setExpandedCriteria((prev) => ({ ...prev, [row.item.rdId]: !prev[row.item.rdId] }))
-                      }
-                      activeOutcome={isActive ? activeAction.outcome : null}
-                      onSelectOutcome={(outcome) =>
-                        setActiveAction((cur) =>
-                          cur && cur.rdId === row.item.rdId && cur.outcome === outcome ? null : { rdId: row.item.rdId, outcome }
-                        )
-                      }
-                      onCancelAction={() => setActiveAction(null)}
-                      onOpenFeedback={onOpenFeedback}
-                      onSubmitted={(result, outcome) => handleSubmitted(result, row.item.rdId, outcome)}
-                    />
-                  )
-                })}
-              </ul>
+              {renderCards(group.rows)}
             </section>
           ))}
         </div>
+      )}
+
+      {staleGroup && (
+        <section className="ac-group ac-group-stale" data-group={staleGroup.id}>
+          <div className="ac-group-head">
+            <h2>{staleGroup.title}</h2>
+            <span className="ac-group-count">{staleGroup.rows.length}</span>
+            {!searching && (
+              <button type="button" className="fb-link" aria-expanded={staleOpen} onClick={() => setStaleOpen(!staleOpen)}>
+                {staleOpen ? '收起' : '展开'}
+              </button>
+            )}
+          </div>
+          <p className="ac-stale-hint">
+            发布满 7 天、之后又出了好几个新版的，只要没人报过没修好，就自动收到这里，不用再逐条测。飞书里仍是“待验证”。想再测哪一条，点它的“待复测”写一句原因，它就回到上面。
+          </p>
+          {!!staleCards?.length && renderCards(staleCards)}
+        </section>
       )}
     </main>
   )

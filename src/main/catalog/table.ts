@@ -1,6 +1,7 @@
 import type { CatalogItem, CatalogQuery, CatalogResolve } from '@shared/productCatalog'
 import type { Product } from '@shared/types'
 import { splitAliases, type CellValue, type SheetRows } from '../config/products'
+import { mergeFacts } from './facts'
 
 const columns = {
   style: ['货号', '款号', 'SPU', 'SPU货号', 'SPU编码', '款式编码', '商家编码', '商品编码', '商家货号', '商品货号', '款式货号'],
@@ -42,6 +43,7 @@ export function buildTable(rows: SheetRows) {
   const ids: Index = new Map()
   const titles: Index = new Map()
   const codes = new Map<string, CatalogItem>()
+  const variants = new Map<CatalogItem, Record<string, string>[]>()
   for (let n = start + 1; n < rows.length; n++) {
     const row = rows[n]!
     if (row.every((v) => !text(v))) continue
@@ -80,11 +82,19 @@ export function buildTable(rows: SheetRows) {
     const shortName = get('shortName')
     if (shortName) item.shortName ??= shortName
     add(titles, title, item)
+    const cells: Record<string, string> = Object.create(null)
     for (const [i, name] of extra.entries()) {
-      if (name && text(row[i])) item.fields[name] ??= text(row[i])
+      if (!name || !text(row[i])) continue
+      item.fields[name] ??= text(row[i])
+      cells[name] ??= text(row[i])
     }
+    variants.set(item, [...(variants.get(item) ?? []), cells])
   }
   const items = [...styles.values()]
+  for (const item of items) {
+    const facts = mergeFacts(variants.get(item) ?? [])
+    if (facts.length) item.facts = facts
+  }
   if (!items.length) throw new Error('产品信息表没有商品数据')
   if (items.some((item) => !item.productIds.length && !item.skuCodes.length && !item.title)) {
     throw new Error('每款请至少填写商品 ID、商品标题或 SKU 货号中的一项')

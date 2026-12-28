@@ -1,0 +1,739 @@
+/*
+ * 提词屏当主播副屏用（RD-0088～0090）：OBS 画面、实时评论、下单提示，以及有这几块时的排版。
+ * 排版都写在 .pp-screen 下面：三块都没开时没有这个类，还是 prompter.css 原来的样子。
+ * 内容多的时候：正在讲解、等确认、提醒、下单提示要多高给多高；评论从最早的开始让，剩下的高度按商品榜、观众问题、下一个脚本动作的先后分，
+ * 不够一块的最小高度就整块不显示（见 .ps-flow）。
+ */
+
+.pp.pp-screen {
+  --ps-gap: clamp(8px, 1.5vmin, 24px);
+  /* 商品榜至少要这么高：留得下表头和第一行 */
+  --ps-rank-min: clamp(95px, 16.8vmin, 250px);
+  gap: var(--ps-gap);
+  padding: clamp(10px, 1.9vmin, 30px);
+  grid-template-columns: minmax(0, 11fr) minmax(0, 9fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-areas:
+    'top top'
+    'main side';
+}
+
+.pp-screen:has(.pp-rank-overview + .pp-rank-table) {
+  --ps-rank-min: clamp(118px, 21vmin, 316px);
+}
+
+.ps-col {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--ps-gap);
+  overflow: hidden;
+}
+
+.ps-main {
+  grid-area: main;
+}
+
+.ps-side {
+  grid-area: side;
+}
+
+.ps-right {
+  grid-area: right;
+}
+
+.ps-obs {
+  flex: 1 1 0;
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  container-type: size;
+}
+
+/* 竖的画面占右边一整列 */
+.pp.pp-screen.ps-obs-tall {
+  grid-template-columns: minmax(0, 11fr) minmax(0, 10fr) minmax(0, min(29vw, 50vh));
+  grid-template-areas:
+    'top top top'
+    'main side right';
+}
+
+/* 横的画面在右上角：它下面放商品榜，或者等确认、观众问题这些（等确认多了画面让出高度） */
+.pp.pp-screen.ps-obs-wide {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-rows: auto fit-content(46vh) minmax(min-content, 1fr);
+  grid-template-areas:
+    'top top'
+    'main right'
+    'main side';
+}
+
+.pp.pp-screen.ps-obs-wide.ps-rank-under {
+  grid-template-columns: minmax(0, 11fr) minmax(0, 9fr) minmax(0, 40%);
+  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-areas:
+    'top top top'
+    'main side right';
+}
+
+.ps-obs-wide .ps-obs {
+  flex: 0 1 auto;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  max-height: 46vh;
+}
+
+/* 评论，或者没开评论时的商品榜；没开 OBS 画面时素材倒计时盖在它上面 */
+.ps-body {
+  flex: 1 1 0;
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.ps-body:empty {
+  display: none;
+}
+
+/*
+ * 竖着排的商品榜、观众问题、下一个脚本动作（竖屏时第一块是 .ps-hero）。
+ * 各自的 flex-basis 是最小高度：剩下的地方放不下这么高，就从它开始换到看不见的第二列去；放得下的再按比例长高，最多长到内容那么高。
+ */
+.ps-flow {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-flow: column wrap;
+  align-content: flex-start;
+  gap: var(--ps-gap);
+  overflow: hidden;
+}
+
+.ps-flow > * {
+  width: 100%;
+}
+
+/* ───── 原有的几块在这个排版里收紧一些 ───── */
+
+.pp-screen .pp-label {
+  font-size: clamp(12px, 2vmin, 26px);
+  margin-bottom: 0.3em;
+}
+
+.pp-screen .pp-card {
+  padding: clamp(7px, 1.4vmin, 20px) clamp(9px, 1.7vmin, 24px);
+}
+
+.pp-screen .pp-current {
+  flex: none;
+}
+
+/* 评论和商品榜都没有：正在讲解放大，占住空出来的地方 */
+.pp-screen.pp-no-rank .pp-current {
+  flex: 1 1 0;
+}
+
+.pp-screen .pp-notices {
+  flex: none;
+  gap: clamp(6px, 1vmin, 14px);
+}
+
+.pp-screen .pp-notices:empty {
+  display: none;
+}
+
+.pp-screen .pp-notice {
+  font-size: clamp(20px, 4.4vmin, 72px);
+  padding: 0.22em 0.6em;
+}
+
+.pp-screen .pp-notice + .pp-notice {
+  font-size: clamp(16px, 3.2vmin, 52px);
+}
+
+/* 等确认：要多高给多高；连整列都放不下时才整条整条地收 */
+.ps-pendings {
+  flex: 0 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-flow: column wrap;
+  align-content: flex-start;
+  gap: clamp(6px, 1vmin, 14px);
+  overflow: hidden;
+}
+
+.pp-screen .pp-pending {
+  flex: none;
+  width: 100%;
+}
+
+.pp-screen .pp-pending .pp-label {
+  margin: 0;
+}
+
+.pp-screen .pp-pending-row {
+  align-items: flex-end;
+  font-size: clamp(18px, 3.5vmin, 58px);
+}
+
+/* 秒数大，往上借小标签那一行的高度 */
+.pp-screen .pp-pending-sec {
+  line-height: 1;
+  margin-top: -0.6em;
+}
+
+/* 商品榜：放不下的行整行换到看不见的第二列去，不露半行 */
+.pp-screen .pp-rank {
+  flex: 0 1 auto;
+  gap: clamp(4px, 0.8vmin, 12px);
+  container-type: inline-size;
+}
+
+.pp-screen .ps-flow > .pp-rank {
+  flex: none;
+}
+
+.pp-screen .ps-flow > .pp-rank:has(.pp-rank-table) {
+  flex: 1000 0 var(--ps-rank-min);
+  max-height: max-content;
+}
+
+.pp-screen .ps-right > .pp-rank:has(.pp-rank-table) {
+  min-height: var(--ps-rank-min);
+}
+
+.pp-screen .ps-body > .pp-rank {
+  flex: 1 1 var(--ps-rank-min);
+}
+
+.pp-screen .pp-rank-list {
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  align-content: flex-start;
+}
+
+.pp-screen .pp-rank-row {
+  flex: none;
+  width: 100%;
+}
+
+/* 表头和行用同样的字号算列宽，数字才对得上列名 */
+.pp-screen .pp-rank-cols {
+  font-size: clamp(15px, 2.7vmin, 38px);
+}
+
+.pp-screen .pp-rank[data-col-count='4'] .pp-rank-cols,
+.pp-screen .pp-rank[data-col-count='5'] .pp-rank-cols {
+  font-size: clamp(13px, 2.25vmin, 31px);
+}
+
+.pp-screen .pp-rank-cols > span {
+  font-size: 0.68em;
+}
+
+@container (max-width: 68vmin) {
+  .pp-screen .pp-rank-cols,
+  .pp-screen .pp-rank-row {
+    font-size: clamp(13px, min(2.7vmin, 4.7cqw), 38px);
+  }
+
+  .pp-screen .pp-rank[data-col-count='4'] :is(.pp-rank-cols, .pp-rank-row),
+  .pp-screen .pp-rank[data-col-count='5'] :is(.pp-rank-cols, .pp-rank-row) {
+    font-size: clamp(12px, min(2.25vmin, 3.5cqw), 31px);
+  }
+
+  /* 窄的时候让出地方给商品名：名次看顺序、讲解中看底色，起量和点高转化低写短一点 */
+  .pp-screen .pp-rank-no,
+  .pp-screen .pp-rank-pill-explaining,
+  .pp-screen .pp-rank-conv-badge,
+  .pp-screen .pp-rank[data-col-count='4'] .pp-rank-pill,
+  .pp-screen .pp-rank[data-col-count='5'] .pp-rank-pill {
+    display: none;
+  }
+
+  .pp-screen .pp-rank-pill {
+    font-size: 0;
+    padding: 0.1rem 0.35rem;
+  }
+
+  .pp-screen .pp-rank-pill::before {
+    content: '起量';
+    font-size: clamp(10px, 1.5vmin, 21px);
+  }
+
+  .pp-screen .pp-rank-pill-warn::before {
+    content: '低转';
+  }
+}
+
+/* 占住第一个位置：每一列的第一个总会留下，没有它的话第一条放不下时会露半条 */
+.ps-side > .ps-flow::before,
+.pp-screen .pp-rank-list::before,
+.pp-screen .pc-list::before {
+  content: '';
+  width: 100%;
+}
+
+.ps-side > .ps-flow::before {
+  margin-bottom: calc(-1 * var(--ps-gap));
+}
+
+.pp-screen .pp-rank-list::before {
+  margin-bottom: calc(-1 * clamp(4px, 0.75vmin, 10px));
+}
+
+/* 观众在问什么：放不下的问题整条不显示，标红评论留着 */
+.pp-screen .pp-questions {
+  flex: 1 0 clamp(78px, 15vmin, 210px);
+  container-type: inline-size;
+}
+
+.pp-screen .pp-questions:has(.pc-flag + .pc-flag) {
+  flex-basis: clamp(108px, 19.5vmin, 270px);
+}
+
+.pp-screen .pc-list {
+  flex: 0 99999 auto;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  gap: 0;
+}
+
+.pp-screen .pc-q {
+  flex: none;
+  width: 100%;
+  font-size: clamp(14px, 2.6vmin, 38px);
+}
+
+.pp-screen .pc-q + .pc-q {
+  margin-top: clamp(5px, 1vmin, 14px);
+}
+
+.pp-screen .pc-q-top {
+  font-size: clamp(15px, 2.9vmin, 44px);
+}
+
+.pp-screen .pc-q-text,
+.pp-screen .pc-reply-text {
+  overflow-wrap: anywhere;
+}
+
+/* 标签和问题排一行，省一行高度；太窄的才分两行 */
+@container (min-width: 50vmin) {
+  .pp-screen .pc-q {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    column-gap: 0.6em;
+    align-items: center;
+  }
+
+  .pp-screen .pc-q > :is(.pc-reply, .pc-noreply) {
+    grid-column: 1 / -1;
+  }
+
+  .pp-screen .pc-reply-text {
+    -webkit-line-clamp: 1;
+  }
+}
+
+.pp-screen .pc-flags {
+  min-height: 0;
+  display: flex;
+  flex-flow: column wrap;
+  align-content: flex-start;
+  overflow: hidden;
+  padding-top: clamp(4px, 0.8vmin, 12px);
+}
+
+.pp-screen .pc-flag {
+  flex: none;
+  width: 100%;
+}
+
+/* 下一个脚本动作：一行；窄了标签自己占一行 */
+.pp-screen .pp-next {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: clamp(8px, 1.5vmin, 22px);
+  white-space: nowrap;
+}
+
+.pp-screen .pp-next .pp-label {
+  margin: 0;
+}
+
+.pp-screen .pp-next-row {
+  min-width: 0;
+  flex-direction: row;
+  align-items: baseline;
+  gap: 0.6em;
+}
+
+.pp-screen .pp-next-when,
+.pp-screen .pp-next-what {
+  font-size: clamp(16px, 2.9vmin, 46px);
+}
+
+.pp-screen .pp-next-what,
+.pp-screen .pp-next .pp-muted {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pp-screen .pp-muted {
+  font-size: clamp(15px, 2.7vmin, 36px);
+}
+
+/* 素材快播完：开了 OBS 画面就盖在画面上，没开就盖在评论（没开评论就是商品榜）上，正在讲解、等确认、提醒和下单提示都不盖 */
+.pp-screen .pp-media-countdown {
+  position: absolute;
+  inset: 50% 3% auto;
+  width: fit-content;
+  max-width: 94%;
+  margin-inline: auto;
+  transform: translateY(-50%);
+  white-space: nowrap;
+}
+
+.pp-screen .pp-media-countdown-num {
+  font-size: clamp(72px, 16vmin, 260px);
+}
+
+/* 名字放不下：两行，再放不下用省略号 */
+.pp-screen .pp-media-countdown-name {
+  max-width: 100%;
+  white-space: normal;
+  text-align: center;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+/* 横的画面在小窗口里很矮：按画面的高度缩小 */
+.ps-obs .pp-media-countdown {
+  padding-inline: 0.5em;
+  font-size: clamp(12px, min(3.6vmin, 9cqh), 56px);
+}
+
+.ps-obs .pp-media-countdown-num {
+  font-size: clamp(40px, min(16vmin, 42cqh), 260px);
+}
+
+/* 评论和商品榜都没有：自己占一行，不盖住放大的“正在讲解” */
+.pp-screen.pp-no-rank .ps-body {
+  flex: none;
+}
+
+.pp-screen.pp-no-rank .ps-body > .pp-media-countdown {
+  position: static;
+  transform: none;
+}
+
+/* ───── 实时评论 ───── */
+
+.ps-comments {
+  flex: 1 1 var(--ps-comments-min, 0px);
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.ps-comments > .pp-label {
+  flex: none;
+}
+
+/* 从底下往上排（每条的 order 是反的），放不下的旧评论整条换到看不见的第二列去，不露半截字 */
+.ps-comment-list {
+  flex: 1 1 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-flow: column-reverse wrap;
+  align-content: flex-start;
+  gap: 0.36em;
+  overflow: hidden;
+  font-size: clamp(17px, 3.7vmin, 60px);
+}
+
+.ps-comment {
+  flex: none;
+  width: 100%;
+}
+
+.ps-comment-body {
+  line-height: 1.32;
+  font-weight: 600;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+}
+
+.ps-comment-user {
+  display: inline-block;
+  max-width: 7.2em;
+  margin-right: 0.6em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+  font-size: 0.74em;
+  line-height: calc(1.32em / 0.74);
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.ps-comment-fresh {
+  animation: ps-comment-in 0.32s ease-out;
+}
+
+@keyframes ps-comment-in {
+  from {
+    opacity: 0;
+    margin-bottom: -1.7em;
+  }
+  to {
+    opacity: 1;
+    margin-bottom: 0;
+  }
+}
+
+/* ───── 下单提示 ───── */
+
+.ps-order-slot {
+  flex: none;
+  container-type: inline-size;
+}
+
+.ps-order {
+  display: flex;
+  align-items: baseline;
+  gap: 0.45em;
+  padding: 0.24em 0.55em;
+  border-radius: 0.3em;
+  background: var(--green, #3ddc84);
+  color: #06210f;
+  font-size: clamp(20px, min(5.2vmin, 7.4cqw), 84px);
+  font-weight: 800;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  transform-origin: left center;
+  animation: ps-order-in 0.45s cubic-bezier(0.2, 1.3, 0.4, 1);
+}
+
+.ps-order-title {
+  flex: none;
+  font-size: 0.62em;
+}
+
+.ps-order-main {
+  flex: none;
+}
+
+.ps-order-items {
+  min-width: 0;
+  font-size: 0.8em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ps-order-leaving {
+  animation: ps-order-out 0.3s ease-in forwards;
+}
+
+.ps-order-nodata {
+  flex: none;
+  font-size: clamp(12px, 1.9vmin, 24px);
+  color: var(--muted);
+}
+
+@keyframes ps-order-in {
+  from {
+    opacity: 0;
+    transform: scale(0.86);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes ps-order-out {
+  to {
+    opacity: 0;
+    transform: translateY(-0.4em);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ps-comment-fresh,
+  .ps-order,
+  .ps-order-leaving {
+    animation: none;
+  }
+}
+
+/*
+ * 竖屏和接近方形的窗口（宽不超过高的 1.2 倍，见 Prompter.tsx）：一列排下来。
+ * 第一块 .ps-hero 放正在讲解、下单提示、提醒、等确认、评论和 OBS 画面，总是留着；下面几块按先后，放得下几块放几块，空出来的高度还给评论和画面。
+ */
+.pp.pp-screen.ps-portrait {
+  /* 评论至少留这么高：标题加两条 */
+  --ps-comments-min: max(14vh, 17.5vmin);
+  display: flex;
+  flex-direction: column;
+}
+
+/* 间距写成各块的上边距：没有内容的行就不会空出一道 */
+.ps-hero {
+  flex: 8 1 auto;
+  min-height: 0;
+  margin-top: calc(-1 * var(--ps-gap));
+  display: grid;
+  gap: 0 var(--ps-gap);
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: repeat(3, max-content) minmax(0, max-content) minmax(0, 1fr);
+  grid-template-areas:
+    'current'
+    'order'
+    'notices'
+    'pending'
+    'body';
+}
+
+.ps-hero > * {
+  margin-top: var(--ps-gap);
+}
+
+.ps-hero > .ps-order-slot,
+.ps-hero > .ps-order-nodata {
+  grid-area: order;
+}
+
+.ps-hero > .ps-pendings {
+  grid-area: pending;
+}
+
+.ps-hero > .ps-body {
+  grid-area: body;
+}
+
+.ps-hero > .ps-obs {
+  grid-area: obs;
+}
+
+/* 竖的画面：占右边，从上到下和左边一样高 */
+.ps-obs-tall .ps-hero {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 37%);
+  grid-template-areas:
+    'current obs'
+    'order obs'
+    'notices obs'
+    'pending obs'
+    'body obs';
+}
+
+/* 横的画面：放在正在讲解旁边 */
+.ps-obs-wide .ps-hero {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 50%);
+  grid-template-areas:
+    'current obs'
+    'order obs'
+    'notices notices'
+    'pending pending'
+    'body body';
+}
+
+.pp-screen .ps-hero ~ .pp-rank:has(.pp-rank-table) {
+  flex-grow: 3;
+}
+
+.pp-screen .ps-hero ~ .pp-questions {
+  flex-grow: 4;
+  max-height: max-content;
+}
+
+/* 没开画面：横着排成一条，少盖几条评论 */
+.ps-hero > .ps-body > .pp-media-countdown {
+  flex-direction: row;
+  gap: 0.6em;
+  padding: 0.1em 0.9em;
+}
+
+.ps-hero > .ps-body .pp-media-countdown-num {
+  font-size: clamp(60px, 12vmin, 200px);
+}
+
+.ps-hero > .ps-body .pp-media-countdown-name {
+  min-width: 0;
+  text-align: left;
+}
+
+/* 评论和商品榜都没有：高度给正在讲解 */
+.pp-no-rank .ps-hero {
+  grid-template-rows: minmax(max-content, 1fr) repeat(2, max-content) minmax(0, max-content) max-content;
+}
+
+/* 横的画面占满一行：够高的竖屏，或者没有评论和商品榜 */
+.pp-no-rank.ps-obs-wide .ps-hero {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(max-content, 1fr) max-content minmax(0, max-content) max-content minmax(0, max-content);
+  grid-template-areas:
+    'current'
+    'order'
+    'obs'
+    'notices'
+    'pending';
+}
+
+.pp-no-rank.ps-obs-wide .ps-hero > .ps-obs {
+  max-height: 35vh;
+}
+
+@media (max-aspect-ratio: 2/3) {
+  .pp.pp-screen.ps-portrait {
+    --ps-comments-min: 12vh;
+  }
+
+  .ps-obs-tall .ps-hero {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 42%);
+  }
+
+  .ps-obs-wide:not(.pp-no-rank) .ps-hero {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: repeat(2, max-content) minmax(0, max-content) max-content minmax(0, max-content) minmax(0, 1fr);
+    grid-template-areas:
+      'current'
+      'order'
+      'obs'
+      'notices'
+      'pending'
+      'body';
+  }
+
+  .ps-obs-wide:not(.pp-no-rank) .ps-hero > .ps-obs {
+    max-height: 29vh;
+  }
+
+  /* 有等确认时让一点给下面几块 */
+  .ps-obs-wide:not(.pp-no-rank):has(.pp-pending) .ps-hero > .ps-obs {
+    max-height: 23vh;
+  }
+
+  .ps-obs-wide:not(.pp-no-rank):has(.pp-pending + .pp-pending) .ps-hero > .ps-obs {
+    max-height: 19vh;
+  }
+}

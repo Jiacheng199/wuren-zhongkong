@@ -24,6 +24,7 @@ import * as fsp from 'node:fs/promises'
 import { join } from 'node:path'
 import { CSV_BOM, csvLine, distinctComments, formatLocalTime, guardFormula, OWN_REPLY, parseCsv, RECORD_COLUMNS, RECORD_FILE_PATTERN, recordFileName } from './csv'
 import { classificationPath, classifyRecording, type ClassifyBatch } from './classification'
+import { createSeenComments, type SeenComments } from './seen'
 import { CATEGORY_LABELS, type CommentCategory, type CommentRecordInfo } from './types'
 
 export type LiveStartSource = 'page' | 'seen' | 'manual'
@@ -32,6 +33,7 @@ export interface RecordEntry {
   messageId?: string
   snapshotIndex?: number
   appended?: boolean
+  history?: boolean
   at: number
   user: string
   text: string
@@ -133,12 +135,7 @@ interface Session {
   count: number
   ownCount: number
   classifyWhenSaved?: boolean
-  ids: Set<string>
-  // 只计每种发言的次数，不反复扫描整场历史。每次重放只取实际遇到的键。
-  counts: Map<string, Occurrences>
-  replay?: Map<string, Occurrences>
-  /** 续写时首屏会分段加载，见到上次结束行之前，尾部出现的不一定是新评论。 */
-  resumeTail?: string
+  seen: SeenComments
   /** 文件里已经有表头 */
   ready: boolean
   /** 这个文件的表头（续写旧版本的文件时按它写） */
@@ -158,51 +155,7 @@ function fingerprint(value: string): string {
   return createHash('sha256').update(value).digest('hex').slice(0, 32)
 }
 
-interface Occurrences {
-  total: number
-  unidentified: number
-}
-
-function remember(s: Session, key: string, id: string | undefined): void {
-  const count = s.counts.get(key) ?? { total: 0, unidentified: 0 }
-  count.total++
-  if (id) s.ids.add(id)
-  else count.unidentified++
-  s.counts.set(key, count)
-}
-
-/** 旧行会因排序、滚动、分批加载而改变位置。一次重读中，每个历史实例最多抵消一行。 */
-function accept(s: Session, e: RecordEntry): boolean {
-  const id = e.messageId
-  const key = fingerprint(JSON.stringify([guardFormula(e.user), guardFormula(e.text)]))
-  if (e.snapshotIndex === 0) s.replay = s.counts.size ? new Map() : undefined
-  if (e.appended && !s.resumeTail) s.replay = undefined
-  const known = !!id && s.ids.has(id)
-  if (s.replay) {
-    let left = s.replay.get(key)
-    if (!left) {
-      const count = s.counts.get(key)
-      left = { total: count?.total ?? 0, unidentified: count?.unidentified ?? 0 }
-      s.replay.set(key, left)
-    }
-    // 已有编号不与不同编号合并；旧行没有编号时可在重读中补认一个。
-    if (left.total > 0 && (!id || known || left.unidentified > 0)) {
-      left.total--
-      if (s.resumeTail === key && left.total === 0) s.resumeTail = undefined
-      if (id && !known) {
-        left.unidentified--
-        s.counts.get(key)!.unidentified--
-        s.ids.add(id)
-      }
-      return false
-    }
-    if (e.snapshotIndex === undefined && !known) s.replay = undefined
-  }
-  if (known) return false
-  s.resumeTail = undefined
-  remember(s, key, id)
-  return true
-}
+const keyOf = (user: string, text: string): string => fingerprint(JSON.stringify([user, text]))
 
 export function createCommentRecorder(options: CommentRecorderOptions): CommentRecorder {
   const fs = options.fs ?? nodeFs
@@ -252,6 +205,8 @@ export function createCommentRecorder(options: CommentRecorderOptions): CommentR
     jobs.add(job)
     void job.finally(() => jobs.delete(job))
   }
+
+  const accept = (s: Session, e: RecordEntry): boolean => s.seen.accept(keyOf(guardFormula(e.user), guardFormula(e.text)), e.messageId, e)
 
   const enqueue = (task: () => Promise<void>): Promise<void> => {
     queue = queue.then(task).catch(() => undefined)
@@ -308,10 +263,8 @@ export function createCommentRecorder(options: CommentRecorderOptions): CommentR
     s.count = body.length
     const status = header.indexOf('回复状态')
     s.ownCount = body.filter((r) => r[status] === OWN_REPLY).length
-    for (const r of body) {
-      s.resumeTail = fingerprint(JSON.stringify([r[iUser] ?? '', r[iText] ?? '']))
-      remember(s, s.resumeTail, r[iId])
-    }
+    for (const r of body) s.seen.remember(keyOf(r[iUser] ?? '', r[iText] ?? ''), r[iId])
+    s.seen.resume()
   }
 
   const openSession = async (s: Session, source: LiveStartSource | undefined): Promise<void> => {
@@ -529,7 +482,7 @@ export function createCommentRecorder(options: CommentRecorderOptions): CommentR
         }))
       }
       if (prev === undefined || !session) {
-        const s: Session = { file: '', path: '', baseline: value, corrected: false, opened: false, count: 0, ownCount: 0, ids: new Set(), counts: new Map(), ready: false, columns: RECORD_COLUMNS }
+        const s: Session = { file: '', path: '', baseline: value, corrected: false, opened: false, count: 0, ownCount: 0, seen: createSeenComments(), ready: false, columns: RECORD_COLUMNS }
         session = s
         void enqueue(() => openSession(s, source)).then(() => {
           if (pending.length > 0) scheduleFlush(0)

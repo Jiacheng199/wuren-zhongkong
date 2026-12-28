@@ -76,7 +76,43 @@ export interface ScreenNetworkDiagnostic {
   lastAt?: number
   /** 最近发生的脱敏错误条目（最多 5 条，按最近时间倒序） */
   recentErrors: ScreenNetworkErrorEntry[]
+  /** 三个关键接口最近一次成功的时间：概况、成交数据、商品列表。排查“大屏卡在哪一步”用 */
+  lastOk?: { base?: number; core?: number; products?: number }
 }
+
+// ───── 自动连大屏（RD-0082 返工，2026-12-29）─────
+// 场次号从百应页面自己发的请求网址里旁观得到，只在内存里传；全程不对大屏和浏览页发鼠标、键盘事件。
+
+/** 大屏的两屏：data = “数据”（成交、在线这些大盘数），product = “商品”。页面只刷新当前这一屏 */
+export type ScreenSection = 'data' | 'product'
+
+/** 大屏标签现在的样子。roomId 只在主进程内存里用，不进日志、反馈、备份，不发给界面 */
+export interface ScreenTabInfo {
+  open: boolean
+  /** transit = 还在入口跳转的路上；landed = 落到大屏了；elsewhere = 跳到别处了 */
+  stage?: 'transit' | 'landed' | 'elsewhere'
+  /** 跳到了单独的登录页。这时页面不报快照，只能看网址 */
+  login?: boolean
+  roomId?: string
+  /** 按网址的真实锚点判断，不看软件自己以为切到了哪 */
+  section?: ScreenSection | 'other'
+  background: boolean
+  failed: boolean
+  loadedAt?: number
+}
+
+export type ScreenAutoStep = 'off' | 'waitLive' | 'waitRoom' | 'opening' | 'transit' | 'landed' | 'ok' | 'retrying' | 'gaveUp' | 'userClosed'
+export type ScreenAutoReason = 'noRoom' | 'transitStuck' | 'login' | 'role' | 'loadFailed' | 'crashed' | 'left' | 'blank' | 'noProducts' | 'locked' | 'tabsFull'
+export interface ScreenAutoState {
+  step: ScreenAutoStep
+  /** 这一场第几次、最多几次 */
+  attempt: number
+  max: number
+  reason?: ScreenAutoReason
+  /** 下一次什么时候再试 */
+  nextAt?: number
+}
+
 
 /** 直播大屏实时核心大盘概况（纯只读采集，不含账号/昵称/URL参数，RD-0082） */
 export interface ScreenOverviewMetrics {
@@ -140,6 +176,8 @@ export interface ScreenProductSample {
   blockedReason?: ScreenBlockedReason
   /** 页面是否明确显示暂无商品 */
   explicitlyEmpty?: boolean
+  /** 商品区被“需验证查看 / 立即验证”盖住：只有运营自己能点（不放进 blockedReason，大盘数字不受影响） */
+  productsLocked?: boolean
 }
 
 /** 提词屏展示转化率时采用的口径：优先点击-成交转化率，未勾选时回退曝光-成交转化率 */
@@ -195,6 +233,10 @@ export interface ProductMetricsState {
   screenVariant?: LiveScreenVariant
   /** 当前大屏是否运行在独立商家会话分区（与百应达人会话物理隔离，RD-0075） */
   isolatedShopSession?: boolean
+  /** 自动连大屏走到哪一步了（RD-0082） */
+  auto?: ScreenAutoState
+  /** 商品区要人工验证才能看 */
+  productsLocked?: boolean
   /** 大屏商品区当前子标签 */
   tab: ScreenProductTab
   /** 大屏实时核心大盘概况（受 collectFields.overview 控制，RD-0082） */

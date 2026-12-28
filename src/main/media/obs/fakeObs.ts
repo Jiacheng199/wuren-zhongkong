@@ -4,6 +4,11 @@ import type { ObsSocket } from './connection'
 
 type Handler = (...args: any[]) => void
 
+/** 32×18 的纯蓝小图，GetSourceScreenshot 用 */
+const TINY_JPEG =
+  '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA0JCgsKCA0LCgsODg0PEyAVExISEyccHhcgLikxMC4pLSwzOko+MzZGNywtQFdBRkxOUlNSMj5aYVpQYEpRUk//2wBDAQ4ODhMREyYVFSZPNS01T09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT0//wAARCAASACADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAT/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFgEBAQEAAAAAAAAAAAAAAAAAAAUG/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AjAaBAAAAAAAf/9k='
+const TINY_PNG = 'iVBORw0KGgoAAAANSUhEUgAAACAAAAASCAIAAAC1qksFAAAAKUlEQVR4nOzNQQ0AAAgDsYUgBKlIRBKZiP2uBtqzp6RSGAEBAQEBgT0AAAD//8XzSyoAAAAGSURBVAMAYPIBl0x0DHUAAAAASUVORK5CYII='
+
 const tick = (fn: () => void): void => void setImmediate(fn)
 
 export class FakeObsSocket implements ObsSocket {
@@ -58,6 +63,12 @@ export class FakeObs {
   /** 媒体源现在播到哪（毫秒）和状态：测倒计时用 */
   mediaCursor: number | null = 0
   mediaState = 'OBS_MEDIA_STATE_PLAYING'
+  /** GetVersion 报的、GetSourceScreenshot 认的图片格式 */
+  imageFormats = ['bmp', 'jpeg', 'jpg', 'png', 'webp']
+  /** 某个场景或来源的截图（data:URL）；没填的给一张纯蓝小图，填空字符串 = 现在没有画面 */
+  screenshots = new Map<string, string>()
+  /** 在 OBS 里存在、但没在任何画面里显示的来源 */
+  hidden = new Set<string>()
   /** 连不上（OBS 没开） */
   down = false
   sockets: FakeObsSocket[] = []
@@ -119,10 +130,11 @@ export class FakeObs {
     const reply = () => {
       this.requests.push({ type, data })
       const ok = (responseData?: unknown) => s.out(7, { requestType: type, requestId, requestStatus: { result: true, code: 100 }, ...(responseData ? { responseData } : {}) })
-      const notFound = (comment: string) => s.out(7, { requestType: type, requestId, requestStatus: { result: false, code: 600, comment } })
+      const fail = (code: number, comment: string) => s.out(7, { requestType: type, requestId, requestStatus: { result: false, code, comment } })
+      const notFound = (comment: string) => fail(600, comment)
       switch (type) {
         case 'GetVersion':
-          return ok({ obsVersion: '31.0.0', obsWebSocketVersion: '5.5.0', rpcVersion: 1 })
+          return ok({ obsVersion: '31.0.0', obsWebSocketVersion: '5.5.0', rpcVersion: 1, supportedImageFormats: this.imageFormats })
         case 'GetSceneList':
           return ok({ currentProgramSceneName: this.program, scenes: this.scenes.map((sceneName, i) => ({ sceneName, sceneIndex: i })) })
         case 'GetCurrentProgramScene':
@@ -148,6 +160,24 @@ export class FakeObs {
         case 'GetMediaInputStatus':
           if (!this.inputs.has(data?.inputName)) return notFound('No source was found')
           return ok({ mediaState: this.mediaState, mediaDuration: this.mediaDuration, mediaCursor: this.mediaCursor })
+        case 'GetInputList':
+          return ok({
+            inputs: [...this.inputs].map((inputName) => {
+              const inputKind = this.inputKinds.get(inputName) ?? 'ffmpeg_source'
+              return { inputName, inputKind, unversionedInputKind: inputKind }
+            })
+          })
+        case 'GetSourceActive':
+          if (!this.scenes.includes(data?.sourceName) && !this.inputs.has(data?.sourceName)) return notFound('No source was found')
+          return ok({ videoActive: !this.hidden.has(data.sourceName), videoShowing: !this.hidden.has(data.sourceName) })
+        case 'GetSourceScreenshot': {
+          const name = data?.sourceName
+          if (!this.scenes.includes(name) && !this.inputs.has(name)) return notFound('No source was found by the name of `' + name + '`.')
+          if (!this.imageFormats.includes(data.imageFormat)) return fail(400, 'Your specified image format is invalid or not supported by this system.')
+          if (data.imageWidth !== undefined && (data.imageWidth < 8 || data.imageWidth > 4096)) return fail(402, 'The field value of `imageWidth` is out of range.')
+          const imageData = this.screenshots.get(name) ?? `data:image/${data.imageFormat};base64,${data.imageFormat === 'png' ? TINY_PNG : TINY_JPEG}`
+          return imageData ? ok({ imageData }) : fail(702, 'Failed to render screenshot.')
+        }
         default:
           return s.out(7, { requestType: type, requestId, requestStatus: { result: false, code: 204, comment: 'unknown' } })
       }

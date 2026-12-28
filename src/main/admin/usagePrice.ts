@@ -37,3 +37,20 @@ export function estimateCost(model: string, url: string, u: ReportedUsage, beiji
   } else return
   return count(cost) ? cost : undefined
 }
+
+// 2026-12-28 官方刊例价，华北 2（北京）。单位 10⁻⁸ 元：识别按每秒输入音频，合成按每个计费字符（汉字算 2 个）。
+// https://help.aliyun.com/zh/model-studio/model-pricing
+const speechRates = new Map([
+  ['paraformer-realtime-v2', 24_000], // 0.00024 元/秒
+  ['fun-asr-realtime', 33_000], // 0.00033 元/秒
+  ['cosyvoice-v3-flash', 10_000] // 1 元/万字符
+])
+const beijingSpeech = /^wss:\/\/(?:dashscope|[\w-]+\.cn-beijing\.maas)\.aliyuncs\.com\//
+
+/** 没登记的模型、北京以外的站点不估价 */
+export function speechCost(model: string, url: string, amount: number): number | undefined {
+  const rate = speechRates.get(model)
+  if (rate === undefined || !beijingSpeech.test(url)) return
+  const cost = amount * rate
+  return count(cost) ? cost : undefined
+}

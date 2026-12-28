@@ -145,10 +145,20 @@ it.skipIf(!enabled)('RD-0087：点击前一刻商品列表空了一下，等它�
     expect(await k.page()).toMatchObject({clicks:2,explaining:2})
     expect((await k.state()).mode).toBe('running')
 
+    // RD-0086：点之前那一刻按钮往下挪了一点、挪出了屏幕、挪出了列表的边：都按新位置重新找，只点一次
+    for (const [n, js] of [
+      [3, "document.querySelector('.rl-main').style.marginTop='37px';true"],
+      [4, "document.querySelector('.rl-main').style.marginTop='2000px';true"],
+      [5, "list.style.height='100px';true"]
+    ] as const) {
+      expect(await (await explainWith(n, js))()).toMatchObject({status:'succeeded'})
+      expect(await k.page()).toMatchObject({clicks:n,explaining:n})
+    }
+
     await explainWith(1, "[...document.querySelectorAll('span')].find(e=>e.textContent==='直播中').textContent='已下播';true")
     await until('真下播：停掉全部', async () => (await k.state()).mode === 'paused')
     await app.run('await h.wait(1000)')
-    expect(await k.page()).toMatchObject({clicks:2,explaining:2})
+    expect(await k.page()).toMatchObject({clicks:5,explaining:5})
     expect(await app.run('return h.actions.filter(([,visible])=>visible)')).toEqual([])
     expect(await k.problems()).toEqual({blocked:[],mainErrors:[],uiErrors:[]})
   } catch (err) {

@@ -66,13 +66,13 @@ export function OutputSection(props: { api: WzkMediaApi; draft: MediaCueSettings
           value={draft.obs.enabled ? 'obs' : 'window'}
           options={[
             { value: 'window', label: '播放窗口', desc: '在直播伴侣里用“窗口采集”选“素材播放”窗口。' },
-            { value: 'obs', label: '用 OBS', desc: '触发时 OBS 切到素材场景，停下时切回来。' }
+            { value: 'obs', label: '用 OBS', desc: '触发时 OBS 切到素材场景，停下时切回来。提词屏要看 OBS 里的场景或来源，也选这个。' }
           ]}
           onChange={(v) => onPatch({ obs: { ...draft.obs, enabled: v === 'obs' } })}
         />
         {draft.obs.enabled && (
           <p className={obsCues ? 'hint' : 'warn'}>
-            {obsCues ? `${obsCues} 条素材用 OBS 切场景，其余的仍在播放窗口里播。` : '还没有素材用 OBS：点开素材，把“播放方式”改成“OBS 切场景”。'}
+            {obsCues ? `${obsCues} 条素材用 OBS 切场景，其余的仍在播放窗口里播。` : '还没有素材用 OBS：要用 OBS 播素材，点开素材把“播放方式”改成“OBS 切场景”。只给提词屏看画面就不用管。'}
           </p>
         )}
       </div>

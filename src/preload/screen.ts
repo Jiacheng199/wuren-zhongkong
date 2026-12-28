@@ -8,6 +8,7 @@
  */
 import { ipcRenderer } from 'electron'
 import { PRODUCT_METRICS_IPC } from '@shared/productMetrics'
+import { detectProductsLocked } from './screen/productsLocked'
 import { findShopLiveScreenHref, readLiveScreenSample } from './screen/reader'
 
 const POLL_INTERVAL_MS = 2_500
@@ -53,6 +54,7 @@ if (window.top === window) {
       attachObserver()
       const now = Date.now()
       const sample = readLiveScreenSample(document, now)
+      if (detectProductsLocked(document, sample.rows.length)) sample.productsLocked = true
       lastSentAt = now
       ipcRenderer.send(PRODUCT_METRICS_IPC.screenSample, sample)
       // 商家罗盘 /shop/live-list 纯只读扫描：若页面已出现带参数的直播大屏链接，通知 webTabs 平滑跟随进入（绝不点击任何按钮）

@@ -56,6 +56,19 @@ describe('服务层', () => {
     expect(v.scan).toMatchObject({ codes: 2, files: 2, productsWithMedia: 1, scanning: false })
     expect(t.svc.resolve(undefined)).toMatchObject({ ok: true, code: 'ABC123' })
   })
+  it('没有可用货号的款（导入时用“ID+商品 ID”占位）：测试和真的播说法一致，占位的不当货号显示、也不拿去找文件', async () => {
+    const id = '3800000000000000002'
+    put(`ID${id}/上脚效果.mp4`)
+    const t = setup({ ctx: { explain: { cartIndex: 3, pageRowId: id } }, catalog: fakeCatalog([catalogItem(`ID${id}`, [], { productIds: [id] })]) })
+    await t.svc.rescan()
+    expect(t.svc.view().scan?.productsWithMedia).toBe(0)
+    expect(t.svc.test({}).message).toContain('没有可用的货号')
+    const r = t.svc.test({ text: '给大家看一下上脚效果' })
+    expect(r).toMatchObject({ ok: false, groups: [] })
+    expect(r).not.toHaveProperty('styleNo')
+    expect(r).not.toHaveProperty('chosen')
+    expect(t.svc.resolve(undefined)).toMatchObject({ ok: false, reason: 'noMedia' })
+  })
   it('产品信息表没接上：概况写明，查的时候都是没有相关素材', async () => {
     put('ABC123/上脚效果.mp4')
     const t = setup({ catalog: null })

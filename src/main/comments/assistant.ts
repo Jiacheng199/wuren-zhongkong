@@ -11,7 +11,7 @@ import type { PageComment } from '@shared/adapter'
 import { findStandardAnswer, matchAnswerByKeyword, notConfiguredSuggester } from './answers'
 import type { CommentRecorder, RecordEntry } from './recorder'
 import { DEFAULT_MAX_COMMENT_AGE_SEC, DEFAULT_REPLY_COOLDOWN_SEC, type ReplyProposer } from './replies'
-import { classifyComment, compileFlags, extractCartIndex, mergeRules, normalizeText, type FlagMatcher } from './rules'
+import { classifyComment, compileFlags, extractCartIndexes, mergeRules, normalizeText, type FlagMatcher } from './rules'
 import {
   CATEGORY_LABELS,
   type CommentAssistantState,
@@ -74,7 +74,7 @@ export interface CommentAssistantOptions {
 export type CommentRecorderPort = Pick<CommentRecorder, 'record' | 'getInfo' | 'setClassifier'>
 
 /** 页面上可能读到的评论类型（问询 / 粉丝 / 求讲解）；读不到就没有 */
-type PageCommentEx = PageComment & { type?: unknown; self?: unknown; appended?: boolean }
+type PageCommentEx = PageComment & { type?: unknown; self?: unknown; appended?: boolean; history?: boolean }
 
 export interface CommentAssistant {
   getState(): CommentAssistantState
@@ -390,7 +390,8 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
         report(error)
       }
     }
-    const cartIndex = own ? undefined : extractCartIndex(text)
+    const asked = own ? undefined : extractCartIndexes(text)
+    const cartIndex = asked?.indexes[0]
     let category: CommentCategory = own ? 'other' : classifyComment(text, rules)
     let key: string | undefined
     if (own) {
@@ -418,6 +419,8 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
       reasons: own ? [] : flagMatcher(text)
     }
     const countComment = (): void => {
+      // 运营翻出来的旧评论不是刚刚说的：不进高频问题、标红和近期条数
+      if (comment.history) return
       comments.push(stored)
       seenIds.add(stored.id)
     }
@@ -427,6 +430,7 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
       ...(comment.messageId ? { messageId: comment.messageId } : {}),
       ...(comment.snapshotIndex !== undefined ? { snapshotIndex: comment.snapshotIndex } : {}),
       ...(comment.appended ? { appended: true } : {}),
+      ...(comment.history ? { history: true } : {}),
       user, text,
       ...(typeof comment.type === 'string' && comment.type.trim() !== '' ? { type: comment.type.trim() } : {}),
       category,
@@ -472,7 +476,7 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
         const replyRules = rules.reply
         const proposal = replier.consider(
           {
-            text, user, category, cartIndex, firstSeenAt: seen.at, flagged: stored.reasons.length > 0,
+            text, user, category, cartIndex, cartUnsure: asked?.unsure === true, firstSeenAt: seen.at, flagged: stored.reasons.length > 0,
             onSkip: (reason) => { row.skipReason = reason }
           },
           all,

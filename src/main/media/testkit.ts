@@ -4,17 +4,21 @@ import { defaultMediaSettings, type MediaCue, type MediaCueSettings, type PlayCo
 
 export interface FakeTimers extends Timers {
   advance(ms: number): void
+  /** 系统时间被改了：只有 now() 跳，已经定好的定时器不受影响（和真的一样） */
+  jump(ms: number): void
 }
 
 export function fakeTimers(start = 1_000_000): FakeTimers {
   let now = start
+  let skew = 0
   let seq = 0
   const tasks = new Map<number, { at: number; fn: () => void }>()
   return {
-    now: () => now,
+    now: () => now + skew,
     setTimeout(fn, ms) {
       const id = ++seq
-      tasks.set(id, { at: now + ms, fn })
+      // Node 的定时器最长约 24.8 天，超过的（和不是数字的）1 毫秒就到点
+      tasks.set(id, { at: now + (ms >= 1 && ms <= 2 ** 31 - 1 ? ms : 1), fn })
       return id
     },
     clearTimeout(h) {
@@ -30,6 +34,9 @@ export function fakeTimers(start = 1_000_000): FakeTimers {
         next[1].fn()
       }
       now = end
+    },
+    jump(ms) {
+      skew += ms
     }
   }
 }

@@ -139,8 +139,8 @@ describe('OBS 方式播货号素材', () => {
     const order = t.obs.requests.map((r) => r.type)
     expect(order.lastIndexOf('SetCurrentProgramScene')).toBeLessThan(order.lastIndexOf('SetInputSettings'))
   })
-  it('读不到素材时长：到设置的最长秒数切回并换回文件，不等 10 分钟', async () => {
-    const t = await setup((o) => (o.mediaDuration = null))
+  it.each([null, 9e15])('读不到素材时长（%s）：到设置的最长秒数切回并换回文件，不等 10 分钟', async (duration) => {
+    const t = await setup((o) => (o.mediaDuration = duration))
     await t.say('看一下上脚')
     expect(t.obs.program).toBe('货号素材')
     t.timers.advance(t.pm.maxPlaySec * 1000)
@@ -209,5 +209,52 @@ describe('OBS 方式播货号素材', () => {
     await flush()
     expect(t.obs.program).toBe('直播')
     expect(t.obs.inputSettings.get('货号视频')!['local_file']).toBe('C:\\素材\\占位.mp4')
+  })
+  it('换文件时 OBS 卡住没回应，缓过来以后才真的换掉：马上又换回；画面没切', async () => {
+    for (const how of ['wait', 'takeover'] as const) {
+      const t = await setup()
+      const before = { ...t.obs.inputSettings.get('货号视频')! }
+      t.obs.hold = true
+      t.controller.pushAsr({ sentenceId: 'x', text: '看一下上脚', isFinal: true, at: 0 })
+      await flush()
+      // 现在的场景、媒体源的原值都读到了，换文件的请求挂着
+      for (let i = 0; i < 2; i++) {
+        t.obs.held.shift()!()
+        await flush()
+      }
+      expect(t.obs.held).toHaveLength(1)
+      if (how === 'takeover') t.controller.onEngineMode('paused')
+      t.timers.advance(5000)
+      await flush()
+      expect(t.controller.getStatus().playing).toBeUndefined()
+      t.obs.release()
+      await flush()
+      expect(t.sets().map((r) => r.data.inputSettings.local_file)).toEqual(['D:\\素材\\ABC123\\上脚.mp4', before['local_file']])
+      expect(t.obs.inputSettings.get('货号视频')).toMatchObject(before)
+      expect(t.obs.program).toBe('直播')
+    }
+  })
+  it('切回时 OBS 卡住没回应，缓过来以后：画面切回，文件也换回', async () => {
+    const t = await setup()
+    await t.say('看一下上脚')
+    t.obs.hold = true
+    t.controller.onEngineMode('paused')
+    await flush()
+    t.timers.advance(5000)
+    await flush()
+    expect(t.alerts.join()).toContain('请在 OBS 里手动切回')
+    t.obs.release()
+    await flush()
+    expect(t.obs.program).toBe('直播')
+    expect(t.obs.inputSettings.get('货号视频')!['local_file']).toBe('C:\\素材\\占位.mp4')
+  })
+  it('OBS 明确说换不了文件：没换就不用换回', async () => {
+    const t = await setup()
+    const handle = t.obs.handle.bind(t.obs)
+    t.obs.handle = (s, msg) => (msg.d['requestType'] === 'SetInputSettings' ? s.out(7, { requestType: 'SetInputSettings', requestId: msg.d['requestId'], requestStatus: { result: false, code: 400, comment: '不行' } }) : handle(s, msg))
+    await t.say('看一下上脚')
+    expect(t.alerts.join()).toContain('文件没换成')
+    expect(t.switchLogs.map((l) => l.summary).join()).not.toContain('换回')
+    expect(t.obs.program).toBe('直播')
   })
 })

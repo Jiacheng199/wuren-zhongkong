@@ -5,7 +5,9 @@
  * 福袋和券找不到、麦克风没信号、快捷键没注册、有没处理的告警；另外两条提醒不拦开播。
  */
 import type { PageSnapshot } from '@shared/adapter'
-import type { Alert, AlertCode, EngineState, PageWindowState, SessionConfig } from '@shared/types'
+import type { SessionProductsView } from '@shared/productCatalog'
+import type { Alert, AlertCode, CartReadStatus, EngineState, PageWindowState, SessionConfig } from '@shared/types'
+import type { PageSnapshotEx } from '../../preload/page/protocol'
 import { titlesMatch } from '../executor/flash'
 import type { AsrStatus, AsrTestResult, CheckItem, CheckRow, CheckStatus, FeatureLevels, HotkeyStatus, LevelValue, LeveledFeature, SelfCheckReport } from './types'
 
@@ -28,6 +30,10 @@ export interface SelfCheckInput {
   pageWindow?: PageWindowState
   /** 运营点“开播自检”时做的一次语音识别连接测试（测完就断开）。不传 = 没测，只看配置 */
   asrTest?: AsrTestResult
+  /** 本场商品挂上了哪些产品信息。手动商品表空着时用；不传 = 不知道，只说按页面来 */
+  sessionProducts?: SessionProductsView
+  /** 页面商品列表读全了没有。不传 = 按快照里估的总数猜 */
+  cartRead?: CartReadStatus
 }
 
 export const FEATURE_NAMES: Record<LeveledFeature, string> = { F1: '秒杀改价', F2: '讲解', F3: '福袋和券' }
@@ -190,15 +196,40 @@ export function checkElements(snapshot: PageSnapshot | undefined, configLevels: 
 
 // ───────────────────────── 3. 排品 ─────────────────────────
 
-export function checkProducts(snapshot: PageSnapshot | undefined, config: SessionConfig): CheckItem {
+/** 手动商品表空着：讲解按页面上的商品来，这里只看产品信息挂上了几个。没挂上不影响讲解，所以只提醒 */
+function checkPageProducts(snapshot: PageSnapshotEx, view: SessionProductsView | undefined, read: CartReadStatus | undefined): CheckItem {
+  const base: Pick<CheckItem, 'id' | 'title' | 'details'> = { id: 'products', title: '排品对应', details: [] }
+  const total = view?.rows.length ?? snapshot.cart.length
+  if (!total) return { ...base, status: 'warn', summary: '页面上还没读到商品', advice: '先在百应中控台把商品加进购物车；已经加了的，到操作台点“读全部商品”' }
+  if (!view) return { ...base, status: 'pass', summary: '按页面商品列表，不用填商品表' }
+  // 真实百应一屏只画几行：没读全时光写“挂上 6/6 个”，会让人以为都好了
+  const all = read?.total ?? snapshot.cartTotalEstimate
+  const partial = read ? !read.complete : snapshot.cartPartial === true && (all ?? 0) > total
+  const count = partial ? `只读到 ${total} 个${all ? `（一共约 ${all} 个）` : ''}` : `读到 ${total} 个`
+  const more = partial ? [`${snapshot.live ? '到操作台点“读全部商品”，读全了' : '开播后软件会接着读，读全了'}再点“重新检查”`] : []
+  if (!view.catalog.count) return { ...base, status: 'info', summary: `按页面商品列表，${count}；产品信息表还是空的`, advice: ['不影响讲解。模型回复评论时只能靠知识库和标准答案', ...more].join('。') }
+  const group = (info: string, label: string): string[] => {
+    const indexes = view.rows.filter((r) => r.info === info).map((r) => r.cartIndex)
+    return indexes.length ? [`${label}：${indexes.join('、')} 号`] : []
+  }
+  const unlinked = view.linked < total
+  const advice = [...(unlinked ? ['不影响讲解。模型回复评论时没有这几个商品的资料，要用就在产品信息表里补上'] : []), ...more].join('。')
+  return {
+    ...base,
+    status: unlinked || partial ? 'info' : 'pass',
+    summary: partial ? `按页面商品列表，${count}，产品信息挂上 ${view.linked} 个` : `按页面商品列表，产品信息挂上 ${view.linked}/${total} 个`,
+    details: [...group('notFound', '产品信息表里没有'), ...group('noId', '没读到商品编号，没挂'), ...group('ambiguous', '对上不止一个，没挂')],
+    ...(advice ? { advice } : {})
+  }
+}
+
+export function checkProducts(snapshot: PageSnapshot | undefined, config: SessionConfig, sessionProducts?: SessionProductsView, cartRead?: CartReadStatus): CheckItem {
   const base = { id: 'products', title: '排品对应' } as const
   if (!onConsole(snapshot)) return { ...base, status: 'skip', summary: '中控台没打开，没法核对', details: [], advice: '先处理“百应登录”这一项' }
   if (snapshot.missing.includes('cart') || snapshot.missing.includes('cart.index') || snapshot.missing.includes('rules')) {
     return { ...base, status: 'skip', summary: '读不出购物车，没法核对', details: [], advice: '见“页面元素”这一项' }
   }
-  if (!config.products.length) {
-    return { ...base, status: 'warn', summary: '开播配置里还没有本场商品', details: [], advice: '到“开播配置”里导入商品表，并按中控台购物车填好序号' }
-  }
+  if (!config.products.length) return checkPageProducts(snapshot, sessionProducts, cartRead)
 
   const rows: CheckRow[] = []
   const byIndex = new Map<number, number>()
@@ -246,7 +277,7 @@ export function checkProducts(snapshot: PageSnapshot | undefined, config: Sessio
     rows,
     ...(status === 'pass'
       ? {}
-      : { advice: fails ? '按中控台购物车的实际顺序，到“开播配置”里改商品序号或标题；或者在中控台调整商品顺序。改完点“重新检查”' : '需要软件帮忙讲解的商品，到“开播配置”里补上' })
+      : { advice: fails ? '按中控台购物车的实际顺序，到“商品”页改手动商品表的序号或标题；或者清空手动商品表，改用页面上的商品。改完点“重新检查”' : '要讲这些商品，到“商品”页把它们补进手动商品表；或者清空手动商品表，改用页面上的商品' })
   }
 }
 
@@ -349,7 +380,7 @@ export function checkMic(mic: EngineState['mic'], asr: AsrStatus, f2: LevelValue
     // 讲解关掉时，语音只用来“停一下”，不拦开播
     status: f2 === 'off' ? 'warn' : 'fail',
     summary: '麦克风没有信号',
-    details: f2 === 'off' ? ['讲解已关闭；语音“停一下”也用不了，请用 F12 或控制台按钮接管'] : ['听不到主播说话，语音口令（讲解 N 号链接、停一下）都用不了'],
+    details: f2 === 'off' ? ['讲解已关闭；语音“停一下”也用不了，请用快捷键或控制台按钮接管'] : ['听不到主播说话，语音口令（讲解 N 号链接、停一下）都用不了'],
     advice: '检查麦克风有没有插好、是不是选对了设备（Windows 设置 → 系统 → 声音 → 输入），对着麦克风说句话再点“重新检查”'
   }
 }
@@ -388,18 +419,18 @@ export function checkAsr(asr: AsrStatus, alerts: readonly Alert[], f2: LevelValu
 
 export function checkHotkey(hotkey: HotkeyStatus): CheckItem {
   const base = { id: 'hotkey', title: '一键接管快捷键' } as const
-  if (hotkey.registered) return { ...base, status: 'pass', summary: `${hotkey.key} 已注册，软件不在前台也能用`, details: [] }
+  if (hotkey.registered) return { ...base, status: 'pass', summary: `${hotkey.key} 已注册，软件不在前台也能用`, details: hotkey.note ? [hotkey.note] : [] }
   return {
     ...base,
     status: 'fail',
     summary: `${hotkey.key} 没有注册成功`,
-    details: [`${hotkey.key} 可能被其他程序占用了（录屏软件、输入法、直播伴侣等）`],
-    advice: `关掉占用 ${hotkey.key} 的程序后重启本软件。在那之前，接管请点控制台上的“一键接管”大按钮`
+    details: ['单独的 F12 被 Windows 留给了调试程序；Ctrl + F12 可能被别的软件占用了（录屏软件、输入法、直播伴侣等）'],
+    advice: '软件会每 10 秒自动再试，不用重开。在那之前，切到别的软件时按快捷键没反应，接管请点控制台上的“一键接管”大按钮'
   }
 }
 
 /** 其他检查项已经覆盖的告警，这里不重复说 */
-const COVERED: readonly AlertCode[] = ['loginExpired', 'elementMissing', 'micSilent', 'asrError']
+const COVERED: readonly AlertCode[] = ['loginExpired', 'elementMissing', 'micSilent', 'asrError', 'takeoverHotkeyDown']
 /** 开播前必须处理的告警 → 处理建议 */
 const MUST_HANDLE: Partial<Record<AlertCode, string>> = {
   flashNotRestored: '到中控台核对这些商品的价格，手动改回原价',
@@ -414,13 +445,11 @@ const MUST_HANDLE: Partial<Record<AlertCode, string>> = {
   pageBlocked: '百应页面弹出了“长时间未操作”保护弹窗或全屏遮罩：先在百应原页点弹窗里的“恢复”或关闭弹窗，再点控制台“恢复”'
 }
 
-export function checkAlerts(alerts: readonly Alert[], hotkey: HotkeyStatus, pageWindow?: PageWindowState): CheckItem {
+export function checkAlerts(alerts: readonly Alert[], pageWindow?: PageWindowState): CheckItem {
   const base = { id: 'alerts', title: '没处理的告警' } as const
-  // 快捷键被占用的告警归“一键接管快捷键”那一项；页面现在还停着刷新时，归“百应页面窗口”那一项
+  // 页面现在还停着刷新时，归“百应页面窗口”那一项
   const stalledNow = pageWindow?.rendering === 'stalled'
-  const rest = alerts.filter(
-    (a) => !COVERED.includes(a.code) && !(a.code === 'other' && a.message.includes(hotkey.key) && a.message.includes('快捷键')) && !(stalledNow && a.code === 'pageStalled')
-  )
+  const rest = alerts.filter((a) => !COVERED.includes(a.code) && !(stalledNow && a.code === 'pageStalled'))
   if (!rest.length) return { ...base, status: 'pass', summary: '没有没处理的告警', details: [] }
   const serious = rest.filter((a) => MUST_HANDLE[a.code])
   const advice = [...new Set(serious.map((a) => MUST_HANDLE[a.code]!))]
@@ -476,12 +505,12 @@ export function runChecks(input: SelfCheckInput): SelfCheckReport {
     checkLogin(input),
     ...(input.pageWindow ? [checkPageWindow(input.pageWindow)] : []),
     checkElements(snap, configLevels, input.pageWindow),
-    checkProducts(snap, input.config),
+    checkProducts(snap, input.config, input.sessionProducts, input.cartRead),
     checkGrants(snap, input.config, input.ruleKeys),
     checkMic(input.engine.mic, input.asr, levels.F2),
     checkAsr(input.asr, input.engine.alerts, levels.F2, input.asrTest),
     checkHotkey(input.hotkey),
-    checkAlerts(input.engine.alerts, input.hotkey, input.pageWindow),
+    checkAlerts(input.engine.alerts, input.pageWindow),
     remindOtherConsole(),
     remindLevels(configLevels, disabled, input.engine.mode)
   ]

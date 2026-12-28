@@ -4,6 +4,7 @@ import { hostname } from 'node:os'
 import { join } from 'node:path'
 import type { EngineState } from '@shared/types'
 import { isDeepSeek } from '@shared/deepseek'
+import { cleanProductTable, type ProductTableStatus, type ProductTableWire } from '@shared/productCatalog'
 import { scrubText } from '../backup/scrub'
 import type { ModelApiStore, SafeStorageLike } from '../config/modelApi'
 import { DEFAULT_COMMENT_REPLY, KNOWLEDGE_MAX_CHARS, COMMENT_REPLY_RANGES } from '../config/sanitize'
@@ -194,6 +195,16 @@ export interface DeviceOptions {
     updateCatalog(catalog: AcceptanceCatalogWire): void
     setPeerState(state: { paired: boolean; online: boolean }): void
   } | undefined
+  /** 飞书产品信息表（RD-0092）：Mac 后台读好、筛好，跟着心跳下发。没接上时心跳里不带它 */
+  products?: () => ProductTableReceiver | undefined
+}
+export interface ProductTableReceiver {
+  rev(): string
+  /** 运营点了“马上同步”；取一次就清掉 */
+  takeSyncRequest(): boolean
+  /** Mac 后台是旧版、不认识产品表时传 undefined */
+  setStatus(status: ProductTableStatus | undefined): void
+  apply(table: ProductTableWire, syncedAt: number): void
 }
 type Change = {
   id: string; revision: string; kind: string; key?: string; model: string; intentModel: string; thinking: boolean
@@ -398,8 +409,12 @@ export function createDevice(o: DeviceOptions) {
       const feedbackIds = feedback?.trackingIds()
       const acceptance = o.acceptance?.()
       const acceptanceRev = acceptance?.catalogRev() || undefined
+      const products = o.products?.()
       const result = await request(
-        seal(p.key, 'report/' + challenge, { nonce, data: snapshot(), feedbackIds, acceptanceRev }),
+        seal(p.key, 'report/' + challenge, {
+          nonce, data: snapshot(), feedbackIds, acceptanceRev,
+          ...(products ? { productRev: products.rev(), productSync: products.takeSyncRequest() } : {})
+        }),
         challenge
       )
       if (peer !== p) return
@@ -416,6 +431,12 @@ export function createDevice(o: DeviceOptions) {
       }
       if (Array.isArray(response?.feedback) && feedbackIds?.length) feedback?.updateTracking(response.feedback)
       if (isValidAcceptanceCatalog(response?.acceptance)) acceptance?.updateCatalog(response.acceptance)
+      if (products) {
+        const status: ProductTableStatus | undefined = response?.productStatus
+        products.setStatus(status)
+        const table = cleanProductTable(response?.products)
+        if (table) products.apply(table, status?.syncedAt ?? Date.now())
+      }
     } catch {
       if (peer === p) {
         const wasOnline = online
