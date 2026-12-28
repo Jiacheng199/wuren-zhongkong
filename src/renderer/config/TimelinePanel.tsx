@@ -191,7 +191,7 @@ export function TimelinePanel(props: {
       ))}
       {!rules.length && <p className="empty">还没有规则。点“添加规则”，或者从下面的模板套用。</p>}
       {rules.some((r) => r.enabled && r.trigger.type === 'onlineAbove') && (
-        <p className="hint">在线人数从直播大屏的“数据”那一屏读，大屏没连上、或者你把它一直停在别的屏时，这类规则不会触发。要连续超过 30 秒才算；大屏显示成“1.2万”这样时，会差几百人。</p>
+        <p className="hint">在线人数从直播大屏的“数据”那一屏读，大屏没连上、或者你把它一直停在别的屏时，这类规则不会触发。要连续超过 30 秒才算，中间切屏、读不到时按上一个数算，最多 20 秒；大屏显示成“1.2万”这样时，会差几百人。</p>
       )}
       {rules.some((r) => r.enabled && r.action.kind === 'explain') && (
         <p className="hint">

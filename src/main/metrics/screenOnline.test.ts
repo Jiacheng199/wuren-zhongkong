@@ -30,6 +30,36 @@ function rotate(t: ScreenOnline, count: (sec: number) => number, roll = [0, 0, 0
     wait(2_000)
   }
 }
+/**
+ * 照真实的节奏放一段轮换：大屏预加载脚本每 2.5 秒一份，页面一变过 400 毫秒再补一份（两份至少隔半秒）。
+ * 切回“数据”先是“-”，过 0.8 秒从 0 滚到真实的数，滚 rollMs；页面隔 frameMs 才画一帧（收在后台时会很慢）
+ */
+function play(t: ScreenOnline, minutes: number, real: (sec: number) => number, { rollMs = 0, frameMs = 100, ease = 1, dataMs = 24_000, productMs = 6_000 } = {}): void {
+  const STEP = 100
+  let shown: number | undefined
+  let target = 0
+  let sentAt = 0
+  let due: number | undefined
+  for (let at = 0; at < minutes * 60_000; at += STEP) {
+    const inRound = at % (dataMs + productMs)
+    const section = inRound < dataMs ? 'data' : 'product'
+    const before = shown
+    if (section === 'data' && inRound < 800) shown = undefined
+    else if (section === 'data' && at % frameMs === 0) {
+      // 真实的数每 3 秒刷新一次
+      if (inRound < 900 || inRound % 3_000 === 0) target = real(at / 1_000)
+      const part = rollMs ? Math.min(1, (inRound - 800) / rollMs) : 1
+      shown = Math.floor(target * (1 - (1 - part) ** ease))
+    }
+    if (shown !== before || inRound === 0 || inRound === dataMs) due = Math.max(at + 400, sentAt + 500)
+    if (at === due || at % POLL === 0) {
+      if (at === due) due = undefined
+      sentAt = at
+      t.ingest(sample(shown), 1, section)
+    }
+    wait(STEP)
+  }
+}
 const sample = (online?: number, extra: Record<string, unknown> = {}) => ({ at: Date.now(), tab: 'cart', columns: {}, rows: [], ...(online !== undefined ? { overview: { onlineCount: online } } : {}), ...extra })
 
 beforeEach(() => void vi.useFakeTimers({ now: T0 }))
@@ -83,7 +113,7 @@ describe('大屏在线人数当备用来源（RD-0027）', () => {
     expect(sent).toEqual([523])
   })
 
-  it('偶尔一份没读到不清；25 秒没有新读数才清，同一个标签再读到就接着用', () => {
+  it('偶尔一份没读到不清；15 秒没有新读数才清，同一个标签再读到就接着用', () => {
     see(520, 5)
     see(523)
     see(undefined, 3)
@@ -134,7 +164,7 @@ describe('大屏在线人数当备用来源（RD-0027）', () => {
     expect(sent).toEqual([])
   })
 
-  it('一直停在“商品”（运营自己切过去的）：页面上留着的旧数不算新读数，25 秒清掉', () => {
+  it('一直停在“商品”（运营自己切过去的）：页面上留着的旧数不算新读数，15 秒清掉', () => {
     see(520, 5)
     see(523)
     for (let i = 0; i < 20; i++) {
@@ -144,7 +174,7 @@ describe('大屏在线人数当备用来源（RD-0027）', () => {
     expect(sent).toEqual([523, undefined])
   })
 
-  it('切回来时人数真的跌了一大截：连着两份没再涨就认，不等满 10 秒', () => {
+  it('切回来时人数真的跌了一大截：停住 2 秒没再涨就认，不等满 10 秒', () => {
     rotate(t, (sec) => 520 + Math.floor(sec / 5))
     t.ingest(sample(), 1, 'data')
     wait(1_000)
@@ -156,7 +186,63 @@ describe('大屏在线人数当备用来源（RD-0027）', () => {
     expect(sent.at(-1)).toBe(300)
   })
 
-  it('一直没读到过了 25 秒，再切回来时滚动途中的数也不报', () => {
+  it('切回来时只比原来低一点也先不用：滚动途中的 440 离 480 不远，却可能低过阈值的 90%', () => {
+    rotate(t, (sec) => 476 + Math.floor(sec / 5))
+    expect(sent.at(-1)).toBe(480)
+    t.ingest(sample(), 1, 'data')
+    wait(1_000)
+    t.ingest(sample(440), 1, 'data')
+    wait(1_000)
+    see(478, 4)
+    expect(sent).not.toContain(440)
+    expect(sent.at(-1)).toBe(478)
+  })
+
+  it('滚动途中卡住，挨得很近的两份读到同一个数：不当成跌了', () => {
+    rotate(t, (sec) => 520 + Math.floor(sec / 5))
+    t.ingest(sample(), 1, 'data')
+    wait(1_000)
+    for (const gap of [20, 500, 1_000]) {
+      t.ingest(sample(200), 1, 'data')
+      wait(gap)
+    }
+    see(525, 2)
+    expect(sent).not.toContain(200)
+    expect(sent.at(-1)).toBe(525)
+  })
+
+  it('停在“数据”时页面自己从 0 重新滚一遍，途中的数也不用', () => {
+    see(520, 5)
+    see(523)
+    for (const n of [0, 210, 400]) {
+      t.ingest(sample(n), 1)
+      wait(600)
+    }
+    see(524)
+    expect(sent).toEqual([523, 524])
+  })
+
+  it('切回来的低数反复读一下又没了：原来的数最多留 20 秒', () => {
+    see(520, 5)
+    see(523)
+    for (let i = 0; i < 3; i++) {
+      see(undefined)
+      see(300)
+    }
+    expect(sent).toEqual([523])
+    for (let i = 0; i < 20; i++) {
+      see(undefined)
+      see(300)
+    }
+    expect(sent).toEqual([523, undefined])
+  })
+
+  it('每 60 秒才去“数据”看 6 秒：停不满 10 秒，一直不用（接线时要保证有在线规则就按 24 秒 / 6 秒轮换）', () => {
+    play(t, 60, (sec) => 900 + (Math.floor(sec / 3) % 7), { dataMs: 6_000, productMs: 60_000 })
+    expect(sent).toEqual([])
+  })
+
+  it('一直没读到、已经清掉了，再切回来时滚动途中的数也不报', () => {
     rotate(t, (sec) => 520 + Math.floor(sec / 5))
     wait(60_000)
     expect(sent.at(-1)).toBeUndefined()
@@ -276,11 +362,35 @@ describe('和引擎、时间轴接在一起', () => {
     expect(fired()).toBe(0)
   })
 
-  it('刚超过就停在“商品”不回来了：不触发', () => {
+  // 切回来滚不滚、滚多久、后台多久画一帧都没在真实大屏上看过，几种都要一样
+  it.each([
+    { rollMs: 0 },
+    { rollMs: 1_000, ease: 3 },
+    { rollMs: 2_000, ease: 3 },
+    { rollMs: 2_000, frameMs: 1_000 },
+    { rollMs: 3_000, frameMs: 1_000 },
+    { rollMs: 3_000, frameMs: 500, ease: 3 }
+  ])('大屏轮换时：人数在阈值上下来回、没跌到 90% 以下，整场只触发一次 %o', (page) => {
+    const { engine, t, fired } = start()
+    engine.reportPage({ liveStartedAt: T0, liveStartSource: 'seen' })
+    play(t, 60, (sec) => 500 + Math.round(26 * Math.sin(sec / 97) + 4 * Math.sin(sec / 5)), page)
+    expect(engine.getState().onlineCount).toBeDefined()
+    expect(fired()).toBe(1)
+  })
+
+  it('大屏轮换时：真的跌到 90% 以下再涨回来，会再触发', () => {
+    const { engine, t, fired } = start()
+    engine.reportPage({ liveStartedAt: T0, liveStartSource: 'seen' })
+    // 20 分钟一个来回，400～600
+    play(t, 60, (sec) => 500 + Math.round(100 * Math.sin((sec / 1_200) * 2 * Math.PI) + 4 * Math.sin(sec / 5)), { rollMs: 2_000, ease: 3 })
+    expect(fired()).toBe(3)
+  })
+
+  it.each([1, 3, 5])('超过才 %i 份就停在“商品”不回来了：不触发', (times) => {
     const { engine, t, see, fired } = start()
     engine.reportPage({ liveStartedAt: T0, liveStartSource: 'seen' })
     see(480, 6)
-    see(520, 1)
+    see(520, times)
     for (let i = 0; i < 40; i++) {
       t.ingest(sample(520), 1, 'product')
       wait(POLL)
