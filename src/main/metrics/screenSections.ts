@@ -9,11 +9,12 @@ import type { ScreenOverviewMetrics, ScreenProductSample, ScreenSection, ScreenT
 export const SECTION_PLAN = {
   /** 刚落到大屏先停在“商品”，读到商品或者等满这么久才开始轮换，让提词屏最快有榜 */
   firstProductMs: 15_000,
-  productMs: 6_000,
-  dataMs: 24_000,
-  /** 不用盯下单时平时停在“商品”，隔这么久去“数据”看 productMs */
+  productMs: 5_000,
+  dataMs: 25_000,
+  /** 不用盯下单时平时停在“商品”，隔 overviewEveryMs 去“数据”看 overviewMs */
   overviewEveryMs: 60_000,
-  /** 切屏后读到空的，用多久以内的上一份顶上 */
+  overviewMs: 6_000,
+  /** 切屏后读到空的，用多久以内的上一份顶上；离开那一屏超过这么久，留在页面上的旧数也不再当真 */
   holdMs: 45_000
 }
 
@@ -42,17 +43,20 @@ const OVERVIEW_KEYS = ['onlineCount', 'productClicks', 'orderCount', 'gmvYuan'] 
 /** 下单提示盯的那两个数；都没读到是 undefined */
 const readOrders = (s: ScreenProductSample): ScreenOverviewMetrics | undefined =>
   !s.blocked && (s.overview?.orderCount !== undefined || s.overview?.gmvYuan !== undefined) ? s.overview : undefined
+/** 读到单数时只看单数：滚动途中成交额常常先超过旧值，单数还是比原来小的中间数 */
 const grown = (from: ScreenOverviewMetrics | undefined, to: ScreenOverviewMetrics): boolean =>
-  (to.orderCount ?? 0) > (from?.orderCount ?? Infinity) || (to.gmvYuan ?? 0) > (from?.gmvYuan ?? Infinity)
+  to.orderCount !== undefined ? to.orderCount > (from?.orderCount ?? Infinity) : (to.gmvYuan ?? 0) > (from?.gmvYuan ?? Infinity)
 
 export function createScreenSections(deps: { now?: () => number; needs(): ScreenNeeds; goto(section: ScreenSection): boolean }): ScreenSections {
-  const now = deps.now ?? Date.now
+  // 只在这里面比先后，用不受系统校时影响的钟：时间往回拨时不会干等
+  const now = deps.now ?? (() => performance.now())
 
   let current: ScreenSection | 'other' | undefined
   let since = 0
   let switchedAt: number | undefined
   let asked: { section: ScreenSection; at: number } | undefined
 
+  /** 载入完、真的停在“商品”上的时间。没载入完切不动，不能算进开头那 15 秒 */
   let firstSince: number | undefined
   /** 开头那次“商品”看完了，可以轮换 */
   let started = false
@@ -79,40 +83,54 @@ export function createScreenSections(deps: { now?: () => number; needs(): Screen
     asked = undefined
   }
 
-  const choose = (section: ScreenSection | 'other', at: number): ScreenSection | undefined => {
+  const choose = (section: ScreenSection | 'other', loaded: boolean, at: number): ScreenSection | undefined => {
     const { products, orders, overview } = deps.needs()
     if (!products) return orders || overview ? 'data' : undefined
-    firstSince ??= at
-    if (at - firstSince >= SECTION_PLAN.firstProductMs) started = true
+    if (section === 'product' && loaded) firstSince ??= at
+    if (firstSince !== undefined && at - firstSince >= SECTION_PLAN.firstProductMs) started = true
     if (!started || !(orders || overview)) return 'product'
     if (section === 'data') dataVisited = true
     const rotate = orders || !dataVisited
-    const stay = section === 'data' ? (orders ? SECTION_PLAN.dataMs : SECTION_PLAN.productMs) : rotate ? SECTION_PLAN.productMs : SECTION_PLAN.overviewEveryMs
+    const stay = section === 'data' ? (orders ? SECTION_PLAN.dataMs : SECTION_PLAN.overviewMs) : rotate ? SECTION_PLAN.productMs : SECTION_PLAN.overviewEveryMs
     if (section !== 'other' && at - since < stay) return section
     return section === 'data' ? 'product' : 'data'
   }
 
-  /** 切屏前后页面会空一下，拿刚才读到的顶上，免得提词屏一闪。没切过屏的空就是真的空 */
-  const hold = (sample: ScreenProductSample, at: number): ScreenProductSample => {
+  /**
+   * 切屏前后页面会空一下，拿刚才读到的顶上，免得提词屏一闪。没切过屏的空就是真的空。
+   * 离开一屏以后，旧的行和数还留在页面上、不再更新：过了时限就当没有，不然会一直当成刚读到的。
+   * 没切过屏的（商家版、两屏一起更新的旧页面）原样给。
+   */
+  const hold = (sample: ScreenProductSample, section: ScreenSection | 'other', at: number): ScreenProductSample => {
     if (sample.blocked) return sample
-    const holding = switchedAt !== undefined && at - switchedAt <= SECTION_PLAN.holdMs
-    let out = sample
-    if (sample.rows.length > 0) table = { at, tab: sample.tab, columns: sample.columns, rows: sample.rows }
+    const switched = switchedAt !== undefined
+    const holding = switched && at - switchedAt! <= SECTION_PLAN.holdMs
+    const out = { ...sample }
+
+    // 第一次读到的商品不管停在哪一屏都是新的：切走以后才载入完
+    if (sample.rows.length > 0 && (!switched || section === 'product' || !table)) table = { at, tab: sample.tab, columns: sample.columns, rows: sample.rows }
     else if (sample.productsLocked) table = undefined
-    else if (holding && table && at - table.at <= SECTION_PLAN.holdMs) {
-      out = { ...sample, tab: table.tab, columns: table.columns, rows: table.rows }
+    else if (switched && (!table || at - table.at > SECTION_PLAN.holdMs)) out.rows = []
+    else if (holding && table && sample.rows.length === 0) {
+      Object.assign(out, { tab: table.tab, columns: table.columns, rows: table.rows })
       delete out.explicitlyEmpty
     }
 
-    const overview = { ...sample.overview }
+    // 不盯下单时大盘本来就隔一分钟才看一次
+    const keepMs = SECTION_PLAN.holdMs + (deps.needs().orders ? 0 : SECTION_PLAN.overviewEveryMs)
+    const own = !switched || section === 'data'
+    const overview: ScreenOverviewMetrics = {}
     for (const key of OVERVIEW_KEYS) {
-      const value = overview[key]
+      const value = sample.overview?.[key]
       const old = numbers.get(key)
-      const rolling = key !== 'onlineCount' && at - since < ROLL_MS && value !== undefined && old !== undefined && value < old.value
-      if (holding && old && at - old.at <= SECTION_PLAN.holdMs && (value === undefined || rolling)) overview[key] = old.value
-      else if (value !== undefined) numbers.set(key, { value, at })
+      const rolling = switched && key !== 'onlineCount' && old !== undefined && value !== undefined && value < old.value && (!own || at - since < ROLL_MS)
+      if (value !== undefined && !rolling) numbers.set(key, { value, at: own || !old ? at : old.at })
+      const kept = numbers.get(key)
+      if (kept && at - kept.at <= keepMs && (value !== undefined || holding)) overview[key] = kept.value
     }
-    return Object.keys(overview).length > 0 ? { ...out, overview } : out
+    if (Object.keys(overview).length > 0) out.overview = overview
+    else delete out.overview
+    return out
   }
 
   return {
@@ -124,14 +142,14 @@ export function createScreenSections(deps: { now?: () => number; needs(): Screen
       // 前台是运营自己在看，不切
       if (!live || !info.background) return
       const at = now()
-      const next = choose(info.section, at)
+      const next = choose(info.section, info.loadedAt !== undefined, at)
       if (!next || next === info.section || (asked?.section === next && at - asked.at < RETRY_MS)) return
       if (deps.goto(next)) asked = { section: next, at }
     },
     observe(sample, section) {
       notice(section)
       const at = now()
-      const metrics = hold(sample, at)
+      const metrics = hold(sample, section, at)
       if (section === 'product' && sample.rows.length > 0) started = true
 
       const read = readOrders(sample)

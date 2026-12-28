@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ScreenOverviewMetrics, ScreenProductSample, ScreenSection, ScreenTabInfo } from '@shared/productMetrics'
 import { createScreenSections, SECTION_PLAN, type ScreenNeeds, type ScreenSections } from './screenSections'
 
@@ -26,7 +26,7 @@ const run = (seconds: number) => {
     sections.tick(info, live)
   }
 }
-const land = (section: ScreenSection = 'data') => (info = { open: true, stage: 'landed', section, background: true, failed: false })
+const land = (section: ScreenSection = 'data') => (info = { open: true, stage: 'landed', section, background: true, failed: false, loadedAt: clock })
 
 beforeEach(() => {
   clock = 0
@@ -43,19 +43,40 @@ beforeEach(() => {
 })
 
 describe('轮换', () => {
-  it('先去“商品”；读到商品就开始轮换：商品 6 秒、数据 24 秒', () => {
+  it('先去“商品”；读到商品就开始轮换：商品 5 秒、数据 25 秒', () => {
     run(3)
     expect(moves).toEqual([[1, 'product']])
     see()
     run(60)
-    expect(moves).toEqual([[1, 'product'], [7, 'data'], [31, 'product'], [37, 'data'], [61, 'product']])
+    expect(moves).toEqual([[1, 'product'], [6, 'data'], [31, 'product'], [36, 'data'], [61, 'product']])
   })
 
   it('一直读不到商品，等满 15 秒也开始轮换', () => {
     run(5)
     see({ rows: [] })
-    run(35)
-    expect(moves).toEqual([[1, 'product'], [16, 'data'], [40, 'product']])
+    run(40)
+    expect(moves).toEqual([[1, 'product'], [17, 'data'], [42, 'product']])
+  })
+
+  it('那 15 秒从真的停在“商品”、载入完算起；等载入的时间不算', () => {
+    const cut = goto
+    goto = () => false
+    run(16)
+    goto = cut
+    run(18)
+    expect(moves).toEqual([[17, 'product'], [33, 'data']])
+
+    // 直接落在“商品”，但还没载入完
+    sections.reset()
+    moves = []
+    land('product')
+    info.loadedAt = undefined
+    goto = () => false
+    run(20)
+    goto = cut
+    info.loadedAt = clock
+    run(16)
+    expect(moves).toEqual([[70, 'data']])
   })
 
   it('只要商品：停在“商品”；只要下单提示或大盘：停在“数据”；都不要：不动', () => {
@@ -80,7 +101,7 @@ describe('轮换', () => {
     run(1)
     see()
     run(150)
-    expect(moves).toEqual([[1, 'product'], [7, 'data'], [13, 'product'], [73, 'data'], [79, 'product'], [139, 'data'], [145, 'product']])
+    expect(moves).toEqual([[1, 'product'], [6, 'data'], [12, 'product'], [72, 'data'], [78, 'product'], [138, 'data'], [144, 'product']])
   })
 
   it('大屏在前台、没在播、还在跳转、载入失败时都不切；收到后台接着切', () => {
@@ -109,13 +130,25 @@ describe('轮换', () => {
     see()
     run(8)
     info = { ...info, section: 'product' }
-    run(6)
-    expect(moves.at(-1)).toEqual([7, 'data'])
+    run(5)
+    expect(moves.at(-1)).toEqual([6, 'data'])
     run(1)
-    expect(moves.at(-1)).toEqual([16, 'data'])
+    expect(moves.at(-1)).toEqual([15, 'data'])
     info = { ...info, section: 'other' }
     run(1)
-    expect(moves.at(-1)).toEqual([17, 'data'])
+    expect(moves.at(-1)).toEqual([16, 'data'])
+  })
+
+  it('电脑时间被往回拨，轮换照旧', () => {
+    const elapsed = vi.spyOn(performance, 'now').mockImplementation(() => 1_000 + clock)
+    const wall = vi.spyOn(Date, 'now').mockImplementation(() => clock - (clock > 10_000 ? 600_000 : 0))
+    sections = createScreenSections({ needs: () => needs, goto: (s) => goto(s) })
+    run(1)
+    see()
+    run(40)
+    expect(moves).toEqual([[1, 'product'], [6, 'data'], [31, 'product'], [36, 'data']])
+    elapsed.mockRestore()
+    wall.mockRestore()
   })
 
   it('锚点没切动：隔 5 秒再切；标签还切不了（返回 false）时每秒试一次', () => {
@@ -147,6 +180,55 @@ describe('给商品榜的样本', () => {
     expect(see(EMPTY).metrics).toEqual({ at: clock, ...kept })
     clock += 1
     expect(see(EMPTY).metrics).toEqual(sample(EMPTY))
+  })
+
+  it('离开那一屏以后，留在页面上的旧数过了 45 秒就不算；切回去读到新的又有了', () => {
+    const old = { onlineCount: 50, orderCount: 100, gmvYuan: 900 }
+    full()
+    info = { ...info, background: false }
+    for (let i = 0; i < 39; i++) {
+      run(1)
+      expect(see({ overview: { ...old, orderCount: 100 + i } }).metrics).toMatchObject({ rows: ROWS, overview: { orderCount: 100 + i } })
+    }
+    run(1)
+    expect(see({ overview: old }).metrics).toEqual(sample({ rows: [], overview: old }))
+
+    info = { ...info, section: 'product' }
+    for (let i = 0; i < 45; i++) {
+      expect(see({ overview: old }).metrics).toEqual(sample({ overview: old }))
+      run(1)
+    }
+    run(1)
+    expect(see({ overview: old }).metrics).toEqual(sample())
+    info = { ...info, section: 'other' }
+    expect(see({ overview: old }).metrics).toEqual(sample())
+    run(60)
+    expect(see({ overview: old }).metrics).toEqual(sample({ rows: [] }))
+  })
+
+  it('没切过屏的（商家版、两屏一起更新的旧页面）一直照原样给', () => {
+    goto = () => false
+    for (let i = 0; i < 300; i++) {
+      run(1)
+      const raw = { overview: { onlineCount: 50, orderCount: 300 - i } }
+      expect(see(raw).metrics).toEqual(sample(raw))
+    }
+  })
+
+  it('不盯下单时大盘一分钟才看一次，这期间一直有数', () => {
+    needs = { products: true, orders: false, overview: true }
+    run(1)
+    let entered = 0
+    for (let i = 0; i < 300; i++) {
+      const before = info.section
+      run(1)
+      if (info.section !== before) entered = clock
+      // 切到“数据”后 3 秒才读到数
+      const overview = info.section === 'data' && clock - entered < 3_000 ? undefined : { orderCount: 100 }
+      const { metrics } = see({ overview })
+      if (i > 10) expect(metrics).toEqual(sample({ overview: { orderCount: 100 } }))
+    }
+    expect(moves.length).toBeGreaterThan(8)
   })
 
   it('没切过屏时，空就是真的空', () => {
@@ -200,6 +282,17 @@ describe('给下单提示的样本', () => {
     expect(orders(103)).toEqual({ resumed: true })
     expect(orders(103)).toEqual({ resumed: false })
     expect(orders()).toEqual({ resumed: false })
+  })
+
+  it('滚动途中成交额先超过了、单数还没到：不喂；读不到单数时才看成交额', () => {
+    const feed = (overview: ScreenOverviewMetrics) => see({ overview }).orders
+    orders(100)
+    at('product')
+    orders(100)
+    at('data')
+    expect(feed({ orderCount: 90, gmvYuan: 1_200 })).toBeUndefined()
+    expect(feed({ gmvYuan: 900 })).toBeUndefined()
+    expect(feed({ gmvYuan: 1_200 })).toEqual({ resumed: true })
   })
 
   it('这段时间没有新单：5 秒后数还是那个数，照样接上', () => {

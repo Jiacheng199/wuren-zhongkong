@@ -1,6 +1,7 @@
 /**
  * 把轮换、下单提示、商品榜接在一起，对着一个照真实行为做的假大屏跑一小时：
- * 只有当前这一屏会更新；切回“数据”先清成“-”，再从小往上滚到真实的数。随机数种子固定。
+ * 载入完才切得动；只有当前这一屏会更新，离开以后旧的行和数还留着；切回“数据”先清成“-”，再从小往上滚到真实的数。
+ * 随机数种子固定。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ScreenProductRow, ScreenProductSample, ScreenSection, ScreenTabInfo } from '@shared/productMetrics'
@@ -8,7 +9,7 @@ import { createOrderAlertTracker } from '../prompter/orderAlert'
 import { createProductMetricsTracker } from './productMetrics'
 import { createScreenSections } from './screenSections'
 
-// orderAlert 的 ingest 还没有第三个参数 { resumed } 时，轮换一定会漏单，先跳过；合进来以后把这个判断删掉
+// orderAlert 的 ingest 还没有第三个参数 { resumed } 时，轮换会漏单、开场会误报，先跳过；合进来以后把这个判断删掉
 const hasResumed = createOrderAlertTracker({ onChange: () => {} }).ingest.length > 2
 
 const MINUTE = 60_000
@@ -19,6 +20,12 @@ const random = (seed: number) => () => (seed = (seed * 16807) % 2147483647) / 21
 interface World {
   /** 每分钟几单 */
   perMin: number
+  /** 连上时已经有几单 */
+  start?: number
+  /** 切回“数据”后，数字滚多久才到真实的数 */
+  rollMs?: number
+  /** 一次请求最慢多久回来 */
+  loadMs?: number
   /** 切到“商品”时商品表先清空再出来 */
   tableBlanks?: boolean
 }
@@ -28,8 +35,9 @@ function createWorld(seed: number, world: World) {
   const between = (min: number, max: number) => min + rand() * (max - min)
 
   // 平台那边的真实数
-  let total = 137
-  let yuan = 13_700.5
+  const { start = 137, rollMs = 600, loadMs = 1_200 } = world
+  let total = start
+  let yuan = start * 100 + 0.5
   const rowYuan = Array.from({ length: PRODUCTS }, (_, i) => 1_000 + i)
   /** 第几单是什么时候下的；连上以前就有的不在里面 */
   let born = new Map<number, number>()
@@ -78,8 +86,9 @@ function createWorld(seed: number, world: World) {
   let info: ScreenTabInfo = { open: false, background: true, failed: false }
   let shown: { orderCount: number; gmvYuan: number } | undefined
   let rows: ScreenProductRow[] = []
-  /** 换屏、重载以后，前一屏还没回来的请求作废 */
+  /** 换屏、重载以后，前一屏还没回来的请求作废，滚到一半的数停在那里 */
   let generation = 0
+  let loads = 0
   let lastSentAt = 0
   let debounce: ReturnType<typeof setTimeout> | undefined
   const send = () => {
@@ -108,12 +117,12 @@ function createWorld(seed: number, world: World) {
     mutated()
     let first = true
     const poll = () => {
-      later(between(300, 1_200), () => {
+      later(between(300, loadMs), () => {
         if (section === 'product') rows = rowYuan.map((gmvYuan, i) => ({ cartIndex: i + 1, title: `商品${i + 1}`, clicks5m: 20 + i, gmvYuan }))
         else {
           const now = { orderCount: total, gmvYuan: Math.round(yuan * 100) / 100 }
-          if (first) for (const k of [1, 2, 3]) later(k * 150, () => ((shown = { orderCount: Math.floor((now.orderCount * k) / 4), gmvYuan: Math.floor((now.gmvYuan * k) / 4) }), mutated()))
-          later(first ? 600 : 0, () => ((shown = now), mutated()))
+          for (let ms = 150; first && ms < rollMs; ms += 150) later(ms, () => ((shown = { orderCount: Math.floor((now.orderCount * ms) / rollMs), gmvYuan: Math.floor((now.gmvYuan * ms) / rollMs) }), mutated()))
+          later(first ? rollMs : 0, () => ((shown = now), mutated()))
           first = false
         }
         mutated()
@@ -131,6 +140,7 @@ function createWorld(seed: number, world: World) {
   const sections = createScreenSections({
     needs: () => ({ products: true, orders: true, overview: true }),
     goto: (section) => {
+      if (info.loadedAt === undefined) return false
       setTimeout(() => info.open && show(section), between(20, 150))
       return true
     }
@@ -153,6 +163,8 @@ function createWorld(seed: number, world: World) {
     boardReady = false
     lastShownOrders = 0
     info = { open: true, stage: 'landed', background: true, failed: false }
+    const mine = ++loads
+    setTimeout(() => mine === loads && (info = { ...info, loadedAt: Date.now() }), between(200, 6_000))
     show(section)
   }
   const connect = () => {
@@ -176,8 +188,8 @@ function createWorld(seed: number, world: World) {
     /** 换一场：单数从头算 */
     nextRoom: () => {
       disconnect()
-      total = 60
-      yuan = 6_000.5
+      total = start
+      yuan = start * 100 + 0.5
       born = new Map()
       alerted = new Map()
       connect()
@@ -197,7 +209,7 @@ afterEach(() => void vi.useRealTimers())
 
 describe('轮换一小时', () => {
   describe.skipIf(!hasResumed)('下单提示', () => {
-    it.each([1, 20, 60])('每分钟 %i 单：不漏、不误报，九成 9 秒内提示', (perMin) => {
+    it.each([1, 20, 60])('每分钟 %i 单：不漏、不误报，九成 8 秒内提示', (perMin) => {
       const waits: number[] = []
       for (const seed of [7, 77, 777]) {
         vi.setSystemTime(T0)
@@ -212,7 +224,7 @@ describe('轮换一小时', () => {
       }
       waits.sort((a, b) => a - b)
       const p90 = waits[Math.floor(waits.length * 0.9)]
-      expect(p90).toBeLessThanOrEqual(9_000)
+      expect(p90).toBeLessThanOrEqual(8_000)
     })
   })
 
@@ -223,13 +235,34 @@ describe('轮换一小时', () => {
   })
 })
 
-describe('轮换途中断过', () => {
-  /** 没有新单时，页面自己把数字滚上来不算；一直有单时，只提示真的那几单 */
+describe.skipIf(!hasResumed)('开场和断过以后不误报', () => {
+  /** 开场单数少的时候最容易错：读到一点就去看“商品”，回来时老单还在往上滚 */
+  it.each([
+    [3, 600],
+    [6, 2_400],
+    [12, 2_400],
+    [30, 2_400]
+  ])('开场有 %i 单、数字滚 %i 毫秒：老单不当成新单', (start, rollMs) => {
+    for (const perMin of [0, 5, 20]) {
+      for (let seed = 1; seed <= 100; seed++) {
+        vi.setSystemTime(T0)
+        vi.clearAllTimers()
+        const world = createWorld(seed * 37, { perMin, start, rollMs, loadMs: 3_000 })
+        vi.advanceTimersByTime(70_000)
+        expect(world.wrong, `种子 ${seed}，每分钟 ${perMin} 单`).toEqual([])
+      }
+    }
+  })
+
   it.each([0, 1, 20, 60])('每分钟 %i 单：整页重载、换场、断开重连都不误报', (perMin) => {
-    for (const seed of [7, 77, 777]) {
+    for (const [seed, start, rollMs] of [
+      [7, 137, 600],
+      [77, 12, 2_400],
+      [777, 3, 2_400]
+    ] as const) {
       vi.setSystemTime(T0)
       vi.clearAllTimers()
-      const world = createWorld(seed, { perMin })
+      const world = createWorld(seed, { perMin, start, rollMs })
       const rand = random(seed + 1)
       for (let i = 0; i < 40; i++) {
         vi.advanceTimersByTime(rand() * 80_000)
