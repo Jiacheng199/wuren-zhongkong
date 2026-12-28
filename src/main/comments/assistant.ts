@@ -11,7 +11,7 @@ import type { PageComment } from '@shared/adapter'
 import { findStandardAnswer, matchAnswerByKeyword, notConfiguredSuggester } from './answers'
 import type { CommentRecorder, RecordEntry } from './recorder'
 import { DEFAULT_MAX_COMMENT_AGE_SEC, DEFAULT_REPLY_COOLDOWN_SEC, type ReplyProposer } from './replies'
-import { classifyComment, compileFlags, extractCartIndex, mergeRules, normalizeText, type FlagMatcher } from './rules'
+import { classifyComment, compileFlags, extractCartIndexes, mergeRules, normalizeText, type FlagMatcher } from './rules'
 import {
   CATEGORY_LABELS,
   type CommentAssistantState,
@@ -390,7 +390,8 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
         report(error)
       }
     }
-    const cartIndex = own ? undefined : extractCartIndex(text)
+    const asked = own ? undefined : extractCartIndexes(text)
+    const cartIndex = asked?.indexes[0]
     let category: CommentCategory = own ? 'other' : classifyComment(text, rules)
     let key: string | undefined
     if (own) {
@@ -472,7 +473,7 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
         const replyRules = rules.reply
         const proposal = replier.consider(
           {
-            text, user, category, cartIndex, firstSeenAt: seen.at, flagged: stored.reasons.length > 0,
+            text, user, category, cartIndex, cartUnsure: asked?.unsure === true, firstSeenAt: seen.at, flagged: stored.reasons.length > 0,
             onSkip: (reason) => { row.skipReason = reason }
           },
           all,

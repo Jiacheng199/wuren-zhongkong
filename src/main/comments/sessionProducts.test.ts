@@ -5,6 +5,7 @@ import { mergeFacts } from '../catalog/facts'
 import { buildTable } from '../catalog/table'
 import { buildModelInput } from './knowledge'
 import { buildReplyMessages } from './model'
+import { validateModelReply } from './replies'
 import { buildSessionProducts, sessionProductsView } from './sessionProducts'
 
 const A = '3800000000000000001'
@@ -71,10 +72,38 @@ describe('手动表和页面对不对得上', () => {
   it('页面标题只是多了前后缀：手动表里的商品 ID 照样挂得上产品信息', () => {
     expect(one(manual({ id: A }), row(1, { title: '【秒杀】测试款德比鞋 男款' }))).toMatchObject({ price: 9, info: 'linked' })
   })
-  it('手动表指向一款、页面行标识指向另一款：对上不止一个，不给资料', () => {
-    const r = one(manual({ id: A }), row(1, { title: '测试款德比鞋', pageRowId: B }))
-    expect(r.info).toBe('ambiguous')
-    expect(r).not.toHaveProperty('facts')
+  it('真实页面的行只有行标识（就是商品 ID）：和手动表的商品 ID 一样算同一个，不一样就是换了商品，旧价格不能用', () => {
+    expect(one(manual({ id: A, title: '店里自己起的名字' }), row(1, { pageRowId: A }))).toMatchObject({ title: '店里自己起的名字', price: 9, knowledge: { material: '老材质' }, info: 'linked' })
+    const swapped = one(manual({ id: A }), row(1, { title: '测试款德比鞋', pageRowId: B }))
+    expect(swapped).toMatchObject({ title: '测试款德比鞋', info: 'linked', facts: [{ label: '颜色', value: '白色' }, { label: '鞋面材料', value: '织物' }] })
+    expect(swapped).not.toHaveProperty('price')
+    expect(swapped).not.toHaveProperty('knowledge')
+    // 不像商品 ID 的行标识不拿来比
+    expect(one(manual({ id: A }), row(1, { title: '测试款德比鞋', pageRowId: 'row-1' }))).toMatchObject({ price: 9 })
+  })
+  it('手动表的标题、短名、别名整个出现在页面标题里就算同一个，三个字的“小白鞋”也认；两个字的太泛，不认', () => {
+    const page = row(1, { title: '2026新款头层小白鞋男百搭透气板鞋' })
+    expect(one(manual({ title: '小白鞋' }), page)).toMatchObject({ title: '小白鞋', price: 9 })
+    expect(one(manual({ title: '店里自己起的名字', shortName: '小白鞋' }), page)).toMatchObject({ price: 9 })
+    expect(one(manual({ title: '店里自己起的名字', aliases: ['白鞋', '板鞋', '百搭透气'] }), page)).toMatchObject({ price: 9 })
+    expect(one(manual({ title: '店里自己起的名字', aliases: ['白鞋', '板鞋'] }), page)).not.toHaveProperty('price')
+    expect(one(manual({ title: '马丁靴' }), page)).not.toHaveProperty('price')
+  })
+  it('对不上时标题、价格、知识都不用，但这一行的“不能说”留着：只会多拦，不会答错', () => {
+    const r = one(manual({ title: '加绒雪地靴', knowledge: { material: '老材质', avoid: '不能说纯羊毛' } }), row(1, { title: '2026冬季加绒加厚女士雪地靴', productId: A }))
+    expect(r).toMatchObject({ title: '2026冬季加绒加厚女士雪地靴', knowledge: { avoid: '不能说纯羊毛' }, info: 'linked' })
+    expect(r).not.toHaveProperty('price')
+    expect(r.knowledge).not.toHaveProperty('material')
+    const { input, avoid } = buildModelInput('1号里面是什么毛', [], { products: [r] })
+    expect(input.avoid).toEqual(['不能说纯羊毛'])
+    expect(validateModelReply('1 号链接内里是纯羊毛的', avoid)).toBeUndefined()
+    expect(buildReplyMessages(input)[1]!.content).not.toContain('老材质')
+  })
+  it('产品信息表里两款同名：行标识说得清是哪一款就给，说不清才不给', () => {
+    const twins = buildTable(feishuRows([{ 抖店商品ID: A, 公司货号: 'T01', 商品名称: '加绒马丁靴', 鞋面材料: '牛反绒' }, { 抖店商品ID: B, 公司货号: 'T02', 商品名称: '加绒马丁靴', 鞋面材料: '织物' }]).rows)
+    const build = (extra: Partial<CartRow>) => buildSessionProducts({ products: [], cart: [row(1, { title: '加绒马丁靴', ...extra })], catalog: { resolve: (q) => twins.resolve(q, () => []) } })[0]!
+    for (const extra of [{ productId: A }, { pageRowId: A }]) expect(build(extra)).toMatchObject({ info: 'linked', facts: [{ label: '鞋面材料', value: '牛反绒' }] })
+    expect(build({}).info).toBe('ambiguous')
   })
   it('给配置页看的只有序号、标题、资料，不带商品 ID 和手动表的价格', () => {
     const view = sessionProductsView(buildSessionProducts({ products: [manual({})], cart: [row(1, { title: '测试款德比鞋' }), row(2, { productId: A }), row(3)], catalog }), { count: 2 })
@@ -100,6 +129,17 @@ describe('挑进这一次请求', () => {
     for (const c of ['42号有吗', '第三双什么材质', '二二号多高', '60号多高']) expect(pick(c)).toMatchObject({ products: [] })
     for (const c of ['42号有吗', '60号多高']) expect(pick(c)).not.toHaveProperty('productIndex')
     expect(pick('我平时穿42号，这双拍多大').products.map((p) => p.cartIndex)).toEqual([7])
+  })
+  it('列表没读全时“38 号”可能是还没读到的链接，不拿正在讲解的顶替；读全了没有 38 号才当鞋码', () => {
+    const products = buildSessionProducts({ products: [], cart: [3, 4, 5, 6, 7].map((n) => row(n, { productId: A })), catalog })
+    const pick = (c: string, productsComplete?: boolean) => buildModelInput(c, [], { products, ...(productsComplete !== undefined ? { productsComplete } : {}) }, { cartIndex: 5 }).input.products.map((p) => p.cartIndex)
+    for (const c of ['38号多高', '三十八号加绒吗', '38链接多高', '链接38多高']) {
+      expect(pick(c)).toEqual([])
+      expect(pick(c, false)).toEqual([])
+    }
+    expect(pick('38号拍多大', true)).toEqual([5])
+    for (const c of ['38链接多高', '链接38多高']) expect(pick(c, true)).toEqual([])
+    for (const c of ['我穿38号，拍多大', '要拍大一号吗', '第二双半价吗', '平时42，拍小一号可以吗']) expect(pick(c)).toEqual([5])
   })
   it('不管从哪条路挑商品，内部列、商品 ID、货号都进不了发给模型的文字', () => {
     const secret = Object.fromEntries(['售卖价格（元）', 'ROI', '剩余库存数量', 'ERP编码', '工厂货号', '淘宝链接', '决策说明', '推进阶段', '备注'].map((h, i) => [h, `泄漏${i}`]))

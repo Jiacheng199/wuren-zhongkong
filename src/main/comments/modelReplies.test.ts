@@ -490,6 +490,12 @@ describe('按商品带上产品信息', () => {
     expect(await asked(auto({ products: [item(3)] }, ANSWERS), '观众戊', '几天发货')).toBeDefined()
   })
 
+  it('自动发送：只剩“不能说”的商品也不算有资料', async () => {
+    const s = setup({ config: { level: 'auto' }, context: () => ({ products: [item(3, { knowledge: { avoid: '不能说纯羊毛' } })] }), answers: [] })
+    expect(await asked(s, '甲', '3号什么材质')).toBeUndefined()
+    expect(s.records.at(-1)!.skipReason).toBe('没有可用的回复资料')
+  })
+
   it('确认档不受影响：只有标题也照样问模型，由运营看着办', async () => {
     const s = setup({ context: () => ({ products: [item(3)] }), answers: [], reply: () => ({ reply: false, why: '闲聊' }) })
     expect(await asked(s, '甲', '这个什么材质')).toMatchObject({ products: [{ cartIndex: 3, title: '页面标题3' }] })

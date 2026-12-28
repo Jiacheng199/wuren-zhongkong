@@ -4,6 +4,7 @@
  * 2. 商品资料按需给：评论点了序号 → 那几个序号的商品（最多 3 个）；评论里出现商品短名 / 别名 → 命中的商品（最多 3 个）；
  *    都没有 → 正在讲解的商品；都拿不到 → 只给“序号 + 名字 + 价格”的简表（2000 字以内）。
  *    评论点了序号但本场没有这个号、或者分不清“42 号”说的是链接还是鞋码 → 一个商品都不给（模型按规则不回）。
+ *    商品列表没读全（productsComplete 不为 true）时，没见过的号也可能是真链接，不能当成鞋码去答正在讲解的。
  *    本场商品来自 sessionProducts.ts：页面上读到的列表，挂上产品信息表里的公开资料（facts）。
  * 3. “不能说”：全店规则里“不能说”那几行 + 挑出来的商品的 knowledge.avoid，写进提示词作硬约束，本地校验也拦。
  */
@@ -25,6 +26,8 @@ export interface KnowledgeContext {
   /** 全店规则 */
   knowledge?: string
   products?: readonly ContextProduct[]
+  /** 本场的商品列表读全了。不知道就不写，当作没读全 */
+  productsComplete?: boolean
 }
 
 function toModelProduct(p: ContextProduct, withKnowledge: boolean): ReplyModelProduct {
@@ -123,7 +126,7 @@ export function buildModelInput(
   const shopRules = typeof ctx.knowledge === 'string' ? ctx.knowledge : ''
   let picked: ContextProduct[] = []
   let index: string | undefined
-  const asked = extractCartIndexes(comment, new Set(products.map((p) => p.cartIndex)))
+  const asked = extractCartIndexes(comment, new Set(products.map((p) => p.cartIndex)), ctx.productsComplete)
   if (asked.indexes.length > 0 || asked.unsure) {
     // 点了序号：只给点到的（最多 3 个）；本场没有就一个都不给，不拿正在讲解的顶替
     picked = asked.indexes.slice(0, MAX_NAME_MATCHES).flatMap((n) => products.filter((p) => p.cartIndex === n).slice(0, 1))

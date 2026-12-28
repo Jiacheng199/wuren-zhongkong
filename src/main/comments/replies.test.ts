@@ -125,6 +125,13 @@ describe('匹配门槛', () => {
     expect(matchReplyAnswer(c('2号几天到发货', { category: 'shipping', cartIndex: 2 }), ANSWERS)).toBeUndefined()
   })
 
+  it('评论提到了某个号但认不准是几号：和提了号一样，没写号的通用答案不提；测试用的 * 照旧', () => {
+    const generic: StandardAnswer[] = [{ id: 'all', keywords: ['多少钱'], answer: '今天直播间统一 99 元' }]
+    expect(matchReplyAnswer(c('多少钱', { category: 'price' }), generic)?.id).toBe('all')
+    expect(matchReplyAnswer(c('1.2号多少钱', { category: 'price', cartUnsure: true }), generic)).toBeUndefined()
+    expect(matchReplyAnswer(c('1.2号', { cartUnsure: true }), [{ id: 'ok', keywords: ['*'], answer: '好的' }], false)?.id).toBe('ok')
+  })
+
   it('两条不同的答案同样命中：拿不准，不提', () => {
     const answers: StandardAnswer[] = [
       { id: 'a', keywords: ['发货'], answer: '48 小时内发' },
@@ -139,6 +146,27 @@ describe('匹配门槛', () => {
     expect(matchReplyAnswer(c('什么时候发货'), [{ id: 'x', keywords: ['发货'], answer: '看主页', enabled: false }])).toBeUndefined()
     expect(isSendableAnswer('加微信问客服')).toBe(false)
     expect(isSendableAnswer('x'.repeat(101))).toBe(false)
+  })
+})
+
+describe('认号码到提回复整条链', () => {
+  const generic: StandardAnswer[] = [
+    { id: 'price', keywords: ['多少钱'], answer: '今天直播间统一 99 元' },
+    { id: 'open', keywords: ['怎么办'], answer: '刷新一下直播间再点' }
+  ]
+  const auto = (text: string) => {
+    const s = setup({ level: 'auto' }, generic)
+    s.say('测试用户A', text)
+    return s.submitted.map((r) => r.replyText)
+  }
+  it.each(['1.2号多少钱', '一二号多少钱', '三三号多少钱', '1783号多少钱', '2号多少钱', '链接2多少钱', '第三双是什么皮，多少钱', '上一号多少钱'])('问的是具体某一个，不发通用答案：%s', (text) => {
+    expect(auto(text)).toEqual([])
+  })
+  it.each(['多少钱', '第二双多少钱', '拍大一号多少钱', '我穿42号多少钱'])('没在问某个号，通用答案照发：%s', (text) => {
+    expect(auto(text)).toEqual(['今天直播间统一 99 元'])
+  })
+  it('“链接一打开”不是 1 号链接', () => {
+    expect(auto('点链接一打开就没了怎么办')).toEqual(['刷新一下直播间再点'])
   })
 })
 
