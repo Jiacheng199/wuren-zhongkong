@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { BAIYING_RULES } from '../../src/preload/page/defaultRules'
-import { launchApp, until } from './app'
+import { launchApp, until, sleep } from './app'
 import { enabled, kit, mockConfig, renderWorkPage, requireBuild } from './kit'
 
 for (const [count, height] of [[51, 96], [54, 96], [54, 147]] as const) {
@@ -37,6 +37,8 @@ for (const [count, height] of [[51, 96], [54, 96], [54, 147]] as const) {
       const read = () => app.js<{state:string;known:number;complete:boolean}>('console', 'window.wzk.getCartRead()')
       await until('后台正在补读', async () => (await read()).state === 'reading' &&
         app.run<boolean>("return !!h.find('background') && await h.js('background','!!window.__mock')"), 15000)
+      // 页面刚打开 3 秒内到的都按首屏算，只记录不回复
+      await sleep(3000)
       await app.run(`
         h.collected = []
         h.snapshots = []
