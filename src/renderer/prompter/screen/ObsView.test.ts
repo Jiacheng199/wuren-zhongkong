@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ObsPictureFrame, ObsPictureStatus, PrompterScreenApi, PrompterScreenConfig } from '@shared/prompterScreen'
 import { isObsCamera } from './obsCamera'
 import { createFramePainter } from './obsFrames'
+import { isPlaceholder } from './obsPlaceholder'
 import { ObsView } from './ObsView'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -23,6 +24,38 @@ class FakeTrack extends EventTarget {
   }
   stop = (): void => void (this.stopped = true)
 }
+
+/** OBS 自带占位图缩成 16×16 的亮度（从 placeholder.png 算的），一行一个字符串 */
+const PLACEHOLDER_16 = [
+  '44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44',
+  '44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44',
+  '51 47 44 44 44 44 66 119 116 65 44 44 44 44 44 44',
+  '51 51 51 48 44 44 93 57 34 93 44 44 44 44 44 44',
+  '51 51 51 51 51 48 82 72 51 94 44 44 44 44 44 44',
+  '51 51 51 51 51 54 73 56 56 94 46 44 44 44 44 44',
+  '51 51 51 51 51 51 80 32 32 80 45 44 44 44 44 44',
+  '51 51 51 51 51 51 93 80 42 92 51 49 46 44 44 44',
+  '51 51 51 51 51 51 83 100 97 83 51 51 51 50 46 44',
+  '51 51 51 51 51 51 51 69 69 51 51 51 51 47 41 34',
+  '51 51 51 51 51 51 51 51 51 47 41 35 29 28 28 28',
+  '51 51 51 51 51 47 41 45 30 28 28 28 28 28 28 28',
+  '51 47 41 35 29 28 28 94 86 28 28 28 28 28 28 28',
+  '30 28 28 28 28 28 28 76 74 28 28 28 28 28 28 28',
+  '28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28',
+  '28 28 28 28 28 28 28 28 28 28 28 28 28 28 28 28'
+].map((row) => row.split(' ').map(Number))
+/** 假的画布：不管多大，读出来都是现在这张图。at 是归一化的位置 */
+type Picture = (x: number, y: number) => number
+const placeholder: Picture = (x, y) => PLACEHOLDER_16[Math.floor(y * 16)]![Math.floor(x * 16)]!
+const live: Picture = (x, y) => 60 + 120 * Math.abs(x - 0.5) + 40 * y
+const readPicture = (picture: () => Picture) => ({
+  drawImage: vi.fn(),
+  getImageData: (_x: number, _y: number, w: number, h: number) => {
+    const data = new Uint8ClampedArray(w * h * 4)
+    for (let i = 0; i < w * h; i++) data.fill(picture()(((i % w) + 0.5) / w, (Math.floor(i / w) + 0.5) / h), i * 4, i * 4 + 4)
+    return { data }
+  }
+})
 
 /** 假的 navigator.mediaDevices */
 class FakeMedia extends EventTarget {
@@ -81,6 +114,12 @@ afterEach(() => {
 })
 
 describe('虚拟摄像头', () => {
+  let picture: Picture
+  beforeEach(() => {
+    picture = live
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(readPicture(() => picture) as never)
+  })
+
   it('只认 OBS 的虚拟摄像头，名字像的真摄像头不认', () => {
     for (const ok of ['OBS Virtual Camera', 'OBS 虚拟摄像头', 'OBS虚拟摄像机', 'obs virtual camera (m-de:vice)']) expect(isObsCamera(ok), ok).toBe(true)
     for (const no of ['', 'OBSBOT Virtual Camera', 'OBSBOT Tiny 2', 'FaceTime HD Camera', 'Virtual Camera', '直播伴侣虚拟摄像头', 'OBS 采集卡']) expect(isObsCamera(no), no).toBe(false)
@@ -141,7 +180,8 @@ describe('虚拟摄像头', () => {
     expect(host.textContent).toContain('允许桌面应用访问相机')
     media.fail = Object.assign(new Error('x'), { name: 'NotReadableError' })
     await advance(3000)
-    expect(host.textContent).toContain('打不开（NotReadableError）')
+    // OBS 29.1 起，从没启动过虚拟摄像机的电脑上就是这样：设备在，但打不开
+    expect(host.textContent).toContain('打不开（NotReadableError）。在 OBS 右下角点“启动虚拟摄像机”')
     media.fail = undefined
     media.openedLabel = 'USB Camera'
     await advance(3000)
@@ -151,6 +191,73 @@ describe('虚拟摄像头', () => {
     await advance(3000)
     await loaded()
     expect(view()!.dataset['state']).toBe('ok')
+  })
+
+  it('OBS 装了但没启动虚拟摄像机：给的是占位图，不当画面显示，写明怎么办', async () => {
+    media.devices = [cam(OBS_LABEL)]
+    picture = placeholder
+    await render(camera)
+    await loaded()
+    expect(view()!.dataset['state']).toBe('missing')
+    expect(host.querySelector('video')!.hidden).toBe(true)
+    expect(host.textContent).toBe('OBS 的虚拟摄像机没启动。在 OBS 右下角点“启动虚拟摄像机”。')
+    await advance(20_000)
+    // 一直开着等，不反复开关
+    expect(media.tracks).toHaveLength(1)
+  })
+
+  it('占位图变成真画面：重开一次，才拿得到 OBS 现在的尺寸（不然竖屏一直被拉宽）', async () => {
+    media.devices = [cam(OBS_LABEL)]
+    picture = placeholder
+    await render(camera)
+    await loaded()
+    await advance(3000)
+    picture = live
+    await advance(1000)
+    expect(media.tracks[0]!.stopped).toBe(true)
+    expect(view()!.dataset['state']).toBe('waiting')
+    await advance(1000)
+    expect(media.tracks).toHaveLength(2)
+    await loaded()
+    expect(view()!.dataset['state']).toBe('ok')
+    await advance(20_000)
+    expect(media.tracks).toHaveLength(2)
+  })
+
+  it('直播中停掉虚拟摄像机、OBS 退出（设备不会断开）：说没启动；再启动又接上', async () => {
+    media.devices = [cam(OBS_LABEL)]
+    await render(camera)
+    await loaded()
+    expect(view()!.dataset['state']).toBe('ok')
+    picture = placeholder
+    await advance(1000)
+    expect(view()!.dataset['state']).toBe('missing')
+    await advance(5000)
+    picture = live
+    await advance(2000)
+    await loaded()
+    expect(media.tracks.map((t) => t.stopped)).toEqual([true, false])
+    expect(view()!.dataset['state']).toBe('ok')
+  })
+
+  it('刚打开时闪一下占位图不算没启动过，不会没完没了地重开', async () => {
+    media.devices = [cam(OBS_LABEL)]
+    picture = placeholder
+    await render(camera)
+    await loaded()
+    picture = live
+    await advance(1000)
+    expect(view()!.dataset['state']).toBe('ok')
+    expect(media.tracks).toHaveLength(1)
+  })
+
+  it('认占位图：亮度整体变一点也认得；静止的画面、纯色、黑屏不算', async () => {
+    const grid = (p: Picture): number[] => Array.from({ length: 64 }, (_, i) => p(((i % 8) + 0.5) / 8, (Math.floor(i / 8) + 0.5) / 8))
+    const averaged: Picture = (x, y) => [0, 1, 2, 3].reduce((sum, k) => sum + PLACEHOLDER_16[Math.floor(y * 8) * 2 + (k >> 1)]![Math.floor(x * 8) * 2 + (k & 1)]!, 0) / 4
+    expect(isPlaceholder(grid(averaged))).toBe(true)
+    expect(isPlaceholder(grid((x, y) => averaged(x, y) * 1.16 - 18))).toBe(true)
+    for (const no of [live, () => 0, () => 44, ((_x, y) => 51 - 23 * y) as Picture]) expect(isPlaceholder(grid(no))).toBe(false)
+    expect(isPlaceholder(undefined)).toBe(false)
   })
 
   it('换成截图、关掉、卸载：都停掉摄像头，也不再找', async () => {

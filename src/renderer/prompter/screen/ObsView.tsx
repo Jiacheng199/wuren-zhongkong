@@ -1,8 +1,9 @@
 /** 提词屏上的 OBS 画面（RD-0088）：铺满父容器，没有画面时写明为什么、怎么办 */
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { ObsPictureStatus, PrompterScreenConfig } from '@shared/prompterScreen'
-import { watchObsCamera, type ObsCameraView } from './obsCamera'
+import { watchObsCamera, type ObsCameraView, type ObsCameraWatch } from './obsCamera'
 import { createFramePainter } from './obsFrames'
+import { lumaGrid } from './obsPlaceholder'
 import './obsView.css'
 
 export interface ObsViewProps {
@@ -46,18 +47,20 @@ function Frame(props: { mode: PrompterScreenConfig['obs']['mode']; state: string
 
 function CameraPicture() {
   const video = useRef<HTMLVideoElement>(null)
+  const watch = useRef<ObsCameraWatch | null>(null)
   const [view, setView] = useState<ObsCameraView>({ state: 'waiting' })
-  /** 第一帧真的出来了才算有画面 */
-  const [playing, setPlaying] = useState(false)
-  useEffect(() => watchObsCamera(navigator.mediaDevices, setView), [])
   useEffect(() => {
-    setPlaying(false)
+    const w = watchObsCamera(navigator.mediaDevices, setView, () => (video.current ? lumaGrid(video.current) : undefined))
+    watch.current = w
+    return w.stop
+  }, [])
+  useEffect(() => {
     if (video.current) video.current.srcObject = view.stream ?? null
   }, [view.stream])
-  const showing = view.state === 'ok' && playing
+  const showing = view.state === 'ok'
   return (
-    <Frame mode="camera" state={view.state === 'ok' && !playing ? 'waiting' : view.state} note={!showing && (view.message ?? '正在等 OBS 的画面…')}>
-      <video ref={video} hidden={!showing} muted autoPlay playsInline onLoadedData={() => setPlaying(true)} />
+    <Frame mode="camera" state={view.state} note={!showing && (view.message ?? '正在等 OBS 的画面…')}>
+      <video ref={video} hidden={!showing} muted autoPlay playsInline onLoadedData={() => watch.current?.frame()} />
     </Frame>
   )
 }
