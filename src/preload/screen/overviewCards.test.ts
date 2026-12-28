@@ -1,0 +1,160 @@
+import { JSDOM } from 'jsdom'
+import { describe, expect, it } from 'vitest'
+import type { ScreenOverviewMetrics } from '@shared/productMetrics'
+import { readLiveScreenSample, readScreenOverview } from './reader'
+
+/** 常见指标卡的写法和该读出来的数。真实大屏改版以后拿不准时，把那种结构加一行进来 */
+type Card = [name: string, html: string, expected: ScreenOverviewMetrics | undefined]
+
+const div = (...inner: string[]): string => `<div>${inner.join('')}</div>`
+const span = (text: string): string => `<span>${text}</span>`
+/** 标签在前的普通卡片 */
+const card = (name: string, ...rest: string[]): string => div(div(name), ...rest.map((r) => div(r)))
+/** 标签在后的卡片 */
+const tail = (value: string, name: string, ...rest: string[]): string => div(div(value), div(name), ...rest.map((r) => div(r)))
+/** 罗盘大屏现在用的小卡：标签包两层，和数值放在同一层 */
+const compass = (name: string, value: string): string =>
+  div(div(div(div(div(span(name)), div(value)))), '<div class="descs"></div>')
+const HIDDEN = 'style="visibility: hidden"'
+/** 滚动数字组件停住时的样子：每一位有一个看不见的 8 占位 */
+const odometer = (value: string): string =>
+  `<div class="odometer"><div>${[...value]
+    .map((c) => (/\d/.test(c) ? `<span><span ${HIDDEN}>8</span><span><span><span><span>${c}</span></span></span></span></span>` : span(c)))
+    .join('')}</div></div>`
+const column = (digits: string): string => `<div class="col">${[...digits].map((d) => div(d)).join('')}</div>`
+
+const orders = { orderCount: 61 }
+const online = { onlineCount: 1284 }
+const gmv = { gmvYuan: 12345 }
+
+/** 旧版（0.1.145）读对的，新版必须照样读对 */
+const KEEP: Card[] = [
+  // 标签和数值的位置
+  ['标签在前', card('成交订单数', '61'), orders],
+  ['标签在后', tail('61', '成交订单数'), orders],
+  ['标题包一层', div(div(span('成交订单数')), div('61')), orders],
+  ['标题和数值都包一层', div(div(span('成交订单数')), div(div('61'))), orders],
+  ['数值在前，都包一层', div(div('<b>61</b>'), div(span('成交订单数'))), orders],
+  ['罗盘现在的小卡，一排几张', div(compass('实时在线人数', '1,284'), compass('成交订单数', '61'), compass('观看成交率', '3.2%')), { ...online, ...orders }],
+  ['dl 平铺', '<dl><dt>实时在线</dt><dd>1,284</dd><dt>成交订单</dt><dd>61</dd></dl>', { ...online, ...orders }],
+  ['dl 平铺，数值里有前缀', '<dl><dt>实时在线</dt><dd><span>当前</span><b>1,284</b></dd><dt>成交订单</dt><dd>61</dd></dl>', { ...online, ...orders }],
+  ['平铺，标签在前', div(span('成交人数'), '<b>56</b>', span('成交订单数'), '<b>61</b>'), orders],
+  ['平铺，标签在后', div('<b>56</b>', span('成交人数'), '<b>61</b>', span('成交订单数')), orders],
+  ['标签直接写在容器里', '<section>成交订单数<strong>61</strong></section>', orders],
+  ['标签直接写在容器里，数值在前', '<section><strong>61</strong>成交订单数</section>', orders],
+  ['数值直接写在容器里', div(span('成交订单数'), '61'), orders],
+  ['数值直接写在容器里，数值在前', div('61', span('成交订单数')), orders],
+  ['一行写完', div(div('在线人数：1,284'), div('成交金额 ¥12,345')), { ...online, ...gmv }],
+  ['列表', '<ul><li><span>实时在线</span><b>1,284</b></li><li><span>成交订单</span><b>61</b></li></ul>', { ...online, ...orders }],
+  ['直接放在 body 里', '<p>成交订单数</p><p>61</p>', orders],
+  ['数值前面有不带数字的说明', div(div(span('成交订单数')), div('今日累计'), div('61')), orders],
+  ['名字带单位', card('累计成交金额（元）', '12,345'), gmv],
+  ['数值是 0', card('成交订单数', '0'), { orderCount: 0 }],
+  // 问号图标
+  ['问号图标', div(div(span('成交订单数'), '<i>?</i>'), div('61')), orders],
+  ['问号图标和数值平铺', div(span('成交订单数'), '<i>?</i>', '<b>61</b>'), orders],
+  ['图标没有文字', div(div('成交订单数', '<i class="help"></i>'), div('61')), orders],
+  ['svg 图标', div(div(span('成交订单数'), '<svg><path d="M0 0h8"></path></svg>'), div('61')), orders],
+  // 环比
+  ['下面有对比', card('成交订单数', '61', '较昨日 +3'), orders],
+  ['数值块里有对比', card('成交订单数', '61 <small>较昨日 +3</small>'), orders],
+  ['一段文字里有对比', card('成交订单数', '61 较昨日 +3'), orders],
+  ['对比拆成几个 span', card('成交订单数', '<b>61</b><small>较昨日</small><small>↑</small><small>3</small>'), orders],
+  ['百分比排在数值前面', card('成交订单数', '+12.5%', '61'), orders],
+  ['对比排在数值前面', card('成交订单数', '较昨日 +3', '61'), orders],
+  ['对比在标题行右边', div(div(span('成交订单数'), span('较昨日 +3')), div('61')), orders],
+  ['数值在前，下面是昨日的数', tail('61', '成交订单数', '<span>昨日</span><span>206</span>'), orders],
+  ['数值、对比、标签', div(div('61'), div('较昨日 +3'), div('成交订单数')), orders],
+  ['旁边是别的卡片', div(card('成交人数', '56'), card('成交订单数', '61', '昨日 206'), card('退款金额', '¥200')), orders],
+  // 对比值还没有
+  ['标题包一层，对比是“--”', div(div(span('成交订单数')), div('61'), div('--')), orders],
+  ['标题包一层，对比是“暂无”', div(div(span('成交订单数')), div('61'), div('暂无')), orders],
+  ['“--”排在“较上场”前面', div(div(span('成交订单数')), div('61'), div('--'), div('较上场')), orders],
+  ['“较上场”和“--”拆开，排在数值前面', div(div(span('成交订单数')), div(span('较上场'), span('--')), div('61')), orders],
+  ['数值在前，对比是“--”', tail('61', '成交订单数', '--'), orders],
+  ['数值在前，隔着说明，对比是“--”', div(div('61'), div('较昨日 +3'), div('成交订单数'), div('--')), orders],
+  ['标签写在容器里，对比是“--”', '<section>成交订单数<strong>61</strong><em>--</em></section>', orders],
+  ['标题行右边是“--”', div(div(span('成交订单数'), span('--')), div('61')), orders],
+  // 数值块里带小指标
+  ['带成交人数', card('成交订单数', '<div>61</div><div><span>成交人数</span><span>56</span></div>'), orders],
+  ['带累计观看人数', card('实时在线人数', '<div>1,284</div><div><span>累计观看人数</span><span>9.8万</span></div>'), online],
+  ['带退款金额', card('成交金额', '<div>¥12,345</div><div><span>退款金额</span><span>¥200</span></div>'), gmv],
+  ['带商品点击人数', card('商品点击次数', '<div>3,716</div><div><span>商品点击人数</span><span>800</span></div>'), { productClicks: 3716 }],
+  ['带比率', card('成交订单数', '<div>61</div><div><span>点击成交率</span><span>3.2%</span></div>'), orders],
+  ['带两个小指标', card('成交订单数', '<b>61</b><span>成交人数</span><i>56</i><span>点击成交率</span><i>3.2%</i>'), orders],
+  ['小指标数在前', card('成交订单数', '<div>61</div><div><b>56</b><span>成交人数</span></div>'), orders],
+  ['小指标没有数', card('成交订单数', '<div>61</div><div><span>成交人数</span><span>--</span></div>'), orders],
+  ['小指标写成一串', card('成交订单数', '<div>61</div><div>成交人数 56</div>'), orders],
+  ['小指标带对比', card('成交订单数', '<div>61</div><div><span>成交人数</span><span>56</span><span>较昨日</span><span>+3</span></div>'), orders],
+  ['标题包一层，带小指标', div(div(span('成交订单数')), div('<div>61</div><div><span>成交人数</span><span>56</span></div>')), orders],
+  ['标签写在容器里，带小指标', '<section>成交订单数<div><b>61</b><span>成交人数</span><i>56</i></div></section>', orders],
+  ['数值块里有“含预售金额”的说明', card('成交金额', '<b>¥12,345</b><small>含预售金额</small>'), gmv],
+  // 数值拆开
+  ['货币符号单独一个 span', card('成交金额', '<span>¥</span><span>12,345</span>'), gmv],
+  ['货币符号和数值平铺', div(span('成交金额'), span('¥'), span('12,345')), gmv],
+  ['货币符号后面有空格', card('成交金额', '¥ 12,345 较昨日 +3%'), gmv],
+  ['单位单独一个 span', card('成交金额', '<span>¥</span><span>1.2</span><span>万</span>'), { gmvYuan: 12000 }],
+  ['数字后面带单位', card('成交订单数', '61单'), orders],
+  ['单位和数字隔开', card('成交订单数', '<b>61</b> <small>单</small>'), orders],
+  ['逗号单独一个 span', card('在线人数', '<span>1</span><span>,</span><span>284</span>'), online],
+  ['一位一个 span', card('在线人数', [...'1,284'].map(span).join('')), online],
+  ['一位一个 div', card('在线人数', [...'1,284'].map((c) => div(c)).join('')), online],
+  // 滚动数字
+  ['滚动数字组件停住', card('在线人数', odometer('1,284')), online],
+  ['滚动数字组件，带货币符号', card('成交金额', span('¥') + odometer('12,345')), gmv],
+  ['滚动列只露出当前这一位', card('成交订单数', `${span('6')}<span ${HIDDEN}>7</span>${span('1')}<span ${HIDDEN}>2</span>`), orders],
+  // 干扰项
+  ['藏起来的卡片', div(`<div hidden>${card('成交订单数', '999')}</div>`, card('成交订单数', '61')), orders],
+  ['藏起来的旧数', card('成交订单数', `<span style="display: none">60</span><span>61</span>`), orders]
+]
+
+/** 旧版读错或读不到的，新版要读对；没有数的一律算没读到，不能拿旁边的数顶上 */
+const FIXED: Card[] = [
+  // 自己的位置上是“-”
+  ['“-”，旁边是成交人数', div(card('成交订单数', '-'), card('成交人数', '56')), undefined],
+  ['“-”，旁边的卡片数在前', div(tail('56', '成交人数'), tail('-', '成交订单数')), undefined],
+  ['“-”，旁边的卡片名字认不出来', div(card('成交订单数', '-'), card('新增粉丝', '56')), undefined],
+  ['罗盘小卡是“-”', div(compass('成交订单数', '-'), compass('成交人数', '56'), compass('UV价值', '¥12')), undefined],
+  ['“-”，标题包一层带问号', div(div(div(span('成交订单数'), '<i>?</i>'), div('-')), card('成交人数', '56')), undefined],
+  ['“-”，下面昨日的数写成一串', card('成交订单数', '-', '昨日 206'), undefined],
+  ['“-”，下面昨日的数拆开', card('成交订单数', '-', '<span>昨日</span><span>206</span>'), undefined],
+  ['“-”和昨日的数在一个块里', card('成交订单数', '<b>-</b><small>昨日</small><small>206</small>'), undefined],
+  ['“-”在前，后面是昨日的数', tail('-', '成交订单数', '<span>昨日</span><span>206</span>'), undefined],
+  ['“-”，块里有小指标', card('成交订单数', '<div>-</div><div><span>成交人数</span><span>56</span></div>'), undefined],
+  ['“¥--”', div(card('成交金额', '<span>¥</span><span>--</span>'), card('客单价', '¥200')), undefined],
+  ['“--单”', div(card('成交订单数', '--单'), card('成交人数', '56')), undefined],
+  ['dl 平铺，后一个有数', '<dl><dt>成交订单数</dt><dd>-</dd><dt>成交人数</dt><dd>56</dd></dl>', undefined],
+  ['dl 平铺，前一个有数', '<dl><dt>成交人数</dt><dd>56</dd><dt>成交订单数</dt><dd>-</dd></dl>', undefined],
+  ['平铺，标签在后，是“-”', div('<b>56</b>', span('成交人数'), '<b>-</b>', span('成交订单数')), undefined],
+  ['标签写在容器里，是“暂无”', '<section>成交订单数<strong>暂无</strong><em>206</em></section>', undefined],
+  // 还没画出来
+  ['数值还没画出来', div(card('成交订单数', ''), card('成交人数', '56')), undefined],
+  ['数值还没画出来，旁边的卡片数在前', div(tail('', '成交订单数'), tail('56', '成交人数')), undefined],
+  ['数值还没画出来，旁边的卡片数在前，带昨日', div(tail('', '成交订单数'), tail('56', '成交人数', '<span>昨日</span><span>206</span>')), undefined],
+  ['数值还没画出来，旁边的卡片是一串', div(card('成交订单数', ''), div('56 成交人数 昨日 206')), undefined],
+  ['数值还没画出来，旁边是两张数在前的卡', div(tail('', '成交订单数'), div(tail('56', '成交人数'), tail('12', '退款人数'))), undefined],
+  ['数值还没画出来，旁边的卡片带涨幅', div(tail('', '成交订单数'), tail('56', '成交人数', '+12%')), undefined],
+  ['罗盘小卡还没画出来', div(compass('成交订单数', ''), compass('UV价值', '12'), compass('成交人数', '56')), undefined],
+  ['dl 平铺，自己的还没画出来', '<dl><dt>成交人数</dt><dd>56</dd><dt>成交订单数</dt><dd></dd></dl>', undefined],
+  ['写着加载中', div(card('成交订单数', '加载中'), card('成交人数', '56')), undefined],
+  ['整屏都是骨架', div(...['实时在线人数', '成交订单数', '成交金额'].map((n) => card(n, '<i class="skeleton"></i>'))), undefined],
+  // 滚到一半、整列数字
+  ['滚动列把 0 到 9 全放在页面上', card('成交订单数', column('0123456789') + column('0123456789')), undefined],
+  ['滚动列一列一段文字', card('成交订单数', span('0123456789') + span('0123456789')), undefined],
+  ['滚到一半，逗号后面不止三位', card('在线人数', [...'1,28456'].map(span).join('')), undefined],
+  // 其他
+  ['两个数紧挨着，不能连成一个', card('成交订单数', '<div>61</div><div>206</div>'), orders],
+  ['平铺，标签后面有图标', div(span('实时在线'), '<i>?</i>', '<b>1,284</b>', span('成交订单'), '<i>?</i>', '<b>61</b>'), { ...online, ...orders }],
+  ['几分钟前更新', card('成交订单数', '3 分钟前更新', '61'), orders],
+  ['标签下面是商品表', div(div('成交金额'), '<div class="table-wrapper"><table><tr><td>1</td><td>88</td></tr></table></div>'), undefined],
+  ['标签下面是图表', div(div('成交金额'), '<div><svg><text>100</text><text>200</text></svg></div>'), undefined]
+]
+
+describe('大盘指标卡对照表', () => {
+  const read = (html: string): ScreenOverviewMetrics | undefined => readScreenOverview(new JSDOM(`<!doctype html><body>${html}</body>`).window.document)
+
+  it.each(KEEP)('照常读：%s', (_name, html, expected) => expect(read(html)).toEqual(expected))
+  it.each(FIXED)('不再读错：%s', (_name, html, expected) => expect(read(html)).toEqual(expected))
+})
+
+export { KEEP, FIXED, readLiveScreenSample }
