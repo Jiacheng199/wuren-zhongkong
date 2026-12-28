@@ -7,12 +7,13 @@ import type { PageRules } from '@shared/adapter'
 import { PAGE_EVENTS_EX, type PageSnapshotEx } from '../../preload/page/protocol'
 import { createPageBridge, type PageBridgeEx } from './bridge'
 import { createCartCatalog, type CartCatalog } from './cartCatalog'
-import { canRead, hiddenHint, hiddenWorkPage, originalExplain } from './hiddenWorkPage'
+import { canRead, hiddenHint, hiddenWorkPage, originalExplain, unreadableHint, workPageFault } from './hiddenWorkPage'
 import { formatRecheckCoveredMessage, isModalBlockedReason } from './blockerMessage'
 import { browseGuard } from './browseGuard'
 import { COMMENT_INPUT } from './reply'
 import type { ExecutorOptions } from './executor'
-import { liveKey, pairedBridge } from './pairedExplain'
+import { PageNotReadyError } from './pageNotReady'
+import { liveKey, pairedBridge, sessionKey, settleExplain } from './pairedExplain'
 import { createRenderWatch } from './renderWatch'
 import {
   analyzeIdentity,
@@ -26,13 +27,18 @@ import {
 
 type GuardExecResult = ExecResult & { guardBlockKey?: string }
 
-/** 判断后台动作失败原因是否属于必须暂停并 reset 的致命会话/安全故障（RD-0081）。 */
+/** 续弹时页面没就绪，连着这么多次以内只跳过，再多就算失败（和执行器里页面点不了时一样） */
+const NOT_READY_SKIP_LIMIT = 6
+
+/**
+ * 判断后台动作失败原因是否属于必须暂停并 reset 的致命会话/安全故障（RD-0081）。
+ * 只是一下没读全、没就绪的不能写进来（RD-0087）：抛 PageNotReadyError，只算这一次没成。
+ */
 export function isFatalBackgroundReason(reason: string): boolean {
   if (!reason) return false
   if (isModalBlockedReason(reason)) return true
   return (
     reason.includes('后台讲解按钮被遮挡') ||
-    reason.includes('讲解按钮已变化或被遮挡') ||
     reason.includes('登录已失效') ||
     reason.includes('登录失效') ||
     reason.includes('登录状态') ||
@@ -40,12 +46,12 @@ export function isFatalBackgroundReason(reason: string): boolean {
     reason.includes('不在直播中控台') ||
     reason.includes('直播工作页已变化') ||
     reason.includes('直播工作页登录、网络或场次已变化') ||
-    reason.includes('账号、店铺或直播场次') ||
+    reason.includes('两页账号、店铺或直播场次') ||
     reason.includes('账号或场次变化') ||
     reason.includes('直播场次变化') ||
     reason.includes('已下播') ||
     reason.includes('已重新加载') ||
-    reason.includes('后台讲解页') ||
+    reason.includes('后台讲解页停止刷新') ||
     reason.includes('非联调页面') ||
     reason.includes('无法核实直播中控台网址') ||
     reason.includes('未找到百应主窗口') ||
@@ -95,7 +101,7 @@ function openPage(host: BaseWindow, front: WebContents, rules: PageRules, key: s
   wc.once('destroyed', () => lost('后台讲解页关闭'))
   bridge.onSnapshot(snap => {
     if (snap.offline) lost('后台网络已断开')
-    else if (liveKey(snap) !== key) lost('后台讲解页已下播、登录失效或场次变化')
+    else if (sessionKey(snap) !== key) lost('后台讲解页已下播、登录失效或场次变化')
   })
   void wc.loadURL(url.href).catch(() => lost('后台讲解页加载失败'))
   const close = () => {
@@ -137,6 +143,8 @@ export function installBackgroundExplain(
   let cutoff = -Infinity
   let lastManual: string | undefined
   let disposed = false
+  /** 续弹连着几次没就绪 */
+  let notReadyPops = 0
   const interrupt = () => {
     cutoff = Date.now()
     active?.abort()
@@ -194,8 +202,9 @@ export function installBackgroundExplain(
     }
   }, { overrideManualWhileRunning: overrideManual })
   // 上一次没读全账号、店铺、场次，这次补上了，不算换场（RD-0083）；已经读到的换了值或又读不到，仍然算。
+  // 商品序号暂时断开时 liveKey 也读不到，那不是换场（RD-0087）。
   const sceneChanged = (snap: PageSnapshotEx) =>
-    liveKey(snap) !== catalogKey && (!lastLive || !!lastSnap?.liveIdentity || identityChanged(lastSnap, snap))
+    liveKey(snap) !== catalogKey && (!lastLive || identityChanged(lastSnap, snap))
   const originalOnly = () => bound || (!page && work.allowed())
   const describeGuard = (snap?: PageSnapshotEx): GuardVerdict | undefined => classifyBackgroundGuard({
     snap: snap ?? lastSnap,
@@ -359,7 +368,7 @@ export function installBackgroundExplain(
     let inputSent = false
     let currentSnap: PageSnapshotEx | undefined = lastSnap
     try {
-      const snap = await source.getSnapshot()
+      let snap = await source.getSnapshot()
       currentSnap = snap
       if (signal.aborted) {
         recordDiag(snap, false, 'none', 'aborted')
@@ -399,12 +408,13 @@ export function installBackgroundExplain(
       }
       const check = () => {
         if (signal.aborted || blocked || !browser.allowed() || engine.getState().mode !== 'running') {
-          throw Error('后台工作页尚未就绪')
+          throw new PageNotReadyError('后台工作页尚未就绪')
         }
         if (lease) {
-          if (!lease()) throw Error('后台工作页尚未就绪')
+          if (!lease()) throw new PageNotReadyError('后台工作页尚未就绪')
         } else if (!current || page !== current || current.watch.getStatus() !== 'ok') {
-          throw Error('后台讲解页停止刷新或未就绪')
+          if (current && page === current && current.watch.getStatus() === 'stalled') throw Error('后台讲解页停止刷新')
+          throw new PageNotReadyError('独立后台页还在加载，没有就绪')
         }
       }
       check()
@@ -419,7 +429,7 @@ export function installBackgroundExplain(
           const b = useWork ? a : await back.getSnapshot()
           check()
           if (!a.live || !a.loggedIn || a.offline || a.page !== 'liveConsole' || a.url !== snap.url ||
-              liveKey(a) !== key || liveKey(b) !== key) throw Error('直播场次变化，已停止回复')
+              identityChanged(snap, a) || (!useWork && sessionKey(b) !== key)) throw Error('直播场次变化，已停止回复')
           if (!useWork) {
             const draft = await source.readInput(COMMENT_INPUT)
             if (!draft.found || draft.value || draft.focused) throw Error('前台回复框正在使用或无法核对，未自动回复')
@@ -448,7 +458,19 @@ export function installBackgroundExplain(
         recordDiag(snap, inputSent, replyResult.ok && replyResult.verified ? 'verified' : replyResult.ok ? 'mismatch' : inputSent ? 'unchanged' : 'none', replyResult.ok ? undefined : 'replyFailed')
         return replyResult
       }
-      if (useWork && !canRead(snap)) throw Error('直播工作页商品列表未就绪')
+      if (useWork && !canRead(snap)) {
+        const first = snap
+        snap = await settleExplain(async () => {
+          check()
+          const s = await source.getSnapshot()
+          check()
+          const fault = workPageFault(first, s)
+          if (fault) throw Error(fault)
+          return s
+        }, s => !canRead(s))(signal)
+        currentSnap = snap
+        if (!canRead(snap)) throw new PageNotReadyError(unreadableHint(snap) + '，没有点')
+      }
       const result = await run(
         useWork
           ? originalExplain(source, snap, record, row, check, browser.recheck, markInput, {
@@ -464,6 +486,7 @@ export function installBackgroundExplain(
         return cancelled
       }
       recordDiag(snap, inputSent, result.ok && result.verified ? 'verified' : result.ok ? 'mismatch' : inputSent ? 'unchanged' : 'none', result.ok ? undefined : result.skipped ? 'skipped' : 'execFailed')
+      if (result.ok) notReadyPops = 0
       if (!result.ok && !result.skipped) {
         const reason = result.detail || '后台讲解未能确认结果'
         if (!overrideManual() || isFatalBackgroundReason(reason)) {
@@ -483,6 +506,10 @@ export function installBackgroundExplain(
         }
         if (record.kind === 'explainPop' && isTargetNotExplainingReason(reason)) {
           return { ok: false, verified: false, skipped: true, detail: reason }
+        }
+        if (e instanceof PageNotReadyError && !inputSent) {
+          if (record.kind !== 'explainPop') return { ok: false, verified: false, pageBusy: true, detail: reason }
+          return { ok: false, verified: false, ...(++notReadyPops <= NOT_READY_SKIP_LIMIT ? { skipped: true } : {}), detail: reason }
         }
         return { ok: false, verified: false, detail: reason }
       }

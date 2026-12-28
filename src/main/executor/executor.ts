@@ -22,6 +22,7 @@ import { runReply, type ReplyBridge } from './reply'
 import { listCover, seekCartRow, type SeekBridge, type SeekOptions } from './seek'
 import type { LocateResultEx, PageBlockerKind } from '../../preload/page/protocol'
 import { formatCoveredMessage } from './blockerMessage'
+import { PageNotReadyError } from './pageNotReady'
 
 /** 执行器需要的桥：clickAt 可以多收一个 signal（createPageBridge 返回的桥支持） */
 export type ExecutorBridge = Pick<PageBridge, 'locate'> & {
@@ -494,7 +495,14 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
       }
     }
 
-    const result = await perform()
+    let result: ExecResult
+    try {
+      result = await perform()
+    } catch (error) {
+      if (!(error instanceof PageNotReadyError) || signal.aborted) throw error
+      // 已经点过的不能当成“页面暂时不行、跳过”：要如实报没能确认
+      result = clicks > 0 ? fail(`已经点了${p.label}，但没能确认结果：${error.message}`) : pageBusy(`${error.message}，没有点`)
+    }
     await restoreScroll()
     return result
 

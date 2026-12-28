@@ -105,6 +105,59 @@ it.skipIf(!enabled)('RD-0085：隐藏原页的行都不在可视区、没有东�
   } finally { await app.close() }
 })
 
+it.skipIf(!enabled)('RD-0087：点击前一刻商品列表空了一下，等它回来照常点一次；一直空着只算这一次没成；真下播才停掉全部', {timeout:90000}, async () => {
+  requireBuild()
+  const app = await launchApp({config: mockConfig({levels,products:[],keepExplain:{enabled:false,intervalSec:10}}),replay:'01:59 欢迎大家'})
+  try {
+    const k = await prepare(app)
+    await app.js('page', "(()=>{const a=document.createElement('a');a.href='screen.html';a.target='_blank';document.body.append(a);a.click()})()")
+    await until('打开大屏并隐藏原页',()=>app.run('return !h.visible()'))
+    await until('后台读全 51 件', async () => (await app.js<{complete:boolean}>('console','window.wzk.getCartRead()')).complete, 38000)
+    const pull = "window.list=document.querySelector('.rl-vscroll');window.box=list.parentElement;list.remove();true"
+    const putBack = 'box.appendChild(list);__mock.scrollListTo(0);true'
+    /** 讲 n 号，在按钮已经定位、还没点的那一刻先做 before，再放行 */
+    const explainWith = async (n: number, before: string) => {
+      const old = (await k.state()).recent.map(r => r.id)
+      await app.run('h.release=null;h.hold=true')
+      expect(await app.js('console', `window.wzk.explainNow(${n})`)).toMatchObject({ok:true})
+      await until(`${n} 号已定位`, () => app.run('return !!h.release'))
+      await app.js('page', before)
+      await app.run('h.release()')
+      return () => k.waitRecent(`${n} 号讲解`, r => !old.includes(r.id) && r.cartIndex === n && r.status !== 'executing')
+    }
+
+    const blink = await explainWith(1, pull)
+    await app.run('await h.wait(400)')
+    await app.js('page', putBack)
+    expect(await blink()).toMatchObject({status:'succeeded'})
+    expect(await k.page()).toMatchObject({clicks:1,explaining:1})
+    expect((await k.state()).alerts).toEqual([])
+
+    const gone = await explainWith(2, pull)
+    const failed = await gone()
+    expect(failed).toMatchObject({status:'failed'})
+    expect(failed.detail).toContain('没读全')
+    expect((await k.state()).mode).toBe('running')
+    expect(await k.page()).toMatchObject({clicks:1,explaining:1})
+    await app.js('page', putBack)
+    await until('重新读到 2 号', async () => (await k.state()).cart?.some(r => r.cartIndex === 2))
+    expect(await (await explainWith(2, 'true'))()).toMatchObject({status:'succeeded'})
+    expect(await k.page()).toMatchObject({clicks:2,explaining:2})
+    expect((await k.state()).mode).toBe('running')
+
+    await explainWith(1, "[...document.querySelectorAll('span')].find(e=>e.textContent==='直播中').textContent='已下播';true")
+    await until('真下播：停掉全部', async () => (await k.state()).mode === 'paused')
+    await app.run('await h.wait(1000)')
+    expect(await k.page()).toMatchObject({clicks:2,explaining:2})
+    expect(await app.run('return h.actions.filter(([,visible])=>visible)')).toEqual([])
+    expect(await k.problems()).toEqual({blocked:[],mainErrors:[],uiErrors:[]})
+  } catch (err) {
+    const state = await kit(app).state()
+    console.log(state.mode,state.alerts.slice(0,3),state.recent.slice(0,3))
+    throw err
+  } finally { await app.close() }
+})
+
 async function attachCopy(app: App, paired = true) {
   const k = kit(app)
   await k.switchPage(paired ? '?static=1&pair=1' : '?static=1&sync=1')

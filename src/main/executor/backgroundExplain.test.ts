@@ -7,11 +7,14 @@ import { PAGE_EVENTS_EX, type PageSnapshotEx } from '../../preload/page/protocol
 import { BAIYING_RULES, MOCK_RULES } from '../../preload/page/defaultRules'
 
 const hoisted = await vi.hoisted(async () => {
+  /** 软件自己另开的后台页用哪个假的 webContents */
+  const state: { next?: unknown } = {}
   class FakeWebContentsView {
     webContents: unknown
     private visible = false
     constructor(wc?: unknown) {
-      this.webContents = wc
+      this.webContents = wc && typeof wc === 'object' && 'webPreferences' in wc ? state.next : wc
+      if (wc && typeof wc === 'object' && 'webPreferences' in wc) state.next = undefined
     }
     getVisible = () => this.visible
     setVisible = (v: boolean) => { this.visible = v }
@@ -26,7 +29,7 @@ const hoisted = await vi.hoisted(async () => {
   class FakeBaseWindow {
     static getAllWindows = () => windows
   }
-  return { FakeWebContentsView, FakeBaseWindow, windows }
+  return Object.assign(state, { FakeWebContentsView, FakeBaseWindow, windows })
 })
 
 vi.mock('electron', () => ({
@@ -38,7 +41,7 @@ vi.mock('electron', () => ({
 import { createEngine } from '../engine'
 import { createMemoryLogStore } from '../store'
 import type { PageBridgeEx } from './bridge'
-import { installBackgroundExplain } from './backgroundExplain'
+import { installBackgroundExplain, isFatalBackgroundReason } from './backgroundExplain'
 import { createExecutor } from './executor'
 import { connectPageToEngine } from './wire'
 
@@ -958,4 +961,237 @@ describe('RD-0085：找不到目标商品时，没有东西挡着就不接管；
     expect(t.onSummonOriginal).not.toHaveBeenCalled()
     t.dispose()
   })
+})
+
+describe('RD-0087：一下没读全、没就绪只算这一次没成，真故障才停掉全部', () => {
+  type Patch = Partial<PageSnapshotEx>
+  const FULL = { account: '1001', shop: '2002', room: '3003' }
+  const UNREAD: [string, Patch][] = [
+    ['商品列表正在重画', { cart: [], missing: ['cart'], currentExplainCartIndex: undefined }],
+    ['标题还没出来', { missing: ['cart.title'] }],
+    ['序号暂时断开', { cartRestricted: true }]
+  ]
+
+  /** 正在讲 5 号。patch 决定每次读到的页面：reads 从点“讲解”起算第几次读，clicks 是已经点了几次 */
+  function setup(patch: (reads: number, clicks: number) => Patch | undefined = () => undefined, base: Patch = {}) {
+    const { front } = makeFront()
+    const engine = createEngine({ logStore: createMemoryLogStore(), allowAuto: true })
+    engine.setConfig({ products: [], voice: DEFAULT_VOICE, timeline: [], levels: { F1: 'hint', F2: 'confirm', F3: 'hint' }, limits: DEFAULT_LIMITS, keepExplain: { enabled: true, intervalSec: 10 } })
+    engine.resume()
+    const items = makeItems(6)
+    let explaining = 5
+    let target = 0
+    let clicks = 0
+    let reads = 0
+    const hooks: { view?: () => void; read?: () => void } = {}
+    const listeners = new Set<(s: PageSnapshotEx) => void>()
+    const plain = (): PageSnapshotEx => ({ ...buildSnap(items, [1, 2, 3, 4, 5, 6], explaining, Date.now()), cartPartial: false, ...base })
+    const source = {
+      getSnapshot: async () => {
+        reads++
+        hooks.read?.()
+        return { ...plain(), ...patch(reads, clicks) }
+      },
+      onSnapshot: (fn: (s: PageSnapshotEx) => void) => { listeners.add(fn); return () => { listeners.delete(fn) } },
+      onManualAction: () => () => {},
+      cartView: async () => {
+        hooks.view?.()
+        return {
+          rows: items.map((r, i) => ({ cartIndex: r.cartIndex, rect: { x: 0, y: 100 + i * 50, width: 600, height: 48 }, visible: 'full' as const })),
+          wheelPoint: { x: 300, y: 200 }, visibleHeight: 400, rowHeight: 50, scrollTop: 0
+        }
+      },
+      scrollCartBy: async () => 0,
+      locate: async (t: { cartIndex?: number; type?: string }) => {
+        target = t.cartIndex!
+        return { found: true, visible: true, rect: BTN_RECT, text: t.type === 'cartButton' ? '弹出讲解卡' : explaining === t.cartIndex ? '取消讲解' : '讲解' }
+      },
+      clickAt: async (_rect: Rect, signal?: AbortSignal, recheck?: () => Promise<void>) => {
+        await recheck?.()
+        if (signal?.aborted) throw Error('已中止')
+        clicks++
+        explaining = target
+      }
+    } as unknown as PageBridgeEx
+    const connection = connectPageToEngine(source, engine)
+    const onSummonOriginal = vi.fn()
+    const bg = installBackgroundExplain(front as never, source, RULES, engine, connection.catalog, false, onSummonOriginal)!
+    const push = (extra: Patch = {}) => { const s = { ...plain(), ...extra }; for (const fn of listeners) fn(s) }
+    push()
+    const exec = createExecutor({ bridge: source, backgroundAction: bg.execute, verifyPollMs: 10, verifyTimeoutMs: 300 })
+    let at = Date.now() + 1000
+    const run = (kind: 'explain' | 'explainPop', n: number) => {
+      reads = 0
+      const record = makeExplainRecord(n, ++at)
+      return exec.execute(kind === 'explain' ? record : { ...record, id: `act-pop-${at}`, kind, reason: { type: 'keepExplain', cartIndex: n, round: 1 } }, new AbortController().signal)
+    }
+    return { front, engine, run, push, hooks, onSummonOriginal, clicks: () => clicks, dispose: () => { bg.dispose(); connection.dispose() } }
+  }
+  const running = (t: ReturnType<typeof setup>) => {
+    expect(t.engine.getState().mode).toBe('running')
+    expect(t.engine.getState().alerts).toEqual([])
+    expect(t.onSummonOriginal).not.toHaveBeenCalled()
+  }
+
+  it.each(UNREAD)('点之前短暂没读全（%s）：等它读全，照常点一次', async (_name, patch) => {
+    const t = setup((reads, clicks) => (clicks === 0 && reads >= 2 && reads <= 4 ? patch : undefined))
+    expect(await t.run('explain', 3)).toMatchObject({ ok: true, verified: true })
+    expect(t.clicks()).toBe(1)
+    running(t)
+    t.dispose()
+  })
+
+  it('动作一开始就没读全：同样等它读全再点', async () => {
+    const t = setup((reads) => (reads <= 3 ? UNREAD[2]![1] : undefined))
+    expect(await t.run('explain', 3)).toMatchObject({ ok: true, verified: true })
+    expect(t.clicks()).toBe(1)
+    running(t)
+    t.dispose()
+  })
+
+  it('动作一开始没读全、等的时候真的断网了：立即停掉全部，不点', async () => {
+    const t = setup((reads) => (reads === 1 ? UNREAD[0]![1] : { offline: true }))
+    expect((await t.run('explain', 3)).ok).toBe(false)
+    expect(t.engine.getState().mode).toBe('paused')
+    expect(t.clicks()).toBe(0)
+    t.dispose()
+  })
+
+  it.each(UNREAD)('点之前一直没读全（%s）：不点，只算这一次没成，不停掉别的；读全以后下一次照常', async (_name, patch) => {
+    let broken = true
+    const t = setup((reads) => (broken && reads >= 2 ? patch : undefined))
+    const from = Date.now()
+    const result = await t.run('explain', 3)
+    expect(result).toMatchObject({ ok: false, verified: false, pageBusy: true })
+    expect(result.detail).toContain('没读全')
+    expect(Date.now() - from).toBeLessThan(1900)
+    expect(t.clicks()).toBe(0)
+    running(t)
+    broken = false
+    expect(await t.run('explain', 3)).toMatchObject({ ok: true })
+    expect(t.clicks()).toBe(1)
+    t.dispose()
+  })
+
+  it('续弹时一直没就绪：前 6 次跳过，第 7 次算失败，都不接管', async () => {
+    const t = setup()
+    // 续弹开头要确认原页还藏着；这时原页正好在加载
+    t.hooks.view = () => { Object.assign(t.front, { isLoadingMainFrame: () => true }) }
+    for (let n = 1; n <= 7; n++) {
+      t.front.isLoadingMainFrame = () => false
+      const result = await t.run('explainPop', 5)
+      expect(result.ok).toBe(false)
+      expect(result.skipped === true).toBe(n <= 6)
+    }
+    expect(t.clicks()).toBe(0)
+    running(t)
+    t.dispose()
+  })
+
+  it.each(['拿到焦点', '正在加载'] as const)('开始讲解时原页正好%s：不点，只算这一次没成，不接管', async (why) => {
+    const t = setup()
+    t.hooks.view = () => { Object.assign(t.front, why === '拿到焦点' ? { isFocused: () => true } : { isLoadingMainFrame: () => true }) }
+    expect(await t.run('explain', 3)).toMatchObject({ ok: false, pageBusy: true })
+    expect(t.clicks()).toBe(0)
+    running(t)
+    t.dispose()
+  })
+
+  it('点完以后短暂没读全：接着等，读到 3 号在讲就算成功，只点一次', async () => {
+    let after = 0
+    const t = setup((_reads, clicks) => (clicks > 0 && ++after <= 5 ? UNREAD[0]![1] : undefined))
+    expect(await t.run('explain', 3)).toMatchObject({ ok: true, verified: true })
+    expect(t.clicks()).toBe(1)
+    running(t)
+    t.dispose()
+  })
+
+  it.each(['explain', 'explainPop'] as const)('点完以后一直没读全（%s）：如实说点过了但没能确认，不接管、不重点、不当成跳过', async (kind) => {
+    const t = setup((_reads, clicks) => (clicks > 0 ? UNREAD[0]![1] : undefined))
+    const result = await t.run(kind, kind === 'explain' ? 3 : 5)
+    expect(result).toMatchObject({ ok: false, verified: false })
+    expect(result.detail).toContain('已经点了')
+    expect(result.skipped).toBeUndefined()
+    expect(result.pageBusy).toBeUndefined()
+    expect(t.clicks()).toBe(1)
+    running(t)
+    t.dispose()
+  }, 10_000)
+
+  it('等页面读全的时候一键接管：立刻停，不点', async () => {
+    const t = setup((reads) => (reads >= 2 ? UNREAD[0]![1] : undefined))
+    let reads = 0
+    t.hooks.read = () => { if (++reads === 4) t.engine.takeover('button') }
+    const from = Date.now()
+    expect(await t.run('explain', 3)).toMatchObject({ ok: false, skipped: true })
+    expect(Date.now() - from).toBeLessThan(900)
+    expect(t.engine.getState().pausedBy).toBe('button')
+    expect(t.clicks()).toBe(0)
+    t.dispose()
+  })
+
+  it.each<[string, Patch, Patch]>([
+    ['断网', { offline: true }, {}],
+    ['登录失效', { page: 'login', loggedIn: false, live: false, cart: [] }, {}],
+    ['下播', { live: false, cart: [], missing: ['cart'] }, {}],
+    ['网址变了', { url: LIVE_URL + '?x=1' }, {}],
+    ['换了场次', { liveIdentity: { ...FULL, room: '9999' }, observedIdentity: { ...FULL, room: '9999' } }, { liveIdentity: FULL, observedIdentity: FULL }],
+    ['断网，同时列表没读全', { offline: true, cart: [], missing: ['cart'] }, {}]
+  ])('动作进行中真的%s：仍然立即停掉全部，不点', async (_name, patch, base) => {
+    const t = setup((reads) => (reads >= 2 ? patch : undefined), base)
+    expect((await t.run('explain', 3)).ok).toBe(false)
+    expect(t.engine.getState().mode).toBe('paused')
+    expect(t.engine.getState().alerts.some((a) => a.code === 'pageActionFailed')).toBe(true)
+    expect(t.clicks()).toBe(0)
+    t.dispose()
+  })
+
+  it('读得到账号、店铺、场次时，商品序号暂时断开不算换场；场次真变了才停', () => {
+    const id = { liveIdentity: FULL, observedIdentity: FULL }
+    const t = setup(undefined, id)
+    t.push({ cartRestricted: true })
+    running(t)
+    t.push()
+    running(t)
+    t.push({ liveIdentity: { ...FULL, room: '9999' }, observedIdentity: { ...FULL, room: '9999' } })
+    expect(t.engine.getState().mode).toBe('paused')
+    t.dispose()
+  })
+
+  it.each(['还在加载', '停止刷新'] as const)('原页在前台、另开的后台页%s：前者只算这一次没成，后者才停掉全部', async (why) => {
+    const t = setup(undefined, { liveIdentity: FULL, observedIdentity: FULL })
+    hoisted.windows[0]!.contentView.children[0]!.setVisible(true)
+    const wc = Object.assign(new EventEmitter(), {
+      ipc: new EventEmitter(), send: vi.fn(), setFrameRate: vi.fn(), setAudioMuted: vi.fn(), setWindowOpenHandler: vi.fn(),
+      loadURL: async () => {}, isLoading: () => why === '还在加载', isDestroyed: () => false, close: vi.fn(), sendInputEvent: vi.fn()
+    })
+    hoisted.next = wc
+    // 原页从隐藏变成可见
+    t.front.emit('wzk-work-page-visibility', true)
+    t.push()
+    expect(hoisted.next).toBeUndefined()
+    if (why === '停止刷新') {
+      await vi.waitFor(() => expect(t.engine.getState().mode).toBe('paused'), { timeout: 9000, interval: 100 })
+      expect(t.engine.getState().alerts.some((a) => a.message.includes('后台讲解页停止刷新'))).toBe(true)
+    } else {
+      expect(await t.run('explain', 3)).toMatchObject({ ok: false, pageBusy: true })
+      running(t)
+    }
+    expect(wc.sendInputEvent).not.toHaveBeenCalled()
+    expect(t.clicks()).toBe(0)
+    t.dispose()
+  }, 12_000)
+
+  it.each([
+    '原直播页当前在前台显示（未隐藏）；无法核实账号、店铺或直播场次',
+    '讲解按钮或状态已变化，未点击',
+    '商品列表这会儿没读全，没有点',
+    '后台工作页尚未就绪'
+  ])('“%s”不算要停掉全部的故障', (reason) => expect(isFatalBackgroundReason(reason)).toBe(false))
+
+  it.each([
+    '直播工作页网络已断开', '直播工作页登录失效', '直播工作页已变化', '直播工作页登录、网络或场次已变化',
+    '后台讲解的登录状态或直播场次已变化', '两页账号、店铺或直播场次无法核对', '后台讲解页停止刷新',
+    '后台讲解按钮被遮挡', '讲解按钮被页面弹窗挡住，未点击', '商品列表被遮住了，没法滚动', '直播场次变化，已停止回复'
+  ])('“%s”仍然要停掉全部', (reason) => expect(isFatalBackgroundReason(reason)).toBe(true))
 })
