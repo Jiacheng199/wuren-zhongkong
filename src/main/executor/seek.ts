@@ -22,12 +22,15 @@
  *   实测窗口不出画面时页面连滚动事件都不派发，虚拟列表画不出新的行，换一种滚法也没用；
  *   而且它让预加载脚本去动页面，没有必要就不破“预加载脚本只读”的规矩。
  *   留着是为了以后在 Windows 上遇到“滚轮不起作用、但页面在正常刷新”的情况时可以打开试。
+ * - 隐藏的原页（scrollsInPage）例外：它的 scrollAt 本来就是页面内滚动，不看落点。画出来的行都不在可视区、
+ *   又没有东西挡着时（虚拟列表滚过之后还没重画），先只看不动等一会儿，还不行就往目标的位置滚一下，让它重画，再接着找。
+ *   前台看得见的页面不这样做。真的被挡住时不滚。
  * - 滚了两步、位置变了，但画出来的还是原来那几行：页面没有在刷新，停下，不点。
  * - 点完不滚回去：正在讲解的那一行留在屏幕上，运营看得到，软件也能一直读到“讲解中”；
  *   滚回去要多发一轮滚轮事件，而且会把运营正在看的位置挪走。
  */
 import type { CartView, PageBlockerKind } from '../../preload/page/protocol'
-import { formatListCoveredMessage } from './blockerMessage'
+import { formatListCoveredMessage, LIST_OFFSCREEN_MESSAGE } from './blockerMessage'
 
 /*
  * 2026-12-12 用户在真实页面上第一次测，“讲解 19 号”“讲解 20 号”都报“商品列表被遮住了或不在屏幕内，没法滚动”。
@@ -44,6 +47,8 @@ export interface SeekBridge {
   scrollAt(point: { x: number; y: number }, deltaY: number, signal?: AbortSignal): Promise<void>
   /** 后备：让页面自己把列表滚 deltaY 像素，返回实际滚了多少。没有这个方法就只用滚轮 */
   scrollCartBy?(deltaY: number, signal?: AbortSignal): Promise<number>
+  /** 隐藏的原页才有：scrollAt 就是页面内滚动，用不着落点。没有落点、也没被挡住时照样可以滚 */
+  scrollsInPage?: boolean
 }
 
 export interface SeekOptions {
@@ -73,8 +78,11 @@ export type SeekResult =
   | { status: 'found'; steps: number }
   /** 没有这个号 */
   | { status: 'absent'; steps: number; detail: string }
-  /** 没法滚（列表被遮住、滚轮没反应、读不到列表）或者超限 */
-  | { status: 'blocked'; steps: number; detail: string; unreadable?: boolean; covered?: boolean; blockerKind?: PageBlockerKind }
+  /**
+   * 没法滚（列表被遮住、不在屏幕内、滚轮没反应、读不到列表）或者超限。
+   * covered = 试过的落点全被挡住；partlyCovered = 有的被挡住、有的在屏幕外，或者认出了百应的保护弹窗。都没有就是没东西挡着
+   */
+  | { status: 'blocked'; steps: number; detail: string; unreadable?: boolean; covered?: boolean; partlyCovered?: boolean; blockerKind?: PageBlockerKind }
   /** 一键接管 */
   | { status: 'aborted'; steps: number }
 
@@ -99,6 +107,15 @@ export function describeView(view: CartView, steps: number): string {
   }
   if (view.atStart !== undefined || view.atEnd !== undefined) parts.push(`到顶 ${view.atStart === true ? '是' : '否'}、到底 ${view.atEnd === true ? '是' : '否'}`)
   return parts.join('；')
+}
+
+/** 没有滚轮落点时，是不是有东西挡在列表上面：all = 全挡住，some = 挡住一部分，没有就是 undefined */
+export function listCover(view: CartView): 'all' | 'some' | undefined {
+  const d = view.diag
+  if (view.wheelPoint || !d) return undefined
+  if (d.covered > 0) return d.outside === 0 ? 'all' : 'some'
+  // 行都不在可视区时一个落点都没试过，但行的位置上认出了百应的保护弹窗：也是被挡住
+  return d.blockerKind ? 'some' : undefined
 }
 
 /** 估着跳的时候，一步最多滚这么多像素 */
@@ -134,6 +151,8 @@ export async function seekCartRow(bridge: SeekBridge, cartIndex: number, signal:
   /** 滚轮没反应，已经改用页面内滚动 */
   let scripted = false
   const canScript = options.scriptFallback === true && !!bridge.scrollCartBy
+  /** 隐藏的原页：每一步都是页面内滚动 */
+  const inPage = bridge.scrollsInPage === true
   /** 上一步是按号码估着跳过去的（不是一屏一屏滚的） */
   let lastWasJump = false
   /** 还让不让估着跳：估过头一次（跳过去发现目标反而在另一边）之后就只一屏一屏找 */
@@ -145,33 +164,36 @@ export async function seekCartRow(bridge: SeekBridge, cartIndex: number, signal:
 
   /** 没法滚 / 超限：说明后面带上诊断数字 */
   const blocked = (detail: string): SeekResult => {
-    const d = view.diag
-    const covered = !view.wheelPoint && !!d && d.covered > 0 && d.outside === 0
-    const blockerKind = covered ? d?.blockerKind : undefined
-    const headline = covered && blockerKind === 'idleProtection' ? formatListCoveredMessage(blockerKind) : detail
+    const cover = listCover(view)
+    const blockerKind = cover ? view.diag?.blockerKind : undefined
+    const headline = cover ? formatListCoveredMessage(blockerKind) : detail
     return {
       status: 'blocked', steps, detail: `${headline}（${describeView(view, steps)}）`,
-      ...(covered ? { covered: true } : {}),
+      ...(cover === 'all' ? { covered: true } : cover === 'some' ? { partlyCovered: true } : {}),
       ...(blockerKind ? { blockerKind } : {}),
       ...(view.rows.length === 0 ? { unreadable: true } : {})
     }
   }
-  /** 找不到滚轮落点时，已经试过“把列表挪进屏幕再看一次”了 */
-  let broughtIn = true
 
   // 第一次读：列表不在屏幕里的话，页面会先把它挪进来（只挪位置）。之后等页面稳定时只看不动
   let view = await bridge.cartView()
+  /**
+   * 找不到滚轮落点时，已经等过、也试过“把列表挪进屏幕再看一次”了。
+   * 隐藏的原页读的时候从不挪页面：列表在屏幕里、画出来的行却都不在可视区，多半是还没重画，第一次也先等一等
+   */
+  let broughtIn = !(inPage && !!view.diag?.window && !listCover(view))
   for (;;) {
     if (signal.aborted) return { status: 'aborted', steps }
     if (view.rows.length === 0) return blocked('读不到商品列表')
     if (!view.wheelPoint && !broughtIn) {
-      // 滚了一步之后找不到落点了：先再等一会儿（页面可能还在滚、还在加载，行暂时被盖着），只看不动
+      // 找不到落点：先再等一会儿（页面可能还在滚、还在加载、还没重画，行暂时被盖着），只看不动
       broughtIn = true
       const deadline = now() + settleTimeoutMs
       while (!view.wheelPoint && now() < deadline) {
         await sleep(settlePollMs, signal)
         if (signal.aborted) return { status: 'aborted', steps }
         view = await bridge.cartView({ passive: true })
+        if (signal.aborted) return { status: 'aborted', steps }
       }
       // 还是没有（列表被页面带出了屏幕）：让页面把列表挪进来，再看一次
       if (!view.wheelPoint) view = await bridge.cartView()
@@ -180,6 +202,9 @@ export async function seekCartRow(bridge: SeekBridge, cartIndex: number, signal:
     }
     /** 没有滚轮落点，但允许页面内滚动：这一步让页面自己滚 */
     const noPoint = !view.wheelPoint
+    /** 隐藏的原页：画出来的行都不在可视区、没有东西挡着。行的位置是旧的，往目标大概在的地方滚一下让页面重画 */
+    const blind = noPoint && inPage && !listCover(view)
+    const stuck = noPoint && !canScript && !blind
     const anchorY = view.wheelPoint?.y ?? (view.diag?.window ? view.diag.window.y + view.diag.window.height / 2 : undefined)
     const indexes = view.rows.map((r) => r.cartIndex)
     const min = Math.min(...indexes)
@@ -191,8 +216,10 @@ export async function seekCartRow(bridge: SeekBridge, cartIndex: number, signal:
     if (target) {
       // 已经画出来了。完全露在屏幕上就行；只露出一部分（或者在屏幕外的缓冲行里）就把它挪到列表中间
       if (target.visible === 'full' || nudges >= 2) return { status: 'found', steps }
-      if (noPoint && (!canScript || anchorY === undefined)) return blocked('商品列表被遮住了或不在屏幕内，没法滚动')
-      delta = target.rect.y + target.rect.height / 2 - (anchorY ?? 0)
+      if (stuck) return blocked(LIST_OFFSCREEN_MESSAGE)
+      // 整个列表都在屏幕外：隐藏的原页在找按钮时会把这一行挪进来，这里不用滚
+      if (anchorY === undefined) return blind ? { status: 'found', steps } : blocked(LIST_OFFSCREEN_MESSAGE)
+      delta = target.rect.y + target.rect.height / 2 - anchorY
       if (Math.abs(delta) < 1) return { status: 'found', steps }
       direction = delta > 0 ? 1 : -1
       nudges++
@@ -206,9 +233,11 @@ export async function seekCartRow(bridge: SeekBridge, cartIndex: number, signal:
         // 上一步是估着跳的，跳过头了（号码不连续之类）：从这里一屏一屏往回找，不再跳
         jumpsAllowed = false
       }
-      if (direction > 0 && view.atEnd === true) return { status: 'absent', steps, detail: `列表已经到底，最后是 ${max} 号` }
-      if (direction < 0 && view.atStart === true) return { status: 'absent', steps, detail: `列表已经到顶，最前面是 ${min} 号` }
-      if (noPoint && !canScript) return blocked('商品列表被遮住了或不在屏幕内，没法滚动')
+      // 隐藏的原页上行还没重画时，“到头了”不等于看过了头上的行，不下“没有这个号”的结论
+      const edgeKnown = !(noPoint && inPage)
+      if (edgeKnown && direction > 0 && view.atEnd === true) return { status: 'absent', steps, detail: `列表已经到底，最后是 ${max} 号` }
+      if (edgeKnown && direction < 0 && view.atStart === true) return { status: 'absent', steps, detail: `列表已经到顶，最前面是 ${min} 号` }
+      if (stuck) return blocked(LIST_OFFSCREEN_MESSAGE)
       const rowHeight = view.rowHeight > 0 ? view.rowHeight : 60
       // 一屏：和上一屏留一行重叠，不会跳过没看过的行
       const page = Math.max(rowHeight / 2, view.visibleHeight - rowHeight)
@@ -216,15 +245,29 @@ export async function seekCartRow(bridge: SeekBridge, cartIndex: number, signal:
       // 估得不准也不要紧：没到就接着滚，过头了就改成一屏一屏往回找
       const edge = view.rows.find((r) => r.cartIndex === (direction > 0 ? max : min))!
       const gap = direction > 0 ? cartIndex - max : min - cartIndex
-      const estimate = anchorY === undefined ? 0 : Math.abs(edge.rect.y + edge.rect.height / 2 + direction * gap * pitchOf(view, rowHeight) - anchorY)
-      lastWasJump = jumpsAllowed && gap >= 2 && estimate > page
-      delta = direction * (lastWasJump ? Math.min(estimate, MAX_JUMP_PX) : page)
+      const edgeY = edge.rect.y + edge.rect.height / 2
+      if (blind) {
+        // 旧的行可能在可视区上面，也可能在下面，所以按位置定往哪滚，不按号码大小。估过头过一次就先滚回离目标最近的那一行
+        const from = anchorY ?? view.rows.reduce((sum, r) => sum + r.rect.y + r.rect.height / 2, 0) / view.rows.length
+        let to = edgeY + (jumpsAllowed ? direction * gap * pitchOf(view, rowHeight) : 0) - from
+        // 至少动一行，页面才会重画；已经到头了就往回动一行
+        if (Math.abs(to) < rowHeight) to = to < 0 ? -rowHeight : rowHeight
+        if (to > 0 ? view.atEnd === true : view.atStart === true) to = to > 0 ? -rowHeight : rowHeight
+        delta = Math.max(-MAX_JUMP_PX, Math.min(MAX_JUMP_PX, to))
+        lastWasJump = true
+      } else {
+        const estimate = anchorY === undefined ? 0 : Math.abs(edgeY + direction * gap * pitchOf(view, rowHeight) - anchorY)
+        lastWasJump = jumpsAllowed && gap >= 2 && estimate > page
+        delta = direction * (lastWasJump ? Math.min(estimate, MAX_JUMP_PX) : page)
+      }
     }
 
     if (steps >= maxSteps) return blocked(`滚了 ${steps} 步还没找到 ${cartIndex} 号，停下了`)
     if (now() - startedAt >= maxTotalMs) return blocked(`找 ${cartIndex} 号花了超过 ${Math.round(maxTotalMs / 1000)} 秒，停下了`)
 
     // 滚一步
+    /** 往哪头滚：到没到头看这一头 */
+    const atEdgeOf = (v: CartView): boolean | undefined => (delta > 0 ? v.atEnd : v.atStart)
     const before = signature(view)
     const wheelPoint = view.wheelPoint
     /** 滚之前有没有点得到的行：有的话，滚完要等行重新点得到（有的页面滚动时会让行暂时点不到） */
@@ -232,7 +275,8 @@ export async function seekCartRow(bridge: SeekBridge, cartIndex: number, signal:
     /** 发一次滚动（滚轮，或者页面内滚动），再等页面把新的行画出来。返回列表动了没有；被接管返回 undefined */
     const scrollOnce = async (useScript: boolean): Promise<boolean | undefined> => {
       try {
-        if (useScript || !wheelPoint) await bridge.scrollCartBy!(delta, signal)
+        if (inPage) await bridge.scrollAt(wheelPoint ?? { x: 0, y: 0 }, delta, signal)
+        else if (useScript || !wheelPoint) await bridge.scrollCartBy!(delta, signal)
         else await bridge.scrollAt(wheelPoint, delta, signal)
       } catch (error) {
         if (signal.aborted) return undefined
@@ -248,7 +292,8 @@ export async function seekCartRow(bridge: SeekBridge, cartIndex: number, signal:
         view = await bridge.cartView({ passive: true })
         if (signal.aborted) return undefined
         const current = signature(view)
-        const clickable = !hadVisible || view.rows.some((r) => r.visible !== 'none')
+        // 滚之前行都不在可视区的，要等到行重画进可视区才算稳定（整个列表都在屏幕外时等不到，不等）
+        const clickable = blind ? !!view.wheelPoint || !view.diag?.window : !hadVisible || view.rows.some((r) => r.visible !== 'none')
         if (current !== before && current === last && clickable) return true
         last = current
         if (now() >= deadline) return current !== before
@@ -256,20 +301,21 @@ export async function seekCartRow(bridge: SeekBridge, cartIndex: number, signal:
     }
     steps++
     lastDirection = target ? lastDirection : direction
-    options.onStep?.(`第 ${steps} 步：${delta > 0 ? '往下' : '往上'}滚 ${Math.round(Math.abs(delta))} 像素（现在画出的是 ${min}～${max} 号）${lastWasJump && !target ? '，按号码估的位置' : ''}${scripted ? '，页面内滚动' : ''}`)
+    options.onStep?.(`第 ${steps} 步：${delta > 0 ? '往下' : '往上'}滚 ${Math.round(Math.abs(delta))} 像素（现在画出的是 ${min}～${max} 号）${lastWasJump && !target ? '，按号码估的位置' : ''}${blind ? '，画出来的行都不在可视区' : ''}${scripted || inPage ? '，页面内滚动' : ''}`)
     let changed = await scrollOnce(scripted || noPoint)
     if (changed === undefined) return { status: 'aborted', steps }
-    broughtIn = false
-    let edgeNow = direction > 0 ? view.atEnd : view.atStart
-    if (!changed && !scripted && !noPoint && edgeNow !== true && !retriedWheel) {
+    // 行都不在可视区时，上面已经等过重画了，不再等第二遍
+    broughtIn = blind
+    let edgeNow = atEdgeOf(view)
+    if (!changed && !scripted && (!noPoint || blind) && edgeNow !== true && !retriedWheel) {
       // 滚轮发了、列表没动、又不是到头：再发一次（实测窗口刚露出来时第一下滚轮偶尔会丢）。整个过程只补发一次。
       // 万一第一下只是来得晚、两下都生效了，位置就不准了：按“估着跳”对待，过头了往回找，不下“没有这个号”的结论
       retriedWheel = true
-      options.onStep?.('滚轮没有反应，再发一次')
+      options.onStep?.(inPage ? '列表没有动，再滚一次' : '滚轮没有反应，再发一次')
       changed = await scrollOnce(false)
       if (changed === undefined) return { status: 'aborted', steps }
       if (!target) lastWasJump = true
-      edgeNow = direction > 0 ? view.atEnd : view.atStart
+      edgeNow = atEdgeOf(view)
     }
     if (!changed && !scripted && canScript && edgeNow !== true) {
       // 滚轮发了、列表没动、又不是到头：多半是软件窗口被挡住或最小化了，页面不处理滚轮。改让页面自己滚
@@ -281,15 +327,16 @@ export async function seekCartRow(bridge: SeekBridge, cartIndex: number, signal:
     if (changed && !target && view.rows.length > 0) {
       // 位置变了，但画出来的还是原来那些行（没有往目标方向多出新的行）：页面没有在刷新
       const now2 = view.rows.map((r) => r.cartIndex)
-      const advanced = direction > 0 ? Math.max(...now2) > max : Math.min(...now2) < min
+      const advanced = (direction > 0 ? Math.max(...now2) > max : Math.min(...now2) < min) || (blind && !!view.wheelPoint)
       stale = advanced ? 0 : stale + 1
       if (stale >= 2) return blocked('列表的位置变了，但新的行没有画出来（软件窗口可能最小化或被挡住了，页面没有在刷新）')
     }
     if (!changed) {
       // 滚了没动。知道“已经到头”的话下一轮会按到头处理；否则分不清是到头还是滚轮没起作用
       if (target) return { status: 'found', steps }
-      const atEdge = direction > 0 ? view.atEnd : view.atStart
+      const atEdge = atEdgeOf(view)
       if (atEdge === true) continue
+      if (inPage && (blind || atEdge === false)) return blocked('商品列表滚不动（页面内滚动没有反应）')
       if (atEdge === false) return blocked(canScript ? '商品列表滚不动（滚轮和页面内滚动都没有反应）' : '滚轮没有反应，商品列表没有动（软件窗口最小化或被挡住的时候滚不了，把窗口露出来再试）')
       return { status: 'absent', steps, detail: `列表滚不动了，${direction > 0 ? `最后是 ${max} 号` : `最前面是 ${min} 号`}` }
     }

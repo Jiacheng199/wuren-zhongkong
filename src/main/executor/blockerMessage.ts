@@ -30,11 +30,15 @@ export function formatCoveredMessage(options: {
   return `${label}被页面上的弹窗或浮层挡住了，等了 ${waitedSec} 秒还在，没有点${why}。请先在百应页面上把它关掉`
 }
 
+/** 列表没被东西挡住，只是画出来的行都不在可视区。不能带“遮住”，否则会被当成弹窗遮挡而暂停（RD-0085） */
+export const LIST_OFFSCREEN_MESSAGE = '商品列表不在屏幕内，没法滚动'
+
+/** 商品列表真的被东西挡住时才用 */
 export function formatListCoveredMessage(blockerKind?: PageBlockerKind): string {
   if (blockerKind === 'idleProtection') {
     return `百应弹出“检测到您长时间未操作”保护弹窗，挡住了商品列表，没法滚动。${IDLE_MODAL_HINT}`
   }
-  return '商品列表被遮住了或不在屏幕内，没法滚动'
+  return '商品列表被遮住了，没法滚动'
 }
 
 export function formatReplyCoveredMessage(blockerKind?: PageBlockerKind): string {

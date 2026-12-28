@@ -19,7 +19,7 @@ import type { ActionExecutor, ExecResult } from '@shared/engine'
 import type { ActionRecord } from '@shared/types'
 import { runFlash, type FlashBridge } from './flash'
 import { runReply, type ReplyBridge } from './reply'
-import { seekCartRow, type SeekBridge, type SeekOptions } from './seek'
+import { listCover, seekCartRow, type SeekBridge, type SeekOptions } from './seek'
 import type { LocateResultEx, PageBlockerKind } from '../../preload/page/protocol'
 import { formatCoveredMessage } from './blockerMessage'
 
@@ -386,6 +386,8 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
         const view = await bridge.cartView!({ passive: true })
         listWaitMs = now() - from
         if (view.wheelPoint) return true
+        // 隐藏的原页不用等落点，挡着的东西没了就接着找
+        if (bridge.scrollsInPage && !listCover(view)) return true
       }
       return false
     }
@@ -407,7 +409,7 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
     let scrolledFrom: number | undefined
     let scrollStartedAt = 0
     const seekRow = (cartIndex: number): ReturnType<typeof seekCartRow> =>
-      seekCartRow({ cartView: (view) => bridge.cartView!(view), scrollAt: (point, delta, s) => bridge.scrollAt!(point, delta, s), ...(bridge.scrollCartBy ? { scrollCartBy: (delta, s) => bridge.scrollCartBy!(delta, s) } : {}) }, cartIndex, signal, {
+      seekCartRow({ cartView: (view) => bridge.cartView!(view), scrollAt: (point, delta, s) => bridge.scrollAt!(point, delta, s), ...(bridge.scrollCartBy ? { scrollCartBy: (delta, s) => bridge.scrollCartBy!(delta, s) } : {}), ...(bridge.scrollsInPage ? { scrollsInPage: true } : {}) }, cartIndex, signal, {
         ...options.seek,
         ...(p.courteous ? { maxTotalMs: popSeekMaxTotalMs } : {}),
         now,
@@ -511,7 +513,10 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
             }
             return pageBusy(`没找到 ${p.cartIndex} 号商品：${seek.detail}，等了 ${seconds(listWaitMs ?? 0)} 秒还是不行，没有点。要是页面上有弹窗，请先关掉`)
           }
-          return fail(`没找到 ${p.cartIndex} 号商品：${seek.detail}，没有点`)
+          const why = `没找到 ${p.cartIndex} 号商品：${seek.detail}，没有点`
+          // 没有东西挡着，只是这会儿滚不到：一下都没点，是页面暂时不行。续弹前几次跳过；隐藏原页上的讲解只算这一次没成
+          if (!seek.partlyCovered && (p.courteous || bridge.scrollsInPage)) return pageBusy(why)
+          return fail(why)
         }
         step('scroll', `滚了 ${seek.steps} 步，${p.cartIndex} 号已经在屏幕上`)
         attempt--

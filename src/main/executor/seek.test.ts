@@ -315,7 +315,7 @@ describe('虚拟列表：滚轮落点和诊断（2026-12-12 真实页面上“�
     const result = await seek(20)
     expect(result).toMatchObject({ status: 'blocked', steps: 0 })
     const detail = (result as { detail: string }).detail
-    expect(detail).toContain('商品列表被遮住了或不在屏幕内，没法滚动（已滚 0 步；画出 6 行（1～6 号）；整行露出 0、露出一部分 0、看不到 6；滚轮落点试了 25 个：在屏幕外 0、被挡住 25，没有能用的；挡在上面的是 div.mask_J7')
+    expect(detail).toContain('商品列表被遮住了，没法滚动（已滚 0 步；画出 6 行（1～6 号）；整行露出 0、露出一部分 0、看不到 6；滚轮落点试了 25 个：在屏幕外 0、被挡住 25，没有能用的；挡在上面的是 div.mask_J7')
     expect(detail).toContain('列表露在屏幕里的范围：从 100 起高 420；视口 1000×700；到顶 是、到底 否')
     // 商品名、弹窗里的字都不在说明里
     expect(detail).not.toContain('小白鞋')
@@ -432,5 +432,214 @@ describe('虚拟列表：滚轮没反应时补发一次', () => {
     expect(result.status).toBe('blocked')
     expect((result as { detail: string }).detail).toContain('滚轮没有反应，商品列表没有动')
     expect(bridge.wheels).toHaveLength(2)
+  })
+})
+
+describe('隐藏原页：画出来的行都不在可视区（RD-0085）', () => {
+  /**
+   * 和 originalExplain 的桥一样：读的时候从不挪页面，scrollAt 是页面内滚动、不看落点。
+   * drift(px)：列表的滚动位置变了，但页面还没重画，画出来的还是老地方那几行
+   */
+  function hidden(search = VIRTUAL, wrap?: Parameters<typeof open>[1]) {
+    const o = open(search, wrap)
+    const p = o.page
+    const moves: number[] = []
+    const steps: string[] = []
+    const hooks: { read?: () => void; scroll?: (delta: number) => number | undefined } = {}
+    let reads = 0
+    let clock = 0
+    const bridge: SeekBridge = {
+      scrollsInPage: true,
+      cartView: async () => {
+        reads++
+        hooks.read?.()
+        return o.reader.cartView(true)
+      },
+      scrollAt: async (_point, delta) => {
+        moves.push(delta)
+        if (hooks.scroll) hooks.scroll(delta)
+        else o.reader.scrollCart(delta)
+      }
+    }
+    const box = p.document.querySelector('.rl-vscroll')!
+    return {
+      ...o, bridge, moves, steps, hooks,
+      reads: () => reads,
+      drift: (px: number) => void (box.scrollTop = px),
+      seek: (cartIndex: number, signal = new AbortController().signal, extra: { scrollsInPage?: boolean } = {}) =>
+        seekCartRow({ ...bridge, ...extra }, cartIndex, signal, { now: () => (clock += 50), sleep: async () => undefined, settleTimeoutMs: 400, onStep: (d) => steps.push(d) })
+    }
+  }
+  const full = (reader: PageReader, index: number) => reader.cartView(true).rows.find((r) => r.cartIndex === index)?.visible
+
+  it('目标在上方：行都在可视区外、没有东西挡着，用页面内滚动往上找到', async () => {
+    const t = hidden()
+    t.page.mock.scrollListTo(600)
+    t.drift(2000)
+    const before = t.reader.cartView(true)
+    expect(before.wheelPoint).toBeUndefined()
+    expect(before.diag).toMatchObject({ full: 0, partial: 0, tried: 0, outside: 0, covered: 0 })
+    const result = await t.seek(1)
+    expect(result.status).toBe('found')
+    expect(t.moves.length).toBeGreaterThan(0)
+    expect(t.moves[0]).toBeLessThan(0)
+    expect(full(t.reader, 1)).toBe('full')
+    expect(t.steps.some((d) => d.includes('不在可视区') && d.includes('页面内滚动'))).toBe(true)
+  })
+
+  it('目标在下方：往下找到', async () => {
+    const t = hidden()
+    t.page.mock.scrollListTo(1200)
+    t.drift(100)
+    const result = await t.seek(28)
+    expect(result.status).toBe('found')
+    expect(t.moves[0]).toBeGreaterThan(0)
+    expect(full(t.reader, 28)).toBe('full')
+  })
+
+  it('号码比画出来的小，但列表已经滚过头了、目标其实在可视区下面：按位置往下滚，不是往上', async () => {
+    const t = hidden()
+    t.page.mock.scrollListTo(2400)
+    t.drift(0)
+    // 画着的是 24 号以后的行，要找 20 号：号码更小，位置却在可视区下面
+    expect(Math.min(...t.drawn())).toBeGreaterThan(20)
+    const result = await t.seek(20)
+    expect(result.status).toBe('found')
+    expect(t.moves[0]).toBeGreaterThan(0)
+    expect(full(t.reader, 20)).toBe('full')
+  })
+
+  it.each([['到顶', 1200, 0, 1], ['到底', 600, 99_999, 30]] as const)('列表%s了但行还没重画：不说“没有这个号”，动一下让它重画再找到', async (_name, drawnAt, now, index) => {
+    const t = hidden()
+    t.page.mock.scrollListTo(drawnAt)
+    t.drift(now)
+    const view = t.reader.cartView(true)
+    expect(view.wheelPoint).toBeUndefined()
+    expect(index === 1 ? view.atStart : view.atEnd).toBe(true)
+    const result = await t.seek(index)
+    expect(result.status).toBe('found')
+    expect(full(t.reader, index)).toBe('full')
+  })
+
+  it('目标行画着、只是不在可视区：把它挪到中间', async () => {
+    const t = hidden()
+    t.page.mock.scrollListTo(1200)
+    t.drift(0)
+    expect(t.drawn()).toContain(14)
+    const result = await t.seek(14)
+    expect(result.status).toBe('found')
+    expect(result.steps).toBeGreaterThan(0)
+    expect(full(t.reader, 14)).toBe('full')
+  })
+
+  it('等一会儿页面自己重画了：只看不动，一步都不滚', async () => {
+    const t = hidden()
+    t.page.mock.scrollListTo(1200)
+    t.drift(0)
+    t.hooks.read = () => { if (t.reads() === 4) t.page.mock.scrollListTo(0) }
+    expect(await t.seek(2)).toEqual({ status: 'found', steps: 0 })
+    expect(t.moves).toEqual([])
+  })
+
+  it('没有这个号：滚到底、行画出来了才下结论', async () => {
+    const t = hidden()
+    t.page.mock.scrollListTo(600)
+    t.drift(2000)
+    expect(await t.seek(99)).toMatchObject({ status: 'absent', detail: '列表已经到底，最后是 30 号' })
+  })
+
+  it('滚了，行一直不重画：两步就停，说不在屏幕内那一类的原因，不说“没有这个号”，也不算被挡住', async () => {
+    const t = hidden()
+    t.page.mock.scrollListTo(1200)
+    t.drift(0)
+    const box = t.page.document.querySelector('.rl-vscroll')!
+    t.hooks.scroll = (delta) => (box.scrollTop += delta)
+    const result = await t.seek(1)
+    expect(result).toMatchObject({ status: 'blocked' })
+    expect(result).not.toHaveProperty('covered')
+    expect(result).not.toHaveProperty('partlyCovered')
+    expect(t.moves.length).toBeLessThanOrEqual(3)
+    expect((result as { detail: string }).detail).toContain('新的行没有画出来')
+  })
+
+  it('页面内滚动没反应：补发一次就停，不会一直滚', async () => {
+    const t = hidden()
+    t.page.mock.scrollListTo(600)
+    t.drift(2000)
+    t.hooks.scroll = () => undefined
+    const result = await t.seek(1)
+    expect(result).toMatchObject({ status: 'blocked' })
+    expect((result as { detail: string }).detail).toContain('商品列表滚不动')
+    expect(t.moves).toHaveLength(2)
+  })
+
+  it('被弹窗整个挡住：不滚，说被遮住', async () => {
+    const t = hidden(`${VIRTUAL}&fault=covered`)
+    const result = await t.seek(20)
+    expect(result).toMatchObject({ status: 'blocked', steps: 0, covered: true })
+    expect((result as { detail: string }).detail.startsWith('商品列表被遮住了，没法滚动（')).toBe(true)
+    expect(t.moves).toEqual([])
+  })
+
+  it('一部分落点在屏幕外、一部分被挡住：也算被遮住，不滚', async () => {
+    const view = hidden(`${VIRTUAL}&fault=covered`).reader.cartView(true)
+    const mixed = { ...view, diag: { ...view.diag!, outside: 3, covered: 2 } }
+    let scrolled = 0
+    const result = await seekCartRow({ scrollsInPage: true, cartView: async () => mixed, scrollAt: async () => void scrolled++ }, 20, new AbortController().signal, { now: () => 0, sleep: async () => undefined })
+    expect(result).toMatchObject({ status: 'blocked', steps: 0, partlyCovered: true })
+    expect(result).not.toHaveProperty('covered')
+    expect((result as { detail: string }).detail.startsWith('商品列表被遮住了，没法滚动（')).toBe(true)
+    expect(scrolled).toBe(0)
+  })
+
+  it('行都不在可视区、但认得出是百应的保护弹窗挡着：按被遮住处理，不在弹窗底下滚', async () => {
+    const t = hidden()
+    t.page.mock.scrollListTo(1200)
+    t.drift(0)
+    const view = t.reader.cartView(true)
+    const guarded = { ...view, diag: { ...view.diag!, covered: 0, blocker: 'div[role=dialog].auxo-modal-wrap 1000×700，32 个字', blockerKind: 'idleProtection' as const } }
+    let scrolled = 0
+    const result = await seekCartRow({ scrollsInPage: true, cartView: async () => guarded, scrollAt: async () => void scrolled++ }, 1, new AbortController().signal, { now: () => 0, sleep: async () => undefined })
+    expect(result).toMatchObject({ status: 'blocked', steps: 0, partlyCovered: true, blockerKind: 'idleProtection' })
+    expect((result as { detail: string }).detail).toContain('长时间未操作')
+    expect(scrolled).toBe(0)
+  })
+
+  it('等重画的时候一键接管：立刻停，一步都不滚', async () => {
+    const t = hidden()
+    t.page.mock.scrollListTo(1200)
+    t.drift(0)
+    const controller = new AbortController()
+    t.hooks.read = () => { if (t.reads() === 3) controller.abort() }
+    expect(await t.seek(1, controller.signal)).toEqual({ status: 'aborted', steps: 0 })
+    expect(t.reads()).toBe(3)
+    expect(t.moves).toEqual([])
+  })
+
+  it('滚动途中一键接管：立刻停，不再滚', async () => {
+    const t = hidden('variant=real&live=1&count=120&listHeight=420')
+    t.page.mock.scrollListTo(600)
+    t.drift(11_000)
+    const controller = new AbortController()
+    t.hooks.scroll = (delta) => {
+      controller.abort()
+      return t.reader.scrollCart(delta)
+    }
+    expect(await t.seek(1, controller.signal)).toEqual({ status: 'aborted', steps: 1 })
+    expect(t.moves).toHaveLength(1)
+  })
+
+  it('前台可见页面没有落点：和以前一样一步都不滚、直接放弃，只是不再说成被遮住', async () => {
+    const t = hidden()
+    t.page.mock.scrollListTo(600)
+    t.drift(2000)
+    const result = await t.seek(1, undefined, { scrollsInPage: false })
+    expect(result).toMatchObject({ status: 'blocked', steps: 0 })
+    expect(result).not.toHaveProperty('covered')
+    const detail = (result as { detail: string }).detail
+    expect(detail.startsWith('商品列表不在屏幕内，没法滚动（已滚 0 步')).toBe(true)
+    expect(detail).not.toContain('遮住')
+    expect(t.moves).toEqual([])
+    expect(t.reads()).toBe(1)
   })
 })

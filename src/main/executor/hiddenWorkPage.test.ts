@@ -737,3 +737,113 @@ describe('RD-0076 隐藏工作页虚拟列表滚回旧在讲商品与并发讲�
     expect(ctx2.clicks).toHaveLength(0)
   })
 })
+
+describe('RD-0085 隐藏原页：画出来的行都不在可视区，用页面内滚动找到再点', () => {
+  /** 真的读取代码 + 假页面的虚拟列表。运营最后停在别处，列表位置变了、行还没重画 */
+  function setup(kind: 'explain' | 'explainPop', cartIndex: number, options: { drawnAt?: number; now?: number; fault?: string } = {}) {
+    page = loadMock(`variant=real&live=1&rowKeys=1&count=30&listHeight=420${options.fault ? `&fault=${options.fault}` : ''}`)
+    const p = page
+    const reader = createPageReader({ document: p.document, href: () => p.window.location.href, geometry: p.geometry, now: () => Date.now() })
+    reader.setRules(RULES)
+    if (kind === 'explainPop') p.mock.state.explaining = cartIndex
+    p.mock.scrollListTo((cartIndex - 1) * 96)
+    const row = { ...reader.snapshot().cart.find((r) => r.cartIndex === cartIndex)!, seenAt: 1 }
+    p.mock.scrollListTo(options.drawnAt ?? 600)
+    p.document.querySelector('.rl-vscroll')!.scrollTop = options.now ?? 2000
+
+    const scrolls: number[] = []
+    const wheels = vi.fn()
+    const clicks: string[] = []
+    const hooks: { read?: (n: number) => void; scroll?: () => void } = {}
+    let reads = 0
+    const source = {
+      getSnapshot: async () => reader.snapshot(),
+      locate: async (target: Parameters<PageBridgeEx['locate']>[0]) => reader.locate(target, target.passive === true),
+      cartView: async (o?: { passive?: boolean }) => {
+        hooks.read?.(++reads)
+        return reader.cartView(o?.passive === true)
+      },
+      scrollAt: wheels,
+      scrollCartBy: async (deltaY: number) => {
+        scrolls.push(deltaY)
+        hooks.scroll?.()
+        return reader.scrollCart(deltaY)
+      },
+      clickAt: async (rect: Rect, _signal?: AbortSignal, recheck?: () => Promise<void>) => {
+        await recheck?.()
+        const x = rect.x + rect.width / 2
+        const y = rect.y + rect.height / 2
+        const hit = p.geometry.topElementAt(x, y)
+        clicks.push((hit?.closest('button, [role="button"]')?.textContent ?? '').replace(/\s+/g, ''))
+        const Mouse = (p.window as unknown as { MouseEvent: typeof MouseEvent }).MouseEvent
+        hit?.dispatchEvent(new Mouse('click', { bubbles: true, cancelable: true, clientX: x, clientY: y }))
+      }
+    } as unknown as PageBridgeEx
+    const record = makeRecord(kind, cartIndex)
+    const controller = new AbortController()
+    const check = () => { if (controller.signal.aborted) throw Error('后台工作页尚未就绪') }
+    const covered = vi.fn()
+    const exec = createExecutor({
+      bridge: originalExplain(source, reader.snapshot(), record, row, check, async () => {}),
+      verifyPollMs: 10, verifyTimeoutMs: 300, blockedWaitMs: 200, seek: { settlePollMs: 10, settleTimeoutMs: 60 }, onCovered: covered
+    })
+    return { page: p, reader, scrolls, wheels, clicks, hooks, covered, controller, run: () => exec.execute(record, controller.signal) }
+  }
+
+  it('复现现场：续弹 1 号，画着的是后面的行、都不在可视区、没有东西挡着 → 往上滚到 1 号，只点它的“弹出讲解卡”', async () => {
+    const t = setup('explainPop', 1)
+    const view = t.reader.cartView(true)
+    expect(view.wheelPoint).toBeUndefined()
+    expect(view.diag).toMatchObject({ full: 0, partial: 0, tried: 0, covered: 0 })
+    expect(view).toMatchObject({ atStart: false, atEnd: false })
+    expect(await t.run()).toMatchObject({ ok: true, verified: true })
+    expect(t.scrolls[0]).toBeLessThan(0)
+    expect(t.wheels).not.toHaveBeenCalled()
+    expect(t.clicks).toEqual(['弹出讲解卡'])
+    expect(t.page.mock.state.pops).toEqual([1])
+    expect(t.covered).not.toHaveBeenCalled()
+  })
+
+  it('讲解：目标在下面也找得到，只点一次', async () => {
+    const t = setup('explain', 25, { drawnAt: 900, now: 0 })
+    expect(await t.run()).toMatchObject({ ok: true, verified: true })
+    expect(t.page.mock.state.explaining).toBe(25)
+    expect(t.clicks).toEqual(['讲解'])
+  })
+
+  it('滚过去发现这个号已经换成别的商品：不点', async () => {
+    const t = setup('explain', 1)
+    t.hooks.scroll = () => { t.page.mock.state.cart[0]!.title = '换成了另一件商品' }
+    const result = await t.run()
+    expect(result.ok).toBe(false)
+    expect(result.detail).toContain('商品身份或排序变化')
+    expect(t.scrolls.length).toBeGreaterThan(0)
+    expect(t.clicks).toEqual([])
+  })
+
+  it.each(['explain', 'explainPop'] as const)('被弹窗挡住（%s）：不滚、不点，报被遮住，并发出“被挡住”的信号（外面据此暂停、调出原页）', async (kind) => {
+    const t = setup(kind, 1, { fault: 'covered', drawnAt: 1200, now: 1200 })
+    const result = await t.run()
+    expect(result.ok).toBe(false)
+    expect(result.detail).toContain('商品列表被遮住了，没法滚动')
+    expect(t.covered).toHaveBeenCalledWith(expect.objectContaining({ label: '商品列表', cartIndex: 1 }))
+    expect(t.covered).toHaveBeenCalledTimes(1)
+    expect(t.scrolls).toEqual([])
+    expect(t.clicks).toEqual([])
+  })
+
+  it('等重画时、滚动后一键接管：立刻停，不再滚也不点', async () => {
+    const waiting = setup('explain', 1)
+    waiting.hooks.read = (n) => { if (n === 3) waiting.controller.abort() }
+    expect((await waiting.run()).detail).toContain('已中止（一键接管）')
+    expect(waiting.scrolls).toEqual([])
+    expect(waiting.clicks).toEqual([])
+    waiting.page.close()
+
+    const scrolling = setup('explain', 1)
+    scrolling.hooks.scroll = () => scrolling.controller.abort()
+    expect((await scrolling.run()).detail).toContain('已中止（一键接管）')
+    expect(scrolling.scrolls).toHaveLength(1)
+    expect(scrolling.clicks).toEqual([])
+  })
+})

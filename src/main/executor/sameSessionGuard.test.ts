@@ -1245,7 +1245,9 @@ describe('autoCart 与后台动作拦截及目标行未核实互不混淆', () =
     expect(isModalBlockedReason('百应弹出“检测到您长时间未操作”保护弹窗，挡住了讲解按钮，未点击')).toBe(true)
     expect(isModalBlockedReason('2 号商品的“讲解”按钮被页面上的弹窗或浮层挡住了，等了 5 秒还在')).toBe(true)
     expect(isModalBlockedReason('讲解按钮被页面弹窗挡住，未点击')).toBe(true)
-    expect(isModalBlockedReason('没找到 2 号商品：商品列表被遮住了或不在屏幕内，没法滚动')).toBe(true)
+    expect(isModalBlockedReason('没找到 2 号商品：商品列表被遮住了，没法滚动')).toBe(true)
+    // RD-0085：没有东西挡着、只是不在屏幕内，不算弹窗遮挡
+    expect(isModalBlockedReason('没找到 2 号商品：商品列表不在屏幕内，没法滚动')).toBe(false)
     expect(isModalBlockedReason('讲解按钮或状态已变化，未点击')).toBe(false)
     expect(isModalBlockedReason('直播工作页登录、网络或场次已变化')).toBe(false)
   })

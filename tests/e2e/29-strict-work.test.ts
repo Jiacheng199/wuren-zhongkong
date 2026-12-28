@@ -68,6 +68,43 @@ it.skipIf(!enabled)('普通页面只有拖拽行号，原页隐藏后独立补�
   } finally { await app.close() }
 })
 
+it.skipIf(!enabled)('RD-0085：隐藏原页的行都不在可视区、没有东西挡着时，续弹用页面内滚动找回 1 号，不暂停', {timeout:90000}, async () => {
+  requireBuild()
+  const app = await launchApp({config: mockConfig({levels,products:[],keepExplain:{enabled:true,intervalSec:10}}),replay:'01:59 欢迎大家'})
+  try {
+    const k = await prepare(app)
+    const read = () => app.js<{complete:boolean;known:number}>('console','window.wzk.getCartRead()')
+    await app.js('page', "(()=>{const a=document.createElement('a');a.href='screen.html';a.target='_blank';document.body.append(a);a.click()})()")
+    await until('打开大屏并隐藏原页',()=>app.run('return !h.visible()'))
+    await until('后台读全 51 件', async () => (await read()).complete, 38000)
+    expect(await app.js('console', 'window.wzk.explainNow(1)')).toMatchObject({ok:true})
+    expect(await k.waitRecent('1 号讲解', r => r.cartIndex === 1 && r.status !== 'executing')).toMatchObject({status:'succeeded'})
+    await until('先正常续弹一次', async () => (await k.state()).keepExplain?.count === 1, 18000)
+    // 列表换了位置，但页面漏掉了这次滚动、没重画：画出来的行全在可视区外，也没有东西挡着
+    const drifted = await app.js<{drawn:number[];inside:number}>('page', `(async () => {
+      const box = document.querySelector('.rl-vscroll')
+      const frame = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
+      const drop = e => e.stopImmediatePropagation()
+      addEventListener('scroll', drop, true)
+      __mock.scrollListTo(1500); box.scrollTop = 4000
+      await frame()
+      removeEventListener('scroll', drop, true)
+      const area = box.getBoundingClientRect()
+      const rows = [...box.querySelectorAll('[role="button"][style]')]
+      return { drawn: rows.map(r => Number(r.querySelector('input').value)), inside: rows.filter(r => { const b = r.getBoundingClientRect(); return b.bottom > area.top && b.top < area.bottom }).length }
+    })()`)
+    expect(drifted.drawn).not.toContain(1)
+    expect(drifted.inside).toBe(0)
+    await until('照样续弹 1 号', async () => (await k.state()).keepExplain?.count === 2, 20000)
+    const state = await k.state()
+    expect(state.mode).toBe('running')
+    expect(state.alerts).toEqual([])
+    expect(await k.page()).toMatchObject({clicks:3,explaining:1,pops:[1,1]})
+    expect(await app.run("return h.actions.filter(([type,visible])=>visible||type==='mouseWheel')")).toEqual([])
+    expect(await k.problems()).toEqual({blocked:[],mainErrors:[],uiErrors:[]})
+  } finally { await app.close() }
+})
+
 async function attachCopy(app: App, paired = true) {
   const k = kit(app)
   await k.switchPage(paired ? '?static=1&pair=1' : '?static=1&sync=1')
