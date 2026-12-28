@@ -1,4 +1,7 @@
 import { describe, expect, it } from 'vitest'
+import type { CatalogQuery } from '@shared/productCatalog'
+import { feishuRows } from '../../catalog/feishu'
+import { buildTable } from '../../catalog/table'
 import { catalogItem, fakeCatalog } from './fakeCatalog'
 import type { ProductMediaFile, ProductMediaIndex } from './mediaIndex'
 import { currentQuery, resolveProductMedia, type ResolveContext } from './resolver'
@@ -76,6 +79,12 @@ describe('查素材', () => {
     expect(JSON.stringify(all)).not.toContain(ROW)
     // 页面明确标着的商品 ID 照旧写
     expect(resolveProductMedia(ctx({ explain: { ...explain, productId: '1001' }, catalog }), shangjiao)).toMatchObject({ productId: '1001', detail: expect.stringContaining('商品 ID 1001') })
+  })
+  it('飞书里填了货号、但和另一个链接重复：不说成“表里没填”', () => {
+    const t = buildTable(feishuRows([ROW, '3800000000000000002'].map((id) => ({ 抖店商品ID: id, 公司货号: 'S1' }))).rows)
+    const catalog = { ...fakeCatalog([]), resolve: (q: CatalogQuery) => t.resolve(q, () => []) }
+    const r = resolveProductMedia(ctx({ explain: { cartIndex: 3, pageRowId: '3800000000000000002' }, catalog, index: index({ S1: ['S1/上脚.mp4'] }) }), shangjiao)
+    expect(r).toMatchObject({ ok: false, reason: 'noMedia', detail: '3 号链接（没有可用的货号：表里没填，或者和别的链接重复）没有上脚效果的素材' })
   })
   it('没在讲解', () => {
     expect(resolveProductMedia(ctx({ explain: undefined }), shangjiao)).toMatchObject({ ok: false, reason: 'notExplaining', hint: '现在没在讲解商品，没有上脚效果的素材' })

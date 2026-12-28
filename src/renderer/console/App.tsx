@@ -228,7 +228,7 @@ function StatusPanel({ state, now, demo, actions, config, media, readOnly }: { s
         )}
       </div>
       <KeepExplainBar state={state} now={now} onStop={actions.stopKeepExplain} />
-      <KeepResumeBar entry={resumeEntry} actions={actions} />
+      <KeepResumeBar state={state} entry={resumeEntry} actions={actions} />
     </section>
   )
 }
@@ -246,7 +246,7 @@ function keepResumeFor(state: EngineState, keepEnabled: boolean | undefined, rea
 }
 
 /** 有商品在讲解、但没在持续讲解时：一个明显的“接上持续讲解”（等于在操作台点这一行的“再弹一次”） */
-function KeepResumeBar({ entry, actions }: { entry: KeepResumeEntry | null; actions: ConsoleActions }) {
+function KeepResumeBar({ state, entry, actions }: { state: EngineState; entry: KeepResumeEntry | null; actions: ConsoleActions }) {
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<{ text: string; ok: boolean } | null>(null)
   // 接上以后入口就消失了，说明留在持续讲解条上意义不大，这里只在失败时留着
@@ -262,7 +262,10 @@ function KeepResumeBar({ entry, actions }: { entry: KeepResumeEntry | null; acti
   return (
     <div className="keep-resume">
       <div className="keep-resume-main">
-        <div className="keep-resume-text">{entry.text}</div>
+        <div className="keep-resume-text">
+          <span>{entry.text}</span>
+          <ExplainInfoTag state={state} cartIndex={entry.cartIndex} />
+        </div>
         {entry.disabledReason ? <div className="keep-resume-sub">{entry.disabledReason}</div> : msg && <div className={`keep-resume-sub${msg.ok ? '' : ' is-error'}`}>{msg.text}</div>}
       </div>
       <button className="btn keep-resume-btn" disabled={busy || !!entry.disabledReason} onClick={onClick} title="再弹一次讲解卡，并接上持续讲解">

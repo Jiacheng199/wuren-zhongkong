@@ -5,7 +5,10 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { SessionProductRow, SessionProductsView } from '@shared/productCatalog'
 import type { EngineState } from '@shared/types'
+import { ConsoleApp } from './App'
+import { createDemo } from './demo'
 import { ExplainInfoTag, explainInfoView } from './ExplainInfoTag'
+import type { ConsoleSource } from './source'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -50,6 +53,33 @@ it('显示正在讲的那一个；换成同名的另一款，旧结果立刻不�
   expect(host.textContent).toBe('产品表里没有')
   await act(async () => vi.advanceTimersByTimeAsync(30_000))
   expect(host.textContent).toBe('资料已对上')
+})
+
+it('没对上的：不说成“没有资料”，开播配置里导入的商品知识照样会用', () => {
+  for (const info of ['notFound', 'noId', 'ambiguous'] as const) expect(explainInfoView({ info }).hint).toContain('回复评论只能用开播配置“商品”里导入的商品知识')
+})
+
+it('控制台：没开持续讲解、正在续弹、停了续弹、暂停中，都有且只有一个标签', async () => {
+  rows = [{ cartIndex: 3, title: '甲', info: 'notFound' }]
+  const demo = createDemo(0)
+  const keep = { cartIndex: 3, title: '甲', count: 0, startedAt: 0 } as unknown as EngineState['keepExplain']
+  const cases: [string, boolean, Partial<EngineState>][] = [
+    ['正在讲解', false, {}],
+    ['正在持续讲解', true, { keepExplain: keep }],
+    ['没在持续讲解', true, {}],
+    ['没在持续讲解', true, { mode: 'paused' }]
+  ]
+  for (const [text, enabled, patch] of cases) {
+    const state: EngineState = { ...demo.getState(), mode: 'running', keepExplain: undefined, cart: undefined, currentExplain: { cartIndex: 3, title: '甲' }, ...patch }
+    const source = {
+      state, actions: demo.actions(() => 0), mediaLogs: [], appSettings: null, config: { keepExplain: { enabled, intervalSec: 30 } }, media: { settings: null, status: null },
+      pageWindow: { state: null, error: null, busy: false, toggle: () => undefined }, cartRead: { available: false, status: null, busy: false, result: null, readAll: () => undefined }
+    } as unknown as ConsoleSource
+    await act(async () => root.render(h(ConsoleApp, { source, selfCheck: { report: null, running: false, run: () => undefined }, demo: true })))
+    const status = host.querySelector('.status')!
+    expect(status.textContent).toContain(text)
+    expect([...status.querySelectorAll('.explain-info')].map((e) => e.textContent), `${text} ${state.mode}`).toEqual(['产品表里没有'])
+  }
 })
 
 it('取不到、列表里没有这个号、旧版主程序没有这个接口：什么都不显示', async () => {

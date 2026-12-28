@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import type { CartRow, Product } from '@shared/types'
+import type { CartRow, EngineState, Product } from '@shared/types'
 import { feishuRows } from '../catalog/feishu'
 import { mergeFacts } from '../catalog/facts'
 import { buildTable } from '../catalog/table'
 import { buildModelInput } from './knowledge'
-import { buildReplyMessages } from './model'
+import { buildReplyMessages, createLimitedModel, type ReplyModelInput } from './model'
+import { createReplyProposer } from './replies'
 import { extractCartIndex, extractCartIndexes } from './rules'
-import { buildSessionProducts, sessionProductsView } from './sessionProducts'
+import { buildSessionProducts, pageIdSummary, sessionProductsView } from './sessionProducts'
 
 const A = '3800000000000000001'
 const B = '3800000000000000002'
@@ -96,6 +97,40 @@ describe('先认页面这一行的编号，再认手动表和标题', () => {
     const v = sessionProductsView(build({ cart: [row(1), row(2, { pageRowId: B }), row(3, { pageRowId: C }), row(4, { title: '切尔西短靴', pageRowId: B })] }), { count: 2 })
     expect(v).toMatchObject({ withId: 3, linked: 1 })
     expect(v.rows.map((r) => [r.info, r.productId])).toEqual([['noId', undefined], ['linked', undefined], ['notFound', C], ['ambiguous', undefined]])
+  })
+  it('讲解行没核实、又不在列表里：序号可能已经移位，只回答“这个”，点了号码的不用它', async () => {
+    const seen = async (comment: string, products: Product[] = []): Promise<ReplyModelInput['products']> => {
+      const currentExplain = { cartIndex: 4, title: '页面标题4', pageRowId: B, unverifiedSince: Date.now() }
+      let got: ReplyModelInput['products'] = []
+      const state = { mode: 'running', liveStartedAt: 1, pending: [], recent: [], currentExplain } as unknown as EngineState
+      const replier = createReplyProposer({
+        engine: { getState: () => state, submit: () => { throw new Error('不该提') } },
+        getConfig: () => ({ enabled: true, level: 'auto', minIntervalSec: 30, maxPerSession: 60, source: 'model' }),
+        model: createLimitedModel({ configured: true, draft: async (i) => { got = i.products; return { reply: false, text: '' } } }),
+        getContext: () => ({ knowledge: '默认中通', products: build({ products, cart: [row(20, { pageRowId: A })], explain: currentExplain }) })
+      })
+      replier.consider({ text: comment, category: 'other', flagged: false }, [], 0)
+      await Promise.resolve()
+      return got
+    }
+    expect((await seen('这个什么材质')).map((p) => [p.cartIndex, p.facts?.find((f) => f.label === '鞋面材料')?.value])).toEqual([[4, '新料']])
+    expect(await seen('4号什么材质')).toEqual([])
+    expect((await seen('20号什么材质')).map((p) => p.cartIndex)).toEqual([20])
+    // 手动商品表里有这个号：点号码的照旧按手动表答，不带钉住那一款的资料
+    const four = manual({ title: '页面标题4' })
+    expect(await seen('4号什么材质', [four])).toEqual([{ cartIndex: 4, title: '页面标题4', price: 9, knowledge: four.knowledge }])
+    expect(await seen('这个什么材质', [four])).toMatchObject([{ price: 9, facts: expect.arrayContaining([{ label: '鞋面材料', value: '新料' }]) }])
+    // 给界面的一个号只有一行，写的是正在讲的那一款
+    const v = sessionProductsView(build({ products: [four], explain: { cartIndex: 4, title: '页面标题4', pageRowId: B, unverifiedSince: 1 } }), { count: 2 })
+    expect(v.rows.map((r) => [r.cartIndex, r.info])).toEqual([[4, 'linked']])
+  })
+  it('反馈里的那一行只数页面上按编号对上的；手动表、标题对上的不算，也不带编号', () => {
+    const ps = [manual({ id: A, cartIndex: 10 }), manual({ id: 'kb-2', skuId: 'NEW', cartIndex: 11 }), manual({ id: 'kb-3', title: '切尔西短靴', cartIndex: 12 })]
+    const catalog = { resolve: (q: Parameters<typeof t2.resolve>[0]) => t2.resolve(q, () => ps), getStatus: () => ({ count: 2 }) }
+    const cart = [row(1, { pageRowId: C }), row(2, { pageRowId: B }), row(12, { title: '切尔西短靴' })]
+    expect(buildSessionProducts({ products: ps, cart, catalog }).filter((s) => s.info === 'linked')).toHaveLength(4)
+    expect(pageIdSummary(cart, catalog)).toBe('本场商品：页面 3 个，读到编号 2 个，按编号对上产品信息 1 个（表里 2 个）')
+    expect(pageIdSummary(undefined, undefined)).toBe('本场商品：页面 0 个，读到编号 0 个，按编号对上产品信息 0 个（表里 0 个）')
   })
   it('发给模型的文字里没有编号和货号', () => {
     const explain = { cartIndex: 4, title: '页面标题4', pageRowId: B }

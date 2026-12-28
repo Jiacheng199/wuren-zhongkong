@@ -343,7 +343,8 @@ button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 /* 接上持续讲解：蓝色虚线框，比持续讲解条弱一点，但一眼看得到 */
 .keep-resume { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 8px; border: 1px dashed rgba(78, 161, 255, .7); background: rgba(78, 161, 255, .06); }
 .keep-resume-main { flex: 1; min-width: 0; }
-.keep-resume-text { font-size: 13px; color: #cfe4ff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.keep-resume-text { display: flex; align-items: baseline; gap: 6px; font-size: 13px; color: #cfe4ff; white-space: nowrap; }
+.keep-resume-text > :first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .keep-resume-sub { font-size: 12px; color: var(--sub); margin-top: 1px; }
 .keep-resume-sub.is-error, .keep-resume-msg.is-error { color: var(--danger); }
 .keep-resume-msg { font-size: 12px; }

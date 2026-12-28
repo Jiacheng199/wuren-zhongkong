@@ -36,7 +36,7 @@ import { createTranscriptRecorder, type TranscriptRecorder } from './voice/trans
 import { createProductCatalog } from './catalog'
 import { createFeishuSync, type FeishuSync } from './catalog/feishuSync'
 import { STALE_EXPLAIN_MS } from './comments/replies'
-import { buildSessionProducts, sessionProductsView } from './comments/sessionProducts'
+import { buildSessionProducts, pageIdSummary, sessionProductsView } from './comments/sessionProducts'
 import { installMediaCues, type MediaCues } from './media/app'
 import { installCloudBackup, type CloudBackupHandle } from './backup/electron'
 import { installFeedback, type FeedbackHandle } from './feedback'
@@ -1003,11 +1003,7 @@ function start(): void {
                   ]
                 })()
               : []),
-            // 只写个数，不带编号：看真机上行标识还是不是商品 ID（RD-0092）
-            (() => {
-              const v = sessionProductsView(sessionProducts(), catalog?.getStatus() ?? { count: 0 })
-              return `本场商品：页面 ${engine.getState().cart?.length ?? 0} 个，读到编号 ${v.withId} 个，对上产品信息 ${v.linked} 个（表里 ${v.catalog.count} 个）`
-            })(),
+            pageIdSummary(engine.getState().cart, catalog),
             `接管快捷键：${globalShortcut.isRegistered(TAKEOVER_HOTKEY) ? '可用' : '没注册上'}`
           ]
         },

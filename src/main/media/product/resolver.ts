@@ -71,6 +71,9 @@ const MISS_DETAIL: Record<'empty' | 'notFound' | 'ambiguous', { reason: ProductM
   ambiguous: { reason: 'ambiguous', text: '产品信息表里对上了不止一个商品，不猜' }
 }
 
+/** 真正的货号。飞书里的货号没填、或者和别的链接重复时，导入拿“ID+商品 ID”占着货号那一格（catalog/feishu.ts），那不是货号 */
+export const styleNoOf = (item: Pick<CatalogItem, 'styleNo'>): string => (/^ID\d{15,22}$/.test(item.styleNo) ? '' : item.styleNo)
+
 const describeQuery = (q: CatalogQuery): string => [q.productId ? `商品 ID ${q.productId}` : '', q.title ? `标题“${q.title}”` : ''].filter(Boolean).join('，')
 
 export function resolveProductMedia(ctx: ResolveContext, type: ProductMediaType | undefined): ProductResolution {
@@ -91,8 +94,7 @@ export function resolveProductMedia(ctx: ResolveContext, type: ProductMediaType 
     return { ok: false, reason: m.reason, hint: `${link}没有${what}`, detail: `${who}：${m.text}`, ...base }
   }
   const item = r.item
-  // 飞书里没填货号的款，导入时拿“ID+商品 ID”占着货号那一格（catalog/feishu.ts），不是货号
-  const styleNo = /^ID\d{15,22}$/.test(item.styleNo) ? '' : item.styleNo
+  const styleNo = styleNoOf(item)
   const code = styleNo || item.skuCodes[0] || ''
   if (!ctx.settings.folder || !ctx.index) {
     return { ok: false, reason: 'noFolder', hint: `${link}没有${what}`, detail: ctx.settings.folder ? '货号素材文件夹还没扫描好或读不了' : '还没选货号素材文件夹', ...base, code }
@@ -104,7 +106,7 @@ export function resolveProductMedia(ctx: ResolveContext, type: ProductMediaType 
       ok: false,
       reason: 'noMedia',
       hint: `${link}${code ? `（${code}）` : ''}没有${what}`,
-      detail: `${link}（${codes ? `货号 ${codes}` : '表里没填货号'}）没有${what}${type && picked.anyFiles ? '（有别的类的素材）' : ''}`,
+      detail: `${link}（${codes ? `货号 ${codes}` : '没有可用的货号：表里没填，或者和别的链接重复'}）没有${what}${type && picked.anyFiles ? '（有别的类的素材）' : ''}`,
       ...base,
       code
     }
