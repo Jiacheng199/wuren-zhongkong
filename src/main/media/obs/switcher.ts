@@ -204,6 +204,11 @@ export function createObsSwitcher(options: ObsSwitcherOptions): ObsSwitcher {
       .catch((e: unknown) => log(`OBS 媒体源“${input}”没换回原来的文件`, false, errText(e)))
   }
 
+  /** OBS 已经不在上一条的素材场景上了（切回请求没等到回话、断线后运营自己切走的）：忘掉它，以后停在那个场景是运营自己切过去的 */
+  const forgetAway = (scene?: string): void => {
+    if (away && away !== current && scene && scene !== away.scene) away = undefined
+  }
+
   /** 切回记下的场景，切回成功后换回媒体源的文件。reason 写进日志 */
   const switchBack = (c: Current, reason: string): void => {
     if (!c.switched || !c.prev) {
@@ -362,7 +367,12 @@ export function createObsSwitcher(options: ObsSwitcherOptions): ObsSwitcher {
     }
   }
 
+  // 断线那会儿运营切场景收不到事件，连上后问一次
+  const offConnected = connection.onConnected(() => {
+    if (away) programScene().then(forgetAway).catch(() => undefined)
+  })
   const offEvent = connection.onEvent((type, data) => {
+    if (type === 'CurrentProgramSceneChanged') forgetAway(String(data['sceneName'] ?? ''))
     const c = current
     if (!c || !c.switched) return
     if (type === 'CurrentProgramSceneChanged') {
@@ -432,6 +442,7 @@ export function createObsSwitcher(options: ObsSwitcherOptions): ObsSwitcher {
       finish(c, { type: 'interrupted', playId: c.playId, message: '和 OBS 的连接断了' })
     },
     dispose() {
+      offConnected()
       offEvent()
       if (current) {
         clearTimer(current)

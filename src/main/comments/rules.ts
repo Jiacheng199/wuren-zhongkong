@@ -72,6 +72,9 @@ const SIZE_BEFORE = /穿|脚|码|平时|尺寸|偏[大小]|我是?$|[这那个�
 /** 鞋码的范围（欧码、毫米）。只说“42 号”、没带“链接”时，多半是在说脚的大小 */
 const isShoeSize = (n: number): boolean => (n >= 34 && n <= 48) || (n >= 215 && n <= 295)
 
+/** 只写数字、没带“号”：在句子开头，或紧跟在这些话后面，多半是在说链接号：“3和29区别是啥”“23什么材质”“看看3” */
+const BARE_BEFORE = /^(?:主播)?(?:麻烦|请|再|想)?(?:看看|看一?下|讲讲|讲一?下|介绍一?下|试试|试一?下|小黄车|购物车)?第?$/
+
 const toNumber = (raw: string): number | undefined => {
   const n = /^\d/.test(raw) ? (raw.length <= 3 ? Number(raw) : 0) : (parseCnNumber(raw) ?? 0)
   return n > 0 ? n : undefined
@@ -143,6 +146,17 @@ export function extractCartIndexes(text: string, known?: ReadonlySet<number>, co
     }
     for (let i = tokens.length - 2; i >= 0; i--) if (!NOT_LIST_BEFORE.test(tokens[i]!.before)) join(tokens[i]!, tokens[i + 1]!, tokens[i]!, tokens[i + 1]!)
     for (let i = 1; i < tokens.length; i++) if (tokens[i]!.counts && ASK_AFTER.test(tokens[i]!.after)) join(tokens[i]!, tokens[i - 1]!, tokens[i - 1]!, tokens[i]!)
+  }
+  // 没带“号”的数字又像是在点商品：不当成号码去答，也不能当成没点号、拿正在讲解的顶替
+  if (known && !tokens.some((t) => t.hit)) {
+    unsure ||= tokens.some((t, i) => {
+      const next = tokens[i + 1]
+      return (
+        t.arabic && t.counts && t.n !== undefined && !isShoeSize(t.n) && (known.has(t.n) || (!complete && t.n <= 99)) &&
+        BARE_BEFORE.test(t.before) && !/^的?[脚码]/.test(t.after) &&
+        (ASK_AFTER.test(t.after) || (next !== undefined && JOINER.test(norm.slice(t.end, next.start))))
+      )
+    })
   }
   return { indexes: [...new Set(tokens.filter((t) => t.hit).map((t) => t.n!))], unsure }
 }

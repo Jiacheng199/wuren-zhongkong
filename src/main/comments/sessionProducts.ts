@@ -16,6 +16,8 @@ export interface SessionProduct extends Product {
   pageId?: string
   /** 讲解行没核实、列表里也没有它：序号可能已经移位，只能用来答“正在讲的这一款”（productsFor） */
   unverified?: true
+  /** 手动表这一行填了价格或资料，但和页面这一款对不上，没用 */
+  manualUnused?: true
 }
 
 const PRODUCT_ID = /^[1-9]\d{14,21}$/
@@ -93,7 +95,8 @@ export function buildSessionProducts(input: SessionProductsInput): SessionProduc
     const avoid = manual?.knowledge?.avoid
     const product: Product = base ?? { id: row?.productId ?? '', cartIndex, title: row?.title ?? '', aliases: [], ...(avoid ? { knowledge: { avoid } } : {}) }
     const info = hit.ok ? 'linked' : hit.reason === 'notFound' && !pageId ? 'noId' : hit.reason
-    return { ...product, info, ...(pageId ? { pageId } : {}), ...(hit.ok && hit.item.facts?.length ? { facts: hit.item.facts } : {}) }
+    const unused = !!manual && !base && (manual.price !== undefined || Object.entries(manual.knowledge ?? {}).some(([k, v]) => k !== 'avoid' && !!v?.trim()))
+    return { ...product, info, ...(unused ? { manualUnused: true as const } : {}), ...(pageId ? { pageId } : {}), ...(hit.ok && hit.item.facts?.length ? { facts: hit.item.facts } : {}) }
   }
   const out = [...new Set([...cart.keys(), ...table.keys()])].flatMap((i) => one(i, cart.get(i)) ?? [])
   const loose = unverified && one(unverified.cartIndex, unverified)
@@ -122,6 +125,6 @@ export function pageIdSummary(cart: readonly CartRow[] | undefined, catalog: Pic
 export function sessionProductsView(products: readonly SessionProduct[], catalog: CatalogStatus): SessionProductsView {
   // 一个号只列一行：有没核实的讲解行时列它，控制台的标签说的就是正在讲的那一款
   const shown = products.filter((p) => p.unverified || !products.some((q) => q.unverified && q.cartIndex === p.cartIndex))
-  const rows = shown.map((p) => ({ cartIndex: p.cartIndex, title: p.title, info: p.info, ...(p.facts ? { facts: p.facts } : {}), ...(p.info === 'notFound' && p.pageId ? { productId: p.pageId } : {}) }))
+  const rows = shown.map((p) => ({ cartIndex: p.cartIndex, title: p.title, info: p.info, ...(p.facts ? { facts: p.facts } : {}), ...(p.manualUnused ? { manualUnused: p.manualUnused } : {}), ...(p.info === 'notFound' && p.pageId ? { productId: p.pageId } : {}) }))
   return { rows, withId: shown.filter((p) => p.pageId).length, linked: rows.filter((r) => r.info === 'linked').length, catalog }
 }

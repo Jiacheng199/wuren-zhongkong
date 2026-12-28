@@ -84,6 +84,7 @@ export function SessionProductsList({ manual, clearing }: { manual: readonly Pro
                           ) : (
                             <span className="muted">已挂上，资料是空的</span>
                           )}
+                          {r.manualUnused && <div className="warn">手动表的 {r.cartIndex} 号和页面对不上，价格和资料没用。把手动表的标题改成左边这个；填了商品 ID、SKU 的也要改对</div>}
                         </td>
                       </tr>
                       {on && r.facts && (

@@ -46,7 +46,9 @@ describe('本场商品', () => {
   })
   it('手动表和页面对不上：按页面的来，不用手动表的价格和知识；序号重复的不给', () => {
     const manual: Product = { id: 'kb-1', cartIndex: 1, title: '完全不同的老商品', aliases: [], price: 9, knowledge: { material: '老材质' } }
-    expect(buildSessionProducts({ products: [manual], cart: [row(1), row(2), row(2)] })).toEqual([{ id: '', cartIndex: 1, title: '页面标题1', aliases: [], info: 'empty' }])
+    expect(buildSessionProducts({ products: [manual], cart: [row(1), row(2), row(2)] })).toEqual([{ id: '', cartIndex: 1, title: '页面标题1', aliases: [], info: 'empty', manualUnused: true }])
+    // 只填了短名、没填价格和资料的，没什么可说
+    expect(buildSessionProducts({ products: [{ ...manual, price: undefined, knowledge: undefined }], cart: [row(1)] })[0]).not.toHaveProperty('manualUnused')
   })
 })
 describe('手动表和页面对不对得上', () => {
@@ -209,6 +211,8 @@ describe('挑进这一次请求', () => {
     expect(ask('2号什么材质', 1).input.products.map((p) => p.cartIndex)).toEqual([2])
     expect(ask('1号和2号哪个是皮的', 1).input.products.map((p) => p.cartIndex)).toEqual([1, 2])
     expect(ask('9号什么材质', 1).input.products).toEqual([])
+    // 只写数字、没带“号”：认不准是哪一款，也不能拿正在讲解的顶替
+    expect(ask('2什么材质', 1).input.products).toEqual([])
     expect(ask('我穿42号拍多大', 1).input.products.map((p) => p.cartIndex)).toEqual([1])
   })
   it('一句话三个以上的号只取前三个；分不清是鞋码还是链接号、本场没有的号，都不拿正在讲解的顶替', () => {

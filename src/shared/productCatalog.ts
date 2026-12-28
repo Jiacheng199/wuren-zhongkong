@@ -102,6 +102,8 @@ export interface SessionProductRow {
   /** 只在 notFound 时有：给运营复制去补飞书表 */
   productId?: string
   facts?: readonly ProductFact[]
+  /** 手动商品表这一行和页面对不上，价格和资料没用上 */
+  manualUnused?: true
 }
 
 export interface SessionProductsView {
