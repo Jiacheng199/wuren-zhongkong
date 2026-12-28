@@ -35,7 +35,8 @@ import { readCommentHistory } from './comments/history'
 import { createTranscriptRecorder, type TranscriptRecorder } from './voice/transcript'
 import { createProductCatalog } from './catalog'
 import { createFeishuSync, type FeishuSync } from './catalog/feishuSync'
-import { buildSessionProducts, sessionProductsView } from './comments/sessionProducts'
+import { STALE_EXPLAIN_MS } from './comments/replies'
+import { buildSessionProducts, pageIdSummary, sessionProductsView } from './comments/sessionProducts'
 import { installMediaCues, type MediaCues } from './media/app'
 import { installCloudBackup, type CloudBackupHandle } from './backup/electron'
 import { installFeedback, type FeedbackHandle } from './feedback'
@@ -149,7 +150,12 @@ function start(): void {
   let feishuSync: FeishuSync | undefined
   let adminPeer: (() => { address: string; online: boolean }) | undefined
   /** 本场商品：页面上读到的列表，挂上产品信息表里的公开资料（RD-0092）。只在内存里查，不等网络 */
-  const sessionProducts = () => buildSessionProducts({ products: config.get().products, cart: engine.getState().cart, ...(catalog ? { catalog } : {}) })
+  const sessionProducts = () => {
+    const { cart, currentExplain: ex } = engine.getState()
+    // 讲解行太久没核实就不用它认商品，和评论回复同一个时限
+    const explain = ex?.unverifiedSince !== undefined && Date.now() - ex.unverifiedSince > STALE_EXPLAIN_MS ? undefined : ex
+    return buildSessionProducts({ products: config.get().products, cart, ...(explain ? { explain } : {}), ...(catalog ? { catalog } : {}) })
+  }
   /** 云端备份（CLAUDE.md 第 19 条）：真实开播期间把运行记录传到运营自己的阿里云 OSS */
   let cloud: CloudBackupHandle | undefined
   /** 反馈（CLAUDE.md 第 27 条）：运营点“提交”才往外发 */
@@ -1013,6 +1019,7 @@ function start(): void {
                   ]
                 })()
               : []),
+            pageIdSummary(engine.getState().cart, catalog),
             hotkeys.feedbackLine()
           ]
         },

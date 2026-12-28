@@ -89,8 +89,10 @@ export type ProductInfoStatus = 'linked' | 'empty' | 'notFound' | 'noId' | 'ambi
  * （2026-12-29 核对：百应商品接口 14 万多行里推广 ID 和商品 ID 全部相同）。只用来查产品资料，不用来决定点哪里。
  */
 export function pageProductId(row: { productId?: string; pageRowId?: string } | null | undefined): string | undefined {
-  const id = row?.productId ?? row?.pageRowId
-  return id && /^[1-9]\d{14,21}$/.test(id) ? id : undefined
+  const id = row?.productId?.trim()
+  if (id && !id.startsWith('kb-')) return id
+  const rowId = row?.pageRowId?.trim()
+  return rowId && /^[1-9]\d{14,21}$/.test(rowId) ? rowId : undefined
 }
 
 export interface SessionProductRow {

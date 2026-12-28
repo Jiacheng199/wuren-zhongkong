@@ -39,6 +39,7 @@ import { createClassifier, type ClassifyBatch } from './classification'
 import { createLimitedModel, createOpenAiCompatibleModel, MAX_PLATFORM_REPLY_CHARS, type LimitedModel, type LimitedModelOptions, type ModelApi, type ReplyModelInput } from './model'
 import { normalizeText } from './rules'
 import { noReplyStatus } from './model'
+import { productsFor } from './sessionProducts'
 import type { CommentCategory, StandardAnswer } from './types'
 
 export type CommentReplyConfig = NonNullable<SessionConfig['commentReply']>
@@ -262,7 +263,7 @@ export interface ReplyContext {
   /** 知识库（SessionConfig.comments.knowledge.text） */
   knowledge?: string
   /** 本场商品：页面上读到的列表，挂好产品信息（sessionProducts.ts） */
-  products?: readonly ContextProduct[]
+  products?: readonly (ContextProduct & { unverified?: true })[]
   /** 本场的商品列表读全了（没读全时没见过的号也可能是真链接） */
   productsComplete?: boolean
 }
@@ -379,6 +380,7 @@ export function createReplyProposer(options: {
     const current = engine.getState().currentExplain
     const explain = current?.unverifiedSince !== undefined && now() - current.unverifiedSince > STALE_EXPLAIN_MS ? undefined : current
     // 按评论挑资料：只用评论文字，不带昵称、账号、店铺 ID；只把纯数字字数预算传给模型
+    if (ctx.products) ctx = { ...ctx, products: productsFor(comment, ctx.products, explain?.cartIndex, ctx.productsComplete) }
     const built = buildModelInput(comment, answers, ctx, explain ? { cartIndex: explain.cartIndex, ...(explain.title ? { title: explain.title } : {}) } : undefined)
     const input: ReplyModelInput = bodyBudget < MAX_PLATFORM_REPLY_CHARS ? { ...built.input, maxChars: bodyBudget } : built.input
     // 只有评论或讲解位置、没有任何可供起草的资料时，不让模型自行补全事实。

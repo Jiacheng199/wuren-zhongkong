@@ -19,6 +19,7 @@ import {
   upcomingWithin
 } from './format'
 import { CommentActivity } from './CommentActivity'
+import { ExplainInfoTag } from './ExplainInfoTag'
 import { LiveClockNote } from './LiveClockNote'
 import { keepExplainView, keepResumeEntry, type KeepResumeEntry } from './keepExplain'
 import { showDismissAll, summarizeDismissAll, type DismissResult } from './alerts'
@@ -221,13 +222,16 @@ function StatusPanel({ state, now, demo, actions, config, media, readOnly }: { s
         {/* 下面的持续讲解条、“接上持续讲解”已经写了是哪个商品，就不再重复 */}
         {state.currentExplain && !resumeEntry && state.keepExplain?.cartIndex !== state.currentExplain.cartIndex && (
           <div className="explaining">
-            正在讲解 <b>{state.currentExplain.cartIndex} 号</b>
-            {state.currentExplain.title && ` ${state.currentExplain.title}`}
+            <span className="explaining-text">
+              正在讲解 <b>{state.currentExplain.cartIndex} 号</b>
+              {state.currentExplain.title && ` ${state.currentExplain.title}`}
+            </span>
+            <ExplainInfoTag state={state} cartIndex={state.currentExplain.cartIndex} />
           </div>
         )}
       </div>
       <KeepExplainBar state={state} now={now} onStop={actions.stopKeepExplain} />
-      <KeepResumeBar entry={resumeEntry} actions={actions} />
+      <KeepResumeBar state={state} entry={resumeEntry} actions={actions} />
     </section>
   )
 }
@@ -245,7 +249,7 @@ function keepResumeFor(state: EngineState, keepEnabled: boolean | undefined, rea
 }
 
 /** 有商品在讲解、但没在持续讲解时：一个明显的“接上持续讲解”（等于在操作台点这一行的“再弹一次”） */
-function KeepResumeBar({ entry, actions }: { entry: KeepResumeEntry | null; actions: ConsoleActions }) {
+function KeepResumeBar({ state, entry, actions }: { state: EngineState; entry: KeepResumeEntry | null; actions: ConsoleActions }) {
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<{ text: string; ok: boolean } | null>(null)
   // 接上以后入口就消失了，说明留在持续讲解条上意义不大，这里只在失败时留着
@@ -261,7 +265,10 @@ function KeepResumeBar({ entry, actions }: { entry: KeepResumeEntry | null; acti
   return (
     <div className="keep-resume">
       <div className="keep-resume-main">
-        <div className="keep-resume-text">{entry.text}</div>
+        <div className="keep-resume-text">
+          <span>{entry.text}</span>
+          <ExplainInfoTag state={state} cartIndex={entry.cartIndex} />
+        </div>
         {entry.disabledReason ? <div className="keep-resume-sub">{entry.disabledReason}</div> : msg && <div className={`keep-resume-sub${msg.ok ? '' : ' is-error'}`}>{msg.text}</div>}
       </div>
       <button className="btn keep-resume-btn" disabled={busy || !!entry.disabledReason} onClick={onClick} title="再弹一次讲解卡，并接上持续讲解">
@@ -283,6 +290,7 @@ function KeepExplainBar({ state, now, onStop }: { state: EngineState; now: numbe
         <div className="keep-sub">
           {view.count}
           {view.next && <> · <b>{view.next}</b></>}
+          {state.keepExplain && <ExplainInfoTag state={state} cartIndex={state.keepExplain.cartIndex} />}
         </div>
       </div>
       <button className="btn keep-stop" onClick={onStop} aria-label="停止持续讲解" title="不再自动弹讲解卡；页面上的讲解不动">

@@ -256,3 +256,31 @@ it('人工讲解也锁定页面行标识和标题，同名替换不能沿用原�
   await tick(1)
   expect(calls[0]?.record.pageTarget).toEqual({rowId:'row-3', title:'防晒衣'})
 })
+
+it('序号、标题没变、只有行标识变了（换成同名的另一款）：正在讲解的商品也更新', () => {
+  const { engine } = setup()
+  const on = (pageRowId: string) => engine.reportPage({ currentExplain: { cartIndex: 3, title: '防晒衣', pageRowId } })
+  on('3800000000000000001')
+  on('3800000000000000002')
+  expect(engine.getState().currentExplain?.pageRowId).toBe('3800000000000000002')
+})
+
+it('护栏：行标识就算和导入表的商品 ID 一样，也不当商品编号写进讲解、再弹、续弹的记录', async () => {
+  const id = '3800000000000000001'
+  const cart: CartRow[] = [{ cartIndex: 3, title: '防晒衣', pageRowId: id, explaining: false }]
+  const { engine, calls } = setup({ keep: true })
+  engine.reportPage({ cart, cartUpdatedAt: T0 })
+  // 导入表里有这个商品 ID、但没有 3 号：照旧拦下
+  const other = setup({ products: [{ id, cartIndex: 9, title: '防晒衣', aliases: [] }], direct: true })
+  other.engine.reportPage({ cart, cartUpdatedAt: T0 })
+  expect(other.engine.submit(explain(3, 'confirm'))).toMatchObject({ status: 'blocked', detail: '本场排品里没有 3 号' })
+  // 时间轴触发的没有别的办法核对，照旧出卡片
+  const card = engine.submit(explain(3, 'auto', { type: 'timeline', ruleId: 'r1' }))
+  expect([card.status, card.productId, card.pageTarget]).toEqual(['pendingConfirm', undefined, undefined])
+  engine.reportPage({ cart: [{ ...cart[0]!, explaining: true }], currentExplain: { cartIndex: 3, title: '防晒衣', pageRowId: id } })
+  expect(engine.getState().keepExplain?.productId).toBeUndefined()
+  engine.explainByOperator(3)
+  await tick(60_000)
+  expect(calls.map((c) => c.record.kind)).toContain('explainPop')
+  expect(calls.every((c) => c.record.productId === undefined)).toBe(true)
+})
