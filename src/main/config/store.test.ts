@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_PRODUCT_COLLECT_FIELDS, DEFAULT_PROMPTER_PRODUCT_RANK } from '@shared/productMetrics'
+import { DEFAULT_PROMPTER_SCREEN, OBS_PICTURE_FPS, OBS_SOURCE_NAME_MAX } from '@shared/prompterScreen'
 import type { SessionConfig } from '@shared/types'
 import { defaultConfig, sanitizeConfig } from './sanitize'
 import { createFileConfigStore, type ImportReport } from './store'
@@ -167,6 +168,58 @@ describe('sanitizeConfig：RD-0082 提词屏与直播大屏后台采集', () => 
     expect(res.config.prompterProductRank?.topN).toBe(3)
     expect(res.config.prompterProductRank?.collectFields).toEqual(DEFAULT_PRODUCT_COLLECT_FIELDS)
     expect(res.problems).toHaveLength(2)
+  })
+})
+
+describe('sanitizeConfig：提词屏的实时评论、下单提示、OBS 画面（RD-0088～0090）', () => {
+  const ps = (v: unknown) => sanitizeConfig({ prompterScreen: v })
+  it('旧配置文件没有这个字段：用默认值，不报问题，也不共用默认值那个对象', () => {
+    const r = sanitizeConfig({})
+    expect(r.config.prompterScreen).toEqual(DEFAULT_PROMPTER_SCREEN)
+    expect(r.problems).toEqual([])
+    r.config.prompterScreen!.obs.source = '改过'
+    expect(DEFAULT_PROMPTER_SCREEN.obs.source).toBe('')
+    expect(ps({ obs: { enabled: true } })).toMatchObject({ config: { prompterScreen: { ...DEFAULT_PROMPTER_SCREEN, obs: { ...DEFAULT_PROMPTER_SCREEN.obs, enabled: true } } }, problems: [] })
+  })
+  it('正常值原样保留；来源名去掉首尾空白', () => {
+    const good = { orderAlert: { enabled: false }, liveComments: { enabled: false, showUser: false }, obs: { enabled: true, mode: 'source', source: '动画 A', fps: 8 } }
+    expect(ps(good)).toMatchObject({ config: { prompterScreen: good }, problems: [] })
+    const r = ps({ ...good, obs: { ...good.obs, source: '  动画 A ' } })
+    expect(r.config.prompterScreen!.obs.source).toBe('动画 A')
+    expect(r.problems).toEqual([])
+  })
+  it('格式不对的恢复默认，每一处说一句', () => {
+    for (const bad of [null, 'x', 1, []]) {
+      const r = ps(bad)
+      expect(r.config.prompterScreen).toEqual(DEFAULT_PROMPTER_SCREEN)
+      expect(r.problems).toEqual(['「提词屏」的设置格式不对，已恢复成默认'])
+    }
+    const parts = ps({ orderAlert: true, liveComments: [], obs: 'x' })
+    expect(parts.config.prompterScreen).toEqual(DEFAULT_PROMPTER_SCREEN)
+    expect(parts.problems).toHaveLength(3)
+    const inner = ps({ orderAlert: { enabled: 'no' }, liveComments: { enabled: 0, showUser: 1 }, obs: { enabled: 'yes', mode: 'window', source: 3, fps: '快' } })
+    expect(inner.config.prompterScreen).toEqual(DEFAULT_PROMPTER_SCREEN)
+    expect(inner.problems).toHaveLength(7)
+    expect(inner.problems).toContain('「提词屏下单提示」开关格式不对，已改成开启')
+    expect(inner.problems).toContain('「提词屏 OBS 画面」开关格式不对，已改成关闭')
+  })
+  it('帧数取整并夹在范围里，改了就说明', () => {
+    const { min, max } = OBS_PICTURE_FPS
+    for (const [fps, fixed] of [[0, min], [99, max], [7.6, 8], [NaN, OBS_PICTURE_FPS.default]] as const) {
+      const r = ps({ obs: { fps } })
+      expect(r.config.prompterScreen!.obs.fps).toBe(fixed)
+      expect(r.problems).toEqual([`「OBS 画面每秒几帧」${fps} 超出允许范围（${min}–${max} 的整数），已改成 ${fixed}`])
+    }
+  })
+  it('来源名太长就截断并说明', () => {
+    const r = ps({ obs: { source: '长'.repeat(OBS_SOURCE_NAME_MAX + 5) } })
+    expect(r.config.prompterScreen!.obs.source).toBe('长'.repeat(OBS_SOURCE_NAME_MAX))
+    expect(r.problems).toEqual([`「OBS 画面看哪个来源」超过 ${OBS_SOURCE_NAME_MAX} 字，已截掉后面的部分`])
+  })
+  it('存盘再读回来还是同样的设置', () => {
+    const prompterScreen = { orderAlert: { enabled: false }, liveComments: { enabled: true, showUser: false }, obs: { enabled: true, mode: 'source' as const, source: '动画', fps: 15 } }
+    createFileConfigStore({ dir }).set({ ...defaultConfig(), prompterScreen })
+    expect(createFileConfigStore({ dir }).get().prompterScreen).toEqual(prompterScreen)
   })
 })
 

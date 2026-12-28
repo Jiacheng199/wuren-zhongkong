@@ -1,0 +1,6 @@
+/* “提词屏”一页：窗口窄时，一行放不下的按钮和下拉换到下一行，不把页面撑宽 */
+.prompter-page div.ui-row-main { flex-wrap: wrap; }
+.prompter-page div.ui-row-main .ui-row-text { flex: 1 1 200px; }
+.prompter-page .ui-row-ctl { flex: 0 1 auto; max-width: 100%; }
+.prompter-page select { min-width: 0; }
+.prompter-page .ui-row-ctl button { flex: none; white-space: nowrap; }
