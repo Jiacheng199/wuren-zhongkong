@@ -29,7 +29,7 @@
  */
 import { createCueTrigger, type CueAsrResult } from './trigger'
 import { isPlayable, matchStopWord, type CueMatch } from './match'
-import { DEFAULT_COUNTDOWN, isVideoCue } from './countdown'
+import { cueCountdownSec } from './countdown'
 import type { MediaJudgeInput, MediaJudgeOutcome } from './intentJudge'
 import { CUE_LIMITS, type CueKind, type MediaCue, type MediaCueSettings, type MediaStatus, type PlayCommand, type PlayOrigin, type PlayerReport } from './types'
 
@@ -102,7 +102,7 @@ export interface MediaControllerDeps {
   timers?: Timers
   /** 发出播放指令后多久还没开始就算失败，默认 5000 */
   startTimeoutMs?: number
-  /** 拿不到时长时最多等多久算播完，默认 10 分钟 */
+  /** 拿不到时长时最多等多久算播完，默认 10 分钟（知道时长的按时长，不受它限制） */
   maxPlayMs?: number
   /** 模型判断“是不是真要播”；不传就不问 */
   judge?: ControllerJudge
@@ -122,6 +122,8 @@ interface Current {
   timer?: unknown
   /** 预计播完的时间（算倒计时用，见 countdown.ts）；拿不准为 undefined */
   endsAt?: number
+  /** 没收到“播完”时最晚到这个时间停 */
+  stopAt?: number
 }
 
 export interface MediaController {
@@ -150,6 +152,9 @@ export interface MediaController {
 }
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e))
+
+/** 知道时长的，到点后再多等这么久还没报“播完”就自己停 */
+const END_SLACK_MS = 3000
 
 export function createMediaController(deps: MediaControllerDeps): MediaController {
   const timers = deps.timers ?? realTimers
@@ -210,7 +215,7 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
               since: current.since,
               started: current.started,
               loop: current.cue.loop === true,
-              ...(current.endsAt !== undefined && countdownOn(current.cue) ? { endsAt: current.endsAt } : {})
+              ...countdownView(current)
             }
           }
         : {}),
@@ -230,6 +235,17 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
   const clearTimer = (c: Current): void => {
     if (c.timer !== undefined) timers.clearTimeout(c.timer)
     c.timer = undefined
+  }
+
+  /** 到这么久还没收到“播完”就按播完算 */
+  const armEnd = (c: Current, ms: number): void => {
+    clearTimer(c)
+    c.stopAt = timers.now() + ms
+    c.timer = timers.setTimeout(() => {
+      if (current !== c) return
+      safe('停止播放', () => deps.player.stop(c.playId))
+      finish(c, 'succeeded', '没收到播放结束的消息，按时长算播完')
+    }, ms)
   }
 
   const finish = (c: Current, status: MediaLogStatus, detail?: string): void => {
@@ -396,14 +412,13 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
     })
   }
 
-  /** 这条素材开没开倒计时（视频默认开，音频默认关） */
-  const countdownOn = (cue: MediaCue): boolean => {
-    let on = false
+  /** 状态里的倒计时：这条没开就什么都不给；开了但拿不准还剩多久就只给 countdownSec */
+  const countdownView = (c: Current): { countdownSec?: number; endsAt?: number } => {
+    let sec: number | undefined
     safe('读倒计时设置', () => {
-      const cd = deps.getSettings().countdown ?? DEFAULT_COUNTDOWN
-      on = isVideoCue(cue) ? cd.video : cd.audio
+      sec = cueCountdownSec(c.cue, deps.getSettings().countdown)
     })
-    return on
+    return sec === undefined ? {} : { countdownSec: sec, ...(c.endsAt !== undefined ? { endsAt: c.endsAt } : {}) }
   }
 
   const inEchoWindow = (now: number, settings: MediaCueSettings): boolean => current !== undefined || now - lastEndedAt < settings.echoGuardMs
@@ -483,11 +498,15 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
         if (report.type === 'progress') {
           // 循环的结束时间是“循环最长时长”，不跟着视频位置走
           if (c.cue.loop || !c.started) return
+          // 已经到点了：OBS 里的媒体源自己勾了循环时会从头又报一遍，不能当成还没播完
+          if (c.endsAt !== undefined && c.endsAt <= timers.now()) return
           const { positionMs: p, durationMs: d } = report
           const next = p !== undefined && d !== undefined && Number.isFinite(p) && Number.isFinite(d) && d > 0 && p >= 0 ? timers.now() + Math.max(0, d - p) : undefined
           // 只在变化明显（超过 200 毫秒）或拿不准时推一次状态，免得每次进度都推
           if (next === undefined ? c.endsAt !== undefined : c.endsAt === undefined || Math.abs(next - c.endsAt) > 200) {
             c.endsAt = next
+            // 兜底的停止时间只往后挪：开始时没读到时长、中间卡过的，不能没播完就停
+            if (next !== undefined && next + END_SLACK_MS > (c.stopAt ?? Infinity)) armEnd(c, next - timers.now() + END_SLACK_MS)
             notify()
           }
           return
@@ -512,14 +531,9 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
             const d = report.durationMs
             const fallback = c.cue.unknownDurationSec ? Math.min(c.cue.unknownDurationSec * 1000, maxPlayMs) : maxPlayMs
             const known = d !== undefined && Number.isFinite(d) && d > 0
-            const wait = known ? Math.min(d + 3000, maxPlayMs) : fallback
             // 知道时长：开始 + 时长；不知道但设了“最多播多久”：到那时调度会停，也算确定；只有 10 分钟兜底时不显示倒计时
             c.endsAt = known ? timers.now() + d : c.cue.unknownDurationSec ? timers.now() + fallback : undefined
-            c.timer = timers.setTimeout(() => {
-              if (current !== c) return
-              safe('停止播放', () => deps.player.stop(c.playId))
-              finish(c, 'succeeded', '没收到播放结束的消息，按时长算播完')
-            }, wait)
+            armEnd(c, known ? d + END_SLACK_MS : fallback)
           }
           notify()
         } else if (report.type === 'ended') {

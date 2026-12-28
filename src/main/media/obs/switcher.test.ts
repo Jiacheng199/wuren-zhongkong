@@ -297,6 +297,65 @@ describe('OBS 状态和场景列表', () => {
 
 describe('OBS 方式的倒计时（RD-0037）', () => {
   const endsAt = (t: Awaited<ReturnType<typeof setup>>) => t.controller.getStatus().playing?.endsAt
+  const statusReads = (t: Awaited<ReturnType<typeof setup>>) => t.obs.requests.filter((r) => r.type === 'GetMediaInputStatus').length
+  it('切过去后马上读还是“播完了”、没有时长（真 OBS 的从头播要到下一帧才生效）：1 秒后再读到，倒计时就有了', async () => {
+    const obs = new FakeObs()
+    obs.mediaState = 'OBS_MEDIA_STATE_ENDED'
+    obs.mediaDuration = null
+    const t = await setup({ obs })
+    await t.say('去趟洗手间')
+    expect(endsAt(t)).toBeUndefined()
+    obs.mediaState = 'OBS_MEDIA_STATE_PLAYING'
+    obs.mediaDuration = 20_000
+    obs.mediaCursor = 1_000
+    t.timers.advance(1_000)
+    await flush()
+    expect(endsAt(t)).toBe(t.timers.now() + 19_000)
+    // 读到以后不再每秒读：每 5 秒一次，快结束时再读两次
+    const n = statusReads(t)
+    t.timers.advance(4_000)
+    await flush()
+    expect(statusReads(t) - n).toBeLessThanOrEqual(2)
+  })
+  it('播到一半在 OBS 里暂停：5 秒内收掉“还剩多久”，接着播又回来', async () => {
+    const t = await setup()
+    t.obs.mediaDuration = 60_000
+    await t.say('去趟洗手间')
+    t.obs.mediaState = 'OBS_MEDIA_STATE_PAUSED'
+    t.timers.advance(20_000)
+    await flush()
+    expect(endsAt(t)).toBeUndefined()
+    t.obs.mediaState = 'OBS_MEDIA_STATE_PLAYING'
+    t.obs.mediaCursor = 18_000
+    t.timers.advance(5_000)
+    await flush()
+    expect(endsAt(t)).toBe(t.timers.now() + 42_000)
+  })
+  it('OBS 里这个媒体源自己勾了循环、素材没勾：从头又播一遍不算没播完，到时长照样切回', async () => {
+    const t = await setup()
+    t.obs.mediaDuration = 20_000
+    await t.say('去趟洗手间')
+    let sec = 0
+    while (t.controller.getStatus().playing && sec < 120) {
+      sec++
+      t.obs.mediaCursor = (sec * 1000) % 20_000
+      t.timers.advance(1_000)
+      await flush()
+    }
+    expect(sec).toBeLessThanOrEqual(24)
+    expect(t.obs.program).toBe('直播')
+  })
+  it('多久切回设 15 分钟：到 15 分钟才切回，不在 10 分钟被停掉', async () => {
+    const t = await setup({ cues: [away({ obs: { scene: '离开画面', durationSec: 900 } })] })
+    await t.say('去趟洗手间')
+    t.timers.advance(899_000)
+    await flush()
+    expect(t.obs.program).toBe('离开画面')
+    t.timers.advance(1_000)
+    await flush()
+    expect(t.obs.program).toBe('直播')
+    expect(t.logs.at(-1)!.detail).toMatch(/到了设定的 900 秒/)
+  })
   it('读到媒体时长：开始时给出结束时间；结束前 5 秒、2.5 秒按 OBS 真实播放位置重算', async () => {
     const t = await setup()
     t.obs.mediaDuration = 20_000

@@ -765,6 +765,37 @@
   }
 }
 
+/* ───── 正在播的素材：整段都在，写在“正在讲解”下面，一行，放不下时名字省略、时间不省 ───── */
+.pp-media-now {
+  display: flex;
+  align-items: center;
+  gap: 0.5em;
+  margin-top: 0.35em;
+  padding: 0.12em 0.6em;
+  border-radius: 0.3em;
+  border: 1px solid rgba(245, 165, 36, 0.55);
+  background: rgba(245, 165, 36, 0.12);
+  color: #f5a524;
+  font-size: clamp(16px, 3.2vmin, 48px);
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.pp-media-now-label,
+.pp-media-now-left {
+  flex: none;
+  font-size: 0.75em;
+}
+.pp-media-now-name {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text);
+}
+.pp-media-now-left b {
+  font-size: 1.75em;
+}
+
 /* ───── 素材快播完的倒计时（RD-0037）：最后 3 秒盖在上半部分，播完、被停就消失 ───── */
 .pp-media-countdown {
   position: fixed;
@@ -798,6 +829,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* 原来的排版：往下放，不盖住“正在讲解”和“正在播”那一行（没有商品榜时“正在讲解”在正中，照旧放上面） */
+.pp:not(.pp-screen, .pp-no-rank) > .pp-media-countdown {
+  top: 32vh;
 }
 @keyframes pp-countdown-pop {
   from { transform: scale(1.35); opacity: 0.4; }

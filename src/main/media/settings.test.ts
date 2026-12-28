@@ -157,6 +157,20 @@ describe('OBS 的设置', () => {
 })
 
 describe('倒计时设置', () => {
+  it('最后几秒：夹在 1–30，不是数字的不写（按 3 秒）；老配置照旧', () => {
+    expect(sanitizeSettings({ countdown: { video: true, audio: false, lastSec: 10 } }).countdown).toEqual({ video: true, audio: false, lastSec: 10 })
+    expect(sanitizeSettings({ countdown: { lastSec: 0 } }).countdown).toEqual({ video: true, audio: false, lastSec: 1 })
+    expect(sanitizeSettings({ countdown: { lastSec: 99 } }).countdown?.lastSec).toBe(30)
+    expect(sanitizeSettings({ countdown: { lastSec: '10' } }).countdown).toEqual({ video: true, audio: false })
+  })
+  it('单条素材：0 是不显示、要留着；没设过不写', () => {
+    const one = (countdownSec?: unknown) => sanitizeSettings({ cues: [{ id: 'a', name: 'a', ...(countdownSec !== undefined ? { countdownSec } : {}) }] }).cues[0]!
+    expect(one(0).countdownSec).toBe(0)
+    expect(one(15).countdownSec).toBe(15)
+    expect(one(999).countdownSec).toBe(30)
+    expect(one()).not.toHaveProperty('countdownSec')
+    expect(one('5')).not.toHaveProperty('countdownSec')
+  })
   it('老配置没有：不写（按默认视频开、音频关）；有就只认布尔', () => {
     expect(sanitizeSettings({ cues: [] })).not.toHaveProperty('countdown')
     expect(sanitizeSettings({ countdown: { video: false, audio: 'yes' } }).countdown).toEqual({ video: false, audio: false })

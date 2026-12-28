@@ -26,14 +26,14 @@ export function PrompterPanel({ config, onPatch, onGo }: Props) {
   const update = (patch: Partial<PrompterScreenConfig>): void => onPatch({ prompterScreen: { ...screen, ...patch } })
   return (
     <div className="prompter-page">
-      <ShowSection config={config} screen={screen} ready={ready} onChange={update} />
+      <ShowSection config={config} screen={screen} ready={ready} onChange={update} onGo={onGo} />
       <ObsSection obs={screen.obs} ready={ready} onChange={(obs) => update({ obs })} onGo={onGo} />
       <PrompterRankSection config={config} onPatch={onPatch} />
     </div>
   )
 }
 
-function ShowSection({ config, screen, ready, onChange }: { config: SessionConfig; screen: PrompterScreenConfig; ready: boolean; onChange(patch: Partial<PrompterScreenConfig>): void }) {
+function ShowSection({ config, screen, ready, onChange, onGo }: { config: SessionConfig; screen: PrompterScreenConfig; ready: boolean; onChange(patch: Partial<PrompterScreenConfig>): void; onGo: Props['onGo'] }) {
   const { liveComments, orderAlert } = screen
   const rank = config.prompterProductRank
   const autoConnect = rank?.autoConnect !== false
@@ -63,6 +63,9 @@ function ShowSection({ config, screen, ready, onChange }: { config: SessionConfi
         disabled={!ready}
         onChange={(enabled) => onChange({ orderAlert: { enabled } })}
       />
+      <Row label="素材倒计时" desc="播素材时显示还剩多久，最后几秒放大数数。">
+        <button onClick={() => onGo('media')}>去“播素材”设置</button>
+      </Row>
       {ready && orderAlert.enabled && !autoConnect && <p className="warn note">下面关了自动连接，软件不会自己连直播大屏。要你自己打开直播大屏，才有下单提示。</p>}
     </Section>
   )

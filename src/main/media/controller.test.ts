@@ -749,7 +749,49 @@ describe('快播完时的倒计时（RD-0037）', () => {
     t.c.onPlayerReport({ type: 'progress', playId: 'play-old', positionMs: 0, durationMs: 1000 })
     expect(t.c.getStatus().playing?.endsAt).toBe(end)
   })
-  it('只是显示：有没有倒计时，播完、冷却、回声保护都和原来一样', () => {
+  it('状态里带上最后几秒：统一设置、单条另设；开了但拿不准还剩多久时只有它、没有 endsAt', () => {
+    const s = vid()
+    s.countdown = { video: true, audio: false, lastSec: 10 }
+    s.cues[1]!.countdownSec = 0
+    s.cues[2]!.countdownSec = 5
+    const t = setup({ settings: s })
+    t.c.play('v')
+    const p = t.startLast(8000)
+    expect(t.c.getStatus().playing).toMatchObject({ countdownSec: 10, endsAt: t.timers.now() + 8000 })
+    t.c.onPlayerReport({ type: 'progress', playId: p.playId })
+    expect(t.c.getStatus().playing?.countdownSec).toBe(10)
+    expect(t.c.getStatus().playing?.endsAt).toBeUndefined()
+    t.c.play('loopv')
+    t.startLast(5000)
+    expect(t.c.getStatus().playing?.countdownSec).toBeUndefined()
+    expect(t.c.getStatus().playing?.endsAt).toBeUndefined()
+    t.c.play('a')
+    t.startLast(3000)
+    expect(t.c.getStatus().playing).toMatchObject({ countdownSec: 5, endsAt: t.timers.now() + 3000 })
+  })
+  it('知道时长的不在 10 分钟被提前停掉；开始时不知道、后来读到了的也一样', () => {
+    for (const first of [900_000, undefined]) {
+      const t = setup({ settings: vid() })
+      t.c.play('v')
+      const p = t.startLast(first)
+      t.c.onPlayerReport({ type: 'progress', playId: p.playId, positionMs: 0, durationMs: 900_000 })
+      t.timers.advance(899_000)
+      expect(t.c.getStatus().playing).toBeDefined()
+      t.timers.advance(4_000)
+      expect(t.c.getStatus().playing).toBeUndefined()
+    }
+  })
+  it('后来读到的时长比兜底的早：不提前停，还是等“播完”', () => {
+    const t = setup({ settings: vid() })
+    t.c.play('v')
+    const p = t.startLast()
+    t.c.onPlayerReport({ type: 'progress', playId: p.playId, positionMs: 0, durationMs: 5000 })
+    t.timers.advance(20_000)
+    expect(t.c.getStatus().playing).toBeDefined()
+    t.timers.advance(10 * 60_000)
+    expect(t.c.getStatus().playing).toBeUndefined()
+  })
+  it('只是显示：有没有倒计时，播完、冷却、回声保护都和原来一样 ', () => {
     const t = setup({ settings: vid() })
     t.say('带大家看开箱')
     const p = t.startLast(8000)

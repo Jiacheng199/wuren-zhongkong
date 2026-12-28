@@ -3,8 +3,8 @@ import { useEffect, useRef, useState, type CSSProperties, type RefObject } from 
 import type { ProductMetricsState } from '@shared/productMetrics'
 import { DEFAULT_PROMPTER_SCREEN, type PrompterScreenState } from '@shared/prompterScreen'
 import type { EngineState, SessionConfig } from '@shared/types'
-import { countdownNumber } from '../../main/media/countdown'
-import type { ProductHint } from '../../main/media/product/types'
+import { countdownNumber, formatRemain, secondsLeft } from '../../main/media/countdown'
+import type { MediaStatus, ProductHint } from '../../main/media/types'
 import { AudienceQuestions } from './comments/AudienceQuestions'
 import type { CommentAssistantState } from './comments/types'
 import {
@@ -33,7 +33,7 @@ export interface PrompterProps {
   /** 评论助手的状态（高频问题、建议回复、标红评论）；还没拿到为 null */
   comments: CommentAssistantState | null
   productHint?: ProductHint
-  /** 正在播的素材预计什么时候播完（只有拿得准、并且这一类开了倒计时才有） */
+  /** 正在播的素材（只有这条开了倒计时才有） */
   mediaEnding?: MediaEnding
   /** 直播大屏近 5 分钟商品榜（可选，缺省时按未连接大屏展示） */
   productMetrics?: ProductMetricsState | null
@@ -47,7 +47,18 @@ export interface PrompterProps {
 export interface MediaEnding {
   playId: string
   name: string
-  endsAt: number
+  /** 拿不准就没有：只显示“正在播”，不显示还剩多久 */
+  endsAt?: number
+  /** 最后几秒放大数数，没有按 3 秒 */
+  lastSec?: number
+  loop?: boolean
+}
+
+/** 状态里的“正在播” → 提词屏上要显示的；没在播、还没开始、这条没开倒计时都不显示 */
+export function mediaEndingOf(p: MediaStatus['playing']): MediaEnding | undefined {
+  // 旧版主程序没有 countdownSec，只看 endsAt
+  if (!p?.started || (p.countdownSec === undefined && p.endsAt === undefined)) return undefined
+  return { playId: p.playId, name: p.name, loop: p.loop, ...(p.endsAt !== undefined ? { endsAt: p.endsAt } : {}), ...(p.countdownSec !== undefined ? { lastSec: p.countdownSec } : {}) }
 }
 
 /** OBS 画面是不是横的；画布还没画过时是默认的 300×150，不能算数 */
@@ -89,7 +100,8 @@ export function Prompter({ state, config, comments, productHint, mediaEnding, pr
   const hint = productHint && now < productHint.until ? productHint : null
   const notices = activeNotices(state, config, now).slice(0, hint ? 1 : 2)
   const trend = onlineTrend(samples.current, now)
-  const countdown = mediaEnding ? countdownNumber(mediaEnding.endsAt, now) : undefined
+  const countdown = mediaEnding ? countdownNumber(mediaEnding.endsAt, now, mediaEnding.lastSec) : undefined
+  const mediaLeft = mediaEnding ? secondsLeft(mediaEnding.endsAt, now) : undefined
   const rankView = buildProductRankView(productMetrics, config, current?.cartIndex, now)
 
   // 旧版主程序没有这几块的状态（screen 为 null），一律不显示
@@ -151,6 +163,17 @@ export function Prompter({ state, config, comments, productHint, mediaEnding, pr
         </div>
       ) : (
         <div className="pp-product pp-empty-product">暂无讲解商品</div>
+      )}
+      {mediaEnding && (
+        <div className="pp-media-now">
+          <span className="pp-media-now-label">{mediaEnding.loop ? '循环播放' : '正在播'}</span>
+          <span className="pp-media-now-name">{mediaEnding.name}</span>
+          {mediaLeft !== undefined && (
+            <span className="pp-media-now-left">
+              {mediaEnding.loop ? '最多还有' : '还剩'} <b className="pp-num">{formatRemain(mediaLeft)}</b>
+            </span>
+          )}
+        </div>
       )}
     </section>
   )
@@ -234,8 +257,8 @@ export function Prompter({ state, config, comments, productHint, mediaEnding, pr
 
   // 横的画面矮：开了评论时，它下面空出来的地方放商品榜；竖的画面自己占一整列
   const rankUnderObs = obsOn && obsWide && commentsOn && rankView.visible
-  /** 等确认、提醒、下单提示一共几条：越多，竖屏里给商品榜和观众问题的高度越少（见 screen.css） */
-  const load = pending.length + (hint ? 1 : 0) + notices.length + (orderOn && orderAlertView(screen?.orders.recent ?? [], now) ? 1 : 0)
+  /** 等确认、提醒、下单提示、正在播的素材一共几条：越多，竖屏里给商品榜和观众问题的高度越少（见 screen.css） */
+  const load = pending.length + (hint ? 1 : 0) + notices.length + (mediaEnding ? 1 : 0) + (orderOn && orderAlertView(screen?.orders.recent ?? [], now) ? 1 : 0)
 
   return (
     <main

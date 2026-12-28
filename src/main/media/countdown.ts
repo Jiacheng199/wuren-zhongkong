@@ -11,8 +11,11 @@
  */
 import type { MediaCue } from './types'
 
-/** 最后几秒开始倒计时 */
+/** 最后几秒开始放大数数：没设过时的默认值 */
 export const COUNTDOWN_SEC = 3
+/** 设置里可选的几档；存的值夹在 1–COUNTDOWN_MAX_SEC */
+export const COUNTDOWN_CHOICES = [3, 5, 10, 15, 30] as const
+export const COUNTDOWN_MAX_SEC = 30
 
 /** 提词屏上要显示的数字（3、2、1）；不在最后 3 秒、或者已经过点了，返回 undefined */
 export function countdownNumber(endsAt: number | undefined, now: number, fromSec = COUNTDOWN_SEC): number | undefined {
@@ -35,9 +38,27 @@ export function isVideoCue(cue: MediaCue): boolean {
   return cue.source.type === 'video'
 }
 
-/** 倒计时设置：默认只给视频；音频能单独打开（用户还没定，默认关） */
+/** 倒计时设置：默认只给视频；音频能单独打开。lastSec 是最后几秒放大数数，没有就按 COUNTDOWN_SEC */
 export interface CountdownSettings {
   video: boolean
   audio: boolean
+  lastSec?: number
 }
 export const DEFAULT_COUNTDOWN: CountdownSettings = { video: true, audio: false }
+
+/**
+ * 这条素材最后几秒放大数数；undefined = 提词屏上不显示这条的倒计时。
+ * 素材自己设过就按它的（0 = 不显示），没设过按统一设置。
+ */
+export function cueCountdownSec(cue: MediaCue, settings: CountdownSettings = DEFAULT_COUNTDOWN): number | undefined {
+  if (cue.countdownSec !== undefined) return cue.countdownSec > 0 ? cue.countdownSec : undefined
+  return (isVideoCue(cue) ? settings.video : settings.audio) ? (settings.lastSec ?? COUNTDOWN_SEC) : undefined
+}
+
+/** 提词屏上的“还剩多久”：0:12、4:05、1:02:03 */
+export function formatRemain(sec: number): string {
+  const two = (n: number): string => String(n).padStart(2, '0')
+  const m = Math.floor(sec / 60) % 60
+  const h = Math.floor(sec / 3600)
+  return h > 0 ? `${h}:${two(m)}:${two(sec % 60)}` : `${m}:${two(sec % 60)}`
+}

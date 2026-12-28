@@ -2,6 +2,7 @@
 import { useId } from 'react'
 import { AUDIO_EXTS, CUE_LIMITS, TTS_VOICES, VIDEO_EXTS, type CueKind, type MediaCue, type MediaCueSettings, type PlayMode, type TtsVoiceId } from '../../main/media/types'
 import { WordList } from '../config/fields'
+import { countdownOptions } from './CountdownSection'
 import { LimitedNumber } from './LimitedNumber'
 import { KIND_LABEL, changeKind, changePlayMode, cueModeLabel, cueTags, formatTriggers, playBlocker } from './logic'
 import type { Note } from './useMediaSettings'
@@ -258,6 +259,31 @@ function CueFields(props: CueRowProps & { blocker: string | null }) {
         </div>
       </div>
       <div className="mc-field">
+        <label htmlFor={`${id}-countdown`}>提词屏倒计时</label>
+        <div className="mc-inline">
+          <select
+            id={`${id}-countdown`}
+            value={cue.countdownSec ?? ''}
+            onChange={(e) => {
+              const v = e.target.value
+              onChange((c) => {
+                const next: MediaCue = { ...c, countdownSec: Number(v) }
+                if (v === '') delete next.countdownSec
+                return next
+              })
+            }}
+          >
+            <option value="">按统一设置</option>
+            {countdownOptions(cue.countdownSec).map((n) => (
+              <option key={n} value={n}>
+                最后 {n} 秒放大
+              </option>
+            ))}
+            <option value={0}>不显示</option>
+          </select>
+        </div>
+      </div>
+      <div className="mc-field">
         <span className="mc-label">排序</span>
         <div className="mc-inline">
           <button disabled={props.first} onClick={() => props.onMove(-1)}>
@@ -322,7 +348,7 @@ function ObsCueFields(props: { cue: MediaCue; onChange(change: (c: MediaCue) => 
           <span className="mc-label">多久切回</span>
           <div className="mc-inline">
             <LimitedNumber title="多少秒后切回" value={target.durationSec} min={CUE_LIMITS.minObsDurationSec} max={CUE_LIMITS.maxObsDurationSec} onCommit={(v) => set({ durationSec: Math.round(v) })} />
-            <span className="muted">秒</span>
+            <span className="muted">秒，提词屏按这个时间倒数</span>
           </div>
         </div>
       )}

@@ -51,6 +51,8 @@ export interface MediaCue {
    * 不填等于 window。
    */
   playMode?: PlayMode
+  /** 提词屏上最后几秒放大数数（1–30）；0 = 这条不显示倒计时；不填按统一设置（MediaCueSettings.countdown） */
+  countdownSec?: number
   /** 临时货号素材的播放窗口读不到时长时，按这个秒数停。普通条目仍用调度的上限。 */
   unknownDurationSec?: number
   /** playMode 为 obs 时用 */
@@ -117,8 +119,8 @@ export interface MediaCueSettings {
   idleLook: IdleLook
   /** 循环播放最长多少分钟，默认 15，范围 1–60；到了就停并告警 */
   maxLoopMinutes: number
-  /** 快播完时的倒计时（最后 3 秒）：视频默认开，音频默认关。老配置没有这一项按默认 */
-  countdown?: { video: boolean; audio: boolean }
+  /** 提词屏上的素材倒计时：视频默认开，音频默认关，最后 lastSec 秒放大数数（没有按 3）。老配置没有这一项按默认 */
+  countdown?: { video: boolean; audio: boolean; lastSec?: number }
   /** 停止播放口令：正在播放时主播说到其中一个就停（播放期间、暂停期间都认）。默认“我回来了”，可以清空 */
   stopWords: string[]
   /** OBS 连接（默认关）。密码不在配置文件里 */
@@ -252,6 +254,8 @@ export interface MediaStatus {
      * 提词屏在最后 3 秒显示 3、2、1（见 countdown.ts 的 countdownNumber），控制台显示还剩几秒
      */
     endsAt?: number
+    /** 这条开了倒计时才有：最后几秒放大数数。有它、没有 endsAt = 开了，但现在拿不准还剩多久 */
+    countdownSec?: number
   }
   /** 引擎是不是暂停（一键接管中）：暂停时语音不触发，手动播放照常 */
   paused: boolean

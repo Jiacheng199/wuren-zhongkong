@@ -73,6 +73,8 @@ interface Current {
   restore?: MediaFileSettings
   /** 读真实播放位置的定时器（算倒计时用） */
   progressTimers?: unknown[]
+  /** 隔一会儿读一次的那个 */
+  progressTick?: unknown
 }
 
 export interface ObsSwitcher {
@@ -119,14 +121,17 @@ export function createObsSwitcher(options: ObsSwitcherOptions): ObsSwitcher {
     c.timer = undefined
     for (const t of c.progressTimers ?? []) timers.clearTimeout(t)
     c.progressTimers = undefined
+    if (c.progressTick !== undefined) timers.clearTimeout(c.progressTick)
+    c.progressTick = undefined
   }
 
   /**
-   * 倒计时（RD-0037）：时长是从 OBS 读到的媒体时长时，开始后 1.5 秒、结束前 5 秒、结束前 2.5 秒各读一次真实播放位置报给调度，
-   * 让结束时间跟着 OBS 实际播到哪里走。读不到、或者媒体没在播（暂停、卡住、播完）就报“拿不准”，界面不显示倒计时。
+   * 倒计时（RD-0037）：听媒体源播完再切回的，播放中隔一会儿读一次真实播放位置报给调度，让结束时间跟着 OBS 实际播到哪里走。
+   * OBS 的“从头播”要到下一帧才生效，切过去后马上读常常还是“播完了”、没有时长：没读到时长就每秒再读，读到了每 5 秒读一次，
+   * 结束前 5 秒、2.5 秒各再读一次。读不到、或者媒体没在播（暂停、卡住、播完）就报“拿不准”，界面不显示还剩多久。
    * 按设定秒数切回的，结束时间就是切回的时间，不用读。
    */
-  const watchProgress = (c: Current, durationMs: number): void => {
+  const watchProgress = (c: Current, firstMs: number | undefined): void => {
     const input = c.mediaInput
     if (!input) return
     const poll = (): void => {
@@ -136,14 +141,28 @@ export function createObsSwitcher(options: ObsSwitcherOptions): ObsSwitcher {
         .then((st) => {
           if (current !== c) return
           const ok = st.mediaState === 'OBS_MEDIA_STATE_PLAYING' && typeof st.mediaCursor === 'number' && typeof st.mediaDuration === 'number' && st.mediaDuration > 0
+          if (ok && !known) {
+            known = true
+            nearEnd((st.mediaDuration as number) - (st.mediaCursor as number))
+          }
           report(ok ? { type: 'progress', playId: c.playId, positionMs: st.mediaCursor as number, durationMs: st.mediaDuration as number } : { type: 'progress', playId: c.playId })
         })
         .catch(() => {
           if (current === c) report({ type: 'progress', playId: c.playId })
         })
     }
-    const at = [Math.min(1500, durationMs / 2), durationMs - 5000, durationMs - 2500].filter((ms) => ms > 0)
-    c.progressTimers = [...new Set(at)].map((ms) => timers.setTimeout(poll, ms))
+    const nearEnd = (leftMs: number): void => {
+      c.progressTimers = [Math.min(1500, leftMs / 2), leftMs - 5000, leftMs - 2500].filter((ms) => ms > 0).map((ms) => timers.setTimeout(poll, ms))
+    }
+    const tick = (): void => {
+      c.progressTick = timers.setTimeout(() => {
+        poll()
+        tick()
+      }, known ? 5000 : 1000)
+    }
+    let known = firstMs !== undefined
+    if (firstMs !== undefined) nearEnd(firstMs)
+    tick()
   }
 
   const programScene = async (): Promise<string | undefined> => {
@@ -260,8 +279,8 @@ export function createObsSwitcher(options: ObsSwitcherOptions): ObsSwitcher {
         return
       }
       let durationMs: number | undefined
-      /** 时长是不是从 OBS 读到的真实媒体时长（不是按设定秒数切回） */
-      let fromMedia = false
+      /** 听媒体源播完再切回（没有按秒数切回的定时器） */
+      let followMedia = !c.loop && !!c.mediaInput
       if (c.mediaInput) {
         try {
           c.ignoreEndedUntil = timers.now() + 1000
@@ -280,7 +299,6 @@ export function createObsSwitcher(options: ObsSwitcherOptions): ObsSwitcher {
               const st = await connection.request<{ mediaDuration?: number | null }>('GetMediaInputStatus', { inputName: c.mediaInput })
               if (typeof st.mediaDuration === 'number' && st.mediaDuration > 0) {
                 durationMs = st.mediaDuration
-                fromMedia = true
               }
             } catch {
               // 读不到时长不要紧，等“播完”事件
@@ -289,6 +307,7 @@ export function createObsSwitcher(options: ObsSwitcherOptions): ObsSwitcher {
         }
         // 货号素材（换了文件）读不到时长：按设置的最长秒数切回，不等调度那边的 10 分钟兜底
         if (c.localFile && !c.loop && durationMs === undefined && current === c) {
+          followMedia = false
           durationMs = c.durationSec * 1000
           c.timer = timers.setTimeout(() => finish(c, { type: 'ended', playId: c.playId, detail: `读不到素材时长，到了设定的 ${c.durationSec} 秒，切回“${c.prev}”` }, '到了设定时长'), durationMs)
         }
@@ -298,7 +317,7 @@ export function createObsSwitcher(options: ObsSwitcherOptions): ObsSwitcher {
       }
       if (current !== c) return
       report({ type: 'started', playId: c.playId, ...(durationMs !== undefined ? { durationMs } : {}) })
-      if (fromMedia && durationMs !== undefined) watchProgress(c, durationMs)
+      if (followMedia) watchProgress(c, durationMs)
     } catch (e) {
       if (codeOf(e) === STATUS.ResourceNotFound) fail(`OBS 里没有场景“${c.scene}”，画面没切`)
       else fail(`OBS 切场景失败，画面没切：${errText(e)}`)
