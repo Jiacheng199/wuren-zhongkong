@@ -1,0 +1,32 @@
+/* 给主播发消息：固定在底部入口上面的一行 */
+.pmsg { flex: none; display: flex; flex-direction: column; gap: 5px; padding: 6px 12px; border-top: 1px solid var(--line); background: var(--panel); font-size: 13px; }
+.pmsg-line { flex: none; display: flex; align-items: center; gap: 6px; min-width: 0; }
+.pmsg-line .btn-small { flex: none; height: 26px; padding-block: 0; white-space: nowrap; }
+.pmsg-line .op-input { height: 26px; padding: 0 8px; font-size: 13px; }
+.pmsg-line .btn:disabled { opacity: .45; cursor: not-allowed; }
+.pmsg-label { flex: none; color: var(--sub); font-size: 12px; }
+.pmsg-none { flex: 1; min-width: 0; color: var(--muted); font-size: 12px; }
+.pmsg-closed { flex: 1; min-width: 0; color: var(--warn); }
+/* 平时只露一行，放不下的整个换到看不见的第二行。用 clip：hidden 的还能被滚开，同一个位置就换成了别的预设 */
+.pmsg-chips { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 5px; }
+.pmsg-line .pmsg-chips { height: 26px; overflow: clip; overflow-clip-margin: 4px; }
+/* 倒着排是为了靠下对齐：上面多了、少了什么，鼠标底下的预设不挪地方 */
+.pmsg-all { flex: 0 1 auto; min-height: 0; max-height: 150px; display: flex; flex-direction: column-reverse; overflow-y: auto; }
+.pmsg-all .pmsg-chips { flex: none; }
+.pmsg-chip { height: 26px; padding: 0 9px; border-radius: 13px; border: 1px solid var(--line); background: var(--panel-2); color: var(--text); font-size: 12px; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.pmsg-chip:hover { border-color: var(--info); }
+.pmsg-chip.is-urgent, .pmsg-urgent { border-color: rgba(255, 77, 79, .6); color: #ff8b8c; }
+/* 全部预设、已经发出去的、出错的说明浮在上面，不占位置。最高到“等你处理”的下沿；没有等你处理的，或者那块已经排到下面去了，就到滚动区的顶 */
+.wzk-fixed > .pending { anchor-name: --console-pending; }
+.wzk-scroll { anchor-name: --console-scroll; }
+.pmsg-float { position: fixed; z-index: 5; left: 0; right: 0; top: min(anchor(--console-pending bottom, 100vh), anchor(--console-scroll top)); bottom: anchor(--console-scroll bottom); display: flex; flex-direction: column; justify-content: flex-end; pointer-events: none; }
+.pmsg-pop { max-height: 100%; display: flex; flex-direction: column; gap: 7px; padding: 8px 12px; border-top: 1px solid var(--info); background: var(--panel); box-shadow: 0 -6px 18px rgba(0, 0, 0, .45); pointer-events: auto; }
+.pmsg-warning { flex: none; color: var(--danger); font-size: 12px; }
+.pmsg-edit { height: 26px; padding: 0 4px; border: 0; background: none; color: var(--sub); font-size: 12px; text-decoration: underline; text-underline-offset: 3px; }
+/* 已经发出去的：提词屏上现在的一两条 */
+.pmsg-sent { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 4px 0 8px; border-radius: 6px; background: var(--panel-2); font-size: 12px; }
+.pmsg-sent-text { flex: 1 1 auto; min-width: 2em; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pmsg-sent-text.is-urgent { color: #ff8b8c; }
+.pmsg-sent-note { flex: none; white-space: nowrap; font-family: var(--font-num); }
+.pmsg-sent.is-gone > * { opacity: .6; }
+.pmsg-undo { flex: none; padding: 2px 6px; border: 0; border-radius: 4px; background: transparent; color: var(--text); font-size: 12px; text-decoration: underline; text-underline-offset: 3px; }

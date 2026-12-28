@@ -3,7 +3,9 @@
  * 只给单独开发和截图用，正式运行时不会走到这里。时间全部由调用方传入，方便用假时钟测试。
  */
 import type { ConfigSection, WindowName } from '@shared/ipc'
+import type { PrompterMessagesApi, PrompterMessagesState } from '@shared/prompterMessage'
 import type { ActionRecord, ActionRequest, Alert, CartReadStatus, CartRow, EngineState, LogEntry, PageWindowState, TakeoverSource, UpcomingItem } from '@shared/types'
+import { createPrompterMessages } from '../../main/prompter/messages'
 
 export interface ConsoleActions {
   takeover(): void
@@ -539,5 +541,25 @@ export function createDemoCartRead(demo: Pick<Demo, 'setCartCount' | 'getCartCou
       lastCompleteAt = now()
       return { ok: true, message: `读全了，一共 ${DEMO_CART_TOTAL} 个商品`, status: status() }
     }
+  }
+}
+
+/** 演示用的“给主播发消息”：收不收、显示多久用主进程那一套；0.3 秒后算提词屏画出来了，stuck 时一直画不出来 */
+export function createDemoPrompterMessages(options: { open?: boolean; stuck?: boolean } = {}): Pick<PrompterMessagesApi, 'send' | 'withdraw'> & { getState(): PrompterMessagesState; subscribe(listener: (state: PrompterMessagesState) => void): () => void } {
+  const listeners = new Set<(state: PrompterMessagesState) => void>()
+  const messages = createPrompterMessages({ onChange: (s) => listeners.forEach((l) => l(s)) })
+  messages.setScreenOpen(options.open !== false)
+  return {
+    getState: messages.getState,
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    async send(input) {
+      const r = messages.send(input)
+      if (r.ok && !options.stuck) setTimeout(() => messages.shown([r.id]), 300)
+      return r
+    },
+    withdraw: async (id) => messages.withdraw(id)
   }
 }

@@ -1,5 +1,5 @@
-/** 播中控制台（F5）。布局：顶部状态 + 一键接管（固定）→ 待确认（固定、最醒目）→ 告警（固定）→ 可滚动的操作台、素材、即将执行和最近操作 → 底部入口 */
-import { useEffect, useState } from 'react'
+/** 播中控制台（F5）。布局：顶部状态 + 一键接管（固定）→ 待确认（固定、最醒目）→ 告警（固定）→ 可滚动的操作台、素材、即将执行和最近操作 → 给主播发消息 → 底部入口。窗口矮的时候接管、停止和待确认挪到最上面（console.css） */
+import { useEffect, useRef, useState } from 'react'
 import type { ActionRecord, Alert, EngineState, LogEntry, TakeoverHotkeyState, TimelineRule, UpcomingItem } from '@shared/types'
 import type { PanelState } from '@shared/ipc'
 import {
@@ -27,6 +27,7 @@ import { mediaLogLabel, mediaLogLines, mergeMediaRows } from './media'
 import { MediaSection } from './MediaSection'
 import { LiveScreenBar } from './LiveScreenBar'
 import { OperatorPanel } from './OperatorPanel'
+import { PrompterMessageBar } from './PrompterMessageBar'
 import { backgroundGuideView, type BackgroundGuideView } from './backgroundGuide'
 import { pageBarView } from './pageWindow'
 import { NO_PANELS, footerMark, loadPanels } from './panels'
@@ -94,6 +95,7 @@ export function ConsoleApp({ source, selfCheck, demo }: { source: ConsoleSource;
           )}
         </RecentPanel>
       </div>
+      <PrompterMessageBar {...source.prompterMessages} now={now} onOpenPrompter={() => actions.openWindow('prompter')} onEditPresets={() => actions.openWindow('config', 'prompter')} />
       <PageBar control={source.pageWindow} />
       <footer className="wzk-footer">
         <button className={`btn btn-ghost btn-selfcheck${selfCheckFailed ? ' has-problem' : ''}`} onClick={openSelfCheck} title={selfCheckFailed ? '上一次自检有没通过的项' : '开播前检查登录、页面元素、排品、麦克风、快捷键'}>
@@ -333,9 +335,19 @@ function TakeoverButton({ state, actions, now, hotkey }: { state: EngineState; a
 
 function PendingPanel({ pending, actions, now, mode }: { pending: ActionRecord[]; actions: ConsoleActions; now: number; mode: AppMode | null }) {
   const list = sortPending(pending)
+  const box = useRef<HTMLElement>(null)
+  const known = useRef<string[]>([])
+  const ids = list.map((p) => p.id).join()
+  // 往下滚着看告警时来了新的：滚回最上面，不然它在看不见的地方等到作废。后面的顶上来不算，那时动了会点错
+  useEffect(() => {
+    const before = known.current
+    known.current = ids.split(',')
+    const fixed = box.current?.closest('.wzk-fixed')
+    if (fixed && !before.includes(known.current[0]!)) fixed.scrollTop = 0
+  }, [ids])
   if (list.length === 0) return <div className="pending-empty">没有等你处理的动作</div>
   return (
-    <section className="pending">
+    <section className="pending" ref={box}>
       <h2 className="section-title tone-warn">
         等你处理 <span className="count">{list.length}</span>
       </h2>
