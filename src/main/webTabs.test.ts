@@ -54,6 +54,9 @@ const hoisted = await vi.hoisted(async () => {
     getTitle = () => this.title
     setTitle = (t: string) => { this.title = t }
     isLoadingMainFrame = () => this.loading
+    /** 正在换页、服务器还没回：网址已经是新的，页面还是旧的 */
+    waiting = false
+    isWaitingForResponse = () => this.waiting
     setLoading = (v: boolean) => { this.loading = v }
     isDestroyed = () => this.destroyed
     close = () => {
@@ -1051,6 +1054,15 @@ describe('RD-0082 返工：带场次号自动连大屏', () => {
     if (finish) wc.emit('did-finish-load')
   }
 
+  /** 整页打不开。真实 Electron 会换成错误页，跟着给错误页补发 dom-ready 和 did-finish-load */
+  function fail(wc: FakeWebContents, url: string): void {
+    wc.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false, url })
+    wc.setURL(url)
+    wc.emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', url, true)
+    wc.emit('dom-ready')
+    wc.emit('did-finish-load')
+  }
+
   it('入口网址和百应按钮打开的一样；direct 直接带场次停在“商品”', () => {
     const entry = new URL(talentScreenUrl(ROOM, 'entry'))
     expect(entry.origin + entry.pathname).toBe('https://compass.jinritemai.com/business_api/home/buyin_redirect/15101')
@@ -1235,15 +1247,70 @@ describe('RD-0082 返工：带场次号自动连大屏', () => {
     expect(t.events.at(-1)).toMatchObject({ attached: true, url: landed(ROOM) })
   })
 
-  it('载入失败会记下来，再开时重载', () => {
+  it('载入失败会记下来，错误页自己的“载入完成”不算载好；再开时重载', () => {
     const t = setup()
     t.auto()
     const wc = t.last().webContents
-    wc.emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', talentScreenUrl(ROOM, 'entry'), true)
+    fail(wc, talentScreenUrl(ROOM, 'entry'))
     expect(t.tabs.getLiveScreenInfo()).toMatchObject({ stage: 'transit', failed: true })
     t.auto()
     expect(wc.loadURL).toHaveBeenCalledTimes(2)
     expect(t.tabs.getLiveScreenInfo().failed).toBe(false)
+
+    // 停在大屏网址上的错误页：不报接上，等多久都不算载完，也不切屏
+    go(wc, COMPASS_LOGIN)
+    t.events.length = 0
+    fail(wc, landed(ROOM, '#product'))
+    vi.advanceTimersByTime(20_000)
+    expect(t.events).toEqual([])
+    expect(t.tabs.getLiveScreenInfo()).toMatchObject({ stage: 'landed', failed: true })
+    expect(t.tabs.getLiveScreenInfo().loadedAt).toBeUndefined()
+    expect(t.tabs.gotoScreenSection('data')).toBe(false)
+
+    // 网好了，运营点“直播大屏”：真的重载
+    wc.loadURL.mockClear()
+    expect(t.tabs.openLiveScreen('talent')).toEqual({ ok: true })
+    expect(wc.loadURL).toHaveBeenCalledTimes(1)
+    go(wc, landed(ROOM))
+    expect(t.tabs.getLiveScreenInfo()).toMatchObject({ failed: false, loadedAt: Date.now() })
+    expect(t.events.at(-1)).toMatchObject({ attached: true })
+  })
+
+  it('入口没打开、随后下播：运营再点一次也会重载，不停在错误页', () => {
+    for (const url of [talentScreenUrl(ROOM, 'entry'), TRANSFER]) {
+      for (const variant of ['talent', undefined] as const) {
+        const t = setup()
+        t.auto()
+        const wc = t.last().webContents
+        fail(wc, url)
+        t.tabs.setLiveRoom(undefined)
+        wc.loadURL.mockClear()
+        expect(t.tabs.openLiveScreen(variant)).toEqual({ ok: true })
+        expect(wc.loadURL).toHaveBeenCalledTimes(1)
+        expect(t.tabs.getLiveScreenInfo()).toMatchObject({ failed: false, background: false })
+      }
+    }
+  })
+
+  it('同一场强制重来、网址只差锚点：真的重新载入，之后还能切屏', () => {
+    const t = setup()
+    t.auto()
+    const wc = t.last().webContents
+    go(wc, landed(ROOM))
+    wc.loadURL.mockClear()
+    vi.advanceTimersByTime(5_000)
+    for (const hash of ['', '#product']) {
+      wc.reload.mockClear()
+      if (hash) wc.setURL(landed(ROOM, hash))
+      t.auto({ via: 'direct', force: true })
+      // loadURL 在这里只会页内跳一下，页面原样不动
+      expect(wc.loadURL).not.toHaveBeenCalled()
+      expect(wc.reload).toHaveBeenCalledTimes(1)
+      expect(t.last().getVisible()).toBe(true)
+      go(wc, landed(ROOM, hash))
+      expect(t.tabs.getLiveScreenInfo()).toMatchObject({ stage: 'landed', loadedAt: Date.now() })
+    }
+    expect(t.tabs.gotoScreenSection('data')).toBe(true)
   })
 
   it('标签开满：如实返回打不开', () => {
@@ -1343,8 +1410,32 @@ describe('RD-0082 返工：带场次号自动连大屏', () => {
     // 迟到的“载入完成”不改时间，免得被当成整页重载
     wc.emit('did-finish-load')
     expect(t.tabs.getLiveScreenInfo().loadedAt).toBe(domAt)
-    wc.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false, url: landed(ROOM) })
+    go(wc, landed(ROOM), false)
     expect(t.tabs.getLiveScreenInfo().loadedAt).toBeUndefined()
+  })
+
+  it('正在换页时不切屏，免得把换页打断；换页被拦下、变成下载：还是原来那一页，照旧能切', () => {
+    const t = setup()
+    t.auto()
+    const wc = t.last().webContents
+    go(wc, landed(ROOM))
+    const loadedAt = Date.now()
+    vi.advanceTimersByTime(5_000)
+    wc.loadURL.mockClear()
+
+    wc.waiting = true
+    wc.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false, url: liveUrl })
+    expect(t.tabs.gotoScreenSection('product')).toBe(false)
+    expect(t.tabs.gotoScreenSection('data')).toBe(false)
+    const nav = { url: liveUrl, preventDefault: vi.fn() }
+    wc.emit('will-navigate', nav)
+    expect(nav.preventDefault).toHaveBeenCalledTimes(1)
+    wc.waiting = false
+    wc.emit('did-stop-loading')
+
+    expect(t.tabs.getLiveScreenInfo()).toMatchObject({ stage: 'landed', failed: false, loadedAt })
+    expect(t.tabs.gotoScreenSection('product')).toBe(true)
+    expect(wc.loadURL.mock.calls).toEqual([[landed(ROOM, '#product')]])
   })
 
   describe('后台打开先露 2 像素画几秒', () => {
@@ -1469,6 +1560,73 @@ describe('RD-0082 返工：带场次号自动连大屏', () => {
     t.tabs.openLiveScreen('shop', { background: true })
     await vi.advanceTimersByTimeAsync(0)
     expect(closedBy()).toEqual(['other', 'other', 'other'])
+  })
+
+  it('大屏早就跳到登录页、或重试又回到中转：运营点“×”仍然要报 user', async () => {
+    for (const retry of [false, true]) {
+      const t = setup()
+      t.auto()
+      const wc = t.last().webContents
+      go(wc, TRANSFER)
+      go(wc, COMPASS_LOGIN)
+      if (retry) {
+        t.auto({ force: true })
+        go(wc, TRANSFER)
+      }
+      t.events.length = 0
+      t.command('close', wc.id)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(t.events.map((e) => [e.id, e.attached, e.meta?.closedBy])).toEqual([[wc.id, false, 'user']])
+    }
+
+    // 普通业务页点“×”和大屏无关
+    const t = setup()
+    t.link('https://buyin.jinritemai.com/dashboard/live/data')
+    t.command('close', t.last().webContents.id)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.events).toEqual([])
+  })
+
+  it('正看着大屏时它崩了、或点了“×”：先回浏览副本，不露出原页', async () => {
+    for (const end of ['crash', 'close']) {
+      const t = setup()
+      t.auto()
+      const screen = t.last().webContents
+      go(screen, landed(ROOM))
+      t.home.emit('wzk-browse-ready', true)
+      expect(t.tabs.enterBrowse()).toEqual({ ok: true })
+      const copy = t.last().webContents.id
+      t.tabs.openLiveScreen()
+      expect(t.tabs.getBrowseState().active).toBe(screen.id)
+      if (end === 'crash') screen.emit('render-process-gone', {}, { reason: 'oom' })
+      else t.command('close', screen.id)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(t.tabs.getBrowseState()).toMatchObject({ active: copy, hasBrowse: true })
+      expect(t.page.getVisible()).toBe(false)
+    }
+  })
+
+  it('页面还没标题时 Electron 给的标题就是网址：标签栏上只写“直播大屏”，不露场次号', () => {
+    const t = setup()
+    t.auto()
+    const wc = t.last().webContents
+    const titles = (): string[] => t.lastTabState().tabs.map((tab) => tab.title)
+    for (const url of [talentScreenUrl(ROOM, 'entry'), landed(ROOM, '#product'), `${TRANSFER}%3Flive_room_id%3D${ROOM}`, TRANSFER]) {
+      wc.setTitle(url.replace('https://', ''))
+      wc.emit('page-title-updated')
+      expect(titles()).toEqual(['直播大屏'])
+    }
+    wc.setTitle('直播大屏-专业版')
+    wc.emit('page-title-updated')
+    expect(titles()).toEqual(['直播大屏-专业版'])
+
+    // 百应按钮先开出来的普通标签也走同一个入口
+    t.link(talentScreenUrl(ROOM_B, 'entry'))
+    const normal = t.last().webContents
+    normal.setTitle(talentScreenUrl(ROOM_B, 'entry').replace('https://', ''))
+    normal.emit('page-title-updated')
+    expect(titles()).toEqual(['直播大屏-专业版', '直播大屏'])
+    expect(JSON.stringify(t.ui.sent)).not.toMatch(new RegExp(`${ROOM}|${ROOM_B}`))
   })
 
   it('商家版不受影响：照旧走直播列表和独立会话，登录中转一直算接上，也不会被场次号换成达人版', () => {

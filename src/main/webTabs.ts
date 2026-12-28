@@ -278,7 +278,7 @@ export function installWebTabs(
   const screenPreloadIds = new Set<number>()
   const failedScreenTabIds = new Set<number>()
   const screenTabs = new Map<number, { timer?: ReturnType<typeof setInterval>; painting: boolean; background?: boolean }>()
-  /** 每个大屏标签的载入情况：target 是软件要开的场次，domAt / loadedAt 是当前这一页的 */
+  /** 每个大屏标签的载入情况：target 是软件要开的场次，domAt / loadedAt 是当前这一页的，真的换了页才清 */
   const screenLoads = new Map<number, { target?: string; domAt?: number; loadedAt?: number }>()
   const warming = new Map<number, { limit: ReturnType<typeof setTimeout>; settle?: ReturnType<typeof setTimeout> }>()
   /** 正在切“数据 / 商品”的标签：切锚点会报载入失败，其实已经切过去了 */
@@ -335,6 +335,12 @@ export function installWebTabs(
     page.setBounds(page.getVisible() ? bounds : workBounds())
     for (const [id, {view, wc}] of children) if (wcAlive(wc)) view.setBounds(warming.has(id) ? warmBounds() : bounds)
   }
+  /** 页面还没有标题时 getTitle 给的是网址，里面有场次号，不能显示出去 */
+  const tabTitle = (id: number, wc: Electron.WebContents): string => {
+    const title = wc.getTitle().trim()
+    if (title.includes('live_room_id') || (screenPreloadIds.has(id) && title.includes('jinritemai.com/'))) return '直播大屏'
+    return title.slice(0, 90) || '业务页面'
+  }
   function notify() {
     if (closed || ui.isDestroyed() || home.isDestroyed()) return
     const wc = current().webContents
@@ -344,7 +350,7 @@ export function installWebTabs(
       active, notice, browse, status, canBrowse: canBrowse(), away: !isHome(home.getURL()),
       back: history.canGoBack(), forward: history.canGoForward(),
       tabs: [...children].map(([id, {wc: childWc}]) => ({
-        id, title: id === browse ? '直播浏览' : !wcAlive(childWc) ? '' : childWc.getTitle().trim().slice(0, 90) || '业务页面'
+        id, title: id === browse ? '直播浏览' : !wcAlive(childWc) ? '' : tabTitle(id, childWc)
       }))
     }
     ui.send('tabs:state', state)
@@ -612,9 +618,11 @@ export function installWebTabs(
   async function remove(id: number, by: 'user' | 'other' = 'other') {
     const child = children.get(id)
     if (!child || closed) return
+    const isScreen = screenPreloadIds.has(id)
     if (active === id) {
       const ids = [...children.keys()]
-      const previous = ids[ids.indexOf(id)-1]
+      // 大屏没了先回浏览副本，和“收至后台”一样：原页一露出来，软件就不点了
+      const previous = isScreen && browse ? browse : ids[ids.indexOf(id)-1]
       await select(previous ?? 0)
       if (closed || active === id) return
     }
@@ -632,7 +640,8 @@ export function installWebTabs(
     clearWarm(id)
     screenLoads.delete(id)
     switching.delete(id)
-    if (wasScreen) emitScreenPage(child.wc, false, undefined, by)
+    // 跳到登录页的大屏早就报过断开了；运营点“×”还要再报，上层靠它知道这一场不再自己打开
+    if (wasScreen || (isScreen && by === 'user')) emitScreenPage(child.wc, false, undefined, by)
     isolatedShopTabIds.delete(id)
     root.removeChildView(child.view)
     notify()
@@ -715,7 +724,7 @@ export function installWebTabs(
             // 6) 软件还在中转的路上，运营自己已经点开了带场次的大屏 → 直接用运营这个网址。
             // 已经是同一场就不动，免得把“商品”页冲掉。
             const shouldNavigate = inTransit(existingId, currentHref)
-              ? screenRoomOf(href) !== undefined
+              ? prevLoadFailed || screenRoomOf(href) !== undefined
               : prevLoadFailed
                 ? !isLogin(cur)
                 : sameLiveScreen(currentHref, href)
@@ -874,8 +883,6 @@ export function installWebTabs(
     })
     wc.on('did-start-navigation', event => {
       if (!event.isMainFrame || event.isSameDocument || closed) return
-      const loads = screenLoads.get(wc.id)
-      if (loads) loads.domAt = loads.loadedAt = undefined
       if (wc === home) available = false
       if (wc.id === browse) {
         browseDocReady = false
@@ -886,6 +893,11 @@ export function installWebTabs(
         notify()
       }
     })
+    /** 换了一页。开始跳转不算：可能被拦下、变成下载，页面还是原来那一页 */
+    const resetLoads = () => {
+      const loads = screenLoads.get(wc.id)
+      if (loads) loads.domAt = loads.loadedAt = undefined
+    }
     const markBrowseDocReady = () => {
       if (closed || !browse || wc.id !== browse || wc.isDestroyed()) return
       browseDocReady = true
@@ -897,17 +909,18 @@ export function installWebTabs(
     wc.on('dom-ready', () => {
       markBrowseDocReady()
       const loads = screenLoads.get(wc.id)
-      if (loads) loads.domAt = Date.now()
+      if (loads && !failedScreenTabIds.has(wc.id)) loads.domAt = Date.now()
     })
     wc.on('did-finish-load', () => {
       markBrowseDocReady()
       if (screenPreloadIds.has(wc.id)) {
-        failedScreenTabIds.delete(wc.id)
+        // 打不开时换上的错误页也会报 dom-ready 和“载入完成”，不能当成载好了、接上了
+        const failed = failedScreenTabIds.has(wc.id)
         const settledUrl = wc.getURL()
-        if (settledUrl) updateScreenTabStatus(wc, settledUrl)
+        if (settledUrl && !(failed && isAttachedScreenFlowUrl(wc.id, settledUrl))) updateScreenTabStatus(wc, settledUrl)
         const loads = screenLoads.get(wc.id)
         // 同一页的载入时间定了就不再变，别处靠它变没变认出整页重载
-        if (loads) loads.loadedAt = screenLoadedAt(wc.id) ?? Date.now()
+        if (loads && !failed) loads.loadedAt = screenLoadedAt(wc.id) ?? Date.now()
         const warm = warming.get(wc.id)
         if (warm && isLiveScreenUrl(settledUrl, mock)) warm.settle ??= setTimeout(() => coolScreen(wc.id), WARM.settleMs)
       }
@@ -918,7 +931,8 @@ export function installWebTabs(
         if (allowed(url) && route(new URL(url)) === startRoute) homeQuery = new URL(url).search
         queryReady()
       }
-      if (screenPreloadIds.has(wc.id)) failedScreenTabIds.delete(wc.id)
+      failedScreenTabIds.delete(wc.id)
+      resetLoads()
       if (handoffToScreenTab(view, url)) return
       updateScreenTabStatus(wc, url)
       notify()
@@ -948,6 +962,7 @@ export function installWebTabs(
       if (wc === home && isMainFrame !== false) queryReady()
       if (screenPreloadIds.has(wc.id) && isMainFrame !== false && code !== -3 && !switching.has(wc.id)) {
         failedScreenTabIds.add(wc.id)
+        resetLoads()
       }
       notify()
     })
@@ -1130,11 +1145,17 @@ export function installWebTabs(
     // 运营正在这个标签里登录，别把扫码页冲掉
     const signingIn = front && !transit && isLogin(new URL(current))
     if (!background) select(id)
-    if (options.force === true || (!signingIn && (!same || failedScreenTabIds.has(id)))) {
+    const failed = failedScreenTabIds.has(id)
+    if (options.force === true || (!signingIn && (!same || failed))) {
       failedScreenTabIds.delete(id)
-      screenLoads.set(id, { target: room })
+      const loads = screenLoads.get(id)
+      if (loads) loads.target = room
       if (background) warmScreen(id)
-      load(existing.view, href, referrer)
+      const { wc } = existing
+      const shownUrl = wc.navigationHistory.getAllEntries()[wc.navigationHistory.getActiveIndex()]?.url ?? ''
+      // 和现在这一页只差锚点时，loadURL 只在页内跳一下，页面并没有重来
+      if (!failed && shownUrl.split('#')[0] === href.split('#')[0]) wc.reload()
+      else load(existing.view, href, referrer)
     }
     return { ok: true }
   }
@@ -1190,7 +1211,7 @@ export function installWebTabs(
         const existing = children.get(existingId)!
         const currentHref = existing.wc.getURL() || existing.initial
         let onLogin = false
-        try { onLogin = isLogin(new URL(currentHref)) } catch { onLogin = false }
+        try { onLogin = !inTransit(existingId, currentHref) && isLogin(new URL(currentHref)) } catch { onLogin = false }
         if (!onLogin) {
           failedScreenTabIds.delete(existingId)
           load(existing.view, currentHref)
@@ -1242,12 +1263,15 @@ export function installWebTabs(
     if (closed || home.isDestroyed()) return false
     const id = findScreenTab()
     if (id === undefined || !isScreenBackground(id) || failedScreenTabIds.has(id) || screenLoadedAt(id) === undefined) return false
+    const { wc } = children.get(id)!
+    // 正在换页时切锚点，会把换页打断
+    if (wc.isWaitingForResponse()) return false
     const url = tabUrl(id)
     const target = withScreenSection(url, section)
     if (target === undefined) return false
     if (screenSectionOf(url) === section) return true
     switching.add(id)
-    void children.get(id)!.wc.loadURL(target).catch(() => {}).finally(() => switching.delete(id))
+    void wc.loadURL(target).catch(() => {}).finally(() => switching.delete(id))
     return true
   }
   return {
