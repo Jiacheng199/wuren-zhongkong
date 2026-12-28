@@ -10,7 +10,7 @@ import {
   type ProductRankSortBy,
   type PrompterProductRankConfig
 } from '@shared/productMetrics'
-import { DEFAULT_PROMPTER_SCREEN, type PrompterScreenConfig } from '@shared/prompterScreen'
+import { DEFAULT_PROMPTER_SCREEN, OBS_PICTURE_FPS, OBS_SOURCE_NAME_MAX, type PrompterScreenConfig } from '@shared/prompterScreen'
 import { DEFAULT_LIMITS, DEFAULT_VOICE, type AutomationLevel, type Product, type ProductKnowledge, type SessionConfig, type TimelineRule } from '@shared/types'
 
 function cloneDefaultPrompterProductRank(): PrompterProductRankConfig {
@@ -172,6 +172,50 @@ function sanitizePrompterProductRank(raw: unknown, problems: string[]): Prompter
         out.collectFields = fields
       }
     }
+  }
+  return out
+}
+
+/** 提词屏上的实时评论、下单提示、OBS 画面（RD-0088～0090） */
+function sanitizePrompterScreen(raw: unknown, problems: string[]): PrompterScreenConfig {
+  const out = cloneDefaultPrompterScreen()
+  if (raw === undefined) return out // 旧配置文件没有这个字段：用默认，不算问题
+  if (!isObj(raw)) {
+    problems.push('「提词屏」的设置格式不对，已恢复成默认')
+    return out
+  }
+  const group = (key: keyof PrompterScreenConfig, label: string): Record<string, unknown> => {
+    const v = raw[key]
+    if (isObj(v)) return v
+    if (v !== undefined) problems.push(`「${label}」格式不对，已恢复成默认`)
+    return {}
+  }
+  const flag = (v: unknown, label: string, fallback: boolean): boolean => {
+    if (typeof v === 'boolean') return v
+    if (v !== undefined) problems.push(`「${label}」开关格式不对，已改成${fallback ? '开启' : '关闭'}`)
+    return fallback
+  }
+  const comments = group('liveComments', '提词屏实时评论')
+  out.liveComments.enabled = flag(comments.enabled, '提词屏实时评论', out.liveComments.enabled)
+  out.liveComments.showUser = flag(comments.showUser, '提词屏评论显示昵称', out.liveComments.showUser)
+  out.orderAlert.enabled = flag(group('orderAlert', '提词屏下单提示').enabled, '提词屏下单提示', out.orderAlert.enabled)
+
+  const obs = group('obs', '提词屏 OBS 画面')
+  out.obs.enabled = flag(obs.enabled, '提词屏 OBS 画面', out.obs.enabled)
+  if (obs.mode === 'camera' || obs.mode === 'source') out.obs.mode = obs.mode
+  else if (obs.mode !== undefined) problems.push('「OBS 画面从哪来」填得不对，已改成整个直播画面')
+  if (typeof obs.source === 'string') {
+    out.obs.source = obs.source.trim()
+    if (Array.from(out.obs.source).length > OBS_SOURCE_NAME_MAX) {
+      out.obs.source = Array.from(out.obs.source).slice(0, OBS_SOURCE_NAME_MAX).join('').trim()
+      problems.push(`「OBS 画面看哪个来源」超过 ${OBS_SOURCE_NAME_MAX} 字，已截掉后面的部分`)
+    }
+  } else if (obs.source !== undefined) problems.push('「OBS 画面看哪个来源」格式不对，已改成跟着 OBS 现在的场景')
+  if (obs.fps !== undefined) {
+    const { min, max } = OBS_PICTURE_FPS
+    const n = typeof obs.fps === 'number' && Number.isFinite(obs.fps) ? Math.round(obs.fps) : NaN
+    out.obs.fps = Number.isNaN(n) ? OBS_PICTURE_FPS.default : Math.min(max, Math.max(min, n))
+    if (out.obs.fps !== obs.fps) problems.push(`「OBS 画面每秒几帧」${String(obs.fps)} 超出允许范围（${min}–${max} 的整数），已改成 ${out.obs.fps}`)
   }
   return out
 }
@@ -438,6 +482,7 @@ export function sanitizeConfig(raw: unknown, options: SanitizeOptions = {}): San
   config.voiceIntentModel = sanitizeVoiceIntentModel(raw.voiceIntentModel, problems)
   config.commentReply = sanitizeCommentReply(raw.commentReply, problems)
   config.prompterProductRank = sanitizePrompterProductRank(raw.prompterProductRank, problems)
+  config.prompterScreen = sanitizePrompterScreen(raw.prompterScreen, problems)
   config.overrideManualWhileRunning = sanitizeOverrideManualWhileRunning(raw.overrideManualWhileRunning, problems)
 
   if (isObj(raw.limits)) {

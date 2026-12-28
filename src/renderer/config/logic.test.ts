@@ -257,17 +257,11 @@ describe('有没有改动、在哪几页', () => {
     expect(at({ voiceDirectExplain: { enabled: true } })).toEqual(['explain'])
     expect(at({ overrideManualWhileRunning: false })).toEqual(['explain'])
     expect(at({ keepExplain: { enabled: true, intervalSec: 60 } })).toEqual(['explain'])
-    expect(at({ prompterProductRank: { ...saved.prompterProductRank!, autoConnect: false } })).toEqual(['explain'])
-    expect(at({ prompterProductRank: { ...saved.prompterProductRank!, sourceVariant: 'shop' } })).toEqual(['explain'])
-    expect(at({ prompterProductRank: { ...saved.prompterProductRank!, sortBy: 'gmv' } })).toEqual(['explain'])
-    expect(
-      at({
-        prompterProductRank: {
-          ...saved.prompterProductRank!,
-          collectFields: { ...saved.prompterProductRank!.collectFields!, stock: true }
-        }
-      })
-    ).toEqual(['explain'])
+    expect(at({ prompterProductRank: { ...saved.prompterProductRank!, sortBy: 'gmv' } })).toEqual(['prompter'])
+    expect(at({ prompterScreen: { ...saved.prompterScreen!, orderAlert: { enabled: false } } })).toEqual(['prompter'])
+    expect(at({ prompterScreen: { ...saved.prompterScreen!, obs: { ...saved.prompterScreen!.obs, source: '动画' } } })).toEqual(['prompter'])
+    // 保存提示里的页名按菜单的顺序
+    expect(sectionNames(dirtySections({ ...saved, voiceIntentModel: { enabled: true }, prompterScreen: { ...saved.prompterScreen!, orderAlert: { enabled: false } } }, saved, true))).toBe('“播素材”、“提词屏”、“AI 模型”')
     expect(at({ commentReply: { ...saved.commentReply!, enabled: true } })).toEqual(['comments'])
     expect(at({ comments: { answers: [], knowledge: { text: 'x' } } })).toEqual(['comments'])
     expect(at({}, true)).toEqual(['media'])

@@ -1,0 +1,207 @@
+// @vitest-environment jsdom
+/** “提词屏”一页：开关发出的改动、选 OBS 来源、旧版主程序没有接口时不崩 */
+import { act, createElement as h } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DEFAULT_PROMPTER_SCREEN, type ObsSourceList, type PrompterScreenConfig } from '@shared/prompterScreen'
+import type { SessionConfig } from '@shared/types'
+import { defaultConfig } from '../../main/config/sanitize'
+import { hasPrompterScreenApi, obsFpsOptions, obsSourceOptions } from './logic'
+import { PrompterPanel } from './PrompterPanel'
+
+const LIST: ObsSourceList = { ok: true, scenes: ['主场景', '素材'], inputs: ['小动画'] }
+const DOWN: ObsSourceList = { ok: false, message: '没连上 OBS', scenes: [], inputs: [] }
+const listObsSources = vi.fn(async (): Promise<ObsSourceList> => LIST)
+const openWindow = vi.fn(async () => undefined)
+const onPatch = vi.fn<(p: Partial<SessionConfig>) => void>()
+const onGo = vi.fn()
+let mediaStatus: (s: unknown) => void
+
+let host: HTMLDivElement
+let root: Root
+const configWith = (patch: Partial<PrompterScreenConfig> = {}, rest: Partial<SessionConfig> = {}): SessionConfig => ({ ...defaultConfig(), prompterScreen: { ...DEFAULT_PROMPTER_SCREEN, ...patch }, ...rest })
+const source = (patch: Partial<PrompterScreenConfig['obs']> = {}): SessionConfig => configWith({ obs: { enabled: true, mode: 'source', source: '', fps: 10, ...patch } })
+const panel = (config: SessionConfig) => h(PrompterPanel, { config, onPatch, onGo })
+const render = (config: SessionConfig) => act(async () => root.render(panel(config)))
+const toggle = (label: string): HTMLInputElement => [...host.querySelectorAll('label')].find((l) => l.querySelector('b')?.textContent === label)!.querySelector('input')!
+const button = (text: string): HTMLButtonElement => [...host.querySelectorAll('button')].find((b) => b.textContent === text)!
+const select = (): HTMLSelectElement => host.querySelector('select')!
+const click = (el: HTMLElement) => act(async () => el.click())
+
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal('wzk', { openWindow })
+  vi.stubGlobal('wzkPrompter', { listObsSources })
+  vi.stubGlobal('wzkMedia', {
+    onStatus: (l: (s: unknown) => void) => {
+      mediaStatus = l
+      return () => undefined
+    }
+  })
+  host = document.createElement('div')
+  document.body.appendChild(host)
+  root = createRoot(host)
+})
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+  vi.unstubAllGlobals()
+  vi.clearAllMocks()
+  listObsSources.mockImplementation(async () => LIST)
+})
+
+describe('评论和下单提示', () => {
+  it('打开提词屏；三个开关各发各的改动，别的设置不动', async () => {
+    await render(configWith())
+    await click(button('打开提词屏'))
+    expect(openWindow).toHaveBeenCalledWith('prompter')
+    await click(toggle('实时评论'))
+    expect(onPatch).toHaveBeenLastCalledWith({ prompterScreen: { ...DEFAULT_PROMPTER_SCREEN, liveComments: { enabled: false, showUser: true } } })
+    await click(toggle('评论前面显示昵称'))
+    expect(onPatch).toHaveBeenLastCalledWith({ prompterScreen: { ...DEFAULT_PROMPTER_SCREEN, liveComments: { enabled: true, showUser: false } } })
+    await click(toggle('下单提示'))
+    expect(onPatch).toHaveBeenLastCalledWith({ prompterScreen: { ...DEFAULT_PROMPTER_SCREEN, orderAlert: { enabled: false } } })
+  })
+  it('实时评论关着时，昵称开关置灰', async () => {
+    await render(configWith({ liveComments: { enabled: false, showUser: true } }))
+    expect(toggle('评论前面显示昵称').disabled).toBe(true)
+  })
+  it('软件不会自己连大屏时，下单提示下面说明', () => {
+    const note = '要你自己打开直播大屏'
+    const rank = defaultConfig().prompterProductRank!
+    expect(renderToStaticMarkup(panel(configWith()))).not.toContain(note)
+    expect(renderToStaticMarkup(panel(configWith({}, { prompterProductRank: { ...rank, autoConnect: false } })))).toContain(note)
+    expect(renderToStaticMarkup(panel(configWith({}, { prompterProductRank: { ...rank, enabled: false } })))).toContain(note)
+    expect(renderToStaticMarkup(panel(configWith({ orderAlert: { enabled: false } }, { prompterProductRank: { ...rank, enabled: false } })))).not.toContain(note)
+  })
+})
+
+describe('OBS 画面', () => {
+  it('关着时只有开关；整个直播画面要提醒启动虚拟摄像机，不去读来源', async () => {
+    await render(configWith())
+    expect(host.querySelector('input[name="obsPictureMode"]')).toBeNull()
+    await click(toggle('在提词屏上显示 OBS 的画面'))
+    expect(onPatch).toHaveBeenLastCalledWith({ prompterScreen: { ...DEFAULT_PROMPTER_SCREEN, obs: { ...DEFAULT_PROMPTER_SCREEN.obs, enabled: true } } })
+    await render(source({ mode: 'camera' }))
+    expect(host.textContent).toContain('启动虚拟摄像机')
+    expect(select()).toBeNull()
+    expect(listObsSources).not.toHaveBeenCalled()
+    await click(toggle('OBS 里的某个场景或来源'))
+    expect(onPatch.mock.lastCall![0].prompterScreen!.obs.mode).toBe('source')
+  })
+  it('来源分场景、来源两组，第一项是跟着现在的场景；选了就发出改动', async () => {
+    await render(source())
+    expect(select().options[0]!.textContent).toBe('跟着 OBS 现在的场景')
+    expect([...select().querySelectorAll('optgroup')].map((g) => [g.label, [...g.children].map((o) => o.textContent)])).toEqual([
+      ['场景', ['主场景', '素材']],
+      ['来源', ['小动画']]
+    ])
+    await act(async () => {
+      select().value = '小动画'
+      select().dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(onPatch.mock.lastCall![0].prompterScreen!.obs).toEqual({ enabled: true, mode: 'source', source: '小动画', fps: 10 })
+    await click(button('重新读取'))
+    expect(listObsSources).toHaveBeenCalledTimes(2)
+  })
+  it('保存过的名字 OBS 里没有：照样选中它，标明没找到', async () => {
+    await render(source({ source: '旧动画' }))
+    expect(select().value).toBe('旧动画')
+    expect(select().selectedOptions[0]!.textContent).toBe('旧动画（OBS 里没找到）')
+    expect(host.textContent).toContain('提词屏上不会有画面')
+  })
+  it('没连上：写原因，给去“播素材”页的按钮；这时不说“没找到”。连上以后自己重读', async () => {
+    listObsSources.mockImplementation(async () => DOWN)
+    await render(source({ source: '小动画' }))
+    expect(host.textContent).toContain('没连上 OBS')
+    expect(select().selectedOptions[0]!.textContent).toBe('小动画')
+    await click(button('去“播素材”页看 OBS 连接'))
+    expect(onGo).toHaveBeenCalledWith('media')
+
+    listObsSources.mockImplementation(async () => LIST)
+    await act(async () => mediaStatus({ obs: { state: 'connected' } }))
+    expect(host.textContent).not.toContain('没连上 OBS')
+    expect(select().querySelectorAll('optgroup')).toHaveLength(2)
+    const times = listObsSources.mock.calls.length
+    await act(async () => mediaStatus({ obs: { state: 'connected' } }))
+    expect(listObsSources).toHaveBeenCalledTimes(times)
+  })
+  it('没连上的原因变了（没打开 → 密码没填 → 密码不对），这里跟着变；没变就不重读', async () => {
+    let message = '没打开'
+    const push = (obs: { state: string; message?: string }) => act(async () => mediaStatus({ obs }))
+    listObsSources.mockImplementation(async () => ({ ...DOWN, message }))
+    await render(source())
+    await push({ state: 'off' })
+    message = 'OBS 设了密码，软件里还没填'
+    await push({ state: 'connecting' })
+    await push({ state: 'authFailed', message })
+    expect(host.textContent).toContain('软件里还没填')
+    message = 'OBS 的密码不对'
+    await push({ state: 'authFailed', message })
+    expect(host.textContent).toContain('OBS 的密码不对')
+    const times = listObsSources.mock.calls.length
+    await push({ state: 'authFailed', message })
+    expect(listObsSources).toHaveBeenCalledTimes(times)
+  })
+  it('OBS 连接没打开：写明在“播素材”页的哪里打开、要保存；打开了没连上的不这么说', async () => {
+    listObsSources.mockImplementation(async () => DOWN)
+    await render(source())
+    await act(async () => mediaStatus({ obs: { state: 'off' } }))
+    expect(host.textContent).toContain('在“播素材”页的“画面怎么进直播间”里选“用 OBS”，再点“保存”')
+    expect(host.textContent).not.toContain('没连上 OBS')
+    await click(button('去“播素材”页打开 OBS 连接'))
+    expect(onGo).toHaveBeenCalledWith('media')
+    await act(async () => mediaStatus({ obs: { state: 'reconnecting', message: '没连上 OBS' } }))
+    expect(host.textContent).toContain('没连上 OBS')
+    expect(host.textContent).not.toContain('画面怎么进直播间')
+  })
+  it('读取时报错也只是显示原因', async () => {
+    listObsSources.mockImplementation(async () => Promise.reject(new Error("Error invoking remote method 'x': Error: 读不到")))
+    await render(source())
+    expect(host.querySelector('.warn')!.textContent).toMatch(/^读不到去“播素材”页/)
+    expect(button('重新读取').disabled).toBe(false)
+  })
+  it('帧数选中保存的那个；不是 5 / 10 / 15 时照实列出来', async () => {
+    const fps = () => [...host.querySelectorAll('[aria-label="OBS 画面每秒几帧"] button')].map((b) => [b.textContent, b.getAttribute('aria-checked')])
+    await render(source())
+    expect(fps()).toEqual([['5 帧', 'false'], ['10 帧', 'true'], ['15 帧', 'false']])
+    await render(source({ fps: 8 }))
+    expect(fps()).toEqual([['5 帧', 'false'], ['8 帧', 'true'], ['10 帧', 'false'], ['15 帧', 'false']])
+    expect(onPatch).not.toHaveBeenCalled()
+    await click(button('15 帧'))
+    expect(onPatch.mock.lastCall![0].prompterScreen!.obs.fps).toBe(15)
+  })
+})
+
+it('旧版主程序没有 window.wzkPrompter：不崩，新的几项置灰并说明，商品榜照常能改', () => {
+  vi.stubGlobal('wzkPrompter', undefined)
+  vi.stubGlobal('wzkMedia', undefined)
+  const { prompterScreen: _, ...old } = source()
+  for (const config of [source(), old]) {
+    const html = renderToStaticMarkup(panel(config))
+    expect(html).toContain('升级软件后才能用')
+    expect(html.match(/is-disabled/g)).toHaveLength(4)
+    expect(html).toContain('在提词屏显示近 5 分钟商品榜')
+    expect(html).not.toContain('<select')
+  }
+})
+
+describe('选来源的纯逻辑', () => {
+  it('还没读到列表：保存过的名字单独列出来，不说没找到', () => {
+    expect(obsSourceOptions(null, '动画')).toEqual({ unlisted: true, missing: false, groups: [] })
+    expect(obsSourceOptions(DOWN, '动画')).toEqual({ unlisted: true, missing: false, groups: [] })
+    expect(obsSourceOptions({ ok: true, scenes: [], inputs: [] }, '动画')).toEqual({ unlisted: true, missing: true, groups: [] })
+  })
+  it('跟着现在的场景、名字在列表里：不用单独列', () => {
+    expect(obsSourceOptions(LIST, '')).toMatchObject({ unlisted: false, missing: false })
+    expect(obsSourceOptions(LIST, '素材')).toMatchObject({ unlisted: false, missing: false })
+    expect(obsSourceOptions({ ...LIST, inputs: [] }, '').groups).toEqual([{ label: '场景', names: ['主场景', '素材'] }])
+  })
+  it('帧数去重、从小到大；有没有接口', () => {
+    expect(obsFpsOptions(10)).toEqual([5, 10, 15])
+    expect(obsFpsOptions(20)).toEqual([5, 10, 15, 20])
+    expect(hasPrompterScreenApi({})).toBe(false)
+    expect(hasPrompterScreenApi({ wzkPrompter: { listObsSources } })).toBe(true)
+  })
+})

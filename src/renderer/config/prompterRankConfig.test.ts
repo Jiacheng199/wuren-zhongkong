@@ -5,8 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_PRODUCT_COLLECT_FIELDS, DEFAULT_PROMPTER_PRODUCT_RANK } from '@shared/productMetrics'
 import type { SessionConfig } from '@shared/types'
 import { defaultConfig, sanitizeConfig } from '../../main/config/sanitize'
-import { ModeSection, PrompterRankSection } from './ExplainPanel'
+import { ExplainPanel, ModeSection } from './ExplainPanel'
 import { dirtySections } from './logic'
+import { PrompterPanel, PrompterRankSection } from './PrompterPanel'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -149,7 +150,7 @@ describe('提词屏 · 直播大屏后台采集配置（RD-0068 / RD-0082）', (
     expect(fieldCheckboxes().every((f) => f.disabled)).toBe(true)
   })
 
-  it('dirtySections 能识别 prompterProductRank 任意字段变化并归类到 explain 页', () => {
+  it('dirtySections 能识别 prompterProductRank 任意字段变化并归类到“提词屏”页', () => {
     const saved = defaultConfig()
     expect(dirtySections(saved, saved, false)).toEqual([])
 
@@ -167,7 +168,7 @@ describe('提词屏 · 直播大屏后台采集配置（RD-0068 / RD-0082）', (
         ...saved,
         prompterProductRank: { ...DEFAULT_PROMPTER_PRODUCT_RANK, ...patch }
       }
-      expect(dirtySections(changed, saved, false)).toEqual(['explain'])
+      expect(dirtySections(changed, saved, false)).toEqual(['prompter'])
     }
   })
 
@@ -192,6 +193,15 @@ describe('提词屏 · 直播大屏后台采集配置（RD-0068 / RD-0082）', (
     expect(host.textContent).toContain('点击-成交转化率')
     expect(host.textContent).toContain('曝光-成交转化率')
   })
+})
+
+it('商品榜的设置在“提词屏”页，“讲解”页不再有', () => {
+  const props = { config: defaultConfig(), onPatch: vi.fn(), onGo: vi.fn() }
+  act(() => root.render(h(PrompterPanel, props)))
+  expect(groupRadios('商品榜展示条数')).toHaveLength(8)
+  act(() => root.render(h(ExplainPanel, props)))
+  expect(host.textContent).toContain('持续讲解')
+  expect(host.textContent).not.toContain('直播大屏')
 })
 
 describe('讲解页 · RD-0081 接管中覆盖手动操作开关', () => {

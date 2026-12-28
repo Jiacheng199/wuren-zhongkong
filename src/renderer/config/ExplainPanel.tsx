@@ -1,14 +1,6 @@
 /** “讲解”一页：听到“N 号链接”以后怎么做、持续讲解、口令词、让模型判断（只显示状态）、话术记录 */
 import { useState } from 'react'
 import type { ConfigSection } from '@shared/ipc'
-import {
-  DEFAULT_PRODUCT_COLLECT_FIELDS,
-  DEFAULT_PROMPTER_PRODUCT_RANK,
-  PROMPTER_PRODUCT_RANK_TOP_N,
-  type LiveScreenVariant,
-  type ProductCollectFields,
-  type ProductRankSortBy
-} from '@shared/productMetrics'
 import type { SessionConfig } from '@shared/types'
 import { DEFAULT_KEEP_EXPLAIN, KEEP_EXPLAIN_INTERVAL } from '../../main/config/sanitize'
 import { Choice, Fold, NumberInput, Row, Section, Toggle, WordList } from './fields'
@@ -41,7 +33,6 @@ export function ExplainPanel({ config, onPatch, onGo }: Props) {
     <>
       <ModeSection config={config} onPatch={onPatch} />
       <KeepSection config={config} onPatch={onPatch} />
-      <PrompterRankSection config={config} onPatch={onPatch} />
       <WordsSection config={config} onPatch={onPatch} onGo={onGo} />
       <TranscriptSection />
     </>
@@ -138,151 +129,6 @@ function KeepSection({ config, onPatch }: Pick<Props, 'config' | 'onPatch'>) {
           现在用不了：上面选的是{mode === 'off' ? '关着' : '“只提示”'}，要先换成另外三项之一。{keep.enabled && '开关还留着，换了以后就起作用。'}
         </p>
       )}
-    </Section>
-  )
-}
-
-const SOURCE_VARIANT_OPTIONS: readonly { value: LiveScreenVariant; label: string }[] = [
-  { value: 'talent', label: '达人版' },
-  { value: 'shop', label: '商家罗盘' }
-]
-
-const SORT_BY_OPTIONS: readonly { value: ProductRankSortBy; label: string }[] = [
-  { value: 'clicks5m', label: '近 5 分钟点击' },
-  { value: 'clickRate', label: '点击率' },
-  { value: 'conversionRate', label: '转化率' },
-  { value: 'gmv', label: '累计成交额' }
-]
-
-const COLLECT_FIELD_OPTIONS: readonly { key: keyof ProductCollectFields; label: string }[] = [
-  { key: 'clicks5m', label: '近5分点击' },
-  { key: 'clickRate', label: '点击率' },
-  { key: 'conversionRate', label: '转化率' },
-  { key: 'gmv', label: '成交额' },
-  { key: 'stock', label: '库存' },
-  { key: 'overview', label: '大盘实时概况' }
-]
-
-/** 提词屏“直播大屏后台采集”开关与展示设置（RD-0068 / RD-0082） */
-export function PrompterRankSection({ config, onPatch }: Pick<Props, 'config' | 'onPatch'>) {
-  const rank = {
-    ...DEFAULT_PROMPTER_PRODUCT_RANK,
-    ...config.prompterProductRank,
-    autoConnect: config.prompterProductRank?.autoConnect ?? DEFAULT_PROMPTER_PRODUCT_RANK.autoConnect ?? true,
-    sourceVariant: config.prompterProductRank?.sourceVariant ?? DEFAULT_PROMPTER_PRODUCT_RANK.sourceVariant ?? 'talent',
-    sortBy: config.prompterProductRank?.sortBy ?? DEFAULT_PROMPTER_PRODUCT_RANK.sortBy ?? 'clicks5m',
-    collectFields: {
-      ...DEFAULT_PRODUCT_COLLECT_FIELDS,
-      ...config.prompterProductRank?.collectFields
-    }
-  }
-  const topNOptions = Array.from(
-    { length: PROMPTER_PRODUCT_RANK_TOP_N.max - PROMPTER_PRODUCT_RANK_TOP_N.min + 1 },
-    (_, i) => PROMPTER_PRODUCT_RANK_TOP_N.min + i
-  )
-  const update = (patch: Partial<NonNullable<SessionConfig['prompterProductRank']>>): void => {
-    onPatch({ prompterProductRank: { ...rank, ...patch } })
-  }
-  const activeFieldCount = COLLECT_FIELD_OPTIONS.filter((o) => rank.collectFields[o.key]).length
-  const toggleField = (key: keyof ProductCollectFields, checked: boolean): void => {
-    if (!checked && activeFieldCount <= 1) return
-    update({ collectFields: { ...rank.collectFields, [key]: checked } })
-  }
-  return (
-    <Section title="提词屏 · 直播大屏后台采集">
-      <Toggle
-        label="在提词屏显示近 5 分钟商品榜"
-        desc="在主播提词屏左侧展示直播大屏商品排行、点击率、转化率与大盘实时概况。"
-        checked={rank.enabled}
-        onChange={(enabled) => update({ enabled })}
-      />
-      <Toggle
-        label="进入中控台后自动后台连接直播大屏"
-        desc="进入百应直播中控台后自动在后台静默连接大屏数据页并保活采数，不切走当前操作页面。"
-        checked={rank.autoConnect}
-        disabled={!rank.enabled}
-        onChange={(autoConnect) => update({ autoConnect })}
-      />
-      <Row label="默认大屏来源" desc="达人版复用百应登录；商家罗盘使用独立商家会话。">
-        <div className="radios" role="radiogroup" aria-label="默认大屏来源">
-          {SOURCE_VARIANT_OPTIONS.map((opt) => (
-            <button
-              key={opt.value}
-              type="button"
-              role="radio"
-              aria-checked={rank.sourceVariant === opt.value}
-              className={rank.sourceVariant === opt.value ? 'primary' : undefined}
-              disabled={!rank.enabled}
-              onClick={() => update({ sourceVariant: opt.value })}
-            >
-              {opt.label}
-            </button>
-          ))}
-        </div>
-      </Row>
-      <Row label="展示条数">
-        <div className="radios" role="radiogroup" aria-label="商品榜展示条数">
-          {topNOptions.map((n) => (
-            <button
-              key={n}
-              type="button"
-              role="radio"
-              aria-checked={rank.topN === n}
-              className={rank.topN === n ? 'primary' : undefined}
-              disabled={!rank.enabled}
-              onClick={() => update({ topN: n })}
-            >
-              {n} 个
-            </button>
-          ))}
-        </div>
-      </Row>
-      <Row label="排序口径">
-        <div className="radios" role="radiogroup" aria-label="商品榜排序口径">
-          {SORT_BY_OPTIONS.map((opt) => (
-            <button
-              key={opt.value}
-              type="button"
-              role="radio"
-              aria-checked={rank.sortBy === opt.value}
-              className={rank.sortBy === opt.value ? 'primary' : undefined}
-              disabled={!rank.enabled}
-              onClick={() => update({ sortBy: opt.value })}
-            >
-              {opt.label}
-            </button>
-          ))}
-        </div>
-      </Row>
-      <Row label="采集与展示内容" desc="至少保留一项；勾选后提词屏与大屏采集同步生效。">
-        <div className="radios" role="group" aria-label="采集与展示内容">
-          {COLLECT_FIELD_OPTIONS.map((opt) => {
-            const checked = rank.collectFields[opt.key]
-            const lockedLast = checked && activeFieldCount <= 1
-            return (
-              <label key={opt.key} className={`radio${checked ? ' on' : ''}${!rank.enabled ? ' disabled' : ''}`} title={lockedLast ? '至少保留一项采集内容' : undefined}>
-                <input
-                  type="checkbox"
-                  checked={checked}
-                  disabled={!rank.enabled || lockedLast}
-                  onChange={(e) => toggleField(opt.key, e.target.checked)}
-                />
-                <span>{opt.label}</span>
-              </label>
-            )
-          })}
-        </div>
-      </Row>
-      <Toggle
-        label="高亮「正在起量 / 点高转化低」提醒"
-        desc="对点击突然上涨或点击高但转化偏低的商品做色条和胶囊高亮。"
-        checked={rank.highlightSignals}
-        disabled={!rank.enabled}
-        onChange={(highlightSignals) => update({ highlightSignals })}
-      />
-      <p className="hint note">
-        内置浏览器「直播大屏」标签采用纯只读采集（不点击、不修改页面）。也可以直接在主控制台「直播大屏状态条」随时切换采集内容、排序口径与前后台视图，无需进配置页。建议在大屏右上角「配置列表」勾选「曝光-点击转化率」和「点击-成交转化率」；未勾选点击转化时，提词屏会自动回退显示曝光-成交转化率。
-      </p>
     </Section>
   )
 }

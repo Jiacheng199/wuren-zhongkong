@@ -2,6 +2,7 @@
  * 配置界面的纯逻辑：排品、规则默认值、脚本模板。不碰 DOM，方便测试。
  */
 import type { ConfigSection } from '@shared/ipc'
+import type { ObsSourceList } from '@shared/prompterScreen'
 import type { ActionKind, ModelApiInput, ModelApiStatus, Product, SessionConfig, TimelineRule } from '@shared/types'
 import { buildRequest } from '../../main/timeline/schedule'
 
@@ -247,9 +248,10 @@ export function dirtySections(draft: SessionConfig, saved: SessionConfig, mediaD
   const diff = (pick: (c: SessionConfig) => unknown): boolean => !sameValue(pick(draft), pick(saved))
   const out: ConfigSection[] = []
   if (diff((c) => c.products)) out.push('products')
-  if (diff((c) => [c.voice, c.levels.F2, c.voiceDirectExplain, c.overrideManualWhileRunning !== false, c.keepExplain, c.prompterProductRank, EXPLAIN_LIMITS.map((k) => c.limits[k])])) out.push('explain')
+  if (diff((c) => [c.voice, c.levels.F2, c.voiceDirectExplain, c.overrideManualWhileRunning !== false, c.keepExplain, EXPLAIN_LIMITS.map((k) => c.limits[k])])) out.push('explain')
   if (diff((c) => [c.comments, c.commentReply, c.limits.autoCountdownSec])) out.push('comments')
   if (mediaDirty) out.push('media')
+  if (diff((c) => [c.prompterScreen, c.prompterProductRank])) out.push('prompter')
   if (diff((c) => [c.timeline, c.levels.F1, c.levels.F3, PAUSED_LIMITS.map((k) => c.limits[k])])) out.push('script')
   if (diff((c) => c.voiceIntentModel)) out.push('ai')
   return out
@@ -313,6 +315,32 @@ export const LEVEL_LABEL: Record<SessionConfig['levels']['F1'], string> = { off:
 export function hasMediaApi(w: unknown = globalThis): boolean {
   const api = (w as { wzkMedia?: { getSettings?: unknown } } | undefined)?.wzkMedia
   return !!api && typeof api.getSettings === 'function'
+}
+
+// ---------- 提词屏 ----------
+
+/** 有没有 window.wzkPrompter（旧版主程序配新界面时没有，这时实时评论、下单提示、OBS 画面都用不了） */
+export function hasPrompterScreenApi(w: unknown = globalThis): boolean {
+  const api = (w as { wzkPrompter?: { listObsSources?: unknown } } | undefined)?.wzkPrompter
+  return !!api && typeof api.listObsSources === 'function'
+}
+
+/**
+ * 选 OBS 来源的下拉里有哪些。unlisted：已保存的名字不在列表里，要单独加一项，不能让下拉显示成别的；
+ * missing：读到了列表、确实没有这个名字。没读到列表时说不准，只显示名字。
+ */
+export function obsSourceOptions(list: ObsSourceList | null, saved: string): { unlisted: boolean; missing: boolean; groups: { label: string; names: string[] }[] } {
+  const groups = [
+    { label: '场景', names: list?.scenes ?? [] },
+    { label: '来源', names: list?.inputs ?? [] }
+  ].filter((g) => g.names.length)
+  const unlisted = saved !== '' && !groups.some((g) => g.names.includes(saved))
+  return { unlisted, missing: unlisted && list?.ok === true, groups }
+}
+
+/** 可以选的帧数。保存的不是这三个之一时也列出来 */
+export function obsFpsOptions(saved: number): number[] {
+  return [...new Set([5, 10, 15, saved])].sort((a, b) => a - b)
 }
 
 /**

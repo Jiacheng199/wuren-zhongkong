@@ -1,6 +1,340 @@
-/** 开播配置“提词屏”页：主播副屏上显示什么 */
+/** “提词屏”一页：主播副屏上显示什么（RD-0088～0090）。商品榜也在这一页 */
+import { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  DEFAULT_PRODUCT_COLLECT_FIELDS,
+  DEFAULT_PROMPTER_PRODUCT_RANK,
+  PROMPTER_PRODUCT_RANK_TOP_N,
+  type LiveScreenVariant,
+  type ProductCollectFields,
+  type ProductRankSortBy
+} from '@shared/productMetrics'
+import { DEFAULT_PROMPTER_SCREEN, OBS_PICTURE_FPS, type ObsPictureMode, type ObsSourceList, type PrompterScreenConfig } from '@shared/prompterScreen'
 import type { SessionConfig } from '@shared/types'
+import { Choice, Row, Section, Toggle } from './fields'
+import { hasPrompterScreenApi, ipcErrorText, obsFpsOptions, obsSourceOptions } from './logic'
+import './prompter.css'
 
-export function PrompterPanel(_props: { config: SessionConfig; onPatch(patch: Partial<SessionConfig>): void; onGo(section: 'media'): void }) {
-  return null
+interface Props {
+  config: SessionConfig
+  onPatch(patch: Partial<SessionConfig>): void
+  onGo(section: 'media'): void
+}
+
+export function PrompterPanel({ config, onPatch, onGo }: Props) {
+  const screen = config.prompterScreen ?? DEFAULT_PROMPTER_SCREEN
+  const ready = hasPrompterScreenApi()
+  const update = (patch: Partial<PrompterScreenConfig>): void => onPatch({ prompterScreen: { ...screen, ...patch } })
+  return (
+    <div className="prompter-page">
+      <ShowSection config={config} screen={screen} ready={ready} onChange={update} />
+      <ObsSection obs={screen.obs} ready={ready} onChange={(obs) => update({ obs })} onGo={onGo} />
+      <PrompterRankSection config={config} onPatch={onPatch} />
+    </div>
+  )
+}
+
+function ShowSection({ config, screen, ready, onChange }: { config: SessionConfig; screen: PrompterScreenConfig; ready: boolean; onChange(patch: Partial<PrompterScreenConfig>): void }) {
+  const { liveComments, orderAlert } = screen
+  const rank = config.prompterProductRank
+  const autoConnect = rank?.enabled !== false && rank?.autoConnect !== false
+  return (
+    <Section title="提词屏">
+      <Row label="给主播看的窗口" desc="拖到主播面前的屏幕上，双击或按 F11 全屏。软件会记住放在哪。">
+        <button onClick={() => void window.wzk.openWindow('prompter')}>打开提词屏</button>
+      </Row>
+      {!ready && <p className="warn note">现在装的这一版还没有实时评论、下单提示和 OBS 画面，升级软件后才能用。</p>}
+      <Toggle
+        label="实时评论"
+        desc="开播后，观众的新评论滚动显示在提词屏上。"
+        checked={liveComments.enabled}
+        disabled={!ready}
+        onChange={(enabled) => onChange({ liveComments: { ...liveComments, enabled } })}
+      />
+      <Toggle
+        label="评论前面显示昵称"
+        checked={liveComments.showUser}
+        disabled={!ready || !liveComments.enabled}
+        onChange={(showUser) => onChange({ liveComments: { ...liveComments, showUser } })}
+      />
+      <Toggle
+        label="下单提示"
+        desc="要接通直播大屏才有：大屏上的成交数涨了才提示。"
+        checked={orderAlert.enabled}
+        disabled={!ready}
+        onChange={(enabled) => onChange({ orderAlert: { enabled } })}
+      />
+      {ready && orderAlert.enabled && !autoConnect && <p className="warn note">下面关了商品榜或自动连接，软件不会自己连直播大屏。要你自己打开直播大屏，才有下单提示。</p>}
+    </Section>
+  )
+}
+
+type ObsConfig = PrompterScreenConfig['obs']
+
+function ObsSection({ obs, ready, onChange, onGo }: { obs: ObsConfig; ready: boolean; onChange(next: ObsConfig): void; onGo: Props['onGo'] }) {
+  return (
+    <Section title="OBS 画面">
+      <Toggle
+        label="在提词屏上显示 OBS 的画面"
+        desc="可以看整个直播画面，也可以只看一个动画。只是看，不会改 OBS。"
+        checked={obs.enabled}
+        disabled={!ready}
+        onChange={(enabled) => onChange({ ...obs, enabled })}
+      />
+      {ready && obs.enabled && (
+        <>
+          <div className="ui-row">
+            <b className="ui-title">看哪种画面</b>
+            <Choice<ObsPictureMode>
+              name="obsPictureMode"
+              label="看 OBS 的哪种画面"
+              value={obs.mode}
+              options={[
+                { value: 'camera', label: '整个直播画面', desc: '用 OBS 虚拟摄像头，流畅。' },
+                { value: 'source', label: 'OBS 里的某个场景或来源', desc: '可以只看一个动画。软件要先连上 OBS。' }
+              ]}
+              onChange={(mode) => onChange({ ...obs, mode })}
+            />
+          </div>
+          {obs.mode === 'camera' ? <p className="hint note">要在 OBS 里点“启动虚拟摄像机”，提词屏上才有画面。</p> : <SourceRows obs={obs} onChange={onChange} onGo={onGo} />}
+        </>
+      )}
+    </Section>
+  )
+}
+
+/**
+ * OBS 里的场景和来源。连接状态或没连上的原因变了就自动重读：运营多半是去“播素材”页接好 OBS 再回来，这一页切走后还挂着。
+ * off = OBS 连接没打开。
+ */
+function useObsSources(): { list: ObsSourceList | null; off: boolean; loading: boolean; reload(): void } {
+  const [list, setList] = useState<ObsSourceList | null>(null)
+  const [off, setOff] = useState(false)
+  const [loading, setLoading] = useState(false)
+  const turn = useRef(0)
+  const reload = useCallback(() => {
+    const api = window.wzkPrompter
+    if (!api) return
+    const mine = ++turn.current
+    setLoading(true)
+    void api
+      .listObsSources()
+      .catch((e: unknown): ObsSourceList => ({ ok: false, message: ipcErrorText(e), scenes: [], inputs: [] }))
+      .then((next) => {
+        if (mine !== turn.current) return
+        setList(next)
+        setLoading(false)
+      })
+  }, [])
+  useEffect(() => {
+    reload()
+    let last: string | undefined
+    const unsubscribe = window.wzkMedia?.onStatus(({ obs }) => {
+      const now = `${obs?.state} ${obs?.message}`
+      if (now === last) return
+      last = now
+      setOff(obs?.state === 'off')
+      reload()
+    })
+    return () => {
+      turn.current++
+      unsubscribe?.()
+    }
+  }, [reload])
+  return { list, off, loading, reload }
+}
+
+function SourceRows({ obs, onChange, onGo }: { obs: ObsConfig; onChange(next: ObsConfig): void; onGo: Props['onGo'] }) {
+  const { list, off, loading, reload } = useObsSources()
+  const { unlisted, missing, groups } = obsSourceOptions(list, obs.source)
+  const note = missing ? (
+    <span className="warn">选的这个在 OBS 里没找到，提词屏上不会有画面。换一个，或者在 OBS 里把名字改回来。</span>
+  ) : off || (list && !list.ok) ? (
+    <span className="warn">
+      {off ? 'OBS 连接没打开。在“播素材”页的“画面怎么进直播间”里选“用 OBS”，再点“保存”。' : list?.message || '没读到 OBS 里的场景和来源。'}
+      <button className="link" onClick={() => onGo('media')}>
+        去“播素材”页{off ? '打开' : '看'} OBS 连接
+      </button>
+    </span>
+  ) : undefined
+  return (
+    <>
+      <Row label="看哪一个" desc={note}>
+        <select aria-label="看 OBS 的哪个场景或来源" style={{ width: 280 }} value={obs.source} onChange={(e) => onChange({ ...obs, source: e.target.value })}>
+          <option value="">跟着 OBS 现在的场景</option>
+          {unlisted && (
+            <option value={obs.source}>
+              {obs.source}
+              {missing && '（OBS 里没找到）'}
+            </option>
+          )}
+          {groups.map((g) => (
+            <optgroup key={g.label} label={g.label}>
+              {g.names.map((n) => (
+                <option key={n} value={n}>
+                  {n}
+                </option>
+              ))}
+            </optgroup>
+          ))}
+        </select>
+        <button disabled={loading} onClick={reload}>
+          {loading ? '正在读…' : '重新读取'}
+        </button>
+      </Row>
+      <Row label="每秒几帧" desc={`越高越流畅，OBS 的负担也越大。默认 ${OBS_PICTURE_FPS.default} 帧。`}>
+        <div className="radios" role="radiogroup" aria-label="OBS 画面每秒几帧">
+          {obsFpsOptions(obs.fps).map((n) => (
+            <button key={n} type="button" role="radio" aria-checked={obs.fps === n} className={obs.fps === n ? 'primary' : undefined} onClick={() => onChange({ ...obs, fps: n })}>
+              {n} 帧
+            </button>
+          ))}
+        </div>
+      </Row>
+    </>
+  )
+}
+
+const SOURCE_VARIANT_OPTIONS: readonly { value: LiveScreenVariant; label: string }[] = [
+  { value: 'talent', label: '达人版' },
+  { value: 'shop', label: '商家罗盘' }
+]
+
+const SORT_BY_OPTIONS: readonly { value: ProductRankSortBy; label: string }[] = [
+  { value: 'clicks5m', label: '近 5 分钟点击' },
+  { value: 'clickRate', label: '点击率' },
+  { value: 'conversionRate', label: '转化率' },
+  { value: 'gmv', label: '累计成交额' }
+]
+
+const COLLECT_FIELD_OPTIONS: readonly { key: keyof ProductCollectFields; label: string }[] = [
+  { key: 'clicks5m', label: '近5分点击' },
+  { key: 'clickRate', label: '点击率' },
+  { key: 'conversionRate', label: '转化率' },
+  { key: 'gmv', label: '成交额' },
+  { key: 'stock', label: '库存' },
+  { key: 'overview', label: '大盘实时概况' }
+]
+
+/** 提词屏“直播大屏后台采集”开关与展示设置（RD-0068 / RD-0082） */
+export function PrompterRankSection({ config, onPatch }: Pick<Props, 'config' | 'onPatch'>) {
+  const rank = {
+    ...DEFAULT_PROMPTER_PRODUCT_RANK,
+    ...config.prompterProductRank,
+    autoConnect: config.prompterProductRank?.autoConnect ?? DEFAULT_PROMPTER_PRODUCT_RANK.autoConnect ?? true,
+    sourceVariant: config.prompterProductRank?.sourceVariant ?? DEFAULT_PROMPTER_PRODUCT_RANK.sourceVariant ?? 'talent',
+    sortBy: config.prompterProductRank?.sortBy ?? DEFAULT_PROMPTER_PRODUCT_RANK.sortBy ?? 'clicks5m',
+    collectFields: {
+      ...DEFAULT_PRODUCT_COLLECT_FIELDS,
+      ...config.prompterProductRank?.collectFields
+    }
+  }
+  const topNOptions = Array.from(
+    { length: PROMPTER_PRODUCT_RANK_TOP_N.max - PROMPTER_PRODUCT_RANK_TOP_N.min + 1 },
+    (_, i) => PROMPTER_PRODUCT_RANK_TOP_N.min + i
+  )
+  const update = (patch: Partial<NonNullable<SessionConfig['prompterProductRank']>>): void => {
+    onPatch({ prompterProductRank: { ...rank, ...patch } })
+  }
+  const activeFieldCount = COLLECT_FIELD_OPTIONS.filter((o) => rank.collectFields[o.key]).length
+  const toggleField = (key: keyof ProductCollectFields, checked: boolean): void => {
+    if (!checked && activeFieldCount <= 1) return
+    update({ collectFields: { ...rank.collectFields, [key]: checked } })
+  }
+  return (
+    <Section title="提词屏 · 直播大屏后台采集">
+      <Toggle
+        label="在提词屏显示近 5 分钟商品榜"
+        desc="在主播提词屏左侧展示直播大屏商品排行、点击率、转化率与大盘实时概况。"
+        checked={rank.enabled}
+        onChange={(enabled) => update({ enabled })}
+      />
+      <Toggle
+        label="进入中控台后自动后台连接直播大屏"
+        desc="进入百应直播中控台后自动在后台静默连接大屏数据页并保活采数，不切走当前操作页面。"
+        checked={rank.autoConnect}
+        disabled={!rank.enabled}
+        onChange={(autoConnect) => update({ autoConnect })}
+      />
+      <Row label="默认大屏来源" desc="达人版复用百应登录；商家罗盘使用独立商家会话。">
+        <div className="radios" role="radiogroup" aria-label="默认大屏来源">
+          {SOURCE_VARIANT_OPTIONS.map((opt) => (
+            <button
+              key={opt.value}
+              type="button"
+              role="radio"
+              aria-checked={rank.sourceVariant === opt.value}
+              className={rank.sourceVariant === opt.value ? 'primary' : undefined}
+              disabled={!rank.enabled}
+              onClick={() => update({ sourceVariant: opt.value })}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      </Row>
+      <Row label="展示条数">
+        <div className="radios" role="radiogroup" aria-label="商品榜展示条数">
+          {topNOptions.map((n) => (
+            <button
+              key={n}
+              type="button"
+              role="radio"
+              aria-checked={rank.topN === n}
+              className={rank.topN === n ? 'primary' : undefined}
+              disabled={!rank.enabled}
+              onClick={() => update({ topN: n })}
+            >
+              {n} 个
+            </button>
+          ))}
+        </div>
+      </Row>
+      <Row label="排序口径">
+        <div className="radios" role="radiogroup" aria-label="商品榜排序口径">
+          {SORT_BY_OPTIONS.map((opt) => (
+            <button
+              key={opt.value}
+              type="button"
+              role="radio"
+              aria-checked={rank.sortBy === opt.value}
+              className={rank.sortBy === opt.value ? 'primary' : undefined}
+              disabled={!rank.enabled}
+              onClick={() => update({ sortBy: opt.value })}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      </Row>
+      <Row label="采集与展示内容" desc="至少保留一项；勾选后提词屏与大屏采集同步生效。">
+        <div className="radios" role="group" aria-label="采集与展示内容">
+          {COLLECT_FIELD_OPTIONS.map((opt) => {
+            const checked = rank.collectFields[opt.key]
+            const lockedLast = checked && activeFieldCount <= 1
+            return (
+              <label key={opt.key} className={`radio${checked ? ' on' : ''}${!rank.enabled ? ' disabled' : ''}`} title={lockedLast ? '至少保留一项采集内容' : undefined}>
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  disabled={!rank.enabled || lockedLast}
+                  onChange={(e) => toggleField(opt.key, e.target.checked)}
+                />
+                <span>{opt.label}</span>
+              </label>
+            )
+          })}
+        </div>
+      </Row>
+      <Toggle
+        label="高亮「正在起量 / 点高转化低」提醒"
+        desc="对点击突然上涨或点击高但转化偏低的商品做色条和胶囊高亮。"
+        checked={rank.highlightSignals}
+        disabled={!rank.enabled}
+        onChange={(highlightSignals) => update({ highlightSignals })}
+      />
+      <p className="hint note">
+        内置浏览器「直播大屏」标签采用纯只读采集（不点击、不修改页面）。也可以直接在主控制台「直播大屏状态条」随时切换采集内容、排序口径与前后台视图，无需进配置页。建议在大屏右上角「配置列表」勾选「曝光-点击转化率」和「点击-成交转化率」；未勾选点击转化时，提词屏会自动回退显示曝光-成交转化率。
+      </p>
+    </Section>
+  )
 }
