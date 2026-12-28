@@ -243,7 +243,11 @@ async function setupAcceptance(stateOverride: Partial<AcceptanceState> = {}, ini
 
   await act(async () => root.render(createElement(FeedbackApp, { api, openConfig })))
   await tick()
-  return { api, openConfig, preview, submitAcceptance, retryAcceptance, acceptanceText }
+  const refresh = (items: AcceptanceState['items']) => act(async () => {
+    currentState = { ...currentState, items }
+    for (const l of listeners) l(currentState)
+  })
+  return { api, openConfig, preview, submitAcceptance, retryAcceptance, acceptanceText, refresh }
 }
 
 const card = (rdId: string) => host.querySelector<HTMLLIElement>(`li[data-rd-id="${rdId}"]`)!
@@ -302,6 +306,40 @@ it('老验收默认折叠，能展开、能搜到，点“待复测”就回到�
   await tick()
   expect(card('RD-0017').closest<HTMLElement>('.ac-group')!.dataset.group).toBe('earlier-pending')
   expect(host.textContent).not.toContain('较早版本，已自动收起')
+})
+
+it('正在填的那条不会被折叠掉：清空搜索、后台刷新把它标成老的、点“收起”，写到一半的都还在', async () => {
+  const base = { type: 'Bug', status: '待验证', acceptanceCriteria: '正常', updatedAt: '2026-12-14T10:00:00.000Z' }
+  const items: AcceptanceState['items'] = [
+    { ...base, rdId: 'RD-0061', title: '当前', releaseVersions: ['0.1.126'] },
+    { ...base, rdId: 'RD-0050', title: '较早', releaseVersions: ['0.1.125'] },
+    { ...base, rdId: 'RD-0017', title: '老的', releaseVersions: ['0.1.97'], stale: 'old' },
+    { ...base, rdId: 'RD-0016', title: '也是老的', releaseVersions: ['0.1.96'], stale: 'old' }
+  ]
+  const t = await setupAcceptance({ items })
+  await click('测试验收（1）')
+  await tick()
+  const shown = () => [...host.querySelectorAll<HTMLLIElement>('.ac-card')].map((el) => el.dataset.rdId)
+
+  await change('input.ac-search', '0017')
+  await act(async () => cardButton('RD-0017', '测试失败').click())
+  await change('li[data-rd-id="RD-0017"] textarea', '没弹出')
+  await change('input.ac-search', '')
+  expect(shown()).toEqual(['RD-0061', 'RD-0050', 'RD-0017'])
+  expect(card('RD-0017').querySelector('textarea')!.value).toBe('没弹出')
+  await click('展开')
+  expect(shown()).toEqual(['RD-0061', 'RD-0050', 'RD-0017', 'RD-0016'])
+  await click('收起')
+  expect(card('RD-0017').querySelector('textarea')!.value).toBe('没弹出')
+  await act(async () => cardButton('RD-0017', '取消').click())
+  expect(shown()).toEqual(['RD-0061', 'RD-0050'])
+
+  await act(async () => cardButton('RD-0050', '测试失败').click())
+  await change('li[data-rd-id="RD-0050"] textarea', '写到一半')
+  await t.refresh(items.map((i) => (i.rdId === 'RD-0050' ? { ...i, stale: 'old' } : i)))
+  expect(card('RD-0050').querySelector('textarea')!.value).toBe('写到一半')
+  await act(async () => cardButton('RD-0050', '取消').click())
+  expect(shown()).toEqual(['RD-0061'])
 })
 
 it('点击测试通过需二次确认、防止双击重复提交，且提交后卡片不会消失', async () => {

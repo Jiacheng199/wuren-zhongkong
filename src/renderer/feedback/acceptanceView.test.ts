@@ -202,15 +202,15 @@ describe('acceptanceView 纯视图模型', () => {
     const items = [
       item({ rdId: 'RD-0061' }),
       item({ rdId: 'RD-0017', releaseVersions: ['0.1.97'], stale: 'old' }),
-      item({ rdId: 'RD-0024', releaseVersions: [], stale: 'unreleased' }),
+      item({ rdId: 'RD-0016', releaseVersions: ['0.1.96'], stale: 'old' }),
       item({ rdId: 'RD-0060', releaseVersions: ['0.1.126'], stale: 'old' })
     ]
     const ids = (state: AcceptanceState, scope: 'pending' | 'all' | 'tested' = 'pending', query = '') =>
       Object.fromEntries(groupAcceptanceRows(mergeAcceptanceRows(state), { scope, type: 'all', query }).map((g) => [g.id, g.rows.map((r) => r.item.rdId)]))
 
     const state = makeState({ items })
-    expect(ids(state)).toEqual({ 'current-pending': ['RD-0061', 'RD-0060'], 'stale-pending': ['RD-0017', 'RD-0024'] })
-    expect(ids(state, 'all')['stale-pending']).toEqual(['RD-0017', 'RD-0024'])
+    expect(ids(state)).toEqual({ 'current-pending': ['RD-0061', 'RD-0060'], 'stale-pending': ['RD-0017', 'RD-0016'] })
+    expect(ids(state, 'all')['stale-pending']).toEqual(['RD-0017', 'RD-0016'])
     expect(ids(state, 'pending', '17')).toEqual({ 'stale-pending': ['RD-0017'] })
     expect(pendingCounts(state)).toEqual({ current: 2, earlier: 0, stale: 2, total: 2, badge: 2 })
     expect(pendingBadgeCount(makeState({ items: [items[1]!, items[2]!] }))).toBe(0)
@@ -218,7 +218,7 @@ describe('acceptanceView 纯视图模型', () => {
     for (const outcome of ['retest', 'failed'] as const) {
       const back = makeState({ items, submissions: [sub({ rdId: 'RD-0017', outcome, syncStatus: 'localOnly' })] })
       expect(ids(back)['earlier-pending']).toEqual(['RD-0017'])
-      expect(ids(back)['stale-pending']).toEqual(['RD-0024'])
+      expect(ids(back)['stale-pending']).toEqual(['RD-0016'])
     }
   })
 

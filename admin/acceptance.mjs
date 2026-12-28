@@ -217,12 +217,8 @@ export function staleAcceptance(rd, releasedVersions, nowMs) {
   if (rd.notes.some(text => typeof text === 'string' && text.includes('[实际测试结果'))) return null
   if (rd.feedbacks.some(fb => !fb || !CALM_FEEDBACK.has(fb.status))) return null
 
-  if (rd.releases.length === 0) {
-    return rd.updatedAt !== null && nowMs - rd.updatedAt >= STALE_AFTER_MS
-      ? { kind: 'unreleased', since: rd.updatedAt }
-      : null
-  }
-  if (rd.releases.some(r => !r || !r.released || r.releasedAt === null)) return null
+  // 没填发布版本的也算信息不全，多久没动都不收
+  if (rd.releases.length === 0 || rd.releases.some(r => !r || !r.released || r.releasedAt === null)) return null
   const newest = [...rd.releases].sort((a, b) => compareVersionsDesc(a.version, b.version))[0]
   const isNewer = (a, b) => compareVersionsDesc(a, b) < 0
   // 用这一版或更新的版本报过关联反馈，说明没修好
@@ -324,7 +320,7 @@ export function isValidAcceptanceCatalog(data) {
     if (!Array.isArray(item.releaseVersions) || !item.releaseVersions.every(v => typeof v === 'string')) return false
     if (typeof item.acceptanceCriteria !== 'string' || typeof item.updatedAt !== 'string') return false
     if (item.priority !== undefined && typeof item.priority !== 'string') return false
-    if (item.stale !== undefined && item.stale !== 'old' && item.stale !== 'unreleased') return false
+    if (item.stale !== undefined && item.stale !== 'old') return false
     if (item.latestResult !== undefined) {
       if (!item.latestResult || typeof item.latestResult !== 'object') return false
       if (typeof item.latestResult.summary !== 'string' || typeof item.latestResult.updatedAt !== 'string') return false
@@ -424,8 +420,7 @@ export async function refreshAcceptanceCatalog(dir, deps = {}) {
       feedbacks: extractLinkIds(f['用户反馈']).map(id => {
         const fb = feedbackMap.get(id)?.fields
         return fb && { status: firstSelect(fb['处理状态']), version: extractVersion(fb['反馈版本']) }
-      }),
-      updatedAt: parseTimestamp(f['更新时间'])
+      })
     }, releasedVersions, nowMs)
     if (stale && nowMs - stale.since >= STALE_DROP_MS) continue
     const updatedAt = typeof f['更新时间'] === 'string' && Number.isFinite(Date.parse(f['更新时间']))
