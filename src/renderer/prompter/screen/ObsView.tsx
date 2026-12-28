@@ -97,14 +97,16 @@ function SourcePicture({ status }: { status: ObsPictureStatus | undefined }) {
       api.watchObs(false)
     }
   }, [])
-  const live = status?.state === 'ok' || status?.state === 'slow'
+  // 没在 OBS 里显示的来源，不带动画的照样看得到：画面留着，说明压在底下
+  const notShowing = status?.state === 'notShowing'
+  const live = status?.state === 'ok' || status?.state === 'slow' || notShowing
   // 断过以后，新的一张来之前不把旧图拿出来
   useEffect(() => {
     if (!live && drawn) setDrawn(false)
   }, [live, drawn])
   const showing = live && drawn
   return (
-    <Frame mode="source" state={status?.state ?? 'waiting'} note={!showing && ((!live && status?.message) || '正在等 OBS 的画面…')}>
+    <Frame mode="source" state={status?.state ?? 'waiting'} note={notShowing ? status.message : !showing && ((!live && status?.message) || '正在等 OBS 的画面…')}>
       <canvas ref={canvas} hidden={!showing} />
     </Frame>
   )

@@ -50,7 +50,7 @@ export interface OrderAlert {
 
 export interface OrderAlertState {
   /**
-   * off = 开关关着；noScreen = 没接通直播大屏；noData = 接通了但读不到成交数；ready = 正在盯着
+   * off = 开关关着；noScreen = 没接通直播大屏；noData = 接通了但读不到成交数，或读到的都带“万”没法盯；ready = 正在盯着
    */
   status: 'off' | 'noScreen' | 'noData' | 'ready'
   /** 大屏上现在的累计成交单数、成交额 */
@@ -86,9 +86,10 @@ export interface ObsPictureStatus {
   /**
    * off = 没开；camera = 用虚拟摄像头（画面由提词屏自己打开，主进程不参与）；
    * notConnected = 没连上 OBS；sourceMissing = OBS 里没有这个场景或来源；
-   * waiting = 连上了，还没收到第一张；ok = 正在收；slow = OBS 回得慢，已自动降低频率
+   * waiting = 连上了，还没收到第一张；ok = 正在收；slow = OBS 回得慢，已自动降低频率；
+   * notShowing = 选的来源没在 OBS 的任何画面里显示，OBS 会停掉它的动画，要到的图是黑的或不动
    */
-  state: 'off' | 'camera' | 'notConnected' | 'sourceMissing' | 'waiting' | 'ok' | 'slow'
+  state: 'off' | 'camera' | 'notConnected' | 'sourceMissing' | 'notShowing' | 'waiting' | 'ok' | 'slow'
   /** 给运营看的一句话（为什么没有画面、怎么办） */
   message?: string
   /** 现在看的是哪个场景或来源 */

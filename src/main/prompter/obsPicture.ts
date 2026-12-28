@@ -26,7 +26,7 @@ export interface ObsPicture {
 export type ObsReader = Pick<ObsService, 'connection' | 'view'>
 
 /** 只许发这几个请求，都是只读的 */
-type ReadRequest = 'GetVersion' | 'GetSceneList' | 'GetCurrentProgramScene' | 'GetInputList' | 'GetSourceScreenshot'
+type ReadRequest = 'GetVersion' | 'GetSceneList' | 'GetCurrentProgramScene' | 'GetInputList' | 'GetSourceScreenshot' | 'GetSourceActive'
 
 /** 图的长边。抖音的画布多半是竖的，只限宽的话一张图有横屏的三倍大，OBS 白受累 */
 const MAX_SIDE = 960
@@ -34,6 +34,8 @@ const JPEG_QUALITY = 60
 const MAX_IMAGE_CHARS = 8_000_000
 /** 来源不存在、OBS 没回应：隔这么久再试 */
 const RETRY_MS = 3000
+/** 单看一个场景或来源时，隔这么久问一次它在 OBS 里有没有显示出来 */
+const ACTIVE_CHECK_MS = 3000
 /** 来源暂时没有画面（视频没在播、OBS 正在切场景集合）：早点再试 */
 const BLANK_RETRY_MS = 1000
 
@@ -121,6 +123,10 @@ export function createObsPicture(options: {
   /** 跟着节目场景时，OBS 说不存在的那个名字（场景改名后软件记的还是旧的） */
   let staleScene: string | undefined
 
+  /** 单看的那个来源在 OBS 里有没有显示；没显示时 OBS 会停掉浏览器源的动画，截图照样成功 */
+  let showing = true
+  let activeCheckedAt = -Infinity
+
   /** 降了几档，每档间隔翻倍 */
   let level = 0
   let slowTimes = 0
@@ -207,6 +213,15 @@ export function createObsPicture(options: {
           if (mine !== gen) return undefined
         }
       }
+      if (config.source && timers.now() - activeCheckedAt >= ACTIVE_CHECK_MS) {
+        activeCheckedAt = timers.now()
+        // 旧版 OBS 没有这个请求、问失败：按显示着算，不影响看画面；来源不存在由下面的截图请求报
+        showing = await ask<{ videoShowing?: boolean }>(obs, 'GetSourceActive', { sourceName: name }).then(
+          (r) => r.videoShowing !== false,
+          () => true
+        )
+        if (mine !== gen) return undefined
+      }
       const startedAt = timers.now()
       const shot = await ask<{ imageData?: unknown }>(obs, 'GetSourceScreenshot', {
         sourceName: name,
@@ -226,7 +241,9 @@ export function createObsPicture(options: {
       pace(took)
       imageWidth = image.height > image.width ? Math.max(8, Math.round((MAX_SIDE * image.width) / image.height)) : MAX_SIDE
       setStatus(
-        level > 0
+        !showing
+          ? { state: 'notShowing', message: `“${name}”现在没在 OBS 的画面里显示，动画不会动。在 OBS 里右键它，打开“投影”到新窗口，开着就行。`, sourceName: name }
+          : level > 0
           ? { state: 'slow', message: `OBS 回得慢，已降到每秒约 ${Math.max(1, Math.round(1000 / intervalMs()))} 张，免得影响推流。`, sourceName: name }
           : { state: 'ok', sourceName: name }
       )
@@ -293,6 +310,8 @@ export function createObsPicture(options: {
     if (next === target) return
     target = next
     gen++
+    showing = true
+    activeCheckedAt = -Infinity
     // 画面正常时换来源：旧图留到新的第一张来，不先黑一下
     if (status.state !== 'ok' && status.state !== 'slow') setStatus({ state: 'waiting', message: '正在等 OBS 的画面…', ...(name ? { sourceName: name } : {}) })
     void run()

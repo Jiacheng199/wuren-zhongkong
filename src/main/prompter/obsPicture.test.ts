@@ -362,6 +362,36 @@ describe('不拖慢 OBS', () => {
   })
 })
 
+describe('单看的来源没在 OBS 里显示', () => {
+  it('说明白动画不会动，图照样给；在 OBS 里显示出来以后几秒内恢复；每 3 秒最多问一次', async () => {
+    const t = setup({ source: '离开视频' })
+    t.obs.hidden.add('离开视频')
+    await t.connect()
+    t.picture.setWatching(true)
+    await t.step(100, 5)
+    expect(t.picture.getStatus()).toMatchObject({ state: 'notShowing', sourceName: '离开视频' })
+    expect(t.picture.getStatus().message).toContain('动画不会动')
+    expect(t.frames.length).toBeGreaterThan(2)
+    const asked = () => t.obs.requests.filter((r) => r.type === 'GetSourceActive').length
+    expect(asked()).toBe(1)
+    t.obs.hidden.clear()
+    await t.step(100, 32)
+    expect(t.picture.getStatus()).toEqual({ state: 'ok', sourceName: '离开视频' })
+    expect(asked()).toBe(2)
+  })
+
+  it('跟着节目场景时不用问；来源不存在还是说没有这个来源', async () => {
+    const t = setup()
+    await t.connect()
+    t.picture.setWatching(true)
+    await t.step(100, 40)
+    expect(t.obs.requests.some((r) => r.type === 'GetSourceActive')).toBe(false)
+    t.set({ source: '没有的' })
+    await t.step(100, 3)
+    expect(t.picture.getStatus().state).toBe('sourceMissing')
+  })
+})
+
 describe('选来源、只读', () => {
   it('列出场景（按 OBS 界面顺序）和有画面的来源；没连上说原因', async () => {
     const t = setup()
@@ -401,7 +431,7 @@ describe('选来源、只读', () => {
     t.obs.program = '改名了'
     await t.step(3000, 3)
     await t.picture.listSources()
-    const allowed = ['GetVersion', 'GetSceneList', 'GetCurrentProgramScene', 'GetInputList', 'GetSourceScreenshot']
+    const allowed = ['GetVersion', 'GetSceneList', 'GetCurrentProgramScene', 'GetInputList', 'GetSourceScreenshot', 'GetSourceActive']
     expect([...new Set(t.obs.requests.map((r) => r.type))].sort()).toEqual([...allowed].sort())
   })
 })

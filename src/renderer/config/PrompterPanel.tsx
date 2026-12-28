@@ -90,7 +90,7 @@ function ObsSection({ obs, ready, onChange, onGo }: { obs: ObsConfig; ready: boo
               value={obs.mode}
               options={[
                 { value: 'camera', label: '整个直播画面', desc: '用 OBS 虚拟摄像头，流畅。' },
-                { value: 'source', label: 'OBS 里的某个场景或来源', desc: '可以只看一个动画。软件要先连上 OBS。' }
+                { value: 'source', label: 'OBS 里的某个场景或来源', desc: '可以只看一个动画。软件要先连上 OBS，这个动画也要正在 OBS 里显示才会动。' }
               ]}
               onChange={(mode) => onChange({ ...obs, mode })}
             />

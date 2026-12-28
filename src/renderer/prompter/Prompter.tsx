@@ -259,7 +259,7 @@ export function Prompter({ state, config, comments, productHint, mediaEnding, pr
       </aside>
       {obsOn && (
         <div className="ps-col ps-right">
-          <div className="ps-obs" ref={obsBox} data-testid="prompter-obs">
+          <div className="ps-obs" ref={obsBox}>
             <ObsView config={screenConfig.obs} status={screen?.obs} demo={demo} />
             {mediaCountdown}
           </div>

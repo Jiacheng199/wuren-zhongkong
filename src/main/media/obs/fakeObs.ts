@@ -67,6 +67,8 @@ export class FakeObs {
   imageFormats = ['bmp', 'jpeg', 'jpg', 'png', 'webp']
   /** 某个场景或来源的截图（data:URL）；没填的给一张纯蓝小图，填空字符串 = 现在没有画面 */
   screenshots = new Map<string, string>()
+  /** 在 OBS 里存在、但没在任何画面里显示的来源 */
+  hidden = new Set<string>()
   /** 连不上（OBS 没开） */
   down = false
   sockets: FakeObsSocket[] = []
@@ -165,6 +167,9 @@ export class FakeObs {
               return { inputName, inputKind, unversionedInputKind: inputKind }
             })
           })
+        case 'GetSourceActive':
+          if (!this.scenes.includes(data?.sourceName) && !this.inputs.has(data?.sourceName)) return notFound('No source was found')
+          return ok({ videoActive: !this.hidden.has(data.sourceName), videoShowing: !this.hidden.has(data.sourceName) })
         case 'GetSourceScreenshot': {
           const name = data?.sourceName
           if (!this.scenes.includes(name) && !this.inputs.has(name)) return notFound('No source was found by the name of `' + name + '`.')
