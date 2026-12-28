@@ -8,10 +8,12 @@ import {
   type ProductCollectFields,
   type ProductRankSortBy
 } from '@shared/productMetrics'
+import { DEFAULT_PROMPTER_PRESETS, PROMPTER_MESSAGE_MAX, PROMPTER_MESSAGE_MS, PROMPTER_PRESETS_MAX, type PrompterMessageLevel } from '@shared/prompterMessage'
 import { DEFAULT_PROMPTER_SCREEN, OBS_PICTURE_FPS, type ObsPictureMode, type ObsSourceList, type PrompterScreenConfig } from '@shared/prompterScreen'
 import type { SessionConfig } from '@shared/types'
 import { Choice, Row, Section, Toggle } from './fields'
 import { hasPrompterScreenApi, ipcErrorText, obsFpsOptions, obsSourceOptions } from './logic'
+import { addPreset, cleanPresetText, editPreset, fitPresetText, movePreset } from './prompterPresets'
 import './prompter.css'
 
 interface Props {
@@ -27,6 +29,7 @@ export function PrompterPanel({ config, onPatch, onGo }: Props) {
   return (
     <div className="prompter-page">
       <ShowSection config={config} screen={screen} ready={ready} onChange={update} onGo={onGo} />
+      <MessagesSection messages={screen.messages} onChange={(messages) => update({ messages })} />
       <ObsSection obs={screen.obs} ready={ready} onChange={(obs) => update({ obs })} onGo={onGo} />
       <PrompterRankSection config={config} onPatch={onPatch} />
     </div>
@@ -68,6 +71,118 @@ function ShowSection({ config, screen, ready, onChange, onGo }: { config: Sessio
       </Row>
       {ready && orderAlert.enabled && !autoConnect && <p className="warn note">下面关了自动连接，软件不会自己连直播大屏。要你自己打开直播大屏，才有下单提示。</p>}
     </Section>
+  )
+}
+
+type MessagesConfig = PrompterScreenConfig['messages']
+
+/** 中控发给主播的话：控制台上能直接点的几句。messages 没有 = 用自带的，空数组 = 自己删光了 */
+function MessagesSection({ messages, onChange }: { messages: MessagesConfig; onChange(next: MessagesConfig): void }) {
+  const presets = messages?.presets ?? DEFAULT_PROMPTER_PRESETS
+  const set = (next: typeof presets): void => {
+    if (next !== presets) onChange({ presets: [...next] })
+  }
+  const full = presets.length >= PROMPTER_PRESETS_MAX
+  // 旧版主程序存盘时会把这几句丢掉，不能让人白改
+  if (!window.wzkPrompter?.messages) {
+    return (
+      <Section title="中控发给主播的话">
+        <p className="warn note">现在装的这一版还不能给主播发消息，升级软件后才能用。</p>
+      </Section>
+    )
+  }
+  return (
+    <Section
+      title="中控发给主播的话"
+      hint={`在控制台上点一下，这句话就显示在提词屏上。排在最前面的两三条直接露在控制台上。普通的显示 ${PROMPTER_MESSAGE_MS.normal / 1000} 秒；紧急的是红底大字，显示 ${PROMPTER_MESSAGE_MS.urgent / 1000} 秒。`}
+      actions={
+        <button
+          disabled={!messages}
+          onClick={() => {
+            if (presets.length === 0 || window.confirm(`换回自带的 ${DEFAULT_PROMPTER_PRESETS.length} 条，现在这 ${presets.length} 条会被换掉。确定？`)) onChange(undefined)
+          }}
+        >
+          恢复自带的 {DEFAULT_PROMPTER_PRESETS.length} 条
+        </button>
+      }
+    >
+      {presets.length === 0 && <p className="hint note">一条都没有了，要发消息只能在控制台上临时打字。</p>}
+      {presets.map((p, i) => (
+        <div key={p.id} className="preset-row">
+          <select
+            aria-label={`第 ${i + 1} 条普通还是紧急`}
+            className={p.level === 'urgent' ? 'is-urgent' : undefined}
+            value={p.level}
+            onChange={(e) => set(editPreset(presets, p.id, { level: e.target.value as PrompterMessageLevel }))}
+          >
+            <option value="normal">普通</option>
+            <option value="urgent">紧急</option>
+          </select>
+          <PresetText label={`第 ${i + 1} 条`} value={p.text} onCommit={(text) => set(editPreset(presets, p.id, { text }))} />
+          <button className="icon" disabled={i === 0} title="上移" aria-label={`第 ${i + 1} 条上移`} onClick={() => set(movePreset(presets, p.id, -1))}>
+            ↑
+          </button>
+          <button className="icon" disabled={i === presets.length - 1} title="下移" aria-label={`第 ${i + 1} 条下移`} onClick={() => set(movePreset(presets, p.id, 1))}>
+            ↓
+          </button>
+          <button className="danger" aria-label={`删除第 ${i + 1} 条`} onClick={() => set(presets.filter((x) => x !== p))}>
+            删除
+          </button>
+        </div>
+      ))}
+      {full ? (
+        <p className="hint note">最多 {PROMPTER_PRESETS_MAX} 条，要加新的先删掉一条。</p>
+      ) : (
+        <div className="preset-row">
+          <span className="preset-add">加一句</span>
+          <PresetText label="加一句" placeholder={`写好按回车，最多 ${PROMPTER_MESSAGE_MAX} 个字`} value="" onCommit={(text) => set(addPreset(presets, text))} />
+        </div>
+      )}
+    </Section>
+  )
+}
+
+/** 一句话的输入框：离开或回车才提交，满了字数就打不进去。value 是空的 = 用来加新的那一格，提交后清空 */
+function PresetText({ label, value, placeholder, onCommit }: { label: string; value: string; placeholder?: string; onCommit(text: string): void }) {
+  const [text, setText] = useState(value)
+  const [cut, setCut] = useState(false)
+  useEffect(() => setText(value), [value])
+  const fit = (el: HTMLInputElement): void => {
+    const next = fitPresetText(el.value, el.selectionEnd ?? el.value.length)
+    if (next.cut) {
+      // 先自己改好再交给 React，光标才不会跳到最后
+      el.value = next.text
+      el.setSelectionRange(next.caret, next.caret)
+    }
+    setText(next.text)
+    setCut(next.cut)
+  }
+  const commit = (el: HTMLInputElement): void => {
+    const next = cleanPresetText(el.value)
+    setText(value && next)
+    if (!value) setCut(false)
+    if (next !== value) onCommit(next)
+  }
+  return (
+    <span className="preset-text">
+      <input
+        aria-label={label}
+        placeholder={placeholder}
+        value={text}
+        // 拼音还没上屏时先不管字数，上屏了再算
+        onChange={(e) => ((e.nativeEvent as InputEvent).isComposing ? setText(e.target.value) : fit(e.target))}
+        onCompositionEnd={(e) => fit(e.currentTarget)}
+        onBlur={(e) => commit(e.currentTarget)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) commit(e.currentTarget)
+        }}
+      />
+      {cut && (
+        <small className="warn" role="status">
+          最多 {PROMPTER_MESSAGE_MAX} 个字，多出来的没加进去
+        </small>
+      )}
+    </span>
   )
 }
 
