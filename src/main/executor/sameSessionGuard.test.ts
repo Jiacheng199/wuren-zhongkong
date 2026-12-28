@@ -941,7 +941,7 @@ describe('RD-0063 browseGuard 浏览副本握手修复、长加载放行、in-pa
     home.emit('wzk-browse-page', legacyCopy)
     legacyCopy.ipc.emit('page:snapshotChanged', {}, { ...copySnap, currentProduct: 'prod-B' })
     expect(legacyGuard.info()).toMatchObject({ status: 'checking', probeStage: 'syncMismatch' })
-    await vi.advanceTimersByTimeAsync(2600)
+    await vi.advanceTimersByTimeAsync(4600)
     expect(legacyPauses.at(-1)).toContain('两页讲解状态没有同步')
     legacyGuard.dispose()
   })

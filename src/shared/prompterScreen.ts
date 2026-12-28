@@ -62,6 +62,8 @@ export interface OrderAlertState {
   totalYuan?: number
   /** 本场最近的提示，新的在前，最多 ORDER_ALERT_KEEP 条 */
   recent: OrderAlert[]
+  /** 大屏断过一阵、重新取了基准，中间可能有这么多单没提示到。本场内留着最近一次的，换场清掉 */
+  missed?: { at: number; orders: number }
 }
 export const ORDER_ALERT_KEEP = 20
 

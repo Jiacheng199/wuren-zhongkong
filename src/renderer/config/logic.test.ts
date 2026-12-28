@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Product, TimelineRule } from '@shared/types'
 import { defaultConfig } from '../../main/config/sanitize'
-import { adjustedOnSave, dirtySections, pausedRuleCount, sameValue, sectionNames, TRANSCRIPT_NOTE, hasTranscriptApi, transcriptFolderError, ALLOW_PAGE_ACTIONS_CONFIRM, INTENT_MODEL_CONFIRM, hasAppSettingsApi, buildModelApiInput, hasModelApi, ipcErrorText, modelApiReady, KNOWLEDGE_PLACEHOLDER, unsavedOnClose, hasMediaApi, ANSWER_CATEGORIES, ANSWER_EXAMPLES, RULE_ACTIONS, applyTemplate, checkAnswer, newAnswer, AUTO_REPLY_CONFIRM, DIRECT_EXPLAIN_CONFIRM, autoLevelConfirm, directExplainHint, confirmToEnable, makeTemplate, moveProduct, nextCartIndex, parseOptionalNumber, parseTemplates, renumber, ruleProblem } from './logic'
+import { adjustedOnSave, dirtySections, pausedRuleCount, sameValue, sectionNames, TRANSCRIPT_NOTE, hasTranscriptApi, transcriptFolderError, ALLOW_PAGE_ACTIONS_CONFIRM, INTENT_MODEL_CONFIRM, hasAppSettingsApi, buildModelApiInput, hasModelApi, ipcErrorText, modelApiReady, KNOWLEDGE_PLACEHOLDER, unsavedOnClose, hasMediaApi, ANSWER_CATEGORIES, ANSWER_EXAMPLES, RULE_ACTIONS, applyTemplate, checkAnswer, newAnswer, AUTO_REPLY_CONFIRM, DIRECT_EXPLAIN_CONFIRM, autoLevelConfirm, confirmToEnable, makeTemplate, moveProduct, nextCartIndex, parseOptionalNumber, parseTemplates, renumber, ruleProblem } from './logic'
 import { modelApiLine } from './modelLine'
 
 const p = (id: string, cartIndex: number): Product => ({ id, cartIndex, title: id, aliases: [] })
@@ -213,10 +213,6 @@ describe('直接讲解和回复评论自动档', () => {
     expect(autoLevelConfirm('F2')).not.toContain('还没有验证过')
     expect(autoLevelConfirm('F1')).toContain('改价和秒杀在真实的百应页面上还没有验证过')
     expect(autoLevelConfirm('F3')).toContain('福袋和优惠券在真实的百应页面上还没有验证过')
-  })
-  it('商品表是空的时候提示', () => {
-    expect(directExplainHint([])).toContain('认不准就出确认卡片')
-    expect(directExplainHint([{ id: 'a', cartIndex: 1, title: '鞋', aliases: [] }])).toBeNull()
   })
 })
 

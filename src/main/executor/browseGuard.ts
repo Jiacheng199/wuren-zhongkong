@@ -143,7 +143,8 @@ export function browseGuard(
     if (!overrideManual() && product && last.currentProduct && product !== last.currentProduct) {
       status('checking')
       if (!mismatch) {
-        mismatch = setTimeout(() => stop('两页讲解状态没有同步'), 2500)
+        // 浏览副本最多晚 2 秒才报讲解换了商品（页面忙时合并着报），所以多等一会儿；没对上期间本来就不执行
+        mismatch = setTimeout(() => stop('两页讲解状态没有同步'), 4500)
         mismatch.unref?.()
       }
       return

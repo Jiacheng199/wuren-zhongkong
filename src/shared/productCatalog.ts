@@ -122,8 +122,12 @@ export const PRODUCT_KEY_COLUMNS = ['抖店商品ID', '公司货号', '商品名
 export const productHeaderKey = (s: string): string =>
   s.normalize('NFKC').replace(/[(【[].*?[)】\]]/g, '').replace(/[\s*:_-]/g, '').toUpperCase()
 const ALLOWED = new Set([...PRODUCT_KEY_COLUMNS, ...PRODUCT_FACT_COLUMNS.flatMap((c) => c.columns)].map(productHeaderKey))
-/** 这一列能不能离开 Mac：两端都用它，不在白名单里的一律丢掉 */
-export const isPublicProductColumn = (name: string): boolean => ALLOWED.has(productHeaderKey(name))
+/**
+ * 这一列能不能离开 Mac：两端都用它，不在白名单里的一律丢掉。
+ * 括号里只放行单位：比表头时括号会被去掉，不拦的话飞书里新加的“颜色（工厂）”会被当成“颜色”
+ */
+export const isPublicProductColumn = (name: string): boolean =>
+  ALLOWED.has(productHeaderKey(name)) && !/[(【[]/.test(name.normalize('NFKC').replace(/\((cm|厘米|g|克)\)$/i, ''))
 
 /** 一行一个颜色，和飞书表一样；几个颜色怎么合由直播电脑的 feishuRows / mergeFacts 管 */
 export interface ProductTableWire {

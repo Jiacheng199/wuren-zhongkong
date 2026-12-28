@@ -48,11 +48,16 @@ import { allUiWebContents, closeWindow, configWindowOpen, createMainWindow, open
 import { createHotfixController, type HotfixController } from './hotfix'
 import type { HotfixTarget } from '@shared/hotfix'
 import { installPrompterScreen } from './prompter'
-import { createProductMetricsTracker, createScreenSampleArbiter } from './metrics/productMetrics'
+import { createProductMetricsTracker, createScreenSampleArbiter, sanitizeScreenSample } from './metrics/productMetrics'
 import { attachSessionScreenNetworkDiag, createScreenNetworkDiagTracker } from './metrics/screenNetworkDiag'
+import { createAutoScreen, currentScreenVariant, type AutoScreenInput } from './metrics/autoScreen'
+import { attachLiveRoomWatch, type LiveRoomWatch } from './metrics/liveRoom'
+import { screenAutoLine, screenDiagLines } from './metrics/screenDiagLines'
+import { createScreenOnline } from './metrics/screenOnline'
+import { createScreenSections } from './metrics/screenSections'
 import { sanitizeAppUserAgent } from './userAgent'
 import { createTakeoverHotkeys, hotkeySelfCheck } from './takeoverHotkey'
-import { detectLiveScreenVariant, liveScreenRoomKey, type ScreenPageEventMeta } from './webTabs'
+import { detectLiveScreenVariant, liveScreenRoomKey, screenSectionOf, type ScreenPageEventMeta } from './webTabs'
 
 // 只该开发时生效的开关，在安装版里一律不认
 const useMock = !app.isPackaged && process.env['WZK_MOCK'] === '1'
@@ -141,7 +146,7 @@ function start(): void {
   // 直播脚本：到点把动作交给引擎，并告诉引擎未来 5 分钟要做什么
   const timeline = createTimeline({ engine, getConfig: () => config.get(), log: (e) => logStore.append(e) })
   // 断网接管、异常退出后保持暂停、页面崩溃后重新加载、改价未恢复检查、直播中防休眠
-  const stability = installStability({ boot, engine, logStore, getMainWindow: () => main })
+  const stability = installStability({ boot, engine, logStore, getMainWindow: () => main, isReadOnlyPage: (id) => main?.isScreenPage?.(id) === true })
   let voice: ReturnType<typeof startVoiceForApp> = null
   /** 语音触发播放预留素材（只在本机播放，不碰百应页面） */
   let media: MediaCues | undefined
@@ -203,6 +208,8 @@ function start(): void {
     onChange: (state) => broadcast(IPC.productMetricsChanged, state)
   })
   const screenSampleArbiter = createScreenSampleArbiter()
+  /** 大屏上的在线人数：百应中控台页面上没有，给“在线人数超过 N”的规则和提词屏用（RD-0027） */
+  const screenOnline = createScreenOnline({ onChange: (count) => engine.reportScreenOnline(count) })
   const screenNetworkDiag = createScreenNetworkDiagTracker({
     onChange: (diag) => productMetrics.setNetworkDiagnostic(diag)
   })
@@ -212,28 +219,90 @@ function start(): void {
   prompterScreen.setConfig(config.get().prompterScreen)
   const activeScreenTabs = new Set<Electron.WebContents>()
   const activeScreenTabIds = new Set<number>()
+  /** 现在的浏览副本是哪个标签：反馈里按页面写内存用 */
+  let browseCopyId: number | undefined
   /** 每个大屏标签现在看的是哪一版、哪一场：变了要让下单提示重新取基准（只在内存里比较，不记日志） */
   const screenRoomKeys = new WeakMap<Electron.WebContents, string>()
   const screenDiagCleanups = new Map<Electron.Session, () => void>()
   const screenSampleListeners = new WeakMap<Electron.WebContents, (event: Electron.IpcMainEvent, sample: unknown) => void>()
-  // RD-0082：进入中控台后自动后台连接大屏数据页；用户手动关闭后本场不再反复强开，重新登录或手动点开/改开关后重置
+  // RD-0082：开播并读到场次号后，自动在后台打开直播大屏，没连上换个走法重试；运营手动关掉的这一场不再开
   let onLiveConsole = false
-  let autoScreenTriggered = false
-  let userClosedScreen = false
-  let lastAutoConnectPref = config.get().prompterProductRank?.autoConnect !== false
-  const wantsLiveScreen = (c: SessionConfig): boolean => c.prompterProductRank?.enabled !== false || (c.prompterScreen ?? DEFAULT_PROMPTER_SCREEN).orderAlert.enabled
-  let lastWantsLiveScreen = wantsLiveScreen(config.get())
-
-  const tryAutoConnectLiveScreen = (): void => {
-    if (!main?.openLiveScreen || !onLiveConsole) return
-    if (autoScreenTriggered || userClosedScreen || activeScreenTabs.size > 0 || main.hasLiveScreen?.()) return
-    const pmCfg = config.get().prompterProductRank
-    // 商品榜关着、下单提示开着，也要连大屏才有数据
-    if (!wantsLiveScreen(config.get()) || pmCfg?.autoConnect === false) return
-    autoScreenTriggered = true
-    const variant = pmCfg?.sourceVariant === 'shop' ? 'shop' : 'talent'
-    const res = main.openLiveScreen(variant, { background: true })
-    if (!res.ok) autoScreenTriggered = false
+  let liveRoom: LiveRoomWatch | undefined
+  /** 要大屏的四样分开记：任意一样从关变开，都忘掉“运营手动关过”，重新连 */
+  const screenWants = (c: SessionConfig) => ({
+    auto: c.prompterProductRank?.autoConnect !== false,
+    rank: c.prompterProductRank?.enabled !== false,
+    orders: (c.prompterScreen ?? DEFAULT_PROMPTER_SCREEN).orderAlert.enabled,
+    online: c.timeline.some((rule) => rule.enabled && rule.trigger.type === 'onlineAbove')
+  })
+  let lastScreenWants = screenWants(config.get())
+  const autoScreen = createAutoScreen()
+  /** 收在后台时要轮着看哪几屏。在线人数和成交数都在“数据”那一屏，而且要停得够久 */
+  const screenNeeds = (): { products: boolean; orders: boolean; overview: boolean } => {
+    const w = screenWants(config.get())
+    return { products: w.rank, orders: w.orders || w.online, overview: w.rank && config.get().prompterProductRank?.collectFields?.overview !== false }
+  }
+  const sections = createScreenSections({ needs: screenNeeds, goto: (section) => main?.gotoScreenSection?.(section) ?? false })
+  /** 大屏最近一帧真的读到了什么（清洗后、没拿旧数顶过的），给自动连接判断页面是不是活的 */
+  let screenRead: AutoScreenInput['data'] & { at?: number; rows?: number } = {}
+  const screenData = (): AutoScreenInput['data'] & { rows?: number } => {
+    const { at, blocked, productsLocked, ...read } = screenRead
+    // 页面不报了，“被挡住”就不能一直算数
+    const recent = at !== undefined && Date.now() - at < 15_000
+    return { ...read, ...(recent && blocked ? { blocked } : {}), ...(recent && productsLocked ? { productsLocked } : {}) }
+  }
+  let screenAlert: string | undefined
+  /** 每秒走一步。定时器里抛错会触发一键接管，所以就地接住 */
+  const stepScreen = (): void => {
+    try {
+      const info = main?.getLiveScreenInfo?.()
+      if (!main?.openLiveScreen || !info) return
+      const live = engine.getState().liveStartedAt !== undefined
+      // 假页面没有真的请求可以旁观，开播就当读到了
+      const roomId = useMock ? (live ? 'mock' : undefined) : liveRoom?.getRoomId()
+      main.setLiveRoom?.(roomId)
+      const wants = screenWants(config.get())
+      const needs = screenNeeds()
+      // 开着的是哪一版就按哪一版管：运营点“切商家罗盘”不改配置，只看配置会把刚登录好的商家罗盘换掉
+      const variant = currentScreenVariant(productMetrics.getState(), config.get().prompterProductRank?.sourceVariant)
+      // 旧的假大屏不认场次，当成本场的
+      const screenNow = useMock && process.env['WZK_MOCK_SCREEN'] !== 'real' && info.open ? { ...info, roomId: info.roomId ?? 'mock' } : info
+      const action = autoScreen.step({
+        now: Date.now(),
+        wanted: wants.auto && (needs.products || needs.orders),
+        overviewWanted: needs.orders || needs.overview,
+        variant,
+        onConsole: onLiveConsole,
+        live,
+        ...(roomId ? { roomId } : {}),
+        screen: screenNow,
+        data: screenData()
+      })
+      if (action.type === 'open') {
+        main.openLiveScreen(variant, { background: true, via: action.via, force: true })
+        // 上一页的“要登录”“需验证”不能算到新的一页头上
+        screenRead = { ...screenRead, blocked: undefined, productsLocked: undefined }
+      }
+      sections.tick(main.getLiveScreenInfo?.() ?? info, live)
+      productMetrics.setAuto(autoScreen.state())
+      const alert = autoScreen.alert()
+      if (alert !== screenAlert) {
+        screenAlert = alert
+        if (alert) engine.raiseAlert({ code: 'screenDown', message: alert })
+        else engine.clearAlert('screenDown')
+      }
+    } catch (err) {
+      console.error('[screen] 自动连大屏出错:', err)
+    }
+  }
+  /** 大屏全断开了 */
+  const screenGone = (): void => {
+    screenRead = {}
+    sections.reset()
+    screenNetworkDiag.reset()
+    productMetrics.setConnected(false)
+    prompterScreen.setScreenConnected(false)
+    screenOnline.reset()
   }
 
   // 开播自检：只读页面，不点。找不到元素的功能会被关掉（档位变成 off），重新检查找到了再恢复
@@ -606,10 +675,11 @@ function start(): void {
         if (typeof obj['hide'] === 'boolean') parsed.hide = obj['hide']
         if (parsed.background !== undefined || parsed.hide !== undefined) options = parsed
       }
-      if (options?.hide !== true) {
-        userClosedScreen = false
-      }
-      return main?.openLiveScreen ? main.openLiveScreen(variant, options) : { ok: false, message: '主窗口尚未就绪' }
+      if (options?.hide === true) return main?.openLiveScreen ? main.openLiveScreen(variant, options) : { ok: false, message: '主窗口尚未就绪' }
+      // 点“重新连大屏”（带着是哪一版）：标签可能还开着、就是没数据，同一场也要重新载入。“查看大屏”不带，免得冲掉登录页
+      const force = variant !== undefined && autoScreen.state().step === 'gaveUp'
+      autoScreen.manualOpened()
+      return main?.openLiveScreen ? main.openLiveScreen(variant, force ? { ...options, force } : options) : { ok: false, message: '主窗口尚未就绪' }
     })
     return { imageRelay: device.imageRelay, acceptanceRelay: device.acceptanceRelay, getAdminPeerIp: device.getPeerIp }
   }
@@ -638,14 +708,24 @@ function start(): void {
         productMetrics.setIsolatedShopSession(isolated)
         productMetrics.setScreenVariant(resolvedVariant ?? (isolated ? 'shop' : undefined))
         productMetrics.setBackground(meta?.background === true)
-        userClosedScreen = false
         const roomKey = liveScreenRoomKey(navUrl || screenWc.getURL())
         const roomChanged = screenRoomKeys.has(screenWc) && screenRoomKeys.get(screenWc) !== roomKey
+        // 整页重新载入（同一场也算）：数字会从 0 再滚一遍，下单提示要重新取基准。切“数据 / 商品”只改锚点，不走这里
+        if (!screenRoomKeys.has(screenWc)) {
+          screenWc.on('did-navigate', () => {
+            if (!activeScreenTabs.has(screenWc)) return
+            sections.reset()
+            prompterScreen.setScreenConnected(false)
+            prompterScreen.setScreenConnected(true)
+          })
+        }
         screenRoomKeys.set(screenWc, roomKey)
         if (activeScreenTabs.has(screenWc)) {
           if (roomChanged) {
+            sections.reset()
             prompterScreen.setScreenConnected(false)
             prompterScreen.setScreenConnected(true)
+            screenOnline.reset()
           }
           return
         }
@@ -657,8 +737,35 @@ function start(): void {
         const handler = (event: Electron.IpcMainEvent, sample: unknown): void => {
           if (screenWc.isDestroyed() || event.senderFrame !== screenWc.mainFrame) return
           if (!screenSampleArbiter.accept(sourceId, sample)) return
-          productMetrics.ingestSample(sample)
-          prompterScreen.ingestScreenSample(sample, sourceId)
+          try {
+            const at = Date.now()
+            const clean = sanitizeScreenSample(sample, at)
+            if (!clean) return
+            const section = screenSectionOf(screenWc.getURL())
+            // 不带场次号的页面（商家版、旧假页面）两屏一起更新；带场次的只有当前这一屏是新的，另一屏留着旧数
+            const both = main?.getLiveScreenInfo?.().roomId === undefined
+            screenRead = {
+              ...screenRead,
+              at,
+              blocked: clean.blocked ? clean.blockedReason : undefined,
+              productsLocked: clean.productsLocked === true,
+              // 被挡住的那一帧，底下留着的旧数字不算新数
+              ...(clean.blocked
+                ? {}
+                : {
+                    ...(clean.overview && (both || section === 'data') ? { overviewAt: at } : {}),
+                    ...(clean.rows.length > 0 && (both || section === 'product') ? { rowsAt: at, rows: clean.rows.length } : {}),
+                    ...(clean.explicitlyEmpty ? { emptyAt: at } : {})
+                  })
+            }
+            const fed = sections.observe(clean, section)
+            productMetrics.ingestSample(fed.metrics)
+            if (fed.orders) prompterScreen.ingestScreenSample(sample, sourceId, fed.orders)
+            // 每一帧都喂原始的：停在“商品”、没读到数也要让它知道
+            screenOnline.ingest(sample, sourceId, section)
+          } catch (err) {
+            console.error('[screen] 大屏快照处理出错:', err)
+          }
         }
         screenSampleListeners.set(screenWc, handler)
         screenWc.ipc.on(PRODUCT_METRICS_IPC.screenSample, handler)
@@ -666,15 +773,12 @@ function start(): void {
         productMetrics.setConnected(true)
         prompterScreen.setScreenConnected(true)
         screenWc.once('destroyed', () => {
-          activeScreenTabs.delete(screenWc)
+          // 点“×”、崩溃时前面已经收过尾
+          if (!activeScreenTabs.delete(screenWc)) return
           activeScreenTabIds.delete(sourceId)
           screenSampleArbiter.remove(sourceId)
-          if (activeScreenTabs.size === 0) {
-            if (!webContents.isDestroyed() && onLiveConsole) userClosedScreen = true
-            screenNetworkDiag.reset()
-            productMetrics.setConnected(false)
-            prompterScreen.setScreenConnected(false)
-          }
+          autoScreen.closed('other')
+          if (activeScreenTabs.size === 0) screenGone()
         })
         return
       }
@@ -684,17 +788,20 @@ function start(): void {
       activeScreenTabs.delete(screenWc)
       activeScreenTabIds.delete(screenWc.id)
       screenSampleArbiter.remove(screenWc.id)
-      if (activeScreenTabs.size === 0) {
-        if (!webContents.isDestroyed() && onLiveConsole) userClosedScreen = true
-        screenNetworkDiag.reset()
-        productMetrics.setConnected(false)
-        prompterScreen.setScreenConnected(false)
-      }
+      // 不看它在不在 activeScreenTabs 里：还在中转就被关掉的、先跳到登录页再被关掉的都不在
+      autoScreen.closed(meta?.closedBy ?? 'other')
+      if (activeScreenTabs.size === 0) screenGone()
     }
     const pageEvents: NodeJS.EventEmitter = webContents
     pageEvents.on('wzk-screen-page', onScreenPage)
+    pageEvents.on('wzk-browse-page', (wc: Electron.WebContents | null) => (browseCopyId = wc?.id))
+    if (!useMock) liveRoom = attachLiveRoomWatch(webContents.session.webRequest, (id) => id === undefined || (!webContents.isDestroyed() && id === webContents.id), (room) => main?.setLiveRoom?.(room))
+    const screenTimer = setInterval(stepScreen, 1_000)
     webContents.once('destroyed', () => {
       pageEvents.off('wzk-screen-page', onScreenPage)
+      clearInterval(screenTimer)
+      liveRoom?.dispose()
+      liveRoom = undefined
       for (const wc of activeScreenTabs) {
         const prev = screenSampleListeners.get(wc)
         if (prev && !wc.isDestroyed()) wc.ipc.removeListener(PRODUCT_METRICS_IPC.screenSample, prev)
@@ -704,9 +811,7 @@ function start(): void {
       activeScreenTabs.clear()
       activeScreenTabIds.clear()
       screenSampleArbiter.clear()
-      screenNetworkDiag.reset()
-      productMetrics.setConnected(false)
-      prompterScreen.setScreenConnected(false)
+      screenGone()
     })
     const onSummonOriginal = (): void => {
       if (originalPageHidden()) summonOriginalPage()
@@ -772,11 +877,9 @@ function start(): void {
       transcript?.observeTalk(snap)
       if (snap.page === 'liveConsole' && snap.loggedIn) {
         onLiveConsole = true
-        tryAutoConnectLiveScreen()
       } else if (snap.page === 'login' || !snap.loggedIn) {
         onLiveConsole = false
-        autoScreenTriggered = false
-        userClosedScreen = false
+        autoScreen.reset()
       }
     })
     webContents.on('did-start-loading', () => transcript?.observeTalk())
@@ -915,6 +1018,7 @@ function start(): void {
       const syncTranscriptLive = (st: EngineState): void => {
         productMetrics.setCurrentExplainIndex(st.currentExplain?.cartIndex)
         prompterScreen.setLive(st.liveStartedAt)
+        screenOnline.setLive(st.liveStartedAt)
         const comments = recorder?.setLive(st.liveStartedAt, st.liveStartSource)
         const ended = tr.setLive(st.liveStartedAt, st.liveStartSource)
         if (ended) void recap.finish(ended, comments).catch(() => {
@@ -965,6 +1069,7 @@ function start(): void {
           page: pageWindowState(),
           voice: voice ? voice.getStatus() : { code: 'off', text: '语音没启动' },
           takeoverHotkey: hotkeys.getState(),
+          screen: screenAutoLine({ now: Date.now(), auto: autoScreen.state(), trail: autoScreen.trail(), last: autoScreen.last() }),
           update: updater?.getInfo().phase ?? 'disabled'
         }),
         // 别的模块的密钥：上传前从文字里抹掉
@@ -976,15 +1081,9 @@ function start(): void {
       config.subscribe((next) => {
         productMetrics.setConfig(next.prompterProductRank)
         prompterScreen.setConfig(next.prompterScreen)
-        const nextAutoConnect = next.prompterProductRank?.autoConnect !== false
-        const nextWants = wantsLiveScreen(next)
-        if ((nextAutoConnect && !lastAutoConnectPref) || (nextWants && !lastWantsLiveScreen)) {
-          userClosedScreen = false
-          autoScreenTriggered = false
-        }
-        lastAutoConnectPref = nextAutoConnect
-        lastWantsLiveScreen = nextWants
-        tryAutoConnectLiveScreen()
+        const wants = screenWants(next)
+        if ((Object.keys(wants) as (keyof typeof wants)[]).some((key) => wants[key] && !lastScreenWants[key])) autoScreen.reset()
+        lastScreenWants = wants
         cloud?.backup.noteConfigChanged()
       })
       feedback = installFeedback({
@@ -1006,6 +1105,19 @@ function start(): void {
               const pos = pm.background === true ? '后台，' : pm.background === false ? '前台，' : ''
               return `大屏商品榜：${pm.connected ? `已连接（${pos}${pm.tab}，${pm.ranking.length}/${pm.totalRows} 品，口径 ${pm.conversionRateKind}${pm.blocked ? '，遮挡' : ''}）` : '未连接'}`
             })(),
+            // 没连上时一眼看出卡在哪一步；不写场次号、标题、金额（RD-0082）
+            ...screenDiagLines({
+              now: Date.now(),
+              auto: autoScreen.state(),
+              trail: autoScreen.trail(),
+              last: autoScreen.last(),
+              variant: productMetrics.getState().screenVariant,
+              screen: main?.getLiveScreenInfo?.() ?? { open: false, background: true, failed: false },
+              room: liveRoom?.getDiag() ?? { seen: [] },
+              lastOk: screenNetworkDiag.getSnapshot()?.lastOk,
+              data: screenData(),
+              orderAlert: { off: '关着', noScreen: '没在盯', noData: '没在盯', ready: '在盯' }[prompterScreen.getState().orders.status]
+            }),
             ...formatBackgroundFeedbackLines({
               bgState: backgroundInfo?.getState(),
               tabState: main?.getBrowseState?.(),
@@ -1025,7 +1137,10 @@ function start(): void {
         },
         backupSettings: () => cloud?.settings,
         extraSecrets,
-        broadcast
+        broadcast,
+        // 反馈里的内存按页面写明是谁占的；自己的界面返回 undefined，由反馈按窗口名叫
+        pageLabel: (wc) =>
+          activeScreenTabIds.has(wc.id) ? '直播大屏' : wc.id === browseCopyId ? '浏览副本' : wc.isOffscreen() ? '后台讲解页' : wc.id === main?.page.webContents.id ? '百应原页' : undefined
       })
       // 在线升级：只在安装版里、配了升级地址或已配对 Mac mini 局域网源才启动；直播中也能检查和安装，但不自己弹提示框（CLAUDE.md 第 12 条）
       updater = startUpdater({

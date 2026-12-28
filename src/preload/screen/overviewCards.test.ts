@@ -130,7 +130,7 @@ const KEEP: Card[] = [
   // 单位是“人次”
   ['人次，一段文字', card('商品点击次数', '3,716 人次'), { productClicks: 3716 }],
   ['人次单独一个元素', card('商品点击次数', '<b>3,716</b><small>人次</small>'), { productClicks: 3716 }],
-  ['人次，平铺', div(span('观看人数'), '<b>1,284</b>', span('人次')), online],
+  ['人次，平铺', div(span('实时观看人数'), '<b>1,284</b>', span('人次')), online],
   ['万人次', card('商品点击次数', '<b>9.8万</b><small>人次</small>'), { productClicks: 98000 }],
   // 对主数字的说明，看着像指标名
   ...['高于同行均值', '已达历史峰值', '已扣退款人数'].map((text): Card => [`数值块里有“${text}”`, card('实时在线人数', `<b>1,284</b><small>${text}</small>`), online]),

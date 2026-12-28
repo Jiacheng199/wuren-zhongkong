@@ -45,7 +45,7 @@ describe('提词屏 · 直播大屏后台采集配置（RD-0068 / RD-0082）', (
     renderSection(base, onPatch)
 
     expect(host.textContent).toContain('提词屏 · 直播大屏后台采集')
-    expect(host.textContent).toContain('进入中控台后自动后台连接直播大屏')
+    expect(host.textContent).toContain('开播后自动在后台连直播大屏')
     expect(host.textContent).toContain('直播大屏状态条')
 
     // 三个开关：显示商品榜 / 自动后台连接 / 高亮提醒

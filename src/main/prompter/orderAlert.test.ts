@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ORDER_ALERT_KEEP, type OrderAlert } from '@shared/prompterScreen'
 import type { ScreenProductRow, ScreenProductSample } from '@shared/productMetrics'
-import { createOrderAlertTracker, type OrderAlertTracker, type OrderAlertTrackerState } from './orderAlert'
+import { createOrderAlertTracker, type OrderAlertTracker } from './orderAlert'
+import type { OrderAlertState } from '@shared/prompterScreen'
 
 const T0 = 1_800_000_000_000
 const POLL = 2_500
@@ -19,7 +20,7 @@ const sample = (orders?: number, yuan?: number, rows: RowInput[] = []): ScreenPr
     : {})
 })
 
-let states: OrderAlertTrackerState[]
+let states: OrderAlertState[]
 let tracker: OrderAlertTracker
 /** 按时间先后的全部提示 */
 let alerts: OrderAlert[]
@@ -1213,7 +1214,7 @@ describe('下单提示：状态', () => {
   it('时钟和定时器可以注入', () => {
     let at = 0
     const jobs: Array<() => void> = []
-    const seenStates: OrderAlertTrackerState[] = []
+    const seenStates: OrderAlertState[] = []
     const t = createOrderAlertTracker({
       onChange: (s) => seenStates.push(s),
       timers: { now: () => at, setTimeout: (fn) => jobs.push(fn), clearTimeout: () => undefined }

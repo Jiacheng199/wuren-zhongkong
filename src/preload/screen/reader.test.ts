@@ -762,6 +762,7 @@ describe('readLiveScreenSample DOM 结构适配与只读采集', () => {
 
     // 6. 标签匹配负例校验
     expect(matchOverviewMetricKey('累计观看人数')).toBeUndefined()
+    expect(matchOverviewMetricKey('观看人数')).toBeUndefined()
     expect(matchOverviewMetricKey('人均观看时长')).toBeUndefined()
     expect(matchOverviewMetricKey('近5分钟商品点击次数')).toBeUndefined()
     expect(matchOverviewMetricKey('分钟最高成交金额')).toBeUndefined()

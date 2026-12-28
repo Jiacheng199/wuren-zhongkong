@@ -9,7 +9,6 @@ import {
   EXPLAIN_LIMITS,
   TRANSCRIPT_NOTE,
   confirmToEnable,
-  directExplainHint,
   directExplainUnused,
   explainMode,
   explainModeConfirm,
@@ -74,7 +73,6 @@ export function ModeSection({ config, onPatch }: Pick<Props, 'config' | 'onPatch
           {mode === 'direct' && scriptExplains && '直播脚本里的讲解，也等你确认。'}
         </p>
       )}
-      {(mode === 'auto' || mode === 'direct') && directExplainHint(config.products) && <p className="warn note">{directExplainHint(config.products)}</p>}
       {directExplainUnused(config) && mode !== 'off' && <p className="hint note">以前打开过“听到就直接讲”，但没有起作用，现在按上面选中的来。想直接讲，选最后一项。</p>}
       <Toggle
         label="接管中允许覆盖我在百应页面上的手动操作"

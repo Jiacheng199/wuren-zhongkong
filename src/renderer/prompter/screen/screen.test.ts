@@ -145,6 +145,12 @@ describe('下单提示', () => {
 
   it('接通大屏但读不到成交数时小字说明；没接通、关着、旧版主程序都不说', () => {
     expect(words(banner(orders([], 'noData')))).toContain('读不到成交数')
+  })
+  it('大屏断过、可能漏了几单：写 45 秒，用“可能”；有新成交先显示新成交', () => {
+    const missed = { ...orders([]), missed: { at: AT, orders: 3 } }
+    expect(words(banner(missed, AT + 1_000))).toContain('可能有 3 单没提示到')
+    expect(banner(missed, AT + 46_000)).toBe('')
+    expect(banner({ ...missed, missed: { at: AT, orders: 0 } }, AT + 1_000)).toBe('')
     expect(banner(orders([], 'noScreen'))).toBe('')
     expect(banner(orders([], 'ready'))).toBe('')
     expect(banner(orders([{ id: 'o', at: AT, orders: 1 }], 'off'))).toBe('')

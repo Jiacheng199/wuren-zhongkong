@@ -850,7 +850,6 @@ export function matchOverviewMetricKey(rawLabel: string | null | undefined): Ove
       text === '当前在线' ||
       text === '当前在线人数' ||
       text === '直播间在线人数' ||
-      text === '观看人数' ||
       text === '实时观看人数' ||
       text === '当前观看人数')
   ) {

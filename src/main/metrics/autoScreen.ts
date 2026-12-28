@@ -238,7 +238,9 @@ export function createAutoScreen(): AutoScreen {
     note(`停下：${SCREEN_AUTO_REASON_TEXT[why]}`)
     alertText = more.until !== undefined
       ? `直播大屏一小时内重开了好几次还是断（${SCREEN_AUTO_REASON_TEXT[why]}），先停一停，过一会儿再自动连。商品榜和下单提示暂时没有新数，讲解和回复不受影响`
-      : `直播大屏没连上（${SCREEN_AUTO_REASON_TEXT[why]}），不再自动重试。要用的话点“重新连大屏”。讲解和回复不受影响`
+      : why === 'login'
+        ? '直播大屏要重新登录，软件先不重试。请点控制台上的“去登录大屏”，登录好后会自己接着连。讲解和回复不受影响'
+        : `直播大屏没连上（${SCREEN_AUTO_REASON_TEXT[why]}），不再自动重试。要用的话点“重新连大屏”。讲解和回复不受影响`
   }
 
   const fail = (now: Try, why: ScreenAutoReason): void => {

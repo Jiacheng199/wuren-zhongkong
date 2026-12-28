@@ -9,7 +9,7 @@ const T0 = 1_800_000_000_000
 const POLL = 2_500
 const wait = (ms: number): void => void vi.advanceTimersByTime(ms)
 /**
- * 大屏收在后台时的一轮：“数据”24 秒、“商品”6 秒。切到“数据”先是“-”，再从 0 滚到真实的数，然后每 2.5 秒一份；
+ * 大屏收在后台时的一轮：“数据”25 秒、“商品”5 秒。切到“数据”先是“-”，再从 0 滚到真实的数，然后每 2.5 秒一份；
  * 停在“商品”时页面上可能还留着旧数。count 按这一轮里的第几秒给真实的在线人数
  */
 function rotate(t: ScreenOnline, count: (sec: number) => number, roll = [0, 0, 0.4]): void {
@@ -237,7 +237,7 @@ describe('大屏在线人数当备用来源（RD-0027）', () => {
     expect(sent).toEqual([523, undefined])
   })
 
-  it('每 60 秒才去“数据”看 6 秒：停不满 10 秒，一直不用（接线时要保证有在线规则就按 24 秒 / 6 秒轮换）', () => {
+  it('每 60 秒才去“数据”看 6 秒：停不满 10 秒，一直不用（接线时要保证有在线规则就按 25 秒 / 5 秒轮换）', () => {
     play(t, 60, (sec) => 900 + (Math.floor(sec / 3) % 7), { dataMs: 6_000, productMs: 60_000 })
     expect(sent).toEqual([])
   })

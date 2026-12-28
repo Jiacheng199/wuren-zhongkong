@@ -6,6 +6,9 @@ import { formatYuan } from '../productRankLogic'
 export const ORDER_ALERT_SHOW_MS = 8_000
 export const ORDER_ALERT_LEAVE_MS = 500
 
+/** 大屏断过以后，“可能漏了几单”那一行留多久 */
+export const ORDER_MISSED_SHOW_MS = 45_000
+
 export interface OrderAlertView {
   id: string
   /** “+2 单” */
@@ -61,6 +64,14 @@ export function OrderAlertBanner({ state, now }: { state: OrderAlertState | unde
     return (
       <div className="ps-order-nodata" data-testid="prompter-order-nodata">
         直播大屏上读不到成交数，有新订单时不会提示
+      </div>
+    )
+  }
+  const missed = state.missed
+  if (missed && missed.orders > 0 && now - missed.at < ORDER_MISSED_SHOW_MS && now - missed.at > -1000) {
+    return (
+      <div className="ps-order-nodata" data-testid="prompter-order-missed">
+        刚才大屏断过一下，可能有 {missed.orders} 单没提示到
       </div>
     )
   }

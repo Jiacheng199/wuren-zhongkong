@@ -3,8 +3,8 @@ import { pathToFileURL } from 'node:url'
 import { join } from 'node:path'
 import { app, BaseWindow, BrowserWindow, WebContentsView, dialog, ipcMain, screen } from 'electron'
 import { IPC, CONFIG_SECTIONS, WORKSPACES, type Workspace, type ConfigSection, type PanelName, type PanelState, type WindowName } from '@shared/ipc'
-import type { LiveScreenVariant, OpenLiveScreenOptions, ScreenSection, ScreenTabInfo } from '@shared/productMetrics'
-import { installWebTabs, liveUrl, trustedPage, type EnterBrowseResult, type WebTabsBrowseState } from './webTabs'
+import type { LiveScreenVariant, ScreenSection, ScreenTabInfo } from '@shared/productMetrics'
+import { installWebTabs, liveUrl, trustedPage, type EnterBrowseResult, type OpenLiveScreenInternalOptions, type WebTabsBrowseState } from './webTabs'
 import { PROMPTER_MIN_SIZE, keepPrompterWindow, loadPrompterWindow } from './prompter/window'
 
 const CONSOLE_WIDTH = 420
@@ -206,7 +206,7 @@ export interface MainWindow {
   /** 一键切回原百应工作页（若有遮挡面板先切回 live，再切回 active = 0，不销毁其他业务标签页） */
   showOriginalPage?: () => void
   /** 一键在内置浏览器打开（或切到）抖音罗盘直播大屏标签，只读不点（支持 shop/talent 切换、后台静默打开或收至后台） */
-  openLiveScreen?: (variant?: LiveScreenVariant, options?: OpenLiveScreenOptions) => EnterBrowseResult
+  openLiveScreen?: (variant?: LiveScreenVariant, options?: OpenLiveScreenInternalOptions) => EnterBrowseResult
   /** 当前是否已打开直播大屏标签 */
   hasLiveScreen?: () => boolean
   /** 本场的场次号（从百应页面自己的请求里旁观到的），打开大屏时带上 */
@@ -214,6 +214,8 @@ export interface MainWindow {
   getLiveScreenInfo?: () => ScreenTabInfo
   /** 大屏收在后台时用网址锚点切“数据 / 商品”，不点击；切不了返回 false */
   gotoScreenSection?: (section: ScreenSection) => boolean
+  /** 是不是直播大屏标签（中转中、跳到登录页的也算），崩溃时用来判断要不要暂停 */
+  isScreenPage?: (id: number) => boolean
   /** 应用或回滚纯静态 UI 热更新后重新加载所有界面视图（不触碰百应页面） */
   reloadUi?: () => void
 }
@@ -485,7 +487,7 @@ export function createMainWindow(shopId = 'default'): MainWindow {
     if (selected() !== null) show('live')
     tabs.showHome()
   }
-  const openLiveScreen = (variant?: LiveScreenVariant, options?: OpenLiveScreenOptions): EnterBrowseResult => {
+  const openLiveScreen = (variant?: LiveScreenVariant, options?: OpenLiveScreenInternalOptions): EnterBrowseResult => {
     if (window.isDestroyed()) return { ok: false, message: '主窗口尚未就绪' }
     if (!options?.background && !options?.hide && selected() !== null) show('live')
     return tabs.openLiveScreen(variant, options)
@@ -504,7 +506,7 @@ export function createMainWindow(shopId = 'default'): MainWindow {
       if (!win.isDestroyed()) loadRenderer(win, name)
     }
   }
-  return { window, page, console: consoleView, navigation, enterBrowse, closeBrowse, getBrowseState: tabs.getBrowseState, showOriginalPage, openLiveScreen, hasLiveScreen: tabs.hasLiveScreen, reloadUi }
+  return { window, page, console: consoleView, navigation, enterBrowse, closeBrowse, getBrowseState: tabs.getBrowseState, showOriginalPage, openLiveScreen, hasLiveScreen: tabs.hasLiveScreen, setLiveRoom: tabs.setLiveRoom, getLiveScreenInfo: tabs.getLiveScreenInfo, gotoScreenSection: tabs.gotoScreenSection, isScreenPage: tabs.isScreenPage, reloadUi }
 }
 
 export const showLive = (): void => panelHost?.navigate('live')

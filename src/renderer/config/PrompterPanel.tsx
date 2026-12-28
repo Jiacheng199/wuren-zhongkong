@@ -404,8 +404,8 @@ export function PrompterRankSection({ config, onPatch }: Pick<Props, 'config' | 
         onChange={(enabled) => update({ enabled })}
       />
       <Toggle
-        label="进入中控台后自动后台连接直播大屏"
-        desc="进入百应直播中控台后自动在后台静默连接大屏数据页并保活采数，不切走当前操作页面。"
+        label="开播后自动在后台连直播大屏"
+        desc="开播后软件自己在后台打开大屏读数，不切走当前页面，也不点击。"
         checked={rank.autoConnect}
         disabled={!wantsScreen}
         onChange={(autoConnect) => update({ autoConnect })}

@@ -199,6 +199,8 @@ describe.skipIf(!enabled)('联调：提词屏当主播副屏（RD-0088～0090）
       })
       await setOverview({ gmvYuan: 18_000 })
       await until('读到成交额', async () => (await orders()).totalYuan === 18_000)
+      // 两个数都停够 15 秒，才信“成交额涨的就是这几单的”
+      await sleep(18_000)
       expect((await orders()).recent).toEqual([])
       expect(await alerts()).toEqual([])
 
@@ -230,7 +232,9 @@ describe.skipIf(!enabled)('联调：提词屏当主播副屏（RD-0088～0090）
         const o = await orders()
         return o.recent.length === 2 && o.recent[0]
       })
-      expect(next).toMatchObject({ orders: 1, amountYuan: 99 })
+      // 离上次变化不到 15 秒，拿不准金额是不是这一单的，就只写几单
+      expect(next).toMatchObject({ orders: 1 })
+      expect(next.amountYuan).toBeUndefined()
       await until('屏上换成新的提示', async () => (await alerts()).some((a) => a.id === next.id))
 
       expect(await app.run('return h.screenInputs')).toEqual([])

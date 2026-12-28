@@ -15,7 +15,7 @@ import type { Timers } from '../controller'
 import { realTimers } from '../controller'
 import type { MediaCue } from '../types'
 import { intentLabel, matchProductIntent } from './intent'
-import { currentQuery, linkLabel, resolveProductMedia, type ExplainInfo, type ProductResolution, type ResolveContext } from './resolver'
+import { currentQuery, linkLabel, resolveProductMedia, styleNoOf, type ExplainInfo, type ProductResolution, type ResolveContext } from './resolver'
 import { filesForCode, indexCatalogFiles, pickProductFiles, scanProductMedia, tokenFor, typesOfFile, type ProductMediaIndex } from './scan'
 import type { ProductCatalogView, ProductMediaSettings, ProductMediaType, ProductMediaView, ProductScanView, ProductTestRequest, ProductTestResult } from './types'
 
@@ -85,7 +85,7 @@ export function createProductMediaService(options: ProductMediaServiceOptions): 
       index.byCode = indexCatalogFiles(index.entries, items)
       let n = 0
       for (const item of items) {
-        if ([...item.skuCodes, ...(item.styleNo ? [item.styleNo] : [])].some((code) => filesForCode(index!, code).length > 0)) n++
+        if ([...item.skuCodes, styleNoOf(item)].some((code) => filesForCode(index!, code).length > 0)) n++
       }
       withMedia = n
     } catch {
@@ -207,23 +207,24 @@ export function createProductMediaService(options: ProductMediaServiceOptions): 
         return { ok: false, ...head, message: why }
       }
       const item = r.item
-      const base = { ...head, matchedBy: r.by, ...(item.styleNo ? { styleNo: item.styleNo } : {}), skus: item.skuCodes }
+      const styleNo = styleNoOf(item)
+      const base = { ...head, matchedBy: r.by, ...(styleNo ? { styleNo } : {}), skus: item.skuCodes }
       if (!index) return { ok: false, ...base, message: settings.folder ? (scanError ?? '素材文件夹还没扫描好') : '还没选素材总文件夹' }
-      const groups = [...item.skuCodes.map((code) => ({ code, kind: 'sku' as const })), ...(item.styleNo ? [{ code: item.styleNo, kind: 'spu' as const }] : [])].map((g) => ({
+      const groups = [...item.skuCodes.map((code) => ({ code, kind: 'sku' as const })), ...(styleNo ? [{ code: styleNo, kind: 'spu' as const }] : [])].map((g) => ({
         ...g,
         files: filesForCode(index!, g.code).map((f) => ({ name: f.rel, types: typesOfFile(f, settings.types).map((t) => t.name) }))
       }))
       const total = new Set(groups.flatMap((g) => g.files.map((f) => f.name))).size
       let intent: string | undefined
       let chosen: string | undefined
-      let message = total ? `找到 ${total} 个素材` : '这个商品的货号没有素材'
+      let message = total ? `找到 ${total} 个素材` : groups.length ? '这个商品的货号没有素材' : '产品信息表里这个商品没有可用的货号：没填，或者和别的链接重复'
       if (req.text?.trim()) {
         const i = matchProductIntent(req.text, { ...settings, enabled: true }, options.getCues?.() ?? [])
         if (!i) {
           intent = '这句话不会触发（没有动作词，或者只有动作词但设置里关了“没说哪一类也播”）'
         } else {
           intent = intentLabel(i)
-          const picked = pickProductFiles(index, { ...(item.styleNo ? { spu: item.styleNo } : {}), skus: item.skuCodes }, settings.types, i.type)
+          const picked = pickProductFiles(index, { ...(styleNo ? { spu: styleNo } : {}), skus: item.skuCodes }, settings.types, i.type)
           if ('files' in picked) {
             chosen = picked.files[0]!.rel
             message = `会播“${chosen}”${i.type && picked.files.length > 1 ? `（这一类有 ${picked.files.length} 个，按文件名轮着播）` : ''}`

@@ -4,7 +4,8 @@
  */
 import { beforeAll, describe, expect, it } from 'vitest'
 import type { OrderAlert } from '@shared/prompterScreen'
-import { createOrderAlertTracker, type OrderAlertTrackerState } from './orderAlert'
+import { createOrderAlertTracker } from './orderAlert'
+import type { OrderAlertState } from '@shared/prompterScreen'
 
 interface Screen {
   /** 几秒刷新一次 */
@@ -119,7 +120,7 @@ function simulate(s: Screen, seed: number, minutes: number): Report {
   /** 有一份没读到的时间：前后 10 秒里的单不算延迟，刚接上的 20 秒也不算 */
   let brokenAt = 10_000
   let lastId: string | undefined
-  let lastMissed: OrderAlertTrackerState['missed']
+  let lastMissed: OrderAlertState['missed']
   const check = (a: OrderAlert): void => {
     const to = read - START.orders
     const from = to - a.orders!

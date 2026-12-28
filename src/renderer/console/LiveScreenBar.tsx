@@ -545,7 +545,7 @@ export function LiveScreenBar({ enabled, now, allowDisabledBar = false, config, 
   const [draftRank, setDraftRank] = useState<PrompterProductRankConfig | null>(null)
   const hasApi = typeof window !== 'undefined' && typeof window.wzk?.getProductMetrics === 'function'
   // 没有这一项 = 主程序是旧版，它不会为下单提示连大屏，不能按默认值当成开着
-  const orderAlert = config?.prompterScreen?.orderAlert.enabled === true
+  const orderAlert = config?.prompterScreen?.orderAlert?.enabled === true
 
   /** 还没存完的有几次。没存完就丢掉草稿，晚到的回传会把后面点的冲掉 */
   const saving = useRef(0)

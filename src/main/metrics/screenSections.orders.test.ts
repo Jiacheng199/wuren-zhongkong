@@ -9,9 +9,6 @@ import { createOrderAlertTracker } from '../prompter/orderAlert'
 import { createProductMetricsTracker } from './productMetrics'
 import { createScreenSections } from './screenSections'
 
-// orderAlert 的 ingest 还没有第三个参数 { resumed } 时，轮换会漏单、开场会误报，先跳过；合进来以后把这个判断删掉
-const hasResumed = createOrderAlertTracker({ onChange: () => {} }).ingest.length > 2
-
 const MINUTE = 60_000
 const PRODUCTS = 8
 
@@ -208,7 +205,7 @@ beforeEach(() => void vi.useFakeTimers({ now: T0 }))
 afterEach(() => void vi.useRealTimers())
 
 describe('轮换一小时', () => {
-  describe.skipIf(!hasResumed)('下单提示', () => {
+  describe('下单提示', () => {
     it.each([1, 20, 60])('每分钟 %i 单：不漏、不误报，九成 8 秒内提示', (perMin) => {
       const waits: number[] = []
       for (const seed of [7, 77, 777]) {
@@ -235,7 +232,7 @@ describe('轮换一小时', () => {
   })
 })
 
-describe.skipIf(!hasResumed)('开场和断过以后不误报', () => {
+describe('开场和断过以后不误报', () => {
   /** 开场单数少的时候最容易错：读到一点就去看“商品”，回来时老单还在往上滚 */
   it.each([
     [3, 600],

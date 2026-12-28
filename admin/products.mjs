@@ -20,8 +20,7 @@ const PRODUCT_KEYS = new Set(PRODUCT_KEY_COLUMNS.map(productHeaderKey))
 /** 能不能下发。白名单比表头时不看括号里的字，这里括号里只放行单位，免得“颜色（工厂）”这种新列跟着出去 */
 function productSendable(name) {
   if (PRODUCT_KEYS.has(productHeaderKey(name))) return PRODUCT_KEY_COLUMNS.includes(name)
-  // 白名单先把全角、小号的括号换成普通的再比，这里也要先换，不然“颜色［工厂］”拦不住
-  return isPublicProductColumn(name) && !/[(【[]/.test(name.normalize('NFKC').replace(/\((cm|厘米|g|克)\)$/i, ''))
+  return isPublicProductColumn(name)
 }
 function needProductColumns(have) {
   const gone = PRODUCT_MUST.filter(n => !have.includes(n))

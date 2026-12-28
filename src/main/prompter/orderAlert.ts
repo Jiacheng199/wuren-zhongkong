@@ -16,18 +16,16 @@ import { realTimers, type Timers } from '../media/controller'
 import { sanitizeScreenSample } from '../metrics/productMetrics'
 import { createOrderMatcher, type Rows } from './orderMatch'
 
-/** 大屏断过一阵、重新取了基准：中间可能有这么多单没提示到。公共约定里还没有这一项，加上以后界面才显示得出来 */
-export interface OrderAlertTrackerState extends OrderAlertState {
-  missed?: { at: number; orders: number }
-}
-
 export interface OrderAlertTracker {
-  getState(): OrderAlertTrackerState
+  getState(): OrderAlertState
   setEnabled(enabled: boolean): void
   /** 大屏标签接上 / 断开 */
   setConnected(connected: boolean): void
-  /** 一帧大屏快照（来自页面，按不可信数据校验）。sourceId 是哪个大屏标签，换了标签要重新取基准 */
-  ingest(sample: unknown, sourceId: number): void
+  /**
+   * 一帧大屏快照（来自页面，按不可信数据校验）。sourceId 是哪个大屏标签，换了标签要重新取基准。
+   * resumed：大屏刚从“商品”切回“数据”后第一份读到数的，中间没读不算断过
+   */
+  ingest(sample: unknown, sourceId: number, opts?: { resumed?: boolean }): void
   /** 开播时间变了（换了一场、下播） */
   setLive(liveStartedAt: number | undefined): void
 }
@@ -116,7 +114,7 @@ interface Track {
 
 const cents = (n: number): number => Math.round(n * 100) / 100
 
-export function createOrderAlertTracker(options: { onChange(state: OrderAlertTrackerState): void; now?: () => number; timers?: Timers }): OrderAlertTracker {
+export function createOrderAlertTracker(options: { onChange(state: OrderAlertState): void; now?: () => number; timers?: Timers }): OrderAlertTracker {
   const timers = options.timers ?? realTimers
   const now = options.now ?? timers.now
 
@@ -126,7 +124,7 @@ export function createOrderAlertTracker(options: { onChange(state: OrderAlertTra
   let recent: OrderAlert[] = []
   let seq = 0
   let lastAlertAt = -Infinity
-  let missed: OrderAlertTrackerState['missed']
+  let missed: OrderAlertState['missed']
   /** 这一场报到过的最大的数，当过基准的也算。基准掉下去以后再回到这里是恢复，不是来单 */
   let reached: Partial<Record<Key, number>> = {}
 
@@ -142,7 +140,7 @@ export function createOrderAlertTracker(options: { onChange(state: OrderAlertTra
   let alertTimer: unknown
   let lostTimer: unknown
 
-  const getState = (): OrderAlertTrackerState => ({
+  const getState = (): OrderAlertState => ({
     status: !enabled ? 'off' : !connected ? 'noScreen' : usableAt !== undefined ? 'ready' : 'noData',
     ...(seen.orders ? { totalOrders: seen.orders.value } : {}),
     ...(seen.yuan ? { totalYuan: seen.yuan.value } : {}),
@@ -388,7 +386,7 @@ export function createOrderAlertTracker(options: { onChange(state: OrderAlertTra
       }
       update()
     },
-    ingest(raw, sourceId) {
+    ingest(raw, sourceId, opts) {
       if (!enabled || !connected) return
       const at = now()
       const sample = sanitizeScreenSample(raw, at)
@@ -407,6 +405,16 @@ export function createOrderAlertTracker(options: { onChange(state: OrderAlertTra
         forget()
         loading = true
         for (const id of older) if (id !== sourceId) olderSources.add(id)
+      }
+      if (opts?.resumed && track && at - track.readAt < LOST_MS) {
+        if (track.based) {
+          track.readAt = at
+          track.lostAt = undefined
+        } else {
+          // 基准没定就切走了：计时早过了，接着用会把滚动途中的小数当基准
+          loading = true
+          stop()
+        }
       }
       source = { id: sourceId, at }
 
