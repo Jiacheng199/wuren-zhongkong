@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TabState } from '../shared/webTabs'
 
 const hoisted = await vi.hoisted(async () => {
@@ -125,6 +125,7 @@ import {
   isExternalProtocol,
   isIsolatedShopFlowUrl,
   isLiveScreenUrl,
+  isScreenTransitUrl,
   isShopCompassEntryUrl,
   isShopLiveListUrl,
   liveScreenShopEntryUrl,
@@ -132,6 +133,10 @@ import {
   liveScreenTalentUrl,
   liveScreenUrl,
   liveUrl,
+  sameLiveScreen,
+  screenSectionOf,
+  talentScreenUrl,
+  withScreenSection,
   type ScreenPageEventMeta
 } from './webTabs'
 
@@ -1003,4 +1008,547 @@ it('liveScreenRoomKey：换了版本或换了场次才算变，别的参数、�
   expect(liveScreenRoomKey(shop.replace('=1', '=2'))).not.toBe(liveScreenRoomKey(shop))
   expect(liveScreenRoomKey(shop.replace('shop', 'talent'))).not.toBe(liveScreenRoomKey(shop))
   expect(liveScreenRoomKey('不是网址')).toBe('other|')
+})
+
+describe('RD-0082 返工：带场次号自动连大屏', () => {
+  // 编出来的场次号
+  const ROOM = '1234567890123456789'
+  const ROOM_B = '9876543210987654321'
+  const TRANSFER = 'https://compass.jinritemai.com/login/transfer?login_source=compass&redirect_url=%2Fscreen%2Flive%2Ftalent'
+  const COMPASS_LOGIN = 'https://compass.jinritemai.com/login'
+  const landed = (room: string, hash = ''): string => `${liveScreenTalentUrl}?live_room_id=${room}&live_app_id=1128&source=baiying_home${hash}`
+
+  beforeEach(() => {
+    hoisted.resetIds()
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.useRealTimers()
+  })
+
+  function setup(room: string | null = ROOM, start = liveUrl, mock = false) {
+    const t = createHost(start, mock)
+    const events: Array<{ id: number; attached: boolean; url?: string; meta?: ScreenPageEventMeta }> = []
+    t.home.on('wzk-screen-page', (wc: FakeWebContents, attached: boolean, url?: string, meta?: ScreenPageEventMeta) => {
+      events.push({ id: wc.id, attached, url, meta })
+    })
+    t.tabs.setLiveRoom(room ?? undefined)
+    const auto = (over = {}) => t.tabs.openLiveScreen('talent', { background: true, ...over })
+    /** 最近新建的那个标签 */
+    const last = (): FakeWebContentsView => hoisted.createdViews.at(-1)!
+    const command = (action: string, id: number): void => void t.ui.ipc.emit('tabs:command', { senderFrame: t.ui.mainFrame }, action, id)
+    const link = (url: string): void => void t.home.ipc.emit('tabs:link', { senderFrame: t.home.mainFrame }, url)
+    return { ...t, events, auto, last, command, link }
+  }
+
+  /** 整页跳到一个网址；finish = false 只到开始显示，还没载完 */
+  function go(wc: FakeWebContents, url: string, finish = true): void {
+    wc.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false, url })
+    wc.setURL(url)
+    wc.emit('did-navigate', {}, url)
+    wc.emit('dom-ready')
+    if (finish) wc.emit('did-finish-load')
+  }
+
+  it('入口网址和百应按钮打开的一样；direct 直接带场次停在“商品”', () => {
+    const entry = new URL(talentScreenUrl(ROOM, 'entry'))
+    expect(entry.origin + entry.pathname).toBe('https://compass.jinritemai.com/business_api/home/buyin_redirect/15101')
+    expect([...entry.searchParams.keys()]).toEqual(['params'])
+    expect(JSON.parse(entry.searchParams.get('params')!)).toEqual({ live_room_id: ROOM, live_app_id: '1128', source: 'baiying_home' })
+    expect(talentScreenUrl(ROOM, 'direct')).toBe(landed(ROOM, '#product'))
+  })
+
+  it('认得中转页、停在哪一屏、是不是同一场', () => {
+    expect(isScreenTransitUrl(talentScreenUrl(ROOM, 'entry'))).toBe(true)
+    expect(isScreenTransitUrl(TRANSFER)).toBe(true)
+    for (const url of [landed(ROOM), COMPASS_LOGIN, 'https://evil.example/login/transfer', 'http://compass.jinritemai.com/login/transfer', '不是网址']) {
+      expect(isScreenTransitUrl(url)).toBe(false)
+    }
+    expect(['', '#data', '#product', '#crowd', '#ad'].map((hash) => screenSectionOf(landed(ROOM, hash)))).toEqual(['data', 'data', 'product', 'other', 'other'])
+    expect(screenSectionOf('不是网址')).toBe('other')
+
+    expect(withScreenSection(landed(ROOM, '#data'), 'product')).toBe(landed(ROOM, '#product'))
+    expect(withScreenSection(landed(ROOM), 'data')).toBe(landed(ROOM, '#data'))
+    for (const url of [liveScreenTalentUrl, landed('0'), TRANSFER, 'https://evil.example/screen/live/talent?live_room_id=1', '不是网址']) {
+      expect(withScreenSection(url, 'product')).toBeUndefined()
+    }
+
+    const shuffled = `${liveScreenTalentUrl}?source=baiying_home&live_room_id=${ROOM}&live_app_id=1128#product`
+    expect(sameLiveScreen(landed(ROOM), shuffled)).toBe(true)
+    expect(sameLiveScreen(landed(ROOM), landed(ROOM_B))).toBe(false)
+    expect(sameLiveScreen(landed(ROOM), landed(ROOM).replace('talent', 'shop'))).toBe(false)
+    expect(sameLiveScreen(liveScreenTalentUrl, liveScreenTalentUrl)).toBe(false)
+    expect(sameLiveScreen(landed('0'), landed('0'))).toBe(false)
+  })
+
+  it('后台走入口：中转时不报接上也不报断开，落到大屏才接上，全程不抢前台', () => {
+    const t = setup()
+    expect(t.tabs.getLiveScreenInfo()).toEqual({ open: false, background: true, failed: false })
+    expect(t.auto()).toEqual({ ok: true })
+    const view = t.last()
+    const wc = view.webContents
+    expect(wc.loadURL).toHaveBeenLastCalledWith(talentScreenUrl(ROOM, 'entry'), { httpReferrer: 'https://buyin.jinritemai.com/' })
+    expect(view.options['webPreferences']).toMatchObject({ session: t.home.session, backgroundThrottling: false, focusOnNavigation: false })
+    expect(String((view.options['webPreferences'] as Record<string, unknown>)['preload'])).toMatch(/screen\.js$/)
+    expect(t.tabs.hasLiveScreen()).toBe(true)
+    expect(t.tabs.getLiveScreenInfo()).toMatchObject({ open: true, stage: 'transit', roomId: ROOM, background: true, failed: false })
+
+    go(wc, TRANSFER)
+    // 中转时切面板再切回，也不能冒出“接上”
+    t.tabs.layout({ x: 0, y: 0, width: 1200, height: 800 }, false)
+    t.tabs.layout({ x: 0, y: 0, width: 1200, height: 800 }, true)
+    expect(t.events).toEqual([])
+    expect(t.tabs.getLiveScreenInfo()).toMatchObject({ stage: 'transit', roomId: ROOM })
+    expect(t.tabs.getLiveScreenInfo().loadedAt).toBeUndefined()
+
+    go(wc, landed(ROOM), false)
+    expect(t.events).toEqual([{ id: wc.id, attached: true, url: landed(ROOM), meta: { isolatedShopSession: false, background: true } }])
+    expect(t.tabs.getLiveScreenInfo()).toMatchObject({ stage: 'landed', roomId: ROOM, section: 'data' })
+    expect(t.tabs.getLiveScreenInfo().loadedAt).toBeUndefined()
+    wc.emit('did-finish-load')
+    expect(t.tabs.getLiveScreenInfo().loadedAt).toBe(Date.now())
+
+    expect(t.tabs.getBrowseState().active).toBe(0)
+    expect(t.page.getVisible()).toBe(true)
+    expect(t.events.every((e) => e.attached)).toBe(true)
+  })
+
+  it('还在中转、或已经是同一场：再开不重载、不多开标签；force 才按指定走法重来', () => {
+    const t = setup()
+    t.auto()
+    const wc = t.last().webContents
+    const views = hoisted.createdViews.length
+    t.auto()
+    go(wc, TRANSFER)
+    t.auto()
+    go(wc, `${liveScreenTalentUrl}?source=baiying_home&live_app_id=1128&live_room_id=${ROOM}#product`)
+    t.auto()
+    expect(wc.loadURL).toHaveBeenCalledTimes(1)
+
+    t.auto({ via: 'direct', force: true })
+    expect(wc.loadURL).toHaveBeenLastCalledWith(landed(ROOM, '#product'), { httpReferrer: 'https://buyin.jinritemai.com/' })
+    expect(hoisted.createdViews.length).toBe(views)
+    expect(t.tabs.getBrowseState().active).toBe(0)
+  })
+
+  it('运营自己再点“直播大屏”：同一场只切到前台，不把“商品”冲掉；看着的时候后台重试不去动它', () => {
+    const t = setup()
+    t.auto()
+    const wc = t.last().webContents
+    go(wc, landed(ROOM, '#product'))
+    t.link(`${liveScreenTalentUrl}?source=baiying_home&live_app_id=1128&live_room_id=${ROOM}`)
+    expect(t.tabs.getBrowseState().active).toBe(wc.id)
+    expect(t.tabs.openLiveScreen()).toEqual({ ok: true })
+    expect(t.tabs.openLiveScreen('talent')).toEqual({ ok: true })
+    t.tabs.setLiveRoom(ROOM_B)
+    expect(t.auto({ force: true })).toEqual({ ok: true })
+    expect(wc.loadURL).toHaveBeenCalledTimes(1)
+    expect(t.lastTabState().tabs).toHaveLength(1)
+  })
+
+  it('换了场次、停在裸网址：都在原来的标签里改载，控制台按钮也一样', () => {
+    const t = setup(null)
+    expect(t.auto()).toEqual({ ok: true })
+    const wc = t.last().webContents
+    const views = hoisted.createdViews.length
+    expect(wc.loadURL).toHaveBeenLastCalledWith(liveScreenTalentUrl)
+    go(wc, liveScreenTalentUrl)
+    expect(t.tabs.getLiveScreenInfo()).toMatchObject({ stage: 'landed', section: 'data' })
+    expect(t.tabs.getLiveScreenInfo().roomId).toBeUndefined()
+
+    t.tabs.setLiveRoom(ROOM)
+    t.auto()
+    expect(wc.loadURL).toHaveBeenLastCalledWith(talentScreenUrl(ROOM, 'entry'), { httpReferrer: 'https://buyin.jinritemai.com/' })
+    go(wc, landed(ROOM))
+
+    t.tabs.setLiveRoom(ROOM_B)
+    t.events.length = 0
+    expect(t.tabs.openLiveScreen()).toEqual({ ok: true })
+    expect(wc.loadURL).toHaveBeenLastCalledWith(talentScreenUrl(ROOM_B, 'entry'), { httpReferrer: 'https://buyin.jinritemai.com/' })
+    expect(t.tabs.getBrowseState().active).toBe(wc.id)
+    go(wc, TRANSFER)
+    go(wc, landed(ROOM_B))
+    expect(t.tabs.getLiveScreenInfo()).toMatchObject({ roomId: ROOM_B, background: false })
+    expect(t.events.every((e) => e.attached)).toBe(true)
+    expect(hoisted.createdViews.length).toBe(views)
+
+    // 场次号清掉（下播）：已经打开的不动
+    t.tabs.setLiveRoom(undefined)
+    t.auto()
+    t.tabs.openLiveScreen('talent')
+    expect(wc.loadURL).toHaveBeenCalledTimes(3)
+  })
+
+  it('软件还在中转，运营自己也点开了：用运营那个网址切到前台，仍然只有一个大屏', async () => {
+    const t = setup()
+    t.auto()
+    const wc = t.last().webContents
+    go(wc, TRANSFER)
+    // 百应按钮先开出一个普通标签，走完中转才认出是大屏
+    t.link(talentScreenUrl(ROOM, 'entry'))
+    const normal = t.last().webContents
+    expect(normal.id).not.toBe(wc.id)
+    t.auto()
+    expect(t.tabs.getBrowseState().active).toBe(normal.id)
+    const nav = { url: landed(ROOM), preventDefault: vi.fn() }
+    normal.emit('will-navigate', nav)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(nav.preventDefault).toHaveBeenCalledTimes(1)
+    expect(normal.isDestroyed()).toBe(true)
+    expect(wc.loadURL).toHaveBeenLastCalledWith(landed(ROOM), { httpReferrer: 'https://compass.jinritemai.com/' })
+    expect(t.tabs.getBrowseState().active).toBe(wc.id)
+    expect(t.lastTabState().tabs).toHaveLength(1)
+  })
+
+  it('自动打开时正好有个普通标签在走同一个入口：另开后台标签，不切走运营看的页面', () => {
+    const t = setup()
+    t.link(talentScreenUrl(ROOM, 'entry'))
+    const normal = t.last().webContents
+    t.command('select', 0)
+    t.auto()
+    expect(t.last().webContents.id).not.toBe(normal.id)
+    expect(t.tabs.getBrowseState().active).toBe(0)
+  })
+
+  it('没换成登录身份、跳到登录页：报一次断开，重试接着用这个标签；登录好了会再接上', () => {
+    const t = setup()
+    t.auto()
+    const wc = t.last().webContents
+    const views = hoisted.createdViews.length
+    go(wc, TRANSFER)
+    go(wc, COMPASS_LOGIN)
+    expect(t.events.map((e) => [e.attached, e.meta?.closedBy])).toEqual([[false, 'other']])
+    expect(t.tabs.getLiveScreenInfo()).toMatchObject({ open: true, stage: 'elsewhere', background: true, failed: false })
+    expect(t.tabs.getLiveScreenInfo().roomId).toBeUndefined()
+
+    t.auto({ via: 'direct', force: true })
+    expect(wc.loadURL).toHaveBeenCalledTimes(2)
+    expect(hoisted.createdViews.length).toBe(views)
+
+    // 运营切过来登录，这时再点按钮不冲掉登录页
+    go(wc, COMPASS_LOGIN)
+    t.command('select', wc.id)
+    expect(t.tabs.openLiveScreen('talent')).toEqual({ ok: true })
+    expect(wc.loadURL).toHaveBeenCalledTimes(2)
+    go(wc, landed(ROOM))
+    expect(t.events.at(-1)).toMatchObject({ attached: true, url: landed(ROOM) })
+  })
+
+  it('载入失败会记下来，再开时重载', () => {
+    const t = setup()
+    t.auto()
+    const wc = t.last().webContents
+    wc.emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', talentScreenUrl(ROOM, 'entry'), true)
+    expect(t.tabs.getLiveScreenInfo()).toMatchObject({ stage: 'transit', failed: true })
+    t.auto()
+    expect(wc.loadURL).toHaveBeenCalledTimes(2)
+    expect(t.tabs.getLiveScreenInfo().failed).toBe(false)
+  })
+
+  it('标签开满：如实返回打不开', () => {
+    const t = setup()
+    for (let i = 0; i < 10; i++) t.link(`https://compass.jinritemai.com/overview?p=${i}`)
+    expect(t.auto()).toEqual({ ok: false, message: '已打开 10 个业务页，请先关闭不用的标签' })
+    expect(t.tabs.getLiveScreenInfo().open).toBe(false)
+  })
+
+  it('前台走入口：页面自己再跳一次算不上打不开，不弹提示；真打不开才弹', async () => {
+    const t = setup()
+    t.tabs.openLiveScreen('talent')
+    const wc = t.last().webContents
+    t.tabs.setLiveRoom(ROOM_B)
+    wc.loadURL.mockRejectedValueOnce(Object.assign(new Error('中止'), { code: 'ERR_ABORTED' }))
+    t.tabs.openLiveScreen('talent')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.lastTabState().notice).toBe('')
+    wc.loadURL.mockRejectedValueOnce(Object.assign(new Error('没网'), { code: 'ERR_INTERNET_DISCONNECTED' }))
+    t.tabs.openLiveScreen('talent', { force: true })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.lastTabState().notice).toBe('页面未能打开，可刷新重试或返回直播中控台')
+  })
+
+  it('切“数据 / 商品”：后台、载完、带场次才切；只换锚点，前台不切', async () => {
+    const t = setup()
+    expect(t.tabs.gotoScreenSection('product')).toBe(false)
+    t.auto()
+    const wc = t.last().webContents
+    expect(t.tabs.gotoScreenSection('product')).toBe(false)
+    go(wc, landed(ROOM), false)
+    expect(t.tabs.gotoScreenSection('product')).toBe(false)
+    wc.emit('did-finish-load')
+    wc.loadURL.mockClear()
+
+    expect(t.tabs.gotoScreenSection('data')).toBe(true)
+    expect(wc.loadURL).not.toHaveBeenCalled()
+    expect(t.tabs.gotoScreenSection('product')).toBe(true)
+    expect(wc.loadURL.mock.calls).toEqual([[landed(ROOM, '#product')]])
+    wc.emit('did-navigate-in-page', {}, landed(ROOM, '#product'), true)
+    expect(t.tabs.getLiveScreenInfo()).toMatchObject({ section: 'product', stage: 'landed' })
+    expect(t.tabs.getLiveScreenInfo().loadedAt).toBeDefined()
+
+    t.tabs.openLiveScreen()
+    expect(t.tabs.gotoScreenSection('data')).toBe(false)
+    expect(t.tabs.gotoScreenSection('product')).toBe(false)
+    t.tabs.hideLiveScreen()
+    expect(t.tabs.gotoScreenSection('data')).toBe(true)
+    expect(wc.loadURL).toHaveBeenCalledTimes(2)
+
+    wc.emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', landed(ROOM), true)
+    await vi.advanceTimersByTimeAsync(0)
+    wc.emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', landed(ROOM), true)
+    expect(t.tabs.gotoScreenSection('product')).toBe(false)
+    t.host.emit('closed')
+    expect(t.tabs.gotoScreenSection('product')).toBe(false)
+    expect(t.tabs.getLiveScreenInfo()).toEqual({ open: false, background: true, failed: false })
+  })
+
+  it('裸网址的大屏本来就是空的，不切', () => {
+    const t = setup(null)
+    t.auto()
+    go(t.last().webContents, liveScreenTalentUrl)
+    expect(t.tabs.gotoScreenSection('product')).toBe(false)
+  })
+
+  it('切锚点时报载入失败：不算失败、不弹提示、不冒出没接住的错误', async () => {
+    const t = setup()
+    t.auto()
+    const wc = t.last().webContents
+    go(wc, landed(ROOM))
+    wc.loadURL.mockImplementationOnce(async (url: string) => {
+      wc.setURL(url)
+      wc.emit('did-navigate-in-page', {}, url, true)
+      wc.emit('did-fail-load', {}, -2, 'ERR_FAILED', url, true)
+      throw Object.assign(new Error('失败'), { code: 'ERR_FAILED' })
+    })
+    expect(t.tabs.gotoScreenSection('product')).toBe(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.tabs.getLiveScreenInfo()).toMatchObject({ failed: false, section: 'product' })
+    expect(t.lastTabState().notice).toBe('')
+    expect(t.tabs.gotoScreenSection('data')).toBe(true)
+  })
+
+  it('页面一直报不出“载入完成”：骨架出来 8 秒后也能切；整页重载后重新等', () => {
+    const t = setup()
+    t.auto()
+    const wc = t.last().webContents
+    go(wc, landed(ROOM), false)
+    const domAt = Date.now()
+    vi.advanceTimersByTime(7_900)
+    expect(t.tabs.gotoScreenSection('product')).toBe(false)
+    vi.advanceTimersByTime(100)
+    expect(t.tabs.getLiveScreenInfo().loadedAt).toBe(domAt)
+    expect(t.tabs.gotoScreenSection('product')).toBe(true)
+    wc.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true, url: landed(ROOM, '#product') })
+    // 迟到的“载入完成”不改时间，免得被当成整页重载
+    wc.emit('did-finish-load')
+    expect(t.tabs.getLiveScreenInfo().loadedAt).toBe(domAt)
+    wc.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false, url: landed(ROOM) })
+    expect(t.tabs.getLiveScreenInfo().loadedAt).toBeUndefined()
+  })
+
+  describe('后台打开先露 2 像素画几秒', () => {
+    const full = { x: 0, y: 40, width: 1200, height: 760 }
+    const strip = { ...full, x: 2 - 1200 }
+
+    it('在最上层露 2 像素，落到大屏载完再等 2 秒收起；中转页载完不算', () => {
+      const t = setup()
+      const add = vi.spyOn(t.host.contentView, 'addChildView')
+      t.auto()
+      const view = t.last()
+      expect(add).toHaveBeenLastCalledWith(view)
+      expect([view.getVisible(), view.getBounds()]).toEqual([true, strip])
+      go(view.webContents, TRANSFER)
+      vi.advanceTimersByTime(5_000)
+      go(view.webContents, landed(ROOM))
+      // 切别的标签、改窗口大小都不打断
+      t.link('https://buyin.jinritemai.com/dashboard/live/data')
+      t.tabs.layout({ x: 0, y: 0, width: 1000, height: 800 }, true)
+      expect([view.getVisible(), view.getBounds()]).toEqual([true, { ...strip, x: 2 - 1000, width: 1000 }])
+      vi.advanceTimersByTime(1_900)
+      expect(view.getVisible()).toBe(true)
+      view.setVisible.mockClear()
+      view.setBounds.mockClear()
+      vi.advanceTimersByTime(100)
+      expect([view.getVisible(), view.getBounds()]).toEqual([false, { ...full, width: 1000 }])
+      // 先藏再挪回去，不然整页会闪一下
+      expect(view.setVisible.mock.invocationCallOrder[0]).toBeLessThan(view.setBounds.mock.invocationCallOrder[0]!)
+    })
+
+    it('一直没落地：最多 15 秒收起；改载、重试时再来一次', () => {
+      const t = setup()
+      t.auto()
+      const view = t.last()
+      go(view.webContents, TRANSFER)
+      vi.advanceTimersByTime(14_900)
+      expect(view.getVisible()).toBe(true)
+      vi.advanceTimersByTime(100)
+      expect([view.getVisible(), view.getBounds()]).toEqual([false, full])
+      t.auto({ via: 'direct', force: true })
+      expect([view.getVisible(), view.getBounds()]).toEqual([true, strip])
+    })
+
+    it('画到一半运营点开看：立刻按正常大小显示，计时器不会再把它藏起来', () => {
+      const t = setup()
+      t.auto()
+      const view = t.last()
+      go(view.webContents, landed(ROOM))
+      t.tabs.openLiveScreen()
+      expect([view.getVisible(), view.getBounds()]).toEqual([true, full])
+      // 马上又收回去：直接藏好，不接着画
+      t.tabs.hideLiveScreen()
+      expect([view.getVisible(), view.getBounds()]).toEqual([false, full])
+      t.tabs.openLiveScreen()
+      vi.advanceTimersByTime(20_000)
+      expect([view.getVisible(), view.getBounds()]).toEqual([true, full])
+    })
+
+    it('画到一半关标签、关窗口：计时器都清掉', async () => {
+      const t = setup()
+      t.auto()
+      const view = t.last()
+      go(view.webContents, landed(ROOM))
+      t.command('close', view.webContents.id)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(vi.getTimerCount()).toBe(0)
+      view.setVisible.mockClear()
+      vi.advanceTimersByTime(20_000)
+      expect(view.setVisible).not.toHaveBeenCalled()
+
+      t.auto()
+      go(t.last().webContents, landed(ROOM))
+      t.host.emit('closed')
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('直接在前台打开的不用', () => {
+      const t = setup()
+      t.tabs.openLiveScreen('talent')
+      expect(t.last().setBounds.mock.calls.every(([rect]) => rect.x === 0)).toBe(true)
+      expect([t.last().getVisible(), t.last().getBounds()]).toEqual([true, full])
+    })
+  })
+
+  it('断开时说清是谁关的：点“×”是 user，崩溃、跳走、换成商家版是 other', async () => {
+    const t = setup()
+    const closedBy = (): unknown[] => t.events.filter((e) => !e.attached).map((e) => e.meta?.closedBy)
+    t.auto()
+    go(t.last().webContents, landed(ROOM))
+    t.command('close', t.last().webContents.id)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(closedBy()).toEqual(['user'])
+    expect(t.tabs.getLiveScreenInfo().open).toBe(false)
+
+    // 还在中转就点“×”，也算运营关的
+    t.auto()
+    t.command('close', t.last().webContents.id)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(closedBy()).toEqual(['user', 'user'])
+
+    // 正看着的时候点“×”，也只报一次
+    t.tabs.openLiveScreen('talent')
+    go(t.last().webContents, landed(ROOM))
+    t.command('close', t.last().webContents.id)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(closedBy()).toEqual(['user', 'user', 'user'])
+    t.events.length = 0
+
+    t.auto()
+    go(t.last().webContents, landed(ROOM))
+    t.last().webContents.emit('render-process-gone', {}, { reason: 'oom' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(closedBy()).toEqual(['other'])
+    expect(t.tabs.hasLiveScreen()).toBe(false)
+
+    t.auto()
+    go(t.last().webContents, landed(ROOM))
+    go(t.last().webContents, 'https://compass.jinritemai.com/home')
+    expect(closedBy()).toEqual(['other', 'other'])
+
+    go(t.last().webContents, landed(ROOM))
+    t.tabs.openLiveScreen('shop', { background: true })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(closedBy()).toEqual(['other', 'other', 'other'])
+  })
+
+  it('商家版不受影响：照旧走直播列表和独立会话，登录中转一直算接上，也不会被场次号换成达人版', () => {
+    const t = setup()
+    expect(t.tabs.openLiveScreen('shop', { background: true })).toEqual({ ok: true })
+    const view = t.last()
+    const wc = view.webContents
+    expect(wc.session.id).toBe('persist:compass-shop-default')
+    expect(wc.loadURL).toHaveBeenLastCalledWith(liveScreenShopEntryUrl)
+    expect(view.getVisible()).toBe(false)
+    go(wc, TRANSFER)
+    go(wc, 'https://fxg.jinritemai.com/login/common')
+    expect(t.events.every((e) => e.attached && e.meta?.isolatedShopSession)).toBe(true)
+    expect(t.events.some((e) => e.url === TRANSFER)).toBe(true)
+    // 没指定哪一版：只是切过去看
+    expect(t.tabs.openLiveScreen()).toEqual({ ok: true })
+    expect(t.tabs.getBrowseState().active).toBe(wc.id)
+    expect(wc.loadURL).toHaveBeenCalledTimes(1)
+    // 点名要达人版才换，带场次号
+    t.tabs.openLiveScreen('talent')
+    expect(t.last().webContents.session).toBe(t.home.session)
+    expect(t.last().webContents.loadURL).toHaveBeenLastCalledWith(talentScreenUrl(ROOM, 'entry'), { httpReferrer: 'https://buyin.jinritemai.com/' })
+  })
+
+  it('后台大屏自己要开窗口、要跳回中控台：都不许切走运营正在看的页面', () => {
+    const t = setup()
+    t.link('https://buyin.jinritemai.com/dashboard/live/data')
+    const reading = t.last().webContents.id
+    t.auto()
+    const wc = t.last().webContents
+    go(wc, landed(ROOM))
+    const views = hoisted.createdViews.length
+    const popup = wc.setWindowOpenHandler.mock.calls.at(-1)![0] as (d: { url: string }) => { action: string }
+    expect(popup({ url: 'https://compass.jinritemai.com/home' })).toEqual({ action: 'deny' })
+    const nav = { url: liveUrl, preventDefault: vi.fn() }
+    wc.emit('will-navigate', nav)
+    expect(nav.preventDefault).toHaveBeenCalledTimes(1)
+    expect(t.tabs.getBrowseState().active).toBe(reading)
+    expect(hoisted.createdViews.length).toBe(views)
+    // 运营看着的时候照旧能点开
+    t.tabs.openLiveScreen()
+    popup({ url: 'https://compass.jinritemai.com/home' })
+    expect(hoisted.createdViews.length).toBe(views + 1)
+  })
+
+  it('isScreenPage 只认大屏标签：原页、浏览副本、标签栏、普通业务页都不是', () => {
+    const t = setup()
+    t.home.emit('wzk-browse-ready', true)
+    t.tabs.enterBrowse()
+    const copy = t.last().webContents.id
+    t.link('https://buyin.jinritemai.com/dashboard/live/data')
+    const normal = t.last().webContents.id
+    t.auto()
+    const screen = t.last().webContents
+    expect([t.home.id, copy, t.ui.id, normal, screen.id].map((id) => t.tabs.isScreenPage(id))).toEqual([false, false, false, false, true])
+    // 跳到登录页的大屏标签也还是大屏标签
+    go(screen, COMPASS_LOGIN)
+    expect(t.tabs.isScreenPage(screen.id)).toBe(true)
+  })
+
+  it('假页面：默认不管场次；WZK_MOCK_SCREEN=real 时按场次开，原标签改载，能切屏', () => {
+    const plain = setup('mock', 'file:///mock/index.html', true)
+    plain.auto()
+    expect(plain.last().webContents.loadURL.mock.calls[0]![0]).toMatch(/screen\.html$/)
+
+    vi.stubEnv('WZK_MOCK_SCREEN', 'real')
+    const t = setup(null, 'file:///mock/index.html', true)
+    t.auto()
+    const wc = t.last().webContents
+    expect(wc.loadURL.mock.calls.at(-1)![0]).toMatch(/screen\.html\?real=1$/)
+    t.tabs.setLiveRoom('mock')
+    t.auto()
+    const url = wc.loadURL.mock.calls.at(-1)![0]
+    expect(url).toMatch(/screen\.html\?real=1&live_room_id=mock$/)
+    go(wc, url)
+    t.auto()
+    expect(wc.loadURL).toHaveBeenCalledTimes(2)
+    expect(t.tabs.getLiveScreenInfo()).toMatchObject({ stage: 'landed', roomId: 'mock', section: 'data', background: true })
+    expect(t.tabs.gotoScreenSection('product')).toBe(true)
+    expect(wc.loadURL).toHaveBeenLastCalledWith(`${url}#product`)
+    expect(t.tabs.getBrowseState().active).toBe(0)
+  })
 })

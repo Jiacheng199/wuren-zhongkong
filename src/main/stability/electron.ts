@@ -92,7 +92,7 @@ export function createElectronPlatform(): StabilityPlatform {
   }
 }
 
-export interface InstallOptions extends Pick<InstallStabilityOptions, 'network' | 'flashLookbackMs' | 'flashLogLimit' | 'maxRestarts'> {
+export interface InstallOptions extends Pick<InstallStabilityOptions, 'isReadOnlyPage' | 'network' | 'flashLookbackMs' | 'flashLogLimit' | 'maxRestarts'> {
   boot: StabilityBoot
   engine: Engine
   logStore: LogStore
