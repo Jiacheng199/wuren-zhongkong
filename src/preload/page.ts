@@ -18,6 +18,7 @@ const agent = createPageAgent({
   explainOnly,
   browseOnly: process.argv.includes('--wzk-browse-only'),
   frameReportMs: explainOnly ? 500 : undefined,
+  throttleMs: process.argv.includes('--wzk-browse-only') ? 2000 : undefined,
   window,
   document,
   geometry: browserGeometry(window),

@@ -22,16 +22,17 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-function start(search = '', options: { rules?: boolean; realClick?: boolean; explainOnly?: boolean } = {}): { page: MockPage; agent: PageAgent } {
+function start(search = '', options: { rules?: boolean; realClick?: boolean; explainOnly?: boolean; browseOnly?: boolean; throttleMs?: number } = {}): { page: MockPage; agent: PageAgent } {
   page = loadMock(search)
   agent = createPageAgent({
     explainOnly: options.explainOnly,
+    browseOnly: options.browseOnly,
     window: page.window,
     document: page.document,
     geometry: page.geometry,
     send: (channel, payload) => sent.push({ channel, payload }),
     timers: { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>), now: () => Date.now() },
-    throttleMs: 400,
+    throttleMs: options.throttleMs ?? 400,
     isRealClick: () => options.realClick ?? true
   })
   agent.start()
@@ -114,6 +115,23 @@ describe('页面代理：上报', () => {
     expect(snapshots().length - base).toBeLessThanOrEqual(5)
     const times = snapshots().slice(base).map((s) => s.at)
     for (let i = 1; i < times.length; i++) expect(times[i]! - times[i - 1]!).toBeGreaterThanOrEqual(400)
+  })
+
+  it('浏览副本 2 秒读一次：第一次立即报，之后一直在变也隔 2 秒，最后的变化不漏', async () => {
+    const { page } = start('', { browseOnly: true, throttleMs: 2000 })
+    const room = page.document.documentElement.dataset
+    Object.assign(room, { accountId: 'a', shopId: 's', roomId: 'r' })
+    await settle(100)
+    expect(snapshots()).toHaveLength(1)
+
+    for (let i = 1; i <= 18; i++) {
+      room.roomId = `r${i}`
+      await settle(100)
+    }
+    expect(snapshots()).toHaveLength(1)
+    await settle(200)
+    expect(snapshots()).toHaveLength(2)
+    expect(snapshots()[1]).toMatchObject({ liveIdentity: { room: 'r18' } })
   })
 
   it('讲解状态变化会上报', async () => {

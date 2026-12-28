@@ -14,6 +14,7 @@ import type { BackupSettingsStore } from '../backup/settings'
 import { readLogRange } from '../store'
 import { createAcceptanceService, type AcceptanceRelay, type AcceptanceService } from './acceptance'
 import type { FeishuFetch } from './feishu'
+import { memoryLines, pushSample, summarizeMemory, type MemSample, type MemSummary } from './memoryLine'
 import { buildSections, LOG_AFTER_MS, LOG_BEFORE_MS, type AppError } from './report'
 import { createFeedbackService, MAX_IMAGES, type FeedbackService, type FeedbackServiceOptions } from './service'
 import { createWebhookStore } from './settings'
@@ -23,6 +24,22 @@ const MAX_ERRORS = 50
 const MAX_IMAGE_FILE = 30 * 1024 * 1024
 /** 截图缩到这么大再存，直播中上传不占多少带宽。重新编码还能去掉照片里的拍摄地点这类信息 */
 const MAX_SIDE = 1920
+/** 内存走势：打开 3 分钟、界面都起来了先记一次，之后每 10 分钟一次 */
+const MEM_FIRST_MS = 3 * 60_000
+const MEM_EVERY_MS = 10 * 60_000
+/** 自己的界面在内存那一行里的叫法，按 nameOf 的结果查（标签条的目录名带大写，nameOf 认成“界面 界面”） */
+const UI_LABEL: Record<string, string> = {
+  '界面 console': '控制台',
+  '界面 navigation': '顶部导航',
+  '界面 界面': '标签条',
+  '界面 prompter': '提词屏',
+  '界面 player': '播放窗口',
+  '界面 voice': '麦克风采集',
+  '界面 feedback': '反馈',
+  '界面 config': '开播配置',
+  '界面 media-config': '素材设置',
+  '界面 recap': '复盘'
+}
 
 export interface InstallFeedbackOptions {
   useMock: boolean
@@ -38,6 +55,8 @@ export interface InstallFeedbackOptions {
   /** 别的模块的密钥原文，发出去之前抹掉 */
   extraSecrets: () => string[]
   broadcast: (channel: string, payload: unknown) => void
+  /** 这个页面在内存那一行里叫什么，不写网址和标题；大屏固定叫“直播大屏”（走势里单独列）。不给或认不出就按 nameOf 叫 */
+  pageLabel?: (wc: Electron.WebContents) => string | undefined
 }
 
 export interface FeedbackHandle
@@ -73,6 +92,34 @@ export function installFeedback(options: InstallFeedbackOptions): FeedbackHandle
     if (errors.length > MAX_ERRORS) errors.shift()
   }
 
+  const readMemory = (): MemSummary =>
+    summarizeMemory(
+      app.getAppMetrics().map((m) => ({ pid: m.pid, type: m.serviceName || m.type, workingSetKB: m.memory.workingSetSize, privateKB: m.memory.privateBytes })),
+      webContents.getAllWebContents().flatMap((wc) => {
+        try {
+          return [{ pid: wc.getOSProcessId(), label: options.pageLabel?.(wc) ?? UI_LABEL[nameOf(wc)] ?? nameOf(wc) }]
+        } catch {
+          // 页面正好在关：少认一个页面，不能让反馈交不了
+          return []
+        }
+      })
+    )
+  const memTrend: MemSample[] = []
+  const sampleMemory = (): void => {
+    try {
+      const { ownMB, screenMB } = readMemory()
+      pushSample(memTrend, { atMin: Math.round(process.uptime() / 60), mb: ownMB, screenMB })
+    } catch {
+      // 少记一个点
+    }
+  }
+  let memTimer = setTimeout(() => {
+    sampleMemory()
+    memTimer = setInterval(sampleMemory, MEM_EVERY_MS)
+    memTimer.unref()
+  }, MEM_FIRST_MS)
+  memTimer.unref()
+
   const service: FeedbackService = createFeedbackService({
     dir: join(userData, 'feedback'),
     version: app.getVersion(),
@@ -87,7 +134,7 @@ export function installFeedback(options: InstallFeedbackOptions): FeedbackHandle
         readOnly: options.readOnly(),
         state: options.getState(),
         config: options.getConfig(),
-        extra: [...options.getExtra(), `内存：软件用了 ${Math.round(app.getAppMetrics().reduce((sum, m) => sum + m.memory.workingSetSize, 0) / 1024)} MB，电脑还剩 ${(os.freemem() / 1024 ** 3).toFixed(1)} GB`, `软件已打开：${Math.round(process.uptime() / 60)} 分钟`],
+        extra: [...options.getExtra(), ...memoryLines(readMemory(), memTrend, { freeGB: os.freemem() / 1024 ** 3, totalGB: os.totalmem() / 1024 ** 3 }), `软件已打开：${Math.round(process.uptime() / 60)} 分钟`],
         logs: await readLogRange(join(userData, 'logs'), at - LOG_BEFORE_MS - DAY, Math.min(now, at + LOG_AFTER_MS)),
         errors,
         secrets: secrets()
@@ -214,6 +261,7 @@ export function installFeedback(options: InstallFeedbackOptions): FeedbackHandle
     updateCatalog: acceptance.updateCatalog,
     setPeerState: acceptance.setPeerState,
     dispose() {
+      clearTimeout(memTimer)
       acceptance.stop()
       service.stop()
       restoreConsole()
