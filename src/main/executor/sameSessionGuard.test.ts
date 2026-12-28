@@ -129,17 +129,16 @@ describe('同场核验与后台工作页状态分类（20261221-124910-8b42）',
     expect(workFocused!.blockKey).toBe('work:focused')
     expect(workFocused!.actionMessage).toContain('焦点')
 
-    const browseConfirmable = classifyBackgroundGuard({
+    const browseChecking = classifyBackgroundGuard({
       snap: BASE_SNAP,
       workState: 'ready',
-      browse: { attached: true, status: 'confirmable', loading: false, conflict: false, missingFields: ['account', 'shop', 'room'] },
+      browse: { attached: true, status: 'checking', loading: false, conflict: false, missingFields: ['account', 'shop', 'room'] },
       hasIndependentPage: false,
       blocked: false,
       readOnly: false
     })
-    expect(browseConfirmable!.blockKey).toBe('browse:confirmable')
-    expect(browseConfirmable!.actionMessage).toContain('确认同一场')
-    expect(browseConfirmable!.actionMessage).toContain('取消')
+    expect(browseChecking!.blockKey).toBe('browse:checking')
+    expect(browseChecking!.actionMessage).toContain('请稍候')
 
     const browsePaused = classifyBackgroundGuard({
       snap: BASE_SNAP,
@@ -152,9 +151,9 @@ describe('同场核验与后台工作页状态分类（20261221-124910-8b42）',
     expect(browsePaused!.blockKey).toBe('browse:paused')
     expect(browsePaused!.actionMessage).toContain('账号、店铺或直播场次不同')
 
-    const keys = new Set([missingFront, partialFront, workLoading, workFocused, browseConfirmable, browsePaused].map(v => v!.blockKey))
+    const keys = new Set([missingFront, partialFront, workLoading, workFocused, browseChecking, browsePaused].map(v => v!.blockKey))
     expect(keys.size).toBe(6)
-    const messages = new Set([missingFront, partialFront, workLoading, workFocused, browseConfirmable, browsePaused].map(v => v!.actionMessage))
+    const messages = new Set([missingFront, partialFront, workLoading, workFocused, browseChecking, browsePaused].map(v => v!.actionMessage))
     expect(messages.size).toBe(6)
   })
 
@@ -221,8 +220,8 @@ describe('同场核验与后台工作页状态分类（20261221-124910-8b42）',
   })
 })
 
-describe('browseGuard：完整自动放行、部分缺失无冲突一次确认、已知冲突强制停止、关闭/取消解除绑定', () => {
-  it('部分字段缺失且无冲突进入 confirmable，确认后 ready；已知冲突强制 paused 且迟到确认无效；关闭后回调 attached=false', async () => {
+describe('browseGuard：没有冲突自动放行、已知冲突强制停止、关闭解除绑定', () => {
+  it('部分字段缺失且无冲突直接 ready；关闭后回调 attached=false；已知冲突强制 paused', () => {
     const home = makeFakeWebContents()
     const copy = makeFakeWebContents(BASE_SNAP.url, home.session)
     const statuses: string[] = []
@@ -230,7 +229,7 @@ describe('browseGuard：完整自动放行、部分缺失无冲突一次确认�
     const pauses: string[] = []
     home.on('wzk-browse-status', (_wc, s) => statuses.push(s))
 
-    let workSnap: PageSnapshotEx = {
+    const workSnap: PageSnapshotEx = {
       ...BASE_SNAP,
       observedIdentity: { account: '1001', shop: '2002' },
       liveIdentity: undefined
@@ -242,34 +241,23 @@ describe('browseGuard：完整自动放行、部分缺失无冲突一次确认�
       observedIdentity: { account: '1001', shop: '2002' },
       liveIdentity: undefined
     }
-    copy.send.mockImplementation((channel: string, msg: { id: number }) => {
-      if (channel === 'page:snapshot') {
-        queueMicrotask(() => copy.ipc.emit('page:reply', {}, { id: msg.id, ok: true, result: copySnap }))
-      } else if (channel === 'page:setRules') {
-        queueMicrotask(() => copy.ipc.emit('page:reply', {}, { id: msg.id, ok: true, result: { ok: true, errors: [] } }))
-      }
-    })
 
     const engine = createEngine({ logStore: createMemoryLogStore() })
     const guard = browseGuard(
       home as never,
       RULES,
       engine,
-      async () => workSnap,
       (attached) => changes.push(attached),
       (why) => pauses.push(why)
     )
     guard.observe(workSnap)
     home.emit('wzk-browse-page', copy)
     expect(changes).toEqual([true])
-    copy.ipc.emit('page:snapshotChanged', {}, copySnap)
-    expect(statuses.at(-1)).toBe('confirmable')
     expect(guard.allowed()).toBe(false)
-    expect(guard.info()).toMatchObject({ attached: true, status: 'confirmable', conflict: false, missingFields: ['room'] })
-
-    home.emit('wzk-browse-confirm', copy)
-    await vi.waitFor(() => expect(statuses.at(-1)).toBe('ready'))
+    copy.ipc.emit('page:snapshotChanged', {}, copySnap)
+    expect(statuses).toEqual(['checking', 'ready'])
     expect(guard.allowed()).toBe(true)
+    expect(guard.info()).toMatchObject({ attached: true, status: 'ready', conflict: false, missingFields: ['room'] })
 
     // 关闭副本后 attached 必须回到 false，解除 bound 锁定
     home.emit('wzk-browse-page', null)
@@ -277,7 +265,7 @@ describe('browseGuard：完整自动放行、部分缺失无冲突一次确认�
     expect(guard.attached()).toBe(false)
     expect(guard.info()).toMatchObject({ attached: false, status: 'none' })
 
-    // 再次打开副本但存在明确字段冲突：立即强制 paused，绝不允许 confirm
+    // 再次打开副本但存在明确字段冲突：立即强制 paused
     const conflictCopy = makeFakeWebContents(BASE_SNAP.url, home.session)
     const conflictSnap: PageSnapshotEx = {
       ...copySnap,
@@ -288,7 +276,10 @@ describe('browseGuard：完整自动放行、部分缺失无冲突一次确认�
     expect(statuses.at(-1)).toBe('paused')
     expect(pauses.at(-1)).toContain('账号、店铺或直播场次不同')
     expect(guard.info()).toMatchObject({ attached: true, status: 'paused', conflict: true })
-    home.emit('wzk-browse-confirm', conflictCopy)
+    expect(guard.allowed()).toBe(false)
+    // 停了以后，副本再读回一致的值也不会自己恢复
+    conflictCopy.ipc.emit('page:snapshotChanged', {}, copySnap)
+    expect(statuses.at(-1)).toBe('paused')
     expect(guard.allowed()).toBe(false)
     guard.dispose()
   })
@@ -303,7 +294,6 @@ describe('browseGuard：完整自动放行、部分缺失无冲突一次确认�
       home as never,
       RULES,
       engine,
-      async () => BASE_SNAP,
       () => {},
       () => {}
     )
@@ -367,7 +357,7 @@ describe('summarizeBackgroundState 全相位映射与 formatBackgroundFeedbackLi
     ...patch
   })
 
-  it('准确映射 idle / loading / paused / confirmable / checking / focused / visible / ready 八种相位', () => {
+  it('准确映射 idle / loading / paused / checking / focused / visible / ready 七种相位', () => {
     // 1. idle（未安装 / 只读 / 未开播 / detached）
     expect(summarizeBackgroundState({})).toMatchObject({ phase: 'idle', canEnterBrowse: false, hasBrowseCopy: false })
     expect(summarizeBackgroundState({ bgState: makeBg({ readOnly: true }) })).toMatchObject({ phase: 'idle', reason: 'guard:readOnly' })
@@ -386,31 +376,19 @@ describe('summarizeBackgroundState 全相位映射与 formatBackgroundFeedbackLi
       bgState: makeBg({ workState: 'ready', browse: { attached: true, status: 'paused', loading: false, conflict: true, missingFields: [] } })
     })).toMatchObject({ phase: 'paused', reason: 'browse:conflict', hasBrowseCopy: true })
 
-    // 4. confirmable
-    expect(summarizeBackgroundState({
-      bgState: makeBg({ workState: 'ready', browse: { attached: true, status: 'confirmable', loading: false, conflict: false, missingFields: ['room'] }, missingFields: ['room'] }),
-      tabState: { hasBrowse: true, canBrowse: true, status: 'confirmable' }
-    })).toMatchObject({
-      phase: 'confirmable',
-      canEnterBrowse: true,
-      hasBrowseCopy: true,
-      reason: 'browse:confirmable',
-      missingFields: ['room']
-    })
-
-    // 5. checking
+    // 4. checking
     expect(summarizeBackgroundState({
       bgState: makeBg({ workState: 'ready', browse: { attached: true, status: 'checking', loading: false, conflict: false, missingFields: [] }, missingFields: [] }),
       tabState: { hasBrowse: true, canBrowse: true, status: 'checking' }
     })).toMatchObject({ phase: 'checking', reason: 'browse:checking' })
 
-    // 6. focused
+    // 5. focused
     expect(summarizeBackgroundState({
       bgState: makeBg({ workState: 'focused' }),
       tabState: { hasBrowse: false, canBrowse: true }
     })).toMatchObject({ phase: 'focused', reason: 'work:focused' })
 
-    // 7. visible（无副本缺身份 & 有已就绪副本但切回原页）
+    // 6. visible（无副本缺身份 & 有已就绪副本但切回原页）
     expect(summarizeBackgroundState({
       bgState: makeBg({ workState: 'visible' }),
       tabState: { hasBrowse: false, canBrowse: true }
@@ -436,7 +414,7 @@ describe('summarizeBackgroundState 全相位映射与 formatBackgroundFeedbackLi
       reason: 'work:visible:bound'
     })
 
-    // 8. ready（隐藏原页 / 浏览页就绪 / 独立离屏页）
+    // 7. ready（隐藏原页 / 浏览页就绪 / 独立离屏页）
     expect(summarizeBackgroundState({
       bgState: makeBg({ workState: 'ready', browse: { attached: true, status: 'ready', loading: false, conflict: false, missingFields: [] }, missingFields: [] }),
       tabState: { hasBrowse: true, canBrowse: true, active: 2, status: 'ready' }
@@ -592,7 +570,7 @@ describe('RD-0063 browseGuard 浏览副本握手修复、长加载放行、in-pa
     vi.useRealTimers()
   })
 
-  it('直播视频流/慢 CDN 导致 copy.isLoadingMainFrame() 长期为 true 时：dom-ready 后主动握手进入 confirmable，不触发 12s/30s 误超时，可确认同一场进入 ready，且真正跨文档重载立即暂停', async () => {
+  it('直播视频流/慢 CDN 导致 copy.isLoadingMainFrame() 长期为 true 时：dom-ready 后主动握手直接进入 ready，不触发 12s/30s 误超时，且真正跨文档重载立即暂停', async () => {
     const home = makeFakeWebContents()
     const copy = makeFakeWebContents(BASE_SNAP.url, home.session)
     const statuses: string[] = []
@@ -625,7 +603,6 @@ describe('RD-0063 browseGuard 浏览副本握手修复、长加载放行、in-pa
       home as never,
       RULES,
       engine,
-      async () => workSnap,
       () => {},
       (why) => pauses.push(why)
     )
@@ -642,20 +619,15 @@ describe('RD-0063 browseGuard 浏览副本握手修复、长加载放行、in-pa
     await vi.advanceTimersByTimeAsync(10)
     expect(setRulesCalls).toBe(1)
     expect(getSnapshotCalls).toBe(1)
-    expect(statuses.at(-1)).toBe('confirmable')
-    expect(guard.info()).toMatchObject({ attached: true, status: 'confirmable', loading: false, probeStage: 'ok' })
-    expect(guard.allowed()).toBe(false)
+    expect(statuses.at(-1)).toBe('ready')
+    expect(guard.info()).toMatchObject({ attached: true, status: 'ready', loading: false, probeStage: 'ok' })
+    expect(guard.allowed()).toBe(true)
 
     // 推进 35 秒：deadline 与 probeTimer 已清除，不误超时也不再发轮询 RPC
     await vi.advanceTimersByTimeAsync(35_000)
     expect(pauses).toEqual([])
-    expect(statuses.at(-1)).toBe('confirmable')
-    expect(getSnapshotCalls).toBe(1)
-
-    // 人工点击「确认同一场」（期间 copy.isLoadingMainFrame() 仍为 true）
-    home.emit('wzk-browse-confirm', copy)
-    await vi.advanceTimersByTimeAsync(10)
     expect(statuses.at(-1)).toBe('ready')
+    expect(getSnapshotCalls).toBe(1)
     expect(guard.allowed()).toBe(true)
     expect(guard.info()).toMatchObject({ status: 'ready', loading: false, probeStage: 'ok' })
 
@@ -718,7 +690,6 @@ describe('RD-0063 browseGuard 浏览副本握手修复、长加载放行、in-pa
       home as never,
       RULES,
       engine,
-      async () => workSnap,
       () => {},
       () => {},
       undefined,
@@ -771,7 +742,7 @@ describe('RD-0063 browseGuard 浏览副本握手修复、长加载放行、in-pa
     const copySnap: PageSnapshotEx = { ...workSnap, cart: [], browsing: true, missing: [] }
 
     const engine = createEngine({ logStore: createMemoryLogStore() })
-    const guard = browseGuard(home as never, RULES, engine, async () => workSnap, () => {}, () => {})
+    const guard = browseGuard(home as never, RULES, engine, () => {}, () => {})
     guard.observe(workSnap)
     home.setLoading(true)
     home.emit('wzk-browse-page', copy)
@@ -804,7 +775,7 @@ describe('RD-0063 browseGuard 浏览副本握手修复、长加载放行、in-pa
     })
 
     const engine = createEngine({ logStore: createMemoryLogStore() })
-    const guard = browseGuard(home as never, RULES, engine, async () => workSnap, () => {}, (why) => pauses.push(why))
+    const guard = browseGuard(home as never, RULES, engine, () => {}, (why) => pauses.push(why))
     guard.observe(workSnap)
     home.emit('wzk-browse-page', copy)
     copy.ipc.emit('page:snapshotChanged', {}, copySnap)
@@ -839,7 +810,7 @@ describe('RD-0063 browseGuard 浏览副本握手修复、长加载放行、in-pa
     }
     const pauses: string[] = []
     const engine = createEngine({ logStore: createMemoryLogStore() })
-    const guard = browseGuard(home as never, RULES, engine, async () => workSnap, () => {}, (why) => pauses.push(why))
+    const guard = browseGuard(home as never, RULES, engine, () => {}, (why) => pauses.push(why))
     guard.observe(workSnap)
 
     // 1. waitingReady 默认 30s 超时（12s 时不暂停）
@@ -887,7 +858,7 @@ describe('RD-0063 browseGuard 浏览副本握手修复、长加载放行、in-pa
     expect(guard.info()).toMatchObject({ status: 'paused', probeStage: 'urlMismatch' })
 
     // 6. syncMismatch 诊断（仅在关闭覆盖模式 overrideManualWhileRunning=false 时生效）
-    const legacyGuard = browseGuard(home as never, RULES, engine, async () => workSnap, () => {}, (why) => pauses.push(why), undefined, {
+    const legacyGuard = browseGuard(home as never, RULES, engine, () => {}, (why) => pauses.push(why), undefined, {
       overrideManualWhileRunning: () => false
     })
     const workWithProd: PageSnapshotEx = {
@@ -926,7 +897,7 @@ describe('RD-0063 browseGuard 浏览副本握手修复、长加载放行、in-pa
     const engine = createEngine({ logStore: createMemoryLogStore() })
     const noteSpy = vi.spyOn(engine, 'noteManualAction')
 
-    const guard = browseGuard(home as never, RULES, engine, async () => workSnap, () => {}, (why) => pauses.push(why))
+    const guard = browseGuard(home as never, RULES, engine, () => {}, (why) => pauses.push(why))
     guard.observe(workSnap)
     home.emit('wzk-browse-page', copy)
     copy.ipc.emit('page:snapshotChanged', {}, copySnap)
@@ -962,7 +933,7 @@ describe('RD-0063 browseGuard 浏览副本握手修复、长加载放行、in-pa
 
     // 4. 显式传入 overrideManualWhileRunning: () => false 保留旧版人工停机与 2.5s syncMismatch 停机
     const legacyPauses: string[] = []
-    const legacyGuard = browseGuard(home as never, RULES, engine, async () => workSnap, () => {}, (why) => legacyPauses.push(why), undefined, {
+    const legacyGuard = browseGuard(home as never, RULES, engine, () => {}, (why) => legacyPauses.push(why), undefined, {
       overrideManualWhileRunning: () => false
     })
     legacyGuard.observe(workSnap)
@@ -973,6 +944,131 @@ describe('RD-0063 browseGuard 浏览副本握手修复、长加载放行、in-pa
     await vi.advanceTimersByTimeAsync(2600)
     expect(legacyPauses.at(-1)).toContain('两页讲解状态没有同步')
     legacyGuard.dispose()
+  })
+})
+
+describe('RD-0083：读不到账号、店铺、场次时自动放行，读到不同的值仍然停', () => {
+  type Id = { account?: string; shop?: string; room?: string }
+  const FULL = { account: '1001', shop: '2002', room: '3003' }
+  const withId = (id?: Id): Partial<PageSnapshotEx> => ({
+    observedIdentity: id,
+    liveIdentity: id?.account && id.shop && id.room ? { account: id.account, shop: id.shop, room: id.room } : undefined
+  })
+
+  function openPair(homeId?: Id, copyId?: Id, copyPatch: Partial<PageSnapshotEx> = {}, session?: { id: string }) {
+    const home = makeFakeWebContents()
+    const copy = makeFakeWebContents(BASE_SNAP.url, session ?? home.session)
+    const statuses: string[] = []
+    const pauses: string[] = []
+    home.on('wzk-browse-status', (_wc, s) => statuses.push(s))
+    const workSnap = (id?: Id): PageSnapshotEx => ({ ...BASE_SNAP, ...withId(id) })
+    const copySnap = (id?: Id): PageSnapshotEx => ({ ...BASE_SNAP, cart: [], browsing: true, ...withId(id), ...copyPatch })
+    const guard = browseGuard(
+      home as never,
+      RULES,
+      createEngine({ logStore: createMemoryLogStore() }),
+      () => {},
+      (why) => pauses.push(why)
+    )
+    guard.observe(workSnap(homeId))
+    home.emit('wzk-browse-page', copy)
+    const readCopy = (id?: Id) => copy.ipc.emit('page:snapshotChanged', {}, copySnap(id))
+    expect(guard.allowed()).toBe(false)
+    readCopy(copyId)
+    return { guard, statuses, pauses, readCopy, readHome: (id?: Id) => guard.observe(workSnap(id)) }
+  }
+
+  it('故障复现：两页都读不到账号、店铺、场次，不用人工确认，直接就绪并允许操作', () => {
+    const { guard, statuses, pauses } = openPair()
+    expect(statuses).toEqual(['checking', 'ready'])
+    expect(guard.allowed()).toBe(true)
+    expect(guard.info()).toMatchObject({ status: 'ready', conflict: false, missingFields: ['account', 'shop', 'room'] })
+    expect(pauses).toEqual([])
+    guard.dispose()
+  })
+
+  it.each<[string, Id | undefined, Id | undefined]>([
+    ['只有原页读到', FULL, undefined],
+    ['只有浏览页读到', undefined, FULL],
+    ['两页各读到一部分，读到的都相同', { account: '1001', shop: '2002' }, { account: '1001' }]
+  ])('%s：就绪', (_name, homeId, copyId) => {
+    const { guard, pauses } = openPair(homeId, copyId)
+    expect(guard.info().status).toBe('ready')
+    expect(guard.allowed()).toBe(true)
+    expect(pauses).toEqual([])
+    guard.dispose()
+  })
+
+  it.each(['account', 'shop', 'room'] as const)('两页的 %s 都读到但不同（别的字段缺失）：立即停', (field) => {
+    const { guard, pauses } = openPair({ [field]: '1' }, { [field]: '2' })
+    expect(guard.allowed()).toBe(false)
+    expect(guard.info()).toMatchObject({ status: 'paused', conflict: true })
+    expect(pauses).toEqual(['浏览页与原页的账号、店铺或直播场次不同'])
+    guard.dispose()
+  })
+
+  it('先读不到、后来两页陆续补上且一致：不停', () => {
+    const { guard, statuses, pauses, readCopy, readHome } = openPair()
+    readHome({ account: '1001' })
+    readCopy({ account: '1001', shop: '2002' })
+    readHome(FULL)
+    readCopy(FULL)
+    expect(pauses).toEqual([])
+    expect(statuses).toEqual(['checking', 'ready'])
+    expect(guard.allowed()).toBe(true)
+    guard.dispose()
+  })
+
+  it.each(['原页', '浏览页'] as const)('%s后来补上的值和对方不同：立即停', (late) => {
+    const { guard, pauses, readCopy, readHome } = late === '原页' ? openPair(undefined, FULL) : openPair(FULL, undefined)
+    expect(guard.allowed()).toBe(true)
+    ;(late === '原页' ? readHome : readCopy)({ room: '9999' })
+    expect(guard.allowed()).toBe(false)
+    expect(guard.info()).toMatchObject({ status: 'paused', conflict: true })
+    expect(pauses).toEqual(['浏览页与原页的账号、店铺或直播场次不同'])
+    guard.dispose()
+  })
+
+  it.each<[string, Id | undefined]>([
+    ['变成另一个值', { ...FULL, room: '9999' }],
+    ['又读不到了', { account: '1001', shop: '2002' }]
+  ])('已经读到的场次%s：不管对方有没有读到都停', (_name, next) => {
+    const home = openPair(FULL, undefined)
+    home.readHome(next)
+    expect(home.guard.allowed()).toBe(false)
+    expect(home.pauses).toEqual(['原直播工作页已变化'])
+    home.guard.dispose()
+
+    const copy = openPair(undefined, FULL)
+    copy.readCopy(next)
+    expect(copy.guard.allowed()).toBe(false)
+    expect(copy.pauses).toEqual(['浏览页账号或场次变化'])
+    copy.guard.dispose()
+  })
+
+  it.each<[string, Partial<PageSnapshotEx>]>([
+    ['没登录', { page: 'login', loggedIn: false, live: false }],
+    ['断网', { offline: true }],
+    ['没有只读标记', { browsing: false }],
+    ['网址不同', { url: BASE_SNAP.url + '?room=other' }]
+  ])('读不到身份时，浏览页%s仍然停', (_name, patch) => {
+    const { guard, pauses } = openPair(undefined, undefined, patch)
+    expect(guard.allowed()).toBe(false)
+    expect(guard.info().status).toBe('paused')
+    expect(pauses).toHaveLength(1)
+    guard.dispose()
+  })
+
+  it('读不到身份时，浏览页还没读到“直播中”继续等；登录会话不同直接停', () => {
+    const waiting = openPair(undefined, undefined, { live: false })
+    expect(waiting.guard.allowed()).toBe(false)
+    expect(waiting.guard.info()).toMatchObject({ status: 'checking', probeStage: 'notLiveYet' })
+    waiting.guard.dispose()
+
+    const other = openPair(undefined, undefined, {}, { id: 'sess-other' })
+    expect(other.guard.allowed()).toBe(false)
+    expect(other.pauses).toEqual(['无法核实浏览页来源'])
+    other.guard.dispose()
   })
 })
 
@@ -1052,14 +1148,14 @@ describe('持续讲解防刷屏与 5 → 6 → 1 四种状态回读分支', () =
     expect(s.engine.getState().recent.filter(r => r.kind === 'explainPop')).toHaveLength(1)
     expect(s.inputSentCount()).toBe(0)
 
-    // 状态变化：用户点了“后台运行”，拦截原因从“原页在前台”变为“浏览页待确认同场” -> 必须清晰可见 1 条新记录
-    s.setGuardBlock({ key: 'browse:confirmable', detail: '浏览页待确认同场，请点“确认同一场”' })
+    // 状态变化：用户点了“后台运行”，拦截原因从“原页在前台”变为“正在核对浏览页” -> 必须清晰可见 1 条新记录
+    s.setGuardBlock({ key: 'browse:checking', detail: '正在核对浏览页与原页是否为同一场直播，请稍候' })
     await vi.advanceTimersByTimeAsync(50_000)
     const afterChange = s.logs().filter(l => l.kind === 'explainPop' && l.status === 'blocked')
     expect(afterChange).toHaveLength(2)
-    expect(afterChange[1]!.detail).toContain('浏览页待确认同场')
+    expect(afterChange[1]!.detail).toContain('正在核对浏览页')
 
-    // 用户确认同场后解除拦截 -> 下一轮立即恢复成功续弹
+    // 核对通过后解除拦截 -> 下一轮立即恢复成功续弹
     s.setGuardBlock(undefined)
     await vi.advanceTimersByTimeAsync(10_000)
     expect(s.engine.getState().keepExplain).toMatchObject({ cartIndex: 5, count: 1 })
@@ -1245,7 +1341,9 @@ describe('autoCart 与后台动作拦截及目标行未核实互不混淆', () =
     expect(isModalBlockedReason('百应弹出“检测到您长时间未操作”保护弹窗，挡住了讲解按钮，未点击')).toBe(true)
     expect(isModalBlockedReason('2 号商品的“讲解”按钮被页面上的弹窗或浮层挡住了，等了 5 秒还在')).toBe(true)
     expect(isModalBlockedReason('讲解按钮被页面弹窗挡住，未点击')).toBe(true)
-    expect(isModalBlockedReason('没找到 2 号商品：商品列表被遮住了或不在屏幕内，没法滚动')).toBe(true)
+    expect(isModalBlockedReason('没找到 2 号商品：商品列表被遮住了，没法滚动')).toBe(true)
+    // RD-0085：没有东西挡着、只是不在屏幕内，不算弹窗遮挡
+    expect(isModalBlockedReason('没找到 2 号商品：商品列表不在屏幕内，没法滚动')).toBe(false)
     expect(isModalBlockedReason('讲解按钮或状态已变化，未点击')).toBe(false)
     expect(isModalBlockedReason('直播工作页登录、网络或场次已变化')).toBe(false)
   })

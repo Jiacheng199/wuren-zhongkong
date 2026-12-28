@@ -1,6 +1,7 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ActionRecord } from '@shared/types'
 import type { PageSnapshotEx } from '../../preload/page/protocol'
+import { createExecutor } from './executor'
 import { createFakeBridge } from './fakeBridge'
 import { checkPair, liveKey, pairedBridge } from './pairedExplain'
 
@@ -60,6 +61,27 @@ describe('双页讲解', () => {
     await pair.clickAt(rect)
     await expect(pair.clickAt(rect)).rejects.toThrow()
     expect(clicked).toHaveBeenCalledTimes(1)
+  })
+  it.each([
+    ['商品没换过，照常成功', '方巾', true],
+    ['后台那一行换成了别的商品，仍然失败', '项链', false]
+  ] as const)('手里没有存着这一行：点之前两页核对过，点完前台正好滚走，%s', async (_name, title, ok) => {
+    const off = { ...row, explaining: false }
+    const before: PageSnapshotEx = { ...live, cartPartial: true, cart: [off], currentExplainCartIndex: undefined }
+    const away: PageSnapshotEx = { ...before, cart: [] }
+    let clicks = 0
+    const back: Parameters<typeof pairedBridge>[1] = {
+      ...createFakeBridge(),
+      getSnapshot: async () => clicks ? { ...live, cart: [{ ...row, title }] } : before,
+      locate: async () => ({ found: true, visible: true, text: '讲解', rect }),
+      async clickAt(_r, _s, guard) { await guard!(); clicks++ }
+    }
+    const record: ActionRecord = { ...pop, kind: 'explain' }
+    const pair = pairedBridge({ getSnapshot: async () => clicks ? away : before }, back, key, record, undefined, () => {}, before)
+    const result = await createExecutor({ bridge: pair, verifyPollMs: 5, verifyTimeoutMs: 40 }).execute(record, new AbortController().signal)
+      .catch((e: Error) => ({ ok: false, detail: e.message }))
+    expect(result.ok, result.detail).toBe(ok)
+    expect(clicks).toBe(1)
   })
   it.each(['换品', '停止后重开', '完整列表', '身份缺失', '同号换货', '离开直播页', '切换场次', '首次讲解'])('重新出现时仍拦截%s', async reason => {
     const initial: PageSnapshotEx = { ...live, cartPartial: true, cart: [], currentExplainCartIndex: undefined }
@@ -149,5 +171,109 @@ describe('双页讲解', () => {
     if (fault === '无异常') await paired.clickAt(rect)
     await expect(paired.clickAt(rect)).rejects.toThrow()
     expect(clicked).toHaveBeenCalledTimes(fault === '无异常' ? 1 : 0)
+  })
+
+  describe('RD-0084 切换商品时页面短暂同时显示新旧两行在讲', () => {
+    beforeEach(() => {
+      vi.useFakeTimers()
+      vi.setSystemTime(1_000_000)
+    })
+    afterEach(() => vi.useRealTimers())
+
+    type Lit = (ms: number) => number[]
+    /** 正在讲 8 号，要切到 5 号。before / after：离开始、离点击多少毫秒时，前台页和后台页上各有哪几行亮着 */
+    function switching(o: { before?: { front?: Lit; back?: Lit }; after?: { front?: Lit; back?: Lit } }) {
+      const explain5: ActionRecord = { ...pop, kind: 'explain', cartIndex: 5, productId: 'test5', reason: { type: 'manual', by: 'operator' } }
+      const from = Date.now()
+      const clicks: number[] = []
+      const on = (side: 'front' | 'back'): number[] =>
+        clicks.length === 0 ? (o.before?.[side]?.(Date.now() - from) ?? [8]) : (o.after?.[side]?.(Date.now() - clicks[0]!) ?? [5])
+      const page = (side: 'front' | 'back'): PageSnapshotEx => {
+        const lit = on(side)
+        const cart = [5, 7, 8].map((n) => ({ cartIndex: n, productId: `test${n}`, title: `商品 ${n}`, explaining: lit.includes(n) }))
+        const first = cart.find((r) => r.explaining)
+        return { ...live, cart, currentExplainCartIndex: first?.cartIndex }
+      }
+      const back: Parameters<typeof pairedBridge>[1] = {
+        ...createFakeBridge(),
+        getSnapshot: async () => page('back'),
+        cartView: async () => ({ rows: [5, 7, 8].map((n) => ({ cartIndex: n, rect: { x: 0, y: n * 60, width: 600, height: 56 }, visible: 'full' as const })), visibleHeight: 360, rowHeight: 60 }),
+        locate: async () => ({ found: true, visible: true, text: on('back').includes(5) ? '取消讲解' : '讲解', rect }),
+        async clickAt(_r, s, guard) {
+          await guard!()
+          if (s?.aborted) throw Error('已中止')
+          clicks.push(Date.now())
+        }
+      }
+      const bridge = pairedBridge({ getSnapshot: async () => page('front') }, back, key, explain5, undefined, () => {}, page('front'))
+      const executor = createExecutor({ bridge })
+      return {
+        clicks,
+        start: (signal: AbortSignal) => executor.execute(explain5, signal),
+        async run() {
+          const p = executor.execute(explain5, new AbortController().signal)
+          await vi.advanceTimersByTimeAsync(10_000)
+          return p
+        }
+      }
+    }
+    const brief: Lit = (ms) => (ms < 700 ? [5, 8] : [5])
+
+    it.each<[string, { front?: Lit; back?: Lit }]>([
+      ['两页都是', { front: brief, back: brief }],
+      ['只有后台页', { back: brief }],
+      ['只有前台页', { front: brief }],
+      ['后台页已经两行都亮，前台页还没变', { front: (ms) => (ms < 700 ? [8] : [5]), back: brief }]
+    ])('点完先两行都亮、两页都只剩 5 号才算成功，只点一次：%s', async (_name, after) => {
+      const { start, clicks } = switching({ after })
+      let done: unknown
+      void start(new AbortController().signal).then((r) => (done = r))
+      await vi.advanceTimersByTimeAsync(600)
+      expect(clicks).toHaveLength(1)
+      expect(done).toBeUndefined()
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(done).toMatchObject({ ok: true, verified: true })
+      expect(clicks).toHaveLength(1)
+    })
+
+    it.each<[string, { front?: Lit; back?: Lit }, string]>([
+      ['后台页一直两行都亮', { back: () => [5, 8] }, '还是同时显示 5、8 号在讲解'],
+      ['前台页一直两行都亮', { front: () => [5, 8] }, '还是同时显示 5、8 号在讲解'],
+      ['前台页一直没换过去', { front: () => [8] }, '显示在讲解的是 8 号'],
+      ['两页都变成 7 号', { front: () => [7], back: () => [7] }, '显示在讲解的是 7 号']
+    ])('点完等到超时还没换过去：报失败，只点一次：%s', async (_name, after, detail) => {
+      const { run, clicks } = switching({ after })
+      expect(await run()).toMatchObject({ ok: false, verified: false, detail: expect.stringContaining(detail) })
+      expect(clicks).toHaveLength(1)
+    })
+
+    it('点之前短暂两行都亮：等稳定后照常点一次；一直不稳定就不点', async () => {
+      const settled = switching({ before: { front: (ms) => (ms < 400 ? [7, 8] : [8]) } })
+      expect(await settled.run()).toMatchObject({ ok: true, verified: true })
+      expect(settled.clicks).toHaveLength(1)
+      const stuck = switching({ before: { back: () => [7, 8] } })
+      expect(await stuck.run()).toMatchObject({ ok: false, detail: expect.stringContaining('页面讲解状态不明确') })
+      expect(stuck.clicks).toHaveLength(0)
+    })
+
+    it('点之前等稳定的时候一键接管：立刻停，不点', async () => {
+      const { start, clicks } = switching({ before: { back: () => [7, 8] } })
+      const c = new AbortController()
+      let done: unknown
+      void start(c.signal).then((r) => (done = r))
+      await vi.advanceTimersByTimeAsync(250)
+      expect(done).toBeUndefined()
+      c.abort()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(done).toMatchObject({ ok: false, detail: '已中止（一键接管），没有点击' })
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(clicks).toHaveLength(0)
+    })
+
+    it('没点之前 checkPair 照旧拦下两行都亮', () => {
+      const two = { ...live, cart: [row, { cartIndex: 9, productId: 'test9', title: '帽子', explaining: true }] }
+      expect(() => checkPair(live, two, key, pop)).toThrow('页面讲解状态不明确')
+      expect(() => checkPair(two, live, key, pop)).toThrow('页面讲解状态不明确')
+    })
   })
 })

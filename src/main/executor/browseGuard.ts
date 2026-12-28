@@ -4,8 +4,7 @@ import type { Engine } from '@shared/engine'
 import type { BrowseProbeStage } from '@shared/types'
 import { PAGE_EVENTS_EX, type PageSnapshotEx } from '../../preload/page/protocol'
 import { createPageBridge } from './bridge'
-import { liveKey } from './pairedExplain'
-import { analyzeIdentity, type BrowseGuardInfo, type BrowseStatus } from './sameSessionGuard'
+import { analyzeIdentity, identityChanged, identityConflict, type BrowseGuardInfo, type BrowseStatus } from './sameSessionGuard'
 
 export interface BrowseGuardOptions {
   checkTimeoutMs?: number
@@ -33,7 +32,6 @@ const PROBE_STAGE_HINT: Record<BrowseProbeStage, string> = {
   ok: '请返回原页重试'
 }
 
-const identity = (s: PageSnapshotEx) => JSON.stringify(s.observedIdentity ?? s.liveIdentity)
 const live = (s?: PageSnapshotEx) => s?.page === 'liveConsole' && s.loggedIn && s.live && !s.offline &&
   (s.url.startsWith('file:') || /^https:\/\/buyin\.jinritemai\.com\/dashboard\/live\/control\/?(?:\?[^#]*)?(?:#(?!\/|!\/).*)?$/.test(s.url))
 
@@ -42,7 +40,6 @@ export function browseGuard(
   home: WebContents,
   rules: PageRules,
   engine: Engine,
-  read: () => Promise<PageSnapshotEx>,
   change: (attached: boolean) => void,
   pause: (why: string) => void,
   onStatus?: (status: 'none' | Status) => void,
@@ -57,7 +54,6 @@ export function browseGuard(
   let last: PageSnapshotEx | undefined
   let lastObservedSnap: PageSnapshotEx | undefined
   let denied = false
-  let confirmed = false
   let conflict = false
   let copyNavigating = false
   let readyReceived = false
@@ -105,7 +101,7 @@ export function browseGuard(
   }
   const computeProbeStage = (): BrowseProbeStage | undefined => {
     if (!copy) return undefined
-    if (state === 'ready' || state === 'confirmable') return 'ok'
+    if (state === 'ready') return 'ok'
     const snap = last ?? lastObservedSnap
     if (!snap) {
       if (!readyReceived) return copyNavigating ? 'mainFrameLoading' : 'waitingReady'
@@ -138,12 +134,7 @@ export function browseGuard(
       stop('浏览页登录或直播状态已变化，请返回原页核对')
       return
     }
-    const key = liveKey(work)
-    const a = work.observedIdentity ?? work.liveIdentity
-    const b = last.observedIdentity ?? last.liveIdentity
-    for (const field of ['account', 'shop', 'room'] as const) {
-      if (a?.[field] && b?.[field] && a[field] !== b[field]) return stop('浏览页与原页的账号、店铺或直播场次不同', true)
-    }
+    if (identityConflict(work, last)) return stop('浏览页与原页的账号、店铺或直播场次不同', true)
     if (copyNavigating || home.isLoadingMainFrame()) return
     clearDeadline()
     clearProbeTimer()
@@ -158,7 +149,8 @@ export function browseGuard(
     }
     clearTimeout(mismatch)
     mismatch = undefined
-    status(confirmed || (key && key === liveKey(last)) ? 'ready' : 'confirmable')
+    // 真实百应页面读不到账号、店铺、场次，读不到不算问题（RD-0083）；读到了不同的值，上面已经停了。
+    status('ready')
   }
   function attach(wc: WebContents | null) {
     if (wc === copy) return
@@ -169,7 +161,7 @@ export function browseGuard(
     clearTimeout(mismatch)
     mismatch = undefined
     copy = wc ?? undefined
-    denied = confirmed = conflict = false
+    denied = conflict = false
     copyNavigating = false
     readyReceived = false
     rulesAcked = false
@@ -201,7 +193,7 @@ export function browseGuard(
           wc.getURL() === home.getURL() && work && s.url === work.url) {
         copyNavigating = false
       }
-      if (last && identity(last) !== identity(s)) return stop('浏览页账号或场次变化')
+      if (last && identityChanged(last, s)) return stop('浏览页账号或场次变化')
       if (!last && !s.live && s.loggedIn && !s.offline) return
       last = s
       evaluate()
@@ -342,36 +334,15 @@ export function browseGuard(
     const fresh = await pending.getSnapshot()
     if (pending !== observer || !last || denied) throw Error('浏览页已切换')
     lastObservedSnap = fresh
-    if (identity(last) !== identity(fresh)) stop('浏览页账号或场次变化')
+    if (identityChanged(last, fresh)) stop('浏览页账号或场次变化')
     last = fresh
     evaluate()
     if (state !== 'ready') throw Error('浏览页和原页状态待核对')
-  }
-  const confirm = (wc: WebContents) => {
-    if (wc !== copy || denied || state !== 'confirmable' || !observer || !last || !work) return
-    const pending = observer
-    status('checking')
-    void Promise.all([read(), pending.getSnapshot()]).then(([a, b]) => {
-      if (wc !== copy || pending !== observer || denied || !work || !last) return
-      lastObservedSnap = b
-      if (identity(work) !== identity(a) || identity(last) !== identity(b) || !live(a) || !live(b) ||
-          copyNavigating || home.isLoadingMainFrame()) return stop('核对期间直播页面已变化')
-      const idA = a.observedIdentity ?? a.liveIdentity
-      const idB = b.observedIdentity ?? b.liveIdentity
-      for (const field of ['account', 'shop', 'room'] as const) {
-        if (idA?.[field] && idB?.[field] && idA[field] !== idB[field]) return stop('核对期间发现两页账号、店铺或直播场次不同', true)
-      }
-      work = a
-      last = b
-      confirmed = true
-      evaluate()
-    }).catch(() => { if (pending === observer) stop('两页无法重新核对') })
   }
   let lastLoading = !home.isDestroyed() && home.isLoadingMainFrame()
   const queryReady = () => {
     events.emit('wzk-browse-ready', !!live(work))
   }
-  events.on('wzk-browse-confirm', confirm)
   events.on('wzk-browse-page', attach)
   events.on('wzk-browse-query-ready', queryReady)
   const info = (): BrowseGuardInfo => {
@@ -392,7 +363,7 @@ export function browseGuard(
     recheck, info, attached: () => !!copy,
     allowed: () => !copy || (state === 'ready' && !copy.isDestroyed() && !copyNavigating && copy.getURL() === home.getURL()),
     observe(s?: PageSnapshotEx) {
-      if (work && copy && (!s || identity(s) !== identity(work) || s.url !== work.url)) stop('原直播工作页已变化')
+      if (work && copy && (!s || identityChanged(work, s) || s.url !== work.url)) stop('原直播工作页已变化')
       const previous = work
       work = s
       const nowLoading = !home.isDestroyed() && home.isLoadingMainFrame()
@@ -404,7 +375,6 @@ export function browseGuard(
       evaluate()
     },
     dispose() {
-      events.off('wzk-browse-confirm', confirm)
       events.off('wzk-browse-page', attach)
       events.off('wzk-browse-query-ready', queryReady)
       attach(null)

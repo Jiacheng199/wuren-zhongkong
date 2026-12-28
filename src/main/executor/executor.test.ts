@@ -113,6 +113,33 @@ describe('执行器：讲解', () => {
     expect(bridge.clicks).toHaveLength(1)
   })
 
+  it('RD-0084：点完新旧两行短暂都亮，等到只剩新的一行才算成功，不多点', async () => {
+    let verifiedAt = 0
+    const { bridge, run } = setup({ onStep: (s) => void (s.step === 'verify' && (verifiedAt = Date.now())) })
+    bridge.state.cart[4]!.explaining = true
+    bridge.faults.overlapMs = 800
+    expect(await run(record('explain', { cartIndex: 1 }))).toEqual({ ok: true, verified: true, detail: '已点击 1 号“讲解”，页面显示讲解中' })
+    expect(bridge.clicks).toHaveLength(1)
+    expect(verifiedAt - bridge.clicks[0]!.at).toBeGreaterThanOrEqual(800)
+  })
+
+  it.each([0, 1])('RD-0084：点完一直两行都亮，超时报失败并写明是哪两号，只点一次（重试 %i 次）', async (explainRetries) => {
+    const { bridge, run } = setup({ explainRetries })
+    bridge.state.cart[4]!.explaining = true
+    bridge.faults.overlapMs = Infinity
+    const result = await run(record('explain', { cartIndex: 1 }))
+    expect(result).toEqual({ ok: false, verified: false, detail: '点了 1 号的“讲解”，但等了 3 秒页面还是同时显示 1、5 号在讲解' })
+    expect(bridge.clicks).toHaveLength(1)
+  })
+
+  it('RD-0084：点了没反应、还是原来的商品在讲：写明是几号', async () => {
+    const { bridge, run } = setup()
+    bridge.state.cart[4]!.explaining = true
+    bridge.faults.noop = true
+    expect(await run(record('explain', { cartIndex: 1 }))).toEqual({ ok: false, verified: false, detail: '点了 1 号的“讲解”，但等了 3 秒页面显示在讲解的是 5 号' })
+    expect(bridge.clicks).toHaveLength(1)
+  })
+
   it.each([['取消讲解'], ['弹讲解卡'], ['']])('按钮上的文字是“%s”，和“讲解”对不上：不点', async (text) => {
     const { bridge, run } = setup()
     bridge.faults.textOverride = text
@@ -480,12 +507,27 @@ describe('执行器：虚拟列表（只画出屏幕附近的行）', () => {
     expect(bridge.clicks).toHaveLength(0)
   })
 
-  it('列表被弹窗遮住：不滚也不点', async () => {
-    const { bridge, run } = virtual()
+  it('列表被弹窗遮住：不滚也不点，等一会儿还挡着就报被遮住', async () => {
+    const { bridge, run } = virtual({ blockedWaitMs: 300 })
     bridge.faults.listCovered = true
     const result = await run(record('explain', { cartIndex: 20 }))
-    expectBlocked(result, '商品列表被遮住了或不在屏幕内，没法滚动')
+    expect(result).toMatchObject({ ok: false, verified: false, pageBusy: true })
+    expect(result.detail!.startsWith('没找到 20 号商品：商品列表被遮住了，没法滚动（已滚 0 步')).toBe(true)
+    expect(result.detail).toContain('要是页面上有弹窗，请先关掉')
     expect(bridge.scrolls).toEqual([])
+    expect(bridge.clicks).toHaveLength(0)
+  })
+
+  it('RD-0085：前台可见页面上行都不在可视区、没有东西挡着：和以前一样不滚也不点、直接失败，默认不用页面内滚动', async () => {
+    const { bridge, run } = virtual()
+    bridge.faults.listOffscreen = true
+    const result = await run(record('explain', { cartIndex: 20 }))
+    expectBlocked(result, '商品列表不在屏幕内，没法滚动')
+    expect(result).not.toHaveProperty('pageBusy')
+    expect(result.detail).not.toContain('遮住')
+    expect(bridge.scrolls).toEqual([])
+    expect(bridge.scriptScrolls).toEqual([])
+    expect(bridge.clicks).toHaveLength(0)
   })
 
   it('桥不支持滚动（只有读的一半）：只看已经画出来的行', async () => {
@@ -655,6 +697,24 @@ describe('执行器：续弹（持续讲解，点“弹出讲解卡”）', () =
       bridge.state.cart = cart
       expect((await run(pop(20))).verified).toBe(true)
       expect(bridge.hits).toEqual(['pop:20'])
+    })
+
+    it('RD-0085：行都不在可视区、没有东西挡着：前 6 次跳过，之后才算失败；找到过一次就重新数', async () => {
+      const { bridge, run } = away()
+      bridge.faults.listOffscreen = true
+      for (let n = 0; n < 6; n++) {
+        const skipped = await run(pop(20))
+        expect(skipped).toMatchObject({ ok: false, verified: false, skipped: true })
+        expect(skipped.detail).toContain('没找到 20 号商品：商品列表不在屏幕内，没法滚动')
+      }
+      const failed = await run(pop(20))
+      expect(failed.ok).toBe(false)
+      expect(failed).not.toHaveProperty('skipped')
+      expect(bridge.clicks).toHaveLength(0)
+      bridge.faults.listOffscreen = false
+      expect((await run(pop(20))).verified).toBe(true)
+      bridge.faults.listOffscreen = true
+      expect(await run(pop(20))).toMatchObject({ ok: false, skipped: true })
     })
 
     it('滚过去、点“弹出讲解卡”、回读，再滚回原来的位置', async () => {

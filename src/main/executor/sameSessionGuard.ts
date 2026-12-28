@@ -5,7 +5,7 @@ import { liveKey } from './pairedExplain'
 export type IdentityField = 'account' | 'shop' | 'room'
 export type IdentityState = 'complete' | 'partial' | 'missing' | 'conflict'
 export type WorkPageState = 'ready' | 'visible' | 'focused' | 'loading' | 'detached'
-export type BrowseStatus = 'checking' | 'ready' | 'paused' | 'confirmable'
+export type BrowseStatus = 'checking' | 'ready' | 'paused'
 
 export interface BrowseGuardInfo {
   attached: boolean
@@ -94,6 +94,22 @@ const sanitizeProbeStage = (raw?: string): BrowseProbeStage | undefined =>
 const sanitizeFields = (fields?: readonly IdentityField[]): IdentityField[] =>
   (fields ?? []).filter((f): f is IdentityField => f === 'account' || f === 'shop' || f === 'room')
 
+const identityOf = (s?: PageSnapshotEx): Partial<Record<IdentityField, string>> => s?.observedIdentity ?? s?.liveIdentity ?? {}
+
+/** 同一页前后两次读取：已经读到的字段换了值、或又读不到了，才算变化；原来读不到、后来补上的不算。 */
+export function identityChanged(prev: PageSnapshotEx | undefined, next: PageSnapshotEx | undefined): boolean {
+  const a = identityOf(prev)
+  const b = identityOf(next)
+  return ALL_FIELDS.some((f) => !!a[f] && a[f] !== b[f])
+}
+
+/** 两页都读到了同一个字段、但值不同。 */
+export function identityConflict(work: PageSnapshotEx, copy: PageSnapshotEx): boolean {
+  const a = identityOf(work)
+  const b = identityOf(copy)
+  return ALL_FIELDS.some((f) => !!a[f] && !!b[f] && a[f] !== b[f])
+}
+
 export function analyzeIdentity(snap?: PageSnapshotEx, conflict = false): { state: IdentityState; missingFields: IdentityField[] } {
   if (snap && liveKey(snap)) {
     return { state: conflict ? 'conflict' : 'complete', missingFields: [] }
@@ -168,16 +184,6 @@ export function classifyBackgroundGuard(input: {
         missingFields: missing
       }
     }
-    if (browse.status === 'confirmable') {
-      const missingLabel = formatMissingIdentity(missing)
-      return {
-        blockKey: 'browse:confirmable',
-        actionMessage: `浏览页待确认同场（页面缺少${missingLabel}，未自动操作）。请在顶部“待确认同场”栏对照两页后点“确认同一场”，或点“取消”返回原页`,
-        cartMessage: `未自动补读商品列表：浏览页待确认同场（缺少${missingLabel}），请先在顶部点“确认同一场”`,
-        identityState: identity.state,
-        missingFields: missing
-      }
-    }
     if (browse.status === 'checking') {
       return {
         blockKey: 'browse:checking',
@@ -247,8 +253,8 @@ export function classifyBackgroundGuard(input: {
     const missingLabel = formatMissingIdentity(identity.missingFields)
     return {
       blockKey: `work:visible:${identity.state}`,
-      actionMessage: `原直播页当前在前台显示（未隐藏），前台不会自动点击或滚动；百应页面暂未提供自动核验所需的${missingLabel}（无法核实${missingLabel}）。请点“开启后台运行”并确认同一场，或切到其他标签隐藏原页`,
-      cartMessage: `未自动补读商品列表：原直播页当前在前台显示（未隐藏）；百应页面暂未提供自动核验所需的${missingLabel}（无法核实${missingLabel}）。请点“开启后台运行”并确认同一场，或切到其他标签隐藏原页后自动补读（也可手动滚动列表）`,
+      actionMessage: `原直播页当前在前台显示（未隐藏），前台不会自动点击或滚动；百应页面暂未提供自动核验所需的${missingLabel}（无法核实${missingLabel}）。请点“开启后台运行”，或切到其他标签隐藏原页`,
+      cartMessage: `未自动补读商品列表：原直播页当前在前台显示（未隐藏）；百应页面暂未提供自动核验所需的${missingLabel}（无法核实${missingLabel}）。请点“开启后台运行”，或切到其他标签隐藏原页后自动补读（也可手动滚动列表）`,
       identityState: identity.state,
       missingFields: identity.missingFields
     }
@@ -346,9 +352,6 @@ export function summarizeBackgroundState(input: {
         reason: bgState.browse.conflict ? 'browse:conflict' : 'browse:paused'
       })
     }
-    if (bStatus === 'confirmable') {
-      return withMissing({ phase: 'confirmable', canEnterBrowse, hasBrowseCopy, reason: 'browse:confirmable' })
-    }
     if (bStatus === 'checking') {
       return withMissing({ phase: 'checking', canEnterBrowse, hasBrowseCopy, reason: 'browse:checking' })
     }
@@ -379,7 +382,6 @@ export function summarizeBackgroundState(input: {
 const PHASE_LABEL: Record<BackgroundWorkPhase, string> = {
   ready: '后台就绪',
   visible: '原页在前台未隐藏',
-  confirmable: '浏览页待确认同场',
   checking: '正在核验同场',
   paused: '同场核验或后台已暂停',
   loading: '页面加载中',
@@ -389,7 +391,6 @@ const PHASE_LABEL: Record<BackgroundWorkPhase, string> = {
 
 const BROWSE_STATUS_LABEL: Record<BrowseStatus, string> = {
   ready: '已就绪',
-  confirmable: '待确认同场',
   checking: '核验中',
   paused: '已暂停'
 }

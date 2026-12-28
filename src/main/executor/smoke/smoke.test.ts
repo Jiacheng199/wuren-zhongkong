@@ -388,7 +388,7 @@ describe.skipIf(!enabled)('冒烟测试：Electron + 假中控台页面，真点
       smoke('真实页面的尺寸（被弹窗挡住）：讲解 19 号', '被弹窗整个挡住：不滚、不挪页面、不点，失败说明里有诊断数字，没有商品名', (c) => {
         const extra = c.extra as { after: List; pageTopBefore: number; pageTop: number }
         expect(c.result).toMatchObject({ ok: false, verified: false })
-        expect(c.result?.detail).toContain('没找到 19 号商品：商品列表被遮住了或不在屏幕内，没法滚动（已滚 0 步；画出 ')
+        expect(c.result?.detail).toContain('没找到 19 号商品：商品列表被遮住了，没法滚动（已滚 0 步；画出 ')
         expect(c.result?.detail).toMatch(/整行露出 0、露出一部分 0、看不到 \d+；滚轮落点试了 \d+ 个：在屏幕外 0、被挡住 \d+，没有能用的；挡在上面的是 [a-z]+\S* \d+×\d+，\d+ 个字，不是商品列表里的东西/)
         expect(c.result?.detail).toContain('视口 1140×908')
         expect(c.result?.detail).not.toMatch(/小白鞋|测试商品|平台公告/)

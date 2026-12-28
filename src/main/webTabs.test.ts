@@ -245,7 +245,7 @@ describe('webTabs：SPA 参数同步、导航中止自动恢复与 enterBrowse/g
     expect(tabs.getBrowseState()).toMatchObject({ available: false, canBrowse: false, reason: 'notLive' })
   })
 
-  it('enterBrowse 覆盖不可开启、新建浏览副本、复用已有副本、待确认/就绪/暂停及窗口关闭全分支', () => {
+  it('enterBrowse 覆盖不可开启、新建浏览副本、复用已有副本、核对中/就绪/暂停及窗口关闭全分支', () => {
     const { host, page, home, tabs, lastTabState } = createHost()
     const attachedCopies: Array<FakeWebContents | null> = []
     home.on('wzk-browse-page', (wc: FakeWebContents | null) => attachedCopies.push(wc))
@@ -292,22 +292,22 @@ describe('webTabs：SPA 参数同步、导航中止自动恢复与 enterBrowse/g
     expect(page.getVisible()).toBe(false)
     expect(tabs.getBrowseState()).toMatchObject({ hasBrowse: true, status: 'checking', active: copy.id })
 
-    // 6. 已在浏览页且待确认同场：提示点左侧顶部“确认同一场”
-    home.emit('wzk-browse-status', copy, 'confirmable')
-    expect(tabs.enterBrowse()).toEqual({ ok: true, message: '请在左侧顶部点“确认同一场”' })
+    // 6. 已在浏览页且正在核对：提示稍候
+    expect(tabs.enterBrowse()).toEqual({ ok: true, message: '正在核对浏览页与原页是否为同一场直播，请稍候' })
 
     // 7. 用户切回原页（active=0）后再点一键开启：直接切回已有浏览副本
     const ui = tabs.ui as unknown as FakeWebContents
     ui.ipc.emit('tabs:command', { senderFrame: ui.mainFrame }, 'select', 0)
     expect(tabs.getBrowseState().active).toBe(0)
     expect(page.getVisible()).toBe(true)
-    expect(tabs.enterBrowse()).toEqual({ ok: true, message: '已切到浏览页，请在左侧顶部点“确认同一场”' })
+    expect(tabs.enterBrowse()).toEqual({ ok: true })
     expect(tabs.getBrowseState().active).toBe(copy.id)
     expect(page.getVisible()).toBe(false)
 
-    // 8. 确认同场后进入 ready
+    // 8. 核对通过进入 ready，标签栏高度不变（没有确认栏）
     home.emit('wzk-browse-status', copy, 'ready')
     expect(lastTabState().status).toBe('ready')
+    expect(hoisted.createdViews.find((v) => v.webContents === ui)!.getBounds().height).toBe(40)
     expect(tabs.enterBrowse()).toEqual({ ok: true })
 
     // 9. 同场冲突暂停：返回明确失败原因
@@ -353,62 +353,41 @@ describe('webTabs：SPA 参数同步、导航中止自动恢复与 enterBrowse/g
     })
   })
 
-  it('RD-0063：browseDocReady 与 copyBusy 在 dom-ready 后允许慢 CDN/直播流场景保持 confirmable 并响应确认/取消，且不放宽原页加载与跨文档重载护栏', () => {
-    const { page, home, tabs, ui, lastTabState } = createHost()
+  it('RD-0063：browseDocReady 与 copyBusy 在 dom-ready 后允许慢 CDN/直播流场景进入 ready，且不放宽原页加载与跨文档重载护栏', () => {
+    const { home, tabs, lastTabState } = createHost()
     const attachedCopies: Array<FakeWebContents | null> = []
-    const confirmedCopies: FakeWebContents[] = []
     home.on('wzk-browse-page', (wc: FakeWebContents | null) => attachedCopies.push(wc))
-    home.on('wzk-browse-confirm', (wc: FakeWebContents) => confirmedCopies.push(wc))
 
     home.emit('wzk-browse-ready', true)
     expect(tabs.enterBrowse()).toEqual({ ok: true })
     const copy = attachedCopies[0]!
     expect(copy).toBeTruthy()
 
-    // 1. 副本主框架仍在加载且尚未 dom-ready：copyBusy 为 true，拒绝 confirmable（安全降级为 paused）
+    // 1. 副本主框架仍在加载且尚未 dom-ready：copyBusy 为 true，不显示就绪（安全降级为 paused）
     copy.setLoading(true)
-    home.emit('wzk-browse-status', copy, 'confirmable')
+    home.emit('wzk-browse-status', copy, 'ready')
     expect(lastTabState().status).toBe('paused')
 
-    // 2. 触发 dom-ready 后，即使 copy.isLoadingMainFrame() 仍为 true（视频预览流/慢 CDN），允许进入 confirmable 且不吞掉「确认同一场」
+    // 2. 触发 dom-ready 后，即使 copy.isLoadingMainFrame() 仍为 true（视频预览流/慢 CDN），也显示就绪
     copy.emit('dom-ready')
-    home.emit('wzk-browse-status', copy, 'confirmable')
-    expect(lastTabState().status).toBe('confirmable')
-    const promptId = lastTabState().prompt
-    expect(promptId).toBeGreaterThan(0)
+    expect(lastTabState().status).toBe('ready')
 
-    // 原页加载中时仍必须严格拦截 confirm（不放宽 home.isLoadingMainFrame()）
+    // 原页加载中时仍必须严格拦截（不放宽 home.isLoadingMainFrame()）
     home.setLoading(true)
-    ui.ipc.emit('tabs:command', { senderFrame: ui.mainFrame }, 'confirm', promptId)
-    expect(confirmedCopies).toHaveLength(0)
+    home.emit('wzk-browse-status', copy, 'ready')
+    expect(lastTabState().status).toBe('paused')
     home.setLoading(false)
-
-    // 原页未加载、副本 dom-ready 后（尽管 copy.isLoadingMainFrame() 仍为 true）：点击「确认同一场」正常透传
-    ui.ipc.emit('tabs:command', { senderFrame: ui.mainFrame }, 'confirm', promptId)
-    expect(confirmedCopies).toEqual([copy])
     home.emit('wzk-browse-status', copy, 'ready')
     expect(lastTabState().status).toBe('ready')
 
     // 3. 副本发生真正主框架跨文档导航：browseDocReady 重置为 false，copyBusy 恢复拦截
     copy.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false, url: liveUrl })
-    home.emit('wzk-browse-status', copy, 'confirmable')
+    home.emit('wzk-browse-status', copy, 'ready')
     expect(lastTabState().status).toBe('paused')
 
-    // 再次触发 did-stop-loading 后恢复就绪，并验证「取消」按钮同样不被吞掉
+    // 再次触发 did-stop-loading 后恢复就绪
     copy.emit('did-stop-loading')
-    home.emit('wzk-browse-status', copy, 'confirmable')
-    expect(lastTabState().status).toBe('confirmable')
-    const cancelPrompt = lastTabState().prompt
-    ui.ipc.emit('tabs:command', { senderFrame: ui.mainFrame }, 'cancel', cancelPrompt)
-    return new Promise<void>((resolve) => {
-      setTimeout(() => {
-        expect(tabs.getBrowseState().hasBrowse).toBe(false)
-        expect(tabs.getBrowseState().active).toBe(0)
-        expect(page.getVisible()).toBe(true)
-        expect(attachedCopies.at(-1)).toBeNull()
-        resolve()
-      }, 20)
-    })
+    expect(lastTabState().status).toBe('ready')
   })
 
   it('RD-0063：closeBrowse 覆盖无副本、暂停态关闭并返回原页（含存在其他业务标签）及窗口已关闭全分支', async () => {

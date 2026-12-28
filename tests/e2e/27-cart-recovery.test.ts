@@ -72,13 +72,18 @@ it.skipIf(!enabled)('4 号到期时列表仍不可用，不盲点，恢复后只
     await until('旧目录清空', () => app.js('console', 'window.wzk.getCartRead().then(s=>s.known===0)'))
     await k.untilUptime(23)
     expect(await app.run('return h.seenClicks')).toEqual([])
-    const paused = (await k.state()).mode === 'paused'
-    console.log('列表丢失时是否暂停', paused)
+    // RD-0081：一次续弹没做成不退出接管，列表恢复后 4 号还在讲，可以接着续弹，直到 5 号口令切走
+    expect((await k.state()).mode).toBe('running')
     await app.js('page', 'holder.appendChild(list); true')
     await until('列表恢复', () => app.js('console', 'window.wzk.getCartRead().then(s=>s.known===12)'))
-    if (paused) await k.resume()
     expect(await voice(5)).toMatchObject({ status: 'succeeded', reason: { type: 'voice' } })
-    expect(await app.run('return h.seenClicks')).toEqual([true])
+    // 后台页上：4 号、5 号的“讲解”各点一次，其余的点击都是 4 号的“弹出讲解卡”，没有点到别的地方
+    const back = await app.run('return h.js("background","({clicks:__mock.state.clicks,pops:__mock.state.pops,explaining:__mock.state.explaining})")') as { clicks: number; pops: number[]; explaining: number }
+    expect(back.explaining).toBe(5)
+    expect(back.pops.every(n => n === 4)).toBe(true)
+    expect(back.pops.length).toBeLessThanOrEqual(1)
+    expect(back.clicks).toBe(2 + back.pops.length)
+    expect(await app.run('return h.seenClicks')).toEqual([...back.pops.map(() => true), true])
     expect(await k.page()).toMatchObject({ clicks: 0, explaining: 5, pops: [] })
     expect(await k.problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
   } finally { await app.close() }

@@ -68,6 +68,43 @@ it.skipIf(!enabled)('普通页面只有拖拽行号，原页隐藏后独立补�
   } finally { await app.close() }
 })
 
+it.skipIf(!enabled)('RD-0085：隐藏原页的行都不在可视区、没有东西挡着时，续弹用页面内滚动找回 1 号，不暂停', {timeout:90000}, async () => {
+  requireBuild()
+  const app = await launchApp({config: mockConfig({levels,products:[],keepExplain:{enabled:true,intervalSec:10}}),replay:'01:59 欢迎大家'})
+  try {
+    const k = await prepare(app)
+    const read = () => app.js<{complete:boolean;known:number}>('console','window.wzk.getCartRead()')
+    await app.js('page', "(()=>{const a=document.createElement('a');a.href='screen.html';a.target='_blank';document.body.append(a);a.click()})()")
+    await until('打开大屏并隐藏原页',()=>app.run('return !h.visible()'))
+    await until('后台读全 51 件', async () => (await read()).complete, 38000)
+    expect(await app.js('console', 'window.wzk.explainNow(1)')).toMatchObject({ok:true})
+    expect(await k.waitRecent('1 号讲解', r => r.cartIndex === 1 && r.status !== 'executing')).toMatchObject({status:'succeeded'})
+    await until('先正常续弹一次', async () => (await k.state()).keepExplain?.count === 1, 18000)
+    // 列表换了位置，但页面漏掉了这次滚动、没重画：画出来的行全在可视区外，也没有东西挡着
+    const drifted = await app.js<{drawn:number[];inside:number}>('page', `(async () => {
+      const box = document.querySelector('.rl-vscroll')
+      const frame = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
+      const drop = e => e.stopImmediatePropagation()
+      addEventListener('scroll', drop, true)
+      __mock.scrollListTo(1500); box.scrollTop = 4000
+      await frame()
+      removeEventListener('scroll', drop, true)
+      const area = box.getBoundingClientRect()
+      const rows = [...box.querySelectorAll('[role="button"][style]')]
+      return { drawn: rows.map(r => Number(r.querySelector('input').value)), inside: rows.filter(r => { const b = r.getBoundingClientRect(); return b.bottom > area.top && b.top < area.bottom }).length }
+    })()`)
+    expect(drifted.drawn).not.toContain(1)
+    expect(drifted.inside).toBe(0)
+    await until('照样续弹 1 号', async () => (await k.state()).keepExplain?.count === 2, 20000)
+    const state = await k.state()
+    expect(state.mode).toBe('running')
+    expect(state.alerts).toEqual([])
+    expect(await k.page()).toMatchObject({clicks:3,explaining:1,pops:[1,1]})
+    expect(await app.run("return h.actions.filter(([type,visible])=>visible||type==='mouseWheel')")).toEqual([])
+    expect(await k.problems()).toEqual({blocked:[],mainErrors:[],uiErrors:[]})
+  } finally { await app.close() }
+})
+
 async function attachCopy(app: App, paired = true) {
   const k = kit(app)
   await k.switchPage(paired ? '?static=1&pair=1' : '?static=1&sync=1')
@@ -170,19 +207,13 @@ it.skipIf(!enabled)('同场浏览副本没有商品、评论或自动输入，�
   } finally { await app.run('h.detach?.()'); await app.close() }
 })
 
-it.skipIf(!enabled)('没有跨页标识仅确认当前一对，切回保留绑定，断网重连旧确认不能补发',async()=>{
+it.skipIf(!enabled)('没有跨页标识也自动就绪，切回保留绑定，断网重连后不自己恢复',async()=>{
   requireBuild()
   const app = await launchApp({config:mockConfig({levels}),replay:'01:59 欢迎大家'})
   try {
     const k=await attachCopy(app,false)
     const status=()=>app.run('return h.stats.states.at(-1)')
-    await until('可确认',async()=>await status()==='confirmable')
-    await app.js('console','window.wzk.explainNow(3)')
-    await k.waitRecent('确认前停手',r=>r.cartIndex===3 && r.status==='failed')
-    await app.run('h.home.emit("wzk-browse-confirm",h.home)')
-    expect(await status()).toBe('confirmable')
-    await app.run('h.home.emit("wzk-browse-confirm",h.copy)')
-    await until('同场',async()=>await status()==='ready')
+    await until('自动就绪',async()=>await status()==='ready')
     await app.run(`
       h.home.emit('wzk-work-page-visibility',true)
       h.original.setVisible(true);h.view.setVisible(false)
@@ -190,22 +221,21 @@ it.skipIf(!enabled)('没有跨页标识仅确认当前一对，切回保留绑�
     `)
     expect(await status()).toBe('ready')
     await app.js('console','window.wzk.explainNow(8)')
-    await k.waitRecent('确认后只点一次',r=>r.cartIndex===8 && r.status==='succeeded')
+    await k.waitRecent('就绪后只点一次',r=>r.cartIndex===8 && r.status==='succeeded')
     expect(await app.run('return h.home.executeJavaScript("__mock.state.clicks")')).toBe(1)
     await app.run(`await h.copy.executeJavaScript("window.dispatchEvent(new Event('offline'))")`)
     await until('断网失效',async()=>await status()==='paused' && (await k.state()).mode==='paused')
     await app.run(`
       await h.copy.executeJavaScript("window.dispatchEvent(new Event('online'))")
-      h.home.emit('wzk-browse-confirm', h.copy)
       await h.wait(400)
     `)
     expect(await status()).toBe('paused')
-    expect(await app.run('return h.stats.states')).toEqual(['checking','confirmable','checking','ready','paused'])
+    expect(await app.run('return h.stats.states')).toEqual(['checking','ready','paused'])
   } finally { await app.run('h.detach?.()'); await app.close() }
 })
 
 for (const trigger of ['人工回复','人工切品','换场'] as const) {
-  it.skipIf(!enabled)(trigger+'取消已排队的操作，迟到确认不补发',async()=>{
+  it.skipIf(!enabled)(trigger+'取消已排队的操作，之后不补发',async()=>{
     requireBuild()
     // 人工回复/人工切品验证关闭覆盖开关（overrideManualWhileRunning: false）的传统护栏；换场在默认开启覆盖（true）下也必须立刻暂停
     const app=await launchApp({config: { ...config, overrideManualWhileRunning: trigger === '换场' }, replay:'01:59 欢迎大家'})
@@ -248,7 +278,7 @@ for (const trigger of ['人工回复','人工切品','换场'] as const) {
         else await app.run(`await h.copy.executeJavaScript("document.documentElement.dataset.roomId='other'")`)
       }
       await until('人工优先或换场暂停',async()=>(await k.state()).mode==='paused')
-      await app.run("h.home.emit('wzk-browse-confirm',h.copy);h.release();await h.wait(650)")
+      await app.run("h.release();await h.wait(650)")
       expect(await app.run('return h.stats.states.at(-1)')).toBe('paused')
       expect(await app.run('return h.home.executeJavaScript("[__mock.state.clicks,__mock.state.replies]")')).toEqual([0,[]])
       if(trigger==='人工回复') expect(await app.run('return h.copy.executeJavaScript("__mock.state.replies")')).toEqual(['已人工回复'])
@@ -427,7 +457,7 @@ it.skipIf(!enabled)('RD-0058：超宽横向滚动容器隐藏页可安全滚入�
     expect(await app.js('page', '[document.querySelector(".rl-list").scrollLeft, __mock.listScrollTop()]')).toEqual([60, 100])
     expect(await app.run('return h.actions.filter(([, visible]) => visible)')).toEqual([])
 
-    // 高缩放 1.25（CSS 视口 1200px < 1390px 百应行宽）+ 浏览副本确认同场：隐藏原页可横向滚入命中并零输入打到浏览副本
+    // 高缩放 1.25（CSS 视口 1200px < 1390px 百应行宽）+ 浏览副本就绪：隐藏原页可横向滚入命中并零输入打到浏览副本
     await app.js('page', `(() => {
       document.getElementById('rd58-hscroll').textContent = '.rl-body { width: 1390px; min-width: 1390px; } .rl-list [role="button"] { width: 970px; min-width: 970px; }'
       window.scrollTo(0, 0)
@@ -448,12 +478,10 @@ it.skipIf(!enabled)('RD-0058：超宽横向滚动容器隐藏页可安全滚入�
     `)
     await until('后台运行按钮可用', () => app.run("return h.bar.executeJavaScript(\"!document.querySelector('#browse').hidden\", true)"))
     await app.run("return h.bar.executeJavaScript(\"document.querySelector('#browse').click()\", true)")
-    await until('等待确认同一场', () => app.run("return h.bar.executeJavaScript(\"!document.querySelector('#check').hidden\", true)"))
-    await app.run("return h.bar.executeJavaScript(\"document.querySelector('#confirm').click()\", true)")
     await until('后台就绪', () => app.run("return h.bar.executeJavaScript(\"document.querySelector('#browse').textContent.includes('后台就绪')\", true)"))
     expect(await app.js('console', 'window.wzk.explainNow(4)')).toMatchObject({ ok: true })
     const r4 = await k.waitRecent('高缩放浏览副本下 4 号讲解', r => r.cartIndex === 4 && r.kind === 'explain' && r.status !== 'executing', 15000)
-    expect(r4).toMatchObject({ status: 'succeeded' })
+    expect(r4, JSON.stringify(r4)).toMatchObject({ status: 'succeeded' })
     expect(await app.run('return h.home.executeJavaScript("__mock.state.explaining")')).toBe(4)
     expect(await app.run('return h.copy.executeJavaScript("__mock.state.clicks")')).toBe(0)
     expect(await app.run('return h.browseInputs')).toEqual([])

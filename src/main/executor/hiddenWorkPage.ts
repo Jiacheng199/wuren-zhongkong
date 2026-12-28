@@ -4,13 +4,13 @@ import type { ActionRecord } from '@shared/types'
 import type { PageSnapshotEx } from '../../preload/page/protocol'
 import type { PageBridgeEx } from './bridge'
 import type { CatalogRow } from './cartCatalog'
-import type { ExecutorBridge } from './executor'
-import { liveKey } from './pairedExplain'
+import { explainingRows, rowNames, type ExecutorBridge } from './executor'
+import { liveKey, settleExplain } from './pairedExplain'
 import { formatRecheckCoveredMessage } from './blockerMessage'
 import type { WorkPageState } from './sameSessionGuard'
 
 export const hiddenHint =
-  '原直播页当前在前台显示（未隐藏），前台不会自动点击或滚动；百应页面暂未提供自动核验所需的账号、店铺或直播场次（无法核实账号、店铺或直播场次）。请点“开启后台运行”并确认同一场，或切到其他标签隐藏原页'
+  '原直播页当前在前台显示（未隐藏），前台不会自动点击或滚动；百应页面暂未提供自动核验所需的账号、店铺或直播场次（无法核实账号、店铺或直播场次）。请点“开启后台运行”，或切到其他标签隐藏原页'
 
 export function canRead(s: PageSnapshotEx) {
   return s.page === 'liveConsole' && s.loggedIn && s.live && !s.offline && !s.cartRestricted &&
@@ -146,7 +146,8 @@ export function originalExplain(
       ? { cartIndex: snap.currentExplainCartIndex, title: '' }
       : undefined
   let clicked = false
-  const getSnapshot = async () => {
+  // 点之前读到新旧两行同时在讲：等它稳定。点完以后不在这里等，交给执行器的回读
+  const read = settleExplain(async () => {
     check()
     const s = await source.getSnapshot()
     check()
@@ -155,11 +156,14 @@ export function originalExplain(
     if (matches.length > 1 || matches.some(r => r.cartIndex !== n || r.productId !== row.productId || r.pageRowId !== row.pageRowId || r.title !== row.title)) {
       throw Error('商品身份或排序变化，未继续操作')
     }
-    const explainingRows = s.cart.filter(r => r.explaining)
-    const explainingRow = explainingRows[0]
-    if (explainingRows.length > 1 || explainingRow?.cartIndex !== s.currentExplainCartIndex) {
-      throw Error('讲解状态变化，未继续操作')
-    }
+    return s
+  }, s => !clicked && explainingRows(s).length > 1)
+  const getSnapshot = async (signal?: AbortSignal) => {
+    const s = await read(signal)
+    const explaining = explainingRows(s)
+    const explainingRow = explaining[0]
+    if (!clicked && explaining.length > 1) throw Error(`讲解状态变化，未继续操作（页面同时显示 ${rowNames(explaining)}在讲解）`)
+    if (explainingRow?.cartIndex !== s.currentExplainCartIndex) throw Error('讲解状态变化，未继续操作')
     if (!overrideManual() && !clicked && s.currentExplainCartIndex !== undefined && s.currentExplainCartIndex !== n) {
       if (baselineExplain !== undefined) {
         if (!explainingRow || !matchesExplainRow(baselineExplain, explainingRow)) {
@@ -212,10 +216,12 @@ export function originalExplain(
       const { operatorInputAgoMs: _ignored, ...rest } = view
       return rest
     },
+    // 这里的滚动是页面内滚动、不看落点：行都不在可视区时找行的代码照样可以往目标滚（见 ./seek）
+    scrollsInPage: true,
     scrollAt: async (_point, delta, signal) => { check(); onInputSent?.(); await source.scrollCartBy(delta, signal, Date.now() + 200) },
     clickAt: (rect, signal) => source.clickAt(rect, signal, async () => {
       await verifyBrowser()
-      const latest = await getSnapshot()
+      const latest = await getSnapshot(signal)
       const item = latest.cart.find(r => r.cartIndex === n)
       const found = await locatePassive()
       check()

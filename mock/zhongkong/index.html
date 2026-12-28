@@ -40,6 +40,7 @@
         ?fault=savenoop      改价窗口里点“保存”没反应（窗口不关，价格不变）
         ?fault=savestale     点“保存”后窗口关了，但列表里的价格和库存没变
         ?fault=inputlocked   改价窗口里的输入框填不进去
+        ?explainOverlap=600  换讲解商品时，新的一行先亮，旧的一行过 600 毫秒才灭，这段时间两行都是“讲解中”（2026-12 直播反馈）
         ?fault=popcancels    点“弹出讲解卡”之后讲解被关掉（持续讲解的回读应该对不上）
         ?fault=popdisabled   “弹出讲解卡”点了 2 次以后变灰（不能点）：按 antd 的做法，按钮外面包一层 span，按钮本身 disabled、
                              pointer-events: none，鼠标点到的是外面那层 span。__mock.enablePop() 让它恢复
@@ -237,6 +238,8 @@
           startedAt: Date.now() - 754000,
           /** 正在讲解的序号，0 表示没有 */
           explaining: 0,
+          /** 刚换下来、还没灭的那一行，0 表示没有（explainOverlap） */
+          fading: 0,
           cart: titles.map((title, i) => ({ index: i + 1, id: String(10001 + i), title, price: prices[i], stock: 120 - i * 7 })),
           bags: [
             { name: '开场福袋', desc: '10 个 · 评论参与', status: 'ready' },
@@ -313,13 +316,23 @@
           paired.onmessage = ({data}) => {
             if (data === 'read') paired.postMessage(state.explaining)
             else if (typeof data?.reply === 'string') addComment(MY_NAME, data.reply)
-            else if (Number.isInteger(data)) { state.explaining = data; renderCart() }
+            else if (Number.isInteger(data)) setExplaining(data)
           }
           paired.postMessage('read')
         }
-        const toggleExplain = (index) => act(() => {
-          state.explaining = state.explaining === index ? 0 : index
+        const overlapMs = Math.max(0, Number(params.get('explainOverlap')) || 0)
+        const isExplaining = (index) => state.explaining === index || state.fading === index
+        const setExplaining = (next) => {
+          const old = state.explaining
+          state.explaining = next
+          if (overlapMs && old && next && old !== next) {
+            state.fading = old
+            setTimeout(() => { state.fading = 0; renderCart() }, overlapMs)
+          }
           renderCart()
+        }
+        const toggleExplain = (index) => act(() => {
+          setExplaining(state.explaining === index ? 0 : index)
           paired?.postMessage(state.explaining)
         })
         /** “弹出讲解卡”：只有正在讲解的那一行有这个按钮。点了只记一笔（state.pops），页面别的地方不变；
@@ -668,7 +681,7 @@
               <div><span><input type="text" autocomplete="off" value="${p.index}" /></span></div>
               <div>
                 <div><div>
-                  <div><div><span class="rl-img"></span></div><span></span><label><span><input type="radio" /><span></span></span></label>${realLive && state.explaining === p.index ? '<div>讲解中</div>' : ''}</div>
+                  <div><div><span class="rl-img"></span></div><span></span><label><span><input type="radio" /><span></span></span></label>${realLive && isExplaining(p.index) ? '<div>讲解中</div>' : ''}</div>
                   <div>
                     <div><div>${esc(p.title)}</div><span>ID</span>${params.get('pair') === '1' ? '<span>ID: ' + esc(p.id) + '</span>' : ''}</div>
                     <div><div><div><div>运费险</div></div></div></div>
@@ -695,7 +708,7 @@
           more.innerHTML = '<svg width="12" height="12"><circle cx="2" cy="6" r="1"></circle><circle cx="6" cy="6" r="1"></circle><circle cx="10" cy="6" r="1"></circle></svg>'
           slot(more, 1)
           if (realLive) {
-            const on = state.explaining === p.index
+            const on = isExplaining(p.index)
             const data = (child, depth) => { slot(child, depth); ops.lastElementChild.setAttribute('data-type', 'op') }
             data(makeButton(on ? LABEL_CANCEL : LABEL_EXPLAIN, false, () => toggleExplain(p.index)), 2)
             if (on) data(makePopButton(p.index), 2)
@@ -718,7 +731,7 @@
           els.cartCount.textContent = `共 ${state.cart.length} 件`
           els.cart.innerHTML = ''
           for (const p of state.cart) {
-            const on = state.explaining === p.index
+            const on = isExplaining(p.index)
             let row
             if (variant === 'v1') {
               row = h(`<div class="rw_k2j"><span class="ix_p0">${p.index}</span><div class="im_e4"></div><div class="nf_s9"><div class="tt_b6">${esc(p.title)}</div><div class="mt_v3"><span>¥${money(p.price)}</span><span>库存 ${p.stock}</span><span>ID：${p.id}</span></div></div>${on ? '<span class="tg_on">讲解中</span>' : ''}</div>`)

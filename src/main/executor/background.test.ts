@@ -192,7 +192,7 @@ describe('后台操作页：看不见的按钮', () => {
     p.mock.scrollListTo(1500)
     const result = await run(2)
     expect(result).toMatchObject({ ok: false, verified: false, pageBusy: true })
-    expect(result.detail).toContain('没找到 2 号商品：商品列表被遮住了或不在屏幕内，没法滚动')
+    expect(result.detail).toContain('没找到 2 号商品：商品列表被遮住了，没法滚动')
     expect(wheels).toEqual([])
     expect(clicks).toEqual([])
     expect(covered).toEqual([{ recordId: 'act-2', label: '商品列表', cartIndex: 2 }])

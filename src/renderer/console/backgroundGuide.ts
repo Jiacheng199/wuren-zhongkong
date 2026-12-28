@@ -72,16 +72,10 @@ export function backgroundGuideView(input: {
         tone: 'warn',
         title: '原百应页当前在前台，软件不会直接点击',
         detail: background.canEnterBrowse
-          ? '这不是账号异常：为避免抢鼠标和遮挡，请点右侧“开启后台运行”，并在左侧顶部点一次“确认同一场”（或切到其他标签页）。'
+          ? '这不是账号异常：为避免抢鼠标和遮挡，请点右侧“开启后台运行”（或切到其他标签页）。'
           : '这不是账号异常：等待百应直播页加载稳定后，可在顶部点“后台运行”或切到其他标签页后再操作。',
         actionLabel: background.canEnterBrowse ? '开启后台运行' : undefined,
         actionKind: background.canEnterBrowse ? 'enter' : undefined
-      }
-    case 'confirmable':
-      return {
-        tone: 'warn',
-        title: '待确认同场',
-        detail: '请对照左侧两页确认是同一场直播，然后点左侧顶部黄色栏里的“确认同一场”。'
       }
     case 'checking':
       return {

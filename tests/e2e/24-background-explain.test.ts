@@ -250,3 +250,41 @@ it.skipIf(!enabled)('后台续弹定位后，前台虚拟列表重新画出同�
     expect(await k.problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
   } finally { await app.close() }
 })
+
+it.skipIf(!enabled).each([
+  ['后台讲解页', '?pair=1&static=1&explainOverlap=600'],
+  ['隐藏的原直播页', '?static=1&explainOverlap=600']
+])('RD-0084：从 5 号切到 1 号，页面有 600 毫秒两行都显示讲解中，等只剩 1 号才算成功，只点一次：%s', { timeout: 55_000 }, async (where, search) => {
+  requireBuild()
+  const app = await launchApp({ config: mockConfig({ levels }), replay: '01:59 欢迎大家' })
+  try {
+    const k = kit(app)
+    const explain = async (n: number) => {
+      expect(await app.js('console', `window.wzk.explainNow(${n})`)).toMatchObject({ ok: true })
+      return k.waitRecent(`讲解 ${n} 号`, r => r.kind === 'explain' && r.cartIndex === n && r.status !== 'executing')
+    }
+    await k.switchPage(search)
+    const hidden = where === '隐藏的原直播页'
+    if (hidden) {
+      await app.js('page', "(()=>{const a=document.createElement('a');a.href='screen.html';a.target='_blank';document.body.append(a);a.click()})()")
+      await until('打开大屏并隐藏原页', () => app.run(`
+        const front = h.need('page')
+        const host = h.electron.BaseWindow.getAllWindows().find(w=>w.contentView.children.some(v=>v.webContents===front))
+        return !host.contentView.children.find(v=>v.webContents===front).getVisible()
+      `))
+    }
+    await k.resume()
+    const first = await explain(5)
+    expect(first, first.detail).toMatchObject({ status: 'succeeded' })
+    const second = await explain(1)
+    expect(second, second.detail).toMatchObject({ status: 'succeeded', detail: '已点击 1 号“讲解”，页面显示讲解中' })
+    expect(second.statusAt - second.createdAt).toBeGreaterThanOrEqual(600)
+    const clicked = hidden ? 'page' : 'background'
+    expect(await app.run(`return h.js('${clicked}', '[__mock.state.clicks,__mock.state.explaining,__mock.state.fading]')`)).toEqual([2, 1, 0])
+    expect(await app.run('return !!h.find("background")')).toBe(!hidden)
+    const state = await k.state()
+    expect(state.mode).toBe('running')
+    expect(state.alerts.filter(a => a.code === 'pageActionFailed')).toEqual([])
+    expect(await k.problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
+  } finally { await app.close() }
+})

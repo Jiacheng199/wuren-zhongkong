@@ -64,6 +64,8 @@ export interface FakeBridge extends FlashBridge, ReplyBridge {
     ignoreFirstClicks?: number
     /** 点击后过多久页面才变，毫秒 */
     delayMs?: number
+    /** 换讲解商品后，旧的一行过多久才灭，毫秒（这段时间新旧两行都亮着）。Infinity 是一直不灭 */
+    overlapMs?: number
     /** 按钮被遮住 */
     covered?: boolean
     /** 把按钮上的文字换成这个 */
@@ -120,6 +122,8 @@ export interface FakeBridge extends FlashBridge, ReplyBridge {
     rowsFrozen?: boolean
     /** 列表被遮住，没有可以发滚轮的位置 */
     listCovered?: boolean
+    /** 画出来的行都不在可视区，没有东西挡着，也没有可以发滚轮的位置 */
+    listOffscreen?: boolean
     /** 读不到“到头了没有”（atStart / atEnd 都没有） */
     noEdgeInfo?: boolean
     /** 滚动后过多久新的行才画出来，毫秒 */
@@ -235,7 +239,9 @@ export function createFakeBridge(now: () => number = Date.now): FakeBridge {
       const item = drawn()[ci]!
       hit(`explain:${item.cartIndex}`)
       const wasOn = item.explaining
-      state.cart.forEach((c) => (c.explaining = false))
+      const off = (): void => state.cart.forEach((c) => c !== item && (c.explaining = false))
+      if (!bridge.faults.overlapMs) off()
+      else if (Number.isFinite(bridge.faults.overlapMs)) setTimeout(off, bridge.faults.overlapMs)
       item.explaining = !wasOn
       return
     }
@@ -344,9 +350,11 @@ export function createFakeBridge(now: () => number = Date.now): FakeBridge {
       const rows = drawn()
       const size = rows.length
       const top = state.window?.top ?? 0
+      const noPoint = bridge.faults.listCovered || bridge.faults.listOffscreen
       return {
         rows: rows.map((c, i) => ({ cartIndex: c.cartIndex, rect: { x: 300, y: 100 + i * 60 - frozenOffset, width: 600, height: 60 }, visible: 'full' as const })),
-        ...(bridge.faults.listCovered || size === 0 ? {} : { wheelPoint: { x: 600, y: 100 + Math.floor(size / 2) * 60 + 30 } }),
+        ...(noPoint || size === 0 ? {} : { wheelPoint: { x: 600, y: 100 + Math.floor(size / 2) * 60 + 30 } }),
+        ...(noPoint ? { diag: { full: 0, partial: 0, hidden: size, tried: bridge.faults.listCovered ? 5 : 0, outside: 0, covered: bridge.faults.listCovered ? 5 : 0, window: { y: 100, height: 360 }, viewport: { width: 1000, height: 700 }, ownScroller: true } } : {}),
         visibleHeight: size * 60,
         rowHeight: 60,
         ...(state.window && !bridge.faults.noEdgeInfo ? { atStart: top === 0, atEnd: top + size >= state.cart.length } : {}),
