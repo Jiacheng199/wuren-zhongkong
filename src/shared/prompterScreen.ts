@@ -124,6 +124,8 @@ export const PROMPTER_SCREEN_IPC = {
   obsFrame: 'prompterScreen:obsFrame',
   /** 提词屏上的 OBS 画面显示出来 / 收起来：没人看就不向 OBS 要图 */
   obsWatch: 'prompterScreen:obsWatch',
+  /** 双击提词屏：切换全屏 */
+  toggleFullScreen: 'prompterScreen:toggleFullScreen',
   /** 开播配置里选来源用 */
   obsSources: 'prompterScreen:obsSources'
 } as const
@@ -137,6 +139,7 @@ export interface PrompterScreenApi {
   onObsFrame(listener: (frame: ObsPictureFrame) => void): () => void
   watchObs(on: boolean): void
   listObsSources(): Promise<ObsSourceList>
+  toggleFullScreen(): void
 }
 
 declare global {

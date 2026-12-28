@@ -68,6 +68,11 @@ function LiveApp() {
       }),
     []
   )
+  useEffect(() => {
+    const toggle = (): void => window.wzkPrompter?.toggleFullScreen?.()
+    window.addEventListener('dblclick', toggle)
+    return () => window.removeEventListener('dblclick', toggle)
+  }, [])
   const now = useNow()
   return (
     <Prompter

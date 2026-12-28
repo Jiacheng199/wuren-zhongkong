@@ -1,5 +1,5 @@
 /** 提词屏的 OBS 画面、下单提示、实时评论：装配和 IPC。各块的逻辑在同目录的三个文件里。 */
-import type { IpcMain, WebContents } from 'electron'
+import { BrowserWindow, type IpcMain, type WebContents } from 'electron'
 import type { PageComment } from '@shared/adapter'
 import { DEFAULT_PROMPTER_SCREEN, PROMPTER_SCREEN_IPC, type PrompterScreenConfig, type PrompterScreenState } from '@shared/prompterScreen'
 import { createLiveCommentFeed } from './liveComments'
@@ -63,6 +63,12 @@ export function installPrompterScreen(options: { ipcMain: Pick<IpcMain, 'handle'
     obs.setWatching(watchers.size > 0)
   }
   ipcMain.on(PROMPTER_SCREEN_IPC.obsWatch, onWatch)
+  const onToggle = (e: Electron.IpcMainEvent): void => {
+    const win = BrowserWindow.fromWebContents(e.sender)
+    // 主窗口里的面板不是独立窗口，这里找不到，不会被切成全屏
+    if (win && !win.isDestroyed()) win.setFullScreen(!win.isFullScreen())
+  }
+  ipcMain.on(PROMPTER_SCREEN_IPC.toggleFullScreen, onToggle)
 
   return {
     getState,
@@ -84,6 +90,7 @@ export function installPrompterScreen(options: { ipcMain: Pick<IpcMain, 'handle'
       ipcMain.removeHandler(PROMPTER_SCREEN_IPC.subscribe)
       ipcMain.removeHandler(PROMPTER_SCREEN_IPC.obsSources)
       ipcMain.removeListener(PROMPTER_SCREEN_IPC.obsWatch, onWatch)
+      ipcMain.removeListener(PROMPTER_SCREEN_IPC.toggleFullScreen, onToggle)
       comments.dispose()
       obs.dispose()
       subscribers.clear()

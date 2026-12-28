@@ -5,6 +5,7 @@ import { app, BaseWindow, BrowserWindow, WebContentsView, dialog, ipcMain, scree
 import { IPC, CONFIG_SECTIONS, WORKSPACES, type Workspace, type ConfigSection, type PanelName, type PanelState, type WindowName } from '@shared/ipc'
 import type { LiveScreenVariant, OpenLiveScreenOptions } from '@shared/productMetrics'
 import { installWebTabs, liveUrl, trustedPage, type EnterBrowseResult, type WebTabsBrowseState } from './webTabs'
+import { PROMPTER_MIN_SIZE, keepPrompterWindow, loadPrompterWindow } from './prompter/window'
 
 const CONSOLE_WIDTH = 420
 
@@ -531,11 +532,18 @@ export function openWindow(name: WindowName, section?: ConfigSection): void {
     if (windowMode === 'normal') existing.focus()
     return
   }
+  const statePath = join(app.getPath('userData'), 'prompter-window.json')
+  const saved = loadPrompterWindow(statePath, screen.getAllDisplays().map((d) => d.workArea))
   const win = new BrowserWindow({
     ...WINDOW_LOOK[name],
+    ...saved.bounds,
+    minWidth: PROMPTER_MIN_SIZE.width,
+    minHeight: PROMPTER_MIN_SIZE.height,
+    backgroundColor: '#0b0c0f',
     show: windowMode === 'normal',
     webPreferences: uiPrefs
   })
+  keepPrompterWindow(win, statePath, saved, windowMode !== 'normal')
   quietShow(win)
   loadRenderer(win, name)
   extraWindows.set(name, win)

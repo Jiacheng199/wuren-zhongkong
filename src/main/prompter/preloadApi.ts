@@ -15,6 +15,7 @@ export function createPrompterScreenApi(ipc: Pick<IpcRenderer, 'invoke' | 'on' |
     onObsStatus: (l) => on(PROMPTER_SCREEN_IPC.obsStatus, l),
     onObsFrame: (l) => on(PROMPTER_SCREEN_IPC.obsFrame, l),
     watchObs: (yes) => ipc.send(PROMPTER_SCREEN_IPC.obsWatch, yes),
+    toggleFullScreen: () => ipc.send(PROMPTER_SCREEN_IPC.toggleFullScreen),
     listObsSources: () => ipc.invoke(PROMPTER_SCREEN_IPC.obsSources)
   }
 }
