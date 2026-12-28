@@ -283,6 +283,23 @@ if (location.search) document.title = document.querySelector('h1').textContent =
     setEmpty: function (on) {
       state.empty = Boolean(on)
       render()
+    },
+    /** 改大盘概况的数字，只改传了的几项；成交金额平时不显示，第一次传 gmvYuan 才多出这张卡片 */
+    setOverview: function (next) {
+      var labels = { onlineCount: '在线人数', productClicks: '商品点击', orderCount: '成交订单', gmvYuan: '成交金额' }
+      var main = document.querySelector('main')
+      Object.keys(labels).forEach(function (key) {
+        var value = next && next[key]
+        if (typeof value !== 'number') return
+        var card = Array.prototype.find.call(main.children, function (c) { return c.firstChild.nodeValue === labels[key] })
+        if (!card) {
+          card = document.createElement('section')
+          card.append(labels[key], document.createElement('strong'))
+          main.append(card)
+        }
+        card.querySelector('strong').textContent =
+          key === 'gmvYuan' ? '¥' + value.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : value.toLocaleString('zh-CN')
+      })
     }
   }
 
