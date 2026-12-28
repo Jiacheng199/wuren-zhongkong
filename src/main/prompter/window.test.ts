@@ -8,8 +8,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 interface FakeDisplay { id: number; bounds: Rectangle; workArea: Rectangle }
 type FakeScreen = EventEmitter & { displays: FakeDisplay[]; getAllDisplays(): FakeDisplay[]; getDisplayMatching(r: Rectangle): FakeDisplay }
 
-const { screen } = vi.hoisted(() => ({ screen: {} as FakeScreen }))
-vi.mock('electron', () => ({ screen }))
+const { screen, focus } = vi.hoisted(() => ({ screen: {} as FakeScreen, focus: { window: null as unknown, page: null as unknown } }))
+vi.mock('electron', () => ({
+  screen,
+  BaseWindow: { getFocusedWindow: () => focus.window },
+  webContents: { getFocusedWebContents: () => focus.page }
+}))
 
 import { keepPrompterWindow, loadPrompterWindow, placeOn } from './window'
 
@@ -34,6 +38,7 @@ beforeEach(() => {
   file = join(dir, 'prompter-window.json')
   screen.removeAllListeners()
   screen.displays = [mainDisplay, sideDisplay]
+  focus.window = focus.page = null
 })
 afterEach(() => {
   vi.useRealTimers()
@@ -70,8 +75,11 @@ function fakeWindow() {
     isMinimized: () => false,
     isFullScreen: () => look === 'full',
     isMaximized: () => look === 'max',
-    maximize: vi.fn(() => become('max')),
-    unmaximize: vi.fn(() => become('normal')),
+    // Windows 上最大化、还原会激活窗口
+    maximize: vi.fn(() => { focus.window = win; become('max') }),
+    unmaximize: vi.fn(() => { focus.window = win; become('normal') }),
+    isFocused: () => focus.window === win,
+    blur: vi.fn(() => { focus.window = null }),
     setFullScreen: vi.fn((on: boolean) => become(on ? 'full' : 'normal')),
     webContents: new EventEmitter()
   })
@@ -132,12 +140,44 @@ describe('按现在的屏幕决定怎么摆', () => {
     expect(placeOn(normal, [MAIN])).toEqual({ bounds: ON_MAIN, fullScreen: false })
   })
 
-  it('缩放改了：副屏变小就缩进去，主屏变窄带着副屏左移就跟过去，都还算在副屏上', () => {
+  const side = (x: number, y = 0): Rectangle => ({ x, y, width: 1080, height: 1920 })
+  const small = { ...MAIN, width: 1280, height: 680 }
+  const twin = { ...MAIN, x: 1920 }
+  const at = (x: number, y: number): Rectangle => ({ x, y, width: 720, height: 900 })
+  it.each<[string, Rectangle[], Rectangle, Rectangle[], Rectangle]>([
+    ['主屏换成更宽的，副屏右移', [MAIN, SIDE], at(1980, 60), [{ ...MAIN, width: 2560, height: 1400 }, side(2560)], at(2620, 60)],
+    ['主屏缩放 150% 改成 100%', [small, side(1280)], at(1290, 20), [MAIN, SIDE], at(1930, 20)],
+    ['主屏缩放 125% 改成 100%，窗口贴着副屏左边', [{ ...MAIN, width: 1536, height: 824 }, side(1536)], at(1536, 0), [MAIN, SIDE], at(1920, 0)],
+    ['主屏缩放 100% 改成 150%，副屏左移', [MAIN, SIDE], at(2100, 60), [small, side(1280)], at(1460, 60)],
+    ['存的时候只剩副屏，任务栏也在上面', [{ ...side(0), height: 1872 }], at(10, 20), [MAIN, SIDE], at(1930, 20)],
+    ['副屏缩放改成 150%，窗口原来在下半截', [MAIN, SIDE], at(2100, 900), [MAIN, { x: 1920, y: 0, width: 720, height: 1280 }], at(1920, 380)],
+    ['副屏竖的转成横的', [MAIN, SIDE], at(2100, 900), [MAIN, { ...twin, height: 1080 }], at(2100, 180)],
+    ['两块屏一样大，主屏改了缩放', [MAIN, twin], at(1930, 20), [small, { ...twin, x: 1280 }], at(1290, 20)],
+    ['副屏改成了主屏', [MAIN, SIDE], at(1930, 20), [side(0), { ...MAIN, x: -1920 }], at(10, 20)],
+    ['多接了一块和副屏一样大的', [MAIN, SIDE], at(1930, 20), [MAIN, SIDE, side(3000)], at(1930, 20)]
+  ])('屏幕排布变了，还在原来那块屏上铺满：%s', (_name, areas, bounds, now, want) => {
+    expect(placeOn({ bounds, fullScreen: true, areas }, now)).toMatchObject({ bounds: want, fullScreen: true })
+    expect(placeOn({ bounds, fullScreen: false, maximized: true, areas }, [...now].reverse())).toMatchObject({ bounds: want, maximized: true })
+  })
+
+  it.each<[string, Rectangle[], Rectangle, Rectangle[]]>([
+    ['存的时候只有一块，现在两块一样大', [MAIN], at(10, 20), [MAIN, twin]],
+    ['一直只有一块，但换了大小', [side(0)], at(10, 20), [MAIN]],
+    ['三块屏，窗口那块改了缩放', [MAIN, SIDE, side(3000)], at(1930, 20), [MAIN, { ...small, x: 1920 }, side(3200)]]
+  ])('认不准是哪块屏就不铺满：%s', (_name, areas, bounds, now) => {
+    const record = { bounds, fullScreen: true, areas }
+    expect(placeOn(record, now)).toEqual({ fullScreen: false, kept: record })
+  })
+
+  it('副屏没了、主屏又变宽到盖过原来的坐标：普通窗口也不当成还在', () => {
+    const record = { bounds: at(1980, 60), fullScreen: false, areas: [MAIN, SIDE] }
+    expect(placeOn(record, [{ ...MAIN, width: 3840 }])).toEqual({ fullScreen: false, kept: record })
+  })
+
+  it('副屏变得比窗口小：缩进去', () => {
     const record = { bounds: AT_SIDE, fullScreen: true, areas: [MAIN, SIDE] }
-    const small = { x: 1920, y: 0, width: 540, height: 960 }
-    expect(placeOn(record, [MAIN, small])).toEqual({ bounds: small, fullScreen: true, kept: record })
-    const shifted = { ...SIDE, x: 1536 }
-    expect(placeOn(record, [{ ...MAIN, width: 1536 }, shifted])).toMatchObject({ bounds: { ...AT_SIDE, x: 1616 }, fullScreen: true })
+    const tiny = { x: 1920, y: 0, width: 540, height: 960 }
+    expect(placeOn(record, [MAIN, tiny])).toEqual({ bounds: tiny, fullScreen: true, kept: record })
   })
 
   it('副屏在左边、在上面（负坐标），任务栏在左边、在上面：标题栏不会留在屏幕外', () => {
@@ -145,7 +185,7 @@ describe('按现在的屏幕决定怎么摆', () => {
     const at = { x: -1070, y: -390, width: 1000, height: 1800 }
     expect(placeOn({ bounds: at, fullScreen: true, areas: [MAIN, left] }, [MAIN, left])).toEqual({ bounds: at, fullScreen: true })
     const lower = { ...left, y: -200 }
-    expect(placeOn({ bounds: at, fullScreen: false, areas: [MAIN, left] }, [MAIN, lower]).bounds).toEqual({ ...at, y: -200 })
+    expect(placeOn({ bounds: at, fullScreen: false, areas: [MAIN, left] }, [MAIN, lower]).bounds).toEqual({ ...at, y: -190 })
     const taskbar = { x: 60, y: 48, width: 1860, height: 1032 }
     expect(placeOn({ bounds: { x: 0, y: 0, width: 720, height: 900 }, fullScreen: false, areas: [MAIN] }, [taskbar]).bounds)
       .toEqual({ x: 60, y: 48, width: 720, height: 900 })
@@ -297,6 +337,108 @@ describe('副屏没亮、断开、又亮了', () => {
     expect(again.win.getBounds()).toEqual(SIDE)
     again.close()
     expect(saved()).toEqual(record)
+  })
+
+  it('没铺满的窗口，副屏断一下又接上，系统搬回来时缩小了：摆回原来的大小', () => {
+    writeFileSync(file, JSON.stringify({ ...record, fullScreen: false }))
+    const t = open()
+    unplug()
+    vi.advanceTimersByTime(200)
+    plugIn()
+    t.moveTo({ ...AT_SIDE, height: 1040 })
+    vi.advanceTimersByTime(500)
+    expect(t.win.normal).toEqual(AT_SIDE)
+    t.close()
+  })
+
+  /** 主屏断开，副屏变成主屏、坐标从 0 算起，系统带着窗口一起挪 */
+  const unplugMain = (t: ReturnType<typeof open>): void => {
+    const alone = { x: 0, y: 0, width: 1080, height: 1920 }
+    screen.displays = [{ ...sideDisplay, bounds: alone, workArea: alone }]
+    screen.emit('display-removed', {}, mainDisplay)
+    t.win.normal = { ...AT_SIDE, x: 10 }
+    t.moveTo(screen.displays[0]!)
+  }
+
+  it('主屏先断开：副屏上的窗口不动，也不改记录；下次两块都亮还在副屏', () => {
+    const t = open()
+    unplugMain(t)
+    vi.advanceTimersByTime(5000)
+    expect(t.win.setFullScreen).toHaveBeenCalledTimes(1)
+    t.close()
+    expect(saved()).toEqual(record)
+  })
+
+  it('主屏先断开、副屏后断开，再都回来：回到副屏全屏，不盖住主屏', () => {
+    const t = open()
+    unplugMain(t)
+    vi.advanceTimersByTime(5000)
+    unplug()
+    t.moveTo(mainDisplay)
+    vi.advanceTimersByTime(5000)
+    expect(t.win.isFullScreen()).toBe(false)
+    plugIn()
+    vi.advanceTimersByTime(5000)
+    expect(t.win.getBounds()).toEqual(SIDE)
+    t.close()
+    expect(saved()).toEqual(record)
+  })
+
+  it('先放在主屏时主屏改了分辨率，系统把窗口挪动、缩小：不算运营动过；之后真挪了才存', () => {
+    screen.displays = [mainDisplay]
+    const t = open()
+    const low = { ...MAIN, width: 1280, height: 680 }
+    screen.displays = [{ ...mainDisplay, bounds: { ...low, height: 720 }, workArea: low }]
+    screen.emit('display-metrics-changed', {}, screen.displays[0], ['workArea'])
+    t.moveTo({ x: 400, y: 0, width: 720, height: 680 })
+    vi.advanceTimersByTime(5000)
+    expect(saved()).toEqual(record)
+    plugIn()
+    vi.advanceTimersByTime(5000)
+    expect(t.win.getBounds()).toEqual(SIDE)
+
+    unplug()
+    vi.advanceTimersByTime(500)
+    t.moveTo(ON_MAIN)
+    vi.advanceTimersByTime(500)
+    expect(saved()).toEqual({ bounds: ON_MAIN, fullScreen: false, areas: [MAIN] })
+    t.close()
+  })
+
+  it('开着时主屏变宽，窗口坐标没跟着副屏走、落进了主屏：摆回副屏', () => {
+    const t = open()
+    const wide = { ...MAIN, width: 2560 }
+    const shifted = { ...SIDE, x: 2560 }
+    screen.displays = [{ ...mainDisplay, bounds: wide, workArea: wide }, { ...sideDisplay, bounds: shifted, workArea: shifted }]
+    screen.emit('display-metrics-changed', {}, screen.displays[0], ['bounds'])
+    t.moveTo(screen.displays[0]!)
+    vi.advanceTimersByTime(500)
+    expect(t.win.getBounds()).toEqual(shifted)
+    t.close()
+    expect(saved()).toEqual(record)
+  })
+
+  it('自己收回来、再铺满时不抢焦点：运营在控制台打字接着打，在别的软件里就让回去', () => {
+    writeFileSync(file, JSON.stringify({ ...record, fullScreen: false, maximized: true }))
+    const t = open()
+    const page = { focus: vi.fn() }
+    const main = { isDestroyed: () => false, focus: vi.fn(() => { focus.window = main }) }
+    focus.window = main
+    focus.page = page
+    t.moveTo(mainDisplay)
+    unplug()
+    vi.advanceTimersByTime(500)
+    expect(t.win.isMaximized()).toBe(false)
+    expect(focus.window).toBe(main)
+    expect(page.focus).toHaveBeenCalledTimes(1)
+
+    focus.window = focus.page = null
+    plugIn()
+    vi.advanceTimersByTime(500)
+    expect(t.win.getBounds()).toEqual(SIDE)
+    expect(t.win.blur).toHaveBeenCalledTimes(1)
+    expect(focus.window).toBeNull()
+    t.close()
   })
 
   it('断开的是别的屏：不动窗口', () => {

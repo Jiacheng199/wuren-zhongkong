@@ -4,7 +4,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { screen, type BrowserWindow, type Rectangle } from 'electron'
+import { BaseWindow, screen, webContents, type BrowserWindow, type Rectangle } from 'electron'
 import { parseWindowState, visibleOn } from '../media/windowState'
 
 interface Look {
@@ -43,20 +43,57 @@ function fit(r: Rectangle, area: Rectangle): Rectangle {
   }
 }
 
+const mostOn = (r: Rectangle, areas: readonly Rectangle[]): Rectangle | undefined => {
+  const [best] = [...areas].sort((a, b) => overlap(r, b) - overlap(r, a))
+  return best && overlap(r, best) > 0 ? best : undefined
+}
+
+/** 主屏的左上角总在 (0, 0)，任务栏只会让工作区偏开一点 */
+const primary = (areas: readonly Rectangle[]): Rectangle => areas.reduce((m, a) => (Math.hypot(a.x, a.y) < Math.hypot(m.x, m.y) ? a : m))
+
+/** 大小一样；主屏换了以后任务栏会跟着搬，差一条任务栏也算 */
+const alike = (a: Rectangle, b: Rectangle): boolean => Math.abs(a.width - b.width) <= 64 && Math.abs(a.height - b.height) <= 64
+
+/** 存的时候窗口在 from 这块屏上，它是现在的哪一块；认不准就不给 */
+function sameScreen(from: Rectangle, before: readonly Rectangle[], now: readonly Rectangle[]): Rectangle | undefined {
+  const main = primary(before)
+  // 只是别的屏接上了或断开了
+  if (before.length > 1 && [from, main].every((a) => now.some((b) => same(a, b)))) return from
+  const [twin, ...twins] = now.filter((a) => alike(a, from))
+  if (twin && twins.length === 0 && before.filter((a) => alike(a, from)).length === 1) return twin
+  // 大小认不出来（改了缩放、几块屏一样大）：块数没变就主屏对主屏，剩下的只有一块才算
+  if (before.length !== now.length || now.length === 1) return undefined
+  const nowMain = primary(now)
+  if (from === main) return nowMain
+  const others = now.filter((a) => a !== nowMain)
+  return others.length === 1 ? others[0] : undefined
+}
+
 /** 按现在接着的屏幕，决定记下的样子怎么摆 */
 export function placeOn(record: PrompterRecord, workAreas: readonly Rectangle[]): PrompterWindowState {
-  const { areas, ...look } = record
+  const { areas = [], ...look } = record
   const { bounds } = look
-  if (areas?.length === workAreas.length && areas.every((a) => workAreas.some((b) => same(a, b))) && visibleOn(bounds, workAreas)) return look
+  if (areas.length === workAreas.length && areas.every((a) => workAreas.some((b) => same(a, b))) && visibleOn(bounds, workAreas)) return look
 
+  const filled = look.fullScreen || look.maximized
   const gone: PrompterWindowState = { fullScreen: false, kept: record }
-  // 只剩一块屏时控制台也在这块上。剩下的屏会变成主屏、坐标从 0 算起，光看坐标会当成原来那块
-  if ((look.fullScreen || look.maximized) && areas && areas.length > 1 && workAreas.length === 1) return gone
-  const [best] = [...workAreas].sort((a, b) => overlap(bounds, b) - overlap(bounds, a))
-  // 只搭着一条边的不是原来那块屏；缩放调大后窗口会比屏幕还大，所以按两个里小的那个算一半
+  const at = (to: Rectangle, moved = bounds): PrompterWindowState => {
+    const fitted = fit(moved, to)
+    return same(fitted, bounds) ? look : { ...look, bounds: fitted, kept: record }
+  }
+  // 只剩一块屏时控制台也在这块上，铺满会盖住它
+  if (filled && areas.length > 1 && workAreas.length === 1) return gone
+  // 主屏一改分辨率、缩放，副屏的坐标就跟着变，所以先认是哪块屏，再按窗口在那块屏里的位置摆
+  const from = mostOn(bounds, areas)
+  const to = from && sameScreen(from, areas, workAreas)
+  if (from && to) return at(to, { ...bounds, x: bounds.x - from.x + to.x, y: bounds.y - from.y + to.y })
+  if (from && (filled || areas.length > workAreas.length)) return gone
+
+  // 旧版本的文件没有 areas，没铺满的放错屏也不碍事，都只看坐标。
+  // 只搭着一条边的不是原来那块屏；窗口可能比屏幕还大，所以按两个里小的那个算一半
+  const best = mostOn(bounds, workAreas)
   if (!best || overlap(bounds, best) * 2 < Math.min(bounds.width * bounds.height, best.width * best.height)) return gone
-  const fitted = fit(bounds, best)
-  return same(fitted, bounds) ? look : { ...look, bounds: fitted, kept: record }
+  return at(best)
 }
 
 function parseRecord(raw: unknown): PrompterRecord | undefined {
@@ -101,12 +138,12 @@ export function keepPrompterWindow(win: BrowserWindow, path: string, state: Prom
     }
   }
 
-  /** 窗口所在屏幕的编号；那块屏断开过就清掉 */
+  /** 窗口照记下的样子摆在哪块屏上；先放在主屏上、那块屏断开过就没有 */
   let home: number | undefined
-  let kept: PrompterRecord
-  /** 没能照记下的样子摆时，刚摆好的样子 */
+  /** 最近一次软件或系统摆成的样子：还是这样就是运营没动过，不改文件 */
   let untouched: string | undefined
-  let arranged = ''
+  /** 屏幕变过，还没处理 */
+  let shifted = false
 
   const put = (plan: PrompterWindowState): void => {
     // 副屏断开后，系统会把铺满的窗口原样搬到主屏，盖住控制台
@@ -118,27 +155,46 @@ export function keepPrompterWindow(win: BrowserWindow, path: string, state: Prom
     if (!same(win.getBounds(), bounds)) win.setBounds(bounds)
     if (plan.fullScreen && !quiet) win.setFullScreen(true)
     else if (plan.maximized && !quiet) win.maximize()
-    home = here().id
-    arranged = JSON.stringify(plan)
-    untouched = plan.kept && JSON.stringify(look())
+    home = plan.bounds && here().id
+    untouched = JSON.stringify(look())
   }
   put(state)
-  kept = state.kept ?? { ...look(), fullScreen: state.fullScreen, ...(state.maximized ? { maximized: true } : {}), areas: workAreas() }
+  // 照记下的样子摆好的也要存一次：旧版本的文件里没有 areas
+  if (!state.kept) untouched = undefined
+  let kept: PrompterRecord = state.kept ?? { ...look(), fullScreen: state.fullScreen, ...(state.maximized ? { maximized: true } : {}), areas: workAreas() }
+
+  /** 屏幕变了：窗口还好好地在原来那块屏上就不动它，不然重新摆。系统挪的、缩的不算运营动过 */
+  const resettle = (): void => {
+    const now = look()
+    const stays = here().id === home && now.fullScreen === kept.fullScreen && now.maximized === kept.maximized && visibleOn(win.getBounds(), workAreas())
+    if (stays) untouched = JSON.stringify(now)
+    else {
+      const focused = BaseWindow.getFocusedWindow()
+      const page = webContents.getFocusedWebContents()
+      put(placeOn(kept, workAreas()))
+      // Windows 上最大化、还原会激活窗口，运营正在控制台里打字的话要还给他
+      if (focused !== win && win.isFocused()) {
+        if (focused) {
+          focused.focus()
+          page?.focus()
+        } else win.blur()
+      }
+    }
+    shifted = false
+  }
 
   let timer: NodeJS.Timeout | undefined
   const save = (closing = false): void => {
     clearTimeout(timer)
     if (win.isDestroyed() || win.isMinimized()) return
     try {
-      if (home === undefined || untouched !== undefined) {
-        const plan = placeOn(kept, workAreas())
-        if (home === undefined || JSON.stringify(plan) !== arranged) {
-          if (!closing) put(plan)
-          return
-        }
-        if (JSON.stringify(look()) === untouched) return
+      if (shifted) {
+        if (!closing) resettle()
+        return
       }
-      kept = { ...look(), areas: workAreas() }
+      const now = look()
+      if (JSON.stringify(now) === untouched) return
+      kept = { ...now, areas: workAreas() }
       home = here().id
       untouched = undefined
       mkdirSync(dirname(path), { recursive: true })
@@ -151,13 +207,17 @@ export function keepPrompterWindow(win: BrowserWindow, path: string, state: Prom
     clearTimeout(timer)
     timer = setTimeout(save, 500)
   }
-  const onRemoved = (_e: Electron.Event, display: Electron.Display): void => {
-    if (display.id === home) home = undefined
+  const onScreens = (): void => {
+    shifted = true
     later()
   }
+  const onRemoved = (_e: Electron.Event, display: Electron.Display): void => {
+    if (display.id === home) home = undefined
+    onScreens()
+  }
   screen.on('display-removed', onRemoved)
-  screen.on('display-added', later)
-  screen.on('display-metrics-changed', later)
+  screen.on('display-added', onScreens)
+  screen.on('display-metrics-changed', onScreens)
   win.on('move', later)
   win.on('resize', later)
   win.on('restore', later)
@@ -167,8 +227,8 @@ export function keepPrompterWindow(win: BrowserWindow, path: string, state: Prom
   win.on('closed', () => {
     clearTimeout(timer)
     screen.off('display-removed', onRemoved)
-    screen.off('display-added', later)
-    screen.off('display-metrics-changed', later)
+    screen.off('display-added', onScreens)
+    screen.off('display-metrics-changed', onScreens)
   })
   win.webContents.on('before-input-event', (e, input) => {
     if (input.type !== 'keyDown' || input.isAutoRepeat) return
