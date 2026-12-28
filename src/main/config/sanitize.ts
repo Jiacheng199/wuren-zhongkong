@@ -10,8 +10,10 @@ import {
   type ProductRankSortBy,
   type PrompterProductRankConfig
 } from '@shared/productMetrics'
+import { PROMPTER_MESSAGE_MAX, PROMPTER_PRESETS_MAX, type PrompterPreset } from '@shared/prompterMessage'
 import { DEFAULT_PROMPTER_SCREEN, OBS_PICTURE_FPS, OBS_SOURCE_NAME_MAX, type PrompterScreenConfig } from '@shared/prompterScreen'
 import { DEFAULT_LIMITS, DEFAULT_VOICE, type AutomationLevel, type Product, type ProductKnowledge, type SessionConfig, type TimelineRule } from '@shared/types'
+import { clean } from '../prompter/liveComments'
 
 function cloneDefaultPrompterProductRank(): PrompterProductRankConfig {
   return {
@@ -217,7 +219,34 @@ function sanitizePrompterScreen(raw: unknown, problems: string[]): PrompterScree
     out.obs.fps = Number.isNaN(n) ? OBS_PICTURE_FPS.default : Math.min(max, Math.max(min, n))
     if (out.obs.fps !== obs.fps) problems.push(`「OBS 画面每秒几帧」${String(obs.fps)} 超出允许范围（${min}–${max} 的整数），已改成 ${out.obs.fps}`)
   }
+  const presets = sanitizePresets(raw.messages, problems)
+  if (presets) out.messages = { presets }
   return out
+}
+
+/** 中控发给主播的话。没写过、格式不对都返回 undefined（用自带的几条）；空数组是运营自己删光的，照留 */
+function sanitizePresets(raw: unknown, problems: string[]): PrompterPreset[] | undefined {
+  if (raw === undefined) return undefined
+  if (!isObj(raw) || !Array.isArray(raw.presets)) {
+    problems.push('「中控发给主播的话」格式不对，已恢复成自带的几条')
+    return undefined
+  }
+  const out: PrompterPreset[] = []
+  const ids = new Set<string>()
+  let cut = 0
+  for (const p of raw.presets) {
+    // 和真发出去时（prompter/messages.ts）用同一套清理，免得存下的话发不出去
+    const full = clean(isObj(p) ? p.text : undefined, Infinity)
+    if (!full) continue
+    if ([...full].length > PROMPTER_MESSAGE_MAX) cut++
+    let id = typeof p.id === 'string' ? p.id : ''
+    for (let n = 1; !id || ids.has(id); n++) id = `preset-${n}`
+    ids.add(id)
+    out.push({ id, text: clean(full, PROMPTER_MESSAGE_MAX), level: p.level === 'urgent' ? 'urgent' : 'normal' })
+  }
+  if (cut) problems.push(`「中控发给主播的话」有 ${cut} 条超过 ${PROMPTER_MESSAGE_MAX} 字，已截掉后面的部分`)
+  if (out.length > PROMPTER_PRESETS_MAX) problems.push(`「中控发给主播的话」最多 ${PROMPTER_PRESETS_MAX} 条，多出来的没留`)
+  return out.slice(0, PROMPTER_PRESETS_MAX)
 }
 
 function sanitizeKeepExplain(raw: unknown, problems: string[]): NonNullable<SessionConfig['keepExplain']> {

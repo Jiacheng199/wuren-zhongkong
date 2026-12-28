@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_PRODUCT_COLLECT_FIELDS, DEFAULT_PROMPTER_PRODUCT_RANK } from '@shared/productMetrics'
+import { DEFAULT_PROMPTER_PRESETS, PROMPTER_MESSAGE_MAX, PROMPTER_PRESETS_MAX } from '@shared/prompterMessage'
 import { DEFAULT_PROMPTER_SCREEN, OBS_PICTURE_FPS, OBS_SOURCE_NAME_MAX } from '@shared/prompterScreen'
 import type { SessionConfig } from '@shared/types'
 import { defaultConfig, sanitizeConfig } from './sanitize'
@@ -220,6 +221,52 @@ describe('sanitizeConfig：提词屏的实时评论、下单提示、OBS 画面�
     const prompterScreen = { orderAlert: { enabled: false }, liveComments: { enabled: true, showUser: false }, obs: { enabled: true, mode: 'source' as const, source: '动画', fps: 15 } }
     createFileConfigStore({ dir }).set({ ...defaultConfig(), prompterScreen })
     expect(createFileConfigStore({ dir }).get().prompterScreen).toEqual(prompterScreen)
+  })
+})
+
+describe('sanitizeConfig：中控发给主播的话（RD-0095）', () => {
+  const presets = (messages: unknown) => {
+    const r = sanitizeConfig({ prompterScreen: { ...DEFAULT_PROMPTER_SCREEN, messages } })
+    return { list: r.config.prompterScreen!.messages?.presets, problems: r.problems }
+  }
+  it('没写过和运营自己删光了是两回事，存盘再读回来都不变', () => {
+    const round = (messages?: { presets: [] }) => {
+      createFileConfigStore({ dir }).set({ ...defaultConfig(), prompterScreen: { ...DEFAULT_PROMPTER_SCREEN, messages } })
+      return createFileConfigStore({ dir }).get().prompterScreen!
+    }
+    expect(round()).not.toHaveProperty('messages')
+    expect(round({ presets: [] }).messages).toEqual({ presets: [] })
+    expect(sanitizeConfig({ prompterScreen: { messages: { presets: [] } } })).toMatchObject({ config: { prompterScreen: { messages: { presets: [] } } }, problems: [] })
+  })
+  it('正常的原样留着：顺序、编号、级别；存盘再读回来一样', () => {
+    const messages = { presets: [DEFAULT_PROMPTER_PRESETS[6]!, { id: 'msg-1', text: '😀'.repeat(PROMPTER_MESSAGE_MAX), level: 'normal' as const }] }
+    expect(presets(messages)).toEqual({ list: messages.presets, problems: [] })
+    createFileConfigStore({ dir }).set({ ...defaultConfig(), prompterScreen: { ...DEFAULT_PROMPTER_SCREEN, messages } })
+    expect(createFileConfigStore({ dir }).get().prompterScreen!.messages).toEqual(messages)
+  })
+  it('格式不对：恢复成自带的，说一句；别的设置不受影响', () => {
+    for (const bad of [null, [], 'x', {}, { presets: '语速慢点' }]) {
+      expect(presets(bad)).toEqual({ list: undefined, problems: ['「中控发给主播的话」格式不对，已恢复成自带的几条'] })
+    }
+  })
+  it('空的和不成样子的丢掉；不认识的级别当普通；打乱排版的字符去掉', () => {
+    const { list, problems } = presets({ presets: [null, 3, { id: 'a', text: ' \n ' }, { id: 'b', text: 5 }, { id: 'c', text: ' 慢一点\n再说\u202e ', level: 'loud' }, { id: 'd', text: '先别讲', level: 'urgent' }] })
+    expect(list).toEqual([{ id: 'c', text: '慢一点 再说', level: 'normal' }, { id: 'd', text: '先别讲', level: 'urgent' }])
+    expect(problems).toEqual([])
+  })
+  it('编号没有或重复：换成不重复的', () => {
+    const { list } = presets({ presets: [{ text: '一' }, { id: 'a', text: '二' }, { id: 'a', text: '三' }, { id: 'preset-1', text: '四' }, { id: 7, text: '五' }] })
+    expect(list!.map((p) => p.text)).toEqual(['一', '二', '三', '四', '五'])
+    expect(new Set(list!.map((p) => p.id)).size).toBe(5)
+    expect(list![1]!.id).toBe('a')
+    expect(presets({ presets: list }).list).toEqual(list)
+  })
+  it('太长、太多：截掉并说明，按字数算，不把表情切成两半', () => {
+    const long = '😀'.repeat(PROMPTER_MESSAGE_MAX + 2)
+    const many = presets({ presets: Array.from({ length: PROMPTER_PRESETS_MAX + 2 }, (_, i) => ({ id: `m${i}`, text: i === 0 ? long : `第${i}条` })) })
+    expect(many.list).toHaveLength(PROMPTER_PRESETS_MAX)
+    expect(many.list![0]!.text).toBe('😀'.repeat(PROMPTER_MESSAGE_MAX))
+    expect(many.problems).toEqual([`「中控发给主播的话」有 1 条超过 ${PROMPTER_MESSAGE_MAX} 字，已截掉后面的部分`, `「中控发给主播的话」最多 ${PROMPTER_PRESETS_MAX} 条，多出来的没留`])
   })
 })
 
