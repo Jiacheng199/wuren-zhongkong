@@ -62,6 +62,27 @@ describe('双页讲解', () => {
     await expect(pair.clickAt(rect)).rejects.toThrow()
     expect(clicked).toHaveBeenCalledTimes(1)
   })
+  it.each([
+    ['商品没换过，照常成功', '方巾', true],
+    ['后台那一行换成了别的商品，仍然失败', '项链', false]
+  ] as const)('手里没有存着这一行：点之前两页核对过，点完前台正好滚走，%s', async (_name, title, ok) => {
+    const off = { ...row, explaining: false }
+    const before: PageSnapshotEx = { ...live, cartPartial: true, cart: [off], currentExplainCartIndex: undefined }
+    const away: PageSnapshotEx = { ...before, cart: [] }
+    let clicks = 0
+    const back: Parameters<typeof pairedBridge>[1] = {
+      ...createFakeBridge(),
+      getSnapshot: async () => clicks ? { ...live, cart: [{ ...row, title }] } : before,
+      locate: async () => ({ found: true, visible: true, text: '讲解', rect }),
+      async clickAt(_r, _s, guard) { await guard!(); clicks++ }
+    }
+    const record: ActionRecord = { ...pop, kind: 'explain' }
+    const pair = pairedBridge({ getSnapshot: async () => clicks ? away : before }, back, key, record, undefined, () => {}, before)
+    const result = await createExecutor({ bridge: pair, verifyPollMs: 5, verifyTimeoutMs: 40 }).execute(record, new AbortController().signal)
+      .catch((e: Error) => ({ ok: false, detail: e.message }))
+    expect(result.ok, result.detail).toBe(ok)
+    expect(clicks).toBe(1)
+  })
   it.each(['换品', '停止后重开', '完整列表', '身份缺失', '同号换货', '离开直播页', '切换场次', '首次讲解'])('重新出现时仍拦截%s', async reason => {
     const initial: PageSnapshotEx = { ...live, cartPartial: true, cart: [], currentExplainCartIndex: undefined }
     if (reason === '停止后重开') initial.cart = [{ ...row, explaining: false }]

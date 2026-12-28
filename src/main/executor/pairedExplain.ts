@@ -110,6 +110,8 @@ export function pairedBridge(
   const overrideManual = () => overrideManualWhileRunning ? overrideManualWhileRunning() : true
   let target: LocateTargetEx | undefined
   let clicked = false
+  /** 目标商品这一行。目录里没有时，用点击前两页核对过的那一行：点完前台正好滚走、没画出来，也能接着核对 */
+  let known: CatalogRow | undefined = cached
   let initial = startingPage
   const pop = record.kind === 'explainPop'
   const readPages = settleExplain(async () => {
@@ -136,7 +138,9 @@ export function pairedBridge(
       }
     }
     if (required || b.cart.some(r => r.cartIndex === record.cartIndex)) {
-      checkPair(a, b, key, record, cached, { overrideManual: allowOverride, clicked })
+      checkPair(a, b, key, record, known, { overrideManual: allowOverride, clicked })
+      const seen = a.cart.find(r => r.cartIndex === record.cartIndex)
+      if (!known && seen) known = { cartIndex: seen.cartIndex, productId: seen.productId, pageRowId: seen.pageRowId, title: seen.title, seenAt: a.at }
     }
     // 点完以后只要有一页没切换完，就把那一页交给执行器，它会接着等
     return (clicked ? switchingPage(a, b, record.cartIndex) : undefined) ?? b
