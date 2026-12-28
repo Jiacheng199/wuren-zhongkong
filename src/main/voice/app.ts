@@ -15,7 +15,7 @@ import { readFileSync } from 'node:fs'
 import { app } from 'electron'
 import type { Engine, LogStore } from '@shared/engine'
 import type { SessionConfig } from '@shared/types'
-import { createParaformerFromEnv } from './asr/paraformer'
+import { createParaformerFromEnv, type AsrUsage } from './asr/paraformer'
 import { createReplayAsr } from './asr/replay'
 import { filterEnv } from './devEnv'
 import { createElectronMicSource } from './electronMic'
@@ -36,6 +36,8 @@ export interface AppVoiceOptions {
    * 回放识别（WZK_VOICE_REPLAY）不管这个。不传按一直在直播
    */
   isLive?: () => boolean
+  /** 发给识别服务的音频时长（记用量）。回放识别不发音频，不报 */
+  onUsage?: (usage: AsrUsage) => void
   /** 口令复核模型，见 VoiceOptions.intentJudge。不传就只按规则 */
   intentJudge?: IntentJudgeOptions
   /** 每句话的最终结果（话术记录用），见 VoiceOptions.onFinalSentence */
@@ -66,7 +68,7 @@ export function startVoiceForApp(options: AppVoiceOptions): Voice | null {
     }
     voice = createVoice({ ...options, onEvent, provider: createReplayAsr({ script }) })
   } else {
-    const provider = createParaformerFromEnv(env)
+    const provider = createParaformerFromEnv(env, options.onUsage)
     if (!provider) {
       // 没有密钥：到这里为止没建麦克风来源、没开采集窗口、没建任何网络连接
       options.engine.raiseAlert({ code: 'asrError', feature: 'F2', message: '还没填语音服务的密钥，听不到口令。到“开播配置 → 这台电脑”里填，再重开软件' })

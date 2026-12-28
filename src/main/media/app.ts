@@ -36,7 +36,7 @@ import type { ProductLogInfo } from './product/types'
 import { createProductVoice } from './product/voice'
 import { createMediaStore } from './store'
 import type { CueAsrResult } from './trigger'
-import { PREVIEW_TEXT, synthesizeSpeech, ttsConfigFromEnv, ttsKey } from './tts'
+import { PREVIEW_TEXT, synthesizeSpeech, ttsConfigFromEnv, ttsKey, type SynthesizeOptions } from './tts'
 import { CUE_LIMITS, MEDIA_IPC, TTS_VOICES, type MediaStatus } from './types'
 
 export interface InstallMediaOptions {
@@ -55,6 +55,8 @@ export interface InstallMediaOptions {
   catalog?: ProductCatalog & { importFile?(file: string): Promise<void> }
   /** 启动时就打开播放窗口（直播伴侣要采集它），默认 true */
   openPlayerOnStart?: boolean
+  /** 文字合成的用量 */
+  onTtsUsage?: SynthesizeOptions['onUsage']
   /** OBS 连接状态、场景列表、节目场景变了（提词屏的 OBS 画面用） */
   onObsChanged?(): void
 }
@@ -85,7 +87,7 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
   const synthesize = async (text: string, voice: string): Promise<Uint8Array> => {
     const cfg = tts()
     if (!cfg.available || !cfg.apiKey) throw new Error(cfg.reason ?? '文字合成不可用')
-    return synthesizeSpeech({ apiKey: cfg.apiKey, text, voice, model: cfg.model, url: cfg.url })
+    return synthesizeSpeech({ apiKey: cfg.apiKey, text, voice, model: cfg.model, url: cfg.url, onUsage: options.onTtsUsage })
   }
   const store = createMediaStore({ dir: options.userDataDir, files, tts, synthesize })
 

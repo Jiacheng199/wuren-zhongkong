@@ -171,10 +171,11 @@ function showProbes(probes) {
 function showUsage(rows) {
   const table = el('table', '')
   const head = table.insertRow()
-  for (const h of ['模型', '响应次数', '输入 Token', '输出 Token', '缺用量']) head.append(el('th', h))
+  for (const h of ['模型', '次数', '输入 Token', '输出 Token', '语音用量', '缺用量']) head.append(el('th', h))
   for (const r of rows) {
     const tr = table.insertRow()
-    for (const v of [r.model, r.calls, r.input, r.output, r.missing]) tr.insertCell().textContent = number(v)
+    const speech = r.seconds ? (r.seconds / 3600).toFixed(2) + ' 小时' : r.characters ? number(r.characters) + ' 字符' : '—'
+    for (const v of [r.model, r.calls, r.input, r.output, speech, r.missing]) tr.insertCell().textContent = number(v)
   }
   $('usage').replaceChildren(rows.length ? table : el('p', '暂未收到模型响应'))
 }
