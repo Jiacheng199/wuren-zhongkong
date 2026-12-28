@@ -34,7 +34,7 @@ const see = (gap: number, orders?: number, yuan?: number, rows?: RowInput[], sou
 const total = (): number => alerts.reduce((n, a) => n + (a.orders ?? 0), 0)
 /** 接好、在直播、基准早就定下来了 */
 const ready = (orders?: number, yuan?: number, rows?: RowInput[]): void => {
-  for (let i = 0; i < 6; i++) see(POLL, orders, yuan, rows)
+  for (let i = 0; i < 8; i++) see(POLL, orders, yuan, rows)
   states.length = 0
 }
 
@@ -600,12 +600,11 @@ describe('下单提示：对上商品', () => {
 
   it('行和成交额晚到一点，等一下再提示，不超过 5 秒', () => {
     ready(10, 1000, rows(500, 300, 200))
-    see(POLL, 11, 1000, rows(500, 300, 200))
     const since = Date.now()
+    see(500, 11, 1000, rows(500, 300, 200))
     see(POLL, 11, 1000, rows(500, 300, 200))
     expect(alerts).toEqual([])
-    see(500, 11, 1100, rows(500, 300, 300))
-    see(500, 11, 1100, rows(500, 300, 300))
+    see(1_000, 11, 1100, rows(500, 300, 300))
     expect(alerts).toMatchObject([{ orders: 1, amountYuan: 100, cartIndexes: [3] }])
     expect(alerts[0]!.at - since).toBeLessThanOrEqual(5_000)
   })
@@ -626,7 +625,7 @@ describe('下单提示：对上商品', () => {
     expect(alerts[1]).toMatchObject({ orders: 1, amountYuan: 50, cartIndexes: [1] })
   })
 
-  it('上一单的金额和这一单混在一起分不开，就不填金额', () => {
+  it('上一单的金额和这一单混在一起分不开，就不填金额；看到过它们不是一起变的，半小时里都不当一起变，之后恢复', () => {
     ready(10, 1000)
     see(POLL, 11, 1000)
     see(POLL, 11, 1000)
@@ -634,11 +633,17 @@ describe('下单提示：对上商品', () => {
     expect(alerts).toHaveLength(1)
     see(500, 12, 1300)
     see(POLL, 12, 1300)
-    expect(alerts).toHaveLength(2)
-    expect(alerts[1]!.amountYuan).toBeUndefined()
     see(POLL, 13, 1400)
     see(POLL, 13, 1400)
-    expect(alerts[2]).toMatchObject({ orders: 1, amountYuan: 100 })
+    for (let i = 0; i < 20; i++) see(POLL, 13, 1400)
+    see(POLL, 14, 1500)
+    see(POLL, 14, 1500)
+    expect(alerts).toHaveLength(4)
+    for (const a of alerts) expect(a.amountYuan).toBeUndefined()
+    for (let i = 0; i < 720; i++) see(POLL, 14, 1500)
+    see(POLL, 15, 1600)
+    see(POLL, 15, 1600)
+    expect(alerts[4]).toMatchObject({ orders: 1, amountYuan: 100 })
   })
 
   it('商品行晚了很久才补上：不算到下一单头上，之后照常对', () => {
@@ -650,7 +655,7 @@ describe('下单提示：对上商品', () => {
     wait(3_000)
     expect(alerts).toHaveLength(2)
     for (const a of alerts) expect(a.cartIndexes).toBeUndefined()
-    see(POLL, 12, undefined, rows(599, 300, 299))
+    for (let i = 0; i < 8; i++) see(POLL, 12, undefined, rows(599, 300, 299))
     see(POLL, 13, undefined, rows(599, 399, 299))
     see(POLL, 13, undefined, rows(599, 399, 299))
     expect(alerts[2]).toMatchObject({ orders: 1, cartIndexes: [2] })
@@ -661,7 +666,9 @@ describe('下单提示：对上商品', () => {
     see(POLL, 12, 1198, rows(599, 300, 200))
     see(POLL, 12, 1198, rows(599, 300, 200))
     wait(2_000)
-    expect(alerts).toMatchObject([{ orders: 2, cartIndexes: [1] }])
+    // 只对上了一半，也不写
+    expect(alerts).toMatchObject([{ orders: 2, amountYuan: 198 }])
+    expect(alerts[0]!.cartIndexes).toBeUndefined()
     see(500, 13, 1297, rows(599, 399, 299))
     see(POLL, 13, 1297, rows(599, 399, 299))
     wait(2_000)
@@ -684,36 +691,35 @@ describe('下单提示：对上商品', () => {
     ])
   })
 
-  it('商品表收起过一阵：打开以后两分钟内不填，之后恢复，中间一直在来单也一样', () => {
+  it('商品表收起过一阵：打开以后先对一次账，对上了才接着填，中间一直在来单也一样', () => {
     ready(10, 1000, rows(500, 300, 200))
     see(POLL, 11, 1099)
     see(POLL, 11, 1099)
+    wait(POLL)
     for (let i = 0; i < 4; i++) see(POLL, 11, 1099)
     // 每 10 秒 1 号卖两单，表格都跟得上
-    for (let n = 1; n <= 15; n++) for (let i = 0; i < 4; i++) see(POLL, 11 + n * 2, 1099 + n * 198, rows(599 + n * 198, 300, 200))
-    expect(alerts).toHaveLength(16)
-    expect(alerts[3]!.cartIndexes).toBeUndefined()
-    expect(alerts[15]).toMatchObject({ orders: 2, amountYuan: 198, cartIndexes: [1] })
+    for (let n = 1; n <= 5; n++) for (let i = 0; i < 4; i++) see(POLL, 11 + n * 2, 1099 + n * 198, rows(599 + n * 198, 300, 200))
+    expect(alerts).toHaveLength(6)
+    expect(alerts[1]!.cartIndexes).toBeUndefined()
+    expect(alerts[2]).toMatchObject({ orders: 2, amountYuan: 198, cartIndexes: [1] })
   })
 
-  it('没有成交额时，行数对不齐只管两分钟，不会从此不填', () => {
+  it('没有成交额时，行数对不齐只管一阵，不会从此不填', () => {
     ready(10, undefined, rows(500, 300, 200))
     see(POLL, 12, undefined, rows(698, 300, 200))
     see(POLL, 12, undefined, rows(698, 300, 200))
-    for (let i = 0; i < 50; i++) see(POLL, 12, undefined, rows(698, 300, 200))
+    for (let i = 0; i < 8; i++) see(POLL, 12, undefined, rows(698, 300, 200))
     see(POLL, 13, undefined, rows(698, 300, 299))
     see(POLL, 13, undefined, rows(698, 300, 299))
     expect(alerts[1]).toMatchObject({ orders: 1, cartIndexes: [3] })
   })
 
-  it('一单两个商品：金额正好对得上才两个都填', () => {
+  it('来了一单却涨了两行：可能是后面的单先算进来了，金额和序号都不写', () => {
     ready(10, 1000, rows(500, 300, 200))
     see(POLL, 11, 1150, rows(600, 350, 200))
     see(POLL, 11, 1150, rows(600, 350, 200))
-    expect(alerts[0]).toMatchObject({ orders: 1, cartIndexes: [1, 2] })
-    see(POLL, 12, 1250, rows(700, 450, 200))
-    see(POLL, 12, 1250, rows(700, 450, 200))
-    expect(alerts[1]!.cartIndexes).toBeUndefined()
+    wait(POLL)
+    expect(alerts).toEqual([{ id: expect.any(String), at: expect.any(Number), orders: 1 }])
   })
 
   it('列没开、行不在、序号换了商品、涨的行太多，都不填', () => {
@@ -734,6 +740,182 @@ describe('下单提示：对上商品', () => {
       expect(alerts).toMatchObject([{ orders: 1, amountYuan: 100 }])
       expect(alerts[0]!.cartIndexes).toBeUndefined()
     }
+  })
+})
+
+describe('下单提示：大屏上的数不是一起刷新的', () => {
+  const rows = (a: number, b: number, c: number): RowInput[] => [
+    [1, a],
+    [2, b],
+    [3, c]
+  ]
+
+  it('商品表先刷出了下一单的商品：行涨的钱和这一单对不上，不写序号', () => {
+    ready(10, 1000, rows(500, 300, 200))
+    see(POLL, 11, 1059, rows(500, 300, 259))
+    see(POLL, 11, 1059, rows(500, 300, 259))
+    see(POLL, 12, 1108, rows(799, 300, 259))
+    see(POLL, 12, 1108, rows(799, 300, 259))
+    wait(POLL)
+    expect(alerts).toMatchObject([
+      { orders: 1, amountYuan: 59, cartIndexes: [3] },
+      { orders: 1, amountYuan: 49 }
+    ])
+    expect(alerts[1]!.cartIndexes).toBeUndefined()
+  })
+
+  it('成交额总是晚一拍：不把上一单的钱写到这一单头上', () => {
+    ready(10, 1000)
+    const paid = [99, 199, 69, 39, 59]
+    let yuan = 1000
+    for (let n = 0; n <= paid.length; n++) {
+      // 这一刻的单数是新的，成交额还停在上一单
+      const orders = 10 + Math.min(n + 1, paid.length)
+      yuan += n > 0 ? paid[n - 1]! : 0
+      see(POLL, orders, yuan)
+      see(POLL, orders, yuan)
+    }
+    wait(5_000)
+    expect(total()).toBe(5)
+    for (const a of alerts) expect(a.amountYuan).toBeUndefined()
+  })
+
+  it('成交额还在滚就到时间了：不写半路上的钱，也不把零头算给下一单', () => {
+    ready(100, 1000)
+    see(POLL, 101, 1099)
+    see(POLL, 101, 1122.91)
+    see(POLL, 102, 1168)
+    see(POLL, 102, 1168)
+    wait(5_000)
+    expect(total()).toBe(2)
+    for (const a of alerts) expect(a.amountYuan).toBeUndefined()
+    for (let i = 0; i < 8; i++) see(POLL, 102, 1168)
+    see(POLL, 103, 1207)
+    see(POLL, 103, 1207)
+    expect(alerts.at(-1)).toMatchObject({ orders: 1, amountYuan: 39 })
+  })
+
+  it('成交额自己涨了、停下来单数还没动：后面一起涨的也不敢写，要等三样都停一阵，或者只来一单、正好一行涨了这么多', () => {
+    ready(10, 1000, rows(500, 300, 200))
+    // 12 号单先算进了成交额
+    see(POLL, 11, 1168, rows(500, 399, 200))
+    see(POLL, 11, 1168, rows(500, 399, 269))
+    see(POLL, 11, 1168, rows(500, 399, 269))
+    see(POLL, 13, 1267, rows(599, 399, 269))
+    see(POLL, 13, 1267, rows(599, 399, 269))
+    wait(5_000)
+    expect(total()).toBe(3)
+    expect(alerts.at(-1)!.amountYuan).toBeUndefined()
+    for (let i = 0; i < 8; i++) see(POLL, 13, 1267, rows(599, 399, 269))
+    see(POLL, 14, 1336, rows(599, 399, 338))
+    see(POLL, 14, 1336, rows(599, 399, 338))
+    expect(alerts.at(-1)).toMatchObject({ orders: 1, amountYuan: 69, cartIndexes: [3] })
+  })
+
+  it('没有单数、只能报成交额：等它停住再报，不报滚到一半的钱；一直停不下来，10 秒左右也要报', () => {
+    ready(undefined, 3000)
+    see(POLL, undefined, 3122.91)
+    see(POLL, undefined, 3199)
+    expect(alerts).toEqual([])
+    see(POLL, undefined, 3199)
+    expect(alerts).toMatchObject([{ amountYuan: 199 }])
+    for (let i = 1; i <= 8; i++) see(POLL, undefined, 3199 + i * 99)
+    expect(alerts).toHaveLength(3)
+    expect(alerts[2]!.at - alerts[1]!.at).toBeLessThanOrEqual(12_500)
+  })
+
+  it('刚接上几秒就来单：成交额刚读到一次也能当基准，掉到 0 又回来以后还接着写金额', () => {
+    see(0, 206)
+    see(900, 206, 18_000)
+    see(700, 208, 18_199)
+    see(1_600, 208, 18_199)
+    expect(alerts).toMatchObject([{ orders: 2, amountYuan: 199 }])
+    see(500, 0, 0)
+    see(500, 208, 18_199)
+    see(1_500, 208, 18_199)
+    see(500, 209, 18_298)
+    see(2_000, 209, 18_298)
+    wait(3_000)
+    expect(alerts).toMatchObject([{}, { orders: 1, amountYuan: 99 }])
+  })
+
+  it('一次来了很多单：只写单数', () => {
+    ready(100, 5000, rows(500, 300, 200))
+    see(POLL, 108, 5800, rows(1300, 300, 200))
+    see(POLL, 108, 5800, rows(1300, 300, 200))
+    expect(alerts).toEqual([{ id: expect.any(String), at: expect.any(Number), orders: 8 }])
+  })
+})
+
+describe('下单提示：来单快的时候', () => {
+  it.each([3, 5, 8])('每份快照涨 %s 单，中间断一份：一单不漏，断完 10 秒内接着提示', (by) => {
+    ready(1000)
+    let n = 1000
+    for (let i = 0; i < 6; i++) see(POLL, (n += by))
+    n += by
+    see(POLL)
+    const cut = alerts.length
+    const cutAt = Date.now()
+    for (let i = 0; i < 12; i++) see(POLL, (n += by))
+    see(POLL, n)
+    wait(5_000)
+    expect(alerts[cut]!.at - cutAt).toBeLessThanOrEqual(10_000)
+    expect(total()).toBe(n - 1000)
+    expect(tracker.getState()).not.toHaveProperty('missed')
+  })
+
+  it('平时没单，断一份以后多了 7 单：分不清是来单还是读错了，不提示，但如实说可能漏了几单；换场清掉', () => {
+    ready(100)
+    see(POLL)
+    for (let i = 0; i < 8; i++) see(POLL, 107)
+    expect(alerts).toEqual([])
+    expect(tracker.getState()).toMatchObject({ status: 'ready', totalOrders: 107, missed: { at: expect.any(Number), orders: 7 } })
+    expect(states.at(-1)).toHaveProperty('missed')
+    see(POLL, 108)
+    see(POLL, 108)
+    expect(alerts).toMatchObject([{ orders: 1 }])
+    tracker.setLive(Date.now())
+    expect(tracker.getState()).not.toHaveProperty('missed')
+  })
+
+  it('读不到超过 5 秒再回来：中间来的单也算进可能漏了的；没来单、只是掉下去又恢复的不算', () => {
+    ready(100)
+    for (let i = 0; i < 4; i++) see(POLL)
+    for (let i = 0; i < 4; i++) see(POLL, 100)
+    for (let i = 0; i < 8; i++) see(POLL, 94)
+    for (let i = 0; i < 8; i++) see(POLL, 100)
+    expect(tracker.getState()).not.toHaveProperty('missed')
+    for (let i = 0; i < 4; i++) see(POLL)
+    for (let i = 0; i < 4; i++) see(POLL, 104)
+    expect(alerts).toEqual([])
+    expect(tracker.getState()).toMatchObject({ missed: { orders: 4 } })
+  })
+
+  it('快照 10 秒才来一份、每份涨 6 单：头几份只当基准，后面都提示', () => {
+    ready(100)
+    let n = 100
+    for (let i = 0; i < 20; i++) see(10_000, (n += 6))
+    wait(5_000)
+    expect(total()).toBeGreaterThanOrEqual(100)
+    expect(total() + (tracker.getState() as { missed?: { orders: number } }).missed!.orders).toBeGreaterThanOrEqual(114)
+  })
+
+  it('2.5 秒一份的快照连着两份都在涨：从大屏上涨了算起，5 秒内提示', () => {
+    ready(100)
+    const unchanged = Date.now()
+    see(POLL, 101)
+    see(POLL, 102)
+    expect(alerts).toMatchObject([{ orders: 2 }])
+    expect(alerts[0]!.at - unchanged).toBeLessThanOrEqual(5_000)
+  })
+
+  it('读到涨了以后有一份没读到，也不多等', () => {
+    ready(100)
+    const unchanged = Date.now()
+    see(POLL, 101)
+    see(POLL)
+    expect(alerts).toMatchObject([{ orders: 1 }])
+    expect(alerts[0]!.at - unchanged).toBeLessThanOrEqual(5_000)
   })
 })
 
