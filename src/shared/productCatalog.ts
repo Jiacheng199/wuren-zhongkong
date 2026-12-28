@@ -14,9 +14,39 @@ export interface CatalogItem {
   productIds: string[]
   title: string
   shortName?: string
-  /** 表里其余的列：列名 → 原文。给回复评论用，P 路用不到 */
+  /** 表里其余的列：列名 → 原文。可能混着内部列（成本、库存、决策说明……），不能整份给模型 */
   fields: Record<string, string>
+  /** 可以给回复模型看的资料：只有 PRODUCT_FACT_COLUMNS 里的列，几个颜色合成一份。没有就不写 */
+  facts?: readonly ProductFact[]
 }
+
+export interface ProductFact {
+  label: string
+  value: string
+}
+
+/**
+ * 可以给回复模型看的列。三处都用这一份白名单：Mac 后台从飞书取列、直播电脑收下来、拼给模型。
+ * 不在这里的列（价格、ROI、库存、ERP、工厂货号、淘宝、推进阶段、决策说明……）一律不下发、不给模型。
+ * columns 是表头的几种写法，比的时候去掉括号里的说明和空格。
+ */
+export const PRODUCT_FACT_COLUMNS: readonly { label: string; columns: readonly string[]; unit?: string }[] = [
+  { label: '品牌', columns: ['品牌'] },
+  { label: '颜色', columns: ['颜色'] },
+  { label: '材质', columns: ['材质', '面料'] },
+  { label: '鞋面材料', columns: ['鞋面材料'] },
+  { label: '内里材料', columns: ['内里材料'] },
+  { label: '内里加绒', columns: ['内里是否加绒'] },
+  { label: '加绒克数', columns: ['加绒款克数和密度'] },
+  { label: '中底材料', columns: ['中底材料'] },
+  { label: '大底材料', columns: ['大底材料'] },
+  { label: '跟高', columns: ['跟高'], unit: '厘米' },
+  { label: '增高', columns: ['跟高或增高'] },
+  { label: '尺码范围', columns: ['尺码范围'] },
+  { label: '尺码建议', columns: ['尺码建议'] },
+  { label: '特殊工艺', columns: ['特殊工艺'] },
+  { label: '卖点', columns: ['已确认卖点'] }
+]
 
 export interface CatalogQuery {
   productId?: string

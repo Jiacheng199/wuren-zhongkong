@@ -1,4 +1,5 @@
 /** 评论归类、链接号提取、敏感词标红。只用关键词规则，不依赖大模型。 */
+import { CN_NUMBER_CHARS, parseCnNumber } from '../voice/cnNumber'
 import type { CommentCategory, CommentRules } from './types'
 
 export const DEFAULT_COMMENT_RULES: CommentRules = {
@@ -45,18 +46,49 @@ export function normalizeText(text: string): string {
     .replace(/\s+/g, '')
 }
 
-const CN_DIGITS: Record<string, number> = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 }
+const NUM = `\\d{1,3}|[${CN_NUMBER_CHARS}]{1,3}`
+/** 号前面不能还有数字、小数点（42.5 号）、“月”（12 月 3 号） */
+const NOT_BEFORE = `(?<![\\d.月${CN_NUMBER_CHARS}])`
+/** “3 号链接”“链接 3”：带“链接”的一定是链接号 */
+const LINK = new RegExp(`${NOT_BEFORE}(${NUM})号(?:链接?|连接|商品|宝贝)|(?:链接|连接)(${NUM})(?=号|的|$)`, 'g')
+const BARE = new RegExp(`${NOT_BEFORE}(${NUM})号`, 'g')
+/** 鞋码的范围。只说“42 号”没带“链接”时，多半是在说脚的大小 */
+const SIZE_MIN = 34
+const SIZE_MAX = 48
+const SIZE_HINT = /穿|脚|码|平时|尺寸|偏[大小]/
 
-/** 从评论里取“N 号”（链接号）。认阿拉伯数字和一到十。取不到返回 undefined */
-export function extractCartIndex(text: string): number | undefined {
+const toNumber = (raw: string): number | undefined => {
+  const n = /^\d+$/.test(raw) ? Number(raw) : (parseCnNumber(raw) ?? 0)
+  return n > 0 ? n : undefined
+}
+
+/**
+ * 评论里提到的链接号，按出现顺序，去重。
+ * known 是本场有哪些序号：只说“42 号”、没带“链接”又没说穿和脚时，本场真有 42 号就当成两可，放进 unsure。
+ */
+export function extractCartIndexes(text: string, known?: ReadonlySet<number>): { indexes: number[]; unsure: boolean } {
   const norm = normalizeText(text)
-  const m = /(\d{1,3})号/.exec(norm)
-  if (m) {
-    const n = Number(m[1])
-    return n > 0 ? n : undefined
+  const links = [...norm.matchAll(LINK)].map((m) => toNumber(m[1] ?? m[2]!)).filter((n): n is number => n !== undefined)
+  const out: number[] = [...links]
+  let unsure = false
+  for (const m of norm.matchAll(BARE)) {
+    const n = toNumber(m[1]!)
+    if (n === undefined || out.includes(n)) continue
+    if (n >= SIZE_MIN && n <= SIZE_MAX) {
+      if (links.length > 0 || SIZE_HINT.test(norm) || (known && !known.has(n))) continue
+      if (known) {
+        unsure = true
+        continue
+      }
+    }
+    out.push(n)
   }
-  const cn = /([一二两三四五六七八九十])号/.exec(norm)
-  return cn ? CN_DIGITS[cn[1]!] : undefined
+  return { indexes: [...new Set(out)], unsure }
+}
+
+/** 从评论里取“N 号”（链接号）。认阿拉伯数字和中文数字；“我穿 42 号”是鞋码，不算。取不到返回 undefined */
+export function extractCartIndex(text: string): number | undefined {
+  return extractCartIndexes(text).indexes[0]
 }
 
 export function classifyComment(text: string, rules: CommentRules = DEFAULT_COMMENT_RULES): CommentCategory {

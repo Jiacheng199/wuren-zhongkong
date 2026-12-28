@@ -33,8 +33,8 @@
  *
  * 隐私：reason 和 summary 会进操作日志，都不带昵称；只有要发出去的 replyText 里有“@昵称”。
  */
-import type { ActionRecord, ActionRequest, ActionStatus, EngineState, Product, SessionConfig } from '@shared/types'
-import { buildModelInput } from './knowledge'
+import type { ActionRecord, ActionRequest, ActionStatus, EngineState, SessionConfig } from '@shared/types'
+import { buildModelInput, type ContextProduct } from './knowledge'
 import { createClassifier, type ClassifyBatch } from './classification'
 import { createLimitedModel, createOpenAiCompatibleModel, MAX_PLATFORM_REPLY_CHARS, type LimitedModel, type LimitedModelOptions, type ModelApi, type ReplyModelInput } from './model'
 import { normalizeText } from './rules'
@@ -137,6 +137,8 @@ const MAX_REPLY_CHARS = 100
 /** 关键词写 "*"：任何评论都命中（只在 requireQuestion 为 false 时认） */
 export const WILDCARD = '*'
 const MAX_QUESTION_CHARS = 40
+/** 讲解中的那一行滚出屏幕、核对不到超过这么久，就不再当它是“正在讲解”：宁可不回，不拿别的商品的资料去答 */
+export const STALE_EXPLAIN_MS = 3 * 60_000
 const OWN_TEXT_MEMORY_MS = 10 * 60 * 1000
 
 const QUESTION_PATTERN = /[?？]|吗|嘛|什么|怎么|多少|几|哪|有没有|能不能|可不可以|是不是|啥|咋|呢/
@@ -257,8 +259,8 @@ function clip(text: string, max: number): string {
 export interface ReplyContext {
   /** 知识库（SessionConfig.comments.knowledge.text） */
   knowledge?: string
-  /** 本场商品表 */
-  products?: readonly Product[]
+  /** 本场商品：页面上读到的列表，挂好产品信息（sessionProducts.ts） */
+  products?: readonly ContextProduct[]
 }
 
 export function createReplyProposer(options: {
@@ -370,12 +372,15 @@ export function createReplyProposer(options: {
     } catch {
       ctx = {}
     }
-    const explain = engine.getState().currentExplain
+    const current = engine.getState().currentExplain
+    const explain = current?.unverifiedSince !== undefined && now() - current.unverifiedSince > STALE_EXPLAIN_MS ? undefined : current
     // 按评论挑资料：只用评论文字，不带昵称、账号、店铺 ID；只把纯数字字数预算传给模型
     const built = buildModelInput(comment, answers, ctx, explain ? { cartIndex: explain.cartIndex, ...(explain.title ? { title: explain.title } : {}) } : undefined)
     const input: ReplyModelInput = bodyBudget < MAX_PLATFORM_REPLY_CHARS ? { ...built.input, maxChars: bodyBudget } : built.input
     // 只有评论或讲解位置、没有任何可供起草的资料时，不让模型自行补全事实。
-    const hasMaterial = !!input.knowledge.trim() || input.answers.length > 0 || input.products.length > 0 || !!input.productIndex
+    const hasMaterial = !!input.knowledge.trim() || input.answers.length > 0 || !!input.productIndex ||
+      // 只有标题不算资料：页面上读到的商品都有标题，没挂上产品信息的也有
+      input.products.some((p) => !!p.facts?.length || !!p.knowledge || p.price !== undefined)
     if (config.level === 'auto' && !hasMaterial) return skip(candidate, '没有可用的回复资料')
 
     let text = ''
