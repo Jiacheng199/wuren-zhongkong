@@ -13,7 +13,7 @@ import './comments/comments.css'
 import { useEngineState } from '../useEngineState'
 import { demoCommentState } from './comments/demo'
 import { useCommentState } from './comments/useCommentState'
-import { DEMO_CONFIG, demoProductMetrics, demoState } from './demo'
+import { DEMO_CONFIG, demoProductMetrics, demoPrompterScreen, demoState } from './demo'
 import { Prompter, type MediaEnding } from './Prompter'
 import { usePrompterScreen } from './screen/usePrompterScreen'
 
@@ -97,6 +97,7 @@ function DemoApp() {
       config={DEMO_CONFIG}
       comments={demoCommentState(startedAt, now)}
       productMetrics={demoProductMetrics(startedAt, now)}
+      screen={demoPrompterScreen(startedAt, now)}
       now={now}
       demo
     />

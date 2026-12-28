@@ -3,6 +3,7 @@
  * 不经过 window.wzk，普通浏览器里也能打开看效果。
  */
 import { PRODUCT_METRICS_STALE_MS, type ProductMetricsState, type RankedProductMetric } from '@shared/productMetrics'
+import { LIVE_COMMENTS_KEEP, ORDER_ALERT_KEEP, type LiveComment, type OrderAlert, type PrompterScreenState } from '@shared/prompterScreen'
 import { DEFAULT_LIMITS, DEFAULT_VOICE, type ActionRecord, type EngineState, type SessionConfig, type UpcomingItem } from '@shared/types'
 
 export const DEMO_CONFIG: SessionConfig = {
@@ -16,7 +17,12 @@ export const DEMO_CONFIG: SessionConfig = {
   voice: DEFAULT_VOICE,
   timeline: [],
   levels: { F1: 'confirm', F2: 'hint', F3: 'confirm' },
-  limits: DEFAULT_LIMITS
+  limits: DEFAULT_LIMITS,
+  prompterScreen: {
+    orderAlert: { enabled: true },
+    liveComments: { enabled: true, showUser: true },
+    obs: { enabled: true, mode: 'camera', source: '', fps: 10 }
+  }
 }
 
 const SEC = 1000
@@ -275,5 +281,58 @@ export function demoProductMetrics(startedAt: number, now: number): ProductMetri
     ranking,
     totalRows: ranking.length,
     staleAfterMs: PRODUCT_METRICS_STALE_MS
+  }
+}
+
+/** 每 3 秒来一条评论；演示一开始就当作已经聊了一会儿 */
+const COMMENT_PERIOD = 3 * SEC
+const COMMENTS_BEFORE = 12
+/** 每 22 秒来一单，第 6 秒来第一单 */
+const ORDER_PERIOD = 22 * SEC
+const ORDER_FROM = 6 * SEC
+
+const DEMO_COMMENTS: Pick<LiveComment, 'user' | 'text'>[] = [
+  { user: '山里的风', text: '主播好' },
+  { user: '小满不吃糖', text: '小白鞋偏码吗？平时穿 38' },
+  { user: '一只橘子', text: '3 号链接有黑色吗' },
+  { user: '早睡第九天', text: '已拍，什么时候发货' },
+  { user: '云朵工厂', text: '阔腿裤会不会很长，我 155 能穿吗，有没有加短的版本，想配小白鞋穿，另外洗了会不会缩水' },
+  { text: '来了来了' },
+  { user: '晚风吹过南边的小山坡上那棵树', text: '有运费险吗' },
+  { user: '阿柚', text: '托特包能装 14 寸电脑吗' },
+  { user: '半糖去冰', text: '想看上身效果' },
+  { user: '今天也要开心', text: 'T 恤透不透' }
+]
+
+const DEMO_ORDERS: Pick<OrderAlert, 'orders' | 'amountYuan' | 'cartIndexes'>[] = [
+  { orders: 2, amountYuan: 398, cartIndexes: [3] },
+  { orders: 1, amountYuan: 59, cartIndexes: [1] },
+  { orders: 5, amountYuan: 615.9, cartIndexes: [2, 4, 5] },
+  { orders: 1 }
+]
+
+/** 演示用的 OBS 画面状态、下单提示、实时评论 */
+export function demoPrompterScreen(startedAt: number, now: number): PrompterScreenState {
+  const t = Math.max(0, now - startedAt)
+  const lastComment = Math.floor(t / COMMENT_PERIOD)
+  const comments: LiveComment[] = []
+  for (let i = Math.max(-COMMENTS_BEFORE, lastComment - LIVE_COMMENTS_KEEP + 1); i <= lastComment; i++) {
+    comments.push({ id: `demo-comment-${i}`, at: startedAt + i * COMMENT_PERIOD, ...DEMO_COMMENTS[mod(i, DEMO_COMMENTS.length)]! })
+  }
+
+  const recent: OrderAlert[] = []
+  let totalOrders = 128
+  let totalYuan = 23_400
+  for (let i = 0; ORDER_FROM + i * ORDER_PERIOD <= t; i++) {
+    const order = DEMO_ORDERS[i % DEMO_ORDERS.length]!
+    recent.unshift({ id: `demo-order-${i}`, at: startedAt + ORDER_FROM + i * ORDER_PERIOD, ...order })
+    totalOrders += order.orders ?? 0
+    totalYuan += order.amountYuan ?? 0
+  }
+
+  return {
+    orders: { status: 'ready', totalOrders, totalYuan, recent: recent.slice(0, ORDER_ALERT_KEEP) },
+    comments: { enabled: true, live: true, comments },
+    obs: { state: 'ok', sourceName: '直播场景' }
   }
 }
