@@ -1,6 +1,7 @@
 /** “评论回复”一页：回复方式、标准答案库、知识库（CLAUDE.md 第 9、14 条）。模型接口在“AI 模型”页，这里只显示状态 */
 import type { ConfigSection } from '@shared/ipc'
 import type { SessionConfig } from '@shared/types'
+import { hasKnowledge } from '../../main/config/knowledge'
 import { splitAliases } from '../../main/config/products'
 import { ANSWER_MAX_CHARS, COMMENT_REPLY_RANGES, DEFAULT_COMMENT_REPLY, KNOWLEDGE_MAX_CHARS } from '../../main/config/sanitize'
 import { Choice, Fold, NumberInput, Row, Section, TextInput, Toggle } from './fields'
@@ -73,11 +74,11 @@ function AnswerRow(props: { a: StandardAnswer; config: SessionConfig; onChange: 
   )
 }
 
-/** 知识库和标准答案都空着时才用：本场商品有产品信息，模型就有依据，不提醒 */
+/** 知识库、标准答案、手动商品表里都没有资料时才用：本场商品有产品信息，模型就有依据，不提醒 */
 function NoMaterialNote() {
   const { ref, data, problem } = useSessionProducts<HTMLDivElement>()
   const none = data ? (data.rows.length ? !data.rows.some((r) => r.facts) : !data.catalog.count) : !!problem
-  return <div ref={ref}>{none && <p className="warn note">⚠ 知识库、标准答案库和产品信息都是空的，模型没有依据，不会有回复。</p>}</div>
+  return <div ref={ref}>{none && <p className="warn note">⚠ 知识库、标准答案库、商品表和产品信息里都没有能用的资料，模型没有依据，不会有回复。</p>}</div>
 }
 
 export function CommentsPanel(props: {
@@ -103,6 +104,7 @@ export function CommentsPanel(props: {
   const knowledgeLen = Array.from(knowledge.trim()).length
   const knowledgeOver = knowledgeLen > KNOWLEDGE_MAX_CHARS
   const usableAnswers = answers.some((a) => a.enabled !== false && a.answer.trim())
+  const productFacts = config.products.some((p) => hasKnowledge(p) || p.price !== undefined)
 
   const range = (key: 'minIntervalSec' | 'maxPerSession', label: string, desc: string, unit: string) => {
     const out = reply[key] < r[key].min || reply[key] > r[key].max || !Number.isInteger(reply[key])
@@ -170,7 +172,7 @@ export function CommentsPanel(props: {
             ]}
             onChange={(source) => setReply({ source })}
           />
-          {reply.enabled && useModel && !knowledge.trim() && !usableAnswers && <NoMaterialNote />}
+          {reply.enabled && useModel && !knowledge.trim() && !usableAnswers && !productFacts && <NoMaterialNote />}
           {useModel && (
             <Row label="AI 模型" desc="每条评论的文字会发给模型，不带观众昵称。">
               {line && <span className={line.ready ? 'ok' : 'warn'}>{line.ready ? line.text : `⚠ ${line.text}，现在不会有回复`}</span>}

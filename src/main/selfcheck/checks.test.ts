@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ProductInfoStatus, SessionProductsView } from '@shared/productCatalog'
-import type { Alert } from '@shared/types'
+import type { Alert, CartReadStatus } from '@shared/types'
 import {
   checkAlerts,
   checkAsr,
@@ -133,6 +133,20 @@ describe('3. 排品对应', () => {
     expect(checkProducts(fakeSnapshot(), empty, view([]))).toMatchObject({ status: 'warn', summary: '页面上还没读到商品' })
     expect(checkProducts(fakeSnapshot(), empty)).toMatchObject({ status: 'pass', summary: '按页面商品列表，不用填商品表' })
     expect(checkProducts(fakeSnapshot({ cart: [] }), empty).status).toBe('warn')
+  })
+  it('没填手动商品表、页面商品没读全：不能报“都挂上了”，写明只读到几个', () => {
+    const empty = fakeConfig({ products: [] })
+    const view: SessionProductsView = { rows: [1, 2].map((cartIndex) => ({ cartIndex, title: `商品${cartIndex}`, info: 'linked' as const })), linked: 2, catalog: { count: 5 } }
+    const partial = (live: boolean, cartTotalEstimate = 60) => ({ ...fakeSnapshot({ live }), cartPartial: true, cartTotalEstimate })
+    expect(checkProducts(partial(false), empty, view)).toMatchObject({ status: 'info', summary: '按页面商品列表，只读到 2 个（一共约 60 个），产品信息挂上 2 个', advice: expect.stringContaining('开播后软件会接着读') })
+    expect(checkProducts(partial(true), empty, view).advice).toContain('读全部商品')
+    expect(checkProducts(partial(true), empty, { ...view, catalog: { count: 0 } }).summary).toBe('按页面商品列表，只读到 2 个（一共约 60 个）；产品信息表还是空的')
+    // 滚一遍读全以后，页面一屏仍然只画几行
+    expect(checkProducts(partial(true, 2), empty, view).status).toBe('pass')
+    // 总数只是按高度估的：软件说读全了就算读全
+    const read: CartReadStatus = { known: 2, total: 2, totalConfirmed: true, missing: 0, complete: true, state: 'idle', manual: false }
+    expect(checkProducts(partial(true, 3), empty, view, read).status).toBe('pass')
+    expect(runChecks(fakeInput({ config: empty, snapshot: partial(true, 2), sessionProducts: view, cartRead: { ...read, total: 9, complete: false } })).items.find((i) => i.id === 'products')?.summary).toContain('只读到 2 个（一共约 9 个）')
   })
   it('自检把本场商品交给这一项', () => {
     const report = runChecks(fakeInput({ config: fakeConfig({ products: [] }), sessionProducts: { rows: [{ cartIndex: 1, title: '小白鞋', info: 'linked' }], linked: 1, catalog: { count: 1 } } }))

@@ -5,8 +5,9 @@
  * 福袋和券找不到、麦克风没信号、快捷键没注册、有没处理的告警；另外两条提醒不拦开播。
  */
 import type { PageSnapshot } from '@shared/adapter'
-import type { ProductInfoStatus, SessionProductsView } from '@shared/productCatalog'
-import type { Alert, AlertCode, EngineState, PageWindowState, SessionConfig } from '@shared/types'
+import type { SessionProductsView } from '@shared/productCatalog'
+import type { Alert, AlertCode, CartReadStatus, EngineState, PageWindowState, SessionConfig } from '@shared/types'
+import type { PageSnapshotEx } from '../../preload/page/protocol'
 import { titlesMatch } from '../executor/flash'
 import type { AsrStatus, AsrTestResult, CheckItem, CheckRow, CheckStatus, FeatureLevels, HotkeyStatus, LevelValue, LeveledFeature, SelfCheckReport } from './types'
 
@@ -31,6 +32,8 @@ export interface SelfCheckInput {
   asrTest?: AsrTestResult
   /** 本场商品挂上了哪些产品信息。手动商品表空着时用；不传 = 不知道，只说按页面来 */
   sessionProducts?: SessionProductsView
+  /** 页面商品列表读全了没有。不传 = 按快照里估的总数猜 */
+  cartRead?: CartReadStatus
 }
 
 export const FEATURE_NAMES: Record<LeveledFeature, string> = { F1: '秒杀改价', F2: '讲解', F3: '福袋和券' }
@@ -194,31 +197,39 @@ export function checkElements(snapshot: PageSnapshot | undefined, configLevels: 
 // ───────────────────────── 3. 排品 ─────────────────────────
 
 /** 手动商品表空着：讲解按页面上的商品来，这里只看产品信息挂上了几个。没挂上不影响讲解，所以只提醒 */
-function checkPageProducts(cartCount: number, view: SessionProductsView | undefined): CheckItem {
+function checkPageProducts(snapshot: PageSnapshotEx, view: SessionProductsView | undefined, read: CartReadStatus | undefined): CheckItem {
   const base: Pick<CheckItem, 'id' | 'title' | 'details'> = { id: 'products', title: '排品对应', details: [] }
-  const total = view?.rows.length ?? cartCount
+  const total = view?.rows.length ?? snapshot.cart.length
   if (!total) return { ...base, status: 'warn', summary: '页面上还没读到商品', advice: '先在百应中控台把商品加进购物车；已经加了的，到操作台点“读全部商品”' }
   if (!view) return { ...base, status: 'pass', summary: '按页面商品列表，不用填商品表' }
-  if (!view.catalog.count) return { ...base, status: 'info', summary: `按页面商品列表，读到 ${total} 个；产品信息表还是空的`, advice: '不影响讲解。模型回复评论时只能靠知识库和标准答案' }
-  const indexes = (info: ProductInfoStatus): string => view.rows.filter((r) => r.info === info).map((r) => r.cartIndex).join('、')
-  const notFound = indexes('notFound')
-  const ambiguous = indexes('ambiguous')
+  // 真实百应一屏只画几行：没读全时光写“挂上 6/6 个”，会让人以为都好了
+  const all = read?.total ?? snapshot.cartTotalEstimate
+  const partial = read ? !read.complete : snapshot.cartPartial === true && (all ?? 0) > total
+  const count = partial ? `只读到 ${total} 个${all ? `（一共约 ${all} 个）` : ''}` : `读到 ${total} 个`
+  const more = partial ? [`${snapshot.live ? '到操作台点“读全部商品”，读全了' : '开播后软件会接着读，读全了'}再点“重新检查”`] : []
+  if (!view.catalog.count) return { ...base, status: 'info', summary: `按页面商品列表，${count}；产品信息表还是空的`, advice: ['不影响讲解。模型回复评论时只能靠知识库和标准答案', ...more].join('。') }
+  const group = (info: string, label: string): string[] => {
+    const indexes = view.rows.filter((r) => r.info === info).map((r) => r.cartIndex)
+    return indexes.length ? [`${label}：${indexes.join('、')} 号`] : []
+  }
+  const unlinked = view.linked < total
+  const advice = [...(unlinked ? ['不影响讲解。模型回复评论时没有这几个商品的资料，要用就在产品信息表里补上'] : []), ...more].join('。')
   return {
     ...base,
-    status: view.linked < total ? 'info' : 'pass',
-    summary: `按页面商品列表，产品信息挂上 ${view.linked}/${total} 个`,
-    details: [...(notFound ? [`产品信息表里没有：${notFound} 号`] : []), ...(ambiguous ? [`对上不止一个，没挂：${ambiguous} 号`] : [])],
-    ...(view.linked < total ? { advice: '不影响讲解。模型回复评论时没有这几个商品的资料，要用就在产品信息表里补上' } : {})
+    status: unlinked || partial ? 'info' : 'pass',
+    summary: partial ? `按页面商品列表，${count}，产品信息挂上 ${view.linked} 个` : `按页面商品列表，产品信息挂上 ${view.linked}/${total} 个`,
+    details: [...group('notFound', '产品信息表里没有'), ...group('noId', '没读到商品编号，没挂'), ...group('ambiguous', '对上不止一个，没挂')],
+    ...(advice ? { advice } : {})
   }
 }
 
-export function checkProducts(snapshot: PageSnapshot | undefined, config: SessionConfig, sessionProducts?: SessionProductsView): CheckItem {
+export function checkProducts(snapshot: PageSnapshot | undefined, config: SessionConfig, sessionProducts?: SessionProductsView, cartRead?: CartReadStatus): CheckItem {
   const base = { id: 'products', title: '排品对应' } as const
   if (!onConsole(snapshot)) return { ...base, status: 'skip', summary: '中控台没打开，没法核对', details: [], advice: '先处理“百应登录”这一项' }
   if (snapshot.missing.includes('cart') || snapshot.missing.includes('cart.index') || snapshot.missing.includes('rules')) {
     return { ...base, status: 'skip', summary: '读不出购物车，没法核对', details: [], advice: '见“页面元素”这一项' }
   }
-  if (!config.products.length) return checkPageProducts(snapshot.cart.length, sessionProducts)
+  if (!config.products.length) return checkPageProducts(snapshot, sessionProducts, cartRead)
 
   const rows: CheckRow[] = []
   const byIndex = new Map<number, number>()
@@ -496,7 +507,7 @@ export function runChecks(input: SelfCheckInput): SelfCheckReport {
     checkLogin(input),
     ...(input.pageWindow ? [checkPageWindow(input.pageWindow)] : []),
     checkElements(snap, configLevels, input.pageWindow),
-    checkProducts(snap, input.config, input.sessionProducts),
+    checkProducts(snap, input.config, input.sessionProducts, input.cartRead),
     checkGrants(snap, input.config, input.ruleKeys),
     checkMic(input.engine.mic, input.asr, levels.F2),
     checkAsr(input.asr, input.engine.alerts, levels.F2, input.asrTest),

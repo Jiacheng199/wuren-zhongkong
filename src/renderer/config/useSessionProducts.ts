@@ -13,14 +13,18 @@ export interface SessionProducts {
   catalog: CatalogStatus
   /** 商品列表读到哪了；页面还没接上是 null */
   read: CartReadStatus | null
+  live: boolean
 }
 
 async function load(): Promise<SessionProducts> {
   const [view, state, read] = await Promise.all([window.wzk.getSessionProducts!(), window.wzk.getState(), loadCartRead(window.wzk)])
-  // 主进程给的也包括只写在手动表里、页面上没有的号，这里只要页面上读到的
-  const onPage = new Set(state.cart?.map((r) => r.cartIndex))
-  const rows = view.rows.filter((r) => onPage.has(r.cartIndex))
-  return { rows, linked: rows.filter((r) => r.info === 'linked').length, catalog: view.catalog, read }
+  // 主进程给的也包括只写在手动表里、页面上没有的号，手动表里有的号标题也是手动填的；这里只要页面上读到的
+  const titles = new Map(state.cart?.map((r) => [r.cartIndex, r.title]))
+  const rows = view.rows.flatMap((r) => {
+    const title = titles.get(r.cartIndex)
+    return title === undefined ? [] : [{ ...r, title }]
+  })
+  return { rows, linked: rows.filter((r) => r.info === 'linked').length, catalog: view.catalog, read, live: state.liveStartedAt !== undefined }
 }
 
 /** 这一页打开时取一次，之后每 5 秒取一次；切到别的页就停。ref 挂在这一页里随便哪个元素上 */
