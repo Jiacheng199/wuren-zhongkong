@@ -6,6 +6,7 @@ import { Fragment, useState } from 'react'
 import { KnowledgeImportButton, KnowledgeTemplateLink } from './KnowledgeImport'
 import { Fold, NumberInput, Row, Section, TextInput } from './fields'
 import { byCart, moveProduct, nextCartIndex, renumber } from './logic'
+import { ProductTableSection } from './ProductTableSection'
 
 type Field = keyof typeof FIELD_LABEL
 
@@ -69,6 +70,7 @@ export function ProductsPanel(props: {
 
   return (
     <>
+    <ProductTableSection />
     <Section title="导入商品">
       <Row label="知识库表格（开播前用这个）" desc="飞书里填好再导出的 Excel，带商品、全店规则和问答。按序号合并，要点“保存”才生效。">
         <KnowledgeImportButton primary config={props.config} onApply={props.onKnowledgeImport} />

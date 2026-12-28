@@ -28,7 +28,7 @@ const FEEDBACK_ID_RE = /^\d{8}-\d{6}-[0-9a-f]{4}$/
 const OUTCOMES = new Set(['passed', 'failed', 'retest'])
 const RETRY_DELAY_MS = 1200
 
-const sha256 = text => createHash('sha256').update(text).digest('hex')
+export const sha256 = text => createHash('sha256').update(text).digest('hex')
 const defaultSleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 let writeQueue = Promise.resolve()
@@ -60,7 +60,7 @@ export function runLark(args) {
   })
 }
 
-function parseRecords(res) {
+export function parseRecords(res) {
   const data = res?.data
   if (!data || typeof data !== 'object') return { records: [], hasMore: false }
   if (Array.isArray(data.records)) {
@@ -84,7 +84,7 @@ function parseRecords(res) {
   return { records, hasMore: Boolean(data.has_more) }
 }
 
-function errorMessage(res, fallback) {
+export function errorMessage(res, fallback) {
   const msg = res?.error?.message || res?.message
   return typeof msg === 'string' && msg.trim() ? msg.trim().slice(0, 120) : fallback
 }
@@ -179,7 +179,7 @@ function belongsOnlyToProject(value) {
   return ids.length === 1 && ids[0] === PROJECT_ID
 }
 
-function firstSelect(value) {
+export function firstSelect(value) {
   if (typeof value === 'string') return value.trim()
   if (Array.isArray(value)) {
     const first = value.find(v => typeof v === 'string' && v.trim())
@@ -232,7 +232,7 @@ export function staleAcceptance(rd, releasedVersions, nowMs) {
   return newer.size >= STALE_MIN_NEWER ? { kind: 'old', since: newest.releasedAt } : null
 }
 
-function sanitizePublicText(raw, maxLen) {
+export function sanitizePublicText(raw, maxLen) {
   if (typeof raw !== 'string') return ''
   let text = raw.replace(/\r\n?/g, '\n')
   // 移除飞书/Lark 链接、Markdown 链接、人员/群 ID、本机绝对路径和疑似密钥

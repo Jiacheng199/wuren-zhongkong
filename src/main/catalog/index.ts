@@ -1,11 +1,12 @@
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { basename, extname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { readSheet } from 'read-excel-file/node'
-import type { CatalogStatus, ProductCatalog } from '@shared/productCatalog'
+import { cleanProductTable, type CatalogStatus, type ProductCatalog, type ProductTableWire } from '@shared/productCatalog'
 import type { Product } from '@shared/types'
 import { decodeText, parseCsv, type SheetRows } from '../config/products'
+import { feishuRows } from './feishu'
 import { buildTable } from './table'
 
 const MAX_SOURCE = 20 * 1024 * 1024
@@ -25,10 +26,40 @@ async function readRows(path: string): Promise<SheetRows> {
   }
 }
 
-export function createProductCatalog(dir: string, getProducts: () => readonly Product[]): ProductCatalog & { importFile(path: string): Promise<void> } {
+export interface LocalProductCatalog extends ProductCatalog {
+  importFile(path: string): Promise<void>
+  /** 本机存着的飞书表的版本；没有是空字符串 */
+  feishuRev(): string
+  /** Mac 发来新表：建好索引、存盘、整份换掉内存里的。表用不了会抛错，旧的不动。返回有没有变化 */
+  applyFeishu(table: ProductTableWire, syncedAt: number): boolean
+  /** 两份都有时，运营选用哪一份 */
+  use(origin: 'file' | 'feishu'): void
+  sources(): { using: 'none' | 'file' | 'feishu'; fileCount: number; feishuCount: number }
+}
+
+type Table = ReturnType<typeof buildTable>
+interface FeishuTable {
+  wire: ProductTableWire
+  table: Table
+  syncedAt: number
+  /** 用飞书这份。本机导入过文件时默认不用，等运营选 */
+  active: boolean
+}
+
+function buildFeishu(raw: unknown): { wire: ProductTableWire; table: Table } {
+  const wire = cleanProductTable(raw)
+  if (!wire) throw new Error('飞书产品信息表的格式不对')
+  const records = wire.rows.map((r) => Object.fromEntries(wire.columns.map((c, i) => [c, r[i] ?? ''])))
+  return { wire, table: buildTable(feishuRows(records).rows) }
+}
+
+export function createProductCatalog(dir: string, getProducts: () => readonly Product[]): LocalProductCatalog {
   const file = join(dir, 'product-catalog.json')
   const listeners = new Set<(s: CatalogStatus) => void>()
-  let table: ReturnType<typeof buildTable> | undefined
+  // 单独一个文件：不动本机导入的那份，退回旧版软件也不受影响
+  const feishuFile = join(dir, 'product-catalog-feishu.json')
+  let table: Table | undefined
+  let feishu: FeishuTable | undefined
   let status: CatalogStatus = { count: 0 }
   let importing = false
 
@@ -46,11 +77,51 @@ export function createProductCatalog(dir: string, getProducts: () => readonly Pr
       status = { count: 0, error: '产品信息表缓存读不出来，请重新导入' }
     }
   }
+  if (existsSync(feishuFile)) {
+    try {
+      if (statSync(feishuFile).size > MAX_CACHE) throw new Error()
+      const data = JSON.parse(readFileSync(feishuFile, 'utf8'))
+      if (!Number.isFinite(data.syncedAt)) throw new Error()
+      feishu = { ...buildFeishu(data.table), syncedAt: data.syncedAt, active: data.active === true }
+    } catch {
+      console.warn('飞书产品信息表的本机缓存读不出来，等连上 Mac 重新收')
+    }
+  }
+  const saveFeishu = (f: FeishuTable): void => {
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(feishuFile + '.tmp', JSON.stringify({ version: 1, syncedAt: f.syncedAt, active: f.active, table: f.wire }), { mode: 0o600 })
+    renameSync(feishuFile + '.tmp', feishuFile)
+  }
+  const using = (): 'none' | 'file' | 'feishu' => (feishu && (feishu.active || !table) ? 'feishu' : table ? 'file' : 'none')
+  const current = (): Table | undefined => (using() === 'feishu' ? feishu!.table : table)
+  const getStatus = (): CatalogStatus =>
+    using() === 'feishu' ? { count: feishu!.table.items.length, source: '飞书产品信息表', updatedAt: feishu!.syncedAt } : { ...status }
+  const notify = (): void => {
+    for (const fn of listeners) {
+      try { fn(getStatus()) } catch { console.warn('产品信息表更新通知失败') }
+    }
+  }
   return {
-    getStatus: () => ({ ...status }),
-    getByStyleNo: (s) => table?.getByStyleNo(s),
-    list: () => table?.items ?? [],
-    resolve: (q) => table?.resolve(q, getProducts) ?? { ok: false, reason: 'empty' },
+    getStatus,
+    getByStyleNo: (s) => current()?.getByStyleNo(s),
+    list: () => current()?.items ?? [],
+    resolve: (q) => current()?.resolve(q, getProducts) ?? { ok: false, reason: 'empty' },
+    feishuRev: () => feishu?.wire.rev ?? '',
+    sources: () => ({ using: using(), fileCount: table?.items.length ?? 0, feishuCount: feishu?.table.items.length ?? 0 }),
+    applyFeishu(raw, syncedAt) {
+      if (raw.rev === feishu?.wire.rev) return false
+      feishu = { ...buildFeishu(raw), syncedAt, active: feishu?.active ?? !table }
+      // 存不进去也先用新的；下次启动版本对不上，会再收一遍
+      try { saveFeishu(feishu) } catch { console.warn('飞书产品信息表没能存到本机') }
+      if (using() === 'feishu') notify()
+      return true
+    },
+    use(origin) {
+      if (!feishu || (origin === 'file' && !table) || using() === origin) return
+      feishu = { ...feishu, active: origin === 'feishu' }
+      try { saveFeishu(feishu) } catch { console.warn('没能记住用哪一份产品信息表') }
+      notify()
+    },
     subscribe(fn) {
       listeners.add(fn)
       return () => { listeners.delete(fn) }
@@ -76,9 +147,12 @@ export function createProductCatalog(dir: string, getProducts: () => readonly Pr
         }
         table = next
         status = { count: next.items.length, source, updatedAt }
-        for (const fn of listeners) {
-          try { fn({ ...status }) } catch { console.warn('产品信息表更新通知失败') }
+        // 运营特意导入了文件就用它；飞书那份照样收着，可以再换回去
+        if (feishu?.active) {
+          feishu = { ...feishu, active: false }
+          try { saveFeishu(feishu) } catch { console.warn('没能记住用哪一份产品信息表') }
         }
+        notify()
       } finally {
         importing = false
       }

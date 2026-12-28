@@ -34,6 +34,7 @@ import { parseBusinessFiles, readBusiness } from './recap/business'
 import { readCommentHistory } from './comments/history'
 import { createTranscriptRecorder, type TranscriptRecorder } from './voice/transcript'
 import { createProductCatalog } from './catalog'
+import { createFeishuSync, type FeishuSync } from './catalog/feishuSync'
 import { buildSessionProducts, sessionProductsView } from './comments/sessionProducts'
 import { installMediaCues, type MediaCues } from './media/app'
 import { installCloudBackup, type CloudBackupHandle } from './backup/electron'
@@ -130,6 +131,9 @@ function start(): void {
   /** 语音触发播放预留素材（只在本机播放，不碰百应页面） */
   let media: MediaCues | undefined
   let catalog: ReturnType<typeof createProductCatalog> | undefined
+  /** 飞书产品信息表：Mac 后台读好、筛好发过来，换进 catalog（RD-0092） */
+  let feishuSync: FeishuSync | undefined
+  let adminPeer: (() => { address: string; online: boolean }) | undefined
   /** 本场商品：页面上读到的列表，挂上产品信息表里的公开资料（RD-0092）。只在内存里查，不等网络 */
   const sessionProducts = () => buildSessionProducts({ products: config.get().products, cart: engine.getState().cart, ...(catalog ? { catalog } : {}) })
   /** 云端备份（CLAUDE.md 第 19 条）：真实开播期间把运行记录传到运营自己的阿里云 OSS */
@@ -345,8 +349,10 @@ function start(): void {
       state: () => engine.getState(), editing: configWindowOpen, secrets: extraSecrets, usage: meter.read,
       feedback: () => feedback,
       acceptance: () => feedback,
+      products: () => feishuSync,
       diagnostics: buildLiveDiagnostics
     })
+    adminPeer = () => device.manage()
     ipcMain.handle(IPC.adminPair, (_e, code?: string) => device.manage(code))
     app.once('before-quit', () => {
       device.stop()
@@ -552,6 +558,20 @@ function start(): void {
     })
     ipcMain.handle(IPC.getPanels, () => panelState())
     ipcMain.handle(IPC.takeConfigSection, () => takeConfigSection())
+    const productTable = () => {
+      if (!feishuSync) throw new Error('产品信息表还没准备好，稍等一下')
+      return feishuSync
+    }
+    ipcMain.handle(IPC.getProductTable, () => productTable().view())
+    ipcMain.handle(IPC.syncProductTable, () => {
+      productTable().requestSync()
+      return productTable().view()
+    })
+    ipcMain.handle(IPC.useProductTable, (_e, origin: unknown) => {
+      if (origin !== 'file' && origin !== 'feishu') throw new Error('选用的产品信息表不对')
+      catalog?.use(origin)
+      return productTable().view()
+    })
     ipcMain.handle(IPC.getSessionProducts, () => sessionProductsView(sessionProducts(), catalog?.getStatus() ?? { count: 0 }))
     ipcMain.handle(IPC.productMetricsGetState, () => productMetrics.getState())
     ipcMain.handle(IPC.openLiveScreen, (_e, rawVariant?: unknown, rawOptions?: unknown) => {
@@ -849,6 +869,7 @@ function start(): void {
       main.window.on('session-end', () => stability.markCleanExit())
       const productCatalog = createProductCatalog(app.getPath('userData'), () => config.get().products)
       catalog = productCatalog
+      feishuSync = createFeishuSync(productCatalog, () => adminPeer?.() ?? { address: '', online: false })
       installPage(main)
       if (probeEnabled && bridge) startProbe(bridge, main.page.webContents)
       timeline.start()

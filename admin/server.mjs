@@ -9,6 +9,7 @@ import { pathToFileURL } from 'node:url'
 import { pair, PORT, LIMIT, IMAGE_LIMIT, PROBE_LIMIT, privateIP, seal, unseal } from '../src/main/admin/wire.ts'
 import { feedbackSender } from './feedback.mjs'
 import { createAcceptanceBridge } from './acceptance.mjs'
+import { createProductBridge } from './products.mjs'
 
 const local = 'http://127.0.0.1:18640'
 const secret = () => randomBytes(32).toString('base64url')
@@ -178,7 +179,7 @@ export async function feedbackFor(dir, ids) {
   } catch { return [] }
 }
 
-export function createAdmin(dir, ip, sendImage = feedbackSender(dir), acceptance = createAcceptanceBridge(dir)) {
+export function createAdmin(dir, ip, sendImage = feedbackSender(dir), acceptance = createAcceptanceBridge(dir), products = createProductBridge(dir)) {
   mkdirSync(dir, { mode: 0o700, recursive: true })
   const db = join(dir, 'devices.json')
   const devices = new Map()
@@ -299,11 +300,19 @@ export function createAdmin(dir, ip, sendImage = feedbackSender(dir), acceptance
     const catalog = acceptance?.catalog?.() ?? null
     const nextAcceptance = catalog && catalog.rev !== report.acceptanceRev ? catalog : undefined
     const hasFeedbackIds = Array.isArray(report.feedbackIds) && report.feedbackIds.length > 0
-    if (hasFeedbackIds || nextAcceptance) {
+    // 新版客户端才带 productRev；产品表和验收清单不挤在同一次响应里，下一次心跳再给
+    const wantsProducts = typeof report.productRev === 'string'
+    if (wantsProducts && report.productSync === true) products.requested()
+    if (hasFeedbackIds || nextAcceptance || wantsProducts) {
       const feedback = hasFeedbackIds ? await feedbackFor(dir, report.feedbackIds) : []
       if (!devices.has(d.id)) return
       const payload = { change: d.pending ?? null, feedback }
       if (nextAcceptance) payload.acceptance = nextAcceptance
+      if (wantsProducts) {
+        const table = products.table()
+        payload.productStatus = products.status()
+        if (table && !nextAcceptance && table.rev !== report.productRev) payload.products = table
+      }
       return seal(d.key, 'change/' + report.nonce, payload)
     }
     return seal(d.key, 'change/' + report.nonce, d.pending ?? null)
@@ -321,6 +330,7 @@ export function createAdmin(dir, ip, sendImage = feedbackSender(dir), acceptance
     if (x.action === 'list') {
       return {
         ip,
+        products: products.status(),
         acceptance: acceptance?.summary?.() ?? { total: 0, pendingCount: 0, syncedAt: null, syncing: false, error: '' },
         devices: [...devices.values()].map(d => {
           expire(d)
@@ -331,6 +341,7 @@ export function createAdmin(dir, ip, sendImage = feedbackSender(dir), acceptance
     if (x.action === 'refreshAcceptance') {
       return { acceptance: await acceptance.refresh() }
     }
+    if (x.action === 'refreshProducts') return { products: await products.refresh(x.force === true) }
     if (x.action === 'pair' && typeof x.name === 'string' && x.name.trim() && x.name.length <= 40) {
       const key = secret()
       const id = add(x.name.trim(), key)
@@ -355,14 +366,14 @@ export function createAdmin(dir, ip, sendImage = feedbackSender(dir), acceptance
     timer.unref()
     return { ok: true }
   })
-  return { ui, lan, token, acceptance }
+  return { ui, lan, token, acceptance, products }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const dir = join(homedir(), 'Library/Application Support/无人中控台管理')
   const ip = Object.values(networkInterfaces()).flat().find(n => !n.internal && privateIP(n.address))?.address
   if (!ip) throw Error('请先接入与直播电脑相同的局域网')
-  const { ui, lan, token, acceptance } = createAdmin(dir, ip)
+  const { ui, lan, token, acceptance, products } = createAdmin(dir, ip)
   const access = join(dir, 'session')
   function open() {
     execFile('/usr/bin/open', [local + '/#' + readFileSync(access, 'utf8')])
@@ -377,6 +388,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       void acceptance.refresh().catch(() => {})
       const acceptanceTimer = setInterval(() => { void acceptance.refresh().catch(() => {}) }, 5 * 60 * 1000)
       acceptanceTimer.unref()
+      products.tick()
+      setInterval(() => products.tick(), 60 * 1000).unref()
       console.log('管理后台已启动。关闭此窗口或按 Control + C 可停止后台。')
       open()
     })

@@ -1,13 +1,11 @@
 /** 把同一个商品的几行（一行一个颜色）合成一份能给回复模型看的资料。只认白名单里的列。 */
-import { PRODUCT_FACT_COLUMNS, type ProductFact } from '@shared/productCatalog'
+import { PRODUCT_FACT_COLUMNS, productHeaderKey as headerKey, type ProductFact } from '@shared/productCatalog'
 
 /** 单元格里这些写法等于没填：不给模型，免得它照着念“未定” */
 const EMPTY = /^(无|没有|未定|待定|不填写?|未填写?|暂无|未知|不详|待(核实|确认|补充)|n\/?a|[-—_/\\.。、]+)$/i
 const MAX_VALUE = 120
 const MAX_SELLING = 300
 const MAX_GROUPS = 4
-
-const headerKey = (s: string): string => s.normalize('NFKC').replace(/[(【[].*?[)】\]]/g, '').replace(/[\s*:_-]/g, '').toUpperCase()
 
 export function cleanCell(raw: string | undefined): string {
   const t = (raw ?? '').replace(/[<>]/g, ' ').replace(/\s+/g, ' ').trim()

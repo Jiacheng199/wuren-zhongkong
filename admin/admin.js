@@ -25,6 +25,19 @@ function renderAcceptance(a) {
   $('acceptanceError').hidden = !a.error
   text('acceptanceError', a.error || '')
 }
+let productsRefreshing = false
+function renderProducts(p) {
+  if (!p) return
+  const busy = productsRefreshing || p.syncing
+  $('refreshProducts').disabled = busy
+  text('refreshProducts', busy ? '刷新中…' : '刷新产品信息表')
+  text('productMeta', p.syncedAt
+    ? number(p.products) + ' 个商品 · 已上架没填抖店商品ID ' + number(p.listedWithoutId) + ' 行 · 最近同步 ' + clock(p.syncedAt)
+    : '尚未同步')
+  const notes = [p.error, p.missingColumns.length ? '飞书里没找到这几列：' + p.missingColumns.join('、') : ''].filter(Boolean)
+  $('productError').hidden = !notes.length
+  text('productError', notes.join('；'))
+}
 async function api(action, fields = {}) {
   const res = await fetch('/api', {
     method: 'POST', headers: { Authorization: 'Bearer ' + sessionStorage.getItem('access'), 'Content-Type': 'application/json' },
@@ -203,9 +216,10 @@ function reset(id) {
 async function refresh() {
   const n = ++sequence
   try {
-    const { devices, ip, acceptance } = await api('list')
+    const { devices, ip, acceptance, products } = await api('list')
     if (n !== sequence) return
     renderAcceptance(acceptance)
+    renderProducts(products)
     text('network', '局域网　' + ip + '　·　' + devices.filter(d => d.online).length + ' 台在线')
     device = devices.find(d => d.id === selected) ?? devices[0]
     if (selected !== device?.id) reset(device?.id)
@@ -312,6 +326,19 @@ $('refreshAcceptance').onclick = async () => {
     acceptanceRefreshing = false
     renderAcceptance({ ...(lastAcceptance ?? { total: 0, pendingCount: 0, syncedAt: null }), syncing: false, error: err.message })
   }
+}
+$('refreshProducts').onclick = async () => {
+  if (productsRefreshing) return
+  productsRefreshing = true
+  $('refreshProducts').disabled = true
+  let next
+  try {
+    next = (await api('refreshProducts')).products
+    if (next.error?.includes('少了一半以上') && confirm(next.error + '。确认飞书里是对的，照样更新？')) next = (await api('refreshProducts', { force: true })).products
+  } catch (err) { alert(err.message) }
+  productsRefreshing = false
+  if (next) renderProducts(next)
+  else $('refreshProducts').disabled = false
 }
 refresh()
 setInterval(refresh, 5000)

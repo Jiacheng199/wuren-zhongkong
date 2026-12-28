@@ -7,7 +7,7 @@ import type { CommentAssistantState } from '../main/comments/types'
 import type { SelfCheckReport } from '../main/selfcheck/types'
 import type { HotfixActionResult, HotfixStatus, HotfixTarget } from './hotfix'
 import type { LiveScreenVariant, OpenLiveScreenOptions, ProductMetricsState } from './productMetrics'
-import type { SessionProductsView } from './productCatalog'
+import type { ProductTableView, SessionProductsView } from './productCatalog'
 import type { CommentHistory, ImportApi, RecapReport, RecapSession } from './recap'
 import type { AppSettingsInput, AppSettingsStatus, CartReadStatus, EngineState, LogEntry, ModelApiInput, ModelApiStatus, ModelApiTestResult, ModelListResult, ModelPurpose, PageProbeExportResult, PageWindowState, SessionConfig, UpdateInfo } from './types'
 
@@ -59,6 +59,10 @@ export const IPC = {
   importProducts: 'config:importProducts',
   /** 本场商品挂上了哪些产品信息（RD-0092） */
   getSessionProducts: 'products:session',
+  /** 产品信息表：飞书同步情况、马上同步、换用哪一份 */
+  getProductTable: 'products:table',
+  syncProductTable: 'products:table:sync',
+  useProductTable: 'products:table:use',
   recentLogs: 'log:recent',
   openWindow: 'app:openWindow',
   /** 关掉在主窗口里打开的面板（开播配置、复盘、反馈）或提词屏 */
@@ -184,6 +188,9 @@ export interface WzkApi extends ImportApi {
   importProducts(): Promise<SessionConfig | null>
   /** 本场商品（页面上读到的列表）挂上了哪些产品信息，只读；旧版主程序没有 */
   getSessionProducts?(): Promise<SessionProductsView>
+  getProductTable?(): Promise<ProductTableView>
+  syncProductTable?(): Promise<ProductTableView>
+  useProductTable?(origin: 'file' | 'feishu'): Promise<ProductTableView>
 
   recentLogs(limit: number): Promise<LogEntry[]>
   /** section 只对 config 有用：打开后停在哪一页 */
