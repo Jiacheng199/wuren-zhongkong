@@ -24,7 +24,9 @@ import type { LocateResultEx, PageBlockerKind } from '../../preload/page/protoco
 import { formatCoveredMessage } from './blockerMessage'
 
 /** 执行器需要的桥：clickAt 可以多收一个 signal（createPageBridge 返回的桥支持） */
-export type ExecutorBridge = Pick<PageBridge, 'getSnapshot' | 'locate'> & {
+export type ExecutorBridge = Pick<PageBridge, 'locate'> & {
+  /** 后台讲解的桥在点之前读到两行同时在讲会等一小会儿，signal 用来立刻打断 */
+  getSnapshot(signal?: AbortSignal): Promise<PageSnapshot>
   clickAt(rect: Rect, signal?: AbortSignal): Promise<void>
 } & Partial<Pick<FlashBridge, 'readForm' | 'typeText' | 'pressKey'>> &
   /** 有这几个方法才能回复评论 */
@@ -129,17 +131,22 @@ const squash = (s: string | undefined): string => (s ?? '').replace(/\s+/g, '')
 
 const fail = (detail: string): ExecResult => ({ ok: false, verified: false, detail })
 
+/** 正在讲解的行。切换商品时页面会短暂同时亮着新旧两行，所以可能不止一行 */
+export const explainingRows = (snap: Pick<PageSnapshot, 'cart'>): CartItem[] => snap.cart.filter((c) => c.explaining)
+/** “1、5 号” */
+export const rowNames = (rows: CartItem[]): string => `${rows.map((c) => c.cartIndex).join('、')} 号`
+
 /** 可以被 signal 打断的等待；被打断时立刻返回 */
-function sleep(ms: number, signal: AbortSignal): Promise<void> {
+export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
-    if (signal.aborted || ms <= 0) return resolve()
+    if (signal?.aborted || ms <= 0) return resolve()
     const done = (): void => {
       clearTimeout(timer)
-      signal.removeEventListener('abort', done)
+      signal?.removeEventListener('abort', done)
       resolve()
     }
     const timer = setTimeout(done, ms)
-    signal.addEventListener('abort', done, { once: true })
+    signal?.addEventListener('abort', done, { once: true })
   })
 }
 
@@ -159,8 +166,8 @@ interface Plan {
   cartIndex?: number
   /** 点完要连续读到两次目标状态才算成功（续弹：防止“刚点完还没变、过一会儿讲解被关掉”） */
   confirmTwice?: boolean
-  /** 点完没读到目标状态时的说明（不写就用通用的那句） */
-  mismatchDetail?: string
+  /** 点完没读到目标状态时的说明，按最后一次读到的页面写（不写或返回 undefined 就用通用的那句） */
+  mismatchDetail?(snap: PageSnapshot): string | undefined
   /**
    * 自动、定期发生的动作（续弹）：要滚动列表时先看运营是不是刚动过页面，滚过去做完要滚回原位置；
    * 滚动找行的时间上限也更短。
@@ -196,6 +203,12 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
     const pin = record.pageTarget
     const targetCheck = pin ? { pageTarget: pin } : {}
     const matchesRow = (item: CartItem): boolean => !pin || (pin.rowId === item.pageRowId && pin.title === item.title)
+    /** 只剩目标这一行在讲。新旧两行都亮着是还没切换完，不算 */
+    const onlyExplaining = (snap: PageSnapshot): boolean => {
+      const on = explainingRows(snap)
+      return on.length === 1 && on[0]!.cartIndex === record.cartIndex && matchesRow(on[0]!) && snap.cart.filter((c) => c.cartIndex === record.cartIndex).length === 1
+    }
+    const waited = `等了 ${seconds(verifyTimeoutMs)} 秒页面`
     switch (record.kind) {
       case 'explain': {
         const cartIndex = record.cartIndex
@@ -218,7 +231,13 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
             if (item.explaining) return { ok: true, verified: true, detail: `${cartIndex} 号已经在讲解中，没有重复点击` }
             return undefined
           },
-          achieved: (snap) => find(snap).length === 1 && find(snap)[0]!.explaining && matchesRow(find(snap)[0]!),
+          achieved: onlyExplaining,
+          mismatchDetail(snap) {
+            const on = explainingRows(snap)
+            if (on.length > 1) return `点了 ${cartIndex} 号的“讲解”，但${waited}还是同时显示 ${rowNames(on)}在讲解`
+            if (on.length === 1 && on[0]!.cartIndex !== cartIndex) return `点了 ${cartIndex} 号的“讲解”，但${waited}显示在讲解的是 ${rowNames(on)}`
+            return undefined
+          },
           successDetail: `已点击 ${cartIndex} 号“讲解”，页面显示讲解中`
         }
       }
@@ -226,7 +245,6 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
         const cartIndex = record.cartIndex
         if (cartIndex === undefined) return fail('续弹动作没有带商品序号')
         const find = (snap: PageSnapshot): CartItem[] => snap.cart.filter((c) => c.cartIndex === cartIndex)
-        const stillOn = (snap: PageSnapshot): boolean => find(snap).length === 1 && find(snap)[0]!.explaining && matchesRow(find(snap)[0]!)
         return {
           target: { type: 'cartButton', cartIndex, button: POP_BUTTON, ...targetCheck } as unknown as LocateTarget,
           cartIndex,
@@ -245,9 +263,14 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
             if (!item.explaining) return fail(`${cartIndex} 号现在不在讲解中，没有点“弹出讲解卡”`)
             return undefined
           },
-          achieved: stillOn,
+          achieved: onlyExplaining,
           confirmTwice: true,
-          mismatchDetail: `点了 ${cartIndex} 号的“弹出讲解卡”，但回读时 ${cartIndex} 号不在讲解中了`,
+          mismatchDetail(snap) {
+            const on = explainingRows(snap)
+            return on.length > 1
+              ? `点了 ${cartIndex} 号的“弹出讲解卡”，但${waited}还是同时显示 ${rowNames(on)}在讲解`
+              : `点了 ${cartIndex} 号的“弹出讲解卡”，但回读时 ${cartIndex} 号不在讲解中了`
+          },
           successDetail: `已点击 ${cartIndex} 号“弹出讲解卡”，页面仍显示讲解中`,
           courteous: true
         }
@@ -347,6 +370,9 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
     })
 
     let clicks = 0
+    /** 点了，但等到超时页面还不是目标状态 */
+    const mismatch = (snap: PageSnapshot): ExecResult =>
+      fail(p.mismatchDetail?.(snap) ?? `点了 ${p.label}，但 ${seconds(verifyTimeoutMs)} 秒内页面没有变成预期状态${clicks > 1 ? `（共点了 ${clicks} 次）` : ''}`)
     /** 被挡住了：告诉外面（后台操作页要把页面调出来），回调出错不影响执行结果 */
     const covered = (info: Omit<CoveredInfo, 'recordId'>): void => {
       try {
@@ -473,7 +499,13 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
     async function perform(): Promise<ExecResult> {
     for (let attempt = 0; ; attempt++) {
       // 1. 读页面
-      const snap = await bridge.getSnapshot()
+      let snap: PageSnapshot
+      try {
+        snap = await bridge.getSnapshot(signal)
+      } catch (error) {
+        if (signal.aborted) return aborted(clicks > 0)
+        throw error
+      }
       if (signal.aborted) return aborted(clicks > 0)
       step('snapshot', `页面 ${snap.page}，购物车 ${snap.cart.length} 个，福袋和券 ${snap.grants.length} 个`)
       if (!snap.loggedIn || snap.page === 'login') return fail('登录已失效，请重新登录')
@@ -519,8 +551,8 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
       }
       const pre = p.precheck(snap)
       if (pre) {
-        // 重试时发现已经成功：是上一次点击生效得晚
-        if (clicks > 0 && pre.ok) return { ok: true, verified: true, detail: p.successDetail }
+        // 重试时发现已经成功：是上一次点击生效得晚。新旧两行还都亮着不算成功，也不再点
+        if (clicks > 0 && pre.ok) return p.achieved(snap) ? { ok: true, verified: true, detail: p.successDetail } : mismatch(snap)
         return clicks > 0 ? fail(`点击后页面状态不对：${pre.detail ?? ''}`) : pre
       }
       // 1.6 目标行画出来了，但没完全露在屏幕上（卡在列表边上，或者在屏幕外的缓冲行里）：用滚轮把它挪到列表中间
@@ -629,10 +661,11 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
       const deadline = now() + verifyTimeoutMs
       const need = p.confirmTwice ? 2 : 1
       let good = 0
+      let after: PageSnapshot
       for (;;) {
         await sleep(verifyPollMs, signal)
         if (signal.aborted) return aborted(true)
-        const after = await bridge.getSnapshot()
+        after = await bridge.getSnapshot()
         if (signal.aborted) return aborted(true)
         good = p.achieved(after) ? good + 1 : 0
         if (good >= need) {
@@ -644,7 +677,7 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
       }
       step('verify', `${verifyTimeoutMs} 毫秒内页面没有变化`)
       if (attempt >= p.retries) {
-        return fail(p.mismatchDetail ?? `点了 ${p.label}，但 ${Math.round(verifyTimeoutMs / 100) / 10} 秒内页面没有变成预期状态${clicks > 1 ? `（共点了 ${clicks} 次）` : ''}`)
+        return mismatch(after)
       }
     }
     }

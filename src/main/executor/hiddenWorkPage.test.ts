@@ -4,7 +4,7 @@
  * 6 号“讲解”在 (1305, 673) 68×32，Y 在视口内、X 超出右边界。
  */
 import { EventEmitter } from 'node:events'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PageRules, Rect } from '@shared/adapter'
 import type { ActionRecord } from '@shared/types'
 import { BAIYING_RULES, MOCK_RULES } from '../../preload/page/defaultRules'
@@ -735,5 +735,156 @@ describe('RD-0076 隐藏工作页虚拟列表滚回旧在讲商品与并发讲�
     await bridge2.locate({ type: 'cartButton', cartIndex: 3, button: 'explainPop' } as never)
     await expect(bridge2.clickAt(ROW_RECT)).rejects.toThrow('3 号现在不在讲解中，没有点“弹出讲解卡”')
     expect(ctx2.clicks).toHaveLength(0)
+  })
+
+  describe('RD-0084 切换商品时页面短暂同时显示新旧两行在讲', () => {
+    beforeEach(() => {
+      vi.useFakeTimers()
+      vi.setSystemTime(1_000_000)
+    })
+    afterEach(() => vi.useRealTimers())
+
+    /** 正在讲 5 号，要切到 1 号。before / after：离开始、离点击多少毫秒时，页面上哪几行亮着“讲解中” */
+    function switching(lit: { before?: (ms: number) => number[]; after?: (ms: number) => number[] }, kind: 'explain' | 'explainPop' = 'explain') {
+      const catalog = makeCatalog(6, true)
+      const from = Date.now()
+      const clicks: number[] = []
+      const on = (): number[] =>
+        clicks.length === 0 ? (lit.before?.(Date.now() - from) ?? [5]) : (lit.after?.(Date.now() - clicks[0]!) ?? [1])
+      const snap = () => makeSnap([1, 2, 3, 4, 5, 6], on(), catalog, { cartPartial: false })
+      const source = {
+        getSnapshot: async () => snap(),
+        cartView: async () => ({
+          rows: [1, 2, 3, 4, 5, 6].map((cartIndex) => ({ cartIndex, rect: { x: 0, y: cartIndex * 60, width: 600, height: 56 }, visible: 'full' as const })),
+          visibleHeight: 360,
+          rowHeight: 60
+        }),
+        locate: async () => ({ found: true, visible: true, rect: ROW_RECT, text: kind === 'explainPop' ? '弹出讲解卡' : on().includes(1) ? '取消讲解' : '讲解' }),
+        clickAt: async (_rect: Rect, signal?: AbortSignal, recheck?: () => Promise<void>) => {
+          await recheck?.()
+          if (signal?.aborted) throw Error('已中止')
+          clicks.push(Date.now())
+        }
+      } as unknown as PageBridgeEx
+      const record = makeRecord(kind, 1)
+      const bridge = originalExplain(source, snap(), record, catalog[0], () => {}, async () => {}, undefined, { catalogRows: catalog })
+      const executor = createExecutor({ bridge })
+      return {
+        bridge,
+        clicks,
+        async run(signal = new AbortController().signal) {
+          const p = executor.execute(record, signal)
+          await vi.advanceTimersByTimeAsync(10_000)
+          return p
+        },
+        start: (signal: AbortSignal) => executor.execute(record, signal)
+      }
+    }
+
+    it('点完先两行都亮、再只剩 1 号：算成功，只点一次', async () => {
+      const { run, clicks } = switching({ after: (ms) => (ms < 700 ? [1, 5] : [1]) })
+      expect(await run()).toEqual({ ok: true, verified: true, detail: '已点击 1 号“讲解”，页面显示讲解中' })
+      expect(clicks).toHaveLength(1)
+    })
+
+    it('点完一直两行都亮：等到超时才报失败，写明是哪两号，只点一次', async () => {
+      const { run, clicks } = switching({ after: () => [1, 5] })
+      expect(await run()).toEqual({ ok: false, verified: false, detail: '点了 1 号的“讲解”，但等了 3 秒页面还是同时显示 1、5 号在讲解' })
+      expect(clicks).toHaveLength(1)
+    })
+
+    it('点完变成别的商品在讲：报失败并写明是几号，只点一次', async () => {
+      const { run, clicks } = switching({ after: (ms) => (ms < 700 ? [1, 3] : [3]) })
+      expect(await run()).toEqual({ ok: false, verified: false, detail: '点了 1 号的“讲解”，但等了 3 秒页面显示在讲解的是 3 号' })
+      expect(clicks).toHaveLength(1)
+    })
+
+    it('点之前短暂两行都亮：等它稳定后照常点一次', async () => {
+      const { run, clicks } = switching({ before: (ms) => (ms < 400 ? [3, 5] : [5]) })
+      expect(await run()).toMatchObject({ ok: true, verified: true })
+      expect(clicks).toHaveLength(1)
+      expect(clicks[0]! - 1_000_000).toBeGreaterThanOrEqual(400)
+    })
+
+    it('点之前一直两行都亮：最多等 1 秒左右，不点，报失败', async () => {
+      const { start, clicks } = switching({ before: () => [3, 5] })
+      let done: unknown
+      void start(new AbortController().signal).then((r) => (done = r))
+      await vi.advanceTimersByTimeAsync(900)
+      expect(done).toBeUndefined()
+      await vi.advanceTimersByTimeAsync(300)
+      expect(done).toMatchObject({ ok: false, verified: false, detail: expect.stringContaining('讲解状态变化，未继续操作（页面同时显示 3、5 号在讲解）') })
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(clicks).toHaveLength(0)
+    })
+
+    it('等的时候 1 号自己变成在讲：不点（再点会变成取消讲解）', async () => {
+      const { run, clicks } = switching({ before: (ms) => (ms < 400 ? [1, 5] : [1]) })
+      expect(await run()).toMatchObject({ ok: true, detail: '1 号已经在讲解中，没有重复点击' })
+      expect(clicks).toHaveLength(0)
+    })
+
+    it('发点击前最后一次核对时才两行都亮：稳定后再点；一直不稳定或者变成 1 号在讲就不点', async () => {
+      const last = async (before: (ms: number) => number[]) => {
+        const ctx = switching({ before })
+        const click = ctx.bridge.clickAt(ROW_RECT).then(() => '点了', (e: Error) => e.message)
+        await vi.advanceTimersByTimeAsync(3000)
+        return [await click, ctx.clicks.length]
+      }
+      expect(await last((ms) => (ms < 300 ? [3, 5] : [5]))).toEqual(['点了', 1])
+      expect(await last(() => [3, 5])).toEqual([expect.stringContaining('讲解状态变化，未继续操作'), 0])
+      expect(await last((ms) => (ms < 300 ? [1, 5] : [1]))).toEqual(['讲解按钮或状态已变化，未点击', 0])
+    })
+
+    it('一次动作里点之前总共只等 1 秒左右，不会每读一次都重新等', async () => {
+      const { bridge, clicks } = switching({ before: (ms) => (ms < 700 || ms >= 800 ? [3, 5] : [5]) })
+      const first = bridge.getSnapshot()
+      await vi.advanceTimersByTimeAsync(700)
+      expect((await first).currentExplainCartIndex).toBe(5)
+      await vi.advanceTimersByTimeAsync(100)
+      let failed = false
+      void bridge.clickAt(ROW_RECT).catch(() => (failed = true))
+      await vi.advanceTimersByTimeAsync(500)
+      expect(failed).toBe(true)
+      expect(clicks).toHaveLength(0)
+    })
+
+    it('等稳定的时候一键接管：立刻停，不点', async () => {
+      for (const before of [() => [3, 5], (ms: number) => (ms < 260 ? [3, 5] : [5])]) {
+        const { start, clicks } = switching({ before })
+        const c = new AbortController()
+        let done: { ok: boolean } | undefined
+        void start(c.signal).then((r) => (done = r))
+        await vi.advanceTimersByTimeAsync(250)
+        expect(done).toBeUndefined()
+        c.abort()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(done).toMatchObject({ ok: false, verified: false, detail: '已中止（一键接管），没有点击' })
+        await vi.advanceTimersByTimeAsync(10_000)
+        expect(clicks).toHaveLength(0)
+      }
+    })
+
+    it('发点击前最后一次核对时等稳定，这时一键接管：立刻停，不点', async () => {
+      const { bridge, clicks } = switching({ before: () => [3, 5] })
+      const c = new AbortController()
+      let failed = false
+      void bridge.clickAt(ROW_RECT, c.signal).catch(() => (failed = true))
+      await vi.advanceTimersByTimeAsync(250)
+      expect(failed).toBe(false)
+      c.abort()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(failed).toBe(true)
+      expect(clicks).toHaveLength(0)
+    })
+
+    it('续弹：点完短暂两行都亮，稳定回 1 号后连读两次才算成功；一直两行都亮就报失败', async () => {
+      const settled = switching({ before: () => [1], after: (ms) => (ms < 700 ? [1, 5] : [1]) }, 'explainPop')
+      expect(await settled.run()).toMatchObject({ ok: true, verified: true })
+      expect(settled.clicks).toHaveLength(1)
+      const stuck = switching({ before: () => [1], after: () => [1, 5] }, 'explainPop')
+      expect(await stuck.run()).toEqual({ ok: false, verified: false, detail: '点了 1 号的“弹出讲解卡”，但等了 3 秒页面还是同时显示 1、5 号在讲解' })
+      expect(stuck.clicks).toHaveLength(1)
+    })
   })
 })

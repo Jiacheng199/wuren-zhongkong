@@ -4,8 +4,8 @@ import type { ActionRecord } from '@shared/types'
 import type { PageSnapshotEx } from '../../preload/page/protocol'
 import type { PageBridgeEx } from './bridge'
 import type { CatalogRow } from './cartCatalog'
-import type { ExecutorBridge } from './executor'
-import { liveKey } from './pairedExplain'
+import { explainingRows, rowNames, type ExecutorBridge } from './executor'
+import { liveKey, settleExplain } from './pairedExplain'
 import { formatRecheckCoveredMessage } from './blockerMessage'
 import type { WorkPageState } from './sameSessionGuard'
 
@@ -146,7 +146,8 @@ export function originalExplain(
       ? { cartIndex: snap.currentExplainCartIndex, title: '' }
       : undefined
   let clicked = false
-  const getSnapshot = async () => {
+  // 点之前读到新旧两行同时在讲：等它稳定。点完以后不在这里等，交给执行器的回读
+  const read = settleExplain(async () => {
     check()
     const s = await source.getSnapshot()
     check()
@@ -155,11 +156,14 @@ export function originalExplain(
     if (matches.length > 1 || matches.some(r => r.cartIndex !== n || r.productId !== row.productId || r.pageRowId !== row.pageRowId || r.title !== row.title)) {
       throw Error('商品身份或排序变化，未继续操作')
     }
-    const explainingRows = s.cart.filter(r => r.explaining)
-    const explainingRow = explainingRows[0]
-    if (explainingRows.length > 1 || explainingRow?.cartIndex !== s.currentExplainCartIndex) {
-      throw Error('讲解状态变化，未继续操作')
-    }
+    return s
+  }, s => !clicked && explainingRows(s).length > 1)
+  const getSnapshot = async (signal?: AbortSignal) => {
+    const s = await read(signal)
+    const explaining = explainingRows(s)
+    const explainingRow = explaining[0]
+    if (!clicked && explaining.length > 1) throw Error(`讲解状态变化，未继续操作（页面同时显示 ${rowNames(explaining)}在讲解）`)
+    if (explainingRow?.cartIndex !== s.currentExplainCartIndex) throw Error('讲解状态变化，未继续操作')
     if (!overrideManual() && !clicked && s.currentExplainCartIndex !== undefined && s.currentExplainCartIndex !== n) {
       if (baselineExplain !== undefined) {
         if (!explainingRow || !matchesExplainRow(baselineExplain, explainingRow)) {
@@ -215,7 +219,7 @@ export function originalExplain(
     scrollAt: async (_point, delta, signal) => { check(); onInputSent?.(); await source.scrollCartBy(delta, signal, Date.now() + 200) },
     clickAt: (rect, signal) => source.clickAt(rect, signal, async () => {
       await verifyBrowser()
-      const latest = await getSnapshot()
+      const latest = await getSnapshot(signal)
       const item = latest.cart.find(r => r.cartIndex === n)
       const found = await locatePassive()
       check()

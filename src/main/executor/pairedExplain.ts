@@ -4,12 +4,44 @@ import type { LocateTargetEx, PageSnapshotEx } from '../../preload/page/protocol
 import type { PageBridgeEx } from './bridge'
 import type { CatalogRow } from './cartCatalog'
 import { formatRecheckCoveredMessage } from './blockerMessage'
-import type { ExecutorBridge } from './executor'
+import { explainingRows, sleep, type ExecutorBridge } from './executor'
 
 export function liveKey(snap: PageSnapshotEx): string | undefined {
   const id = snap.liveIdentity
   if (snap.cartRestricted || snap.offline || snap.page !== 'liveConsole' || !snap.live || !snap.loggedIn || !id?.account || !id.shop || !id.room) return
   return JSON.stringify([id.account, id.shop, id.room])
+}
+
+/** 点之前等讲解状态稳定：一次动作总共最多等 1 秒。页面只认登记后 2 秒内的软件点击，不能再长 */
+const SETTLE_MS = 1000
+const SETTLE_POLL_MS = 100
+
+/**
+ * 切换商品时页面会短暂同时亮着新旧两行，这时不能点：点到正在讲解的商品会变成“取消讲解”。
+ * 返回的函数会重读到 unclear 不成立为止；等不到、或者被接管了，就交回最后读到的，由调用方拒点。
+ */
+export function settleExplain<T>(read: () => Promise<T>, unclear: (value: T) => boolean): (signal?: AbortSignal) => Promise<T> {
+  let left = SETTLE_MS
+  return async signal => {
+    let value = await read()
+    while (unclear(value) && left > 0) {
+      const from = Date.now()
+      await sleep(SETTLE_POLL_MS, signal)
+      if (signal?.aborted) break
+      value = await read()
+      left -= Math.max(SETTLE_POLL_MS, Date.now() - from)
+    }
+    return value
+  }
+}
+
+/** 点完以后还没切换完的那一页：新旧两行都亮着，或者目标行只在另一页亮了。两页都切换完返回 undefined */
+function switchingPage(front: PageSnapshotEx, back: PageSnapshotEx, n: number | undefined): PageSnapshotEx | undefined {
+  const two = [back, front].find(p => explainingRows(p).length > 1)
+  if (two) return two
+  const a = front.cart.find(r => r.cartIndex === n)
+  const b = back.cart.find(r => r.cartIndex === n)
+  return a && b && a.explaining !== b.explaining ? (a.explaining ? back : front) : undefined
 }
 
 function sameProduct(a: CatalogRow | CartItem, b: CartItem): boolean {
@@ -30,7 +62,7 @@ export function checkPair(
   key: string,
   record: ActionRecord,
   cached?: CatalogRow,
-  options?: { overrideManual?: boolean }
+  options?: { overrideManual?: boolean; clicked?: boolean }
 ): void {
   if (liveKey(front) !== key || liveKey(back) !== key) throw Error('两页账号、店铺或直播场次无法核对')
   if ([front, back].some(p => p.cartRestricted || p.missing.some(m => ['cart', 'cart.index', 'cart.title'].includes(m)))) throw Error('商品列表无法核实，请恢复全部商品和默认排序')
@@ -47,9 +79,11 @@ export function checkPair(
   if (record.pageTarget && (a.pageRowId !== record.pageTarget.rowId || a.title !== record.pageTarget.title)) throw Error('讲解商品已变化')
   if (record.productId && record.productId !== b.productId) throw Error('讲解商品编号不符')
   for (const page of [front, back]) {
-    const active = page.cart.filter(r => r.explaining)
-    if (active.length > 1 || active[0]?.cartIndex !== page.currentExplainCartIndex) throw Error('页面讲解状态不明确')
+    const active = explainingRows(page)
+    if ((!options?.clicked && active.length > 1) || active[0]?.cartIndex !== page.currentExplainCartIndex) throw Error('页面讲解状态不明确')
   }
+  // 点完以后两页先后变过来是正常的，由执行器接着等，不在这里判失败
+  if (options?.clicked && switchingPage(front, back, n)) return
   if (rows[0] && rows[0].explaining !== b.explaining) throw Error('两页目标商品讲解状态不同步')
   const allowExplainDrift = options?.overrideManual === true && record.kind === 'explain'
   if (!allowExplainDrift) {
@@ -78,11 +112,15 @@ export function pairedBridge(
   let clicked = false
   let initial = startingPage
   const pop = record.kind === 'explainPop'
-  const read = async (required = false) => {
+  const readPages = settleExplain(async () => {
     checkActive()
-    const [a, b] = await Promise.all([front.getSnapshot(), back.getSnapshot()])
+    const pages = await Promise.all([front.getSnapshot(), back.getSnapshot()])
     checkActive()
-    if (liveKey(a) !== key || liveKey(b) !== key) throw Error('后台讲解的登录状态或直播场次已变化')
+    if (pages.some(p => liveKey(p) !== key)) throw Error('后台讲解的登录状态或直播场次已变化')
+    return pages
+  }, pages => !clicked && pages.some(p => explainingRows(p).length > 1))
+  const read = async (required = false, signal?: AbortSignal) => {
+    const [a, b] = await readPages(signal)
     initial ??= a
     const allowOverride = overrideManual()
     if (!clicked && a.currentExplainCartIndex !== initial.currentExplainCartIndex && !offscreen(a, initial.currentExplainCartIndex)) {
@@ -98,12 +136,13 @@ export function pairedBridge(
       }
     }
     if (required || b.cart.some(r => r.cartIndex === record.cartIndex)) {
-      checkPair(a, b, key, record, cached, { overrideManual: allowOverride })
+      checkPair(a, b, key, record, cached, { overrideManual: allowOverride, clicked })
     }
-    return b
+    // 点完以后只要有一页没切换完，就把那一页交给执行器，它会接着等
+    return (clicked ? switchingPage(a, b, record.cartIndex) : undefined) ?? b
   }
   return {
-    getSnapshot: () => read(clicked),
+    getSnapshot: signal => read(clicked, signal),
     cartView: async (o) => {
       checkActive()
       const view = await back.cartView(o)
@@ -126,7 +165,7 @@ export function pairedBridge(
       if (!button || (pop ? button.type !== 'cartButton' || button.button !== 'explainPop' : button.type !== 'explainButton') ||
           !('cartIndex' in button) || button.cartIndex !== record.cartIndex || clicked) throw Error('后台拒绝重复或非讲解操作')
       await back.clickAt(rect, signal, async () => {
-        const page = await read(true)
+        const page = await read(true, signal)
         if ((page.currentExplainCartIndex === record.cartIndex) !== pop) {
           throw Error(pop ? `${record.cartIndex} 号现在不在讲解中，没有点“弹出讲解卡”` : '点击前讲解状态已变化')
         }

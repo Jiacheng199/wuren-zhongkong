@@ -64,6 +64,8 @@ export interface FakeBridge extends FlashBridge, ReplyBridge {
     ignoreFirstClicks?: number
     /** 点击后过多久页面才变，毫秒 */
     delayMs?: number
+    /** 换讲解商品后，旧的一行过多久才灭，毫秒（这段时间新旧两行都亮着）。Infinity 是一直不灭 */
+    overlapMs?: number
     /** 按钮被遮住 */
     covered?: boolean
     /** 把按钮上的文字换成这个 */
@@ -235,7 +237,9 @@ export function createFakeBridge(now: () => number = Date.now): FakeBridge {
       const item = drawn()[ci]!
       hit(`explain:${item.cartIndex}`)
       const wasOn = item.explaining
-      state.cart.forEach((c) => (c.explaining = false))
+      const off = (): void => state.cart.forEach((c) => c !== item && (c.explaining = false))
+      if (!bridge.faults.overlapMs) off()
+      else if (Number.isFinite(bridge.faults.overlapMs)) setTimeout(off, bridge.faults.overlapMs)
       item.explaining = !wasOn
       return
     }
