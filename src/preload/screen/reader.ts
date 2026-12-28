@@ -819,6 +819,8 @@ type OverviewMetricKey = keyof ScreenOverviewMetrics
 
 function normalizeOverviewLabel(raw: string | null | undefined): string {
   if (!raw) return ''
+  // 括号里写着“近5分钟”“退款”之类的是另一个指标，不能去掉括号后当成累计值（RD-0089）
+  if (/[（(][^）)]*(?:分钟|小时|昨|退|取消|目标|预计|最高|峰值|人均)[^）)]*[）)]/.test(raw)) return ''
   return raw
     .replace(/[—–－﹣‑−]/g, '-')
     .replace(/[（(][^）)]{1,10}[）)]/g, '')
@@ -897,6 +899,8 @@ export function matchOverviewMetricKey(rawLabel: string | null | undefined): Ove
     !text.includes('占比') &&
     !text.includes('金额') &&
     (text === '成交订单' ||
+      text === '直播间成交订单数' ||
+      text === '本场成交订单数' ||
       text === '成交订单数' ||
       text === '累计成交订单' ||
       text === '累计成交订单数' ||
@@ -933,6 +937,10 @@ export function matchOverviewMetricKey(rawLabel: string | null | undefined): Ove
       text === '累计成交金额' ||
       text === '支付金额' ||
       text === '累计支付金额' ||
+      text === '用户支付金额' ||
+      text === '直播间成交金额' ||
+      text === '直播间用户支付金额' ||
+      text === '本场成交金额' ||
       text === '实时成交额' ||
       text === '实时成交金额' ||
       text === '成交额' ||
@@ -1028,6 +1036,51 @@ function containerHasOtherOverviewLabel(container: Element, labelEl: Element, ow
   return false
 }
 
+const visibleBlockText = (el: Element): string => (isOwnVisible(el) ? readVisibleText(el, true).trim() : '')
+
+/** 数值的位置上明写着“-”“--”“暂无”：这个指标现在没有数，不能再去认旁边别的卡片的数字（RD-0089） */
+function isBlankValue(el: Element): boolean {
+  const text = visibleBlockText(el)
+  const lead = leadingSegment(text) ?? text
+  return lead !== '' && normalizeNumericInput(lead) === null
+}
+
+/** 像另一个指标的名字，例如“成交人数”“退款金额”“点击率” */
+const isMetricName = (text: string): boolean => /^[^\d¥%]{2,14}(?:数|额|率|量|价|时长|gmv)(?:[（(][^）)]*[）)])?$/i.test(text.replace(/\s+/g, ''))
+
+/** 旁边是一张完整的别的指标卡（有名字也有数字） */
+function isOtherMetricCard(el: Element): boolean {
+  let name = false
+  let value = false
+  for (const node of [el, ...Array.from(el.querySelectorAll('*'))]) {
+    if (node.children.length > 0 && !readDirectText(node)) continue
+    const text = node.children.length > 0 ? readDirectText(node) : visibleBlockText(node)
+    if (!text || !isOwnVisible(node)) continue
+    if (isMetricName(text)) name = true
+    else if (/\d/.test(text)) value = true
+    if (name && value) return true
+  }
+  return false
+}
+
+/** 同一层里属于这个标签的兄弟元素：碰到下一个指标名、别的指标卡就到头 */
+function ownSiblings(container: Element, labelEl: Element): Element[] {
+  const children = Array.from(container.children)
+  const at = children.findIndex((c) => c === labelEl || c.contains(labelEl))
+  const stop = (c: Element): boolean => isMetricName(visibleBlockText(c)) || isOtherMetricCard(c)
+  const after: Element[] = []
+  for (const c of children.slice(at + 1)) {
+    if (stop(c)) break
+    after.push(c)
+  }
+  const before: Element[] = []
+  for (const c of children.slice(0, at).reverse()) {
+    if (stop(c)) break
+    before.push(c)
+  }
+  return [...after, ...before]
+}
+
 function extractValueFromCandidateNodes(
   candidates: Element[],
   key: OverviewMetricKey,
@@ -1064,6 +1117,19 @@ export function readScreenOverview(
   if (!body) return undefined
 
   const result: ScreenOverviewMetrics = {}
+  /** 件数只在整页都没有订单数时才当单数用：两个混着认，数字会来回跳（RD-0089） */
+  let pieces: number | undefined
+  let orderLabelSeen = false
+  const put = (key: OverviewMetricKey, label: string, value: number | undefined): void => {
+    if (key === 'orderCount') {
+      if (label.includes('件数')) {
+        pieces ??= value
+        return
+      }
+      orderLabelSeen = true
+    }
+    if (value !== undefined) result[key] = value
+  }
   const allElements = Array.from(body.querySelectorAll('*'))
 
   for (const el of allElements) {
@@ -1084,13 +1150,13 @@ export function readScreenOverview(
       const directKey = matchOverviewMetricKey(directText)
       if (directKey && result[directKey] === undefined) {
         const children = Array.from(el.children)
-        const val =
-          extractValueFromCandidateNodes(children, directKey) ??
-          extractValueFromCandidateNodes(Array.from(el.querySelectorAll('*')), directKey)
-        if (val !== undefined) {
-          result[directKey] = val
-          continue
-        }
+        const blank = children.some(isBlankValue)
+        const val = blank
+          ? undefined
+          : (extractValueFromCandidateNodes(children, directKey) ??
+            extractValueFromCandidateNodes(Array.from(el.querySelectorAll('*')), directKey))
+        put(directKey, directText, val)
+        if (blank || val !== undefined) continue
       }
     }
 
@@ -1107,12 +1173,14 @@ export function readScreenOverview(
       if (hasInnerMatchingChild) continue
 
       let found: number | undefined
+      let blank = false
 
       // 2a. 优先检查紧邻下一个兄弟元素（兼容 <dl><dt>标签</dt><dd>数值</dd></dl>）
       const nextSib = el.nextElementSibling
       if (nextSib && isOwnVisible(nextSib) && !isInsideExcludedOverviewZone(nextSib, excludedContainers)) {
         const nextText = readVisibleText(nextSib, true)
-        if (matchOverviewMetricKey(nextText) === undefined) {
+        if (isBlankValue(nextSib)) blank = true
+        else if (matchOverviewMetricKey(nextText) === undefined && !isMetricName(nextText) && !isOtherMetricCard(nextSib)) {
           found =
             extractValueFromCandidateNodes([nextSib], labelKey) ??
             extractValueFromCandidateNodes(Array.from(nextSib.querySelectorAll('*')), labelKey)
@@ -1121,21 +1189,25 @@ export function readScreenOverview(
 
       // 2b. 沿父容器向上最多找 2 层独立指标卡（禁止跨越包含其他指标标签的多卡容器）
       let container: Element | null = el.parentElement
-      for (let depth = 0; found === undefined && depth < 2 && container && container !== body; depth++) {
+      for (let depth = 0; !blank && found === undefined && depth < 2 && container && container !== body; depth++) {
         if (isInsideExcludedOverviewZone(container, excludedContainers)) break
         if (containerHasOtherOverviewLabel(container, el, labelKey)) break
+        const siblings = ownSiblings(container, el)
+        if (siblings.some(isBlankValue)) {
+          blank = true
+          break
+        }
 
         // 独立单卡内兼容“数值在前、标签在后”的布局
-        if (depth === 0 && el.previousElementSibling && isOwnVisible(el.previousElementSibling)) {
+        if (depth === 0 && el.previousElementSibling && siblings.includes(el.previousElementSibling) && isOwnVisible(el.previousElementSibling)) {
           found =
             extractValueFromCandidateNodes([el.previousElementSibling], labelKey) ??
             extractValueFromCandidateNodes(Array.from(el.previousElementSibling.querySelectorAll('*')), labelKey)
         }
         if (found === undefined) {
-          const siblings = Array.from(container.children).filter((c) => c !== el && !c.contains(el))
           found =
             extractValueFromCandidateNodes(siblings, labelKey, el) ??
-            extractValueFromCandidateNodes(Array.from(container.querySelectorAll('*')), labelKey, el)
+            extractValueFromCandidateNodes(siblings.flatMap((s) => Array.from(s.querySelectorAll('*'))), labelKey, el)
         }
         if (found === undefined) {
           const parentDirect = readDirectText(container)
@@ -1144,10 +1216,8 @@ export function readScreenOverview(
         container = container.parentElement
       }
 
-      if (found !== undefined) {
-        result[labelKey] = found
-        continue
-      }
+      put(labelKey, visibleText, found)
+      if (blank || found !== undefined) continue
     }
 
     // 3. 单行内联节点：“在线人数：1,284” / “成交金额 ¥1.2万”
@@ -1159,12 +1229,13 @@ export function readScreenOverview(
         const inlineKey = matchOverviewMetricKey(inlineMatch[1])
         if (inlineKey && result[inlineKey] === undefined) {
           const val = parseOverviewValue(inlineKey, inlineMatch[2], true)
-          if (val !== undefined) result[inlineKey] = val
+          put(inlineKey, inlineMatch[1]!, val)
         }
       }
     }
   }
 
+  if (!orderLabelSeen && pieces !== undefined) result.orderCount = pieces
   return Object.keys(result).length > 0 ? result : undefined
 }
 

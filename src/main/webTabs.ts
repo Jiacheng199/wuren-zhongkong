@@ -44,6 +44,16 @@ export function detectLiveScreenVariant(raw: string): LiveScreenVariant | undefi
   }
 }
 
+/** 大屏现在看的是哪一版、哪一场（只用来比较变没变，不记日志、不外传） */
+export function liveScreenRoomKey(raw: string): string {
+  try {
+    const url = new URL(raw)
+    return `${detectLiveScreenVariant(raw) ?? 'other'}|${url.searchParams.get('live_room_id') ?? ''}`
+  } catch {
+    return 'other|'
+  }
+}
+
 /** 判断是否为罗盘·经营（商家版）入口或子页（使用独立持久化会话隔离百应达人 Cookie） */
 export function isShopCompassEntryUrl(raw: string): boolean {
   try {

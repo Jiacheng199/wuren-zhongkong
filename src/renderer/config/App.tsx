@@ -1,5 +1,5 @@
 /**
- * 开播配置（F0）：左边菜单七页，右上角一个“保存”，同时管本场配置和素材（CLAUDE.md 第 29 条）。
+ * 开播配置（F0）：左边菜单八页，右上角一个“保存”，同时管本场配置和素材（CLAUDE.md 第 29 条）。
  * 密钥、这台电脑的开关是各自那一块自己存的，不归这个“保存”管。
  */
 import { useCallback, useEffect, useRef, useState } from 'react'

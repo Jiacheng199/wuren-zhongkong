@@ -120,6 +120,7 @@ vi.mock('electron', () => ({
 
 import {
   detectLiveScreenVariant,
+  liveScreenRoomKey,
   installWebTabs,
   isExternalProtocol,
   isIsolatedShopFlowUrl,
@@ -994,4 +995,12 @@ describe('webTabs：SPA 参数同步、导航中止自动恢复与 enterBrowse/g
     expect(tabs.getBrowseState().active).toBe(0)
     expect(events.at(-1)).toEqual({ attached: true, meta: { isolatedShopSession: false, background: true } })
   })
+})
+
+it('liveScreenRoomKey：换了版本或换了场次才算变，别的参数、坏网址不影响', () => {
+  const shop = 'https://compass.jinritemai.com/screen/live/shop?live_room_id=1'
+  expect(liveScreenRoomKey(shop + '&tab=2')).toBe(liveScreenRoomKey(shop))
+  expect(liveScreenRoomKey(shop.replace('=1', '=2'))).not.toBe(liveScreenRoomKey(shop))
+  expect(liveScreenRoomKey(shop.replace('shop', 'talent'))).not.toBe(liveScreenRoomKey(shop))
+  expect(liveScreenRoomKey('不是网址')).toBe('other|')
 })

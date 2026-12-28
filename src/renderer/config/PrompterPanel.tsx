@@ -36,7 +36,7 @@ export function PrompterPanel({ config, onPatch, onGo }: Props) {
 function ShowSection({ config, screen, ready, onChange }: { config: SessionConfig; screen: PrompterScreenConfig; ready: boolean; onChange(patch: Partial<PrompterScreenConfig>): void }) {
   const { liveComments, orderAlert } = screen
   const rank = config.prompterProductRank
-  const autoConnect = rank?.enabled !== false && rank?.autoConnect !== false
+  const autoConnect = rank?.autoConnect !== false
   return (
     <Section title="提词屏">
       <Row label="给主播看的窗口" desc="拖到主播面前的屏幕上，双击或按 F11 全屏。软件会记住放在哪。">
@@ -63,7 +63,7 @@ function ShowSection({ config, screen, ready, onChange }: { config: SessionConfi
         disabled={!ready}
         onChange={(enabled) => onChange({ orderAlert: { enabled } })}
       />
-      {ready && orderAlert.enabled && !autoConnect && <p className="warn note">下面关了商品榜或自动连接，软件不会自己连直播大屏。要你自己打开直播大屏，才有下单提示。</p>}
+      {ready && orderAlert.enabled && !autoConnect && <p className="warn note">下面关了自动连接，软件不会自己连直播大屏。要你自己打开直播大屏，才有下单提示。</p>}
     </Section>
   )
 }
@@ -235,6 +235,8 @@ export function PrompterRankSection({ config, onPatch }: Pick<Props, 'config' | 
   const update = (patch: Partial<NonNullable<SessionConfig['prompterProductRank']>>): void => {
     onPatch({ prompterProductRank: { ...rank, ...patch } })
   }
+  // 商品榜关着、下单提示开着，也要连大屏
+  const wantsScreen = rank.enabled || (config.prompterScreen ?? DEFAULT_PROMPTER_SCREEN).orderAlert.enabled
   const activeFieldCount = COLLECT_FIELD_OPTIONS.filter((o) => rank.collectFields[o.key]).length
   const toggleField = (key: keyof ProductCollectFields, checked: boolean): void => {
     if (!checked && activeFieldCount <= 1) return
@@ -252,7 +254,7 @@ export function PrompterRankSection({ config, onPatch }: Pick<Props, 'config' | 
         label="进入中控台后自动后台连接直播大屏"
         desc="进入百应直播中控台后自动在后台静默连接大屏数据页并保活采数，不切走当前操作页面。"
         checked={rank.autoConnect}
-        disabled={!rank.enabled}
+        disabled={!wantsScreen}
         onChange={(autoConnect) => update({ autoConnect })}
       />
       <Row label="默认大屏来源" desc="达人版复用百应登录；商家罗盘使用独立商家会话。">
@@ -264,7 +266,7 @@ export function PrompterRankSection({ config, onPatch }: Pick<Props, 'config' | 
               role="radio"
               aria-checked={rank.sourceVariant === opt.value}
               className={rank.sourceVariant === opt.value ? 'primary' : undefined}
-              disabled={!rank.enabled}
+              disabled={!wantsScreen}
               onClick={() => update({ sourceVariant: opt.value })}
             >
               {opt.label}

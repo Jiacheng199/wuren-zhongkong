@@ -7,6 +7,7 @@ import { mkdirSync } from 'node:fs'
 import { app, BaseWindow, BrowserWindow, globalShortcut, ipcMain, safeStorage, shell } from 'electron'
 import { CONFIG_SECTIONS, IPC, type ConfigSection, type WindowName } from '@shared/ipc'
 import { PRODUCT_METRICS_IPC, type OpenLiveScreenOptions } from '@shared/productMetrics'
+import { DEFAULT_PROMPTER_SCREEN } from '@shared/prompterScreen'
 import type { EngineState, ModelPurpose, PageProbeExportResult, PageWindowState, SessionConfig, UpdateInfo } from '@shared/types'
 import { createCommentAssistant, createCommentRecorder, createReplyProposer, wireCommentIpc, type CommentAssistant, type CommentRecorder } from './comments'
 import { createConfigStore } from './config'
@@ -47,7 +48,7 @@ import { installPrompterScreen } from './prompter'
 import { createProductMetricsTracker, createScreenSampleArbiter } from './metrics/productMetrics'
 import { attachSessionScreenNetworkDiag, createScreenNetworkDiagTracker } from './metrics/screenNetworkDiag'
 import { sanitizeAppUserAgent } from './userAgent'
-import { detectLiveScreenVariant, type ScreenPageEventMeta } from './webTabs'
+import { detectLiveScreenVariant, liveScreenRoomKey, type ScreenPageEventMeta } from './webTabs'
 
 const TAKEOVER_HOTKEY = 'F12'
 // 只该开发时生效的开关，在安装版里一律不认
@@ -182,6 +183,8 @@ function start(): void {
   prompterScreen.setConfig(config.get().prompterScreen)
   const activeScreenTabs = new Set<Electron.WebContents>()
   const activeScreenTabIds = new Set<number>()
+  /** 每个大屏标签现在看的是哪一版、哪一场：变了要让下单提示重新取基准（只在内存里比较，不记日志） */
+  const screenRoomKeys = new WeakMap<Electron.WebContents, string>()
   const screenDiagCleanups = new Map<Electron.Session, () => void>()
   const screenSampleListeners = new WeakMap<Electron.WebContents, (event: Electron.IpcMainEvent, sample: unknown) => void>()
   // RD-0082：进入中控台后自动后台连接大屏数据页；用户手动关闭后本场不再反复强开，重新登录或手动点开/改开关后重置
@@ -189,13 +192,15 @@ function start(): void {
   let autoScreenTriggered = false
   let userClosedScreen = false
   let lastAutoConnectPref = config.get().prompterProductRank?.autoConnect !== false
-  let lastProductRankEnabled = config.get().prompterProductRank?.enabled !== false
+  const wantsLiveScreen = (c: SessionConfig): boolean => c.prompterProductRank?.enabled !== false || (c.prompterScreen ?? DEFAULT_PROMPTER_SCREEN).orderAlert.enabled
+  let lastWantsLiveScreen = wantsLiveScreen(config.get())
 
   const tryAutoConnectLiveScreen = (): void => {
     if (!main?.openLiveScreen || !onLiveConsole) return
     if (autoScreenTriggered || userClosedScreen || activeScreenTabs.size > 0 || main.hasLiveScreen?.()) return
     const pmCfg = config.get().prompterProductRank
-    if (pmCfg?.enabled === false || pmCfg?.autoConnect === false) return
+    // 商品榜关着、下单提示开着，也要连大屏才有数据
+    if (!wantsLiveScreen(config.get()) || pmCfg?.autoConnect === false) return
     autoScreenTriggered = true
     const variant = pmCfg?.sourceVariant === 'shop' ? 'shop' : 'talent'
     const res = main.openLiveScreen(variant, { background: true })
@@ -585,7 +590,16 @@ function start(): void {
         productMetrics.setScreenVariant(resolvedVariant ?? (isolated ? 'shop' : undefined))
         productMetrics.setBackground(meta?.background === true)
         userClosedScreen = false
-        if (activeScreenTabs.has(screenWc)) return
+        const roomKey = liveScreenRoomKey(navUrl || screenWc.getURL())
+        const roomChanged = screenRoomKeys.has(screenWc) && screenRoomKeys.get(screenWc) !== roomKey
+        screenRoomKeys.set(screenWc, roomKey)
+        if (activeScreenTabs.has(screenWc)) {
+          if (roomChanged) {
+            prompterScreen.setScreenConnected(false)
+            prompterScreen.setScreenConnected(true)
+          }
+          return
+        }
         const sourceId = screenWc.id
         // 新大屏标签接入时重置被动网络诊断，避免旧会话历史错误串入新会话
         screenNetworkDiag.reset()
@@ -910,13 +924,13 @@ function start(): void {
         productMetrics.setConfig(next.prompterProductRank)
         prompterScreen.setConfig(next.prompterScreen)
         const nextAutoConnect = next.prompterProductRank?.autoConnect !== false
-        const nextEnabled = next.prompterProductRank?.enabled !== false
-        if ((nextAutoConnect && !lastAutoConnectPref) || (nextEnabled && !lastProductRankEnabled)) {
+        const nextWants = wantsLiveScreen(next)
+        if ((nextAutoConnect && !lastAutoConnectPref) || (nextWants && !lastWantsLiveScreen)) {
           userClosedScreen = false
           autoScreenTriggered = false
         }
         lastAutoConnectPref = nextAutoConnect
-        lastProductRankEnabled = nextEnabled
+        lastWantsLiveScreen = nextWants
         tryAutoConnectLiveScreen()
         cloud?.backup.noteConfigChanged()
       })

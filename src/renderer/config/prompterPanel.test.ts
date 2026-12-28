@@ -72,7 +72,7 @@ describe('评论和下单提示', () => {
     const rank = defaultConfig().prompterProductRank!
     expect(renderToStaticMarkup(panel(configWith()))).not.toContain(note)
     expect(renderToStaticMarkup(panel(configWith({}, { prompterProductRank: { ...rank, autoConnect: false } })))).toContain(note)
-    expect(renderToStaticMarkup(panel(configWith({}, { prompterProductRank: { ...rank, enabled: false } })))).toContain(note)
+    expect(renderToStaticMarkup(panel(configWith({}, { prompterProductRank: { ...rank, enabled: false } })))).not.toContain(note)
     expect(renderToStaticMarkup(panel(configWith({ orderAlert: { enabled: false } }, { prompterProductRank: { ...rank, enabled: false } })))).not.toContain(note)
   })
 })

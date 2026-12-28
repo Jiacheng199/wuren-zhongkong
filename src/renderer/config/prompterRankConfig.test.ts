@@ -3,6 +3,7 @@ import { act, createElement as h } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_PRODUCT_COLLECT_FIELDS, DEFAULT_PROMPTER_PRODUCT_RANK } from '@shared/productMetrics'
+import { DEFAULT_PROMPTER_SCREEN } from '@shared/prompterScreen'
 import type { SessionConfig } from '@shared/types'
 import { defaultConfig, sanitizeConfig } from '../../main/config/sanitize'
 import { ExplainPanel, ModeSection } from './ExplainPanel'
@@ -133,9 +134,10 @@ describe('提词屏 · 直播大屏后台采集配置（RD-0068 / RD-0082）', (
     expect(onPatch).not.toHaveBeenCalled()
   })
 
-  it('关闭商品榜后禁用自动连接、来源、条数、排序、采集字段与高亮开关', () => {
+  it('关闭商品榜、也关了下单提示时，禁用自动连接、来源、条数、排序、采集字段与高亮开关', () => {
     const cfg: SessionConfig = {
       ...defaultConfig(),
+      prompterScreen: { ...DEFAULT_PROMPTER_SCREEN, orderAlert: { enabled: false } },
       prompterProductRank: { ...DEFAULT_PROMPTER_PRODUCT_RANK, enabled: false, topN: 4 }
     }
     renderSection(cfg, vi.fn())
@@ -148,6 +150,13 @@ describe('提词屏 · 直播大屏后台采集配置（RD-0068 / RD-0082）', (
     expect(groupRadios('商品榜展示条数')[1]!.getAttribute('aria-checked')).toBe('true')
     expect(groupRadios('商品榜排序口径').every((b) => b.disabled)).toBe(true)
     expect(fieldCheckboxes().every((f) => f.disabled)).toBe(true)
+  })
+
+  it('只关商品榜、下单提示还开着：大屏照样要连，连接和来源还能改', () => {
+    renderSection({ ...defaultConfig(), prompterProductRank: { ...DEFAULT_PROMPTER_PRODUCT_RANK, enabled: false } }, vi.fn())
+    expect(switches()[1]!.disabled).toBe(false)
+    expect(groupRadios('默认大屏来源').every((b) => !b.disabled)).toBe(true)
+    expect(groupRadios('商品榜展示条数').every((b) => b.disabled)).toBe(true)
   })
 
   it('dirtySections 能识别 prompterProductRank 任意字段变化并归类到“提词屏”页', () => {
