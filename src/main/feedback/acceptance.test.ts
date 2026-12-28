@@ -94,6 +94,23 @@ function setup(over: Partial<AcceptanceServiceOptions> = {}) {
 }
 
 describe('清单缓存、损坏容错与 90 天清理', () => {
+  it('老验收标记只认两种值，重开软件后还在，别的一律丢掉', () => {
+    const t = setup()
+    const base = SAMPLE_CATALOG.items[0]!
+    t.service.updateCatalog({
+      ...SAMPLE_CATALOG,
+      items: [
+        { ...base, rdId: 'RD-0001', stale: 'old' },
+        { ...base, rdId: 'RD-0002', stale: 'unreleased' },
+        { ...base, rdId: 'RD-0003', stale: 'yes' as 'old' },
+        { ...base, rdId: 'RD-0004' }
+      ]
+    })
+    const want = ['old', 'unreleased', undefined, undefined]
+    expect(t.service.getState().items.map((i) => i.stale)).toEqual(want)
+    expect(setup().service.getState().items.map((i) => i.stale)).toEqual(want)
+  })
+
   it('清单落盘重载，非法项过滤与 rdId 去重，相同 rev+syncedAt 不重复落盘或广播', () => {
     const t = setup()
     expect(t.service.catalogRev()).toBe('')

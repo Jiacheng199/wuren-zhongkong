@@ -113,6 +113,7 @@ function sanitizeRdItem(raw: unknown): AcceptanceRdItem | undefined {
     releaseVersions: [...versions],
     acceptanceCriteria,
     ...(latestResult ? { latestResult } : {}),
+    ...(raw['stale'] === 'old' || raw['stale'] === 'unreleased' ? { stale: raw['stale'] } : {}),
     updatedAt
   }
 }

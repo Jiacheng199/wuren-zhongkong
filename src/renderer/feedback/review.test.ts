@@ -271,6 +271,39 @@ it('测试验收页签置顶当前版本、支持筛选搜索，切页签不丢�
   expect(host.querySelector<HTMLTextAreaElement>('textarea')!.value).toBe('写到一半的草稿内容')
 })
 
+it('老验收默认折叠，能展开、能搜到，点“待复测”就回到清单', async () => {
+  const base = { type: 'Bug', status: '待验证', acceptanceCriteria: '正常', updatedAt: '2026-12-14T10:00:00.000Z' }
+  await setupAcceptance({
+    items: [
+      { ...base, rdId: 'RD-0061', title: '当前', releaseVersions: ['0.1.126'] },
+      { ...base, rdId: 'RD-0017', title: '老的', releaseVersions: ['0.1.97'], stale: 'old' }
+    ]
+  })
+  await click('测试验收（1）')
+  await tick()
+  expect(host.textContent).toContain('已收起 1')
+  expect(host.textContent).toContain('较早版本，已自动收起')
+  expect(card('RD-0017')).toBeNull()
+
+  await change('input.ac-search', '0.1.97')
+  expect(card('RD-0017')).toBeTruthy()
+  expect(host.textContent).not.toContain('没有符合当前筛选条件')
+  await change('input.ac-search', '')
+  expect(card('RD-0017')).toBeNull()
+
+  await click('展开')
+  await act(async () => cardButton('RD-0017', '待复测').click())
+  const note = card('RD-0017').querySelector('textarea')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(note, '再看一次')
+    note.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => [...card('RD-0017').querySelectorAll('button')].find((b) => b.textContent!.startsWith('确认'))!.click())
+  await tick()
+  expect(card('RD-0017').closest<HTMLElement>('.ac-group')!.dataset.group).toBe('earlier-pending')
+  expect(host.textContent).not.toContain('较早版本，已自动收起')
+})
+
 it('点击测试通过需二次确认、防止双击重复提交，且提交后卡片不会消失', async () => {
   const t = await setupAcceptance()
   await click('测试验收（2）')

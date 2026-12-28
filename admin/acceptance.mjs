@@ -15,7 +15,13 @@ export const PROJECT_ID = 'reczz28mIQzw0TI6'
 
 const CATALOG_FILE = '验收清单.json'
 const RECEIPTS_DIR = 'acceptance-receipts'
-const RECENT_DONE_MS = 14 * 24 * 60 * 60 * 1000
+const DAY_MS = 24 * 60 * 60 * 1000
+const RECENT_DONE_MS = 14 * DAY_MS
+// 较早版本的验收自动收起：发布满 7 天、之后又正式发过至少 3 个新版；满 30 天不再下发（飞书里还在）
+export const STALE_AFTER_MS = 7 * DAY_MS
+export const STALE_MIN_NEWER = 3
+export const STALE_DROP_MS = 30 * DAY_MS
+const CALM_FEEDBACK = new Set(['待验证', '已实现', '已解决'])
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const RD_ID_RE = /^RD-\d{4,6}$/
 const FEEDBACK_ID_RE = /^\d{8}-\d{6}-[0-9a-f]{4}$/
@@ -200,6 +206,32 @@ function compareVersionsDesc(a, b) {
   return b.localeCompare(a)
 }
 
+/**
+ * 这条“待验证”是不是已经老到不用再单独测。只判断，不写飞书；拿不准一律返回 null（留在清单里）。
+ *
+ * rd.notes：验收结果、进展说明的原文。rd.releases / rd.feedbacks：对不上记录的那一项传 undefined。
+ */
+export function staleAcceptance(rd, releasedVersions, nowMs) {
+  if (rd.status !== '待验证') return null
+  // 有人实测过却还在待验证：没通过、要复测，或者通过后又被退回
+  if (rd.notes.some(text => typeof text === 'string' && text.includes('[实际测试结果'))) return null
+  if (rd.feedbacks.some(fb => !fb || !CALM_FEEDBACK.has(fb.status))) return null
+
+  if (rd.releases.length === 0) {
+    return rd.updatedAt !== null && nowMs - rd.updatedAt >= STALE_AFTER_MS
+      ? { kind: 'unreleased', since: rd.updatedAt }
+      : null
+  }
+  if (rd.releases.some(r => !r || !r.released || r.releasedAt === null)) return null
+  const newest = [...rd.releases].sort((a, b) => compareVersionsDesc(a.version, b.version))[0]
+  const isNewer = (a, b) => compareVersionsDesc(a, b) < 0
+  // 用这一版或更新的版本报过关联反馈，说明没修好
+  if (rd.feedbacks.some(fb => !fb.version || !isNewer(newest.version, fb.version))) return null
+  if (nowMs - newest.releasedAt < STALE_AFTER_MS) return null
+  const newer = new Set(releasedVersions.filter(v => isNewer(v, newest.version)))
+  return newer.size >= STALE_MIN_NEWER ? { kind: 'old', since: newest.releasedAt } : null
+}
+
 function sanitizePublicText(raw, maxLen) {
   if (typeof raw !== 'string') return ''
   let text = raw.replace(/\r\n?/g, '\n')
@@ -292,6 +324,7 @@ export function isValidAcceptanceCatalog(data) {
     if (!Array.isArray(item.releaseVersions) || !item.releaseVersions.every(v => typeof v === 'string')) return false
     if (typeof item.acceptanceCriteria !== 'string' || typeof item.updatedAt !== 'string') return false
     if (item.priority !== undefined && typeof item.priority !== 'string') return false
+    if (item.stale !== undefined && item.stale !== 'old' && item.stale !== 'unreleased') return false
     if (item.latestResult !== undefined) {
       if (!item.latestResult || typeof item.latestResult !== 'object') return false
       if (typeof item.latestResult.summary !== 'string' || typeof item.latestResult.updatedAt !== 'string') return false
@@ -316,12 +349,14 @@ export async function refreshAcceptanceCatalog(dir, deps = {}) {
   const now = deps.now ?? (() => Date.now())
   const nowMs = now()
 
-  // 1. 分页拉取版本管理，建立 releaseRecordId -> 版本号 映射
+  // 1. 分页拉取版本管理，建立 releaseRecordId -> 版本号、发布状态和日期 映射
   const versionRecords = await listAllRecords(run, [
     '--base-token', BASE_TOKEN,
     '--table-id', VER_TABLE,
     '--field-id', '版本名称',
-    '--field-id', '所属项目'
+    '--field-id', '所属项目',
+    '--field-id', '发布状态',
+    '--field-id', '实际发布日'
   ])
   const versionMap = new Map()
   for (const rec of versionRecords) {
@@ -329,8 +364,15 @@ export async function refreshAcceptanceCatalog(dir, deps = {}) {
       continue
     }
     const ver = extractVersion(rec.fields['版本名称'])
-    if (ver) versionMap.set(rec.recordId, ver)
+    if (ver) {
+      versionMap.set(rec.recordId, {
+        version: ver,
+        released: firstSelect(rec.fields['发布状态']) === '已发布',
+        releasedAt: parseTimestamp(rec.fields['实际发布日'])
+      })
+    }
   }
+  const releasedVersions = [...versionMap.values()].filter(v => v.released).map(v => v.version)
 
   // 2. 分页拉取研发任务（限定视图），严格校验所属项目并白名单脱敏
   const rdRecords = await listAllRecords(run, [
@@ -346,9 +388,21 @@ export async function refreshAcceptanceCatalog(dir, deps = {}) {
     '--field-id', '发布版本',
     '--field-id', '验收标准',
     '--field-id', '验收结果',
+    '--field-id', '进展说明',
+    '--field-id', '用户反馈',
     '--field-id', '完成日期',
     '--field-id', '更新时间'
   ])
+
+  // 3. 待验证条目关联的反馈，只用来判断老的验收能不能收起；读不到就整次不更新，沿用上一份清单
+  const feedbackMap = await getRecordsByIds(
+    run,
+    FB_TABLE,
+    rdRecords
+      .filter(r => belongsOnlyToProject(r.fields['所属项目']) && firstSelect(r.fields['研发状态']) === '待验证')
+      .flatMap(r => extractLinkIds(r.fields['用户反馈'])),
+    ['处理状态', '反馈版本']
+  )
 
   const items = []
   for (const rec of rdRecords) {
@@ -362,12 +416,22 @@ export async function refreshAcceptanceCatalog(dir, deps = {}) {
       const doneTs = parseTimestamp(f['完成日期']) ?? parseTimestamp(f['更新时间'])
       if (doneTs === null || (nowMs - doneTs) > RECENT_DONE_MS) continue
     }
+    const releases = extractLinkIds(f['发布版本']).map(id => versionMap.get(id))
+    const stale = staleAcceptance({
+      status,
+      notes: [f['验收结果'], f['进展说明']],
+      releases,
+      feedbacks: extractLinkIds(f['用户反馈']).map(id => {
+        const fb = feedbackMap.get(id)?.fields
+        return fb && { status: firstSelect(fb['处理状态']), version: extractVersion(fb['反馈版本']) }
+      }),
+      updatedAt: parseTimestamp(f['更新时间'])
+    }, releasedVersions, nowMs)
+    if (stale && nowMs - stale.since >= STALE_DROP_MS) continue
     const updatedAt = typeof f['更新时间'] === 'string' && Number.isFinite(Date.parse(f['更新时间']))
       ? f['更新时间']
       : new Date(nowMs).toISOString()
-    const releaseVersions = [...new Set(
-      extractLinkIds(f['发布版本']).map(id => versionMap.get(id)).filter(Boolean)
-    )].sort(compareVersionsDesc)
+    const releaseVersions = [...new Set(releases.filter(Boolean).map(r => r.version))].sort(compareVersionsDesc)
     const priority = firstSelect(f['优先级']).slice(0, 32)
     const latestResult = extractLatestResult(f['验收结果'], updatedAt)
     const item = {
@@ -379,6 +443,7 @@ export async function refreshAcceptanceCatalog(dir, deps = {}) {
       releaseVersions,
       acceptanceCriteria: sanitizePublicText(f['验收标准'], 800),
       ...(latestResult ? { latestResult } : {}),
+      ...(stale ? { stale: stale.kind } : {}),
       updatedAt
     }
     items.push(item)
@@ -596,7 +661,8 @@ export function createAcceptanceBridge(dir, deps = {}) {
     const items = catalog?.items ?? []
     return {
       total: items.length,
-      pendingCount: items.filter(i => i.status === '待验证').length,
+      pendingCount: items.filter(i => i.status === '待验证' && !i.stale).length,
+      staleCount: items.filter(i => i.stale).length,
       syncedAt: catalog ? catalog.syncedAt : null,
       syncing,
       error
@@ -649,7 +715,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
           rev: catalog.rev,
           syncedAt: catalog.syncedAt,
           total: catalog.items.length,
-          pendingCount: catalog.items.filter(i => i.status === '待验证').length
+          pendingCount: catalog.items.filter(i => i.status === '待验证' && !i.stale).length,
+          staleCount: catalog.items.filter(i => i.stale).length
         }))
       })
       .catch(err => {

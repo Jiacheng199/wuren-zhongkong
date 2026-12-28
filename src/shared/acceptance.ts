@@ -30,6 +30,9 @@ export function isValidAcceptanceOutcome(value: unknown): value is AcceptanceOut
   return value === 'passed' || value === 'failed' || value === 'retest'
 }
 
+/** 不用再单独测的原因：old 发布早、之后又出了好几版；unreleased 一直没关联发布版本 */
+export type AcceptanceStale = 'old' | 'unreleased'
+
 /** 从 Mac 管理后台下发的脱敏 RD 验收条目 */
 export interface AcceptanceRdItem {
   rdId: string
@@ -47,6 +50,8 @@ export interface AcceptanceRdItem {
     summary: string
     updatedAt: string
   }
+  /** Mac 后台判定的“老验收”，软件里收进折叠组；飞书状态不变。旧版后台不带 */
+  stale?: AcceptanceStale
   updatedAt: string
 }
 

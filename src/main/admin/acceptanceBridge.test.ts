@@ -23,7 +23,10 @@ const {
   refreshAcceptanceCatalog,
   readAcceptanceCatalog,
   acceptanceRecorder,
-  createAcceptanceBridge
+  createAcceptanceBridge,
+  staleAcceptance,
+  STALE_AFTER_MS,
+  STALE_DROP_MS
 } = await import(acceptanceModule)
 
 type MockRow = { recordId: string; fields: Record<string, unknown> }
@@ -266,6 +269,112 @@ describe('admin/acceptance.mjs 下行拉取与脱敏白名单', () => {
     expect(readAcceptanceCatalog(dir)).toBeNull()
     writeFileSync(join(dir, '验收清单.json'), JSON.stringify({ rev: 'bad', syncedAt: 1, items: [] }))
     expect(readAcceptanceCatalog(dir)).toBeNull()
+  })
+})
+
+describe('staleAcceptance 老验收判断', () => {
+  const now = Date.parse('2026-12-29T00:00:00.000+08:00')
+  const released = ['0.1.97', '0.1.98', '0.1.99', '0.1.100', '0.1.145']
+  const rel = (version: string, over: Record<string, unknown> = {}) => ({ version, released: true, releasedAt: now - 15 * 86_400_000, ...over })
+  const rd = (over: Record<string, unknown> = {}) => ({
+    status: '待验证', notes: ['Windows 检查 #180 未通过，到 0.1.97 已通过', null], releases: [rel('0.1.97')], feedbacks: [], updatedAt: now - 12 * 86_400_000, ...over
+  })
+  const kind = (over: Record<string, unknown> = {}, versions = released) => staleAcceptance(rd(over), versions, now)?.kind ?? null
+
+  it('发布够久、之后又出了好几版的收起；普通文字里的“未通过”不算实测失败', () => {
+    expect(staleAcceptance(rd(), released, now)).toEqual({ kind: 'old', since: now - 15 * 86_400_000 })
+  })
+
+  it.each(['已完成', '进行中', '受阻', '待发布', '暂缓', ''])('状态是“%s”的不判断', (status) => expect(kind({ status })).toBeNull())
+
+  it.each([
+    ['验收结果里实测失败', ['[实际测试结果 · 2026-12-20 10:00 · v0.1.98] 测试失败：没弹', '']],
+    ['待复测', ['旧结论\n[实际测试结果 · 2026-12-20 10:00 · v0.1.98] 待复测：再看', '']],
+    ['只剩进展说明里有实测未通过', ['', '[实际测试结果 · 2026-12-20 10:00 · v0.1.98] 实测未通过：没弹']],
+    ['通过后又被退回待验证', ['[实际测试结果 · 2026-12-20 10:00 · v0.1.98] 测试通过', '']]
+  ])('有过实测记录的永远留着：%s', (_name, notes) => expect(kind({ notes })).toBeNull())
+
+  it('天数和版本数两条都要满足，边界值算满足', () => {
+    expect(kind({ releases: [rel('0.1.97', { releasedAt: now - STALE_AFTER_MS })] })).toBe('old')
+    expect(kind({ releases: [rel('0.1.97', { releasedAt: now - STALE_AFTER_MS + 1 })] })).toBeNull()
+    expect(kind({ releases: [rel('0.1.97', { releasedAt: now + 86_400_000 })] })).toBeNull()
+    expect(kind({}, ['0.1.97', '0.1.98', '0.1.99', '0.1.100'])).toBe('old')
+    expect(kind({}, ['0.1.97', '0.1.98', '0.1.99', '0.1.99'])).toBeNull()
+  })
+
+  it('发过多版的看最新那一版，按数字比大小', () => {
+    expect(kind({ releases: [rel('0.1.97'), rel('0.1.100')] })).toBeNull()
+    expect(kind({ releases: [rel('0.1.99'), rel('0.1.100')] }, ['0.1.99', '0.1.100', '0.1.101', '0.1.102', '0.1.103'])).toBe('old')
+    expect(kind({ releases: [rel('0.1.97'), rel('0.1.98', { releasedAt: now - 1 })] }, ['0.1.99', '0.1.100', '0.1.145'])).toBeNull()
+  })
+
+  it('版本对不上、还没发布、没有发布日期的拿不准，留着', () => {
+    expect(kind({ releases: [rel('0.1.97'), undefined] })).toBeNull()
+    expect(kind({ releases: [rel('0.1.97', { released: false })] })).toBeNull()
+    expect(kind({ releases: [rel('0.1.97', { releasedAt: null })] })).toBeNull()
+  })
+
+  it('没有发布版本的看多久没更新', () => {
+    expect(kind({ releases: [], updatedAt: now - STALE_AFTER_MS })).toBe('unreleased')
+    expect(kind({ releases: [], updatedAt: now - STALE_AFTER_MS + 1 })).toBeNull()
+    expect(kind({ releases: [], updatedAt: null })).toBeNull()
+  })
+
+  it('关联反馈还在处理、读不到，或者是用这一版及以后的版本报的，留着', () => {
+    const fb = (status: string, version: string) => ({ status, version })
+    for (const s of ['待验证', '已实现', '已解决']) expect(kind({ feedbacks: [fb(s, '0.1.96')] })).toBe('old')
+    for (const s of ['待评估', '待排查', '已排期', '进行中', '修复中', '处理中', '未复现', '暂缓', '无法实现', '']) expect(kind({ feedbacks: [fb(s, '0.1.96')] })).toBeNull()
+    expect(kind({ feedbacks: [fb('待验证', '0.1.97')] })).toBeNull()
+    expect(kind({ feedbacks: [fb('待验证', '0.1.98')] })).toBeNull()
+    expect(kind({ feedbacks: [fb('待验证', '')] })).toBeNull()
+    expect(kind({ feedbacks: [fb('待验证', '0.1.96'), undefined] })).toBeNull()
+  })
+
+  function feishu(): FakeFeishuState {
+    const project = [{ id: PROJECT_ID }]
+    const ver = (n: number, date: string, status = '已发布') => ({ recordId: 'v' + n, fields: { 版本名称: '无人中控台 0.1.' + n, 所属项目: project, 发布状态: [status], 实际发布日: date } })
+    const task = (id: string, over: Record<string, unknown>) => ({ recordId: 'r' + id, fields: { 任务编号: 'RD-' + id, 任务名称: '任务 ' + id, 任务类型: ['Bug'], 研发状态: ['待验证'], 所属项目: project, 发布版本: [{ id: 'v97' }], 更新时间: '2026-12-17T10:00:00.000+08:00', ...over } })
+    return {
+      versions: [ver(80, '2026-11-20T00:00:00.000+08:00'), ver(97, '2026-12-14T00:00:00.000+08:00'), ver(140, '2026-12-26T00:00:00.000+08:00'), ver(141, '2026-12-26T00:00:00.000+08:00'), ver(145, '2026-12-28T22:59:00.000+08:00'), ver(146, '2026-12-29T00:00:00.000+08:00', '测试中')],
+      rds: [
+        task('0017', {}),
+        task('0018', { 验收结果: '[实际测试结果 · 2026-12-20 10:00 · v0.1.98] 测试失败：没弹' }),
+        task('0019', { 用户反馈: [{ id: 'fbLate' }] }),
+        task('0024', { 发布版本: null }),
+        task('0009', { 发布版本: [{ id: 'v80' }] }),
+        task('0087', { 发布版本: [{ id: 'v145' }], 更新时间: '2026-12-28T23:00:00.000+08:00' })
+      ],
+      fbs: [{ recordId: 'fbLate', fields: { 处理状态: ['待验证'], 反馈版本: '0.1.98' } }],
+      upserts: []
+    }
+  }
+
+  it('刷新清单时打上标记、30 天以上的不再下发，全程不写飞书', async () => {
+    const state = feishu()
+    const bridge = createAcceptanceBridge(dir, { run: createFakeLarkRun(state), now: () => now })
+    const summary = await bridge.refresh()
+    const byId = Object.fromEntries(bridge.catalog().items.map((i: { rdId: string; stale?: string }) => [i.rdId, i.stale ?? '']))
+    expect(byId).toEqual({ 'RD-0017': 'old', 'RD-0018': '', 'RD-0019': '', 'RD-0024': 'unreleased', 'RD-0087': '' })
+    expect(summary).toMatchObject({ total: 5, pendingCount: 3, staleCount: 2, error: '' })
+    expect(state.upserts).toEqual([])
+    expect(now - Date.parse('2026-11-20T00:00:00.000+08:00')).toBeGreaterThan(STALE_DROP_MS)
+  })
+
+  it('反馈表读不到时不更新，沿用上一份清单', async () => {
+    const run = createFakeLarkRun(feishu())
+    const before = await refreshAcceptanceCatalog(dir, { run, now: () => now })
+    const broken = vi.fn(async (args: string[]) => (argValue(args, '--table-id') === FB_TABLE ? null : run(args)))
+    const bridge = createAcceptanceBridge(dir, { run: broken, now: () => now + 1000 })
+    expect((await bridge.refresh()).error).toBe('读取飞书记录失败')
+    expect(bridge.catalog()).toEqual(before)
+  })
+
+  it('收起的条目点“待复测”后不再收起', async () => {
+    const state = feishu()
+    const record = acceptanceRecorder(dir, { run: createFakeLarkRun(state), now: () => now, sleep: async () => {} })
+    const receipt = await record('dev', { submissionId: randomUUID(), rdId: 'RD-0017', outcome: 'retest', appVersion: '0.1.145', testedAt: now, note: '想再看一次' }, () => true)
+    expect(receipt.status).toBe('synced')
+    expect(receipt.catalog.items.find((i: { rdId: string }) => i.rdId === 'RD-0017').stale).toBeUndefined()
   })
 })
 
@@ -827,6 +936,7 @@ describe('真实本机 HTTP createAdmin + createDevice 端到端 AES-256-GCM 双
       expect(listBefore.json.acceptance).toEqual({
         total: 0,
         pendingCount: 0,
+        staleCount: 0,
         syncedAt: null,
         syncing: false,
         error: ''
@@ -837,6 +947,7 @@ describe('真实本机 HTTP createAdmin + createDevice 端到端 AES-256-GCM 双
       expect(refreshed.json.acceptance).toEqual({
         total: 1,
         pendingCount: 1,
+        staleCount: 0,
         syncedAt: nowMs,
         syncing: false,
         error: ''

@@ -18,7 +18,7 @@ function renderAcceptance(a) {
   if (busy) {
     text('acceptanceMeta', '正在同步飞书验收清单…')
   } else if (a.syncedAt) {
-    text('acceptanceMeta', '待验证 ' + number(a.pendingCount) + ' 项 · 共 ' + number(a.total) + ' 项 · 最近同步 ' + clock(a.syncedAt))
+    text('acceptanceMeta', '待验证 ' + number(a.pendingCount) + ' 项 · 较早版本已收起 ' + number(a.staleCount) + ' 项 · 共 ' + number(a.total) + ' 项 · 最近同步 ' + clock(a.syncedAt))
   } else {
     text('acceptanceMeta', '尚未同步 · 点击右侧刷新拉取飞书任务')
   }
