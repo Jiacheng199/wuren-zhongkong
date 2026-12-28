@@ -2,11 +2,9 @@
  * 本场商品 = 百应页面上读到的商品列表，按商品 ID（读得到时）、手动商品表、标题挂上产品信息表里的资料。
  * 只用来给回复模型挑资料和在配置页显示；不写回开播配置，不影响讲解、改价按哪张表认商品（CLAUDE.md 第 21 条）。
  */
-import type { CatalogResolve, ProductCatalog, ProductFact } from '@shared/productCatalog'
+import type { CatalogResolve, CatalogStatus, ProductCatalog, ProductFact, ProductInfoStatus, SessionProductsView } from '@shared/productCatalog'
 import type { CartRow, Product } from '@shared/types'
 import { titlesMatch } from '../executor/flash'
-
-export type ProductInfoStatus = 'linked' | 'empty' | 'notFound' | 'ambiguous'
 
 export interface SessionProduct extends Product {
   /** 产品信息表里的公开资料；没挂上就没有 */
@@ -55,4 +53,10 @@ export function buildSessionProducts(input: SessionProductsInput): SessionProduc
     out.push({ ...product, info: hit.ok ? 'linked' : hit.reason, ...(hit.ok && hit.item.facts?.length ? { facts: hit.item.facts } : {}) })
   }
   return out
+}
+
+/** 给开播配置“商品”页看的：只有序号、页面标题、资料，不带商品 ID 和手动表里的价格 */
+export function sessionProductsView(products: readonly SessionProduct[], catalog: CatalogStatus): SessionProductsView {
+  const rows = products.map((p) => ({ cartIndex: p.cartIndex, title: p.title, info: p.info, ...(p.facts ? { facts: p.facts } : {}) }))
+  return { rows, linked: rows.filter((r) => r.info === 'linked').length, catalog }
 }

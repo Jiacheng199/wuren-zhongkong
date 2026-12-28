@@ -1,5 +1,6 @@
 /** window.wzkPrompter 的实现（预加载脚本用，只依赖 ipcRenderer） */
 import type { IpcRenderer, IpcRendererEvent } from 'electron'
+import { PROMPTER_MESSAGE_IPC } from '@shared/prompterMessage'
 import { PROMPTER_SCREEN_IPC, type PrompterScreenApi } from '@shared/prompterScreen'
 
 export function createPrompterScreenApi(ipc: Pick<IpcRenderer, 'invoke' | 'on' | 'removeListener' | 'send'>): PrompterScreenApi {
@@ -16,6 +17,13 @@ export function createPrompterScreenApi(ipc: Pick<IpcRenderer, 'invoke' | 'on' |
     onObsFrame: (l) => on(PROMPTER_SCREEN_IPC.obsFrame, l),
     watchObs: (yes) => ipc.send(PROMPTER_SCREEN_IPC.obsWatch, yes),
     toggleFullScreen: () => ipc.send(PROMPTER_SCREEN_IPC.toggleFullScreen),
-    listObsSources: () => ipc.invoke(PROMPTER_SCREEN_IPC.obsSources)
+    listObsSources: () => ipc.invoke(PROMPTER_SCREEN_IPC.obsSources),
+    messages: {
+      get: () => ipc.invoke(PROMPTER_MESSAGE_IPC.get),
+      onChange: (l) => on(PROMPTER_MESSAGE_IPC.changed, l),
+      send: (input) => ipc.invoke(PROMPTER_MESSAGE_IPC.send, input),
+      withdraw: (id) => ipc.invoke(PROMPTER_MESSAGE_IPC.withdraw, id),
+      shown: (ids) => ipc.send(PROMPTER_MESSAGE_IPC.shown, ids)
+    }
   }
 }

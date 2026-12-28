@@ -34,6 +34,7 @@ import { parseBusinessFiles, readBusiness } from './recap/business'
 import { readCommentHistory } from './comments/history'
 import { createTranscriptRecorder, type TranscriptRecorder } from './voice/transcript'
 import { createProductCatalog } from './catalog'
+import { buildSessionProducts, sessionProductsView } from './comments/sessionProducts'
 import { installMediaCues, type MediaCues } from './media/app'
 import { installCloudBackup, type CloudBackupHandle } from './backup/electron'
 import { installFeedback, type FeedbackHandle } from './feedback'
@@ -128,6 +129,9 @@ function start(): void {
   let voice: ReturnType<typeof startVoiceForApp> = null
   /** 语音触发播放预留素材（只在本机播放，不碰百应页面） */
   let media: MediaCues | undefined
+  let catalog: ReturnType<typeof createProductCatalog> | undefined
+  /** 本场商品：页面上读到的列表，挂上产品信息表里的公开资料（RD-0092）。只在内存里查，不等网络 */
+  const sessionProducts = () => buildSessionProducts({ products: config.get().products, cart: engine.getState().cart, ...(catalog ? { catalog } : {}) })
   /** 云端备份（CLAUDE.md 第 19 条）：真实开播期间把运行记录传到运营自己的阿里云 OSS */
   let cloud: CloudBackupHandle | undefined
   /** 反馈（CLAUDE.md 第 27 条）：运营点“提交”才往外发 */
@@ -180,7 +184,7 @@ function start(): void {
   })
   productMetrics.setConfig(config.get().prompterProductRank)
   /** 提词屏当主播副屏：OBS 画面、下单提示、实时评论（RD-0088～0090），只显示 */
-  const prompterScreen = installPrompterScreen({ ipcMain, getObs: () => media?.obs })
+  const prompterScreen = installPrompterScreen({ ipcMain, getObs: () => media?.obs, log: (e) => logStore.append(e) })
   prompterScreen.setConfig(config.get().prompterScreen)
   const activeScreenTabs = new Set<Electron.WebContents>()
   const activeScreenTabIds = new Set<number>()
@@ -548,6 +552,7 @@ function start(): void {
     })
     ipcMain.handle(IPC.getPanels, () => panelState())
     ipcMain.handle(IPC.takeConfigSection, () => takeConfigSection())
+    ipcMain.handle(IPC.getSessionProducts, () => sessionProductsView(sessionProducts(), catalog?.getStatus() ?? { count: 0 }))
     ipcMain.handle(IPC.productMetricsGetState, () => productMetrics.getState())
     ipcMain.handle(IPC.openLiveScreen, (_e, rawVariant?: unknown, rawOptions?: unknown) => {
       const variant = rawVariant === 'shop' || rawVariant === 'talent' ? rawVariant : undefined
@@ -760,8 +765,8 @@ function start(): void {
       // 模型接口由运营在开播配置里填；没配好就一个请求都不发
       getModelApi: () => getModelApi?.('reply'),
       modelLimits: { onAlert: (message) => engine.raiseAlert({ code: 'other', feature: 'F4', message }) },
-      // 给模型的只有知识库和商品表（连同评论文字），不带昵称、账号、店铺 ID
-      getContext: () => ({ knowledge: config.get().comments?.knowledge?.text, products: config.get().products })
+      // 给模型的只有知识库、商品表和产品信息表里能公开的几列（连同评论文字），不带昵称、账号、店铺 ID
+      getContext: () => ({ knowledge: config.get().comments?.knowledge?.text, products: sessionProducts() })
     })
     comments = createCommentAssistant({
       onComment: (listener) => pageBridge.onComment(listener),
@@ -842,13 +847,14 @@ function start(): void {
       main.window.on('closed', () => app.quit())
       // Windows 关机 / 注销时不会走 will-quit，这次也算正常退出
       main.window.on('session-end', () => stability.markCleanExit())
+      const productCatalog = createProductCatalog(app.getPath('userData'), () => config.get().products)
+      catalog = productCatalog
       installPage(main)
       if (probeEnabled && bridge) startProbe(bridge, main.page.webContents)
       timeline.start()
-      const catalog = createProductCatalog(app.getPath('userData'), () => config.get().products)
       media = installMediaCues({
         engine,
-        catalog,
+        catalog: productCatalog,
         logStore,
         onObsChanged: () => prompterScreen.obsChanged(),
         userDataDir: app.getPath('userData'),

@@ -1,9 +1,11 @@
 /** 提词屏的 OBS 画面、下单提示、实时评论：装配和 IPC。各块的逻辑在同目录的三个文件里。 */
 import { BrowserWindow, type IpcMain, type WebContents } from 'electron'
 import type { PageComment } from '@shared/adapter'
+import { PROMPTER_MESSAGE_IPC } from '@shared/prompterMessage'
 import { DEFAULT_PROMPTER_SCREEN, PROMPTER_SCREEN_IPC, type PrompterScreenConfig, type PrompterScreenState } from '@shared/prompterScreen'
 import { createLiveCommentFeed } from './liveComments'
 import { createObsPicture, type ObsReader } from './obsPicture'
+import { createPrompterMessages, type PrompterMessagesOptions } from './messages'
 import { createOrderAlertTracker } from './orderAlert'
 
 export interface PrompterScreen {
@@ -17,11 +19,13 @@ export interface PrompterScreen {
   dispose(): void
 }
 
-export function installPrompterScreen(options: { ipcMain: Pick<IpcMain, 'handle' | 'on' | 'removeHandler' | 'removeListener'>; getObs(): ObsReader | undefined }): PrompterScreen {
+export function installPrompterScreen(options: { ipcMain: Pick<IpcMain, 'handle' | 'on' | 'removeHandler' | 'removeListener'>; getObs(): ObsReader | undefined; log?: PrompterMessagesOptions['log'] }): PrompterScreen {
   const { ipcMain } = options
   /** 只往订阅过的窗口推：评论带昵称，不广播给所有界面 */
   const subscribers = new Set<WebContents>()
   const watchers = new Set<WebContents>()
+  /** 收中控消息的界面：提词屏和控制台 */
+  const messageViews = new Set<WebContents>()
   const send = (targets: Set<WebContents>, channel: string, payload: unknown): void => {
     for (const wc of targets) if (!wc.isDestroyed()) wc.send(channel, payload)
   }
@@ -34,8 +38,12 @@ export function installPrompterScreen(options: { ipcMain: Pick<IpcMain, 'handle'
     onFrame: (f) => send(watchers, PROMPTER_SCREEN_IPC.obsFrame, f)
   })
 
+  const messages = createPrompterMessages({ onChange: (s) => send(messageViews, PROMPTER_MESSAGE_IPC.changed, s), ...(options.log ? { log: options.log } : {}) })
+
   const forget = (wc: WebContents): void => {
     subscribers.delete(wc)
+    messageViews.delete(wc)
+    messages.setScreenOpen(subscribers.size > 0)
     if (watchers.delete(wc)) obs.setWatching(watchers.size > 0)
   }
   const known = new WeakSet<WebContents>()
@@ -53,8 +61,22 @@ export function installPrompterScreen(options: { ipcMain: Pick<IpcMain, 'handle'
   ipcMain.handle(PROMPTER_SCREEN_IPC.subscribe, (e) => {
     track(e.sender)
     subscribers.add(e.sender)
+    // 只有提词屏会订阅，订阅了就是开着
+    messages.setScreenOpen(true)
     return getState()
   })
+  ipcMain.handle(PROMPTER_MESSAGE_IPC.get, (e) => {
+    track(e.sender)
+    messageViews.add(e.sender)
+    return messages.getState()
+  })
+  ipcMain.handle(PROMPTER_MESSAGE_IPC.send, (_e, input: unknown) => messages.send(input))
+  ipcMain.handle(PROMPTER_MESSAGE_IPC.withdraw, (_e, id: unknown) => messages.withdraw(id))
+  // 只认提词屏自己的回报
+  const onShown = (e: Electron.IpcMainEvent, ids: unknown): void => {
+    if (subscribers.has(e.sender)) messages.shown(ids)
+  }
+  ipcMain.on(PROMPTER_MESSAGE_IPC.shown, onShown)
   ipcMain.handle(PROMPTER_SCREEN_IPC.obsSources, () => obs.listSources())
   const onWatch = (e: Electron.IpcMainEvent, on: unknown): void => {
     track(e.sender)
@@ -91,10 +113,14 @@ export function installPrompterScreen(options: { ipcMain: Pick<IpcMain, 'handle'
       ipcMain.removeHandler(PROMPTER_SCREEN_IPC.obsSources)
       ipcMain.removeListener(PROMPTER_SCREEN_IPC.obsWatch, onWatch)
       ipcMain.removeListener(PROMPTER_SCREEN_IPC.toggleFullScreen, onToggle)
+      for (const c of [PROMPTER_MESSAGE_IPC.get, PROMPTER_MESSAGE_IPC.send, PROMPTER_MESSAGE_IPC.withdraw]) ipcMain.removeHandler(c)
+      ipcMain.removeListener(PROMPTER_MESSAGE_IPC.shown, onShown)
+      messages.dispose()
       comments.dispose()
       obs.dispose()
       subscribers.clear()
       watchers.clear()
+      messageViews.clear()
     }
   }
 }

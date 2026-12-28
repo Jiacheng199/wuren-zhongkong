@@ -4,7 +4,6 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { WebSocketServer } from 'ws'
 import { usageMeter } from './usage'
-import { usageMeter as oldMeter } from './usageOld'
 import { costText, trendUnit, usageSummary, usageText } from '../../renderer/config/usage'
 import { createParaformerAsr, type AsrUsage, type MiniSocket } from '../voice/asr/paraformer'
 import { synthesizeSpeech, type TtsSocket } from '../media/tts'
@@ -94,10 +93,9 @@ it('跨天各记一次，费用按整数入账，重启后还在，旧版本读�
   expect(groups.get('语音识别')!.daily.slice(-2)).toMatchObject([{ calls: 1, seconds: 120, costE8: 2_880_000 }, { calls: 3, seconds: 3490, priced: 1, costE8: 3480 * 24000 }])
   expect(groups.get('素材配音')!.total).toMatchObject({ calls: 2, missing: 1, characters: 22, costE8: 220000 })
   log([...groups.values(), all].map(g => [g.name, usageText(g.total), costText(g.total), trendUnit(g.total).label].join(' | ')).join('\n'))
-  const old = oldMeter(dir)
-  expect(old.recent().storageError).toBe(false)
-  expect(old.recent().rows.map(r => r.feature)).toEqual(['reply'])
-  log(JSON.stringify(old.read()), readFileSync(join(dir, 'model-usage-daily.json'), 'utf8').length)
+  // 旧版本按这个样子读：文字模型的行格式不变，不多带字段
+  const reply = JSON.parse(readFileSync(join(dir, 'model-usage-daily.json'), 'utf8')).find((r: { feature: string }) => r.feature === 'reply')
+  expect(reply).toEqual({ day: '2026-12-28', model: 'qwen-flash', feature: 'reply', calls: 1, input: 10, output: 1, missing: 0, priced: 1, costE8: 5 })
 })
 
 it('合成：task-finished 的累计值，不加；失败但文字已发出算一次缺用量；没发出不算', async () => {

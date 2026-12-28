@@ -78,3 +78,22 @@ export interface ProductCatalog {
   /** 表更新了就调 */
   subscribe(listener: (status: CatalogStatus) => void): () => void
 }
+
+// ───── 本场商品（页面上读到的列表）挂上了哪些产品信息，给开播配置看 ─────
+
+/** linked = 挂上了；empty = 产品信息表还是空的；notFound = 表里没有；ambiguous = 对上不止一个，不猜 */
+export type ProductInfoStatus = 'linked' | 'empty' | 'notFound' | 'ambiguous'
+
+export interface SessionProductRow {
+  cartIndex: number
+  title: string
+  info: ProductInfoStatus
+  facts?: readonly ProductFact[]
+}
+
+export interface SessionProductsView {
+  rows: SessionProductRow[]
+  /** 挂上了几个 */
+  linked: number
+  catalog: CatalogStatus
+}

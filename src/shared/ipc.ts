@@ -7,6 +7,7 @@ import type { CommentAssistantState } from '../main/comments/types'
 import type { SelfCheckReport } from '../main/selfcheck/types'
 import type { HotfixActionResult, HotfixStatus, HotfixTarget } from './hotfix'
 import type { LiveScreenVariant, OpenLiveScreenOptions, ProductMetricsState } from './productMetrics'
+import type { SessionProductsView } from './productCatalog'
 import type { CommentHistory, ImportApi, RecapReport, RecapSession } from './recap'
 import type { AppSettingsInput, AppSettingsStatus, CartReadStatus, EngineState, LogEntry, ModelApiInput, ModelApiStatus, ModelApiTestResult, ModelListResult, ModelPurpose, PageProbeExportResult, PageWindowState, SessionConfig, UpdateInfo } from './types'
 
@@ -56,6 +57,8 @@ export const IPC = {
   setConfig: 'config:set',
   configChanged: 'config:changed',
   importProducts: 'config:importProducts',
+  /** 本场商品挂上了哪些产品信息（RD-0092） */
+  getSessionProducts: 'products:session',
   recentLogs: 'log:recent',
   openWindow: 'app:openWindow',
   /** 关掉在主窗口里打开的面板（开播配置、复盘、反馈）或提词屏 */
@@ -179,6 +182,8 @@ export interface WzkApi extends ImportApi {
   onConfig(listener: (config: SessionConfig) => void): () => void
   /** 弹出文件选择框导入商品表（CSV / Excel），返回导入后的配置 */
   importProducts(): Promise<SessionConfig | null>
+  /** 本场商品（页面上读到的列表）挂上了哪些产品信息，只读；旧版主程序没有 */
+  getSessionProducts?(): Promise<SessionProductsView>
 
   recentLogs(limit: number): Promise<LogEntry[]>
   /** section 只对 config 有用：打开后停在哪一页 */

@@ -74,7 +74,7 @@ describe('本机产品信息表', () => {
     const cat = open()
     await cat.importFile(csv('说明\n商品 ID（文本）,SPU 货号,规格编码,商品标题,简称,材质\n"001,002", 009 ,S1；S2,鞋子,鞋,"棉,麻"\n003,009,S2,鞋子加厚,,'))
     expect(cat.list()).toHaveLength(1)
-    expect(cat.getByStyleNo('009')).toEqual({ styleNo: '009', title: '鞋子', shortName: '鞋', skuCodes: ['S1', 'S2'], productIds: ['001', '002', '003'], fields: { 材质: '棉,麻' } })
+    expect(cat.getByStyleNo('009')).toEqual({ styleNo: '009', title: '鞋子', shortName: '鞋', skuCodes: ['S1', 'S2'], productIds: ['001', '002', '003'], fields: { 材质: '棉,麻' }, facts: [{ label: '材质', value: '棉,麻' }] })
     expect(cat.resolve({ title: '鞋子加厚' })).toMatchObject({ ok: true, by: 'title' })
     expect(cat.resolve({ title: '鞋' })).toEqual({ ok: false, reason: 'notFound' })
     expect(cat.resolve({ productId: '002' })).toMatchObject({ ok: true, by: 'productId' })

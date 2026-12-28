@@ -57,6 +57,7 @@ const api: WzkApi = {
   setConfig: (config) => ipcRenderer.invoke(IPC.setConfig, config),
   onConfig: (listener) => on<SessionConfig>(IPC.configChanged, listener),
   importProducts: () => ipcRenderer.invoke(IPC.importProducts),
+  getSessionProducts: () => ipcRenderer.invoke(IPC.getSessionProducts),
   recentLogs: (limit) => ipcRenderer.invoke(IPC.recentLogs, limit),
   openWindow: (name, section) => ipcRenderer.invoke(IPC.openWindow, name, section),
   closeWindow: (name) => ipcRenderer.invoke(IPC.closeWindow, name),

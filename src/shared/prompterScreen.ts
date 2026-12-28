@@ -6,6 +6,8 @@
  * - 读不到就如实说读不到，不拿旧数据充数。
  */
 
+import type { PrompterMessagesApi, PrompterPreset } from './prompterMessage'
+
 /** OBS 画面从哪来：camera = OBS 的虚拟摄像头（流畅，是 OBS 输出的整个画面）；source = 软件向 OBS 要某个场景或来源的截图（可以只看一个动画来源） */
 export type ObsPictureMode = 'camera' | 'source'
 
@@ -23,6 +25,8 @@ export interface PrompterScreenConfig {
     /** mode 为 source 时每秒最多要几张，见 OBS_PICTURE_FPS */
     fps: number
   }
+  /** 中控给主播发消息的预设。没有这一项 = 用 DEFAULT_PROMPTER_PRESETS；空数组 = 运营自己删光了 */
+  messages?: { presets: PrompterPreset[] }
 }
 
 export const OBS_PICTURE_FPS = { min: 2, max: 20, default: 10 } as const
@@ -141,6 +145,8 @@ export interface PrompterScreenApi {
   watchObs(on: boolean): void
   listObsSources(): Promise<ObsSourceList>
   toggleFullScreen(): void
+  /** 中控给主播发消息。旧版主程序没有 */
+  messages?: PrompterMessagesApi
 }
 
 declare global {

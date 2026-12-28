@@ -44,7 +44,7 @@ interface Occurrences {
 }
 
 /** 评论和昵称是观众写的，不可信：去掉控制字符和会打乱排版方向的字符，按字数截断。不是字符串就当空的 */
-function clean(value: unknown, max: number): string {
+export function clean(value: unknown, max: number): string {
   if (typeof value !== 'string') return ''
   const text = value
     .replace(/[\t\n\v\f\r\u2028\u2029]+/g, ' ')

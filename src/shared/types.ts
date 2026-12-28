@@ -270,7 +270,7 @@ export interface LogEntry {
   id: string
   at: number
   feature: FeatureId
-  kind: ActionKind | 'takeover' | 'resume' | 'alert' | 'selfCheck' | 'skipUpcoming' | 'mediaCue' | 'appStart'
+  kind: ActionKind | 'takeover' | 'resume' | 'alert' | 'selfCheck' | 'skipUpcoming' | 'mediaCue' | 'prompterMessage' | 'appStart'
   reason?: TriggerReason
   summary: string
   status?: ActionStatus
