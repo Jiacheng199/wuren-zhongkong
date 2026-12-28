@@ -74,7 +74,7 @@ export interface CommentAssistantOptions {
 export type CommentRecorderPort = Pick<CommentRecorder, 'record' | 'getInfo' | 'setClassifier'>
 
 /** 页面上可能读到的评论类型（问询 / 粉丝 / 求讲解）；读不到就没有 */
-type PageCommentEx = PageComment & { type?: unknown; self?: unknown; appended?: boolean }
+type PageCommentEx = PageComment & { type?: unknown; self?: unknown; appended?: boolean; history?: boolean }
 
 export interface CommentAssistant {
   getState(): CommentAssistantState
@@ -419,6 +419,8 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
       reasons: own ? [] : flagMatcher(text)
     }
     const countComment = (): void => {
+      // 运营翻出来的旧评论不是刚刚说的：不进高频问题、标红和近期条数
+      if (comment.history) return
       comments.push(stored)
       seenIds.add(stored.id)
     }

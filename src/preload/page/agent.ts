@@ -3,10 +3,11 @@
  * 运营手动点了按钮时主动上报。不依赖 electron，收发消息的方式由外面传进来，方便测试。
  * 全程不调用 element.click()，不改页面内容。
  */
-import { PAGE_CHANNELS, PAGE_EVENTS, type PageComment, type PageRules } from '@shared/adapter'
+import { PAGE_CHANNELS, PAGE_EVENTS, type PageRules } from '@shared/adapter'
+import { createCommentTrail } from './commentTrail'
 import type { Geometry } from './geometry'
 import { probePage } from './probe'
-import { PAGE_CHANNELS_EX, PAGE_EVENTS_EX, type ExpectClick, type FrameBeat, type InputState, type LocateTargetEx, type ManualActionPayload, type PageReadyPayload } from './protocol'
+import { PAGE_CHANNELS_EX, PAGE_EVENTS_EX, type ExpectClick, type FrameBeat, type InputState, type LocateTargetEx, type ManualActionPayload, type PageCommentEx, type PageReadyPayload } from './protocol'
 import { RULE_KEYS } from './rules'
 import { createPageReader, type PageReader, type RawComment } from './reader'
 
@@ -27,6 +28,8 @@ export interface PageAgentDeps {
   timers?: AgentTimers
   /** 页面变化后最多多久上报一次，毫秒 */
   throttleMs?: number
+  /** 首屏、列表清空后重画可能分几批，这段时间内后到的几批也按整屏重读上报，毫秒，默认 3000 */
+  rereadMs?: number
   /** 这次点击是不是真实的鼠标点击（默认看 event.isTrusted；脚本触发的点击不算运营操作） */
   isRealClick?: (event: MouseEvent) => boolean
   /** 数帧用的 requestAnimationFrame（默认用页面的；测试时传假的）。传 null 就不发帧心跳 */
@@ -52,6 +55,10 @@ const EXPECT_WINDOW_MS = 2000
 const EXPECT_WHEEL_WINDOW_MS = 3000
 /** 算“运营自己在动页面”的事件 */
 const OPERATOR_INPUT_EVENTS = ['wheel', 'mousedown', 'touchstart', 'keydown'] as const
+/** 运营动过评论列表之后这段时间里整屏换掉，算他翻到了别处 */
+const SCROLLBACK_MS = 3000
+/** 动过之后这段时间里，旧评论那头多出来的行算翻出来的。滚到顶再去加载历史，网络慢时要等一会儿 */
+const BROWSE_MS = 30_000
 /** 两次检查页面之间至少隔这么久，让页面一次更新里的多处改动先落定 */
 const SETTLE_MS = 50
 
@@ -83,6 +90,7 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
     now: () => Date.now()
   }
   const throttleMs = deps.throttleMs ?? 400
+  const rereadMs = deps.rereadMs ?? 3000
   const isRealClick = deps.isRealClick ?? ((e: MouseEvent) => e.isTrusted)
   const reader = createPageReader({ document: doc, href: () => win.location.href, geometry: deps.geometry, now: timers.now })
 
@@ -92,17 +100,33 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
   let lastSnapshotKey: string | undefined
   let lastComments: string[] = []
   let commentList: Element | undefined
-  let lastCommentRow: Element | undefined
+  let lastCommentRows: Element[] = []
   let previousRows = new WeakMap<Element, string>()
   let previousBodies: string[] = []
+  /** 上一次从空列表开始画、或整块重画的时刻 */
+  let rereadAt = -Infinity
   // 虚拟列表上下滚动可能重建全部节点。只缓存近期的整屏顺序，跨重连由记录器核对。
   const screens = new Set<string>()
+  const trail = createCommentTrail()
+  /** 没人翻时顶上接连多出行几次，底下多出行就归零。到 2 次才算新评论从顶上来；真实百应从底下来（12-12 的页面清单里从 7 条加到 42 条，开头两行一直没变） */
+  let topRuns = 0
+  /** 运营上一次在评论列表上滚轮、按下鼠标的时刻，当时列表滚到哪儿；是不是还按着（拖滚动条） */
+  let listTouchedAt = -Infinity
+  let listTouchedTop = 0
+  let listHeld = false
+  /** 运营跳到了没读过的一段 */
+  let adrift = false
+  /** 评论行少了、没有多出来的，少之前有几行；0 = 没少过 */
+  let rowsBeforeCut = 0
   function resetComments(): void {
-    lastCommentRow = undefined
+    lastCommentRows = []
+    adrift = false
+    rowsBeforeCut = 0
     lastComments = []
     previousBodies = []
     previousRows = new WeakMap()
     screens.clear()
+    trail.clear()
     commentList = undefined
   }
   let commentSeq = 0
@@ -145,15 +169,21 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
 
   const commentKey = (c: RawComment): string => c.messageId ? `id:${c.messageId}` : `${c.user}\u0000${c.text}`
 
+  function listScrollTop(): number {
+    let top = 0
+    for (let el = commentList; el; el = el.parentElement ?? undefined) top += el.scrollTop
+    return top
+  }
+
   function readComments(): void {
-    let tail = -1
     let nodes: Element[] = []
     const comments = reader.readComments((rows) => {
       nodes = rows
-      if (lastCommentRow) tail = rows.indexOf(lastCommentRow)
-      lastCommentRow = rows.at(-1)
-      if (lastCommentRow) commentList = lastCommentRow.parentElement ?? undefined
+      if (rows.length) commentList = rows.at(-1)!.parentElement ?? undefined
     })
+    const priorNodes = lastCommentRows
+    lastCommentRows = nodes
+    const tail = priorNodes.length ? nodes.indexOf(priorNodes.at(-1)!) : -1
     const keys = comments.map(commentKey)
     const bodies = comments.map((c) => JSON.stringify([c.user, c.text]))
     const retained = nodes.map((node, i) => {
@@ -166,12 +196,39 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
     const top = from < Math.min(keys.length, lastComments.length) ? firstNewComment(keys, lastComments) : 0
     // 满屏都是相同的发言时，列表前移了几行只能靠上一屏末行的位置辨认。
     if (tail >= 0 && tail + 1 < from && keys[tail] === lastComments.at(-1)) from = tail + 1
-    // 只有上一屏末行仍在原处、逐行重合，才把无消息编号的同文当成新追加。
-    const appended = top <= from && tail >= 0 && tail + 1 === from && keys[tail] === lastComments.at(-1)
     const previous = lastComments
     lastComments = keys
     const priorBodies = previousBodies
     previousBodies = bodies
+    const same = nodes.length === priorNodes.length && retained.every(Boolean) && nodes.every((node, i) => node === priorNodes[i])
+    if (same) return
+    const scrolling = listHeld || timers.now() - listTouchedAt < SCROLLBACK_MS
+    const browsing = listHeld || timers.now() - listTouchedAt < BROWSE_MS
+    // 少了行、没多出来，第一行也没动：没人翻就是删掉了。运营刚动过列表的，也可能是往上翻了一点，等他没动、底下又接上新行时才算删掉。
+    const cut = nodes.length > 0 && nodes.length < priorNodes.length && nodes[0] === priorNodes[0] && retained.every(Boolean)
+    if (cut) rowsBeforeCut ||= previous.length
+    if (rowsBeforeCut && !(cut && scrolling)) {
+      if (!scrolling && (cut || priorNodes.every((node, i) => node === nodes[i]))) trail.replace(rowsBeforeCut, cut ? keys : previous)
+      rowsBeforeCut = 0
+    }
+    const moved = cut ? 0 : top > from ? top - keys.length : from ? previous.length - from : undefined
+    const place = keys.length ? trail.move(keys, moved, scrolling, !retained.some(Boolean)) : undefined
+    adrift = place?.adrift === true
+    const newestOnTop = topRuns >= 2
+    /** 没读过的行有几条在来新评论的那头，几条在另一头 */
+    const newer = (newestOnTop ? place?.above : place?.below) ?? 0
+    const older = (newestOnTop ? place?.below : place?.above) ?? 0
+    // 从空白开始画，或整块换成了行数更少、又不是往前走的一屏：可能分几批画，后几批也会接在上一批末行后面，那是旧评论，不算追加。
+    const follows = place && (scrolling || (newer > 0 && !older))
+    if (keys.length && (!previous.length || (!follows && keys.length < previous.length && !retained.some(Boolean)))) rereadAt = timers.now()
+    const rereading = timers.now() - rereadAt < rereadMs
+    /** 跳过去的那段比动手翻的时候更靠近新评论那头：是翻走这会儿新来的，不是旧的 */
+    const ahead = adrift && (newestOnTop ? listScrollTop() < listTouchedTop : listScrollTop() > listTouchedTop)
+    /** 翻出来的、以前没读到过的旧评论有几行 */
+    const history = adrift ? (ahead ? 0 : keys.length) : browsing ? older : 0
+    if (!browsing && !rereading && place && !place.above !== !place.below) topRuns = place.below ? 0 : topRuns + 1
+    // 只有上一屏末行仍在原处、逐行重合，才把无消息编号的同文当成新追加。
+    const appended = !rereading && !history && !adrift && top <= from && tail >= 0 && tail + 1 === from && keys[tail] === previous.at(-1)
     const fresh = top > from ? comments.slice(0, comments.length - top).reverse() : comments.slice(from)
     if (!fresh.length || retained.every(Boolean)) return
     // 编号晚到、消失，或多条不同发言整屏换号而内容和位置完全未变。单条换号仍以新编号为准。
@@ -191,8 +248,10 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
     screens.add(signature)
     if (screens.size > 64) screens.delete(screens.values().next().value!)
     if (renumbered || (revisited && !appended)) return
+    // 翻回了读过的地方
+    if (place && !adrift && !place.above && !place.below && !rereading) return
     // 重挂时首尾可能碰巧重合。其余行若也能与消失的行匹配，按整屏重读处理。
-    let snapshot = from === 0 && top === 0
+    let snapshot = rereading || history > 0 || adrift || (from === 0 && top === 0)
     if (!snapshot && !appended) {
       const missing = top > from ? previous.slice(top) : previous.slice(0, previous.length - from)
       const removed = new Set(missing)
@@ -202,17 +261,23 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
       }
     }
     // 混有无编号的新行时需保留整屏，记录器才能核对同文出现的次数。
-    const rows = snapshot
+    const reported = snapshot
       ? comments.some((c, i) => !retained[i] && !c.messageId) ? comments : comments.filter((_, i) => !retained[i])
-      : fresh.filter((_, i) => !retained[top > from ? comments.length - top - 1 - i : from + i])
+      : fresh.filter((_, n) => {
+          const i = top > from ? comments.length - top - 1 - n : from + n
+          return !retained[i] && (!place || i < place.above || i >= comments.length - place.below)
+        })
+    // 翻出来的旧评论放在最后报：同一个人说过几次同样的话是按次数抵消的，先抵掉屏上读过的，多出来的才是翻出来的。
+    const rows = history && !newestOnTop ? [...reported.slice(history), ...reported.slice(0, history)] : reported
     for (const [i, row] of rows.entries()) {
       const at = timers.now()
-      const comment: PageComment = {
+      const comment: PageCommentEx = {
         id: `${at.toString(36)}-${(commentSeq++).toString(36)}`,
         at,
         ...row,
         ...(appended ? { appended: true } : {}),
-        ...(snapshot ? { snapshotIndex: i } : {})
+        ...(snapshot ? { snapshotIndex: i } : {}),
+        ...(i >= rows.length - history ? { history: true } : {})
       }
       send(PAGE_EVENTS.comment, comment)
     }
@@ -309,8 +374,21 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
         if (String((target as HTMLTextAreaElement).value ?? '').trim() !== '') send(PAGE_EVENTS.manualAction, { kind: 'replyComment', text: '回车', at } satisfies ManualActionPayload)
       }
     }
+    const target = event.target as Node | null
+    if (commentList && target?.nodeType && (target.contains(commentList) || commentList.contains(target))) {
+      listTouchedAt = at
+      if (event.type === 'mousedown') listHeld = true
+      if (!adrift) listTouchedTop = listScrollTop()
+    }
     lastOperatorInputAt = at
     operatorInputCount++
+  }
+
+  /** 松开了鼠标。有时收不到 mouseup（比如拖动了选中的文字），鼠标再动、又没按着时也算 */
+  function onRelease(event: Event): void {
+    if (!listHeld || (event.type === 'mousemove' && (event as MouseEvent).buttons)) return
+    listHeld = false
+    listTouchedAt = timers.now()
   }
 
   function onClick(event: Event): void {
@@ -418,6 +496,7 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
       win.addEventListener('online', network)
       win.addEventListener('click', onClick, true)
       for (const type of OPERATOR_INPUT_EVENTS) win.addEventListener(type, onOperatorInput, { capture: true, passive: true })
+      for (const type of ['mouseup', 'mousemove']) win.addEventListener(type, onRelease, { capture: true, passive: true })
       if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', sendReady, { once: true })
       else sendReady()
       if (animationFrame) {
@@ -436,6 +515,7 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
       win.removeEventListener('online', network)
       win.removeEventListener('click', onClick, true)
       for (const type of OPERATOR_INPUT_EVENTS) win.removeEventListener(type, onOperatorInput, { capture: true })
+      for (const type of ['mouseup', 'mousemove']) win.removeEventListener(type, onRelease, { capture: true })
       if (timer !== undefined) timers.clearTimeout(timer)
       timer = undefined
       if (beatTimer !== undefined) timers.clearTimeout(beatTimer)

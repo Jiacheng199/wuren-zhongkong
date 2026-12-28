@@ -3,6 +3,7 @@ import { PAGE_CHANNELS, PAGE_EVENTS, type PageComment } from '@shared/adapter'
 import { LIVE_COMMENTS_KEEP, type LiveCommentsState } from '@shared/prompterScreen'
 import { createPageAgent } from '../../preload/page/agent'
 import { BAIYING_RULES, MOCK_RULES } from '../../preload/page/defaultRules'
+import type { PageCommentEx } from '../../preload/page/protocol'
 import { loadMock } from '../../preload/page/testkit'
 import { createLiveCommentFeed, type LiveCommentFeed } from './liveComments'
 
@@ -26,8 +27,7 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-type Extra = Partial<PageComment> & { appended?: boolean }
-const say = (user: string, text: string, extra: Extra = {}): void => feed.ingest({ id: `p${pageSeq++}`, at: Date.now(), user, text, ...extra })
+const say = (user: string, text: string, extra: Partial<PageCommentEx> = {}): void => feed.ingest({ id: `p${pageSeq++}`, at: Date.now(), user, text, ...extra })
 /** 整屏重读：页面把看得见的行从头再报一遍，页面的 id 也从头编 */
 const reread = (rows: [string, string, string?][]): void => {
   pageSeq = 0
@@ -211,8 +211,7 @@ describe('保留和去重', () => {
   it('刷新后首屏分几批画出来，后几批的旧评论也不重复；之后的新评论照常显示', () => {
     for (const [u, t] of [['甲', '一'], ['乙', '二'], ['丙', '三'], ['丁', '四']] as const) say(u, t, { appended: true })
     reread([['甲', '一'], ['乙', '二']])
-    say('丙', '三', { appended: true })
-    say('丁', '四', { appended: true })
+    reread([['甲', '一'], ['乙', '二'], ['丙', '三'], ['丁', '四']])
     expect(shown()).toEqual(['甲:一', '乙:二', '丙:三', '丁:四'])
     say('丙', '三', { appended: true })
     expect(shown()).toEqual(['甲:一', '乙:二', '丙:三', '丁:四', '丙:三'])
@@ -225,6 +224,25 @@ describe('保留和去重', () => {
     vi.advanceTimersByTime(3000)
     say('乙', '二', { appended: true })
     expect(shown()).toEqual(['甲:一', '乙:二', '乙:二'])
+  })
+
+  it('整屏重读过了 3 秒，页面分不清是不是追加的重复发言也照常显示', () => {
+    for (const user of ['甲', '乙', '丙']) say(user, '1')
+    reread([['丙', '1']])
+    vi.advanceTimersByTime(3000)
+    for (const user of ['甲', '乙', '丙']) say(user, '1')
+    expect(shown()).toEqual(['甲:1', '乙:1', '丙:1', '甲:1', '乙:1', '丙:1'])
+  })
+
+  it('运营翻出来的旧评论不显示，之后重读到也不当成新的', () => {
+    say('甲', '一')
+    say('乙', '很早的一条', { snapshotIndex: 0, history: true })
+    say('甲', '一', { snapshotIndex: 1 })
+    expect(shown()).toEqual(['甲:一'])
+    reread([['乙', '很早的一条'], ['甲', '一']])
+    expect(shown()).toEqual(['甲:一'])
+    say('乙', '很早的一条', { appended: true })
+    expect(shown()).toEqual(['甲:一', '乙:很早的一条'])
   })
 
   it('滚出最近这些条的旧评论被重读，也不当成新的', () => {
@@ -301,16 +319,18 @@ describe('只在直播中显示', () => {
 describe('开关', () => {
   beforeEach(() => feed.setLive(START))
 
-  it('关掉就清空、不再保留，再打开从空的开始', () => {
+  it('关着时不给提词屏，再打开能接上：页面只报新出现的行，不会补报', () => {
     say('甲', '一')
     feed.setConfig({ enabled: false, showUser: true })
     vi.advanceTimersByTime(1000)
     expect(pushed.at(-1)).toEqual({ enabled: false, live: true, comments: [] })
+    const count = pushed.length
     say('乙', '二')
+    vi.advanceTimersByTime(1000)
+    expect(feed.getState().comments).toEqual([])
+    expect(pushed).toHaveLength(count)
     feed.setConfig({ enabled: true, showUser: true })
-    expect(shown()).toEqual([])
-    say('丙', '三')
-    expect(shown()).toEqual(['丙:三'])
+    expect(shown()).toEqual(['甲:一', '乙:二'])
   })
 
   it('不显示昵称时推出去的数据里就没有昵称，再打开能带回来', () => {

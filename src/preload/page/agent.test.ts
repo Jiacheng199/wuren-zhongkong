@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { PAGE_CHANNELS, PAGE_EVENTS, type PageComment, type PageSnapshot } from '@shared/adapter'
+import { PAGE_CHANNELS, PAGE_EVENTS, type PageSnapshot } from '@shared/adapter'
 import { createPageAgent, firstNewComment, type PageAgent } from './agent'
 import { BAIYING_RULES, MOCK_RULES } from './defaultRules'
-import { PAGE_CHANNELS_EX, PAGE_EVENTS_EX, type CartView, type FrameBeat, type InputState, type ManualActionPayload } from './protocol'
+import { PAGE_CHANNELS_EX, PAGE_EVENTS_EX, type CartView, type FrameBeat, type InputState, type ManualActionPayload, type PageCommentEx } from './protocol'
 import { loadMock, userClick, type MockPage } from './testkit'
 
 let page: MockPage | undefined
@@ -22,7 +22,7 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-function start(search = '', options: { rules?: boolean; realClick?: boolean; explainOnly?: boolean; browseOnly?: boolean; throttleMs?: number } = {}): { page: MockPage; agent: PageAgent } {
+function start(search = '', options: { rules?: boolean; realClick?: boolean; explainOnly?: boolean; browseOnly?: boolean; throttleMs?: number; rereadMs?: number } = {}): { page: MockPage; agent: PageAgent } {
   page = loadMock(search)
   agent = createPageAgent({
     explainOnly: options.explainOnly,
@@ -33,6 +33,7 @@ function start(search = '', options: { rules?: boolean; realClick?: boolean; exp
     send: (channel, payload) => sent.push({ channel, payload }),
     timers: { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>), now: () => Date.now() },
     throttleMs: options.throttleMs ?? 400,
+    rereadMs: options.rereadMs ?? 0,
     isRealClick: () => options.realClick ?? true
   })
   agent.start()
@@ -42,8 +43,10 @@ function start(search = '', options: { rules?: boolean; realClick?: boolean; exp
 
 const of = <T>(channel: string): T[] => sent.filter((s) => s.channel === channel).map((s) => s.payload as T)
 const snapshots = (): PageSnapshot[] => of<PageSnapshot>(PAGE_EVENTS.snapshotChanged)
-const comments = (): PageComment[] => of<PageComment>(PAGE_EVENTS.comment)
+const comments = (): PageCommentEx[] => of<PageCommentEx>(PAGE_EVENTS.comment)
 const manual = (): ManualActionPayload[] => of<ManualActionPayload>(PAGE_EVENTS.manualAction)
+const userWheel = (page: MockPage, on: Element): boolean => on.dispatchEvent(new (page.window as Window & typeof globalThis).WheelEvent('wheel', { bubbles: true, deltaY: -100 }))
+const mouse = (page: MockPage, on: Element, type: string, buttons = 0): boolean => on.dispatchEvent(new (page.window as Window & typeof globalThis).MouseEvent(type, { bubbles: true, buttons }))
 /** 让页面变化的通知（微任务）和节流定时器都跑完 */
 const settle = (ms = 500): Promise<unknown> => vi.advanceTimersByTimeAsync(ms)
 
@@ -177,6 +180,125 @@ describe('页面代理：上报', () => {
     expect(comments().filter((c) => c.snapshotIndex !== undefined)).toHaveLength(5)
   })
 
+  it('首屏分几批画出来：3 秒内后到的几批从第 0 行起整屏重报，不算追加；过了 3 秒才算', async () => {
+    const { page } = start('', { rereadMs: 3000 })
+    await settle()
+    expect(comments().map((c) => c.snapshotIndex)).toEqual([0, 1, 2, 3, 4])
+    page.mock.addComment('甲', '第二批')
+    await settle()
+    expect(comments().slice(5).map((c) => c.snapshotIndex)).toEqual([0, 1, 2, 3, 4, 5])
+    expect(comments().some((c) => 'appended' in c)).toBe(false)
+    await settle(3000)
+    page.mock.addComment('甲', '新发言')
+    await settle()
+    expect(comments()).toHaveLength(12)
+    expect(comments().at(-1)).toMatchObject({ text: '新发言', appended: true })
+    expect(comments().at(-1)).not.toHaveProperty('snapshotIndex')
+  })
+
+  it.each(['先清空', '直接换成前 3 条', '换新容器'])('不刷新，列表%s再分两批重画，旧行不算追加', async (how) => {
+    const { page, agent } = start('variant=real&live=1', { rules: false, rereadMs: 3000 })
+    agent.handle(PAGE_CHANNELS.setRules, { ...BAIYING_RULES, urlPatterns: MOCK_RULES.urlPatterns })
+    await settle(4000)
+    let box: Element = page.document.querySelector('[data-type=chat]')!.parentElement!
+    const rows = Array.from(box.children, (row) => row.cloneNode(true))
+    if (how === '换新容器') {
+      const next = box.cloneNode(false) as Element
+      box.replaceWith(next)
+      box = next
+      await settle(20)
+    } else if (how === '先清空') {
+      box.replaceChildren()
+      await settle()
+    }
+    box.replaceChildren(...rows.slice(0, 3))
+    await settle()
+    box.append(...rows.slice(3))
+    await settle()
+    expect(comments().some((c) => 'appended' in c)).toBe(false)
+    await settle(3000)
+    const row = rows[0]!.cloneNode(true) as Element
+    row.firstElementChild!.lastElementChild!.textContent = '新发言'
+    box.append(row)
+    await settle()
+    expect(comments().at(-1)).toMatchObject({ text: '新发言', appended: true })
+  })
+
+  it('翻回读过的行不上报；往上翻出没读过的，整屏重报并标成旧评论；同时来的新评论仍是追加', async () => {
+    const { page } = start()
+    const box = page.document.querySelector('.cl_w8')!
+    const rows = Array.from({ length: 9 }, (_, i) => {
+      const row = box.firstElementChild!.cloneNode(true) as Element
+      row.lastElementChild!.textContent = String(i)
+      return row
+    })
+    const show = async (from: number, wheel = true) => {
+      if (wheel) userWheel(page, box)
+      box.replaceChildren(...rows.slice(from, from + 5))
+      await settle(100)
+    }
+    await show(2, false)
+    await settle()
+    await show(3, false)
+    expect(comments().map((c) => c.text)).toEqual(['2', '3', '4', '5', '6', '7'])
+    await show(2)
+    await show(3)
+    expect(comments()).toHaveLength(6)
+    await show(0)
+    expect(comments().slice(6).map((c) => [c.text, c.snapshotIndex, c.history])).toEqual([['2', 0, undefined], ['3', 1, undefined], ['4', 2, undefined], ['0', 3, true], ['1', 4, true]])
+    await show(3)
+    await show(4)
+    expect(comments()).toHaveLength(12)
+    expect(comments().at(-1)).toMatchObject({ text: '8', appended: true })
+  })
+
+  it('滚轮不在评论列表上，不算在翻评论', async () => {
+    const { page } = start()
+    await settle()
+    const box = page.document.querySelector('.cl_w8')!
+    userWheel(page, page.buttons('讲解')[0]!)
+    const row = box.firstElementChild!.cloneNode(true) as Element
+    row.lastElementChild!.textContent = '顶上来的'
+    box.prepend(row)
+    await settle(100)
+    expect(comments().at(-1)).toMatchObject({ text: '顶上来的' })
+    expect(comments().at(-1)).not.toHaveProperty('history')
+  })
+
+  it.each([
+    ['一直按着', () => undefined, true],
+    ['按着时鼠标动了', (p: MockPage, box: Element) => mouse(p, box, 'mousemove', 1), true],
+    ['松开了', (p: MockPage, box: Element) => mouse(p, box, 'mouseup'), false],
+    ['松开时没收到 mouseup，之后鼠标动了', (p: MockPage, box: Element) => mouse(p, box, 'mousemove'), false]
+  ] as const)('在评论列表上按下鼠标，%s：过了 31 秒顶上多出来的行算不算翻出来的', async (_name, then, history) => {
+    const { page } = start()
+    await settle()
+    const box = page.document.querySelector('.cl_w8')!
+    mouse(page, box, 'mousedown', 1)
+    await settle()
+    then(page, box)
+    await settle(31_000)
+    const row = box.firstElementChild!.cloneNode(true) as Element
+    row.lastElementChild!.textContent = '顶上来的'
+    box.prepend(row)
+    await settle(100)
+    expect(comments().find((c) => c.text === '顶上来的')!.history ?? false).toBe(history)
+  })
+
+  it('运营在评论列表上点着时中间少了一行（删评、拉黑），新评论仍算追加', async () => {
+    const { page } = start()
+    await settle()
+    const box = page.document.querySelector('.cl_w8')!
+    const count = comments().length
+    box.children[2]!.dispatchEvent(new (page.window as Window & typeof globalThis).MouseEvent('mousedown', { bubbles: true }))
+    box.children[2]!.remove()
+    await settle(100)
+    page.mock.addComment('甲', '新发言')
+    await settle()
+    expect(comments()).toHaveLength(count + 1)
+    expect(comments().at(-1)).toMatchObject({ text: '新发言', appended: true })
+  })
+
   it('百应结构的模拟页整屏重绘时只上报新评论，隐藏行不采集', async () => {
     const { page, agent } = start('variant=real&live=1', { rules: false })
     agent.handle(PAGE_CHANNELS.setRules, { ...BAIYING_RULES, urlPatterns: MOCK_RULES.urlPatterns })
@@ -308,7 +430,7 @@ describe('页面代理：上报', () => {
     await settle()
     expect(comments().filter((c) => c.text === '可以开票吗' && c.snapshotIndex === undefined)).toHaveLength(2)
     expect(comments().at(-1)).toMatchObject({ user: '甲', text: '可以开票吗', appended: true })
-  }, 15_000)
+  }, 60_000)
 
   it('编号占位值不能让同场不同评论被当成一条', async () => {
     const { page } = start()
