@@ -5,7 +5,7 @@ const MB = 1024
 const free = { freeGB: 10.24, totalGB: 31.8 }
 
 describe('谁占的', () => {
-  it('Windows 用不共用的那部分，各进程直接相加的数也留着；同一个进程里的几个页面连着写', () => {
+  it('Windows 按申请的算，实际占着的也写；同一个进程里的几个页面连着写', () => {
     const s = summarizeMemory(
       [
         { pid: 1, type: 'Browser', workingSetKB: 200 * MB, privateKB: 120 * MB },
@@ -21,7 +21,7 @@ describe('谁占的', () => {
       ]
     )
     expect(s).toEqual({
-      ownMB: 2150,
+      privateMB: 2150,
       sumMB: 2500,
       screenMB: 980,
       top: [
@@ -33,11 +33,26 @@ describe('谁占的', () => {
       ]
     })
     expect(memoryLines(s, [], free)).toEqual([
-      '内存：软件自己占 2150 MB（各进程直接相加是 2500 MB，共用部分重复算了），电脑还剩 10.2 GB（共 32 GB）；最多的：直播大屏 980、百应原页+浏览副本 720、显卡进程 300、主进程 120、网络 30'
+      '内存：软件申请了 2150 MB（不算共用的，换到硬盘上的也算），实际占着内存 2500 MB（各进程直接相加，共用的重复算了），电脑还剩 10.2 GB（共 32 GB）；申请最多的：直播大屏 980、百应原页+浏览副本 720、显卡进程 300、主进程 120、网络 30'
     ])
   })
 
-  it('没有不共用的数（Mac）就用工作集；没对上页面、不认识的进程按类型写，同名的合在一起，只列前 5', () => {
+  it('电脑内存紧、藏着的页面被换到硬盘上时，申请的比实际占着的多，两个数各说各的', () => {
+    const s = summarizeMemory(
+      [
+        { pid: 1, type: 'Browser', workingSetKB: 200 * MB, privateKB: 180 * MB },
+        { pid: 2, type: 'GPU', workingSetKB: 130 * MB, privateKB: 520 * MB },
+        { pid: 3, type: 'Tab', workingSetKB: 700 * MB, privateKB: 980 * MB }
+      ],
+      [{ pid: 3, label: '直播大屏' }]
+    )
+    const [line, trend] = memoryLines(s, [{ atMin: 3, mb: 1680, screenMB: 980 }], free)
+    expect(line).toContain('软件申请了 1680 MB（不算共用的，换到硬盘上的也算），实际占着内存 1030 MB（各进程直接相加，共用的重复算了）')
+    expect(line).toContain('申请最多的：直播大屏 980、显卡进程 520、主进程 180')
+    expect(trend).toBe('内存走势（每 10 分钟记一次，按申请的算，单位 MB）：3 分 1680（大屏 980）')
+  })
+
+  it('没有申请的数（Mac）就用工作集；没对上页面、不认识的进程按类型写，同名的合在一起，只列前 5', () => {
     const s = summarizeMemory(
       [
         { pid: 1, type: 'Browser', workingSetKB: 100 * MB },
@@ -59,7 +74,8 @@ describe('谁占的', () => {
       { label: '声音', mb: 20 }
     ])
     expect(s).not.toHaveProperty('screenMB')
-    expect(memoryLines(s, [], free)[0]).toContain('软件自己占 400 MB（各进程直接相加，共用部分重复算了）')
+    expect(s).not.toHaveProperty('privateMB')
+    expect(memoryLines(s, [], free)[0]).toMatch(/^内存：软件占着内存 400 MB（各进程直接相加，共用的重复算了），电脑还剩 10\.2 GB（共 32 GB）；最多的：其他页面 150、/)
   })
 })
 

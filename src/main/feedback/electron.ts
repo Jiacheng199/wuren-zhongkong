@@ -107,8 +107,8 @@ export function installFeedback(options: InstallFeedbackOptions): FeedbackHandle
   const memTrend: MemSample[] = []
   const sampleMemory = (): void => {
     try {
-      const { ownMB, screenMB } = readMemory()
-      pushSample(memTrend, { atMin: Math.round(process.uptime() / 60), mb: ownMB, screenMB })
+      const { privateMB, sumMB, screenMB } = readMemory()
+      pushSample(memTrend, { atMin: Math.round(process.uptime() / 60), mb: privateMB ?? sumMB, screenMB })
     } catch {
       // 少记一个点
     }
