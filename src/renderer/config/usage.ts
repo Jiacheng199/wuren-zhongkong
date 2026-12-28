@@ -58,11 +58,10 @@ export function usageText(r: Amount) {
   if (r.characters) parts.push(r.characters.toLocaleString('zh-CN') + ' 字符')
   return parts.join('，') + (r.missing ? '*' : '')
 }
-/** 趋势图画哪一种量：混在一起时画 Token */
+/** 趋势图画哪一种量：有 Token 画 Token，只有语音时先画时长 */
 export function trendUnit(total: UsageTotals): { label: string; of: (r: UsageTotals) => number } {
-  if (speechOnly(total) && total.seconds && !total.characters) return { label: '时长', of: r => r.seconds ?? 0 }
-  if (speechOnly(total) && total.characters && !total.seconds) return { label: '字符', of: r => r.characters ?? 0 }
-  return { label: 'Token', of: tokens }
+  if (!speechOnly(total)) return { label: 'Token', of: tokens }
+  return total.seconds ? { label: '时长', of: r => r.seconds ?? 0 } : { label: '字符', of: r => r.characters ?? 0 }
 }
 export const costText = (r: UsageTotals) =>
   !r.priced ? '—' : '¥' + money.format(r.costE8 / 1e8) + (r.priced < r.calls ? '*' : '')

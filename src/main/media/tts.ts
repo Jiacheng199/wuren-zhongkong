@@ -177,8 +177,8 @@ export async function synthesizeSpeech(options: SynthesizeOptions): Promise<Buff
       const used = msg.payload?.usage?.characters
       if (typeof used === 'number') characters = used
       if (event === 'task-started') {
-        textSent = true
         send({ header: { action: 'continue-task', task_id: taskId, streaming: 'duplex' }, payload: { input: { text } } })
+        textSent = true
         send({ header: { action: 'finish-task', task_id: taskId, streaming: 'duplex' }, payload: { input: {} } })
       } else if (event === 'task-finished') {
         const audio = Buffer.concat(chunks)
