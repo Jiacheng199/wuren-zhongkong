@@ -33,6 +33,7 @@ export interface RecordEntry {
   messageId?: string
   snapshotIndex?: number
   appended?: boolean
+  history?: boolean
   at: number
   user: string
   text: string

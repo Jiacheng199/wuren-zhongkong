@@ -430,6 +430,7 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
       ...(comment.messageId ? { messageId: comment.messageId } : {}),
       ...(comment.snapshotIndex !== undefined ? { snapshotIndex: comment.snapshotIndex } : {}),
       ...(comment.appended ? { appended: true } : {}),
+      ...(comment.history ? { history: true } : {}),
       user, text,
       ...(typeof comment.type === 'string' && comment.type.trim() !== '' ? { type: comment.type.trim() } : {}),
       category,

@@ -255,6 +255,94 @@ describe('页面重画，首屏分几批，没有编号', { timeout: 30_000 }, (
   })
 })
 
+describe('刷新、重画后的 3 秒里，老观众又说了这场说过的话，百应结构', { timeout: 60_000 }, () => {
+  type Said = [user: string, text: string]
+  /** 真实百应刷新后只带回最近 7 条左右 */
+  const SCREEN = 7
+  async function live() {
+    const t = await setup()
+    const all: Said[] = []
+    let tab = t.open(true)
+    let list = realList(tab)
+    list.box.replaceChildren()
+    const row = (s: Said): Element => list.row(...s)
+    const say = (user: string, text: string): void => {
+      all.push([user, text])
+      list.box.append(row([user, text]))
+      while (list.box.children.length > 42) list.box.firstElementChild!.remove()
+    }
+    return {
+      ...t,
+      say,
+      /** refresh = 刷新页面；redraw = 断网重连，列表清空再画 */
+      async again(how: 'refresh' | 'redraw', batches = 1) {
+        if (how === 'refresh') {
+          tab.close()
+          tab = t.open(true)
+          list = realList(tab)
+        } else {
+          list.box.replaceChildren()
+          await tick(500)
+        }
+        const last = all.slice(-SCREEN)
+        for (let b = 1; b <= batches; b++) {
+          if (b > 1) await tick(500)
+          list.box.replaceChildren(...last.slice(0, Math.ceil((last.length * b) / batches)).map(row))
+        }
+      },
+      truth: () => all.map(([u, x]) => `${u}:${x}`),
+      close: () => tab.close()
+    }
+  }
+
+  it.each(['refresh', 'redraw'] as const)('%s 后 1.5 秒又问一遍十分钟前问过的：照记、照显示，这几秒里不自动回复', async (how) => {
+    const t = await live()
+    await tick(5_000)
+    t.say('甲', ASK)
+    await tick(1_000)
+    for (let i = 0; i < 10; i++) {
+      t.say(`观众${i}`, `话${i}`)
+      await tick(60_000)
+    }
+    const replies = t.replies.length
+    await t.again(how)
+    await tick(1_500)
+    t.say('甲', ASK)
+    await tick(5_000)
+    expect(await t.rows()).toEqual(t.truth())
+    expect(t.shown().at(-1)).toBe(`甲:${ASK}`)
+    expect(t.replies).toHaveLength(replies)
+    t.close()
+  })
+
+  it.each([
+    ['refresh', 1],
+    ['refresh', 2],
+    ['redraw', 1]
+  ] as const)('一半的人都在扣 1，每秒 2 条，%s 分 %i 批画出来，反复 6 次：不漏、不重，先后也对', async (how, batches) => {
+    const t = await live()
+    let seed = 7
+    const random = (): number => (seed = (seed * 16807) % 2147483647) / 2147483647
+    let n = 0
+    const chat = async (count: number): Promise<void> => {
+      for (let i = 0; i < count; i++) {
+        t.say(`观众${Math.floor(random() * 25)}`, random() < 0.5 ? '1' : random() < 0.4 ? '[玫瑰]' : `话${++n}`)
+        await tick(500)
+      }
+    }
+    await tick(5_000)
+    await chat(60)
+    for (let i = 0; i < 6; i++) {
+      await t.again(how, batches)
+      await tick(300)
+      await chat(20)
+    }
+    await tick(4_000)
+    expect(await t.rows()).toEqual(t.truth())
+    t.close()
+  })
+})
+
 describe('运营翻评论，百应结构', { timeout: 30_000 }, () => {
   const SIZE = 20
   /** 只画看得见的 20 行。kept = 还看得见的行保留原节点；rebuilt = 每次整个重建 */

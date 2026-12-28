@@ -113,8 +113,8 @@ describe('链接号', () => {
   })
 
   it('只写数字、没带“号”：像在点商品就算认不准，尺码、身高体重、件数不算', () => {
-    for (const text of ['3和29区别是啥', '23什么材质', '5是真皮吗', '7和12哪个舒服', '看看3', '3和16']) expect(extractCartIndexes(text, known)).toEqual({ indexes: [], unsure: true })
-    for (const text of ['42有吗', '脚长26厘米穿多大', '175 140斤穿多大', '170穿多大', '25的脚穿多大', '7天无理由吗', '2双多少钱']) expect(extractCartIndexes(text, known)).toEqual({ indexes: [], unsure: false })
+    for (const text of ['3和29区别是啥', '23什么材质', '5是真皮吗', '7和12哪个舒服', '看看3', '3和16', '6穿多大', '3多少钱', '23多高']) expect(extractCartIndexes(text, known)).toEqual({ indexes: [], unsure: true })
+    for (const text of ['42有吗', '脚长26厘米穿多大', '175 140斤穿多大', '170穿多大', '25的脚穿多大', '7天无理由吗', '2双多少钱', '24穿什么码', '25穿多大码', '25的穿多大', '30多岁能穿吗', '20多天能到吗']) expect(extractCartIndexes(text, known)).toEqual({ indexes: [], unsure: false })
   })
 
   it('只说“42 号”：本场有 42 号、或者列表没读全，都分不清，一个都不认；读全了又没有 42 号才是鞋码', () => {

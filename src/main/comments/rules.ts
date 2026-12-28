@@ -74,6 +74,8 @@ const isShoeSize = (n: number): boolean => (n >= 34 && n <= 48) || (n >= 215 && 
 
 /** 只写数字、没带“号”：在句子开头，或紧跟在这些话后面，多半是在说链接号：“3和29区别是啥”“23什么材质”“看看3” */
 const BARE_BEFORE = /^(?:主播)?(?:麻烦|请|再|想)?(?:看看|看一?下|讲讲|讲一?下|介绍一?下|试试|试一?下|小黄车|购物车)?第?$/
+/** “25穿多大码”：二十几后面紧跟着问穿几码的，是脚长（厘米），不是链接号 */
+const FOOT_CM_ASK = /^的?穿(?:多大|(?:几|什么|多少|哪个?)码)/
 
 const toNumber = (raw: string): number | undefined => {
   const n = /^\d/.test(raw) ? (raw.length <= 3 ? Number(raw) : 0) : (parseCnNumber(raw) ?? 0)
@@ -154,6 +156,8 @@ export function extractCartIndexes(text: string, known?: ReadonlySet<number>, co
       return (
         t.arabic && t.counts && t.n !== undefined && !isShoeSize(t.n) && (known.has(t.n) || (!complete && t.n <= 99)) &&
         BARE_BEFORE.test(t.before) && !/^的?[脚码]/.test(t.after) &&
+        // “30多岁”“20多天”是数量；“25穿多大码”是脚长
+        !UNIT_AFTER.test(t.after.replace(/^多/, '')) && !(t.n >= 20 && t.n <= 30 && FOOT_CM_ASK.test(t.after)) &&
         (ASK_AFTER.test(t.after) || (next !== undefined && JOINER.test(norm.slice(t.end, next.start))))
       )
     })
