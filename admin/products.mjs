@@ -12,13 +12,20 @@ const PRODUCT_ID = PRODUCT_KEY_COLUMNS[0]
 // 只在 Mac 上用来挑行，不下发
 const PRODUCT_LISTED = '店铺上架状态'
 const PRODUCT_STAGE = '推进阶段'
+// 少了哪一列都不更新：没有公司货号，所有商品都找不到素材；没有后两列，不卖的颜色会当成在卖的发出去。商品名称本来就几乎是空的，不管
+const PRODUCT_MUST = [PRODUCT_ID, PRODUCT_KEY_COLUMNS[1], PRODUCT_LISTED, PRODUCT_STAGE]
 const PRODUCT_RETRY_MS = 60 * 1000
 
 const PRODUCT_KEYS = new Set(PRODUCT_KEY_COLUMNS.map(productHeaderKey))
 /** 能不能下发。白名单比表头时不看括号里的字，这里括号里只放行单位，免得“颜色（工厂）”这种新列跟着出去 */
 function productSendable(name) {
   if (PRODUCT_KEYS.has(productHeaderKey(name))) return PRODUCT_KEY_COLUMNS.includes(name)
-  return isPublicProductColumn(name) && !/[(（【[]/.test(name.replace(/[(（](cm|厘米|g|克)[)）]$/i, ''))
+  // 白名单先把全角、小号的括号换成普通的再比，这里也要先换，不然“颜色［工厂］”拦不住
+  return isPublicProductColumn(name) && !/[(【[]/.test(name.normalize('NFKC').replace(/\((cm|厘米|g|克)\)$/i, ''))
+}
+function needProductColumns(have) {
+  const gone = PRODUCT_MUST.filter(n => !have.includes(n))
+  if (gone.length) throw new Error(`飞书产品信息表里没找到${gone.map(n => `“${n}”`).join('、')}，改过列名的话要改回来`)
 }
 // 这里的话会显示到直播电脑上，飞书给的原文可能带着表的网址和编号，不照搬
 function productError(res) {
@@ -67,21 +74,19 @@ async function readProductTable(run) {
   if (!list || list.ok !== true || !Array.isArray(list.data?.fields)) throw productError(list)
   const all = list.data.fields.map(f => f?.name).filter(n => typeof n === 'string')
   const names = all.filter(productSendable)
-  if (!names.includes(PRODUCT_ID)) throw new Error(`飞书产品信息表里没有“${PRODUCT_ID}”这一列`)
+  needProductColumns(all)
   const have = new Set(names.map(productHeaderKey))
   // “材质”一栏是给别的表留的写法，这张表拆成了鞋面、内里、大底，不算缺
-  const missingColumns = [
-    // 商品名称本来就几乎是空的，没有也不影响；另外两列没了会认不出货号、把已放弃的颜色也发出去
-    ...[PRODUCT_KEY_COLUMNS[1], PRODUCT_LISTED, PRODUCT_STAGE].filter(n => !all.includes(n)),
-    ...PRODUCT_FACT_COLUMNS.filter(c => c.label !== '材质' && !c.columns.some(n => have.has(productHeaderKey(n)))).map(c => c.columns[0])
-  ]
-  const asked = [...names, ...[PRODUCT_LISTED, PRODUCT_STAGE].filter(n => all.includes(n))]
+  const missingColumns = PRODUCT_FACT_COLUMNS.filter(c => c.label !== '材质' && !c.columns.some(n => have.has(productHeaderKey(n)))).map(c => c.columns[0])
+  const asked = [...names, PRODUCT_LISTED, PRODUCT_STAGE]
   for (let attempt = 0; attempt < 3; attempt++) {
     const records = []
     let rev
     for (let page = 0; page < 20; page++) {
       const res = await run(['base', '+record-list', ...where, ...asked.flatMap(n => ['--field-id', n]), '--limit', '200', '--offset', String(records.length)])
       if (!res || res.ok !== true) throw productError(res)
+      // 列名刚好在上面那一步之后改的：飞书不报错，只是少给一列
+      if (Array.isArray(res.data?.fields)) needProductColumns(res.data.fields)
       if (page === 0) rev = res.data?.rev
       else if (res.data?.rev !== rev) break // 翻页途中有人改了表，从头读
       const got = parseRecords(res)
@@ -106,6 +111,7 @@ export function createProductBridge(dir, deps = {}) {
   } catch { /* 坏了就等下一次从飞书重读 */ }
   let error = ''
   let running = null
+  let forced = false
   let wanted = false
   let triedAt = -Infinity
 
@@ -138,9 +144,14 @@ export function createProductBridge(dir, deps = {}) {
     saved = next
   }
   function refresh(force = false) {
-    running ??= read(force)
-      .then(() => { error = '' }, e => { error = e?.message || '读取飞书产品信息表失败' })
-      .finally(() => { running = null })
+    // 正在读的那次没带确认，等它读完再读一遍，不然点了确认等于没点
+    if (running && force && !forced) return running.then(() => refresh(true))
+    if (!running) {
+      forced = force
+      running = read(force)
+        .then(() => { error = '' }, e => { error = e?.message || '读取飞书产品信息表失败' })
+        .finally(() => { running = null })
+    }
     return running.then(status)
   }
   return {

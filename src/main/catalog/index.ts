@@ -50,7 +50,11 @@ function buildFeishu(raw: unknown): { wire: ProductTableWire; table: Table } {
   const wire = cleanProductTable(raw)
   if (!wire) throw new Error('飞书产品信息表的格式不对')
   const records = wire.rows.map((r) => Object.fromEntries(wire.columns.map((c, i) => [c, r[i] ?? ''])))
-  return { wire, table: buildTable(feishuRows(records).rows) }
+  const { rows, shared } = feishuRows(records)
+  const table = buildTable(rows)
+  // 共用的公司货号补给后出现的那个链接，两个链接都找得到素材
+  for (const [id, codes] of shared) table.items.find((i) => i.productIds.includes(id))?.skuCodes.push(...codes)
+  return { wire, table }
 }
 
 export function createProductCatalog(dir: string, getProducts: () => readonly Product[]): LocalProductCatalog {

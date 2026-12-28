@@ -10,6 +10,9 @@ import { createProductCatalog } from '../catalog'
 import { createFeishuSync } from '../catalog/feishuSync'
 import { createModelApiStore } from '../config/modelApi'
 import { createFileConfigStore } from '../config/store'
+import { indexCatalogFiles } from '../media/product/mediaIndex'
+import { resolveProductMedia } from '../media/product/resolver'
+import { DEFAULT_PRODUCT_TYPES } from '../media/product/types'
 import { createDevice } from './device'
 import { LIMIT, pair, seal, unseal } from './wire'
 
@@ -22,12 +25,12 @@ afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); rmSync(dir, { recur
 
 type Row = Record<string, unknown>
 const A = '3700000000000000001', B = '3700000000000000002'
-const COLUMNS = ['抖店商品ID', '公司货号', '商品名称', '颜色', '鞋面材料', '大底材料', '跟高（cm）', '店铺上架状态', '推进阶段', '工厂货号', '商品卡最低ROI', '售卖价格（元）', '决策说明', '剩余库存数量（双）', 'ERP已同步店铺', '淘宝商品链接', '颜色（工厂）']
+const COLUMNS = ['抖店商品ID', '公司货号', '商品名称', '颜色', '鞋面材料', '大底材料', '跟高（cm）', '店铺上架状态', '推进阶段', '工厂货号', '商品卡最低ROI', '售卖价格（元）', '决策说明', '剩余库存数量（双）', 'ERP已同步店铺', '淘宝商品链接', '颜色（工厂）', '颜色［工厂］', '颜色﹙工厂﹚', '跟高【工厂】']
 /** 内部列：列名和值都不能出现在 Mac 文件、发出去的内容、直播电脑文件里 */
-const SECRET = ['工厂货号', '商品卡最低ROI', '售卖价格', '决策说明', '剩余库存', 'ERP', '淘宝', '颜色（工厂）', '推进阶段', '上架状态', '机密厂', '9.87', '654', '内部说明', '4321', '某店', 'taobao', '厂里叫法', '在售推广']
+const SECRET = ['工厂货号', '商品卡最低ROI', '售卖价格', '决策说明', '剩余库存', 'ERP', '淘宝', '颜色（工厂）', '颜色［工厂］', '颜色﹙工厂﹚', '跟高【工厂】', '推进阶段', '上架状态', '机密厂', '9.87', '654', '内部说明', '4321', '某店', 'taobao', '厂里叫法', '在售推广']
 const row = (f: Row): Row => ({
   店铺上架状态: ['已上架'], 推进阶段: '07 在售推广', 工厂货号: '机密厂', 商品卡最低ROI: 9.87, '售卖价格（元）': 654, 决策说明: '内部说明',
-  '剩余库存数量（双）': 4321, ERP已同步店铺: ['某店'], 淘宝商品链接: 'https://item.taobao.com/x', '颜色（工厂）': '厂里叫法', ...f
+  '剩余库存数量（双）': 4321, ERP已同步店铺: ['某店'], 淘宝商品链接: 'https://item.taobao.com/x', '颜色（工厂）': '厂里叫法', '颜色［工厂］': '厂里叫法', '颜色﹙工厂﹚': '厂里叫法', '跟高【工厂】': '厂里叫法', ...f
 })
 const base = [
   row({ 抖店商品ID: A, 公司货号: 'T1-1', 颜色: '黑色', 鞋面材料: '牛反绒', 大底材料: ['橡胶', 'EVA'], '跟高（cm）': '3' }),
@@ -99,12 +102,40 @@ it('读失败、权限失效、少了 ID 列、表被清空、商品一下少一
   t = 360_000; bridge.tick(); expect(calls()).toBe(n + 1)
 })
 
-it('公司货号、推进阶段这些列改了名：照常更新，但说得出少了哪几列', async () => {
-  const columns = COLUMNS.map(c => (c === '公司货号' ? '货号' : c === '推进阶段' ? '阶段' : c === '鞋面材料' ? '鞋面' : c))
-  const s = await createProductBridge(dir, { run: lark({ rows: () => base, columns: () => columns }) }).refresh()
-  expect(s).toMatchObject({ products: 2 })
+it('认商品、挑颜色用的列改了名：留着旧的并说出是哪一列；只是资料列改了名：照常更新，说得出少了哪几列', async () => {
+  let columns = COLUMNS, given = (names: string[]) => names
+  const good = lark({ rows: () => base, columns: () => columns })
+  const run = async (args: string[]) => {
+    const res = await good(args)
+    return args[1] === '+field-list' ? res : { ...res, data: { ...res.data, fields: given(res.data!.fields as string[]) } }
+  }
+  const bridge = createProductBridge(dir, { run })
+  const { rev } = await bridge.refresh()
+  for (const name of ['抖店商品ID', '公司货号', '店铺上架状态', '推进阶段']) {
+    columns = COLUMNS.map(c => (c === name ? '改过的' + c : c))
+    expect(await bridge.refresh(true)).toMatchObject({ rev, error: expect.stringContaining(`“${name}”`) })
+    // 读完列名、取数据之前才改的，飞书不报错，只是少给一列
+    columns = COLUMNS; given = names => names.map(c => (c === name ? '别的列' : c))
+    expect(await bridge.refresh(true)).toMatchObject({ rev, error: expect.stringContaining(`“${name}”`) })
+    given = names => names
+  }
+  columns = COLUMNS.map(c => (c === '鞋面材料' ? '鞋面' : c))
+  const s = await bridge.refresh()
+  expect(s).toMatchObject({ products: 2, missingColumns: expect.arrayContaining(['鞋面材料']) })
   expect(s.error).toBeUndefined()
-  expect(s.missingColumns).toEqual(expect.arrayContaining(['公司货号', '推进阶段', '鞋面材料']))
+  expect(s.rev).not.toBe(rev)
+})
+
+it('正好在自动重读时点了确认：等那次读完再按确认的读一遍，不会当没点过', async () => {
+  let rows = many(50), t = 0
+  const bridge = createProductBridge(dir, { run: lark({ rows: () => rows }), now: () => t })
+  await bridge.refresh()
+  rows = many(20); t = 300_000
+  bridge.tick()
+  expect(bridge.status().syncing).toBe(true)
+  const s = await bridge.refresh(true)
+  expect(s).toMatchObject({ products: 20, syncing: false })
+  expect(s.error).toBeUndefined()
 })
 
 it('表太大：不更新，说太大', async () => {
@@ -287,6 +318,20 @@ it('一个货号写得怪（像科学计数、全角、一格两个、和别的�
   catalog.applyFeishu({ rev: '1'.repeat(16), columns: ['公司货号', '抖店商品ID', '颜色'], rows: [['88E12', A, '黑色'], ['K1、K2', A, '棕色'], ['Ｋ2', B, '白色'], ['k3', B, '灰色'], ['K3', B, '蓝色']] }, 1)
   expect(catalog.resolve({ productId: A })).toMatchObject({ ok: true, item: { styleNo: 'K1', skuCodes: ['K2'], facts: [{ label: '颜色', value: '黑色、棕色' }] } })
   expect(catalog.resolve({ productId: B })).toMatchObject({ ok: true, item: { styleNo: 'k3', facts: [{ label: '颜色', value: '白色、灰色、蓝色' }] } })
+})
+
+it('两个链接是同一双鞋、填同一个公司货号（旧链接下架后重新上架，或者同时在卖）：两个都找得到素材', () => {
+  const catalog = createProductCatalog(dir, () => [])
+  catalog.applyFeishu({ rev: '1'.repeat(16), columns: ['公司货号', '抖店商品ID', '颜色'], rows: [['K1', A, '黑色'], ['Ｋ1', B, '白色'], ['K1、K2', B, '黑色']] }, 1)
+  const files = [{ path: '/m/K1/上脚.mp4', rel: 'K1/上脚.mp4', kind: 'video' as const, token: 'x' }]
+  const entries = [{ norm: 'k1', files }]
+  const index = { root: '/m', at: 1, entries, files: 1, codes: 1, truncated: false, byToken: new Map(), byCode: indexCatalogFiles(entries, catalog.list()) }
+  for (const productId of [A, B]) {
+    expect(resolveProductMedia({ explain: { cartIndex: 1, productId }, catalog, index, settings: { types: DEFAULT_PRODUCT_TYPES, folder: '/m' } }, DEFAULT_PRODUCT_TYPES[0])).toMatchObject({ ok: true, code: 'K1', files })
+  }
+  // 颜色还是各说各的
+  expect(catalog.resolve({ productId: A })).toMatchObject({ ok: true, item: { facts: [{ label: '颜色', value: '黑色' }] } })
+  expect(catalog.resolve({ productId: B })).toMatchObject({ ok: true, item: { styleNo: 'K2', skuCodes: ['K1'] } })
 })
 
 it('Mac 上没设置是哪张表：写明原因，不去读飞书', async () => {
