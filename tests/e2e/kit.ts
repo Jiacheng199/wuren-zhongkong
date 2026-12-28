@@ -104,7 +104,11 @@ export function kit(app: App) {
     until(`待确认：${what}`, async () => (await state()).pending.find(match), timeoutMs)
   /** 等到“最近操作”里某个动作到了最终状态 */
   const waitRecent = (what: string, match: (r: ActionRecord) => boolean, timeoutMs = 15_000): Promise<ActionRecord> =>
-    until(`最近操作：${what}`, async () => (await state()).recent.find(match), timeoutMs)
+    until(`最近操作：${what}`, async () => (await state()).recent.find(match), timeoutMs).then((r) => {
+      // 断言只会说“不是 succeeded”，偶发失败时要靠这一行看原因
+      if (r.status === 'failed') console.log(`动作失败（${what}）：${r.detail ?? ''}`)
+      return r
+    })
 
   /** 在控制台里点某一条待确认动作的“确认”按钮（按那张卡片上的文字找） */
   async function confirm(record: ActionRecord): Promise<void> {
