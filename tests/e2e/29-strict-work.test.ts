@@ -481,7 +481,7 @@ it.skipIf(!enabled)('RD-0058：超宽横向滚动容器隐藏页可安全滚入�
     await until('后台就绪', () => app.run("return h.bar.executeJavaScript(\"document.querySelector('#browse').textContent.includes('后台就绪')\", true)"))
     expect(await app.js('console', 'window.wzk.explainNow(4)')).toMatchObject({ ok: true })
     const r4 = await k.waitRecent('高缩放浏览副本下 4 号讲解', r => r.cartIndex === 4 && r.kind === 'explain' && r.status !== 'executing', 15000)
-    expect(r4).toMatchObject({ status: 'succeeded' })
+    expect(r4, JSON.stringify(r4)).toMatchObject({ status: 'succeeded' })
     expect(await app.run('return h.home.executeJavaScript("__mock.state.explaining")')).toBe(4)
     expect(await app.run('return h.copy.executeJavaScript("__mock.state.clicks")')).toBe(0)
     expect(await app.run('return h.browseInputs')).toEqual([])
