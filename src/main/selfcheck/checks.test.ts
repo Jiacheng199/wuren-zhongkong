@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { Alert } from '@shared/types'
+import type { ProductInfoStatus } from '@shared/productCatalog'
+import type { Alert, CartReadStatus } from '@shared/types'
 import {
   checkAlerts,
   checkAsr,
@@ -114,8 +115,43 @@ describe('3. 排品对应', () => {
     expect(item.status).toBe('warn')
     expect(item.rows?.[0]).toMatchObject({ label: '4 号', actual: '帆布包', severity: 'warn' })
   })
-  it('配置里没有商品：提醒去导入', () => {
-    expect(checkProducts(fakeSnapshot(), fakeConfig({ products: [] }))).toMatchObject({ status: 'warn', summary: '开播配置里还没有本场商品' })
+  const view = (infos: ProductInfoStatus[], count = 5) => ({
+    rows: infos.map((info, i) => ({ cartIndex: i + 1, title: `商品${i + 1}`, info })),
+    linked: infos.filter((i) => i === 'linked').length,
+    withId: infos.length,
+    catalog: { count }
+  })
+  it('没填手动商品表：不叫人导入，报产品信息挂上了几个，没挂上的只提醒', () => {
+    const empty = fakeConfig({ products: [] })
+    expect(checkProducts(fakeSnapshot(), empty, view(['linked', 'linked']))).toEqual({ id: 'products', title: '排品对应', status: 'pass', summary: '按页面商品列表，产品信息挂上 2/2 个', details: [] })
+    expect(checkProducts(fakeSnapshot(), empty, view(['linked', 'notFound', 'ambiguous', 'notFound']))).toMatchObject({
+      status: 'info',
+      summary: '按页面商品列表，产品信息挂上 1/4 个',
+      details: ['产品信息表里没有：2、4 号', '对上不止一个，没挂：3 号'],
+      advice: expect.stringContaining('不影响讲解')
+    })
+    expect(checkProducts(fakeSnapshot(), empty, view(['empty', 'empty'], 0))).toMatchObject({ status: 'info', summary: '按页面商品列表，读到 2 个；产品信息表还是空的' })
+    expect(checkProducts(fakeSnapshot(), empty, view([]))).toMatchObject({ status: 'warn', summary: '页面上还没读到商品' })
+    expect(checkProducts(fakeSnapshot(), empty)).toMatchObject({ status: 'pass', summary: '按页面商品列表，不用填商品表' })
+    expect(checkProducts(fakeSnapshot({ cart: [] }), empty).status).toBe('warn')
+  })
+  it('没填手动商品表、页面商品没读全：不能报“都挂上了”，写明只读到几个', () => {
+    const empty = fakeConfig({ products: [] })
+    const both = view(['linked', 'linked'])
+    const partial = (live: boolean, cartTotalEstimate = 60) => ({ ...fakeSnapshot({ live }), cartPartial: true, cartTotalEstimate })
+    expect(checkProducts(partial(false), empty, both)).toMatchObject({ status: 'info', summary: '按页面商品列表，只读到 2 个（一共约 60 个），产品信息挂上 2 个', advice: expect.stringContaining('开播后软件会接着读') })
+    expect(checkProducts(partial(true), empty, both).advice).toContain('读全部商品')
+    expect(checkProducts(partial(true), empty, view(['linked', 'linked'], 0)).summary).toBe('按页面商品列表，只读到 2 个（一共约 60 个）；产品信息表还是空的')
+    // 滚一遍读全以后，页面一屏仍然只画几行
+    expect(checkProducts(partial(true, 2), empty, both).status).toBe('pass')
+    // 总数只是按高度估的：软件说读全了就算读全
+    const read: CartReadStatus = { known: 2, total: 2, totalConfirmed: true, missing: 0, complete: true, state: 'idle', manual: false }
+    expect(checkProducts(partial(true, 3), empty, both, read).status).toBe('pass')
+    expect(runChecks(fakeInput({ config: empty, snapshot: partial(true, 2), sessionProducts: both, cartRead: { ...read, total: 9, complete: false } })).items.find((i) => i.id === 'products')?.summary).toContain('只读到 2 个（一共约 9 个）')
+  })
+  it('自检把本场商品交给这一项', () => {
+    const report = runChecks(fakeInput({ config: fakeConfig({ products: [] }), sessionProducts: view(['linked']) }))
+    expect(report.items.find((i) => i.id === 'products')?.summary).toBe('按页面商品列表，产品信息挂上 1/1 个')
   })
   it('读不出购物车：没法核对', () => {
     expect(checkProducts(fakeSnapshot({ missing: ['cart'] }), fakeConfig()).status).toBe('skip')

@@ -1,0 +1,12 @@
+.session-count { margin: 0 0 4px; font-size: 15px; }
+/* 商品多时在这一块里滚，不把下面的手动商品表顶到几屏以外 */
+.session-scroll { max-height: 56vh; overflow-y: auto; margin-top: 10px; }
+.session-scroll thead th { position: sticky; top: 0; background: #181b20; }
+.session-scroll td { padding: 6px 4px; overflow-wrap: anywhere; }
+.session-scroll :is(th, td):first-child:not([colspan]) { width: 48px; }
+.session-scroll :is(th, td):nth-child(3) { width: 140px; }
+:is(.session-scroll, .manual-products) button.tag { white-space: nowrap; }
+/* 手动商品表整个收在一个折叠块里，里面的几段不再各套一层框 */
+.manual-products .section { margin: 16px 0 0; padding: 0; border: none; }
+/* 外层展开时，里面还收着的那块（表格怎么填）箭头不能跟着转 */
+.manual-products .ui-fold:not(.open) .ui-fold-arrow { transform: none; }
