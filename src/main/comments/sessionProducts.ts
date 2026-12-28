@@ -21,6 +21,15 @@ export interface SessionProductsInput {
   catalog?: Pick<ProductCatalog, 'resolve'>
 }
 
+/**
+ * 手动表的这一行和页面上这个序号是不是同一个商品。两边都有商品 ID 就按 ID；页面标题没读到时没法比，当作同一个。
+ * 对不上就按页面的来：序号已经换成别的商品，手动表里的标题、价格、知识都不能用。
+ */
+function sameProduct(manual: Product, row: CartRow): boolean {
+  if (row.productId && /^\d{15,}$/.test(manual.id)) return manual.id === row.productId
+  return !row.title.trim() || titlesMatch(manual.title, row.title)
+}
+
 export function buildSessionProducts(input: SessionProductsInput): SessionProduct[] {
   const cart = new Map<number, CartRow | null>()
   for (const r of input.cart ?? []) cart.set(r.cartIndex, cart.has(r.cartIndex) ? null : r)
@@ -32,22 +41,23 @@ export function buildSessionProducts(input: SessionProductsInput): SessionProduc
     const manual = table.get(cartIndex)
     // 序号重复：分不清是哪个，不给
     if (row === null || manual === null) continue
-    // 页面上这个序号已经换成别的商品：手动表里的标题、价格、知识都不能用
-    const base = manual && (!row || titlesMatch(manual.title, row.title)) ? manual : undefined
+    const base = manual && (!row || sameProduct(manual, row)) ? manual : undefined
     if (!base && !row) continue
     const product: Product = base ?? { id: row!.productId ?? '', cartIndex, title: row!.title, aliases: [] }
     let hit: CatalogResolve = { ok: false, reason: 'empty' }
     if (input.catalog) {
-      const title = row?.title ?? product.title
+      // 页面标题常带“【秒杀】”之类的前后缀，信息表里查不到时改用手动表的标题（上面已经确认是同一个商品）
+      const byPageTitle = row?.title ? input.catalog.resolve({ title: row.title }) : undefined
+      const title = base && (!byPageTitle || (!byPageTitle.ok && byPageTitle.reason === 'notFound')) ? base.title : row?.title
       hit = input.catalog.resolve({
         ...(row?.productId ? { productId: row.productId } : {}),
         ...(base ? { cartIndex } : {}),
         ...(title ? { title } : {})
       })
       // 页面的行标识刚好就是表里的某个商品 ID：19 位一模一样，不会是巧合。只用来查资料，不用来点击
-      if (!hit.ok && hit.reason === 'notFound' && row?.pageRowId) {
+      if (row?.pageRowId && (hit.ok || hit.reason === 'notFound')) {
         const byRow = input.catalog.resolve({ productId: row.pageRowId })
-        if (byRow.ok && byRow.by === 'productId') hit = byRow
+        if (byRow.ok && byRow.by === 'productId') hit = hit.ok && hit.item !== byRow.item ? { ok: false, reason: 'ambiguous' } : byRow
       }
     }
     out.push({ ...product, info: hit.ok ? 'linked' : hit.reason, ...(hit.ok && hit.item.facts?.length ? { facts: hit.item.facts } : {}) })

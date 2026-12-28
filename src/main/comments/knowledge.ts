@@ -15,7 +15,7 @@ import type { StandardAnswer } from './types'
 
 export const MAX_NAME_MATCHES = 3
 export const MAX_INDEX_CHARS = 2000
-/** 简表里名字最多几个字：页面标题动辄三十个字，全写进去放不下几行 */
+/** 简表放不下时，名字截到几个字：页面标题动辄三十个字，截短了才放得下更多行 */
 const MAX_INDEX_NAME = 24
 
 /** 带公开资料的商品；没有 facts 的就是普通商品 */
@@ -54,14 +54,17 @@ export function productsByName<T extends Product>(comment: string, products: rea
 }
 
 /** 简表：每个商品一行“N 号：名字，价格 X 元”，控制在 2000 字内 */
-export function productIndexText(products: readonly Product[]): string {
+export function productIndexText(products: readonly Product[], maxName = Infinity): string {
   const lines: string[] = []
   let total = 0
   for (const p of [...products].sort((a, b) => a.cartIndex - b.cartIndex)) {
     const price = typeof p.price === 'number' && Number.isFinite(p.price) ? `，价格 ${p.price} 元` : ''
-    const name = p.shortName || (p.title.length > MAX_INDEX_NAME ? `${p.title.slice(0, MAX_INDEX_NAME)}…` : p.title)
+    const name = p.shortName || (p.title.length > maxName ? `${p.title.slice(0, maxName)}…` : p.title)
     const line = `${p.cartIndex} 号：${name}${price}`
-    if (total + line.length + 1 > MAX_INDEX_CHARS) break
+    if (total + line.length + 1 > MAX_INDEX_CHARS) {
+      if (maxName === Infinity) return productIndexText(products, MAX_INDEX_NAME)
+      break
+    }
     lines.push(line)
     total += line.length + 1
   }

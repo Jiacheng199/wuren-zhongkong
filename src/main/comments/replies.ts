@@ -378,9 +378,10 @@ export function createReplyProposer(options: {
     const built = buildModelInput(comment, answers, ctx, explain ? { cartIndex: explain.cartIndex, ...(explain.title ? { title: explain.title } : {}) } : undefined)
     const input: ReplyModelInput = bodyBudget < MAX_PLATFORM_REPLY_CHARS ? { ...built.input, maxChars: bodyBudget } : built.input
     // 只有评论或讲解位置、没有任何可供起草的资料时，不让模型自行补全事实。
-    const hasMaterial = !!input.knowledge.trim() || input.answers.length > 0 || !!input.productIndex ||
-      // 只有标题不算资料：页面上读到的商品都有标题，没挂上产品信息的也有
-      input.products.some((p) => !!p.facts?.length || !!p.knowledge || p.price !== undefined)
+    // 只有标题也不算资料：页面上读到的商品都有标题，没挂上产品信息的也有。简表里除了标题只有价格
+    const hasMaterial = !!input.knowledge.trim() || input.answers.length > 0 ||
+      input.products.some((p) => !!p.facts?.length || !!p.knowledge || p.price !== undefined) ||
+      (!!input.productIndex && !!ctx.products?.some((p) => p.price !== undefined))
     if (config.level === 'auto' && !hasMaterial) return skip(candidate, '没有可用的回复资料')
 
     let text = ''

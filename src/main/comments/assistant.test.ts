@@ -98,6 +98,20 @@ describe('高频问题', () => {
     say('d', '3 号链接多少钱')
     expect(assistant.getState().hot).toHaveLength(1)
     expect(assistant.getState().hot[0]).toMatchObject({ key: 'price#3', cartIndex: 3, askers: 3 })
+    // “二十三号”不算进 3 号；“链接 3”算
+    say('e', '二十三号多少钱')
+    say('f', '链接3多少钱')
+    expect(assistant.getState().hot[0]).toMatchObject({ key: 'price#3', askers: 4 })
+  })
+
+  it('报自己鞋码的算同一类尺码问题，不按“42 号、40 号”拆成几组', () => {
+    const { assistant, say } = setup()
+    say('a', '我平时穿42号穿多大')
+    say('b', '平时穿 40 号拍几码')
+    say('c', '尺码怎么选')
+    expect(assistant.getState().hot).toHaveLength(1)
+    expect(assistant.getState().hot[0]).toMatchObject({ key: 'size', askers: 3 })
+    expect(assistant.getState().hot[0]).not.toHaveProperty('cartIndex')
   })
 
   it('“其他”类不算高频', () => {
