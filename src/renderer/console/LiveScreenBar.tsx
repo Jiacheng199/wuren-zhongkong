@@ -176,7 +176,7 @@ function describeAuto(
   tab: 'closed' | 'background' | 'foreground'
 ): { warn: boolean; title: string; sub: string } | null {
   if (!auto) return null
-  const why = auto.reason ? AUTO_REASON_TEXT[auto.reason] : '大屏没连上'
+  const why = auto.reason ? AUTO_REASON_TEXT[auto.reason] : '原因不明'
   switch (auto.step) {
     case 'waitLive':
       return { warn: false, title: '等开播', sub: '开播后自动连大屏' }
@@ -208,12 +208,11 @@ function describeAuto(
         sub: rankOn ? '不用点，连上后自己切到商品' : '不用点，连上后自己读成交数'
       }
     case 'retrying': {
-      const sec = auto.nextAt === undefined ? 0 : Math.ceil((auto.nextAt - now) / 1000)
-      return {
-        warn: true,
-        title: '大屏没连上，等着再试',
-        sub: `${why}。第 ${auto.attempt}/${auto.max} 次，${sec > 0 ? `${sec} 秒后再试` : '马上再试'}`
-      }
+      const sec = auto.nextAt === undefined ? 0 : Math.floor((auto.nextAt - now) / 1000)
+      const when = sec > 0 ? `${sec} 秒后再试` : '马上再试'
+      // 没有原因：上一次不是没连上，只是刚打开过，两次之间要隔一会儿
+      if (!auto.reason) return { warn: false, title: '等一下再连大屏', sub: `刚打开过一次，${when}` }
+      return { warn: true, title: '大屏没连上，等着再试', sub: `${why}。第 ${auto.attempt}/${auto.max} 次，${when}` }
     }
     case 'gaveUp': {
       // 有 nextAt 是一小时内重开太多次，先停一停；没有就是不再自己试

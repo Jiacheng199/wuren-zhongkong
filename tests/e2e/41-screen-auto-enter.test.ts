@@ -137,14 +137,16 @@ describe.skipIf(!enabled)('联调：开播后自己连直播大屏（RD-0082 返
       })()`)
       const both = await until('大盘也有数', async () => {
         const m = await s.metrics()
-        return m.overview?.orderCount === 206 && m.ranking.length === 5 && m
+        return m.overview?.orderCount === 206 && m.ranking.length === 5 && m.auto?.step === 'ok' && m
       }, 45_000)
-      expect(both).toMatchObject({ background: true, auto: { step: 'ok' } })
+      expect(both.background).toBe(true)
       expect(both.ranking[0]?.cartIndex).toBe(3)
       const text = await s.bar()
       expect(text).toContain('后台采集中 Top 5')
       expect(text).toContain('成交 206 单')
       await until('下单提示盯上了', async () => (await orders()).status === 'ready', 45_000)
+      // 刚读到数的 10 秒内，数字往上跳可能是页面自己在加载，下单提示不当成新单
+      await sleep(12_000)
       expect((await orders()).recent).toEqual([])
 
       await s.js('window.__mockScreen.setOverview({ orderCount: 208 })')

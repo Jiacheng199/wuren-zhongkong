@@ -282,11 +282,12 @@ describe.skipIf(!enabled)('联调：RD-0081 接管覆盖手动操作与 RD-0082 
         (await app.js<string>('console', `document.querySelector('[data-testid="console-live-screen-bar"]')?.textContent || ''`)).includes('下单提示要连直播大屏')
       )
       expect(await k.clickConsole('[data-testid="console-screen-enable"]')).toBe(true)
+      // 软件两次自己打开大屏至少隔 30 秒，刚打开过的要等满
       await until('重新开启后大屏自己在后台打开，榜单恢复', async () => {
         const pm = await app.js<ProductMetricsState>('console', 'window.wzk.getProductMetrics()')
         const text = await app.js<string>('console', `document.querySelector('[data-testid="console-live-screen-bar"]')?.textContent || ''`)
         return pm.connected && pm.background === true && text.includes('后台采集中 Top 3')
-      }, 15_000)
+      }, 45_000)
 
       expect(await app.run<number>('return h.screenClicks')).toBe(0)
       expect(await k.problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })

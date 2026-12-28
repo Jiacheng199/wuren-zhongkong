@@ -499,11 +499,13 @@ describe('软件自己连大屏走到哪一步（RD-0082 返工）', () => {
   })
 
   it('重试中写第几次、几秒后再试；停下时写原因，按钮是“重新连大屏”', () => {
-    expect(closed({ step: 'retrying', attempt: 2, reason: 'crashed', nextAt: NOW + 29_400 })).toMatchObject({
+    expect(closed({ step: 'retrying', attempt: 2, reason: 'crashed', nextAt: NOW + 30_400 })).toMatchObject({
       tone: 'warn',
       sub: '大屏页面崩溃了。第 2/4 次，30 秒后再试'
     })
-    expect(closed({ step: 'retrying', attempt: 2, nextAt: NOW - 1 }).sub).toContain('马上再试')
+    expect(closed({ step: 'retrying', attempt: 2, reason: 'crashed', nextAt: NOW - 1 }).sub).toContain('马上再试')
+    // 刚关掉又重新开启：不是没连上，只是两次打开之间要隔一会儿
+    expect(closed({ step: 'retrying', attempt: 1, nextAt: NOW + 12_000 })).toMatchObject({ tone: 'neutral', sub: '刚打开过一次，12 秒后再试' })
 
     const gaveUp = closed({ step: 'gaveUp', attempt: 4, reason: 'transitStuck' })
     expect(gaveUp).toMatchObject({ tone: 'warn', btnLabel: '重新连大屏', primaryVariant: 'talent', primaryOptions: { background: true } })
