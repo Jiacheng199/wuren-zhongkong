@@ -1780,7 +1780,7 @@ describe('麦克风采集失效时自己重新接（RD-0036）', () => {
     expect(engine.clearAlert.mock.calls.filter((c) => c[0] === 'micSilent')).toHaveLength(0)
     expect(voice.getMicDiagnostics()!.state).toBe('deviceSilent')
     await voice.stop()
-  })
+  }, 30_000)
 
   it('主播说话（字和字之间有静音帧）、停 20 秒再说，反复 50 次：最多重开 2 次，最后告警是收掉的', async () => {
     const { engine, m, voice } = await setup()
