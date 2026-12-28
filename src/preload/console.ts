@@ -8,6 +8,7 @@ import type { SelfCheckReport } from '../main/selfcheck/types'
 import { createMediaApi } from '../main/media/preloadApi'
 import { createBackupApi } from '../main/backup/preloadApi'
 import { createFeedbackApi } from '../main/feedback/preloadApi'
+import { createPrompterScreenApi } from '../main/prompter/preloadApi'
 
 function on<T>(channel: string, listener: (payload: T) => void): () => void {
   const handler = (_e: IpcRendererEvent, payload: T): void => listener(payload)
@@ -97,3 +98,5 @@ contextBridge.exposeInMainWorld('wzkMedia', createMediaApi(ipcRenderer))
 contextBridge.exposeInMainWorld('wzkBackup', createBackupApi(ipcRenderer))
 // 反馈：反馈窗口和开播配置里的设置用（飞书群机器人地址只写不读）
 contextBridge.exposeInMainWorld('wzkFeedback', createFeedbackApi(ipcRenderer))
+// 提词屏：OBS 画面、下单提示、实时评论（只显示）
+contextBridge.exposeInMainWorld('wzkPrompter', createPrompterScreenApi(ipcRenderer))

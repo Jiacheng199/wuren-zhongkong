@@ -15,6 +15,7 @@ import { demoCommentState } from './comments/demo'
 import { useCommentState } from './comments/useCommentState'
 import { DEMO_CONFIG, demoProductMetrics, demoState } from './demo'
 import { Prompter, type MediaEnding } from './Prompter'
+import { usePrompterScreen } from './screen/usePrompterScreen'
 
 /** 倒数、淡出都靠这个时钟刷新（素材倒计时的 3、2、1 也靠它，换数字最多晚 0.25 秒） */
 const TICK_MS = 250
@@ -54,6 +55,7 @@ function LiveApp() {
   const config = useSessionConfig()
   const comments = useCommentState()
   const productMetrics = useProductMetrics()
+  const screen = usePrompterScreen()
   const [productHint, setProductHint] = useState<ProductHint>()
   // 素材快播完时的倒计时（RD-0037）：主进程给出预计播完的时间，提词屏在最后 3 秒显示 3、2、1
   const [mediaEnding, setMediaEnding] = useState<MediaEnding>()
@@ -75,6 +77,7 @@ function LiveApp() {
       productHint={productHint}
       mediaEnding={mediaEnding}
       productMetrics={productMetrics}
+      screen={screen}
       now={now}
     />
   )

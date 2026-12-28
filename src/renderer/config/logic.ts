@@ -209,6 +209,7 @@ export const SECTION_LABEL: Record<ConfigSection, string> = {
   explain: '讲解',
   comments: '评论回复',
   media: '播素材',
+  prompter: '提词屏',
   script: '直播脚本',
   ai: 'AI 模型',
   computer: '这台电脑'

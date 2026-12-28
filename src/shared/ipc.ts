@@ -91,7 +91,7 @@ export const IPC = {
 } as const
 
 /** 开播配置的几页（左边的菜单） */
-export const CONFIG_SECTIONS = ['products', 'explain', 'comments', 'media', 'script', 'ai', 'computer'] as const
+export const CONFIG_SECTIONS = ['products', 'explain', 'comments', 'media', 'prompter', 'script', 'ai', 'computer'] as const
 export type ConfigSection = (typeof CONFIG_SECTIONS)[number]
 
 export type WindowName = 'config' | 'prompter' | 'recap' | 'feedback'

@@ -43,6 +43,7 @@ import { usageMeter } from './admin/usage'
 import { allUiWebContents, closeWindow, configWindowOpen, createMainWindow, openWindow, panelState, setUiHotfixProvider, showLive, takeConfigSection, windowMode, type MainWindow } from './windows'
 import { createHotfixController, type HotfixController } from './hotfix'
 import type { HotfixTarget } from '@shared/hotfix'
+import { installPrompterScreen } from './prompter'
 import { createProductMetricsTracker, createScreenSampleArbiter } from './metrics/productMetrics'
 import { attachSessionScreenNetworkDiag, createScreenNetworkDiagTracker } from './metrics/screenNetworkDiag'
 import { sanitizeAppUserAgent } from './userAgent'
@@ -176,6 +177,9 @@ function start(): void {
     onChange: (diag) => productMetrics.setNetworkDiagnostic(diag)
   })
   productMetrics.setConfig(config.get().prompterProductRank)
+  /** 提词屏当主播副屏：OBS 画面、下单提示、实时评论（RD-0088～0090），只显示 */
+  const prompterScreen = installPrompterScreen({ ipcMain, getObs: () => media?.obs })
+  prompterScreen.setConfig(config.get().prompterScreen)
   const activeScreenTabs = new Set<Electron.WebContents>()
   const activeScreenTabIds = new Set<number>()
   const screenDiagCleanups = new Map<Electron.Session, () => void>()
@@ -591,11 +595,13 @@ function start(): void {
           if (screenWc.isDestroyed() || event.senderFrame !== screenWc.mainFrame) return
           if (!screenSampleArbiter.accept(sourceId, sample)) return
           productMetrics.ingestSample(sample)
+          prompterScreen.ingestScreenSample(sample, sourceId)
         }
         screenSampleListeners.set(screenWc, handler)
         screenWc.ipc.on(PRODUCT_METRICS_IPC.screenSample, handler)
         activeScreenTabs.add(screenWc)
         productMetrics.setConnected(true)
+        prompterScreen.setScreenConnected(true)
         screenWc.once('destroyed', () => {
           activeScreenTabs.delete(screenWc)
           activeScreenTabIds.delete(sourceId)
@@ -604,6 +610,7 @@ function start(): void {
             if (!webContents.isDestroyed() && onLiveConsole) userClosedScreen = true
             screenNetworkDiag.reset()
             productMetrics.setConnected(false)
+            prompterScreen.setScreenConnected(false)
           }
         })
         return
@@ -618,6 +625,7 @@ function start(): void {
         if (!webContents.isDestroyed() && onLiveConsole) userClosedScreen = true
         screenNetworkDiag.reset()
         productMetrics.setConnected(false)
+        prompterScreen.setScreenConnected(false)
       }
     }
     const pageEvents: NodeJS.EventEmitter = webContents
@@ -635,6 +643,7 @@ function start(): void {
       screenSampleArbiter.clear()
       screenNetworkDiag.reset()
       productMetrics.setConnected(false)
+      prompterScreen.setScreenConnected(false)
     })
     const onSummonOriginal = (): void => {
       if (originalPageHidden()) summonOriginalPage()
@@ -746,6 +755,7 @@ function start(): void {
       replier
     })
     wireCommentIpc({ assistant: comments, ipcMain, broadcast })
+    pageBridge.onComment((comment) => prompterScreen.ingestComment(comment))
   }
 
   void app
@@ -824,6 +834,7 @@ function start(): void {
         engine,
         catalog,
         logStore,
+        onObsChanged: () => prompterScreen.obsChanged(),
         userDataDir: app.getPath('userData'),
         openSettings: () => void openWindow('config', 'media'),
         // 命中触发词后由模型判断是不是真要播（CLAUDE.md 第 28 条）：默认关
@@ -837,6 +848,7 @@ function start(): void {
       transcript = tr
       const syncTranscriptLive = (st: EngineState): void => {
         productMetrics.setCurrentExplainIndex(st.currentExplain?.cartIndex)
+        prompterScreen.setLive(st.liveStartedAt)
         const comments = recorder?.setLive(st.liveStartedAt, st.liveStartSource)
         const ended = tr.setLive(st.liveStartedAt, st.liveStartSource)
         if (ended) void recap.finish(ended, comments).catch(() => {
@@ -896,6 +908,7 @@ function start(): void {
       })
       config.subscribe((next) => {
         productMetrics.setConfig(next.prompterProductRank)
+        prompterScreen.setConfig(next.prompterScreen)
         const nextAutoConnect = next.prompterProductRank?.autoConnect !== false
         const nextEnabled = next.prompterProductRank?.enabled !== false
         if ((nextAutoConnect && !lastAutoConnectPref) || (nextEnabled && !lastProductRankEnabled)) {
@@ -994,6 +1007,7 @@ function start(): void {
       return
     }
     timeline.stop()
+    prompterScreen.dispose()
     comments?.stop()
     void Promise.resolve(voice?.stop()).catch(() => undefined)
     void Promise.resolve(media?.stop()).catch(() => undefined)

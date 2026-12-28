@@ -25,7 +25,7 @@ import { createMediaJudge } from './intentJudge'
 import { toLogInput } from './log'
 import { transparencyProblem } from './look'
 import { createObsSecretStore } from './obs/secret'
-import { createObsService } from './obs/service'
+import { createObsService, type ObsService } from './obs/service'
 import { createMediaFiles, MEDIA_DIR_NAME } from './files'
 import { createPlayerWindow } from './mediaWindows'
 import { startMediaServer, type MediaServer } from './server'
@@ -55,9 +55,13 @@ export interface InstallMediaOptions {
   catalog?: ProductCatalog & { importFile?(file: string): Promise<void> }
   /** 启动时就打开播放窗口（直播伴侣要采集它），默认 true */
   openPlayerOnStart?: boolean
+  /** OBS 连接状态、场景列表、节目场景变了（提词屏的 OBS 画面用） */
+  onObsChanged?(): void
 }
 
 export interface MediaCues {
+  /** 和 OBS 的连接：提词屏的 OBS 画面只用它读（RD-0088） */
+  readonly obs: Pick<ObsService, 'connection' | 'view'>
   /** 喂一条语音识别结果 */
   pushAsrResult(result: CueAsrResult): void
   openPlayer(): void
@@ -151,7 +155,10 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
   const obs = createObsService({
     getSettings: () => store.get().obs,
     secret: obsSecret,
-    onChange: () => controller?.notify(),
+    onChange: () => {
+      controller?.notify()
+      options.onObsChanged?.()
+    },
     onReport: (r) => controller.onPlayerReport(r),
     onSwitchLog: (e) =>
       options.logStore?.append({ at: e.at, feature: 'F5', kind: 'mediaCue', summary: e.summary, status: e.ok ? 'succeeded' : 'failed', ...(e.detail ? { detail: e.detail } : {}) }),
@@ -370,6 +377,7 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
   if (options.openPlayerOnStart !== false) player.open(store.get().idleLook !== 'hidden')
 
   return {
+    obs,
     pushAsrResult: (result) => controller.pushAsr(result),
     openPlayer: () => void player.open(true),
     openSettings: () => options.openSettings(),

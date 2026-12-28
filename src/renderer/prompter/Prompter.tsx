@@ -1,6 +1,7 @@
 /** 提词屏的界面：只负责显示，数据由 main.tsx 传进来（真实状态或演示状态）。 */
 import { useRef } from 'react'
 import type { ProductMetricsState } from '@shared/productMetrics'
+import type { PrompterScreenState } from '@shared/prompterScreen'
 import type { EngineState, SessionConfig } from '@shared/types'
 import { countdownNumber } from '../../main/media/countdown'
 import type { ProductHint } from '../../main/media/product/types'
@@ -32,6 +33,8 @@ export interface PrompterProps {
   mediaEnding?: MediaEnding
   /** 直播大屏近 5 分钟商品榜（可选，缺省时按未连接大屏展示） */
   productMetrics?: ProductMetricsState | null
+  /** OBS 画面、下单提示、实时评论；还没拿到、或旧版主程序没有时为 null */
+  screen?: PrompterScreenState | null
   now: number
   demo?: boolean
 }

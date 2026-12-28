@@ -10,6 +10,7 @@ import {
   type ProductRankSortBy,
   type PrompterProductRankConfig
 } from '@shared/productMetrics'
+import { DEFAULT_PROMPTER_SCREEN, type PrompterScreenConfig } from '@shared/prompterScreen'
 import { DEFAULT_LIMITS, DEFAULT_VOICE, type AutomationLevel, type Product, type ProductKnowledge, type SessionConfig, type TimelineRule } from '@shared/types'
 
 function cloneDefaultPrompterProductRank(): PrompterProductRankConfig {
@@ -18,6 +19,8 @@ function cloneDefaultPrompterProductRank(): PrompterProductRankConfig {
     collectFields: { ...DEFAULT_PRODUCT_COLLECT_FIELDS }
   }
 }
+
+const cloneDefaultPrompterScreen = (): PrompterScreenConfig => structuredClone(DEFAULT_PROMPTER_SCREEN)
 
 export function defaultConfig(): SessionConfig {
   return {
@@ -30,6 +33,7 @@ export function defaultConfig(): SessionConfig {
     voiceIntentModel: { enabled: false },
     commentReply: { ...DEFAULT_COMMENT_REPLY },
     prompterProductRank: cloneDefaultPrompterProductRank(),
+    prompterScreen: cloneDefaultPrompterScreen(),
     overrideManualWhileRunning: true,
     limits: { ...DEFAULT_LIMITS }
   }

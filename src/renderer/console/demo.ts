@@ -36,7 +36,7 @@ export interface Demo {
   getCartCount(): number
 }
 
-const SECTION_NAME: Record<ConfigSection, string> = { products: '商品', explain: '讲解', comments: '评论回复', media: '播素材', script: '直播脚本', ai: 'AI 模型', computer: '这台电脑' }
+const SECTION_NAME: Record<ConfigSection, string> = { products: '商品', explain: '讲解', comments: '评论回复', media: '播素材', prompter: '提词屏', script: '直播脚本', ai: 'AI 模型', computer: '这台电脑' }
 
 const CONFIRM_SEC = 10
 /** 演示里续弹间隔取短一点，方便看倒计时走完（正式默认是配置里的间隔，不低于 10 秒） */

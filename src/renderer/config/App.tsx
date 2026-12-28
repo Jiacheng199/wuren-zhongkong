@@ -15,6 +15,7 @@ import { ComputerPanel } from './ComputerPanel'
 import { ExplainPanel } from './ExplainPanel'
 import { SECTION_LABEL, adjustedOnSave, checkAnswer, dirtySections, hasMediaApi, ipcErrorText, ruleProblem, sameValue, sectionNames, unsavedOnClose } from './logic'
 import { ProductsPanel } from './ProductsPanel'
+import { PrompterPanel } from './PrompterPanel'
 import { saveSections, type SideResult } from './save'
 import { TimelinePanel } from './TimelinePanel'
 
@@ -239,6 +240,8 @@ export function App() {
         ) : (
           <p className="empty">这个环境里不能播素材，请在软件里打开开播配置。</p>
         )
+      case 'prompter':
+        return <PrompterPanel config={draft} onPatch={patch} onGo={go} />
       case 'script':
         return <TimelinePanel config={draft} onChange={(timeline) => patch({ timeline })} onPatch={patch} onGo={go} />
       case 'ai':
