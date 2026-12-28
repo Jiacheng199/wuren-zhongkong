@@ -19,6 +19,7 @@ import {
   upcomingWithin
 } from './format'
 import { CommentActivity } from './CommentActivity'
+import { ExplainInfoTag } from './ExplainInfoTag'
 import { LiveClockNote } from './LiveClockNote'
 import { keepExplainView, keepResumeEntry, type KeepResumeEntry } from './keepExplain'
 import { showDismissAll, summarizeDismissAll, type DismissResult } from './alerts'
@@ -218,8 +219,11 @@ function StatusPanel({ state, now, demo, actions, config, media, readOnly }: { s
         {/* 下面的持续讲解条、“接上持续讲解”已经写了是哪个商品，就不再重复 */}
         {state.currentExplain && !resumeEntry && state.keepExplain?.cartIndex !== state.currentExplain.cartIndex && (
           <div className="explaining">
-            正在讲解 <b>{state.currentExplain.cartIndex} 号</b>
-            {state.currentExplain.title && ` ${state.currentExplain.title}`}
+            <span className="explaining-text">
+              正在讲解 <b>{state.currentExplain.cartIndex} 号</b>
+              {state.currentExplain.title && ` ${state.currentExplain.title}`}
+            </span>
+            <ExplainInfoTag state={state} cartIndex={state.currentExplain.cartIndex} />
           </div>
         )}
       </div>
@@ -280,6 +284,7 @@ function KeepExplainBar({ state, now, onStop }: { state: EngineState; now: numbe
         <div className="keep-sub">
           {view.count}
           {view.next && <> · <b>{view.next}</b></>}
+          {state.keepExplain && <ExplainInfoTag state={state} cartIndex={state.keepExplain.cartIndex} />}
         </div>
       </div>
       <button className="btn keep-stop" onClick={onStop} aria-label="停止持续讲解" title="不再自动弹讲解卡；页面上的讲解不动">

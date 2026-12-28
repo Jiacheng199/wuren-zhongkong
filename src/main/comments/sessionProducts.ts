@@ -1,9 +1,9 @@
 /**
- * 本场商品 = 百应页面上读到的商品列表，按商品 ID（读得到时）、手动商品表、标题挂上产品信息表里的资料。
+ * 本场商品 = 百应页面上读到的商品列表，先按页面这一行的商品编号、再按手动商品表和标题，挂上产品信息表里的资料。
  * 只用来给回复模型挑资料和在配置页显示；不写回开播配置，不影响讲解、改价按哪张表认商品（CLAUDE.md 第 21 条）。
  */
-import type { CatalogResolve, CatalogStatus, ProductCatalog, ProductFact, ProductInfoStatus, SessionProductsView } from '@shared/productCatalog'
-import type { CartRow, Product } from '@shared/types'
+import { pageProductId, type CatalogResolve, type CatalogStatus, type ProductCatalog, type ProductFact, type ProductInfoStatus, type SessionProductsView } from '@shared/productCatalog'
+import type { CartRow, EngineState, Product } from '@shared/types'
 import { titlesMatch } from '../executor/flash'
 
 export interface SessionProduct extends Product {
@@ -11,6 +11,8 @@ export interface SessionProduct extends Product {
   facts?: readonly ProductFact[]
   /** 产品信息挂上没有、没挂上是为什么 */
   info: ProductInfoStatus
+  /** 页面这一行的商品编号；不给模型 */
+  pageId?: string
 }
 
 export interface SessionProductsInput {
@@ -18,12 +20,25 @@ export interface SessionProductsInput {
   products: readonly Product[]
   /** 页面上读到的商品列表（EngineState.cart） */
   cart?: readonly CartRow[]
+  /** 正在讲解的那一行。列表刚清空重读时它不在 cart 里，用这里钉住的编号认；太久没核实的由外面去掉 */
+  explain?: EngineState['currentExplain']
   catalog?: Pick<ProductCatalog, 'resolve'>
 }
 
 export function buildSessionProducts(input: SessionProductsInput): SessionProduct[] {
   const cart = new Map<number, CartRow | null>()
   for (const r of input.cart ?? []) cart.set(r.cartIndex, cart.has(r.cartIndex) ? null : r)
+  const ex = input.explain
+  const exId = pageProductId(ex)
+  if (ex?.title && exId) {
+    const row = cart.get(ex.cartIndex)
+    if (row === undefined || (row && ex.unverifiedSince === undefined)) {
+      cart.set(ex.cartIndex, { cartIndex: ex.cartIndex, title: ex.title, explaining: true, ...(ex.productId ? { productId: ex.productId } : {}), ...(ex.pageRowId ? { pageRowId: ex.pageRowId } : {}) })
+    } else if (row && (pageProductId(row) ?? exId) !== exId) {
+      // 讲解行没核实，又和列表里的编号矛盾：分不清，不给
+      cart.set(ex.cartIndex, null)
+    }
+  }
   const table = new Map<number, Product | null>()
   for (const p of input.products) table.set(p.cartIndex, table.has(p.cartIndex) ? null : p)
   const out: SessionProduct[] = []
@@ -32,31 +47,35 @@ export function buildSessionProducts(input: SessionProductsInput): SessionProduc
     const manual = table.get(cartIndex)
     // 序号重复：分不清是哪个，不给
     if (row === null || manual === null) continue
-    // 页面上这个序号已经换成别的商品：手动表里的标题、价格、知识都不能用
-    const base = manual && (!row || titlesMatch(manual.title, row.title)) ? manual : undefined
+    // 页面明确标着的编号优先；真实百应没有，用行标识
+    const pageId = row?.productId ?? pageProductId(row)
+    const manualId = pageProductId({ productId: manual?.id })
+    // 页面上这个序号已经换成别的商品（标题对不上，或者编号不是同一个）：手动表里的标题、价格、知识都不能用
+    let base = manual && (!row || titlesMatch(manual.title, row.title)) && !(pageId && manualId && pageId !== manualId) ? manual : undefined
     if (!base && !row) continue
-    const product: Product = base ?? { id: row!.productId ?? '', cartIndex, title: row!.title, aliases: [] }
+    const title = row?.title ?? base?.title
     let hit: CatalogResolve = { ok: false, reason: 'empty' }
     if (input.catalog) {
-      const title = row?.title ?? product.title
-      hit = input.catalog.resolve({
-        ...(row?.productId ? { productId: row.productId } : {}),
-        ...(base ? { cartIndex } : {}),
-        ...(title ? { title } : {})
-      })
-      // 页面的行标识刚好就是表里的某个商品 ID：19 位一模一样，不会是巧合。只用来查资料，不用来点击
-      if (!hit.ok && hit.reason === 'notFound' && row?.pageRowId) {
-        const byRow = input.catalog.resolve({ productId: row.pageRowId })
-        if (byRow.ok && byRow.by === 'productId') hit = byRow
+      hit = input.catalog.resolve({ ...(pageId ? { productId: pageId } : {}), ...(base ? { cartIndex } : {}), ...(title ? { title } : {}) })
+      if (hit.ok && hit.by === 'productId' && base) {
+        // 标题一样、手动表的货号却是另一款：同样是没跟着换品，价格、知识也不用
+        const other = input.catalog.resolve({ cartIndex })
+        if (other.ok && other.item !== hit.item) base = undefined
+      } else if (!hit.ok && hit.reason === 'ambiguous' && pageId) {
+        // 编号读到了、表里没有它，而手动表或标题指向另一款：是“表里没有”，不是“对上不止一个”
+        const byId = input.catalog.resolve({ productId: pageId })
+        if (!byId.ok) hit = byId
       }
     }
-    out.push({ ...product, info: hit.ok ? 'linked' : hit.reason, ...(hit.ok && hit.item.facts?.length ? { facts: hit.item.facts } : {}) })
+    const product: Product = base ?? { id: row?.productId ?? '', cartIndex, title: title ?? '', aliases: [] }
+    const info = hit.ok ? 'linked' : hit.reason === 'notFound' && !pageId ? 'noId' : hit.reason
+    out.push({ ...product, info, ...(pageId ? { pageId } : {}), ...(hit.ok && hit.item.facts?.length ? { facts: hit.item.facts } : {}) })
   }
   return out
 }
 
-/** 给开播配置“商品”页看的：只有序号、页面标题、资料，不带商品 ID 和手动表里的价格 */
+/** 给开播配置“商品”页看的：序号、页面标题、资料，不带手动表里的价格；表里没有的带上商品 ID，方便补飞书 */
 export function sessionProductsView(products: readonly SessionProduct[], catalog: CatalogStatus): SessionProductsView {
-  const rows = products.map((p) => ({ cartIndex: p.cartIndex, title: p.title, info: p.info, ...(p.facts ? { facts: p.facts } : {}) }))
-  return { rows, linked: rows.filter((r) => r.info === 'linked').length, withId: 0, catalog }
+  const rows = products.map((p) => ({ cartIndex: p.cartIndex, title: p.title, info: p.info, ...(p.facts ? { facts: p.facts } : {}), ...(p.info === 'notFound' && p.pageId ? { productId: p.pageId } : {}) }))
+  return { rows, withId: products.filter((p) => p.pageId).length, linked: rows.filter((r) => r.info === 'linked').length, catalog }
 }

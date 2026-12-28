@@ -934,7 +934,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
   function sameExplain(a: EngineState['currentExplain'], b: EngineState['currentExplain']): boolean {
     if (a === b) return true
     if (!a || !b) return false
-    return a.cartIndex === b.cartIndex && a.productId === b.productId && a.title === b.title && a.unverifiedSince === b.unverifiedSince
+    return a.cartIndex === b.cartIndex && a.productId === b.productId && a.pageRowId === b.pageRowId && a.title === b.title && a.unverifiedSince === b.unverifiedSince
   }
 
   /** reportPage 报上来的几项里真正变了的；cart 内容没变时 cartUpdatedAt 隔 CART_TOUCH_MS 才更新一次 */

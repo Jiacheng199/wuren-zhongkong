@@ -81,6 +81,8 @@ export interface CurrentExplainEx {
   cartIndex: number
   title: string
   productId?: string
+  /** 这一行的行标识，只用来查产品资料，不用来点击 */
+  pageRowId?: string
   /** 从这个时间起，正在讲解的那一行没画在页面上，这个值是沿用的、没法核实。读得到时没有这个字段 */
   unverifiedSince?: number
 }
@@ -98,7 +100,7 @@ export function createExplainTracker(): ExplainTracker {
     update(snap, live) {
       const item = snap.currentExplainCartIndex === undefined ? undefined : snap.cart.find((c) => c.cartIndex === snap.currentExplainCartIndex)
       if (item) {
-        last = { cartIndex: item.cartIndex, title: item.title, ...(item.productId ? { productId: item.productId } : {}) }
+        last = { cartIndex: item.cartIndex, title: item.title, ...(item.productId ? { productId: item.productId } : {}), ...(item.pageRowId ? { pageRowId: item.pageRowId } : {}) }
         return last
       }
       if (!last) return undefined

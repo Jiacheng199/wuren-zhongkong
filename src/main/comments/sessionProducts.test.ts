@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import type { CartRow, Product } from '@shared/types'
 import { feishuRows } from '../catalog/feishu'
 import { mergeFacts } from '../catalog/facts'
@@ -6,7 +6,7 @@ import { buildTable } from '../catalog/table'
 import { buildModelInput } from './knowledge'
 import { buildReplyMessages } from './model'
 import { extractCartIndex, extractCartIndexes } from './rules'
-import { buildSessionProducts } from './sessionProducts'
+import { buildSessionProducts, sessionProductsView } from './sessionProducts'
 
 const A = '3800000000000000001'
 const B = '3800000000000000002'
@@ -47,6 +47,61 @@ describe('本场商品', () => {
   it('手动表和页面对不上：按页面的来，不用手动表的价格和知识；序号重复的不给', () => {
     const manual: Product = { id: 'kb-1', cartIndex: 1, title: '完全不同的老商品', aliases: [], price: 9, knowledge: { material: '老材质' } }
     expect(buildSessionProducts({ products: [manual], cart: [row(1), row(2), row(2)] })).toEqual([{ id: '', cartIndex: 1, title: '页面标题1', aliases: [], info: 'empty' }])
+  })
+})
+describe('先认页面这一行的编号，再认手动表和标题', () => {
+  const C = '3800000000000000003'
+  const t2 = buildTable(feishuRows([
+    { 抖店商品ID: A, 公司货号: 'OLD', 商品名称: '切尔西短靴', 颜色: '黑色', 鞋面材料: '旧料' },
+    { 抖店商品ID: B, 公司货号: 'NEW', 颜色: '白色', 鞋面材料: '新料' }
+  ]).rows)
+  const build = (input: { products?: Product[]; cart?: CartRow[]; explain?: Parameters<typeof buildSessionProducts>[0]['explain'] }) => {
+    const ps = input.products ?? []
+    return buildSessionProducts({ ...input, products: ps, catalog: { resolve: (q) => t2.resolve(q, () => ps) } })
+  }
+  const face = (s: ReturnType<typeof build>[number] | undefined) => [s?.info, s?.facts?.find((f) => f.label === '鞋面材料')?.value]
+  const manual = (extra: Partial<Product>): Product => ({ id: 'kb-1', cartIndex: 4, title: '切尔西短靴男', aliases: [], price: 9, knowledge: { material: '老材质' }, ...extra })
+
+  it('手动表标题少个前缀，编号在表里：照样挂上，手动表的价格还用', () => {
+    const s = build({ products: [manual({})], cart: [row(4, { title: '[店名] 切尔西短靴男', pageRowId: B })] })
+    expect(face(s[0])).toEqual(['linked', '新料'])
+    expect(s[0]?.price).toBe(9)
+  })
+  it('标题一样但已经换了一款（手动表的货号或商品 ID 是旧的）：资料按页面的给，手动表的价格和知识不用', () => {
+    for (const old of [{ skuId: 'OLD' }, { id: A }, { id: C }]) {
+      const s = build({ products: [manual(old)], cart: [row(4, { title: '切尔西短靴男', pageRowId: B })] })
+      expect(face(s[0])).toEqual(['linked', '新料'])
+      expect(s[0]).not.toHaveProperty('price')
+      expect(s[0]).not.toHaveProperty('knowledge')
+    }
+  })
+  it('标题碰巧和表里另一款一样、编号不在表里：不给资料，写“表里没有”', () => {
+    expect(face(build({ cart: [row(4, { title: '切尔西短靴', pageRowId: C })] })[0])).toEqual(['notFound', undefined])
+  })
+  it('编号和标题指向两款：不给', () => {
+    expect(face(build({ cart: [row(4, { title: '切尔西短靴', pageRowId: B })] })[0])).toEqual(['ambiguous', undefined])
+  })
+  it('讲解中的那一行不在列表里（刚清空重读）：按钉住的编号认；和列表矛盾时核实过的为准，没核实的不给', () => {
+    const explain = { cartIndex: 4, title: '页面标题4', pageRowId: B }
+    expect(face(build({ cart: [], explain })[0])).toEqual(['linked', '新料'])
+    expect(face(build({ cart: [], explain: { ...explain, unverifiedSince: 1 } })[0])).toEqual(['linked', '新料'])
+    expect(face(build({ cart: [row(4, { pageRowId: A })], explain })[0])).toEqual(['linked', '新料'])
+    expect(build({ cart: [row(4, { pageRowId: A })], explain: { ...explain, unverifiedSince: 1 } })).toEqual([])
+    expect(build({ cart: [row(4), row(4)], explain })).toEqual([])
+  })
+  it('没读到编号（行标识不像商品 ID 也算）、标题也对不上：noId', () => {
+    expect(build({ cart: [row(1), row(2, { pageRowId: 'row-2' })] }).map((s) => s.info)).toEqual(['noId', 'noId'])
+  })
+  it('给界面的：只有“表里没有”的带商品 ID，另外数出读到编号的有几个', () => {
+    const v = sessionProductsView(build({ cart: [row(1), row(2, { pageRowId: B }), row(3, { pageRowId: C }), row(4, { title: '切尔西短靴', pageRowId: B })] }), { count: 2 })
+    expect(v).toMatchObject({ withId: 3, linked: 1 })
+    expect(v.rows.map((r) => [r.info, r.productId])).toEqual([['noId', undefined], ['linked', undefined], ['notFound', C], ['ambiguous', undefined]])
+  })
+  it('发给模型的文字里没有编号和货号', () => {
+    const explain = { cartIndex: 4, title: '页面标题4', pageRowId: B }
+    const text = JSON.stringify(buildModelInput('这个什么材质', [], { products: build({ explain }) }, { cartIndex: 4, title: '页面标题4' }).input)
+    expect(text).toContain('新料')
+    for (const w of [B, 'NEW', 'pageId', 'pageRowId']) expect(text).not.toContain(w)
   })
 })
 describe('挑进这一次请求', () => {

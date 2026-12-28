@@ -128,7 +128,7 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
       const st = engine.getState()
       const ex = st.currentExplain?.unverifiedSince === undefined ? st.currentExplain : undefined
       return {
-        explain: ex ? { cartIndex: ex.cartIndex, ...(ex.productId ? { productId: ex.productId } : {}), ...(ex.title ? { title: ex.title } : {}) } : undefined,
+        explain: ex ? { cartIndex: ex.cartIndex, ...(ex.productId ? { productId: ex.productId } : {}), ...(ex.pageRowId ? { pageRowId: ex.pageRowId } : {}), ...(ex.title ? { title: ex.title } : {}) } : undefined,
         ...(st.cart ? { cart: st.cart } : {})
       }
     },

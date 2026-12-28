@@ -11,6 +11,7 @@ const index = (tops: Record<string, string[]>): ProductMediaIndex => {
   return { root: '/root', at: 1, entries, files: entries.reduce((n, e) => n + e.files.length, 0), codes: entries.length, truncated: false, byToken: new Map() }
 }
 const types = DEFAULT_PRODUCT_TYPES
+const ROW = '3800000000000000001'
 const [shangjiao, xijie] = types
 
 const ctx = (patch: Partial<ResolveContext> = {}): ResolveContext => ({
@@ -35,6 +36,14 @@ describe('查表用的条件', () => {
     expect(currentQuery({ explain, cart: [{ ...explain, productId: 'b' }] })).toBeUndefined()
     expect(currentQuery({ explain, cart: [{ ...explain, title: '黑鞋' }] })).toBeUndefined()
   })
+  it('没有明确标着的商品 ID：用行标识（要是 15–22 位数字）；讲解和列表的不一致就放弃', () => {
+    const explain = { cartIndex: 3, pageRowId: ROW }
+    expect(currentQuery({ explain })).toEqual({ cartIndex: 3, productId: ROW })
+    expect(currentQuery({ explain: { cartIndex: 3 }, cart: [explain] })).toEqual({ cartIndex: 3, productId: ROW })
+    expect(currentQuery({ explain: { ...explain, productId: '1001' } })).toEqual({ cartIndex: 3, productId: '1001' })
+    expect(currentQuery({ explain: { cartIndex: 3, pageRowId: 'row-3' } })).toEqual({ cartIndex: 3 })
+    expect(currentQuery({ explain, cart: [{ cartIndex: 3, pageRowId: '3800000000000000002' }] })).toBeUndefined()
+  })
   it('交给产品信息表的就是这些', () => {
     const c = ctx()
     resolveProductMedia(c, shangjiao)
@@ -51,6 +60,22 @@ describe('查素材', () => {
   it('SKU 货号的素材优先', () => {
     const r = resolveProductMedia(ctx({ index: index({ ABC123: ['ABC123/上脚.mp4'], 'ABC123-BLK': ['ABC123-BLK/上脚.mp4'] }) }), shangjiao)
     expect(r).toMatchObject({ ok: true, code: 'ABC123-BLK', codeKind: 'sku' })
+  })
+  it('标题对不上、行标识是表里的商品 ID：查得到；编号不写进结果和说明（会进日志）', () => {
+    const explain = { cartIndex: 3, title: '页面上的长标题', pageRowId: ROW }
+    const catalog = fakeCatalog([catalogItem('ABC123', [], { productIds: [ROW] })])
+    expect(resolveProductMedia(ctx({ explain, catalog }), shangjiao)).toMatchObject({ ok: true, code: 'ABC123' })
+    const noCode = fakeCatalog([catalogItem(`ID${ROW}`, [], { productIds: [ROW] })])
+    const all = [
+      resolveProductMedia(ctx({ explain, catalog, index: index({}) }), shangjiao),
+      resolveProductMedia(ctx({ explain, catalog: fakeCatalog([catalogItem('别的')]) }), shangjiao),
+      resolveProductMedia(ctx({ explain, catalog: noCode }), shangjiao)
+    ]
+    expect(all.map((r) => !r.ok && r.reason)).toEqual(['noMedia', 'notFound', 'noMedia'])
+    expect(all.map((r) => !r.ok && r.hint)).toEqual(['3 号链接（ABC123）没有上脚效果的素材', '3 号链接没有上脚效果的素材', '3 号链接没有上脚效果的素材'])
+    expect(JSON.stringify(all)).not.toContain(ROW)
+    // 页面明确标着的商品 ID 照旧写
+    expect(resolveProductMedia(ctx({ explain: { ...explain, productId: '1001' }, catalog }), shangjiao)).toMatchObject({ productId: '1001', detail: expect.stringContaining('商品 ID 1001') })
   })
   it('没在讲解', () => {
     expect(resolveProductMedia(ctx({ explain: undefined }), shangjiao)).toMatchObject({ ok: false, reason: 'notExplaining', hint: '现在没在讲解商品，没有上脚效果的素材' })
