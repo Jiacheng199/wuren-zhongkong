@@ -3,6 +3,7 @@ import type { ExecResult } from '@shared/engine'
 import type { ActionKind, ActionRecord } from '@shared/types'
 import { createExecutor, type ExecutorOptions } from './executor'
 import { createFakeBridge, type FakeBridge } from './fakeBridge'
+import { buttonMoved } from './pageNotReady'
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -103,6 +104,64 @@ describe('执行器：讲解', () => {
     const result = await run(record('explain', { cartIndex: 3 }))
     expect(result).toMatchObject({ ok: true, verified: true })
     expect(bridge.clicks).toHaveLength(1)
+  })
+
+  describe('RD-0086：点之前核对发现按钮挪了位置', () => {
+    const moved = buttonMoved({ x: 1, y: 2, width: 3, height: 4 }, { x: 5, y: 6, width: 3, height: 4 })
+
+    it('重新找的时候页面已经在讲这个商品了：不点（再点会变成取消讲解）', async () => {
+      const { bridge, run } = setup()
+      bridge.clickAt = async () => {
+        bridge.state.cart[2]!.explaining = true
+        throw moved
+      }
+      const result = await run(record('explain', { cartIndex: 3 }))
+      expect(result).toMatchObject({ ok: true, detail: '3 号已经在讲解中，没有重复点击' })
+      expect(bridge.clicks).toHaveLength(0)
+    })
+
+    it('已经点过一次的不走重新找：如实报没能确认，不再点', async () => {
+      const { bridge, run } = setup({ explainRetries: 1 })
+      bridge.faults.noop = true
+      const click = bridge.clickAt
+      let tries = 0
+      bridge.clickAt = async (rect, signal) => {
+        if (++tries > 1) throw moved
+        await click(rect, signal)
+      }
+      const result = await run(record('explain', { cartIndex: 3 }))
+      expect(result).toMatchObject({ ok: false, verified: false, detail: expect.stringContaining('已经点了3 号商品的“讲解”按钮，但没能确认结果') })
+      expect(result).not.toHaveProperty('pageBusy')
+      expect(tries).toBe(2)
+      expect(bridge.clicks).toHaveLength(1)
+    })
+
+    it('已经花了 10 秒以上：不再重新找，这次不点', async () => {
+      const { bridge, run } = setup()
+      let tries = 0
+      bridge.clickAt = async () => {
+        tries++
+        await new Promise((r) => setTimeout(r, 6000))
+        throw moved
+      }
+      expect(await run(record('explain', { cartIndex: 3 }))).toMatchObject({ ok: false, pageBusy: true, detail: expect.stringContaining('位置有变化') })
+      expect(tries).toBe(2)
+    })
+
+    it('续弹每一轮都这样：前 6 次跳过，之后算失败；真的点出去一次就重新数', async () => {
+      const { bridge, run } = setup()
+      bridge.state.cart[2]!.explaining = true
+      const click = bridge.clickAt
+      bridge.clickAt = async () => { throw moved }
+      const pop = (): ActionRecord => record('explainPop', { cartIndex: 3 })
+      for (let n = 0; n < 6; n++) expect(await run(pop())).toMatchObject({ ok: false, skipped: true })
+      expect(await run(pop())).not.toHaveProperty('skipped')
+      bridge.clickAt = click
+      expect(await run(pop())).toMatchObject({ ok: true, verified: true })
+      bridge.clickAt = async () => { throw moved }
+      expect(await run(pop())).toMatchObject({ ok: false, skipped: true })
+      expect(bridge.hits).toEqual(['pop:3'])
+    })
   })
 
   it('页面反应慢（1.5 秒）：等到了就算成功，不多点', async () => {

@@ -181,7 +181,7 @@ describe('RD-0066：后台工作页弹窗遮挡自动切回原百应页并清晰
     const execDefault = createExecutor({ bridge: source, backgroundAction: bgDefault.execute, verifyPollMs: 10, verifyTimeoutMs: 100 })
     const resDefault = await execDefault.execute(RECORD, new AbortController().signal)
     expect(resDefault.ok).toBe(false)
-    expect(resDefault.detail).toContain('讲解按钮或状态已变化，未点击')
+    expect(resDefault.detail).toContain('讲解按钮的位置有变化')
     expect(engine.getState().mode).toBe('running')
     expect(onSummonDefault).not.toHaveBeenCalled()
     bgDefault.dispose()
@@ -195,7 +195,7 @@ describe('RD-0066：后台工作页弹窗遮挡自动切回原百应页并清晰
     await exec.execute(RECORD, new AbortController().signal)
     expect(engine.getState().mode).toBe('paused')
     expect(onSummonOriginal).not.toHaveBeenCalled()
-    expect(engine.getState().alerts.find((a) => a.code === 'pageActionFailed')?.message).toContain('讲解按钮或状态已变化，未点击')
+    expect(engine.getState().alerts.find((a) => a.code === 'pageActionFailed')?.message).toContain('讲解按钮的位置有变化')
     bg.dispose()
   })
 

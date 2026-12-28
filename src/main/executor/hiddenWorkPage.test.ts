@@ -31,7 +31,8 @@ function setupHorizontalPage(options: {
   popButtonX?: number
   covered?: boolean
   coverBeforeClick?: 'normal' | 'idleProtection'
-  shiftBeforeClick?: boolean
+  /** 点之前按钮挪 40 像素：true = 每次都挪，数字 = 只挪前几次 */
+  shiftBeforeClick?: boolean | number
 } = {}) {
   const viewport = options.viewport ?? { width: 1124, height: 773 }
   const scrollableX = options.scrollableX ?? true
@@ -40,6 +41,7 @@ function setupHorizontalPage(options: {
   const maxScrollLeft = scrollableX ? 600 : 0
   let scrollLeft = options.initialScrollLeft ?? 0
   let extraShiftX = 0
+  let shiftsLeft = options.shiftBeforeClick === true ? Infinity : Number(options.shiftBeforeClick ?? 0)
   let activeCover: 'normal' | 'idleProtection' | undefined = options.covered ? 'normal' : undefined
 
   page = loadMock('variant=real&live=1&rowKeys=1&count=10&listHeight=420')
@@ -123,7 +125,7 @@ function setupHorizontalPage(options: {
       return 0
     },
     clickAt: async (rect: Rect, _signal?: AbortSignal, recheck?: () => Promise<void>) => {
-      if (options.shiftBeforeClick) extraShiftX += 40
+      if (shiftsLeft-- > 0) extraShiftX += 40
       if (options.coverBeforeClick === 'idleProtection') {
         p.mock.setIdleModal(true)
         activeCover = 'idleProtection'
@@ -225,6 +227,7 @@ describe('RD-0058 隐藏工作页横向越界按钮定位、护栏与滚动还�
     expect(res.detail).toContain('不在屏幕内')
     expect(res.detail).toContain('1305')
     expect(res.detail).toContain('1124×773')
+    expect(res.pageBusy).toBe(true)
     expect(ctx.clicks).toEqual([])
   })
 
@@ -239,6 +242,34 @@ describe('RD-0058 隐藏工作页横向越界按钮定位、护栏与滚动还�
     const res = await exec.execute(explain6, new AbortController().signal)
     expect(res.ok).toBe(false)
     expect(res.detail).toContain('变化')
+    // 一下都没点，只算这一次没成：不停掉这个商品，不计入连续失败（RD-0086）
+    expect(res.pageBusy).toBe(true)
+    expect(ctx.clicks).toEqual([])
+  })
+
+  it.each([1, 2])('RD-0086：点之前核对时按钮挪了 %i 次位置：重新找到新位置再点，只点一次', async (times) => {
+    const ctx = setupHorizontalPage({ viewport: { width: 1124, height: 773 }, scrollableX: true, shiftBeforeClick: times })
+    const snap = ctx.reader.snapshot()
+    const row6 = { ...snap.cart.find((r) => r.cartIndex === 6)!, seenAt: 1 }
+    const explain6 = makeRecord('explain', 6)
+    const bridge = originalExplain(ctx.source, snap, explain6, row6, () => {}, async () => {})
+    const exec = createExecutor({ bridge, verifyPollMs: 10, verifyTimeoutMs: 400 })
+
+    expect(await exec.execute(explain6, new AbortController().signal)).toMatchObject({ ok: true, verified: true })
+    expect(ctx.clicks.map((c) => c.text)).toEqual(['讲解'])
+  })
+
+  it('RD-0086：按钮挪位置、正要重新找的时候一键接管：不再点', async () => {
+    const ctx = setupHorizontalPage({ viewport: { width: 1124, height: 773 }, scrollableX: true, shiftBeforeClick: 1 })
+    const snap = ctx.reader.snapshot()
+    const row6 = { ...snap.cart.find((r) => r.cartIndex === 6)!, seenAt: 1 }
+    const explain6 = makeRecord('explain', 6)
+    const stop = new AbortController()
+    const inner = originalExplain(ctx.source, snap, explain6, row6, () => {}, async () => {})
+    const bridge = { ...inner, clickAt: async (r: Rect, s?: AbortSignal) => { try { await inner.clickAt(r, s) } finally { stop.abort() } } }
+    const exec = createExecutor({ bridge, verifyPollMs: 10, verifyTimeoutMs: 200 })
+
+    expect(await exec.execute(explain6, stop.signal)).toMatchObject({ ok: false })
     expect(ctx.clicks).toEqual([])
   })
 

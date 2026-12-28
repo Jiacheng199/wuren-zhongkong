@@ -3,7 +3,7 @@ import type { ActionRecord } from '@shared/types'
 import type { PageSnapshotEx } from '../../preload/page/protocol'
 import { createExecutor } from './executor'
 import { createFakeBridge } from './fakeBridge'
-import { PageNotReadyError } from './pageNotReady'
+import { ButtonMovedError, PageNotReadyError } from './pageNotReady'
 import { checkPair, liveKey, pairedBridge } from './pairedExplain'
 
 const row = { cartIndex: 8, productId: 'test8', title: '方巾', explaining: true }
@@ -61,6 +61,23 @@ describe('双页讲解', () => {
     await pair.locate(target)
     await pair.clickAt(rect)
     await expect(pair.clickAt(rect)).rejects.toThrow()
+    expect(clicked).toHaveBeenCalledTimes(1)
+  })
+  it('RD-0086：独立后台页点之前按钮只是挪了位置：不点，报“位置有变化”，可以重新找', async () => {
+    const clicked = vi.fn()
+    let at = rect
+    const back: Parameters<typeof pairedBridge>[1] = {
+      ...createFakeBridge(), getSnapshot: async () => live,
+      locate: async () => ({ found: true, visible: true, text: '弹出讲解卡', rect: at }),
+      async clickAt(_r, _s, guard) { await guard!(); clicked() }
+    }
+    const pair = pairedBridge({ getSnapshot: async () => live }, back, key, pop, { ...row, seenAt: 1 }, () => {}, live)
+    await pair.locate(target)
+    at = { ...rect, y: rect.y + 37 }
+    await expect(pair.clickAt(rect)).rejects.toThrow(ButtonMovedError)
+    expect(clicked).not.toHaveBeenCalled()
+    await pair.locate(target)
+    await pair.clickAt(at)
     expect(clicked).toHaveBeenCalledTimes(1)
   })
   it.each([
