@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { PrompterMessage } from '@shared/prompterMessage'
-import { draftState, sentRows } from './prompterMessage'
+import { draftState, holdGoneRows, sentRows, type SentRow } from './prompterMessage'
 
 const msg = (patch: Partial<PrompterMessage> = {}): PrompterMessage => ({ id: 'a', text: '语速放慢一点', level: 'normal', at: 10_000, until: 30_000, ...patch })
 const rows = (now: number, messages: PrompterMessage[], screenOpen = true) => sentRows({ screenOpen, messages }, now).map((r) => `${r.text}${r.urgent ? '！' : ''}:${r.note}:${r.tone}`)
@@ -20,6 +20,33 @@ describe('已经发出去的每条写什么', () => {
     const list = [msg({ id: 'c', at: 12_000, shownAt: 12_000 }), msg({ id: 'b', text: '别讲了', level: 'urgent', at: 11_000, until: 71_000, shownAt: 11_000 }), msg({ id: 'a', text: '更早的', shownAt: 10_000 })]
     expect(rows(13_000, list)).toEqual(['别讲了！:剩 58 秒:ok', '语速放慢一点:剩 17 秒:ok'])
     expect(rows(13_000, list.slice(0, 1), false)).toEqual(['语速放慢一点:提词屏关了:warn'])
+  })
+})
+
+describe('撤回、到点以后原地再留 1.5 秒', () => {
+  /** 一步步画下去，每步写出这一行上有什么 */
+  const play = (steps: [now: number, messages: PrompterMessage[]][]) => {
+    let prev: SentRow[] = []
+    return steps.map(([now, messages]) => (prev = holdGoneRows(prev, { screenOpen: true, messages }, now)).map((r) => `${r.id}:${r.goneAt === undefined ? '在' : r.note}`).join(' '))
+  }
+  const a = msg({ id: 'a', shownAt: 10_000 })
+  const b = msg({ id: 'b', text: '别讲了', level: 'urgent', at: 11_000, until: 71_000, shownAt: 11_000 })
+  const c = msg({ id: 'c', text: '喝口水', at: 12_000, until: 32_000, shownAt: 12_000 })
+
+  it('撤回的写已撤回，到点的写到时间了，都是 1.5 秒后收起', () => {
+    expect(play([[12_000, [a]], [12_200, []], [13_600, []], [13_700, []]])).toEqual(['a:在', 'a:已撤回', 'a:已撤回', ''])
+    // 到点的还在主进程给的列表里，直到下一次有变化
+    expect(play([[29_900, [a]], [30_100, [a]], [31_500, []], [31_600, []]])).toEqual(['a:在', 'a:到时间了', 'a:到时间了', ''])
+  })
+
+  it('两条里撤回一条：另一条和让位出来的那条先不动，免得第二下撤错', () => {
+    expect(play([[12_000, [b, a]], [12_200, [a]], [13_700, [a]]])).toEqual(['b:在 a:在', 'b:已撤回 a:在', 'a:在'])
+    expect(play([[12_000, [c, b, a]], [12_200, [b, a]], [13_700, [b, a]]])).toEqual(['b:在 c:在', 'b:在 c:已撤回', 'b:在 a:在'])
+  })
+
+  it('被新消息挤下去的、同一句重发换掉的，不算撤回', () => {
+    expect(play([[11_500, [b, a]], [12_000, [c, b, a]]])).toEqual(['b:在 a:在', 'b:在 c:在'])
+    expect(play([[12_000, [a]], [12_200, [{ ...a, id: 'a2', at: 12_200 }]]])).toEqual(['a:在', 'a2:在'])
   })
 })
 

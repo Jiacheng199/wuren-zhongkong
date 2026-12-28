@@ -11,11 +11,31 @@ export interface SentRow extends Note {
   id: string
   text: string
   urgent: boolean
+  /** 撤回或到点的时间：已经不在提词屏上，只是原地再留一会儿 */
+  goneAt?: number
 }
+
+/** 撤回、到点以后原地再留多久。马上收起来的话，底下的“讲解”会露到鼠标底下，双击“撤回”的第二下就把商品切了 */
+export const SENT_GONE_MS = 1500
 
 /** 提词屏上现在的每一条，控制台上写什么。顺序和提词屏一样 */
 export function sentRows(state: PrompterMessagesState, now: number): SentRow[] {
   return visibleMessages(state.messages, now).map((m) => ({ id: m.id, text: m.text, urgent: m.level === 'urgent', ...noteOf(m, state.screenOpen, now) }))
+}
+
+/** 在 sentRows 上接着上次画的：撤回、到点的原地留一会儿；被新消息挤下去的、同一句重发换掉的不留 */
+export function holdGoneRows(prev: readonly SentRow[], state: PrompterMessagesState, now: number): SentRow[] {
+  const rows = sentRows(state, now)
+  const held = prev.flatMap((p): SentRow[] => {
+    const row = rows.find((r) => r.id === p.id)
+    if (row) return [row]
+    if (p.goneAt !== undefined) return now - p.goneAt < SENT_GONE_MS ? [p] : []
+    const m = state.messages.find((x) => x.id === p.id)
+    if (m ? now < m.until : rows.some((r) => r.text === p.text && r.urgent === p.urgent)) return []
+    return [{ ...p, note: m ? '到时间了' : '已撤回', tone: 'muted', title: '提词屏上已经没有了', goneAt: now }]
+  })
+  if (held.every((r) => r.goneAt === undefined)) return rows
+  return [...held, ...rows.filter((r) => !held.some((h) => h.id === r.id))].slice(0, 2)
 }
 
 function noteOf(m: PrompterMessage, screenOpen: boolean, now: number): Note {

@@ -110,6 +110,20 @@ describe('发', () => {
     expect(input()!.value).toBe('')
   })
 
+  it('展开时不管点哪个按钮，光标都回到输入框：接着打的字、Esc 都有用', async () => {
+    await render({ screenOpen: true, messages: [{ id: 'm1', text: '提醒点关注', level: 'normal', at: 0, until: 20_000 }] })
+    await click('打字')
+    for (const name of ['发送', '紧急', '再讲一遍尺码', '撤回']) {
+      await type('先停一下')
+      // 真的用鼠标点时，焦点先到按钮上
+      button(name)!.focus()
+      await click(name)
+      expect(document.activeElement, name).toBe(input())
+    }
+    await key('Escape')
+    expect(input()).toBeNull()
+  })
+
   it('没展开时点预设没发成，也看得到原因', async () => {
     await render(OPEN)
     send.mockRejectedValueOnce(new Error('通道断了'))
@@ -129,6 +143,36 @@ it('Esc 和“收起”都能收起，打了一半的字下次还在', async () 
   expect(input()!.value).toBe('先别')
   await click('收起')
   expect(input()).toBeNull()
+})
+
+it('没展开时放不下、换到第二行的预设，Tab 走不到；变宽能放下了就能走到', async () => {
+  let perRow = 2
+  const top = vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockImplementation(function (this: HTMLElement) {
+    return Math.floor([...this.parentElement!.children].indexOf(this) / perRow) * 31
+  })
+  const reachable = () => [...host.querySelectorAll<HTMLElement>('.pmsg-line .pmsg-chip')].filter((b) => b.tabIndex >= 0).map((b) => b.textContent)
+  try {
+    await render(OPEN)
+    expect(reachable()).toEqual(['语速放慢一点', '回答一下评论'])
+    perRow = 3
+    await render(OPEN, 1200)
+    expect(reachable()).toEqual(['语速放慢一点', '回答一下评论', '提醒点关注'])
+    await click('打字')
+    expect([...host.querySelectorAll<HTMLElement>('.pmsg-chip')].every((b) => b.tabIndex === 0)).toBe(true)
+  } finally {
+    top.mockRestore()
+  }
+})
+
+it('撤回以后这一行原地留一会儿、没有按钮，双击的第二下点不到底下的“讲解”', async () => {
+  const m = { id: 'm1', text: '提醒点关注', level: 'normal' as const, at: 0, until: 20_000, shownAt: 300 }
+  await render({ screenOpen: true, messages: [m] })
+  await render(OPEN, 1200)
+  expect(host.querySelector('.pmsg-sent')?.textContent).toBe('提醒点关注已撤回')
+  await render(OPEN, 2600)
+  expect(host.querySelector('.pmsg-sent')).not.toBeNull()
+  await render(OPEN, 2800)
+  expect(host.querySelector('.pmsg-sent')).toBeNull()
 })
 
 it('撤回；撤回没成功也说一声', async () => {
@@ -216,7 +260,7 @@ describe('接到真实数据来源', () => {
       await act(async () => main.shown(main.getState().messages.map((m) => m.id)))
       expect(host.querySelector('.pmsg-sent')?.textContent).toMatch(/^喝口水剩 \d+ 秒撤回$/)
       await click('撤回')
-      expect(host.querySelector('.pmsg-sent')).toBeNull()
+      expect(host.querySelector('.pmsg-sent')?.textContent).toBe('喝口水已撤回')
       await act(async () => main.setScreenOpen(false))
       await click('打开提词屏')
       expect(openWindow).toHaveBeenLastCalledWith('prompter', undefined)

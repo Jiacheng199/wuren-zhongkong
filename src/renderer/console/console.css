@@ -36,7 +36,8 @@ button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 
 .wzk { height: 100vh; display: flex; flex-direction: column; min-width: 0; }
 .wzk-fixed { flex: 0 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 12px 12px 10px; border-bottom: 1px solid var(--line); background: var(--bg); }
-.wzk-scroll { flex: 1 1 0; min-height: min(120px, 24vh); overflow-y: auto; padding: 4px 12px 12px; }
+/* 底下多留一截：给主播发出去的那一行浮在这里，滚到底时别盖住最后几行 */
+.wzk-scroll { flex: 1 1 0; min-height: min(120px, 24vh); overflow-y: auto; padding: 4px 12px 48px; }
 .wzk-footer { flex: none; display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 12px; border-top: 1px solid var(--line); background: var(--bg); }
 .wzk-footer .btn { flex: 1 1 auto; padding-inline: 6px; white-space: nowrap; }
 /* 在左边打开着的面板：正显示的高亮；开着但被别的面板挡在后面的只描边 */
@@ -47,9 +48,10 @@ button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 .wzk-fixed > * { flex: none; }
 .wzk-fixed > .pending { flex: 0 1 auto; min-height: 190px; }
 .wzk-fixed > .alerts { flex: 0 1 auto; min-height: 54px; }
-/* 回复评论的卡片高一截；只有一张时整张露着，不压 */
+/* 回复评论的卡片高一截；只有一张时整张露着，不压，也不单独滚（不然按钮钉不到固定区看得见的最下沿） */
 .wzk-fixed > .pending:has(.pcard-reply:first-child) { min-height: 276px; }
 .wzk-fixed > .pending:has(.pcard:only-child) { flex-shrink: 0; min-height: 0; }
+.pending-list:has(> .pcard:only-child) { max-height: none; overflow: visible; }
 /* 有等你处理的动作时，滚动区先让出一点地方 */
 .wzk-fixed:has(> .pending) + .wzk-scroll { min-height: 76px; }
 
@@ -105,13 +107,14 @@ button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 .explaining b { color: var(--text); }
 
 /* 一键接管 / 恢复 */
-.takeover, .resume { display: flex; flex-direction: column; align-items: center; gap: 2px; width: 100%; padding: 14px 10px; border: 0; border-radius: 10px; color: #fff; user-select: none; }
-.takeover { background: #d92b2f; box-shadow: 0 2px 0 #8f1418; }
+/* 钉住：固定区放不下、往下滚的时候，接管按钮不跟着滚走。外面一圈底色盖住从旁边滚过去的东西 */
+.takeover, .resume { position: sticky; top: 0; z-index: 2; box-shadow: 0 0 0 7px var(--bg); display: flex; flex-direction: column; align-items: center; gap: 2px; width: 100%; padding: 14px 10px; border: 0; border-radius: 10px; color: #fff; user-select: none; }
+.takeover { background: #d92b2f; box-shadow: 0 2px 0 #8f1418, 0 0 0 7px var(--bg); }
 .takeover:hover { background: #e53337; }
-.takeover:active { transform: translateY(1px); box-shadow: none; }
+.takeover:active { transform: translateY(1px); box-shadow: 0 0 0 7px var(--bg); }
 .takeover-main { font-size: 24px; font-weight: 700; letter-spacing: 4px; }
 .takeover-sub { font-size: 12px; opacity: .85; }
-.resume { background: transparent; border: 2px solid var(--warn); color: var(--warn); padding: 10px; }
+.resume { background: var(--bg); border: 2px solid var(--warn); color: var(--warn); padding: 10px; }
 .resume .takeover-main { font-size: 20px; }
 .resume.is-armed { background: var(--warn); color: #1a1200; }
 .resume.is-armed .takeover-sub { opacity: 1; }
@@ -133,7 +136,9 @@ button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 .bar { margin-top: 8px; height: 4px; border-radius: 2px; background: rgba(255, 255, 255, .08); overflow: hidden; }
 .bar i { display: block; height: 100%; background: var(--warn); transition: width .2s linear; }
 .pcard-countdown .bar i { background: var(--danger); }
-.pcard-actions { display: grid; grid-template-columns: 2fr 1fr; gap: 8px; margin-top: 10px; }
+.pcard-actions { display: grid; grid-template-columns: 2fr 1fr; gap: 8px; padding-top: 10px; }
+/* 最前面那张太长放不下时，按钮钉在看得见的最下沿，不用滚就点得到 */
+.pcard:first-child .pcard-actions { position: sticky; bottom: 0; z-index: 1; background: inherit; }
 .pcard-actions .btn-wide { grid-column: 1 / -1; }
 
 /* 告警：醒目，但在接管按钮下面，不遮住它 */
@@ -432,38 +437,45 @@ button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 .ls-pause-link:hover { color: var(--warn); }
 
 /*
- * 窗口矮（最小窗口里只有 550 像素高）：接管按钮和待处理挪到最上面，始终完整可见；
- * 其余的按急不急往下排，放不下就在固定区里滚。
+ * 窗口矮（最小窗口里只有 550 像素高）：接管按钮排最前面，往下是持续讲解的“停止”和待处理，别的接着排，放不下就在固定区里滚。
+ * 待处理有几张都不单独滚，最前面那张的按钮才钉得住。
  */
 @media (max-height: 820px) {
   .wzk-fixed { gap: 7px; padding-block: 6px; }
   .status { display: contents; }
-  .appmode { order: -6; padding-block: 3px; }
+  .appmode { order: -7; padding-block: 3px; }
   .appmode-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .appmode-btn { padding-block: 1px; }
   .appmode-detail { display: none; }
   /* 只读时反正发不了，“将发送到评论区”这些先不占地方 */
   .appmode-readOnly ~ .pending :is(.reply-label, .reply-hint) { display: none; }
-  .status-head, .status-detail { order: -5; }
-  .takeover, .resume { order: -4; padding-block: 8px; }
-  .pending, .pending-empty { order: -3; }
-  .keep, .keep-resume, .keep-resume-msg { order: -2; padding-block: 4px; }
+  .takeover, .resume { order: -6; padding-block: 8px; }
+  .keep, .keep-resume, .keep-resume-msg { order: -5; padding-block: 4px; }
+  .pending { order: -4; }
+  .status-head, .status-detail { order: -3; }
+  .pending-empty { order: -2; }
   .alerts, .bk-notice { order: -1; }
   .pcard { padding-block: 8px; }
-  .pcard-actions { margin-top: 8px; }
+  .pcard-actions { padding-top: 8px; }
   .reply-label { margin-top: 5px; }
   .wzk-fixed > .pending { flex: none; gap: 4px; }
   .wzk-fixed:has(.pcard-reply:first-child) + .wzk-scroll { min-height: 48px; }
-  .pending-list { max-height: max(40vh, 250px); }
+  .pending-list { max-height: none; overflow: visible; }
   .wzk:not(.is-paused) .status-detail { display: none; }
   .tile { padding-block: 3px; }
   .wzk-footer { padding-block: 6px; }
 }
 
-/* 小屏放大时，接管和停止按钮排在最前面，不会被挤到滚动区外。 */
+/* 最小窗口：回复评论的卡片再压紧一点，50 字的回复也整张露着 */
+@media (max-height: 620px) {
+  .reply-label:not(:has(.tone-danger)) { display: none; }
+  .reply-hint { margin-top: 2px; }
+  .reply-q { line-height: 1.35; }
+  .reply-text { padding-block: 4px; line-height: 1.4; }
+  .pcard-reply .bar { margin-top: 6px; }
+  .pcard-reply .pcard-actions .btn { padding-block: 7px; }
+}
+
 @media (max-width: 320px) and (max-height: 480px) {
-  .status-head, .status-detail { order: -4; }
-  .takeover, .resume { order: -6; }
-  .keep, .keep-resume { order: -5; }
   .takeover-sub { display: none; }
 }
