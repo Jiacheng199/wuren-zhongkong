@@ -9,6 +9,7 @@
  */
 import type {
   LiveScreenVariant,
+  ProductMetricsState,
   ScreenAutoReason,
   ScreenAutoState,
   ScreenAutoStep,
@@ -44,6 +45,9 @@ export interface AutoScreenInput {
   now: number
   /** 要不要连大屏（商品榜或下单提示开着，且没关掉自动连接） */
   wanted: boolean
+  /** 会不会去“数据”那一屏看大盘（下单提示或大盘概况开着）。不去看的时候才认 data.emptyAt */
+  overviewWanted: boolean
+  /** 现在开着的是哪一版，没开着才是配置里的那一版：一律用 currentScreenVariant 算。传错了会把运营自己点开的商家罗盘换掉 */
   variant: LiveScreenVariant
   onConsole: boolean
   live: boolean
@@ -54,6 +58,9 @@ export interface AutoScreenInput {
     overviewAt?: number
     /** 最近一帧读到商品行的时间 */
     rowsAt?: number
+    /** 最近一帧一行商品都没有、页面明确写着没有商品（explicitlyEmpty）的时间 */
+    emptyAt?: number
+    /** 现在被什么挡着。挡着的时候底下的旧数字照样读得到，这期间读到的都不算新数 */
     blocked?: ScreenBlockedReason
     productsLocked?: boolean
   }
@@ -61,6 +68,15 @@ export interface AutoScreenInput {
 
 /** 执行 open 时一律强制载入（force: true）：走到这一步说明现在这一页不能用，同一场也要重新载入 */
 export type AutoScreenAction = { type: 'none' } | { type: 'open'; via: AutoScreenVia }
+
+/** 按哪一版管大屏：开着就看开着的那一版，没开着才看配置。运营点“切商家罗盘”不改配置，所以不能只看配置 */
+export function currentScreenVariant(
+  open: Pick<ProductMetricsState, 'connected' | 'isolatedShopSession' | 'screenVariant'>,
+  configured: LiveScreenVariant | undefined
+): LiveScreenVariant {
+  if (open.connected && open.isolatedShopSession) return 'shop'
+  return (open.connected ? open.screenVariant : undefined) ?? configured ?? 'talent'
+}
 
 export interface AutoScreen {
   step(input: AutoScreenInput): AutoScreenAction
@@ -100,7 +116,8 @@ const PLACE_TEXT: Record<Place, string> = { none: '没有标签', transit: '中�
 /** 一次尝试。运营自己打开的也算一次，接着看 */
 interface Try {
   at: number
-  via: AutoScreenVia
+  /** 没有 = 不是软件开的，不知道走没走过入口 */
+  via?: AutoScreenVia
   /** 从这里到 blockedSince 几个钟：在前台、弹窗挡着、没场次号时不计时，往后推 */
   startedAt: number
   landedAt?: number
@@ -146,6 +163,8 @@ export function createAutoScreen(): AutoScreen {
   let lastOpenAt: number | undefined
   /** room 为空 = 关的时候还不知道是哪一场，等读到号再对上 */
   let userClosed: { at: number; room?: string; gone: boolean } | undefined
+  /** 运营刚点开的，停在登录页、列表页也先看着，不马上换掉 */
+  let manual = false
   let lastVia: AutoScreenVia | undefined
   let lastClosed: { by: 'user' | 'other'; at: number } | undefined
 
@@ -174,6 +193,7 @@ export function createAutoScreen(): AutoScreen {
     again = false
     stopped = undefined
     alertText = undefined
+    manual = false
   }
 
   /** 电脑的时间被往回拨时，等待和统计都拉回到现在，不然要干等拨回去的那一段 */
@@ -209,8 +229,7 @@ export function createAutoScreen(): AutoScreen {
     attempt = Math.max(1, attempt)
     nextAt = undefined
     stopped = undefined
-    // 自己没开过的，不知道运营怎么进来的；当成走入口，下一次就换直达
-    cur = { at: clock, via: 'entry', startedAt: clock, seen: true, good: false, noted: new Set() }
+    cur = { at: clock, startedAt: clock, seen: true, good: false, noted: new Set() }
   }
 
   const stop = (why: ScreenAutoReason, more: { auth?: boolean; until?: number } = {}): void => {
@@ -230,8 +249,12 @@ export function createAutoScreen(): AutoScreen {
     const wasGood = now.good
     now.good = false
     if (wasGood) attempt = 0
-    // 刚走过入口（会换登录身份）还要登录，再试也一样，等运营处理
-    if ((why === 'login' || why === 'role') && now.via === 'entry' && !wasGood) return stop(why, { auth: true })
+    if ((why === 'login' || why === 'role') && !wasGood) {
+      // 刚走过入口（会换登录身份）还要登录，再试也一样，等运营处理
+      if (now.via === 'entry') return stop(why, { auth: true })
+      // 接手来的没走过，下一次从入口开始
+      if (now.via === undefined) attempt = 0
+    }
     if (attempt >= cfg.maxAttempts) return stop(why)
     nextAt = clock + cfg.retryMs[Math.min(Math.max(attempt - 1, 0), cfg.retryMs.length - 1)]!
     if (why === 'crashed') alertText = '直播大屏意外关闭，正在后台重开。商品榜和下单提示会停一会儿，讲解和回复不受影响'
@@ -275,19 +298,20 @@ export function createAutoScreen(): AutoScreen {
   }
 
   /** 这一次没成的原因；还在等就是 undefined */
-  const failure = (now: Try, place: Place, input: AutoScreenInput, dataAt: number): ScreenAutoReason | undefined => {
+  const failure = (now: Try, place: Place, input: AutoScreenInput, aliveAt: number): ScreenAutoReason | undefined => {
     if (place === 'none') return now.seen ? 'crashed' : clock - now.at >= cfg.createMs ? 'tabsFull' : undefined
     now.seen = true
     if (input.variant === 'shop') {
       now.good = true
+      now.blockedSince = undefined
       return undefined
     }
     if (input.screen.failed) return 'loadFailed'
     const { blocked, productsLocked } = input.data
     if (blocked && blocked !== 'modal' && place !== 'transit') {
       now.blockedSince ??= clock
-      if (clock - Math.max(now.blockedSince, dataAt) >= cfg.settleMs) return blocked === 'loginRequired' ? 'login' : blocked === 'roleMismatch' ? 'role' : 'loadFailed'
-      return undefined
+      if (clock - now.blockedSince < cfg.settleMs) return undefined
+      return blocked === 'loginRequired' ? 'login' : blocked === 'roleMismatch' ? 'role' : 'loadFailed'
     }
     now.blockedSince = undefined
     if (place === 'right') {
@@ -305,7 +329,7 @@ export function createAutoScreen(): AutoScreen {
     if (place === 'right' || place === 'transit') now.awaySince = undefined
     else if (clock - (now.awaySince ??= clock) >= cfg.settleMs) return 'left'
     // 落地的时间只记第一次：在大屏和跳转页之间来回跳的，也照样到点
-    const quiet = clock - Math.max(now.landedAt, now.good ? dataAt : 0)
+    const quiet = clock - Math.max(now.landedAt, now.good ? aliveAt : 0)
     if (quiet < (now.good ? cfg.stallMs : cfg.blankMs)) return undefined
     return place === 'transit' ? 'transitStuck' : 'blank'
   }
@@ -334,6 +358,7 @@ export function createAutoScreen(): AutoScreen {
     }
     if (place !== 'right') return
     once('切商品', input.screen.section === 'product')
+    if (input.data.blocked) return
     once('大盘', (input.data.overviewAt ?? -1) >= now.at)
     once('商品行', (input.data.rowsAt ?? -1) >= now.at)
   }
@@ -346,6 +371,8 @@ export function createAutoScreen(): AutoScreen {
     const data = { ...raw.data, overviewAt: past(raw.data.overviewAt), rowsAt: past(raw.data.rowsAt) }
     const input: AutoScreenInput = { ...raw, data }
     const { screen } = input
+    // 坏掉的页面也常写着“暂无数据”，所以要去看大盘时以大盘为准，不认这个
+    const emptyAt = !raw.overviewWanted && screen.section === 'product' ? past(raw.data.emptyAt) : undefined
     const shop = input.variant === 'shop'
 
     if (!input.wanted || !input.live || !input.onConsole) {
@@ -388,11 +415,11 @@ export function createAutoScreen(): AutoScreen {
       if (place === 'none') cur.gone = true
       else if (cur.gone) fresh()
     }
-    if (!cur && (place === 'right' || place === 'transit')) adopt()
+    if (!cur && (place === 'right' || place === 'transit' || (manual && place === 'away'))) adopt()
     if (cur) observe(cur, place, input)
 
-    const dataAt = Math.max(data.overviewAt ?? -Infinity, data.rowsAt ?? -Infinity)
-    if (cur && place === 'right' && dataAt >= (cur.overAt ?? cur.at) && clock - dataAt < cfg.stallMs && (!data.blocked || clock - dataAt < cfg.settleMs)) {
+    const aliveAt = Math.max(data.overviewAt ?? -Infinity, data.rowsAt ?? -Infinity, emptyAt ?? -Infinity)
+    if (cur && place === 'right' && !data.blocked && aliveAt >= (cur.overAt ?? cur.at) && clock - aliveAt < cfg.stallMs) {
       cur.good = true
       cur.seen = true
       cur.landedAt ??= clock
@@ -448,8 +475,9 @@ export function createAutoScreen(): AutoScreen {
       return waitRoom()
     }
     if (cur && cur.overAt === undefined) {
-      const why = failure(cur, place, input, dataAt)
-      if (!why) return showPlace()
+      const why = failure(cur, place, input, aliveAt)
+      // 连着的时候冒出登录提示：等它稳定下来再说，一闪而过的不算断
+      if (!why) return cur.good && cur.blockedSince !== undefined ? { type: 'none' } : showPlace()
       fail(cur, why)
       if (stopped) return show('gaveUp', why)
     }
@@ -481,6 +509,7 @@ export function createAutoScreen(): AutoScreen {
       fresh()
       userClosed = undefined
       opens = []
+      manual = true
     },
     reset() {
       fresh()

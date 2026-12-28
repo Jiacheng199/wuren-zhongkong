@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ScreenSection, ScreenTabInfo } from '@shared/productMetrics'
-import { AUTO_SCREEN, createAutoScreen, type AutoScreenInput, type AutoScreenVia } from './autoScreen'
+import { AUTO_SCREEN, createAutoScreen, currentScreenVariant, type AutoScreenInput, type AutoScreenVia } from './autoScreen'
 
 const A = '1'.repeat(19)
 const B = '2'.repeat(19)
@@ -17,8 +17,13 @@ type Outcome =
   | 'loadFailed'
   | 'login'
   | 'role'
+  | 'loginOver' // 要登录的提示盖在大屏上，底下的旧数字还读得到
+  | 'roleOver'
+  | 'modalOver'
   | 'modal'
   | 'locked'
+  | 'empty' // 一切正常，就是一个商品都没有，页面写着“暂无商品”
+  | 'deadEmpty' // 坏掉的页面，到处写着“暂无数据”，大盘也没有数
   | 'crash' // 还没落地就崩
   | 'full' // 业务页满了，标签没建起来
 
@@ -27,7 +32,7 @@ function bench(patch: Partial<AutoScreenInput> = {}) {
   const auto = createAutoScreen()
   const start = 1_800_000_000_000
   let now = start
-  const env: Omit<AutoScreenInput, 'now' | 'screen' | 'data'> = { wanted: true, variant: 'talent', onConsole: true, live: true, roomId: A, ...patch }
+  const env: Omit<AutoScreenInput, 'now' | 'screen' | 'data'> = { wanted: true, overviewWanted: true, variant: 'talent', onConsole: true, live: true, roomId: A, ...patch }
   let plan: Outcome[] = ['good']
   let tab: { outcome: Outcome; openedAt: number; roomId?: string; background: boolean } | undefined
   let data: AutoScreenInput['data'] = {}
@@ -35,7 +40,7 @@ function bench(patch: Partial<AutoScreenInput> = {}) {
   let frozen = false
   const opens: { at: number; via: AutoScreenVia; background: boolean }[] = []
 
-  const section = (): ScreenSection => (tab && Math.floor((now - tab.openedAt) / 10_000) % 3 === 0 ? 'product' : 'data')
+  const section = (): ScreenSection => (tab && (!env.overviewWanted || Math.floor((now - tab.openedAt) / 10_000) % 3 === 0) ? 'product' : 'data')
   const screen = (): ScreenTabInfo => {
     if (!tab) return { open: false, background: true, failed: false }
     const { outcome, background } = tab
@@ -50,14 +55,17 @@ function bench(patch: Partial<AutoScreenInput> = {}) {
     const info = screen()
     if (!tab || info.stage === 'transit' || frozen) return
     const { outcome } = tab
-    data = { overviewAt: data.overviewAt, rowsAt: data.rowsAt }
-    if (outcome === 'login') data.blocked = 'loginRequired'
-    if (outcome === 'role') data.blocked = 'roleMismatch'
-    if (outcome === 'modal') data.blocked = 'modal'
+    data = { overviewAt: data.overviewAt, rowsAt: data.rowsAt, emptyAt: data.emptyAt }
+    if (outcome === 'login' || outcome === 'loginOver') data.blocked = 'loginRequired'
+    if (outcome === 'role' || outcome === 'roleOver') data.blocked = 'roleMismatch'
+    if (outcome === 'modal' || outcome === 'modalOver') data.blocked = 'modal'
     if (outcome === 'locked') data.productsLocked = true
     if (info.stage !== 'landed') return
-    if (outcome === 'good' || outcome === 'late' || outcome === 'noProducts') data.overviewAt = now
+    // 弹窗底下的旧数字，真实的读取器照样每一帧都报
+    if (['good', 'late', 'noProducts', 'loginOver', 'roleOver', 'modalOver'].includes(outcome)) data.overviewAt = now
     if ((outcome === 'good' || outcome === 'late') && info.section === 'product') data.rowsAt = now
+    if (outcome === 'empty') data[info.section === 'data' ? 'overviewAt' : 'emptyAt'] = now
+    if (outcome === 'deadEmpty') data.emptyAt = now
   }
   const land = (outcome: Outcome, over: Partial<NonNullable<typeof tab>> = {}): void => {
     // data 不清：真实接线里，上一页的“被挡住”要等新页面报了才会变
@@ -320,6 +328,75 @@ describe('autoScreen：没连上怎么重试', () => {
     }
   })
 
+  it('要登录、身份不符的提示盖在还留着数字的大屏上：底下的旧数字不算连上', () => {
+    for (const [outcome, reason] of [['loginOver', 'login'], ['roleOver', 'role']] as const) {
+      const first = bench()
+      first.outcomes(outcome)
+      expect(first.run(600)).toEqual({ step: 'gaveUp', attempt: 1, max: 4, reason })
+      expect(first.opens).toHaveLength(1)
+      expect(first.auto.trail().join()).not.toContain('大盘')
+
+      const midway = bench()
+      midway.run(300)
+      midway.become(outcome)
+      midway.outcomes('good')
+      // 一闪而过的不算
+      expect(midway.run(4).step).toBe('ok')
+      expect(midway.run(4)).toMatchObject({ step: 'retrying', reason, attempt: 1 })
+      expect(midway.run(40)).toEqual({ step: 'ok', attempt: 1, max: 4 })
+      expect(midway.vias()).toEqual(['entry', 'entry'])
+
+      const still = bench()
+      still.run(300)
+      still.become(outcome)
+      still.outcomes(outcome)
+      expect(still.run(7200)).toMatchObject({ step: 'gaveUp', reason })
+      expect(still.vias()).toEqual(['entry', 'entry'])
+      expect(still.auto.alert()).toBeTruthy()
+      still.become('good')
+      expect(still.run(30).step).toBe('ok')
+      expect(still.auto.alert()).toBeUndefined()
+    }
+  })
+
+  it('播到一半被弹窗挡住，底下还有旧数字：等运营处理，不重新载入', () => {
+    const t = bench()
+    t.run(300)
+    t.become('modalOver')
+    expect(t.run(3600).step).toBe('landed')
+    t.become('good')
+    expect(t.run(5).step).toBe('ok')
+    expect(t.opens).toHaveLength(1)
+  })
+
+  it('只看商品、购物车空着：页面写着没有商品就是好的，不重新载入', () => {
+    const atStart = bench({ overviewWanted: false })
+    atStart.outcomes('empty')
+    expect(atStart.run(10).step).toBe('landed')
+    expect(atStart.run(3600)).toEqual({ step: 'ok', attempt: 1, max: 4, reason: 'noProducts' })
+
+    const midway = bench({ overviewWanted: false })
+    midway.run(300)
+    midway.become('empty')
+    expect(midway.run(3600)).toEqual({ step: 'ok', attempt: 1, max: 4, reason: 'noProducts' })
+    midway.become('good')
+    expect(midway.run(5)).toEqual({ step: 'ok', attempt: 1, max: 4 })
+    for (const t of [atStart, midway]) {
+      expect(t.opens).toHaveLength(1)
+      expect(t.auto.alert()).toBeUndefined()
+    }
+  })
+
+  it('要看大盘时以大盘为准：页面写着“暂无数据”、大盘也没有数，照样重试', () => {
+    const t = bench()
+    t.outcomes('deadEmpty', 'good')
+    t.run(45)
+    expect(t.auto.state()).toMatchObject({ step: 'retrying', reason: 'blank' })
+    t.run(60)
+    expect(t.vias()).toEqual(['entry', 'direct'])
+    expect(t.auto.state().step).toBe('ok')
+  })
+
   it('直达时要登录：再走一次入口', () => {
     const t = bench()
     t.outcomes('stuck', 'login')
@@ -527,9 +604,80 @@ describe('autoScreen：崩溃和关闭', () => {
     t.run(60)
     expect(t.opens).toHaveLength(2)
   })
+
+  it('掉登录重置以后，大屏也要登录：先走一次入口换登录身份，还不行才停', () => {
+    for (const outcome of ['role', 'loginOver'] as const) {
+      const t = bench()
+      t.run(300)
+      t.become(outcome)
+      t.env.onConsole = false
+      t.env.roomId = undefined
+      for (let i = 0; i < 60; i++) {
+        t.auto.reset()
+        t.run(1)
+      }
+      t.env.onConsole = true
+      t.env.roomId = A
+      t.outcomes('good')
+      expect(t.run(60)).toEqual({ step: 'ok', attempt: 1, max: 4 })
+      expect(t.vias()).toEqual(['entry', 'entry'])
+
+      t.auto.reset()
+      t.become(outcome)
+      t.outcomes(outcome)
+      expect(t.run(600)).toMatchObject({ step: 'gaveUp', attempt: 1 })
+      expect(t.vias()).toEqual(['entry', 'entry', 'entry'])
+    }
+  })
+
+  it('运营刚点开的大屏停在登录页就收到后台：先等一阵，不马上换掉', () => {
+    const t = bench()
+    t.run(60)
+    t.auto.manualOpened()
+    // 跳转很快，两步之间就到了登录页，没看到中转
+    t.land('away', { background: false, openedAt: t.now() - 5_000 })
+    t.run(60)
+    t.front(false)
+    t.run(49)
+    expect(t.opens).toHaveLength(1)
+    t.run(5)
+    expect(t.opens).toHaveLength(2)
+  })
 })
 
 describe('autoScreen：商家版', () => {
+  it('按开着的那一版管，没开才看配置', () => {
+    expect(currentScreenVariant({ connected: false }, undefined)).toBe('talent')
+    expect(currentScreenVariant({ connected: false, screenVariant: 'talent' }, 'shop')).toBe('shop')
+    expect(currentScreenVariant({ connected: true, isolatedShopSession: true }, 'talent')).toBe('shop')
+    expect(currentScreenVariant({ connected: true, isolatedShopSession: true, screenVariant: 'shop' }, 'talent')).toBe('shop')
+    expect(currentScreenVariant({ connected: true, isolatedShopSession: false, screenVariant: 'talent' }, 'shop')).toBe('talent')
+    expect(currentScreenVariant({ connected: true }, 'shop')).toBe('shop')
+  })
+
+  it('大屏刚冒出登录提示就换成了商家版：状态照常往下走，不停在原来那一步', () => {
+    const t = bench()
+    t.run(60)
+    t.become('loginOver')
+    expect(t.run(2).step).toBe('ok')
+    t.env.variant = 'shop'
+    expect(t.run(1).step).toBe('landed')
+  })
+
+  it('配置是达人版，运营自己点开商家罗盘停在直播列表：收到后台也不换掉它', () => {
+    const t = bench()
+    t.outcomes('role')
+    t.run(120)
+    t.auto.manualOpened()
+    t.land('away', { background: false, roomId: undefined })
+    t.env.variant = currentScreenVariant({ connected: true, isolatedShopSession: true }, 'talent')
+    t.run(30)
+    t.front(false)
+    t.run(3600)
+    expect(t.opens).toHaveLength(1)
+    expect(t.auto.alert()).toBeUndefined()
+  })
+
   it('等开播再开，不看场次号；开着就不管它停在哪；崩了按同样的上限重开', () => {
     const t = bench({ variant: 'shop', roomId: undefined, live: false })
     t.outcomes('login')
@@ -574,7 +722,7 @@ describe('autoScreen：随便怎么来都不停死、不疯狂重开', () => {
     let x = seed
     return () => (x = (x * 16_807) % 2_147_483_647) / 2_147_483_647
   }
-  const OUTCOMES: Outcome[] = ['good', 'late', 'noProducts', 'blank', 'bare', 'stuck', 'away', 'loadFailed', 'login', 'role', 'modal', 'locked', 'crash', 'full']
+  const OUTCOMES: Outcome[] = ['good', 'late', 'noProducts', 'blank', 'bare', 'stuck', 'away', 'loadFailed', 'login', 'role', 'loginOver', 'roleOver', 'modalOver', 'modal', 'locked', 'empty', 'deadEmpty', 'crash', 'full']
 
   it.each(Array.from({ length: 40 }, (_, i) => i + 1))('随机序列 %i', (seed) => {
     const rand = rng(seed * 7919)
@@ -596,6 +744,7 @@ describe('autoScreen：随便怎么来都不停死、不疯狂重开', () => {
           () => { t.env.wanted = rand() < 0.9 },
           () => { t.env.onConsole = rand() < 0.9 },
           () => { t.env.variant = rand() < 0.9 ? 'talent' : 'shop' },
+          () => { t.env.overviewWanted = rand() < 0.7 },
           () => { if (t.tab()) t.crash() },
           () => { t.freeze(rand() < 0.5) },
           () => { t.land(pick(OUTCOMES), { roomId: pick([A, B, undefined]), background: rand() < 0.5 }) },
@@ -639,12 +788,12 @@ describe('autoScreen：随便怎么来都不停死、不疯狂重开', () => {
       }
       return { seconds, capped }
     }
-    Object.assign(t.env, { wanted: true, variant: 'talent', onConsole: true, live: true, roomId: A })
+    Object.assign(t.env, { wanted: true, overviewWanted: true, variant: 'talent', onConsole: true, live: true, roomId: A })
     t.freeze(false)
     t.front(false)
     t.outcomes('good')
     // 弹窗和人工验证本来就要等运营
-    if (t.tab()?.outcome === 'modal' || t.tab()?.outcome === 'locked') t.become('blank')
+    if (['modal', 'modalOver', 'locked'].includes(t.tab()?.outcome ?? '')) t.become('blank')
     const same = settle()
     expect(['ok', 'userClosed', 'gaveUp']).toContain(t.auto.state().step)
     if (!same.capped) expect(same.seconds).toBeLessThan(400)
