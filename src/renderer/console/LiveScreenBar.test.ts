@@ -596,7 +596,12 @@ describe('软件自己连大屏走到哪一步（RD-0082 返工）', () => {
       makeMetrics({ background: true, lastSampleAt: NOW, productsLocked: true, overview: { orderCount: 206 }, auto: auto({ step: 'landed', reason: 'locked' }) }),
       NOW
     )
-    expect(view).toMatchObject({ tone: 'warn', sub: '大屏要求人工验证，请打开大屏点「立即验证」', btnLabel: '查看大屏', overviewLine: '大盘：成交 206 单' })
+    // 遮罩只盖在“商品”那一屏，打开时多半停在“数据”，不说清楚就找不到按钮
+    expect(view).toMatchObject({ tone: 'warn', sub: '请打开大屏，切到左边的「商品」，点「立即验证」', btnLabel: '查看大屏', overviewLine: '大盘：成交 206 单' })
+    // 已经在看大屏了：不再叫人“打开大屏”，“查看大屏”这时点了也没反应
+    const front = deriveLiveScreenBarView(makeMetrics({ background: false, lastSampleAt: NOW, productsLocked: true, auto: auto({ step: 'landed', reason: 'locked' }) }), NOW)
+    expect(front).toMatchObject({ tone: 'warn', sub: '请切到大屏左边的「商品」，点「立即验证」', btnLabel: '收至后台', primaryOptions: { hide: true }, primaryTestId: 'console-screen-hide-bg' })
+    expect(front.secondaryBtn).toBeUndefined()
   })
 
   it('掉登录、被弹窗挡住时先说这个，按钮不换成“重新连大屏”', () => {
@@ -605,6 +610,82 @@ describe('软件自己连大屏走到哪一步（RD-0082 返工）', () => {
       NOW
     )
     expect(view).toMatchObject({ title: '提词屏商品榜 · 大屏登录已失效', btnLabel: '去登录大屏' })
+  })
+
+  it('达人版身份不符、加载失败，软件在重试或已停下：写第几次和“重新连大屏”，不引去商家罗盘', () => {
+    for (const [blockedReason, reason, why] of [
+      ['loadFailed', 'loadFailed', '没打开'],
+      ['roleMismatch', 'role', '身份不符']
+    ] as const) {
+      const at = (patch: Partial<ScreenAutoState>, more: Partial<ProductMetricsState> = {}) =>
+        deriveLiveScreenBarView(makeMetrics({ background: true, lastSampleAt: NOW - 500, blocked: true, blockedReason, auto: auto(patch), ...more }), NOW)
+      const retrying = at({ step: 'retrying', attempt: 2, reason, nextAt: NOW + 30_000 })
+      expect(retrying).toMatchObject({ tone: 'warn', btnLabel: '查看大屏', primaryOptions: { background: false } })
+      expect(retrying.sub).toContain(why)
+      expect(retrying.sub).toContain('第 2/4 次，30 秒后再试')
+      const gaveUp = at({ step: 'gaveUp', attempt: 4, reason })
+      expect(gaveUp).toMatchObject({ tone: 'warn', btnLabel: '重新连大屏', primaryVariant: 'talent', primaryOptions: { background: true }, secondaryBtn: { label: '查看大屏' } })
+      expect(gaveUp.sub).toContain(why)
+      expect(gaveUp.sub).toContain('不再自己试')
+      // 正在重开：页面上还是上一次的提示和榜单，不能照着说
+      const rows = { totalRows: 50, ranking: rank, productsLocked: true }
+      expect(at({ step: 'opening', attempt: 2 }, rows)).toMatchObject({ tone: 'neutral', title: '提词屏商品榜 · 正在自动连大屏…' })
+      expect(JSON.stringify([retrying, gaveUp])).not.toContain('商家罗盘')
+    }
+    // 没在自动重试时，加载失败也不引去商家罗盘
+    expect(JSON.stringify(deriveLiveScreenBarView(makeMetrics({ lastSampleAt: NOW, blocked: true, blockedReason: 'loadFailed' }), NOW))).not.toContain('商家罗盘')
+  })
+
+  it('大屏没有新数、软件在重试或已停下：不只说“几分钟没更新”，给“重新连大屏”', () => {
+    for (const options of [undefined, { enabled: false, orderAlert: true }]) {
+      const at = (patch: Partial<ScreenAutoState>) =>
+        deriveLiveScreenBarView(makeMetrics({ background: true, totalRows: 50, ranking: rank, lastSampleAt: NOW - 480_000, auto: auto(patch) }), NOW, undefined, options)
+      expect(at({ step: 'retrying', attempt: 2, reason: 'blank', nextAt: NOW + 30_000 }).sub).toContain('第 2/4 次，30 秒后再试')
+      expect(at({ step: 'gaveUp', attempt: 4, reason: 'blank' })).toMatchObject({ tone: 'warn', btnLabel: '重新连大屏', secondaryBtn: { label: '查看大屏' } })
+      // 还没轮到重试：照旧说多久没更新
+      expect(at({ step: 'ok', attempt: 1 }).title).toContain('数据已超过 8 分钟未更新')
+    }
+  })
+
+  it('数据源是商家罗盘、大屏没开着：按钮都打开商家罗盘，不说会自己切到商品', () => {
+    const shop = (patch?: Partial<ScreenAutoState>) =>
+      deriveLiveScreenBarView(makeMetrics({ connected: false, screenVariant: undefined, ...(patch ? { auto: auto(patch) } : {}) }), NOW, undefined, { sourceVariant: 'shop' })
+    for (const view of [
+      shop(),
+      shop({ step: 'waitLive' }),
+      shop({ step: 'opening', attempt: 1 }),
+      shop({ step: 'retrying', attempt: 2, reason: 'crashed', nextAt: NOW + 30_000 }),
+      shop({ step: 'userClosed' })
+    ]) {
+      expect(view).toMatchObject({ btnLabel: '打开商家罗盘', primaryVariant: 'shop' })
+      expect(view.sub).not.toMatch(/打开直播大屏|切到商品|不用点/)
+    }
+    expect(shop().secondaryBtn).toEqual({ label: '达人版', variant: 'talent' })
+    expect(shop({ step: 'userClosed' }).sub).toContain('「打开商家罗盘」')
+    expect(shop({ step: 'gaveUp', attempt: 4, reason: 'crashed' })).toMatchObject({ btnLabel: '重新连大屏', primaryVariant: 'shop', primaryOptions: { background: true } })
+    // 开着的是哪一版就重新连哪一版，不看配置
+    const open = deriveLiveScreenBarView(makeMetrics({ background: true, lastSampleAt: NOW, auto: auto({ step: 'gaveUp', attempt: 4, reason: 'blank' }) }), NOW, undefined, { sourceVariant: 'shop' })
+    expect(open.primaryVariant).toBe('talent')
+  })
+
+  it('React 渲染：配置里选了商家罗盘，点主按钮打开的就是商家罗盘', async () => {
+    const openLiveScreen = vi.fn(async () => ({ ok: true }))
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    vi.stubGlobal('wzk', {
+      getProductMetrics: async () => makeMetrics({ connected: false, screenVariant: undefined, auto: auto({ step: 'userClosed' }) }),
+      onProductMetrics: () => () => {},
+      openLiveScreen
+    })
+    try {
+      await act(async () => root.render(createElement(LiveScreenBar, { enabled: true, config: makeConfig({ sourceVariant: 'shop' }), now: NOW })))
+      await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="console-open-live-screen"]')!.click())
+      expect(openLiveScreen).toHaveBeenLastCalledWith('shop')
+    } finally {
+      act(() => root.unmount())
+      vi.unstubAllGlobals()
+    }
   })
 })
 
@@ -630,6 +711,23 @@ describe('商品榜关着、下单提示开着：大屏照样在用（RD-0089）
       btnLabel: '收至后台',
       primaryOptions: { hide: true }
     })
+  })
+
+  it('大屏开着、还没读到场次号：不说“还在读”，提醒一直在', () => {
+    const at = (reason?: 'noRoom') =>
+      deriveLiveScreenBarView(
+        makeMetrics({ background: false, lastSampleAt: NOW - 500, auto: { step: 'waitRoom', attempt: 0, max: 4, ...(reason ? { reason } : {}) } }),
+        NOW,
+        undefined,
+        only
+      )
+    expect(at('noRoom')).toMatchObject({
+      tone: 'warn',
+      title: '商品榜已关 · 下单提示要连直播大屏',
+      sub: '没读到这场的编号，请在百应页面点一次「直播大屏」',
+      btnLabel: '收至后台'
+    })
+    expect(at()).toMatchObject({ tone: 'neutral', title: '商品榜已关 · 下单提示要连直播大屏' })
   })
 
   it('掉登录、卡住照样提醒，标题不提商品榜', () => {
