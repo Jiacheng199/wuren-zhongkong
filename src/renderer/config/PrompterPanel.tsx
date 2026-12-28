@@ -388,8 +388,11 @@ export function PrompterRankSection({ config, onPatch }: Pick<Props, 'config' | 
   const update = (patch: Partial<NonNullable<SessionConfig['prompterProductRank']>>): void => {
     onPatch({ prompterProductRank: { ...rank, ...patch } })
   }
-  // 商品榜关着、下单提示开着，也要连大屏
-  const wantsScreen = rank.enabled || (config.prompterScreen ?? DEFAULT_PROMPTER_SCREEN).orderAlert.enabled
+  // 商品榜关着，下单提示或直播脚本里的在线人数规则开着，也要连大屏
+  const wantsScreen =
+    rank.enabled ||
+    (config.prompterScreen ?? DEFAULT_PROMPTER_SCREEN).orderAlert.enabled ||
+    config.timeline.some((r) => r.enabled && r.trigger.type === 'onlineAbove')
   const activeFieldCount = COLLECT_FIELD_OPTIONS.filter((o) => rank.collectFields[o.key]).length
   const toggleField = (key: keyof ProductCollectFields, checked: boolean): void => {
     if (!checked && activeFieldCount <= 1) return

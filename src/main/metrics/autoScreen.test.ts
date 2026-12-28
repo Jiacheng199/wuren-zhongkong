@@ -812,3 +812,29 @@ describe('autoScreen：随便怎么来都不停死、不疯狂重开', () => {
     expect(t.run(5_000)).toMatchObject({ step: 'gaveUp', reason: 'transitStuck' })
   })
 })
+
+describe('跳到单独的登录页', () => {
+  it('走入口落到登录页，过 5 秒就停下，写要登录；登录好落到大屏自己接着连', () => {
+    const auto = createAutoScreen()
+    let now = 1_800_000_000_000
+    let screen: ScreenTabInfo = { open: false, background: true, failed: false }
+    const run = (n: number): string[] => {
+      const out: string[] = []
+      for (let i = 0; i < n; i++) {
+        now += 1000
+        const a = auto.step({ now, wanted: true, overviewWanted: true, variant: 'talent', onConsole: true, live: true, roomId: A, screen, data: screen.stage === 'landed' ? { overviewAt: now, rowsAt: now } : {} })
+        if (a.type === 'open') out.push(a.via)
+      }
+      return out
+    }
+    expect(run(1)).toEqual(['entry'])
+    screen = { open: true, stage: 'elsewhere', login: true, background: true, failed: false }
+    expect(run(600)).toEqual([])
+    expect(auto.state()).toEqual({ step: 'gaveUp', attempt: 1, max: 4, reason: 'login' })
+    expect(auto.alert()).toContain('去登录大屏')
+    screen = { open: true, stage: 'landed', section: 'data', roomId: A, background: false, failed: false }
+    run(3)
+    expect(auto.state().step).toBe('ok')
+    expect(auto.alert()).toBeUndefined()
+  })
+})

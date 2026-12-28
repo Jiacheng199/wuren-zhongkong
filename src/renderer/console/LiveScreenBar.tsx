@@ -74,6 +74,8 @@ export interface DeriveLiveScreenBarOptions {
   enabled?: boolean
   /** 下单提示开着：商品榜关了，软件照样要用大屏读成交数（RD-0089） */
   orderAlert?: boolean
+  /** 直播脚本里有启用的“在线人数超过 N”规则：商品榜、下单提示都关了，软件照样要用大屏读在线人数（RD-0027） */
+  onlineRule?: boolean
   /** 软件会不会自己连大屏；不传按会 */
   autoConnect?: boolean
   /** 配置里选的是哪一版。大屏没开着时按它打开；不传按达人版 */
@@ -198,6 +200,7 @@ function describeAuto(
       if (auto.reason === 'blank' || auto.reason === 'left') {
         return { warn: true, title: '大屏没连上', sub: `${why}。你正看着它，软件先不动，收到后台后会自己重新连` }
       }
+      if (auto.reason === 'login') return { warn: true, title: '大屏要重新登录', sub: '在大屏标签里登录，登录好后会自己接着连' }
       if (auto.reason) return null
       if (tab === 'foreground') {
         return { warn: false, title: '大屏已连上，还没读到商品', sub: '你正看着大屏，软件不切页；点「收至后台」后会自己切到商品' }
@@ -226,6 +229,7 @@ function describeAuto(
     }
     case 'gaveUp': {
       // 有 nextAt 是一小时内重开太多次，先停一停；没有就是不再自己试
+      if (auto.reason === 'login') return { warn: true, title: '大屏要重新登录', sub: '点「去登录大屏」登录，登录好后会自己接着连' }
       const min = auto.nextAt === undefined ? undefined : Math.max(1, Math.ceil((auto.nextAt - now) / 60_000))
       return {
         warn: true,
@@ -252,7 +256,7 @@ export function deriveLiveScreenBarView(
     options?.collectOverview ?? metrics?.collectFields?.overview ?? DEFAULT_PRODUCT_COLLECT_FIELDS.overview
 
   const rankOn = options?.enabled !== false
-  if (!rankOn && !options?.orderAlert) {
+  if (!rankOn && !options?.orderAlert && !options?.onlineRule) {
     return {
       tone: 'neutral',
       title: '提词屏商品榜 · 已暂停采集',
@@ -383,15 +387,22 @@ export function deriveLiveScreenBarView(
     viewOrHide()
   } else if (!rankOn) {
     // 商品榜关着、下单提示开着：只用大屏的成交数，缺商品列、0 个商品都不算问题
-    title = metrics?.connected && !auto ? '商品榜已关 · 下单提示还在读直播大屏' : '商品榜已关 · 下单提示要连直播大屏'
-    const howToStop = '不需要就到开播配置的「提词屏」里关掉「下单提示」'
+    const online = options?.onlineRule === true
+    const user = !options?.orderAlert ? '在线人数规则' : online ? '下单提示和在线人数规则' : '下单提示'
+    title = metrics?.connected && !auto ? `商品榜已关 · ${user}还在读直播大屏` : `商品榜已关 · ${user}要连直播大屏`
+    const howToStop = [
+      '不需要就到开播配置的',
+      options?.orderAlert ? '「提词屏」里关掉「下单提示」' : '',
+      options?.orderAlert && online ? '，再到' : '',
+      online ? '「直播脚本」里停用这类规则' : ''
+    ].join('')
     sub =
       auto?.sub ??
       (metrics?.connected
         ? howToStop
         : options?.autoConnect === false
-          ? `软件不会自己连，打开直播大屏后才有下单提示；${howToStop}`
-          : `开播后软件会在后台打开大屏读成交数；${howToStop}`)
+          ? `软件不会自己连，打开直播大屏后才有${options?.orderAlert ? '下单提示' : '在线人数'}；${howToStop}`
+          : `开播后软件会在后台打开大屏读${options?.orderAlert ? '成交数' : '在线人数'}；${howToStop}`)
     secondaryBtn = undefined
     if (metrics?.connected) viewOrHide()
   } else if (auto) {
@@ -500,9 +511,11 @@ export function deriveLiveScreenBarView(
     }
   }
   if (auto && step === 'gaveUp') {
-    btnLabel = '重新连大屏'
+    const login = metrics?.auto?.reason === 'login'
+    btnLabel = login ? '去登录大屏' : '重新连大屏'
     primaryVariant = target
-    primaryOptions = { background: !isForeground }
+    // 登录要运营自己来，得切到前台
+    primaryOptions = { background: !login && !isForeground }
     primaryTestId = undefined
     secondaryBtn =
       hideBtn ?? (metrics?.connected ? { label: '查看大屏', options: focusOpts, testId: 'console-open-live-screen-view' } : undefined)
@@ -546,6 +559,8 @@ export function LiveScreenBar({ enabled, now, allowDisabledBar = false, config, 
   const hasApi = typeof window !== 'undefined' && typeof window.wzk?.getProductMetrics === 'function'
   // 没有这一项 = 主程序是旧版，它不会为下单提示连大屏，不能按默认值当成开着
   const orderAlert = config?.prompterScreen?.orderAlert?.enabled === true
+  /** 直播脚本里有“在线人数超过 N”的规则，也要连大屏。没有 prompterScreen = 旧主程序，它不会为这个连 */
+  const onlineRule = config?.prompterScreen !== undefined && config.timeline?.some((r) => r.enabled && r.trigger.type === 'onlineAbove') === true
 
   /** 还没存完的有几次。没存完就丢掉草稿，晚到的回传会把后面点的冲掉 */
   const saving = useRef(0)
@@ -556,7 +571,7 @@ export function LiveScreenBar({ enabled, now, allowDisabledBar = false, config, 
   }, [config?.prompterProductRank])
 
   useEffect(() => {
-    if (!hasApi || !(enabled || orderAlert)) return
+    if (!hasApi || !(enabled || orderAlert || onlineRule)) return
     let alive = true
     void window.wzk.getProductMetrics?.().then((s) => {
       if (alive && s) setMetrics(s)
@@ -568,7 +583,7 @@ export function LiveScreenBar({ enabled, now, allowDisabledBar = false, config, 
       alive = false
       off?.()
     }
-  }, [hasApi, enabled, orderAlert])
+  }, [hasApi, enabled, orderAlert, onlineRule])
 
   const isConnected = metrics?.connected === true
   const currentVariant = metrics?.screenVariant
@@ -588,7 +603,7 @@ export function LiveScreenBar({ enabled, now, allowDisabledBar = false, config, 
   const activeFieldCount = COLLECT_FIELD_OPTIONS.filter((opt) => fields[opt.key]).length
   const effectiveEnabled = draftRank ? draftRank.enabled : enabled
   /** 软件还在用大屏：商品榜或下单提示任意一个开着 */
-  const reading = effectiveEnabled || orderAlert
+  const reading = effectiveEnabled || orderAlert || onlineRule
 
   const openScreen = (variant?: LiveScreenVariant, options?: OpenLiveScreenOptions): void => {
     setError(null)
@@ -664,6 +679,7 @@ export function LiveScreenBar({ enabled, now, allowDisabledBar = false, config, 
     collectOverview: fields.overview,
     enabled: effectiveEnabled,
     orderAlert,
+    onlineRule,
     autoConnect: rankCfg.autoConnect !== false,
     sourceVariant: rankCfg.sourceVariant
   })

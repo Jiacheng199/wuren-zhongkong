@@ -622,7 +622,10 @@ export function installWebTabs(
     if (active === id) {
       const ids = [...children.keys()]
       // 大屏没了先回浏览副本，和“收至后台”一样：原页一露出来，软件就不点了
-      const previous = isScreen && browse ? browse : ids[ids.indexOf(id)-1]
+      const at = ids.indexOf(id)
+      // 关别的标签时不把后台的大屏顶到前台：一到前台软件就不切屏，商品榜或下单提示会停
+      const left = ids.slice(0, at).reverse().find((other) => !screenPreloadIds.has(other))
+      const previous = isScreen && browse ? browse : left ?? (browse && browse !== id ? browse : ids[at - 1])
       await select(previous ?? 0)
       if (closed || active === id) return
     }
@@ -1251,6 +1254,7 @@ export function installWebTabs(
     return {
       open: true,
       stage: landed ? 'landed' : transit ? 'transit' : 'elsewhere',
+      ...(!landed && !transit && isLogin(new URL(url)) ? { login: true } : {}),
       roomId: landed ? screenRoomOf(url) : transit ? screenLoads.get(id)?.target : undefined,
       section: landed ? screenSectionOf(url) : undefined,
       background: isScreenBackground(id),

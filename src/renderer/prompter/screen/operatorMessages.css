@@ -88,12 +88,12 @@
   }
 }
 
-/* ───── 下面的都带着 .pm：没有消息时一条也不生效 ───── */
+/* ───── 下面带 .pm 的，没有消息时一条也不生效；三块都没开的原来的排版里，素材倒计时那几条一直生效 ───── */
 
 /* 素材快播完的数字排成一行、小一号：它盖住的那块变矮了，不盖到上下的 */
 .pp-screen:has(.pm) .ps-body > .pp-media-countdown,
 .pp-no-rank.ps-obs-wide:has(.pm) .ps-hero .pp-media-countdown,
-.pp:not(.pp-screen):has(.pm) > .pp-media-countdown {
+.pp:not(.pp-screen) > .pp-media-countdown {
   flex-direction: row;
   gap: 0.6em;
   padding: 0.1em 0.9em;
@@ -101,7 +101,7 @@
 }
 
 .pp-screen:has(.pm) .ps-body > .pp-media-countdown .pp-media-countdown-num,
-.pp:not(.pp-screen):has(.pm) > .pp-media-countdown .pp-media-countdown-num {
+.pp:not(.pp-screen) > .pp-media-countdown .pp-media-countdown-num {
   font-size: clamp(56px, 10vmin, 170px);
 }
 
@@ -129,11 +129,11 @@
 }
 
 /* 三块都没开的原来的排版：数字盖在商品榜中间，没有商品榜时放在“正在讲解”底下 */
-.pp:not(.pp-screen):has(.pm) {
+.pp:not(.pp-screen) {
   position: relative;
 }
 
-.pp:not(.pp-screen):has(.pm) > .pp-media-countdown {
+.pp:not(.pp-screen) > .pp-media-countdown {
   position: absolute;
   grid-area: rank;
   top: 50%;
@@ -142,7 +142,7 @@
   transform: translate(-50%, -50%);
 }
 
-.pp.pp-no-rank:not(.pp-screen):has(.pm) > .pp-media-countdown {
+.pp.pp-no-rank:not(.pp-screen) > .pp-media-countdown {
   grid-area: current;
   top: auto;
   bottom: 0;

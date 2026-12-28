@@ -141,8 +141,8 @@ button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 .bar i { display: block; height: 100%; background: var(--warn); transition: width .2s linear; }
 .pcard-countdown .bar i { background: var(--danger); }
 .pcard-actions { display: grid; grid-template-columns: 2fr 1fr; gap: 8px; padding-top: 10px; }
-/* 最前面那张太长放不下时，按钮钉在看得见的最下沿，不用滚就点得到 */
-.pcard:first-child .pcard-actions { position: sticky; bottom: 0; z-index: 1; background: inherit; }
+/* 最前面那张太长放不下时，按钮钉在看得见的最下沿，不用滚就点得到。回复评论连要发的文字一起钉，不能只露按钮不露字 */
+.pcard:first-child .pcard-actions, .pcard:first-child .reply-foot { position: sticky; bottom: 0; z-index: 1; background: inherit; }
 .pcard-actions .btn-wide { grid-column: 1 / -1; }
 
 /* 告警：醒目，但在接管按钮下面，不遮住它 */

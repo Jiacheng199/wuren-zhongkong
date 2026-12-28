@@ -64,6 +64,8 @@ for (const [label, message] of [['普通', ['语速放慢一点', 'normal']], ['
       for (const waiting of [1, 2])
         said.push({ name: `中控${label}一条-${w}x${h}-${layout}-等确认${waiting}`, w, h, messages: [[...message]], pending: SHORT.slice(0, waiting), notices: [NOTICE], order: ORDER, media: MEDIA, paused: true, ...over })
 scenes.push(...said)
+/** 三块全关的原来的排版：没有中控消息时，素材倒计时也不盖住提醒和等确认 */
+const plain = [true, false].flatMap((rank) => each(`三块全关${rank ? '' : '没有商品榜'}`, ALL, { old: true, rank, pending: SHORT.slice(0, 2), notices: [NOTICE], media: MEDIA }, [undefined]))
 
 let results: Record<string, Seen[]> = {}
 
@@ -134,6 +136,12 @@ describe.skipIf(!enabled)('提词屏排版：Electron 里真画出来量', () =>
     expect(must).toHaveLength(3 + scene.pending!.length)
     const [card] = of(scene, 'countdown')
     for (const s of must) expect(card!.box.bottom <= s.box.top + 1 || card!.box.top >= s.box.bottom - 1 || card!.box.right <= s.box.left || card!.box.left >= s.box.right, `倒计时压住 ${s.what}`).toBe(true)
+  })
+
+  it.each(plain.map((s) => [s.name, s] as const))('%s：素材倒计时不盖住提醒和等确认', (_name, scene) => {
+    const [card] = of(scene, 'countdown')
+    expect(card!.seen).toBeGreaterThanOrEqual(FULL)
+    for (const s of [...shown(scene, 'notice'), ...shown(scene, 'pending')]) expect(card!.box.bottom <= s.box.top + 1 || card!.box.top >= s.box.bottom - 1 || card!.box.right <= s.box.left || card!.box.left >= s.box.right, `倒计时压住 ${s.what}`).toBe(true)
   })
 
   it.each([...busy, ...wordy, ...packed].map((s) => [s.name, s] as const))('%s：排在后面的先让', (_name, scene) => {

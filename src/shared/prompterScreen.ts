@@ -54,7 +54,7 @@ export interface OrderAlert {
 
 export interface OrderAlertState {
   /**
-   * off = 开关关着；noScreen = 没接通直播大屏；noData = 接通了但读不到成交数，或读到的都带“万”没法盯；ready = 正在盯着
+   * off = 开关关着；noScreen = 没接通直播大屏，或刚接上还没轮到读成交数；noData = 接通了但读不到成交数，或读到的都带“万”没法盯；ready = 正在盯着
    */
   status: 'off' | 'noScreen' | 'noData' | 'ready'
   /** 大屏上现在的累计成交单数、成交额 */

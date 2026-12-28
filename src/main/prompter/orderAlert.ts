@@ -23,9 +23,12 @@ export interface OrderAlertTracker {
   setConnected(connected: boolean): void
   /**
    * 一帧大屏快照（来自页面，按不可信数据校验）。sourceId 是哪个大屏标签，换了标签要重新取基准。
-   * resumed：大屏刚从“商品”切回“数据”后第一份读到数的，中间没读不算断过
+   * resumed：大屏刚从“商品”切回“数据”后第一份读到数的，中间没读不算断过。
+   * rowsStale：页面上的商品行是上次停在“商品”时留下的旧数，不能拿来对这几单是几号
    */
-  ingest(sample: unknown, sourceId: number, opts?: { resumed?: boolean }): void
+  ingest(sample: unknown, sourceId: number, opts?: { resumed?: boolean; rowsStale?: boolean }): void
+  /** 大屏换到另一场了（场次号变了）：上一场报到过的数不能带过来 */
+  newRoom(): void
   /** 开播时间变了（换了一场、下播） */
   setLive(liveStartedAt: number | undefined): void
 }
@@ -35,6 +38,8 @@ const KEYS = ['orders', 'yuan'] as const
 
 /** 这么久没读到数：不再拿旧数比，重新取基准 */
 const LOST_MS = 60_000
+/** 大屏刚接上时先停在“商品”，十几秒后才轮到“数据”：这么久还没读到过，才说读不到 */
+const FIRST_READ_MS = 45_000
 /** 偶尔一份没读到不改状态，免得界面一闪一闪；读不到超过这么久，再读到时重新取基准 */
 const NO_DATA_GRACE_MS = 5_000
 /** 开播时间差这么多才算换了一场（同一场里会有几秒的修正） */
@@ -139,9 +144,11 @@ export function createOrderAlertTracker(options: { onChange(state: OrderAlertSta
   let track: Track | undefined
   let alertTimer: unknown
   let lostTimer: unknown
+  let opening = false
+  let openTimer: unknown
 
   const getState = (): OrderAlertState => ({
-    status: !enabled ? 'off' : !connected ? 'noScreen' : usableAt !== undefined ? 'ready' : 'noData',
+    status: !enabled ? 'off' : !connected ? 'noScreen' : usableAt !== undefined ? 'ready' : opening ? 'noScreen' : 'noData',
     ...(seen.orders ? { totalOrders: seen.orders.value } : {}),
     ...(seen.yuan ? { totalYuan: seen.yuan.value } : {}),
     recent,
@@ -172,6 +179,16 @@ export function createOrderAlertTracker(options: { onChange(state: OrderAlertSta
     source = undefined
     olderSources.clear()
     exactBelow = { orders: 0, yuan: 0 }
+  }
+
+  const open = (): void => {
+    timers.clearTimeout(openTimer)
+    opening = enabled && connected
+    if (!opening) return
+    openTimer = timers.setTimeout(() => {
+      opening = false
+      update()
+    }, FIRST_READ_MS)
   }
 
   /**
@@ -364,6 +381,7 @@ export function createOrderAlertTracker(options: { onChange(state: OrderAlertSta
       if (value === enabled) return
       enabled = value
       forget()
+      open()
       // 自己关掉的那一阵不算漏
       reached = {}
       loading = true
@@ -373,6 +391,7 @@ export function createOrderAlertTracker(options: { onChange(state: OrderAlertSta
       if (value === connected) return
       connected = value
       forget()
+      open()
       update()
     },
     setLive(at) {
@@ -384,6 +403,13 @@ export function createOrderAlertTracker(options: { onChange(state: OrderAlertSta
         stop()
         reached = {}
       }
+      update()
+    },
+    newRoom() {
+      stop()
+      reached = {}
+      missed = undefined
+      if (recent.length > 0) recent = []
       update()
     },
     ingest(raw, sourceId, opts) {
@@ -421,7 +447,7 @@ export function createOrderAlertTracker(options: { onChange(state: OrderAlertSta
       for (const key of KEYS) learn(key, values[key])
       const { rows } = sample
       const alive = !rows.some((row) => row.gmvYuan) && Boolean(overview?.onlineCount || overview?.productClicks || rows.some((row) => row.clicks5m))
-      const gmv = new Map(rows.flatMap((row) => (row.gmvYuan === undefined ? [] : [[row.cartIndex, { title: row.title, yuan: row.gmvYuan }] as const])))
+      const gmv = new Map(rows.flatMap((row) => (opts?.rowsStale || row.gmvYuan === undefined ? [] : [[row.cartIndex, { title: row.title, yuan: row.gmvYuan }] as const])))
       const r: Reading = { at, ...values, alive, rows: gmv, odd: {} }
       if (!readable) loading = true
       if (live !== undefined) follow(r)
@@ -435,8 +461,10 @@ export function createOrderAlertTracker(options: { onChange(state: OrderAlertSta
           update()
         }, LOST_MS)
       }
-      if (KEYS.some((key) => sure(key, values[key]))) usableAt = at
-      else if (usableAt !== undefined && at - usableAt >= NO_DATA_GRACE_MS) usableAt = undefined
+      if (KEYS.some((key) => sure(key, values[key]))) {
+        usableAt = at
+        opening = false
+      } else if (usableAt !== undefined && at - usableAt >= NO_DATA_GRACE_MS) usableAt = undefined
       for (const key of KEYS) {
         const old = seen[key]
         const value = values[key]

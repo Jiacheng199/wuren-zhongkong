@@ -1068,6 +1068,12 @@ function readTextPieces(node: Node, excludedContainers?: ReadonlySet<Element>): 
   if (node.nodeType !== 1) return []
   const el = node as Element
   if (OVERVIEW_SKIP_TAGS.has(el.tagName.toUpperCase()) || !isOwnVisible(el)) return []
+  // 罗盘大数字底下垫的占位数字和“万”角标
+  if (/fakeNumbers/.test(el.getAttribute('class') ?? '')) return []
+  // 滚动数字滚动的那 2 秒里，每一位叠着从旧到新的一串数：往上滚的最后一个是新数，往下滚的第一个是
+  if (el.classList.contains('odometer-ribbon-inner') && el.children.length > 1) {
+    return readTextPieces((el.closest('.odometer-animating-down') ? el.firstElementChild : el.lastElementChild)!, excludedContainers)
+  }
   if (el.matches(OVERVIEW_TABLE_EXCLUSION_SELECTOR) || el.matches(MODAL_SELECTOR) || excludedContainers?.has(el)) return []
 
   const parts = Array.from(el.childNodes, (child) => ({ tag: child.nodeName, pieces: readTextPieces(child, excludedContainers) })).filter(
@@ -1280,6 +1286,17 @@ function findOverviewValue(
   return titleRow === 'other' ? doubtful : titleRow
 }
 
+/** “正在讲解的商品”那张卡：里面的累计成交金额、累计成交件数是这一个商品的，不是全场的 */
+function inProductCard(label: Element): boolean {
+  let box = label.parentElement
+  for (let i = 0; box && box.tagName !== 'BODY' && i < 10; i++, box = box.parentElement) {
+    const text = readVisibleText(box, false).replace(/\s+/g, '')
+    if (/直播间(?:用户支付|成交)金额|在线人数|人均观看时长/.test(text)) return false
+    if (/近5分钟|未支付订单数|购物车序号|曝光-成交转化率/.test(text)) return true
+  }
+  return false
+}
+
 /**
  * 纯只读采集直播大屏实时核心大盘概况（在线人数 / 商品点击 / 成交订单 / 成交金额，RD-0082）。
  * 严格排除商品表（table / role=table / role=grid / 虚拟表）与弹窗区域，仅读取可见元素；
@@ -1341,14 +1358,15 @@ export function readScreenOverview(
 
     // 2. 独立标签元素 + 兄弟/同卡片数值节点（常见 Arco / Auxo / 罗盘指标卡）
     const labelKey = matchOverviewMetricKey(visibleText)
-    if (labelKey && result[labelKey] === undefined) {
+    if (labelKey && result[labelKey] === undefined && !inProductCard(el)) {
       // 跳过仅包裹更深层同类标签的外层元素，优先从最内层标签元素出发
       const hasInnerMatchingChild = Array.from(el.children).some(
         (child) => isOwnVisible(child) && matchOverviewMetricKey(readVisibleText(child, true)) === labelKey
       )
       if (hasInnerMatchingChild) continue
 
-      const found = findOverviewValue(el, labelKey, 2, excludedContainers, labelHasSlot)
+      // 全场那张大卡的名字外面包了四层；别的“成交金额”还是只往外找两层，免得找到旁边别的数
+      const found = findOverviewValue(el, labelKey, labelKey === 'gmvYuan' && /^直播间/.test(visibleText) ? 5 : 2, excludedContainers, labelHasSlot)
       put(labelKey, visibleText, found)
       if (found !== undefined) continue
     }

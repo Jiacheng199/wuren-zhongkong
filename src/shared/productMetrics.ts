@@ -91,6 +91,8 @@ export interface ScreenTabInfo {
   open: boolean
   /** transit = 还在入口跳转的路上；landed = 落到大屏了；elsewhere = 跳到别处了 */
   stage?: 'transit' | 'landed' | 'elsewhere'
+  /** 跳到了单独的登录页。这时页面不报快照，只能看网址 */
+  login?: boolean
   roomId?: string
   /** 按网址的真实锚点判断，不看软件自己以为切到了哪 */
   section?: ScreenSection | 'other'

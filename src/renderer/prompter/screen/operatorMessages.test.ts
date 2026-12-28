@@ -69,14 +69,16 @@ describe('提词屏上显示中控的话', () => {
     expect(show([LONG])).toContain('pm-urgent pm-long')
   })
 
-  it('样式每一条都带着 .pm：没有消息时不影响原来的排版', () => {
+  it('样式都带着 .pm，没有消息时不影响排版；只有原来那种排版的素材倒计时例外，它没有消息也不能盖住提醒', () => {
     const css = readFileSync(join(import.meta.dirname, 'operatorMessages.css'), 'utf8')
       .replace(/\/\*[\s\S]*?\*\//g, '')
       .replace(/@keyframes[^{]*\{(?:[^{}]*\{[^}]*\})*\s*\}/g, '')
     const selectors = [...css.matchAll(/([^{}]+)\{/g)].map((m) => m[1]!.trim()).filter((s) => !s.startsWith('@'))
     expect(selectors.length).toBeGreaterThan(10)
     // 选择器里有带逗号的 :has()，按行拆
-    for (const line of selectors.flatMap((s) => s.split(/,\n/))) expect(line).toMatch(/\.pm\b/)
+    const always = selectors.flatMap((s) => s.split(/,\n/)).filter((line) => !/\.pm\b/.test(line))
+    expect(always.length).toBeGreaterThan(0)
+    for (const line of always) expect(line).toMatch(/^\.pp(\.pp-no-rank)?:not\(\.pp-screen\)( > \.pp-media-countdown( \.pp-media-countdown-num)?)?$/)
   })
 })
 

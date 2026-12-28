@@ -722,6 +722,7 @@ function start(): void {
         screenRoomKeys.set(screenWc, roomKey)
         if (activeScreenTabs.has(screenWc)) {
           if (roomChanged) {
+            prompterScreen.screenRoomChanged()
             sections.reset()
             prompterScreen.setScreenConnected(false)
             prompterScreen.setScreenConnected(true)
@@ -760,7 +761,7 @@ function start(): void {
             }
             const fed = sections.observe(clean, section)
             productMetrics.ingestSample(fed.metrics)
-            if (fed.orders) prompterScreen.ingestScreenSample(sample, sourceId, fed.orders)
+            if (fed.orders) prompterScreen.ingestScreenSample(sample, sourceId, { ...fed.orders, rowsStale: !both })
             // 每一帧都喂原始的：停在“商品”、没读到数也要让它知道
             screenOnline.ingest(sample, sourceId, section)
           } catch (err) {

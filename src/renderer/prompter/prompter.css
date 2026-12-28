@@ -26,6 +26,9 @@
     'rank side'
     'notices side';
   transition: box-shadow 0.3s;
+  /* 双击是切全屏，别顺带选中字留一块高亮 */
+  user-select: none;
+  cursor: default;
 }
 
 .pp.pp-no-rank {
@@ -829,10 +832,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-/* 原来的排版：往下放，不盖住“正在讲解”和“正在播”那一行（没有商品榜时“正在讲解”在正中，照旧放上面） */
-.pp:not(.pp-screen, .pp-no-rank) > .pp-media-countdown {
-  top: 32vh;
 }
 @keyframes pp-countdown-pop {
   from { transform: scale(1.35); opacity: 0.4; }

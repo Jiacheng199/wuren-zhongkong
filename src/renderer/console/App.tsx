@@ -449,26 +449,28 @@ function ReplyCard({ record, actions, now, mode }: { record: ActionRecord; actio
         </span>
       </div>
       {v.source.hint && <div className="reply-hint">{v.source.hint}</div>}
-      <div className="reply-text">{v.replyText}</div>
-      <div className="bar">
-        <i style={{ width: `${ratio * 100}%` }} />
-      </div>
-      {blocked && record.status === 'countdown' && <div className="pcard-readonly">{READ_ONLY_COUNTDOWN_NOTE}</div>}
-      <div className="pcard-actions">
-        {v.auto ? (
-          <button className="btn btn-cancel btn-wide btn-cancel-auto" onClick={() => actions.cancel(record.id)}>
-            {v.cancelLabel}
-          </button>
-        ) : (
-          <>
-            <button className={`btn btn-confirm btn-send${blocked ? ' is-blocked' : ''}`} disabled={blocked} aria-label={blocked ? READ_ONLY_CONFIRM_LABEL : undefined} onClick={() => actions.confirm(record.id)} title={blocked ? '只读模式：到开播配置里打开“允许软件在百应页面上操作”，再重开软件' : undefined}>
-              {blocked ? READ_ONLY_CONFIRM_LABEL : v.confirmLabel}
+      <div className="reply-foot">
+        <div className="reply-text">{v.replyText}</div>
+        <div className="bar">
+          <i style={{ width: `${ratio * 100}%` }} />
+        </div>
+        {blocked && record.status === 'countdown' && <div className="pcard-readonly">{READ_ONLY_COUNTDOWN_NOTE}</div>}
+        <div className="pcard-actions">
+          {v.auto ? (
+            <button className="btn btn-cancel btn-wide btn-cancel-auto" onClick={() => actions.cancel(record.id)}>
+              {v.cancelLabel}
             </button>
-            <button className="btn btn-cancel" onClick={() => actions.cancel(record.id)}>
-              取消
-            </button>
-          </>
-        )}
+          ) : (
+            <>
+              <button className={`btn btn-confirm btn-send${blocked ? ' is-blocked' : ''}`} disabled={blocked} aria-label={blocked ? READ_ONLY_CONFIRM_LABEL : undefined} onClick={() => actions.confirm(record.id)} title={blocked ? '只读模式：到开播配置里打开“允许软件在百应页面上操作”，再重开软件' : undefined}>
+                {blocked ? READ_ONLY_CONFIRM_LABEL : v.confirmLabel}
+              </button>
+              <button className="btn btn-cancel" onClick={() => actions.cancel(record.id)}>
+                取消
+              </button>
+            </>
+          )}
+        </div>
       </div>
     </div>
   )

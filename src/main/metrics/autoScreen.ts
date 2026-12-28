@@ -259,7 +259,7 @@ export function createAutoScreen(): AutoScreen {
     }
     if (attempt >= cfg.maxAttempts) return stop(why)
     nextAt = clock + cfg.retryMs[Math.min(Math.max(attempt - 1, 0), cfg.retryMs.length - 1)]!
-    if (why === 'crashed') alertText = '直播大屏意外关闭，正在后台重开。商品榜和下单提示会停一会儿，讲解和回复不受影响'
+    if (why === 'crashed') alertText = '直播大屏意外关闭，正在后台重开，商品榜和下单提示会停一会儿。要是原直播页露在前面了，请点“开启后台运行”，不然软件不会自动讲解和回复'
   }
 
   const tryOpen = (): AutoScreenAction => {
@@ -309,7 +309,8 @@ export function createAutoScreen(): AutoScreen {
       return undefined
     }
     if (input.screen.failed) return 'loadFailed'
-    const { blocked, productsLocked } = input.data
+    const { productsLocked } = input.data
+    const blocked = place === 'away' && input.screen.login ? 'loginRequired' : input.data.blocked
     if (blocked && blocked !== 'modal' && place !== 'transit') {
       now.blockedSince ??= clock
       if (clock - now.blockedSince < cfg.settleMs) return undefined
@@ -470,7 +471,7 @@ export function createAutoScreen(): AutoScreen {
       if (cur?.overAt !== undefined) nextAt = Math.max(nextAt ?? 0, clock + cfg.blankMs)
       if (noRoom && place !== 'right' && place !== 'transit') return waitRoom()
       if (place === 'right' || place === 'transit') return showPlace()
-      return show('landed', place === 'bare' ? 'blank' : 'left')
+      return show('landed', place === 'bare' ? 'blank' : screen.login ? 'login' : 'left')
     }
     if (noRoom) {
       pause()

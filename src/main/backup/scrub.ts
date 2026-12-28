@@ -36,6 +36,9 @@ const PATTERNS: Array<[RegExp, string]> = [
   [/(authorization"?\s*[:=]\s*"?)[^"\r\n]{8,}/gi, '$1***']
 ]
 
+/** 网址只留到路径：参数里可能有场次号（大屏打不开时 Electron 会把完整网址打印出来） */
+export const dropQuery = (text: string): string => text.replace(/(\b(?:https?|wss?):\/\/[^\s?#"'<>]+)[?#][^\s"'<>]*/gi, '$1?…')
+
 /**
  * 把已知的密钥原文换成 ***；byPattern 为 true 时再把长得像密钥的字符串也换掉。
  * 按样子替换只用在报错和运行情况上：话术、评论是观众和主播的原话，按样子替换可能误伤。

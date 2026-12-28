@@ -14,7 +14,9 @@ export interface PrompterScreen {
   setLive(liveStartedAt: number | undefined): void
   setScreenConnected(connected: boolean): void
   /** resumed：大屏刚从“商品”切回“数据”后第一份读到数的快照 */
-  ingestScreenSample(sample: unknown, sourceId: number, opts?: { resumed?: boolean }): void
+  ingestScreenSample(sample: unknown, sourceId: number, opts?: { resumed?: boolean; rowsStale?: boolean }): void
+  /** 大屏换到另一场了 */
+  screenRoomChanged(): void
   ingestComment(comment: PageComment): void
   obsChanged(): void
   dispose(): void
@@ -107,6 +109,7 @@ export function installPrompterScreen(options: { ipcMain: Pick<IpcMain, 'handle'
     },
     setScreenConnected: (connected) => orders.setConnected(connected),
     ingestScreenSample: orders.ingest,
+    screenRoomChanged: orders.newRoom,
     ingestComment: (comment) => comments.ingest(comment),
     obsChanged: () => obs.obsChanged(),
     dispose() {

@@ -713,6 +713,21 @@ describe('商品榜关着、下单提示开着：大屏照样在用（RD-0089）
     })
   })
 
+  it('商品榜、下单提示都关，只有在线人数规则在用：不说“已暂停采集”，说清谁在用、去哪停；连不上能重连', () => {
+    const options = { enabled: false, orderAlert: false, onlineRule: true }
+    const on = deriveLiveScreenBarView(makeMetrics({ background: true, tab: 'cart', lastSampleAt: NOW, overview: { onlineCount: 88 } }), NOW, undefined, options)
+    expect(on.title).toBe('商品榜已关 · 在线人数规则还在读直播大屏')
+    expect(on.sub).toContain('「直播脚本」')
+    const stopped = deriveLiveScreenBarView(makeMetrics({ connected: false, auto: { step: 'gaveUp', attempt: 4, max: 4, reason: 'blank' } }), NOW, undefined, options)
+    expect(stopped.btnLabel).toBe('重新连大屏')
+    expect(deriveLiveScreenBarView(null, NOW, undefined, { enabled: false }).title).toContain('已暂停采集')
+  })
+
+  it('要重新登录：按钮是“去登录大屏”，切到前台', () => {
+    const view = deriveLiveScreenBarView(makeMetrics({ connected: false, auto: { step: 'gaveUp', attempt: 1, max: 4, reason: 'login' } }), NOW, undefined, {})
+    expect(view).toMatchObject({ title: expect.stringContaining('大屏要重新登录'), btnLabel: '去登录大屏', primaryOptions: { background: false } })
+  })
+
   it('大屏开着、还没读到场次号：不说“还在读”，提醒一直在', () => {
     const at = (reason?: 'noRoom') =>
       deriveLiveScreenBarView(

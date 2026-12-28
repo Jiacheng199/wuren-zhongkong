@@ -1520,6 +1520,33 @@ describe('RD-0082 返工：带场次号自动连大屏', () => {
     })
   })
 
+  const G = 'https://buyin.jinritemai.com/dashboard/live/data'
+  it('[浏览副本, 大屏, 业务页] 关业务页 → 回浏览副本；[大屏, 浏览副本] 顺序也一样；没有浏览副本时照旧', async () => {
+    for (const order of ['copyFirst', 'screenFirst', 'noCopy']) {
+      const t = setup()
+      const openScreen = (): number => {
+        t.auto()
+        go(t.last().webContents, landed(ROOM))
+        return t.last().webContents.id
+      }
+      let copy = 0
+      let screen = 0
+      if (order === 'screenFirst') screen = openScreen()
+      if (order !== 'noCopy') {
+        t.home.emit('wzk-browse-ready', true)
+        expect(t.tabs.enterBrowse()).toEqual({ ok: true })
+        copy = t.last().webContents.id
+      }
+      if (order !== 'screenFirst') screen = openScreen()
+      t.link(G)
+      const goods = t.last().webContents.id
+      expect(t.tabs.getBrowseState().active).toBe(goods)
+      t.command('close', goods)
+      await vi.advanceTimersByTimeAsync(0)
+      expect([order, t.tabs.getBrowseState().active]).toEqual([order, order === 'noCopy' ? screen : copy])
+    }
+  })
+
   it('断开时说清是谁关的：点“×”是 user，崩溃、跳走、换成商家版是 other', async () => {
     const t = setup()
     const closedBy = (): unknown[] => t.events.filter((e) => !e.attached).map((e) => e.meta?.closedBy)

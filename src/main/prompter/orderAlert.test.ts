@@ -1127,12 +1127,57 @@ describe('下单提示：状态', () => {
     t.setEnabled(true)
     t.setConnected(false)
     expect(states).toEqual([
-      { status: 'noData', recent: [] },
       { status: 'ready', totalOrders: 5, totalYuan: 100, recent: [] },
       { status: 'off', recent: [] },
-      { status: 'noData', recent: [] },
       { status: 'noScreen', recent: [] }
     ])
+  })
+
+  it('刚接上、重新接上的 45 秒里不说读不到（大屏先停在“商品”）；读到过以后再读不到，照旧 5 秒就说', () => {
+    const t = createOrderAlertTracker({ onChange: () => {} })
+    t.setLive(T0)
+    for (let i = 0; i < 2; i++) {
+      t.setConnected(false)
+      t.setConnected(true)
+      wait(44_000)
+      expect(t.getState().status).toBe('noScreen')
+      wait(1_000)
+      expect(t.getState().status).toBe('noData')
+    }
+    t.setConnected(false)
+    t.setConnected(true)
+    t.ingest(sample(5), 1)
+    expect(t.getState().status).toBe('ready')
+    for (let i = 0; i < 3; i++) {
+      wait(POLL)
+      t.ingest(sample(), 1)
+    }
+    expect(t.getState().status).toBe('noData')
+  })
+
+  it('大屏换到另一场：上一场报到过的数不带过来，新一场追上时照样提示，也不说漏了', () => {
+    ready(32)
+    tracker.newRoom()
+    tracker.setConnected(false)
+    tracker.setConnected(true)
+    ready(1)
+    for (let n = 2; n <= 35; n++) for (let i = 0; i < 4; i++) see(POLL, n)
+    expect(total()).toBe(34)
+    expect(tracker.getState()).not.toHaveProperty('missed')
+  })
+
+  it('商品行是上次停在“商品”时留下的：几号不写', () => {
+    const rows = (a: number, b: number): RowInput[] => [[1, a], [2, b]]
+    const see2 = (n: number, r: RowInput[]): void => {
+      wait(POLL)
+      tracker.ingest(sample(n, n * 199, r), 1, { rowsStale: true })
+    }
+    for (let i = 0; i < 12; i++) see2(100, rows(0, 0))
+    // 101 单是 1 号买的，页面上的旧行要到下次切屏才更新
+    for (let i = 0; i < 12; i++) see2(101, rows(0, 0))
+    for (let i = 0; i < 12; i++) see2(102, rows(199, 0))
+    expect(total()).toBe(2)
+    expect(alerts.filter((a) => a.cartIndexes)).toEqual([])
   })
 
   it('没有变化不推送；重复设置同样的值也不推送', () => {
