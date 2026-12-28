@@ -45,7 +45,7 @@ describe('后台运行引导条视图模型', () => {
     expect(view).toEqual({
       tone: 'warn',
       title: '原百应页当前在前台，软件不会直接点击',
-      detail: '这不是账号异常：为避免抢鼠标和遮挡，请点右侧“开启后台运行”，并在左侧顶部点一次“确认同一场”（或切到其他标签页）。',
+      detail: '这不是账号异常：为避免抢鼠标和遮挡，请点右侧“开启后台运行”（或切到其他标签页）。',
       actionLabel: '开启后台运行',
       actionKind: 'enter'
     })
@@ -66,14 +66,6 @@ describe('后台运行引导条视图模型', () => {
       actionKind: undefined
     })
     expect(view?.detail).toContain('这不是账号异常')
-  })
-
-  it('confirmable：提示对照左侧两页确认同一场', () => {
-    expect(backgroundGuideView({ live: true, readOnly: false, background: bg({ phase: 'confirmable' }) })).toEqual({
-      tone: 'warn',
-      title: '待确认同场',
-      detail: '请对照左侧两页确认是同一场直播，然后点左侧顶部黄色栏里的“确认同一场”。'
-    })
   })
 
   it('checking：info 提示正在核对同场状态，加载/等待阶段给出安抚文案', () => {

@@ -29,18 +29,12 @@ window.addEventListener('DOMContentLoaded', () => {
   ipcRenderer.on('tabs:state', (_, state: TabState) => {
     const browse = button('browse')
     const original = state.active === 0
-    document.getElementById('check')!.hidden = !state.prompt
-    button('compare').textContent = original ? '查看浏览页' : '查看原页'
-    button('compare').onclick = () => command('select', original ? state.browse : 0)
-    button('confirm').value = String(state.prompt)
-    button('confirm').onclick = () => command('confirm', state.prompt)
-    button('cancel').onclick = () => command('cancel', state.prompt)
-    browse.hidden = !!state.prompt || (!state.browse && (!state.canBrowse || !original))
+    browse.hidden = !state.browse && (!state.canBrowse || !original)
     browse.dataset.status = !state.browse || original ? '' : state.status
     browse.title = !state.browse ? '原页留在后台，打开独立直播浏览页' :
       original ? '回到直播浏览页，保留原页输入' : '查看原页，停止后台操作'
     browse.textContent = !state.browse ? '后台运行' : original ? '返回浏览页' :
-      ({confirmable:'待确认同场',checking:'核验中',ready:'后台就绪',paused:'已暂停'})[state.status] + ' · 查看原页'
+      ({checking:'核验中',ready:'后台就绪',paused:'已暂停'})[state.status] + ' · 查看原页'
     browse.onclick = () => state.browse ? command('select', original ? state.browse : 0) : command('browse')
     button('back').disabled = !state.back
     button('forward').disabled = !state.forward

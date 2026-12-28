@@ -201,9 +201,6 @@ export function installWebTabs(
   let browse = 0
   let browseDocReady = false
   let lastBrowseStatus: TabState['status'] = 'checking'
-  let prompt = 0
-  let pending = false
-  let area: Rectangle | undefined
   let available = false
   let status: TabState['status'] = 'checking'
   const routeAllowed = () => mock || startRoute === route(new URL(liveUrl))
@@ -225,7 +222,7 @@ export function installWebTabs(
   })
   const resolveBrowseStatus = (sender: Electron.WebContents, next: TabState['status']): TabState['status'] =>
     canBrowse() && isHome(sender.getURL()) && !copyBusy(sender) &&
-      (next === 'ready' || next === 'checking' || next === 'confirmable') ? next : 'paused'
+      (next === 'ready' || next === 'checking') ? next : 'paused'
   events.on('wzk-browse-status', (sender: Electron.WebContents, next: TabState['status']) => {
     if (!browse || children.get(browse)?.view.webContents !== sender || sender.isDestroyed()) return
     lastBrowseStatus = next
@@ -244,7 +241,7 @@ export function installWebTabs(
   // 已有足够桌面尺寸（>= workPageMinimum）时不重新排版；返回可见时恢复原浏览尺寸 bounds。
   const workBounds = () => hiddenWorkBounds(effectiveBounds())
   function arrange(rect: Rectangle) {
-    const height = Math.min(rect.height, pending ? 80 : 40)
+    const height = Math.min(rect.height, 40)
     bar.setBounds({...rect, height})
     bounds = {...rect, y: rect.y + height, height: rect.height - height}
     page.setBounds(page.getVisible() ? bounds : workBounds())
@@ -254,15 +251,9 @@ export function installWebTabs(
     if (closed || ui.isDestroyed() || home.isDestroyed()) return
     const wc = current().webContents
     if (!wcAlive(wc)) return
-    const ask = !!browse && shown && (!active || active === browse) && status === 'confirmable'
-    if (pending !== ask) {
-      pending = ask
-      prompt++
-      if (area) arrange(area)
-    }
     const history = wc.navigationHistory
     const state: TabState = {
-      active, notice, browse, status, prompt: pending ? prompt : 0, canBrowse: canBrowse(), away: !isHome(home.getURL()),
+      active, notice, browse, status, canBrowse: canBrowse(), away: !isHome(home.getURL()),
       back: history.canGoBack(), forward: history.canGoForward(),
       tabs: [...children].map(([id, {wc: childWc}]) => ({
         id, title: id === browse ? '直播浏览' : !wcAlive(childWc) ? '' : childWc.getTitle().trim().slice(0, 90) || '业务页面'
@@ -484,7 +475,6 @@ export function installWebTabs(
   function select(id: number) {
     if (closed || (id && !children.has(id))) return
     selection++
-    prompt++
     active = id
     notice = ''
     notify()
@@ -829,21 +819,6 @@ export function installWebTabs(
   ui.on('did-finish-load', notify)
   ui.ipc.on('tabs:command', (event, action, id) => {
     if (closed || event.senderFrame !== ui.mainFrame || !Number.isInteger(id)) return
-    if (action === 'confirm' || action === 'cancel') {
-      const copy = children.get(browse)?.view.webContents
-      if (!pending || !shown || restoring || id !== prompt || !copy || copy.isDestroyed() ||
-          !current().getVisible() || status !== 'confirmable' || !canBrowse() ||
-          copyBusy(copy) || !isHome(copy.getURL())) return
-      lastBrowseStatus = 'checking'
-      status = 'checking'
-      notify()
-      if (action === 'confirm') home.emit('wzk-browse-confirm', copy)
-      else {
-        const closing = browse
-        void Promise.resolve(select(0)).then(() => remove(closing))
-      }
-      return
-    }
     if (action === 'browse') return open(home.getURL(), true)
     if (action === 'close') return remove(id)
     if (action === 'select') return id === 0 ? returnHome() : select(id)
@@ -901,8 +876,7 @@ export function installWebTabs(
     else if (!homeOk) reason = 'awayFromLiveConsole'
     else if (!available) reason = 'notLive'
     else if (hasBrowse) {
-      if (status === 'confirmable') reason = 'browseConfirmable'
-      else if (status === 'checking') reason = 'browseChecking'
+      if (status === 'checking') reason = 'browseChecking'
       else if (status === 'paused') reason = 'browsePaused'
       else if (active === 0) reason = 'viewingHome'
     } else if (!shown) reason = 'panelHidden'
@@ -927,11 +901,9 @@ export function installWebTabs(
     if (browse && children.has(browse)) {
       if (active !== browse) {
         select(browse)
-        if (status === 'confirmable') return { ok: true, message: '已切到浏览页，请在左侧顶部点“确认同一场”' }
         if (status === 'paused') return { ok: true, message: '已切到浏览页，当前同场核验已暂停，请关闭浏览页或返回原页核对' }
         return { ok: true }
       }
-      if (status === 'confirmable') return { ok: true, message: '请在左侧顶部点“确认同一场”' }
       if (status === 'checking') return { ok: true, message: '正在核对浏览页与原页是否为同一场直播，请稍候' }
       if (status === 'paused') return { ok: false, message: '浏览页同场核验已暂停，请关闭浏览页或返回原页核对后再开启' }
       return { ok: true }
@@ -1042,7 +1014,6 @@ export function installWebTabs(
       if (shown !== visible) selection++
       shown = visible
       bar.setVisible(shown)
-      area = rect
       arrange(rect)
       notify()
       syncVisibility()
