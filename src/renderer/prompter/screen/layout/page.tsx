@@ -1,6 +1,7 @@
 /** 排版测试用的页面：按测试给的内容画出提词屏，再量每一块在屏幕上露出多少（见 layout.test.ts） */
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
+import type { PrompterMessage } from '@shared/prompterMessage'
 import type { OrderAlert } from '@shared/prompterScreen'
 import type { ActionRecord } from '@shared/types'
 import '../../../shared.css'
@@ -29,6 +30,8 @@ export interface Scene {
   noData?: boolean
   /** 正在播的素材名，还剩 2 秒 */
   media?: string
+  /** 中控发来的话：[文字, 级别] */
+  messages?: [string, PrompterMessage['level']][]
   /** 观众问题和标红评论一共几条标红 */
   flags?: number
   paused?: boolean
@@ -74,6 +77,7 @@ function props(s: Scene): Parameters<typeof Prompter>[0] {
     },
     comments: { ...demoCommentState(NOW - 80_000, NOW), flagged },
     mediaEnding: s.media ? { playId: 'm', name: s.media, endsAt: NOW + 2000 } : undefined,
+    messages: { screenOpen: true, messages: (s.messages ?? []).map(([text, level], i) => ({ id: `c${i}`, text, level, at: NOW - 1000 - i, until: NOW + 15_000 })) },
     productMetrics: metrics,
     screen: s.old
       ? null
@@ -107,6 +111,7 @@ function look(el: Element, what: string): Seen {
 
 const WHAT = {
   top: '.pp-top',
+  message: '.pm-item',
   current: '.pp-current',
   pending: '.pp-pending',
   notice: '.pp-notice',

@@ -1,0 +1,178 @@
+/* 提词屏上中控发来的话（RD-0095）：在顶栏里另起一行，把下面的内容往下推，不盖住暂停标记和正在讲解。只在出现时动一下，不闪。 */
+
+.pm {
+  flex: 0 0 100%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: clamp(5px, 0.9vmin, 12px);
+}
+
+.pm-item {
+  display: flex;
+  align-items: center;
+  gap: 0.5em;
+  padding: 0.2em 0.5em;
+  border-radius: 0.25em;
+  line-height: 1.22;
+  animation: pm-in 0.3s ease-out;
+}
+
+.pm-from {
+  flex: none;
+  font-size: 0.5em;
+  font-weight: 700;
+  padding: 0.12em 0.5em;
+  border-radius: 0.3em;
+}
+
+.pm-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.pm-normal {
+  font-size: clamp(20px, 4.8vmin, 78px);
+  font-weight: 600;
+  background: #12344a;
+  color: #f2f3f5;
+}
+
+.pm-normal .pm-from {
+  background: var(--accent);
+  color: #082032;
+}
+
+/* 竖屏里一行刚好放下“价格说错了，先更正”，再大就折行了 */
+.pm-urgent {
+  font-size: clamp(28px, 7.8vmin, 130px);
+  font-weight: 800;
+  background: #d3232a;
+  color: #fff;
+}
+
+.pm-urgent .pm-from {
+  background: #fff;
+  color: #b3161c;
+}
+
+.pm-urgent.pm-long {
+  font-size: clamp(24px, 6vmin, 98px);
+}
+
+/* 第二条小一号，免得两条紧急把下面挤没了 */
+.pm-item + .pm-item {
+  font-size: clamp(20px, 4.8vmin, 78px);
+}
+
+.pm-leaving {
+  opacity: 0;
+  transition: opacity 0.3s linear;
+}
+
+@keyframes pm-in {
+  from {
+    opacity: 0;
+    transform: translateY(-0.25em);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pm-item {
+    animation: none;
+    transition: none;
+  }
+}
+
+/* ───── 下面的都带着 .pm：没有消息时一条也不生效 ───── */
+
+/* 素材快播完的数字排成一行、小一号：它盖住的那块变矮了，不盖到上下的 */
+.pp-screen:has(.pm) .ps-body > .pp-media-countdown,
+.pp-no-rank.ps-obs-wide:has(.pm) .ps-hero .pp-media-countdown,
+.pp:not(.pp-screen):has(.pm) > .pp-media-countdown {
+  flex-direction: row;
+  gap: 0.6em;
+  padding: 0.1em 0.9em;
+  white-space: nowrap;
+}
+
+.pp-screen:has(.pm) .ps-body > .pp-media-countdown .pp-media-countdown-num,
+.pp:not(.pp-screen):has(.pm) > .pp-media-countdown .pp-media-countdown-num {
+  font-size: clamp(56px, 10vmin, 170px);
+}
+
+/* 名字长了缩名字，不缩数字 */
+.pp:has(.pm) .pp-media-countdown-name {
+  min-width: 0;
+}
+
+/* 没有评论和商品榜、画面是横的：放不下时先缩画面，缩没了才收等确认，画面不盖到下面的提醒和等确认上 */
+.pp-no-rank.ps-obs-wide:has(.pm) .ps-hero {
+  display: flex;
+  flex-direction: column;
+}
+
+.pp-no-rank.ps-obs-wide:has(.pm) .ps-hero > .pp-current {
+  flex: 1 0 auto;
+}
+
+.pp-no-rank.ps-obs-wide:has(.pm) .ps-hero > .ps-obs {
+  flex: 0 99999 auto;
+}
+
+.pp-no-rank.ps-obs-wide:has(.pm) .ps-hero > :is(.pp-notices, .ps-pendings) {
+  order: 1;
+}
+
+/* 三块都没开的原来的排版：数字盖在商品榜中间，没有商品榜时放在“正在讲解”底下 */
+.pp:not(.pp-screen):has(.pm) {
+  position: relative;
+}
+
+.pp:not(.pp-screen):has(.pm) > .pp-media-countdown {
+  position: absolute;
+  grid-area: rank;
+  top: 50%;
+  width: max-content;
+  max-width: 90%;
+  transform: translate(-50%, -50%);
+}
+
+.pp.pp-no-rank:not(.pp-screen):has(.pm) > .pp-media-countdown {
+  grid-area: current;
+  top: auto;
+  bottom: 0;
+  transform: translateX(-50%);
+}
+
+/* 放不下的榜行、问题整条换到看不见的第二列去，不露半条 */
+.pp:not(.pp-screen):has(.pm) :is(.pp-rank-list, .pc-list) {
+  flex-wrap: wrap;
+  align-content: flex-start;
+}
+
+.pp:not(.pp-screen):has(.pm) :is(.pp-rank-row, .pc-q) {
+  flex: none;
+  width: 100%;
+}
+
+/* 短的竖屏里有等确认：先不显示商品榜，不然等确认会被挤出去；空出来的那一行放素材倒计时，它也写着名字和秒数，“正在播”那一行就收起来 */
+@media (min-aspect-ratio: 2/3) and (max-aspect-ratio: 1/1) {
+  .pp:not(.pp-screen):has(.pm):has(.pp-pending) > .pp-rank {
+    display: none;
+  }
+
+  .pp:not(.pp-screen, .pp-no-rank):has(.pm):has(.pp-pending) > .pp-media-countdown {
+    position: static;
+    justify-self: center;
+    transform: none;
+  }
+
+  .pp:not(.pp-screen, .pp-no-rank):has(.pm):has(.pp-pending):has(> .pp-media-countdown) .pp-media-now {
+    display: none;
+  }
+}

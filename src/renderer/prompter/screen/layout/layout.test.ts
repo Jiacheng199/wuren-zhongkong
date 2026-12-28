@@ -56,6 +56,15 @@ each('五列商品榜', ALL, { wideRank: true, pending: SHORT.slice(0, 2), notic
 each('读不到成交数', ALL, { noData: true })
 each('小窗口', [[360, 640], [500, 500], [560, 700], [1080, 1080]], { pending: SHORT.slice(0, 1), order: ORDER })
 
+/** 中控发来的话（RD-0095）：最常用的单条短消息，加上最容易放不下的内容 */
+const said: Scene[] = []
+for (const [label, message] of [['普通', ['语速放慢一点', 'normal']], ['紧急', ['价格说错了，先更正', 'urgent']]] as const)
+  for (const [w, h] of [[1920, 1080], [1080, 1920], [1366, 768], [720, 900]] as const)
+    for (const [layout, over] of [['都开', {}], ['横的画面', { obs: 'wide' }], ['只有横的画面', { obs: 'wide', comments: false, rank: false }], ['三块全关', { old: true }]] as const)
+      for (const waiting of [1, 2])
+        said.push({ name: `中控${label}一条-${w}x${h}-${layout}-等确认${waiting}`, w, h, messages: [[...message]], pending: SHORT.slice(0, waiting), notices: [NOTICE], order: ORDER, media: MEDIA, paused: true, ...over })
+scenes.push(...said)
+
 let results: Record<string, Seen[]> = {}
 
 function of(scene: Scene, what: string): Seen[] {
@@ -101,8 +110,8 @@ describe.skipIf(!enabled)('提词屏排版：Electron 里真画出来量', () =>
     }
   }, 180_000)
 
-  it.each(scenes.map((s) => [s.name, s] as const))('%s：该看到的都完整，没有半截的，也没有互相压住', (_name, scene) => {
-    const bad = results[scene.name]!.filter((s) => (['top', 'current', 'pending', 'notice', 'order', 'countdown'].includes(s.what) ? s.seen < FULL : s.seen > 0 && s.seen < FULL))
+  it.each(scenes.filter((s) => !s.old).map((s) => [s.name, s] as const))('%s：该看到的都完整，没有半截的，也没有互相压住', (_name, scene) => {
+    const bad = results[scene.name]!.filter((s) => (['top', 'message', 'current', 'pending', 'notice', 'order', 'countdown'].includes(s.what) ? s.seen < FULL : s.seen > 0 && s.seen < FULL))
     expect(bad.map((s) => `${s.what}「${s.text.slice(0, 12)}」只露出 ${s.seen}%`)).toEqual([])
     if (shown(scene, 'comments').length) expect(shown(scene, 'comment').length).toBeGreaterThan(0)
     if (shown(scene, 'rank').length) expect(shown(scene, 'rankRow').length).toBeGreaterThan(0)
@@ -117,6 +126,14 @@ describe.skipIf(!enabled)('提词屏排版：Electron 里真画出来量', () =>
 
   it.each([...two, ...three, ...long].map((s) => [s.name, s] as const))('%s：等确认一张都不少', (_name, scene) => {
     expect(shown(scene, 'pending')).toHaveLength(scene.pending!.length)
+  })
+
+  it.each(said.map((s) => [s.name, s] as const))('%s：消息、提醒、等确认都完整，倒计时不盖住它们', (_name, scene) => {
+    const must = ['message', 'current', 'notice', 'pending'].flatMap((what) => of(scene, what))
+    expect(must.filter((s) => s.seen < FULL).map((s) => `${s.what}「${s.text.slice(0, 12)}」只露出 ${s.seen}%`)).toEqual([])
+    expect(must).toHaveLength(3 + scene.pending!.length)
+    const [card] = of(scene, 'countdown')
+    for (const s of must) expect(card!.box.bottom <= s.box.top + 1 || card!.box.top >= s.box.bottom - 1 || card!.box.right <= s.box.left || card!.box.left >= s.box.right, `倒计时压住 ${s.what}`).toBe(true)
   })
 
   it.each([...busy, ...wordy, ...packed].map((s) => [s.name, s] as const))('%s：排在后面的先让', (_name, scene) => {

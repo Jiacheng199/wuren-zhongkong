@@ -3,6 +3,7 @@
  * 不经过 window.wzk，普通浏览器里也能打开看效果。
  */
 import { PRODUCT_METRICS_STALE_MS, type ProductMetricsState, type RankedProductMetric } from '@shared/productMetrics'
+import { PROMPTER_MESSAGE_MS, type PrompterMessage, type PrompterMessagesState } from '@shared/prompterMessage'
 import { LIVE_COMMENTS_KEEP, ORDER_ALERT_KEEP, type LiveComment, type OrderAlert, type PrompterScreenState } from '@shared/prompterScreen'
 import { DEFAULT_LIMITS, DEFAULT_VOICE, type ActionRecord, type EngineState, type SessionConfig, type UpcomingItem } from '@shared/types'
 
@@ -335,4 +336,22 @@ export function demoPrompterScreen(startedAt: number, now: number): PrompterScre
     comments: { enabled: true, live: true, comments },
     obs: { state: 'ok', sourceName: '直播场景' }
   }
+}
+
+/** 每 2 分钟一轮：先来一条普通的，再来一条紧急的，紧急的还在时又来一条普通的 */
+const MESSAGE_PERIOD = 2 * MIN
+const DEMO_MESSAGES: (Pick<PrompterMessage, 'text' | 'level'> & { from: number })[] = [
+  { from: 10 * SEC, text: '语速放慢一点', level: 'normal' },
+  { from: 45 * SEC, text: '价格说错了，先更正', level: 'urgent' },
+  { from: 60 * SEC, text: '回答一下尺码，很多人在问', level: 'normal' }
+]
+
+/** 演示用的中控发来的话 */
+export function demoPrompterMessages(startedAt: number, now: number): PrompterMessagesState {
+  const round = Math.floor(Math.max(0, now - startedAt) / MESSAGE_PERIOD)
+  const messages = DEMO_MESSAGES.map(({ from, text, level }, i): PrompterMessage => {
+    const at = startedAt + round * MESSAGE_PERIOD + from
+    return { id: `demo-message-${round}-${i}`, text, level, at, until: at + PROMPTER_MESSAGE_MS[level] }
+  })
+  return { screenOpen: true, messages: messages.filter((m) => m.at <= now && now < m.until).reverse() }
 }

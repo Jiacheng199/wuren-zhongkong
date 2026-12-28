@@ -1,6 +1,7 @@
 /** 提词屏的界面：只负责显示，数据由 main.tsx 传进来（真实状态或演示状态）。 */
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import type { ProductMetricsState } from '@shared/productMetrics'
+import { visibleMessages, type PrompterMessagesState } from '@shared/prompterMessage'
 import { DEFAULT_PROMPTER_SCREEN, type PrompterScreenState } from '@shared/prompterScreen'
 import type { EngineState, SessionConfig } from '@shared/types'
 import { countdownNumber, formatRemain, secondsLeft } from '../../main/media/countdown'
@@ -23,6 +24,7 @@ import {
 import { ProductRankCard } from './ProductRankCard'
 import { buildProductRankView } from './productRankLogic'
 import { LiveComments } from './screen/LiveComments'
+import { OperatorMessages } from './screen/OperatorMessages'
 import { ObsView } from './screen/ObsView'
 import { OrderAlertBanner } from './screen/OrderAlertBanner'
 import './screen/screen.css'
@@ -39,6 +41,10 @@ export interface PrompterProps {
   productMetrics?: ProductMetricsState | null
   /** OBS 画面、下单提示、实时评论；还没拿到、或旧版主程序没有时为 null */
   screen?: PrompterScreenState | null
+  /** 中控发来的话；还没拿到、或旧版主程序没有时为 null */
+  messages?: PrompterMessagesState | null
+  /** 中控的话真的画出来以后回报；要传固定的函数，别每次渲染新建 */
+  onMessagesShown?(ids: string[]): void
   now: number
   demo?: boolean
 }
@@ -83,7 +89,7 @@ function usePictureWide(box: RefObject<HTMLDivElement | null>): boolean {
 /** 竖屏和接近方形的窗口。界面每 0.25 秒重画一次，不用另外听窗口大小 */
 const isPortrait = (): boolean => typeof window !== 'undefined' && window.matchMedia('(max-aspect-ratio: 6/5)').matches
 
-export function Prompter({ state, config, comments, productHint, mediaEnding, productMetrics, screen, now, demo }: PrompterProps) {
+export function Prompter({ state, config, comments, productHint, mediaEnding, productMetrics, screen, messages, onMessagesShown, now, demo }: PrompterProps) {
   const samples = useRef<OnlineSample[]>([])
   const obsBox = useRef<HTMLDivElement>(null)
   const obsWide = usePictureWide(obsBox)
@@ -112,6 +118,7 @@ export function Prompter({ state, config, comments, productHint, mediaEnding, pr
   const obsOn = Boolean(screen) && screenConfig.obs.enabled
   const commentsOn = Boolean(screen?.comments.enabled)
   const orderOn = Boolean(screen) && screenConfig.orderAlert.enabled
+  const said = visibleMessages(messages?.messages ?? [], now)
 
   const top = (
     <header className="pp-top">
@@ -150,6 +157,7 @@ export function Prompter({ state, config, comments, productHint, mediaEnding, pr
           <span className="pp-num">{formatElapsed(now - state.liveStartedAt)}</span>
         </span>
       )}
+      <OperatorMessages messages={said} now={now} onShown={onMessagesShown} />
     </header>
   )
 
