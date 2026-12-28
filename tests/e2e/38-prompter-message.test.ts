@@ -164,7 +164,8 @@ describe.skipIf(!enabled)('联调：中控给主播发消息', { timeout: 120_00
       await click(NORMAL.text)
       const normal = await onScreen(NORMAL.text)
       expect(normal.urgent).toBe(false)
-      const seconds = await until('控制台写还剩几秒', () => left(NORMAL.text), 1_000)
+      // 要等提词屏真的画出两帧才回报；测试里窗口藏着，Windows 上一秒只出一帧
+      const seconds = await until('控制台写还剩几秒', () => left(NORMAL.text), 3_000)
       // 普通 20 秒；控制台的时钟最多晚 0.2 秒，刚发出去时可能算成 21
       expect(seconds).toBeLessThanOrEqual(21)
       await until('剩余秒数在减少', async () => ((await left(NORMAL.text)) ?? 99) < seconds, 3_000)
@@ -177,7 +178,7 @@ describe.skipIf(!enabled)('联调：中控给主播发消息', { timeout: 120_00
       expect(urgent.background).not.toBe(normal.background)
       expect(urgent.size).toBeGreaterThan(normal.size)
       expect((await shown()).map((x) => x.urgent)).toEqual([true, false])
-      expect(await until('紧急的也写还剩几秒', () => left(TYPED), 1_000)).toBeGreaterThan(21)
+      expect(await until('紧急的也写还剩几秒', () => left(TYPED), 3_000)).toBeGreaterThan(21)
       // 打字的地方展开着、又有两条已发的，占得最多
       await expectTakeoverVisible()
 
