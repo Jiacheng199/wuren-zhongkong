@@ -300,7 +300,7 @@ export function createAdmin(dir, ip, sendImage = feedbackSender(dir), acceptance
     const catalog = acceptance?.catalog?.() ?? null
     const nextAcceptance = catalog && catalog.rev !== report.acceptanceRev ? catalog : undefined
     const hasFeedbackIds = Array.isArray(report.feedbackIds) && report.feedbackIds.length > 0
-    // 新版客户端才带 productRev；产品表和验收清单不挤在同一次响应里，下一次心跳再给
+    // 新版客户端才带 productRev；产品表不和验收清单、要下发的配置挤在同一次响应里（会超过 512 KB），下一次心跳再给
     const wantsProducts = typeof report.productRev === 'string'
     if (wantsProducts && report.productSync === true) products.requested()
     if (hasFeedbackIds || nextAcceptance || wantsProducts) {
@@ -311,7 +311,7 @@ export function createAdmin(dir, ip, sendImage = feedbackSender(dir), acceptance
       if (wantsProducts) {
         const table = products.table()
         payload.productStatus = products.status()
-        if (table && !nextAcceptance && table.rev !== report.productRev) payload.products = table
+        if (table && !nextAcceptance && !d.pending && table.rev !== report.productRev) payload.products = table
       }
       return seal(d.key, 'change/' + report.nonce, payload)
     }

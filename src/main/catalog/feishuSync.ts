@@ -11,6 +11,8 @@ export interface FeishuSync extends ProductTableReceiver {
 
 export function createFeishuSync(catalog: LocalProductCatalog, peer: () => { address: string; online: boolean }): FeishuSync {
   let status: ProductTableStatus | undefined
+  /** 收到过带产品表的心跳回应没有；刚启动那几秒还没有，不能说 Mac 是旧版 */
+  let heard = false
   let wanted = false
   let error: string | undefined
   let badRev = ''
@@ -24,6 +26,7 @@ export function createFeishuSync(catalog: LocalProductCatalog, peer: () => { add
     },
     setStatus(s) {
       status = s
+      heard = true
     },
     apply(table, syncedAt) {
       try {
@@ -41,7 +44,7 @@ export function createFeishuSync(catalog: LocalProductCatalog, peer: () => { add
     view() {
       const p = peer()
       return {
-        link: !p.address ? 'notPaired' : !p.online ? 'offline' : status ? 'ok' : 'oldAdmin',
+        link: !p.address ? 'notPaired' : !p.online || !heard ? 'offline' : status ? 'ok' : 'oldAdmin',
         ...catalog.sources(),
         ...(status ? { feishu: status } : {}),
         ...(error ? { error } : {})

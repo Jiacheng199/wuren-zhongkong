@@ -334,7 +334,7 @@ $('refreshProducts').onclick = async () => {
   let next
   try {
     next = (await api('refreshProducts')).products
-    if (next.error?.includes('少了一半以上') && confirm(next.error + '。确认飞书里是对的，照样更新？')) next = (await api('refreshProducts', { force: true })).products
+    if (next.error?.includes('少了一半以上') && confirm(next.error.split('，先没更新')[0] + '。确认飞书里是对的，照样更新？')) next = (await api('refreshProducts', { force: true })).products
   } catch (err) { alert(err.message) }
   productsRefreshing = false
   if (next) renderProducts(next)
