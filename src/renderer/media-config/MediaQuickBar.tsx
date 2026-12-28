@@ -11,7 +11,7 @@ import { countdownNumber, secondsLeft } from '../../main/media/countdown'
 import { formatTimeLeft, mediaApi, originLabel, quickBarCues } from './logic'
 import './media-config.css'
 
-/** 素材还剩几秒（运营看）：最后几秒醒目（和提词屏同一个数）。拿不准结束时间时状态里没有 endsAt，就不显示 */
+/** 素材还剩几秒（运营看）：最后几秒醒目（和提词屏同一个数）。拿不准结束时间时状态里没有 consoleEndsAt，就不显示 */
 function TimeLeft(props: { endsAt: number; lastSec?: number }) {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
@@ -34,7 +34,7 @@ export function NowPlaying(props: { status: MediaStatus | null }) {
         <>
           <span className="mc-dot" />
           <b>正在播放：{status.playing.name}</b>
-          {status.playing.endsAt !== undefined && <TimeLeft endsAt={status.playing.endsAt} {...(status.playing.countdownSec !== undefined ? { lastSec: status.playing.countdownSec } : {})} />}
+          {status.playing.consoleEndsAt !== undefined && <TimeLeft endsAt={status.playing.consoleEndsAt} {...(status.playing.countdownSec !== undefined ? { lastSec: status.playing.countdownSec } : {})} />}
           {status.playing.loop && <span className="warn">循环中，说停止口令或点停止才停</span>}
           <span className="muted">{originLabel(status.playing.origin)}</span>
           <button className="primary" onClick={() => void api.stop()}>

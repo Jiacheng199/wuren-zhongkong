@@ -794,7 +794,7 @@ describe('去掉 10 分钟上限以后，什么情况都停得下来（RD-0094�
     t.c.play('v')
     const { playId } = t.startLast(durationMs)
     /** 每秒报一次进度，position 给出播到哪、时长多少；返回停下时过了几毫秒（没停是 undefined） */
-    const run = (ms: number, position: (elapsed: number) => { positionMs?: number; durationMs?: number } | undefined): number | undefined => {
+    const run = (ms: number, position: (elapsed: number) => { positionMs?: number; durationMs?: number; paused?: true } | undefined): number | undefined => {
       for (let at = 1000; at <= ms; at += 1000) {
         t.timers.advance(1000)
         if (!t.c.getStatus().playing) return at
@@ -898,6 +898,70 @@ describe('去掉 10 分钟上限以后，什么情况都停得下来（RD-0094�
       t.startLast(5 * MIN)
       t.timers.advance(4 * MIN)
       expect(t.c.getStatus().playing).toBeDefined()
+    }
+  })
+  it('离播完还远就往回跳了一截（在 OBS 里点重新播放、往回拖）：按新位置重新算，不在原来的时间停', () => {
+    // 60 秒的播到 50 秒重新播：开始就读到时长、播起来才读到
+    for (const first of [MIN, undefined]) {
+      const t = play(first)
+      expect(t.run(109_000, (at) => ({ positionMs: at < 50_000 ? at : at - 50_000, durationMs: MIN }))).toBeUndefined()
+      expect(t.c.getStatus().playing?.endsAt).toBe(t.timers.now() + 1000)
+      expect(t.run(MIN, () => undefined)).toBeLessThanOrEqual(5000)
+    }
+    // 50 分钟的在第 25 分钟拖回开头
+    const long = play(50 * MIN)
+    expect(long.run(74 * MIN, (at) => ({ positionMs: at < 25 * MIN ? at : at - 25 * MIN, durationMs: 50 * MIN }))).toBeUndefined()
+  })
+  it('时长读长了、又在循环：重来十次以后不再跟，停得下来', () => {
+    // 实际 20 秒一遍，时长却读成 60 秒：从来到不了“快播完”
+    expect(play(MIN).run(60 * MIN, (at) => ({ positionMs: at % 20_000, durationMs: MIN }))).toBeLessThanOrEqual(5 * MIN)
+  })
+  it('位置来回乱跳：停得下来', () => {
+    expect(play(MIN).run(60 * MIN, (at) => ({ positionMs: at % 2000 ? 30_000 : 10_000, durationMs: MIN }))).toBeLessThanOrEqual(2 * MIN)
+  })
+  it('明确报“暂停了”：暂停的时间不算；接着播完才停；一直不动 10 分钟停，写明是暂停', () => {
+    const paused = { paused: true as const }
+    const t = play(MIN)
+    expect(t.run(119_000, (at) => (at <= 50_000 ? { positionMs: at, durationMs: MIN } : at <= 110_000 ? paused : { positionMs: at - 60_000, durationMs: MIN }))).toBeUndefined()
+    expect(t.c.getStatus().playing?.endsAt).toBe(t.timers.now() + 1000)
+    const stuck = play(MIN)
+    const at = stuck.run(60 * MIN, (x) => (x <= 50_000 ? { positionMs: x, durationMs: MIN } : paused))
+    expect(at).toBeGreaterThan(10 * MIN)
+    expect(at).toBeLessThanOrEqual(11 * MIN)
+    expect(stuck.logs.at(-1)).toMatchObject({ status: 'cancelled', detail: expect.stringMatching(/暂停/) })
+    // 一会儿说暂停、一会儿说在播，位置却不动
+    expect(play(MIN).run(60 * MIN, (x) => (x % 2000 ? paused : { positionMs: 20_000, durationMs: MIN }))).toBeLessThanOrEqual(11 * MIN)
+  })
+  it('系统时间往回调以后：回声保护、冷却都算过了，不会一直不认口令', () => {
+    const t = setup({ settings: settings() })
+    t.say('休息一下')
+    t.startLast(5000)
+    t.timers.advance(5000)
+    t.endLast()
+    expect(t.c.isEchoWindow()).toBe(true)
+    t.timers.jump(-10 * MIN)
+    t.timers.advance(3000)
+    expect(t.c.isEchoWindow()).toBe(false)
+    t.say('我们休息一下')
+    expect(t.player.plays).toHaveLength(2)
+  })
+})
+
+describe('控制台上的还剩多久不跟着提词屏的开关走（RD-0094）', () => {
+  it('统一关掉、单条选“不显示”、声音素材默认不显示：提词屏没有，控制台还有', () => {
+    const video = { type: 'video' as const, file: 'v.mp4', originalName: 'v' }
+    const s = settingsWith([cue({ id: 'v', source: video }), cue({ id: 'off', source: video, countdownSec: 0 }), cue({ id: 'a' })])
+    const t = setup({ settings: s })
+    for (const [id, countdown] of [['v', { video: false, audio: false }], ['off', undefined], ['a', undefined]] as const) {
+      t.setSettings({ ...s, ...(countdown ? { countdown } : {}) })
+      t.c.play(id)
+      const p = t.startLast(8000)
+      const playing = t.c.getStatus().playing!
+      expect(playing.endsAt).toBeUndefined()
+      expect(playing.countdownSec).toBeUndefined()
+      expect(playing.consoleEndsAt).toBe(t.timers.now() + 8000)
+      t.c.onPlayerReport({ type: 'progress', playId: p.playId })
+      expect(t.c.getStatus().playing!.consoleEndsAt).toBeUndefined()
     }
   })
 })

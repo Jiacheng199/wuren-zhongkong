@@ -457,13 +457,38 @@ describe('去掉 10 分钟上限以后，什么情况都切得回来（RD-0094�
     expect(at).toBeGreaterThan(500)
     expect(at).toBeLessThanOrEqual(600)
   })
-  it('暂停在 OBS 里不动：到原来该播完的时候切回', async () => {
+  it('在 OBS 里暂停一会儿再接着播：暂停的时间不算，播完才切回；一开始没读到时长的也一样', async () => {
+    for (const first of [MIN, null]) {
+      const t = await start(first)
+      t.obs.mediaDuration = MIN
+      // 播到 50 秒暂停一分钟，再接着播最后 10 秒
+      const at = await run(t, 200, (s) => {
+        t.obs.mediaState = s > 50 && s <= 110 ? 'OBS_MEDIA_STATE_PAUSED' : 'OBS_MEDIA_STATE_PLAYING'
+        t.obs.mediaCursor = s <= 50 ? s * 1000 : s <= 110 ? 50_000 : Math.min((s - 60) * 1000, MIN)
+        if (s === 100) expect(t.controller.getStatus().playing?.endsAt).toBeUndefined()
+      })
+      expect(at).toBeGreaterThanOrEqual(120)
+      expect(at).toBeLessThanOrEqual(125)
+    }
+  })
+  it('暂停在 OBS 里一直不动：从暂停起 10 分钟切回，日志写明是暂停', async () => {
     const t = await start(MIN)
-    const at = await run(t, 200, (s) => {
+    const at = await run(t, 1000, (s) => {
       if (s <= 20) t.obs.mediaCursor = s * 1000
       else t.obs.mediaState = 'OBS_MEDIA_STATE_PAUSED'
     })
-    expect(at).toBeLessThanOrEqual(63)
+    expect(at).toBeGreaterThanOrEqual(620)
+    expect(at).toBeLessThanOrEqual(630)
+    expect(t.logs.at(-1)).toMatchObject({ status: 'cancelled', detail: expect.stringMatching(/暂停/) })
+  })
+  it('播到一半在 OBS 里点重新播放：从头播完才切回，还剩多久跟着改', async () => {
+    const t = await start(MIN)
+    const at = await run(t, 200, (s) => {
+      t.obs.mediaCursor = s < 50 ? s * 1000 : Math.min((s - 50) * 1000, MIN)
+      if (s === 57) expect(t.controller.getStatus().playing?.endsAt).toBeGreaterThan(t.timers.now() + 45_000)
+    })
+    expect(at).toBeGreaterThanOrEqual(110)
+    expect(at).toBeLessThanOrEqual(115)
   })
   it('断线再连上：不再管原来那条，也不会过一会儿突然去切运营的场景；新的一条照常切过去、切回来', async () => {
     const t = await start(null, { obs: { scene: '离开画面', durationSec: 900 } })
@@ -531,5 +556,124 @@ describe('去掉 10 分钟上限以后，什么情况都切得回来（RD-0094�
       await flush()
       expect(t.obs.program).toBe('直播')
     }
+  })
+  it('系统时间往回调以后：OBS 报播完照样算数，循环的照样重播', async () => {
+    const t = await start(null)
+    t.timers.advance(5000)
+    t.timers.jump(-60 * MIN)
+    t.timers.advance(55_000)
+    t.obs.event('MediaInputPlaybackEnded', { inputName: '离开视频' })
+    await flush()
+    expect(t.obs.program).toBe('直播')
+    const l = await start(null, { loop: true })
+    const restarts = () => l.obs.requests.filter((r) => r.type === 'TriggerMediaInputAction').length
+    l.timers.advance(5000)
+    l.timers.jump(-60 * MIN)
+    for (const n of [2, 3]) {
+      l.timers.advance(5000)
+      l.obs.event('MediaInputPlaybackEnded', { inputName: '离开视频' })
+      await flush()
+      expect(restarts()).toBe(n)
+    }
+  })
+})
+
+describe('上一条还没切回就播下一条：切回的是原来直播的场景，不是上一条的素材场景（RD-0094）', () => {
+  const rest = cue({ id: 'rest', name: '休息视频', playMode: 'obs', obs: { scene: '休息画面', durationSec: 20 }, source: { type: 'video', file: '', originalName: '' } })
+  /** 播“离开视频”，切场景的请求发出去以后 OBS 卡住不回话 */
+  const stuck = async () => {
+    const obs = new FakeObs()
+    obs.scenes.push('休息画面')
+    const t = await setup({ obs, cues: [away(), rest] })
+    obs.hold = true
+    t.controller.play('away')
+    await flush()
+    obs.held.shift()!()
+    await flush()
+    return t
+  }
+  const wait = async (t: Awaited<ReturnType<typeof stuck>>, ms: number) => {
+    t.timers.advance(ms)
+    await flush()
+  }
+
+  // 第二种：第一条卡满 5 秒，已经按没回应处理过了
+  it.each([[800, 1000], [3000, 3000]])('OBS 卡住 %i 毫秒时点了另一条，再过 %i 毫秒缓过来', async (gap, then) => {
+    for (const how of ['end', 'takeover'] as const) {
+      const t = await stuck()
+      await wait(t, gap)
+      t.controller.play('rest')
+      await wait(t, then)
+      t.obs.release()
+      await flush()
+      expect(t.obs.program).toBe('休息画面')
+      if (how === 'takeover') t.controller.onEngineMode('paused')
+      else await wait(t, 20_000)
+      await flush()
+      expect(t.obs.program).toBe('直播')
+      await wait(t, 20 * 60_000)
+      expect(t.obs.program).toBe('直播')
+    }
+  })
+  it('又点了一次同一条：照样播，播完切回', async () => {
+    const t = await stuck()
+    await wait(t, 800)
+    t.controller.play('away')
+    t.obs.release()
+    await flush()
+    expect(t.obs.program).toBe('离开画面')
+    expect(t.controller.getStatus().playing).toMatchObject({ cueId: 'away', started: true })
+    t.controller.stop()
+    await flush()
+    expect(t.obs.program).toBe('直播')
+  })
+  it('连着点了三条、中间那条的场景不存在，也一样', async () => {
+    const t = await stuck()
+    t.settings.cues.push(cue({ ...rest, id: 'gone', obs: { scene: '没有这个场景', durationSec: 20 } }))
+    await wait(t, 800)
+    t.controller.play('gone')
+    await wait(t, 200)
+    t.controller.play('rest')
+    t.obs.release()
+    await flush()
+    expect(t.obs.program).toBe('休息画面')
+    await wait(t, 20_000)
+    expect(t.obs.program).toBe('直播')
+  })
+  it('播放中断线、画面还停在素材场景，连上后接着播：播完切回原来直播的场景', async () => {
+    const obs = new FakeObs()
+    obs.scenes.push('休息画面')
+    const t = await setup({ obs, cues: [away({ loop: true }), rest] })
+    await t.say('去趟洗手间')
+    obs.live()[0]!.drop(1006)
+    await flush()
+    await wait(t, 2000)
+    expect(obs.program).toBe('离开画面')
+    t.controller.play('rest')
+    await flush()
+    expect(obs.program).toBe('休息画面')
+    await wait(t, 20_000)
+    expect(obs.program).toBe('直播')
+  })
+  it('运营后来自己切到别的场景再播：切回运营那个场景', async () => {
+    const t = await setup({ cues: [away({ loop: true })] })
+    t.obs.scenes.push('商品特写')
+    await t.say('去趟洗手间')
+    t.obs.operatorSwitch('商品特写')
+    await flush()
+    t.controller.play('away')
+    await flush()
+    expect(t.obs.program).toBe('离开画面')
+    t.controller.stop()
+    await flush()
+    expect(t.obs.program).toBe('商品特写')
+    // 自己切到素材场景停着的，再播别的也切回这里
+    t.obs.scenes.push('休息画面')
+    t.settings.cues.push(rest)
+    t.obs.operatorSwitch('离开画面')
+    t.controller.play('rest')
+    await flush()
+    await wait(t, 20_000)
+    expect(t.obs.program).toBe('离开画面')
   })
 })

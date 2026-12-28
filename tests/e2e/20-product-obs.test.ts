@@ -50,6 +50,7 @@ it.skipIf(!enabled)('货号素材接入模拟 OBS，语音换源后提词屏有�
     await until('模拟 OBS 切到正确文件并开始播放', async () => obs.program === '离开画面' && obs.requests.some(r => r.type === 'TriggerMediaInputAction'), 20000)
     expect(obs.inputSettings.get('离开视频')).toMatchObject({ local_file: video, looping: false, is_local_file: true, speed_percent: 90 })
     await until('提词屏显示正在播什么、还剩多久', async () => /正在播[\s\S]*细节[\s\S]*还剩\s*(1:00|0:[0-5]\d)/.test(await k.prompterText()))
+    await until('控制台素材条也有还剩多久', async () => /正在播放：[\s\S]*细节[\s\S]*还剩/.test(await running.js<string>('console', 'document.body.innerText')))
     await running.js('navigation', "document.querySelector('[data-nav=feedback]').click()")
     await until('切到反馈，仍可接管', () => running.js('navigation', "!!document.querySelector('[data-nav=feedback][aria-current=page]') && !!document.querySelector('.stop')"))
     expect(obs.program).toBe('离开画面')

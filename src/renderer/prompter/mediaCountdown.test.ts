@@ -40,6 +40,7 @@ it('从状态里取：没在播、还没开始、这条没开倒计时都不显�
   const p = { playId: 'p', cueId: 'c', name: '视频', kind: 'video' as const, origin: { type: 'manual' as const }, since: at, started: true, loop: false }
   expect(mediaEndingOf(undefined)).toBeUndefined()
   expect(mediaEndingOf(p)).toBeUndefined()
+  expect(mediaEndingOf({ ...p, consoleEndsAt: at + 1000 })).toBeUndefined()
   expect(mediaEndingOf({ ...p, started: false, countdownSec: 3 })).toBeUndefined()
   expect(mediaEndingOf({ ...p, countdownSec: 5 })).toEqual({ playId: 'p', name: '视频', loop: false, lastSec: 5 })
   expect(mediaEndingOf({ ...p, endsAt: at + 1000 })).toEqual({ playId: 'p', name: '视频', loop: false, endsAt: at + 1000 })

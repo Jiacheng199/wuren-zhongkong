@@ -231,8 +231,9 @@ export type PlayerReport =
   /**
    * 播放进度：算倒计时用，也用来判断是不是还在往前播（controller 的兜底停止）。播放窗口每半秒报一次，OBS 隔几秒读一次。
    * positionMs、durationMs 都给：按“时长 − 位置”重算结束时间；都不给：现在拿不准什么时候结束，不显示倒计时。
+   * paused：运营在 OBS 里按了暂停，暂停的时间不算。
    */
-  | { type: 'progress'; playId: string; positionMs?: number; durationMs?: number }
+  | { type: 'progress'; playId: string; positionMs?: number; durationMs?: number; paused?: true }
 
 export interface OutputDevice {
   deviceId: string
@@ -251,10 +252,12 @@ export interface MediaStatus {
     started: boolean
     loop: boolean
     /**
-     * 预计什么时候播完（主进程时钟的毫秒时间戳，界面用本机 Date.now() 比）。拿不准、或者这一类素材没开倒计时就不给。
-     * 提词屏和控制台显示还剩多久（见 countdown.ts）
+     * 预计什么时候播完（主进程时钟的毫秒时间戳，界面用本机 Date.now() 比）。拿不准、或者这条没开提词屏倒计时就不给。
+     * 提词屏显示还剩多久（见 countdown.ts）
      */
     endsAt?: number
+    /** 同一个时间，给控制台素材条用：不管提词屏倒计时开没开都给，运营得知道什么时候切回 */
+    consoleEndsAt?: number
     /** 这条开了倒计时才有：最后几秒放大数数。有它、没有 endsAt = 开了，但现在拿不准还剩多久 */
     countdownSec?: number
   }

@@ -128,6 +128,33 @@ describe('快捷播放条', () => {
   })
 })
 
+describe('提词屏倒计时关掉以后', () => {
+  it('控制台素材条上照样有还剩多久', async () => {
+    const api = fakeApi(settingsWith([cue({ id: 'a', name: '休息视频' })]))
+    const playing = { playId: 'p', cueId: 'a', name: '休息视频', kind: 'video' as const, origin: { type: 'manual' as const }, since: Date.now(), started: true, loop: false, consoleEndsAt: Date.now() + 300_000 }
+    api.onStatus = (l) => {
+      l({ paused: false, voiceTrigger: true, tts: { available: true }, playerOpen: true, playing })
+      return () => undefined
+    }
+    window.wzkMedia = api
+    await render(h(MediaQuickBar, {}))
+    expect(host.textContent).toMatch(/正在播放：休息视频.*还剩 (5:00|4:59)/)
+  })
+  it('“多久切回”后面只在真会倒数时写“提词屏按这个时间倒数”', async () => {
+    const obs = (id: string, countdownSec?: number) => cue({ id, playMode: 'obs', obs: { scene: '离开画面', durationSec: 30 }, ...(countdownSec !== undefined ? { countdownSec } : {}) })
+    const says = async (video: boolean): Promise<boolean[]> => {
+      window.wzkMedia = fakeApi(settingsWith([obs('auto'), obs('on', 5), obs('off', 0)], { countdown: { video, audio: false } }))
+      act(() => root.unmount())
+      root = createRoot(host)
+      await render(h(MediaCuePanel, {}))
+      for (const i of [0, 1, 2]) await openCue(i)
+      return [...host.querySelectorAll('.mc-cue')].map((x) => x.textContent!.includes('提词屏按这个时间倒数'))
+    }
+    expect(await says(true)).toEqual([true, true, false])
+    expect(await says(false)).toEqual([false, true, false])
+  })
+})
+
 describe('素材列表', () => {
   it('素材排在最前面；收起时看得到名字、触发词、播放方式和问题，点开才有编辑框', async () => {
     const api = fakeApi(settingsWith([cue({ id: 'a', name: '加急', triggers: ['备注加急', '加急'] }), cue({ id: 'b', name: '离开', enabled: false, playMode: 'obs' })]))

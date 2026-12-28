@@ -201,6 +201,7 @@ function MediaCuePanelInner(props: MediaCuePanelProps & { api: WzkMediaApi }) {
                   issues={cueIssues(cue, issues)}
                   {...(fileProblem ? { fileProblem } : {})}
                   obsEnabled={draft.obs.enabled}
+                  {...(draft.countdown ? { countdown: draft.countdown } : {})}
                   ttsAvailable={tts.available}
                   canResynthesize={!dirty && !saving}
                   playing={status?.playing?.cueId === cue.id}

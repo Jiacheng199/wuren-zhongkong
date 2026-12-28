@@ -10,11 +10,12 @@
  * - 运营自己在 OBS 里切到了别的场景：当作已停止（报“中途停止”），不再切回去抢。
  * - 播放中 OBS 断了：报“中途停止”并告警，请运营在 OBS 里手动切回。
  * OBS 没连上、场景不存在：不切，报失败（调度会告警一句人话），不会悄悄退回播放窗口。
+ * OBS 卡住没回话，不等于没做：它缓过来以后会照做。所以切场景、换文件没等到回话的，都补一条切回去、换回去的。
  *
  * 货号素材（指令里带 obs.localFile）多一步：切过去之前，先读出指定媒体源（只认 OBS 的“媒体源” ffmpeg_source）的设置记下原值
  *（GetInputSettings），再把它的 local_file 换成找到的文件、looping 关掉、is_local_file 打开（SetInputSettings，overlay）；
  * 停下切回原场景以后，把这三项换回原来的值，OBS 里的工程保持运营原来的样子。只改这一个媒体源的这三项，别的什么都不动。
- * 运营在 OBS 里自己切走了：画面已经不在这个场景上，照样换回原值；切回失败（场景还停在素材场景）时不换回，免得画面突变；
+ * 运营在 OBS 里自己切走了：画面已经不在这个场景上，照样换回原值；OBS 说切不回（场景还停在素材场景）时不换回，免得画面突变；
  * 和 OBS 断了：换不回，记日志。
  *
  * 只做“读 / 切节目场景、重启媒体来源、读媒体时长、读 / 改那一个媒体源的文件、听事件”，不改推流设置、不开始或停止推流。
@@ -66,11 +67,11 @@ interface Current {
   /** 切的过程中被叫停了：切完马上切回 */
   stopRequested: boolean
   timer?: unknown
-  /** 自己发了“从头播”以后一小会儿内的“播完”不算（OBS 重启媒体时可能报一次） */
-  ignoreEndedUntil: number
+  /** 有它时“播完”不算：自己刚发了“从头播”，OBS 重启媒体时可能报一次。用定时器清，不比时刻，系统时间被改了也不影响 */
+  ignoreEnded?: unknown
   /** 货号素材：要换成的文件 */
   localFile?: string
-  /** 换文件之前媒体源的原值（换过了才有） */
+  /** 换文件之前媒体源的原值（换过了、或者可能换了才有） */
   restore?: MediaFileSettings
   /** 读真实播放位置的定时器（算倒计时用） */
   progressTimers?: unknown[]
@@ -95,6 +96,8 @@ export function createObsSwitcher(options: ObsSwitcherOptions): ObsSwitcher {
   const { connection } = options
   const timers = options.timers ?? realTimers
   let current: Current | undefined
+  /** 最近一条让 OBS 切走、还没确认切回来的。紧接着播下一条时，读到的“现在的场景”可能是它的素材场景，不能当成该切回的场景 */
+  let away: Current | undefined
 
   const report = (r: PlayerReport): void => {
     try {
@@ -124,12 +127,20 @@ export function createObsSwitcher(options: ObsSwitcherOptions): ObsSwitcher {
     c.progressTimers = undefined
     if (c.progressTick !== undefined) timers.clearTimeout(c.progressTick)
     c.progressTick = undefined
+    if (c.ignoreEnded !== undefined) timers.clearTimeout(c.ignoreEnded)
+    c.ignoreEnded = undefined
+  }
+  const restartMedia = (c: Current): Promise<unknown> => {
+    if (c.ignoreEnded !== undefined) timers.clearTimeout(c.ignoreEnded)
+    c.ignoreEnded = timers.setTimeout(() => (c.ignoreEnded = undefined), 1000)
+    return connection.request('TriggerMediaInputAction', { inputName: c.mediaInput, mediaAction: MEDIA_RESTART })
   }
 
   /**
    * 倒计时（RD-0037）：听媒体源播完再切回的，播放中隔一会儿读一次真实播放位置报给调度，让结束时间跟着 OBS 实际播到哪里走。
    * OBS 的“从头播”要到下一帧才生效，切过去后马上读常常还是“播完了”、没有时长：没读到时长就每秒再读，读到了每 5 秒读一次，
-   * 结束前 5 秒、2.5 秒各再读一次。读不到、或者媒体没在播（暂停、卡住、播完）就报“拿不准”，界面不显示还剩多久。
+   * 结束前 5 秒、2.5 秒各再读一次。读不到、或者媒体没在播（卡住、播完）就报“拿不准”，界面不显示还剩多久；
+   * 运营在 OBS 里按了暂停的单独报，暂停的时间不算。
    * 按设定秒数切回的，结束时间就是切回的时间，不用读。
    */
   const watchProgress = (c: Current, firstMs: number | undefined): void => {
@@ -143,6 +154,10 @@ export function createObsSwitcher(options: ObsSwitcherOptions): ObsSwitcher {
           if (current !== c) return
           const durationMs = readableDuration(st.mediaDuration)
           const positionMs = st.mediaCursor
+          if (st.mediaState === 'OBS_MEDIA_STATE_PAUSED') {
+            report({ type: 'progress', playId: c.playId, paused: true })
+            return
+          }
           if (st.mediaState !== 'OBS_MEDIA_STATE_PLAYING' || typeof positionMs !== 'number' || durationMs === undefined) {
             report({ type: 'progress', playId: c.playId })
             return
@@ -200,6 +215,7 @@ export function createObsSwitcher(options: ObsSwitcherOptions): ObsSwitcher {
     connection
       .request('SetCurrentProgramScene', { sceneName: prev })
       .then(() => {
+        if (away === c) away = undefined
         log(`OBS 切回场景“${prev}”（${reason}）`, true)
         restoreFile(c)
       })
@@ -207,6 +223,8 @@ export function createObsSwitcher(options: ObsSwitcherOptions): ObsSwitcher {
         const why = codeOf(e) === STATUS.ResourceNotFound ? `OBS 里已经没有场景“${prev}”了` : errText(e)
         log(`OBS 切回场景“${prev}”失败（${reason}）`, false, why)
         alert(`OBS 没切回“${prev}”：${why}。画面可能还停在“${c.scene}”，请在 OBS 里手动切回`)
+        // 没回话的排在后面换回；明确没切回的画面还在素材场景上，换了会突变
+        if (codeOf(e) === 0) restoreFile(c)
       })
   }
 
@@ -237,12 +255,14 @@ export function createObsSwitcher(options: ObsSwitcherOptions): ObsSwitcher {
       looping: typeof s['looping'] === 'boolean' ? s['looping'] : MEDIA_DEFAULTS.looping
     }
     if (current !== c) return
+    c.restore = original
     try {
       await connection.request('SetInputSettings', { inputName: input, inputSettings: { local_file: c.localFile, is_local_file: true, looping: false }, overlay: true })
     } catch (e) {
+      // OBS 明确说没换成的不用换回；没回话的留着原值，由调用的地方补一条换回去的
+      if (codeOf(e) !== 0) c.restore = undefined
       throw new Error(`OBS 里“${input}”的文件没换成，画面没切：${errText(e)}`)
     }
-    c.restore = original
     log(`OBS 媒体源“${input}”换成文件“${fileName(c.localFile ?? '')}”（播放素材“${c.name}”）`, true)
   }
 
@@ -261,8 +281,11 @@ export function createObsSwitcher(options: ObsSwitcherOptions): ObsSwitcher {
       return
     }
     try {
-      const prev = await programScene()
+      // 问之前就记下：等回话的时候上一条可能刚好切回来了，读到的却还是它的素材场景
+      const last = away
+      const now = await programScene()
       if (current !== c) return
+      const prev = now === last?.scene ? last?.prev : now
       if (!prev) return fail('读不到 OBS 现在的场景，画面没切')
       if (prev === c.scene) return fail(`OBS 现在就在“${c.scene}”这个场景，不知道播完该切回哪个场景，所以没切。请先在 OBS 里切回平时直播的场景`)
       c.prev = prev
@@ -277,11 +300,13 @@ export function createObsSwitcher(options: ObsSwitcherOptions): ObsSwitcher {
           return
         }
       }
+      const before = away
+      away = c
       try {
         await connection.request('SetCurrentProgramScene', { sceneName: c.scene })
       } catch (e) {
-        // OBS 卡住没回话，不等于没切：它缓过来以后可能真的切过去，那时已经没人管了。补一条切回去的，排在后面做
-        if (codeOf(e) === 0 && connection.status().state === 'connected') {
+        if (codeOf(e) !== 0) away = before
+        else if (connection.status().state === 'connected') {
           c.switched = true
           switchBack(c, 'OBS 没回应，怕它晚点才切过去')
         }
@@ -299,8 +324,7 @@ export function createObsSwitcher(options: ObsSwitcherOptions): ObsSwitcher {
       let followMedia = !c.loop && !!c.mediaInput
       if (c.mediaInput) {
         try {
-          c.ignoreEndedUntil = timers.now() + 1000
-          await connection.request('TriggerMediaInputAction', { inputName: c.mediaInput, mediaAction: MEDIA_RESTART })
+          await restartMedia(c)
         } catch (e) {
           const why = codeOf(e) === STATUS.ResourceNotFound ? `OBS 里没有叫“${c.mediaInput}”的来源` : errText(e)
           report({ type: 'warn', playId: c.playId, message: `素材“${c.name}”：媒体来源没能从头播（${why}），画面已经切过去了` })
@@ -346,15 +370,15 @@ export function createObsSwitcher(options: ObsSwitcherOptions): ObsSwitcher {
       if (scene && scene !== c.scene) {
         // 运营自己在 OBS 里切走了：当作已停止，不再切回
         c.switched = false
+        if (away === c) away = undefined
         log(`OBS 里运营切到了“${scene}”，素材“${c.name}”当作已停止`, true)
         finish(c, { type: 'interrupted', playId: c.playId, message: `运营在 OBS 里切到了“${scene}”，当作已停止，不再切回` })
       }
     } else if (type === 'MediaInputPlaybackEnded') {
-      if (!c.mediaInput || data['inputName'] !== c.mediaInput || timers.now() < c.ignoreEndedUntil) return
+      if (!c.mediaInput || data['inputName'] !== c.mediaInput || c.ignoreEnded !== undefined) return
       if (c.loop) {
         // OBS 里没勾“循环”：自己让它再从头播，画面不停在最后一帧
-        c.ignoreEndedUntil = timers.now() + 1000
-        connection.request('TriggerMediaInputAction', { inputName: c.mediaInput, mediaAction: MEDIA_RESTART }).catch(() => undefined)
+        restartMedia(c).catch(() => undefined)
         return
       }
       finish(c, { type: 'ended', playId: c.playId, detail: `媒体来源“${c.mediaInput}”播完，切回“${c.prev}”` }, '播完')
@@ -385,8 +409,7 @@ export function createObsSwitcher(options: ObsSwitcherOptions): ObsSwitcher {
         durationSec: target.durationSec,
         ...(target.localFile ? { localFile: target.localFile } : {}),
         switched: false,
-        stopRequested: false,
-        ignoreEndedUntil: 0
+        stopRequested: false
       }
       current = c
       void start(c)
