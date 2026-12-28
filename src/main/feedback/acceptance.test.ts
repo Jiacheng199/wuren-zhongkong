@@ -111,6 +111,19 @@ describe('清单缓存、损坏容错与 90 天清理', () => {
     expect(setup().service.getState().items.map((i) => i.stale)).toEqual(want)
   })
 
+  it('升级软件后让后台重发一次清单：上一版不认识的标记能补回来，等重发时照常显示旧的', () => {
+    const catalog = { ...SAMPLE_CATALOG, items: [{ ...SAMPLE_CATALOG.items[0]!, stale: 'old' as const }] }
+    const { stale: _dropped, ...seenByOldVersion } = catalog.items[0]!
+    setup({ version: '0.1.125' }).service.updateCatalog({ ...catalog, items: [seenByOldVersion] })
+
+    const upgraded = setup().service
+    expect(upgraded.catalogRev()).toBe('')
+    expect(upgraded.getState().items.map((i) => i.stale)).toEqual([undefined])
+    upgraded.updateCatalog(catalog)
+    expect(upgraded.getState().items.map((i) => i.stale)).toEqual(['old'])
+    expect(setup().service.catalogRev()).toBe(catalog.rev)
+  })
+
   it('清单落盘重载，非法项过滤与 rdId 去重，相同 rev+syncedAt 不重复落盘或广播', () => {
     const t = setup()
     expect(t.service.catalogRev()).toBe('')
