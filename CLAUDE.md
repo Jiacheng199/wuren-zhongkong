@@ -72,7 +72,7 @@
 - **不要改 `src/shared/`、`src/main/index.ts`、`src/main/windows.ts`、`package.json` 的 scripts、各种配置文件。** 这些归集成会话管。
   - 需要改约定：先在自己目录里用本地类型顶上，把“想怎么改、为什么”写进最后的汇报，由集成会话统一改。
   - 需要新依赖：可以 `npm i`，在汇报里列出来（集成时要合并 `package.json`）。
-- 提交到自己的分支，推送到 GitHub 同名分支。**不要合并到 main，不要改 main。**
+- 提交到自己的分支，推送到 GitHub 同名分支（最后一个提交说明带 `[skip ci]`，检查在本地跑，见“发版”）。**不要合并到 main，不要改 main。**
 - 交付前必须通过：`npm run typecheck`、`npm test`、`npm run build`。
 - 逻辑都要有单元测试（vitest）；跟时间有关的用假时钟。
 - **真实的百应页面只读不点。** 任何会点击、会改价的代码，只对着 `mock/zhongkong/` 的假页面测。真实页面上的点击测试，只由用户本人在测试号上做。
@@ -96,6 +96,8 @@ npm run release:wait # 走阿里云发版时用：推送 main 后等新版上线
 
 直播电脑从这台 Mac 的局域网升级源（端口 18740）取新版，不再走阿里云；阿里云那条线停在 0.1.138。
 
+**检查和打包都在本地跑，不用 GitHub 的机器**（GitHub 的虚拟机性能不够，2026-12-28 用户再次确认）：Mac 上跑 `npm run verify`，Windows 上用 `win-ci`，它通过 SSH 把代码直接推到局域网那台 Windows 上跑。GitHub 只用来存代码，**推送任何分支，最后一个提交的说明都带 `[skip ci]`**，不然会触发 GitHub 的“Windows 检查”，推 main 还会再打一个阿里云版。
+
 ```bash
 win-ci --status             # 看 Windows 那台机器是不是正在直播（只读）
 win-ci --verify             # 在 Windows 上跑全部检查
@@ -103,7 +105,7 @@ win-ci --release-lan 0.1.N  # 在 Windows 上打包，拉回这台 Mac 签名、
 ```
 
 - **Windows 那台机器在直播时，先得到用户许可才能跑检查和打包**，其他时间可以直接用。不要用 `--force`。
-- 版本号接着上一版加 1。合并进 main 的那个提交说明带 `[skip ci]`，不然 GitHub 会再打一个阿里云版。
+- 版本号接着上一版加 1。
 - **发版前必须在 Mac 和 Windows 上各跑一遍全部检查，不能只跑改到的几条。** 0.1.143 就是只跑了一部分，带着一条没过的联调发出去的。
 - `node_modules` 刚装好时先跑一次 `npx install-electron --no`，不然几个测试会同时去解压 Electron，互相弄坏。
 - 要走阿里云时（没和 Mac 配对的电脑）：推送 main 触发“Windows 安装包”，检查全部通过才上线；别的分支由“Windows 检查”检查。
