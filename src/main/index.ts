@@ -579,7 +579,7 @@ function start(): void {
     })
     ipcMain.handle(IPC.relaunchApp, () => {
       const st = engine.getState()
-      if (st.pending.some((a) => a.status === 'executing' || a.status === 'pendingConfirm' || a.status === 'countdown')) return { ok: false, message: '还有卡片在等确认或正在执行，处理完再重开' }
+      if (actionBusy()) return { ok: false, message: '还有卡片在等确认或正在执行，处理完再重开' }
       if (!app.isPackaged) return { ok: false, message: '开发版不会自己重开，请手动关掉再启动' }
       stability.markCleanExit()
       app.relaunch()
@@ -608,7 +608,7 @@ function start(): void {
     ipcMain.handle(IPC.installUpdate, () => {
       if (!updater) return { ok: false, message: app.isPackaged ? '在线升级还没启动' : '开发版不在线升级' }
       const st = engine.getState()
-      if (st.pending.some((x) => x.status === 'executing' || x.status === 'pendingConfirm' || x.status === 'countdown')) return { ok: false, message: '还有卡片在等确认或正在执行，处理完再安装' }
+      if (actionBusy()) return { ok: false, message: '还有卡片在等确认或正在执行，处理完再安装' }
       return updater.installNow()
     })
     // 规则与界面签名热更新（RD-0065）：Ed25519 公钥验签、本地缓存兜底、白屏自动熔断、直播中严禁热切

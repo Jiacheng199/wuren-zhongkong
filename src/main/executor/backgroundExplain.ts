@@ -148,6 +148,8 @@ export function installBackgroundExplain(
   let catalogKey: string | undefined
   let active: AbortController | undefined
   let activeRecord: ActionRecord | undefined
+  /** 正在发的回复已经开始往回复框里打字 */
+  let typing = false
   let cutoff = -Infinity
   /** 运营点讲解的时间：在这之前排着的让路，运营手动发的回复除外 */
   let manualCutoff = -Infinity
@@ -319,8 +321,8 @@ export function installBackgroundExplain(
           (manual.kind !== 'explain' && manual.kind !== 'explainPop')) return
       lastManual = manual.id
       manualCutoff = manual.createdAt - 1
-      // 运营手动发的回复不掐：停在半路会把字留在回复框里，讲解排在它后面就行
-      if (activeRecord && !isOperatorReply(activeRecord)) active?.abort('运营点了讲解')
+      // 运营手动发的、已经开始打字的回复不掐：停在半路会把字留在回复框里，后面的回复就都发不出去；讲解排在它后面，晚一两秒
+      if (activeRecord && !typing && !isOperatorReply(activeRecord)) active?.abort('运营点了讲解')
     }),
     source.onSnapshot(snap => {
       const changed = sceneChanged(snap)
@@ -484,7 +486,7 @@ export function installBackgroundExplain(
                 hit.rect.width !== rect.width || hit.rect.height !== rect.height) throw Error('后台回复框位置变化')
             markInput()
           }),
-          insertText: async (text, s) => { await verify(); markInput(); return back.insertText(text, s) },
+          insertText: async (text, s) => { await verify(); typing = true; markInput(); return back.insertText(text, s) },
           pressEnter: s => back.pressEnter(s, async () => { await verify(); markInput() }),
           pressKey: (key, n, s) => { check(); markInput(); return back.pressKey(key, n, s, check) }
         }, signal)
@@ -551,6 +553,7 @@ export function installBackgroundExplain(
       original = false
       active = undefined
       activeRecord = undefined
+      typing = false
     }
   }
   function dispose() {

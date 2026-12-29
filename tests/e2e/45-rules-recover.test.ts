@@ -176,6 +176,9 @@ describe.skipIf(!enabled)('联调：改版后换规则恢复、规则写错自�
       await k.runInBackground()
       // 软件每 5 秒比一次规则。每次比完过 4 秒点一个讲解（要 1.5 秒以上才有结果），让下一次正好赶上执行中
       await k.explainNow(1)
+      // 讲解正在执行：不许重开软件（安装新版用的是同一个判断）
+      await until('1 号正在执行', async () => (await k.state()).recent.some((r) => r.status === 'executing'))
+      expect(await app.js('console', 'window.wzk.relaunchApp()')).toEqual({ ok: false, message: '还有卡片在等确认或正在执行，处理完再重开' })
       const back = async (): Promise<boolean> => (await k.rules()).activeSource === 'builtin'
       for (let i = 0; i < 6; i++) {
         const seen = await app.run<number>('return h.tries')

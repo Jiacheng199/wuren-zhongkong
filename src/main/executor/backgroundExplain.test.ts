@@ -1368,6 +1368,25 @@ describe('RD-0026：运营手动发的回复和运营点的讲解排队，互不
     t.dispose()
   })
 
+  it('软件起草的回复已经打进回复框，运营点讲解：把这句发完再讲，回复框是空的，后面的回复照常能发', async () => {
+    const t = setup()
+    t.engine.setConfig({
+      products: [], voice: DEFAULT_VOICE, timeline: [], levels: { F1: 'hint', F2: 'confirm', F3: 'hint' }, limits: DEFAULT_LIMITS,
+      commentReply: { enabled: true, level: 'confirm', minIntervalSec: 5, maxPerSession: 50 }
+    })
+    const { id } = t.engine.submit({
+      kind: 'replyComment', feature: 'F4', level: 'confirm', reason: { type: 'comment', text: '偏大吗', byModel: true }, replyText: TEXT, summary: `回复“偏大吗”：${TEXT}`
+    })
+    t.engine.confirm(id)
+    await typed(t)
+    expect(t.engine.explainByOperator(3)).toMatchObject({ ok: true })
+    await tick(10_000)
+    expect(t.find(id)).toMatchObject({ status: 'succeeded' })
+    expect(t.explained(3)).toMatchObject({ status: 'succeeded' })
+    expect(t.page).toMatchObject({ replies: [TEXT], box: '', explaining: 3 })
+    t.dispose()
+  })
+
   it('回复还排在后面，运营换了要讲的商品：前一个讲解让路，回复照发，再讲新的', async () => {
     const t = setup()
     let release!: () => void
