@@ -89,6 +89,15 @@ describe('空闲时滚一遍商品列表', () => {
     expect(p.mock.listScrollTop()).toBe(before)
   })
 
+  it('60 个商品、一行 208 像素（和真实中控台一样高）：要滚好几步，也滚回原来的位置，讲解中的 1 号还读得到', async () => {
+    const { sweeper, reader, page: p } = open('variant=real&live=1&count=60&listHeight=420&rowHeight=208')
+    p.mock.state.explaining = 1
+    p.mock.scrollListTo(0)
+    expect(await sweeper.sweepNow()).toMatchObject({ status: 'done', known: 60, missing: [] })
+    expect(p.mock.listScrollTop()).toBe(0)
+    expect(reader.snapshot().currentExplainCartIndex).toBe(1)
+  })
+
   it('每一步都和上一步画出的行接得上（不跳过）', async () => {
     const { sweeper, reader, bridge } = open()
     const seen: number[][] = []

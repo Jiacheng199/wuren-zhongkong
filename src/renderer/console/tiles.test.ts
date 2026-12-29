@@ -48,6 +48,8 @@ describe('讲解这一格：真实的方式', () => {
     expect(explain('hint', on).note).toBeUndefined()
     expect(explain('off', on).note).toBeUndefined()
     expect(explain('confirm').note).toBeUndefined()
+    // 恢复后还在等着接上
+    expect(explain('confirm', on, { keepWaiting: { reason: 'rowAway', cartIndex: 3 } })).toMatchObject({ note: '等着续弹', title: expect.stringContaining('还没接上持续讲解') })
     // 配置取不到，但引擎正在持续讲解
     expect(statusTiles({ levels: { ...HINT, F2: 'confirm' }, keepExplain: { cartIndex: 3, since: 0, count: 0 }, config: null, media: null })[0]?.note).toBe('持续讲解')
   })

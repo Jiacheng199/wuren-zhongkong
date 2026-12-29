@@ -358,8 +358,11 @@ export function createVoice(options: VoiceOptions): Voice {
         current = undefined
       }
       if (current === cartIndex) {
-        setNote(fired.sentenceId, `提到 ${cartIndex} 号链接，没触发讲解（${BLOCK_REASON_TEXT.current}）`)
-        emit({ type: 'command', fired, submitted: false, detail: BLOCK_REASON_TEXT.current })
+        // 持续讲解开着却断了：不点“讲解”，只把续弹接上。像在回应观众、拿不准的不算
+        const joined = !cmd.uncertain && engine.keepMentioned?.(cartIndex) === true
+        const tail = joined ? '，已接上持续讲解' : ''
+        setNote(fired.sentenceId, `提到 ${cartIndex} 号链接，没触发讲解（${BLOCK_REASON_TEXT.current}${tail}）`)
+        emit({ type: 'command', fired, submitted: false, detail: `${BLOCK_REASON_TEXT.current}${tail}` })
         return
       }
     }

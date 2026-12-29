@@ -1150,6 +1150,21 @@ describe('回应观众的话：拿不准的不自动执行，挡掉的看得出�
     expect(finals[0]!.note).toBe('提到 8 号链接，没触发讲解（正在讲解的就是这个商品）')
     await voice.stop()
   })
+
+  it('没有动作词、提到的就是正在讲解的号，持续讲解断着：交给引擎接上，日志和话术记录写明；拿不准的不接', async () => {
+    const { engine, events, finals, say, voice } = await setup({ level: 'confirm', current: 8 })
+    const keepMentioned = vi.fn((_n: number) => true)
+    engine.keepMentioned = keepMentioned
+    say('8号链接是纯棉的', 0)
+    expect(engine.submit).not.toHaveBeenCalled()
+    expect(keepMentioned.mock.calls).toEqual([[8]])
+    expect(finals[0]!.note).toBe('提到 8 号链接，没触发讲解（正在讲解的就是这个商品，已接上持续讲解）')
+    expect(events).toContainEqual(expect.objectContaining({ type: 'command', submitted: false, detail: '正在讲解的就是这个商品，已接上持续讲解' }))
+    say('感谢张姐下单8号链接', 10_000)
+    say('你问的是，8号链接吗', 20_000)
+    expect(keepMentioned).toHaveBeenCalledTimes(1)
+    await voice.stop()
+  })
 })
 
 describe('口令复核模型（intentJudge）', () => {

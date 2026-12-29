@@ -242,7 +242,7 @@ export interface EngineState {
    * 持续讲解（2026-12-12 定）：某个商品讲解成功后（口令确认，或运营手动点了讲解），引擎每隔 intervalSec
    * 自动点一次这一行的“弹出讲解卡”，不再逐次确认。没有在持续讲解为 undefined。
    * 停下来的条件：换品（改为持续新商品）、运营手动取消讲解、一键接管、下播、商品不在列表里、连续 2 次回读对不上、运营点“停止”。
-   * 接管后恢复不会自己接着续弹，要重新讲解一次才开始。
+   * 运营点“恢复”后自动接上页面上正在讲解的商品；当时核对不到就先等着，见 keepWaiting。
    */
   keepExplain?: {
     cartIndex: number
@@ -257,6 +257,11 @@ export interface EngineState {
     /** 下一次续弹的时间；控制台用来显示倒计时 */
     nextPopAt?: number
   }
+  /**
+   * 点了“恢复”，但当时核对不到页面上谁在讲解：先等着，核对到了就自动接上持续讲解。没在等为 undefined。
+   * unread：页面的商品列表还没读到；rowAway：知道上次在讲几号（cartIndex），但那一行这会儿读不到。
+   */
+  keepWaiting?: { reason: 'unread' | 'rowAway'; cartIndex?: number }
   onlineCount?: number
   /**
    * 页面上读到的商品列表（后台操作页第 1 步：控制台据此显示“操作台”，运营在上面点讲解）。

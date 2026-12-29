@@ -440,9 +440,10 @@ export function createCartSweeper(options: CartSweepOptions): CartSweeper {
       // 真到底了：最后一行的序号就是确数
       if (view.atEnd === true) catalog.confirmEnd(maxIndex(view))
       emitStatus()
-      // 滚回原来的位置（最多试 3 次）
+      // 滚回原来的位置，多给两步。商品多时要滚好几步，半路停下来，原来在屏幕上的讲解行就一直读不到（RD-0105）
       if (originalTop !== undefined) {
-        for (let i = 0; i < 3; i++) {
+        const tries = Math.ceil(Math.abs(originalTop - (view.scrollTop ?? originalTop)) / MAX_STEP_PX) + 2
+        for (let i = 0; i < tries; i++) {
           const delta = originalTop - (view.scrollTop ?? originalTop)
           if (Math.abs(delta) <= 2) break
           const r = await wheel(view, Math.sign(delta) * Math.min(MAX_STEP_PX, Math.abs(delta)))
