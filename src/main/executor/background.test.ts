@@ -20,7 +20,8 @@ import type { LocateResultEx } from '../../preload/page/protocol'
 import { isModalBlockedReason } from './blockerMessage'
 import { createExecutor, type CoveredInfo, type ExecutorBridge } from './executor'
 
-vi.setConfig({ testTimeout: 30_000 })
+// 弹窗那几条在 Windows 上平时就要二十多秒，电脑忙时会超过 30 秒
+vi.setConfig({ testTimeout: 90_000 })
 
 const RULES: PageRules = { ...BAIYING_RULES, urlPatterns: MOCK_RULES.urlPatterns }
 const VIRTUAL = 'variant=real&live=1&count=30&listHeight=420'
