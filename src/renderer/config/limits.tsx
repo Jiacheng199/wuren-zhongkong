@@ -17,7 +17,7 @@ interface View {
 
 const VIEW: Record<LimitKey, View> = {
   autoCountdownSec: { label: '倒数几秒', desc: '填 0 就是不倒数，直接做。', unit: '秒' },
-  explainDedupeSec: { label: '同一个商品多久内不重复讲', desc: '这段时间里再听到同一个号，不会再讲一次。', unit: '秒' },
+  explainDedupeSec: { label: '同一个商品多久内不重复讲', desc: '这段时间里再听到同一个号，不会再讲一次。页面已经换到别的商品、主播又说回来的照样换。', unit: '秒' },
   confirmExpireSec: { label: '确认卡片多久没人点就作废', desc: '讲解、评论回复这些要确认的卡片都按这个数。', unit: '秒' },
   manualPrioritySec: { label: '你自己点过以后，多久内软件不抢', desc: '讲解、评论回复这些自动做的事都按这个数。', unit: '秒' },
   minClickIntervalMs: {

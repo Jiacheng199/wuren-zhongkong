@@ -49,6 +49,15 @@ describe('按句跟踪', () => {
     expect(tr.push({ sentenceId: '1', text: '看一下上脚', isFinal: false, at: 0 }, match, { guarded: false, stableInterims: 2 })).toBeNull()
     expect(tr.push({ sentenceId: '1', text: '看一下上脚效果', isFinal: false, at: 0 }, match, { guarded: false, stableInterims: 2 })).toMatchObject({ early: true })
   })
+  it('没说类型、主播又一直不停顿：动作词后面再说 20 个字还没说到类型就交出，不等整句说完', () => {
+    const tr = createProductTrigger()
+    const o = { guarded: false, stableInterims: 2 }
+    const text = '给大家看一下这双鞋，里面是加厚的，走一天也不会累，灰的黑的两个颜色都有现货'
+    const at = [...text].findIndex((_, i) => tr.push({ sentenceId: '1', text: text.slice(0, i + 1), isFinal: false, at: 0 }, match, o) !== null)
+    expect(at).toBeGreaterThanOrEqual(22)
+    expect(at).toBeLessThan(28)
+    expect(tr.push({ sentenceId: '1', text, isFinal: true, at: 0 }, match, o)).toBeNull()
+  })
   it('没说类型的中间结果不提前交，等后面说出类型', () => {
     const tr = createProductTrigger()
     const o = { guarded: false, stableInterims: 2 }

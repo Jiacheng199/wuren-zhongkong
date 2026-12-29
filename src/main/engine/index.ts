@@ -321,6 +321,10 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
   const lastDone = new Map<string, number>()
   /** 本场已经发放的次数 */
   const grantCount = new Map<string, number>()
+  /** 页面上核对过的、正在讲解的商品，和它是什么时候换上的 */
+  let onPage: { cartIndex: number; at: number } | undefined
+  /** 主播说回正在讲的号、但页面正要换到别的号：排在后面换回来 */
+  const returning = new Set<string>()
   const lastManual = new Map<ActionKind, number>()
   const halted = new Map<string, string>()
   // 回复评论
@@ -477,6 +481,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     manualPops.delete(id)
     silentPops.delete(id)
     operatorReplies.delete(id)
+    returning.delete(id)
     attempts.delete(id)
     queue = queue.filter((q) => q !== id)
   }
@@ -564,6 +569,17 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     return undefined
   }
 
+  /** 有别的号的讲解正在点、或排着队等点：页面马上要换走 */
+  function leavingFor(cartIndex: number | undefined): boolean {
+    return [...live.values()].some((o) => o.kind === 'explain' && o.status === 'executing' && o.cartIndex !== cartIndex)
+  }
+
+  /** 从 since 起页面已经换到别的商品上了，而且核对得到 */
+  function movedAway(cartIndex: number | undefined, since: number): boolean {
+    const cur = state.currentExplain
+    return cur !== undefined && cur.unverifiedSince === undefined && cur.cartIndex !== cartIndex && onPage?.cartIndex === cur.cartIndex && onPage.at > since
+  }
+
   /** 改价幅度是否超过必须人工确认的比例；原价不知道时按“超过”处理 */
   function priceChangeTooBig(r: ActionRequest): boolean {
     const from = r.fromPrice ?? findProduct(r)?.price
@@ -596,11 +612,14 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
 
     const invalid = validate(r, product)
     if (invalid) return { block: invalid }
+    // 主播说回正在讲的号，可页面正要换到别的号：不能按“正在讲解中”拦，不然页面就停在别的号上了
     const hard = hardCheck(r)
-    if (hard) return hard
+    const back = hard !== undefined && r.kind === 'explain' && r.reason.type === 'voice' && leavingFor(r.cartIndex)
+    if (hard && !back) return hard
 
     const key = actionKey(r)
     for (const other of live.values()) if (actionKey(other) === key) return { block: '相同的动作正在处理中，不重复触发' }
+    if (back) returning.add(r.id)
 
     const baseLevel: AutomationLevel = featureLevel && LEVEL_RANK[featureLevel] < LEVEL_RANK[r.level] ? featureLevel : r.level
     // 听到口令直接讲解：只管语音触发、商品表或页面列表能确定是哪个商品、本来会出确认卡片的讲解
@@ -612,7 +631,9 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     if (r.reason.type !== 'manual') {
       const last = lastDone.get(key)
       if (last !== undefined) {
-        if (r.kind === 'explain' && at - last < limits.explainDedupeSec * 1000) {
+        // 中间换过别的商品，主播又说回这个号：是真的要换回来，不算重复
+        const again = back || (r.kind === 'explain' && r.reason.type === 'voice' && movedAway(r.cartIndex, last))
+        if (r.kind === 'explain' && !again && at - last < limits.explainDedupeSec * 1000) {
           return { block: `同一商品 ${limits.explainDedupeSec} 秒内不重复触发讲解` }
         }
         if (isGrant(r.kind) && at - last < limits.grantMinIntervalMin * 60_000) {
@@ -805,7 +826,8 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     }
     // 等确认、排队这段时间里情况可能变了，执行前再查一次
     const offAir = state.liveStartedAt === undefined ? { block: '已经下播，没有发' } : undefined
-    const hard: ReturnType<typeof hardCheck> = operatorReplies.has(id) ? offAir : hardCheck(record)
+    // 换回来的不看“正在讲解中”：前一个刚点完，页面状态可能还没报上来；执行器点之前会自己看，真在讲就不点
+    const hard: ReturnType<typeof hardCheck> = operatorReplies.has(id) ? offAir : returning.has(id) ? undefined : hardCheck(record)
     if (hard) {
       transition(record, 'blocked', hard.block)
       if (hard.alert) addAlert(hard.alert)
@@ -900,6 +922,12 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     })
   }
 
+  /** 口令触发的讲解：从主播说出号码到讲过去一共用了多久。等识别、等模型、等确认都算在内 */
+  function spokenTook(record: ActionRecord): string | undefined {
+    if (record.kind !== 'explain' || record.reason.type !== 'voice' || record.reason.spokenAt === undefined) return undefined
+    return `从说出号码算起 ${((now() - record.reason.spokenAt) / 1000).toFixed(1)} 秒`
+  }
+
   /** mayRetry 为假：超时叫停的，页面处于什么状态不知道 */
   function onResult(record: ActionRecord, raw: ExecResult, mayRetry: boolean): void {
     const res = { ...raw, ...(raw.detail !== undefined && { detail: withoutMention(record, raw.detail) }) }
@@ -933,7 +961,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     }
     if (res.ok && res.verified) {
       if (direct) directFails = 0
-      transition(record, 'succeeded', res.detail ?? (direct ? DIRECT_NOTE : undefined))
+      transition(record, 'succeeded', [res.detail ?? (direct ? DIRECT_NOTE : undefined), spokenTook(record)].filter(Boolean).join('；') || undefined)
       // 讲解成功：从这个商品开始持续讲解（没开、或 F2 不是确认档时 startKeep 自己会不理）
       if (record.kind === 'explain' && record.cartIndex !== undefined) {
         startKeep({ cartIndex: record.cartIndex, productId: record.productId, pageTarget: record.pageTarget }, true, '来源：讲解动作执行成功')
@@ -1663,12 +1691,12 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       })
     },
 
-    cancel(id) {
+    cancel(id, why = '运营取消') {
       const record = live.get(id)
       if (!record) return
       batch(() => {
         if (running?.id === id) stopRunning()
-        transition(record, 'cancelled', '运营取消')
+        transition(record, 'cancelled', why)
         // 取消的是一次续弹：只跳过这一次，下一次重新按间隔算
         if (record.kind === 'explainPop') scheduleKeep(now() + keepCfg.intervalMs)
         pump()
@@ -1811,6 +1839,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
         // 还不知道谁在讲解的时候运营就点了停止：第一次读到的这个，不接
         const held = keepHold === 'unread' && cur !== undefined
         if (held) keepHold = { cartIndex: cur.cartIndex }
+        if (cur && cur.unverifiedSince === undefined && cur.cartIndex !== onPage?.cartIndex) onPage = { cartIndex: cur.cartIndex, at: now() }
         if (cur === undefined) {
           if (prev !== undefined) stopKeep('页面上已经不在讲解')
         } else if (held) {

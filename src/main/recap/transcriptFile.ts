@@ -19,9 +19,19 @@ export interface TranscriptData {
 }
 
 const STARTED = /开播时间(?:校正为)? (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})/
-const IGNORED = /提到 (\d+) 号链接，没触发讲解（(.*?)）(?=；|$)/g
+/** 主播一口气说很久时，一句里能有好几条备注；离说完超过 3 秒的，前面写着号码是几点说的（voice/index.ts 的 finalNote） */
+const CLOCK = '(?:(\\d{2}:\\d{2}:\\d{2}) )?'
+const IGNORED = new RegExp(`${CLOCK}提到 (\\d+) 号链接，没触发讲解（(.*?)）(?=；|$)`, 'g')
 const BARE = /(?:\d{1,3}|[一二两三四五六七八九十百]{1,5}) ?号/
-const JUDGED = /模型：(要讲 \d+ 号|不讲)（(.*)），规则：(要讲 (\d+) 号|不讲)/
+const JUDGED = new RegExp(`${CLOCK}模型：(要讲 \\d+ 号|不讲)（((?:(?!），规则：).)*)），规则：(要讲 (\\d+) 号|不讲)`, 'g')
+
+/** 备注里的几点几分几秒 → 时间戳。这句话说完的时间是 end，跨零点的往前一天 */
+function clockBefore(end: number, clock: string | undefined): number {
+  if (!clock) return end
+  const [h, m, s] = clock.split(':').map(Number) as [number, number, number]
+  const at = new Date(end).setHours(h, m, s, 0)
+  return at > end ? new Date(at).setDate(new Date(at).getDate() - 1) : at
+}
 
 /** 同一场的几个文件（超过大小上限会换文件）按先后传进来 */
 export function parseTranscript(contents: readonly string[]): TranscriptData {
@@ -41,23 +51,21 @@ export function parseTranscript(contents: readonly string[]): TranscriptData {
       }
       delete data.endedAt
       data.sentences++
-      for (const m of note.matchAll(IGNORED)) data.ignored.push({ at, text, cartIndex: Number(m[1]), why: m[2]! })
+      for (const m of note.matchAll(IGNORED)) data.ignored.push({ at: clockBefore(at, m[1]), text, cartIndex: Number(m[2]), why: m[3]! })
       if (note === '' && BARE.test(text) && !/[月礼拜周]\S{0,4}号/.test(text)) data.bare.push({ at, text })
-      if (note.includes('模型复核没成')) {
+      const failed = note.split('模型复核没成').length - 1
+      data.judge.total += failed
+      data.judge.failed += failed
+      for (const judged of note.matchAll(JUDGED)) {
         data.judge.total++
-        data.judge.failed++
-        continue
-      }
-      const judged = JUDGED.exec(note)
-      if (!judged) continue
-      data.judge.total++
-      const modelYes = judged[1] !== '不讲'
-      const ruleYes = judged[3] !== '不讲'
-      if (modelYes && !ruleYes) data.judge.rescued++
-      if (!modelYes) {
-        if (ruleYes) data.judge.vetoed++
-        const ruleIndex = judged[4]
-        data.ignored.push({ at, text, ...(ruleIndex ? { cartIndex: Number(ruleIndex) } : {}), why: `模型：${judged[2]}` })
+        const modelYes = judged[2] !== '不讲'
+        const ruleYes = judged[4] !== '不讲'
+        if (modelYes && !ruleYes) data.judge.rescued++
+        if (!modelYes) {
+          if (ruleYes) data.judge.vetoed++
+          const ruleIndex = judged[5]
+          data.ignored.push({ at: clockBefore(at, judged[1]), text, ...(ruleIndex ? { cartIndex: Number(ruleIndex) } : {}), why: `模型：${judged[3]}` })
+        }
       }
     }
   }

@@ -27,6 +27,7 @@ export type VoiceOutcome =
   | 'hinted' // 只提示，没有要软件点
   | 'expired' // 出了卡片，没人点，作废
   | 'cancelled' // 运营点了取消
+  | 'takenBack' // 还在倒数，主播改口、撤回了，软件自己收回来
   | 'takenOver' // 接管时一起取消
   | 'yielded' // 运营自己先点了，让路
   | 'blocked' // 被护栏拦下
@@ -147,7 +148,7 @@ export interface RecapReport {
     outcomes: Partial<Record<VoiceOutcome, number>>
     /** 被拦下的原因 */
     blockedReasons: CountItem[]
-    /** 不用人点的那些：从听到口令到页面确认 */
+    /** 不用人点的那些：从主播说出号码到页面确认（0.1.147 及以前的日志没记说出来的时间，从交给引擎算） */
     latencyDirect?: LatencyStat
     /** 出卡片等人点的那些：包含等人点的时间 */
     latencyConfirmed?: LatencyStat

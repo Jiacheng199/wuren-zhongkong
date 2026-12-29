@@ -71,6 +71,18 @@ describe('createReplayAsr', () => {
     expect(l.states).toEqual(['open', 'closed'])
   })
 
+  it('写了语速的按真人的速度一个字一个字吐，说完之前只有中间结果', async () => {
+    const text = '这双鞋里面是加厚的，就挂在七号链接'
+    const asr = createReplayAsr({ script: `1 [5字/秒] ${text}`, timers: fakeTimers })
+    const l = collect()
+    await asr.start(l)
+    vi.advanceTimersByTime(1000 + 9 * 200)
+    expect(l.results).toHaveLength(10)
+    expect(l.results.at(-1)).toMatchObject({ text: text.slice(0, 10), isFinal: false, at: 2800 })
+    vi.advanceTimersByTime(20_000)
+    expect(l.results.filter((r) => r.isFinal).map((r) => [r.text, r.at])).toEqual([[text, 1000 + (text.length - 1) * 200]])
+  })
+
   it('stop 之后不再吐结果', async () => {
     const asr = createReplayAsr({ script: '1 讲解三号链接', timers: fakeTimers })
     const l = collect()
@@ -149,7 +161,7 @@ describe('createParaformerAsr', () => {
       task: 'asr',
       function: 'recognition',
       model: 'paraformer-realtime-v2',
-      parameters: { format: 'pcm', sample_rate: 16000, vocabulary_id: 'vocab-x' }
+      parameters: { format: 'pcm', sample_rate: 16000, vocabulary_id: 'vocab-x', max_sentence_silence: 800, multi_threshold_mode_enabled: true }
     })
     asr.sendAudio(new Int16Array(160))
     expect(s.sent).toHaveLength(1) // 还没 task-started，丢弃
@@ -170,7 +182,7 @@ describe('createParaformerAsr', () => {
     await asr.start(l, 'fun-asr-realtime')
     sockets[1]!.emit('open')
     const run = sockets[1]!.json(0)
-    expect(run.payload).toMatchObject({ model: 'fun-asr-realtime', parameters: { sample_rate: 16000, format: 'pcm' } })
+    expect(run.payload).toMatchObject({ model: 'fun-asr-realtime', parameters: { sample_rate: 16000, format: 'pcm', multi_threshold_mode_enabled: true } })
     expect(run.payload.parameters).not.toHaveProperty('vocabulary_id')
     expect(run.payload.parameters).not.toHaveProperty('punctuation_prediction_enabled')
     old.server('task-finished')

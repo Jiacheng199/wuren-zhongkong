@@ -1,6 +1,7 @@
 /**
  * 货号素材的按句跟踪，规则和素材触发词（../trigger.ts）一样：
- * 一句话说完的结果命中就交出；中间结果在同一句里连续 stableInterims 次命中同一类也提前交出（没说哪一类的不提前交，要等这句话说完）；
+ * 一句话说完的结果命中就交出；中间结果在同一句里连续 stableInterims 次命中同一类也提前交出；
+ * 没说哪一类的，要等这句话说完，或者动作词后面又说了 20 个字还没说到类型（主播一口气说一分钟不停顿时，等说完就晚了）；
  * 同一句话最多交出一次；这句话里有任何结果是在回声保护期里收到的，整句作废。
  * 同一句话已经触发了别的素材（或停止口令），调 taint 作废，免得一句话播两样。
  */
@@ -12,9 +13,13 @@ interface SentenceState {
   tainted: boolean
   lastKey?: string
   stable: number
+  /** 第一次听到动作词、还没说哪一类时，这句话有多长 */
+  untypedFrom?: number
 }
 
 const MAX_TRACKED = 50
+/** 动作词后面再说这么多字还没说到类型，就当没说哪一类 */
+const UNTYPED_CHARS = 20
 
 export interface ProductTrigger {
   push(result: CueAsrResult, match: (text: string) => ProductIntent | null, options: { guarded: boolean; stableInterims: number }): (ProductIntent & { early: boolean }) | null
@@ -52,7 +57,10 @@ export function createProductTrigger(): ProductTrigger {
       if (!m.type) {
         s.stable = 0
         s.lastKey = undefined
-        return null
+        s.untypedFrom ??= result.text.length
+        if (stableInterims <= 0 || result.text.length - s.untypedFrom < UNTYPED_CHARS) return null
+        s.done = true
+        return { ...m, early: true }
       }
       const key = m.type.id
       s.stable = s.lastKey === key ? s.stable + 1 : 1

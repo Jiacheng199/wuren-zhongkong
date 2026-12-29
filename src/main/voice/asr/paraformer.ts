@@ -183,6 +183,9 @@ export function createParaformerAsr(options: ParaformerOptions): StreamingAsr {
           language_hints: ['zh'],
           ...(model.startsWith('fun-asr-') ? {} : { inverse_text_normalization_enabled: true, punctuation_prediction_enabled: true }),
           max_sentence_silence: options.maxSentenceSilenceMs ?? 800,
+          // “启用后可防止 VAD 断句切割过长”：主播一口气说很久时服务端也会断句。两款模型的文档都有这一项（见 docs/语音识别选型.md）。
+          // 只是帮忙，口令不靠它：话没说完也会判断（midSentence.ts）
+          multi_threshold_mode_enabled: true,
           heartbeat: true,
           // 百炼热词表绑定创建时的模型，不能带到另一款模型
           ...(options.vocabularyId && model === baseModel ? { vocabulary_id: options.vocabularyId } : {})

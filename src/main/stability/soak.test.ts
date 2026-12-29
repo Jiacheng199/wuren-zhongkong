@@ -183,7 +183,8 @@ describe('连续运行 6 小时', () => {
     expect(max.recent).toBeLessThanOrEqual(RECENT_MAX)
     // 同一个动作同时只会有一个在处理：30 个商品的讲解 / 改价 / 恢复 + 6 个福袋和券
     expect(max.pending).toBeLessThanOrEqual(PRODUCT_COUNT * 3 + 6)
-    expect(max.alerts).toBeLessThanOrEqual(12)
+    // 停用一项挂一条，另外断网、麦克风、改价越界、页面崩溃各最多一条
+    expect(max.alerts).toBeLessThanOrEqual(max.halted + 4)
     expect(max.upcoming).toBeLessThanOrEqual(5)
     expect(max.halted).toBeLessThanOrEqual(PRODUCT_COUNT * 2 + 6)
     expect(max.logs).toBeLessThanOrEqual(2000)
