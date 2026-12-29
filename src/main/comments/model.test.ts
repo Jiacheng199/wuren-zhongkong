@@ -317,6 +317,55 @@ describe('测试连接', () => {
   })
 })
 
+describe('没拿到用量的请求', () => {
+  const answer = (body: unknown, status = 200): FetchLike => async () => ({ ok: status < 300, status, text: async () => (typeof body === 'string' ? body : JSON.stringify(body)) })
+  const reject = (error: unknown): FetchLike => () => Promise.reject(error)
+  const lost = (code: string): Error => Object.assign(new TypeError('fetch failed'), { cause: { code } })
+  /** 真的 fetch 收到中止信号就报错 */
+  const hang: FetchLike = (_u, init) => new Promise((_, no) => init.signal.addEventListener('abort', () => no(init.signal.reason)))
+  const run = async (fetch: FetchLike, abort = false): Promise<unknown[]> => {
+    const onUsage = vi.fn()
+    const ctrl = new AbortController()
+    const p = createOpenAiCompatibleModel({ getApi: () => ({ url: 'https://llm.example.test/v1', model: 'm', key: 'k', onUsage }), fetch }).draft(INPUT, ctrl.signal)
+    if (abort) ctrl.abort()
+    await p.catch(() => undefined)
+    return onUsage.mock.calls.map((c) => c.slice(0, 3))
+  }
+
+  it('等回应时被取消、中途断线、回来的不是 JSON：各记一次没拿到', async () => {
+    const once = [['m', undefined, 'reply']]
+    expect(await run(hang, true)).toEqual(once)
+    expect(await run(reject(lost('UND_ERR_SOCKET')))).toEqual(once)
+    expect(await run(answer('<html>'))).toEqual(once)
+  })
+
+  it('服务商明确报错、根本没连上：不记', async () => {
+    expect(await run(answer('bad key', 401))).toEqual([])
+    expect(await run(answer('busy', 503))).toEqual([])
+    expect(await run(reject(lost('ENOTFOUND')))).toEqual([])
+    expect(await run(reject(lost('ECONNREFUSED')))).toEqual([])
+  })
+
+  it('正常回来的只记一次，不会又算成没拿到', async () => {
+    const usage = { prompt_tokens: 10, completion_tokens: 2 }
+    expect(await run(answer({ choices: [{ message: { content: '{"reply":false}' } }], usage }))).toEqual([['m', usage, 'reply']])
+    expect(await run(answer({ choices: [], usage }))).toEqual([['m', usage, 'reply']])
+  })
+
+  it('试一下超时：算接口测试的，也记一次', async () => {
+    vi.useFakeTimers()
+    try {
+      const onUsage = vi.fn()
+      const p = testReplyModel({ url: 'https://llm.example.test/v1', model: 'm', key: 'k', onUsage }, { fetch: hang })
+      await vi.advanceTimersByTimeAsync(10_001)
+      expect((await p).ok).toBe(false)
+      expect(onUsage.mock.calls.map((c) => c.slice(0, 3))).toEqual([['m', undefined, 'test']])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
 describe('限流和超时', () => {
   beforeEach(() => {
     vi.useFakeTimers()

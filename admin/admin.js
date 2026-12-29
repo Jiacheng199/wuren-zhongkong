@@ -190,7 +190,7 @@ function showUsage(rows) {
     const speech = r.seconds ? (r.seconds / 3600).toFixed(2) + ' 小时' : r.characters ? number(r.characters) + ' 字符' : '—'
     for (const v of [r.model, r.calls, r.input, r.output, speech, r.missing]) tr.insertCell().textContent = number(v)
   }
-  $('usage').replaceChildren(rows.length ? table : el('p', '暂未收到模型响应'))
+  $('usage').replaceChildren(rows.length ? table : el('p', '暂无用量记录'))
 }
 function read(s) {
   revision = s.revision

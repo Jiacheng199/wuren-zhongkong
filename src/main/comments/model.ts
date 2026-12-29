@@ -239,6 +239,18 @@ export function recordUsage(api: ModelApi, body: unknown, feature: 'reply' | 'ex
   }
 }
 
+/** 域名解析不了、连不上：请求没送出去，不会收费 */
+const NOT_SENT = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT'])
+
+/**
+ * 发了请求却没等到结果（超时、被取消、中途断线）：服务商可能照样收费，记一次“没拿到用量”，不编数。
+ * 服务商明确报错的（HTTP 4xx、5xx）和根本没连上的不记。
+ */
+export function recordLost(api: ModelApi, error: unknown, feature: 'reply' | 'explain' | 'media'): void {
+  if (error instanceof ModelHttpError || NOT_SENT.has((error as { cause?: { code?: string } } | null)?.cause?.code ?? '')) return
+  recordUsage(api, undefined, feature)
+}
+
 export function isHttpsUrl(url: string): boolean {
   try {
     return new URL(url).protocol === 'https:'
@@ -284,18 +296,25 @@ export class ModelHttpError extends Error {
 
 /** 发一次 chat completions，返回 choices[0].message.content */
 export async function chat(doFetch: FetchLike, api: ModelApi & { endpoint: string }, messages: { role: string; content: string }[], signal: AbortSignal): Promise<string> {
-  const res = await doFetch(api.endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${api.key}` },
-    body: JSON.stringify({ model: api.model, messages, ...thinkingOptions(api) }),
-    signal
-  })
-  const raw = await res.text()
-  if (!res.ok) throw new ModelHttpError(res.status, shortError(raw, api.key))
+  let raw: string
+  try {
+    const res = await doFetch(api.endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${api.key}` },
+      body: JSON.stringify({ model: api.model, messages, ...thinkingOptions(api) }),
+      signal
+    })
+    raw = await res.text()
+    if (!res.ok) throw new ModelHttpError(res.status, shortError(raw, api.key))
+  } catch (error) {
+    recordLost(api, error, 'reply')
+    throw error
+  }
   let body: { choices?: { message?: { content?: unknown } }[] }
   try {
     body = JSON.parse(raw) as typeof body
   } catch {
+    recordUsage(api, undefined, 'reply')
     throw new Error('接口返回的不是 JSON，不像 OpenAI 兼容接口')
   }
   recordUsage(api, body, 'reply')

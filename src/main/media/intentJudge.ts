@@ -11,7 +11,7 @@
  *   temperature 0、max_tokens 小、不开流式。密钥只放请求头，不进返回值和报错文字。
  * 照 src/main/voice/intentJudge.ts（讲解口令的复核）的做法写，两边各管各的。
  */
-import { ModelHttpError, recordUsage, thinkingOptions, usableApi, type FetchLike, type ModelApi } from '../comments/model'
+import { ModelHttpError, recordLost, recordUsage, thinkingOptions, usableApi, type FetchLike, type ModelApi } from '../comments/model'
 import { realTimers, type Timers } from './controller'
 
 export interface MediaJudgeInput {
@@ -142,6 +142,7 @@ export function createMediaJudge(options: MediaJudgeOptions): MediaJudge {
         try {
           body = JSON.parse(raw) as typeof body
         } catch {
+          recordUsage(api, undefined, 'media')
           return { ok: false, kind: 'invalid', error: '接口返回的不是 JSON', ms: ms() }
         }
         recordUsage(api, body, 'media')
@@ -151,6 +152,7 @@ export function createMediaJudge(options: MediaJudgeOptions): MediaJudge {
         if (!parsed) return { ok: false, kind: 'invalid', error: '模型的回答不合规（不是要求的 JSON）', ms: ms() }
         return { ok: true, ...parsed, ms: ms() }
       } catch (err) {
+        recordLost(api, err, 'media')
         if (timedOut) return { ok: false, kind: 'timeout', error: `超过 ${timeoutMs} 毫秒没答`, ms: ms() }
         if (signal?.aborted) return { ok: false, kind: 'aborted', error: '已经停止', ms: ms() }
         const text = err instanceof Error ? err.message : String(err)
