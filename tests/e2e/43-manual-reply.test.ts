@@ -3,8 +3,10 @@
  *
  * 1. 假页面来评论 → 控制台看到原话 → 打字时又来一批新评论，写的字和位置都不动 → 连点两下“发送” → 假页面评论区出现这句话，只有一条 → 控制台写已回复。
  * 2. 暂停中、百应页面在前面显示着：点“发送”不会发，就地说原因。
+ * 3. 回复发到一半、还排着队的时候，运营点操作台的“讲解”：两件事都做成，回复框里不留字。
+ * 4. 写到一半软件给另一条评论出了确认卡片：输入框还看得见、点得到；先手动回这条，再点卡片的“确认发送”，两条都发出去。
  *
- * 界面上全用真的鼠标点、键盘打，不直接调接口；自动回复全程关着。
+ * 界面上全用真的鼠标点、键盘打，不直接调接口；前三条自动回复关着。
  */
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -58,8 +60,21 @@ function replyKit(app: App) {
         fits: list.scrollWidth <= list.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth }
     })()`)).toEqual({ inside: true, open: true, fits: true })
   }
+  /** 操作台上某个号的“讲解” */
+  const explain = (n: number): Promise<void> => click(`点操作台 ${n} 号的“讲解”`, `[...document.querySelectorAll('.op-row')].find((r) => r.querySelector('.op-idx').innerText.trim() === '${n}')?.querySelector('.op-btn')`)
+  const replyBox = (): Promise<string> => app.js('page', `document.querySelector('textarea[placeholder^="回复观众"]').value`)
   const allLogs = (): string => readdirSync(join(app.userData, 'logs')).map((n) => readFileSync(join(app.userData, 'logs', n), 'utf8')).join('')
-  return { k, js, viewerSays, replies, click, row, buttonIn, rowText, type, box, expand, openReply, expectLayout, allLogs }
+  return { k, js, viewerSays, replies, click, row, buttonIn, rowText, type, box, expand, openReply, expectLayout, explain, replyBox, allLogs }
+}
+
+/** 主窗口最小的时候控制台也最窄 */
+async function smallest(app: App): Promise<void> {
+  await app.run(`
+    const wc = h.need('console')
+    wc.setBackgroundThrottling(false)
+    h.electron.BaseWindow.getAllWindows().find((w) => w.contentView.children.some((v) => v.webContents === wc)).setSize(960, 640)
+  `)
+  await until('窗口变小', () => app.js('console', 'innerHeight <= 640'))
 }
 
 describe.skipIf(!enabled)('联调：控制台看评论、手动回复', { timeout: 120_000 }, () => {
@@ -68,13 +83,7 @@ describe.skipIf(!enabled)('联调：控制台看评论、手动回复', { timeou
     const app = await launchWithScreen({ config, replay: '01:59 欢迎大家' })
     try {
       const m = replyKit(app)
-      // 主窗口最小的时候控制台也最窄
-      await app.run(`
-        const wc = h.need('console')
-        wc.setBackgroundThrottling(false)
-        h.electron.BaseWindow.getAllWindows().find((w) => w.contentView.children.some((v) => v.webContents === wc)).setSize(960, 640)
-      `)
-      await until('窗口变小', () => m.js('innerHeight <= 640'))
+      await smallest(app)
       await m.k.switchPage('static=1')
       await m.k.resume()
       await m.viewerSays('联调观众甲', '这双鞋偏大还是偏小呀')
@@ -161,6 +170,93 @@ describe.skipIf(!enabled)('联调：控制台看评论、手动回复', { timeou
       const s = await m.k.state()
       expect(s.mode).toBe('running')
       expect([...s.pending, ...s.recent]).toEqual([])
+      expect(await m.k.problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
+    } finally {
+      await app.close()
+    }
+  })
+  it('回复发到一半、还排着队时点讲解：都做成，回复框里不留字，也不说是接管', async () => {
+    requireBuild()
+    const app = await launchWithScreen({ config: { ...config, levels: { F1: 'hint', F2: 'confirm', F3: 'hint' } }, replay: '01:59 欢迎大家' })
+    try {
+      const m = replyKit(app)
+      await app.run("h.need('console').setBackgroundThrottling(false)")
+      await m.k.switchPage('static=1')
+      await m.k.resume()
+      await m.viewerSays('联调观众甲', '这双鞋偏大还是偏小呀')
+      await m.viewerSays('联调观众乙', '有没有黑色的')
+      await until('摘要里有评论', () => m.js("document.querySelector('.comment-activity summary')?.innerText.includes('评论回复未开启')"))
+      await m.expand()
+      const done = (n: number) => m.k.waitRecent(`${n} 号讲解的结果`, (r) => r.kind === 'explain' && r.cartIndex === n && r.status !== 'executing')
+
+      await m.openReply('这双鞋偏大还是偏小呀')
+      await m.type('正常码')
+      await m.click('点“发送”', m.buttonIn(m.row('这双鞋偏大还是偏小呀'), '发送'))
+      // 字已经打进百应的回复框、还没按回车：这时候停手就会留在框里
+      await until('回复打进了百应的回复框', async () => (await m.replyBox()) !== '')
+      await m.explain(5)
+      expect(await done(5)).toMatchObject({ status: 'succeeded' })
+      expect(await m.replies()).toEqual(['@联调观众甲 正常码'])
+      expect(await m.replyBox()).toBe('')
+      expect((await m.k.page()).explaining).toBe(5)
+
+      // 软件刚点完 2 号，回复还在等 1 秒的点击间隔，运营又换成 7 号
+      await m.openReply('有没有黑色的')
+      await m.type('有的')
+      await m.explain(2)
+      await m.click('点“发送”', m.buttonIn(m.row('有没有黑色的'), '发送'))
+      await m.explain(7)
+      expect(await done(7)).toMatchObject({ status: 'succeeded' })
+      expect(await m.replies()).toEqual(['@联调观众甲 正常码', '@联调观众乙 有的'])
+      expect(await m.replyBox()).toBe('')
+      expect((await m.k.page()).explaining).toBe(7)
+      const s = await m.k.state()
+      expect(s.recent.filter((r) => r.kind === 'replyComment').map((r) => r.status)).toEqual(['succeeded', 'succeeded'])
+      expect(s.alerts).toEqual([])
+      expect(m.allLogs()).not.toContain('已中止')
+      expect(await m.k.problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
+    } finally {
+      await app.close()
+    }
+  })
+
+  it('写到一半出了别的评论的卡片：输入框还看得见、点得到；先手动回，再确认卡片，两条都发出去', async () => {
+    requireBuild()
+    const ANSWER = '今天下单的话，四十八小时内从仓库发出，周末和节假日顺延，具体到货时间看快递'
+    const app = await launchWithScreen({
+      config: { ...config, limits: { ...config.limits, confirmExpireSec: 60 }, commentReply: { ...config.commentReply, enabled: true }, comments: { answers: [{ id: 'ship', keywords: ['发货'], answer: ANSWER }] } },
+      replay: '01:59 欢迎大家'
+    })
+    try {
+      const m = replyKit(app)
+      await smallest(app)
+      await m.k.switchPage('static=1')
+      await m.k.resume()
+      await until('过了评论助手的启动宽限期', async () => (await m.k.uptime()) > 14, 30_000)
+      await m.viewerSays('联调观众甲', '这双鞋偏大还是偏小呀')
+      await until('摘要里有评论', () => m.js("document.querySelector('.comment-activity summary')?.innerText.includes('未识别为问题')"))
+      await m.expand()
+      await m.openReply('这双鞋偏大还是偏小呀')
+      await m.type('正常码')
+      await m.viewerSays('联调观众乙', '什么时候发货呀')
+      const card = await m.k.waitPending('给乙的回复', (r) => r.kind === 'replyComment')
+      await until('卡片显示出来', () => m.js("!!document.querySelector('.pcard .btn-confirm')"))
+      await sleep(300)
+      // 不滚动，直接看这几样是不是都露着、没被盖住
+      const seen = (find: string): Promise<boolean> =>
+        m.js(`(() => { const el = ${find}, r = el.getBoundingClientRect(), x = r.x + r.width / 2
+          return [r.top + 2, r.top + r.height / 2, r.bottom - 2].every((y) => el.contains(document.elementFromPoint(x, y))) })()`)
+      const send = m.buttonIn(m.row('这双鞋偏大还是偏小呀'), '发送')
+      expect({ box: await seen("document.querySelector('.ca-row textarea')"), send: await seen(send), confirm: await seen("document.querySelector('.pcard .btn-confirm')"), takeover: await seen("document.querySelector('button.takeover')") })
+        .toEqual({ box: true, send: true, confirm: true, takeover: true })
+      expect(await m.box()).toMatchObject({ value: '正常码', focused: true })
+
+      await m.click('点“发送”', send)
+      await until('手动回复发出去', async () => (await m.replies()).length === 1, 15_000)
+      await m.click('点卡片的“确认发送”', "document.querySelector('.pcard .btn-confirm')")
+      expect(await m.k.waitRecent('给乙的回复的结果', (r) => r.id === card.id && r.status !== 'executing')).toMatchObject({ status: 'succeeded' })
+      expect(await m.replies()).toEqual(['@联调观众甲 正常码', `@联调观众乙 ${ANSWER}`])
+      expect((await m.k.state()).alerts).toEqual([])
       expect(await m.k.problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
     } finally {
       await app.close()

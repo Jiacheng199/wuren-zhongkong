@@ -161,6 +161,27 @@ describe('手动回复', () => {
     expect($<HTMLTextAreaElement>('textarea').value).toBe('写到一')
   })
 
+  it('写到一半上面出了确认卡片、留给评论的地方变小：把正在写的滚回看得见的地方；没在写就不动', async () => {
+    let resized!: () => void
+    vi.stubGlobal('ResizeObserver', class { constructor(fn: () => void) { resized = fn } observe() {} disconnect() {} })
+    const shown: string[] = []
+    Element.prototype.scrollIntoView = function () { shown.push(this.className) }
+    host.className = 'wzk-scroll'
+    try {
+      await mount([comment(1)])
+      await expand()
+      await click(button('回复'))
+      shown.length = 0
+      resized()
+      expect(shown).toEqual(['ca-form', 'op-input'])
+      $<HTMLTextAreaElement>('textarea').blur()
+      resized()
+      expect(shown).toHaveLength(2)
+    } finally {
+      delete (Element.prototype as Partial<Element>).scrollIntoView
+    }
+  })
+
   it('写到一半把“最近评论”收起来再展开，写的字还在', async () => {
     await mount([comment(1)])
     await expand()

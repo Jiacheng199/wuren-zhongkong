@@ -32,7 +32,8 @@
  * 或者页面认出是账号自己的评论（PageComment 上的 self），就当作自己的回复，不匹配、不进高频统计。
  *
  * 运营在控制台手动回复一条（replyManually，RD-0026）：上面这些条件都不看，运营点“发送”就是确认；
- * 发出去的文字同样记成自己的，同一位观众的冷却也从这时算起，这条评论原来的卡片、正在起草的都作废。
+ * 同一位观众的冷却也从这时算起，这条评论原来的卡片、正在起草的都作废。发出去的文字只认一次回显：手动回的话常常很短，
+ * 像上面那样记 10 分钟，观众说一样的话就漏了。
  *
  * 隐私：reason 和 summary 会进操作日志，都不带昵称；只有要发出去的 replyText 里有“@昵称”。
  */
@@ -164,6 +165,8 @@ const MAX_QUESTION_CHARS = 40
 /** 讲解中的那一行滚出屏幕、核对不到超过这么久，就不再当它是“正在讲解”：宁可不回，不拿别的商品的资料去答 */
 export const STALE_EXPLAIN_MS = 3 * 60_000
 const OWN_TEXT_MEMORY_MS = 10 * 60 * 1000
+/** 手动回复出了结果、还没读到回显时，再等这么久 */
+const MANUAL_ECHO_MS = 30_000
 
 const QUESTION_PATTERN = /[?？]|吗|嘛|什么|怎么|多少|几|哪|有没有|能不能|可不可以|是不是|啥|咋|呢/
 const CONTACT_PATTERN = /https?:|www\.|\.com|微信|vx|wx|qq|1[3-9]\d{9}/i
@@ -333,6 +336,8 @@ export function createReplyProposer(options: {
     statuses.set(id, { label, final: !OPEN_STATUSES.has(status) })
   }
   const sentTexts = new Map<string, number>()
+  /** 手动回复的动作编号 → 发出去的全文。没出结果前一样的都算自己的（观众可能抢先说了同样的话），出了结果最多再认一条 */
+  const echoes = new Map<string, { text: string; seen: boolean; until: number }>()
   let openId: string | undefined
   /** 手动回复在等的结果 */
   const waiting = new Map<string, (result: ManualReplyResult) => void>()
@@ -340,6 +345,9 @@ export function createReplyProposer(options: {
     const done = waiting.get(record.id)
     if (!done || record.status === 'executing') return
     waiting.delete(record.id)
+    const echo = echoes.get(record.id)
+    if (echo?.seen) echoes.delete(record.id)
+    else if (echo) echo.until = now() + MANUAL_ECHO_MS
     if (record.status === 'succeeded') return done({ ok: true })
     const why = record.detail ?? '没发成，再试一次'
     // 接管时停在哪一步不知道
@@ -510,6 +518,14 @@ export function createReplyProposer(options: {
         if (t - at > OWN_TEXT_MEMORY_MS) sentTexts.delete(sent)
         else if (sent === norm || sent === bare) return true
       }
+      for (const [id, echo] of echoes) {
+        if (t > echo.until) echoes.delete(id)
+        else if (echo.text === norm) {
+          if (echo.until === Infinity) echo.seen = true
+          else echoes.delete(id)
+          return true
+        }
+      }
       return bare !== '' && answers.some((a) => a.enabled !== false && normalizeText(a.answer) === bare)
     },
 
@@ -601,9 +617,8 @@ export function createReplyProposer(options: {
       proposal?.drop()
       const t = now()
       if (name !== undefined) lastByUser.set(name, t)
-      // 只记全文：手动回复常常很短，去掉 @昵称 再比会把观众说的同样的话当成自己发的
-      sentTexts.set(normalizeText(full), t)
       const actionId = accepted.id
+      echoes.set(actionId, { text: normalizeText(full), seen: false, until: Infinity })
       statuses.set(actionId, { label: STATUS_LABELS.executing, final: false })
       const done = new Promise<ManualReplyResult>((resolve) => waiting.set(actionId, resolve))
       // 没有要等的步骤时，这会儿可能已经有结果了

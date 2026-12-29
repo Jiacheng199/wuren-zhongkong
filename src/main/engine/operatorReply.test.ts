@@ -92,12 +92,26 @@ describe('运营手动回复', () => {
     expect(t.calls.map((c) => c.record.replyText)).toEqual(['第一句', '第二句', '第三句'])
     expect(t.engine.submit(auto('48 小时发货')).detail).toContain('单场上限（2 条）')
 
-    const u = setup()
-    u.send('第一句')
-    await tick(2000)
-    expect(u.engine.submit(auto('48 小时发货')).detail).toBe('两次回复至少间隔 30 秒')
-    await tick(30_000)
-    expect(u.engine.submit(auto('48 小时发货')).status).toBe('pendingConfirm')
+    // 自动回复之间照样隔 30 秒，中间手动发过也一样
+    const u = setup({ reply: { level: 'auto' } })
+    u.engine.submit(auto('自动一'))
+    await tick(5000)
+    u.send('手动一句')
+    await tick(5000)
+    expect(u.calls.map((c) => c.record.replyText)).toEqual(['自动一', '手动一句'])
+    expect(u.engine.submit(auto('自动二')).detail).toBe('两次回复至少间隔 30 秒')
+  })
+
+  it.each(['confirm', 'auto'] as const)('别的评论已经出了卡片（%s）：运营手动回了一条，那张卡片照样发得出去', async (level) => {
+    const { engine, calls, find, send } = setup({ reply: { level } })
+    const card = engine.submit(auto('48 小时发货'))
+    await tick(1000)
+    send('有的')
+    await tick(1500)
+    if (level === 'confirm') engine.confirm(card.id)
+    await tick(5000)
+    expect(find(card.id)).toMatchObject({ status: 'succeeded' })
+    expect(calls.map((c) => c.record.replyText)).toEqual(['有的', '48 小时发货'])
   })
 
   it('已暂停、只读、没开播：不发，说清楚为什么，什么都不记', () => {
@@ -154,6 +168,15 @@ describe('运营手动回复', () => {
     expect(calls).toHaveLength(1)
     await tick(60_000)
     expect(send().ok).toBe(true)
+  })
+
+  it('执行超时叫停的，说不准发没发出去：不许马上再发同一句', async () => {
+    const { calls, find, send } = setup({ execMs: 600_000 })
+    const r = send()
+    await tick(16_000)
+    expect(find(r.id)).toMatchObject({ status: 'failed', detail: expect.stringContaining('没有结果，已叫停') })
+    expect(send()).toMatchObject({ ok: false, message: expect.stringContaining('60 秒内刚发过') })
+    expect(calls).toHaveLength(1)
   })
 
   it('明确没发出去的可以马上再发同一句，也不占条数', async () => {

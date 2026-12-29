@@ -22,7 +22,7 @@
  *   文字 1–100 字、发送间隔、单场上限、同一段文字 60 秒内不重复；连续 2 次没发出去就停用，接管后再恢复才重新打开。
  *   自动档（第 14 条，2026-12-13 起放开）：配置里选了 auto 就认，不看 allowAuto；连续 2 次没发出去，本场退回确认档。
  *
- *   运营在控制台手动回复 replyByOperator（RD-0026）：不出卡片、不倒数，不看开没开、间隔和单场上限，但计入条数和间隔；
+ *   运营在控制台手动回复 replyByOperator（RD-0026）：不出卡片、不倒数，不看开没开、间隔和单场上限，但计入条数；
  *   没发成只告警，不算进上面的连续失败，发成了也不解除停用。
  *
  * 听到口令直接讲解（第 13 条）：config.voiceDirectExplain.enabled 打开时，语音触发、商品表里能确定是哪个商品、
@@ -315,7 +315,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     minIntervalMs: REPLY_DEFAULT_INTERVAL_SEC * 1000,
     maxPerSession: REPLY_DEFAULT_MAX_PER_SESSION
   }
-  /** 上一次真正发送（调用执行器）的时间 */
+  /** 上一次真正发送（调用执行器）的时间。运营手动发的不算：别的评论已经出了卡片、在倒数，不能因此发不出去 */
   let lastReplyAt = Number.NEGATIVE_INFINITY
   /** 本场已经发了几条 */
   let replyCount = 0
@@ -786,8 +786,8 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     attempts.set(id, attempt)
     const key = actionKey(record)
     if (record.kind === 'replyComment') {
-      lastReplyAt = now()
-      replyTextAt.set(record.replyText ?? '', lastReplyAt)
+      if (!operatorReplies.has(id)) lastReplyAt = now()
+      replyTextAt.set(record.replyText ?? '', now())
       if (attempt === 1) replyCount++
     } else if (record.kind !== 'explainPop') {
       // 续弹不参与去重和间隔，不记

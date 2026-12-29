@@ -111,8 +111,21 @@ function ReplyForm({ row, draft, sending, onChange, onSend, onClose }: { row: Co
   const box = useRef<HTMLTextAreaElement>(null)
   const form = useRef<HTMLDivElement>(null)
   useEffect(() => {
+    // 放不下整个输入区时，先保证看得见正在打的字
+    const reveal = (): void => {
+      form.current?.scrollIntoView?.({ block: 'nearest' })
+      box.current?.scrollIntoView?.({ block: 'nearest' })
+    }
     box.current?.focus()
-    form.current?.scrollIntoView?.({ block: 'nearest' })
+    reveal()
+    // 上面出了确认卡片、告警，留给这里的地方会变小：正在写的不能被挤到看不见
+    const area = form.current?.closest('.wzk-scroll')
+    if (!area || typeof ResizeObserver === 'undefined') return
+    const watch = new ResizeObserver(() => {
+      if (form.current?.contains(document.activeElement)) reveal()
+    })
+    watch.observe(area)
+    return () => watch.disconnect()
   }, [])
   const { body, length } = composeReply(draft.text, draft.mention ? row.mention : undefined)
   const tooLong = length > PLATFORM_REPLY_MAX

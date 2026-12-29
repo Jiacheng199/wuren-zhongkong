@@ -262,6 +262,70 @@ describe('手动回复', () => {
     expect(texts()).toEqual(['正常码'])
   })
 
+  it('观众没有昵称（没有冷却可挡）：起草到一半运营回了，模型回来也不出卡片', async () => {
+    let answer!: (out: ReplyModelOutput) => void
+    const { say, reply, engine, texts } = setup({ reply: { source: 'model' }, draft: () => new Promise((resolve) => (answer = resolve)) })
+    say('', '这双偏大吗')
+    await tick(0)
+    void reply('这双偏大吗', '正常码')
+    await tick(1000)
+    answer({ reply: true, text: '按平时的码拍' })
+    await tick(1000)
+    expect(engine.getState().pending).toEqual([])
+    expect(texts()).toEqual(['正常码'])
+  })
+
+  it('当时没起草、运营自己回了的评论，页面又报一遍也不起草', async () => {
+    const draft = vi.fn(async (): Promise<ReplyModelOutput> => ({ reply: true, text: '按平时的码拍' }))
+    const { say, reply, row, engine } = setup({ reply: { source: 'model' }, draft })
+    say('乙', '几码合适')
+    await tick(0)
+    say('', '这双偏大吗')
+    expect(row('这双偏大吗').status).toBe('上一条回复仍在处理')
+    void reply('这双偏大吗', '正常码')
+    engine.cancel(engine.getState().pending[0]!.id)
+    await tick(2000)
+    say('', '这双偏大吗', { appended: undefined })
+    await tick(0)
+    expect(row('这双偏大吗').status).toBe('疑似重复评论，仅记录')
+    expect(draft).toHaveBeenCalledTimes(1)
+  })
+
+  it('手动回的话很短，后来观众说了一样的：照常列出来、照常处理，记录里不算软件发的', async () => {
+    const { say, reply, row, feed, records } = setup()
+    say('甲', '有黑色吗')
+    void reply('有黑色吗', '有的')
+    await tick(1000)
+    expect(records.at(-1)).toMatchObject({ user: '我的小店', own: true })
+    say('乙', '有的')
+    expect(row('有的')).toMatchObject({ user: '乙', status: '未识别为问题' })
+    expect(records.at(-1)!.own).toBeUndefined()
+    expect(feed()).toHaveLength(2)
+  })
+
+  it('还没出结果时观众抢先说了一样的话：真的回显照样认得出，不当成观众的评论', async () => {
+    const { say, reply, feed } = setup()
+    say('甲', '有黑色吗')
+    void reply('有黑色吗', '有的')
+    say('乙', '有的')
+    await tick(1000)
+    expect(feed().some((r) => r.user === '我的小店')).toBe(false)
+  })
+
+  it('没读到回显的：30 秒内第一条一样的算自己发的，之后不算', async () => {
+    const { say, reply, results, records, feed } = setup()
+    say('甲', '有黑色吗')
+    results.push({ ok: false, verified: false, detail: '按了回车，但回复框没有清空' }, { ok: false, verified: false, detail: '按了回车，但回复框没有清空' })
+    void reply('有黑色吗', '有的')
+    await tick(5000)
+    say('我的小店', '有的')
+    expect(records.at(-1)!.own).toBe(true)
+    void reply('有黑色吗', '有的')
+    await tick(31 * SEC)
+    say('乙', '有的')
+    expect(feed()[0]).toMatchObject({ user: '乙', text: '有的' })
+  })
+
   it('列表里已经挤下去的评论，写到一半照样能发', async () => {
     const { say, row, assistant, texts, feed } = setup()
     say('甲', '有黑色吗')
