@@ -904,6 +904,8 @@
           addComment,
           setFault(name, on) { if (on) faults.add(name); else faults.delete(name) },
           setOnline(n) { state.online = n; renderHeader() },
+          /** 讲解第几号（像在手机上点的，不用鼠标）；同场的另一页一起变 */
+          explain(index) { setExplaining(index); paired?.postMessage(index) },
           openOverlay() { state.overlay = true; renderOverlay() },
           closeOverlay() { state.overlay = false; renderOverlay() },
           setIdleModal(on, opts) {

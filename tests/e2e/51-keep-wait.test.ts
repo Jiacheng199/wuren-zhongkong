@@ -56,7 +56,7 @@ function waitKit(app: App) {
   /** 1 号在讲解（像是在手机上点的）。不用鼠标点：Windows 上藏着的窗口页面很窄，按钮会被右边那一栏盖住 */
   const explainOne = async (): Promise<void> => {
     await until('假页面好了', () => app.js('page', '!!window.__mock'))
-    await app.js('page', '__mock.state.explaining = 1; __mock.scrollListTo(0)')
+    await app.js('page', '__mock.explain(1); __mock.scrollListTo(0)')
     await until('读到 1 号在讲解', async () => (await k.state()).currentExplain?.cartIndex === 1)
   }
   const scrollTo = (px: number): Promise<unknown> => app.js('page', `__mock.scrollListTo(${px})`)
