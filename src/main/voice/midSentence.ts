@@ -10,6 +10,7 @@
  *    一个号码最多问 2 次，一句话里 20 秒内最多问 6 次（带动作词的明确口令除外）；用完了就先不问，这句说完照老办法来。
  *    后半句像撤回、像在播报订单而没提交的（“不对”“不用讲”也可能说的是别的事），说完时不管次数，拿整句再问一次。
  *    先答了观众、接着又明确说要讲（“有朋友问 7 号链接多少钱，来看 7 号链接”）：算新的一次，马上问，不接着上一次等。
+ *    隔一会儿又提到、没有动作词的（“谢谢支持……旁边这双 7 号链接”），规则分不清是不是还在感谢，也当新的一次让模型定。
  * 3. 模型说“要讲”也不马上点：要等这个小句说完、或号码后面说了 8 个字（最晚到听到号码 2.2 秒），
  *    “来看 7 号链接……卖完了”“7 号链接……有吗”这样才来得及拦。交给引擎前再看一眼后面的话：
  *    撤回了、改口了就不点；冒出“卖完了”“有吗”“待会”“又出了一单”这类问的时候还没说到的，就拿新的话再问一次。
@@ -54,13 +55,15 @@ const FIRM: ReadonlySet<BlockReason> = new Set(['negation', 'finished', 'stock',
  * 紧跟在价格、尺码后面的“不对”“说错”（“三百九，不对，一百九”）说的是报错价，也不算。
  */
 const PRICE_CHARS = '0-9零一二两三四五六七八九十百千块钱元码'
+/** “不要不要”也是撤回，“要不要”是在问 */
+const DONT = '(?<!(?<!不)要)不要'
 const WITHDRAW_RE = new RegExp(
   [
     `(?:^|(?<![${PRICE_CHARS}])[，,。！!？?\\s]|号)不对(?!称)`,
     `(?<![${PRICE_CHARS}][，,。]?我?)说错`,
-    '(?:(?<![特分])别|(?<!要)不要|不用|不)讲(?![究价虚话])',
-    '(?:(?<![特分])别|(?<!要)不要|先不)切(?![走出近远])',
-    '(?:先别|(?<!要)不要)(?:上(?![班脚身当车错])|了?(?=[，,。！!]|$))',
+    `(?:(?<![特分])别|${DONT}|不用|不)讲(?![究价虚话])`,
+    `(?:(?<![特分])别|${DONT}|先不)切(?![走出近远])`,
+    `(?:先别|${DONT})(?:上(?![班脚身当车错])|了?(?=[，,。！!]|$))`,
     '先别(?:弹|置顶)',
     '不要[0-9一二两三四五六七八九十]{1,3}号',
     '取消讲解'
@@ -302,6 +305,9 @@ export function createMidSentenceReview(deps: MidSentenceDeps): MidSentenceRevie
     t.state = 'done'
   }
 
+  /** 运营动手以前说的号：后面说到别的号时，模型、规则又回头选了它，也不管 */
+  const outdated = (t: Track, m: SeenMention | undefined): boolean => m !== undefined && m.cartIndex !== t.cartIndex && m.spokenAt <= actedAt
+
   /** 跟着最后说到的那个号码 */
   const follow = (s: Talking, v: SentenceVerdict): void => {
     const f = v.focus
@@ -324,8 +330,10 @@ export function createMidSentenceReview(deps: MidSentenceDeps): MidSentenceRevie
         }
         return
       }
+      // 又提到一次、模型还没听过，规则按“感谢”“提问”挡掉了：引子可能是很前面那句的，让模型定
+      const unheard = f.id > t.askedLast && v.blocked.some((b) => b.cartIndex === f.cartIndex && (b.reason === 'thanks' || b.reason === 'question'))
       // 上次说不讲，或者讲过去以后页面又换成别的了：隔了一阵、规则也认为要讲，才算新的一次
-      if (!restated && (v.rule?.cartIndex !== f.cartIndex || (!s.final && f.spokenAt - t.askedAt < SAME_NUMBER_MS))) return
+      if (!restated && !unheard && (v.rule?.cartIndex !== f.cartIndex || (!s.final && f.spokenAt - t.askedAt < SAME_NUMBER_MS))) return
     } else if (t && f.cartIndex === t.cartIndex) return
     // 前一个号正等着再听两个字：后面说的这个号没推翻它（推翻的已经中止了），不用再等
     if (t?.state === 'held') t.release?.()
@@ -363,6 +371,10 @@ export function createMidSentenceReview(deps: MidSentenceDeps): MidSentenceRevie
     const command = withdrawn === 'yes' || (firm && rule?.loose) ? undefined : rule && doubt ? { ...rule, uncertain: doubt } : rule
     const view = doubt && !command ? { explain: false, reason: BLOCK_REASON_TEXT[doubt] } : ruleView(command, v)
     t.state = 'done'
+    if (outdated(t, ruleMention)) {
+      s.acted = true
+      return t.failed?.drop('已人工操作')
+    }
     if (t.failed) {
       const { outcome } = t.failed
       deps.onJudged({ sentenceId: s.id, text: v.text, candidates: v.candidates.length > 0 ? v.candidates : [t.cartIndex], rule: view, ms: outcome.ms, spokenAt: t.spokenAt, error: outcome.error, decidedBy: 'rule' })
@@ -448,6 +460,7 @@ export function createMidSentenceReview(deps: MidSentenceDeps): MidSentenceRevie
         t.state = 'retry'
         return
       }
+      if (outdated(t, mention)) return drop('已人工操作')
       said()
       t.state = 'done'
       fire(s, t, modelCommand(now.text, n, now.rule), mention)
