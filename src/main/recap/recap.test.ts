@@ -63,6 +63,20 @@ describe('口令的结果和延迟', () => {
     expect(r.operator.interventions).toBe(0)
   })
 
+  it('用时从主播说出号码算起，不从交给引擎算：慢在前面也看得出来；操作日志里也写；旧日志没记就从交给引擎算', async () => {
+    const { engine, say, report, store } = setup('auto')
+    await tick(60 * SEC)
+    engine.submit({ kind: 'explain', feature: 'F2', level: 'auto', cartIndex: 3, summary: '该切到 3 号了', reason: { type: 'voice', text: '下方3号链接', verb: '提到链接', cartIndex: 3, spokenAt: Date.now() - 40 * SEC } })
+    await tick(20 * SEC)
+    // 说出来 40 秒后才交给引擎 + 倒数 3 秒 + 执行 1.2 秒
+    expect(report().voice.latencyDirect).toMatchObject({ count: 1, p50: 44_200 })
+    expect(store.recent(50).find((l) => l.status === 'succeeded')?.detail).toContain('从说出号码算起 44.2 秒')
+    say(2)
+    await tick(20 * SEC)
+    expect(report().voice.latencyDirect).toMatchObject({ count: 2, p50: 4200, max: 44_200 })
+    expect(store.recent(50).filter((l) => l.detail?.includes('从说出号码算起'))).toHaveLength(1)
+  })
+
   it('等人点的：确认、取消、没人点作废分开记，确认和取消算人工干预，取消算疑似误触发', async () => {
     const { engine, say, report } = setup('confirm')
     const a = say(1)
@@ -427,6 +441,20 @@ describe('读话术记录', () => {
     expect(report.voice).toMatchObject({ ignoredMentions: 3, judge: { total: 3, vetoed: 1, rescued: 1, failed: 1 } })
     expect(report.suspects.missed).toMatchObject([{ text: '大家看一下六号', why: expect.stringContaining('没带“链接”') }])
     expect(report.alerts).toEqual([{ message: '麦克风没声音', count: 2, firstAt: T0 + 5 * MIN, elapsedMs: 5 * MIN }])
+  })
+
+  it('一口气说很久的一句话有好几条备注：都读得出来，时间按号码说出来的那一刻', () => {
+    const row = (time: string, text: string, note: string): string => `${time},00:10:00,"${text}","${note}"\r\n`
+    const data = parseTranscript([
+      '时间,开播时长,内容,备注\r\n' +
+        row('2026-12-14 00:00:30', '很长的一句', '23:59:20 触发讲解 7 号链接（模型确认），说出号码后 1.6 秒；23:59:20 模型：要讲 7 号（在介绍），规则：要讲 7 号，按模型（600 毫秒）；' +
+          '23:59:50 模型：不讲（拿来对比），规则：要讲 6 号，按模型（500 毫秒）；00:00:10 模型复核没成（超时，共等 1500 毫秒），按规则走；规则：要讲 5 号；23:59:30 提到 3 号链接，没触发讲解（在感谢、播报订单）')
+    ])
+    expect(data.judge).toEqual({ total: 3, vetoed: 1, rescued: 0, failed: 1 })
+    expect(data.ignored.map((m) => [m.cartIndex, m.why, new Date(m.at).toTimeString().slice(0, 8), new Date(m.at).getDate()])).toEqual([
+      [3, '在感谢、播报订单', '23:59:30', 13],
+      [6, '模型：拿来对比', '23:59:50', 13]
+    ])
   })
 
   it('还在播：算到现在；软件关了没记到下播：算到最后一次活动；重开接着记是同一场', async () => {

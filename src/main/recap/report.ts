@@ -62,6 +62,15 @@ export function groupActions(logs: readonly LogEntry[]): Action[] {
   return [...byId.values()]
 }
 
+/**
+ * 主播说出这个号码的时间，口令的用时从这里算。以前从交给引擎那一刻算：主播一口气说一分钟不停顿时，
+ * 等他说完的那几十秒就看不见了。0.1.147 及以前的日志里没有记，退回交给引擎的时间。
+ */
+function spokenAtOf(action: Action): number {
+  const spokenAt = action.reason?.type === 'voice' ? action.reason.spokenAt : undefined
+  return spokenAt !== undefined && spokenAt <= action.first.at ? spokenAt : action.first.at
+}
+
 function outcomeOf(action: Action): VoiceOutcome {
   const { status, detail = '' } = action.last
   switch (status) {
@@ -154,10 +163,10 @@ export function buildRecap(session: RecapSession, allLogs: readonly LogEntry[], 
     outcomes[outcome] = (outcomes[outcome] ?? 0) + 1
     if (outcome === 'succeeded' && action.kind === 'explain') {
       const waited = action.entries.some((e) => e.status === 'pendingConfirm')
-      ;(waited ? confirmed : direct).push(action.last.at - action.first.at)
+      ;(waited ? confirmed : direct).push(action.last.at - spokenAtOf(action))
     }
     const reason = action.reason as { text: string }
-    mentions.push({ at: action.first.at, text: reason.text, ...(action.cartIndex !== undefined ? { cartIndex: action.cartIndex } : {}), action, outcome })
+    mentions.push({ at: spokenAtOf(action), text: reason.text, ...(action.cartIndex !== undefined ? { cartIndex: action.cartIndex } : {}), action, outcome })
   }
   for (const m of transcript.ignored) mentions.push({ at: m.at, text: m.text, ...(m.cartIndex !== undefined ? { cartIndex: m.cartIndex } : {}), ignoredWhy: m.why })
   for (const m of transcript.bare) mentions.push({ at: m.at, text: m.text, ignoredWhy: '只说了“几号”，没带“链接”，也没有动作词' })

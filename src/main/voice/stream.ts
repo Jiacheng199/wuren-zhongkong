@@ -2,7 +2,8 @@
  * 流式识别结果 → 口令。
  *
  * 语音识别对同一句话会不断给出“中间结果”，最后给一次“最终结果”。规则：
- * 1. 同一句话（sentenceId 相同）最多触发一次。触发后这句话后面的中间结果、最终结果都不再触发。
+ * 1. 同一句话（sentenceId 相同）里说的同一个号码最多触发一次，后面的中间结果、最终结果都不再触发它。
+ *    主播常常一口气说一分多钟不断句，所以后面又说到别的号码时可以再触发（改口、换品），见 mentions.ts。
  * 2. 最终结果解析出口令（把握分够）就触发。
  * 3. 为了快，中间结果也可以提前触发：同一个口令（同动作、同号码）在连续 stableInterims 次中间结果里
  *    都解析出来，才算“说稳了”。号码后面必须已经出现“号”才会被认出（见 parse.ts），
@@ -12,14 +13,18 @@
  * 5. 识别服务有时会把一句话切成两句，所以跨句也去重：同一个讲解口令 crossSentenceDedupeMs 内只触发一次。
  *    停止口令不去重（多停一次没有坏处）。
  * 6. 一句话里说了两个号码时取后一个，规则在 parse.ts。
- * 7. 宽松命中（没有动作词）和拿不准的（uncertain，见 parse.ts 第 8 条）只认一句话说完的最终结果，不提前触发。
+ * 7. 宽松命中（没有动作词）和拿不准的（uncertain，见 parse.ts 第 8 条）不能刚听到号码就触发，要等一句话说完，
+ *    或者号码后面又说了一截（heardEnough）：“3 号链接……卖完了”“3 号链接……有没有加绒的”都要等得到后半句。
  * 8. 识别把一句话切成两句（“你问的是”｜“8 号链接吗”，“感谢张姐下单”｜“8 号链接”）：前一句的最终结果是
  *    没说完的感谢、提问引子（parse.ts 的 isRespondLeadIn），而且后一句在 leadInMs（默认 3 秒）内开始，
  *    后一句没有动作词的不算，有动作词的标成拿不准（uncertain: 'leadIn'）。前一句只能用来否决，不能用来凑出口令。
  *    时间用识别结果里的 at（识别那层用注入的时钟打的）。
+ * 9. 句子很长时只解析最后一个号码附近的一段（focusWindow）。停止口令按小句另找一遍（findStopClauses）：
+ *    按整句长短给把握分的话，说了几十秒以后再喊停就听不到了。
  */
 import type { VoiceCommand, VoiceCommandTemplate } from '@shared/types'
-import { analyzeVoiceCommand, isRespondLeadIn, normalizeText, UNCERTAIN_CONFIDENCE, type BlockedMention, type ParsedVoiceCommand } from './parse'
+import { analyzeVoiceCommand, findStopClauses, isRespondLeadIn, locateNumbers, normalizeText, UNCERTAIN_CONFIDENCE, type BlockedMention, type BlockReason, type NumberMention, type ParsedVoiceCommand } from './parse'
+import { createMentionTracker, focusWindow, type MentionTracker, type SeenMention } from './mentions'
 
 export interface AsrResult {
   /** 同一句话的中间结果和最终结果用同一个 id */
@@ -49,13 +54,24 @@ export interface FiredCommand {
   /** 是不是由中间结果提前触发的 */
   early: boolean
   at: number
+  /** 主播说出这个号码的时间（第一次识别出来），算用时从这里起 */
+  spokenAt?: number
 }
 
-interface SentenceState extends SentenceVerdict {
+interface SentenceState extends Omit<SentenceVerdict, 'skipped'> {
   lastKey?: string
   stable: number
   /** 这句话第一次出现的时间 */
   firstAt?: number
+  tracker: MentionTracker
+  /** 触发过的是哪个号码（SeenMention.id）、什么时候触发的 */
+  firedId?: number
+  firedAt?: number
+  /** 每个号码最后一次判断时为什么没算，按编号记：后面的话太长、它已经不在判断的那一段里时还查得到 */
+  why: Map<number, BlockedMention & { spokenAt: number }>
+  /** 已经触发过几个单独成句的停止口令 */
+  stops: number
+  lastStop?: string
 }
 
 /** 一句话的结论：触发了什么、哪些号码没算以及原因（给日志、话术记录用） */
@@ -65,6 +81,19 @@ export interface SentenceVerdict {
   fired?: ParsedVoiceCommand
   blocked: BlockedMention[]
   candidates: number[]
+  /** 判断用的那一段（句子不长就是整句） */
+  text: string
+  /** 整句一共几个字（不算标点） */
+  length: number
+  /** 这句话里的号码 */
+  mentions: SeenMention[]
+  /** 最后说到的那个号码：判断围着它 */
+  focus?: SeenMention
+  /** 整句话里提到了但没算的号码（blocked 只有判断的那一段里的），带说出来的时间 */
+  skipped: Array<BlockedMention & { spokenAt: number }>
+  /** 按规则现在会怎么做（还没触发也有），和它用的是哪个号码 */
+  rule?: ParsedVoiceCommand
+  ruleMention?: SeenMention
 }
 
 const MAX_TRACKED_SENTENCES = 50
@@ -72,9 +101,35 @@ export const DEDUPE_MS = 5000
 
 const keyOf = (cmd: VoiceCommand): string => `${cmd.type}:${cmd.cartIndex ?? ''}`
 
+/** 号码后面说得够多了：规则要看的后半句（卖完了、有没有、是吧）已经听得到，和整句说完再判断一样 */
+export const heardEnough = (m: NumberMention): boolean => (m.after >= 12 && m.closed >= 0) || m.after >= 25
+/** 拿来对比、并列着说的（“跟 6 号链接一样”“5 号或者 6 号链接”）：没有动作词时不提前触发，等整句说完 */
+const COMPARE_BEFORE = /(比|跟|和|像|不如|除了|或者|还是|以及)(?:我们|咱们)?(?:的|这个|那个|这款|那款)*$/
+const COMPARE_AFTER = /^.{0,8}(比|同款|一样|区别|相比|差不多)/
+export function soundsLikeCompare(raw: string, m: Pick<NumberMention, 'start' | 'end'>): boolean {
+  return COMPARE_BEFORE.test(normalizeText(raw.slice(0, m.start)).text) || COMPARE_AFTER.test(normalizeText(raw.slice(m.end)).text)
+}
+
+/** 号码后面紧跟着的这些话，规则按小句看不全（“7 号链接，已经卖完了”“7 号链接待会再讲”） */
+const TAIL_DOUBTS: Array<[BlockReason, RegExp]> = [
+  ['stock', /卖完|没货|抢完|抢光|卖光|拍完|下架|售罄|断货|补货|没有了/],
+  ['finished', /(讲|说|介绍|过|看)完|(讲|说|介绍)过/],
+  ['later', /待会|等会|等一会|一会儿?再|稍后|下次|明天(再|讲|给|上)/],
+  ['negation', /先不|不讲|不说|不介绍/],
+  ['question', /吗|是吧|对吧|对不对|是不是|多少钱|有没有|能不能/],
+  ['thanks', /出单|下单了|拍了一单|被拍/]
+]
+/** 号码后面十个字里有没有让人拿不准的话。只用来多听一会儿、再问一次或改成出卡片，不拿它当命中 */
+export function tailDoubt(raw: string, m: Pick<NumberMention, 'end'>): BlockReason | undefined {
+  const tail = normalizeText(raw.slice(m.end)).text.slice(0, 10).replace(/好吗|好不好|行吗|可以吗/g, '')
+  return TAIL_DOUBTS.find(([, re]) => re.test(tail))?.[0]
+}
+
 export interface PushOptions {
-  /** 复核只看终句，等真正交给引擎再记去重。 */
+  /** 由模型复核：中间结果只判断不触发（什么时候问模型由 index.ts 定），等真正交给引擎再记去重。 */
   review?: boolean
+  /** 页面上核对过的、正在讲解的序号 */
+  current?: number
   /** 只认停止口令：讲解口令当作没听到（不算触发、不占跨句去重的时间） */
   onlyStop?: boolean
 }
@@ -85,6 +140,10 @@ export interface CommandStream {
   /** 这句话的结论；最终结果 push 之后再查 */
   verdictOf(sentenceId: string): SentenceVerdict | undefined
   markSubmitted(cartIndex: number, at: number): void
+  /** 复核过、已经交给引擎了：这句话后面再说这个号不再触发 */
+  markFired(sentenceId: string, command: ParsedVoiceCommand, mentionId: number | undefined, at: number): void
+  /** 这个号刚交给引擎过（跨句去重的时间内） */
+  isDuplicate(cartIndex: number, at: number): boolean
   /** 清除去重记录（暂停拦截未真正提交，或恢复运行时避免吞掉紧邻的新口令） */
   clearDedupe(cartIndex?: number): void
   reset(): void
@@ -100,11 +159,15 @@ export function createCommandStream(options: CommandStreamOptions): CommandStrea
   let announcement: { cartIndex: number; at: number } | undefined
   const sentences = new Map<string, SentenceState>()
   const lastFiredAt = new Map<string, number>()
+  const duplicate = (key: string, at: number): boolean => {
+    const prev = lastFiredAt.get(key)
+    return prev !== undefined && at - prev < dedupeMs
+  }
 
   const stateOf = (id: string): SentenceState => {
     let s = sentences.get(id)
     if (!s) {
-      s = { stable: 0, blocked: [], candidates: [] }
+      s = { stable: 0, blocked: [], candidates: [], text: '', length: 0, mentions: [], tracker: createMentionTracker(), why: new Map(), stops: 0 }
       sentences.set(id, s)
       if (sentences.size > MAX_TRACKED_SENTENCES) {
         const oldest = sentences.keys().next().value
@@ -118,18 +181,32 @@ export function createCommandStream(options: CommandStreamOptions): CommandStrea
     markSubmitted(cartIndex, at) {
       lastFiredAt.set(`explain:${cartIndex}`, at)
     },
+    isDuplicate: (cartIndex, at) => duplicate(`explain:${cartIndex}`, at),
     clearDedupe(cartIndex) {
       if (cartIndex === undefined) lastFiredAt.clear()
       else lastFiredAt.delete(`explain:${cartIndex}`)
     },
+    markFired(sentenceId, command, mentionId, at) {
+      const s = stateOf(sentenceId)
+      s.fired = command
+      s.firedId = mentionId
+      s.firedAt = at
+    },
     push(result, opts) {
       const s = stateOf(result.sentenceId)
-      const firstAt = s.firstAt ??= result.at
+      const template = options.getTemplate()
+      const firstAt = (s.firstAt ??= result.at)
+      s.length = normalizeText(result.text).text.length
+      s.mentions = s.tracker.update(locateNumbers(result.text, template), result.at)
+      s.focus = s.mentions.filter((m) => m.relevant).at(-1)
+      const [from, to] = s.focus ? focusWindow(result.text, s.focus, s.mentions) : [0, result.text.length]
+      s.text = result.text.slice(from, to)
       const adjacent = (at: number) => firstAt >= at && firstAt - at <= leadInMs
-      const previous = lastFinal && lastFinal.sentenceId !== result.sentenceId && adjacent(lastFinal.at) ? lastFinal : null
-      const analysis = analyzeVoiceCommand(result.text, options.getTemplate(), {
+      // 前一句只管紧接着它说的话：这一段不是从句子开头起的，就跟前一句没关系了
+      const previous = from === 0 && lastFinal && lastFinal.sentenceId !== result.sentenceId && adjacent(lastFinal.at) ? lastFinal : null
+      const analysis = analyzeVoiceCommand(s.text, template, {
         tail: previous?.tail ?? '',
-        announced: announcement && adjacent(announcement.at) ? announcement.cartIndex : undefined
+        announced: from === 0 && announcement && adjacent(announcement.at) ? announcement.cartIndex : undefined
       })
       let parsed = analysis.command
       s.mentioned = parsed?.cartIndex ?? analysis.mentioned
@@ -144,26 +221,58 @@ export function createCommandStream(options: CommandStreamOptions): CommandStrea
           parsed = { ...parsed, uncertain: 'leadIn', confidence: Math.min(parsed.confidence, UNCERTAIN_CONFIDENCE) }
         }
       }
+      // 这一段里的号码，按最新的判断记下为什么没算；说远了的保留最后一次的判断
+      for (const m of s.mentions) {
+        if (m.start < from || m.end > to) continue
+        const reason: BlockReason | undefined = s.blocked.filter((b) => b.cartIndex === m.cartIndex).at(-1)?.reason
+        if (reason) s.why.set(m.id, { cartIndex: m.cartIndex, reason, spokenAt: m.spokenAt })
+        else s.why.delete(m.id)
+      }
       if (result.isFinal && !opts?.onlyStop) {
         // “讲完一号”｜“再讲”｜“七号链接”：只留一小段相邻的前文用于否决。
-        const tail = ((previous?.tail ?? '') + normalizeText(result.text).text).slice(-32)
+        const tail = ((from === 0 ? previous?.tail ?? '' : '') + normalizeText(result.text).text).slice(-32)
         lastFinal = { sentenceId: result.sentenceId, at: result.at, leadIn: isRespondLeadIn(result.text), tail }
         if (parsed) announcement = undefined
         else if (analysis.announcedLater !== undefined) announcement = { cartIndex: analysis.announcedLater, at: result.at }
       }
       const confident = parsed && parsed.confidence >= minConfidence ? parsed : null
+      s.rule = confident?.type === 'explain' ? confident : undefined
+      s.ruleMention = s.rule && analysis.commandAt !== undefined ? s.mentions.find((m) => m.start === from + analysis.commandAt!) : undefined
 
+      // 停止口令最要紧：整句很长时按小句找，说完（后面有标点、停住了）就触发；同一句里喊几次算几次
+      if (confident?.type !== 'stop') {
+        const stops = findStopClauses(result.text, template)
+        const last = stops.at(-1)
+        const key = last && `${stops.length}:${last.clause}`
+        if (last && stops.length > s.stops && (result.isFinal || last.closed || (stableInterims > 0 && s.lastStop === key))) {
+          s.stops = stops.length
+          const command: ParsedVoiceCommand = { type: 'stop', text: last.clause, verb: last.word, confidence: 0.95 }
+          s.fired = command
+          return { command, sentenceId: result.sentenceId, early: !result.isFinal, at: result.at }
+        }
+        s.lastStop = key
+      }
+
+      // 刚触发过讲解、紧接着喊停：停止口令不受“触发过一次”限制
+      if (confident?.type === 'stop' && s.fired?.type === 'explain') s.fired = undefined
       if (s.fired) {
-        s.candidates = []
-        if (result.isFinal && (!confident || keyOf(confident) !== keyOf(s.fired))) options.onMismatch?.(s.fired, confident, result)
-        return null
+        const target = s.ruleMention
+        const isLater = (m: SeenMention | undefined): m is SeenMention => s.fired?.type === 'explain' && m !== undefined && m.id > (s.firedId ?? 0)
+        // 后面又说到别的号码：改口、换品，可以再触发。同一个号反复说不再触发，除非页面上早就换成别的商品了
+        const again =
+          isLater(target) &&
+          (target.cartIndex !== s.fired.cartIndex || (opts?.current !== undefined && opts.current !== target.cartIndex && target.spokenAt - (s.firedAt ?? 0) >= dedupeMs))
+        if (!again) {
+          s.rule = undefined
+          s.ruleMention = undefined
+          // 触发过的那个号码不用再问；后面说到的别的号码（规则没算的）照样可以问
+          if (!isLater(s.focus) || s.focus.cartIndex === s.fired.cartIndex) s.candidates = []
+          if (result.isFinal && !opts?.review && (!confident || keyOf(confident) !== keyOf(s.fired))) options.onMismatch?.(s.fired, confident, result)
+          return null
+        }
       }
       const cmd = (opts?.onlyStop || (opts?.review && !result.isFinal)) && confident?.type !== 'stop' ? null : confident
-      const duplicate = (key: string) => {
-        const prev = lastFiredAt.get(key)
-        return prev !== undefined && result.at - prev < dedupeMs
-      }
-      if (result.isFinal) s.candidates = s.candidates.filter((n) => !duplicate(`explain:${n}`))
+      if (result.isFinal || opts?.review) s.candidates = s.candidates.filter((n) => !duplicate(`explain:${n}`, result.at))
       if (!cmd) {
         s.lastKey = undefined
         s.stable = 0
@@ -172,8 +281,8 @@ export function createCommandStream(options: CommandStreamOptions): CommandStrea
 
       const key = keyOf(cmd)
       let early = false
-      // 宽松命中（没有动作词）和拿不准的只认一句话说完的结果：“3 号链接……卖完了”说到一半时不能先报
-      if (!result.isFinal && (cmd.loose || cmd.uncertain)) {
+      // 宽松命中（没有动作词）和拿不准的，要等一句话说完，或者后半句听得到了：“3 号链接……卖完了”说到一半时不能先报
+      if (!result.isFinal && (cmd.loose || cmd.uncertain) && !(s.ruleMention && heardEnough(s.ruleMention) && !(cmd.loose && (soundsLikeCompare(result.text, s.ruleMention) || tailDoubt(result.text, s.ruleMention))))) {
         s.lastKey = undefined
         s.stable = 0
         return null
@@ -186,21 +295,25 @@ export function createCommandStream(options: CommandStreamOptions): CommandStrea
       }
 
       if (cmd.type === 'explain') {
-        if (duplicate(key)) {
+        if (duplicate(key, result.at)) {
           s.deduped = cmd.cartIndex
           return null
         }
         if (!opts?.review) lastFiredAt.set(key, result.at)
-      }
+      } else s.stops = Math.max(1, findStopClauses(result.text, template).length)
       s.fired = cmd
-      return { command: cmd, sentenceId: result.sentenceId, early, at: result.at }
+      s.firedId = s.ruleMention?.id
+      s.firedAt = result.at
+      return { command: cmd, sentenceId: result.sentenceId, early, at: result.at, ...(s.ruleMention ? { spokenAt: s.ruleMention.spokenAt } : {}) }
     },
     verdictOf(sentenceId) {
       const s = sentences.get(sentenceId)
       if (!s) return undefined
-      const { fired, mentioned, deduped, candidates } = s
+      const { fired, mentioned, deduped, candidates, text, length, mentions, focus, rule, ruleMention } = s
       const blocked = fired ? s.blocked.filter((b) => b.cartIndex !== fired.cartIndex) : s.blocked
-      return { fired, mentioned, deduped, blocked, candidates }
+      // 只写现在还听得到的号码：识别回改掉的不算
+      const skipped = mentions.flatMap((m) => s.why.get(m.id) ?? []).filter((b) => b.cartIndex !== fired?.cartIndex)
+      return { fired, mentioned, deduped, blocked, skipped, candidates, text, length, mentions, focus, rule, ruleMention }
     },
     reset() {
       sentences.clear()

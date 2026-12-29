@@ -6,8 +6,11 @@
  *   00:12.5 弹一下五号链接
  *   75 停一下            ← 只写秒数也行
  *   来看 9 号链接        ← 不写时间：上一句之后 3 秒
+ *   01:20 [5字/秒] 这双鞋里面是加厚的，……就挂在七号链接，……   ← 按真人语速一个字一个字地吐
  *
  * 每一句会先按字逐步吐出几次中间结果，再吐最终结果，模拟真实识别的节奏。
+ * 不写语速的一次吐 3 个字、每秒 15 个字，比真人快得多；要看主播一口气说一分多钟时口令慢不慢，得写上语速：
+ * 这样这句话在说完之前一直只有中间结果，和真的一样。
  */
 import { realTimers, type AsrListeners, type AsrState, type StreamingAsr, type Timers } from './types'
 
@@ -15,6 +18,8 @@ export interface ReplayLine {
   /** 相对开始的毫秒数：这句话开始说的时间 */
   at: number
   text: string
+  /** 每秒几个字；不写按 ReplayOptions 的步长和间隔 */
+  charsPerSec?: number
 }
 
 export interface ReplayOptions {
@@ -46,7 +51,8 @@ export function parseReplayScript(source: string): ReplayLine[] {
       at = lastAt + DEFAULT_GAP_MS
       text = line
     }
-    lines.push({ at, text })
+    const speed = /^\[(\d+)字\/秒\]\s*(.+)$/.exec(text)
+    lines.push(speed ? { at, text: speed[2]!, charsPerSec: Number(speed[1]) } : { at, text })
     lastAt = at
   }
   return lines.sort((a, b) => a.at - b.at)
@@ -84,10 +90,12 @@ export function createReplayAsr(options: ReplayOptions): StreamingAsr {
         const sentenceId = `replay-${i}`
         const chars = [...line.text]
         let t = line.at
-        for (let n = step; n < chars.length; n += step) {
+        const perStep = line.charsPerSec ? 1 : step
+        const gap = line.charsPerSec ? 1000 / line.charsPerSec : interval
+        for (let n = perStep; n < chars.length; n += perStep) {
           const partial = chars.slice(0, n).join('')
           handles.push(timers.setTimeout(safe(() => listeners?.onResult({ sentenceId, text: partial, isFinal: false, at: timers.now() })), t))
-          t += interval
+          t += gap
         }
         handles.push(timers.setTimeout(safe(() => listeners?.onResult({ sentenceId, text: line.text, isFinal: true, at: timers.now() })), t))
         lastDone = Math.max(lastDone, t)

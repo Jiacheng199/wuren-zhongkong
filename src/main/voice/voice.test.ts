@@ -64,7 +64,8 @@ describe('createVoice + 回放', () => {
       cartIndex: 3,
       productId: 'p3',
       summary: '该切到 3 号了（小白鞋）',
-      reason: { type: 'voice', text: '来，讲解3号链接', verb: '讲解', cartIndex: 3, confidence: 1 }
+      // 说出号码的那一刻（用时从这里算）
+      reason: { type: 'voice', text: '来，讲解3号链接', verb: '讲解', cartIndex: 3, confidence: 1, spokenAt: 10_200 }
     })
     expect(submitted[1]).toMatchObject({ cartIndex: 12, productId: 'p12', summary: '该切到 12 号了（羊毛大衣）' })
     // 配置里没有 7 号：照样提交，productId 为空

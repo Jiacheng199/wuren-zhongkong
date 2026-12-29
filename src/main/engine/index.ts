@@ -877,6 +877,12 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     })
   }
 
+  /** 口令触发的讲解：从主播说出号码到讲过去一共用了多久。等识别、等模型、等确认都算在内 */
+  function spokenTook(record: ActionRecord): string | undefined {
+    if (record.kind !== 'explain' || record.reason.type !== 'voice' || record.reason.spokenAt === undefined) return undefined
+    return `从说出号码算起 ${((now() - record.reason.spokenAt) / 1000).toFixed(1)} 秒`
+  }
+
   /** mayRetry 为假：超时叫停的，页面处于什么状态不知道 */
   function onResult(record: ActionRecord, raw: ExecResult, mayRetry: boolean): void {
     const res = { ...raw, ...(raw.detail !== undefined && { detail: withoutMention(record, raw.detail) }) }
@@ -910,7 +916,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     }
     if (res.ok && res.verified) {
       if (direct) directFails = 0
-      transition(record, 'succeeded', res.detail ?? (direct ? DIRECT_NOTE : undefined))
+      transition(record, 'succeeded', [res.detail ?? (direct ? DIRECT_NOTE : undefined), spokenTook(record)].filter(Boolean).join('；') || undefined)
       // 讲解成功：从这个商品开始持续讲解（没开、或 F2 不是确认档时 startKeep 自己会不理）
       if (record.kind === 'explain' && record.cartIndex !== undefined) {
         startKeep({ cartIndex: record.cartIndex, productId: record.productId, pageTarget: record.pageTarget }, true, '来源：讲解动作执行成功')

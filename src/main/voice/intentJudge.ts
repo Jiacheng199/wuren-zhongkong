@@ -2,8 +2,10 @@
  * 口令复核模型（2026-12-14 用户定，CLAUDE.md 第 3 条的例外）：规则在一句话里找到“N 号链接”这类候选号码时，
  * 问一次模型“主播是不是真要讲这个品”。仍然不按商品名识别：模型只能在规则找到的候选号码里选。
  *
- * - 发给模型的只有：这句话、之前最近几句的文字、候选号码、正在讲解的序号、规则自己的判断。
+ * - 发给模型的只有：这句话（很长时只有号码附近的一段）、之前最近几句的文字、候选号码、正在讲解的序号、规则自己的判断。
  *   不带音频、账号、店铺 ID、商品表、知识库。
+ * - 主播常常一口气说一分多钟不断句，等说完再问就太慢了，所以话没说完也会问（partial）。这时多给模型一个选择：
+ *   后半句才定得下来的答 "wait": true，调用方再多听几个字问第二次；第二次必须定。
  * - 只让模型输出一小段 JSON：{ "explain": true|false, "cartIndex": 数字, "why": "不超过 20 字" }。
  *   explain 不是布尔、cartIndex 不在候选里、JSON 解析不了，都算模型出错（调用方按规则走）。
  * - OpenAI 兼容的 chat/completions；地址、模型名、密钥和回复评论共用（src/main/config/modelApi）。
@@ -14,8 +16,10 @@ import { ModelHttpError, recordUsage, thinkingOptions, usableApi, type FetchLike
 import { realTimers, type Timers } from './asr/types'
 
 export interface IntentJudgeInput {
-  /** 这句话（最终结果） */
+  /** 这句话（很长时只有号码附近的一段） */
   text: string
+  /** 这句话还没说完，允许模型答“还看不出来” */
+  partial?: boolean
   /** 之前最近几句（旧的在前） */
   context: string[]
   /** 规则找到的候选号码 */
@@ -27,7 +31,7 @@ export interface IntentJudgeInput {
 }
 
 export type IntentJudgeOutcome =
-  | { ok: true; explain: boolean; cartIndex?: number; why: string; ms: number }
+  | { ok: true; explain: boolean; cartIndex?: number; /** 话没说完，还看不出来 */ wait?: true; why: string; ms: number }
   | { ok: false; kind: 'timeout' | 'error' | 'invalid' | 'aborted' | 'notConfigured'; error: string; ms: number }
 
 export interface IntentJudgeOptions {
@@ -62,22 +66,30 @@ export const INTENT_SYSTEM_PROMPT = [
   '只输出一行 JSON，不要别的文字：{"explain": true 或 false, "cartIndex": 候选里的数字, "why": "不超过 20 个字的原因"}'
 ].join('\n')
 
+/** 话没说完时加的一段 */
+export const INTENT_PARTIAL_PROMPT = [
+  '注意：主播这句话还没说完，后面还有。只按已经说出来的判断，不要替主播往下编：',
+  '- 已经看得出是在切到、介绍这个号码：explain=true。',
+  '- 已经看得出属于上面不讲的情况：explain=false。',
+  '- 要听到后半句才定得下来（后面可能是“卖完了”“……吗”“讲完了”“先不讲”）：输出 {"explain": false, "wait": true, "why": "原因"}，不要猜。'
+].join('\n')
+
 export function buildIntentMessages(input: IntentJudgeInput): { role: 'system' | 'user'; content: string }[] {
   const lines = [
     input.context.length > 0 ? `之前几句：\n${input.context.map((t) => `- ${t}`).join('\n')}` : '之前几句：（没有）',
-    `这句话：${input.text}`,
+    `这句话${input.partial ? '（还没说完）' : ''}：${input.text}`,
     `候选号码：${input.candidates.join('、')}`,
     `正在讲解：${input.current !== undefined ? `${input.current} 号` : '不知道'}`,
     `规则的判断：${input.rule.explain ? `要讲 ${input.rule.cartIndex} 号` : `不讲${input.rule.reason ? `（${input.rule.reason}）` : ''}`}`
   ]
   return [
-    { role: 'system', content: INTENT_SYSTEM_PROMPT },
+    { role: 'system', content: input.partial ? `${INTENT_SYSTEM_PROMPT}\n${INTENT_PARTIAL_PROMPT}` : INTENT_SYSTEM_PROMPT },
     { role: 'user', content: lines.join('\n') }
   ]
 }
 
 /** 解析模型输出；不合规返回 undefined。容忍外面包了 ```json 代码块 */
-export function parseIntentOutput(raw: string, candidates: number[]): { explain: boolean; cartIndex?: number; why: string } | undefined {
+export function parseIntentOutput(raw: string, candidates: number[], partial = false): { explain: boolean; cartIndex?: number; wait?: true; why: string } | undefined {
   const m = /\{[\s\S]*\}/.exec(raw)
   if (!m) return undefined
   let obj: unknown
@@ -90,6 +102,7 @@ export function parseIntentOutput(raw: string, candidates: number[]): { explain:
   const o = obj as Record<string, unknown>
   if (typeof o['explain'] !== 'boolean') return undefined
   const why = typeof o['why'] === 'string' ? o['why'].trim().slice(0, 40) : ''
+  if (partial && o['wait'] === true) return { explain: false, wait: true, why }
   if (!o['explain']) {
     // 不讲时 cartIndex 可以不给；给了也得在候选里
     const n = o['cartIndex']
@@ -160,7 +173,7 @@ export function createIntentJudge(options: IntentJudgeOptions): IntentJudge {
         recordUsage(api, body, 'explain')
         const content = body.choices?.[0]?.message?.content
         if (typeof content !== 'string') return { ok: false, kind: 'invalid', error: '接口返回的格式不对（没有 choices[0].message.content）', ms: ms() }
-        const parsed = parseIntentOutput(content, input.candidates)
+        const parsed = parseIntentOutput(content, input.candidates, input.partial)
         if (!parsed) return { ok: false, kind: 'invalid', error: '模型的回答不合规（不是要求的 JSON，或号码不在候选里）', ms: ms() }
         return { ok: true, ...parsed, ms: ms() }
       } catch (err) {

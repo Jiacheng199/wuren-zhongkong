@@ -147,7 +147,7 @@ export interface RecapReport {
     outcomes: Partial<Record<VoiceOutcome, number>>
     /** 被拦下的原因 */
     blockedReasons: CountItem[]
-    /** 不用人点的那些：从听到口令到页面确认 */
+    /** 不用人点的那些：从主播说出号码到页面确认（0.1.147 及以前的日志没记说出来的时间，从交给引擎算） */
     latencyDirect?: LatencyStat
     /** 出卡片等人点的那些：包含等人点的时间 */
     latencyConfirmed?: LatencyStat

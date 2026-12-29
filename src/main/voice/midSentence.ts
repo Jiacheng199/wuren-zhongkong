@@ -1,0 +1,490 @@
+/**
+ * 话没说完就复核讲解口令（RD-0106）。
+ *
+ * 主播常常一口气说一分多钟不停顿，识别服务一直不给“这句说完了”。等说完再问模型，换品就晚了几十秒。
+ * 所以中间结果里听到“N 号链接”就盯住这个号码，说稳了就拿目前为止的话去问；怕问早了切错，规则是：
+ *
+ * 1. 什么时候问：号码听稳（连续两次一样）并且后面又说了 6 个字，或者听到号码 0.9 秒。
+ * 2. 话没说完时模型可以答“还看不出来”，再听 10 个字（或 2 秒）问第二次，第二次必须定。
+ *    模型说“不讲”的，等后面再说 40 个字、或这句说完，也再问一次：主播先答了观众、接着才开始介绍，是常有的事。
+ *    一个号码最多问 2 次，一句话里最多问 6 次；都用完了就等这句说完，照老办法来。
+ * 3. 模型说“要讲”也不马上点：没有动作词的，要等这个小句说完、或号码后面说了 8 个字（最晚到听到号码 2.2 秒），
+ *    “7 号链接……有吗”“7 号链接……卖完了”这样才来得及拦。交给引擎前再看一眼后面的话：
+ *    撤回了、改口了就不点；冒出“卖完了”“有吗”“待会”这类问的时候还没说到的，就拿新的话再问一次。
+ * 4. 模型没答上来按规则走，但不拿半句话定：号码后面听到 12 个字而且号码所在的小句说完了（heardEnough），
+ *    规则要看的后半句已经齐了，和整句说完再判断一样；像在对比的（“跟 6 号链接一样”）等整句说完；
+ *    没有动作词、后面紧跟着“卖完了”“待会”的不切，紧跟着“有吗”“多少钱”的只出卡片。
+ * 5. 一句里先后说几个号，跟着最后说的那个；同一个号反复说不重复问、不重复切。
+ *
+ * 这里只管什么时候问、答了以后怎么办。档位、去重、点击间隔、人工优先照旧由引擎管。
+ */
+import type { Timers } from './asr/types'
+import type { IntentJudgeInput, IntentJudgeOutcome } from './intentJudge'
+import { heardEnough, soundsLikeCompare, tailDoubt, type AsrResult, type CommandStream, type FiredCommand, type SentenceVerdict } from './stream'
+import { BLOCK_REASON_TEXT, type BlockReason, type ParsedVoiceCommand } from './parse'
+import type { SeenMention } from './mentions'
+
+/** 听到号码多久、后面说了几个字就去问 */
+const READY_MS = 900
+const READY_CHARS = 6
+/** 还看不出来：再听几个字、最多再等多久问第二次 */
+const RETRY_CHARS = 10
+const RETRY_MS = 2000
+/** 模型说不讲：后面再说这么多字才值得再问 */
+const RETRY_NO_CHARS = 40
+/** 模型说要讲、又没有动作词：再听到号码后面说了几个字，最晚等到听到号码以后多久 */
+const HOLD_CHARS = 8
+const HOLD_MS = 2200
+const MAX_ASKS = 2
+const MAX_SENTENCE_ASKS = 6
+/** 同一句里模型已经说过不讲的号，过了这么久又说到才算新的一次 */
+const SAME_NUMBER_MS = 5000
+/** 问完以后才听到这些，直接不讲，不用再问 */
+const FIRM: ReadonlySet<BlockReason> = new Set(['negation', 'finished', 'stock', 'later'])
+/** 撤回、改口的说法，避免“尺码不对”“先别急着拍”等普通商品话术误杀等待中的复核 */
+export const WITHDRAW_RE = /(?:^|[，,。！!？?\s号])不对|说错|先别(?:讲|切|上|弹|置顶|了?$)|不讲|别讲|不要(?:讲|切|上|.{1,3}号|了?$)|不用讲|先不切|别切|取消讲解/
+
+/** 话术记录的备注。at：说的是哪个时刻的号码，离这句说完很久的要写上时间 */
+export interface Note {
+  text: string
+  at?: number
+  /** 说的是哪几个号 */
+  numbers?: number[]
+}
+
+export type RuleView = IntentJudgeInput['rule']
+
+/** 规则自己的判断，写给模型、日志和话术记录看 */
+export function ruleView(command: ParsedVoiceCommand | undefined, verdict: Pick<SentenceVerdict, 'blocked'> | undefined): RuleView {
+  if (command) return { explain: true, cartIndex: command.cartIndex, ...(command.uncertain ? { reason: BLOCK_REASON_TEXT[command.uncertain] } : {}) }
+  const first = verdict?.blocked[0]
+  return { explain: false, ...(first ? { reason: BLOCK_REASON_TEXT[first.reason] } : {}) }
+}
+export const ruleText = (rule: RuleView): string => (rule.explain ? `规则：要讲 ${rule.cartIndex} 号` : `规则：不讲${rule.reason ? `（${rule.reason}）` : ''}`)
+
+/** 模型说要讲的那个号，做成口令 */
+export function modelCommand(text: string, cartIndex: number, rule: ParsedVoiceCommand | undefined): ParsedVoiceCommand {
+  const same = rule?.cartIndex === cartIndex ? rule : undefined
+  // 模型确认过：把握分给到自动执行门槛以上
+  return { type: 'explain', text, verb: same ? same.verb : '模型判断', cartIndex, confidence: Math.max(same?.confidence ?? 0, 0.9), modelConfirmed: true }
+}
+
+export interface JudgeAsk {
+  sentenceId: string
+  /** 送去判断的那一段 */
+  text: string
+  at: number
+  candidates: number[]
+  rule: RuleView
+  /** 规则拿得准的那个号 */
+  cartIndex?: number
+  partial: boolean
+}
+/** 正在等的一次复核；中止它就不提交 */
+export interface JudgeJob {
+  ctrl: AbortController
+  sentenceId: string
+  cartIndex?: number
+  candidates: number[]
+  firstAt: number
+  current?: number
+}
+export interface JudgeAnswer {
+  job: JudgeJob
+  outcome: IntentJudgeOutcome
+  /** 等的时候被取代、接管、下播……：为什么不提交 */
+  dropped?: string
+}
+/** 一次复核的结论（给 VoiceEvent 的 judged） */
+export interface JudgedInfo {
+  sentenceId: string
+  text: string
+  candidates: number[]
+  rule: RuleView
+  ms: number
+  spokenAt?: number
+  model?: { explain: boolean; cartIndex?: number; why: string }
+  error?: string
+  decidedBy: 'model' | 'rule' | 'dropped'
+  dropReason?: string
+}
+
+export interface MidSentenceDeps {
+  timers: Timers
+  guard(where: string, fn: () => void): () => void
+  stream: Pick<CommandStream, 'verdictOf' | 'markFired' | 'isDuplicate'>
+  /** 现在能不能问、能不能触发：开关开着、在直播、没暂停、识别连着 */
+  active(): boolean
+  /** 有别的复核在等 */
+  busy(): boolean
+  ask(ask: JudgeAsk): Promise<JudgeAnswer>
+  /** 模型答完了、还要多听两个字：这期间仍然算在等，接管、改口、人工操作照样能中止它 */
+  hold(job: JudgeJob): void
+  free(job: JudgeJob): void
+  /** 页面上核对过的、正在讲解的序号 */
+  currentExplain(): number | undefined
+  fire(fired: FiredCommand): void
+  onJudged(info: JudgedInfo): void
+  onOutcome(outcome: IntentJudgeOutcome): void
+  onError(err: unknown): void
+}
+
+export interface MidSentenceReview {
+  /** 又来了一次中间结果（已经喂给 stream 了） */
+  push(result: AsrResult): void
+  /** 这句说完了。返回 undefined：说到一半时什么都没做过，照一整句的办法判断 */
+  finish(result: AsrResult, fired: FiredCommand | undefined): Promise<Note[]> | undefined
+  /** 正在等的那次复核是不是被同一句后面的话推翻了：返回原因 */
+  overturned(result: AsrResult): string | undefined
+  /** 正在跟的是哪一句 */
+  sentenceId(): string | undefined
+  /** 运营自己动手了：这之前说的号不再管 */
+  operatorActed(at: number): void
+  /** 不跟了（接管、下播、断开、素材开始播）；返回已经攒下的备注 */
+  drop(): Note[]
+}
+
+interface Track {
+  cartIndex: number
+  mentionId: number
+  spokenAt: number
+  /** 从什么时候起听成这个数字 */
+  since: number
+  /** 说的时候页面上讲的就是它：没有要换的，不问；也不能等换到别的号以后再拿来问 */
+  wasCurrent: boolean
+  /** waiting 还没问；asking 在等；held 要讲、再听两个字；retry 可以再问一次；rule 模型没答上来，等规则定；done 定了 */
+  state: 'waiting' | 'asking' | 'held' | 'retry' | 'rule' | 'done'
+  asks: number
+  /** 上次答的是明确不讲（不是“还看不出来”） */
+  no: boolean
+  /** 定下来是要讲，已经交给引擎 */
+  fired: boolean
+  /** 后半句变了，马上再问 */
+  again: boolean
+  /** 等的时候后半句像是撤回了：这次不提交，但还可以再问一次 */
+  recanted: boolean
+  askedAt: number
+  askedLength: number
+  askedBlocked: BlockReason[]
+  /** 问的时候就已经听到的反话、问话，模型是看着它答的 */
+  askedDoubt?: BlockReason
+  /** 这个号码写进话术记录的那条备注 */
+  note?: Note
+  failed?: Extract<IntentJudgeOutcome, { ok: false }>
+  release?: () => void
+}
+
+interface Talking {
+  id: string
+  last: AsrResult
+  final: boolean
+  asks: number
+  acted: boolean
+  notes: Note[]
+  track?: Track
+  running: Set<Promise<void>>
+}
+
+export function createMidSentenceReview(deps: MidSentenceDeps): MidSentenceReview {
+  const { timers, stream } = deps
+  let talking: Talking | undefined
+  let timer: unknown = null
+
+  const clearTimer = (): void => {
+    if (timer) timers.clearTimeout(timer)
+    timer = null
+  }
+
+  /** 问过以后，同一句后面的话有没有推翻它 */
+  const changedMind = (v: SentenceVerdict, raw: string, t: Track): string | undefined => {
+    const m = v.mentions.find((x) => x.id === t.mentionId)
+    if (m && m.cartIndex !== t.cartIndex) return `识别改成了 ${m.cartIndex} 号`
+    const next = v.ruleMention
+    // 顺口带到正在讲的那个号、拿别的号来对比，不算改口
+    if (next && next.id > t.mentionId && next.cartIndex !== t.cartIndex && !(v.rule?.loose && (next.cartIndex === deps.currentExplain() || soundsLikeCompare(raw, next)))) return `改口为 ${next.cartIndex} 号`
+    const b = v.blocked.find((x) => x.cartIndex === t.cartIndex && FIRM.has(x.reason) && !t.askedBlocked.includes(x.reason))
+    t.recanted = b !== undefined || (m !== undefined && WITHDRAW_RE.test(raw.slice(m.end)))
+    return b ? `后半句：${BLOCK_REASON_TEXT[b.reason]}` : t.recanted ? '后半句撤回了' : undefined
+  }
+
+  /** 跟着最后说到的那个号码 */
+  const follow = (s: Talking, v: SentenceVerdict): void => {
+    const f = v.focus
+    if (!f) return
+    const t = s.track
+    if (t && f.cartIndex === t.cartIndex && f.id !== t.mentionId) {
+      const page = deps.currentExplain()
+      const movedOn = t.fired && page !== undefined && page !== f.cartIndex
+      if (t.state !== 'done' || (t.fired && !movedOn)) {
+        // 同一个号又说了一遍：接着上一次的进度，不从头问
+        t.mentionId = f.id
+        t.wasCurrent = page === f.cartIndex
+        // 上一次说的没有要切的意思（模型说不讲、那时讲的就是它、没带“链接”）：时间从这一次算
+        if ((t.state === 'retry' && t.no) || (t.state === 'waiting' && f.spokenAt - t.spokenAt > READY_MS)) {
+          t.spokenAt = f.spokenAt
+          t.since = f.since
+        }
+        return
+      }
+      // 上次说不讲，或者讲过去以后页面又换成别的了：隔了一阵、规则也认为要讲，才算新的一次
+      if (v.rule?.cartIndex !== f.cartIndex || (!s.final && f.spokenAt - t.askedAt < SAME_NUMBER_MS)) return
+    } else if (t && f.cartIndex === t.cartIndex) return
+    // 前一个号正等着再听两个字：后面说的这个号没推翻它（推翻的已经中止了），不用再等
+    if (t?.state === 'held') t.release?.()
+    s.track = { cartIndex: f.cartIndex, mentionId: f.id, spokenAt: f.spokenAt, since: f.since, wasCurrent: deps.currentExplain() === f.cartIndex, state: 'waiting', asks: 0, no: false, fired: false, again: false, recanted: false, askedAt: 0, askedLength: 0, askedBlocked: [] }
+  }
+
+  const fire = (s: Talking, t: Track, command: ParsedVoiceCommand, mention: SeenMention | undefined): void => {
+    const own = command.cartIndex === t.cartIndex
+    deps.fire({ command, sentenceId: s.id, early: !s.final, at: timers.now(), spokenAt: own ? t.spokenAt : (mention?.spokenAt ?? t.spokenAt) })
+    stream.markFired(s.id, command, mention?.id ?? t.mentionId, timers.now())
+    t.fired = true
+  }
+
+  /** 模型没答上来（或者没带“链接”、不归模型管）：按规则定。话没说够就先不定 */
+  const byRule = (s: Talking, t: Track): void => {
+    const v = stream.verdictOf(s.id)
+    if (!v) return
+    const { rule, ruleMention } = v
+    const m = ruleMention ?? v.focus
+    if (!s.final && (!m || !heardEnough(m) || (rule?.loose && soundsLikeCompare(s.last.text, m)))) return
+    const withdrawn = ruleMention !== undefined && WITHDRAW_RE.test(s.last.text.slice(ruleMention.end))
+    const doubt = rule?.loose && ruleMention ? tailDoubt(s.last.text, ruleMention) : undefined
+    const command = withdrawn || (doubt && FIRM.has(doubt)) ? undefined : rule && doubt ? { ...rule, uncertain: doubt } : rule
+    const view = doubt && !command ? { explain: false, reason: BLOCK_REASON_TEXT[doubt] } : ruleView(command, v)
+    t.state = 'done'
+    if (t.failed) {
+      deps.onJudged({ sentenceId: s.id, text: v.text, candidates: v.candidates.length > 0 ? v.candidates : [t.cartIndex], rule: view, ms: t.failed.ms, spokenAt: t.spokenAt, error: t.failed.error, decidedBy: 'rule' })
+      if (t.note) s.notes.splice(s.notes.indexOf(t.note), 1)
+      s.notes.push({ at: t.spokenAt, numbers: [t.cartIndex], text: `模型复核没成（${t.failed.kind === 'timeout' ? '超时' : '失败'}，共等 ${t.failed.ms} 毫秒），按规则走；${ruleText(view)}` })
+    }
+    if (command?.cartIndex !== undefined && !stream.isDuplicate(command.cartIndex, timers.now())) fire(s, t, command, ruleMention)
+    s.acted = true
+  }
+
+  const askNow = async (s: Talking, t: Track, v: SentenceVerdict): Promise<void> => {
+    t.state = 'asking'
+    t.asks++
+    s.asks++
+    t.again = false
+    t.askedAt = timers.now()
+    t.askedLength = v.length
+    t.askedBlocked = v.blocked.filter((b) => b.cartIndex === t.cartIndex).map((b) => b.reason)
+    t.askedDoubt = v.focus && tailDoubt(s.last.text, v.focus)
+    const { text, candidates } = v
+    const rule = ruleView(v.rule, v)
+    const { job, outcome, dropped } = await deps.ask({
+      sentenceId: s.id, text, at: s.last.at, candidates, rule, partial: !s.final && t.asks < MAX_ASKS,
+      ...(v.rule && !v.rule.uncertain ? { cartIndex: v.rule.cartIndex } : {})
+    })
+    const model = outcome.ok ? { explain: outcome.explain, cartIndex: outcome.cartIndex, why: outcome.why } : undefined
+    const base = { sentenceId: s.id, text, candidates, rule, ms: outcome.ms, spokenAt: t.spokenAt, ...(model ? { model } : {}), ...(outcome.ok ? {} : { error: outcome.error }) }
+    /** 一个号码问过两次的，只留后一次的结论 */
+    const note = (words: string): void => {
+      if (t.note) s.notes.splice(s.notes.indexOf(t.note), 1)
+      s.notes.push((t.note = { at: t.spokenAt, numbers: candidates, text: words }))
+    }
+    const drop = (why: string): void => {
+      // “不讲”“不对”也可能说的是别的事：先不切，等后面说清楚了、或这句说完再问一次
+      t.no = true
+      t.state = t.recanted && t.asks < MAX_ASKS ? 'retry' : 'done'
+      deps.onJudged({ ...base, decidedBy: 'dropped', dropReason: why })
+      note(`模型复核：没提交（${why}）`)
+    }
+    if (dropped) return drop(dropped)
+    deps.onOutcome(outcome)
+    if (!outcome.ok) {
+      t.failed = outcome
+      t.state = 'rule'
+      byRule(s, t)
+      return
+    }
+    if (outcome.wait) {
+      t.no = false
+      t.state = 'retry'
+      return
+    }
+    const said = (): void => {
+      deps.onJudged({ ...base, decidedBy: 'model' })
+      note(`${outcome.explain ? `模型：要讲 ${outcome.cartIndex} 号` : '模型：不讲'}（${outcome.why}），${ruleText(rule)}，按模型（${outcome.ms} 毫秒）`)
+    }
+    if (!outcome.explain || outcome.cartIndex === undefined) {
+      said()
+      t.no = true
+      t.state = t.asks < MAX_ASKS ? 'retry' : 'done'
+      return
+    }
+    const n = outcome.cartIndex
+    /** 有动作词的明确口令（“来看 7 号链接”）：不用再多听 */
+    const lead = v.rule !== undefined && !v.rule.loose && !v.rule.uncertain && v.rule.cartIndex === n
+    const release = (): void => {
+      deps.free(job)
+      if (job.ctrl.signal.aborted) return drop(typeof job.ctrl.signal.reason === 'string' ? job.ctrl.signal.reason : '已取消')
+      const now = stream.verdictOf(s.id) ?? v
+      const why = changedMind(now, s.last.text, t)
+      if (why) return drop(why)
+      // 问的时候还没听到、听完后半句才冒出来的反话和问话：拿新的话再问一次
+      const mention = now.mentions.filter((m) => m.cartIndex === n).at(-1)
+      const doubt = !lead && mention ? tailDoubt(s.last.text, mention) : undefined
+      const late = now.blocked.find((b) => b.cartIndex === n && !t.askedBlocked.includes(b.reason))?.reason ?? (doubt !== t.askedDoubt ? doubt : undefined)
+      if (late || !mention) {
+        if (t.asks >= MAX_ASKS) return drop(late ? `后半句：${BLOCK_REASON_TEXT[late]}` : '识别改字，号码没了')
+        t.no = false
+        t.again = true
+        t.state = 'retry'
+        return
+      }
+      said()
+      t.state = 'done'
+      fire(s, t, modelCommand(now.text, n, now.rule), mention)
+    }
+    const heard = stream.verdictOf(s.id)?.focus
+    if (s.final || s.track !== t || lead || !heard || heardTail(heard) || timers.now() >= t.spokenAt + HOLD_MS) return release()
+    t.release = release
+    t.state = 'held'
+    deps.hold(job)
+  }
+
+  /** 小句说完了，或者后面又说了一截 */
+  const heardTail = (m: SeenMention): boolean => m.after >= HOLD_CHARS || m.closed >= 4
+
+  const start = (s: Talking, t: Track, v: SentenceVerdict): void => {
+    const run: Promise<void> = askNow(s, t, v)
+      .catch((err: unknown) => {
+        t.state = 'done'
+        deps.onError(err)
+      })
+      .finally(() => {
+        s.running.delete(run)
+        if (s === talking) deps.guard('midSentence', step)()
+      })
+    s.running.add(run)
+  }
+
+  /** 看现在能不能往下走一步；还差时间的定个时间再看 */
+  const step = (): void => {
+    clearTimer()
+    const s = talking
+    const t = s?.track
+    if (!s || !t || t.state === 'done' || t.state === 'asking' || !deps.active()) return
+    const v = stream.verdictOf(s.id)
+    const f = v?.focus
+    if (!v || !f) return
+    const now = timers.now()
+    const lookAgain = (ms: number): void => {
+      timer = timers.setTimeout(deps.guard('midSentence', step), Math.max(50, ms))
+    }
+    if (t.state === 'held') {
+      if (heardTail(f) || now >= t.spokenAt + HOLD_MS) {
+        t.release?.()
+        step()
+      } else lookAgain(t.spokenAt + HOLD_MS - now)
+      return
+    }
+    if (t.state === 'rule') return byRule(s, t)
+    // 正在讲的就是它：没有要换的，等这句说完照旧处理
+    if (t.wasCurrent || deps.currentExplain() === t.cartIndex || stream.isDuplicate(t.cartIndex, now)) return
+    if (!v.candidates.includes(t.cartIndex)) {
+      // “讲解 7 号”这种没带“链接”的不归模型管，按规则走
+      if (!f.link && v.rule?.cartIndex === t.cartIndex) byRule(s, t)
+      return
+    }
+    if (deps.busy() || t.asks >= MAX_ASKS || s.asks >= MAX_SENTENCE_ASKS) return
+    if (t.state === 'waiting') {
+      const wait = f.count >= 2 && f.after >= READY_CHARS ? 0 : t.since + READY_MS - now
+      if (wait > 0) return lookAgain(wait)
+    } else if (!t.again) {
+      const more = v.length - t.askedLength
+      if (t.no) {
+        if (more < RETRY_NO_CHARS) return
+      } else if (more < RETRY_CHARS) {
+        const wait = t.askedAt + RETRY_MS - now
+        if (wait > 0) return lookAgain(wait)
+        if (more <= 0) return
+      }
+    }
+    start(s, t, v)
+  }
+
+  /** 这句说完了：等正在问的；还没定下来的再问一次或按规则定 */
+  const settle = async (s: Talking, fired: FiredCommand | undefined): Promise<Note[]> => {
+    // 每一轮要么等、要么往下走一步，次数有上限
+    for (let i = 0; i < 12; i++) {
+      if (s.running.size > 0) {
+        await Promise.all(s.running)
+        continue
+      }
+      const t = s.track
+      if (!t || t.state === 'done') break
+      if (t.state === 'held') {
+        t.release?.()
+        continue
+      }
+      const v = stream.verdictOf(s.id)
+      if (!v) break
+      if (!deps.active()) {
+        // 已经暂停、下播：照旧交给引擎，由它拦下并记日志
+        if (fired) deps.fire(fired)
+        break
+      }
+      if (t.state === 'waiting' && t.wasCurrent) break
+      const canAsk = v.candidates.length > 0 && t.asks < MAX_ASKS
+      if (t.state === 'rule' && !(canAsk && timers.now() - t.askedAt > 3000)) {
+        byRule(s, t)
+        continue
+      }
+      if (t.state === 'retry' && t.no && v.length - t.askedLength < READY_CHARS) break
+      if (canAsk) {
+        start(s, t, v)
+        continue
+      }
+      if (t.state === 'waiting' && v.candidates.length === 0) byRule(s, t)
+      break
+    }
+    return s.notes
+  }
+
+  return {
+    push(result) {
+      if (talking?.id !== result.sentenceId) talking = { id: result.sentenceId, last: result, final: false, asks: 0, acted: false, notes: [], running: new Set() }
+      talking.last = result
+      const v = stream.verdictOf(result.sentenceId)
+      if (v) follow(talking, v)
+      step()
+    },
+    finish(result, fired) {
+      const s = talking?.id === result.sentenceId ? talking : undefined
+      talking = undefined
+      clearTimer()
+      if (!s) return undefined
+      if (s.asks === 0 && !s.acted) {
+        // 说的时候讲的就是这个号，说完时页面已经换成别的了：那是运营换的，不能拿一分钟前的话再切回去
+        const page = deps.currentExplain()
+        const stale = s.track?.wasCurrent === true && page !== undefined && page !== s.track.cartIndex
+        return stale ? Promise.resolve([{ text: `提到 ${s.track!.cartIndex} 号链接时讲的就是它，没有再切`, at: s.track!.spokenAt }]) : undefined
+      }
+      s.last = result
+      s.final = true
+      const v = stream.verdictOf(result.sentenceId)
+      if (v) follow(s, v)
+      return settle(s, fired)
+    },
+    overturned(result) {
+      const s = talking
+      const t = s?.id === result.sentenceId ? s.track : undefined
+      const v = stream.verdictOf(result.sentenceId)
+      return t && v && (t.state === 'asking' || t.state === 'held') ? changedMind(v, result.text, t) : undefined
+    },
+    sentenceId: () => talking?.id,
+    operatorActed(at) {
+      const t = talking?.track
+      if (t && at >= t.spokenAt && (t.state === 'waiting' || t.state === 'retry' || t.state === 'rule')) t.state = 'done'
+    },
+    drop() {
+      const notes = talking?.notes ?? []
+      talking = undefined
+      clearTimer()
+      return notes
+    }
+  }
+}

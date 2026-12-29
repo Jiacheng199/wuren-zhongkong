@@ -67,7 +67,7 @@ export type ActionKind =
 
 /** 触发原因：每次操作都要能追溯到“哪句话、哪条脚本” */
 export type TriggerReason =
-  | { type: 'voice'; text: string; verb: string; cartIndex?: number }
+  | { type: 'voice'; text: string; verb: string; cartIndex?: number; /** 主播说出这个号码的时间（毫秒）：口令的用时从这里算，不从提交算 */ spokenAt?: number }
   | { type: 'timeline'; ruleId: string; ruleName?: string }
   | { type: 'manual'; by: 'operator' }
   /** 持续讲解的第 round 次续弹 */
