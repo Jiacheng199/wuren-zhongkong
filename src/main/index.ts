@@ -133,7 +133,10 @@ else start()
 function start(): void {
   const logStore = createLogStore({ dir: join(app.getPath('userData'), 'logs') })
   // 自动档 2026-12-14 起放开（CLAUDE.md 第 17 条）：默认仍是“确认”，运营在开播配置里手动选了“自动”才走倒数后自动执行
-  const engine = createEngine({ logStore, allowAuto: true, initialPausedBy: boot.crashed ? 'crashRecovery' : 'startup' })
+  const engine = createEngine({
+    logStore, allowAuto: true, initialPausedBy: boot.crashed ? 'crashRecovery' : 'startup',
+    backgroundReady: () => !pageStalled() && pageWindowState().background?.phase === 'ready'
+  })
   const hotkeys = createTakeoverHotkeys({
     shortcuts: globalShortcut,
     onTakeover: () => engine.takeover('hotkey'),
@@ -236,7 +239,7 @@ function start(): void {
     onChange: (diag) => productMetrics.setNetworkDiagnostic(diag)
   })
   productMetrics.setConfig(config.get().prompterProductRank)
-  /** 提词屏当主播副屏：OBS 画面、下单提示、实时评论（RD-0088～0090），只显示 */
+  /** 提词屏当主播副屏：OBS 画面、下单提示、商品资料，只显示 */
   const prompterScreen = installPrompterScreen({
     ipcMain,
     getObs: () => media?.obs,
@@ -941,6 +944,8 @@ function start(): void {
     // 每场评论记成 CSV，本机用户数据目录的 comments 文件夹保留 90 天。
     const pageBridge = bridge
     pageBridge.onSnapshot((snap) => {
+      const canReadSales = snap.page === 'liveConsole' && snap.loggedIn && snap.live && !snap.offline && !snap.cartRestricted
+      prompterScreen.noteCart(canReadSales ? snap.cart : undefined, snap)
       transcript?.observeTalk(snap)
       hotfix?.notePage(snap.page === 'liveConsole' && snap.loggedIn && !snap.live)
       if (snap.page === 'liveConsole' && snap.loggedIn) {
@@ -1006,7 +1011,6 @@ function start(): void {
     // 评论原话和昵称只给控制台（RD-0026）
     const consoleWc = mainWindow.console.webContents
     wireConsoleComments({ assistant: comments, ipcMain, isConsole: (sender) => sender === consoleWc, send: (channel, rows) => !consoleWc.isDestroyed() && consoleWc.send(channel, rows) })
-    pageBridge.onComment((comment) => prompterScreen.ingestComment(comment))
   }
 
   void app
@@ -1094,6 +1098,7 @@ function start(): void {
       })
       const productCatalog = createProductCatalog(app.getPath('userData'), () => config.get().products)
       catalog = productCatalog
+      productCatalog.subscribe(prompterScreen.refreshProduct)
       feishuSync = createFeishuSync(productCatalog, () => adminPeer?.() ?? { address: '', online: false })
       installPage(main)
       rulesWatch.start()
@@ -1121,7 +1126,7 @@ function start(): void {
         usage?.setLive(st.liveStartedAt, st.liveStartSource)
         productMetrics.setCurrentExplainIndex(st.currentExplain?.cartIndex)
         prompterScreen.setLive(st.liveStartedAt)
-        prompterScreen.noteExplain(st.currentExplain)
+        prompterScreen.noteExplain(st)
         screenOnline.setLive(st.liveStartedAt)
         const comments = recorder?.setLive(st.liveStartedAt, st.liveStartSource)
         const ended = tr.setLive(st.liveStartedAt, st.liveStartSource)

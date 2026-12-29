@@ -63,7 +63,7 @@ describe('本机产品信息表', () => {
     await cat.importFile(csv(sample))
     expect(svc.view().scan?.productsWithMedia).toBe(1)
     expect(svc.resolve(settings.types[0])).toMatchObject({ ok: true, code: 'A-1', codeKind: 'sku' })
-    expect(svc.test({ text: '给大家看一下上脚效果' })).toMatchObject({ ok: true, chosen: 'A-1-上脚效果.mp4' })
+    expect(svc.test({ text: '播一下上脚效果视频' })).toMatchObject({ ok: true, chosen: 'A-1-上脚效果.mp4' })
     await cat.importFile(csv('货号,标题\nB,男鞋'))
     expect(svc.view().scan?.productsWithMedia).toBe(0)
     expect(svc.resolve(settings.types[0])).toMatchObject({ ok: false })

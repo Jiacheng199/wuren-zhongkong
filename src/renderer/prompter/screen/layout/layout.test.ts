@@ -49,9 +49,9 @@ const wordy = each('一条长提醒', ALL, { pending: SHORT.slice(0, 1), notices
 const packed = each('最挤', ALL, { pending: SHORT.slice(0, 2), notices: [NOTICE, LONG_NOTICE], order: ORDER, media: LONG_MEDIA, flags: 2, paused: true })
 const media = each('素材快播完', ALL, { media: MEDIA })
 const longMedia = each('素材名很长', ALL, { media: LONG_MEDIA, pending: SHORT.slice(0, 2), order: ORDER })
-each('长评论', ALL, { comments: ['这个鞋子'.repeat(50), 'W'.repeat(200), '几号'] })
-each('不看评论', ALL, { comments: false, order: ORDER })
-each('不看评论也没有商品榜', ALL, { comments: false, rank: false, order: ORDER, media: MEDIA })
+each('商品资料很长', ALL, { details: ['跟高', '内里材料', '鞋面材料', '大底材料', '卖点'].map((label) => ({ label, value: '黑色 3.5 厘米，棕色 4 厘米'.repeat(9) })) })
+each('没查到资料', ALL, { details: null, order: ORDER })
+each('没有商品榜', ALL, { rank: false, order: ORDER, media: MEDIA })
 each('五列商品榜', ALL, { wideRank: true, pending: SHORT.slice(0, 2), notices: [NOTICE] })
 each('读不到成交数', ALL, { noData: true })
 each('小窗口', [[360, 640], [500, 500], [560, 700], [1080, 1080]], { pending: SHORT.slice(0, 1), order: ORDER })
@@ -60,12 +60,12 @@ each('小窗口', [[360, 640], [500, 500], [560, 700], [1080, 1080]], { pending:
 const said: Scene[] = []
 for (const [label, message] of [['普通', ['语速放慢一点', 'normal']], ['紧急', ['价格说错了，先更正', 'urgent']]] as const)
   for (const [w, h] of [[1920, 1080], [1080, 1920], [1366, 768], [720, 900]] as const)
-    for (const [layout, over] of [['都开', {}], ['横的画面', { obs: 'wide' }], ['只有横的画面', { obs: 'wide', comments: false, rank: false }], ['三块全关', { old: true }]] as const)
+    for (const [layout, over] of [['都开', {}], ['横的画面', { obs: 'wide' }], ['只有横的画面', { obs: 'wide', rank: false }], ['旧版主程序', { old: true }]] as const)
       for (const waiting of [1, 2])
         said.push({ name: `中控${label}一条-${w}x${h}-${layout}-等确认${waiting}`, w, h, messages: [[...message]], pending: SHORT.slice(0, waiting), notices: [NOTICE], order: ORDER, media: MEDIA, paused: true, ...over })
 scenes.push(...said)
-/** 三块全关的原来的排版：没有中控消息时，素材倒计时也不盖住提醒和等确认 */
-const plain = [true, false].flatMap((rank) => each(`三块全关${rank ? '' : '没有商品榜'}`, ALL, { old: true, rank, pending: SHORT.slice(0, 2), notices: [NOTICE], media: MEDIA }, [undefined]))
+/** 旧版主程序的原来的排版：没有中控消息时，素材倒计时也不盖住提醒和等确认 */
+const plain = [true, false].flatMap((rank) => each(`旧版主程序${rank ? '' : '没有商品榜'}`, ALL, { old: true, rank, pending: SHORT.slice(0, 2), notices: [NOTICE], media: MEDIA }, [undefined]))
 
 /** 弹商品信息（RD-0103）。facts 里的数字、名称都是编的 */
 const CARD = {
@@ -163,9 +163,9 @@ describe.skipIf(!enabled)('提词屏排版：Electron 里真画出来量', () =>
   it.each(scenes.filter((s) => !s.old && !s.card).map((s) => [s.name, s] as const))('%s：该看到的都完整，没有半截的，也没有互相压住', (_name, scene) => {
     const bad = results[scene.name]!.filter((s) => (['top', 'message', 'current', 'pending', 'notice', 'order', 'countdown'].includes(s.what) ? s.seen < FULL : s.seen > 0 && s.seen < FULL))
     expect(bad.map((s) => `${s.what}「${s.text.slice(0, 12)}」只露出 ${s.seen}%`)).toEqual([])
-    if (shown(scene, 'comments').length) expect(shown(scene, 'comment').length).toBeGreaterThan(0)
+    if (shown(scene, 'product').length) expect(shown(scene, 'detail')).toHaveLength(5)
     if (shown(scene, 'rank').length) expect(shown(scene, 'rankRow').length).toBeGreaterThan(0)
-    const blocks = ['top', 'current', 'pending', 'notice', 'order', 'obs', 'comments', 'rank', 'questions', 'next'].flatMap((what) => shown(scene, what))
+    const blocks = ['top', 'current', 'pending', 'notice', 'order', 'obs', 'product', 'rank', 'questions', 'next'].flatMap((what) => shown(scene, what))
     for (const [i, a] of blocks.entries())
       for (const b of blocks.slice(i + 1)) {
         const x = Math.min(a.box.right, b.box.right) - Math.max(a.box.left, b.box.left)
@@ -203,16 +203,17 @@ describe.skipIf(!enabled)('提词屏排版：Electron 里真画出来量', () =>
     expect(shown(scene, 'flag')).toHaveLength(1)
   })
 
-  it.each([...media, ...longMedia].map((s) => [s.name, s] as const))('%s：素材倒计时在画面或评论的范围里，名字放不下用省略号', (_name, scene) => {
+  it.each([...media, ...longMedia].map((s) => [s.name, s] as const))('%s：素材倒计时在画面或商品资料的范围里，名字放不下用省略号', (_name, scene) => {
     const [card] = of(scene, 'countdown')
-    const [host] = of(scene, scene.obs ? 'obs' : 'comments')
+    const [host] = of(scene, scene.obs ? 'obs' : 'product')
     expect(card!.seen).toBeGreaterThanOrEqual(FULL)
     expect(card!.box.left).toBeGreaterThanOrEqual(host!.box.left)
     expect(card!.box.right).toBeLessThanOrEqual(host!.box.right)
   })
 
-  it.each(calm.map((s) => [s.name, s] as const))('%s：每一块都看得到，评论至少三条', (_name, scene) => {
-    for (const what of ['obs', 'comments', 'rank', 'questions', 'flag', 'next']) expect(shown(scene, what).length, what).toBe(what === 'obs' && !scene.obs ? 0 : 1)
-    expect(shown(scene, 'comment').length).toBeGreaterThanOrEqual(3)
+  it.each(calm.map((s) => [s.name, s] as const))('%s：每一块都看得到，商品资料五项齐全', (_name, scene) => {
+    for (const what of ['obs', 'product', 'rank', 'questions', 'flag', 'next']) expect(shown(scene, what).length, what).toBe(what === 'obs' && !scene.obs ? 0 : 1)
+    expect(shown(scene, 'detail')).toHaveLength(5)
+    expect(shown(scene, 'detail')[0]!.px).toBeGreaterThanOrEqual(Math.min(scene.w, scene.h) * 0.022)
   })
 })

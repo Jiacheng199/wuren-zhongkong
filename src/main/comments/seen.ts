@@ -1,5 +1,5 @@
 /**
- * 认出“同一条评论又报了一遍”。评论记录和提词屏共用，纯逻辑。
+ * 认出“同一条评论又报了一遍”。
  * 有消息编号按编号；没有编号时，只在整屏重读期间核对，平常追加的一律算新的。
  * 整屏重读先按收到的先后对，连着对到最后一条之后的都是新的；对不上时核对“这种发言出现过几次”，每次最多抵消一条。
  */
@@ -19,15 +19,11 @@ export interface SeenComments {
 /** 按先后对的时候只看最近这么多条，比一屏多得多就行 */
 const ORDER_KEEP = 500
 
-/**
- * rereadMs：整屏重读开始这么久以后，不带行号的一律算新的。提词屏用；评论记录不设，要等到出现一条没见过的发言才结束核对
- */
-export function createSeenComments({ rereadMs = Infinity, now = Date.now }: { rereadMs?: number; now?: () => number } = {}): SeenComments {
+export function createSeenComments(): SeenComments {
   const ids = new Set<string>()
   const counts = new Map<string, Occurrences>()
   /** 正在重读：每种发言还剩几条旧的没对上 */
   let replay: Map<string, Occurrences> | undefined
-  let replayAt = 0
   let last: string | undefined
   let resumeTail: string | undefined
   /** 最近收到的，按先后排。运营翻出来的旧评论不算 */
@@ -76,12 +72,11 @@ export function createSeenComments({ rereadMs = Infinity, now = Date.now }: { re
     accept(key, id, row) {
       if (row.snapshotIndex === 0) {
         replay = counts.size ? new Map() : undefined
-        replayAt = now()
         spots = []
         run = 0
         past = false
       }
-      if ((row.appended && !resumeTail) || (row.snapshotIndex === undefined && now() - replayAt >= rereadMs)) replay = undefined
+      if (row.appended && !resumeTail) replay = undefined
       const ordered = !!replay && row.snapshotIndex !== undefined && !row.history
       if (ordered && !past) follow(key)
       const known = !!id && ids.has(id)

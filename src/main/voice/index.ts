@@ -833,6 +833,14 @@ export function createVoice(options: VoiceOptions): Voice {
         finalReceived.add(result.sentenceId)
         if (finalReceived.size > 500) finalReceived.delete(finalReceived.values().next().value!)
       }
+      let blockedRepeat: number | undefined
+      safeEngine('backgroundReady', () => {
+        blockedRepeat = engine.getState().pending?.find(r => r.confirmInBackground)?.cartIndex
+        if (blockedRepeat !== undefined && engine.backgroundReady?.()) {
+          stream.clearDedupe(blockedRepeat)
+          blockedRepeat = undefined
+        }
+      })
       partialId = result.isFinal ? undefined : result.sentenceId
       if (partialId && engineMode() === 'paused') interruptedId = partialId
       // 仍在暂停时照旧交给引擎拦截并记日志；恢复后不能把暂停前的半句当成新指令。
@@ -842,7 +850,7 @@ export function createVoice(options: VoiceOptions): Voice {
       const ignored = markIgnored(result)
       // 忽略的句子：讲解口令丢掉，停止口令照常接管
       const review = !ignored && !interrupted && judgeActive()
-      const fired = stream.push(result, { onlyStop: ignored || interrupted, review, current: headingExplain() })
+      const fired = stream.push(result, { onlyStop: ignored || interrupted, review, current: headingExplain(), blockedRepeat })
       if (interrupted && result.isFinal && stream.verdictOf(result.sentenceId)?.mentioned) {
         setNote(result.sentenceId, '口令中途已接管，未执行')
       }

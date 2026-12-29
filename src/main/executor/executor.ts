@@ -14,7 +14,7 @@
  * - 改价（flashStart / flashEnd）见 ./flash：打开改价窗口、用真实键盘填价格和库存、保存、回读。
  *   真实页面的改价入口还没有规则；没有规则时会返回“找不到改价按钮”，不会点任何东西。
  */
-import type { CartItem, GrantItem, LocateResult, LocateTarget, PageBridge, PageSnapshot, Rect } from '@shared/adapter'
+import { matchesPageTarget, type CartItem, type GrantItem, type LocateResult, type LocateTarget, type PageBridge, type PageSnapshot, type Rect } from '@shared/adapter'
 import type { ActionExecutor, ExecResult } from '@shared/engine'
 import type { ActionRecord } from '@shared/types'
 import { runFlash, type FlashBridge } from './flash'
@@ -205,7 +205,7 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
   function plan(record: ActionRecord): Plan | ExecResult {
     const pin = record.pageTarget
     const targetCheck = pin ? { pageTarget: pin } : {}
-    const matchesRow = (item: CartItem): boolean => !pin || (pin.rowId === item.pageRowId && pin.title === item.title)
+    const matchesRow = (item: CartItem): boolean => !pin || matchesPageTarget(pin, item)
     /** 只剩目标这一行在讲。新旧两行都亮着是还没切换完，不算 */
     const onlyExplaining = (snap: PageSnapshot): boolean => {
       const on = explainingRows(snap)

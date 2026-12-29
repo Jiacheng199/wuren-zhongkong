@@ -108,11 +108,8 @@ export type ActionStatus =
   | 'expired' // 确认请求 10 秒没人处理
   | 'blocked' // 被护栏拦下：超出价格上下限、重复触发、限频、人工优先等
 
-/** 百应商品行的稳定标识只在同一页面内比对，不能当作平台商品 ID。 */
-export interface PageRowTarget {
-  rowId: string
-  title: string
-}
+/** 点击前必须核对的商品。行标识和标题只在同一页面内比对，不能当作平台商品 ID。 */
+export type PageRowTarget = { rowId: string; title: string } | { productId: string }
 
 export interface ActionRecord extends ActionRequest {
   pageTarget?: PageRowTarget
@@ -122,6 +119,8 @@ export interface ActionRecord extends ActionRequest {
   statusAt: number
   /** countdown / pendingConfirm 的到期时间 */
   deadlineAt?: number
+  /** 前台拦下的语音换品，等后台就绪后由运营确认 */
+  confirmInBackground?: true
   /** blocked / failed 的原因，给人看 */
   detail?: string
   /** 回复评论：按过回车、评论列表里还没看到，正在接着看。这时的 failed 不是最后的结果 */
@@ -410,7 +409,7 @@ export interface SessionConfig {
   }
   /** 提词屏“近 5 分钟商品榜”显示与高亮设置（RD-0068 / RD-0082）。不填等于默认开启 Top 5 + 信号高亮 + 自动后台大屏 */
   prompterProductRank?: PrompterProductRankConfig
-  /** 提词屏当主播副屏：OBS 画面、下单提示、实时评论（RD-0088～0090）。不填等于 DEFAULT_PROMPTER_SCREEN */
+  /** 提词屏当主播副屏：OBS 画面、下单提示、商品资料。不填等于 DEFAULT_PROMPTER_SCREEN */
   prompterScreen?: PrompterScreenConfig
   /**
    * 接管中（运行中）是否允许软件覆盖运营在百应页面上的手动操作，且讲解状态变化不退出接管（RD-0081）。

@@ -70,6 +70,13 @@ describe.each([
     expect(reader.locate({ type: 'explainButton', cartIndex: 99 })).toEqual({ found: false })
   })
 
+  it('确认卡要求核对商品编号时，定位按钮的这次读取也要核对', () => {
+    const { reader } = open(search)
+    const target = { type: 'explainButton', cartIndex: 1, pageTarget: { productId: '10001' } } as const
+    expect(reader.locate(target).found).toBe(true)
+    expect(reader.locate({ ...target, cartIndex: 2 }).found).toBe(false)
+  })
+
   it('找“发放”按钮：按种类和名称找，福袋和券不会串', () => {
     const { reader } = open(search)
     expect(reader.locate({ type: 'grantButton', kind: 'luckyBag', name: '整点福袋' })).toMatchObject({ found: true, text: '发放', visible: true })
@@ -475,7 +482,7 @@ describe('真实中控台的规则（开播中的结构）', () => {
     const snap = reader.snapshot()
     expect(snap).toMatchObject({ page: 'liveConsole', loggedIn: true, live: true, grants: [], missing: [] })
     expect(snap.cart.map((c) => c.cartIndex)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
-    expect(snap.cart[9]).toEqual({ cartIndex: 10, title: '运动休闲短袜 十双装', price: 29.9, stock: 57, explaining: false })
+    expect(snap.cart[9]).toEqual({ cartIndex: 10, title: '运动休闲短袜 十双装', price: 29.9, stock: 57, sold: 27, gmvYuan: 807.3, explaining: false })
     expect(snap.currentExplainCartIndex).toBeUndefined()
     // 还空着的：在线人数、已开播时长
     expect(snap.onlineCount).toBeUndefined()

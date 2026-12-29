@@ -1,11 +1,12 @@
 /**
- * 提词屏当“主播副屏”用（RD-0088～0090，反馈 20261228-230908-1696）：OBS 画面、下单提示、实时评论。
+ * 提词屏当“主播副屏”用：OBS 画面、下单提示、当前商品资料。
  *
  * - 三样都只显示，不碰百应页面，不发评论，不改 OBS。暂停中、只读模式下照常显示。
- * - 评论和昵称只在本机的提词屏上显示：不写操作日志，不进反馈、云端备份的状态快照，不发给模型。
  * - 读不到就如实说读不到，不拿旧数据充数。
  */
 
+import { pageProductId, type ProductFact } from './productCatalog'
+import type { EngineState } from './types'
 import type { ProductCardApi, ProductCardConfig } from './productCard'
 import type { PrompterMessagesApi, PrompterPreset } from './prompterMessage'
 
@@ -15,8 +16,6 @@ export type ObsPictureMode = 'camera' | 'source'
 export interface PrompterScreenConfig {
   /** 直播大屏的成交数涨了，在提词屏上提示。默认开（没接通大屏时不提示） */
   orderAlert: { enabled: boolean }
-  /** 实时滚动显示观众评论。默认开；showUser = 显示昵称，默认开 */
-  liveComments: { enabled: boolean; showUser: boolean }
   /** 接入 OBS 的画面。默认关 */
   obs: {
     enabled: boolean
@@ -37,7 +36,6 @@ export const OBS_SOURCE_NAME_MAX = 256
 
 export const DEFAULT_PROMPTER_SCREEN: PrompterScreenConfig = {
   orderAlert: { enabled: true },
-  liveComments: { enabled: true, showUser: true },
   obs: { enabled: false, mode: 'camera', source: '', fps: OBS_PICTURE_FPS.default }
 }
 
@@ -51,7 +49,7 @@ export interface OrderAlert {
   orders?: number
   /** 新增成交额（元）；读不到时没有 */
   amountYuan?: number
-  /** 同一次读取里成交额也涨了的商品序号；对不上就没有，不猜 */
+  /** 经大屏商品行或百应原页成交数据核对的链接号，晚到时在原提示上补全 */
   cartIndexes?: number[]
 }
 
@@ -70,24 +68,34 @@ export interface OrderAlertState {
 }
 export const ORDER_ALERT_KEEP = 20
 
-// ───── 实时评论 ─────
+// ───── 当前商品资料 ─────
 
-export interface LiveComment {
-  id: string
-  at: number
-  /** 开关关着、或页面上没读到昵称时没有 */
-  user?: string
-  text: string
+/** 引擎状态和商品资料分开推。序号相同也可能换了款，两边对上才显示。 */
+export const explainKey = (ex: NonNullable<EngineState['currentExplain']>): string =>
+  JSON.stringify([ex.cartIndex, pageProductId(ex), ex.title, ex.unverifiedSince])
+
+/** 跟高和增高、鞋面材料和整鞋材质是不同的列，不能互相代替。 */
+export function productDetails(facts: readonly ProductFact[]) {
+  const values = new Map(facts.map((f) => [f.label, f.value]))
+  const sole = (part: string) => {
+    const value = values.get(part + '材料')
+    return value && part + ' ' + value
+  }
+  return {
+    跟高: values.get('跟高') ?? '',
+    内里: ['内里材料', '内里加绒', '加绒克数'].map((label) => values.get(label)).filter(Boolean).join(' · '),
+    鞋面: values.get('鞋面材料') ?? '',
+    鞋底: [sole('大底'), sole('中底')].filter(Boolean).join(' · '),
+    卖点: values.get('卖点') ?? ''
+  }
 }
 
-export interface LiveCommentsState {
-  enabled: boolean
-  /** 是否在直播（没在直播时列表是空的） */
-  live: boolean
-  /** 本场最近的评论，旧的在前、新的在后，最多 LIVE_COMMENTS_KEEP 条 */
-  comments: LiveComment[]
+export interface ScreenProduct {
+  key: string
+  name: string
+  details: ReturnType<typeof productDetails>
+  until?: number
 }
-export const LIVE_COMMENTS_KEEP = 60
 
 // ───── OBS 画面 ─────
 
@@ -121,7 +129,7 @@ export interface ObsSourceList {
 
 export interface PrompterScreenState {
   orders: OrderAlertState
-  comments: LiveCommentsState
+  product: ScreenProduct | null
   obs: ObsPictureStatus
 }
 
@@ -129,7 +137,7 @@ export const PROMPTER_SCREEN_IPC = {
   /** 提词屏一打开就订阅：返回现在的全部状态，之后只往订阅过的窗口推 */
   subscribe: 'prompterScreen:subscribe',
   orders: 'prompterScreen:orders',
-  comments: 'prompterScreen:comments',
+  product: 'prompterScreen:product',
   obsStatus: 'prompterScreen:obsStatus',
   obsFrame: 'prompterScreen:obsFrame',
   /** 提词屏上的 OBS 画面显示出来 / 收起来：没人看就不向 OBS 要图 */
@@ -144,7 +152,7 @@ export const PROMPTER_SCREEN_IPC = {
 export interface PrompterScreenApi {
   subscribe(): Promise<PrompterScreenState>
   onOrders(listener: (state: OrderAlertState) => void): () => void
-  onComments(listener: (state: LiveCommentsState) => void): () => void
+  onProduct?(listener: (product: ScreenProduct | null) => void): () => void
   onObsStatus(listener: (status: ObsPictureStatus) => void): () => void
   onObsFrame(listener: (frame: ObsPictureFrame) => void): () => void
   watchObs(on: boolean): void

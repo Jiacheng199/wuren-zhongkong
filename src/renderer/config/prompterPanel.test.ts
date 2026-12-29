@@ -34,7 +34,7 @@ const click = (el: HTMLElement) => act(async () => el.click())
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.stubGlobal('wzk', { openWindow })
-  vi.stubGlobal('wzkPrompter', { listObsSources, messages: {}, productCard: {} })
+  vi.stubGlobal('wzkPrompter', { listObsSources, messages: {}, productCard: {}, onProduct: vi.fn() })
   vi.stubGlobal('wzkMedia', {
     onStatus: (l: (s: unknown) => void) => {
       mediaStatus = l
@@ -53,21 +53,15 @@ afterEach(() => {
   listObsSources.mockImplementation(async () => LIST)
 })
 
-describe('评论和下单提示', () => {
-  it('打开提词屏；三个开关各发各的改动，别的设置不动', async () => {
+describe('当前商品资料和下单提示', () => {
+  it('打开提词屏，说明常驻资料，开关下单提示时别的设置不动', async () => {
     await render(configWith())
     await click(button('打开提词屏'))
     expect(openWindow).toHaveBeenCalledWith('prompter')
-    await click(toggle('实时评论'))
-    expect(onPatch).toHaveBeenLastCalledWith({ prompterScreen: { ...DEFAULT_PROMPTER_SCREEN, liveComments: { enabled: false, showUser: true } } })
-    await click(toggle('评论前面显示昵称'))
-    expect(onPatch).toHaveBeenLastCalledWith({ prompterScreen: { ...DEFAULT_PROMPTER_SCREEN, liveComments: { enabled: true, showUser: false } } })
+    expect(host.textContent).toContain('跟高、内里、鞋面、鞋底和卖点')
+    expect(host.textContent).not.toMatch(/实时评论|显示昵称/)
     await click(toggle('下单提示'))
     expect(onPatch).toHaveBeenLastCalledWith({ prompterScreen: { ...DEFAULT_PROMPTER_SCREEN, orderAlert: { enabled: false } } })
-  })
-  it('实时评论关着时，昵称开关置灰', async () => {
-    await render(configWith({ liveComments: { enabled: false, showUser: true } }))
-    expect(toggle('评论前面显示昵称').disabled).toBe(true)
   })
   it('软件不会自己连大屏时，下单提示下面说明', () => {
     const note = '要你自己打开直播大屏'
@@ -415,7 +409,7 @@ it('旧版主程序没有 window.wzkPrompter：不崩，新的几项置灰并说
   for (const config of [source(), old]) {
     const html = renderToStaticMarkup(panel(config))
     expect(html).toContain('升级软件后才能用')
-    expect(html.match(/is-disabled/g)).toHaveLength(4)
+    expect(html.match(/is-disabled/g)).toHaveLength(2)
     expect(html).toContain('在提词屏显示近 5 分钟商品榜')
     expect(html).not.toContain('<select')
   }

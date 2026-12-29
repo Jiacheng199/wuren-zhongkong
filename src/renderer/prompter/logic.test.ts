@@ -49,6 +49,14 @@ describe('商品名', () => {
     expect(currentProduct({ currentExplain: { cartIndex: 3 } }, { products })).toEqual({ cartIndex: 3, name: '小白鞋' })
     expect(currentProduct({ currentExplain: { cartIndex: 8, title: '新品' } }, null)).toEqual({ cartIndex: 8, name: '新品' })
   })
+
+  it('同号换款后对不上手动表的商品 ID，不把旧短名放在新商品上', () => {
+    const id = '1'.repeat(19)
+    const config = { products: [{ ...products[0]!, id }] }
+    const cur = { cartIndex: 3, title: '另一款鞋', pageRowId: '2'.repeat(19) }
+    expect(currentProduct({ currentExplain: cur }, config)?.name).toBe('另一款鞋')
+    expect(currentProduct({ currentExplain: { ...cur, pageRowId: id } }, config)?.name).toBe('小白鞋')
+  })
 })
 
 describe('时间文字', () => {

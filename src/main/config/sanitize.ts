@@ -14,7 +14,7 @@ import { PROMPTER_MESSAGE_MAX, PROMPTER_PRESETS_MAX, type PrompterPreset } from 
 import { DEFAULT_PRODUCT_CARD, PRODUCT_CARD_SECONDS } from '@shared/productCard'
 import { DEFAULT_PROMPTER_SCREEN, OBS_PICTURE_FPS, OBS_SOURCE_NAME_MAX, type PrompterScreenConfig } from '@shared/prompterScreen'
 import { DEFAULT_LIMITS, DEFAULT_VOICE, type AutomationLevel, type Product, type ProductKnowledge, type SessionConfig, type TimelineRule } from '@shared/types'
-import { clean } from '../prompter/liveComments'
+import { cleanText } from '@shared/cleanText'
 
 function cloneDefaultPrompterProductRank(): PrompterProductRankConfig {
   return {
@@ -179,7 +179,7 @@ function sanitizePrompterProductRank(raw: unknown, problems: string[]): Prompter
   return out
 }
 
-/** 提词屏上的实时评论、下单提示、OBS 画面（RD-0088～0090） */
+/** 提词屏设置 */
 function sanitizePrompterScreen(raw: unknown, problems: string[]): PrompterScreenConfig {
   const out = cloneDefaultPrompterScreen()
   if (raw === undefined) return out // 旧配置文件没有这个字段：用默认，不算问题
@@ -198,9 +198,6 @@ function sanitizePrompterScreen(raw: unknown, problems: string[]): PrompterScree
     if (v !== undefined) problems.push(`「${label}」开关格式不对，已改成${fallback ? '开启' : '关闭'}`)
     return fallback
   }
-  const comments = group('liveComments', '提词屏实时评论')
-  out.liveComments.enabled = flag(comments.enabled, '提词屏实时评论', out.liveComments.enabled)
-  out.liveComments.showUser = flag(comments.showUser, '提词屏评论显示昵称', out.liveComments.showUser)
   out.orderAlert.enabled = flag(group('orderAlert', '提词屏下单提示').enabled, '提词屏下单提示', out.orderAlert.enabled)
 
   const obs = group('obs', '提词屏 OBS 画面')
@@ -248,13 +245,13 @@ function sanitizePresets(raw: unknown, problems: string[]): PrompterPreset[] | u
   let cut = 0
   for (const p of raw.presets) {
     // 和真发出去时（prompter/messages.ts）用同一套清理，免得存下的话发不出去
-    const full = clean(isObj(p) ? p.text : undefined, Infinity)
+    const full = cleanText(isObj(p) ? p.text : undefined, Infinity)
     if (!full) continue
     if ([...full].length > PROMPTER_MESSAGE_MAX) cut++
     let id = typeof p.id === 'string' ? p.id : ''
     for (let n = 1; !id || ids.has(id); n++) id = `preset-${n}`
     ids.add(id)
-    out.push({ id, text: clean(full, PROMPTER_MESSAGE_MAX), level: p.level === 'urgent' ? 'urgent' : 'normal' })
+    out.push({ id, text: cleanText(full, PROMPTER_MESSAGE_MAX), level: p.level === 'urgent' ? 'urgent' : 'normal' })
   }
   if (cut) problems.push(`「中控发给主播的话」有 ${cut} 条超过 ${PROMPTER_MESSAGE_MAX} 字，已截掉后面的部分`)
   if (out.length > PROMPTER_PRESETS_MAX) problems.push(`「中控发给主播的话」最多 ${PROMPTER_PRESETS_MAX} 条，多出来的没留`)

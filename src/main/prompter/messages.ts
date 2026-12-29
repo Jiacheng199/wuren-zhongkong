@@ -1,7 +1,7 @@
 /** 中控给主播发的话：存着现在有哪几条，状态一变就交给 onChange。纯逻辑，不依赖 electron */
 import { PROMPTER_MESSAGE_ACK_MS, PROMPTER_MESSAGE_MAX, PROMPTER_MESSAGE_MS, type PrompterMessage, type PrompterMessageInput, type PrompterMessagesState, type PrompterSendResult } from '@shared/prompterMessage'
 import type { LogEntry } from '@shared/types'
-import { clean } from './liveComments'
+import { cleanText } from '@shared/cleanText'
 
 /** 最多留几条：再早的早就被挤下去了 */
 const KEEP = 6
@@ -57,7 +57,7 @@ export function createPrompterMessages(options: PrompterMessagesOptions): Prompt
     send(input) {
       const { text: raw, level: rawLevel, presetId } = (typeof input === 'object' && input !== null ? input : {}) as Partial<PrompterMessageInput>
       const level = rawLevel === 'urgent' ? 'urgent' : 'normal'
-      const text = clean(raw, PROMPTER_MESSAGE_MAX + 1)
+      const text = cleanText(raw, PROMPTER_MESSAGE_MAX + 1)
       if (!text) return { ok: false, reason: 'empty', message: '还没写要发的话' }
       if ([...text].length > PROMPTER_MESSAGE_MAX) return { ok: false, reason: 'tooLong', message: `最多 ${PROMPTER_MESSAGE_MAX} 个字` }
       if (!screenOpen) return { ok: false, reason: 'closed', message: '提词屏没开，主播看不到。先打开提词屏再发' }

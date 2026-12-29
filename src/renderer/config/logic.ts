@@ -314,7 +314,7 @@ export function hasMediaApi(w: unknown = globalThis): boolean {
 
 // ---------- 提词屏 ----------
 
-/** 有没有 window.wzkPrompter（旧版主程序配新界面时没有，这时实时评论、下单提示、OBS 画面都用不了） */
+/** 有没有 window.wzkPrompter（旧版主程序配新界面时没有，这时商品资料、下单提示、OBS 画面都用不了） */
 export function hasPrompterScreenApi(w: unknown = globalThis): boolean {
   const api = (w as { wzkPrompter?: { listObsSources?: unknown } } | undefined)?.wzkPrompter
   return !!api && typeof api.listObsSources === 'function'

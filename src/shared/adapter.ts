@@ -24,7 +24,16 @@ export interface CartItem {
   title: string
   price?: number
   stock?: number
+  /** 百应商品行的本场售出件数和成交金额，只给下单提示核对链接号 */
+  sold?: number
+  gmvYuan?: number
   explaining: boolean
+}
+
+export function matchesPageTarget(target: PageRowTarget, row: Partial<CartItem>): boolean {
+  return 'productId' in target
+    ? row.productId === target.productId
+    : row.pageRowId === target.rowId && row.title === target.title
 }
 
 export interface GrantItem {

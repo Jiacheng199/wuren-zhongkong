@@ -57,6 +57,7 @@ import {
   type AutomationLevel,
   type EngineState,
   type FeatureId,
+  type PageRowTarget,
   type Product,
   type SessionConfig,
   type TakeoverSource
@@ -119,6 +120,8 @@ export interface EngineOptions {
   /** 操作日志存储（src/main/store 的 createLogStore）。不传就不落盘 */
   logStore?: LogStore
   executor?: ActionExecutor
+  /** 控制台轮询的状态可能已过时，确认前按当前后台状态判断 */
+  backgroundReady?: () => boolean
   /**
    * 是否放开自动档（倒数后自动执行）。默认 false：配置或请求里写了 auto 也一律降成“确认”。
    * 软件里传 true（CLAUDE.md 第 17 条，2026-12-14）：运营在开播配置里手动选了“自动”才会走自动档。
@@ -158,8 +161,6 @@ export interface EngineExtras {
 }
 
 type KeepState = NonNullable<EngineState['keepExplain']>
-/** 执行器附加的持续性护栏拦截键（不改动 @shared/engine 公共约定）。 */
-type ExecResultEx = ExecResult & { guardBlockKey?: string }
 
 /** direct：听到口令直接讲解，不进待确认、不倒数，直接排队执行 */
 type Verdict = { block: string; alert?: Omit<Alert, 'id' | 'at'> } | { level: AutomationLevel | 'direct'; note?: string }
@@ -307,6 +308,8 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
   const fromCountdown = new Set<string>()
   /** 听到口令直接讲解的 */
   const directIds = new Set<string>()
+  /** 只为最后一条语音换品保留确认机会，旧口令的拦截结果可能晚到 */
+  let latestVoiceSwitch: { id: string; pageTarget: PageRowTarget } | undefined
   let voiceDirectEnabled = false
   /** 直接讲解连续没成功的次数；成功一次清零 */
   let directFails = 0
@@ -457,8 +460,10 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     const pending = state.pending.filter((p) => p.id !== record.id)
     let recent = state.recent
     const autoPop = record.kind === 'explainPop' && record.reason.type === 'keepExplain'
-    if (isWaiting(record.status)) pending.push(record)
-    else if (recent.some((r) => r.id === record.id)) recent = recent.map((r) => (r.id === record.id ? record : r))
+    if (isWaiting(record.status)) {
+      pending.push(record)
+      if (record.confirmInBackground) recent = recent.filter((r) => r.id !== record.id)
+    } else if (recent.some((r) => r.id === record.id)) recent = recent.map((r) => (r.id === record.id ? record : r))
     else if (!autoPop || (record.status !== 'executing' && record.status !== 'succeeded')) {
       // 只替换相邻、同商品且同原因的自动续弹拦截，保留人工再弹和其他异常。
       const last = recent[0]
@@ -495,7 +500,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
   function transition(record: ActionRecord, status: ActionStatus, detail?: string): ActionRecord {
     const next: ActionRecord = { ...record, status, statusAt: now(), detail }
     if (!isWaiting(status)) {
-      delete next.deadlineAt
+      if (status !== 'executing' || !record.confirmInBackground) delete next.deadlineAt
       clearDeadline(record.id)
     }
     put(next)
@@ -646,7 +651,13 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     if (hard && !back) return hard
 
     const key = actionKey(r)
-    for (const other of live.values()) if (actionKey(other) === key) return { block: '相同的动作正在处理中，不重复触发' }
+    for (const other of live.values()) {
+      if (actionKey(other) !== key) continue
+      // 后台已就绪、主播明确又说了一次，按新口令走。仍在前台时不延长旧卡期限。
+      if (other.confirmInBackground && other.status === 'pendingConfirm' && r.reason.type === 'voice' &&
+          !('uncertain' in r.reason) && r.reason.verb !== '提到链接' && r.reason.verb !== '模型判断' && options.backgroundReady?.()) continue
+      return { block: '相同的动作正在处理中，不重复触发' }
+    }
     if (back) returning.add(r.id)
 
     const baseLevel: AutomationLevel = featureLevel && LEVEL_RANK[featureLevel] < LEVEL_RANK[r.level] ? featureLevel : r.level
@@ -706,6 +717,18 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     return { level, note }
   }
 
+  function replaceVoiceSwitch(why: string, next?: typeof latestVoiceSwitch): void {
+    const prev = latestVoiceSwitch && live.get(latestVoiceSwitch.id)
+    latestVoiceSwitch = next
+    if (prev?.confirmInBackground && prev.id !== running?.id) transition(prev, 'cancelled', why)
+  }
+
+  function waitForConfirmation(record: ActionRecord): void {
+    record.status = 'pendingConfirm'
+    record.deadlineAt ??= record.statusAt + limits.confirmExpireSec * 1000
+    deadlineTimers.set(record.id, timers.setTimeout(() => expire(record.id), record.deadlineAt - record.statusAt))
+  }
+
   // ───────── 提交 ─────────
   function doSubmit(request: ActionRequest): ActionRecord {
     const at = now()
@@ -719,15 +742,17 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       if (isFlash(record.kind)) record.fromPrice ??= product.price
     }
     // 没有商品表的讲解：只能按页面序号认。页面上读到过这一行的商品编号就钉住，执行器点之前核对（换了商品就不点）
-    const pageRow = record.kind === 'explain' && !product && record.cartIndex !== undefined ? cartRow(record.cartIndex) : undefined
+    const pageRow = record.kind === 'explain' && record.cartIndex !== undefined ? cartRow(record.cartIndex) : undefined
     if (pageRow?.productId !== undefined) record.productId ??= pageRow.productId
     // 百应页面常常只画“ID”两个字。用同一行的稳定标识和标题核对语音讲解，不冒充导入表的商品 ID。
     const noProducts = (config?.products.length ?? 0) === 0
-    if (noProducts && record.reason.type === 'voice' && !record.productId && pageRow?.pageRowId && pageRow.title.trim()) {
+    let voiceTarget: PageRowTarget | undefined
+    if (record.reason.type === 'voice' && !pageRow?.productId && pageRow?.pageRowId && pageRow.title.trim()) {
       const id = pageRow.pageRowId
       const matching = state.cart?.filter((c) => c.pageRowId === id || c.cartIndex === pageRow.cartIndex)
-      if (matching?.length === 1) record.pageTarget = { rowId: id, title: pageRow.title }
+      if (matching?.length === 1) voiceTarget = { rowId: id, title: pageRow.title }
     }
+    if (noProducts && !record.productId && voiceTarget) record.pageTarget = voiceTarget
     const pageKnown = noProducts && (!!pageRow?.productId || !!record.pageTarget)
 
     const verdict = evaluate(record, product, pageKnown)
@@ -750,6 +775,13 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     // 记录里的 level 是实际走的档位（请求的档位可能被功能档位、护栏压低；直接讲解记 auto）
     record.level = verdict.level === 'direct' ? 'auto' : verdict.level
     const id = record.id
+    if (record.kind === 'explain' && record.reason.type === 'voice' && record.level !== 'hint' && !('uncertain' in record.reason)) {
+      // 只给前台拦下的确认卡保留口令发出时的身份。没有可信的行标识和标题时，确认必须读到相同商品编号。
+      const productId = pageRow?.productId || record.productId
+      if (!voiceTarget && productId) voiceTarget = { productId }
+      const next = record.level === 'auto' && voiceTarget ? { id, pageTarget: voiceTarget } : undefined
+      replaceVoiceSwitch(`主播改口，卡片收回（改口为 ${record.cartIndex} 号）`, next)
+    }
     if (verdict.level === 'direct') {
       record.status = 'executing'
       directIds.add(id)
@@ -764,12 +796,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       // 提词提醒不参与去重，不记：每条文字都不一样，记了整场只增不减
       if (record.kind !== 'prompterNotice') lastDone.set(actionKey(record), at)
     } else if (verdict.level === 'confirm') {
-      record.status = 'pendingConfirm'
-      record.deadlineAt = at + limits.confirmExpireSec * 1000
-      deadlineTimers.set(
-        id,
-        timers.setTimeout(() => expire(id), limits.confirmExpireSec * 1000)
-      )
+      waitForConfirmation(record)
     } else {
       // 倒数几秒：讲解和回复评论按配置（0–3 秒）；改价、福袋和券固定 3 秒（安全护栏第 3 条）
       const countdownMs = record.kind === 'explain' || record.kind === 'replyComment' ? autoCountdownMs() : COUNTDOWN_MS
@@ -813,7 +840,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
 
   // ───────── 执行：排队 + 限速 ─────────
   function enqueue(record: ActionRecord): void {
-    transition(record, 'executing', record.detail)
+    transition(record, 'executing', record.confirmInBackground ? '运营已确认讲解' : record.detail)
     queue.push(record.id)
     pump()
   }
@@ -964,6 +991,17 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     if (res.skipped) {
       // 执行器为了让着运营（运营正在滚动或点页面）没有动页面：记为失败，但不重试、不告警、不停掉这个动作
       undoStartMarks(record)
+      if (record.id === latestVoiceSwitch?.id && res.guardBlockKey?.startsWith('work:visible:')) {
+        // 把自动执行的标记一并清掉，保留商品身份。确认时又切回前台也不延长原期限。
+        forget(record.id)
+        const card: ActionRecord = {
+          ...record, pageTarget: latestVoiceSwitch.pageTarget, statusAt: now(), level: 'confirm', confirmInBackground: true,
+          detail: '百应原页在前台，未点击。开启后台运行或切到其他标签后再确认讲解'
+        }
+        waitForConfirmation(card)
+        put(card)
+        return
+      }
       transition(record, 'failed', res.detail ?? '运营正在操作页面，这次没有执行')
       return
     }
@@ -1164,6 +1202,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       const at = now()
       // 运营本人点的讲解：和在页面上手动点一样，10 秒内的自动讲解让路；等着的口令卡片作废
       lastManual.set('explain', at)
+      replaceVoiceSwitch('运营已在操作台上点了讲解，这张卡片作废')
       for (const record of [...live.values()]) {
         if (record.kind !== 'explain' || running?.id === record.id) continue
         if (record.status === 'pendingConfirm' && record.cartIndex === cartIndex) transition(record, 'cancelled', '运营已在操作台上点了讲解，这张卡片作废')
@@ -1548,7 +1587,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     start(record.id)
   }
 
-  function onPopResult(record: ActionRecord, res: ExecResultEx): void {
+  function onPopResult(record: ActionRecord, res: ExecResult): void {
     if (manualPops.has(record.id)) {
       onRepopResult(record, res)
       return
@@ -1717,6 +1756,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
   // ───────── 对外接口 ─────────
   return {
     getState: () => state,
+    backgroundReady: options.backgroundReady,
     subscribe(listener) {
       listeners.add(listener)
       return () => {
@@ -1738,7 +1778,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       batch(() => {
         // 定时器还没来得及触发、但其实已经过期的，按过期算
         if (record.deadlineAt !== undefined && now() >= record.deadlineAt) expire(id)
-        else enqueue(record)
+        else if (!record.confirmInBackground || options.backgroundReady?.() !== false) enqueue(record)
       })
     },
 
@@ -1848,6 +1888,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       batch(() => {
         const at = now()
         lastManual.set(kind, at)
+        if (kind === 'explain') replaceVoiceSwitch('运营已在页面上手动讲解，这张卡片作废')
         if (kind === 'explain' && keepHold === 'unread') keepHold = undefined
         writeLog({ at, feature: FEATURE_OF[kind], kind, reason: { type: 'manual', by: 'operator' }, summary: '运营在页面上手动操作' })
         // RD-0081：接管中允许覆盖手动操作时，保留操作日志，但不再取消正在倒数或排队的自动动作
@@ -1881,6 +1922,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
         touch(changed)
         // 页面适配层每次都把几项一起报上来，所以只看“变没变”，不看有没有这个字段
         if (before.liveStartedAt !== undefined && state.liveStartedAt === undefined) {
+          replaceVoiceSwitch('已下播，这张卡片作废')
           stopKeep('已下播')
           endKeepWait('已下播')
         }
@@ -1890,7 +1932,13 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
         // 还不知道谁在讲解的时候运营就点了停止：第一次核对到的这个，不接
         const held = keepHold === 'unread' && cur !== undefined && cur.unverifiedSince === undefined
         if (held) keepHold = { cartIndex: cur.cartIndex }
-        if (cur && cur.unverifiedSince === undefined && cur.cartIndex !== onPage?.cartIndex) onPage = { cartIndex: cur.cartIndex, at: now(), own: clickedBySoftware(cur.cartIndex) }
+        if (cur && cur.unverifiedSince === undefined && cur.cartIndex !== onPage?.cartIndex) {
+          const card = latestVoiceSwitch && live.get(latestVoiceSwitch.id)
+          if (card && card.confirmInBackground && (onPage || card.cartIndex === cur.cartIndex)) {
+            replaceVoiceSwitch(`页面已切到 ${cur.cartIndex} 号，这张卡片作废`)
+          }
+          onPage = { cartIndex: cur.cartIndex, at: now(), own: clickedBySoftware(cur.cartIndex) }
+        }
         if (cur === undefined) {
           if (prev !== undefined) stopKeep('页面上已经不在讲解')
         } else if (held) {

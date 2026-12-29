@@ -64,6 +64,8 @@ interface SentenceState extends Omit<SentenceVerdict, 'skipped'> {
   stable: number
   /** 这句话第一次出现的时间 */
   firstAt?: number
+  /** 同号口令按第一次听到号码时判断，切到后台后补来的终句不算重说 */
+  blockedThrough?: Map<number, number>
   tracker: MentionTracker
   /** 触发过的是哪个号码（SeenMention.id）、什么时候触发的 */
   firedId?: number
@@ -138,6 +140,8 @@ export function tailDoubts(raw: string, m: Pick<NumberMention, 'end'>): BlockRea
 }
 
 export interface PushOptions {
+  /** 前台拦下、后台还没就绪的确认卡号码 */
+  blockedRepeat?: number
   /** 由模型复核：中间结果只判断不触发（什么时候问模型由 index.ts 定），等真正交给引擎再记去重。 */
   review?: boolean
   /** 页面上正在讲解的（或正要换过去的）序号 */
@@ -233,6 +237,16 @@ export function createCommandStream(options: CommandStreamOptions): CommandStrea
       s.mentioned = parsed?.cartIndex ?? analysis.mentioned
       s.blocked = analysis.blocked
       s.candidates = analysis.candidates
+      const commandMention = analysis.commandAt !== undefined ? s.mentions.find((m) => m.start === from + analysis.commandAt!) : undefined
+      if (opts?.blockedRepeat !== undefined) (s.blockedThrough ??= new Map()).set(opts.blockedRepeat, result.at)
+      for (const [cartIndex, at] of s.blockedThrough ?? []) {
+        if (commandMention?.cartIndex === cartIndex && commandMention.spokenAt > at) continue
+        s.candidates = s.candidates.filter((n) => n !== cartIndex)
+        if (parsed?.cartIndex === cartIndex) {
+          s.blocked.push({ cartIndex, reason: 'background' })
+          parsed = null
+        }
+      }
       // 前一句是没说完的感谢、提问：这句的讲解口令没有动作词就不算，有动作词标成拿不准
       if (parsed?.type === 'explain' && previous?.leadIn) {
         if (parsed.loose) {
@@ -258,7 +272,7 @@ export function createCommandStream(options: CommandStreamOptions): CommandStrea
       }
       const confident = parsed && parsed.confidence >= minConfidence ? parsed : null
       s.rule = confident?.type === 'explain' ? confident : undefined
-      s.ruleMention = s.rule && analysis.commandAt !== undefined ? s.mentions.find((m) => m.start === from + analysis.commandAt!) : undefined
+      s.ruleMention = s.rule ? commandMention : undefined
 
       // 停止口令最要紧：整句很长时按小句找，说完（后面有标点、停住了）就触发；同一句里喊几次算几次
       if (confident?.type !== 'stop') {

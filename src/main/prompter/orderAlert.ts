@@ -4,23 +4,25 @@
  * - 优先盯累计成交单数，提示里顺带写成交额涨了多少；大屏上没有单数时才按成交额盯。
  *   两个都没有准确的数（都带“万”）就没法盯，状态如实给 noData。
  * - 接上以后先等数字停住再当基准：刚打开、刚刷新的页面会自己从 0 或小的数滚到真实的数，那不是来单。
- * - 看到变化先不提示，等下一份快照（约 2.5 秒一份）还是这个数再提示：数字滚动的途中会读到中间的数。
- *   一直在变，或者商品行晚到，最多等到 MAX_WAIT_MS，从大屏上的数涨了算起 5 秒内出来。
+ * - 看到变化先复读，还是这个数就提示，商品行晚到只补链接。数字一直在变，最多等到 MAX_WAIT_MS。
  * - 读数变小、或一下子涨得离谱，先当没读到：页面重新加载会先显示 0；单数还是“-”的时候，读取会认到旁边别的数字。
  *   一直这样才认，认的时候只重新取基准，不提示。宁可少提示一次，不误报。
  * - 不管断了多久、换了哪个大屏标签，同一场里重新取基准时，比报到过的多出来几单，就在 missed 里如实说可能漏了几单。
  * - 新来的几单多少钱、是几号商品，见 orderMatch.ts：对得上才写。
  */
+import type { CartItem } from '@shared/adapter'
 import { DEFAULT_PROMPTER_SCREEN, ORDER_ALERT_KEEP, type OrderAlert, type OrderAlertState } from '@shared/prompterScreen'
 import { realTimers, type Timers } from '../media/controller'
 import { sanitizeScreenSample } from '../metrics/productMetrics'
-import { createOrderMatcher, type Rows } from './orderMatch'
+import { cartSales, createOrderMatcher, paidLinks, sameProducts, type CartCoverage, type Rows } from './orderMatch'
 
 export interface OrderAlertTracker {
   getState(): OrderAlertState
   setEnabled(enabled: boolean): void
   /** 大屏标签接上 / 断开 */
   setConnected(connected: boolean): void
+  /** 百应原页售出和成交金额，只用来核对链接，不单独触发提示 */
+  noteCart(cart: readonly CartItem[] | undefined, coverage?: CartCoverage): void
   /**
    * 一帧大屏快照（来自页面，按不可信数据校验）。sourceId 是哪个大屏标签，换了标签要重新取基准。
    * resumed：大屏刚从“商品”切回“数据”后第一份读到数的，中间没读不算断过。
@@ -111,6 +113,8 @@ interface Track {
   odd: Partial<Record<Key, { since: number; high: boolean }>>
   /** 涨了还没提示的。reads = 看到变化以后来过几份快照；still = 连着两次读到的都是它 */
   pending?: { value: number; since: number; readAt: number; reads: number; still: boolean }
+  /** 已经报过的那一笔，商品行还没跟上 */
+  before?: Rows
   /** 最近来的单（按成交额盯时是金额） */
   flow: Array<{ at: number; by: number }>
   /** 上一次认下来的成交额，用来看新读到的可不可疑 */
@@ -142,6 +146,8 @@ export function createOrderAlertTracker(options: { onChange(state: OrderAlertSta
   /** 页面可能还在加载：读到过空的、0、或者数字在动，或者是中途才开始看的 */
   let loading = false
   let track: Track | undefined
+  let sales: Rows = new Map()
+  let usingCart = false
   let alertTimer: unknown
   let lostTimer: unknown
   let opening = false
@@ -169,6 +175,7 @@ export function createOrderAlertTracker(options: { onChange(state: OrderAlertSta
   const stop = (): void => {
     timers.clearTimeout(alertTimer)
     track = undefined
+    matcher.clearRows()
   }
   const forget = (): void => {
     stop()
@@ -285,7 +292,8 @@ export function createOrderAlertTracker(options: { onChange(state: OrderAlertSta
     const at = now()
     if (!t || !p) return
     const orders = p.value - t.good
-    const { yuan, cartIndexes } = matcher.match(t.good, p.value)
+    const { yuan, cartIndexes, before } = matcher.match(t.good, p.value, t.key === 'orders' ? orders : undefined)
+    t.before = before
     const amountYuan = t.key === 'yuan' ? cents(orders) : yuan
     recent = [
       {
@@ -308,12 +316,21 @@ export function createOrderAlertTracker(options: { onChange(state: OrderAlertSta
     if (t.key === 'yuan' && reached.orders !== undefined) reached.orders++
   }
 
-  /** 连着两份一样就提示；商品行还没跟上的，等它一下 */
+  const addLinks = (t: Track, rows: Rows): void => {
+    const latest = recent[0]
+    if (!t.before || !latest?.amountYuan) return
+    const cartIndexes = paidLinks(t.before, rows, latest.amountYuan, latest.orders)
+    if (!cartIndexes) return
+    t.before = undefined
+    recent = [{ ...latest, cartIndexes }, ...recent.slice(1)]
+  }
+
+  /** 连着两份一样就提示 */
   const arm = (t: Track, at: number): void => {
     const p = t.pending!
     const moving = t.key === 'yuan' && !p.still
     const latest = t.goodAt + (moving ? YUAN_WAIT_MS : MAX_WAIT_MS)
-    const settled = p.still && !matcher.match(t.good, p.value).waiting ? at : p.reads < 2 && !moving ? p.since + QUIET_MS : latest
+    const settled = p.still ? at : p.reads < 2 && !moving ? p.since + QUIET_MS : latest
     const due = Math.max(settled, Math.min(lastAlertAt + MIN_INTERVAL_MS, latest))
     timers.clearTimeout(alertTimer)
     if (due <= at) return flush()
@@ -339,6 +356,8 @@ export function createOrderAlertTracker(options: { onChange(state: OrderAlertSta
     if (!t || (t.key === 'yuan' && sure('orders', r.orders))) return begin(r)
     const { key } = t
     const value = r[key]
+    // 百应先涨的可能是下一单。大盘缺数、变动或超时，都不能再补给上一条。
+    if (value !== t.good || r.yuan !== t.yuan || r.at - lastAlertAt > MAX_WAIT_MS) t.before = undefined
     if (sure(key, value)) t.sureAt = r.at
     else if (key === 'orders' && r.at - t.sureAt >= SWITCH_MS && sure('yuan', r.yuan)) return begin(r)
     if (value === undefined) {
@@ -367,6 +386,7 @@ export function createOrderAlertTracker(options: { onChange(state: OrderAlertSta
     t.yuan = r.yuan ?? t.yuan
     matcher.see({ at: r.at, count: value, yuan: r.yuan, rows: r.rows }, value === t.good)
     if (value === t.good) {
+      addLinks(t, r.rows)
       t.goodAt = r.at
       return drop(t)
     }
@@ -377,9 +397,19 @@ export function createOrderAlertTracker(options: { onChange(state: OrderAlertSta
 
   return {
     getState,
+    noteCart(cart, coverage) {
+      if (!enabled || live === undefined) return
+      const rows = cartSales(cart, sales, now(), coverage)
+      if (usingCart && !sameProducts(sales, rows)) {
+        matcher.clearRows()
+        if (track) track.before = undefined
+      }
+      sales = rows
+    },
     setEnabled(value) {
       if (value === enabled) return
       enabled = value
+      sales = new Map()
       forget()
       open()
       // 自己关掉的那一阵不算漏
@@ -400,12 +430,14 @@ export function createOrderAlertTracker(options: { onChange(state: OrderAlertSta
       if (fresh) missed = undefined
       if (fresh && recent.length > 0) recent = []
       if (fresh || at === undefined) {
+        sales = new Map()
         stop()
         reached = {}
       }
       update()
     },
     newRoom() {
+      sales = new Map()
       stop()
       reached = {}
       missed = undefined
@@ -447,7 +479,11 @@ export function createOrderAlertTracker(options: { onChange(state: OrderAlertSta
       for (const key of KEYS) learn(key, values[key])
       const { rows } = sample
       const alive = !rows.some((row) => row.gmvYuan) && Boolean(overview?.onlineCount || overview?.productClicks || rows.some((row) => row.clicks5m))
-      const gmv = new Map(rows.flatMap((row) => (opts?.rowsStale || row.gmvYuan === undefined ? [] : [[row.cartIndex, { title: row.title, yuan: row.gmvYuan }] as const])))
+      // 两屏轮换时不用大屏上的旧商品行。只拿百应同一批可见行的增量去对大盘。
+      usingCart = opts?.rowsStale === true
+      const gmv = usingCart
+        ? sales
+        : new Map(rows.flatMap((row) => (row.gmvYuan === undefined ? [] : [[row.cartIndex, { title: row.title, yuan: row.gmvYuan }] as const])))
       const r: Reading = { at, ...values, alive, rows: gmv, odd: {} }
       if (!readable) loading = true
       if (live !== undefined) follow(r)

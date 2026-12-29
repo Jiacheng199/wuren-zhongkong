@@ -11,6 +11,8 @@ export interface ExecResult {
   detail?: string
   /** 这次没有动页面，是为了让着运营（运营正在滚动或点页面）而跳过的；不算失败，不计入“连续失败” */
   skipped?: boolean
+  /** 后台护栏在发出输入前拦下的原因，仅与 skipped 一起使用 */
+  guardBlockKey?: string
   /**
    * 页面这会儿点不了（列表刚滚完、整层还锁着，或者被弹窗、浮层挡住），等过了还是不行，一下都没点。
    * 算失败、要告警，但页面没有被动过，不计入“连续几次没成功”，也不停掉这个商品的自动执行
@@ -49,6 +51,8 @@ export interface ActionExecutor {
 
 export interface Engine {
   getState(): EngineState
+  /** 语音收到同号口令时，核对百应后台是否已经就绪 */
+  backgroundReady?(): boolean
   /** 状态一变就回调；返回取消订阅的函数 */
   subscribe(listener: (state: EngineState) => void): () => void
 

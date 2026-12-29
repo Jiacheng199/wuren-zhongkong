@@ -10,8 +10,50 @@
  * 商品行可以晚一点，拿它涨的钱去对成交额涨的钱，正好相等才算跟上。
  */
 
-/** 商品行的累计成交额，按序号；标题用来确认还是同一个商品 */
-export type Rows = ReadonlyMap<number, { title: string; yuan: number }>
+import type { CartItem } from '@shared/adapter'
+import type { PageSnapshotEx } from '../../preload/page/protocol'
+
+/** 大屏有商品和金额，百应原页还要核对售出件数和商品身份 */
+interface SaleRow {
+  title: string
+  yuan: number
+  /** 百应金额实际变动时刻。停在商品屏时大盘暂停采样，切回来不能重新计时。 */
+  yuanAt?: number
+  sold?: number
+  id?: string
+}
+export type CartCoverage = Pick<PageSnapshotEx, 'cartPartial' | 'cartTotalEstimate'>
+export type Rows = ReadonlyMap<number, SaleRow> & { readonly cartTotal?: number }
+const fromCart = (rows: Rows): boolean => rows.values().next().value?.sold !== undefined
+
+/** 只看原页这一刻画出的商品，虚拟列表可能从任意序号开始 */
+export function cartSales(cart: readonly CartItem[] | undefined, previous: Rows, at: number, coverage?: CartCoverage): Rows {
+  const rows = new Map<number, SaleRow>()
+  if (!Array.isArray(cart)) return rows
+  let complete = !coverage?.cartPartial && (coverage?.cartTotalEstimate ?? 0) <= cart.length
+  let sum = 0
+  for (const item of cart) {
+    if (!item) return new Map()
+    const { cartIndex, title, gmvYuan, sold, productId, pageRowId } = item
+    if (!Number.isSafeInteger(cartIndex) || cartIndex <= 0 || rows.has(cartIndex) || typeof title !== 'string' || !title.trim()) return new Map()
+    if (!Number.isSafeInteger(sold) || sold < 0 || !Number.isFinite(gmvYuan) || gmvYuan < 0) return new Map()
+    if (cartIndex !== rows.size + 1) complete = false
+    sum += gmvYuan
+    const was = previous.get(cartIndex)
+    const yuanAt = was && was.yuan === gmvYuan ? was.yuanAt : at
+    rows.set(cartIndex, { title, yuan: gmvYuan, yuanAt, sold, id: productId ?? pageRowId })
+  }
+  return complete && rows.size ? Object.assign(rows, { cartTotal: cents(sum) }) : rows
+}
+
+export function sameProducts(from: Rows, to: Rows): boolean {
+  if (from.size !== to.size || (from.cartTotal === undefined) !== (to.cartTotal === undefined)) return false
+  for (const [i, row] of to) {
+    const was = from.get(i)
+    if (!was || !row.title || row.title !== was.title || row.id !== was.id) return false
+  }
+  return true
+}
 
 export interface MatchReading {
   at: number
@@ -22,12 +64,14 @@ export interface MatchReading {
 }
 
 export interface OrderMatcher {
+  /** 原页换品或滚走了，不能跨两次可见范围对账 */
+  clearRows(): void
   /** 重新取基准。看出来过的“是不是一起刷新”留着 */
   start(r: MatchReading): void
   /** 又读到一份。reported = 现在这个数已经报过了 */
   see(r: MatchReading, reported: boolean): void
-  /** 从上一条提示到 count，多少钱、哪几个商品；对不上的不给。waiting = 商品行还没跟上，再等等可能对得上 */
-  match(from: number, count: number): { yuan?: number; cartIndexes?: number[]; waiting: boolean }
+  /** 商品行还没跟上时保留起点，先报成交，稍后在同一条上补链接 */
+  match(from: number, count: number, orders?: number): { yuan?: number; cartIndexes?: number[]; before?: Rows }
   /** 刚按最近读到的数报过 */
   reported(): void
 }
@@ -72,6 +116,24 @@ const rowChanges = (from: Rows, to: Rows): Array<{ index: number; by: number }> 
     .sort((a, b) => a.index - b.index)
 const total = (rows: Array<{ by: number }>): number => cents(rows.reduce((n, r) => n + r.by, 0))
 
+/** 可见的商品必须没换过。百应同一行的售出和金额必须一起涨，售出件数不当单数。 */
+export function paidLinks(from: Rows, to: Rows, amount: number, orders?: number): number[] | undefined {
+  if (!(amount > 0) || !sameProducts(from, to)) return
+  let units = 0
+  for (const [i, row] of to) {
+    const was = from.get(i)!
+    if (row.yuan < was.yuan) return
+    if (row.sold !== undefined || was.sold !== undefined) {
+      if (row.sold === undefined || was.sold === undefined || row.sold < was.sold || (row.sold > was.sold) !== (row.yuan > was.yuan)) return
+      units += row.sold - was.sold
+    }
+  }
+  const changed = rowChanges(from, to)
+  if (orders !== undefined && (changed.length > orders || (units > 0 && units < orders))) return
+  if (total(changed) !== amount) return
+  return changed.map((r) => r.index)
+}
+
 /** exact：这个成交额是完整的数，不是四舍五入成“万”的 */
 export function createOrderMatcher(exact: (yuan: number | undefined) => yuan is number): OrderMatcher {
   let last: MatchReading | undefined
@@ -99,6 +161,12 @@ export function createOrderMatcher(exact: (yuan: number | undefined) => yuan is 
   const grew = (from: number | undefined, to: number | undefined): number => (exact(from) && exact(to) ? cents(to - from) : NaN)
 
   return {
+    clearRows() {
+      seenAt.clear()
+      goods = NONE
+      told.goods = NONE
+      if (last) last = { ...last, rows: NONE.rows }
+    },
     start(r) {
       if (r.count !== last?.count || r.yuan !== last.yuan) movedAt = r.at
       if (!last || rowChanges(last.rows, r.rows).length > 0) soldAt = r.at
@@ -133,6 +201,9 @@ export function createOrderMatcher(exact: (yuan: number | undefined) => yuan is 
         else if (added !== 0 && (quiet >= CALM_MS || sparse >= SPARSE_RUN)) {
           if (r.at - was.at < NEXT_MS) together = Math.min(together + 1, 2 * NEED)
           jumped = together >= 0 && added <= FEW
+        } else if (added > 0 && together >= 0 && goods.count === was.count && fromCart(rows)) {
+          // 连着来单时，百应售出、金额和大盘同时涨且逐分相符，下一份读数停稳即可核对。
+          jumped = Boolean(paidLinks(goods.rows, rows, grew(was.yuan, r.yuan), added))
         }
       }
       ahead = paid && added === 0 && settled
@@ -153,16 +224,23 @@ export function createOrderMatcher(exact: (yuan: number | undefined) => yuan is 
       if (reported) told = { money, goods }
     },
 
-    match(from, count) {
+    match(from, count, orders) {
       const paid = told.money.count === from && money.count === count ? grew(told.money.yuan, money.yuan) : NaN
       const known = !hidden && told.goods.count === from
-      const rows = known ? rowChanges(told.goods.rows, goods.count === count ? goods.rows : last!.rows) : []
-      // 没有准的成交额可对账：只来了一单、只涨了一行才写
-      const listed = goods.count === count || (!exact(last!.yuan) && count - from === 1 && rows.length === 1 && rows[0]!.by > 0)
+      const rows = known ? rowChanges(told.goods.rows, last!.rows) : []
+      const cart = fromCart(told.goods.rows)
+      const stale = cart && rows.some(({ index }) => movedAt - (last!.rows.get(index)!.yuanAt ?? soldAt) > NEXT_MS)
+      const before = known && !stale && told.goods.rows.size ? told.goods.rows : undefined
+      // 大盘先涨后，局部列表的同价增量也可能是下一单。只有完整列表的基准总额也对得上才补号。
+      const canFollow = !cart || (before?.cartTotal !== undefined && before.cartTotal === told.money.yuan)
+      // 没有准的成交额时，只有大屏同屏刷新的商品行才允许一单对一行。
+      let cartIndexes: number[] | undefined
+      if (before && paid > 0 && goods.count === count && (soldAt <= movedAt || canFollow)) cartIndexes = paidLinks(before, goods.rows, paid, orders)
+      else if (!cart && !exact(last!.yuan) && orders === 1 && rows.length === 1 && rows[0]!.by > 0) cartIndexes = [rows[0]!.index]
       return {
         ...(paid > 0 ? { yuan: paid } : {}),
-        ...(listed && rows.length > 0 ? { cartIndexes: rows.map((r) => r.index) } : {}),
-        waiting: known && told.goods.rows.size > 0 && !listed
+        ...(cartIndexes ? { cartIndexes } : {}),
+        ...(before && canFollow && !cartIndexes && paid > 0 ? { before } : {})
       }
     },
 

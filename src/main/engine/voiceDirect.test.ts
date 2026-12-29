@@ -11,6 +11,7 @@ import { createEngine } from './index'
 const OK: ExecResult = { ok: true, verified: true }
 const FAIL: ExecResult = { ok: false, verified: false, detail: '找不到讲解按钮' }
 const MISMATCH: ExecResult = { ok: true, verified: false }
+const VISIBLE = { ok: false, verified: false, skipped: true, guardBlockKey: 'work:visible:missing' }
 
 const products: Product[] = [
   { id: 'p1', cartIndex: 1, title: '保温杯', aliases: [] },
@@ -463,6 +464,90 @@ describe('听到口令直接讲解：回读', () => {
     await tick(1000)
     expect(t.engine.getHalted()).not.toHaveProperty('voiceDirectExplain')
     expect(t.engine.submit(voice(3)).status).toBe('executing')
+  })
+})
+
+describe('RD-0107 前台挡住语音换品', () => {
+  it.each(['直接讲解', '自动档'])('%s 留下原商品的确认卡，确认后只执行一次', async (mode) => {
+    const auto = mode === '自动档'
+    const level = auto ? 'auto' : 'confirm'
+    const t = setup({ direct: !auto, allowAuto: auto, levels: { F2: level }, products: [] })
+    t.engine.reportPage({ cart: [{ cartIndex: 3, pageRowId: 'row3', title: '袜子', explaining: false }] })
+    t.results.push(VISIBLE)
+    const { id } = t.engine.submit(voice(3, level))
+    await tick(auto ? 3000 : 0)
+    const pageTarget = { rowId: 'row3', title: '袜子' }
+    expect(t.engine.getState().pending).toMatchObject([{ id, status: 'pendingConfirm', level: 'confirm', pageTarget, deadlineAt: Date.now() + 10_000 }])
+    expect(t.engine.getState().recent).toEqual([])
+    expect(t.engine.isExecuting()).toBe(false)
+    expect(t.engine.submit(voice(3, level)).status).toBe('blocked')
+    t.engine.reportPage({ cart: [{ cartIndex: 3, pageRowId: 'other', title: '换过的商品', explaining: false }] })
+    await tick(3000)
+    expect(t.calls).toHaveLength(1)
+    t.engine.confirm(id)
+    t.engine.confirm(id)
+    await tick(1000)
+    expect(t.calls).toHaveLength(2)
+    expect(t.calls[1]?.record).toMatchObject({ id, level: 'confirm', pageTarget })
+    expect(t.find(id)?.status).toBe('succeeded')
+    expect(t.engine.submit(voice(3, level)).status).toBe('blocked')
+  })
+
+  it('确认时前台又出现，原卡按原时间作废，没点过不占用去重时间', async () => {
+    const t = setup()
+    t.results.push(VISIBLE, { ...VISIBLE, guardBlockKey: 'work:visible:bound' })
+    const { id } = t.engine.submit(voice(3))
+    await tick(3000)
+    t.engine.confirm(id)
+    await tick(0)
+    expect(t.engine.getState().pending).toMatchObject([{ id, productId: 'p3', deadlineAt: T0 + 10_000 }])
+    await tick(7000)
+    t.engine.confirm(id)
+    expect(t.find(id)?.status).toBe('expired')
+    expect(t.calls).toHaveLength(2)
+    expect(t.engine.submit(voice(3)).status).toBe('executing')
+  })
+
+  it.each(['改口', '操作台', '页面手动', '下播', '接管', '取消'])('%s 后旧卡失效', async (what) => {
+    const t = setup()
+    t.engine.reportPage({ liveStartedAt: T0 })
+    t.results.push(VISIBLE, VISIBLE)
+    const { id } = t.engine.submit(voice(3))
+    await tick(0)
+    expect(t.find(id)?.status).toBe('pendingConfirm')
+    if (what === '改口') t.engine.submit(voice(2))
+    if (what === '操作台') t.engine.explainByOperator(2)
+    if (what === '页面手动') t.engine.noteManualAction('explain')
+    if (what === '下播') t.engine.reportPage({ liveStartedAt: undefined })
+    if (what === '接管') t.engine.takeover('button')
+    if (what === '取消') t.engine.cancel(id)
+    t.engine.confirm(id)
+    await tick(2000)
+    expect(t.find(id)?.status).toBe('cancelled')
+    expect(t.calls.filter(c => c.record.id === id)).toHaveLength(1)
+    expect(t.engine.getState().pending.map(r => r.cartIndex)).toEqual(what === '改口' ? [2] : [])
+  })
+
+  it('旧口令的前台拦截晚到，只保留新口令', async () => {
+    const t = setup()
+    t.results.push(VISIBLE, VISIBLE)
+    t.engine.submit(voice(3))
+    t.engine.submit(voice(2))
+    await tick(1000)
+    expect(t.engine.getState().pending.map(r => r.cartIndex)).toEqual([2])
+  })
+
+  it('其他拦截、普通确认卡和发出过输入的操作不再出卡', async () => {
+    const t = setup()
+    t.results.push({ ...VISIBLE, guardBlockKey: 'browse:checking' }, { ...VISIBLE, skipped: false }, VISIBLE)
+    t.engine.submit(voice(1))
+    t.engine.submit(voice(2))
+    t.engine.setConfig(makeConfig({ direct: false }))
+    t.engine.confirm(t.engine.submit(voice(3)).id)
+    await tick(3000)
+    expect(t.calls).toHaveLength(3)
+    expect(t.engine.getState().pending).toEqual([])
+    expect(t.engine.getState().recent.map(r => r.status)).toEqual(['failed', 'failed', 'failed'])
   })
 })
 

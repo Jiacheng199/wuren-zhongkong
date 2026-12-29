@@ -76,9 +76,41 @@ function setup(opts: { pm?: Partial<ProductMediaSettings>; settings?: Partial<Me
 }
 
 describe('货号素材：播', () => {
-  it('“给大家看一下上脚效果”播现在讲解商品的上脚效果；日志写明哪号链接、货号、文件、哪句话', () => {
+  it('展示实物不触发货号素材，也不查表或弹缺素材提示', () => {
     const t = setup()
-    t.say('给大家看一下这双鞋的上脚效果')
+    t.say('首先给大家看鞋面。')
+    t.say('给大家看一下细节，视频先不用放')
+    expect(t.player.plays).toHaveLength(0)
+    t.state.explain = undefined
+    t.say('看一下这双鞋的做工')
+    expect(t.voice.hint()).toBeUndefined()
+    expect(t.logs).toEqual([])
+    expect(t.catalog.queries).toEqual([])
+  })
+  it('旧配置开着只说动作词也播，展示实物也不会交给模型判断', async () => {
+    const t = setup({
+      pm: { actionWords: ['看一下', '给大家看', '展示一下', '播一下'], playWithoutType: true },
+      judge: async () => ({ ok: true, play: true, ms: 1, why: '要播' })
+    })
+    t.say('首先给大家看鞋面。')
+    t.say('看一下这双鞋的细节', false)
+    t.say('看一下这双鞋的细节和做工', false)
+    t.say('看一下这双鞋的细节和做工')
+    t.say('给大家看一下细节视频', false)
+    t.say('给大家看一下细节视频先', false)
+    t.say('给大家看一下细节，视频先不用放')
+    t.say('先别播一下上脚效果视频')
+    expect(t.asked()).toBe(0)
+    expect(t.player.plays).toHaveLength(0)
+    t.say('播一下上脚效果视频')
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(t.asked()).toBe(1)
+    expect(t.player.plays[0]?.name).toBe('3 号链接 · 上脚效果')
+  })
+  it('“播一下上脚效果视频”播现在讲解商品的上脚效果；日志写明哪号链接、货号、文件、哪句话', () => {
+    const t = setup()
+    t.say('播一下这双鞋的上脚效果视频')
     expect(t.player.plays).toHaveLength(1)
     expect(t.player.plays[0]).toMatchObject({ kind: 'video', url: `http://127.0.0.1:1/t/pm-${encodeURIComponent('ABC123/上脚1.mp4')}`, name: '3 号链接 · 上脚效果', volume: 1, cueId: 'product:abc123|shangjiao' })
     expect(t.catalog.queries.at(-1)).toEqual({ cartIndex: 3, title: '男款跑鞋' })
@@ -87,7 +119,7 @@ describe('货号素材：播', () => {
     expect(t.logs).toHaveLength(1)
     expect(t.logs[0]).toMatchObject({ status: 'succeeded', product: { cartIndex: 3, code: 'ABC123', file: 'ABC123/上脚1.mp4', type: '上脚效果' } })
     const entry = toLogInput(t.logs[0]!)
-    expect(entry.summary).toBe('播放货号素材“3 号链接 · 上脚效果”（语音“给大家看一下这双鞋的上脚效果”命中“给大家看+上脚效果”）：播完')
+    expect(entry.summary).toBe('播放货号素材“3 号链接 · 上脚效果”（语音“播一下这双鞋的上脚效果视频”命中“播一下+上脚效果”）：播完')
     expect(entry.detail).toContain('货号 ABC123')
     expect(entry.detail).toContain('文件 ABC123/上脚1.mp4')
     expect(entry.cartIndex).toBe(3)
@@ -98,7 +130,7 @@ describe('货号素材：播', () => {
     const t = setup({ pm: { cooldownSec: 3 } })
     const order: string[] = []
     for (let i = 0; i < 3; i++) {
-      t.say('看一下上脚')
+      t.say('播一下上脚')
       t.startLast(1000)
       t.endLast()
       order.push(t.logs.at(-1)!.product!.file!)
@@ -108,44 +140,52 @@ describe('货号素材：播', () => {
   })
   it('只说动作词：这句话说完才播，播文件名排第一的', () => {
     const t = setup()
-    t.say('给大家看一下这双鞋', false)
-    t.say('给大家看一下这双鞋呀', false)
+    t.say('播一下视频', false)
+    t.say('播一下视频呀', false)
     expect(t.player.plays).toHaveLength(0)
-    t.say('给大家看一下这双鞋')
+    t.say('播一下视频')
     expect(t.player.plays[0]!.name).toBe('3 号链接')
     t.startLast(1)
     t.endLast()
     expect(t.logs[0]!.product!.file).toBe('ABC123/上脚1.mp4')
   })
   it('素材的触发词优先，同一句话不再播货号素材', () => {
-    const t = setup({ pm: { actionWords: ['看一下'] } })
-    t.say('看一下上脚，帮她备注加急')
+    const t = setup({ pm: { actionWords: ['播一下'] } })
+    t.say('播一下上脚，帮她备注加急')
     expect(t.player.plays).toHaveLength(1)
     expect(t.player.plays[0]!.cueId).toBe('jiaji')
   })
   it('说了类型的中间结果连续两次就提前播', () => {
     const t = setup()
-    t.say('给大家看一下上脚', false)
-    t.say('给大家看一下上脚效果', false)
+    t.say('播一下上脚', false)
+    t.say('播一下上脚效果视频', false)
     expect(t.player.plays).toHaveLength(1)
+  })
+  it('泛词等到最后补上标点再判断，明确说了细节视频就播', () => {
+    const t = setup()
+    t.say('看一下细节视频', false)
+    t.say('看一下细节视频吧', false)
+    expect(t.player.plays).toHaveLength(0)
+    t.say('看一下细节视频吧。')
+    expect(t.player.plays[0]?.name).toBe('3 号链接 · 细节')
   })
   it('总开关关着、语音触发总开关关着：不认', () => {
     const t = setup({ pm: { enabled: false } })
-    t.say('看一下上脚')
+    t.say('播一下上脚')
     expect(t.player.plays).toHaveLength(0)
     const t2 = setup({ settings: { voiceTrigger: false } })
-    t2.say('看一下上脚')
+    t2.say('播一下上脚')
     expect(t2.player.plays).toHaveLength(0)
     expect(t2.voice.hint()).toBeUndefined()
   })
   it('OBS 方式：指令里带场景、媒体源、要换的文件和最长秒数', () => {
     const t = setup({ pm: { playMode: 'obs', obs: { scene: '货号素材', mediaInput: '货号视频' }, maxPlaySec: 40 } })
-    t.say('看一下上脚')
+    t.say('播一下上脚')
     expect(t.player.plays[0]).toMatchObject({ url: '', obs: { scene: '货号素材', mediaInput: '货号视频', durationSec: 40, localFile: '/素材/ABC123/上脚1.mp4' } })
   })
   it.each([undefined, 0, NaN])('播放窗口读不到时长（%s）时按货号设置到点停', (duration) => {
     const t = setup({ pm: { maxPlaySec: 7 } })
-    t.say('看一下上脚')
+    t.say('播一下上脚')
     t.startLast(duration)
     t.timers.advance(6999)
     expect(t.player.stops).toEqual([])
@@ -155,7 +195,7 @@ describe('货号素材：播', () => {
   })
   it('货号素材读得到时长时正常播完；普通素材仍用原有兜底时间', () => {
     const t = setup({ pm: { maxPlaySec: 7 } })
-    t.say('看一下上脚')
+    t.say('播一下上脚')
     t.startLast(9000)
     t.timers.advance(9000)
     expect(t.player.stops).toEqual([])
@@ -172,7 +212,7 @@ describe('货号素材：播', () => {
 describe('货号素材：没有相关素材时', () => {
   it('不播；放一条提示，默认 5 秒后自动消失，变化时推状态；记一条日志；不告警', () => {
     const t = setup()
-    t.say('给大家看一下整体的效果')
+    t.say('播一下整体的效果')
     expect(t.player.plays).toHaveLength(0)
     const h = t.voice.hint()!
     expect(h).toMatchObject({ text: '3 号链接（ABC123）没有整体的素材', reason: 'noMedia' })
@@ -191,11 +231,11 @@ describe('货号素材：没有相关素材时', () => {
   it('提示时长可以改；新的提示顶掉旧的、重新计时', () => {
     const t = setup({ pm: { hintSec: 2 } })
     t.state.explain = undefined
-    t.say('看一下上脚')
+    t.say('播一下上脚')
     expect(t.voice.hint()!.text).toBe('现在没在讲解商品，没有上脚效果的素材')
     const first = t.voice.hint()!.id
     t.timers.advance(1500)
-    t.say('看一下细节')
+    t.say('播一下细节')
     expect(t.voice.hint()!.id).not.toBe(first)
     t.timers.advance(1500)
     expect(t.voice.hint()).toBeDefined()
@@ -205,7 +245,7 @@ describe('货号素材：没有相关素材时', () => {
   it('产品信息表里对不上：“没有相关素材”', () => {
     const t = setup()
     t.state.explain = { cartIndex: 5, title: '别的商品' }
-    t.say('看一下上脚')
+    t.say('播一下上脚')
     expect(t.voice.hint()!.text).toBe('5 号链接没有上脚效果的素材')
     expect(t.logs[0]!.detail).toContain('产品信息表里没有这个商品')
   })
@@ -213,7 +253,7 @@ describe('货号素材：没有相关素材时', () => {
     const t = setup()
     t.state.paused = true
     t.c.onEngineMode('paused')
-    t.say('看一下整体')
+    t.say('播一下整体')
     expect(t.voice.hint()).toBeUndefined()
     expect(t.logs[0]!.detail).toContain('已暂停')
   })
@@ -222,46 +262,46 @@ describe('货号素材：没有相关素材时', () => {
 describe('货号素材：护栏（和素材共用）', () => {
   it('冷却：同一货号同一类 20 秒内不重复；换一类不受影响', () => {
     const t = setup()
-    t.say('看一下上脚')
+    t.say('播一下上脚')
     t.startLast(1000)
     t.endLast()
     t.timers.advance(5000)
-    t.say('看一下上脚')
+    t.say('播一下上脚')
     expect(t.player.plays).toHaveLength(1)
     expect(t.logs.at(-1)!.detail).toContain('冷却中')
-    t.say('看一下细节')
+    t.say('播一下细节')
     expect(t.player.plays).toHaveLength(2)
     t.startLast(1000)
     t.endLast()
     t.timers.advance(15_000)
-    t.say('看一下上脚')
+    t.say('播一下上脚')
     expect(t.player.plays).toHaveLength(3)
   })
   it('暂停（一键接管中）语音不触发', () => {
     const t = setup()
     t.state.paused = true
     t.c.onEngineMode('paused')
-    t.say('看一下上脚')
+    t.say('播一下上脚')
     expect(t.player.plays).toHaveLength(0)
     expect(t.logs[0]!.detail).toContain('已暂停')
   })
   it('防回声：正在播、以及播完 2 秒内说的不触发', () => {
     const t = setup()
-    t.say('看一下上脚')
+    t.say('播一下上脚')
     t.startLast(3000)
-    t.say('看一下细节')
+    t.say('播一下细节')
     expect(t.player.plays).toHaveLength(1)
     t.endLast()
     t.timers.advance(1000)
-    t.say('看一下细节')
+    t.say('播一下细节')
     expect(t.player.plays).toHaveLength(1)
     t.timers.advance(1500)
-    t.say('看一下细节')
+    t.say('播一下细节')
     expect(t.player.plays).toHaveLength(2)
   })
   it('停止口令马上停，记“中途停止”', () => {
     const t = setup()
-    t.say('看一下上脚')
+    t.say('播一下上脚')
     t.startLast(10_000)
     t.say('好了我回来了')
     expect(t.player.stops).toHaveLength(1)
@@ -269,7 +309,7 @@ describe('货号素材：护栏（和素材共用）', () => {
   })
   it('一键接管马上停', () => {
     const t = setup()
-    t.say('看一下上脚')
+    t.say('播一下上脚')
     t.startLast(10_000)
     t.state.paused = true
     t.c.onEngineMode('paused')
@@ -280,7 +320,7 @@ describe('货号素材：护栏（和素材共用）', () => {
     const t = setup()
     t.say('帮她备注加急')
     t.startLast(5000)
-    t.say('看一下上脚')
+    t.say('播一下上脚')
     expect(t.player.plays).toHaveLength(1)
   })
 })
@@ -295,13 +335,13 @@ describe('货号素材：经过模型判断（CLAUDE.md 第 28 条）', () => {
     undefined
   ])('等判断时换了商品或结束讲解（%j），不播放原文件也不轮播', async (explain) => {
     const t = setup({ judge: allow })
-    t.say('看一下上脚')
+    t.say('播一下上脚')
     t.state.explain = explain
     await Promise.resolve()
     expect(t.player.plays).toEqual([])
     expect(t.logs.at(-1)).toMatchObject({ status: 'cancelled', judgeCancelled: true })
     t.state.explain = { cartIndex: 3, title: '男款跑鞋' }
-    t.say('看一下上脚')
+    t.say('播一下上脚')
     await Promise.resolve()
     expect(t.player.plays[0]!.url).toContain(encodeURIComponent('ABC123/上脚1.mp4'))
   })
@@ -313,7 +353,7 @@ describe('货号素材：经过模型判断（CLAUDE.md 第 28 条）', () => {
         return { ok: false, kind: 'timeout', error: '超时', ms: 1500 }
       }
     })
-    t.say('看一下上脚')
+    t.say('播一下上脚')
     t.state.explain = undefined
     await Promise.resolve()
     expect(t.player.plays).toEqual([])
@@ -321,9 +361,9 @@ describe('货号素材：经过模型判断（CLAUDE.md 第 28 条）', () => {
   })
   it('等模型时说停止，整句最终转写里还有货号口令也不会重新触发', async () => {
     const t = setup({ judge: allow })
-    t.say('看一下上脚')
+    t.say('播一下上脚')
     t.say('我回来了', false)
-    t.say('我回来了看一下上脚')
+    t.say('我回来了播一下上脚')
     await Promise.resolve()
     expect(t.asked()).toBe(1)
     expect(t.player.plays).toEqual([])
@@ -331,7 +371,7 @@ describe('货号素材：经过模型判断（CLAUDE.md 第 28 条）', () => {
   })
   it('等模型时关闭货号素材，判断通过也不播', async () => {
     const t = setup({ judge: allow })
-    t.say('看一下上脚')
+    t.say('播一下上脚')
     t.pm.enabled = false
     await Promise.resolve()
     expect(t.player.plays).toEqual([])
@@ -340,7 +380,7 @@ describe('货号素材：经过模型判断（CLAUDE.md 第 28 条）', () => {
   it('开着判断时先问模型：说要播才播，判断日志带 mediaJudge；模型说不播就不播、也不换下一个文件', async () => {
     let answer = true
     const t = setup({ judge: async () => ({ ok: true, play: answer, ms: 120, why: '主播要展示' }) })
-    t.say('给大家看一下上脚效果')
+    t.say('播一下上脚效果视频')
     expect(t.player.plays).toHaveLength(0)
     expect(t.c.getStatus().judging).toMatchObject({ name: '3 号链接 · 上脚效果' })
     await Promise.resolve()
@@ -353,7 +393,7 @@ describe('货号素材：经过模型判断（CLAUDE.md 第 28 条）', () => {
     t.endLast()
     t.timers.advance(30_000)
     answer = false
-    t.say('给大家看一下上脚效果')
+    t.say('播一下上脚效果视频')
     await Promise.resolve()
     await Promise.resolve()
     expect(t.player.plays).toHaveLength(1)
@@ -361,7 +401,7 @@ describe('货号素材：经过模型判断（CLAUDE.md 第 28 条）', () => {
     // 下一次说要播时，播的是第 2 个文件（不播的那次没换）
     answer = true
     t.timers.advance(30_000)
-    t.say('给大家看一下上脚效果')
+    t.say('播一下上脚效果视频')
     await Promise.resolve()
     await Promise.resolve()
     expect(t.player.plays.at(-1)!.url).toContain(encodeURIComponent('ABC123/上脚2.mp4'))
@@ -369,7 +409,7 @@ describe('货号素材：经过模型判断（CLAUDE.md 第 28 条）', () => {
   it('等模型时一键接管：不播，记成 cancelled 判断', async () => {
     let resolve: (o: MediaJudgeOutcome) => void = () => undefined
     const t = setup({ judge: () => new Promise((r) => (resolve = r)) })
-    t.say('给大家看一下上脚效果')
+    t.say('播一下上脚效果视频')
     t.state.paused = true
     t.c.onEngineMode('paused')
     resolve({ ok: true, play: true, why: '要播', ms: 10 })

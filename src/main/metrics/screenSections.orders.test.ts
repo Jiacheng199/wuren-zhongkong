@@ -87,6 +87,8 @@ function createWorld(seed: number, world: World) {
   let generation = 0
   let loads = 0
   let lastSentAt = 0
+  let lastOrders: number | undefined
+  let lastYuan: number | undefined
   let debounce: ReturnType<typeof setTimeout> | undefined
   const send = () => {
     if (!info.open) return
@@ -100,12 +102,16 @@ function createWorld(seed: number, world: World) {
     }
     const out = sections.observe(sample, info.section!)
     board.ingestSample(out.metrics)
-    if (out.orders) feed(sample, 1, out.orders)
+    if (out.orders) orders.ingest(sample, 1, { ...out.orders, rowsStale: true })
+    if ((shown?.orderCount ?? 0) > (lastOrders ?? Infinity) || (shown?.gmvYuan ?? 0) > (lastYuan ?? Infinity)) mutated()
+    lastOrders = shown?.orderCount ?? lastOrders
+    lastYuan = shown?.gmvYuan ?? lastYuan
   }
-  const feed: (sample: ScreenProductSample, sourceId: number, opts: { resumed: boolean }) => void = orders.ingest
   const mutated = () => {
-    clearTimeout(debounce)
-    debounce = setTimeout(send, Math.max(400, 500 - (Date.now() - lastSentAt)))
+    debounce ??= setTimeout(() => {
+      debounce = undefined
+      send()
+    }, Math.max(400, 500 - (Date.now() - lastSentAt)))
   }
   const show = (section: ScreenSection) => {
     info = { ...info, section }
@@ -152,6 +158,9 @@ function createWorld(seed: number, world: World) {
 
   /** 整页载入：什么都没有，从头来，下单提示也重新取基准。锚点会留着 */
   const load = (section: ScreenSection) => {
+    clearTimeout(debounce)
+    debounce = undefined
+    lastOrders = lastYuan = undefined
     sections.reset()
     orders.setConnected(false)
     orders.setConnected(true)
@@ -203,6 +212,43 @@ function createWorld(seed: number, world: World) {
 const T0 = 1_800_000_000_000
 beforeEach(() => void vi.useFakeTimers({ now: T0 }))
 afterEach(() => void vi.useRealTimers())
+
+it.each([
+  [2, [36]],
+  [10, undefined]
+] as const)('百应先涨后停在商品屏 %i 帧，同值快照不延长核对期限', (frames, expected) => {
+  const orders = createOrderAlertTracker({ onChange: () => {} })
+  orders.setLive(T0)
+  orders.setConnected(true)
+  const sections = createScreenSections({ needs: () => ({ products: true, orders: true, overview: true }), goto: () => true })
+  const read = (section: ScreenSection, orderCount: number, gmvYuan: number) => {
+    vi.advanceTimersByTime(500)
+    const sample: ScreenProductSample = {
+      at: Date.now(),
+      tab: 'cart',
+      rows: [],
+      overview: { orderCount, gmvYuan },
+      columns: { hasClicks5m: true, hasClickRate: false, hasClickConvertRate: false, hasExposureConvertRate: false }
+    }
+    const out = sections.observe(sample, section)
+    if (out.orders) orders.ingest(sample, 1, { ...out.orders, rowsStale: true })
+  }
+  const cart = (sold: number) => [
+    { cartIndex: 35, title: '甲', explaining: true, sold: 5, gmvYuan: 500 },
+    { cartIndex: 36, title: '乙', explaining: false, sold, gmvYuan: sold * 99 }
+  ]
+  orders.noteCart(cart(3))
+  for (let i = 0; i < 40; i++) read('data', 10, 1000)
+  orders.noteCart(cart(4))
+  for (let i = 0; i < frames; i++) {
+    read('product', 10, 1000)
+    orders.noteCart(cart(4))
+  }
+  read('data', 11, 1099)
+  read('data', 11, 1099)
+  expect(orders.getState().recent).toMatchObject([{ orders: 1, amountYuan: 99 }])
+  expect(orders.getState().recent[0]!.cartIndexes).toEqual(expected)
+})
 
 describe('轮换一小时', () => {
   describe('下单提示', () => {

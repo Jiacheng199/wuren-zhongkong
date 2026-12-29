@@ -27,7 +27,7 @@ it.skipIf(!enabled)('货号素材接入模拟 OBS，语音换源后提词屏有�
       socket.on('message', (b) => peer.send(b.toString()))
       socket.on('close', () => peer.close())
     })
-    const replay = Array.from({ length: 12 }, (_, i) => '00:' + String(4 + i * 4).padStart(2, '0') + ' 展示一下细节').join('\n')
+    const replay = Array.from({ length: 12 }, (_, i) => '00:' + String(4 + i * 4).padStart(2, '0') + ' 展示一下细节视频').join('\n')
     app = await launchApp({ config: mockConfig(), replay, env: { WZK_MEDIA_MUTE: '1' } })
     const k = kit(app)
     const table = join(app.dataRoot, '产品.csv')

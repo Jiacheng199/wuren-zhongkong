@@ -183,6 +183,7 @@ export type BlockReason =
   | 'viewer'
   /** 前一句是没说完的感谢、提问引子（stream.ts 判断） */
   | 'leadIn'
+  | 'background'
   /** 正在讲解的就是这个号（index.ts 判断） */
   | 'current'
 
@@ -196,6 +197,7 @@ export const BLOCK_REASON_TEXT: Record<BlockReason, string> = {
   question: '在确认、复述观众的问题',
   viewer: '说的是观众要看、观众要买',
   leadIn: '前一句是没说完的感谢、提问',
+  background: '重说时后台还没就绪',
   current: '正在讲解的就是这个商品'
 }
 

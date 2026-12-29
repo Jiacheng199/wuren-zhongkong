@@ -2,7 +2,7 @@
  * 本场商品 = 百应页面上读到的商品列表，先按页面这一行的商品编号、再按手动商品表和标题，挂上产品信息表里的资料。
  * 只用来给回复模型挑资料和在配置页显示；不写回开播配置，不影响讲解、改价按哪张表认商品（CLAUDE.md 第 21 条）。
  */
-import { pageProductId, type CatalogResolve, type CatalogStatus, type ProductCatalog, type ProductFact, type ProductInfoStatus, type SessionProductsView, type StyleNoLookup } from '@shared/productCatalog'
+import { pageProductId, SHOP_PRODUCT_ID, type CatalogResolve, type CatalogStatus, type ProductCatalog, type ProductFact, type ProductInfoStatus, type SessionProductsView, type StyleNoLookup } from '@shared/productCatalog'
 import type { CartRow, EngineState, Product } from '@shared/types'
 import { titlesMatch } from '../executor/flash'
 import { styleNoOf } from '../media/product/resolver'
@@ -21,8 +21,6 @@ export interface SessionProduct extends Product {
   manualUnused?: true
 }
 
-const PRODUCT_ID = /^[1-9]\d{14,21}$/
-
 export interface SessionProductsInput {
   /** 开播配置里手动填的商品表（可以是空的） */
   products: readonly Product[]
@@ -39,7 +37,7 @@ export interface SessionProductsInput {
  * 对不上就按页面的来：序号已经换成别的商品，手动表里的标题、价格、知识都不能用。
  */
 function sameProduct(manual: Product, row: CartRow, pageId: string | undefined): boolean {
-  if (pageId && PRODUCT_ID.test(manual.id)) return manual.id === pageId
+  if (pageId && SHOP_PRODUCT_ID.test(manual.id)) return manual.id === pageId
   const page = normalizeText(row.title)
   if (!page || titlesMatch(manual.title, row.title)) return true
   return [manual.title, manual.shortName ?? '', ...(manual.aliases ?? [])].map(normalizeText).some((n) => n.length >= 3 && page.includes(n))

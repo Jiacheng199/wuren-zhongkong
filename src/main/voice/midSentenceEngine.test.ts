@@ -44,12 +44,13 @@ interface SetupOptions {
   cart?: { rows: number[]; partial?: true }
   /** 第几次点的时候页面被弹窗挡住 */
   busyAt?: number
+  backgroundReady?: () => boolean
 }
 
 async function setup(o: SetupOptions = {}) {
   let l!: AsrListeners
   const store = createMemoryLogStore()
-  const engine = createEngine({ logStore: store, allowAuto: true })
+  const engine = createEngine({ logStore: store, allowAuto: true, backgroundReady: o.backgroundReady })
   const mode = o.mode ?? 'direct'
   const config: SessionConfig = {
     products: Array.from({ length: 20 }, (_, i) => ({ id: `p${i + 1}`, cartIndex: i + 1, title: `商品${i + 1}`, aliases: [], price: 100 })),
@@ -67,6 +68,7 @@ async function setup(o: SetupOptions = {}) {
     execute: (r) =>
       new Promise((done) =>
         setTimeout(() => {
+          if (o.backgroundReady?.() === false) return done({ ok: false, verified: false, skipped: true, guardBlockKey: 'work:visible:missing' })
           if (++clicks === o.busyAt) return done({ ok: false, verified: false, pageBusy: true, detail: '页面被弹窗挡住' })
           if (r.kind === 'explain' && engine.getState().currentExplain?.cartIndex !== r.cartIndex) {
             shown.push(r.cartIndex!)
@@ -124,7 +126,7 @@ async function setup(o: SetupOptions = {}) {
     const transcript = parseTranscript(finals.map((f) => csvLine([formatLocalTime(f.at), '', f.text, f.note ?? ''])))
     return buildRecap({ id: 'x', startedAt: T0, endedAt: Date.now(), state: 'ended' }, store.recent(5000).reverse(), transcript)
   }
-  return { engine, config, voice, talk, show, shown, at, asked, finals, recap, logs: () => store.recent(5000).reverse(), page: () => engine.getState().currentExplain?.cartIndex }
+  return { engine, config, voice, talk, onResult: l.onResult, show, shown, at, asked, finals, recap, logs: () => store.recent(5000).reverse(), page: () => engine.getState().currentExplain?.cartIndex }
 }
 
 /** 说到这个词时是第几毫秒 */
@@ -526,6 +528,74 @@ describe('说的就是正在讲的号，续弹断着', () => {
 })
 
 describe('没点成、改口、讲解关着', () => {
+  it.each([
+    ['前台收到终句', 1250, true, true],
+    ['跨句去重已过期', 5500, true, true],
+    ['前台收到中间结果', 1250, false, true],
+    ['没开复核，前台收到中间结果', 5500, false, false]
+  ] as const)('RD-0107 %s，切后台后同号旧话不能替代确认', async (_name, gap, isFinal, review) => {
+    let ready = false
+    const t = await setup({ review: review ? undefined : false, ms: 150, clickMs: 0, backgroundReady: () => ready })
+    const text = '讲解三号链接'
+    t.onResult({ sentenceId: 's1', text, isFinal: true, at: Date.now() })
+    await tick(gap)
+    const card = t.engine.getState().pending[0]!
+    expect(card).toMatchObject({ cartIndex: 3, status: 'pendingConfirm' })
+    t.onResult({ sentenceId: 's2', text, isFinal, at: Date.now() })
+    await tick(30)
+    ready = true
+    if (!isFinal) {
+      await tick(1200)
+      t.onResult({ sentenceId: 's2', text, isFinal: true, at: Date.now() })
+    }
+    await tick(300)
+    expect(t.shown).toEqual([])
+    expect(t.engine.getState().pending).toMatchObject([{ id: card.id, deadlineAt: card.deadlineAt }])
+    t.onResult({ sentenceId: 's3', text, isFinal: true, at: Date.now() })
+    await tick(300)
+    expect(t.shown).toEqual([3])
+  })
+
+  it('RD-0107 后台重说但答复时回到前台，保留原卡，临期的前台口令也不补点', async () => {
+    let ready = false
+    const t = await setup({ ms: 150, clickMs: 0, backgroundReady: () => ready })
+    const say = (sentenceId: string) => t.onResult({ sentenceId, text: '讲解三号链接', isFinal: true, at: Date.now() })
+    say('s1')
+    await tick(1250)
+    const card = t.engine.getState().pending[0]!
+    ready = true
+    say('s2')
+    await tick(30)
+    ready = false
+    await tick(300)
+    expect(t.engine.getState().pending).toMatchObject([{ id: card.id, deadlineAt: card.deadlineAt }])
+    await tick(card.deadlineAt! - Date.now() - 50)
+    say('s3')
+    ready = true
+    await tick(300)
+    expect(t.engine.getState().pending).toEqual([])
+    expect(t.shown).toEqual([])
+  })
+
+  it.each([false, true])('RD-0107 后台就绪后，5 秒内明确再说一次同号也能切换，模型复核 %s', async (review) => {
+    let ready = false
+    const t = await setup({ review: review ? undefined : false, ms: 0, clickMs: 0, backgroundReady: () => ready })
+    await t.talk('讲解三号链接', { after: 100 })
+    const card = t.engine.getState().pending[0]!
+    expect(card).toMatchObject({ cartIndex: 3, status: 'pendingConfirm' })
+    await t.talk('讲解三号链接', { after: 100 })
+    expect(t.engine.getState().pending).toMatchObject([{ id: card.id, deadlineAt: card.deadlineAt }])
+    ready = true
+    await tick(1000)
+    expect(t.shown).toEqual([])
+    await t.talk('讲解三号链接', { after: 300 })
+    expect(t.shown).toEqual([3])
+    expect(t.engine.getState().pending).toEqual([])
+    t.engine.confirm(card.id)
+    await tick(2000)
+    expect(t.logs().filter(l => l.kind === 'explain' && l.status === 'succeeded')).toHaveLength(1)
+  })
+
   it('页面被弹窗挡住没点成：主播照告警说的在同一句里再说一遍，会再点', async () => {
     for (const page of [12, null]) {
       for (const gap of [A.slice(0, 12), A.slice(0, 45)]) {

@@ -13,6 +13,7 @@ import type { Geometry } from '../../preload/page/geometry'
 import { createEngine } from '../engine'
 import { createMemoryLogStore } from '../store'
 import type { PageBridgeEx } from './bridge'
+import { createCartCatalog } from './cartCatalog'
 import { createExecutor } from './executor'
 import { hiddenHint, hiddenWorkPage, originalExplain } from './hiddenWorkPage'
 import { createPageReader } from '../../preload/page/reader'
@@ -556,6 +557,73 @@ describe('RD-0076 隐藏工作页虚拟列表滚回旧在讲商品与并发讲�
       getScrollSteps: () => scrollSteps
     }
   }
+
+  describe('RD-0107 有导入表的语音换品，前台拦下后再确认', () => {
+    beforeEach(() => void vi.useFakeTimers())
+    afterEach(() => void vi.useRealTimers())
+
+    it.each([
+      ['原行未变', false, {}, true],
+      ['同号换品', false, { pageRowId: 'rowB', title: '另一款' }, false],
+      ['同名换行', false, { pageRowId: 'rowB' }, false],
+      ['行标识没变但标题换了', false, { title: '另一款' }, false],
+      ['商品编号未变', true, {}, true],
+      ['商品编号消失且换行', true, { productId: undefined, pageRowId: 'rowB' }, false],
+      ['发起时未读到行，确认时也没有商品编号', undefined, {}, false]
+    ] as const)('%s', async (_, withId, change, allowed) => {
+      const rows = makeCatalog(3, withId)
+      const ctx = makeVirtualSource(rows, [3], undefined)
+      const click = ctx.source.clickAt
+      ctx.source.clickAt = async (...args) => {
+        await click(...args)
+        ctx.setExplaining(3)
+      }
+      const catalog = createCartCatalog()
+      let ready = false
+      const engine = createEngine({ logStore: createMemoryLogStore(), backgroundReady: () => ready })
+      engine.setConfig({
+        products: [{ id: 'prod-3', cartIndex: 3, title: '3号商品', aliases: [] }],
+        voice: DEFAULT_VOICE, timeline: [], levels: { F1: 'confirm', F2: 'confirm', F3: 'confirm' },
+        limits: DEFAULT_LIMITS, voiceDirectExplain: { enabled: true }, keepExplain: { enabled: true, intervalSec: 60 }
+      })
+      engine.setExecutor(createExecutor({
+        bridge: ctx.source,
+        backgroundAction: async (record, signal, run) => {
+          if (!ready) return { ok: false, verified: false, skipped: true, guardBlockKey: 'work:visible:missing' }
+          const bridge = originalExplain(ctx.source, ctx.currentSnap(), record, catalog.rows()[0], () => {}, async () => {})
+          return run(bridge, signal)
+        }
+      }))
+      engine.resume()
+      if (withId !== undefined) catalog.ingest(ctx.currentSnap())
+      engine.reportPage({ cart: withId === undefined ? [] : ctx.currentSnap().cart, liveStartedAt: Date.now() })
+      const { id } = engine.submit({
+        kind: 'explain', feature: 'F2', level: 'confirm', cartIndex: 3, summary: '讲解 3 号',
+        reason: { type: 'voice', text: '讲解 3 号', verb: '讲解', cartIndex: 3 }
+      })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(engine.getState().pending).toMatchObject([{ id, productId: 'prod-3', confirmInBackground: true }])
+      expect(ctx.clicks).toHaveLength(0)
+
+      Object.assign(rows[2]!, change)
+      catalog.ingest(ctx.currentSnap())
+      engine.reportPage({ cart: ctx.currentSnap().cart })
+      ready = true
+      engine.confirm(id)
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(ctx.clicks).toHaveLength(allowed ? 1 : 0)
+      expect(engine.getState().recent.find(r => r.id === id)?.status).toBe(allowed ? 'succeeded' : 'failed')
+      expect(engine.getState().keepExplain?.productId).toBe(allowed ? 'prod-3' : undefined)
+      if (allowed) {
+        await vi.advanceTimersByTimeAsync(60_000)
+        expect(ctx.clicks).toHaveLength(2)
+        Object.assign(rows[2]!, { productId: undefined, pageRowId: 'rowB' })
+        catalog.ingest(ctx.currentSnap())
+        await vi.advanceTimersByTimeAsync(60_000)
+        expect(ctx.clicks).toHaveLength(2)
+      }
+    })
+  })
 
   it('5 号在讲但滚出虚拟列表视口（snap.currentExplainCartIndex=undefined），切品 explain#3 与 explain#6 滚回 5 号必须成功且不抛“讲解状态变化”', async () => {
     const catalog = makeCatalog(10)

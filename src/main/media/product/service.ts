@@ -221,7 +221,7 @@ export function createProductMediaService(options: ProductMediaServiceOptions): 
       if (req.text?.trim()) {
         const i = matchProductIntent(req.text, { ...settings, enabled: true }, options.getCues?.() ?? [])
         if (!i) {
-          intent = '这句话不会触发（没有动作词，或者只有动作词但设置里关了“没说哪一类也播”）'
+          intent = '这句话不会触发。请用已设置的动作词和类型，例如“播一下上脚效果视频”。'
         } else {
           intent = intentLabel(i)
           const picked = pickProductFiles(index, { ...(styleNo ? { spu: styleNo } : {}), skus: item.skuCodes }, settings.types, i.type)

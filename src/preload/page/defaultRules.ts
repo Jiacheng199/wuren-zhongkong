@@ -126,7 +126,7 @@ export const MOCK_RULES: PageRules = {
  * 没有对应规则时，读出来就是“没有 / 找不到”，执行器会直接返回失败，不会点任何东西。
  */
 export const BAIYING_RULES: PageRules = {
-  version: 'baiying-4-row-id',
+  version: 'baiying-5-cart-sales',
   urlPatterns: {
     liveConsole: ['https://buyin.jinritemai.com/dashboard/live/control'],
     shopAdmin: ['https://fxg.jinritemai.com/'],
@@ -150,7 +150,9 @@ export const BAIYING_RULES: PageRules = {
         title: { pick: 'longest' },
         price: { regex: '[¥￥]\\s*([\\d,]+(?:\\.\\d+)?)' },
         // “3 /120”下面写着“售出/库存”：斜杠后面那个数是库存
-        stock: { regex: '/\\s*([\\d,.]+\\s*万?)\\s*售出\\s*/\\s*库存' }
+        stock: { regex: '/\\s*([\\d,.]+\\s*万?)\\s*售出\\s*/\\s*库存' },
+        sold: { regex: '(?:^|\\s)(\\d{1,3}(?:,\\d{3})*|\\d+)\\s*/\\s*[\\d,.]+\\s*万?\\s*售出\\s*/\\s*库存' },
+        gmvYuan: { regex: '[¥￥]\\s*((?:\\d{1,3}(?:,\\d{3})*|\\d+)(?:\\.\\d{1,2})?)\\s*成交金额(?:\\s|$)' }
       },
       requiredFields: ['index'],
       flags: {
