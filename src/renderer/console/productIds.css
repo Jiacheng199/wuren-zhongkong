@@ -5,5 +5,5 @@
 .pid-id { flex: none; }
 /* 点一下就整个选中 */
 .pid-num { user-select: all; cursor: text; }
-/* 控制台最窄时不写“货号”“ID”这几个字，给货号留地方；没有货号的照写，不然看不出说的是什么 */
-@media (max-width: 400px) { .op-sub :is(.pid-id, .pid-style:not(.is-missing)) .pid-label { display: none; } }
+/* 操作台窄，不写“货号”“ID”这几个字，给货号留地方；没有货号的照写，不然看不出说的是什么 */
+.op-sub :is(.pid-id, .pid-style:not(.is-missing)) .pid-label { display: none; }

@@ -174,18 +174,18 @@ export function OperatorPanel({ state, page, pageControl, actions, readOnly, now
               const id = pageProductId(r)
               return (
                 <li key={r.cartIndex} className={`op-row${r.explaining ? ' is-explaining' : ''}`}>
-                  <span className="op-idx">{r.cartIndex}</span>
+                  <div className="op-no">
+                    <span className="op-idx">{r.cartIndex}</span>
+                    {r.explaining && <span className="op-tag">讲解中</span>}
+                  </div>
                   <div className="op-main">
-                    <div className="op-line">
-                      <div className="op-title" title={r.title}>
-                        {r.title}
-                      </div>
-                      <span className="op-price">{formatPrice(r.price)}</span>
-                      {r.explaining && <span className="op-tag">讲解中</span>}
+                    <div className="op-title" title={r.title}>
+                      {r.title}
                     </div>
                     <div className="op-sub">
                       <ProductIds id={id} styleNos={id ? styleNos.get(id) : undefined} />
                     </div>
+                    <span className="op-price">{formatPrice(r.price)}</span>
                     {msg && <div className={`op-msg${msg.tone === 'info' ? ' is-info' : ''}`}>{plainText(msg.text)}</div>}
                   </div>
                   <button className={`btn op-btn${b.disabled ? '' : r.explaining ? ' op-btn-repop' : ' op-btn-go'}`} disabled={b.disabled} title={b.title} onClick={() => onExplain(r.cartIndex, r.explaining)}>

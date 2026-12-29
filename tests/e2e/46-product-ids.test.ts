@@ -1,7 +1,7 @@
 /**
  * 链路 46：操作台和开播配置“商品”页的每个商品附上公司货号和抖店商品 ID（RD-0101）。
  *
- * 产品信息表是编的，只有几款。主窗口缩到最小（960×640）。
+ * 产品信息表是编的，只有几款。主窗口缩到最小（960×640），量每一行放不放得下时再拉宽到 1400 看一遍。
  * 1. 普通的假页面：按货号找到 5 号，点“讲解”照样讲得过去，货号不进操作日志。
  * 2. 换成贴近真实的页面，60 个商品，每一行只有行标识（真实百应就是这样，它和抖店商品 ID 是同一个数）：
  *    货号和 ID 看得见，“讲解”没被挤掉；鼠标点一下 ID 就整个选中；按货号、按 ID、按序号都找得到。开播配置里也一样。
@@ -70,25 +70,39 @@ describe.skipIf(!enabled)('联调：商品附上货号和商品 ID', { timeout: 
         await sleep(300)
         return (await js('String(getSelection())', where)) === idOf(n)
       })
-    /** 每一行都放得下：ID 一位不少、“讲解”整个在列表里、还是两行字那么高；“一键接管”没被挤出去 */
+    /** 改主窗口大小，等控制台跟着变：窗口窄于 1200 时控制台宽 368，不然 420 */
+    const resize = async (width: number, height: number): Promise<void> => {
+      await app.run(
+        `const wc = h.need('console')
+         h.electron.BaseWindow.getAllWindows().find((w) => w.contentView.children.some((v) => v.webContents === wc)).setSize(arg.width, arg.height)`,
+        { width, height }
+      )
+      await until(`窗口变成 ${width}×${height}`, () => js(`innerWidth === ${width < 1200 ? 368 : 420} && innerHeight <= ${height}`))
+    }
+    /**
+     * 宽窄两种窗口里每一行都放得下：ID 一位不少、“讲解”整个在列表里、还是两行字那么高；“一键接管”没被挤出去。
+     * 标题独占第一行，价格不和 ID 叠在一起；最窄时价格才放在标题右边。“讲解中”不占标题的地方
+     */
     const expectFits = async (digits: number): Promise<void> => {
-      expect(await js(`(() => {
-        const box = (el) => el.getBoundingClientRect(), list = document.querySelector('.op-list'), rows = [...list.querySelectorAll('.op-row')], t = box(document.querySelector('button.takeover'))
-        const fits = (row) => {
-          const main = box(row.querySelector('.op-main')), id = row.querySelector('.pid-num'), btn = box(row.querySelector('.op-btn'))
-          return id.innerText.length === ${digits} && box(id).right <= main.right + 0.5 && btn.left >= main.right && btn.right <= box(list).right && btn.width >= 64 && row.offsetHeight <= 52
-        }
-        return { rows: rows.length > 0, bad: rows.filter((r) => !fits(r)).map((r) => r.innerText + ' 高 ' + r.offsetHeight), wide: list.scrollWidth > list.clientWidth, takeover: t.height > 0 && t.top >= 0 && t.bottom <= innerHeight && t.right <= innerWidth }
-      })()`)).toEqual({ rows: true, bad: [], wide: false, takeover: true })
+      for (const [width, height] of [[1400, 900], [960, 640]] as const) {
+        await resize(width, height)
+        expect(await js(`(() => {
+          const box = (el) => el.getBoundingClientRect(), list = document.querySelector('.op-list'), rows = [...list.querySelectorAll('.op-row')], t = box(document.querySelector('button.takeover'))
+          const fits = (row) => {
+            const main = box(row.querySelector('.op-main')), id = row.querySelector('.pid-num'), btn = box(row.querySelector('.op-btn'))
+            const title = box(row.querySelector('.op-title')), price = box(row.querySelector('.op-price')), tag = row.querySelector('.op-tag')
+            const titleFits = ${width} < 1200 ? title.right >= price.left - 8 : title.right >= main.right - 0.5 && box(id).right <= price.left
+            return titleFits && title.left <= main.left + 0.5 && price.right <= main.right + 0.5 && (!tag || box(tag).right <= main.left) &&
+              id.innerText.length === ${digits} && box(id).right <= main.right + 0.5 && btn.left >= main.right && btn.right <= box(list).right && btn.width >= 64 && row.offsetHeight <= 52
+          }
+          return { rows: rows.length > 0, bad: rows.filter((r) => !fits(r)).map((r) => r.innerText + ' 高 ' + r.offsetHeight), wide: list.scrollWidth > list.clientWidth, takeover: t.height > 0 && t.top >= 0 && t.bottom <= innerHeight && t.right <= innerWidth }
+        })()`), `窗口宽 ${width}`).toEqual({ rows: true, bad: [], wide: false, takeover: true })
+      }
     }
     try {
       const k = kit(app)
-      await app.run(`
-        const wc = h.need('console')
-        wc.setBackgroundThrottling(false)
-        h.electron.BaseWindow.getAllWindows().find((w) => w.contentView.children.some((v) => v.webContents === wc)).setSize(960, 640)
-      `)
-      await until('窗口变小', () => js('innerHeight <= 640'))
+      await app.run(`h.need('console').setBackgroundThrottling(false)`)
+      await resize(960, 640)
       await k.switchPage('static=1')
       await k.resume()
       await until('5 号的货号出来了', async () => (await opText(5)).includes('HAO-5'))
