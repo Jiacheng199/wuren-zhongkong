@@ -27,7 +27,6 @@ const longest = (cleaned: string, words: readonly string[]): string | undefined 
   return best?.w
 }
 
-// “不要给大家看一下”同时包含“给大家看”和“看一下”，两处都要判断否定。
 const negated = /(?:不(?:要|用|需要|想)?|(?<![特区差分])别|甭)(?:再|先)?(?:给大家)?$/
 const declined = /(?:不(?:要|用|需要|想)?|别|甭)再?(?:播|放(?!大|心))/
 
@@ -54,7 +53,6 @@ export function matchProductIntent(text: string, settings: ProductMediaSettings,
   const clauses = text.split(/[，,。.!！?？;；、：:…\n]+/).map(normalizeCueText)
   const cleaned = stripEchoes(clauses.join(''), cues)
   if (!cleaned.replace(/\|/g, '')) return null
-  // 全句去回声后再核对分句，避免把“看一下细节，视频…”拼成口令。
   const separated = clauses.length > 1 ? stripEchoes(clauses.join('|'), cues) : cleaned
   const actions = settings.actionWords.filter((word) => {
     if (!isAction(cleaned, word, settings.types)) return false

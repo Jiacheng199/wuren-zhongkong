@@ -490,7 +490,6 @@
   }
 }
 
-/* 竖屏上下空间紧张，前四项分两列，卖点单占一行。 */
 @container (min-aspect-ratio: 5/2) and (max-height: 29vmin) {
   .ps-product dl {
     grid-template-columns: repeat(2, minmax(0, 1fr));

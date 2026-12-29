@@ -86,7 +86,6 @@ export function installPrompterScreen(options: { ipcMain: Pick<IpcMain, 'handle'
         ...(explain.unverifiedSince !== undefined ? { until: explain.unverifiedSince + STALE_EXPLAIN_MS } : {})
       }
     } catch {
-      // 查不到就清空，不能留着上一款，也不能影响讲解。
       return null
     }
   }
@@ -165,7 +164,6 @@ export function installPrompterScreen(options: { ipcMain: Pick<IpcMain, 'handle'
     refreshProduct,
     obsChanged: () => obs.obsChanged(),
     noteExplain({ currentExplain, cart }) {
-      // 引擎会频繁更新电平、人数。讲解和商品列表没变时不重查产品表。
       if (currentExplain !== lastExplain || cart !== lastCart) {
         lastExplain = currentExplain
         lastCart = cart

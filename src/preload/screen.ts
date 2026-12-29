@@ -59,7 +59,6 @@ if (window.top === window) {
       if (detectProductsLocked(document, sample.rows.length)) sample.productsLocked = true
       lastSentAt = now
       ipcRenderer.send(PRODUCT_METRICS_IPC.screenSample, sample)
-      // 成交数涨了就再读一次确认，不等下一次轮询。刚加载、弹窗挡住时不追读。
       const { orderCount, gmvYuan } = sample.blocked ? {} : sample.overview ?? {}
       if ((orderCount ?? 0) > (lastOrders ?? Infinity) || (gmvYuan ?? 0) > (lastYuan ?? Infinity)) scheduleDebouncedEmit()
       lastOrders = orderCount ?? lastOrders

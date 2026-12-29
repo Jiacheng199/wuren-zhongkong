@@ -126,7 +126,7 @@ export const MOCK_RULES: PageRules = {
  * 没有对应规则时，读出来就是“没有 / 找不到”，执行器会直接返回失败，不会点任何东西。
  */
 export const BAIYING_RULES: PageRules = {
-  version: 'baiying-4-row-id',
+  version: 'baiying-5-cart-sales',
   urlPatterns: {
     liveConsole: ['https://buyin.jinritemai.com/dashboard/live/control'],
     shopAdmin: ['https://fxg.jinritemai.com/'],
