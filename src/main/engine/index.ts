@@ -82,6 +82,7 @@ const DIRECT_FALLBACK_KEY = 'voiceDirectExplain'
 /** 停掉、退回这类一直有效的告警各用自己的 key（按商品停的用 haltKey），别被后面“这次没点成”的顶掉 */
 const DIRECT_ALERT_KEY = 'directExplain'
 const KEEP_ALERT_KEY = 'keepExplain'
+const LOG_ALERT_KEY = 'logWrite'
 const REPLY_AUTO_FALLBACK_KEY = 'commentReplyAuto'
 /** 直接讲解连续几次没成功就退回确认档 */
 export const DIRECT_EXPLAIN_MAX_FAILS = 2
@@ -350,12 +351,14 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     if (!logStore) return
     try {
       logStore.append(entry as StoreInput)
+      if (!logBroken) return
       logBroken = false
+      dropAlerts((a) => a.key === LOG_ALERT_KEY)
     } catch (error) {
       if (logBroken) return
       logBroken = true
       // 日志写不进去要让运营知道，但不能因此影响接管等操作
-      addAlert({ code: 'other', feature: 'F5', key: 'logWrite', message: `操作日志写入失败：${String(error)}` }, false)
+      addAlert({ code: 'other', feature: 'F5', key: LOG_ALERT_KEY, message: `操作日志写入失败：${String(error)}` }, false)
     }
   }
   const logRecord = (record: ActionRecord): void =>
@@ -1485,6 +1488,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       if (state.mode === 'running') return
       batch(() => {
         const lifted = halted.size
+        const directStopped = fallbacks.has(DIRECT_FALLBACK_KEY)
         halted.clear()
         syncDegraded()
         replyFails = 0
@@ -1496,8 +1500,8 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
           mode: 'running',
           pausedBy: undefined,
           pausedAt: undefined,
-          // 停用解除了，对应的两类告警也一起收掉
-          alerts: state.alerts.filter((a) => a.code !== 'pageActionFailed' && a.code !== 'verifyMismatch')
+          // 停用解除了，对应的两类告警也一起收掉；直接讲解恢复了也还停着，它那条留着
+          alerts: state.alerts.filter((a) => (directStopped && a.key === DIRECT_ALERT_KEY) || (a.code !== 'pageActionFailed' && a.code !== 'verifyMismatch'))
         })
         writeLog({
           feature: 'F5',

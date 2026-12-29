@@ -150,6 +150,26 @@ describe('麦克风', () => {
     expect(t.shown()[0]).toContain('没有声音信号')
   })
 
+  it('重试到不再试了，弄好权限后点一键接管、半秒就点恢复：软件也会再试，接上后收掉', async () => {
+    let denied = true
+    let starts = 0
+    const t = await setup(true, () => {
+      starts++
+      return denied ? { message: NO_PERMISSION } : undefined
+    })
+    await adv(21 * 60_000)
+    expect(t.shown()[0]).toContain('不再自己试')
+    const before = starts
+    denied = false
+    t.engine.takeover('button')
+    await adv(500)
+    t.engine.resume()
+    await adv(60_000)
+    expect(starts).toBeGreaterThan(before)
+    await t.hear(3, 8000)
+    expect(t.shown()).toEqual([])
+  })
+
   it('打不开，10 秒内换了能用的麦克风：旧告警收掉', async () => {
     let bad = true
     const t = await setup(false, () => (bad ? { message: micErrorMessage('NotReadableError', '', 'win32') } : undefined))
@@ -389,6 +409,29 @@ describe('页面崩溃', () => {
     t.handle.dispose()
   })
 
+  it('提词屏和播放窗口一起崩：两条告警写得出是哪个窗口', () => {
+    const t = setup()
+    const ui = (id: number, name: string) => ({ ...fakePage(id), getURL: () => `file:///C:/app/out/renderer/${name}/index.html` })
+    t.fake.emitRenderGone(ui(8, 'prompter'), { reason: 'oom' })
+    t.fake.emitRenderGone(ui(9, 'player'), { reason: 'oom' })
+    expect(t.shown().map((m) => m.split('崩溃了')[0])).toEqual(['播放窗口', '提词屏'])
+    t.handle.dispose()
+  })
+
+  it('崩溃时网址读不出来（窗口已经销毁）：照样暂停、告警', () => {
+    const t = setup()
+    const page = {
+      ...fakePage(9),
+      getURL: () => {
+        throw new Error('Object has been destroyed')
+      }
+    }
+    t.fake.emitRenderGone(page, { reason: 'oom' })
+    expect(t.engine.getState().mode).toBe('paused')
+    expect(t.shown()[0]).toContain('界面窗口崩溃了')
+    t.handle.dispose()
+  })
+
   it('运营关掉了“反复崩溃”：点恢复不会又弹出来', async () => {
     const t = setup()
     const work = { ...fakePage(1), isCrashed: () => true }
@@ -471,6 +514,26 @@ describe('引擎自己的告警', () => {
     expect(t.shown().some((m) => m.includes('本场已停掉'))).toBe(false)
   })
 
+  it('直接讲解停掉后，接管再恢复：直接讲解还停着，这条告警就还在；换一场才收掉', async () => {
+    const t = setup({ levels: { F1: 'hint', F2: 'confirm', F3: 'hint' }, voiceDirectExplain: { enabled: true } })
+    await t.explain(3, FAIL)
+    await t.explain(5, FAIL)
+    t.results.push(FAIL)
+    expect(t.engine.explainByOperator(2).ok).toBe(true)
+    await adv(3000)
+    expect(t.shown()).toHaveLength(3)
+    t.engine.takeover('button')
+    t.engine.resume()
+    // 没点成的、按商品停的，恢复时收掉；直接讲解恢复了也还停着
+    expect(t.engine.getState().degraded?.directExplain).toBe(true)
+    expect(t.shown()).toHaveLength(1)
+    expect(t.shown()[0]).toContain('本场已停掉“听到口令直接讲解”')
+    t.engine.reportPage({ liveStartedAt: undefined })
+    t.engine.reportPage({ liveStartedAt: Date.now(), liveStartSource: 'seen' })
+    expect(t.engine.getState().degraded?.directExplain).toBeUndefined()
+    expect(t.shown()).toEqual([])
+  })
+
   it('回复被弹窗挡住提过一次、点恢复收掉了：恢复后还被挡住，要再提', async () => {
     const t = setup({ commentReply: { enabled: true, level: 'auto', minIntervalSec: 10, maxPerSession: 60 } })
     const reply = async (n: number): Promise<void> => {
@@ -487,17 +550,25 @@ describe('引擎自己的告警', () => {
     expect(t.shown()).toHaveLength(1)
   })
 
-  it('操作日志写不进去，又有别的提醒：两条都在', () => {
+  it('操作日志写不进去，又有别的提醒：两条都在；日志又写得进去了，只收掉日志那条；再写不进去照常告警', () => {
+    let full = true
     const engine = createEngine({
       logStore: {
         append: () => {
-          throw new Error('磁盘满了')
+          if (full) throw new Error('磁盘满了')
         }
       } as never
     })
+    const failing = (): boolean => messages(engine).some((m) => m.startsWith('操作日志写入失败'))
     engine.resume()
     engine.raiseAlert({ code: 'other', feature: 'F5', message: '前端热更新加载异常' })
-    expect(messages(engine).some((m) => m.startsWith('操作日志写入失败'))).toBe(true)
+    expect(failing()).toBe(true)
+    full = false
+    engine.takeover('button')
+    expect(messages(engine)).toEqual(['前端热更新加载异常'])
+    full = true
+    engine.resume()
+    expect(failing()).toBe(true)
   })
 })
 

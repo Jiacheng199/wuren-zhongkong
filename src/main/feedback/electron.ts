@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { app, BaseWindow, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, safeStorage, shell, webContents, type NativeImage, type OpenDialogOptions } from 'electron'
 import { FEEDBACK_IPC, type FeedbackImage, type FeedbackSettingsStatus } from '@shared/feedback'
 import type { EngineState, SessionConfig } from '@shared/types'
-import { captureConsoleError, describeError, isOwnPageUrl, readConsoleMessage, windowLabel } from '../backup/capture'
+import { UI_LABEL, captureConsoleError, describeError, isOwnPageUrl, readConsoleMessage, windowLabel } from '../backup/capture'
 import { createOssClient, type FetchLike } from '../backup/oss'
 import type { BackupSettingsStore } from '../backup/settings'
 import { readLogRange } from '../store'
@@ -27,20 +27,6 @@ const MAX_SIDE = 1920
 /** 内存走势：打开 3 分钟、界面都起来了先记一次，之后每 10 分钟一次 */
 const MEM_FIRST_MS = 3 * 60_000
 const MEM_EVERY_MS = 10 * 60_000
-/** 自己的界面在内存那一行里的叫法，按 nameOf 的结果查（标签条的目录名带大写，nameOf 认成“界面 界面”） */
-const UI_LABEL: Record<string, string> = {
-  '界面 console': '控制台',
-  '界面 navigation': '顶部导航',
-  '界面 界面': '标签条',
-  '界面 prompter': '提词屏',
-  '界面 player': '播放窗口',
-  '界面 voice': '麦克风采集',
-  '界面 feedback': '反馈',
-  '界面 config': '开播配置',
-  '界面 media-config': '素材设置',
-  '界面 recap': '复盘'
-}
-
 export interface InstallFeedbackOptions {
   useMock: boolean
   imageRelay: FeedbackServiceOptions['imageRelay']

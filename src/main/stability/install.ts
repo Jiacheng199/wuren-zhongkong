@@ -4,6 +4,7 @@
  */
 import type { Engine, LogStore } from '@shared/engine'
 import type { EngineState } from '@shared/types'
+import { UI_LABEL, isOwnPageUrl, windowLabel } from '../backup/capture'
 import { CLEAR_ON_RESUME, crashRecoveryAlert, flashCheckFailedAlert, flashNotRestoredAlert, offlineAlert, type AlertInput } from './alerts'
 import { createCrashGuard, type CrashedPage, type RenderGoneDetails } from './crash'
 import { findUnrestoredFlash, formatUnrestoredFlash, type FlashLogEntry, type UnrestoredFlash } from './flashCheck'
@@ -87,7 +88,9 @@ export function installStabilityCore(options: InstallStabilityOptions): Stabilit
     const main = options.getMainWindow()
     if (main?.page.webContents.id === page.id) return '中控台页面'
     if (main?.console.webContents.id === page.id) return '控制台界面'
-    return '界面窗口'
+    // 几个窗口一起崩时分得清是哪个；别的网页不写网址
+    const url = page.getURL?.() ?? ''
+    return (isOwnPageUrl(url) && UI_LABEL[`界面 ${windowLabel(url)}`]) || '界面窗口'
   }
   const guard = createCrashGuard({
     engine: { takeover: (source) => engine.takeover(source), raiseAlert: raise },

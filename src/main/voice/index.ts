@@ -1104,6 +1104,7 @@ export function createVoice(options: VoiceOptions): Voice {
             if (prevSubscribedMode === 'paused' && state.mode !== 'paused') stream.clearDedupe()
             prevSubscribedMode = state.mode
             if (state.mode === 'paused' && partialId) interruptedId = partialId
+            if (state.mode === 'paused') watchdog?.paused()
             const pendingJudge = judging
             if (pendingJudge) {
               if (state.mode === 'paused' || !liveForJudge()) cancelJudge(state.mode === 'paused' ? '等模型时已暂停' : '等模型时已下播')

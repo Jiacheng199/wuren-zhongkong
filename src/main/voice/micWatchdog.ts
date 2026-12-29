@@ -124,6 +124,8 @@ export interface MicWatchdog {
   status(report: MicStatusReport): void
   /** 运营换了麦克风等：停下来的也重新试 */
   reset(): void
+  /** 暂停了：两次检查之间就恢复的也算恢复过，停下来的重新试 */
+  paused(): void
   diagnostics(): MicDiagnostics
 }
 
@@ -356,6 +358,9 @@ export function createMicWatchdog(options: MicWatchdogOptions): MicWatchdog {
       freshStart()
       // 正在重开的让它做完；停下来的、等着重试的都清零重来
       if (state !== 'restarting') setState('ok')
+    },
+    paused() {
+      couldAct = false
     },
     diagnostics() {
       return {
