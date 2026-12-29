@@ -609,15 +609,17 @@ describe('下单提示：对上商品', () => {
     expect(alerts).toMatchObject([{ orders: 1, amountYuan: 100, cartIndexes: [2] }])
   })
 
-  it('商品行晚到一点，等一下再提示，不超过 5 秒', () => {
+  it('单数确认后先提示，商品行晚到就补在原来那条上', () => {
     ready(10, 1000, rows(500, 300, 200))
     const since = Date.now()
     see(500, 11, 1100, rows(500, 300, 200))
     see(POLL, 11, 1100, rows(500, 300, 200))
-    expect(alerts).toEqual([])
+    expect(alerts).toMatchObject([{ orders: 1, amountYuan: 100 }])
+    const first = alerts[0]!
+    expect(first.cartIndexes).toBeUndefined()
     see(1_000, 11, 1100, rows(500, 300, 300))
-    expect(alerts).toMatchObject([{ orders: 1, amountYuan: 100, cartIndexes: [3] }])
-    expect(alerts[0]!.at - since).toBeLessThanOrEqual(5_000)
+    expect(tracker.getState().recent).toEqual([{ ...first, cartIndexes: [3] }])
+    expect(first.at - since).toBeLessThanOrEqual(3_000)
   })
 
   it('商品行一直没等到就先提示；补来的行不算到下一单头上', () => {
@@ -1111,6 +1113,65 @@ describe('下单提示：来单快的时候', () => {
     see(POLL)
     expect(alerts).toMatchObject([{ orders: 1 }])
     expect(alerts[0]!.at - unchanged).toBeLessThanOrEqual(5_000)
+  })
+})
+
+describe('商品屏不刷新时，用百应原页核对成交链接', () => {
+  const cart = (sold: number, gmvYuan: number, pageRowId = '乙') => [
+    { cartIndex: 1, title: '正在讲解', explaining: true, sold: 5, gmvYuan: 500 },
+    { cartIndex: 2, title: '另一款', pageRowId, explaining: false, sold, gmvYuan }
+  ]
+  const screen = (n: number, yuan: number) => {
+    wait(500)
+    tracker.ingest(sample(n, yuan, [[1, 599]]), 1, { rowsStale: true })
+  }
+  beforeEach(() => {
+    tracker.noteCart(cart(5, 500))
+    for (let i = 0; i < 40; i++) screen(10, 1000)
+  })
+
+  it('售出与金额都涨了，大屏确认后提示实际成交的 2 号，忽略讲解和大屏旧行', () => {
+    tracker.noteCart(cart(7, 599))
+    screen(10, 1000)
+    expect(alerts).toEqual([])
+    screen(11, 1099)
+    screen(11, 1099)
+    expect(alerts).toMatchObject([{ orders: 1, amountYuan: 99, cartIndexes: [2] }])
+  })
+
+  it('百应成交晚到也只补号一次，原提示的时间不变', () => {
+    screen(11, 1099)
+    screen(11, 1099)
+    expect(alerts).toMatchObject([{ orders: 1, amountYuan: 99 }])
+    const first = alerts[0]!
+    expect(first.cartIndexes).toBeUndefined()
+    tracker.noteCart(cart(6, 599))
+    tracker.noteCart(cart(6, 599))
+    expect(tracker.getState().recent).toEqual([{ ...first, cartIndexes: [2] }])
+  })
+
+  it.each([
+    ['只涨了金额', cart(5, 599)],
+    ['金额对不上', cart(6, 598)],
+    ['同号换品', cart(6, 599, '丙')],
+    ['有行看不到', cart(6, 599).slice(1)],
+    ['离开原页', undefined]
+  ] as const)('%s，不猜链接号', (_name, rows) => {
+    tracker.noteCart(rows)
+    screen(11, 1099)
+    screen(11, 1099)
+    expect(alerts).toHaveLength(1)
+    expect(alerts[0]!.cartIndexes).toBeUndefined()
+  })
+
+  it('换场或断开后，不能把补来的商品认到上一条', () => {
+    screen(11, 1099)
+    screen(11, 1099)
+    tracker.setConnected(false)
+    tracker.noteCart(cart(6, 599))
+    expect(tracker.getState().recent[0]!.cartIndexes).toBeUndefined()
+    tracker.newRoom()
+    expect(tracker.getState().recent).toEqual([])
   })
 })
 

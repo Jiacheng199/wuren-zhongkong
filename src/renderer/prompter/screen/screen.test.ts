@@ -107,15 +107,15 @@ describe('下单提示', () => {
   it('单数、金额、商品序号都有', () => {
     const html = banner(orders([{ id: 'o7', at: AT, orders: 2, amountYuan: 398, cartIndexes: [3] }]))
     expect(html).toContain('data-order-id="o7"')
-    expect(words(html)).toBe('新成交 +2 单 ¥398 · 3 号')
+    expect(words(html)).toBe('新成交 3 号链接 +2 单 ¥398')
   })
 
   it('缺什么不写什么，不出现 undefined 和 NaN', () => {
     const text = (a: Partial<OrderAlert>): string => words(banner(orders([{ id: 'o', at: AT, ...a }])))
     expect(text({ orders: 1 })).toBe('新成交 +1 单')
     expect(text({ amountYuan: 19.9 })).toBe('新成交 ¥19.9')
-    expect(text({ amountYuan: 1398.456, cartIndexes: [3, 5] })).toBe('新成交 ¥1,398.46 · 3、5 号')
-    expect(text({ orders: 30, amountYuan: 12_600, cartIndexes: [3, 5, 9] })).toBe('新成交 +30 单 ¥1.3万 · 3、5 号等')
+    expect(text({ amountYuan: 1398.456, cartIndexes: [3, 5] })).toBe('新成交 3、5 号链接 ¥1,398.46')
+    expect(text({ orders: 30, amountYuan: 12_600, cartIndexes: [3, 5, 9] })).toBe('新成交 3、5、9 号链接 +30 单 ¥1.3万')
     expect(text({ orders: 2, amountYuan: NaN, cartIndexes: [] })).toBe('新成交 +2 单')
     expect(text({ orders: 0, amountYuan: -5 })).toBe('')
     expect(text({})).toBe('')

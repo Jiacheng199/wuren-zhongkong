@@ -475,7 +475,7 @@ describe('真实中控台的规则（开播中的结构）', () => {
     const snap = reader.snapshot()
     expect(snap).toMatchObject({ page: 'liveConsole', loggedIn: true, live: true, grants: [], missing: [] })
     expect(snap.cart.map((c) => c.cartIndex)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
-    expect(snap.cart[9]).toEqual({ cartIndex: 10, title: '运动休闲短袜 十双装', price: 29.9, stock: 57, explaining: false })
+    expect(snap.cart[9]).toEqual({ cartIndex: 10, title: '运动休闲短袜 十双装', price: 29.9, stock: 57, sold: 27, gmvYuan: 807.3, explaining: false })
     expect(snap.currentExplainCartIndex).toBeUndefined()
     // 还空着的：在线人数、已开播时长
     expect(snap.onlineCount).toBeUndefined()
