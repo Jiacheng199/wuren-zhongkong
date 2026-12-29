@@ -342,7 +342,7 @@ function ModelApiForm(props: ModelApiPanelProps & { status: ModelApiStatus; acti
       setResults((r) => ({ ...r, [purpose]: undefined }))
       let note: ResultNote
       try {
-        note = testNote(purpose, await window.wzk.testModelApi(purpose))
+        note = testNote(purpose, await window.wzk.testModelApi(purpose), purpose === 'reply' && !!form.thinking && isDeepSeek(formUrl(form, status)))
       } catch (e) {
         note = { kind: 'error', text: `没试成：${ipcErrorText(e)}` }
       }
@@ -462,7 +462,7 @@ function ModelApiForm(props: ModelApiPanelProps & { status: ModelApiStatus; acti
             {form.intentSame ? (
               <span className="ai-combo ai-same-name muted">{form.model.trim() || '还没选'}</span>
             ) : (
-              <ModelBox label="判断主播意思用的模型" placeholder="没选就用回复评论的那个" value={form.intentModel} models={models} provider={form.provider} onChange={(intentModel) => set({ intentModel })} />
+              <ModelBox label="判断主播意思用的模型" placeholder="没选就用评论回复的那个" value={form.intentModel} models={models} provider={form.provider} onChange={(intentModel) => set({ intentModel })} />
             )}
             {tryRow('intent')}
           </div>

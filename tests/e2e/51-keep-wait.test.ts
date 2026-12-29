@@ -24,8 +24,8 @@ const button = (label: string): string => `[...document.querySelectorAll('button
 
 function waitKit(app: App) {
   const k = kit(app)
-  /** 找到元素、滚到看得见的地方、等位置停稳，用鼠标点它的中心 */
-  const click = async (target: 'console' | 'page', what: string, find: string): Promise<void> => {
+  /** 找到元素、滚到看得见的地方、等位置停稳，用鼠标点它的中心；double 是隔 0.2 秒在同一个地方再点一下 */
+  const click = async (target: 'console' | 'page', what: string, find: string, double = false): Promise<void> => {
     const at = await until(what, () =>
       app.js<{ x: number; y: number } | null>(target, `(async () => {
         const el = ${find}
@@ -39,6 +39,9 @@ function waitKit(app: App) {
         return el.contains(document.elementFromPoint(x, y)) ? { x, y } : null
       })()`)
     )
+    await app.run('return h.mouseClick(arg.target, arg.x, arg.y)', { target, ...at })
+    if (!double) return
+    await sleep(200)
     await app.run('return h.mouseClick(arg.target, arg.x, arg.y)', { target, ...at })
   }
   const resume = async (): Promise<void> => {
@@ -178,7 +181,8 @@ it.skipIf(!enabled)('列表还没读到时先等，读全了没有商品在讲�
     await until('已暂停', async () => (await m.k.state()).mode === 'paused')
     await m.scrollAway()
     await m.resume()
-    await m.click('console', '点“不接了”', button('不接了'))
+    // 习惯性双击：第二下落在换上来的“接上持续讲解”上，不能又接上
+    await m.click('console', '连点两下“不接了”', button('不接了'), true)
     await until('不再等', async () => (await m.k.state()).keepWaiting === undefined)
     expect(m.logged('恢复后没有接上持续讲解（运营点了停止）')).toBe(true)
     await m.scrollBack()

@@ -24,6 +24,8 @@
 .wzk-scroll { anchor-name: --console-scroll; }
 .pmsg-float { position: fixed; z-index: 5; left: 0; right: 0; top: min(anchor(--console-pending bottom, 100vh), anchor(--console-scroll top)); bottom: anchor(--console-scroll bottom); display: flex; flex-direction: column; justify-content: flex-end; pointer-events: none; }
 .pmsg-pop { max-height: 100%; display: flex; flex-direction: column; gap: 7px; padding: 8px 12px; border-top: 1px solid var(--info); background: var(--panel); box-shadow: 0 -6px 18px rgba(0, 0, 0, .45); pointer-events: auto; }
+/* 正在写评论回复：两行会把输入框整个盖住，先只留发给主播的那一行。商品信息到点自己收，要早点收先把回复收起来 */
+.wzk-scroll:has(.ca-form) ~ .pmsg .pmsg-line:has(.pmsg-popped):has(+ .pmsg-line) { display: none; }
 .pmsg-warning { flex: none; color: var(--danger); font-size: 12px; }
 .pmsg-edit { height: 26px; padding: 0 4px; border: 0; background: none; color: var(--sub); font-size: 12px; text-decoration: underline; text-underline-offset: 3px; }
 /* 已经发出去的：提词屏上现在的一两条 */

@@ -78,7 +78,8 @@ describe('操作台：正在讲解的那一行“再弹一次”', () => {
       keepWaiting: false,
       msg: { cartIndex: 3, text: '已再弹一次讲解卡，持续讲解接上了', tone: 'info' }
     })
-    expect(afterExplainNow({ cartIndex: 3, startedAt: T, repop: true }, { ok: true }).msg?.text).toBe('已再弹一次讲解卡，持续讲解接上了')
+    // 没有说明：这一行还没核对上，软件在页面上找，没弹也没接上，接着等结果
+    expect(afterExplainNow({ cartIndex: 3, startedAt: T, repop: true }, { ok: true })).toEqual({ keepWaiting: true, msg: null })
   })
 
   it('失败：结束，红字显示 message', () => {

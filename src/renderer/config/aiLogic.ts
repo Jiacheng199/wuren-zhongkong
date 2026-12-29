@@ -208,15 +208,16 @@ export interface ResultNote {
   text: string
 }
 
-/** “试一下”的结果：主进程给的那句话已经说了通不通、哪里不对，这里补上毫秒数和是不是太慢 */
-export function testNote(purpose: ModelPurpose, r: ModelApiTestResult): ResultNote {
+/** “试一下”的结果：主进程给的那句话已经说了通不通、哪里不对，这里补上毫秒数和是不是太慢。thinking：试的时候开着“深度思考” */
+export function testNote(purpose: ModelPurpose, r: ModelApiTestResult, thinking = false): ResultNote {
   const ms = r.ms === undefined ? undefined : Math.round(r.ms)
   const text = ms === undefined || !r.ok || r.message.includes('毫秒') ? r.message : `${r.message}（用了 ${ms} 毫秒）`
   if (/^太慢/.test(r.message)) return { kind: 'warn', text }
-  if (!r.ok) return { kind: 'error', text }
+  const thinkFirst = '先关掉上面的“深度思考”再试'
+  if (!r.ok) return { kind: 'error', text: thinking && /^超时/.test(text) ? `${text}。${thinkFirst}` : text }
   if (ms === undefined || ms <= SLOW_MS[purpose]) return { kind: 'ok', text }
   const after = purpose === 'intent' ? '直播时超过 1.5 秒就按原来的规则走' : '直播时超过 4 秒就不等了，这条评论不提回复'
-  return { kind: 'warn', text: `能通，但太慢：用了 ${ms} 毫秒。${after}，建议换个更快的模型` }
+  return { kind: 'warn', text: `能通，但太慢：用了 ${ms} 毫秒。${after}${thinking ? `。${thinkFirst}` : '，建议换个更快的模型'}` }
 }
 
 const USES: Record<ModelPurpose, [ModelUse, string][]> = { reply: [['reply', '']], intent: [['explain', '讲解口令：'], ['media', '播素材：']] }
@@ -233,7 +234,7 @@ export function healthNotes(purpose: ModelPurpose, health: ModelHealth, same: bo
       const slow = /没按时答/.test(why)
       return [{ kind: h.failStreak >= 3 ? 'error' : 'warn', text: `${label}${clock(at)} 没答上来${h.failStreak > 1 ? `，已经连着 ${h.failStreak} 次` : ''}。原因：${why}。${fix}${slow ? own : ''}` }]
     }
-    if (h.oftenSlow) return [{ kind: 'warn', text: `${label}最近经常没按时答完，这个模型太慢，换个快的${own}` }]
+    if (h.oftenSlow) return [{ kind: 'warn', text: `${label}最近经常没按时答完，${/深度思考/.test(h.lastFail?.fix ?? '') ? h.lastFail!.fix : '这个模型太慢，换个快的'}${own}` }]
     if (h.lastOk && h.lastOk.at >= (h.lastFail?.at ?? 0)) return [{ kind: 'ok', text: `${label}${clock(h.lastOk.at)} 答上来了，用了 ${(h.lastOk.ms / 1000).toFixed(1)} 秒` }]
     if (h.lastFail && /内容审核/.test(h.lastFail.why)) return [{ kind: 'muted', text: `${label}${clock(h.lastFail.at)} 有一句没答：${h.lastFail.why}。${h.lastFail.fix}` }]
     return h.lastFail ? [{ kind: 'muted', text: `${label}${clock(h.lastFail.at)} 没答上来过，之后还没再用到` }] : []

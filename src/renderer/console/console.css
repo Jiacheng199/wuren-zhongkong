@@ -36,8 +36,9 @@ button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 
 .wzk { height: 100vh; display: flex; flex-direction: column; min-width: 0; }
 .wzk-fixed { flex: 0 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 12px 12px 10px; border-bottom: 1px solid var(--line); background: var(--bg); }
-/* 底下多留一截：给主播发出去的那一行浮在这里，滚到底时别盖住最后几行 */
+/* 底下多留一截：弹着的商品信息、给主播发出去的那句最多两行，浮在这里，滚到底时别盖住最后几行。内边距会撑着不让这一块变矮，多出来的放在内容里 */
 .wzk-scroll { flex: 1 1 0; min-height: min(120px, 24vh); overflow-y: auto; padding: 4px 12px 48px; }
+.wzk-scroll::after { content: ''; display: block; height: 32px; }
 .wzk-footer { flex: none; display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 12px; border-top: 1px solid var(--line); background: var(--bg); }
 .wzk-footer .btn { flex: 1 1 auto; padding-inline: 6px; white-space: nowrap; }
 /* 在左边打开着的面板：正显示的高亮；开着但被别的面板挡在后面的只描边 */

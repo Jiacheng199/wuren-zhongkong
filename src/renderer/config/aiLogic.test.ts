@@ -216,6 +216,12 @@ describe('最近答得怎么样', () => {
     expect(healthNotes('reply', { reply: use({ ok: 1, lastOk }) }, true)).toEqual([{ kind: 'ok', text: '16:47 答上来了，用了 0.8 秒' }])
     expect(healthNotes('intent', { explain: use({ ok: 1, lastOk }), media: use({ ok: 1, lastOk, oftenSlow: true }) }, false).map((n) => n.kind)).toEqual(['ok', 'warn'])
   })
+  it('经常太慢、开着“深度思考”：说先关它，不说换模型', () => {
+    const fix = '先关掉上面的“深度思考”，还慢再换个快的模型'
+    const reply = use({ ok: 5, failed: 5, oftenSlow: true, lastOk: { at: at(16, 59), ms: 3000 }, lastFail: { ...slow, fix } })
+    expect(healthNotes('reply', { reply }, false)).toEqual([{ kind: 'warn', text: `最近经常没按时答完，${fix}` }])
+    expect(healthNotes('reply', { reply: { ...reply, lastFail: slow } }, false)[0]!.text).toBe('最近经常没按时答完，这个模型太慢，换个快的')
+  })
   it('试一下通过以后、直播里还没再用到：如实说', () => {
     expect(healthNotes('intent', { explain: use({ failed: 3, lastFail: slow }) }, false)).toEqual([{ kind: 'muted', text: '讲解口令：16:58 没答上来过，之后还没再用到' }])
   })
@@ -234,6 +240,14 @@ describe('试一下的结果', () => {
     expect(testNote('intent', { ok: false, message: '太慢：超过 1.5 秒没答', ms: 1500 }).kind).toBe('warn')
     expect(testNote('reply', { ok: true, message: '通了', ms: 4200 })).toMatchObject({ kind: 'warn', text: expect.stringMatching(/太慢.*4200 毫秒.*不提回复/) })
     expect(testNote('reply', { ok: true, message: '通了', ms: 1600 }).kind).toBe('ok')
+  })
+  it('评论回复开着“深度思考”试一下，慢了、超时了：说先关它', () => {
+    expect(testNote('reply', { ok: true, message: '通了', ms: 6000 }, true).text).toMatch(/太慢.*不提回复。先关掉上面的“深度思考”再试$/)
+    expect(testNote('reply', { ok: false, message: '超时：10 秒没有回应', ms: 10_000 }, true)).toEqual({ kind: 'error', text: '超时：10 秒没有回应。先关掉上面的“深度思考”再试' })
+    // 不慢、不是超时、没开的，不提
+    expect(testNote('reply', { ok: true, message: '通了', ms: 1600 }, true).text).not.toContain('深度思考')
+    expect(testNote('reply', { ok: false, message: '密钥不对', ms: 90 }, true).text).toBe('密钥不对')
+    expect(testNote('reply', { ok: true, message: '通了', ms: 6000 }).text).toMatch(/建议换个更快的模型$/)
   })
   it('没通：照实说', () => {
     expect(testNote('reply', { ok: false, message: '密钥不对', ms: 90 })).toEqual({ kind: 'error', text: '密钥不对' })

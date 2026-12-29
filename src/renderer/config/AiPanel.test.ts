@@ -341,6 +341,12 @@ describe('判断口令用的模型：找得到、看得出通没通', () => {
     }
   })
 
+  it('和评论回复分开选、还没选：占位字的叫法和上面那一格的名字一样', async () => {
+    await open(SAVED)
+    await click(row().querySelector<HTMLElement>('.ai-same input')!)
+    expect(row().querySelector<HTMLInputElement>('input[aria-label="判断主播意思用的模型"]')!.placeholder).toBe('没选就用评论回复的那个')
+  })
+
   it('旧版主程序没有这个：照常显示，不出错', async () => {
     await open(SAVED)
     expect(row().textContent).toContain('当前模型：m1')
@@ -375,6 +381,21 @@ describe('两个开关', () => {
     expect(host.textContent).toMatch(/接口或模型还没配好，现在不会生效/)
     expect(host.textContent).toMatch(/接口或模型还没配好，打开了也不会生效/)
   })
+})
+
+it('DeepSeek 开着深度思考，试一下太慢：说先关掉它；没开着的、判断口令的照旧说换模型', async () => {
+  const deepseek = { ...SAVED, url: 'https://api.deepseek.com', model: 'deepseek-flash' }
+  const said = async (thinking: boolean, nth: number): Promise<string> => {
+    await open({ ...deepseek, thinking }, { test: { ok: true, message: '通了', ms: 6000 } })
+    await click(button('试一下', nth))
+    const text = host.querySelectorAll('.ai-model')[nth + 1]!.querySelector('.ai-result')!.textContent!
+    act(() => root.unmount())
+    root = createRoot(host)
+    return text
+  }
+  expect(await said(true, 0)).toContain('先关掉上面的“深度思考”再试')
+  expect(await said(true, 1)).toContain('建议换个更快的模型')
+  expect(await said(false, 0)).toContain('建议换个更快的模型')
 })
 
 it('DeepSeek 开关默认关闭，手动切换保存生效', async () => {

@@ -486,6 +486,27 @@ it('起草评论回复：答上来、超时、出错、答得不对都报给 onC
   }
 })
 
+it('起草评论回复超时：DeepSeek 官方接口开着“深度思考”的要带上，好提醒先关它；判断口令不用思考，不带', async () => {
+  const { createIntentJudge } = await import('../voice/intentJudge')
+  vi.useFakeTimers()
+  try {
+    const calls: ModelCall[] = []
+    const fetch: FetchLike = (_u, init) => new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason as Error)))
+    const ask = async (url: string, thinking?: boolean): Promise<unknown> => {
+      const getApi = (): ModelApi => ({ url, model: 'm', key: 'sk-test-key', ...(thinking === undefined ? {} : { thinking }), onCall: (c) => void calls.push(c) })
+      const all = [createLimitedModel(createOpenAiCompatibleModel({ getApi, fetch })).draft(INPUT), createIntentJudge({ getModelApi: getApi, fetch }).judge({ text: '讲解 3 号', candidates: [3], context: [], rule: { explain: true, cartIndex: 3 } })]
+      await vi.advanceTimersByTimeAsync(4000)
+      await Promise.all(all)
+      return calls.splice(0).map((c) => [c.feature, c.failure?.kind, c.failure?.thinking])
+    }
+    expect(await ask('https://api.deepseek.com', true)).toEqual([['explain', 'timeout', undefined], ['reply', 'timeout', true]])
+    expect(await ask('https://api.deepseek.com', false)).toEqual([['explain', 'timeout', undefined], ['reply', 'timeout', undefined]])
+    expect(await ask('https://llm.example.test/v1', true)).toEqual([['explain', 'timeout', undefined], ['reply', 'timeout', undefined]])
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 it.each<[string, string, string, RegExp]>([
   ['网页', '<html><body>登录</body></html>', 'invalid', /不是 JSON/],
   ['别的接口', '{"code":0,"data":{}}', 'invalid', /格式不对/],

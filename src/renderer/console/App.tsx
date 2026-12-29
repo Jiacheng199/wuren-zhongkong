@@ -175,6 +175,17 @@ function StatusPanel({ state, now, demo, actions, config, media, readOnly }: { s
   const clock = liveClockView(state, now)
   const mic = micLabel(state.mic)
   const resumeEntry = keepResumeFor(state, config?.keepExplain?.enabled, readOnly)
+  // 点了“停止”“不接了”，同一个位置马上换成“接上持续讲解”：1 秒内不能点，免得双击点反
+  const [justStopped, setJustStopped] = useState(false)
+  useEffect(() => {
+    if (!justStopped) return
+    const timer = window.setTimeout(() => setJustStopped(false), 1000)
+    return () => window.clearTimeout(timer)
+  }, [justStopped])
+  const stopKeep = (): void => {
+    setJustStopped(true)
+    actions.stopKeepExplain()
+  }
   const micBody = (
     <>
       <span className="mic-bars" aria-hidden>
@@ -223,8 +234,8 @@ function StatusPanel({ state, now, demo, actions, config, media, readOnly }: { s
           </div>
         )}
       </div>
-      <KeepExplainBar state={state} now={now} onStop={actions.stopKeepExplain} />
-      <KeepResumeBar state={state} entry={resumeEntry} actions={actions} />
+      <KeepExplainBar state={state} now={now} onStop={stopKeep} />
+      <KeepResumeBar state={state} entry={resumeEntry} actions={actions} justStopped={justStopped} onStop={stopKeep} />
     </section>
   )
 }
@@ -243,7 +254,7 @@ function keepResumeFor(state: EngineState, keepEnabled: boolean | undefined, rea
 }
 
 /** 有商品在讲解、但没在持续讲解时：一个明显的“接上持续讲解”（等于在操作台点这一行）。恢复后在等着自己接上时，写明在等什么，可以不接 */
-function KeepResumeBar({ state, entry, actions }: { state: EngineState; entry: KeepResumeEntry | null; actions: ConsoleActions }) {
+function KeepResumeBar({ state, entry, actions, justStopped, onStop }: { state: EngineState; entry: KeepResumeEntry | null; actions: ConsoleActions; justStopped: boolean; onStop: () => void }) {
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<{ text: string; ok: boolean } | null>(null)
   const waiting = entry?.waitingFor !== undefined
@@ -260,7 +271,8 @@ function KeepResumeBar({ state, entry, actions }: { state: EngineState; entry: K
     setMsg(null)
     void actions.explainNow(cartIndex).then((r) => {
       setBusy(false)
-      setMsg({ ok: r.ok, text: r.message ?? (r.ok ? '已接上' : '没接上') })
+      // 成功但没带说明：只是开始到页面上找，还没接上。接上了这一条自己会换成“正在持续讲解”
+      setMsg(r.ok && !r.message ? null : { ok: r.ok, text: r.message ?? '没接上' })
     })
   }
   return (
@@ -273,12 +285,12 @@ function KeepResumeBar({ state, entry, actions }: { state: EngineState; entry: K
         {entry.disabledReason ? <div className="keep-resume-sub">{entry.disabledReason}</div> : msg ? <div className={`keep-resume-sub${msg.ok ? '' : ' is-error'}`}>{msg.text}</div> : waitingFor && <div className="keep-resume-sub">{waitingFor}</div>}
       </div>
       {cartIndex !== undefined && (
-        <button className="btn keep-resume-btn" disabled={busy || !!entry.disabledReason} onClick={onClick} title={waitingFor ? '软件到页面上找到这一行，核对后接上持续讲解' : '再弹一次讲解卡，并接上持续讲解'}>
+        <button className="btn keep-resume-btn" disabled={busy || justStopped || !!entry.disabledReason} onClick={onClick} title={waitingFor ? '软件到页面上找到这一行，核对后接上持续讲解' : '再弹一次讲解卡，并接上持续讲解'}>
           {busy ? '正在接…' : entry.label}
         </button>
       )}
       {waitingFor && (
-        <button className="btn keep-stop" onClick={actions.stopKeepExplain} title="不再等着接持续讲解；页面上的讲解不动">
+        <button className="btn keep-stop" onClick={onStop} title="不再等着接持续讲解；页面上的讲解不动">
           不接了
         </button>
       )}

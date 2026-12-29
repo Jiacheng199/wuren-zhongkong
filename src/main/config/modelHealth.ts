@@ -39,7 +39,7 @@ function serverWords(error: string): string {
 export function describeFailure(f: ModelFailure, ms: number): { kind: string; why: string; fix: string } {
   if (f.kind === 'timeout') {
     const limit = f.limitMs ?? ms
-    return { kind: 'slow', why: `没按时答，等了 ${seconds(ms)}还没答完（上限 ${seconds(limit)}）`, fix: '多半是这个模型太慢，换个快的' }
+    return { kind: 'slow', why: `没按时答，等了 ${seconds(ms)}还没答完（上限 ${seconds(limit)}）`, fix: f.thinking ? '先关掉上面的“深度思考”，还慢再换个快的模型' : '多半是这个模型太慢，换个快的' }
   }
   if (f.kind === 'invalid') {
     // 指到了网页或别的接口：换模型没用
@@ -79,7 +79,7 @@ const isJudge = (use: ModelUse): use is JudgeUse => use !== 'reply'
 
 export interface ModelHealthOptions {
   /** 这个用途现在生效的接口设置；没配好是 undefined */
-  current: (use: ModelUse) => Pick<ModelApiEffective, 'url' | 'model' | 'key'> | undefined
+  current: (use: ModelUse) => Pick<ModelApiEffective, 'url' | 'model' | 'key' | 'thinking'> | undefined
   /** 两个“让模型判断”的开关现在开着没有 */
   enabled: (use: JudgeUse) => boolean
   /** message 是 null 就收掉这一条 */
@@ -128,7 +128,8 @@ function hostOf(url: string): string {
 export function createModelHealth(options: ModelHealthOptions): ModelHealthTracker {
   const now = options.now ?? Date.now
   const entries = new Map<ModelUse, Entry>()
-  const sign = (api: { url: string; model: string; key: string }): string => JSON.stringify([api.url, api.model, api.key])
+  // “深度思考”只管评论回复，开着和关了快慢差很多，也算换了设置
+  const sign = (use: ModelUse, api: Pick<ModelApiEffective, 'url' | 'model' | 'key' | 'thinking'>): string => JSON.stringify([api.url, api.model, api.key, use === 'reply' && !!api.thinking])
 
   const setAlert = (use: ModelUse, e: Entry, kind: string | undefined, message: () => string): void => {
     if (!isJudge(use) || e.alerted === kind) return
@@ -168,15 +169,15 @@ export function createModelHealth(options: ModelHealthOptions): ModelHealthTrack
       const use = call.feature
       const api = options.current(use)
       // 路上换了设置：这次的结果说的是旧设置，不算
-      if (!api || api.url !== call.url || api.model !== call.model) return
+      if (!api || api.url !== call.url || api.model !== call.model || (call.failure?.thinking && !api.thinking)) return
       const at = now()
       let e = entries.get(use)
-      if (e && e.sign !== sign(api)) {
+      if (e && e.sign !== sign(use, api)) {
         drop(use)
         e = undefined
       }
       if (!e) {
-        e = { sign: sign(api), okMs: 0, slow: [], burst: 0, view: { model: api.model, host: hostOf(api.url), since: at, ok: 0, failed: 0, failStreak: 0, oftenSlow: false } }
+        e = { sign: sign(use, api), okMs: 0, slow: [], burst: 0, view: { model: api.model, host: hostOf(api.url), since: at, ok: 0, failed: 0, failStreak: 0, oftenSlow: false } }
         entries.set(use, e)
       }
       const why = call.failure && describeFailure(call.failure, call.ms)
@@ -218,7 +219,7 @@ export function createModelHealth(options: ModelHealthOptions): ModelHealthTrack
         const e = entries.get(use)
         if (!e) continue
         const api = options.current(use)
-        if (!api || sign(api) !== e.sign) drop(use)
+        if (!api || sign(use, api) !== e.sign) drop(use)
         else if (isJudge(use) && !options.enabled(use)) restart(use)
       }
     },

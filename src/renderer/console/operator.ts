@@ -67,19 +67,19 @@ export function cartFreshness(cart: CartRow[] | undefined, cartUpdatedAt: number
 export interface Inflight {
   cartIndex: number
   startedAt: number
-  /** 点的是正在讲解的那一行（再弹一次）：结果是续弹记录，explainNow 成功就算完成 */
+  /** 点的是正在讲解的那一行（再弹一次）：结果是续弹记录，explainNow 成功并带着说明就算完成 */
   repop?: boolean
 }
 
 /**
  * explainNow 返回以后怎么办：
  * - 失败：结束等待，红字显示 message；
- * - 再弹一次成功：结束等待，用返回的说明（没有就给一句默认的）；
- * - 讲解成功：继续从最近操作里等结果，有返回的说明就先显示出来。
+ * - 再弹一次成功、有说明：结束等待，显示说明；
+ * - 讲解成功，或者再弹一次没带说明（这一行还没核对上，软件先到页面上找）：继续从最近操作里等结果，有返回的说明就先显示出来。
  */
 export function afterExplainNow(inflight: Inflight, r: { ok: boolean; message?: string }): { keepWaiting: boolean; msg: RowMessage | null } {
   if (!r.ok) return { keepWaiting: false, msg: { cartIndex: inflight.cartIndex, text: r.message ?? '没点成', tone: 'error' } }
-  if (inflight.repop) return { keepWaiting: false, msg: { cartIndex: inflight.cartIndex, text: r.message ?? '已再弹一次讲解卡，持续讲解接上了', tone: 'info' } }
+  if (inflight.repop && r.message) return { keepWaiting: false, msg: { cartIndex: inflight.cartIndex, text: r.message, tone: 'info' } }
   return { keepWaiting: true, msg: r.message ? { cartIndex: inflight.cartIndex, text: r.message, tone: 'info' } : null }
 }
 
