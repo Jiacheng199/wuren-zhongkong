@@ -179,9 +179,11 @@ describe.skipIf(!enabled)('联调：弹商品信息', { timeout: 120_000 }, () =
       // 藏着的测试窗口在 Windows 上出帧很慢，“画出来了”要晚一两秒才报回来；报到了再换
       const followed = ['换了商品，跟着弹商品信息：5 号（货号 HAO-五）', 'succeeded']
       await until('5 号回报画出来了', async () => m.cardLogs().some((l) => JSON.stringify(l) === JSON.stringify(followed)), 3_500)
+      // 重新计时：不然换商品前就到点收起了，那样不用说原因
+      await m.pop()
       await m.explain(4)
       await until('换成表里没有的，收起来，不留着上一款', async () => !(await m.card()), 4_000)
-      expect(await until('控制台说为什么收起了', m.problem, 4_000)).toBe('换了商品，上一款收起了：产品信息表里没有 4 号这一款，没弹')
+      expect(await until('控制台说为什么收起了', m.problem, 2_000)).toBe('换了商品，上一款收起了：产品信息表里没有 4 号这一款，没弹')
 
       const logs = m.cardLogs()
       expect(logs.slice(0, 3)).toEqual([['弹商品信息', 'failed'], ['弹商品信息', 'failed'], ['弹商品信息：4 号', 'failed']])
