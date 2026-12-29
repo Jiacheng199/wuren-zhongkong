@@ -19,6 +19,8 @@ if (window.top === window) {
   let disposed = false
   let started = false
   let lastSentAt = 0
+  let lastOrders: number | undefined
+  let lastYuan: number | undefined
   let lastAutoFollowHref = ''
   let pollTimer: ReturnType<typeof setInterval> | undefined
   let debounceTimer: ReturnType<typeof setTimeout> | undefined
@@ -57,6 +59,11 @@ if (window.top === window) {
       if (detectProductsLocked(document, sample.rows.length)) sample.productsLocked = true
       lastSentAt = now
       ipcRenderer.send(PRODUCT_METRICS_IPC.screenSample, sample)
+      // 成交数涨了就再读一次确认，不等下一次轮询。刚加载、弹窗挡住时不追读。
+      const { orderCount, gmvYuan } = sample.blocked ? {} : sample.overview ?? {}
+      if ((orderCount ?? 0) > (lastOrders ?? Infinity) || (gmvYuan ?? 0) > (lastYuan ?? Infinity)) scheduleDebouncedEmit()
+      lastOrders = orderCount ?? lastOrders
+      lastYuan = gmvYuan ?? lastYuan
       // 商家罗盘 /shop/live-list 纯只读扫描：若页面已出现带参数的直播大屏链接，通知 webTabs 平滑跟随进入（绝不点击任何按钮）
       const followHref = findShopLiveScreenHref(document, window.location.href)
       if (followHref && followHref !== lastAutoFollowHref) {
@@ -69,8 +76,7 @@ if (window.top === window) {
   }
 
   const scheduleDebouncedEmit = (): void => {
-    if (disposed) return
-    if (debounceTimer !== undefined) clearTimeout(debounceTimer)
+    if (disposed || debounceTimer !== undefined) return
     const elapsed = Date.now() - lastSentAt
     const delay = Math.max(MUTATION_DEBOUNCE_MS, MIN_EMIT_INTERVAL_MS - elapsed)
     debounceTimer = setTimeout(() => {

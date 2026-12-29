@@ -15,7 +15,7 @@ export interface OrderAlertView {
   orders?: string
   /** “¥398” */
   amount?: string
-  /** “3 号”“3、5 号”“3、5 号等” */
+  /** “3 号链接”“3、5 号链接” */
   items?: string
   leaving: boolean
 }
@@ -28,7 +28,7 @@ const amountText = (yuan: number): string => (yuan >= 10_000 ? formatYuan(yuan) 
 function itemsText(cartIndexes: number[] | undefined): string | undefined {
   const list = (cartIndexes ?? []).filter((i) => Number.isInteger(i) && i > 0)
   if (list.length === 0) return undefined
-  return `${list.slice(0, 2).join('、')} 号${list.length > 2 ? '等' : ''}`
+  return `${list.join('、')} 号链接`
 }
 
 /** 该亮的那一条：只看最新一条，过了 8 秒、或者单数和金额都没有，就没有 */
@@ -53,9 +53,9 @@ export function OrderAlertBanner({ state, now }: { state: OrderAlertState | unde
         {/* key 用提示的编号：同一条重画时不会再播一遍动画，来了新的才换 */}
         <div key={view.id} className={`ps-order${view.leaving ? ' ps-order-leaving' : ''}`} role="status" data-testid="prompter-order-alert" data-order-id={view.id}>
           <span className="ps-order-title">新成交</span>
+          {view.items && <span className="ps-order-items pp-num">{view.items}</span>}
           {view.orders && <span className="ps-order-main pp-num">{view.orders}</span>}
-          {view.amount && <span className="ps-order-main pp-num">{view.amount}</span>}
-          {view.items && <span className="ps-order-items pp-num">· {view.items}</span>}
+          {view.amount && <span className="ps-order-amount pp-num">{view.amount}</span>}
         </div>
       </div>
     )

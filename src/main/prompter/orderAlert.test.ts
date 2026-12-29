@@ -1150,6 +1150,52 @@ describe('商品屏不刷新时，用百应原页核对成交链接', () => {
     expect(tracker.getState().recent).toEqual([{ ...first, cartIndexes: [2] }])
   })
 
+  it('虚拟列表只画了 35、36 号，核对这两行的增量，不拿它们的累计额当全场', () => {
+    const visible = (sold: number, yuan: number) => cart(sold, yuan).map((r) => ({ ...r, cartIndex: r.cartIndex + 34 }))
+    tracker.noteCart(visible(3, 200))
+    for (let i = 0; i < 40; i++) screen(10, 1000)
+    tracker.noteCart(visible(4, 299))
+    screen(11, 1099)
+    screen(11, 1099)
+    expect(alerts).toMatchObject([{ orders: 1, cartIndexes: [36] }])
+  })
+
+  it('列表滚走再滚回来，视野外的旧变化不能算到这一单', () => {
+    tracker.noteCart(cart(5, 500).slice(1))
+    tracker.noteCart(cart(6, 599))
+    screen(11, 1099)
+    screen(11, 1099)
+    expect(alerts).toHaveLength(1)
+    expect(alerts[0]!.cartIndexes).toBeUndefined()
+  })
+
+  it('接连两次来单，单数、金额、百应售出同步且增量相符，两次都带链接', () => {
+    tracker.noteCart(cart(6, 599))
+    screen(11, 1099)
+    for (let i = 0; i < 6; i++) screen(11, 1099)
+    tracker.noteCart(cart(7, 698))
+    screen(12, 1198)
+    screen(12, 1198)
+    expect(alerts).toMatchObject([{ orders: 1, cartIndexes: [2] }, { orders: 1, cartIndexes: [2] }])
+  })
+
+  it('原页很早就涨过的同金额，不能补给后来的一单', () => {
+    tracker.noteCart(cart(6, 599))
+    for (let i = 0; i < 14; i++) screen(10, 1000)
+    screen(11, 1099)
+    screen(11, 1099)
+    expect(alerts).toHaveLength(1)
+    expect(alerts[0]!.cartIndexes).toBeUndefined()
+  })
+
+  it('售出件数少于新增单数，即使金额相同也不写链接', () => {
+    tracker.noteCart(cart(6, 599))
+    screen(12, 1099)
+    screen(12, 1099)
+    expect(alerts).toHaveLength(1)
+    expect(alerts[0]!.cartIndexes).toBeUndefined()
+  })
+
   it.each([
     ['只涨了金额', cart(5, 599)],
     ['金额对不上', cart(6, 598)],

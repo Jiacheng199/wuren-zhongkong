@@ -172,15 +172,20 @@ describe.skipIf(!enabled)('联调：提词屏当主播副屏', { timeout: 60_000
       expect((await orders()).recent).toEqual([])
       expect(await alerts()).toEqual([])
 
+      // 大屏正在讲解 3 号，累计成交额涨了 199 元的是 4 号。
+      await app.run(`
+        const sw = h.electron.webContents.getAllWebContents().find((w) => w.getURL().includes('/zhongkong/screen.html'))
+        await sw.executeJavaScript(\`document.querySelector('#compass-tbody tr:nth-child(4) td:nth-last-child(2)').textContent = '¥4,179'\`)
+      `)
       await setOverview({ orderCount: 208, gmvYuan: 18_199 })
       const [first] = await until('涨了 2 单，5 秒内提示', async () => {
         const list = await alerts()
         return list.length > 0 && list
       }, 5_000)
-      expect(first!.text).toContain('2')
+      expect(first!.text).toContain('4 号链接')
       const { recent } = await orders()
       expect(recent).toHaveLength(1)
-      expect(recent[0]).toMatchObject({ id: first!.id, orders: 2, amountYuan: 199 })
+      expect(recent[0]).toMatchObject({ id: first!.id, orders: 2, amountYuan: 199, cartIndexes: [4] })
 
       // 大屏自己刷新时数字会短暂变成 0
       await setOverview({ orderCount: 0, gmvYuan: 0 })

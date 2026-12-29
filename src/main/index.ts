@@ -941,6 +941,8 @@ function start(): void {
     // 每场评论记成 CSV，本机用户数据目录的 comments 文件夹保留 90 天。
     const pageBridge = bridge
     pageBridge.onSnapshot((snap) => {
+      const canReadSales = snap.page === 'liveConsole' && snap.loggedIn && snap.live && !snap.offline && !snap.cartRestricted
+      prompterScreen.noteCart(canReadSales ? snap.cart : undefined)
       transcript?.observeTalk(snap)
       hotfix?.notePage(snap.page === 'liveConsole' && snap.loggedIn && !snap.live)
       if (snap.page === 'liveConsole' && snap.loggedIn) {

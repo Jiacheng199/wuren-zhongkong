@@ -24,6 +24,9 @@ export interface CartItem {
   title: string
   price?: number
   stock?: number
+  /** 百应商品行的本场售出件数和成交金额，只给下单提示核对链接号 */
+  sold?: number
+  gmvYuan?: number
   explaining: boolean
 }
 

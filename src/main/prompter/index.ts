@@ -1,5 +1,6 @@
 /** 提词屏的 OBS 画面、下单提示、当前商品资料和中控消息。 */
 import { BrowserWindow, type IpcMain, type WebContents } from 'electron'
+import type { CartItem } from '@shared/adapter'
 import { PRODUCT_CARD_IPC } from '@shared/productCard'
 import { PROMPTER_MESSAGE_IPC } from '@shared/prompterMessage'
 import { DEFAULT_PROMPTER_SCREEN, PROMPTER_SCREEN_IPC, explainKey, productDetails, type PrompterScreenConfig, type PrompterScreenState } from '@shared/prompterScreen'
@@ -15,6 +16,7 @@ export interface PrompterScreen {
   setConfig(config: PrompterScreenConfig | undefined): void
   setLive(liveStartedAt: number | undefined): void
   setScreenConnected(connected: boolean): void
+  noteCart(cart: readonly CartItem[] | undefined): void
   /** resumed：大屏刚从“商品”切回“数据”后第一份读到数的快照 */
   ingestScreenSample(sample: unknown, sourceId: number, opts?: { resumed?: boolean; rowsStale?: boolean }): void
   /** 大屏换到另一场了 */
@@ -157,6 +159,7 @@ export function installPrompterScreen(options: { ipcMain: Pick<IpcMain, 'handle'
       orders.setLive(at)
     },
     setScreenConnected: (connected) => orders.setConnected(connected),
+    noteCart: orders.noteCart,
     ingestScreenSample: orders.ingest,
     screenRoomChanged: orders.newRoom,
     refreshProduct,

@@ -528,7 +528,7 @@
   white-space: nowrap;
   overflow: hidden;
   transform-origin: left center;
-  animation: ps-order-in 0.45s cubic-bezier(0.2, 1.3, 0.4, 1);
+  animation: ps-order-in 0.16s ease-out;
 }
 
 .ps-order-title {
@@ -540,11 +540,16 @@
   flex: none;
 }
 
-.ps-order-items {
+.ps-order-items,
+.ps-order-amount {
   min-width: 0;
-  font-size: 0.8em;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.ps-order-amount {
+  flex-shrink: 3;
+  font-size: 0.8em;
 }
 
 .ps-order-leaving {

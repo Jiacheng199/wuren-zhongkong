@@ -87,6 +87,8 @@ function createWorld(seed: number, world: World) {
   let generation = 0
   let loads = 0
   let lastSentAt = 0
+  let lastOrders: number | undefined
+  let lastYuan: number | undefined
   let debounce: ReturnType<typeof setTimeout> | undefined
   const send = () => {
     if (!info.open) return
@@ -100,12 +102,16 @@ function createWorld(seed: number, world: World) {
     }
     const out = sections.observe(sample, info.section!)
     board.ingestSample(out.metrics)
-    if (out.orders) feed(sample, 1, out.orders)
+    if (out.orders) orders.ingest(sample, 1, { ...out.orders, rowsStale: true })
+    if ((shown?.orderCount ?? 0) > (lastOrders ?? Infinity) || (shown?.gmvYuan ?? 0) > (lastYuan ?? Infinity)) mutated()
+    lastOrders = shown?.orderCount ?? lastOrders
+    lastYuan = shown?.gmvYuan ?? lastYuan
   }
-  const feed: (sample: ScreenProductSample, sourceId: number, opts: { resumed: boolean }) => void = orders.ingest
   const mutated = () => {
-    clearTimeout(debounce)
-    debounce = setTimeout(send, Math.max(400, 500 - (Date.now() - lastSentAt)))
+    debounce ??= setTimeout(() => {
+      debounce = undefined
+      send()
+    }, Math.max(400, 500 - (Date.now() - lastSentAt)))
   }
   const show = (section: ScreenSection) => {
     info = { ...info, section }
@@ -152,6 +158,9 @@ function createWorld(seed: number, world: World) {
 
   /** 整页载入：什么都没有，从头来，下单提示也重新取基准。锚点会留着 */
   const load = (section: ScreenSection) => {
+    clearTimeout(debounce)
+    debounce = undefined
+    lastOrders = lastYuan = undefined
     sections.reset()
     orders.setConnected(false)
     orders.setConnected(true)

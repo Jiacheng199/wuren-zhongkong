@@ -590,6 +590,11 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
       if (price !== undefined) item.price = price
       const stock = parseNumber(row.fields['stock'])
       if (stock !== undefined) item.stock = stock
+      if (snap.live) {
+        const sold = parseNumber(row.fields['sold'])
+        const gmvYuan = parseNumber(row.fields['gmvYuan'])
+        if (sold !== undefined && gmvYuan !== undefined) Object.assign(item, { sold, gmvYuan })
+      }
       cart.push(item)
     }
     if (restrictedCart() || cart.some((r, i) => i > 0 && r.cartIndex !== cart[i - 1]!.cartIndex + 1)) snap.cartRestricted = true

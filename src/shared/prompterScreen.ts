@@ -49,7 +49,7 @@ export interface OrderAlert {
   orders?: number
   /** 新增成交额（元）；读不到时没有 */
   amountYuan?: number
-  /** 同一次读取里成交额也涨了的商品序号；对不上就没有，不猜 */
+  /** 经大屏商品行或百应原页成交数据核对的链接号，晚到时在原提示上补全 */
   cartIndexes?: number[]
 }
 
