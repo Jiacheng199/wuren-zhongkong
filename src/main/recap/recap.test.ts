@@ -98,6 +98,19 @@ describe('口令的结果和延迟', () => {
     expect(r.suspects.missed).toEqual([])
   })
 
+  it('主播改口、软件自己收回来的单独记：不算运营取消，也不算疑似误触发', async () => {
+    const { engine, say, report } = setup('auto')
+    const a = say(1)
+    await tick(1 * SEC)
+    engine.cancel(a.id, '倒数时收回（改口为 2 号）')
+    say(2)
+    await tick(20 * SEC)
+    const r = report()
+    expect(r.voice).toMatchObject({ total: 2, outcomes: { takenBack: 1, succeeded: 1 } })
+    expect(r.operator).toMatchObject({ interventions: 0, cancels: 0 })
+    expect(r.suspects).toEqual({ missed: [], wrong: [] })
+  })
+
   it('点了没成功的列出来；被拦下的记原因', async () => {
     const { engine, results, say, report } = setup('auto')
     results.push({ ok: false, verified: false, message: '没找到按钮' } as ExecResult)

@@ -81,6 +81,7 @@ function outcomeOf(action: Action): VoiceOutcome {
       return status
     case 'cancelled':
       if (detail === '运营取消') return 'cancelled'
+      if (detail.startsWith('倒数时收回')) return 'takenBack'
       return /运营已在操作台/.test(detail) ? 'yielded' : 'takenOver'
     case 'blocked':
       return /^运营已(手动操作|在操作台)/.test(detail) ? 'yielded' : 'blocked'

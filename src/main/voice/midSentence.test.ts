@@ -79,9 +79,11 @@ function setup(opts: { brain?: Brain; ms?: number; review?: boolean; current?: n
   }))
   const events: VoiceEvent[] = []
   const finals: FinalSentence[] = []
+  /** 在不在直播、是不是正在播素材 */
+  const now = { live: true, media: false }
   const config = { products: [], voice: DEFAULT_VOICE, timeline: [], levels: { F1: 'hint', F2: 'auto', F3: 'hint' }, limits: { ...DEFAULT_LIMITS } } as SessionConfig
   const voice = createVoice({
-    engine, provider, timers, getConfig: () => config, isLive: () => true,
+    engine, provider, timers, getConfig: () => config, isLive: () => now.live, shouldIgnoreCommands: () => now.media,
     onEvent: (e) => events.push(e), onFinalSentence: (f) => finals.push(f),
     ...(opts.review === false ? {} : { intentJudge: { enabled: () => true, getModelApi: () => ({ url: 'https://llm.example.test/v1', model: 'flash', key: 'k' }), fetch: fetch as never, timeoutMs: 1500 } })
   })
@@ -109,7 +111,8 @@ function setup(opts: { brain?: Brain; ms?: number; review?: boolean; current?: n
     listeners!.onResult({ sentenceId: id, text, isFinal: true, at: Date.now() })
     await vi.advanceTimersByTimeAsync(0)
   }
-  return { voice, engine, state, fires, takeovers, asked, events, finals, talk, get l() { return listeners! } }
+  const changed = (): void => subs.forEach((f) => f(state))
+  return { voice, engine, state, fires, takeovers, asked, events, finals, talk, now, changed, get l() { return listeners! } }
 }
 
 /** 这个词第一次说完整是第几毫秒 */
@@ -216,6 +219,64 @@ describe('一口气说很久时，该拦的照样拦住', () => {
     }
   })
 
+  // “来看”“给大家看一下”这种带动作词的也一样：模型只听了前半句就说要讲，后半句才说卖完了、有没有
+  it.each([
+    '给大家看一下七号链接已经卖完了', '来看一下七号链接今天已经卖完了', '给大家看一下我们的七号链接，这个已经卖完了', '看一下七号链接我们待会再讲',
+    '给大家介绍七号链接刚才已经讲过了', '我帮你看一下七号链接还有没有四十二码的', '我看一下七号链接现在是多少钱啊', '来看七号链接是吧'
+  ])('带动作词的“%s”：不切', async (part) => {
+    for (const ms of [300, 600, 1300]) {
+      const t = setup({ ms, current: 3, brain: (said) => (/卖完|待会|讲过|有没有|多少钱|是吧/.test(said) ? no : yes(7)) })
+      await t.voice.start()
+      await t.talk(wrap(part), { finish: false })
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(switched(t), `${part} ${ms}`).toEqual([])
+      await t.voice.stop()
+      vi.setSystemTime(T0)
+    }
+  })
+
+  // 号码后面紧跟着一个逗号，不等于这小句说完了：规则拿半句话定就会切错
+  it.each(['这双加绒的高帮的有加绒的吗', '我们直播间里面这款黑色的对不对', '这双加绒的高帮的有朋友下单了'])('“七号链接，%s”：模型超时、没开模型都不切', async (tail) => {
+    for (const o of [{ ms: Infinity }, { review: false }]) {
+      const t = setup({ ...o, current: 3 })
+      await t.voice.start()
+      await t.talk(`${BEFORE}手上这双七号链接，${tail}`)
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(switched(t), JSON.stringify(o)).toEqual([])
+      await t.voice.stop()
+      vi.setSystemTime(T0)
+    }
+  })
+
+  it.each([['给大家看一下我们的七号链接，这个已经卖完了，稍等一下', 'confirm'], ['手上这双七号链接，这双加绒的高帮的里面说错了，稍等一下', undefined], ['手上这双七号链接，这双说错了，稍等一下', undefined]])('模型超时、后半句是反话：“%s”带动作词的只出卡片，没有动作词的什么都不做', async (part, level) => {
+    const t = setup({ ms: Infinity, current: 3 })
+    await t.voice.start()
+    await t.talk(wrap(part), { finish: false })
+    expect(t.fires.map((f) => f.request.level)).toEqual(level ? [level] : [])
+    await t.voice.stop()
+  })
+
+  it.each([
+    ['先答问价', '有朋友问七号链接多少钱，稍等啊，来我们来看七号链接'],
+    ['先核对', '你问的是七号链接对吧，好的好的，来看七号链接'],
+    ['先感谢下单', '感谢小满拍的七号链接，谢谢支持，接下来我们来看七号链接'],
+    ['两次都用完了', '七号链接是吧，稍等我去拿过来一下，好了来看七号链接']
+  ])('%s，接着明确说要讲：从后一次说出号码算起 3 秒内换过去', async (name, part) => {
+    const text = `${part}${AFTER}`
+    for (const ms of [300, 600, 1300]) {
+      const t = setup({ ms, current: 3, brain: (said, body) => (/来看/.test(said) ? yes(7) : name === '两次都用完了' && body.includes('还没说完') ? wait : no) })
+      await t.voice.start()
+      await t.talk(text, { finish: false })
+      expect(t.fires.map((f) => f.cartIndex), `${ms}`).toEqual([7])
+      const again = saidAt(text.replace('七号', '某号'), '七号')
+      expect(t.fires[0]!.at - again).toBeGreaterThan(0)
+      expect(t.fires[0]!.at - again).toBeLessThanOrEqual(3000)
+      expect(t.fires[0]!.request.reason).toMatchObject({ spokenAt: T0 + again })
+      await t.voice.stop()
+      vi.setSystemTime(T0)
+    }
+  })
+
   it('模型说还看不出来：再听两句问第二次，第二次说要讲才切，总共只问两次', async () => {
     const text = wrap('旁边这双七号链接')
     const t = setup({ brain: (_s, _b, nth) => (nth === 1 ? wait : yes(7)) })
@@ -246,12 +307,15 @@ describe('一口气说很久时，该拦的照样拦住', () => {
 })
 
 describe('一句话里说好几个号', () => {
-  it('改口：以最后说的为准，旧号不切', async () => {
-    const t = setup({ ms: 800, brain: (said) => yes(said.includes('八号') ? 8 : 7) })
-    await t.voice.start()
-    await t.talk(`${BEFORE}来看七号链接，不对，是八号链接${AFTER}`)
-    expect(t.fires.map((f) => f.cartIndex)).toEqual([8])
-    await t.voice.stop()
+  it.each([['来看七号链接，不对，是八号链接', [8]], ['来看七号链接，来看八号链接', [8]], ['来看七号链接，这双说错了', []]])('改口、撤回：“%s”旧号不切', async (part, expected) => {
+    for (const ms of [300, 800]) {
+      const t = setup({ ms, current: 3, brain: (said) => (said.includes('八号') ? yes(8) : said.includes('说错') ? no : yes(7)) })
+      await t.voice.start()
+      await t.talk(`${BEFORE}${part}${AFTER}`)
+      expect(t.fires.map((f) => f.cartIndex), `${ms}`).toEqual(expected)
+      await t.voice.stop()
+      vi.setSystemTime(T0)
+    }
   })
 
   it('已经切过去了又换一个：再切一次；各自的用时从各自说出来算', async () => {
@@ -298,12 +362,28 @@ describe('一句话里说好几个号', () => {
     await t.voice.stop()
   })
 
-  it('连着说很多个号：一句话里最多问 6 次', async () => {
-    const t = setup({ current: 1, brain: () => no })
+  const many = (say: (n: string) => string): string => ['二', '三', '四', '五', '六', '七', '八', '九', '十'].map(say).join('')
+
+  it('连着说很多个号：20 秒里最多问 6 次', async () => {
+    const t = setup({ current: 1, ms: 100, brain: () => no })
     await t.voice.start()
-    await t.talk(['二', '三', '四', '五', '六', '七', '八', '九', '十'].map((n) => `这个${n}号链接是另外一个颜色的也很好看，`).join(''), { finish: false })
-    expect(t.asked.length).toBeLessThanOrEqual(6)
+    await t.talk(many((n) => `有人问${n}号链接多少钱，`), { finish: false })
+    expect(t.asked).toHaveLength(6)
     await t.voice.stop()
+  })
+
+  it('答了一圈观众、次数用完以后，明确说要讲的照样马上问；没带动作词的过了 20 秒也接着问', async () => {
+    const text = `${many((n) => `有人问${n}号链接多少钱，`)}好了来看十一号链接${AFTER}手上这双是十二号链接${AFTER}`
+    for (const ms of [300, Infinity]) {
+      const t = setup({ current: 1, ms, brain: (said) => (said.includes('十二号') ? yes(12) : said.includes('十一号') ? yes(11) : no) })
+      await t.voice.start()
+      await t.talk(text, { finish: false })
+      expect(t.fires.map((f) => f.cartIndex), `${ms}`).toEqual([11, 12])
+      expect(t.fires[0]!.at - saidAt(text, '十一号')).toBeLessThanOrEqual(4000)
+      expect(t.fires[1]!.at - saidAt(text, '十二号')).toBeLessThanOrEqual(4000)
+      await t.voice.stop()
+      vi.setSystemTime(T0)
+    }
   })
 })
 
@@ -348,6 +428,21 @@ describe('停止口令和接管', () => {
     }
   })
 
+  it('长句里说“停一下”顿了一下又接着说：识别把同样的字吐两次，也不接管；真的停住了才接管', async () => {
+    for (const [rest, count] of [[['，停一下', '，停一下', '，停一下给大家', '，停一下给大家念念尺码'], 0], [['，停一下', '，停一下', '，停一下', '，停一下'], 1]] as const) {
+      const t = setup()
+      await t.voice.start()
+      await t.talk(BEFORE, { finish: false })
+      for (const s of rest) {
+        t.l.onResult({ sentenceId: 's0', text: BEFORE + '我们' + s, isFinal: false, at: Date.now() })
+        await vi.advanceTimersByTimeAsync(STEP_MS)
+      }
+      expect(t.takeovers).toHaveLength(count)
+      await t.voice.stop()
+      vi.setSystemTime(T0)
+    }
+  })
+
   it('刚说完讲解口令马上喊停：停止口令照样算', async () => {
     const s = createCommandStream({ getTemplate: () => DEFAULT_VOICE })
     const push = (text: string, at: number) => s.push({ sentenceId: 'a', text, isFinal: false, at })
@@ -378,6 +473,40 @@ describe('停止口令和接管', () => {
     expect(t.asked).toHaveLength(1)
     t.engine.takeover('button')
     await vi.advanceTimersByTimeAsync(5000)
+    expect(t.fires).toEqual([])
+    await t.voice.stop()
+  })
+})
+
+describe('话说到一半出了别的事：之前说的号不再管', () => {
+  /** 只说到这里就停住，靠定时器往下走：[名字, 说了什么, 模型] */
+  const stages: Array<[string, string, Parameters<typeof setup>[0]]> = [
+    ['还没问模型', `${BEFORE}手上这双七号链接`, {}],
+    ['模型说还看不出来，等第二次问', `${BEFORE}手上这双七号链接，里面加厚的里`, { ms: 100, brain: (_s, _b, nth) => (nth === 1 ? wait : yes(7)) }],
+    ['模型说要讲，再多听两个字', `${BEFORE}手上这双七号链接，里面加厚`, { ms: 100, brain: () => yes(7) }],
+    ['模型超时，等规则定', `${BEFORE}手上这双七号链接，里面加厚的里面加厚的`, { ms: Infinity }]
+  ]
+  const happenings: Array<[string, (t: ReturnType<typeof setup>) => void]> = [
+    ['接管又恢复', (t) => { t.state.mode = 'paused'; t.changed(); t.state.mode = 'running'; t.changed() }],
+    ['下播又开播', (t) => { t.now.live = false; t.changed(); t.now.live = true; t.changed() }],
+    ['识别断线重连', (t) => { t.l.onState('reconnecting'); t.l.onState('open') }],
+    ['素材开始播', (t) => { t.now.media = true }],
+    ['运营在操作台上点了 9 号', (t) => {
+      t.state.recent = [{ kind: 'explain', feature: 'F2', cartIndex: 9, reason: { type: 'manual', by: 'operator' }, status: 'executing', createdAt: Date.now() } as never]
+      t.changed()
+    }]
+  ]
+  it.each(stages.flatMap(([stage, text, o]) => happenings.map(([what, run]) => ({ stage, what, text, o, run }))))('$stage；$what', async ({ text, o, run }) => {
+    const t = setup({ current: 3, ...o })
+    await t.voice.start()
+    await t.talk(text, { finish: false })
+    const asked = t.asked.length
+    expect(t.fires).toEqual([])
+    run(t)
+    // 又来一次一样的中间结果，再等一会儿
+    if (t.now.media) t.l.onResult({ sentenceId: 's0', text, isFinal: false, at: Date.now() })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(t.asked).toHaveLength(asked)
     expect(t.fires).toEqual([])
     await t.voice.stop()
   })

@@ -307,6 +307,59 @@ describe('听到口令直接讲解：护栏照旧', () => {
   })
 })
 
+describe('主播又说回刚讲过的号', () => {
+  it('页面已经换到别的商品：60 秒内也换回来；没换走的、点了没成功的照旧拦', async () => {
+    const t = setup()
+    const show = (n: number): void => t.engine.reportPage({ currentExplain: { cartIndex: n } })
+    show(4)
+    t.engine.submit(voice(1))
+    await tick(5000)
+    // 页面还停在原来的 4 号（没点成）：不算换走
+    expect(t.engine.submit(voice(1))).toMatchObject({ status: 'blocked', detail: expect.stringContaining('60 秒') })
+    show(1)
+    t.engine.submit(voice(2))
+    await tick(5000)
+    show(2)
+    // 核对不到的旧值不算数
+    t.engine.reportPage({ currentExplain: { cartIndex: 2, unverifiedSince: Date.now() } })
+    expect(t.engine.submit(voice(1))).toMatchObject({ status: 'blocked', detail: expect.stringContaining('60 秒') })
+    show(2)
+    // 脚本触发的不放开
+    expect(t.engine.submit({ ...voice(1), reason: { type: 'timeline', ruleId: 'r' } })).toMatchObject({ status: 'blocked', detail: expect.stringContaining('60 秒') })
+    expect(t.engine.submit(voice(1)).status).toBe('executing')
+    await tick(5000)
+    expect(t.calls.map((c) => c.record.cartIndex)).toEqual([1, 2, 1])
+  })
+
+  it('页面还停在这个号、但别的号正在点：排在后面换回来，间隔不低于 1 秒；没有别的在点时照旧拦', async () => {
+    const t = setup()
+    t.engine.reportPage({ currentExplain: { cartIndex: 1 } })
+    expect(t.engine.submit(voice(1))).toMatchObject({ status: 'blocked', detail: expect.stringContaining('正在讲解') })
+    t.results.push(new Promise<ExecResult>((done) => setTimeout(() => done(OK), 3000)))
+    t.engine.submit(voice(2))
+    await tick(2000)
+    const back = t.engine.submit(voice(1))
+    expect(back.status).toBe('executing')
+    // 前一个刚点完，页面状态还没报上来：也照样去点，执行器点之前会自己看
+    await tick(10_000)
+    expect(t.calls.map((c) => [c.record.cartIndex, c.at - T0])).toEqual([[2, 0], [1, 4000]])
+    expect(t.find(back.id)?.status).toBe('succeeded')
+  })
+
+  it('接管以后，排着队等换回来的一起取消', async () => {
+    const t = setup()
+    t.engine.reportPage({ currentExplain: { cartIndex: 1 } })
+    t.results.push(new Promise<ExecResult>(() => {}))
+    t.engine.submit(voice(2))
+    await tick(500)
+    const back = t.engine.submit(voice(1))
+    t.engine.takeover('voice')
+    await tick(20_000)
+    expect(t.calls).toHaveLength(1)
+    expect(t.find(back.id)).toMatchObject({ status: 'cancelled', detail: '一键接管，已取消' })
+  })
+})
+
 describe('听到口令直接讲解：回读', () => {
   it('一次没成功：记失败、告警，不按商品停用，直接讲解还开着', async () => {
     const t = setup()

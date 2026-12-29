@@ -13,7 +13,7 @@
  * stop() 永远不抛错；start() 失败时先收拾干净再抛给调用方（startVoiceForApp 接住并告警）。
  */
 import type { Engine, LogStore } from '@shared/engine'
-import type { AutomationLevel, SessionConfig, VoiceCommand } from '@shared/types'
+import type { AutomationLevel, EngineState, SessionConfig, VoiceCommand } from '@shared/types'
 import { realTimers, type AsrError, type AsrState, type StreamingAsr, type Timers } from './asr/types'
 import type { MicChoice, MicDevice, MicSource, MicStatusReport } from './channels'
 import { DEFAULT_MIC_ALERT_KEY } from './devices'
@@ -415,6 +415,8 @@ export function createVoice(options: VoiceOptions): Voice {
     } else {
       stream.markSubmitted(cartIndex, fired.at)
     }
+    // 主播最后说的是这个号：前面说的还在倒数就收回来，不然倒数完又切走了
+    if (!why && (record?.status !== 'blocked' || verifiedCurrentExplain() === cartIndex)) takeBack((n) => n !== cartIndex, `改口为 ${cartIndex} 号`)
     const took = fired.spokenAt === undefined ? 0 : timers.now() - fired.spokenAt
     setNote(
       fired.sentenceId,
@@ -549,6 +551,35 @@ export function createVoice(options: VoiceOptions): Voice {
     } catch {
       return undefined
     }
+  }
+  /** 页面正在讲、或者正要换过去的号：刚交给引擎、还在倒数或正在点的算数。不然改口说回原来那个号时，会以为讲的就是它 */
+  const headingExplain = (): number | undefined => {
+    try {
+      const { pending, recent: done } = engine.getState()
+      const going = [...(pending ?? []), ...(done ?? [])].filter((r) => r.kind === 'explain' && (r.status === 'countdown' || r.status === 'executing'))
+      return going.sort((a, b) => b.createdAt - a.createdAt)[0]?.cartIndex ?? verifiedCurrentExplain()
+    } catch {
+      return verifiedCurrentExplain()
+    }
+  }
+  /** 口令触发、还在倒数的讲解收回来 */
+  const takeBack = (which: (cartIndex: number) => boolean, why: string): boolean => {
+    let done = false
+    safeEngine('takeBack', () => {
+      for (const r of engine.getState().pending ?? []) {
+        if (r.kind !== 'explain' || r.reason.type !== 'voice' || r.status !== 'countdown' || r.cartIndex === undefined || !which(r.cartIndex)) continue
+        engine.cancel(r.id, `倒数时收回（${why}）`)
+        done = true
+      }
+    })
+    return done
+  }
+  const MISHEARD_KEY = 'voiceMisheard'
+  let misheard = false
+  const clearMisheard = (): void => {
+    if (!misheard) return
+    misheard = false
+    safeEngine('clearAlert', () => engine.clearAlert('other', MISHEARD_KEY))
   }
   const NUMBER_TAG_RE = new RegExp(`([0-9]{1,3}|[${CN_NUMBER_CHARS}]{1,4})号`, 'g')
   const mentionedNumbersIn = (raw: string): number[] => {
@@ -695,8 +726,17 @@ export function createVoice(options: VoiceOptions): Voice {
     free: (job) => {
       if (judging === job) judging = null
     },
-    currentExplain: verifiedCurrentExplain,
+    currentExplain: headingExplain,
     fire: handleCommand,
+    takeBack: (cartIndex, why) => takeBack((n) => n === cartIndex, why),
+    onMisheard: (cartIndex, now) => {
+      // 页面已经不是它了：运营换过了，不用再提
+      if (headingExplain() !== cartIndex) return
+      misheard = true
+      safeEngine('raiseAlert', () =>
+        engine.raiseAlert({ code: 'other', feature: 'F2', key: MISHEARD_KEY, message: `刚才听成 ${cartIndex} 号切过去了，这句话说完识别成${now !== undefined ? ` ${now} 号` : '没有这个号'}。请看一眼页面讲的对不对` })
+      )
+    },
     onJudged: (info) => emit({ type: 'judged', ...info }),
     onOutcome: noteJudgeHealth,
     onError: (err) => emit({ type: 'internalError', where: 'intentJudge', message: errText(err) })
@@ -818,7 +858,7 @@ export function createVoice(options: VoiceOptions): Voice {
       const ignored = markIgnored(result)
       // 忽略的句子：讲解口令丢掉，停止口令照常接管
       const review = !ignored && !interrupted && judgeActive()
-      const fired = stream.push(result, { onlyStop: ignored || interrupted, review, current: verifiedCurrentExplain() })
+      const fired = stream.push(result, { onlyStop: ignored || interrupted, review, current: headingExplain() })
       if (interrupted && result.isFinal && stream.verdictOf(result.sentenceId)?.mentioned) {
         setNote(result.sentenceId, '口令中途已接管，未执行')
       }
@@ -1145,6 +1185,16 @@ export function createVoice(options: VoiceOptions): Voice {
       idleReason = initialIdle
       if ((useIdle || judge) && typeof engine.subscribe === 'function') {
         let prevSubscribedMode = engineMode()
+        let lastShown = verifiedCurrentExplain()
+        /** 页面换到这个商品，是不是软件刚点的 */
+        const bySoftware = (state: EngineState, cartIndex: number, at: number): boolean =>
+          state.recent?.some(
+            (r) =>
+              r.kind === 'explain' &&
+              r.cartIndex === cartIndex &&
+              r.reason.type !== 'manual' &&
+              (r.status === 'executing' || (r.status === 'succeeded' && r.statusAt >= at - 15_000))
+          ) ?? false
         try {
           unsubs.push(engine.subscribe(guard('engineState', (state) => {
             if (prevSubscribedMode === 'paused' && state.mode !== 'paused') stream.clearDedupe()
@@ -1153,6 +1203,13 @@ export function createVoice(options: VoiceOptions): Voice {
             if (state.mode === 'paused') watchdog?.paused()
             if (state.mode === 'paused' || !liveForJudge()) dropTalking()
             for (const r of state.recent ?? []) if (r.reason.type === 'manual' && r.feature === 'F2') mid.operatorActed(r.createdAt)
+            const shown = state.currentExplain
+            if (shown !== undefined && shown.unverifiedSince === undefined && shown.cartIndex !== lastShown) {
+              lastShown = shown.cartIndex
+              clearMisheard()
+              // 页面换了商品，又不是软件刚点的：运营在百应页面上换的
+              if (!bySoftware(state, shown.cartIndex, timers.now())) mid.operatorActed(timers.now())
+            }
             const pendingJudge = judging
             if (pendingJudge) {
               if (state.mode === 'paused' || !liveForJudge()) cancelJudge(state.mode === 'paused' ? '等模型时已暂停' : '等模型时已下播')
@@ -1167,14 +1224,7 @@ export function createVoice(options: VoiceOptions): Voice {
                     pendingJudge.current = next.cartIndex
                   } else {
                     // 前一个自动动作刚刚回读到，不能误当成运营手动换品（只看近期的，避免很久前的记录遮蔽手动切品）。
-                    const automatic = state.recent?.some(
-                      (r) =>
-                        r.kind === 'explain' &&
-                        r.cartIndex === next.cartIndex &&
-                        r.reason.type !== 'manual' &&
-                        (r.status === 'executing' || (r.status === 'succeeded' && r.statusAt >= pendingJudge.firstAt - 15_000))
-                    )
-                    if (!automatic) cancelJudge(`已换品（页面切到 ${next.cartIndex} 号）`)
+                    if (!bySoftware(state, next.cartIndex, pendingJudge.firstAt)) cancelJudge(`已换品（页面切到 ${next.cartIndex} 号）`)
                   }
                 }
               }

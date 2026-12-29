@@ -34,9 +34,9 @@ export function createMentionTracker(): MentionTracker {
   return {
     update(found, at) {
       const left = new Set(seen)
-      const near = (p: SeenMention, m: NumberMention): boolean => Math.abs(p.start - m.start) <= MAX_SHIFT
+      const near = (p: SeenMention, m: NumberMention): boolean => Math.abs(p.pos - m.pos) <= MAX_SHIFT
       const take = (m: NumberMention, ok: (p: SeenMention) => boolean): SeenMention | undefined => {
-        const best = [...left].filter((p) => near(p, m) && ok(p)).sort((a, b) => Math.abs(a.start - m.start) - Math.abs(b.start - m.start))[0]
+        const best = [...left].filter((p) => near(p, m) && ok(p)).sort((a, b) => Math.abs(a.pos - m.pos) - Math.abs(b.pos - m.pos))[0]
         if (best) left.delete(best)
         return best
       }

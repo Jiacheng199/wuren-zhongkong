@@ -10,17 +10,18 @@
  *    所以不会把“讲解一……”提前当成 1 号；连续两次一致再防一手识别中途改字。
  * 4. 提前触发后，最终结果如果解析出不同的口令（比如中途“3 号”变成了“13 号”），不再触发第二次，
  *    只回调 onMismatch 让上层告警，由运营看着处理。宁可少做，不要连做两次。
+ *    打开模型复核时，改过的数字当成新说的号码再问一次模型（midSentence.ts），模型说要讲才再切。
  * 5. 识别服务有时会把一句话切成两句，所以跨句也去重：同一个讲解口令 crossSentenceDedupeMs 内只触发一次。
  *    停止口令不去重（多停一次没有坏处）。
  * 6. 一句话里说了两个号码时取后一个，规则在 parse.ts。
  * 7. 宽松命中（没有动作词）和拿不准的（uncertain，见 parse.ts 第 8 条）不能刚听到号码就触发，要等一句话说完，
- *    或者号码后面又说了一截（heardEnough）：“3 号链接……卖完了”“3 号链接……有没有加绒的”都要等得到后半句。
+ *    或者号码后面的小句说完了（heardEnough）：“3 号链接……卖完了”“3 号链接，……有没有加绒的”都要等得到后半句。
  * 8. 识别把一句话切成两句（“你问的是”｜“8 号链接吗”，“感谢张姐下单”｜“8 号链接”）：前一句的最终结果是
  *    没说完的感谢、提问引子（parse.ts 的 isRespondLeadIn），而且后一句在 leadInMs（默认 3 秒）内开始，
  *    后一句没有动作词的不算，有动作词的标成拿不准（uncertain: 'leadIn'）。前一句只能用来否决，不能用来凑出口令。
  *    时间用识别结果里的 at（识别那层用注入的时钟打的）。
  * 9. 句子很长时只解析最后一个号码附近的一段（focusWindow）。停止口令按小句另找一遍（findStopClauses）：
- *    按整句长短给把握分的话，说了几十秒以后再喊停就听不到了。
+ *    按整句长短给把握分的话，说了几十秒以后再喊停就听不到了。小句后面还没有标点时，停住半秒没往下说才算。
  */
 import type { VoiceCommand, VoiceCommandTemplate } from '@shared/types'
 import { analyzeVoiceCommand, findStopClauses, isRespondLeadIn, locateNumbers, normalizeText, UNCERTAIN_CONFIDENCE, type BlockedMention, type BlockReason, type NumberMention, type ParsedVoiceCommand } from './parse'
@@ -72,6 +73,8 @@ interface SentenceState extends Omit<SentenceVerdict, 'skipped'> {
   /** 已经触发过几个单独成句的停止口令 */
   stops: number
   lastStop?: string
+  /** 从什么时候起听到的一直是 lastStop */
+  lastStopAt?: number
 }
 
 /** 一句话的结论：触发了什么、哪些号码没算以及原因（给日志、话术记录用） */
@@ -98,11 +101,16 @@ export interface SentenceVerdict {
 
 const MAX_TRACKED_SENTENCES = 50
 export const DEDUPE_MS = 5000
+/** 长句里喊停，后面还没有标点：过这么久都没有往下说，才当成真的在喊停（“停一下给大家讲讲”不算） */
+const STOP_SETTLE_MS = 500
 
 const keyOf = (cmd: VoiceCommand): string => `${cmd.type}:${cmd.cartIndex ?? ''}`
 
-/** 号码后面说得够多了：规则要看的后半句（卖完了、有没有、是吧）已经听得到，和整句说完再判断一样 */
-export const heardEnough = (m: NumberMention): boolean => (m.after >= 12 && m.closed >= 0) || m.after >= 25
+/**
+ * 号码后面说得够多了：规则要看到号码后面那个小句的末尾（“七号链接，这双加绒的高帮的有加绒的吗”），所以得等它说完。
+ * 号码后面紧跟着的逗号不算说完（closed 是 0）。一直没有标点的，说了 25 个字也不再等
+ */
+export const heardEnough = (m: NumberMention): boolean => (m.after >= 12 && m.closed > 0) || m.after >= 25
 /** 拿来对比、并列着说的（“跟 6 号链接一样”“5 号或者 6 号链接”）：没有动作词时不提前触发，等整句说完 */
 const COMPARE_BEFORE = /(比|跟|和|像|不如|除了|或者|还是|以及)(?:我们|咱们)?(?:的|这个|那个|这款|那款)*$/
 const COMPARE_AFTER = /^.{0,8}(比|同款|一样|区别|相比|差不多)/
@@ -128,7 +136,7 @@ export function tailDoubt(raw: string, m: Pick<NumberMention, 'end'>): BlockReas
 export interface PushOptions {
   /** 由模型复核：中间结果只判断不触发（什么时候问模型由 index.ts 定），等真正交给引擎再记去重。 */
   review?: boolean
-  /** 页面上核对过的、正在讲解的序号 */
+  /** 页面上正在讲解的（或正要换过去的）序号 */
   current?: number
   /** 只认停止口令：讲解口令当作没听到（不算触发、不占跨句去重的时间） */
   onlyStop?: boolean
@@ -142,6 +150,8 @@ export interface CommandStream {
   markSubmitted(cartIndex: number, at: number): void
   /** 复核过、已经交给引擎了：这句话后面再说这个号不再触发 */
   markFired(sentenceId: string, command: ParsedVoiceCommand, mentionId: number | undefined, at: number): void
+  /** 交给引擎以后又收回来了：当作没触发过 */
+  takeBack(sentenceId: string): void
   /** 这个号刚交给引擎过（跨句去重的时间内） */
   isDuplicate(cartIndex: number, at: number): boolean
   /** 清除去重记录（暂停拦截未真正提交，或恢复运行时避免吞掉紧邻的新口令） */
@@ -179,6 +189,8 @@ export function createCommandStream(options: CommandStreamOptions): CommandStrea
 
   return {
     markSubmitted(cartIndex, at) {
+      // 中间换过别的号，再说回来就不是识别切句造成的重复了
+      for (const key of lastFiredAt.keys()) if (key !== `explain:${cartIndex}`) lastFiredAt.delete(key)
       lastFiredAt.set(`explain:${cartIndex}`, at)
     },
     isDuplicate: (cartIndex, at) => duplicate(`explain:${cartIndex}`, at),
@@ -191,6 +203,11 @@ export function createCommandStream(options: CommandStreamOptions): CommandStrea
       s.fired = command
       s.firedId = mentionId
       s.firedAt = at
+    },
+    takeBack(sentenceId) {
+      const s = stateOf(sentenceId)
+      if (s.fired?.cartIndex !== undefined) lastFiredAt.delete(`explain:${s.fired.cartIndex}`)
+      s.fired = undefined
     },
     push(result, opts) {
       const s = stateOf(result.sentenceId)
@@ -244,7 +261,9 @@ export function createCommandStream(options: CommandStreamOptions): CommandStrea
         const stops = findStopClauses(result.text, template)
         const last = stops.at(-1)
         const key = last && `${stops.length}:${last.clause}`
-        if (last && stops.length > s.stops && (result.isFinal || last.closed || (stableInterims > 0 && s.lastStop === key))) {
+        if (s.lastStop !== key) s.lastStopAt = result.at
+        const settled = stableInterims > 0 && result.at - (s.lastStopAt ?? result.at) >= STOP_SETTLE_MS
+        if (last && stops.length > s.stops && (result.isFinal || last.closed || settled)) {
           s.stops = stops.length
           const command: ParsedVoiceCommand = { type: 'stop', text: last.clause, verb: last.word, confidence: 0.95 }
           s.fired = command
@@ -257,7 +276,9 @@ export function createCommandStream(options: CommandStreamOptions): CommandStrea
       if (confident?.type === 'stop' && s.fired?.type === 'explain') s.fired = undefined
       if (s.fired) {
         const target = s.ruleMention
-        const isLater = (m: SeenMention | undefined): m is SeenMention => s.fired?.type === 'explain' && m !== undefined && m.id > (s.firedId ?? 0)
+        // 由模型复核时，触发过的那个号码后来被识别改成了别的数字（“七号”→“十七号”），也当成新说的
+        const corrected = (m: SeenMention): boolean => opts?.review === true && m.id === s.firedId && m.cartIndex !== s.fired?.cartIndex
+        const isLater = (m: SeenMention | undefined): m is SeenMention => s.fired?.type === 'explain' && m !== undefined && (m.id > (s.firedId ?? 0) || corrected(m))
         // 后面又说到别的号码：改口、换品，可以再触发。同一个号反复说不再触发，除非页面上早就换成别的商品了
         const again =
           isLater(target) &&

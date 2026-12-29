@@ -53,6 +53,7 @@ const OUTCOMES: [VoiceOutcome, string][] = [
   ['hinted', '只提示'],
   ['expired', '没人点，作废'],
   ['cancelled', '运营取消'],
+  ['takenBack', '倒数时改口，收回'],
   ['yielded', '运营先点了，让路'],
   ['takenOver', '接管时取消'],
   ['blocked', '被拦下'],

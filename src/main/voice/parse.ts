@@ -613,6 +613,8 @@ export interface NumberMention {
   cartIndex: number
   /** 第几个号码，从 0 数 */
   ordinal: number
+  /** 去掉标点以后在第几个字：识别后来才补上标点时，这个位置不会变 */
+  pos: number
   start: number
   /** 链接说法结束的位置 */
   end: number
@@ -635,6 +637,7 @@ export function locateNumbers(raw: string, template: VoiceCommandTemplate): Numb
     .map((h, ordinal) => ({
       cartIndex: h.cartIndex,
       ordinal,
+      pos: h.start,
       start: index[h.start]!,
       end: index[h.end - 1]! + 1,
       link: h.link !== 'none',

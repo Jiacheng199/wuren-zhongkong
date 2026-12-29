@@ -2,8 +2,8 @@
  * 链路 53：主播一口气说一分多钟不断句，号码说出来就换，不等这句说完（RD-0106）。
  * 打开“讲解口令用模型判断”和“听到口令直接讲解”。回放按真人语速（每秒 5 个字）吐中间结果，这句话说完之前一直没有最终结果：
  * - 说到 7 号：3 秒内交给引擎，假页面切到 7 号，这时话术记录里还没有这句话（还没说完）；
- * - 感谢下单提到 3 号：不切；又说到 8 号：再切一次；
- * - 说了快一分钟以后喊“停一下”：不等说完就接管，后面再说 5 号也不点。
+ * - 感谢下单提到 3 号：不切；又说到 8 号：再切一次；不到一分钟又说回 7 号：换回来；
+ * - 说了一分多钟以后喊“停一下”：不等说完就接管，后面再说 5 号也不点。
  * 模型是测试里装的假的（固定半秒答），不连网。
  */
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
@@ -18,6 +18,7 @@ const TALK = [
   '这款就挂在小黄车七号链接，这一双是高帮的，脚踝这里包得住，下雨天踩在瓷砖上面也很稳，久站不会疼，边上的走线也很密，鞋面沾了灰拿湿毛巾擦一下就干净了，',
   '感谢小满拍的三号链接，仓库下午就能给你发，收到以后在家里地板上走两圈，觉得不合适随时退回来，运费我们来出，大家放心去试就好，',
   '接着看八号链接，这一双是低帮的，春天秋天都能穿，后跟这里多垫了一层，尺码拿不准的把平时穿多大告诉我，我帮你看，',
+  '那我们还是回来看七号链接，刚才有朋友说想看一下鞋底，拿近一点给大家看，底子是防滑的，弯折起来也很软，',
   '说了这么久我先喝口水，停一下，大家不要走开，我喝完水再给大家看五号链接，那一双是加绒的，里面更厚一点'
 ].join('')
 const SPEED = 5
@@ -88,13 +89,23 @@ describe.skipIf(!enabled)('联调：一口气说很久不断句', { timeout: 150
     expect(await clicksAt()).toHaveLength(2)
   })
 
-  it('快一分钟时喊“停一下”：不等说完就接管，后面再说到 5 号也不点', async () => {
+  it('不到一分钟又说回 7 号：换回来，不停在 8 号', async () => {
+    const eight = (await explains()).find((r) => r.cartIndex === 8)!
+    const done = await k.waitRecent('再讲解 7 号', (r) => r.kind === 'explain' && r.cartIndex === 7 && r.createdAt > eight.createdAt && r.status !== 'executing', 60_000)
+    expect(done.status).toBe('succeeded')
+    expect(written()).toBe(false)
+    expect(done.createdAt - spoken(done)).toBeLessThanOrEqual(3000)
+    expect((await k.page()).explaining).toBe(7)
+    expect(await clicksAt()).toHaveLength(3)
+  })
+
+  it('说了一分多钟时喊“停一下”：不等说完就接管，后面再说到 5 号也不点', async () => {
     await until('已接管', async () => (await k.state()).mode === 'paused', 40_000)
     expect(written()).toBe(false)
     await until('这句话说完，写进话术记录', async () => written(), 40_000)
-    expect((await explains()).map((r) => r.cartIndex).sort()).toEqual([7, 8])
-    expect(await clicksAt()).toHaveLength(2)
-    expect((await k.page()).explaining).toBe(8)
+    expect((await explains()).map((r) => r.cartIndex).sort()).toEqual([7, 7, 8])
+    expect(await clicksAt()).toHaveLength(3)
+    expect((await k.page()).explaining).toBe(7)
   })
 
   it('送给模型的只有号码附近的一段；主进程没有报错，没有往外发请求', async () => {
