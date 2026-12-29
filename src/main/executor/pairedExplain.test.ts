@@ -84,6 +84,20 @@ describe('双页讲解', () => {
     await pair.clickAt(at)
     expect(clicked).toHaveBeenCalledTimes(1)
   })
+  it('RD-0026：独立后台页点之前停止刷新了：不点，只算这一次没成', async () => {
+    const clicked = vi.fn()
+    let drawing = true
+    const back: Parameters<typeof pairedBridge>[1] = {
+      ...createFakeBridge(), getSnapshot: async () => live,
+      locate: async () => ({ found: true, text: '弹出讲解卡', rect, ...(drawing ? { visible: true } : { visible: false, hidden: 'blocked', undrawn: true }) }),
+      async clickAt(_r, _s, guard) { await guard!(); clicked() }
+    }
+    const pair = pairedBridge({ getSnapshot: async () => live }, back, key, pop, { ...row, seenAt: 1 }, () => {}, live)
+    await pair.locate(target)
+    drawing = false
+    await expect(pair.clickAt(rect)).rejects.toThrow(PageNotReadyError)
+    expect(clicked).not.toHaveBeenCalled()
+  })
   it.each([
     ['商品没换过，照常成功', '方巾', true],
     ['后台那一行换成了别的商品，仍然失败', '项链', false]

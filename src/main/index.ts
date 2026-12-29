@@ -19,7 +19,7 @@ import { automaticCart } from './executor/autoCart'
 import { installBackgroundExplain } from './executor/backgroundExplain'
 import { formatBackgroundFeedbackLines, summarizeBackgroundState } from './executor/sameSessionGuard'
 import { exportPageInventoryDetailed } from './executor/probe'
-import { BAIYING_RULES_DRAFT, MOCK_RULES, attachCartSweeper, connectPageToEngine, createPageBridge, createRenderWatch, exportPageInventory, installPageAdapter, type CartSweeper, type PageBridgeEx, type RenderWatch, type SummonSignal } from './executor'
+import { BAIYING_RULES_DRAFT, MOCK_RULES, attachCartSweeper, connectPageToEngine, createPageBridge, createRenderWatch, createStallGuard, exportPageInventory, installPageAdapter, type CartSweeper, type PageBridgeEx, type RenderWatch, type StallGuard, type SummonSignal } from './executor'
 import type { PageAdapterBackground } from './executor/wire'
 import { asrStatusFromEnv, createSelfCheck, registerSelfCheckIpc } from './selfcheck'
 import { bootStability, installStability } from './stability'
@@ -308,6 +308,10 @@ function start(): void {
   // 开播自检：只读页面，不点。找不到元素的功能会被关掉（档位变成 off），重新检查找到了再恢复
   /** 切到其他业务页后仍监测百应渲染。 */
   let renderWatch: RenderWatch | undefined
+  let stallGuard: StallGuard | undefined
+  /** 不显示窗口的自动化测试里页面本来就一帧都不出，不算停 */
+  const watchStall = !(useMock && windowMode === 'hidden')
+  const pageStalled = (): boolean => watchStall && renderWatch?.getStatus() === 'stalled'
   /** 读全部商品（页面适配层的 cartSweep）：窗口建好以后才有 */
   let cartSweeper: CartSweeper | undefined
   /** 后台工作页与同场核验只读诊断句柄（窗口建好以后才有） */
@@ -322,6 +326,7 @@ function start(): void {
   const pageWindowState = (): PageWindowState => ({
     separate: false,
     summoned: !pageInBackground(),
+    hidden: originalPageHidden(),
     rendering: renderWatch?.getStatus() ?? 'unknown',
     background: summarizeBackgroundState({
       bgState: backgroundInfo?.getState(),
@@ -335,15 +340,13 @@ function start(): void {
     else showLive()
   }
   /**
-   * 收在后台的页面出了软件处理不了的情况（不刷新了、登录失效、跳到别处、被弹窗挡住）：
+   * 藏在面板或别的标签后面的原页出了软件处理不了的情况（登录失效、跳到别处、被弹窗挡住；停止刷新见 stallGuard）：
    * 先暂停，再把页面调出来给运营看；之后只能由运营手动恢复。页面本来就显示着时什么都不做。
    */
-  const summonForOperator = (includeWebTabs = false): boolean => {
-    const hidden = includeWebTabs ? originalPageHidden() : pageInBackground()
-    if (!hidden) return false
+  const summonForOperator = (): boolean => {
+    if (!originalPageHidden()) return false
     engine.takeover('pageSummoned')
-    if (includeWebTabs) summonOriginalPage()
-    else showLive()
+    summonOriginalPage()
     return true
   }
 
@@ -492,7 +495,12 @@ function start(): void {
       engine.dismissAlert(id)
       return { ok: true }
     })
-    ipcMain.handle(IPC.setPageSummoned, () => ({ ok: false, message: '百应已在主窗口中，请使用顶部导航切换', state: pageWindowState() }))
+    // 只是调到前面看，不暂停：原页在前面时软件本来就不点。收回去用标签栏或“后台运行”
+    ipcMain.handle(IPC.setPageSummoned, (_e, summoned: unknown) => {
+      if (summoned !== true) return { ok: false, message: '百应已在主窗口中，请使用顶部导航切换', state: pageWindowState() }
+      summonOriginalPage()
+      return { ok: true, state: pageWindowState() }
+    })
     ipcMain.handle(IPC.enterBackgroundBrowse, () => {
       const result = main?.enterBrowse ? main.enterBrowse() : { ok: false, message: '百应页面尚未就绪' }
       return { ...result, state: pageWindowState() }
@@ -827,15 +835,17 @@ function start(): void {
         return
       }
       if (signal.reason === 'covered') {
-        const summoned = summonForOperator(true)
+        const summoned = summonForOperator()
         if (summoned && !backgroundInfo) {
-          engine.raiseAlert({ code: 'other', key: 'summon', message: `${signal.message}。已把百应页面调出来并暂停，处理好后点“恢复”` })
+          engine.raiseAlert({ code: 'other', key: 'summon', message: `${signal.message}。软件已暂停，并把百应页面调到了前面，好了再点“恢复”` })
         }
         return
       }
+      const before = engine.getState()
       if (!summonForOperator()) return
-      // 登录失效引擎自己会告警；其余在这里说明为什么把页面调出来了
-      if (signal.reason !== 'loginExpired') engine.raiseAlert({ code: 'other', key: 'summon', message: `${signal.message}。已把百应页面调出来并暂停，处理好后点“恢复”` })
+      // 登录失效引擎自己会告警；后台讲解那边已经暂停并告警过的不重复发。其余在这里说明为什么把页面调出来了
+      const told = before.pausedBy === 'pageSummoned'
+      if (signal.reason !== 'loginExpired' && !told) engine.raiseAlert({ code: 'other', key: 'summon', message: `${signal.message}。软件已暂停，并把百应页面调到了前面，好了再点“恢复”` })
     }
     const activeBaiyingRules = hotfix?.getActiveRules() ?? BAIYING_RULES_DRAFT
     const overrideManualWhileRunning = (): boolean => config.get().overrideManualWhileRunning !== false
@@ -847,6 +857,7 @@ function start(): void {
         onSummonNeeded,
         onSummonOriginal,
         overrideManualWhileRunning,
+        isStalled: pageStalled,
         sweep: { whyNotAllowed: sweepWhyNot },
         rules: useMock ? MOCK_RULES : activeBaiyingRules,
         // 改价前核对：页面上这个序号的商品标题，要和本场商品表里的是同一个（排品对不上就不改）
@@ -860,7 +871,7 @@ function start(): void {
       // 真实页面：只接“读”的一半（当前讲解、在线人数、登录是否失效），不接执行器，所以不可能点击
       const readOnly = createPageBridge(webContents, { rules: activeBaiyingRules })
       const connection = connectPageToEngine(readOnly, engine, { onSummonNeeded })
-      const background = installBackgroundExplain(webContents, readOnly, activeBaiyingRules, engine, connection.catalog, true, onSummonOriginal, overrideManualWhileRunning)
+      const background = installBackgroundExplain(webContents, readOnly, activeBaiyingRules, engine, connection.catalog, true, onSummonOriginal, overrideManualWhileRunning, pageStalled)
       const manual = attachCartSweeper({ bridge: readOnly, connection })
       const reader = background ? automaticCart(readOnly, background, connection, manual, () => false) : manual
       cartSweeper = reader
@@ -885,18 +896,27 @@ function start(): void {
     })
     webContents.on('did-start-loading', () => transcript?.observeTalk())
     webContents.on('render-process-gone', () => transcript?.observeTalk())
-    // 帧心跳：收在后台的页面不刷新了，软件就滚不动列表、点不准 —— 马上调出并暂停
-    renderWatch = createRenderWatch({
+    // 帧心跳：藏着的原页不刷新了，先告警；一直不恢复才暂停并调到前面（见 executor/stallGuard）
+    const watch = (renderWatch = createRenderWatch({
       webContents,
       bridge: pageBridge,
-      onStalled: (info) => {
-        if (useMock && windowMode === 'hidden') return
-        transcript?.observeTalk()
-        if (!summonForOperator()) return
-        engine.raiseAlert({ code: 'pageStalled', message: `收在后台的百应页面已经 ${Math.round(info.sinceMs / 1000)} 秒没有刷新，软件没法在上面找商品和点击。已把页面调出来并暂停；看一下页面是否正常，再点“恢复”` })
+      onStalled: () => {
+        if (watchStall) transcript?.observeTalk()
       },
-      onRecovered: () => engine.clearAlert('pageStalled')
-    })
+      onChange: () => stallGuard?.check()
+    }))
+    if (watchStall) {
+      const guard = (stallGuard = createStallGuard({
+        watch,
+        engine,
+        isHidden: originalPageHidden,
+        wake: () => main?.wakeOriginalPage?.(),
+        summon: summonOriginalPage,
+        log: (entry) => logStore.append(entry),
+        windowState: () => (main && !main.window.isDestroyed() && main.window.isMinimized() ? '主窗口最小化着' : '主窗口没有最小化')
+      }))
+      webContents.once('destroyed', guard.dispose)
+    }
     const rec = createCommentRecorder({
       dir: join(app.getPath('userData'), 'comments'),
       onAlert: (message, key) => engine.raiseAlert({ code: 'other', feature: 'F4', key, message }),
@@ -940,6 +960,13 @@ function start(): void {
       logStore.append({ feature: 'F5', kind: 'appStart', summary: boot.crashed ? '软件重新打开（上次异常退出），已暂停' : '软件打开，已暂停' })
       engine.setConfig(config.get())
       engine.subscribe((state) => broadcast(IPC.stateChanged, state))
+      // 运营点了“恢复”，就是已经处理好了：收掉“已把百应页面调到前面”那条
+      let lastMode = engine.getState().mode
+      engine.subscribe(({ mode }) => {
+        if (mode === lastMode) return
+        lastMode = mode
+        if (mode === 'running') engine.clearAlert('other', 'summon')
+      })
       config.subscribe((next) => {
         // 自检关掉的功能不能被配置里的档位重新打开
         engine.setConfig(selfCheck.withDisabled(next))
@@ -1102,6 +1129,7 @@ function start(): void {
             // 麦克风排查线索（RD-0036）：设备名、采集状态、最后有声音的时间、重新接过几次
             micLine(voice?.getMicDiagnostics()),
             `百应页面：${page.separate ? `独立窗口，${page.summoned ? '显示着' : '收在后台'}` : '嵌在主窗口里'}，${{ ok: '在正常刷新', stalled: '没在刷新', unknown: '还没量到刷新状态' }[page.rendering ?? 'unknown']}`,
+            ...(stallGuard ? [stallGuard.feedbackLine()] : []),
             (() => {
               const pm = productMetrics.getState()
               const pos = pm.background === true ? '后台，' : pm.background === false ? '前台，' : ''

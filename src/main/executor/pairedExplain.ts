@@ -5,7 +5,7 @@ import type { PageBridgeEx } from './bridge'
 import type { CatalogRow } from './cartCatalog'
 import { formatRecheckCoveredMessage } from './blockerMessage'
 import { explainingRows, sleep, type ExecutorBridge } from './executor'
-import { buttonMoved, PageNotReadyError } from './pageNotReady'
+import { assertDrawn, buttonMoved, PageNotReadyError } from './pageNotReady'
 
 export function liveKey(snap: PageSnapshotEx): string | undefined {
   const id = snap.liveIdentity
@@ -185,6 +185,7 @@ export function pairedBridge(
         if (found.found && !found.visible && found.hidden === 'covered') {
           throw Error(formatRecheckCoveredMessage(found.blockerKind, '讲解按钮'))
         }
+        assertDrawn(found)
         if (!found.found || found.disabled || !found.rect || found.text?.trim() !== (pop ? '弹出讲解卡' : '讲解')) {
           throw Error('讲解按钮或状态已变化，未点击')
         }

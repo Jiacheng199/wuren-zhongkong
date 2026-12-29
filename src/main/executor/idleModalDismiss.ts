@@ -21,7 +21,8 @@ import {
   IDLE_MODAL_COOLDOWN_ALERT_MESSAGE,
   IDLE_MODAL_NOT_LIVE_ALERT_MESSAGE,
   IDLE_MODAL_PAUSED_ALERT_MESSAGE,
-  IDLE_MODAL_SUMMON_MESSAGE
+  IDLE_MODAL_SUMMON_MESSAGE,
+  IDLE_MODAL_UNDRAWN_ALERT_MESSAGE
 } from './blockerMessage'
 import type { SummonSignal } from './wire'
 
@@ -31,7 +32,11 @@ export const IDLE_MODAL_DEFAULTS = {
   /** 点击后等待弹窗关闭并回读确认的最长时间（毫秒） */
   verifyTimeoutMs: 1500,
   /** 回读轮询间隔（毫秒） */
-  verifyPollMs: 120
+  verifyPollMs: 120,
+  /** 页面没有在刷新时先不点，隔这么久再看（毫秒，RD-0026） */
+  undrawnRetryMs: 1000,
+  /** 同一个弹窗因为页面不刷新等满这么久还点不了，就按没成处理：告警、暂停、调到前面（毫秒）。原页在前面时停了没有别处管 */
+  undrawnLimitMs: 20_000
 } as const
 
 export interface IdleModalDismisserOptions {
@@ -95,6 +100,23 @@ export function createIdleModalDismisser(options: IdleModalDismisserOptions): Id
   let failedForCurrentModal = false
   /** 本轮弹窗上已经点过“恢复”：之后不能再说“软件未点击” */
   let clickedForCurrentModal = false
+  let undrawnTimer: ReturnType<typeof setTimeout> | undefined
+  /** 本轮弹窗从什么时候起因为页面不刷新在等 */
+  let undrawnSince: number | undefined
+
+  /** 页面没有在刷新，看到的位置可能是旧的：先不点，过一会再看；等太久了就交给人工 */
+  const waitForDraw = (): void => {
+    undrawnSince ??= now()
+    const waitedMs = now() - undrawnSince
+    if (waitedMs >= IDLE_MODAL_DEFAULTS.undrawnLimitMs) {
+      escalate(`百应页面没有在刷新，等了 ${Math.round(waitedMs / 1000)} 秒，一次都没有点`, IDLE_MODAL_UNDRAWN_ALERT_MESSAGE)
+      return
+    }
+    clearTimeout(undrawnTimer)
+    undrawnTimer = setTimeout(() => {
+      if (lastSnap && isLiveIdleModal(lastSnap)) void attemptAutoDismiss(lastSnap)
+    }, IDLE_MODAL_DEFAULTS.undrawnRetryMs)
+  }
 
   const safeLog = (entry: Omit<LogEntry, 'id' | 'at'>): void => {
     try {
@@ -116,6 +138,7 @@ export function createIdleModalDismisser(options: IdleModalDismisserOptions): Id
   const clearModalState = (): void => {
     failedForCurrentModal = false
     clickedForCurrentModal = false
+    undrawnSince = undefined
     if (alertRaised) {
       alertRaised = false
       alertMessage = ''
@@ -191,6 +214,7 @@ export function createIdleModalDismisser(options: IdleModalDismisserOptions): Id
 
       const located = await bridge.locate({ type: 'idleProtectionResume', passive: true })
       if (signal.aborted || disposed) return
+      if (located.undrawn) return waitForDraw()
       if (!located.found || !located.visible || located.disabled || !located.rect || located.text?.trim() !== '恢复') {
         escalate(
           `未定位到唯一可点击的“恢复”按钮（found=${located.found}，visible=${Boolean(located.visible)}，disabled=${Boolean(located.disabled)}）`,
@@ -209,6 +233,10 @@ export function createIdleModalDismisser(options: IdleModalDismisserOptions): Id
         if (!isLiveIdleModal(recheckSnap)) throw new ClickAbortedError()
         const recheck = await bridge.locate({ type: 'idleProtectionResume', passive: true })
         const r = recheck.rect
+        if (recheck.undrawn) {
+          waitForDraw()
+          throw new ClickAbortedError()
+        }
         if (
           !recheck.found ||
           !recheck.visible ||
@@ -317,13 +345,16 @@ export function createIdleModalDismisser(options: IdleModalDismisserOptions): Id
       if (disposed || state.mode === lastMode) return
       lastMode = state.mode
       if (state.mode !== 'running') {
-        inFlight?.abort()
+        // 正在点的由收尾那一步补告警；在等页面刷新的，这里就把告警写上
+        if (inFlight) inFlight.abort()
+        else if (lastSnap) observe(lastSnap)
         return
       }
       // 运营从暂停点击控制台“恢复”进入运行态：若百应保护弹窗此刻仍在，立刻尝试自动点击“恢复”（受冷却保护）
       if (canAutoDismiss(lastSnap) && lastSnap && !inFlight) {
         failedForCurrentModal = false
         summonSignaled = false
+        undrawnSince = undefined
         void attemptAutoDismiss(lastSnap)
       }
     })
@@ -334,6 +365,7 @@ export function createIdleModalDismisser(options: IdleModalDismisserOptions): Id
     dispose() {
       if (disposed) return
       disposed = true
+      clearTimeout(undrawnTimer)
       inFlight?.abort()
       inFlight = undefined
       off.forEach((fn) => fn())

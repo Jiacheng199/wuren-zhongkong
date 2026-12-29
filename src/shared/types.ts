@@ -138,7 +138,7 @@ export type AlertCode =
   | 'flashNotRestored' // 有改价还没恢复原价
   | 'priceOutOfRange' // 改价目标价超出上下限
   | 'asrError' // 语音识别出错或断线
-  | 'pageStalled' // 收在后台的百应页面停止刷新了（软件滚不动列表、点不准），已自动调出
+  | 'pageStalled' // 藏着的百应原页停止刷新了：先只告警、不点；一直不恢复才暂停并调到前面
   | 'pageBlocked' // 百应弹出“检测到您长时间未操作”等全屏保护遮罩，挡住商品列表与按钮，已切回百应原页并暂停
   | 'mediaPlayFailed' // 语音播素材：播放失败、输出设备找不到、本机素材服务没起来
   | 'backupFailed' // 云端备份：连续传不上去，或者备份位置公开可读（不暂停，直播不受影响）
@@ -609,6 +609,8 @@ export interface PageWindowState {
   separate: boolean
   /** 页面现在显示在屏幕上；false = 收在后台（透明、不拦鼠标），软件照常读和点 */
   summoned: boolean
+  /** 百应原页藏在面板或别的标签后面，运营现在看不到它 */
+  hidden?: boolean
   /** 页面还在不在刷新（帧心跳）：stalled = 停了，软件滚不动列表；unknown = 还没量到 */
   rendering?: 'ok' | 'stalled' | 'unknown'
   /** 主窗内嵌百应页的后台运行与同场核验状态（旧版本或未接入时为 undefined） */

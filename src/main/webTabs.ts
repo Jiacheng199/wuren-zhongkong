@@ -560,9 +560,12 @@ export function installWebTabs(
   // 只让合成器绘制左上角 1 个逻辑像素，结果直接丢弃，不显示页面、不阻止休眠。
   let paintTimer: ReturnType<typeof setInterval> | undefined
   let painting = false
+  let paintingSince = 0
   async function paintHiddenPage() {
-    if (painting || closed || home.isDestroyed() || page.getVisible() || home.isLoadingMainFrame() || !isHome(home.getURL())) return
+    // 截图可能一直不返回。超过 2 秒就不等了，不然后面的全被它堵住，页面就停在那里（RD-0026）
+    if ((painting && Date.now() - paintingSince < 2_000) || closed || home.isDestroyed() || page.getVisible() || home.isLoadingMainFrame() || !isHome(home.getURL())) return
     painting = true
+    paintingSince = Date.now()
     try {
       await home.capturePage({ x: 0, y: 0, width: 1, height: 1 }, { stayHidden: true, stayAwake: false })
     } catch {
@@ -570,6 +573,13 @@ export function installWebTabs(
     } finally {
       painting = false
     }
+  }
+  /** 藏着的原页停止刷新了：要求整页重画，马上再截一次。不显示出来，也不改大小 */
+  function wakeHome(): void {
+    if (closed || home.isDestroyed() || page.getVisible()) return
+    painting = false
+    home.invalidate()
+    void paintHiddenPage()
   }
   const stopPainting = () => { clearInterval(paintTimer); paintTimer = undefined }
   home.once('destroyed', stopPainting)
@@ -1118,9 +1128,10 @@ export function installWebTabs(
     if (closed || home.isDestroyed()) return { ok: false, message: '百应页面尚未就绪' }
     return { ok: true, message: '已关闭直播浏览页并返回原页' }
   }
+  /** 只把原页调到前面，不替运营跳转：停在登录页、验证页时要让他看到那一页 */
   function showHome(): void {
     if (closed || home.isDestroyed()) return
-    void returnHome()
+    void select(0)
   }
   function setLiveRoom(roomId: string | undefined): void {
     liveRoom = roomId || undefined
@@ -1279,7 +1290,7 @@ export function installWebTabs(
     return true
   }
   return {
-    ui, current, enterBrowse, closeBrowse, getBrowseState, showHome, openLiveScreen, hideLiveScreen, hasLiveScreen,
+    ui, current, enterBrowse, closeBrowse, getBrowseState, showHome, wakeHome, openLiveScreen, hideLiveScreen, hasLiveScreen,
     setLiveRoom, getLiveScreenInfo, gotoScreenSection, isScreenPage,
     layout(rect: Rectangle, visible: boolean) {
       if (shown !== visible) selection++

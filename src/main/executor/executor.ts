@@ -614,7 +614,8 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
         while (transient(found) && now() < (patient(found) ? latest : from + 1500)) {
           await sleep(150, signal)
           if (signal.aborted) return aborted(false)
-          if (found.hidden === 'blocked' && !nudgedOnce && !p.courteous && now() - from >= DEFAULTS.blockedNudgeAfterMs) {
+          // 页面没有在刷新时，滚了也没用
+          if (found.hidden === 'blocked' && !found.undrawn && !nudgedOnce && !p.courteous && now() - from >= DEFAULTS.blockedNudgeAfterMs) {
             nudgedOnce = true
             await nudgeList(signal)
             if (signal.aborted) return aborted(false)

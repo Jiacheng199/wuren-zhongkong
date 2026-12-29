@@ -3,23 +3,23 @@
  *
  * 为什么要有：百应页面收到后台时放在一个透明、不拦鼠标的窗口里（见 src/main/windows.ts 的 PageWindowControl）。
  * q 路在 Windows 实机上见过这种窗口约 20 分钟完全不刷新（requestAnimationFrame 一帧都没有）。
- * 页面不刷新时虚拟列表不会画出新的行、滚轮滚不动，软件找不到商品、点不准。所以要一直盯着，停了就退回人工。
+ * 页面不刷新时虚拟列表不会画出新的行、滚轮滚不动，软件找不到商品、点不准。所以要一直盯着，停了先告警，一直不恢复再退回人工（见 ./stallGuard）。
  *
  * 做法：页面里的预加载脚本数 requestAnimationFrame，约每 2 秒报一次这段时间画了几帧（bridge.onFrames）。
  * 这里记下最近一次“有新帧”的时刻，连续 stallMs（默认 6 秒）没有新帧就算停了。
  * 页面的脚本整个卡死时连心跳都报不上来，也一样算“没有新帧”。
  *
- * 不误报：页面在加载、跳转（did-start-loading 到 did-stop-loading 之间）、渲染进程崩溃之后还没重新加载时，
+ * 不误报：整个页面在加载、跳转（主框架 did-start-navigation 到 did-stop-loading 之间）、渲染进程崩溃之后还没重新加载时，
  * 状态是 unknown，不判断；加载完从那一刻起重新计时。
+ * 不漏报：页面里的小框架（iframe）加载也会触发 did-start-loading / did-stop-loading，但页面还是原来那一页，不能重新计时（RD-0026）。
  *
  * 用法（集成会话在 src/main/index.ts 里接，页面桥建好之后）：
  *
  *   const watch = createRenderWatch({
  *     webContents: mainWindow.page.webContents,
  *     bridge,                                   // installPageAdapter(...).bridge 或只读的页面桥都行
- *     onStalled: (info) => { 调出页面 + engine.takeover(...) + engine.raiseAlert({ code: 'pageStalled', ... }) },
- *     onRecovered: (info) => { engine.clearAlert('pageStalled') }   // 不要自动恢复执行，由运营手动恢复
  *   })
+ *   createStallGuard({ watch, ... })            // 停了以后告警、暂停、调出，见 ./stallGuard
  *   PageWindowState.rendering = watch.getStatus()
  *   // 不用时 watch.dispose()（webContents 销毁时会自己停）
  */
@@ -29,8 +29,8 @@ export type RenderStatus = 'ok' | 'stalled' | 'unknown'
 
 /** 只用到 webContents 的这几样，写成最小接口方便测试 */
 export interface RenderWatchContents {
-  on(event: 'did-start-loading' | 'did-stop-loading' | 'render-process-gone' | 'destroyed', listener: (...args: any[]) => void): unknown
-  removeListener(event: 'did-start-loading' | 'did-stop-loading' | 'render-process-gone' | 'destroyed', listener: (...args: any[]) => void): unknown
+  on(event: 'did-start-navigation' | 'did-stop-loading' | 'render-process-gone' | 'destroyed', listener: (...args: any[]) => void): unknown
+  removeListener(event: 'did-start-navigation' | 'did-stop-loading' | 'render-process-gone' | 'destroyed', listener: (...args: any[]) => void): unknown
   isLoading(): boolean
   isDestroyed(): boolean
 }
@@ -70,7 +70,7 @@ export interface RenderWatchOptions {
 export interface RenderWatch {
   getStatus(): RenderStatus
   /** 最近一次有新帧的时刻、最近一次心跳的帧率（帧 / 秒），给排查用 */
-  getInfo(): { status: RenderStatus; lastFrameAt?: number; lastBeatAt?: number; fps?: number; loading: boolean }
+  getInfo(): { status: RenderStatus; lastFrameAt?: number; lastBeatAt?: number; fps?: number; loading: boolean; /** 多久没有新帧了，毫秒；正在加载或崩溃了没有 */ noFrameMs?: number }
   dispose(): void
 }
 
@@ -85,7 +85,7 @@ export function createRenderWatch(options: RenderWatchOptions): RenderWatch {
   const clearTimer = options.clearInterval ?? ((h: unknown) => clearInterval(h as ReturnType<typeof setInterval>))
 
   let status: RenderStatus = 'unknown'
-  /** 正在加载 / 跳转；或者渲染进程没了、还没重新加载 */
+  /** 整个页面正在加载 / 跳转；或者渲染进程没了、还没重新加载 */
   let loading = wc.isLoading()
   let gone = false
   /** 从这个时刻起算“多久没有新帧” */
@@ -144,11 +144,14 @@ export function createRenderWatch(options: RenderWatchOptions): RenderWatch {
     }
   }
 
-  const onStartLoading = (): void => {
+  const onStartNavigation = (event: { isMainFrame: boolean; isSameDocument: boolean }): void => {
+    if (!event.isMainFrame || event.isSameDocument) return
     loading = true
     setStatus('unknown')
   }
   const onStopLoading = (): void => {
+    // 只是小框架加载完了：还是原来那一页，接着计时
+    if (!loading && !gone) return
     loading = false
     gone = false
     // 新的文档：从现在起重新计时，之前的帧不算
@@ -164,7 +167,7 @@ export function createRenderWatch(options: RenderWatchOptions): RenderWatch {
   const onDestroyed = (): void => dispose()
 
   const offFrames = options.bridge.onFrames(onBeat)
-  wc.on('did-start-loading', onStartLoading)
+  wc.on('did-start-navigation', onStartNavigation)
   wc.on('did-stop-loading', onStopLoading)
   wc.on('render-process-gone', onGone)
   wc.on('destroyed', onDestroyed)
@@ -176,7 +179,7 @@ export function createRenderWatch(options: RenderWatchOptions): RenderWatch {
     clearTimer(timer)
     offFrames()
     if (!wc.isDestroyed()) {
-      wc.removeListener('did-start-loading', onStartLoading)
+      wc.removeListener('did-start-navigation', onStartNavigation)
       wc.removeListener('did-stop-loading', onStopLoading)
       wc.removeListener('render-process-gone', onGone)
       wc.removeListener('destroyed', onDestroyed)
@@ -185,7 +188,7 @@ export function createRenderWatch(options: RenderWatchOptions): RenderWatch {
 
   return {
     getStatus: () => status,
-    getInfo: () => ({ status, ...(lastFrameAt !== undefined ? { lastFrameAt } : {}), ...(lastBeatAt !== undefined ? { lastBeatAt } : {}), ...(fps !== undefined ? { fps } : {}), loading: loading || gone }),
+    getInfo: () => ({ status, ...(lastFrameAt !== undefined ? { lastFrameAt } : {}), ...(lastBeatAt !== undefined ? { lastBeatAt } : {}), ...(fps !== undefined ? { fps } : {}), loading: loading || gone, ...(loading || gone ? {} : { noFrameMs: now() - (lastFrameAt ?? clockFrom) }) }),
     dispose
   }
 }

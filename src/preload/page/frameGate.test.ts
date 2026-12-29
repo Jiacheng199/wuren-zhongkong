@@ -9,7 +9,8 @@ function setup() {
   const gate = createFrameGate({
     requestFrame: (cb) => frames.push(cb),
     setTimeout: (cb, ms) => { const t = { at: now + ms, cb }; timers.push(t); return t },
-    clearTimeout: (h) => { timers = timers.filter((t) => t !== h) }
+    clearTimeout: (h) => { timers = timers.filter((t) => t !== h) },
+    now: () => now
   })
   return {
     gate,
@@ -59,9 +60,21 @@ describe('滚动之后等页面画出一帧', () => {
     gate.scrolled()
     expect(gate.pending()).toBe(true)
   })
+  it('RD-0026：超过 1.1 秒没画过一帧就算停了，画了一帧又不算；每秒只画 1 帧的不算停', () => {
+    const { gate, tick } = setup()
+    for (let i = 0; i < 5; i++) {
+      tick(1000)
+      expect(gate.stopped()).toBe(false)
+      gate.drew()
+    }
+    tick(FRAME_WAIT_MS + 1)
+    expect(gate.stopped()).toBe(true)
+    gate.drew()
+    expect(gate.stopped()).toBe(false)
+  })
   it('位置可能是旧的：不给能点的结果，当成页面暂时不收点击；本来就点不到的原样返回', () => {
     const rect = { x: 1, y: 2, width: 3, height: 4 }
-    expect(stalePosition({ found: true, visible: true, rect, text: '讲解' })).toMatchObject({ found: true, visible: false, hidden: 'blocked', rect, text: '讲解' })
+    expect(stalePosition({ found: true, visible: true, rect, text: '讲解' })).toMatchObject({ found: true, visible: false, hidden: 'blocked', undrawn: true, rect, text: '讲解' })
     const covered = { found: true, visible: false, hidden: 'covered', rect } as const
     expect(stalePosition(covered)).toBe(covered)
     expect(stalePosition({ found: false })).toEqual({ found: false })

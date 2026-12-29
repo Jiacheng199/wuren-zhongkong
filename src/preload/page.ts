@@ -18,7 +18,8 @@ const explainOnly = process.argv.includes('--wzk-explain-only')
 const gate = createFrameGate({
   requestFrame: (cb) => requestAnimationFrame(cb),
   setTimeout: (cb, ms) => setTimeout(cb, ms),
-  clearTimeout: (h) => clearTimeout(h as number)
+  clearTimeout: (h) => clearTimeout(h as number),
+  now: () => Date.now()
 })
 const geometry = browserGeometry(window)
 const agent = createPageAgent({
@@ -30,6 +31,7 @@ const agent = createPageAgent({
   document,
   // 找按钮、读商品列表时东西不在屏幕里都会自己滚进来，两处都从这里过，不会漏记
   geometry: { ...geometry, scrollIntoView: (el) => { geometry.scrollIntoView(el); gate.scrolled() } },
+  animationFrame: (cb) => requestAnimationFrame(() => { gate.drew(); cb() }),
   send: (channel, payload) => ipcRenderer.send(channel, payload)
 })
 
@@ -52,12 +54,12 @@ for (const channel of channels) {
       const scrolled = agent.reader.scrollEpoch() !== beforeScroll
       // 滚过之后（滚进按钮、挪动或滚动列表）要等页面真的画出一帧，再按只读方式复读坐标：滚动事件和列表重画都在下一帧，
       // 之前读到的位置是旧的，照着点会点偏。一直没有新的一帧就不给能点的坐标（RD-0086）。
-      // 只管商品列表里的按钮：保护弹窗、评论回复框不跟着列表滚动，不等。
+      // 保护弹窗、评论回复框不跟着列表滚动，滚过不用等；但页面已经停止刷新时一样要等到新的一帧（RD-0026）。
       // 软件只会点隐藏的原页（主进程带 before 或 passive 来问）和独立后台页。
       // 剩下的只有联调的单页模式在用：窗口没显示过，一帧都不出，照旧最多等 200 毫秒。
       const inList = target.type === 'explainButton' || target.type === 'cartButton'
-      const strict = inList && (explainOnly || target.before !== undefined || target.passive === true)
-      if (strict ? gate.pending() : scrolled) {
+      const strict = explainOnly || target.before !== undefined || target.passive === true
+      if (scrolled || (strict && (gate.stopped() || (inList && gate.pending())))) {
         gate.wait((drawn) => {
           let settled: PageReply
           try {
