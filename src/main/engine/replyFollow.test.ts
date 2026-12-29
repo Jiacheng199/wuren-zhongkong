@@ -17,6 +17,9 @@ const unsure = (last: ExecResult, ms = LATE_MS): ExecResult => ({
   later: () => new Promise((done) => setTimeout(() => done(last), ms))
 })
 
+/** 按了回车、回复框 5 秒没清空：算没成，但有没有发出去一样说不准，也接着看 */
+const stuck = (last: ExecResult): ExecResult => ({ ...unsure(last), ok: false, pressed: true, detail: '按了回车，但 5 秒内回复框没有清空，评论可能没有发出去，请到百应评论区看一眼' })
+
 function setup(level: 'confirm' | 'auto' = 'confirm') {
   const logStore = createMemoryLogStore()
   const calls: ActionRecord[] = []
@@ -169,6 +172,42 @@ describe('连续 2 次停用的规则不变', () => {
     expect(engine.getState().degraded).toBeUndefined()
   })
 
+  it('退回确认档以后接管又恢复，后来查实其实发出去了：自动档还回去；一直没有的不还', async () => {
+    for (const last of [SENT, NEVER]) {
+      const { engine, results, find, send } = setup('auto')
+      results.push(unsure(last), unsure(NEVER))
+      const first = await send('第一句')
+      await tick(10_000)
+      await send('第二句')
+      engine.takeover('button')
+      engine.resume()
+      expect(engine.getState().degraded).toEqual({ replyAuto: true })
+      await tick(LATE_MS)
+      expect(find(first).status).toBe(last === SENT ? 'succeeded' : 'failed')
+      expect(engine.getState().degraded).toEqual(last === SENT ? undefined : { replyAuto: true })
+    }
+  })
+
+  it('还回去以后又连着 2 次没发出去：照样退回，前面那条才查实也不再还', async () => {
+    const { engine, results, send } = setup('auto')
+    results.push(unsure(SENT), unsure(SENT, 60_000))
+    await send('第一句')
+    await tick(10_000)
+    await send('第二句')
+    engine.takeover('button')
+    engine.resume()
+    await tick(LATE_MS)
+    expect(engine.getState().degraded).toBeUndefined()
+    for (const text of ['第三句', '第四句']) {
+      results.push(NEVER)
+      await send(text)
+      await tick(10_000)
+    }
+    expect(engine.getState().degraded).toEqual({ replyAuto: true, reply: true })
+    await tick(60_000)
+    expect(engine.getState().degraded).toEqual({ replyAuto: true, reply: true })
+  })
+
   it('给讲解让路、没等到回读的：不算次数；后来看到了改成成功，一直没有才告警', async () => {
     const { engine, results, find, send, alerts } = setup()
     results.push({ ...unsure(SENT), yielded: true })
@@ -187,14 +226,51 @@ describe('连续 2 次停用的规则不变', () => {
   })
 })
 
+const byOperator = (engine: ReturnType<typeof createEngine>) => async (text: string): Promise<string> => {
+  const r = engine.replyByOperator({ comment: '发货', replyText: text, replyBody: text, summary: `运营手动回复：${text}` })
+  if (!r.ok) throw new Error(r.message)
+  await tick(0)
+  return r.id
+}
+
+it.each([
+  ['列表里没看到', '发成了', unsure(NEVER), { ok: true, verified: true } as ExecResult, 0],
+  ['列表里没看到', '也没看到', unsure(NEVER), unsure(SENT), 1],
+  ['回复框没清空', '发成了', stuck(NEVER), { ok: true, verified: true } as ExecResult, 0],
+  ['回复框没清空', '也没清空', stuck(NEVER), stuck(SENT), 1]
+] as const)('手动回复 A %s、还在接着看，又回复了 B，B %s：A 的告警留着，最后写明没发出去', async (_a, _b, a, b, left) => {
+  const { engine, results, alerts } = setup()
+  const send = byOperator(engine)
+  results.push(a, b)
+  await send('今天发')
+  await tick(3000)
+  await send('明天发')
+  expect(alerts()).toHaveLength(1 + left)
+  expect(alerts().at(-1)).toBe(`运营手动回复：今天发：${a.detail}`)
+  await tick(LATE_MS)
+  expect(alerts()).toEqual([`运营手动回复：今天发：${NEVER.detail}`])
+  // 有了结论的，下一条发成了就收掉
+  await send('后天发')
+  expect(alerts()).toEqual([])
+})
+
+it('手动回复 A 平台已经说了不让发，改了字再发 B 发成了：A 的告警收掉，不等它看完', async () => {
+  const { engine, results, alerts } = setup()
+  const send = byOperator(engine)
+  const refused: ExecResult = { ok: false, verified: false, pressed: true, detail: '没发出去：5 秒内没有读到。平台提示：内容包含敏感词' }
+  results.push({ ...refused, later: () => new Promise((done) => setTimeout(() => done(refused), LATE_MS)) }, { ok: true, verified: true })
+  await send('今天发')
+  expect(alerts()).toHaveLength(1)
+  await tick(3000)
+  await send('明天发')
+  expect(alerts()).toEqual([])
+  await tick(LATE_MS)
+  expect(alerts()).toEqual([])
+})
+
 it('运营手动回复：后来看到了收掉告警，一直没有就换成没发出去；不算进自动回复的次数', async () => {
   const { engine, results, find, alerts } = setup()
-  const send = async (text: string): Promise<string> => {
-    const r = engine.replyByOperator({ comment: '发货', replyText: text, replyBody: text, summary: `运营手动回复：${text}` })
-    if (!r.ok) throw new Error(r.message)
-    await tick(0)
-    return r.id
-  }
+  const send = byOperator(engine)
   results.push(unsure(SENT))
   const a = await send('今天发')
   expect(alerts()).toHaveLength(1)

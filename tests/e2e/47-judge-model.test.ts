@@ -6,6 +6,7 @@
  * 3. 在那一格点“试一下”，通过了 → 写通了、用了多久，不再写“已经连着几次没答上来”；直播里还没再问过模型，控制台两条告警就收掉。
  * 4. 反馈里有一行：各用哪个模型、答上来几次、最后一次为什么没答上来。
  * 5. 告警挂着、已经暂停（不会再问模型）：关掉“讲解口令”，讲解口令那条当场收掉；换个模型，剩下那条也收掉。
+ * 6. 回复评论的模型连着 3 次没答上来 → 告警；又答上来了 → 自己收掉。
  *
  * 模型接口是假的（换掉主进程的 fetch），不连外网；地址、模型名、密钥都是现编的。界面上用真的鼠标点。
  */
@@ -190,4 +191,36 @@ describe.skipIf(!enabled)('联调：判断口令的模型没答上来', { timeou
     await until('换了模型，剩下那条也收掉', async () => (await alerts()).length === 0, 3_000)
     expect(await health()).toEqual({})
   })
+})
+
+it.skipIf(!enabled)('回复评论的模型连着 3 次没答上来就告警；又答上来了自己收掉，不用点“×”', { timeout: 120_000 }, async () => {
+  requireBuild()
+  const app = await launchWithScreen({
+    config: mockConfig({ commentReply: { enabled: true, level: 'confirm', source: 'model', minIntervalSec: 10, maxPerSession: 60 }, comments: { answers: [], knowledge: { text: '整机保修一年。' } } }),
+    replay: '01:59 欢迎大家'
+  })
+  try {
+    const k = kit(app)
+    const answer = (status: number, body: string): Promise<unknown> => app.run('globalThis.fetch = () => Promise.resolve(new Response(arg.body, { status: arg.status }))', { status, body })
+    await answer(401, '{"error":{"message":"Authentication Fails"}}')
+    await app.js('console', `window.wzk.setModelApi({ url: 'https://llm.example.test/v1', model: 'reply-model', key: ${JSON.stringify(KEY)} })`)
+    await k.switchPage('static=1')
+    await k.resume()
+    await until('过了评论助手的启动宽限期', async () => (await k.uptime()) > 14, 30_000)
+    const ask = (n: number): Promise<unknown> => app.js('page', `window.__mock.addComment('联调观众${n}', '第${n}个问题，保修多久')`)
+    const used = async (): Promise<ModelHealth['reply']> => (await app.js<ModelHealth>('console', 'window.wzk.getModelHealth()')).reply
+    const down = async (): Promise<Alert | undefined> => (await k.state()).alerts.find((a) => a.message.startsWith('回复模型连续'))
+    for (const n of [1, 2, 3]) {
+      await ask(n)
+      await until(`第 ${n} 次没答上来`, async () => (await used())?.failed === n)
+    }
+    expect((await until('告警', down)).message).toContain('Authentication Fails')
+    await answer(200, JSON.stringify({ choices: [{ message: { content: '{"reply":false,"why":"闲聊，与商品无关"}' } }] }))
+    await ask(4)
+    await until('又答上来了', async () => (await used())?.ok === 1)
+    await until('告警自己收掉', async () => (await down()) === undefined, 3_000)
+    expect(await k.problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
+  } finally {
+    await app.close()
+  }
 })

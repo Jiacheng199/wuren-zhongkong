@@ -827,6 +827,17 @@ describe('软件回复列', () => {
     expect((await rows('评论-2026-12-12-1326.csv')).slice(1)[0]!.slice(8, 10)).toEqual(['两天到', '已提出'])
   })
 
+  it('还在看有没有出现时就下播、退出了：写下去就不会再改，不写“还在接着看”', async () => {
+    const r = make()
+    r.setLive(START, 'seen')
+    const reply = (label: string) => ({ text: '两天到', getStatus: () => ({ label, final: false, checking: true as const }) })
+    r.record(entry('测试用户A', '几天到？', { reply: reply('发送后未能确认，还在接着看') }))
+    r.record(entry('测试用户B', '几天能到？', { reply: reply('发送后未能确认，还在接着看（运营手动）') }))
+    r.setLive(undefined)
+    await r.flush()
+    expect((await rows('评论-2026-12-12-1326.csv')).slice(1).map((x) => x[9])).toEqual(['发送后未能确认', '发送后未能确认（运营手动）'])
+  })
+
   it('软件自己发出去的回复读回来时标出来', async () => {
     const r = make()
     r.setLive(START, 'seen')

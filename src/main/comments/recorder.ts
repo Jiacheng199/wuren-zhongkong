@@ -344,7 +344,8 @@ export function createCommentRecorder(options: CommentRecorderOptions): CommentR
       } catch {
         status = undefined
       }
-      replyState = status?.label ?? '已提出'
+      // 写下去就不会再改：下播、退出时还在看的，不写“还在接着看”
+      replyState = status?.label.replace('，还在接着看', '') ?? '已提出'
       if (e.reply.byModel && !replyState.startsWith('模型判断不回')) replyState += '（模型起草）'
     }
     const cells: Record<string, string> = {

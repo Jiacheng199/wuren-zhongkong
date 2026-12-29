@@ -10,8 +10,11 @@ const ACCEPTED = /成功|审核/
 const ABOUT_REPLY = /评论|回复|发送|发言|发布|内容|文字|敏感|违规/
 /** 说的是别的事 */
 const ABOUT_OTHER = /讲解|商品|库存|价格|改价|优惠券|福袋|红包/
-/** 观众的动静，不是平台提示，而且带昵称 */
-const VIEWERS = /来了|条新(?:评论|消息)|进入直播间|加入直播间|加入粉丝|关注了|下单了|购买了|点赞|送出/
+/** 只是说又来了几条，和这条回复没关系（“3 条新评论待审核”） */
+const NEWS = /条新(?:评论|消息)/
+/** 观众的动静，不是平台提示，而且带昵称。明说了评论发没发成的不算（“未下单的用户不能评论”） */
+const VIEWERS = /来了|进入直播间|加入直播间|加入粉丝|关注了|点赞|送出|下单|购买|拍下|中奖/
+const aboutViewer = (t: string): boolean => NEWS.test(t) || (VIEWERS.test(t) && !(ABOUT_REPLY.test(t) && (REFUSED.test(t) || ACCEPTED.test(t))))
 const MAX_TIP_CHARS = 40
 
 export interface ReplyTips {
@@ -23,15 +26,18 @@ export interface ReplyTips {
   text: string
 }
 
-/** 结果会进日志和告警：昵称、发出去的原文、一长串数字都换掉。引号换掉是因为反馈会把引号里的整段抹掉 */
+/**
+ * 结果会进日志、告警和反馈：昵称、发出去的原文、一长串数字都换掉。
+ * 引号里的可能是观众的评论、被截短的回复，自己还可能带引号，所以从第一个引号一直换到最后一个；换成「」，反馈就不会再把它前后的抹掉
+ */
 function clean(tip: string, reply: string, body: string, names: readonly string[]): string {
   let out = tip.split(reply).join('这句话')
   if ([...body].length > 1) out = out.split(body).join('这句话')
   for (const name of names) out = out.split(name).join('观众')
   out = out
+    .replace(/[“"「『‘'](?:([\s\S]*)[”"」』’']|[\s\S]*$)/, (_m, inner?: string) => (inner === '这句话' ? '「这句话」' : '「…」'))
     .replace(/[@＠][^\s，。：:；]+/g, '@观众')
     .replace(/\d{5,}/g, '…')
-    .replace(/[“”"]/g, (q) => (q === '”' ? '」' : '「'))
     .replace(/\s+/g, ' ')
     .replace(/[。；\s]+$/, '')
   const chars = [...out]
@@ -43,7 +49,7 @@ function clean(tip: string, reply: string, body: string, names: readonly string[
  * own：肯定是说这条回复的那些。别的是后来弹的，可能是讲解弹的：没提到评论、发送这些的，写给运营看，不据此下结论
  */
 export function digestTips(raw: readonly string[], reply: string, body: string, viewers: Iterable<string>, own: readonly string[] = raw): ReplyTips {
-  const shown = raw.filter((t) => !VIEWERS.test(t) && (ABOUT_REPLY.test(t) || !ABOUT_OTHER.test(t)))
+  const shown = raw.filter((t) => !aboutViewer(t) && (ABOUT_REPLY.test(t) || !ABOUT_OTHER.test(t)))
   const tips = shown.filter((t) => own.includes(t) || ABOUT_REPLY.test(t))
   const unsure = shown.filter((t) => !tips.includes(t))
   // 长的先换，免得短昵称把长昵称拆开。一个字的不换，换了提示就没法看了
