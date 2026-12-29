@@ -231,7 +231,7 @@ export function createMicWatchdog(options: MicWatchdogOptions): MicWatchdog {
         alert(
           'deviceSilent',
           `麦克风接着，但一直没有声音（重新接了 ${cfg.maxSilentAttempts} 次也一样）：请检查麦克风的静音开关、线有没有插好、` +
-            '开播配置里选的是不是主播用的那个麦克风；插拔或换了设备后软件会自己再试'
+            'Windows 设置 → 系统 → 声音 → 输入里选的是不是主播用的那个麦克风；插拔或换了设备后软件会自己再试'
         )
         return
       }
@@ -242,7 +242,7 @@ export function createMicWatchdog(options: MicWatchdogOptions): MicWatchdog {
         alert(
           'failed',
           `麦克风接不上（${MIC_PROBLEM_TEXT[problem]}，已经重试了 ${cfg.maxAttempts} 次）：请检查麦克风有没有插好、有没有被别的软件独占，` +
-            '接好后点“恢复”或在开播配置里重新选一次麦克风，软件会再试'
+            '接好后点“一键接管”再点“恢复”，软件会再试'
         )
         return
       }
