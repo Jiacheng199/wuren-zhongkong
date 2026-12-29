@@ -262,7 +262,7 @@ describe('createTimeline', () => {
     tl.start()
     vi.advanceTimersByTime(2 * MINUTE)
     expect(engine.submitted).toEqual([])
-    expect(engine.alerts).toEqual([{ code: 'other', feature: 'F0', message: '直播脚本「讲解已下架商品」没执行：商品表里没有商品 gone' }])
+    expect(engine.alerts).toEqual([{ code: 'other', feature: 'F0', key: 'bad', message: '直播脚本「讲解已下架商品」没执行：商品表里没有商品 gone' }])
     tl.stop()
   })
 

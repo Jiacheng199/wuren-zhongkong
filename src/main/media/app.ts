@@ -40,7 +40,7 @@ import { PREVIEW_TEXT, synthesizeSpeech, ttsConfigFromEnv, ttsKey, type Synthesi
 import { CUE_LIMITS, MEDIA_IPC, TTS_VOICES, type MediaStatus } from './types'
 
 export interface InstallMediaOptions {
-  engine: Pick<Engine, 'getState' | 'subscribe' | 'raiseAlert'>
+  engine: Pick<Engine, 'getState' | 'subscribe' | 'raiseAlert' | 'clearAlert'>
   logStore?: Pick<LogStore, 'append'>
   userDataDir: string
   env?: Record<string, string | undefined>
@@ -92,6 +92,7 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
   const store = createMediaStore({ dir: options.userDataDir, files, tts, synthesize })
 
   let server: MediaServer | undefined
+  let serverError = ''
   // 本机素材服务：media 文件夹里的文件，加上货号素材文件夹里扫描到的文件（只认扫描时起的随机名字，取的时候再核对一遍路径）
   const resolveFile = (name: string) => name.startsWith('pm-') ? product.resolveToken(name) : files.resolve(name)
   const serverReady = startMediaServer(resolveFile)
@@ -99,10 +100,11 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
       server = s
     })
     .catch((e: unknown) => {
-      engine.raiseAlert({ code: 'mediaPlayFailed', feature: 'F5', message: `素材播放服务没启动起来，素材播不了：${errText(e)}` })
+      serverError = `素材播放服务没启动起来（${errText(e)}），重开软件再试`
+      engine.raiseAlert({ code: 'mediaPlayFailed', feature: 'F5', key: 'server', message: `素材播放服务没启动起来，素材播不了：${errText(e)}` })
     })
   const urlFor = (name: string): string => {
-    if (!server) throw new Error('素材播放服务还没准备好')
+    if (!server) throw new Error(serverError || '素材播放服务还没准备好，过几秒再试')
     return server.urlFor(name)
   }
 
@@ -164,7 +166,9 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
     onReport: (r) => controller.onPlayerReport(r),
     onSwitchLog: (e) =>
       options.logStore?.append({ at: e.at, feature: 'F5', kind: 'mediaCue', summary: e.summary, status: e.ok ? 'succeeded' : 'failed', ...(e.detail ? { detail: e.detail } : {}) }),
-    onAlert: (message) => engine.raiseAlert({ code: 'mediaPlayFailed', feature: 'F5', message })
+    // 画面还停在素材场景，要运营去切：单独一条，后面别的素材播放失败不顶掉它
+    onAlert: (message) => engine.raiseAlert({ code: 'mediaPlayFailed', feature: 'F5', key: 'obsScene', message }),
+    onAlertSettled: () => engine.clearAlert('mediaPlayFailed', 'obsScene')
   })
   const player = createPlayerWindow({
     statePath: join(options.userDataDir, 'media-player-window.json'),

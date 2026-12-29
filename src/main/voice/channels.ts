@@ -55,7 +55,8 @@ export interface MicSource {
   start(choice?: MicChoice): Promise<void>
   stop(): Promise<void>
   onFrame(listener: (pcm: Int16Array) => void): () => void
-  onError(listener: (message: string) => void): () => void
+  /** kind 为 fallback：麦克风在用，只是选中的没找到、改用了系统默认；不写就是没打开 */
+  onError(listener: (message: string, kind?: 'fallback') => void): () => void
   /** 采集状态（track、AudioContext、设备插拔）；旧的来源可以没有 */
   onStatus?(listener: (report: MicStatusReport) => void): () => void
 }

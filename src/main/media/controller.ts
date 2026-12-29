@@ -347,6 +347,13 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
     if (!file) return fail(cue, origin, cue.source.type === 'tts' ? '文字还没合成成音频（检查语音合成密钥和网络后重新保存）' : '没有选素材文件')
     const path = deps.resolveFile(file)
     if (!path) return fail(cue, origin, `素材文件找不到了（${cue.source.type === 'tts' ? '合成的音频' : cue.source.originalName || file}），请重新选择或重新保存`)
+    let url: string
+    try {
+      url = deps.urlFor(file)
+    } catch (e) {
+      // 素材播放服务的问题，不是播放窗口打不开
+      return fail(cue, origin, errText(e))
+    }
     const settings = deps.getSettings()
     const c: Current = { playId: `play-${++seq}`, cue, origin, since: timers.now(), started: false, position: -1, rewinds: 0 }
     current = c
@@ -357,7 +364,7 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
         cueId: cue.id,
         name: cue.name,
         kind: cue.source.type === 'video' ? 'video' : 'audio',
-        url: deps.urlFor(file),
+        url,
         volume: Math.min(1, Math.max(0, cue.volume / 100)),
         output: { ...settings.output },
         loop: cue.loop === true

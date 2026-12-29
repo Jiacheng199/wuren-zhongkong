@@ -92,8 +92,8 @@ export interface CommentRecorderOptions {
   replyHoldMs?: number
   /** 保留天数。默认 90 */
   retentionDays?: number
-  /** 写失败告警（一次失败期只调一次） */
-  onAlert?: (message: string) => void
+  /** 写失败告警（一次失败期只调一次）；key 分开是哪一件事，两条都可能在 */
+  onAlert?: (message: string, key: 'commentRecord' | 'commentClassify') => void
   /** 写失败后恢复 */
   onRecovered?: () => void
   /** 记录文件或条数变了 */
@@ -200,7 +200,7 @@ export function createCommentRecorder(options: CommentRecorderOptions): CommentR
     let classify: ClassifyBatch | undefined
     try { classify = getClassifier() } catch { /* 接口不可用时保留原始记录 */ }
     const job = classifyRecording(s.path, classify, shutdown.signal).catch(() => {
-      safe(() => options.onAlert?.('本场评论归类未能保存，原评论仍可回看'))
+      safe(() => options.onAlert?.('本场评论归类未能保存，原评论仍可回看', 'commentClassify'))
     })
     jobs.add(job)
     void job.finally(() => jobs.delete(job))
@@ -402,7 +402,7 @@ export function createCommentRecorder(options: CommentRecorderOptions): CommentR
             : code === 'ENOSPC'
               ? '磁盘满了'
               : '稍后会重试'
-        safe(() => options.onAlert?.(`评论记录写不进去（${why}）`))
+        safe(() => options.onAlert?.(`评论记录写不进去（${why}）`, 'commentRecord'))
         safe(options.onChange)
       }
       return false

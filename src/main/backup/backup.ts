@@ -138,6 +138,8 @@ function sessionIdOf(at: number): string {
   return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`
 }
 
+const PUBLIC_MESSAGE = '备份位置是公开可读的：不用密钥也能读到里面的文件。已经停止上传。请把这个桶的读写权限改成“私有”，或者换一个私有的桶，然后点“测试上传”'
+
 const SOURCE_LABELS: Record<string, string> = {
   page: '页面读到的开播时间',
   manual: '运营校正的',
@@ -223,7 +225,8 @@ export function createCloudBackup(options: CloudBackupOptions): CloudBackup {
   let failures = 0
   let lastError: string | undefined
   let lastSuccessAt: number | undefined
-  let alerted = false
+  /** 现在挂着的告警说的是哪件事：连续没传上去（通了会补传）/ 位置公开可读（已经停了，不会自己补传） */
+  let alerted: 'retrying' | 'public' | undefined
   let publicBlocked = false
   let droppedBytes = 0
 
@@ -630,7 +633,7 @@ export function createCloudBackup(options: CloudBackupOptions): CloudBackup {
       if (status === undefined) return { ok: false, message: '连不上阿里云 OSS，检查网络' }
       if (status >= 200 && status < 300) {
         publicBlocked = true
-        return { ok: false, message: '备份位置是公开可读的：不用密钥也能读到里面的文件。已经停止上传。请把这个桶的读写权限改成“私有”，或者换一个私有的桶，然后点“测试上传”' }
+        return { ok: false, message: PUBLIC_MESSAGE }
       }
       s.publicChecked = true
       attempt(() => q.save(s))
@@ -673,7 +676,7 @@ export function createCloudBackup(options: CloudBackupOptions): CloudBackup {
     lastError = undefined
     lastSuccessAt = now()
     if (alerted) {
-      alerted = false
+      alerted = undefined
       attempt(() => options.onRecovered?.())
     }
     if (unreportedDrop.chunks > 0 && active) {
@@ -687,8 +690,10 @@ export function createCloudBackup(options: CloudBackupOptions): CloudBackup {
   const failed = (message: string): void => {
     failures += 1
     lastError = message
-    if ((failures >= alertAfter || publicBlocked) && !alerted) {
-      alerted = true
+    const kind = publicBlocked ? 'public' : failures >= alertAfter ? 'retrying' : undefined
+    // 从“连续没传上去”变成“公开可读、已停”，要换文字；同一件事只提一次
+    if (kind && kind !== alerted) {
+      alerted = kind
       attempt(() => options.onAlert?.(publicBlocked ? `云端备份已停止：${message}` : `云端备份连续 ${failures} 次没传上去：${message}。直播不受影响，内容先留在这台电脑上排队，通了会自动补传`))
     }
   }
@@ -823,7 +828,7 @@ export function createCloudBackup(options: CloudBackupOptions): CloudBackup {
       failures = 0
       lastError = undefined
       if (alerted) {
-        alerted = false
+        alerted = undefined
         attempt(() => options.onRecovered?.())
       }
       const q = getQueue()
@@ -852,6 +857,11 @@ export function createCloudBackup(options: CloudBackupOptions): CloudBackup {
         const anonymous = await client.headAnonymous(creds, key)
         if (anonymous !== undefined && anonymous >= 200 && anonymous < 300) {
           publicBlocked = true
+          // 正挂着“通了会自动补传”：已经停了，换掉
+          if (alerted === 'retrying') {
+            alerted = 'public'
+            attempt(() => options.onAlert?.(`云端备份已停止：${PUBLIC_MESSAGE}`))
+          }
           emit()
           return { ok: false, message: '传上去了，但是这个位置公开可读：不用密钥也能读到文件。直播的话术和评论不能放在这里。请把桶的读写权限改成“私有”，或者换一个私有的桶', ms: now() - started }
         }
@@ -860,7 +870,7 @@ export function createCloudBackup(options: CloudBackupOptions): CloudBackup {
         lastError = undefined
         lastSuccessAt = now()
         if (alerted) {
-          alerted = false
+          alerted = undefined
           attempt(() => options.onRecovered?.())
         }
         emit()

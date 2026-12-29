@@ -25,6 +25,9 @@ export interface PickResult {
   fellBack: boolean
 }
 
+/** “选中的麦克风没找到，已改用系统默认”这条告警的 key：麦克风有没有声音都不影响它，单独提、单独收 */
+export const DEFAULT_MIC_ALERT_KEY = 'defaultMic'
+
 const VIRTUAL_IDS = new Set(['default', 'communications'])
 
 /** Windows 上“默认 - 麦克风 (Realtek...)”这种名字去掉前缀，方便按名字比 */

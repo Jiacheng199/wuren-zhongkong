@@ -77,6 +77,9 @@ const defaultTimers: SelfCheckTimers = {
   clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>)
 }
 
+/** 自检关掉功能的告警单独一条：页面读取也会提、会收 elementMissing（见 executor/wire.ts），两边不互相清掉 */
+const ALERT_KEY = 'selfCheck'
+
 const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 
 /** 语音识别有没有配置：和 src/main/voice/app.ts 选识别服务的规则一致 */
@@ -196,9 +199,9 @@ export function createSelfCheck(options: SelfCheckOptions): SelfCheck {
     if (changed || Object.keys(disabled).length) options.engine.setConfig(withDisabled(config))
     const offs = (Object.keys(disabled) as LeveledFeature[]).map((f) => `${FEATURE_NAMES[f]}（${disabled[f]}）`)
     if (offs.length) {
-      if (changed) options.engine.raiseAlert({ code: 'elementMissing', feature: 'F0', message: `开播自检：页面上找不到需要的元素，已关闭${offs.join('、')}，其余功能照常。请在中控台手动操作这些功能` })
+      if (changed) options.engine.raiseAlert({ code: 'elementMissing', feature: 'F0', key: ALERT_KEY, message: `开播自检：页面上找不到需要的元素，已关闭${offs.join('、')}，其余功能照常。请在中控台手动操作这些功能；页面正常后再点一次“开播自检”会重新打开` })
     } else if (before !== '{}') {
-      options.engine.clearAlert('elementMissing')
+      options.engine.clearAlert('elementMissing', ALERT_KEY)
     }
 
     try {

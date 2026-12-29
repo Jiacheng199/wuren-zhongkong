@@ -65,6 +65,20 @@ export function windowLabel(url: string): string {
   return m?.[1] ?? '界面'
 }
 
+/** 自己的界面给人看的叫法，按“界面 ”加 windowLabel 查（标签条的目录名带大写，windowLabel 认成“界面”） */
+export const UI_LABEL: Record<string, string> = {
+  '界面 console': '控制台',
+  '界面 navigation': '顶部导航',
+  '界面 界面': '标签条',
+  '界面 prompter': '提词屏',
+  '界面 player': '播放窗口',
+  '界面 voice': '麦克风采集',
+  '界面 feedback': '反馈',
+  '界面 config': '开播配置',
+  '界面 media-config': '素材设置',
+  '界面 recap': '复盘'
+}
+
 /**
  * Electron 的 console-message 事件新旧两种形状都认：
  * 新的是 (event) ，event 上有 level（'error' 等）、message、lineNumber、sourceId；
