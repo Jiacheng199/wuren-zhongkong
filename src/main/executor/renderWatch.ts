@@ -3,7 +3,7 @@
  *
  * 为什么要有：百应页面收到后台时放在一个透明、不拦鼠标的窗口里（见 src/main/windows.ts 的 PageWindowControl）。
  * q 路在 Windows 实机上见过这种窗口约 20 分钟完全不刷新（requestAnimationFrame 一帧都没有）。
- * 页面不刷新时虚拟列表不会画出新的行、滚轮滚不动，软件找不到商品、点不准。所以要一直盯着，停了就退回人工。
+ * 页面不刷新时虚拟列表不会画出新的行、滚轮滚不动，软件找不到商品、点不准。所以要一直盯着，停了先告警，一直不恢复再退回人工（见 ./stallGuard）。
  *
  * 做法：页面里的预加载脚本数 requestAnimationFrame，约每 2 秒报一次这段时间画了几帧（bridge.onFrames）。
  * 这里记下最近一次“有新帧”的时刻，连续 stallMs（默认 6 秒）没有新帧就算停了。
@@ -17,9 +17,8 @@
  *   const watch = createRenderWatch({
  *     webContents: mainWindow.page.webContents,
  *     bridge,                                   // installPageAdapter(...).bridge 或只读的页面桥都行
- *     onStalled: (info) => { 调出页面 + engine.takeover(...) + engine.raiseAlert({ code: 'pageStalled', ... }) },
- *     onRecovered: (info) => { engine.clearAlert('pageStalled') }   // 不要自动恢复执行，由运营手动恢复
  *   })
+ *   createStallGuard({ watch, ... })            // 停了以后告警、暂停、调出，见 ./stallGuard
  *   PageWindowState.rendering = watch.getStatus()
  *   // 不用时 watch.dispose()（webContents 销毁时会自己停）
  */
@@ -70,7 +69,7 @@ export interface RenderWatchOptions {
 export interface RenderWatch {
   getStatus(): RenderStatus
   /** 最近一次有新帧的时刻、最近一次心跳的帧率（帧 / 秒），给排查用 */
-  getInfo(): { status: RenderStatus; lastFrameAt?: number; lastBeatAt?: number; fps?: number; loading: boolean }
+  getInfo(): { status: RenderStatus; lastFrameAt?: number; lastBeatAt?: number; fps?: number; loading: boolean; /** 多久没有新帧了，毫秒；正在加载或崩溃了没有 */ noFrameMs?: number }
   dispose(): void
 }
 
@@ -185,7 +184,7 @@ export function createRenderWatch(options: RenderWatchOptions): RenderWatch {
 
   return {
     getStatus: () => status,
-    getInfo: () => ({ status, ...(lastFrameAt !== undefined ? { lastFrameAt } : {}), ...(lastBeatAt !== undefined ? { lastBeatAt } : {}), ...(fps !== undefined ? { fps } : {}), loading: loading || gone }),
+    getInfo: () => ({ status, ...(lastFrameAt !== undefined ? { lastFrameAt } : {}), ...(lastBeatAt !== undefined ? { lastBeatAt } : {}), ...(fps !== undefined ? { fps } : {}), loading: loading || gone, ...(loading || gone ? {} : { noFrameMs: now() - (lastFrameAt ?? clockFrom) }) }),
     dispose
   }
 }

@@ -33,6 +33,7 @@ import type { ExecResult } from '@shared/engine'
 import type { ActionRecord } from '@shared/types'
 import type { InputState, LocateResultEx, LocateTargetEx, PageSnapshotEx } from '../../preload/page/protocol'
 import { formatReplyCoveredMessage } from './blockerMessage'
+import { PageNotReadyError } from './pageNotReady'
 
 export const COMMENT_INPUT = 'commentInput'
 export const HOST_MESSAGE_INPUT = 'hostMessageInput'
@@ -250,6 +251,7 @@ export async function runReply(ctx: ReplyContext, record: ActionRecord, signal: 
     const foundEx = found as LocateResultEx
     // 被弹窗挡住：一下都没点、什么都没填，不算“没发出去”（不计入连续失败）
     if (foundEx.hidden === 'covered') return { ...fail(formatReplyCoveredMessage(foundEx.blockerKind)), pageBusy: true }
+    if (foundEx.undrawn) return { ...fail('百应页面没有在刷新，看到的位置可能是旧的，没有点回复框，也没有发'), pageBusy: true }
     if (!found.visible) return fail('评论回复框被遮住了或不在屏幕内，没有发')
     await ctx.waitClickSlot(signal)
     check()
@@ -344,6 +346,8 @@ export async function runReply(ctx: ReplyContext, record: ActionRecord, signal: 
     }
     const message = error instanceof Error ? error.message : String(error)
     const prefix = error instanceof Bail ? message : `页面操作出错：${message}`
+    // 点之前页面没就绪：一下都没点，和被弹窗挡住一样不计入连续失败
+    if (phase === 'before' && error instanceof PageNotReadyError) return { ...fail(`${message}，没有发送`), pageBusy: true }
     if (phase !== 'typed') return fail(`${prefix}，没有发送`)
     if (error instanceof Bail && !error.tidy) return fail(`${prefix}。没有按回车，也没有再动页面`)
     try {

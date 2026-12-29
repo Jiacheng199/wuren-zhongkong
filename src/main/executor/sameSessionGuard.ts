@@ -132,6 +132,8 @@ export function formatMissingIdentity(missingFields: readonly IdentityField[]): 
   return missingFields.map((f) => FIELD_LABEL[f]).join('、')
 }
 
+export const STALLED_KEY = 'work:stalled'
+
 export function classifyBackgroundGuard(input: {
   snap?: PageSnapshotEx
   workState: WorkPageState
@@ -139,6 +141,8 @@ export function classifyBackgroundGuard(input: {
   hasIndependentPage: boolean
   blocked: boolean
   readOnly: boolean
+  /** 藏着的原页停止刷新了（RD-0026） */
+  stalled?: boolean
 }): GuardVerdict | undefined {
   const { snap, workState, browse, hasIndependentPage, blocked, readOnly } = input
   const identity = analyzeIdentity(snap, browse.conflict)
@@ -212,6 +216,15 @@ export function classifyBackgroundGuard(input: {
     }
   }
 
+  if (workState === 'ready' && input.stalled) {
+    return {
+      blockKey: STALLED_KEY,
+      actionMessage: '百应原页没有在刷新，看到的位置可能是旧的，没有操作。等它恢复，或者点“查看百应页面”看一眼',
+      cartMessage: '未自动补读商品列表：百应原页没有在刷新，恢复后自动补读',
+      identityState: identity.state,
+      missingFields: missing
+    }
+  }
   if (workState !== 'ready') {
     if (workState === 'loading') {
       return {

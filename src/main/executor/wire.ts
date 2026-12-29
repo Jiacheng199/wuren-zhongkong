@@ -567,6 +567,8 @@ export interface InstallOptions {
    * 不传默认返回 true；集成会话可传入 `() => config.get().overrideManualWhileRunning !== false`。
    */
   overrideManualWhileRunning?: () => boolean
+  /** 藏着的原页是不是停止刷新了（见 ./stallGuard）：停着时不点、不滚 */
+  isStalled?: () => boolean
   /**
    * 读全部商品（见 ./cartSweep）。运营手动要求（adapter.sweeper.readAll()）总是可以用；
    * 传了 sweep 才会空闲时自动读，whyNotAllowed / isAllowed 由集成会话组合（比如页面收在后台、页面在刷新）。
@@ -659,7 +661,8 @@ export function installPageAdapter(options: InstallOptions): PageAdapter {
     connection.catalog,
     false,
     options.onSummonOriginal,
-    overrideManual
+    overrideManual,
+    options.isStalled
   )
   const inner = createExecutor({
     ...options.executor,

@@ -278,6 +278,25 @@ describe('RD-0058 隐藏工作页横向越界按钮定位、护栏与滚动还�
     expect(ctx.clicks.map((c) => c.text)).toEqual(Array(clicks).fill('讲解'))
   })
 
+  it('RD-0026：点之前最后一次核对时页面停止刷新了：不点，只算这一次没成，不停掉这个商品', async () => {
+    const ctx = setupHorizontalPage({ viewport: { width: 1124, height: 773 }, scrollableX: true })
+    const snap = ctx.reader.snapshot()
+    const row6 = { ...snap.cart.find((r) => r.cartIndex === 6)!, seenAt: 1 }
+    const explain6 = makeRecord('explain', 6)
+    const locate = ctx.source.locate.bind(ctx.source)
+    ctx.source.locate = async (t) => {
+      const found = await locate(t)
+      return t.passive ? { ...found, visible: false, hidden: 'blocked', undrawn: true } : found
+    }
+    const bridge = originalExplain(ctx.source, snap, explain6, row6, () => {}, async () => {})
+    const exec = createExecutor({ bridge, verifyPollMs: 10, verifyTimeoutMs: 200 })
+
+    const res = await exec.execute(explain6, new AbortController().signal)
+    expect(res).toMatchObject({ ok: false, pageBusy: true })
+    expect(res.detail).toContain('没有在刷新')
+    expect(ctx.clicks).toEqual([])
+  })
+
   describe('RD-0086：1 号在讲，“弹出讲解卡”滚不进屏幕，一下都没点', () => {
     /** 真的引擎 + 执行器 + 隐藏的原页 */
     async function offscreenPop() {

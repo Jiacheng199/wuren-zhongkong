@@ -12,7 +12,7 @@ import { formatRecheckCoveredMessage, isModalBlockedReason } from './blockerMess
 import { browseGuard } from './browseGuard'
 import { COMMENT_INPUT } from './reply'
 import type { ExecutorOptions } from './executor'
-import { PageNotReadyError } from './pageNotReady'
+import { assertDrawn, PageNotReadyError } from './pageNotReady'
 import { liveKey, pairedBridge, sessionKey, settleExplain } from './pairedExplain'
 import { createRenderWatch } from './renderWatch'
 import {
@@ -21,6 +21,7 @@ import {
   classifyBackgroundGuard,
   createDiagnosticLog,
   identityChanged,
+  STALLED_KEY,
   type BackgroundExplainState,
   type GuardVerdict
 } from './sameSessionGuard'
@@ -121,7 +122,9 @@ export function installBackgroundExplain(
   catalog: CartCatalog,
   readOnly = false,
   onSummonOriginal?: () => void,
-  overrideManualWhileRunning?: () => boolean
+  overrideManualWhileRunning?: () => boolean,
+  /** 原页停止刷新了：不点、不滚，等它恢复（RD-0026） */
+  isStalled?: () => boolean
 ) {
   // 单页夹具只用于隔离联调的旧执行器用例，不能用于真实页面。
   if (!BaseWindow || (!app.isPackaged && process.env['WZK_MOCK'] === '1' && process.env['WZK_E2E_PIPE'] && process.env['WZK_E2E_SINGLE_PAGE'] === '1')) return
@@ -206,13 +209,15 @@ export function installBackgroundExplain(
   const sceneChanged = (snap: PageSnapshotEx) =>
     liveKey(snap) !== catalogKey && (!lastLive || identityChanged(lastSnap, snap))
   const originalOnly = () => bound || (!page && work.allowed())
+  const stalled = () => isStalled?.() === true && originalOnly()
   const describeGuard = (snap?: PageSnapshotEx): GuardVerdict | undefined => classifyBackgroundGuard({
     snap: snap ?? lastSnap,
     workState: work.state(),
     browse: browser.info(),
     hasIndependentPage: !!page,
     blocked,
-    readOnly
+    readOnly,
+    stalled: stalled()
   })
   const getState = (): BackgroundExplainState => {
     const browse = browser.info()
@@ -339,7 +344,8 @@ export function installBackgroundExplain(
       const message = verdict?.actionMessage ?? fallbackMessage
       lastBlockKey = blockKey
       recordDiag(snap, false, 'none', blockKey)
-      if (blockKey !== 'guard:blocked' && blockKey !== 'guard:readOnly') {
+      // 停止刷新的告警由主进程统一发，这里不重复
+      if (blockKey !== 'guard:blocked' && blockKey !== 'guard:readOnly' && blockKey !== STALLED_KEY) {
         if (!isAutoPop || lastPopGuardAlertKey !== blockKey) {
           engine.raiseAlert({ code: 'backgroundUnavailable', message })
         }
@@ -358,6 +364,7 @@ export function installBackgroundExplain(
       recordDiag(lastSnap, false, 'none', disposed ? 'disposed' : parent.aborted ? 'aborted' : 'staleBeforeCutoff')
       return cancelled
     }
+    if (stalled()) return blockWithGuard(lastSnap, STALLED_KEY, '百应原页没有在刷新，没有操作')
     const before = engine.getState().currentExplain
     const previous = before?.productId && record.kind === 'explain' && before.cartIndex !== record.cartIndex
       ? seen.rows().find(r => r.cartIndex === before.cartIndex && r.productId === before.productId && r.title === before.title)
@@ -447,6 +454,7 @@ export function installBackgroundExplain(
             if (hit.found && !hit.visible && hit.hidden === 'covered') {
               throw Error(formatRecheckCoveredMessage(hit.blockerKind, '评论回复框'))
             }
+            assertDrawn(hit)
             if (!hit.visible || !hit.rect || hit.rect.x !== rect.x || hit.rect.y !== rect.y ||
                 hit.rect.width !== rect.width || hit.rect.height !== rect.height) throw Error('后台回复框位置变化')
             markInput()
@@ -543,7 +551,7 @@ export function installBackgroundExplain(
     execute, dispose,
     work, originalOnly, describeGuard, getState,
     diagnostics: diags.recent,
-    ready: () => browser.allowed() && !blocked && !disposed && (!engine.getState().pausedAt || engine.getState().mode === 'running' || engine.getState().pausedBy === 'startup'),
+    ready: () => browser.allowed() && !blocked && !disposed && !stalled() && (!engine.getState().pausedAt || engine.getState().mode === 'running' || engine.getState().pausedBy === 'startup'),
     reader(key: string) {
       if (disposed || blocked || catalogKey !== key || active) throw Error('正在等待同场后台页')
       return open(key).bridge

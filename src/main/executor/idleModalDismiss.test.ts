@@ -31,6 +31,8 @@ function makeHarness(options?: {
   verifyPollMs?: number
   sticky?: boolean
   locateResult?: LocateResultEx
+  /** 页面没有在刷新 */
+  undrawn?: () => boolean
   clickThrows?: Error
   loginAfterClick?: boolean
   /** 点之前最后一次核对时插一脚（比如刚好被暂停） */
@@ -97,6 +99,7 @@ function makeHarness(options?: {
     async locate(target: LocateTargetEx & { passive?: boolean }) {
       expect(target).toEqual({ type: 'idleProtectionResume', passive: true })
       if (options?.locateResult) return options.locateResult
+      if (options?.undrawn?.()) return { found: true, visible: false, hidden: 'blocked', undrawn: true, rect: BTN_RECT, text: '恢复' }
       if (!modalOpen) return { found: false }
       return { found: true, visible: true, rect: BTN_RECT, text: '恢复' }
     },
@@ -180,6 +183,32 @@ function makeHarness(options?: {
 }
 
 describe('RD-0072：百应“长时间未操作”闲置保护弹窗自动点击“恢复”控制器', () => {
+  it('RD-0026：页面没有在刷新：先不点、也不暂停，恢复刷新后再点一次；等的时候被暂停就不点了', async () => {
+    vi.useFakeTimers()
+    try {
+      for (const paused of [false, true]) {
+        // 第二次问（点之前核对）才发现停了，也一样等
+        let asks = 0
+        let drawing = false
+        const h = makeHarness({ mode: 'running', undrawn: () => !drawing && ++asks !== 3 })
+        h.emitSnap({ modalOpen: true })
+        await vi.advanceTimersByTimeAsync(5000)
+        expect(asks).toBeGreaterThan(4)
+        expect(h.clicks).toBe(0)
+        expect(h.summons).toEqual([])
+        if (paused) h.setMode('paused')
+        drawing = true
+        await vi.advanceTimersByTimeAsync(3000)
+        expect(h.clicks).toBe(paused ? 0 : 1)
+        expect(h.modalOpen).toBe(paused)
+        expect(h.summons).toEqual([])
+        h.dismisser.dispose()
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('运行中且已开播时自动定位并点击“恢复”，回读关闭后记录审计日志、不暂停也不切回原页', async () => {
     const h = makeHarness({ mode: 'running' })
     h.emitSnap({ modalOpen: true })

@@ -4,7 +4,7 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import type { EngineState, PageWindowState } from '@shared/types'
-import { afterExplainNow, cartFreshness, explainButton, filterCart, formatPrice, inflightOutcome, showOperator, type Inflight, type RowMessage } from './operator'
+import { afterExplainNow, cartFreshness, explainButton, filterCart, formatPrice, inflightOutcome, showOperator, stalledText, type Inflight, type RowMessage } from './operator'
 import type { CartReadControl, ConsoleActions, PageWindowControl } from './source'
 import { backgroundGuideView } from './backgroundGuide'
 import { cartReadLine, readAllButton } from './cartRead'
@@ -126,7 +126,13 @@ export function OperatorPanel({ state, page, pageControl, actions, readOnly, now
       {sections.readBar && cartRead.available && <CartReadBar control={cartRead} now={now} />}
       {sections.stalledWarning && page?.rendering === 'stalled' && (
         <div className="op-stalled" role="alert">
-          后台页面停止刷新了：列表可能不是最新，代点讲解可能点不准。点下面的“查看百应页面”看一眼。
+          <span>{stalledText(page)}</span>
+          {page.hidden !== false && pageControl && (
+            <button type="button" className="btn btn-small" disabled={pageBusy} onClick={() => pageControl.toggle(true)}>
+              查看百应页面
+            </button>
+          )}
+          {pageError && !guide && <div className="op-bg-guide-error">{pageError}</div>}
         </div>
       )}
       {!sections.list ? null : cart && cart.length > 0 ? (

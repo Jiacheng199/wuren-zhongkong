@@ -74,6 +74,8 @@ export interface LocateResultEx extends LocateResult {
    * - blocked：中心点在屏幕里，但点到的是按钮外面那一层（按钮本身 pointer-events: none，常见于按钮变灰、页面正在刷新）。
    */
   hidden?: 'covered' | 'offscreen' | 'blocked'
+  /** 页面没有在刷新，所以不给能点的位置（这时 hidden 是 blocked） */
+  undrawn?: boolean
   /** 按钮是灰的（disabled、aria-disabled="true"）。看得见也不该点 */
   disabled?: boolean
   /** 挡在上面的东西的形状（标签、class、大小、字数；不带文字内容）。只有 covered 时才有 */

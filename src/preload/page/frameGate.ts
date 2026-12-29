@@ -7,17 +7,24 @@ export interface FrameTimers {
   requestFrame(cb: () => void): unknown
   setTimeout(cb: () => void, ms: number): unknown
   clearTimeout(handle: unknown): void
+  now(): number
 }
 
 /** 软件让页面滚动以后，页面要到下一帧才派发滚动事件、重画列表。在那之前读到的按钮位置是旧的 */
 export function createFrameGate(timers: FrameTimers) {
   let seq = 0
   let drawn = 0
+  let drawnAt = timers.now()
+  const drew = (): void => { drawnAt = timers.now() }
   return {
+    /** 页面画了一帧（帧心跳一直在数，每一帧都来说一声） */
+    drew,
+    /** 有一阵子没画了：页面可能已经停止刷新，看到的位置不一定还对（RD-0026） */
+    stopped: (): boolean => timers.now() - drawnAt > FRAME_WAIT_MS,
     /** 刚滚过 */
     scrolled(): void {
       const mine = ++seq
-      timers.requestFrame(() => { drawn = Math.max(drawn, mine) })
+      timers.requestFrame(() => { drew(); drawn = Math.max(drawn, mine) })
     },
     /** 滚过、还没画出新的一帧 */
     pending: (): boolean => drawn < seq,
@@ -31,13 +38,13 @@ export function createFrameGate(timers: FrameTimers) {
         done(ok)
       }
       const timer = timers.setTimeout(() => finish(false), maxMs)
-      timers.requestFrame(() => finish(true))
+      timers.requestFrame(() => { drew(); finish(true) })
     }
   }
 }
 
-/** 一直没画出新的一帧：按钮位置可能是旧的，不给能点的结果。当成“页面暂时不收点击”，主进程会等一等再看 */
+/** 一直没画出新的一帧：位置可能是旧的，不给能点的结果。当成“页面暂时不收点击”，主进程会等一等再看 */
 export function stalePosition(result: LocateResultEx): LocateResultEx {
   if (!result.found || !result.visible) return result
-  return { ...result, visible: false, hidden: 'blocked', diag: '滚动之后页面一直没有刷新，按钮的位置可能是旧的' }
+  return { ...result, visible: false, hidden: 'blocked', undrawn: true, diag: '页面一直没有刷新，看到的位置可能是旧的' }
 }

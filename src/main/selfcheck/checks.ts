@@ -153,7 +153,7 @@ export function checkPageWindow(pw: PageWindowState): CheckItem {
       details: ['页面不刷新时，软件读到的可能是旧内容，也滚不动列表、点不准'],
       advice: pw.separate
         ? '在控制台点“查看百应页面”把页面调出来，确认内容在动以后再收到后台，然后点“重新检查”。反复出现就让页面一直显示着'
-        : '在顶部点“百应”，确认页面恢复刷新后回到“直播控制”，再点“重新检查”。'
+        : '在顶部点“百应”，再点标签栏的“直播中控台”，确认页面恢复刷新后回到“直播控制”，再点“重新检查”。'
     }
   }
   if (!pw.separate) return { ...base, status: 'pass', summary: '嵌在主窗口里', details: [] }
@@ -441,7 +441,7 @@ const MUST_HANDLE: Partial<Record<AlertCode, string>> = {
   priceOutOfRange: '到“开播配置”里检查价格上下限和秒杀价',
   offline: '检查网络连接',
   duplicateConsole: '关掉其他地方打开的中控台',
-  pageStalled: '百应页面已经自动调出来了：确认页面正常显示、内容在动，再收到后台；反复出现就让页面一直显示着',
+  pageStalled: '点标签栏的“直播中控台”看一下百应原页，确认内容在动，再切到别的标签或点“后台运行”；反复出现就在“反馈”里报给开发',
   pageBlocked: '百应页面弹出了“长时间未操作”保护弹窗或全屏遮罩：先在百应原页点弹窗里的“恢复”或关闭弹窗，再点控制台“恢复”'
 }
 

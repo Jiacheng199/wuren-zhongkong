@@ -973,7 +973,7 @@ describe('RD-0087：一下没读全、没就绪只算这一次没成，真故障
   ]
 
   /** 正在讲 5 号。patch 决定每次读到的页面：reads 从点“讲解”起算第几次读，clicks 是已经点了几次 */
-  function setup(patch: (reads: number, clicks: number) => Patch | undefined = () => undefined, base: Patch = {}) {
+  function setup(patch: (reads: number, clicks: number) => Patch | undefined = () => undefined, base: Patch = {}, isStalled?: () => boolean) {
     const { front } = makeFront()
     const engine = createEngine({ logStore: createMemoryLogStore(), allowAuto: true })
     engine.setConfig({ products: [], voice: DEFAULT_VOICE, timeline: [], levels: { F1: 'hint', F2: 'confirm', F3: 'hint' }, limits: DEFAULT_LIMITS, keepExplain: { enabled: true, intervalSec: 10 } })
@@ -1015,7 +1015,7 @@ describe('RD-0087：一下没读全、没就绪只算这一次没成，真故障
     } as unknown as PageBridgeEx
     const connection = connectPageToEngine(source, engine)
     const onSummonOriginal = vi.fn()
-    const bg = installBackgroundExplain(front as never, source, RULES, engine, connection.catalog, false, onSummonOriginal)!
+    const bg = installBackgroundExplain(front as never, source, RULES, engine, connection.catalog, false, onSummonOriginal, undefined, isStalled)!
     const push = (extra: Patch = {}) => { const s = { ...plain(), ...extra }; for (const fn of listeners) fn(s) }
     push()
     const exec = createExecutor({ bridge: source, backgroundAction: bg.execute, verifyPollMs: 10, verifyTimeoutMs: 300 })
@@ -1025,7 +1025,7 @@ describe('RD-0087：一下没读全、没就绪只算这一次没成，真故障
       const record = makeExplainRecord(n, ++at)
       return exec.execute(kind === 'explain' ? record : { ...record, id: `act-pop-${at}`, kind, reason: { type: 'keepExplain', cartIndex: n, round: 1 } }, new AbortController().signal)
     }
-    return { front, engine, run, push, hooks, onSummonOriginal, clicks: () => clicks, dispose: () => { bg.dispose(); connection.dispose() } }
+    return { bg, front, engine, run, push, hooks, onSummonOriginal, clicks: () => clicks, dispose: () => { bg.dispose(); connection.dispose() } }
   }
   const running = (t: ReturnType<typeof setup>) => {
     expect(t.engine.getState().mode).toBe('running')
@@ -1038,6 +1038,29 @@ describe('RD-0087：一下没读全、没就绪只算这一次没成，真故障
     expect(await t.run('explain', 3)).toMatchObject({ ok: true, verified: true })
     expect(t.clicks()).toBe(1)
     running(t)
+    t.dispose()
+  })
+
+  it('RD-0026：原页停止刷新时，讲解、续弹、补读一律不动页面，不暂停、不重复告警；恢复刷新后照常点', async () => {
+    let stalled = true
+    const t = setup(undefined, {}, () => stalled)
+    const view = vi.fn()
+    t.hooks.view = view
+    t.hooks.read = view
+    for (const [kind, n] of [['explain', 3], ['explainPop', 5]] as const) {
+      const result = await t.run(kind, n)
+      expect(result).toMatchObject({ ok: false, skipped: true, guardBlockKey: 'work:stalled' })
+      expect(result.detail).toContain('没有在刷新')
+    }
+    expect(t.bg.ready()).toBe(false)
+    expect(t.bg.describeGuard()?.cartMessage).toContain('没有在刷新，恢复后自动补读')
+    expect(view).not.toHaveBeenCalled()
+    expect(t.clicks()).toBe(0)
+    running(t)
+    stalled = false
+    expect(t.bg.ready()).toBe(true)
+    expect(await t.run('explain', 3)).toMatchObject({ ok: true, verified: true })
+    expect(t.clicks()).toBe(1)
     t.dispose()
   })
 

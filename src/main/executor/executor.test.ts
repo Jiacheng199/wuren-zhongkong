@@ -106,6 +106,24 @@ describe('执行器：讲解', () => {
     expect(bridge.clicks).toHaveLength(1)
   })
 
+  it('RD-0026：页面停止刷新，等了几秒还是没有新的一帧：不点、不去滚列表，写明原因；中途又刷新了就照常点', async () => {
+    for (const recoverMs of [Infinity, 3000]) {
+      const { bridge, run } = setup()
+      const from = Date.now()
+      const locate = bridge.locate.bind(bridge)
+      bridge.locate = async (t) => {
+        const found = await locate(t)
+        return Date.now() - from < recoverMs ? { ...found, visible: false, hidden: 'blocked', undrawn: true, diag: '页面一直没有刷新，看到的位置可能是旧的' } as never : found
+      }
+      const result = await run(record('explain', { cartIndex: 3 }))
+      if (recoverMs === Infinity) {
+        expect(result).toMatchObject({ ok: false, pageBusy: true, detail: expect.stringContaining('页面一直没有刷新') })
+      } else expect(result).toMatchObject({ ok: true, verified: true })
+      expect(bridge.clicks).toHaveLength(recoverMs === Infinity ? 0 : 1)
+      expect(bridge.scrolls).toEqual([])
+    }
+  })
+
   describe('RD-0086：点之前核对发现按钮挪了位置', () => {
     const moved = buttonMoved({ x: 1, y: 2, width: 3, height: 4 }, { rect: { x: 5, y: 6, width: 3, height: 4 } })!
 

@@ -354,7 +354,7 @@ describe('百应页面放进独立窗口 / 收到后台', () => {
   it('pageStalled 告警：开播前必须处理，并给处理办法', () => {
     const item = checkAlerts([alert('pageStalled', '收在后台的百应页面停止刷新了，已自动调出')])
     expect(item.status).toBe('fail')
-    expect(item.advice).toContain('再收到后台')
+    expect(item.advice).toContain('直播中控台')
   })
   it('页面现在还停着：pageStalled 告警归“百应页面窗口”那一项，不重复列', () => {
     const alerts = [alert('pageStalled', '停止刷新了')]

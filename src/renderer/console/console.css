@@ -297,7 +297,7 @@ button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 .op-head .section-title { margin-bottom: 6px; }
 .op-fresh { font-size: 12px; color: var(--muted); white-space: nowrap; font-family: var(--font-num); }
 .op-fresh.is-stale { color: var(--warn); font-weight: 600; }
-.op-stalled { margin-bottom: 6px; padding: 7px 10px; border-radius: 8px; border-left: 4px solid var(--danger); background: rgba(255, 77, 79, .12); color: #ff9a9c; font-size: 13px; font-weight: 600; line-height: 1.4; }
+.op-stalled { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; margin-bottom: 6px; padding: 7px 10px; border-radius: 8px; border-left: 4px solid var(--danger); background: rgba(255, 77, 79, .12); color: #ff9a9c; font-size: 13px; font-weight: 600; line-height: 1.4; }
 .op-search { display: flex; gap: 6px; margin-bottom: 6px; }
 .op-input { flex: 1; min-width: 0; padding: 6px 10px; border-radius: 6px; border: 1px solid #4a505a; background: var(--bg); color: var(--text); font: inherit; font-size: 14px; }
 .op-input:focus { outline: 2px solid var(--info); outline-offset: 0; border-color: transparent; }

@@ -162,7 +162,7 @@ export interface WzkApi extends ImportApi {
   dismissAlert(id: string): Promise<{ ok: boolean; message?: string }>
   /** 百应页面是不是在独立窗口里、现在是显示着还是收在后台 */
   getPageWindowState(): Promise<PageWindowState>
-  /** true = 把百应页面调出来（同时暂停，等于一键接管，要运营手动恢复）；false = 收到后台。页面不在独立窗口里时拒绝 */
+  /** true = 把百应原页调到前面看（不暂停；原页在前面时软件不点）；false 现在一律拒绝，收回去用标签栏或“后台运行” */
   setPageSummoned(summoned: boolean): Promise<{ ok: boolean; message?: string; state: PageWindowState }>
   /** 一键开启“后台运行”（或切回已打开的直播浏览页），复用 webTabs 同一入口，不跳过同场确认 */
   enterBackgroundBrowse?(): Promise<{ ok: boolean; message?: string; state?: PageWindowState }>

@@ -30,7 +30,9 @@ export const IDLE_MODAL_DEFAULTS = {
   /** 点击后等待弹窗关闭并回读确认的最长时间（毫秒） */
   verifyTimeoutMs: 1500,
   /** 回读轮询间隔（毫秒） */
-  verifyPollMs: 120
+  verifyPollMs: 120,
+  /** 页面没有在刷新时先不点，隔这么久再看（毫秒）。一直不刷新的，主进程会暂停，这里跟着停手（RD-0026） */
+  undrawnRetryMs: 1000
 } as const
 
 export interface IdleModalDismisserOptions {
@@ -93,6 +95,14 @@ export function createIdleModalDismisser(options: IdleModalDismisserOptions): Id
   let failedForCurrentModal = false
   /** 本轮弹窗上已经点过“恢复”：之后不能再说“软件未点击” */
   let clickedForCurrentModal = false
+  let undrawnTimer: ReturnType<typeof setTimeout> | undefined
+
+  const retryWhenDrawn = (): void => {
+    clearTimeout(undrawnTimer)
+    undrawnTimer = setTimeout(() => {
+      if (lastSnap && isLiveIdleModal(lastSnap)) void attemptAutoDismiss(lastSnap)
+    }, IDLE_MODAL_DEFAULTS.undrawnRetryMs)
+  }
 
   const safeLog = (entry: Omit<LogEntry, 'id' | 'at'>): void => {
     try {
@@ -190,6 +200,7 @@ export function createIdleModalDismisser(options: IdleModalDismisserOptions): Id
 
       const located = await bridge.locate({ type: 'idleProtectionResume', passive: true })
       if (signal.aborted || disposed) return
+      if (located.undrawn) return retryWhenDrawn()
       if (!located.found || !located.visible || located.disabled || !located.rect || located.text?.trim() !== '恢复') {
         lastAttemptAt = now()
         escalate(
@@ -211,6 +222,10 @@ export function createIdleModalDismisser(options: IdleModalDismisserOptions): Id
         if (!isLiveIdleModal(recheckSnap)) throw new ClickAbortedError()
         const recheck = await bridge.locate({ type: 'idleProtectionResume', passive: true })
         const r = recheck.rect
+        if (recheck.undrawn) {
+          retryWhenDrawn()
+          throw new ClickAbortedError()
+        }
         if (
           !recheck.found ||
           !recheck.visible ||
@@ -333,6 +348,7 @@ export function createIdleModalDismisser(options: IdleModalDismisserOptions): Id
     dispose() {
       if (disposed) return
       disposed = true
+      clearTimeout(undrawnTimer)
       inFlight?.abort()
       inFlight = undefined
       off.forEach((fn) => fn())

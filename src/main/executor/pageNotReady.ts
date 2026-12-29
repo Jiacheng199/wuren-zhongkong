@@ -7,6 +7,11 @@ import type { LocateResultEx } from '../../preload/page/protocol'
  */
 export class PageNotReadyError extends Error {}
 
+/** 点之前最后一次核对时页面没有在刷新，看到的位置可能是旧的：不点，只算这一次没成（RD-0026） */
+export function assertDrawn(found: Pick<LocateResultEx, 'undrawn'>): void {
+  if (found.undrawn) throw new PageNotReadyError('百应页面没有在刷新，看到的位置可能是旧的')
+}
+
 /** 点之前最后一次核对，只有按钮的位置变了（页面刚重画、宽度刚变、列表刚挪动），一下都没点：可以重新找一次再点 */
 export class ButtonMovedError extends PageNotReadyError {}
 

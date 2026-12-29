@@ -14,6 +14,13 @@ export function showOperator(page: PageWindowState | null | undefined): boolean 
   return page != null
 }
 
+/** 百应原页停止刷新时那条红字。藏着时旁边有“查看百应页面”按钮；已经在前面了就说清楚点哪里 */
+export function stalledText(page: Pick<PageWindowState, 'hidden'>): string {
+  return page.hidden === false
+    ? '百应页面停止刷新了，看到的可能不是最新的。一直不动就点标签栏左边的重新加载，软件会暂停，好了再点“恢复”。'
+    : '百应原页藏在后面，停止刷新了：这里的商品和讲解状态可能不是最新的，讲解和回复先不点。'
+}
+
 /**
  * 按输入筛选。输入纯数字：序号正好等于它的排最前，其次是序号以它开头的（输入 3 时 3、30–39 都在）；
  * 输入文字：标题里包含它的。空输入原样返回（按序号排好）。

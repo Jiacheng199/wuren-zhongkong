@@ -9,7 +9,9 @@ const h = vi.hoisted(() => ({
   frames: [] as (() => void)[],
   epoch: 0,
   x: 900,
-  scrolls: false
+  scrolls: false,
+  /** 帧心跳那边约下一帧用的 */
+  animationFrame: undefined as undefined | ((cb: () => void) => unknown)
 }))
 vi.mock('electron', () => ({
   ipcRenderer: {
@@ -19,8 +21,8 @@ vi.mock('electron', () => ({
 }))
 vi.mock('./page/geometry', () => ({ browserGeometry: () => ({ scrollIntoView() {} }) }))
 vi.mock('./page/agent', () => ({
-  createPageAgent: ({ geometry }: { geometry: { scrollIntoView(el: unknown): void } }) => ({
-    start() {},
+  createPageAgent: ({ geometry, animationFrame }: { geometry: { scrollIntoView(el: unknown): void }; animationFrame(cb: () => void): unknown }) => ({
+    start() { h.animationFrame = animationFrame },
     reader: { scrollEpoch: () => h.epoch },
     handle(channel: string, payload: { passive?: boolean }) {
       // 和 ./page/reader 一样：找按钮、读商品列表时东西不在屏幕里，都用 scrollIntoView 挪进来；只有找按钮记次数
@@ -131,6 +133,30 @@ it('RD-0086：独立后台页读商品列表时把列表挪进了屏幕，还没
   h.x = 944
   frame()
   expect(h.replies).toHaveLength(4)
+  expect(last()).toMatchObject({ result: { visible: true, rect: { x: 944 } } })
+})
+
+it.each([
+  ['讲解按钮', button],
+  ['点之前复核按钮', { ...button, before: undefined, passive: true }],
+  ['评论回复框', { type: 'input', key: 'commentInput', passive: true }],
+  ['保护弹窗的“恢复”', { type: 'idleProtectionResume', passive: true }]
+])('RD-0026：没滚过，但页面 1.1 秒以上没画过一帧，问%s的位置：等到新的一帧才给，等不到就不给能点的', (_what, target) => {
+  h.animationFrame!(() => {})
+  frame()
+  vi.advanceTimersByTime(1000)
+  ask(PAGE_CHANNELS.locate, target)
+  expect(last()).toMatchObject({ result: { visible: true } })
+  vi.advanceTimersByTime(200)
+  ask(PAGE_CHANNELS.locate, target)
+  expect(h.replies).toHaveLength(1)
+  vi.advanceTimersByTime(1100)
+  expect(h.replies).toHaveLength(2)
+  expect(last()).toMatchObject({ result: { visible: false, hidden: 'blocked', undrawn: true } })
+  // 又开始画了：给新的位置
+  ask(PAGE_CHANNELS.locate, target)
+  h.x = 944
+  frame()
   expect(last()).toMatchObject({ result: { visible: true, rect: { x: 944 } } })
 })
 

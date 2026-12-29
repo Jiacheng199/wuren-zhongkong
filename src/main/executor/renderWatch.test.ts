@@ -71,6 +71,20 @@ describe('帧心跳', () => {
     expect(watch.getInfo()).toMatchObject({ status: 'ok', fps: 60, loading: false })
   })
 
+  it('noFrameMs：多久没有新帧了；加载时没有，加载完重新算', () => {
+    const { wc, watch, run } = setup()
+    run(4000, 60)
+    expect(watch.getInfo().noFrameMs).toBe(0)
+    run(8000, 0)
+    expect(watch.getInfo()).toMatchObject({ status: 'stalled', noFrameMs: 8000 })
+    wc.startLoading()
+    expect(watch.getInfo().noFrameMs).toBeUndefined()
+    vi.advanceTimersByTime(3000)
+    wc.stopLoading()
+    vi.advanceTimersByTime(1000)
+    expect(watch.getInfo().noFrameMs).toBe(1000)
+  })
+
   it('一直有帧：不报停', () => {
     const { watch, events, run } = setup()
     run(60_000, 100)
