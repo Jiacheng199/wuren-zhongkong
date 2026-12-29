@@ -20,10 +20,10 @@ const table = buildTable(
     { 抖店商品ID: C, 商品名称: '没填货号的', 跟高: '4' }
   ]).rows
 )
-const pick = (explain: EngineState['currentExplain'], over: { cart?: CartRow[]; products?: Product[]; empty?: boolean; noCatalog?: boolean } = {}) => {
+const pick = (explain: EngineState['currentExplain'], over: { cart?: CartRow[]; cartPartial?: true; products?: Product[]; empty?: boolean; noCatalog?: boolean } = {}) => {
   const products = over.products ?? []
   const catalog = { resolve: (q: Parameters<typeof table.resolve>[0]) => (over.empty ? ({ ok: false, reason: 'empty' } as const) : table.resolve(q, () => products)), list: () => table.items }
-  return pickProductCard({ explain, ...(over.cart ? { cart: over.cart } : {}), products, ...(over.noCatalog ? {} : { catalog }), now: NOW })
+  return pickProductCard({ explain, ...(over.cart ? { cart: over.cart } : {}), cartPartial: over.cartPartial, products, ...(over.noCatalog ? {} : { catalog }), now: NOW })
 }
 const row = (cartIndex: number, pageRowId: string | undefined, title = '页面上的标题'): CartRow => ({ cartIndex, title, explaining: true, ...(pageRowId ? { pageRowId } : {}) })
 
@@ -61,7 +61,13 @@ describe('弹哪一款、上屏什么', () => {
       const r = pick(...args)
       return r.ok ? '弹了' : r.message
     }
-    expect(why(undefined)).toBe('现在没有正在讲解的商品，没弹')
+    const idle = { ...row(4, B), explaining: false }
+    expect(why(undefined, { cart: [idle] })).toBe('现在没有正在讲解的商品，没弹')
+    // 列表没读到、只读到一部分：正在讲的可能在没读到的那几行里，不能说没在讲
+    const unread = '还没读到谁在讲解，没弹。在操作台点“读全部商品”，读到再点一次'
+    expect(why(undefined)).toBe(unread)
+    expect(why(undefined, { cart: [] })).toBe(unread)
+    expect(why(undefined, { cart: [idle], cartPartial: true })).toBe(unread)
     expect(why(row(3, A), { empty: true })).toBe('产品信息表还是空的，没弹')
     expect(why(row(3, A), { noCatalog: true })).toBe('产品信息表还是空的，没弹')
     expect(why(row(5, '3800000000000000009'))).toBe('产品信息表里没有 5 号这一款，没弹')

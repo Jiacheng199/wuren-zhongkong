@@ -58,6 +58,8 @@ export interface ModelFailure {
   status?: number
   /** 最多等多久（毫秒），超时才有 */
   limitMs?: number
+  /** 起草评论回复时开着 DeepSeek 的“深度思考” */
+  thinking?: true
 }
 
 export interface ModelApiEffective {

@@ -5,6 +5,9 @@
  *    紧急的话看得到，普通的话不丢；到点收起、再点重新计时、提前收起；一键接管暂停中照样弹；弹着时换了商品跟着换，换到表里没有的说一声；
  *    弹着时关掉提词屏，再点说提词屏没开。
  * 2. 自动弹：在开播配置“提词屏”页真的点开开关、改成 3 秒、保存；换商品弹一次，同一款续弹讲解卡不再弹。
+ * 3. 小窗口里正在写评论回复，又弹着商品信息、刚给主播发过一句：输入框整个露着；收起回复，两行都在，滚到底最后一行没被盖住。
+ *    窗口够高、评论折叠起来、提词屏没显示出来时，写着回复也两行都在。
+ *    列表只读到一部分时弹，说还没读到谁在讲解。
  *
  * 界面上全用真的鼠标点，窗口用最小的。全程不碰百应页面。
  */
@@ -193,6 +196,84 @@ describe.skipIf(!enabled)('联调：弹商品信息', { timeout: 120_000 }, () =
       await until('控制台知道提词屏关了', async () => (await app.js<string>('console', "document.querySelector('.pmsg').innerText")).includes('打开提词屏'))
       await m.pop()
       await until('说提词屏没开', async () => (await m.problem()) === '提词屏没开，主播看不到，没弹')
+      expect(await m.k.problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
+    } finally {
+      await app.close()
+    }
+  })
+
+  it('正在写评论回复：商品信息那一行先让开，输入框整个露着；收起回复就回来，滚到底最后一行也没被盖住', async () => {
+    requireBuild()
+    const app = await start(launchApp, { prompterScreen: { ...mockConfig().prompterScreen, productCard: { seconds: 30, autoOnSwitch: false } } as SessionConfig['prompterScreen'] })
+    try {
+      const m = cardKit(app)
+      await m.begin()
+      await m.openPrompter()
+      await m.explain(3)
+      await app.js('page', "window.__mock.addComment('联调观众甲', '这双鞋偏大还是偏小呀')")
+      await until('控制台读到了评论', () => app.js('console', "!!document.querySelector('.comment-activity summary')"))
+      await m.click('console', '点开“最近评论”', "document.querySelector('.comment-activity summary')")
+      const inRow = (label: string): string => `[...([...document.querySelectorAll('.ca-row')].find((r) => r.innerText.includes('偏大还是偏小'))?.querySelectorAll('button') ?? [])].find((b) => b.innerText.trim() === '${label}')`
+      await m.click('console', '点这条的“回复”', inRow('回复'))
+      // 紧急的留 1 分钟，下面这一串做完它还在
+      await app.js('console', "window.wzkPrompter.messages.send({ text: '语速放慢一点', level: 'urgent' })")
+      await m.pop()
+      const popped = (): Promise<boolean> => app.js('console', "(document.querySelector('.pmsg-popped')?.offsetHeight ?? 0) > 0")
+      await until('提词屏上弹出来了', m.card, 1_000)
+      await until('控制台知道弹着，发过的那句也在', () => app.js('console', "!!document.querySelector('.pmsg-popped') && document.querySelector('.pmsg-pop').innerText.includes('语速放慢一点')"))
+      expect(await popped()).toBe(false)
+      expect(await app.js('console', `(() => { const el = document.querySelector('.ca-form textarea'), r = el.getBoundingClientRect(); return [r.top + 2, r.top + r.height / 2, r.bottom - 2].map((y) => el.contains(document.elementFromPoint(r.x + r.width / 2, y))) })()`)).toEqual([true, true, true])
+
+      // 不挡的时候照样显示：评论折叠起来了，窗口够高
+      const summary = "document.querySelector('.comment-activity summary')"
+      await m.click('console', '折叠“最近评论”', summary)
+      await until('折叠起来就两行都在', popped, 1_000)
+      await m.click('console', '再点开“最近评论”', summary)
+      await until('又让开', async () => !(await popped()), 1_000)
+      const consoleHeight = async (height: number): Promise<void> => {
+        await app.run(`
+          const wc = h.need('console')
+          const view = h.electron.BaseWindow.getAllWindows().flatMap((w) => w.contentView.children).find((v) => v.webContents === wc)
+          h.small ??= view.getBounds().height
+          view.setBounds({ ...view.getBounds(), height: arg || h.small })
+        `, height)
+        await until('控制台换了高度', () => app.js('console', `innerHeight ${height ? `=== ${height}` : '<= 640'}`))
+      }
+      await consoleHeight(806)
+      expect(await popped()).toBe(true)
+      expect(await app.js('console', "document.querySelector('.ca-form').offsetHeight > 0")).toBe(true)
+      // 上面有等你处理的，滚动区会被挤矮：又让开（只看样式，放一块空的顶着）
+      await app.js('console', "document.querySelector('.wzk-fixed').insertAdjacentHTML('beforeend', '<div class=\"pending\"></div>')")
+      expect(await popped()).toBe(false)
+      await app.js('console', "document.querySelector('.wzk-fixed > .pending').remove()")
+      await consoleHeight(0)
+      expect(await popped()).toBe(false)
+
+      // 提词屏没画出来：小窗口里也要看得到
+      await app.run("h.ack = h.electron.ipcMain.listeners('productCard:shown'); h.electron.ipcMain.removeAllListeners('productCard:shown')")
+      await m.pop()
+      await until('写明没显示出来', async () => (await m.row()).includes('没显示出来') && (await popped()), 6_000)
+      await app.run("h.ack.forEach((l) => h.electron.ipcMain.on('productCard:shown', l))")
+      await m.pop()
+      await until('这次显示出来了，又让开', async () => (await m.row()).includes('剩') && !(await popped()), 6_000)
+
+      await app.js('console', `${inRow('收起')}.click()`)
+      await until('不写回复了，商品信息那一行回来', popped)
+      expect(await m.row()).toContain('三号测试鞋')
+      expect(await app.js('console', `(() => {
+        const area = document.querySelector('.wzk-scroll')
+        area.scrollTop = area.scrollHeight
+        return document.querySelector('.pmsg-pop').getBoundingClientRect().top - area.lastElementChild.getBoundingClientRect().bottom
+      })()`)).toBeGreaterThanOrEqual(0)
+
+      // 商品列表只画出前几行、没看到谁在讲解：说没读到，不说没有
+      await m.k.switchPage('?variant=real&live=1&static=1&listHeight=420&count=30', { waitRead: false })
+      await until('只读到一部分，没有正在讲解的', async () => {
+        const s = await m.k.state()
+        return s.cartPartial && !s.currentExplain
+      })
+      await m.pop()
+      await until('说还没读到', async () => (await m.problem()) === '还没读到谁在讲解，没弹。在操作台点“读全部商品”，读到再点一次')
       expect(await m.k.problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
     } finally {
       await app.close()

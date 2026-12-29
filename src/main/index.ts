@@ -242,8 +242,8 @@ function start(): void {
     getObs: () => media?.obs,
     // 弹商品信息（RD-0103）：只查内存，不碰页面，和暂停、只读、开没开播都没关系
     pickCard: () => {
-      const { currentExplain: explain, cart } = engine.getState()
-      return pickProductCard({ explain, cart, products: config.get().products, ...(catalog ? { catalog } : {}), now: Date.now() })
+      const { currentExplain: explain, cart, cartPartial } = engine.getState()
+      return pickProductCard({ explain, cart, cartPartial, products: config.get().products, ...(catalog ? { catalog } : {}), now: Date.now() })
     },
     log: (e) => logStore.append(e)
   })

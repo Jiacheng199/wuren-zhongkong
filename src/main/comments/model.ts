@@ -261,7 +261,7 @@ type CallResult = { ok: true; ms: number } | { ok: false; kind: ModelFailure['ki
 /** 报一次“问了模型，答上来没有”；试一下的不算。没答上来时只带原因，不带问了什么 */
 export function reportCall(api: ModelApi, feature: ModelUse, r: CallResult, limitMs?: number): void {
   if (api.testing) return
-  const failure = r.ok ? undefined : { kind: r.kind, error: r.error, ...(r.status ? { status: r.status } : {}), ...(limitMs ? { limitMs } : {}) }
+  const failure = r.ok ? undefined : { kind: r.kind, error: r.error, ...(r.status ? { status: r.status } : {}), ...(limitMs ? { limitMs } : {}), ...(feature === 'reply' && api.thinking && isDeepSeek(api.url) ? { thinking: true as const } : {}) }
   try {
     api.onCall?.({ feature, model: api.model, url: api.url, ms: r.ms, ...(failure ? { failure } : {}) })
   } catch {

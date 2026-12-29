@@ -11,6 +11,8 @@ export interface PickInput {
   explain: EngineState['currentExplain']
   /** 页面上读到的商品列表 */
   cart?: readonly CartRow[]
+  /** 商品列表只读到了一部分 */
+  cartPartial?: EngineState['cartPartial']
   /** 开播配置里手动填的商品表 */
   products: readonly Product[]
   catalog?: Pick<ProductCatalog, 'resolve' | 'list'>
@@ -18,8 +20,9 @@ export interface PickInput {
 }
 
 /** 正在讲解的那一款和它的资料。认法和评论回复、控制台“资料已对上”的标签一样；分不清就不给，不猜 */
-export function pickProductCard({ explain: ex, cart, products, catalog, now }: PickInput): CardPick {
-  if (!ex) return { ok: false, message: '现在没有正在讲解的商品，没弹' }
+export function pickProductCard({ explain: ex, cart, cartPartial, products, catalog, now }: PickInput): CardPick {
+  // 列表没读全：正在讲的可能就在没读到的那几行里，不能说没有
+  if (!ex) return { ok: false, message: cart?.length && !cartPartial ? '现在没有正在讲解的商品，没弹' : '还没读到谁在讲解，没弹。在操作台点“读全部商品”，读到再点一次' }
   const n = ex.cartIndex
   const no = (message: string, styleNo?: string): CardPick => ({ ok: false, message, cartIndex: n, ...(styleNo ? { styleNo } : {}) })
   if (ex.unverifiedSince !== undefined && now - ex.unverifiedSince > STALE_EXPLAIN_MS) return no(`有几分钟没在页面上读到 ${n} 号了，没弹。把百应的商品列表滚到 ${n} 号，或在操作台点“读全部商品”，再点一次`)

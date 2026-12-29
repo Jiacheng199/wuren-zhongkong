@@ -12,6 +12,7 @@ const http = (status: number, detail = ''): ModelFailure => ({ kind: 'error', st
 describe('没答上来的原因', () => {
   it.each<[string, ModelFailure, RegExp, RegExp]>([
     ['没按时答', slow, /等了 1\.5 秒还没答完（上限 1\.5 秒）/, /这个模型太慢，换个快的/],
+    ['开着深度思考，没按时答', { ...slow, limitMs: 4000, thinking: true }, /等了 1\.5 秒还没答完（上限 4 秒）/, /^先关掉上面的“深度思考”，还慢再换个快的模型$/],
     ['401', http(401, 'invalid api key'), /密钥不对（HTTP 401）/, /换密钥/],
     ['403', http(403, 'Access to model denied'), /没有权限用这个模型（HTTP 403）/, /换个模型/],
     ['404', http(404, 'The model `x` does not exist'), /没有这个模型，或接口地址不对（HTTP 404）/, /检查模型名/],
@@ -56,7 +57,7 @@ describe('没答上来的原因', () => {
 
 describe('记最近答得怎么样、告警', () => {
   let now: number
-  let api: { url: string; model: string; key: string }
+  let api: { url: string; model: string; key: string; thinking?: boolean }
   let on: { explain: boolean; media: boolean }
   let alerts: [string, string | null][]
   let h: ReturnType<typeof createModelHealth>
@@ -164,6 +165,21 @@ describe('记最近答得怎么样、告警', () => {
     h.sync()
     expect(last()).toEqual(['explain', null])
     expect(h.get()).toEqual({})
+  })
+
+  it('照着说的关掉“深度思考”：评论回复从头记，不再叫人关；判断口令不用思考，不受影响', () => {
+    api = { ...api, thinking: true }
+    call('reply', { ...slow, limitMs: 4000, thinking: true })
+    times(3, () => call('explain', slow))
+    expect(h.get().reply!.lastFail!.fix).toContain('深度思考')
+    api = { ...api, thinking: false }
+    h.sync()
+    expect(h.get().reply).toBeUndefined()
+    expect(h.get().explain!.failStreak).toBe(3)
+    expect(alerts).toHaveLength(1)
+    // 关之前发出去的那一条这时才超时，不算
+    h.note({ feature: 'reply', model: api.model, url: URL, ms: 4000, failure: { ...slow, thinking: true } })
+    expect(h.get().reply).toBeUndefined()
   })
 
   it('开关关掉、“试一下”通过：告警收掉，次数和最后一次的原因留着；还不行会再告警', () => {
