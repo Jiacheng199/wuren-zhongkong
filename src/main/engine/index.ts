@@ -321,8 +321,10 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
   const lastDone = new Map<string, number>()
   /** 本场已经发放的次数 */
   const grantCount = new Map<string, number>()
-  /** 页面上核对过的、正在讲解的商品，和它是什么时候换上的 */
-  let onPage: { cartIndex: number; at: number } | undefined
+  /** 页面上核对过的、正在讲解的商品，是什么时候换上的，是不是软件自己点的 */
+  let onPage: { cartIndex: number; at: number; own: boolean } | undefined
+  /** 没有动作词、60 秒内又说回来换过一次的号：什么时候换的 */
+  const cameBack = new Map<number, number>()
   /** 主播说回正在讲的号、但页面正要换到别的号：排在后面换回来 */
   const returning = new Set<string>()
   const lastManual = new Map<ActionKind, number>()
@@ -580,6 +582,28 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     return cur !== undefined && cur.unverifiedSince === undefined && cur.cartIndex !== cartIndex && onPage?.cartIndex === cur.cartIndex && onPage.at > since
   }
 
+  /** 页面换到这个商品，是软件刚点的（不算运营在操作台上点的） */
+  function clickedBySoftware(cartIndex: number): boolean {
+    return state.recent.some(
+      (r) => r.kind === 'explain' && r.cartIndex === cartIndex && r.reason.type !== 'manual' && (r.status === 'executing' || (r.status === 'succeeded' && now() - r.statusAt <= 15_000))
+    )
+  }
+
+  /**
+   * 同一个号 60 秒内又说到，是不是真的要换回来（不算重复）：中间换过别的商品，或者页面正要换走（back）。
+   * 只是提到、没有动作词的（“七号链接是高帮的，三号链接是低帮的”）一个号 60 秒内只放开一次，不然拿两双对比着讲会来回切；
+   * 而且得是软件自己换走的：运营刚手动换走，顺口带到原来那个号不算
+   */
+  function comesBack(r: ActionRecord, last: number, back: boolean): boolean {
+    const n = r.cartIndex
+    if (r.kind !== 'explain' || r.reason.type !== 'voice' || n === undefined || !(back || movedAway(n, last))) return false
+    // 语音那边没有动作词时填的就是这两个（voice/parse.ts、voice/midSentence.ts）
+    if (r.reason.verb !== '提到链接' && r.reason.verb !== '模型判断') return true
+    if ((!back && !onPage?.own) || r.createdAt - (cameBack.get(n) ?? Number.NEGATIVE_INFINITY) < limits.explainDedupeSec * 1000) return false
+    cameBack.set(n, r.createdAt)
+    return true
+  }
+
   /** 改价幅度是否超过必须人工确认的比例；原价不知道时按“超过”处理 */
   function priceChangeTooBig(r: ActionRequest): boolean {
     const from = r.fromPrice ?? findProduct(r)?.price
@@ -631,9 +655,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     if (r.reason.type !== 'manual') {
       const last = lastDone.get(key)
       if (last !== undefined) {
-        // 中间换过别的商品，主播又说回这个号：是真的要换回来，不算重复
-        const again = back || (r.kind === 'explain' && r.reason.type === 'voice' && movedAway(r.cartIndex, last))
-        if (r.kind === 'explain' && !again && at - last < limits.explainDedupeSec * 1000) {
+        if (r.kind === 'explain' && at - last < limits.explainDedupeSec * 1000 && !comesBack(r, last, back)) {
           return { block: `同一商品 ${limits.explainDedupeSec} 秒内不重复触发讲解` }
         }
         if (isGrant(r.kind) && at - last < limits.grantMinIntervalMin * 60_000) {
@@ -1839,7 +1861,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
         // 还不知道谁在讲解的时候运营就点了停止：第一次读到的这个，不接
         const held = keepHold === 'unread' && cur !== undefined
         if (held) keepHold = { cartIndex: cur.cartIndex }
-        if (cur && cur.unverifiedSince === undefined && cur.cartIndex !== onPage?.cartIndex) onPage = { cartIndex: cur.cartIndex, at: now() }
+        if (cur && cur.unverifiedSince === undefined && cur.cartIndex !== onPage?.cartIndex) onPage = { cartIndex: cur.cartIndex, at: now(), own: clickedBySoftware(cur.cartIndex) }
         if (cur === undefined) {
           if (prev !== undefined) stopKeep('页面上已经不在讲解')
         } else if (held) {

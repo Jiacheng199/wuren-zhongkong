@@ -8,23 +8,26 @@
  * 2. 话没说完时模型可以答“还看不出来”，再听 10 个字（或 2 秒）问第二次，第二次必须定。
  *    模型说“不讲”的，等后面再说 40 个字、或这句说完，也再问一次：主播先答了观众、接着才开始介绍，是常有的事。
  *    一个号码最多问 2 次，一句话里 20 秒内最多问 6 次（带动作词的明确口令除外）；用完了就先不问，这句说完照老办法来。
+ *    后半句像撤回、像在播报订单而没提交的（“不对”“不用讲”也可能说的是别的事），说完时不管次数，拿整句再问一次。
  *    先答了观众、接着又明确说要讲（“有朋友问 7 号链接多少钱，来看 7 号链接”）：算新的一次，马上问，不接着上一次等。
  * 3. 模型说“要讲”也不马上点：要等这个小句说完、或号码后面说了 8 个字（最晚到听到号码 2.2 秒），
  *    “来看 7 号链接……卖完了”“7 号链接……有吗”这样才来得及拦。交给引擎前再看一眼后面的话：
- *    撤回了、改口了就不点；冒出“卖完了”“有吗”“待会”这类问的时候还没说到的，就拿新的话再问一次。
+ *    撤回了、改口了就不点；冒出“卖完了”“有吗”“待会”“又出了一单”这类问的时候还没说到的，就拿新的话再问一次。
+ *    只看问过以后新说的：模型听过了还说要讲的，以模型为准。正好停在“不讲”“大家不要”上的，再等一个字才知道是不是撤回。
  * 4. 模型没答上来按规则走，但不拿半句话定：号码后面听到 12 个字而且后面有一个小句说完了（heardEnough）；
  *    像在对比的（“跟 6 号链接一样”）等整句说完；号码后面紧跟着“卖完了”“待会”的，没有动作词的不切、有动作词的只出卡片；
  *    没有动作词、紧跟着“有吗”“多少钱”的只出卡片。
  * 5. 一句里先后说几个号，跟着最后说的那个；同一个号反复说不重复问、不重复切。
- * 6. 交给引擎以后还在倒数，主播又改口、撤回了：把倒数收回来。已经切过去才发现识别改了字（“七号”→“十七号”），
- *    按改完的再问、再切；整句说完发现根本没说过那个号，提一条告警。
+ * 6. 交给引擎以后还在倒数、或者卡片还在等确认，主播又改口、撤回了：收回来。已经切过去才发现识别改了字（“七号”→“十七号”），
+ *    按改完的再问、再切；整句说完发现根本没说过那个号，提一条告警。没点成的（页面被挡住），主播再说一遍就再来一次。
+ * 7. 说的就是正在讲的号：不问、不切，续弹断着就接上。
  *
  * 这里只管什么时候问、答了以后怎么办。档位、去重、点击间隔、人工优先照旧由引擎管。
  */
 import type { Timers } from './asr/types'
 import type { IntentJudgeInput, IntentJudgeOutcome } from './intentJudge'
-import { heardEnough, soundsLikeCompare, tailDoubt, type AsrResult, type CommandStream, type FiredCommand, type SentenceVerdict } from './stream'
-import { BLOCK_REASON_TEXT, type BlockReason, type ParsedVoiceCommand } from './parse'
+import { heardEnough, soundsLikeCompare, tailDoubts, type AsrResult, type CommandStream, type FiredCommand, type SentenceVerdict } from './stream'
+import { BLOCK_REASON_TEXT, normalizeText, type BlockedMention, type BlockReason, type ParsedVoiceCommand } from './parse'
 import type { SeenMention } from './mentions'
 
 /** 听到号码多久、后面说了几个字就去问 */
@@ -46,8 +49,37 @@ const ASK_WINDOW_MS = 20_000
 const SAME_NUMBER_MS = 5000
 /** 问完以后才听到这些，直接不讲，不用再问 */
 const FIRM: ReadonlySet<BlockReason> = new Set(['negation', 'finished', 'stock', 'later'])
-/** 撤回、改口的说法，避免“尺码不对”“先别急着拍”等普通商品话术误杀等待中的复核 */
-export const WITHDRAW_RE = /(?:^|[，,。！!？?\s号])不对|说错|先别(?:讲|切|上|弹|置顶|了?$)|不讲|别讲|不要(?:讲|切|上|.{1,3}号|了?$)|不用讲|先不切|别切|取消讲解/
+/**
+ * 撤回、改口的说法。普通的商品话术不算：“尺码不对”“不对称”“不讲究、不讲价”“别切走”“不要上脚”“不要拍大一号”；
+ * 紧跟在价格、尺码后面的“不对”“说错”（“三百九，不对，一百九”）说的是报错价，也不算。
+ */
+const PRICE_CHARS = '0-9零一二两三四五六七八九十百千块钱元码'
+const WITHDRAW_RE = new RegExp(
+  [
+    `(?:^|(?<![${PRICE_CHARS}])[，,。！!？?\\s]|号)不对(?!称)`,
+    `(?<![${PRICE_CHARS}][，,。]?我?)说错`,
+    '(?:(?<![特分])别|(?<!要)不要|不用|不)讲(?![究价虚话])',
+    '(?:(?<![特分])别|(?<!要)不要|先不)切(?![走出近远])',
+    '(?:先别|(?<!要)不要)(?:上(?![班脚身当车错])|了?(?=[，,。！!]|$))',
+    '先别(?:弹|置顶)',
+    '不要[0-9一二两三四五六七八九十]{1,3}号',
+    '取消讲解'
+  ].join('|'),
+  'g'
+)
+/**
+ * 从 from 起有没有撤回的话。heard：问模型时已经听到第几个字，那之前的它看过了，以它的判断为准。
+ * 话没说完、撤回的词正好在最末尾的是 unsure：“不讲”后面可能是“究”，“大家不要”后面可能是“走”，下一次结果就看得出来
+ */
+export function findWithdraw(raw: string, final: boolean, from = 0, heard = 0): 'yes' | 'unsure' | undefined {
+  let unsure = false
+  for (const m of raw.slice(from).matchAll(WITHDRAW_RE)) {
+    const end = from + m.index + m[0].length
+    if (!final && end >= raw.length) unsure = true
+    else if (normalizeText(raw.slice(0, end)).text.length > heard) return 'yes'
+  }
+  return unsure ? 'unsure' : undefined
+}
 
 /** 话术记录的备注。at：说的是哪个时刻的号码，离这句说完很久的要写上时间 */
 export interface Note {
@@ -133,8 +165,10 @@ export interface MidSentenceDeps {
   /** 页面上正在讲解的序号；刚交给引擎、还在倒数或正在点别的号，就是那个号 */
   currentExplain(): number | undefined
   fire(fired: FiredCommand): void
-  /** 这个号还在倒数就收回来；已经在点了、或者不是倒数的，返回 false */
-  takeBack(cartIndex: number, why: string): boolean
+  /** 这个号还在倒数、或者卡片还在等确认，就收回来；已经在点了返回 undefined */
+  takeBack(cartIndex: number, why: string): 'countdown' | 'card' | undefined
+  /** 说的就是正在讲的这个号：续弹断着就接上（不点“讲解”）。接上了返回 true */
+  keepMentioned(cartIndex: number): boolean
   /** 按这个号切过去了，整句说完却没有这个号；now：同一个位置后来识别成了几号 */
   onMisheard(cartIndex: number, now: number | undefined): void
   onJudged(info: JudgedInfo): void
@@ -152,6 +186,8 @@ export interface MidSentenceReview {
   sentenceId(): string | undefined
   /** 运营自己动手了（点了讲解、在页面上换了商品）：这之前说的号不再管 */
   operatorActed(at: number): void
+  /** 交给引擎的这个号没点成（页面被挡住……）：主播再说一遍，算新的一次 */
+  failed(cartIndex: number): void
   /** 不跟了（接管、下播、断开、素材开始播）；返回已经攒下的备注 */
   drop(): Note[]
 }
@@ -177,13 +213,15 @@ interface Track {
   fired: boolean
   /** 后半句变了，马上再问 */
   again: boolean
-  /** 等的时候后半句像是撤回了：这次不提交，但还可以再问一次 */
+  /** 后半句像是撤回了，这次没提交（或收回来了）：还可以再问，次数用完了说完时也再问一次 */
   recanted: boolean
   askedAt: number
   askedLength: number
-  askedBlocked: BlockReason[]
-  /** 问的时候就已经听到的反话、问话，模型是看着它答的 */
-  askedDoubt?: BlockReason
+  /** 问的时候说到的最后一个号码（SeenMention.id）：模型听过没选的，不能再拿来当改口 */
+  askedLast: number
+  /** 问的时候就已经听到的反话、问话（askedDoubts 按 SeenMention.id 记），模型是看着它答的 */
+  askedBlocked: BlockedMention[]
+  askedDoubts: ReadonlyMap<number, BlockReason[]>
   /** 这个号码写进话术记录的那条备注 */
   note?: Note
   failed?: { outcome: Extract<IntentJudgeOutcome, { ok: false }>; drop: (why: string) => void }
@@ -219,37 +257,44 @@ export function createMidSentenceReview(deps: MidSentenceDeps): MidSentenceRevie
   /** 规则对最后说到的这个号有多大把握：2 带动作词的明确口令，1 只是提到链接，0 不讲或拿不准 */
   const sureness = (v: SentenceVerdict): number => (!v.rule || v.rule.uncertain || v.ruleMention?.id !== v.focus?.id ? 0 : v.rule.loose ? 1 : 2)
 
+  const askedOf = (t: Track, b: BlockedMention): boolean => t.askedBlocked.some((x) => x.cartIndex === b.cartIndex && x.reason === b.reason)
+
   /** 问过以后，同一句后面的话有没有推翻它。sent：已经交给引擎了，顺口带到别的号不算 */
-  const changedMind = (v: SentenceVerdict, raw: string, t: Track, sent = false): string | undefined => {
+  const changedMind = (v: SentenceVerdict, raw: string, t: Track, final: boolean, sent = false): string | undefined => {
     const m = v.mentions.find((x) => x.id === t.mentionId)
     if (m && m.cartIndex !== t.cartIndex && (!sent || m.count >= 2)) return `识别改成了 ${m.cartIndex} 号`
     const next = v.ruleMention
     // 顺口带到正在讲的那个号、拿别的号来对比，不算改口
-    if (next && next.id > t.mentionId && next.cartIndex !== t.cartIndex && !(v.rule?.loose && (sent || next.cartIndex === deps.currentExplain() || soundsLikeCompare(raw, next)))) return `改口为 ${next.cartIndex} 号`
-    const b = v.blocked.find((x) => x.cartIndex === t.cartIndex && FIRM.has(x.reason) && !t.askedBlocked.includes(x.reason))
-    t.recanted = b !== undefined || (m !== undefined && WITHDRAW_RE.test(raw.slice(m.end)))
+    if (next && next.id > Math.max(t.mentionId, t.askedLast) && next.cartIndex !== t.cartIndex && !(v.rule?.loose && (sent || next.cartIndex === deps.currentExplain() || soundsLikeCompare(raw, next)))) return `改口为 ${next.cartIndex} 号`
+    const b = v.blocked.find((x) => x.cartIndex === t.cartIndex && FIRM.has(x.reason) && !askedOf(t, x))
+    t.recanted = b !== undefined || (m !== undefined && findWithdraw(raw, final, m.end, t.askedLength) === 'yes')
     return b ? `后半句：${BLOCK_REASON_TEXT[b.reason]}` : t.recanted ? '后半句撤回了' : undefined
   }
 
   /** 交给引擎以后还在倒数，主播又改口、撤回了：收回来 */
   const takeBack = (s: Talking, v: SentenceVerdict): void => {
     const sent = s.sent
-    const why = sent && changedMind(v, s.last.text, sent, true)
-    if (!sent || !why || !deps.takeBack(sent.cartIndex, why)) return
+    const why = sent && changedMind(v, s.last.text, sent, s.final, true)
+    const taken = sent && why && deps.takeBack(sent.cartIndex, why)
+    if (!sent || !taken) return
     s.sent = undefined
     stream.takeBack(s.id)
-    s.notes.push({ at: sent.spokenAt, numbers: [sent.cartIndex], text: `${sent.cartIndex} 号还在倒数，收回来了（${why}）` })
+    s.notes.push({ at: sent.spokenAt, numbers: [sent.cartIndex], text: `${sent.cartIndex} 号${taken === 'card' ? '的卡片还在等确认' : '还在倒数'}，收回来了（${why}）` })
     // “不对”“不讲”也可能说的是别的事：后面再说一截、或这句说完时再问一次
     const t = sent.from
     t.fired = false
     t.no = true
+    t.recanted = true
     t.state = t.asks < MAX_ASKS ? 'retry' : 'done'
+    if (t === s.track) overrule(s)
   }
 
   /** 运营动手以前说的号不再管 */
   const overrule = (s: Talking): void => {
     const t = s.track
-    if (!t || actedAt < t.spokenAt || (t.state !== 'waiting' && t.state !== 'retry' && t.state !== 'rule')) return
+    if (!t || actedAt < t.spokenAt) return
+    t.recanted = false
+    if (t.state !== 'waiting' && t.state !== 'retry' && t.state !== 'rule') return
     // 这句说完时也不能再拿出来问：那时离运营动手可能已经一分钟了
     s.acted = true
     if (t.state === 'rule' && t.failed) t.failed.drop('已人工操作')
@@ -287,7 +332,7 @@ export function createMidSentenceReview(deps: MidSentenceDeps): MidSentenceRevie
     if (t?.state === 'rule') t.failed?.drop(LATER_SAID)
     s.track = {
       cartIndex: f.cartIndex, mentionId: f.id, spokenAt: f.spokenAt, since: f.since, wasCurrent: deps.currentExplain() === f.cartIndex,
-      corrected: s.sent !== undefined && s.sent.mentionId === f.id, state: 'waiting', asks: 0, askedSure: 0, no: false, fired: false, again: false, recanted: false, askedAt: 0, askedLength: 0, askedBlocked: []
+      corrected: s.sent !== undefined && s.sent.mentionId === f.id, state: 'waiting', asks: 0, askedSure: 0, no: false, fired: false, again: false, recanted: false, askedAt: 0, askedLength: 0, askedLast: 0, askedBlocked: [], askedDoubts: new Map()
     }
     overrule(s)
   }
@@ -309,13 +354,13 @@ export function createMidSentenceReview(deps: MidSentenceDeps): MidSentenceRevie
     if (!v) return
     const { rule, ruleMention } = v
     const m = ruleMention ?? v.focus
-    if (!s.final && (!m || !heardEnough(m) || (rule?.loose && soundsLikeCompare(s.last.text, m)))) return
-    const withdrawn = ruleMention !== undefined && WITHDRAW_RE.test(s.last.text.slice(ruleMention.end))
-    const tail = rule && ruleMention ? tailDoubt(s.last.text, ruleMention) : undefined
+    const withdrawn = ruleMention && findWithdraw(s.last.text, s.final, ruleMention.end)
+    if (!s.final && (!m || !heardEnough(m) || withdrawn === 'unsure' || (rule?.loose && soundsLikeCompare(s.last.text, m)))) return
+    const tail = rule && ruleMention ? tailDoubts(s.last.text, ruleMention)[0] : undefined
     const firm = tail !== undefined && FIRM.has(tail)
     // 带动作词的，规则自己看得出是不是在问；“卖完了”隔着标点它看不到，拿不准就出卡片
     const doubt = rule?.loose || firm ? tail : undefined
-    const command = withdrawn || (firm && rule?.loose) ? undefined : rule && doubt ? { ...rule, uncertain: doubt } : rule
+    const command = withdrawn === 'yes' || (firm && rule?.loose) ? undefined : rule && doubt ? { ...rule, uncertain: doubt } : rule
     const view = doubt && !command ? { explain: false, reason: BLOCK_REASON_TEXT[doubt] } : ruleView(command, v)
     t.state = 'done'
     if (t.failed) {
@@ -336,8 +381,10 @@ export function createMidSentenceReview(deps: MidSentenceDeps): MidSentenceRevie
     t.askedSure = sureness(v)
     s.asks.push(t.askedAt)
     t.askedLength = v.length
-    t.askedBlocked = v.blocked.filter((b) => b.cartIndex === t.cartIndex).map((b) => b.reason)
-    t.askedDoubt = v.focus && tailDoubt(s.last.text, v.focus)
+    t.askedLast = v.focus?.id ?? 0
+    t.askedBlocked = v.blocked
+    t.askedDoubts = new Map(v.mentions.map((m) => [m.id, tailDoubts(s.last.text, m)]))
+    t.recanted = false
     const { text, candidates } = v
     const rule = ruleView(v.rule, v)
     const { job, outcome, dropped } = await deps.ask({
@@ -356,7 +403,7 @@ export function createMidSentenceReview(deps: MidSentenceDeps): MidSentenceRevie
       t.no = true
       t.state = t.recanted && t.asks < MAX_ASKS ? 'retry' : 'done'
       deps.onJudged({ ...base, decidedBy: 'dropped', dropReason: why })
-      note(`模型复核：没提交（${why}）`)
+      note(`模型复核：${t.cartIndex} 号没提交（${why}）`)
     }
     if (dropped) return drop(dropped)
     if (!outcome.ok) {
@@ -386,13 +433,15 @@ export function createMidSentenceReview(deps: MidSentenceDeps): MidSentenceRevie
       deps.free(job)
       if (job.ctrl.signal.aborted) return drop(typeof job.ctrl.signal.reason === 'string' ? job.ctrl.signal.reason : '已取消')
       const now = stream.verdictOf(s.id) ?? v
-      const why = changedMind(now, s.last.text, t)
+      const why = changedMind(now, s.last.text, t, s.final)
       if (why) return drop(why)
       // 问的时候还没听到、听完后半句才冒出来的反话和问话：拿新的话再问一次
       const mention = now.mentions.filter((m) => m.cartIndex === n).at(-1)
-      const doubt = mention ? tailDoubt(s.last.text, mention) : undefined
-      const late = now.blocked.find((b) => b.cartIndex === n && !t.askedBlocked.includes(b.reason))?.reason ?? (doubt !== t.askedDoubt ? doubt : undefined)
+      const known = mention && t.askedDoubts.get(mention.id)
+      const late = now.blocked.find((b) => b.cartIndex === n && !askedOf(t, b))?.reason ?? (mention && tailDoubts(s.last.text, mention).find((r) => !known?.includes(r)))
       if (late || !mention) {
+        // 次数用完了：这句说完时拿整句再问一次
+        t.recanted = late !== undefined
         if (t.asks >= MAX_ASKS) return drop(late ? `后半句：${BLOCK_REASON_TEXT[late]}` : '识别改字，号码没了')
         t.no = false
         t.again = true
@@ -404,14 +453,33 @@ export function createMidSentenceReview(deps: MidSentenceDeps): MidSentenceRevie
       fire(s, t, modelCommand(now.text, n, now.rule), mention)
     }
     const heard = stream.verdictOf(s.id)?.focus
-    if (s.final || s.track !== t || !heard || heardTail(heard) || timers.now() >= t.spokenAt + HOLD_MS) return release()
+    if (s.final || s.track !== t || !heard || ripe(s, t, heard)) return release()
     t.release = release
     t.state = 'held'
     deps.hold(job)
   }
 
+  /**
+   * 说的就是正在讲的这个：不问、不切，续弹断着就接上。后半句听得到了才算；
+   * 像在回应观众、拿来对比、说它卖完了的不接。接上了记一条
+   */
+  const joinKeep = (s: Talking, t: Track): boolean => {
+    const v = stream.verdictOf(s.id)
+    const m = v?.ruleMention
+    const raw = s.last.text
+    if (!v?.rule || v.rule.uncertain || m?.cartIndex !== t.cartIndex || deps.currentExplain() !== t.cartIndex) return false
+    if ((!s.final && !heardEnough(m)) || tailDoubts(raw, m).length > 0 || soundsLikeCompare(raw, m) || findWithdraw(raw, s.final, m.end)) return false
+    if (!deps.keepMentioned(t.cartIndex)) return false
+    s.notes.push({ at: t.spokenAt, numbers: [t.cartIndex], text: `提到 ${t.cartIndex} 号链接，${BLOCK_REASON_TEXT.current}，已接上持续讲解` })
+    s.acted = true
+    return true
+  }
+
   /** 小句说完了，或者后面又说了一截 */
   const heardTail = (m: SeenMention): boolean => m.after >= HOLD_CHARS || m.closed >= 4
+  /** 听够了可以交给引擎。正好停在“不讲”“大家不要”上的，再等一个字 */
+  const ripe = (s: Talking, t: Track, m: SeenMention): boolean =>
+    (heardTail(m) || timers.now() >= t.spokenAt + HOLD_MS) && findWithdraw(s.last.text, false, m.end) !== 'unsure'
 
   const start = (s: Talking, t: Track, v: SentenceVerdict): void => {
     const run: Promise<void> = askNow(s, t, v)
@@ -440,15 +508,16 @@ export function createMidSentenceReview(deps: MidSentenceDeps): MidSentenceRevie
       timer = timers.setTimeout(deps.guard('midSentence', step), Math.max(50, ms))
     }
     if (t.state === 'held') {
-      if (heardTail(f) || now >= t.spokenAt + HOLD_MS) {
+      if (ripe(s, t, f)) {
         t.release?.()
         step()
-      } else lookAgain(t.spokenAt + HOLD_MS - now)
+      } else if (now < t.spokenAt + HOLD_MS) lookAgain(t.spokenAt + HOLD_MS - now)
       return
     }
     if (t.state === 'rule') return byRule(s, t)
     // 正在讲的就是它：没有要换的，等这句说完照旧处理
-    if (t.wasCurrent || deps.currentExplain() === t.cartIndex || stream.isDuplicate(t.cartIndex, now)) return
+    if (t.wasCurrent || deps.currentExplain() === t.cartIndex) return void joinKeep(s, t)
+    if (stream.isDuplicate(t.cartIndex, now)) return
     if (!v.candidates.includes(t.cartIndex)) {
       // “讲解 7 号”这种没带“链接”的不归模型管，按规则走
       if (!f.link && v.rule?.cartIndex === t.cartIndex) byRule(s, t)
@@ -483,7 +552,9 @@ export function createMidSentenceReview(deps: MidSentenceDeps): MidSentenceRevie
         continue
       }
       const t = s.track
-      if (!t || t.state === 'done') break
+      // 后半句像撤回、像在播报订单的（“不对”也可能说的是别的事）：次数用完了，也拿整句再问一次
+      const more = t?.recanted === true && !t.fired && t.asks === MAX_ASKS
+      if (!t || (t.state === 'done' && !more)) break
       if (t.state === 'held') {
         t.release?.()
         continue
@@ -495,13 +566,17 @@ export function createMidSentenceReview(deps: MidSentenceDeps): MidSentenceRevie
         if (fired) deps.fire(fired)
         break
       }
-      if (t.state === 'waiting' && t.wasCurrent) break
-      const canAsk = v.candidates.length > 0 && t.asks < MAX_ASKS
+      if (t.state === 'waiting' && t.wasCurrent) {
+        const noted = s.notes.some((n) => n.numbers?.includes(t.cartIndex))
+        if (!joinKeep(s, t) && !noted) s.notes.push({ at: t.spokenAt, numbers: [t.cartIndex], text: wasOnPage(t.cartIndex) })
+        break
+      }
+      const canAsk = v.candidates.length > 0 && (t.asks < MAX_ASKS || more)
       if (t.state === 'rule' && !(canAsk && timers.now() - t.askedAt > 3000)) {
         byRule(s, t)
         continue
       }
-      if (t.state === 'retry' && t.no && v.length - t.askedLength < READY_CHARS) break
+      if (t.state === 'retry' && t.no && !t.recanted && v.length - t.askedLength < READY_CHARS) break
       if (canAsk) {
         start(s, t, v)
         continue
@@ -554,12 +629,19 @@ export function createMidSentenceReview(deps: MidSentenceDeps): MidSentenceRevie
       const s = talking
       const t = s?.id === result.sentenceId ? s.track : undefined
       const v = stream.verdictOf(result.sentenceId)
-      return t && v && (t.state === 'asking' || t.state === 'held') ? changedMind(v, result.text, t) : undefined
+      return t && v && (t.state === 'asking' || t.state === 'held') ? changedMind(v, result.text, t, result.isFinal) : undefined
     },
     sentenceId: () => talking?.id,
     operatorActed(at) {
       actedAt = Math.max(actedAt, at)
       if (talking) overrule(talking)
+    },
+    failed(cartIndex) {
+      const s = talking
+      if (s?.sent?.cartIndex !== cartIndex) return
+      Object.assign(s.sent.from, { fired: false, no: true, state: 'done' })
+      s.sent = undefined
+      stream.takeBack(s.id)
     },
     drop() {
       const notes = talking?.notes ?? []

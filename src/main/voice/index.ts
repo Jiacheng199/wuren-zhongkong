@@ -26,7 +26,7 @@ import { BLOCK_REASON_TEXT, normalizeText, type BlockedMention, type ParsedVoice
 import { CN_NUMBER_CHARS, parseCnNumber } from './cnNumber'
 import { createIntentJudge, type IntentJudge } from './intentJudge'
 import { clipContext } from './mentions'
-import { createMidSentenceReview, modelCommand, ruleText, ruleView, WITHDRAW_RE, type JudgeAnswer, type JudgeAsk, type JudgeJob, type Note } from './midSentence'
+import { createMidSentenceReview, findWithdraw, modelCommand, ruleText, ruleView, type JudgeAnswer, type JudgeAsk, type JudgeJob, type Note } from './midSentence'
 import { formatLocalTime } from '../comments/csv'
 import { voiceEventToLog } from './log'
 import type { FetchLike, ModelApi } from '../comments/model'
@@ -324,9 +324,9 @@ export function createVoice(options: VoiceOptions): Voice {
 
   /** 每句话和讲解口令的关系（给话术记录写备注）；最终结果报出去时取走。一句话很长时可能有好几条 */
   const commandNotes = new Map<string, Note[]>()
-  const setNote = (sentenceId: string, text: string, at?: number): void => {
+  const setNote = (sentenceId: string, text: string, at?: number, numbers?: number[]): void => {
     const notes = commandNotes.get(sentenceId) ?? []
-    if (!notes.some((n) => n.text === text)) notes.push({ text, at })
+    if (!notes.some((n) => n.text === text)) notes.push({ text, at, ...(numbers ? { numbers } : {}) })
     commandNotes.set(sentenceId, notes)
     if (commandNotes.size > 200) {
       const oldest = commandNotes.keys().next().value
@@ -412,8 +412,9 @@ export function createVoice(options: VoiceOptions): Voice {
     } else {
       stream.markSubmitted(cartIndex, fired.at)
     }
-    // 主播最后说的是这个号：前面说的还在倒数就收回来，不然倒数完又切走了
-    if (!why && (record?.status !== 'blocked' || verifiedCurrentExplain() === cartIndex)) takeBack((n) => n !== cartIndex, `改口为 ${cartIndex} 号`)
+    // 主播最后说的是这个号：前面说的还在倒数就收回来，不然倒数完又切走了。
+    // 等确认的卡片，只有明确说要讲（带动作词、模型确认过）才收：可能只是顺口拿这个号来对比，前一张不能没了
+    if (!why && (record?.status !== 'blocked' || verifiedCurrentExplain() === cartIndex)) takeBack((n) => n !== cartIndex, `改口为 ${cartIndex} 号`, !cmd.loose)
     const took = fired.spokenAt === undefined ? 0 : timers.now() - fired.spokenAt
     setNote(
       fired.sentenceId,
@@ -514,7 +515,7 @@ export function createVoice(options: VoiceOptions): Voice {
     const mentions = (verdict?.skipped ?? []).map(({ spokenAt, ...b }) => ({ ...b, reasonText: BLOCK_REASON_TEXT[b.reason], ...(result.at - spokenAt >= LONG_AGO_MS ? { spokenAt } : {}) }))
     if (mentions.length > 0) {
       emit({ type: 'blocked', sentenceId: result.sentenceId, text: result.text, mentions })
-      const seen = new Set<number>(judgeNotes.flatMap((n) => n.numbers ?? []))
+      const seen = new Set<number>([...notes, ...judgeNotes].flatMap((n) => n.numbers ?? []))
       for (const m of mentions) {
         if (seen.has(m.cartIndex)) continue
         seen.add(m.cartIndex)
@@ -556,17 +557,19 @@ export function createVoice(options: VoiceOptions): Voice {
       return verifiedCurrentExplain()
     }
   }
-  /** 口令触发、还在倒数的讲解收回来 */
-  const takeBack = (which: (cartIndex: number) => boolean, why: string): boolean => {
-    let done = false
+  /** 口令触发、还在倒数的讲解，或者还在等运营点确认的卡片，收回来。返回收的是哪一种 */
+  const takeBack = (which: (cartIndex: number) => boolean, why: string, cards = true): 'countdown' | 'card' | undefined => {
+    let taken: 'countdown' | 'card' | undefined
     safeEngine('takeBack', () => {
       for (const r of engine.getState().pending ?? []) {
-        if (r.kind !== 'explain' || r.reason.type !== 'voice' || r.status !== 'countdown' || r.cartIndex === undefined || !which(r.cartIndex)) continue
-        engine.cancel(r.id, `倒数时收回（${why}）`)
-        done = true
+        if (r.kind !== 'explain' || r.reason.type !== 'voice' || r.cartIndex === undefined || !which(r.cartIndex)) continue
+        if (r.status !== 'countdown' && !(cards && r.status === 'pendingConfirm')) continue
+        taken = r.status === 'countdown' ? 'countdown' : 'card'
+        // recap/report.ts 认这两种写法：不算运营取消
+        engine.cancel(r.id, `${taken === 'card' ? '主播改口，卡片收回' : '倒数时收回'}（${why}）`)
       }
     })
-    return done
+    return taken
   }
   const MISHEARD_KEY = 'voiceMisheard'
   let misheard = false
@@ -596,7 +599,7 @@ export function createVoice(options: VoiceOptions): Voice {
     const blocked = verdict?.blocked ?? []
     const verifiedCurrent = verifiedCurrentExplain()
     const explicitSwitch = fired?.command.type === 'explain' && !fired.command.loose && !fired.command.uncertain
-    if (WITHDRAW_RE.test(result.text)) {
+    if (findWithdraw(result.text, result.isFinal) === 'yes') {
       if (explicitSwitch && fired.command.cartIndex !== undefined && !pendingNums.includes(fired.command.cartIndex)) {
         return `被后一句取代（改口为 ${fired.command.cartIndex} 号）`
       }
@@ -648,7 +651,8 @@ export function createVoice(options: VoiceOptions): Voice {
       emit({ type: 'internalError', where: 'intentJudge.enabled', message: errText(err) })
       return false
     }
-    return judge.configured() && liveForJudge() && engineMode() !== 'paused'
+    // 讲解关着：问了也不会切，不花这个钱
+    return currentF2Level() !== 'off' && judge.configured() && liveForJudge() && engineMode() !== 'paused'
   }
 
   /** 问一次模型，等它答。不抛错；等的时候被取代、停了、暂停了，dropped 写原因 */
@@ -708,6 +712,7 @@ export function createVoice(options: VoiceOptions): Voice {
     currentExplain: headingExplain,
     fire: handleCommand,
     takeBack: (cartIndex, why) => takeBack((n) => n === cartIndex, why),
+    keepMentioned: (cartIndex) => engine.keepMentioned?.(cartIndex) === true,
     onMisheard: (cartIndex, now) => {
       // 页面已经不是它了：运营换过了，不用再提
       if (headingExplain() !== cartIndex) return
@@ -723,7 +728,7 @@ export function createVoice(options: VoiceOptions): Voice {
   const dropTalking = (): void => {
     const id = mid.sentenceId()
     const notes = mid.drop()
-    if (id !== undefined) for (const n of notes) setNote(id, n.text, n.at)
+    if (id !== undefined) for (const n of notes) setNote(id, n.text, n.at, n.numbers)
   }
 
   /** 复核一句说完的话；返回给话术记录的说明。不抛错 */
@@ -734,10 +739,10 @@ export function createVoice(options: VoiceOptions): Voice {
     const text = verdict?.text ?? result.text
     const { outcome, job, dropped } = await askModel({ sentenceId: result.sentenceId, text, at: result.at, candidates, rule, partial: false, ...(ruleCmd && !ruleCmd.uncertain ? { cartIndex: ruleCmd.cartIndex } : {}) })
     const base = { type: 'judged' as const, sentenceId: result.sentenceId, text, candidates, rule, ms: outcome.ms, ...(verdict?.focus ? { spokenAt: verdict.focus.spokenAt } : {}) }
-    const note = (words: string): Note[] => [{ text: words, numbers: candidates }]
+    const note = (words: string): Note[] => [{ text: words, numbers: candidates, at: verdict?.focus?.spokenAt }]
     if (dropped) {
       emit({ ...base, ...(outcome.ok ? { model: { explain: outcome.explain, cartIndex: outcome.cartIndex, why: outcome.why } } : { error: outcome.error }), decidedBy: 'dropped', dropReason: dropped })
-      return note(`模型复核：没提交（${dropped}）`)
+      return note(`模型复核：${ruleCmd?.cartIndex ?? candidates.at(-1)} 号没提交（${dropped}）`)
     }
     if (!outcome.ok) {
       emit({ ...base, error: outcome.error, decidedBy: 'rule' })
@@ -1165,6 +1170,16 @@ export function createVoice(options: VoiceOptions): Voice {
       if ((useIdle || judge) && typeof engine.subscribe === 'function') {
         let prevSubscribedMode = engineMode()
         let lastShown = verifiedCurrentExplain()
+        /**
+         * 还不知道页面上谁在讲解：一直没读到、列表只读到一部分，或者恢复后还在等着核对。这之后第一次读到的是本来就在讲的，不算换品。
+         * 整份列表都读到了、没有商品在讲解的不在内：接着冒出来的是有人刚点的
+         */
+        const unknownExplain = (state: EngineState): boolean =>
+          state.keepWaiting !== undefined || (lastShown === undefined && state.currentExplain === undefined && (!state.cart?.length || state.cartPartial === true))
+        let wasUnknown = unknownExplain(engine.getState())
+        let lastCart = engine.getState().cart
+        /** 口令点了没点成的，看到哪一条了 */
+        let failedSeen = timers.now()
         /** 页面换到这个商品，是不是软件刚点的 */
         const bySoftware = (state: EngineState, cartIndex: number, at: number): boolean =>
           state.recent?.some(
@@ -1181,32 +1196,33 @@ export function createVoice(options: VoiceOptions): Voice {
             if (state.mode === 'paused' && partialId) interruptedId = partialId
             if (state.mode === 'paused') watchdog?.paused()
             if (state.mode === 'paused' || !liveForJudge()) dropTalking()
-            for (const r of state.recent ?? []) if (r.reason.type === 'manual' && r.feature === 'F2') mid.operatorActed(r.createdAt)
-            const shown = state.currentExplain
-            if (shown !== undefined && shown.unverifiedSince === undefined && shown.cartIndex !== lastShown) {
-              lastShown = shown.cartIndex
-              clearMisheard()
-              // 页面换了商品，又不是软件刚点的：运营在百应页面上换的
-              if (!bySoftware(state, shown.cartIndex, timers.now())) mid.operatorActed(timers.now())
+            // “再弹一次讲解卡”不算换品，主播刚说的号照样切
+            for (const r of state.recent ?? []) if (r.reason.type === 'manual' && r.kind === 'explain') mid.operatorActed(r.createdAt)
+            const failed = state.recent?.find((r) => r.kind === 'explain' && r.reason.type === 'voice' && r.status === 'failed' && r.statusAt > failedSeen)
+            if (failed?.cartIndex !== undefined) {
+              // 告警会叫主播再说一遍：再说就得算新的一次
+              failedSeen = failed.statusAt
+              stream.clearDedupe(failed.cartIndex)
+              mid.failed(failed.cartIndex)
             }
+            const shown = state.currentExplain?.unverifiedSince === undefined ? state.currentExplain?.cartIndex : undefined
+            // 从没读到过谁在讲解、但这一行刚才读到过还没在讲：是有人刚点的，不是第一次读到
+            const wasIdleRow = lastShown === undefined && lastCart?.some((c) => c.cartIndex === shown && !c.explaining) === true
+            // 页面换了商品，又不是软件刚点的：运营在百应页面上换的
+            const operatorChanged = shown !== undefined && shown !== lastShown && (!wasUnknown || wasIdleRow) && !bySoftware(state, shown, timers.now())
+            lastCart = state.cart
+            if (shown !== undefined && shown !== lastShown) {
+              lastShown = shown
+              clearMisheard()
+              if (operatorChanged) mid.operatorActed(timers.now())
+            }
+            wasUnknown = unknownExplain(state)
             const pendingJudge = judging
             if (pendingJudge) {
               if (state.mode === 'paused' || !liveForJudge()) cancelJudge(state.mode === 'paused' ? '等模型时已暂停' : '等模型时已下播')
-              else if (state.recent?.some((r) => r.createdAt >= pendingJudge.firstAt && r.reason.type === 'manual' && r.feature === 'F2')) {
+              else if (state.recent?.some((r) => r.createdAt >= pendingJudge.firstAt && r.reason.type === 'manual' && r.kind === 'explain')) {
                 cancelJudge('已人工操作')
-              } else {
-                const next = state.currentExplain
-                if (next !== undefined && next.unverifiedSince === undefined && next.cartIndex !== pendingJudge.current) {
-                  // 列表短暂丢失后恢复回原本正在持续讲解的商品，不算换品。
-                  const keepRecovered = pendingJudge.current === undefined && state.keepExplain?.cartIndex === next.cartIndex && state.keepExplain.since < pendingJudge.firstAt
-                  if (keepRecovered) {
-                    pendingJudge.current = next.cartIndex
-                  } else {
-                    // 前一个自动动作刚刚回读到，不能误当成运营手动换品（只看近期的，避免很久前的记录遮蔽手动切品）。
-                    if (!bySoftware(state, next.cartIndex, pendingJudge.firstAt)) cancelJudge(`已换品（页面切到 ${next.cartIndex} 号）`)
-                  }
-                }
-              }
+              } else if (operatorChanged && shown !== pendingJudge.current) cancelJudge(`已换品（页面切到 ${shown} 号）`)
             }
             evaluate()
           })))
