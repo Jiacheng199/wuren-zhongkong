@@ -23,6 +23,7 @@ import {
   type PageReply,
   type PageRequest,
   type PageSnapshotEx,
+  type RuleVitals,
   type SetRulesResult
 } from '../../preload/page/protocol'
 import type { PageInventory } from '../../preload/page/probe'
@@ -93,6 +94,10 @@ export interface PageBridgeEx extends PageBridge {
   restoreScroll?(before?: number): Promise<number>
   /** 换一套规则并下发给页面；之后页面每次重新加载都会自动再发一次 */
   setRules(rules: PageRules): Promise<SetRulesResult>
+  /** 换了规则就通知一声：浏览副本、独立后台页各有自己的页面桥，要跟着换 */
+  onRules?(listener: (rules: PageRules) => void): () => void
+  /** 用几套规则各读一遍当前页面，看各读得到多少（只读，不改页面正在用的规则） */
+  tryRules(rules: PageRules[]): Promise<RuleVitals[]>
   onSnapshot(listener: (snapshot: PageSnapshotEx) => void): () => void
   onManualAction(listener: (action: ManualActionPayload) => void): () => void
   onReady(listener: (info: PageReadyPayload) => void): () => void
@@ -123,6 +128,7 @@ export function createPageBridge(webContents: PageWebContents, options: PageBrid
   const manualListeners = new Set<(a: ManualActionPayload) => void>()
   const readyListeners = new Set<(i: PageReadyPayload) => void>()
   const frameListeners = new Set<(b: FrameBeat) => void>()
+  const rulesListeners = new Set<(r: PageRules) => void>()
 
   function request<T>(channel: string, payload: unknown): Promise<T> {
     if (disposed || webContents.isDestroyed()) return Promise.reject(new Error('页面已经关闭'))
@@ -301,8 +307,11 @@ export function createPageBridge(webContents: PageWebContents, options: PageBrid
 
     setRules(next) {
       rules = next
+      emit(rulesListeners, next)
       return pushRules()
     },
+    onRules: (listener) => subscribe(rulesListeners, listener),
+    tryRules: (list) => request<RuleVitals[]>(PAGE_CHANNELS_EX.tryRules, list),
     onSnapshot: (listener) => subscribe(snapshotListeners, listener),
     onComment: (listener) => subscribe(commentListeners, listener),
     onManualAction: (listener) => subscribe(manualListeners, listener),
@@ -324,6 +333,7 @@ export function createPageBridge(webContents: PageWebContents, options: PageBrid
       manualListeners.clear()
       readyListeners.clear()
       frameListeners.clear()
+      rulesListeners.clear()
     }
   }
 }

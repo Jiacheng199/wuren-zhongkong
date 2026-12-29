@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Rect } from '@shared/adapter'
+import type { PageRules, Rect } from '@shared/adapter'
 import type { ActionRecord } from '@shared/types'
 import { DEFAULT_LIMITS, DEFAULT_VOICE } from '@shared/types'
 import { PAGE_EVENTS_EX, type PageSnapshotEx } from '../../preload/page/protocol'
@@ -1423,6 +1423,83 @@ describe('RD-0026：运营手动发的回复和运营点的讲解排队，互不
       await tick(10_000)
       expect(t.page).toMatchObject({ replies: [], box: '', clicks: [] })
       expect(t.find(id).status).toBe('failed')
+      t.dispose()
+    }
+  })
+})
+
+describe('RD-0028：规则换了，浏览副本和另开的后台页跟着换', () => {
+  const FULL = { account: '1001', shop: '2002', room: '3003' }
+  const NEXT = { ...RULES, version: '换过的规则' }
+
+  function setup() {
+    const { front, session, view } = makeFront()
+    const engine = createEngine({ logStore: createMemoryLogStore(), allowAuto: true })
+    engine.resume()
+    const snaps = new Set<(s: PageSnapshotEx) => void>()
+    const ruleListeners = new Set<(r: PageRules) => void>()
+    const snap = { ...buildSnap(makeItems(6), [1, 2, 3], 1, 1000), cartPartial: false, liveIdentity: FULL, observedIdentity: FULL }
+    const source = {
+      getSnapshot: async () => snap,
+      onSnapshot: (fn: (s: PageSnapshotEx) => void) => { snaps.add(fn); return () => { snaps.delete(fn) } },
+      onManualAction: () => () => {},
+      onRules: (fn: (r: PageRules) => void) => { ruleListeners.add(fn); return () => { ruleListeners.delete(fn) } }
+    } as unknown as PageBridgeEx
+    const connection = connectPageToEngine(source, engine)
+    const bg = installBackgroundExplain(front as never, source, RULES, engine, connection.catalog)!
+    const page = () => Object.assign(new EventEmitter(), {
+      session, ipc: new EventEmitter(), getURL: () => LIVE_URL, isDestroyed: () => false, isLoading: () => false, isLoadingMainFrame: () => false,
+      send: vi.fn(), setFrameRate: vi.fn(), setAudioMuted: vi.fn(), setWindowOpenHandler: vi.fn(), loadURL: async () => {}, close: vi.fn(), sendInputEvent: vi.fn()
+    })
+    return {
+      front, view, page, engine,
+      push: () => { for (const fn of snaps) fn(snap) },
+      change: () => { for (const fn of ruleListeners) fn(NEXT) },
+      listening: () => ruleListeners.size,
+      dispose: () => { bg.dispose(); connection.dispose() }
+    }
+  }
+  /** 发给这个页面的规则版本，按顺序 */
+  const sent = (wc: { send: ReturnType<typeof vi.fn> }): string[] =>
+    wc.send.mock.calls.filter(([channel]) => channel === 'page:setRules').map(([, msg]) => (msg as { payload: PageRules }).payload.version)
+
+  it('开着的浏览副本马上换；它重新加载、关掉再开，用的都是新规则', async () => {
+    const t = setup()
+    t.push()
+    const copy = t.page()
+    t.front.emit('wzk-browse-page', copy)
+    copy.ipc.emit('page:ready', {}, { url: LIVE_URL, title: '' })
+    expect(new Set(sent(copy))).toEqual(new Set([RULES.version]))
+    t.change()
+    expect(sent(copy).at(-1)).toBe(NEXT.version)
+    copy.send.mockClear()
+    copy.ipc.emit('page:ready', {}, { url: LIVE_URL, title: '' })
+    expect(new Set(sent(copy))).toEqual(new Set([NEXT.version]))
+
+    t.front.emit('wzk-browse-page', null)
+    const again = t.page()
+    t.front.emit('wzk-browse-page', again)
+    again.ipc.emit('page:ready', {}, { url: LIVE_URL, title: '' })
+    expect(new Set(sent(again))).toEqual(new Set([NEXT.version]))
+    t.dispose()
+    expect(t.listening()).toBe(0)
+  })
+
+  it('另开的后台页：开着的马上换，换过以后再开的也用新规则', () => {
+    for (const changeFirst of [false, true]) {
+      const t = setup()
+      t.view.setVisible(true)
+      const wc = t.page()
+      hoisted.next = wc
+      if (changeFirst) t.change()
+      t.push()
+      expect(hoisted.next).toBeUndefined()
+      wc.ipc.emit('page:ready', {}, { url: LIVE_URL, title: '' })
+      if (!changeFirst) {
+        expect(sent(wc)).toEqual([RULES.version])
+        t.change()
+      }
+      expect(sent(wc).at(-1)).toBe(NEXT.version)
       t.dispose()
     }
   })

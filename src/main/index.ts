@@ -5,6 +5,7 @@
 import { join } from 'node:path'
 import { mkdirSync } from 'node:fs'
 import { app, BaseWindow, BrowserWindow, globalShortcut, ipcMain, safeStorage, shell } from 'electron'
+import type { PageRules } from '@shared/adapter'
 import { CONFIG_SECTIONS, IPC, type ConfigSection, type WindowName } from '@shared/ipc'
 import { PRODUCT_METRICS_IPC, type OpenLiveScreenOptions } from '@shared/productMetrics'
 import { DEFAULT_PROMPTER_SCREEN } from '@shared/prompterScreen'
@@ -46,6 +47,7 @@ import type { LiveDiagnosticsWire } from './admin/wire'
 import { usageMeter } from './admin/usage'
 import { allUiWebContents, closeWindow, configWindowOpen, createMainWindow, openWindow, panelState, setUiHotfixProvider, showLive, takeConfigSection, windowMode, type MainWindow } from './windows'
 import { createHotfixController, type HotfixController } from './hotfix'
+import { createRulesWatch } from './hotfix/rulesWatch'
 import type { HotfixTarget } from '@shared/hotfix'
 import { installPrompterScreen } from './prompter'
 import { createProductMetricsTracker, createScreenSampleArbiter, sanitizeScreenSample } from './metrics/productMetrics'
@@ -61,6 +63,8 @@ import { detectLiveScreenVariant, liveScreenRoomKey, screenSectionOf, type Scree
 
 // 只该开发时生效的开关，在安装版里一律不认
 const useMock = !app.isPackaged && process.env['WZK_MOCK'] === '1'
+/** 假页面平时一直用自己的规则，不认热更规则。联调要测“改版 → 换规则 → 恢复”时放开；只在假页面模式里有用，安装版永远是关的 */
+const mockHotfix = useMock && process.env['WZK_HOTFIX_MOCK'] === '1'
 /**
  * 真实页面上默认只读、不点。要让软件在页面上操作（点击、输入、发送），有两条路：
  * - 正式的：开播配置里打开“允许软件在百应页面上操作”（存在本机，重开后生效，见 appSettings.ts）。
@@ -167,6 +171,9 @@ function start(): void {
   let feedback: FeedbackHandle | undefined
   /** 签名热更新控制器（RD-0065）：管理百应规则与纯静态前端界面的 Ed25519 签名热更新 */
   let hotfix: HotfixController | undefined
+  /** 放到页面上的规则。热更规则里的网址只能是真实百应的（验签后有校验），用到假页面上时只换掉网址 */
+  const pageRules = (rules: PageRules = hotfix?.getActiveRules() ?? BAIYING_RULES_DRAFT): PageRules =>
+    !useMock ? rules : mockHotfix ? { ...rules, urlPatterns: MOCK_RULES.urlPatterns } : MOCK_RULES
   let uiReloadTimer: NodeJS.Timeout | undefined
   const scheduleUiReload = (): void => {
     if (uiReloadTimer) clearTimeout(uiReloadTimer)
@@ -179,6 +186,17 @@ function start(): void {
   }
   /** 页面桥：窗口建好以后才有。自检读页面、评论助手听评论都靠它 */
   let bridge: PageBridgeEx | undefined
+  /** 有卡片等着处理，或者正在页面上执行：先不换规则，免得点之前和回读用的是两套 */
+  const actionBusy = (): boolean => engine.isExecuting() || engine.getState().pending.length > 0
+  /** 热更规则读不到页面、换之前的规则读得到：退回去 */
+  const rulesWatch = createRulesWatch({
+    getTrial: () => hotfix?.getRulesTrial(),
+    tryRules: async (list) => (bridge ? bridge.tryRules(list.map((r) => pageRules(r))) : []),
+    isBusy: () => engine.isExecuting(),
+    onBroken: (to, lost) => hotfix?.rejectRules(to, lost),
+    onWarn: (lost, gained) =>
+      engine.raiseAlert({ code: 'other', feature: 'F5', message: `百应规则热更新读不到${lost.join('、')}（换之前的规则读得到）${gained.length ? `，但多读到了${gained.join('、')}` : ''}，没有自动退回。请联系开发者核对规则` })
+  })
   let comments: CommentAssistant | undefined
   let recorder: CommentRecorder | undefined
   /** 话术记录（CLAUDE.md 第 15 条）：主播说的每句话，按场次写成 CSV，只存在本机 */
@@ -357,7 +375,7 @@ function start(): void {
     getSnapshot: () => (bridge ? bridge.getSnapshot() : Promise.reject(new Error('中控台页面还没准备好'))),
     getAsrStatus: () => asrStatusFromEnv(process.env, voice !== null),
     getHotkeyStatus: () => hotkeySelfCheck(hotkeys.getState()),
-    getRuleKeys: () => Object.keys((useMock ? MOCK_RULES : (hotfix?.getActiveRules() ?? BAIYING_RULES_DRAFT)).rules),
+    getRuleKeys: () => Object.keys(pageRules().rules),
     getPageWindow: () => pageWindowState(),
     getSessionProducts: () => sessionProductsView(sessionProducts(), catalog?.getStatus() ?? { count: 0 }),
     getCartRead: () => cartSweeper?.getStatus(),
@@ -607,11 +625,10 @@ function start(): void {
       }
       return hotfix.getStatus()
     })
-    ipcMain.handle(IPC.checkHotfix, async () => (hotfix ? hotfix.check() : { ok: false, message: '热更新模块尚未就绪' }))
+    ipcMain.handle(IPC.checkHotfix, async () => (hotfix ? hotfix.check(true) : { ok: false, message: '热更新模块尚未就绪' }))
     ipcMain.handle(IPC.applyHotfix, (_e, target?: unknown) => {
       if (!hotfix) return { ok: false, message: '热更新模块尚未就绪' }
-      const st = engine.getState()
-      if (st.pending.some((x) => x.status === 'executing' || x.status === 'pendingConfirm' || x.status === 'countdown')) {
+      if (actionBusy()) {
         return { ok: false, message: '还有卡片在等确认或正在执行，处理完再应用热更新', status: hotfix.getStatus() }
       }
       return hotfix.apply((target === 'rules' || target === 'ui' || target === 'all' ? target : 'all') as HotfixTarget)
@@ -847,7 +864,7 @@ function start(): void {
       const told = before.pausedBy === 'pageSummoned'
       if (signal.reason !== 'loginExpired' && !told) engine.raiseAlert({ code: 'other', key: 'summon', message: `${signal.message}。软件已暂停，并把百应页面调到了前面，好了再点“恢复”` })
     }
-    const activeBaiyingRules = hotfix?.getActiveRules() ?? BAIYING_RULES_DRAFT
+    const rules = pageRules()
     const overrideManualWhileRunning = (): boolean => config.get().overrideManualWhileRunning !== false
     if (useMock || allowRealClicks) {
       const adapter = installPageAdapter({
@@ -859,7 +876,7 @@ function start(): void {
         overrideManualWhileRunning,
         isStalled: pageStalled,
         sweep: { whyNotAllowed: sweepWhyNot },
-        rules: useMock ? MOCK_RULES : activeBaiyingRules,
+        rules,
         // 改价前核对：页面上这个序号的商品标题，要和本场商品表里的是同一个（排品对不上就不改）
         executor: { expectedTitle: (record) => config.get().products.find((p) => (record.productId !== undefined ? p.id === record.productId : p.cartIndex === record.cartIndex))?.title }
       })
@@ -869,16 +886,16 @@ function start(): void {
       setLiveElapsed = (minutes) => void adapter.setLiveElapsedMinutes(minutes)
     } else {
       // 真实页面：只接“读”的一半（当前讲解、在线人数、登录是否失效），不接执行器，所以不可能点击
-      const readOnly = createPageBridge(webContents, { rules: activeBaiyingRules })
+      const readOnly = createPageBridge(webContents, { rules })
       const connection = connectPageToEngine(readOnly, engine, { onSummonNeeded })
-      const background = installBackgroundExplain(webContents, readOnly, activeBaiyingRules, engine, connection.catalog, true, onSummonOriginal, overrideManualWhileRunning, pageStalled)
+      const background = installBackgroundExplain(webContents, readOnly, rules, engine, connection.catalog, true, onSummonOriginal, overrideManualWhileRunning, pageStalled)
       const manual = attachCartSweeper({ bridge: readOnly, connection })
       const reader = background ? automaticCart(readOnly, background, connection, manual, () => false) : manual
       cartSweeper = reader
       backgroundInfo = background ? { getState: background.getState, diagnostics: background.diagnostics, describeGuard: background.describeGuard, whyNotAct: background.whyNotAct } : undefined
       webContents.once('destroyed', () => { reader.stop(); connection.dispose(); readOnly.dispose() })
       setLiveElapsed = (minutes) => void connection.setLiveElapsedMinutes(minutes)
-      void readOnly.setRules(activeBaiyingRules).catch(() => undefined)
+      void readOnly.setRules(rules).catch(() => undefined)
       bridge = readOnly
     }
     // 评论助手：只读评论（归类、高频问题、建议回复），不往页面上做任何操作，所以真实页面的只读模式也接。
@@ -887,6 +904,7 @@ function start(): void {
     const pageBridge = bridge
     pageBridge.onSnapshot((snap) => {
       transcript?.observeTalk(snap)
+      hotfix?.notePage(snap.page === 'liveConsole' && snap.loggedIn && !snap.live)
       if (snap.page === 'liveConsole' && snap.loggedIn) {
         onLiveConsole = true
       } else if (snap.page === 'login' || !snap.loggedIn) {
@@ -1002,16 +1020,19 @@ function start(): void {
         appVersion: hotfixAppVersion,
         builtinUiVersion: app.isPackaged ? rawAppVersion : '开发版',
         isPackaged: app.isPackaged,
-        builtinRules: BAIYING_RULES_DRAFT,
+        builtinRules: mockHotfix ? MOCK_RULES : BAIYING_RULES_DRAFT,
         isLive: () => engine.getState().liveStartedAt !== undefined,
+        isBusy: actionBusy,
         readAdminIp: getAdminPeerIp,
         onRulesApplied: (rules) => {
-          if (!useMock && bridge) void bridge.setRules(rules).catch(() => undefined)
+          if (!useMock || mockHotfix) void bridge?.setRules(pageRules(rules)).catch(() => undefined)
         },
+        onRulesNote: (summary) => logStore.append({ feature: 'F5', kind: 'alert', summary }),
         onUiReloadNeeded: scheduleUiReload,
         onAlert: (message) => engine.raiseAlert({ code: 'other', feature: 'F5', message })
       })
       hotfix.init()
+      engine.subscribe(() => hotfix?.noteState())
       setUiHotfixProvider({
         resolveEntry: (name) => hotfix?.resolveUiEntry(name) ?? null,
         reportFailure: (version, reason) => {
@@ -1028,6 +1049,7 @@ function start(): void {
       catalog = productCatalog
       feishuSync = createFeishuSync(productCatalog, () => adminPeer?.() ?? { address: '', online: false })
       installPage(main)
+      rulesWatch.start()
       if (probeEnabled && bridge) startProbe(bridge, main.page.webContents)
       timeline.start()
       media = installMediaCues({
@@ -1213,6 +1235,7 @@ function start(): void {
       clearTimeout(uiReloadTimer)
       uiReloadTimer = undefined
     }
+    rulesWatch.stop()
     hotfix?.dispose()
     setUiHotfixProvider(undefined)
     if (recorder && !recorderFlushed) {
