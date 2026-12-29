@@ -11,7 +11,7 @@ import { createCartCatalog, type CartCatalog } from './cartCatalog'
 import { canRead, hiddenHint, hiddenWorkPage, originalExplain, unreadableHint, workPageFault } from './hiddenWorkPage'
 import { formatRecheckCoveredMessage, isModalBlockedReason } from './blockerMessage'
 import { browseGuard } from './browseGuard'
-import { COMMENT_INPUT } from './reply'
+import { COMMENT_INPUT, YIELD_TO_EXPLAIN } from './reply'
 import type { ExecutorOptions } from './executor'
 import { assertDrawn, PageNotReadyError } from './pageNotReady'
 import { liveKey, pairedBridge, sessionKey, settleExplain } from './pairedExplain'
@@ -150,6 +150,8 @@ export function installBackgroundExplain(
   let activeRecord: ActionRecord | undefined
   /** 正在发的回复已经开始往回复框里打字 */
   let typing = false
+  /** 打了字以后运营点了讲解：发走就让路 */
+  let yieldWanted = false
   let cutoff = -Infinity
   /** 运营点讲解的时间：在这之前排着的让路，运营手动发的回复除外 */
   let manualCutoff = -Infinity
@@ -322,7 +324,9 @@ export function installBackgroundExplain(
       lastManual = manual.id
       manualCutoff = manual.createdAt - 1
       // 运营手动发的、已经开始打字的回复不掐：停在半路会把字留在回复框里，后面的回复就都发不出去；讲解排在它后面，晚一两秒
-      if (activeRecord && !typing && !isOperatorReply(activeRecord)) active?.abort('运营点了讲解')
+      if (!activeRecord || isOperatorReply(activeRecord)) return
+      if (typing) yieldWanted = true
+      else active?.abort(YIELD_TO_EXPLAIN)
     }),
     source.onSnapshot(snap => {
       const changed = sceneChanged(snap)
@@ -386,7 +390,9 @@ export function installBackgroundExplain(
       recordDiag(lastSnap, false, 'none', 'unsupportedKind')
       return { ...cancelled, detail: '后台无法安全核对改价或发放，请在百应手动操作' }
     }
-    if (disposed || parent.aborted || record.createdAt <= cutoff || (record.createdAt <= manualCutoff && !isOperatorReply(record))) {
+    // 运营后来才点确认的卡片、后来才轮到的回复，按那时候算，不能因为卡片出得早就悄悄作废
+    const since = reply || record.level === 'confirm' ? record.statusAt : record.createdAt
+    if (disposed || parent.aborted || since <= cutoff || (since <= manualCutoff && !isOperatorReply(record))) {
       recordDiag(lastSnap, false, 'none', disposed ? 'disposed' : parent.aborted ? 'aborted' : 'staleBeforeCutoff')
       return cancelled
     }
@@ -472,8 +478,24 @@ export function installBackgroundExplain(
         }
         await verify()
         const locate = () => back.locate({ type: 'input', key: COMMENT_INPUT, passive: true })
+        let entered = false
+        let gone = false
+        /** 字发走以后已经读过一遍评论列表 */
+        let looked = false
         const replyResult = await run({
-          getSnapshot: back.getSnapshot, locate, readComments: back.readComments, readInput: back.readInput,
+          getSnapshot: back.getSnapshot, locate,
+          readComments: async () => {
+            const comments = await back.readComments()
+            looked = gone
+            return comments
+          },
+          readInput: async (key) => {
+            // 字已经发走，看了一遍列表还没出现，剩下的只是等：运营点的讲解先走
+            if (looked && yieldWanted) controller.abort(YIELD_TO_EXPLAIN)
+            const box = await back.readInput(key)
+            if (entered && key === COMMENT_INPUT && box.found && !box.value) gone = true
+            return box
+          },
           clickAt: (rect, s) => back.clickAt(rect, s, async () => {
             await verify()
             const hit = await locate()
@@ -487,7 +509,7 @@ export function installBackgroundExplain(
             markInput()
           }),
           insertText: async (text, s) => { await verify(); typing = true; markInput(); return back.insertText(text, s) },
-          pressEnter: s => back.pressEnter(s, async () => { await verify(); markInput() }),
+          pressEnter: async s => { await back.pressEnter(s, async () => { await verify(); markInput() }); entered = true },
           pressKey: (key, n, s) => { check(); markInput(); return back.pressKey(key, n, s, check) }
         }, signal)
         recordDiag(snap, inputSent, replyResult.ok && replyResult.verified ? 'verified' : replyResult.ok ? 'mismatch' : inputSent ? 'unchanged' : 'none', replyResult.ok ? undefined : 'replyFailed')
@@ -554,6 +576,7 @@ export function installBackgroundExplain(
       active = undefined
       activeRecord = undefined
       typing = false
+      yieldWanted = false
     }
   }
   function dispose() {

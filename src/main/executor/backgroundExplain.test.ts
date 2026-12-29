@@ -1293,7 +1293,7 @@ describe('RD-0026：运营手动发的回复和运营点的讲解排队，互不
     const engine = createEngine({ logStore: createMemoryLogStore(), allowAuto: true })
     engine.setConfig({ products: [], voice: DEFAULT_VOICE, timeline: [], levels: { F1: 'hint', F2: 'confirm', F3: 'hint' }, limits: DEFAULT_LIMITS })
     const items = makeItems(6)
-    const page = { explaining: 5, box: '', focused: false, replies: [] as string[], clicks: [] as number[] }
+    const page = { explaining: 5, box: '', focused: false, replies: [] as string[], clicks: [] as number[], hideReplies: false }
     let target = 0
     const hooks: { explainRead?: () => Promise<void> } = {}
     const listeners = new Set<(s: PageSnapshotEx) => void>()
@@ -1326,7 +1326,7 @@ describe('RD-0026：运营手动发的回复和运营点的讲解排队，互不
       readInput: async (key: string) => key === 'commentInput'
         ? { found: true, count: 1, placeholder: HINT, value: page.box, focused: page.focused, editable: true, operatorInputCount: 0 }
         : { found: false, count: 0 },
-      readComments: async () => page.replies.map((text) => ({ user: '小店', text })),
+      readComments: async () => (page.hideReplies ? [] : page.replies).map((text) => ({ user: '小店', text })),
       insertText: async (text: string, signal?: AbortSignal) => { await alive(signal); page.box += text },
       pressEnter: async (signal?: AbortSignal, recheck?: () => Promise<void>) => { await alive(signal, recheck); page.replies.push(page.box); page.box = '' },
       pressKey: async (_k: string, _n: number, signal?: AbortSignal) => { await alive(signal); page.box = '' }
@@ -1385,6 +1385,53 @@ describe('RD-0026：运营手动发的回复和运营点的讲解排队，互不
     expect(t.find(id)).toMatchObject({ status: 'succeeded' })
     expect(t.explained(3)).toMatchObject({ status: 'succeeded' })
     expect(t.page).toMatchObject({ replies: [TEXT], box: '', explaining: 3 })
+    t.dispose()
+  })
+
+  const withReplies = (t: ReturnType<typeof setup>): void =>
+    t.engine.setConfig({
+      products: [], voice: DEFAULT_VOICE, timeline: [], levels: { F1: 'hint', F2: 'confirm', F3: 'hint' }, limits: DEFAULT_LIMITS,
+      commentReply: { enabled: true, level: 'confirm', minIntervalSec: 5, maxPerSession: 50 }
+    })
+  const drafted = (t: ReturnType<typeof setup>, text = TEXT): string =>
+    t.engine.submit({ kind: 'replyComment', feature: 'F4', level: 'confirm', reason: { type: 'comment', text: '偏大吗', byModel: true }, replyText: text, summary: `回复“偏大吗”：${text}` }).id
+
+  it('回复已经发走、评论列表里迟迟不出现：运营点讲解不用等回读超时；不算没发出去，不会把自动回复停掉', async () => {
+    const t = setup()
+    withReplies(t)
+    t.page.hideReplies = true
+    for (const [i, text] of ['第一句', '第二句', '第三句'].entries()) {
+      const id = drafted(t, text)
+      t.engine.confirm(id)
+      for (let n = 0; n < 300 && t.page.replies.length <= i; n++) await tick(10)
+      expect(t.engine.explainByOperator(i + 1)).toMatchObject({ ok: true })
+      await tick(1300)
+      expect(t.page.explaining).toBe(i + 1)
+      expect(t.find(id)).toMatchObject({ status: 'failed', detail: expect.stringContaining('运营点了讲解') })
+      await tick(20_000)
+    }
+    expect(t.page.replies).toEqual(['第一句', '第二句', '第三句'])
+    expect(t.engine.getState().degraded).toBeUndefined()
+    expect(t.engine.getState().alerts).toEqual([])
+    t.dispose()
+  })
+
+  it('卡片先出来，运营点了别的讲解以后才确认：照常发、照常讲，不悄悄作废', async () => {
+    const t = setup()
+    withReplies(t)
+    const reply = drafted(t)
+    const card = t.engine.submit({ kind: 'explain', feature: 'F2', level: 'confirm', cartIndex: 2, summary: '该切到 2 号了', reason: { type: 'voice', text: '讲解 2 号链接' } } as never)
+    expect([t.find(reply), card.status]).toEqual([undefined, 'pendingConfirm'])
+    await tick(500)
+    t.engine.explainByOperator(3)
+    await tick(2000)
+    expect(t.page.explaining).toBe(3)
+    t.engine.confirm(card.id)
+    await tick(2500)
+    expect(t.page.explaining).toBe(2)
+    t.engine.confirm(reply)
+    await tick(5000)
+    expect(t.page.replies).toEqual([TEXT])
     t.dispose()
   })
 

@@ -78,6 +78,8 @@ export const REPLY_SAME_TEXT_MS = 60_000
 /** 回复评论：连续几次没发出去就停用 */
 export const REPLY_MAX_FAILS = 2
 const REPLY_HALT_KEY = 'replyComment'
+/** 页面这阵子点不了、回复没发的告警 */
+const REPLY_BUSY_ALERT_KEY = 'replyBusy'
 /** 运营手动回复没发成的告警 */
 const OPERATOR_REPLY_ALERT_KEY = 'operatorReply'
 /** 告警、日志里写给运营看的功能名 */
@@ -1141,14 +1143,20 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       undoStartMarks(record)
       const detail = res.detail ?? '页面暂时点不了，没有发'
       transition(record, 'failed', detail)
-      if (!replyBusyAlerted) addAlert({ code: 'pageActionFailed', feature: 'F4', message: `${record.summary}：${detail}` })
+      if (!replyBusyAlerted) addAlert({ code: 'pageActionFailed', feature: 'F4', key: REPLY_BUSY_ALERT_KEY, message: `${record.summary}：${detail}` })
       replyBusyAlerted = true
       return
     }
     replyBusyAlerted = false
+    dropAlerts((a) => a.key === REPLY_BUSY_ALERT_KEY)
     if (res.ok && res.verified) {
       replyFails = 0
       transition(record, 'succeeded', res.detail)
+      return
+    }
+    // 回车已经按了，为了先讲解没等到回读：不是没发出去，不算失败次数，也不告警
+    if (res.yielded) {
+      transition(record, 'failed', res.detail)
       return
     }
     const code = res.ok ? 'verifyMismatch' : 'pageActionFailed'

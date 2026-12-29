@@ -124,6 +124,11 @@ export function newComments(before: ReplyComment[], after: ReplyComment[]): Repl
   return after.slice()
 }
 
+/** 运营点了讲解，回复让路 */
+export const YIELD_TO_EXPLAIN = '运营点了讲解'
+/** 页面没有新的一帧时最多等这么久。后面还有两次点击间隔和回读，引擎 15 秒就算超时 */
+const UNDRAWN_WAIT_MS = 3000
+
 class Aborted extends Error {}
 /** 运营动了页面：停手，而且不再碰回复框 */
 class Interrupted extends Error {}
@@ -246,7 +251,15 @@ export async function runReply(ctx: ReplyContext, record: ActionRecord, signal: 
     const before = await guarded(bridge.readComments())
 
     // 3. 点一下回复框
-    const found = await guarded(bridge.locate({ type: 'input', key: COMMENT_INPUT }))
+    // 页面卡一下、没有新的一帧时等一等再找，和讲解一样；不然卡一两秒这条就丢了
+    let found = await guarded(bridge.locate({ type: 'input', key: COMMENT_INPUT }))
+    if ((found as LocateResultEx).undrawn) {
+      found = await waitFor(async () => {
+        found = await bridge.locate({ type: 'input', key: COMMENT_INPUT })
+        return (found as LocateResultEx).undrawn ? undefined : found
+      }, UNDRAWN_WAIT_MS) ?? found
+      check()
+    }
     ctx.step('locate', `评论回复框 found=${found.found} visible=${String(found.visible)}`)
     if (!found.found || !found.rect) return fail('页面上找不到评论回复框，没有发')
     if (!acceptable(found.text)) return fail(`找到的输入框提示语是“${found.text ?? ''}”，不像评论回复框，没有往里填`)
@@ -339,7 +352,10 @@ export async function runReply(ctx: ReplyContext, record: ActionRecord, signal: 
       if (phase === 'before') return fail(`${stopped()}，没有输入，也没有发送`)
       if (phase === 'clicked') return fail(`${stopped()}：只点了一下回复框，没有输入，也没有发送`)
       if (phase === 'typed') return fail(`${stopped()}：回复框里留着没发出去的“${brief(text)}”，没有按回车，请手动删掉或自己发出去`)
-      return { ok: true, verified: false, detail: `${stopped()}：已经按了回车，有没有发出去没有确认，请看一下评论列表` }
+      return {
+        ok: true, verified: false, detail: `${stopped()}：已经按了回车，有没有发出去没有确认，请看一下评论列表`,
+        ...(signal.reason === YIELD_TO_EXPLAIN && { yielded: true })
+      }
     }
     if (phase === 'sent') return { ok: true, verified: false, detail: `已经按了回车，但回读时出错（${error instanceof Error ? error.message : String(error)}），有没有发出去没有确认` }
     if (error instanceof Interrupted) {

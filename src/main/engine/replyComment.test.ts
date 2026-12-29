@@ -451,6 +451,8 @@ describe('回复评论：回查', () => {
     expect(t.engine.getHalted()).not.toHaveProperty('replyComment')
     expect(t.engine.getState().alerts.filter((a) => a.code === 'pageActionFailed')).toHaveLength(1)
     expect(await send(t, '第一段')).toMatchObject({ status: 'succeeded' })
+    // 又发得出去了，那条自己收掉
+    expect(t.engine.getState().alerts).toEqual([])
   })
 
   it('停用后只有运营接管再恢复才重新打开，连续失败数也清零', async () => {

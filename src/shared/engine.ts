@@ -18,6 +18,8 @@ export interface ExecResult {
   pageBusy?: boolean
   /** 已经按过回车，但说不准发没发出去：同一句话不能马上再发 */
   pressed?: boolean
+  /** 按过回车、正在回读时给运营点的讲解让路了：没确认，但不算没发出去，不计入连续失败 */
+  yielded?: boolean
 }
 
 /** 运营在控制台手动回复一条评论（RD-0026） */

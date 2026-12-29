@@ -186,6 +186,12 @@ describe('回复评论：不该发的时候不发', () => {
     expectUntouched(a.bridge)
     const b = setup()
     b.bridge.clickAt = async () => { assertDrawn({ undrawn: true }) }
+    // 只卡一两秒：等画出来再点，照常发
+    const c = setup()
+    const find = c.bridge.locate.bind(c.bridge)
+    const at = Date.now()
+    c.bridge.locate = async (target) => ({ ...(await find(target)), ...(Date.now() - at < 2000 && { visible: false, hidden: 'blocked', undrawn: true }) }) as never
+    expect(await c.run(reply())).toMatchObject({ ok: true, verified: true })
     expect(await b.run(reply())).toEqual({ ok: false, verified: false, pageBusy: true, detail: '百应页面没有在刷新，看到的位置可能是旧的，没有发送' })
     expectUntouched(b.bridge)
   })
