@@ -18,9 +18,9 @@ export function describeCatalog(c: ProductCatalogView | undefined): { ok: boolea
 
 /** 扫描概况一句话 */
 export function describeScan(scan: ProductScanView | undefined): string {
-  if (!scan) return '还没选文件夹'
-  if (scan.scanning) return '正在扫描…'
-  if (scan.error) return scan.error
-  if (scan.at === undefined) return '还没扫描'
+  if (scan?.scanning) return '正在扫描…'
+  if (scan?.error) return '请检查文件夹位置和读取权限。恢复访问后点“重新扫描”，也可以另选文件夹。'
+  if (scan?.at === undefined) return '还没扫描，请点“重新扫描”。'
+  if (!scan.files) return `没扫到可用素材，请检查文件夹位置和文件格式。最多扫描 ${PRODUCT_LIMITS.maxScanDepth} 层子文件夹，跳过隐藏文件和快捷方式。`
   return `扫到 ${scan.codes} 个货号、${scan.files} 个文件${scan.productsWithMedia !== undefined ? `；产品信息表里有 ${scan.productsWithMedia} 款有素材` : ''}；${time(scan.at)} 扫描${scan.truncated ? `。文件太多，只扫了前 ${PRODUCT_LIMITS.maxScanFiles} 个，请确认选的是素材总文件夹，不是整个磁盘` : ''}`
 }

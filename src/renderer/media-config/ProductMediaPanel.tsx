@@ -119,8 +119,14 @@ function Inner(props: ProductMediaPanelProps & { api: WzkMediaApi }) {
   const obsEnabled = status?.obs?.enabled === true
   const issues = checkProductMedia(draft, { stopWords: [], obsEnabled })
   const catalog = describeCatalog(status?.product?.catalog)
-  const scan = status?.product?.scan
-  const folderDirty = draft.folder !== (saved?.folder ?? '')
+  const folderSaved = !!draft.folder && draft.folder === saved?.folder
+  const scan = folderSaved && status?.product?.scan?.folder === draft.folder ? status.product.scan : undefined
+  const scanning = busy === 'scan' || scan?.scanning
+  const folderHint = !draft.folder
+    ? '还没选货号素材文件夹。请单独选择总文件夹，上面的普通素材不会自动导入这里。'
+    : !folderSaved
+      ? `点${managed ? '顶栏' : ''}“保存”后自动扫描这个文件夹。`
+      : describeScan(scan)
   const setType = (id: string, next: ProductMediaType): void => patch({ types: draft.types.map((t) => (t.id === id ? next : t)) })
 
   return (
@@ -166,28 +172,47 @@ function Inner(props: ProductMediaPanelProps & { api: WzkMediaApi }) {
         <p className={catalog.ok ? 'muted' : 'warn'}>{catalog.text}</p>
         <p className="hint">可以导入 Excel 第一张表、CSV 或文本表，不超过 20 MB。第一行写列名，必填“货号”，另填“商品ID”“商品标题”“SKU货号”中的至少一列。编号列请用文本格式，避免丢失数字。</p>
 
-        <Row label="素材总文件夹" desc={folderDirty ? '换了文件夹，保存后扫描新文件夹。' : describeScan(scan)}>
-          <span className={draft.folder ? 'mc-file mc-folder' : 'muted'} title={draft.folder}>
-            {draft.folder || '还没选'}
-          </span>
+        <Row
+          label="素材总文件夹"
+          desc={
+            <>
+              {draft.folder && <span className="mc-folder">{draft.folder}</span>}
+              <span role="status" className={folderSaved ? undefined : 'warn'}>{folderHint}</span>
+            </>
+          }
+        >
           <button
             disabled={!!busy}
             onClick={() =>
               void run('folder', () => api.productChooseFolder()).then((r) => {
-                if (r?.ok && r.folder) patch({ folder: r.folder })
+                if (r?.ok && r.folder) {
+                  patch({ folder: r.folder })
+                  setTest(null)
+                }
               })
             }
           >
             选文件夹
           </button>
-          <button disabled={!saved?.folder || folderDirty || !!busy || scan?.scanning} onClick={() => void run('scan', () => api.productRescan())}>
-            {scan?.scanning ? '扫描中…' : '重新扫描'}
-          </button>
+          {folderSaved && (
+            <button
+              disabled={!!busy || scanning}
+              onClick={() => {
+                setTest(null)
+                void run('scan', () => api.productRescan())
+              }}
+            >
+              {scanning ? '扫描中…' : '重新扫描'}
+            </button>
+          )}
         </Row>
-        {scan?.error && !folderDirty && <p className="error">{scan.error}</p>}
+        {scan?.error && !scanning && <p className="error mc-folder">{scan.error}</p>}
+        {catalog.ok && !scanning && scan?.productsWithMedia === 0 && scan.files > 0 && (
+          <p className="warn">扫到了文件，但没有匹配到商品。请核对文件名或一级子文件夹名里的货号和产品信息表是否一致。</p>
+        )}
         <p className="hint">
           不用一条条配：在这个文件夹里按货号建子文件夹（比如 <code>ABC123/上脚效果.mp4</code>），或者文件名以货号开头（<code>ABC123-上脚效果.mp4</code>、<code>ABC123_细节.mp4</code>）。
-          先找 SKU 货号的，再找货号（款号）的；不分大小写。支持 {PRODUCT_LIMITS.exts.join(' ')}。软件只读文件，不改、不搬。加了新素材点“重新扫描”。
+          先找 SKU 货号，再找款号，不分大小写。支持 {PRODUCT_LIMITS.exts.join(' ')}。软件只读文件。选好文件夹并保存后自动扫描。增删或替换文件后，点“重新扫描”。
         </p>
 
         <div className="mc-block">

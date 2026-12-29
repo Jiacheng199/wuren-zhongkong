@@ -90,10 +90,19 @@ describe('服务层', () => {
     await vi.waitFor(() => expect(t.svc.index()?.root).toBe(other))
     rmSync(other, { recursive: true, force: true })
   })
-  it('文件夹读不了：概况里写明原因', async () => {
-    const t = setup({ pm: { folder: join(root, '没有') } })
+  it('目录暂时不可访问时显示原因，同一路径恢复后重新扫描可找到新增视频', async () => {
+    const folder = join(root, '测试 素材')
+    const t = setup({ pm: { folder } })
     await t.svc.rescan()
     expect(t.svc.view().scan?.error).toContain('读不了')
+    const path = put('测试 素材/ABC123/上脚效果.MP4')
+    put('测试 素材/ABC123/说明.txt')
+    const scan = await t.svc.rescan()
+    expect(scan).toMatchObject({ folder, scanning: false, files: 1, productsWithMedia: 1 })
+    expect(scan.error).toBeUndefined()
+    expect(t.svc.test({ text: '播一下上脚效果视频' }).chosen).toBe('ABC123/上脚效果.MP4')
+    const token = filesForCode(t.svc.index()!, 'ABC123')[0]!.token
+    expect(t.svc.resolveToken(token)).toBe(path)
   })
   it('测试入口：用当前讲解的商品（序号 + 标题），列出 SKU / SPU 各自的素材和类型，说出这句话会播哪个', async () => {
     put('ABC123/上脚1.mp4')
