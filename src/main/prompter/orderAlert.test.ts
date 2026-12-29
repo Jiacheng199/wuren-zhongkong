@@ -1153,7 +1153,7 @@ describe('商品屏不刷新时，用百应原页核对成交链接', () => {
     expect(tracker.getState().recent).toEqual([{ ...first, cartIndexes: [2] }])
   })
 
-  it('视野外的 37 号先成交，下一单同价的 36 号先涨，不能补给上一单', () => {
+  it.each([false, true])('视野外的 37 号先成交，下一单同价的 36 号先涨，不能补给上一单（多读一帧 %s）', (repeat) => {
     tracker.noteCart(visible(3, 200))
     for (let i = 0; i < 40; i++) screen(10, 1000)
     screen(11, 1099)
@@ -1161,11 +1161,43 @@ describe('商品屏不刷新时，用百应原页核对成交链接', () => {
     const first = alerts[0]!
     expect(first.cartIndexes).toBeUndefined()
     tracker.noteCart(visible(4, 299))
+    if (repeat) screen(11, 1099)
+    expect(tracker.getState().recent).toEqual([first])
     screen(12, 1198)
     screen(12, 1198)
     wait(2000)
     expect(total()).toBe(2)
     expect(tracker.getState().recent[1]).toEqual(first)
+  })
+
+  it.each([
+    ['虚拟列表只画了前两号', 500, { cartPartial: true }],
+    ['估计总数多于可见行', 500, { cartTotalEstimate: 37 }],
+    ['可见行总额与大盘不符', 200, {}]
+  ] as const)('%s，大盘先涨一帧后百应才涨，不认作同一单', (_name, yuan, coverage) => {
+    tracker.noteCart(cart(5, yuan), coverage)
+    for (let i = 0; i < 40; i++) screen(10, 1000)
+    screen(11, 1099)
+    tracker.noteCart(cart(6, yuan + 99), coverage)
+    screen(11, 1099)
+    screen(11, 1099)
+    expect(tracker.getState().recent).toMatchObject([{ orders: 1, amountYuan: 99 }])
+    expect(tracker.getState().recent[0]!.cartIndexes).toBeUndefined()
+  })
+
+  it.each([
+    ['只看到第 35、36 号', visible, {}],
+    ['虚拟列表只画了前两号', cart, { cartPartial: true, cartTotalEstimate: 37 }]
+  ] as const)('%s，即使可见行金额碰巧等于大盘，也不补号', (_name, rows, coverage) => {
+    tracker.noteCart(rows(5, 500), coverage)
+    for (let i = 0; i < 40; i++) screen(10, 1000)
+    screen(11, 1099)
+    screen(11, 1099)
+    const first = alerts[0]!
+    expect(first.cartIndexes).toBeUndefined()
+    tracker.noteCart(rows(6, 599), coverage)
+    screen(11, 1099)
+    expect(tracker.getState().recent).toEqual([first])
   })
 
   it.each([
