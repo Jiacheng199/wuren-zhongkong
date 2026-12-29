@@ -79,6 +79,7 @@ export function installStabilityCore(options: InstallStabilityOptions): Stabilit
   const raise = (alert: AlertInput): void => engine.raiseAlert(alert)
   const clearMine = (): void => {
     for (const code of CLEAR_ON_RESUME) engine.clearAlert(code)
+    for (const key of guard.settled()) engine.clearAlert('renderGone', key)
   }
 
   // ───────── 崩溃 ─────────

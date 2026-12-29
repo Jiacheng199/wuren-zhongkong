@@ -9,6 +9,7 @@ import type { SessionProductsView } from '@shared/productCatalog'
 import type { Alert, AlertCode, CartReadStatus, EngineState, PageWindowState, SessionConfig } from '@shared/types'
 import type { PageSnapshotEx } from '../../preload/page/protocol'
 import { titlesMatch } from '../executor/flash'
+import { DEFAULT_MIC_ALERT_KEY } from '../voice/devices'
 import type { AsrStatus, AsrTestResult, CheckItem, CheckRow, CheckStatus, FeatureLevels, HotkeyStatus, LevelValue, LeveledFeature, SelfCheckReport } from './types'
 
 export interface SelfCheckInput {
@@ -435,7 +436,7 @@ const COVERED: readonly AlertCode[] = ['loginExpired', 'elementMissing', 'micSil
 const MUST_HANDLE: Partial<Record<AlertCode, string>> = {
   flashNotRestored: '到中控台核对这些商品的价格，手动改回原价',
   crashRecovery: '先看中控台上的价格、福袋和讲解状态是否正常',
-  renderGone: '检查页面是否已经重新加载好，价格和讲解状态是否正常',
+  renderGone: '检查页面是否已经重新加载好，价格和讲解状态是否正常；反复崩溃、不再重新加载的，要关掉软件重新打开',
   pageActionFailed: '到中控台核对那次操作的结果',
   verifyMismatch: '到中控台核对那次操作的结果',
   priceOutOfRange: '到“开播配置”里检查价格上下限和秒杀价',
@@ -449,7 +450,9 @@ export function checkAlerts(alerts: readonly Alert[], pageWindow?: PageWindowSta
   const base = { id: 'alerts', title: '没处理的告警' } as const
   // 页面现在还停着刷新时，归“百应页面窗口”那一项
   const stalledNow = pageWindow?.rendering === 'stalled'
-  const rest = alerts.filter((a) => !COVERED.includes(a.code) && !(stalledNow && a.code === 'pageStalled'))
+  // “已改用系统默认麦克风”有声音也要提：麦克风那一项只看有没有信号，看不出接错了
+  const covered = (a: Alert): boolean => COVERED.includes(a.code) && a.key !== DEFAULT_MIC_ALERT_KEY
+  const rest = alerts.filter((a) => !covered(a) && !(stalledNow && a.code === 'pageStalled'))
   if (!rest.length) return { ...base, status: 'pass', summary: '没有没处理的告警', details: [] }
   const serious = rest.filter((a) => MUST_HANDLE[a.code])
   const advice = [...new Set(serious.map((a) => MUST_HANDLE[a.code]!))]

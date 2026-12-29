@@ -50,6 +50,8 @@ export interface ObsSwitcherOptions {
   onSwitchLog?(entry: ObsSwitchLog): void
   /** 切回失败这类要运营处理的事 */
   onAlert?(message: string): void
+  /** 画面确认已经不在素材场景上了（软件切回、运营手动切走）：上面那条告警可以收掉 */
+  onAlertSettled?(): void
   timers?: Timers
 }
 
@@ -98,6 +100,8 @@ export function createObsSwitcher(options: ObsSwitcherOptions): ObsSwitcher {
   let current: Current | undefined
   /** 最近一条让 OBS 切走、还没确认切回来的。紧接着播下一条时，读到的“现在的场景”可能是它的素材场景，不能当成该切回的场景 */
   let away: Current | undefined
+  /** 提过“画面可能还停在素材场景”，还没确认切走 */
+  let stuck = false
 
   const report = (r: PlayerReport): void => {
     try {
@@ -114,10 +118,22 @@ export function createObsSwitcher(options: ObsSwitcherOptions): ObsSwitcher {
     }
   }
   const alert = (message: string): void => {
+    stuck = true
     try {
       options.onAlert?.(message)
     } catch (e) {
       console.error('[obs] 告警出错:', errText(e))
+    }
+  }
+  /** 画面不在素材场景上了 */
+  const leftScene = (): void => {
+    away = undefined
+    if (!stuck) return
+    stuck = false
+    try {
+      options.onAlertSettled?.()
+    } catch (e) {
+      console.error('[obs] 收告警出错:', errText(e))
     }
   }
   const clearTimer = (c: Current): void => {
@@ -206,7 +222,7 @@ export function createObsSwitcher(options: ObsSwitcherOptions): ObsSwitcher {
 
   /** OBS 已经不在上一条的素材场景上了（切回请求没等到回话、断线后运营自己切走的）：忘掉它，以后停在那个场景是运营自己切过去的 */
   const forgetAway = (scene?: string): void => {
-    if (away && away !== current && scene && scene !== away.scene) away = undefined
+    if (away && away !== current && scene && scene !== away.scene) leftScene()
   }
 
   /** 切回记下的场景，切回成功后换回媒体源的文件。reason 写进日志 */
@@ -220,7 +236,7 @@ export function createObsSwitcher(options: ObsSwitcherOptions): ObsSwitcher {
     connection
       .request('SetCurrentProgramScene', { sceneName: prev })
       .then(() => {
-        if (away === c) away = undefined
+        if (away === c) leftScene()
         log(`OBS 切回场景“${prev}”（${reason}）`, true)
         restoreFile(c)
       })
@@ -380,7 +396,7 @@ export function createObsSwitcher(options: ObsSwitcherOptions): ObsSwitcher {
       if (scene && scene !== c.scene) {
         // 运营自己在 OBS 里切走了：当作已停止，不再切回
         c.switched = false
-        if (away === c) away = undefined
+        if (away === c) leftScene()
         log(`OBS 里运营切到了“${scene}”，素材“${c.name}”当作已停止`, true)
         finish(c, { type: 'interrupted', playId: c.playId, message: `运营在 OBS 里切到了“${scene}”，当作已停止，不再切回` })
       }

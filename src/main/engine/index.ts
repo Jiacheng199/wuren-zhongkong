@@ -79,6 +79,9 @@ const REPLY_HALT_KEY = 'replyComment'
 const FEATURE_LABEL = { F1: '改价', F2: '讲解', F3: '福袋和券' } as const
 /** 本场退回确认档的两项（getHalted() 里能查到；恢复不解除，新的一场或运营重新打开才解除） */
 const DIRECT_FALLBACK_KEY = 'voiceDirectExplain'
+/** 停掉、退回这类一直有效的告警各用自己的 key（按商品停的用 haltKey），别被后面“这次没点成”的顶掉 */
+const DIRECT_ALERT_KEY = 'directExplain'
+const KEEP_ALERT_KEY = 'keepExplain'
 const REPLY_AUTO_FALLBACK_KEY = 'commentReplyAuto'
 /** 直接讲解连续几次没成功就退回确认档 */
 export const DIRECT_EXPLAIN_MAX_FAILS = 2
@@ -337,6 +340,8 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     const old = state.degraded
     if (old?.directExplain === next.directExplain && old?.replyAuto === next.replyAuto && old?.reply === next.reply) return
     touch({ degraded: Object.keys(next).length > 0 ? next : undefined })
+    // 直接讲解重新打开了、换了一场：“本场已停掉”不再成立
+    if (old?.directExplain && !next.directExplain) dropAlerts((a) => a.key === DIRECT_ALERT_KEY)
   }
 
   // ───────── 日志 ─────────
@@ -350,7 +355,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       if (logBroken) return
       logBroken = true
       // 日志写不进去要让运营知道，但不能因此影响接管等操作
-      addAlert({ code: 'other', feature: 'F5', message: `操作日志写入失败：${String(error)}` }, false)
+      addAlert({ code: 'other', feature: 'F5', key: 'logWrite', message: `操作日志写入失败：${String(error)}` }, false)
     }
   }
   const logRecord = (record: ActionRecord): void =>
@@ -375,12 +380,17 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
 
   // ───────── 告警 ─────────
   function addAlert(alert: Omit<Alert, 'id' | 'at'>, log = true): void {
-    const same = (a: Alert): boolean => a.code === alert.code && a.feature === alert.feature
+    const same = (a: Alert): boolean => a.code === alert.code && a.feature === alert.feature && a.key === alert.key
     // 一模一样的告警已经挂着，就不重复刷
     if (state.alerts.some((a) => same(a) && a.message === alert.message)) return
     const full: Alert = { ...alert, id: nextId('alert'), at: now() }
     touch({ alerts: [full, ...state.alerts.filter((a) => !same(a))] })
     if (log) writeLog({ at: full.at, feature: alert.feature ?? 'F5', kind: 'alert', summary: alert.message, detail: alert.code })
+  }
+
+  /** 收掉符合条件的告警；一条都没有就不通知 */
+  function dropAlerts(match: (a: Alert) => boolean): void {
+    if (state.alerts.some(match)) touch({ alerts: state.alerts.filter((a) => !match(a)) })
   }
 
   // ───────── 动作记录的存放 ─────────
@@ -884,7 +894,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       if (stop) fallbacks.set(DIRECT_FALLBACK_KEY, detail)
       syncDegraded()
       transition(record, 'failed', detail)
-      addAlert({ code, feature: 'F2', message: `${record.summary}：${detail}` })
+      addAlert({ code, feature: 'F2', ...(stop && { key: DIRECT_ALERT_KEY }), message: `${record.summary}：${detail}` })
       return
     }
     const tried = attempts.get(record.id) ?? 1
@@ -898,7 +908,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     const detail = `${why}${tried > 1 ? '（已重试 1 次）' : ''}；已停止${scope}后续的自动执行`
     halted.set(haltKey(record), detail)
     transition(record, 'failed', detail)
-    addAlert({ code, feature: record.feature, message: `${record.summary}：${detail}` })
+    addAlert({ code, feature: record.feature, key: haltKey(record), message: `${record.summary}：${detail}` })
   }
 
   // ───────── 页面商品列表 ─────────
@@ -1187,6 +1197,8 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     keepRound = 0
     keepGuardBlock = undefined
     touch({ keepExplain: next })
+    // 又续上了：“持续讲解已停”不再成立
+    dropAlerts((a) => a.key === KEEP_ALERT_KEY)
     armKeep(at + keepCfg.intervalMs)
     writeLog({
       at,
@@ -1338,6 +1350,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       addAlert({
         code,
         feature: 'F2',
+        key: KEEP_ALERT_KEY,
         message: `持续讲解已停：${keepLabel(k)} 连续 ${KEEP_EXPLAIN_MAX_FAILS} 次弹出讲解卡没成功（${why}）。要继续请重新讲解一次`
       })
       return
@@ -1475,6 +1488,8 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
         halted.clear()
         syncDegraded()
         replyFails = 0
+        // 下面会收掉这条告警：恢复后还被挡住要再提
+        replyBusyAlerted = false
         directFails = 0
         keepGuardBlock = undefined
         touch({
@@ -1552,9 +1567,8 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     raiseAlert(alert) {
       addAlert(alert)
     },
-    clearAlert(code) {
-      if (!state.alerts.some((a) => a.code === code)) return
-      touch({ alerts: state.alerts.filter((a) => a.code !== code) })
+    clearAlert(code, key) {
+      dropAlerts((a) => a.code === code && a.key === key)
     },
     dismissAlert(id) {
       // 只是不再显示：不恢复、不解除任何停用；同样的问题再出现会重新告警

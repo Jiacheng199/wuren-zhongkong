@@ -14,6 +14,8 @@ export interface CrashedPage {
   id: number
   isDestroyed(): boolean
   reload(): void
+  /** 进程现在还是没了的（webContents.isCrashed） */
+  isCrashed?(): boolean
 }
 
 export interface RenderGoneDetails {
@@ -52,6 +54,8 @@ export interface CrashGuard {
   onRenderGone(page: CrashedPage, details: RenderGoneDetails): void
   /** GPU 等子进程没了：只写日志（Electron 会自己把它拉起来） */
   onChildGone(details: { type: string; reason: string; name?: string }): void
+  /** 运营点了“恢复”：哪几条页面崩溃的告警（key）可以收掉。不再重新加载、还没活过来的那个页面不算，它的告警要留着 */
+  settled(): string[]
   dispose(): void
 }
 
@@ -112,6 +116,8 @@ export function createCrashGuard(deps: CrashGuardDeps): CrashGuard {
   let fatalHandled = false
   const reloadTimes = new Map<number, number[]>()
   const reloadTimers = new Map<number, ReturnType<typeof setTimeout>>()
+  /** 告警还没收掉的页面；stuck 是反复崩溃、已经不再重新加载的 */
+  const gone = new Map<string, { page: CrashedPage; stuck: boolean }>()
 
   return {
     onUncaughtException(error) {
@@ -160,7 +166,9 @@ export function createCrashGuard(deps: CrashGuardDeps): CrashGuard {
       const at = now()
       const times = (reloadTimes.get(page.id) ?? []).filter((t) => at - t < reloadWindowMs)
       const reloading = times.length < maxReloads
-      attempt(() => deps.engine.raiseAlert(renderGoneAlert(label, reason, reloading)))
+      const key = String(page.id)
+      gone.set(key, { page, stuck: !reloading })
+      attempt(() => deps.engine.raiseAlert(renderGoneAlert(label, reason, reloading, key)))
       if (!reloading) {
         reloadTimes.set(page.id, times)
         return
@@ -182,6 +190,12 @@ export function createCrashGuard(deps: CrashGuardDeps): CrashGuard {
     onChildGone(details) {
       if (details.reason === 'clean-exit') return
       log(`子进程退出：${details.type}${details.name ? `（${details.name}）` : ''}，${REASON_LABEL[details.reason] ?? details.reason}`)
+    },
+
+    settled() {
+      const keys = [...gone].filter(([, { page, stuck }]) => !stuck || page.isDestroyed() || page.isCrashed?.() === false).map(([key]) => key)
+      for (const key of keys) gone.delete(key)
+      return keys
     },
 
     dispose() {

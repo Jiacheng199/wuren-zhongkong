@@ -67,7 +67,8 @@ export interface Engine {
   reportScreenOnline(count: number | undefined): void
   reportMic(mic: EngineState['mic']): void
   raiseAlert(alert: Omit<Alert, 'id' | 'at'>): void
-  clearAlert(code: Alert['code']): void
+  /** 不带 key 只清没有 key 的那些；有 key 的要带上同一个 key 才清，免得清掉别人提的、还没解决的 */
+  clearAlert(code: Alert['code'], key?: string): void
 
   setConfig(config: SessionConfig): void
   setExecutor(executor: ActionExecutor): void

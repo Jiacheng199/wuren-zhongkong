@@ -49,7 +49,7 @@ export function createElectronMicSource(options: ElectronMicOptions = {}): MicSo
   let ready: Promise<void> | null = null
   let reqSeq = 0
   const frameListeners = new Set<(pcm: Int16Array) => void>()
-  const errorListeners = new Set<(message: string) => void>()
+  const errorListeners = new Set<(message: string, kind?: 'fallback') => void>()
   const statusListeners = new Set<(report: MicStatusReport) => void>()
   const pendingDevices = new Map<number, (devices: MicDevice[]) => void>()
 
@@ -64,7 +64,7 @@ export function createElectronMicSource(options: ElectronMicOptions = {}): MicSo
     const pcm = new Int16Array(copy.buffer)
     callAll(frameListeners, pcm)
   }
-  const emitError = (message: string): void => callAll(errorListeners, message)
+  const emitError = (message: string, kind?: 'fallback'): void => callAll(errorListeners, message, kind)
   const onError = (e: IpcMainEvent, err: { name?: string; message?: string } | string): void => {
     if (!fromWin(e)) return
     const { name = '', message = '' } = typeof err === 'string' ? { message: err } : err
@@ -183,7 +183,7 @@ export function createElectronMicSource(options: ElectronMicOptions = {}): MicSo
       let deviceId: string | undefined
       if (choice.deviceId || choice.label) {
         const picked = pickDevice(await rawDevices(), choice)
-        if (picked.fellBack) emitError(`找不到选中的麦克风“${choice.label ?? choice.deviceId}”，已改用系统默认麦克风，请确认是不是主播用的那个`)
+        if (picked.fellBack) emitError(`找不到选中的麦克风“${choice.label ?? choice.deviceId}”，已改用系统默认麦克风，请确认是不是主播用的那个`, 'fallback')
         deviceId = picked.deviceId
       }
       await ensureWindow()

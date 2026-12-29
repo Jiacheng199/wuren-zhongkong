@@ -463,7 +463,7 @@ function start(): void {
       if (status.asrModel && status.asrModel !== before.asrModel) voice?.setAsrModel(status.asrModel)
       // 开关改了要留痕（可追溯）；密钥的改动不记内容
       if (status.allowPageActions !== before.allowPageActions) {
-        engine.raiseAlert({ code: 'other', message: status.allowPageActions ? '已设为“允许软件在百应页面上操作”，重开软件后生效' : '已设为“不允许软件在百应页面上操作”，重开软件后生效' })
+        engine.raiseAlert({ code: 'other', key: 'pageActions', message: status.allowPageActions ? '已设为“允许软件在百应页面上操作”，重开软件后生效' : '已设为“不允许软件在百应页面上操作”，重开软件后生效' })
       }
       return { ...status, takeoverHotkey: hotkeys.getState() }
     })
@@ -829,13 +829,13 @@ function start(): void {
       if (signal.reason === 'covered') {
         const summoned = summonForOperator(true)
         if (summoned && !backgroundInfo) {
-          engine.raiseAlert({ code: 'other', message: `${signal.message}。已把百应页面调出来并暂停，处理好后点“恢复”` })
+          engine.raiseAlert({ code: 'other', key: 'summon', message: `${signal.message}。已把百应页面调出来并暂停，处理好后点“恢复”` })
         }
         return
       }
       if (!summonForOperator()) return
       // 登录失效引擎自己会告警；其余在这里说明为什么把页面调出来了
-      if (signal.reason !== 'loginExpired') engine.raiseAlert({ code: 'other', message: `${signal.message}。已把百应页面调出来并暂停，处理好后点“恢复”` })
+      if (signal.reason !== 'loginExpired') engine.raiseAlert({ code: 'other', key: 'summon', message: `${signal.message}。已把百应页面调出来并暂停，处理好后点“恢复”` })
     }
     const activeBaiyingRules = hotfix?.getActiveRules() ?? BAIYING_RULES_DRAFT
     const overrideManualWhileRunning = (): boolean => config.get().overrideManualWhileRunning !== false
@@ -899,8 +899,8 @@ function start(): void {
     })
     const rec = createCommentRecorder({
       dir: join(app.getPath('userData'), 'comments'),
-      onAlert: (message) => engine.raiseAlert({ code: 'other', feature: 'F4', message }),
-      onRecovered: () => undefined,
+      onAlert: (message, key) => engine.raiseAlert({ code: 'other', feature: 'F4', key, message }),
+      onRecovered: () => engine.clearAlert('other', 'commentRecord'),
       onChange: () => comments?.refresh()
     })
     recorder = rec
@@ -959,7 +959,7 @@ function start(): void {
         pageWindow: false
       })
       if (!useMock && !allowRealClicks) {
-        engine.raiseAlert({ code: 'other', message: '现在是只读模式：软件不会在百应页面上点击、输入或发送，点“确认”也不会有动作。要让它操作，到“开播配置”里打开“允许软件在百应页面上操作”，然后重开软件' })
+        engine.raiseAlert({ code: 'other', key: 'pageActions', message: '现在是只读模式：软件不会在百应页面上点击、输入或发送，点“确认”也不会有动作。要让它操作，到“开播配置”里打开“允许软件在百应页面上操作”，然后重开软件' })
       }
 
       // 签名热更新必须在建主窗口前完成启动验签与暂存激活，便于首屏界面与百应规则按验签结果加载
@@ -1013,7 +1013,8 @@ function start(): void {
       // 话术记录：只记识别出来的文字，不落音频；场次跟着引擎的开播时间走
       const tr = createTranscriptRecorder({
         dir: join(app.getPath('userData'), 'transcripts'),
-        onAlert: (message) => engine.raiseAlert({ code: 'other', feature: 'F2', message })
+        onAlert: (message, key) => engine.raiseAlert({ code: 'other', feature: 'F2', key, message }),
+        onRecovered: () => engine.clearAlert('other', 'transcriptRecord')
       })
       transcript = tr
       const syncTranscriptLive = (st: EngineState): void => {
@@ -1023,7 +1024,7 @@ function start(): void {
         const comments = recorder?.setLive(st.liveStartedAt, st.liveStartSource)
         const ended = tr.setLive(st.liveStartedAt, st.liveStartSource)
         if (ended) void recap.finish(ended, comments).catch(() => {
-          engine.raiseAlert({ code: 'other', message: '本场下播报表未能保存，请检查本机磁盘空间。仍可在复盘中查看已有记录。' })
+          engine.raiseAlert({ code: 'other', key: 'recapReport', message: '本场下播报表未能保存，请检查本机磁盘空间。仍可在复盘中查看已有记录。' })
         })
       }
       syncTranscriptLive(engine.getState())

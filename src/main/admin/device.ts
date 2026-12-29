@@ -242,7 +242,8 @@ export function createDevice(o: DeviceOptions) {
     return {
       ...data, revision: createHash('sha256').update(JSON.stringify([instance, generation, data])).digest('hex'),
       version: o.version, live: state.liveStartedAt !== undefined, editing: o.editing(), mode: state.mode,
-      alerts: state.alerts.slice(-8).map(a => ({ at: a.at, code: a.code, message: scrubText(a.message, secrets).slice(0, 200) })),
+      // 新的排在前面：超过 8 条时带最新的 8 条
+      alerts: state.alerts.slice(0, 8).map(a => ({ at: a.at, code: a.code, message: scrubText(a.message, secrets).slice(0, 200) })),
       usage: o.usage(), ack,
       ...(diagnostics ? { diagnostics } : {})
     }

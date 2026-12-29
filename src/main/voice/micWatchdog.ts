@@ -109,8 +109,8 @@ export interface MicWatchdogOptions {
   canAct: () => boolean
   timers?: Timers
   config?: Partial<MicWatchdogConfig>
-  /** 要告警（换告警文字）；同一种 realertMs 内只调一次；文字里不带设备 ID。收告警由电平监测按 signal.ts 的规则做 */
-  onAlert?: (message: string) => void
+  /** 要告警（换告警文字）；同一种 realertMs 内只调一次；文字里不带设备 ID；gaveUp 是接不上、不再自己试了。收告警由电平监测按 signal.ts 的规则做 */
+  onAlert?: (message: string, gaveUp: boolean) => void
   /** 状态变了（给日志用） */
   onState?: (state: MicWatchState, problem?: MicProblem) => void
 }
@@ -176,7 +176,7 @@ export function createMicWatchdog(options: MicWatchdogOptions): MicWatchdog {
     const last = alertedAt.get(kind)
     if (last !== undefined && now - last < cfg.realertMs) return
     alertedAt.set(kind, now)
-    safe(() => options.onAlert?.(message))
+    safe(() => options.onAlert?.(message, kind === 'failed'))
   }
 
   /** 刚接上：重新计时 */

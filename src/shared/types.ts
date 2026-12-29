@@ -152,6 +152,11 @@ export interface Alert {
   code: AlertCode
   message: string
   feature?: FeatureId
+  /**
+   * 同一种告警（code + feature）里分得更细的“哪一件事”。code、feature、key 都相同才算同一件事，新的文字换掉旧的；
+   * 几件事可能同时存在、或者由不同模块提的，要用不同的 key，免得互相顶掉、互相清掉。只有一处会提的可以不写。
+   */
+  key?: string
   at: number
 }
 
