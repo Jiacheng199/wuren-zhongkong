@@ -216,11 +216,11 @@ it.skipIf(!enabled)('关闭浏览副本后解除原页绑定限制，已知场�
   }
 })
 
-it.skipIf(!enabled)('RD-0062：SPA 参数更新保持后台入口可用，操作台一键开启后台运行后直接可讲解且反馈诊断严格脱敏', { timeout: 80_000 }, async () => {
+it.skipIf(!enabled)('RD-0062：前台拦下口令后可开启后台再确认，手动讲解可用且反馈诊断严格脱敏', { timeout: 80_000 }, async () => {
   requireBuild()
   const app = await launchApp({
-    config: mockConfig({ levels, products: [] }),
-    replay: '01:59 欢迎大家'
+    config: mockConfig({ levels, products: [], voiceDirectExplain: { enabled: true } }),
+    replay: '00:08 现在讲解3号链接\n01:59 欢迎大家'
   })
   try {
     const k = kit(app)
@@ -277,6 +277,14 @@ it.skipIf(!enabled)('RD-0062：SPA 参数更新保持后台入口可用，操作
     expect(basicText).not.toContain('SECRET_QUERY_9988')
     expect(basicText).not.toContain('spa_room')
 
+    const voice = await until('收到 3 号语音口令的处理结果', async () => {
+      const state = await k.state()
+      return [...state.pending, ...state.recent].find(r =>
+        r.kind === 'explain' && r.reason.type === 'voice' && r.cartIndex === 3 && r.status !== 'executing')
+    }, 18_000)
+    expect(voice).toMatchObject({ status: 'pendingConfirm', level: 'confirm' })
+    expect(await app.run('return h.frontInputs')).toEqual([])
+
     // 直接在控制台操作台一键点“开启后台运行”：打开浏览副本、隐藏原页、自动就绪，引导条收起、等待告警清除，随后 1 号讲解在隐藏原页成功执行
     await app.js('console', "document.querySelector('.op-bg-guide button[data-action=\"enter-background-browse\"]').click(); true")
     await until('一键开启后自动就绪且引导条收起', async () => {
@@ -286,6 +294,12 @@ it.skipIf(!enabled)('RD-0062：SPA 参数更新保持后台入口可用，操作
       const alertGone = !(await k.state()).alerts.some(a => a.code === 'backgroundUnavailable')
       return hiddenWork && ready && guideGone && alertGone
     })
+    expect((await k.state()).pending.some(r => r.id === voice.id)).toBe(true)
+    expect((await k.page()).clicks).toBe(0)
+    await k.confirm(voice)
+    const switched = await k.waitRecent('确认后在隐藏原页讲解 3 号', r => r.id === voice.id && r.status !== 'executing')
+    expect(switched).toMatchObject({ status: 'succeeded', cartIndex: 3 })
+    expect(await k.page()).toMatchObject({ clicks: 1, explaining: 3 })
     expect(await app.js('console', 'window.wzk.explainNow(1)')).toMatchObject({ ok: true })
     const ok1 = await k.waitRecent('后台就绪后 1 号讲解成功', r => r.kind === 'explain' && r.cartIndex === 1 && r.id !== failed1.id && r.status !== 'executing')
     expect(ok1.status).toBe('succeeded')
