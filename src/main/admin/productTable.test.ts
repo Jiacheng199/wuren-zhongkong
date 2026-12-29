@@ -66,6 +66,43 @@ it('只向飞书要白名单里的列，内部列不落 Mac 文件；放弃的�
   expect(bridge.table().rows).toHaveLength(3)
 })
 
+it('一行两个店的链接都能查同一货号，各店只带自己填了 ID 的颜色，仍下发单列商品 ID', async () => {
+  const columns = ['1号店抖店商品ID', '2号店抖店商品ID', ...COLUMNS.slice(1), '内部抖店商品ID']
+  const rows = [
+    row({ '1号店抖店商品ID': A, '2号店抖店商品ID': B, 公司货号: 'T1-1', 颜色: '黑色' }),
+    row({ '1号店抖店商品ID': A, 公司货号: 'T1-2', 颜色: '白色' }),
+    row({ '2号店抖店商品ID': B, 公司货号: 'T1-3', 颜色: '棕色' }),
+    row({ '1号店抖店商品ID': A, '2号店抖店商品ID': A, 公司货号: 'T1-4' }),
+    row({ '1号店抖店商品ID': A + '、' + B, '2号店抖店商品ID': B, 公司货号: 'T1-5' }),
+    row({ '1号店抖店商品ID': Number(A), '内部抖店商品ID': A, 公司货号: 'X' }),
+    row({ 公司货号: 'Y' })
+  ]
+  const run = lark({ rows: () => rows, columns: () => columns })
+  const bridge = createProductBridge(dir, { run })
+  expect(await bridge.refresh()).toMatchObject({ products: 2, listedWithoutId: 2 })
+  expect(run.mock.calls[1]![0]).not.toContain('内部抖店商品ID')
+  const table = bridge.table()
+  expect(table.columns.filter((n: string) => n.includes('商品ID'))).toEqual(['抖店商品ID'])
+  expect(table.rows).toHaveLength(6)
+  const catalog = createProductCatalog(dir, () => [])
+  catalog.applyFeishu(table, 1)
+  expect(catalog.resolve({ productId: A })).toMatchObject({ ok: true, item: { styleNo: 'T1-1', skuCodes: ['T1-2', 'T1-4'], facts: [{ label: '颜色', value: '黑色、白色' }] } })
+  expect(catalog.resolve({ productId: B })).toMatchObject({ ok: true, item: { styleNo: 'T1-3', skuCodes: ['T1-5', 'T1-1'], facts: [{ label: '颜色', value: '黑色、棕色' }] } })
+})
+
+it('分店表缺了任何一家店的 ID 列，保留上一次同步结果', async () => {
+  const ids = ['1号店抖店商品ID', '2号店抖店商品ID']
+  const columns = [...ids, ...COLUMNS.slice(1)]
+  const rows = [row({ '1号店抖店商品ID': A, '2号店抖店商品ID': B, 公司货号: 'T1' })]
+  let missing = ''
+  const bridge = createProductBridge(dir, { run: lark({ rows: () => rows, columns: () => columns.filter(c => c !== missing) }) })
+  const { rev } = await bridge.refresh()
+  for (const id of ids) {
+    missing = id
+    expect(await bridge.refresh(true)).toMatchObject({ rev, products: 2, error: expect.stringContaining(id) })
+  }
+})
+
 it('读失败、权限失效、少了 ID 列、表被清空、商品一下少一半：留着旧的并说明原因；强制更新可以过；重启从文件恢复', async () => {
   let rows = many(250), error: object | undefined, columns = COLUMNS, t = 0
   const run = lark({ rows: () => rows, error: () => error, columns: () => columns })

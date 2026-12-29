@@ -9,21 +9,24 @@ import { firstSelect, parseRecords, runLark, sanitizePublicText, sha256 } from '
 const productPlace = () => /^([A-Za-z0-9]{10,64})\/(tbl[A-Za-z0-9]{6,64})$/.exec(process.env.WZK_PRODUCT_TABLE ?? '')
 const PRODUCT_FILE = '产品信息表.json'
 const PRODUCT_ID = PRODUCT_KEY_COLUMNS[0]
+const STORE_PRODUCT_IDS = ['1号店抖店商品ID', '2号店抖店商品ID']
+// 分店表必须两列都在，单行可以只填一家。旧表仍读单列。
+const productIdColumns = names => STORE_PRODUCT_IDS.some(n => names.includes(n)) ? STORE_PRODUCT_IDS : [PRODUCT_ID]
 // 只在 Mac 上用来挑行，不下发
 const PRODUCT_LISTED = '店铺上架状态'
 const PRODUCT_STAGE = '推进阶段'
 // 少了哪一列都不更新：没有公司货号，所有商品都找不到素材；没有后两列，不卖的颜色会当成在卖的发出去。商品名称本来就几乎是空的，不管
-const PRODUCT_MUST = [PRODUCT_ID, PRODUCT_KEY_COLUMNS[1], PRODUCT_LISTED, PRODUCT_STAGE]
+const PRODUCT_MUST = [PRODUCT_KEY_COLUMNS[1], PRODUCT_LISTED, PRODUCT_STAGE]
 const PRODUCT_RETRY_MS = 60 * 1000
 
 const PRODUCT_KEYS = new Set(PRODUCT_KEY_COLUMNS.map(productHeaderKey))
 /** 能不能下发。白名单比表头时不看括号里的字，这里括号里只放行单位，免得“颜色（工厂）”这种新列跟着出去 */
-function productSendable(name) {
-  if (PRODUCT_KEYS.has(productHeaderKey(name))) return PRODUCT_KEY_COLUMNS.includes(name)
+function productDataColumn(name) {
+  if (PRODUCT_KEYS.has(productHeaderKey(name))) return name !== PRODUCT_ID && PRODUCT_KEY_COLUMNS.includes(name)
   return isPublicProductColumn(name)
 }
-function needProductColumns(have) {
-  const gone = PRODUCT_MUST.filter(n => !have.includes(n))
+function needProductColumns(have, idColumns) {
+  const gone = [...idColumns, ...PRODUCT_MUST].filter(n => !have.includes(n))
   if (gone.length) throw new Error(`飞书产品信息表里没找到${gone.map(n => `“${n}”`).join('、')}，改过列名的话要改回来`)
 }
 // 这里的话会显示到直播电脑上，飞书给的原文可能带着表的网址和编号，不照搬
@@ -41,22 +44,30 @@ function productCell(v) {
   return typeof v === 'string' ? sanitizePublicText(v, 300).replace(/\s+/g, ' ') : ''
 }
 
-/** 飞书记录 → 下发的表：只留白名单列；没有唯一商品 ID 的行、已放弃或已下架的颜色（同一商品还有别的颜色在卖时）不要 */
+/** 每个店的有效 ID 各出一行，按链接挑在售颜色，直播电脑仍只读一列抖店商品ID。 */
 export function productRows(names, records) {
   // 飞书每次给的列、行顺序不固定，排好序再算版本，不然没改也会反复重发
-  const columns = names.filter(productSendable).sort()
+  const idColumns = productIdColumns(names)
+  const columns = [PRODUCT_ID, ...names.filter(productDataColumn)].sort()
   const groups = new Map()
   let listedWithoutId = 0
   for (const { fields: f } of records) {
     // 编号必须是文本：数字型的 19 位编号末尾已经失真
-    const ids = typeof f[PRODUCT_ID] === 'string' ? f[PRODUCT_ID].match(/\d{15,22}/g) ?? [] : []
-    if (ids.length !== 1) {
+    const ids = new Set()
+    for (const name of idColumns) {
+      const matches = typeof f[name] === 'string' ? f[name].match(/\d{15,}/g) : null
+      if (matches?.length === 1 && matches[0].length <= 22) ids.add(matches[0])
+    }
+    if (!ids.size) {
       if (firstSelect(f[PRODUCT_LISTED]) === '已上架') listedWithoutId++
       continue
     }
     const off = productCell(f[PRODUCT_STAGE]).includes('已放弃') || firstSelect(f[PRODUCT_LISTED]) === '已下架'
-    const row = columns.map(c => c === PRODUCT_ID ? ids[0] : productCell(f[c]))
-    ;(groups.get(ids[0]) ?? groups.set(ids[0], []).get(ids[0])).push({ off, row })
+    for (const id of ids) {
+      const row = columns.map(c => c === PRODUCT_ID ? id : productCell(f[c]))
+      if (!groups.has(id)) groups.set(id, [])
+      groups.get(id).push({ off, row })
+    }
   }
   const rows = [...groups].sort(([a], [b]) => a < b ? -1 : 1).flatMap(([, all]) => {
     const selling = all.filter(x => !x.off)
@@ -72,8 +83,9 @@ async function readProductTable(run) {
   const list = await run(['base', '+field-list', ...where, '--limit', '200'])
   if (!list || list.ok !== true || !Array.isArray(list.data?.fields)) throw productError(list)
   const all = list.data.fields.map(f => f?.name).filter(n => typeof n === 'string')
-  const names = all.filter(productSendable)
-  needProductColumns(all)
+  const idColumns = productIdColumns(all)
+  needProductColumns(all, idColumns)
+  const names = [...idColumns, ...all.filter(productDataColumn)]
   const have = new Set(names.map(productHeaderKey))
   // “材质”一栏是给别的表留的写法，这张表拆成了鞋面、内里、大底，不算缺
   const missingColumns = PRODUCT_FACT_COLUMNS.filter(c => c.label !== '材质' && !c.columns.some(n => have.has(productHeaderKey(n)))).map(c => c.columns[0])
@@ -85,7 +97,7 @@ async function readProductTable(run) {
       const res = await run(['base', '+record-list', ...where, ...asked.flatMap(n => ['--field-id', n]), '--limit', '200', '--offset', String(records.length)])
       if (!res || res.ok !== true) throw productError(res)
       // 列名刚好在上面那一步之后改的：飞书不报错，只是少给一列
-      if (Array.isArray(res.data?.fields)) needProductColumns(res.data.fields)
+      if (Array.isArray(res.data?.fields)) needProductColumns(res.data.fields, idColumns)
       if (page === 0) rev = res.data?.rev
       else if (res.data?.rev !== rev) break // 翻页途中有人改了表，从头读
       const got = parseRecords(res)
