@@ -16,6 +16,8 @@ import type { CartItem } from '@shared/adapter'
 interface SaleRow {
   title: string
   yuan: number
+  /** 百应金额实际变动时刻。停在商品屏时大盘暂停采样，切回来不能重新计时。 */
+  yuanAt?: number
   sold?: number
   id?: string
 }
@@ -23,7 +25,7 @@ export type Rows = ReadonlyMap<number, SaleRow>
 const fromCart = (rows: Rows): boolean => rows.values().next().value?.sold !== undefined
 
 /** 只看原页这一刻画出的商品，虚拟列表可能从任意序号开始 */
-export function cartSales(cart: readonly CartItem[] | undefined): Rows {
+export function cartSales(cart: readonly CartItem[] | undefined, previous: Rows, at: number): Rows {
   const rows = new Map<number, SaleRow>()
   if (!Array.isArray(cart)) return rows
   for (const item of cart) {
@@ -31,7 +33,9 @@ export function cartSales(cart: readonly CartItem[] | undefined): Rows {
     const { cartIndex, title, gmvYuan, sold, productId, pageRowId } = item
     if (!Number.isSafeInteger(cartIndex) || cartIndex <= 0 || rows.has(cartIndex) || typeof title !== 'string' || !title.trim()) return new Map()
     if (!Number.isSafeInteger(sold) || sold < 0 || !Number.isFinite(gmvYuan) || gmvYuan < 0) return new Map()
-    rows.set(cartIndex, { title, yuan: gmvYuan, sold, id: productId ?? pageRowId })
+    const was = previous.get(cartIndex)
+    const yuanAt = was && was.yuan === gmvYuan ? was.yuanAt : at
+    rows.set(cartIndex, { title, yuan: gmvYuan, yuanAt, sold, id: productId ?? pageRowId })
   }
   return rows
 }
@@ -219,7 +223,7 @@ export function createOrderMatcher(exact: (yuan: number | undefined) => yuan is 
       const known = !hidden && told.goods.count === from
       const rows = known ? rowChanges(told.goods.rows, last!.rows) : []
       const cart = fromCart(told.goods.rows)
-      const stale = cart && rows.length > 0 && movedAt - soldAt > NEXT_MS
+      const stale = cart && rows.some(({ index }) => movedAt - (last!.rows.get(index)!.yuanAt ?? soldAt) > NEXT_MS)
       const before = known && !stale && told.goods.rows.size ? told.goods.rows : undefined
       // 没有准的成交额时，只有大屏同屏刷新的商品行才允许一单对一行。
       let cartIndexes: number[] | undefined

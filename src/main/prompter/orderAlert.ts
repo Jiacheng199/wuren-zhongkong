@@ -318,7 +318,7 @@ export function createOrderAlertTracker(options: { onChange(state: OrderAlertSta
 
   const addLinks = (t: Track, rows: Rows): void => {
     const latest = recent[0]
-    if (!t.before || !latest?.amountYuan || now() - latest.at > MAX_WAIT_MS) return
+    if (!t.before || !latest?.amountYuan) return
     const cartIndexes = paidLinks(t.before, rows, latest.amountYuan, latest.orders)
     if (!cartIndexes) return
     t.before = undefined
@@ -356,6 +356,8 @@ export function createOrderAlertTracker(options: { onChange(state: OrderAlertSta
     if (!t || (t.key === 'yuan' && sure('orders', r.orders))) return begin(r)
     const { key } = t
     const value = r[key]
+    // 百应先涨的可能是下一单。大盘缺数、变动或超时，都不能再补给上一条。
+    if (value !== t.good || r.yuan !== t.yuan || r.at - lastAlertAt > MAX_WAIT_MS) t.before = undefined
     if (sure(key, value)) t.sureAt = r.at
     else if (key === 'orders' && r.at - t.sureAt >= SWITCH_MS && sure('yuan', r.yuan)) return begin(r)
     if (value === undefined) {
@@ -381,7 +383,6 @@ export function createOrderAlertTracker(options: { onChange(state: OrderAlertSta
     }
     if (key === 'orders' && doubt(t, 'yuan', r)) matcher.start({ at: r.at, count: value, yuan: r.yuan, rows: r.rows })
     if (value !== t.good && (!sure(key, value) || !sure(key, t.good))) return
-    if (value !== t.good || r.yuan !== t.yuan) t.before = undefined
     t.yuan = r.yuan ?? t.yuan
     matcher.see({ at: r.at, count: value, yuan: r.yuan, rows: r.rows }, value === t.good)
     if (value === t.good) {
@@ -398,16 +399,12 @@ export function createOrderAlertTracker(options: { onChange(state: OrderAlertSta
     getState,
     noteCart(cart) {
       if (!enabled || live === undefined) return
-      const rows = cartSales(cart)
+      const rows = cartSales(cart, sales, now())
       if (usingCart && !sameProducts(sales, rows)) {
         matcher.clearRows()
         if (track) track.before = undefined
       }
       sales = rows
-      if (usingCart && track?.before) {
-        addLinks(track, sales)
-        update()
-      }
     },
     setEnabled(value) {
       if (value === enabled) return
