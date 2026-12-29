@@ -86,7 +86,9 @@ describe.skipIf(!enabled)('联调：下播复盘', { timeout: 120_000 }, () => {
     expect(body).toMatch(/直播经营[\s\S]*主播表现[\s\S]*中控台运行复盘/)
     expect(body).toContain('未接入')
     expect(await app.js('recap', 'document.documentElement.scrollWidth <= window.innerWidth')).toBe(true)
-    expect(saved.talks.starts).toContainEqual(expect.objectContaining({ cartIndex: 3, to: expect.any(Number) }))
+    // 没过时写清那段时间页面上谁在讲
+    const steps = JSON.stringify([saved.talks, (await app.js<{ at: number; kind: string; summary: string; status?: string }[]>('console', 'window.wzk.recentLogs(200)')).map((l) => [l.at, l.summary, l.status])])
+    expect(saved.talks.starts, steps).toContainEqual(expect.objectContaining({ cartIndex: 3, to: expect.any(Number) }))
     expect((await latest())?.saved).toEqual(saved)
   })
 

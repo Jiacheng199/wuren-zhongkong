@@ -21,15 +21,18 @@ function replyKit(app: App) {
   const js = <T>(code: string): Promise<T> => app.js<T>('console', code)
   const viewerSays = (user: string, text: string): Promise<unknown> => app.js('page', `window.__mock.addComment(${JSON.stringify(user)}, ${JSON.stringify(text)})`)
   const replies = (): Promise<string[]> => app.js('page', '[...window.__mock.state.replies]')
-  /** 找到元素、滚到看得见的地方，返回中心点；被别的东西盖住就还不算 */
+  /** 找到元素、滚到看得见的地方，返回中心点；被别的东西盖住、还在挪位置就还不算（脚本点得比人快得多，差几个像素就点空了） */
   const spot = (what: string, find: string): Promise<{ x: number; y: number }> =>
     until(what, () =>
-      js(`(() => {
+      js(`(async () => {
         const el = ${find}
         if (!el || el.disabled) return null
         el.scrollIntoView({ block: 'nearest' })
-        const r = el.getBoundingClientRect()
-        const x = Math.round(r.x + r.width / 2), y = Math.round(r.y + r.height / 2)
+        const at = () => { const r = el.getBoundingClientRect(); return [Math.round(r.x + r.width / 2), Math.round(r.y + r.height / 2)] }
+        const before = at()
+        await new Promise((done) => setTimeout(done, 100))
+        const [x, y] = at()
+        if (x !== before[0] || y !== before[1]) return null
         return el.contains(document.elementFromPoint(x, y)) ? { x, y } : null
       })()`)
     )
@@ -98,7 +101,10 @@ describe.skipIf(!enabled)('联调：控制台看评论、手动回复', { timeou
       for (let i = 0; i < 40; i++) await m.viewerSays(`路过的${i}`, `随便说一句${i}`)
       await until('控制台知道又来了评论', () => m.js("/又来了 \\d+/.test(document.querySelector('.comment-activity summary').innerText)"))
       await sleep(500)
-      expect(await m.box()).toEqual({ value: '正常码', focused: true, top: before.top })
+      const after = (await m.box())!
+      expect(after).toMatchObject({ value: '正常码', focused: true })
+      // 取整会差 1 像素；跳一行至少几十像素
+      expect(Math.abs(after.top - before.top)).toBeLessThanOrEqual(2)
       await m.type('，放心拍')
       await until('接着打的字接在后面', async () => (await m.box())?.value === '正常码，放心拍')
       expect(await m.js("document.querySelector('.ca-count').innerText")).toBe('14 / 50 字')
@@ -207,7 +213,9 @@ describe.skipIf(!enabled)('联调：控制台看评论、手动回复', { timeou
       await m.click('点“发送”', m.buttonIn(m.row('有没有黑色的'), '发送'))
       await m.explain(7)
       expect(await done(7)).toMatchObject({ status: 'succeeded' })
-      expect(await m.replies()).toEqual(['@联调观众甲 正常码', '@联调观众乙 有的'])
+      // 没过时写清停在哪一步
+      const steps = JSON.stringify([(await m.k.state()).recent.map((r) => [r.summary, r.status, r.detail, r.createdAt]), await m.js("document.querySelector('.comment-activity').innerText")])
+      expect(await m.replies(), steps).toEqual(['@联调观众甲 正常码', '@联调观众乙 有的'])
       expect(await m.replyBox()).toBe('')
       expect((await m.k.page()).explaining).toBe(7)
       const s = await m.k.state()
