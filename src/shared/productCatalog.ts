@@ -84,6 +84,8 @@ export interface ProductCatalog {
 /** linked = 挂上了；empty = 产品信息表还是空的；notFound = 表里没有这个商品 ID；noId = 页面这一行没读到商品编号，别的办法也没对上；ambiguous = 对上不止一个，不猜 */
 export type ProductInfoStatus = 'linked' | 'empty' | 'notFound' | 'noId' | 'ambiguous'
 
+export const SHOP_PRODUCT_ID = /^[1-9]\d{14,21}$/
+
 /**
  * 页面这一行的抖店商品 ID。真实百应的行上没有写明商品 ID，但行标识（data-rbd-draggable-id）就是它
  * （2026-12-29 核对：百应商品接口 14 万多行里推广 ID 和商品 ID 全部相同）。只用来查产品资料、给人看，不用来决定点哪里。
@@ -92,7 +94,7 @@ export function pageProductId(row: { productId?: string; pageRowId?: string } | 
   const id = row?.productId?.trim()
   if (id && !id.startsWith('kb-')) return id
   const rowId = row?.pageRowId?.trim()
-  return rowId && /^[1-9]\d{14,21}$/.test(rowId) ? rowId : undefined
+  return rowId && SHOP_PRODUCT_ID.test(rowId) ? rowId : undefined
 }
 
 /** 按商品 ID 在产品信息表里查公司货号：查到的几个（一个颜色一个，没读到货号就是空的），查不到写为什么 */

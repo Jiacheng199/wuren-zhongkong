@@ -3,6 +3,7 @@
  * 不碰 DOM、不读时钟，时间一律由调用方传入，方便单元测试。
  */
 import type { ActionRecord, ActionStatus, EngineState, Product, SessionConfig, UpcomingItem } from '@shared/types'
+import { pageProductId, SHOP_PRODUCT_ID } from '@shared/productCatalog'
 
 /** 提醒在提词屏上停留多久（毫秒），最后 NOTICE_FADE_MS 内淡出 */
 export const NOTICE_TTL_MS = 20_000
@@ -21,10 +22,10 @@ export interface ProductLabel {
 }
 
 /** 按序号找商品的短名，没有短名用标题，配置里没有这个序号就用页面上读到的标题 */
-export function productName(cartIndex: number, products: readonly Product[] | undefined, fallbackTitle?: string): string {
+export function productName(cartIndex: number, products: readonly Product[] | undefined, fallbackTitle?: string, pageId?: string): string {
   const p = products?.find((x) => x.cartIndex === cartIndex)
-  const name = p?.shortName?.trim() || p?.title?.trim() || fallbackTitle?.trim() || ''
-  return name
+  if (p && pageId && SHOP_PRODUCT_ID.test(p.id) && p.id !== pageId) return fallbackTitle?.trim() ?? ''
+  return p?.shortName?.trim() || p?.title?.trim() || fallbackTitle?.trim() || ''
 }
 
 /** “3 号 小白鞋” */
@@ -36,7 +37,7 @@ export function formatProduct(label: ProductLabel): string {
 export function currentProduct(state: Pick<EngineState, 'currentExplain'>, config: Pick<SessionConfig, 'products'> | null): ProductLabel | null {
   const cur = state.currentExplain
   if (!cur) return null
-  return { cartIndex: cur.cartIndex, name: productName(cur.cartIndex, config?.products, cur.title) }
+  return { cartIndex: cur.cartIndex, name: productName(cur.cartIndex, config?.products, cur.title, pageProductId(cur)) }
 }
 
 // ───────────── 时间 ─────────────
