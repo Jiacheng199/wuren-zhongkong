@@ -27,12 +27,19 @@ const longest = (cleaned: string, words: readonly string[]): string | undefined 
   return best?.w
 }
 
-// 旧设置也有这些展示实物的常用词。只认“看一下 + 类型（可省）+ 视频”，不借用长句里别处的“视频”。
+// “不要给大家看一下”同时包含“给大家看”和“看一下”，两处都要判断否定。
+const negated = /(?:不(?:要|用|需要|想)?|(?<![特区差分])别|甭)(?:再|先)?(?:给大家)?$/
+const declined = /(?:不(?:要|用|需要|想)?|别|甭)再?(?:播|放(?!大|心))/
+
+export const isDisplayAction = (word: string): boolean => /^(?:给大家看(?:一下)?|看一下|展示一下)$/.test(normalizeCueText(word))
+
 function isAction(cleaned: string, word: string, types: ProductMediaType[]): boolean {
   const action = normalizeCueText(word)
-  if (!/^(?:给大家看(?:一下)?|看一下|展示一下)$/.test(action)) return true
   const media = /^(?:短?视频|音频|素材)/
-  return cleaned.split(action).slice(1).some((rest) => {
+  const parts = cleaned.split(action)
+  return parts.some((rest, i) => {
+    if (!i || negated.test(parts[i - 1]!) || declined.test(rest)) return false
+    if (!isDisplayAction(action)) return true
     const subject = rest.replace(/^(?:一下)?(?:[这那一]?[段个条])?/, '')
     if (media.test(subject)) return true
     return types.some((t) => [t.name, ...t.words].some((w) => {
@@ -44,9 +51,15 @@ function isAction(cleaned: string, word: string, types: ProductMediaType[]): boo
 
 export function matchProductIntent(text: string, settings: ProductMediaSettings, cues: readonly MediaCue[] = []): ProductIntent | null {
   if (!settings.enabled) return null
-  const cleaned = stripEchoes(normalizeCueText(text), cues)
+  const clauses = text.split(/[，,。.!！?？;；、：:…\n]+/).map(normalizeCueText)
+  const cleaned = stripEchoes(clauses.join(''), cues)
   if (!cleaned.replace(/\|/g, '')) return null
-  const actions = settings.actionWords.filter((word) => isAction(cleaned, word, settings.types))
+  // 全句去回声后再核对分句，避免把“看一下细节，视频…”拼成口令。
+  const separated = clauses.length > 1 ? stripEchoes(clauses.join('|'), cues) : cleaned
+  const actions = settings.actionWords.filter((word) => {
+    if (!isAction(cleaned, word, settings.types)) return false
+    return separated === cleaned || !isDisplayAction(word) || isAction(separated, word, settings.types)
+  })
   const actionWord = longest(cleaned, actions)
   if (!actionWord) return null
   let best: { type: ProductMediaType; word: string; len: number } | undefined

@@ -22,6 +22,7 @@ describe('主播的话认成哪一类', () => {
     '展示一下做工。视频是昨天拍的',
     '看一下，素材在电脑上',
     '给大家看一下细节视频先不用放',
+    '看一下上脚视频不播了',
     '先不要给大家看一下细节视频',
     '不用播一下上脚效果视频',
     '别展示一下做工素材'
@@ -53,12 +54,15 @@ describe('主播的话认成哪一类', () => {
   })
   it('标点、空格不影响；不到 2 个字的词忽略', () => {
     expect(matchProductIntent('播 一 下，上 脚！', s())?.type?.name).toBe('上脚效果')
+    expect(matchProductIntent('播，一下细节', s())?.type?.name).toBe('细节')
+    expect(matchProductIntent('播一下上脚视频，不用放大', s())?.type?.name).toBe('上脚效果')
     expect(matchProductIntent('看', s({ actionWords: ['看'] }))).toBeNull()
   })
   it('素材自己说的话先挖掉（回声）', () => {
     const echo = cue({ id: 'e', echoText: '播一下上脚效果视频', source: { type: 'video', file: 'v.mp4', originalName: 'v.mp4' } })
     expect(matchProductIntent('播一下上脚效果视频', s(), [echo])).toBeNull()
     expect(matchProductIntent('播一下，上脚效果视频，给大家看鞋面', s(), [echo])).toBeNull()
+    expect(matchProductIntent('看一下细节视频，看一下做工，视频是昨天拍的', s(), [{ ...echo, echoText: '看一下细节视频' }])).toBeNull()
   })
   it('总开关关着不认', () => {
     expect(matchProductIntent('播一下上脚', s({ enabled: false }))).toBeNull()

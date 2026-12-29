@@ -1,12 +1,12 @@
 /**
  * 货号素材的按句跟踪，规则和素材触发词（../trigger.ts）一样：
- * 一句话说完的结果命中就交出；中间结果在同一句里连续 stableInterims 次命中同一类也提前交出；
+ * 一句话说完的结果命中就交出；明确的动作词在同一句里连续 stableInterims 次命中同一类也提前交出；
  * 没说哪一类的，要等这句话说完，或者动作词后面又说了 20 个字还没说到类型（主播一口气说一分钟不停顿时，等说完就晚了）；
  * 同一句话最多交出一次；这句话里有任何结果是在回声保护期里收到的，整句作废。
  * 同一句话已经触发了别的素材（或停止口令），调 taint 作废，免得一句话播两样。
  */
 import type { CueAsrResult } from '../trigger'
-import type { ProductIntent } from './intent'
+import { isDisplayAction, type ProductIntent } from './intent'
 
 interface SentenceState {
   done: boolean
@@ -44,7 +44,8 @@ export function createProductTrigger(): ProductTrigger {
       if (guarded) s.tainted = true
       if (s.done || s.tainted) return null
       const m = match(result.text)
-      if (!m) {
+      // “看一下细节，视频先不用放”的逗号和否定可能到说完才补上。
+      if (!m || (!result.isFinal && isDisplayAction(m.actionWord))) {
         s.stable = 0
         s.lastKey = undefined
         return null
