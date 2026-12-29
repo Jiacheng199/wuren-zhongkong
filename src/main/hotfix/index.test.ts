@@ -267,6 +267,64 @@ describe('hotfix controller (src/main/hotfix/index.ts)', () => {
     ctrl.dispose()
   })
 
+  it('下播后自动换上直播中下载好的规则：有动作在处理时等一等，没直播过不动，记一条日志', async () => {
+    const keys = makeKeys()
+    const baseUrl = 'https://oss.example.com/wzk/'
+    const v1 = buildSignedRules(keys, '20261229.1')
+    const v2 = buildSignedRules(keys, '20261229.2')
+    let manifest = v1.manifestBuf
+    let live = true
+    const onRulesApplied = vi.fn()
+    const notes: string[] = []
+    const alerts: string[] = []
+    const ctrl = createHotfixController({
+      dir: makeTempDir(),
+      appVersion: '0.1.133',
+      isPackaged: false,
+      builtinRules: BAIYING_RULES_DRAFT,
+      isLive: () => live,
+      publicKeyPem: keys.publicKeyPem,
+      env: { WZK_HOTFIX_URL: baseUrl },
+      fetcher: async (url) => {
+        if (url.endsWith('rules-manifest.json')) return manifest
+        for (const v of [v1, v2]) if (url.endsWith(v.artifactPath)) return v.artifactBuf
+        throw new Error('热更新下载失败（HTTP 404）')
+      },
+      onRulesApplied,
+      onRulesNote: (m) => notes.push(m),
+      onAlert: (m) => alerts.push(m),
+      checkIntervalMs: 0
+    })
+    ctrl.init()
+    ctrl.noteLive(true, false)
+    await ctrl.check()
+    expect(ctrl.getStatus().rules).toMatchObject({ activeSource: 'builtin', stagedVersion: '20261229.1' })
+    expect(notes).toEqual([])
+
+    live = false
+    ctrl.noteLive(false, true)
+    expect(ctrl.getStatus().rules.activeSource).toBe('builtin')
+    ctrl.noteLive(false, false)
+    expect(ctrl.getStatus().rules).toMatchObject({ activeSource: 'hotfix', activeVersion: '20261229.1' })
+    expect(onRulesApplied).toHaveBeenCalledTimes(1)
+    expect(notes).toEqual(['下播后自动换百应规则：规则热更新 20261229.1 已生效'])
+
+    // 又下载好一份，但没再直播过：引擎状态变来变去也不动它（留给检查更新、手动应用）
+    live = true
+    manifest = v2.manifestBuf
+    await ctrl.check()
+    live = false
+    for (let i = 0; i < 3; i++) ctrl.noteLive(false, false)
+    expect(ctrl.getStatus().rules).toMatchObject({ activeVersion: '20261229.1', stagedVersion: '20261229.2' })
+
+    // 读不到页面：退回并告警
+    expect(ctrl.getRulesTrial()?.rules.version).toBe('20261229.1')
+    ctrl.rejectRules('builtin', ['直播状态'])
+    expect(ctrl.getStatus().rules.activeSource).toBe('builtin')
+    expect(alerts).toEqual([expect.stringContaining('20261229.1 读不到直播状态')])
+    ctrl.dispose()
+  })
+
   it('reportUiLoadFailure 触发拉黑回退内置并上报运营告警', async () => {
     const dir = makeTempDir()
     const keys = makeKeys()

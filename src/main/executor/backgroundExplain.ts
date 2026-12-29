@@ -277,6 +277,12 @@ export function installBackgroundExplain(
     refresh()
   }
   const off = [
+    // 规则热更新、退回以后，已经开着的浏览副本和独立后台页也换；以后新开的用新规则
+    source.onRules?.(next => {
+      rules = next
+      browser.setRules(next)
+      void page?.bridge.setRules(next).catch(() => undefined)
+    }) ?? (() => {}),
     engine.subscribe(state => {
       if (state.mode !== lastMode) {
         lastMode = state.mode

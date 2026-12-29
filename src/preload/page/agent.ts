@@ -92,7 +92,8 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
   const throttleMs = deps.throttleMs ?? 400
   const rereadMs = deps.rereadMs ?? 3000
   const isRealClick = deps.isRealClick ?? ((e: MouseEvent) => e.isTrusted)
-  const reader = createPageReader({ document: doc, href: () => win.location.href, geometry: deps.geometry, now: timers.now })
+  const newReader = (): PageReader => createPageReader({ document: doc, href: () => win.location.href, geometry: deps.geometry, now: timers.now })
+  const reader = newReader()
 
   let observer: MutationObserver | undefined
   let timer: unknown
@@ -474,6 +475,13 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
         }
         case PAGE_CHANNELS_EX.cartView:
           return { ...reader.cartView((payload as { passive?: boolean } | null)?.passive === true), ...(lastOperatorInputAt !== undefined ? { operatorInputAgoMs: Math.max(0, timers.now() - lastOperatorInputAt) } : {}) }
+        case PAGE_CHANNELS_EX.tryRules:
+          // 各用一个临时的读取器读同一刻的页面，正在用的规则不动
+          return (payload as PageRules[]).map((rules) => {
+            const trial = newReader()
+            trial.setRules(rules)
+            return trial.vitals()
+          })
         case PAGE_CHANNELS_EX.probe:
           return { ...probePage(doc, win.location, deps.geometry), commentCount: reader.readComments().length }
         default:

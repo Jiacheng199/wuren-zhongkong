@@ -499,7 +499,7 @@ function printHelp() {
   --kind <rules|ui>              热更新类型（必填）
   --version <ver>                热更新版本号（如 20261222.1，必填）
   --min-app <semver>             最低兼容客户端版本（如 0.1.132，必填）
-  --max-app <semver>             最高兼容客户端版本（可选）
+  --max-app <semver>             最高兼容客户端版本（ui 可选；rules 必填，写现在最新的软件版本，以后的新版用自带的规则）
   --channels <csv>               灰度分组列表，默认 canary（支持 all 或 canary,shop-2）
   --rollback                     生成 rollbackToBuiltIn=true 紧急回滚清单
   --key <path>                   Ed25519 私钥路径（默认 ~/Library/Application Support/无人中控台管理/hotfix-keys/ed25519-private.pem）
@@ -519,6 +519,9 @@ function main() {
   }
   if (args.kind !== 'rules' && args.kind !== 'ui') {
     throw new Error('必须指定 --kind rules 或 --kind ui')
+  }
+  if (args.kind === 'rules' && !args.rollback && !args.maxAppVersion) {
+    throw new Error('发规则必须用 --max-app 写明现在最新的软件版本，否则它会一直盖过以后新版自带的规则')
   }
 
   const result = args.kind === 'rules' ? buildRulesHotfix(args) : buildUiHotfix(args)

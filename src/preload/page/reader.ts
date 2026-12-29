@@ -5,7 +5,7 @@
 import type { CartItem, GrantItem, LocateResult, PageRules, PageSnapshot } from '@shared/adapter'
 import { collectChunks, findByText, findHeading, isDisabled, regionOf, repeatedRows, rowsOf, type Chunk } from './dom'
 import { centerOf, type Geometry } from './geometry'
-import type { CartView, FormState, InputState, LocateResultEx, LocateTargetEx, ManualActionPayload, PageBlockerKind, PageSnapshotEx, SetRulesResult } from './protocol'
+import type { CartView, FormState, InputState, LocateResultEx, LocateTargetEx, ManualActionPayload, PageBlockerKind, PageSnapshotEx, RuleVitals, SetRulesResult } from './protocol'
 import { CART_EDIT_PRICE, CART_EXPLAIN_POP, RULE_KEYS, parseRuleSet, type ElementRule, type FieldRule, type FlagCondition, type FormFieldRule, type FormRule, type InputRule, type ListRule, type RegionQuery, type Rule, type RuleSet } from './rules'
 import { capture, literalsOf, matchText, parseDuration, parseNumber, squash } from './text'
 
@@ -52,6 +52,8 @@ export interface PageReader {
   setRules(rules: PageRules): SetRulesResult
   hasRules(): boolean
   snapshot(): PageSnapshotEx
+  /** 关键的东西各读到多少，用来比较两套规则。只读，不滚动 */
+  vitals(): RuleVitals
   locate(target: LocateTargetEx, passive?: boolean, options?: { trackScroll?: boolean }): LocateResultEx
   /** 读一个表单 / 弹窗（改价窗口）的状态 */
   readForm(key: string): FormState
@@ -627,6 +629,22 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     return snap
   }
 
+  function vitals(): RuleVitals {
+    const out: RuleVitals = { page: 'other', live: 0, cart: 0, ids: 0, explain: 0, comments: 0, replyInput: 0 }
+    if (!rules) return out
+    const s = scan()
+    out.page = pageKind(s, deps.href())
+    if (out.page !== 'liveConsole') return out
+    const rows = (readList(s, RULE_KEYS.cart)?.rows ?? []).filter((r) => cartIndexOf(r) !== undefined && r.fields['title'])
+    out.live = Number(readFlagRule(s, RULE_KEYS.live))
+    out.cart = rows.length
+    out.ids = rows.filter((r) => r.fields['productId'] || r.fields['pageRowId']).length
+    out.explain = rows.filter((r) => r.anchor).length
+    out.comments = readComments().length
+    out.replyInput = Number(inputsOf(s, RULE_KEYS.commentInput).length === 1)
+    return out
+  }
+
   /** 一行的高度取中位数（个别行可能因为多一行标签而高一点） */
   const medianHeight = (rows: ReadRow[]): number => {
     const heights = rows.map((r) => geometry.rect(r.row).height).filter((h) => h > 0).sort((a, b) => a - b)
@@ -1037,6 +1055,7 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     },
     hasRules: () => rules !== undefined,
     snapshot,
+    vitals,
     locate,
     readForm,
     readInput,

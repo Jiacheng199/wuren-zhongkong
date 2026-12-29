@@ -4,7 +4,7 @@
  * 安全与运行特性：
  * - 零外部依赖，仅用 Node 内置 http/fs/path；
  * - 仅允许 GET / HEAD，只读暴露固定目录（默认 ~/Library/Application Support/无人中控台管理/updates）；
- * - 严格后缀白名单（.yml / .sig / .json / .exe / .blockmap / .tar.gz），拒绝隐藏文件、路径穿越与符号链接；
+ * - 严格后缀白名单（.yml / .sig / .json / .exe / .blockmap / .tar.gz / .json.gz），拒绝隐藏文件、路径穿越与符号链接；
  * - 支持 HTTP Range（206 Partial Content），兼容 electron-updater .blockmap 差分增量下载；
  * - 提供 /health 只读健康探针（不暴露绝对路径与任何密钥）。
  */
@@ -17,12 +17,12 @@ import { pathToFileURL } from 'node:url'
 export const DEFAULT_UPDATES_DIR = join(homedir(), 'Library', 'Application Support', '无人中控台管理', 'updates')
 export const DEFAULT_UPDATES_PORT = 18740
 
-const ALLOWED_EXT_RE = /\.(?:yml|sig|json|exe|blockmap|tar\.gz)$/i
+const ALLOWED_EXT_RE = /\.(?:yml|sig|json|exe|blockmap|tar\.gz|json\.gz)$/i
 
 const CONTENT_TYPES = [
   [/\.yml$/i, 'text/yaml; charset=utf-8'],
   [/\.(?:sig|json)$/i, 'application/json; charset=utf-8'],
-  [/\.tar\.gz$/i, 'application/gzip'],
+  [/\.(?:tar|json)\.gz$/i, 'application/gzip'],
   [/\.blockmap$/i, 'application/octet-stream'],
   [/\.exe$/i, 'application/octet-stream']
 ]

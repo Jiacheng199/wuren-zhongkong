@@ -657,6 +657,106 @@ describe('createRulesHotfixManager', () => {
     expect(onRulesApplied).toHaveBeenLastCalledWith(BAIYING_RULES)
   })
 
+  describe('读不到页面时退回（RD-0028）', () => {
+    /** 一台电脑：同一个数据目录可以反复重开；publish 换掉远端的清单 */
+    function machine() {
+      const dir = makeTempDir()
+      const keys = makeTestKeyPair()
+      const routes: Record<string, Buffer> = {}
+      const { fetcher, calls } = createMockFetcher(routes)
+      const applied: string[] = []
+      const state = { live: false }
+      const publish = (version: string, rules = makeUpdatedRules(version)): void => {
+        const b = buildSignedBundle({ keys, rules, manifestVersion: version })
+        routes[`${BASE_URL}hotfix/rules-manifest.json`] = b.manifestBuf
+        routes[`${BASE_URL}hotfix/${b.artifactPath}`] = b.servedArtifactBuf
+      }
+      const open = () => {
+        const m = createRulesHotfixManager({
+          dir,
+          appVersion: '0.1.0',
+          builtinRules: BAIYING_RULES,
+          getSource: () => ({ url: BASE_URL }),
+          getChannel: () => 'stable',
+          isLive: () => state.live,
+          publicKeyPem: keys.publicKeyPem,
+          fetcher,
+          onRulesApplied: (r) => applied.push(r.version)
+        })
+        m.loadInitialRules()
+        return m
+      }
+      return { publish, open, applied, calls, state }
+    }
+
+    it('退回换之前那份：重开后还是那份；坏的那版不再装；改了内容或换了版本号的能装', async () => {
+      const pc = machine()
+      let m = pc.open()
+      expect(m.getTrial()).toBeUndefined()
+      pc.publish('v1')
+      await m.check()
+      expect(m.getTrial()!.fallbacks.map((f) => f.to)).toEqual(['builtin'])
+      pc.publish('v2')
+      await m.check()
+      expect(m.getTrial()!.fallbacks.map((f) => [f.to, f.rules.version])).toEqual([['previous', 'v1'], ['builtin', BAIYING_RULES.version]])
+
+      // 换上以后还没来得及判断就重开：换之前那份还在
+      m = pc.open()
+      expect(m.getTrial()!.fallbacks.map((f) => f.to)).toEqual(['previous', 'builtin'])
+
+      expect(m.reject('previous', ['商品列表', '讲解按钮'])).toBe('百应规则热更新 v2 读不到商品列表、讲解按钮，换之前的规则读得到，已自动退回规则 v1。这一版不会再自动装，请联系开发者改好后换个版本号重新发布')
+      expect(m.getStatus()).toMatchObject({ activeSource: 'hotfix', activeVersion: 'v1' })
+      expect(pc.applied).toEqual(['v1', 'v2', 'v1'])
+
+      for (const manager of [m, (m = pc.open())]) {
+        expect(manager.getStatus()).toMatchObject({ activeSource: 'hotfix', activeVersion: 'v1' })
+        pc.calls.length = 0
+        expect(await manager.check()).toMatchObject({ ok: false, changed: false, message: expect.stringContaining('不再自动装') })
+        // 只看了清单，没有再下载
+        expect(pc.calls).toHaveLength(1)
+        expect(manager.getStatus()).toMatchObject({ activeVersion: 'v1', lastError: expect.stringContaining('v2') })
+      }
+
+      pc.publish('v2', { ...makeUpdatedRules('v2'), urlPatterns: { ...BAIYING_RULES.urlPatterns, login: ['https://buyin.jinritemai.com/login-new'] } })
+      expect((await m.check()).changed).toBe(true)
+      m.reject('previous', ['商品列表'])
+      pc.publish('v3')
+      expect((await m.check()).changed).toBe(true)
+      expect(m.getStatus().activeVersion).toBe('v3')
+      expect(m.getStatus().lastError).toBeUndefined()
+    })
+
+    it('退回内置：直播中也退，等着换的那份留着；重开后还是内置', async () => {
+      const pc = machine()
+      const m = pc.open()
+      pc.publish('v1')
+      await m.check()
+      pc.state.live = true
+      m.reject('builtin', ['讲解按钮'])
+      expect(m.getStatus().activeSource).toBe('builtin')
+      expect(pc.applied).toEqual(['v1', BAIYING_RULES.version])
+      expect(m.getTrial()).toBeUndefined()
+      expect((await m.check()).staged).toBeUndefined()
+      pc.publish('v2')
+      expect((await m.check()).staged).toBe(true)
+      expect(pc.open().getStatus()).toMatchObject({ activeSource: 'builtin', stagedVersion: 'v2' })
+    })
+
+    it('一键回退内置版以后，不再留着换之前那份', async () => {
+      const pc = machine()
+      const m = pc.open()
+      for (const v of ['v1', 'v2']) {
+        pc.publish(v)
+        await m.check()
+      }
+      m.rollback()
+      pc.publish('v3')
+      await m.check()
+      expect(m.getTrial()!.fallbacks.map((f) => f.to)).toEqual(['builtin'])
+      expect(pc.open().getTrial()!.fallbacks.map((f) => f.to)).toEqual(['builtin'])
+    })
+  })
+
   it('rejects non-HTTPS source URLs and enforces streaming byte limits in defaultHttpsFetcher', async () => {
     const dir = makeTempDir()
     const keys = makeTestKeyPair()

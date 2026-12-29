@@ -5,7 +5,7 @@
  * 1. 统一协调百应读取规则（rulesHotfix）与纯静态前端界面（uiHotfix）两条独立轨道；
  * 2. 管理本机灰度分组（<userData>/hotfix/channel.json，0600 原子写入）；
  * 3. 安装版严格锁定内置 Ed25519 公钥与 HTTPS 升级源（复用 updater/config.ts），严禁任何开发期环境变量覆写；
- * 4. 直播中严格隔离：仅下载、验签、暂存，绝不热替换规则或刷新前端页面；
+ * 4. 直播中严格隔离：仅下载、验签、暂存，绝不热替换规则或刷新前端页面；下播后自动换上暂存的规则；
  * 5. 对外暴露脱敏状态与受控操作供 IPC 与主窗口 UI 加载器使用。
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
@@ -20,6 +20,7 @@ import {
 import { resolveUpdateSource } from '../updater/config'
 import { sanitizeChannel } from './crypto'
 import { createRulesHotfixManager, type HotfixFetcher, type HotfixSource, type RulesHotfixManager } from './rulesHotfix'
+import type { RulesFallback, RulesTrial } from './rulesWatch'
 import { createUiHotfixManager, type UiHotfixManager } from './uiHotfix'
 
 const CHANNEL_FILE_NAME = 'channel.json'
@@ -40,6 +41,8 @@ export interface HotfixControllerOptions {
   onRulesApplied?: (rules: PageRules) => void
   onUiReloadNeeded?: () => void
   onAlert?: (message: string) => void
+  /** 规则换了一份：为什么、换成什么，给操作日志用 */
+  onRulesNote?: (message: string) => void
   /** 仅用于测试或显式注入 */
   env?: Record<string, string | undefined>
   readUpdateConfigFile?: () => string | null
@@ -64,6 +67,11 @@ export interface HotfixController {
   apply(target?: HotfixTarget): HotfixActionResult
   rollback(target?: HotfixTarget): HotfixActionResult
   setChannel(channel: string): HotfixActionResult
+  /** 引擎状态一变就告诉它。下播（引擎已经过了宽限）而且没有动作在处理时，换上直播中下载好、验过签的规则 */
+  noteLive(live: boolean, busy: boolean): void
+  getRulesTrial(): RulesTrial | undefined
+  /** 生效中的热更规则读不到页面（./rulesWatch 判断的）：退回去并告警 */
+  rejectRules(to: RulesFallback, lost: string[]): void
   dispose(): void
 }
 
@@ -296,6 +304,7 @@ export function createHotfixController(options: HotfixControllerOptions): Hotfix
     checking = true
     try {
       const [rulesRes, uiRes] = await Promise.all([rulesManager.check(), uiManager.check()])
+      if (rulesRes.changed) options.onRulesNote?.(`检查热更新：${rulesRes.message}`)
       if (uiRes.action === 'rollback' && !options.isLive()) {
         options.onUiReloadNeeded?.()
       }
@@ -357,6 +366,7 @@ export function createHotfixController(options: HotfixControllerOptions): Hotfix
 
     if (target === 'rules') {
       const r = rulesManager.apply()
+      if (r.ok) options.onRulesNote?.(`运营点了应用热更新：${r.message}`)
       return { ok: r.ok, message: r.message, status: getStatus() }
     }
     if (target === 'ui') {
@@ -370,8 +380,10 @@ export function createHotfixController(options: HotfixControllerOptions): Hotfix
     const hasStagedRules = Boolean(rulesManager.getStatus().stagedVersion)
     if (hasStagedRules) {
       const r = rulesManager.apply()
-      if (r.ok) appliedMessages.push(r.message)
-      else failureMessages.push(`规则：${r.message}`)
+      if (r.ok) {
+        appliedMessages.push(r.message)
+        options.onRulesNote?.(`运营点了应用热更新：${r.message}`)
+      } else failureMessages.push(`规则：${r.message}`)
     }
 
     const uiAttempt = uiManager.apply()
@@ -400,6 +412,7 @@ export function createHotfixController(options: HotfixControllerOptions): Hotfix
     const target = normalizeTarget(rawTarget)
     if (target === 'rules') {
       const r = rulesManager.rollback()
+      if (r.ok) options.onRulesNote?.(`运营点了回退：${r.message}`)
       return { ok: r.ok, message: r.message, status: getStatus() }
     }
     if (target === 'ui') {
@@ -419,6 +432,7 @@ export function createHotfixController(options: HotfixControllerOptions): Hotfix
     }
 
     const r = rulesManager.rollback()
+    if (r.ok) options.onRulesNote?.(`运营点了回退：${r.message}`)
     const u = uiManager.rollback()
     if (u.ok && !u.deferred) options.onUiReloadNeeded?.()
     return {
@@ -460,6 +474,15 @@ export function createHotfixController(options: HotfixControllerOptions): Hotfix
     return { blacklisted: res.blacklisted }
   }
 
+  /** 直播过、下播后还没看过有没有等着换的规则 */
+  let afterLive = false
+  const noteLive = (live: boolean, busy: boolean): void => {
+    if (live) afterLive = true
+    if (live || !afterLive || busy) return
+    afterLive = false
+    if (rulesManager.getStatus().stagedVersion) options.onRulesNote?.(`下播后自动换百应规则：${rulesManager.apply().message}`)
+  }
+
   const dispose = (): void => {
     disposed = true
     if (initialTimer) clearTimeout(initialTimer)
@@ -479,6 +502,9 @@ export function createHotfixController(options: HotfixControllerOptions): Hotfix
     apply,
     rollback,
     setChannel,
+    noteLive,
+    getRulesTrial: () => rulesManager.getTrial(),
+    rejectRules: (to, lost) => options.onAlert?.(rulesManager.reject(to, lost)),
     dispose
   }
 }
