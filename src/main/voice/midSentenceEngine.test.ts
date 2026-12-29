@@ -246,6 +246,20 @@ describe('运营自己动手了，之前说的号不再管', () => {
     expect(t.shown).not.toContain(7)
     expect(t.finals[0]!.note).toBeTruthy()
   })
+
+  it('换到 10 号以后主播顺口带到 9 号，模型（或规则）回头选了换走以前说的 2 号：不切回去；换走以后又说到的才切', async () => {
+    for (const [text, ms] of [['它比九号链接要轻一点', 300], ['它比九号链接要轻一点', 600], ['它比九号链接要轻一点', 1300], ['有人问九号链接多少钱', Infinity], ['九号链接已经卖完了', Infinity]] as const) {
+      for (const at of [8, 14]) {
+        const t = await again({ ms, brain: only(2) })
+        await t.talk(`看一下二号链接，牛皮的，${text}，${A}`, { each: (n) => n === at && t.show(10) })
+        expect(t.page(), `${ms} ${at}`).toBe(10)
+        expect(t.finals[0]!.note, `${ms} ${at}`).toMatch(/没提交|没有再切/)
+      }
+    }
+    const t = await again({ brain: only(2) })
+    await t.talk(`看一下二号链接，牛皮的，它比九号链接要轻一点，${A}来看二号链接，${B}`, { each: (n) => n === 8 && t.show(10) })
+    expect(t.page()).toBe(2)
+  })
 })
 
 /** 模型看到这些就答不讲，没看到就答要讲（听了半句会抢着答要讲） */
@@ -290,8 +304,16 @@ describe('卖货常说的话，不当成撤回口令', () => {
     }
   })
 
+  it('连说两遍“不要不要”也是撤回，“要不要”不是', async () => {
+    for (const [said, shown] of [['来看七号链接，不要不要，看手上这双', []], ['来看七号链接，要不要，要的赶紧拍', [7]]] as const) {
+      const t = await again({ brain: unless(/不要不要/) })
+      await t.talk(said)
+      expect(t.shown, said).toEqual(shown)
+    }
+  })
+
   it('真的撤回了照样不切：倒数的收回来，模型超时也不切', async () => {
-    for (const part of ['说错了，稍等我拿一下', '这个先不讲，看手上这双', '不要了，看手上这双', '先别，等我拿到手', '算了不要讲了']) {
+    for (const part of ['说错了，稍等我拿一下', '这个先不讲，看手上这双', '不要了，看手上这双', '不要不要，看手上这双', '先别，等我拿到手', '算了不要讲了']) {
       for (const ms of [600, Infinity]) {
         const t = await again({ mode: 'auto', ms, brain: unless(/说错|不讲|不要|先别/) })
         await t.talk(`来看七号链接，这双筒高一点，${part}，${A}`)
@@ -314,11 +336,14 @@ describe('感谢、播报订单绝不能切', () => {
     }
   })
 
-  it.each(['七号链接又出了一单，好的', '小满姐七号链接已经付款了，仓库下午就发', '七号链接，又有两个姐妹拍了', '七号链接今天已经成交两百多单了', '小雨，七号链接两双是吧，感谢支持'])(
+  it.each([
+    '七号链接又出了一单，好的', '小满姐七号链接已经付款了，仓库下午就发', '七号链接，又有两个姐妹拍了', '七号链接今天已经成交两百多单了', '小雨，七号链接两双是吧，感谢支持',
+    '七号链接的订单我这边看到了', '七号链接已经秒了二十单了', '我们家七号链接今天订单特别多', '七号链接上午拍的都已经出库了', '七号链接刚刚付了款的姐姐私信我一下', '七号链接拍好了的扣个一', '七号链接四十码那位姐姐你的尺码我看到了'
+  ])(
     '模型听了半句说要讲，点之前听到在播报订单：%s',
     async (text) => {
       for (const ms of [300, 600, 1300, Infinity]) {
-        const t = await again({ ms, brain: unless(/一单|付款|拍了|成交|感谢/) })
+        const t = await again({ ms, brain: unless(/一单|付款|拍了|成交|感谢|订单|秒了|出库|付了款|拍好了|午拍的|那位/) })
         await t.talk(text)
         expect(t.shown, `${ms}`).toEqual([])
       }
@@ -326,7 +351,7 @@ describe('感谢、播报订单绝不能切', () => {
   )
 
   it('催单的话、说到别的号码的话不算：照样切，不多问', async () => {
-    for (const text of ['来看七号链接，拍了今天就发货', '来看七号链接，没抢到的赶紧拍', '来看七号链接，卖完就没有了，抓紧', '来看七号链接，拍完记得截图', '来看七号链接，刚才拍了五号链接的也可以看一下']) {
+    for (const text of ['来看七号链接，拍了今天就发货', '来看七号链接，今天拍的今天就发货', '来看七号链接，没抢到的赶紧拍', '来看七号链接，卖完就没有了，抓紧', '来看七号链接，拍完记得截图', '来看七号链接，刚才拍了五号链接的也可以看一下']) {
       const t = await again({ brain: only(7) })
       await t.talk(text)
       expect(t.shown, text).toEqual([7])
@@ -336,6 +361,37 @@ describe('感谢、播报订单绝不能切', () => {
     const t = await again({ ms: Infinity })
     await t.talk('来看七号链接，卖完就没有了，抓紧')
     expect(t.shown).toEqual([7])
+  })
+})
+
+describe('先感谢、答观众时带到 7 号，隔一会儿才开始介绍它', () => {
+  const now7: Brain = (said, c) => (/旁边这双七号/.test(said) ? { explain: true, cartIndex: c.at(-1)! } : { explain: false })
+  it.each(['感谢小满下单七号链接，谢谢支持，', '有人问七号链接多少钱，有人说想看，', '感谢小满下单七号链接，谢谢你的关注，'])('没有动作词也算新的一次，再问模型：%s', async (lead) => {
+    for (const mode of ['direct', 'auto'] as const) {
+      for (const gap of [40, 50, 60, 70, 80]) {
+        const text = `${lead}${A.slice(0, gap)}，旁边这双七号链接，里面带绒的，${B}`
+        const t = await again({ mode, brain: now7 })
+        await t.talk(text)
+        expect(t.shown, `${mode} ${gap}`).toEqual([7])
+        // 含点击 1.2 秒、倒数 3 秒
+        expect(t.at[0]! - saidAt(text, '七号'), `${mode} ${gap}`).toBeLessThanOrEqual(mode === 'auto' ? 8600 : 5600)
+      }
+    }
+  })
+
+  it('刚说到就停了：这句说完时补问', async () => {
+    const t = await setup({ brain: now7 })
+    await t.talk(`感谢小满下单七号链接，谢谢支持，${A.slice(0, 50)}，旁边这双七号链接`)
+    expect(t.shown).toEqual([7])
+  })
+
+  it('一直在感谢同一个号：不切，模型没答上来也不切', async () => {
+    const thanks = ['小满', '小北', '阿月', '小鱼儿', '大橙子', '小米粒'].map((name) => `感谢${name}拍的七号链接，今天下午就给你发出去，收到以后先在家里走两圈，`).join('')
+    for (const ms of [300, Infinity]) {
+      const t = await again({ ms, brain: now7 })
+      await t.talk(thanks)
+      expect(t.shown, `${ms}`).toEqual([])
+    }
   })
 })
 
