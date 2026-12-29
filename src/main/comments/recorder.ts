@@ -366,9 +366,11 @@ export function createCommentRecorder(options: CommentRecorderOptions): CommentR
   /** 这一行还要不要等建议回复的结果 */
   const holding = (r: PendingRow, t: number): boolean => {
     const reply = r.e.reply
-    if (!reply || t - r.e.at >= replyHoldMs) return false
+    if (!reply) return false
     try {
-      return reply.getStatus()?.final !== true
+      const status = reply.getStatus()
+      // 按过回车、还在看有没有出现的，最多再等十几秒：写了就不会再改
+      return status?.final !== true && (status?.checking === true || t - r.e.at < replyHoldMs)
     } catch {
       return false
     }

@@ -68,6 +68,8 @@ describe('状态文案', () => {
     expect(actionStatusLabel('succeeded')).toEqual({ text: '成功', tone: 'ok' })
     expect(actionStatusLabel('failed').tone).toBe('danger')
     expect(actionStatusLabel('failed', true)).toEqual({ text: '确认中', tone: 'warn' })
+    // 平台已经说了不让发：还在接着看，也不写成确认中
+    expect(actionStatusLabel('failed', true, '没发出去：……。平台提示：发送太频繁')).toEqual({ text: '失败', tone: 'danger' })
     expect(actionStatusLabel('cancelled').text).toBe('已取消')
     expect(actionStatusLabel('expired').text).toBe('过期')
     expect(actionStatusLabel('blocked')).toEqual({ text: '被拦下', tone: 'danger' })

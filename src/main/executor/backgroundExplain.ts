@@ -486,13 +486,13 @@ export function installBackgroundExplain(
         const replyResult = await run({
           getSnapshot: back.getSnapshot, locate,
           readComments: async () => {
-            // 已经有了第一次的结果、正在接着看：页面不刷新时看到的是旧列表，不能据此说没发出去
-            if (over && (current ? current.watch.getStatus() !== 'ok' : stalled())) throw new PageNotReadyError('百应页面没有在刷新')
+            // 已经有了第一次的结果、正在接着看：页面不刷新时看到的是旧列表，不能据此说没发出去。独立后台页一停就关掉了，本来就读不到
+            if (over && !current && stalled()) throw new PageNotReadyError('百应页面没有在刷新')
             const comments = await back.readComments()
             looked = gone
             return comments
           },
-          watchTips: back.watchTips, readTips: back.readTips,
+          watchTips: back.watchTips,
           readInput: async (key) => {
             // 字已经发走，看了一遍列表还没出现，剩下的只是等：运营点的讲解先走
             if (looked && yieldWanted) controller.abort(YIELD_TO_EXPLAIN)

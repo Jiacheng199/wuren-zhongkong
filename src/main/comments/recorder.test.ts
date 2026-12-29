@@ -255,6 +255,13 @@ describe('按场回看', () => {
     expect(await readFile(join(dir, name), 'utf8')).toBe(raw)
   })
 
+  it('RD-0104：同一条评论有好几行时，“没发出去”比没提回复的原因更明确', async () => {
+    const name = recordFileName(START)
+    const line = (status: string) => csvLine([formatLocalTime(START), '1', '甲', '同文', status, 'm' + 'a'.repeat(32)])
+    await writeFile(join(dir, name), CSV_BOM + csvLine(['时间', '开播后第几分钟', '昵称', '内容', '回复状态', '评论标识']) + line('未识别为问题') + line('没发出去，原因不知道（运营手动）'))
+    expect((await readCommentHistory(dir, name)).rows.map((r) => r.status)).toEqual(['没发出去，原因不知道（运营手动）'])
+  })
+
   it('历史文件无编号或占位编号（0/-/null/undefined）与同文行绝不合并，原始文件不变', async () => {
     const name = recordFileName(START)
     const raw = CSV_BOM + csvLine(['时间', '开播后第几分钟', '昵称', '内容', '回复状态', '评论标识']) +
@@ -796,6 +803,19 @@ describe('软件回复列', () => {
     t += 31_000
     await r.flush()
     expect((await rows('评论-2026-12-12-1326.csv')).slice(1)[0]!.slice(8, 10)).toEqual(['两天到', '等运营确认'])
+  })
+
+  it('RD-0104：按过回车、还在看有没有出现的，过了 30 秒也等结论，免得写成“还在接着看”以后不再改', async () => {
+    const r = make()
+    r.setLive(START, 'seen')
+    let status: { label: string; final: boolean; checking?: true } = { label: '发送后未能确认，还在接着看', final: false, checking: true }
+    r.record(entry('测试用户A', '几天到？', { reply: { text: '两天到', getStatus: () => status } }))
+    t += 31_000
+    await r.flush()
+    expect(r.getInfo()?.count).toBe(0)
+    status = { label: '已发送', final: true }
+    await r.flush()
+    expect((await rows('评论-2026-12-12-1326.csv')).slice(1)[0]!.slice(8, 10)).toEqual(['两天到', '已发送'])
   })
 
   it('下播时不再等', async () => {

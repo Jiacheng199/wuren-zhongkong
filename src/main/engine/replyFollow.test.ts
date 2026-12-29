@@ -87,14 +87,15 @@ describe('接着看有没有发出去', () => {
     expect(engine.getState().recent[0]).toMatchObject({ kind: 'explain', status: 'succeeded' })
   })
 
-  it('平台当时就说了不让发、结论没变：不再记一遍，告警还是那条', async () => {
+  it('平台当时就说了不让发、结论没变：看完只去掉“还在看”，不再记一遍，告警还是那条', async () => {
     const { results, find, send, alerts, logs } = setup()
     const blocked: ExecResult = { ok: false, verified: false, pressed: true, detail: '没发出去：5 秒内没有读到。平台提示：发送太频繁' }
-    results.push({ ...blocked, later: async () => blocked })
+    results.push({ ...blocked, later: () => new Promise((done) => setTimeout(() => done(blocked), LATE_MS)) })
     const id = await send('48 小时内发货')
+    expect(find(id)).toMatchObject({ status: 'failed', checking: true, detail: blocked.detail })
+    await tick(LATE_MS)
     expect(find(id)).toMatchObject({ status: 'failed', detail: blocked.detail })
     expect(find(id).checking).toBeUndefined()
-    await tick(LATE_MS)
     expect(alerts()).toEqual([`回复“发货”：48 小时内发货：${blocked.detail}`])
     expect(logs(id)).toEqual(['pendingConfirm', 'executing', 'failed'])
   })
@@ -197,8 +198,12 @@ it('运营手动回复：后来看到了收掉告警，一直没有就换成没�
   results.push(unsure(SENT))
   const a = await send('今天发')
   expect(alerts()).toHaveLength(1)
+  // 还没有结论，不能叫人改几个字再发：真发出去了就成了两条
+  const again = { comment: '发货', replyText: '今天发', replyBody: '今天发', summary: '运营手动回复：今天发' }
+  expect(engine.replyByOperator(again)).toEqual({ ok: false, message: '这句刚发过，还在看有没有发出去，等结果出来再说' })
   await tick(LATE_MS)
   expect(find(a).status).toBe('succeeded')
+  expect(engine.replyByOperator(again)).toMatchObject({ ok: false, message: expect.stringContaining('真要再发，改几个字') })
   expect(alerts()).toEqual([])
   for (const text of ['明天发', '后天发']) {
     results.push(unsure(NEVER))

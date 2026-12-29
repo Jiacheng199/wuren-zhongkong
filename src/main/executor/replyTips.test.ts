@@ -19,6 +19,13 @@ describe('平台提示整理成一句话（RD-0104）', () => {
     expect(digest(['评论里不能带商品链接'])).toMatchObject({ refused: true })
   })
 
+  it('不能肯定是说这条的：提到评论、发送的照算；别的只写出来，不据此下结论', () => {
+    const late = (tips: string[], own: string[] = []) => digestTips(tips, '有货的', '有货的', [], own)
+    expect(late(['发送太频繁，请稍后再试'])).toEqual({ refused: true, accepted: false, text: '。平台提示：发送太频繁，请稍后再试' })
+    expect(late(['操作太频繁，请稍后再试', '讲解成功'])).toEqual({ refused: false, accepted: false, text: '。后来页面还弹过：操作太频繁，请稍后再试，不知道是不是说这条的' })
+    expect(late(['操作太频繁'], ['操作太频繁'])).toEqual({ refused: true, accepted: false, text: '。平台提示：操作太频繁' })
+  })
+
   it('昵称、发出去的原文、一长串数字都不带出来；引号换掉，太长截短', () => {
     const { text } = digest(['“7号链接按皮鞋码拍”含违规内容', '回复 @用户1234567890123 失败', '大橙子 的评论发送失败，编号 88888888', '失败'.repeat(40)], ['大橙子', '橙'])
     expect(text).not.toMatch(/小鹿|大橙子|皮鞋|1234567|8888|“|”/)

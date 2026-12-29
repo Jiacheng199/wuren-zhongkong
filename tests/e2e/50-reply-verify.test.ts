@@ -5,7 +5,9 @@
  *    - 平台不让发：提示 1 秒就没了，照样写进结果；昵称是“用户+13 位数字”的不带 @。
  *    - 晚 8 秒才出现：先算没确认（正好是连着第 2 次，自动回复停了），后来看到了改成已发出，停用的重新打开，告警收掉。
  *    - 一直不出现：接着看的时候运营点讲解照常讲；看完写没发出去、原因不知道，不重发。
- * 2. 最窄的窗口里手动回复：昵称带一长串数字的默认不勾 @，写明为什么；平台的提示就写在这条下面；晚到的自己收起来。
+ *    - 字已经打进回复框时运营点了讲解：按完回车就去讲，平台半秒后才弹的提示照样写进结果。
+ * 2. 最窄的窗口里手动回复：昵称带一长串数字的默认不勾 @，写明为什么；平台的提示就写在这条下面；
+ *    还没有结论时再点“发送”不会发第二遍，晚到的自己收起来。
  */
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -16,7 +18,7 @@ import { enabled, kit, mockConfig, requireBuild } from './kit'
 
 const RISKY = '用户1234567890123'
 const TIP = '平台提示：评论发送失败，内容包含敏感信息'
-const ANSWERS = { warranty: '整机保修一年，有问题联系客服', invoice: '可以开发票，下单时备注抬头', gift: '今天下单都送一双袜子' }
+const ANSWERS = { warranty: '整机保修一年，有问题联系客服', invoice: '可以开发票，下单时备注抬头', gift: '今天下单都送一双袜子', wash: '可以机洗，水温别超过三十度' }
 
 function verifyKit(app: App) {
   const k = kit(app)
@@ -72,7 +74,8 @@ describe.skipIf(!enabled)('联调：回复发没发出去说得准', { timeout: 
           answers: [
             { id: 'warranty', answer: ANSWERS.warranty, keywords: ['保修'] },
             { id: 'invoice', answer: ANSWERS.invoice, keywords: ['发票'] },
-            { id: 'gift', answer: ANSWERS.gift, keywords: ['赠品'] }
+            { id: 'gift', answer: ANSWERS.gift, keywords: ['赠品'] },
+            { id: 'wash', answer: ANSWERS.wash, keywords: ['机洗'] }
           ]
         }
       },
@@ -91,12 +94,13 @@ describe.skipIf(!enabled)('联调：回复发没发出去说得准', { timeout: 
       await m.viewerSays(RISKY, '这个有保修吗')
       const blocked = await m.tried(ANSWERS.warranty)
       expect(await m.replies()).toEqual([ANSWERS.warranty])
-      expect(blocked).toMatchObject({ status: 'failed', detail: expect.stringMatching(new RegExp(`^没发出去：.*${TIP}$`)) })
-      expect(blocked.checking).toBeUndefined()
+      expect(blocked).toMatchObject({ status: 'failed', checking: true, detail: expect.stringMatching(new RegExp(`^没发出去：.*${TIP}$`)) })
       // 提示早就不在页面上了
       expect(await app.js('page', "document.querySelectorAll('.auxo-message-notice').length")).toBe(0)
       expect(await m.alerts()).toEqual([expect.stringContaining(TIP)])
       await until('控制台上看得到平台的原话', async () => (await m.k.consoleText()).includes(TIP))
+      const tag = (): Promise<string> => m.js("document.querySelector('.row-reply .tag')?.innerText.trim() ?? ''")
+      expect(await tag()).toBe('失败')
 
       await afterGap(blocked)
       await m.fault('replylate')
@@ -115,7 +119,7 @@ describe.skipIf(!enabled)('联调：回复发没发出去说得准', { timeout: 
       await m.viewerSays('联调观众丙', '有赠品吗')
       const lost = await m.tried(`@联调观众丙 ${ANSWERS.gift}`)
       expect(lost).toMatchObject({ status: 'failed', checking: true })
-      await until('最近操作里标着确认中', () => m.js("[...document.querySelectorAll('.row-reply .tag')].some((t) => t.innerText.trim() === '确认中')"))
+      await until('最近操作里标着确认中', async () => (await tag()) === '确认中')
       await m.explain(5)
       expect(await m.k.waitRecent('5 号讲解的结果', (r) => r.kind === 'explain' && r.cartIndex === 5 && r.status !== 'executing')).toMatchObject({ status: 'succeeded' })
       expect((await m.k.page()).explaining).toBe(5)
@@ -123,7 +127,17 @@ describe.skipIf(!enabled)('联调：回复发没发出去说得准', { timeout: 
       expect(await m.settled(lost.id)).toMatchObject({ status: 'failed', detail: expect.stringMatching(/^没发出去：按了回车，但 20 秒内.*没看到平台提示，原因不知道$/) })
       expect((await m.k.state()).degraded).toBeUndefined()
 
-      expect(await m.replies()).toEqual([ANSWERS.warranty, `@联调观众乙 ${ANSWERS.invoice}`, `@联调观众丙 ${ANSWERS.gift}`])
+      await afterGap(lost)
+      await m.fault('replyblocked')
+      await m.viewerSays('联调观众丁', '可以机洗吗')
+      await until('回复打进了百应的回复框', async () => (await app.js<string>('page', "window.__mock.replyBox()?.value ?? ''")) !== '')
+      await m.explain(3)
+      const gaveWay = await m.tried(`@联调观众丁 ${ANSWERS.wash}`)
+      expect(gaveWay).toMatchObject({ status: 'failed', checking: true, detail: expect.stringContaining('运营点了讲解') })
+      expect(await m.k.waitRecent('3 号讲解的结果', (r) => r.kind === 'explain' && r.cartIndex === 3 && r.status !== 'executing')).toMatchObject({ status: 'succeeded' })
+      expect(await m.settled(gaveWay.id)).toMatchObject({ status: 'failed', detail: expect.stringMatching(new RegExp(`^没发出去：按了回车，但 20 秒内.*${TIP}$`)) })
+
+      expect(await m.replies()).toEqual([ANSWERS.warranty, `@联调观众乙 ${ANSWERS.invoice}`, `@联调观众丙 ${ANSWERS.gift}`, `@联调观众丁 ${ANSWERS.wash}`])
       expect(m.allLogs()).toContain(TIP)
       expect(m.allLogs()).not.toMatch(/联调观众|1234567890123/)
       expect(await m.k.problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
@@ -177,6 +191,8 @@ describe.skipIf(!enabled)('联调：回复发没发出去说得准', { timeout: 
       await m.click('再点“发送”', m.buttonIn(mine, '发送'))
       await until('写着还在接着看', async () => (await problem()).includes('再接着看 15 秒'), 15_000)
       expect(await m.alerts()).toHaveLength(1)
+      await m.click('没有结论就又点“发送”', m.buttonIn(mine, '发送'))
+      await until('写着等结果出来', async () => (await problem()).includes('还在看有没有发出去'))
       await until('看到发出去了，自己收起来', async () => (await form()) === null, 15_000)
       expect(await m.js(`${mine}.innerText`)).toContain('已回复')
       expect(await problem()).toBe('')

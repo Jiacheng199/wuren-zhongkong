@@ -82,9 +82,9 @@ export const KIND_LABEL: Record<ActionKind, string> = {
   replyComment: '回复评论'
 }
 
-/** checking：回复按过回车，还在看有没有出现，这时的“失败”不是最后的结果 */
-export function actionStatusLabel(status: ActionStatus, checking = false): { text: string; tone: Tone } {
-  if (checking) return { text: '确认中', tone: 'warn' }
+/** checking：回复按过回车，还在看有没有出现，这时的“失败”不是最后的结果。平台已经说了不让发的（detail 里写着没发出去）照写失败 */
+export function actionStatusLabel(status: ActionStatus, checking = false, detail = ''): { text: string; tone: Tone } {
+  if (checking && !detail.startsWith('没发出去：')) return { text: '确认中', tone: 'warn' }
   switch (status) {
     case 'hinted':
       return { text: '已提示', tone: 'info' }

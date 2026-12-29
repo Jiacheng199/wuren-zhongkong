@@ -46,13 +46,19 @@ afterEach(() => {
 describe('留意平台提示', () => {
   it('一闪而过的也记得下来：假页面“平台不让发”，1 秒后提示没了，5 秒后再问', async () => {
     start('fault=replyblocked')
+    // 假页面的定时器是页面自己的，不跟着假时钟走，这里一个一个手动触发
+    const later: (() => void)[] = []
+    page.window.setTimeout = ((fn: () => void) => later.push(fn)) as never
     watch()
     page.mock.replyBox()!.value = '亲，有货的'
     page.mock.replyBox()!.dispatchEvent(new (page.window as Window & typeof globalThis).KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
-    await vi.advanceTimersByTimeAsync(300)
+    await vi.advanceTimersByTimeAsync(500)
+    expect(page.document.querySelector('.auxo-message-notice')).toBeNull()
+    later.shift()!()
+    await vi.advanceTimersByTimeAsync(1000)
     expect(page.document.querySelector('.auxo-message-notice')).not.toBeNull()
-    // 假页面的定时器是页面自己的，这里直接拿掉
-    page.document.querySelector('.auxo-message-notice')!.remove()
+    later.shift()!()
+    expect(page.document.querySelector('.auxo-message-notice')).toBeNull()
     await vi.advanceTimersByTimeAsync(5000)
     expect(tips()).toEqual(['评论发送失败，内容包含敏感信息'])
   })

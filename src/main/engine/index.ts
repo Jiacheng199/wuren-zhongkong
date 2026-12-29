@@ -1192,9 +1192,9 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     followReply(failed, res, alertId)
   }
 
-  /** 记下没成功；说不准发没发出去、还要接着看的，标上“确认中” */
+  /** 记下没成功；还要接着看的标上 checking，这时的结果还会变 */
   function replyFailed(record: ActionRecord, res: ExecResult, detail: string | undefined): ActionRecord {
-    return transition(res.later && res.ok ? { ...record, checking: true } : record, 'failed', detail)
+    return transition(res.later ? { ...record, checking: true } : record, 'failed', detail)
   }
 
   /**
@@ -1203,7 +1203,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
    */
   function followReply(failed: ActionRecord, res: ExecResult, alertId?: string): void {
     if (!res.later) return
-    const { checking, ...record } = failed
+    const { checking: _still, ...record } = failed
     const finish = (last: ExecResult): void => {
       const why = withoutMention(record, last.detail)
       if (last.ok && last.verified) {
@@ -1211,8 +1211,8 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
         transition(record, 'succeeded', `${why ?? '已发送'}${forgiveReply(record.id) ? '；因为它停用的回复评论已重新打开' : ''}`)
         return
       }
-      // 结论没变（平台当时就说了不让发）：不再记一遍
-      if (why === res.detail && !checking) return
+      // 结论没变（平台当时就说了不让发）：不再记一遍日志
+      if (why === res.detail) return put(record, false)
       const final = `${why ?? '不确定有没有发出去，请到百应评论区看一眼'}${replyFails.at(-1) === record.id && replyStop ? replyStop.tail : ''}`
       transition(record, 'failed', final)
       const message = `${record.summary}：${final}`
@@ -1255,6 +1255,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     if ([...live.values()].some((r) => r.kind === 'replyComment' && r.status === 'executing' && r.replyText === replyText)) return no('同一句话正在发，等结果出来')
     const at = now()
     const sentAt = replyTextAt.get(replyText)
+    if (state.recent.some((r) => r.checking && r.replyText === replyText)) return no('这句刚发过，还在看有没有发出去，等结果出来再说')
     if (sentAt !== undefined && at - sentAt < REPLY_SAME_TEXT_MS) return no(`同一句话 ${Math.round(REPLY_SAME_TEXT_MS / 1000)} 秒内刚发过，没有再发。真要再发，改几个字`)
 
     const id = nextId('act')

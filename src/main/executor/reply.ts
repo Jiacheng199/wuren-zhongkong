@@ -56,10 +56,8 @@ export interface ReplyBridge {
   readInput(key: string): Promise<InputState>
   /** 评论列表，旧的在前、新的在后 */
   readComments(): Promise<ReplyComment[]>
-  /** 从现在起留意页面上弹出来的平台提示 ms 毫秒，只读 */
-  watchTips?(ms: number): Promise<unknown>
-  /** 留意到的提示文字 */
-  readTips?(): Promise<string[]>
+  /** 从现在起留意页面上弹出来的平台提示 ms 毫秒，只读。返回值用来读这一次留意到的文字，过后也能读；又开始留意下一条了就是 undefined */
+  watchTips?(ms: number): Promise<(() => Promise<string[] | undefined>) | undefined>
   /** 把一段文字送进当前有输入焦点的元素 */
   insertText(text: string, signal?: AbortSignal): Promise<void>
   pressEnter(signal?: AbortSignal): Promise<void>
@@ -132,6 +130,18 @@ export function newComments(before: ReplyComment[], after: ReplyComment[]): Repl
   return after.slice()
 }
 
+/**
+ * after 里有没有新出现这句话。中间有评论被删时前后对不上，newComments 会把整屏都当成新的，
+ * 以前发过的同一句就会被认成这次的（RD-0104）。所以对得上的不到一半时，同一个人的这句话比发之前多了才算。
+ */
+export function replyAppeared(before: ReplyComment[], after: ReplyComment[], text: string): boolean {
+  const mine = (list: ReplyComment[]): ReplyComment[] => list.filter((c) => squash(c.text) === squash(text))
+  const fresh = newComments(before, after)
+  if (after.length - fresh.length >= before.length / 2) return mine(fresh).length > 0
+  const count = (list: ReplyComment[], user: string): number => mine(list).filter((c) => c.user === user).length
+  return mine(after).some((c) => count(after, c.user) > count(before, c.user))
+}
+
 /** 运营点了讲解，回复让路 */
 export const YIELD_TO_EXPLAIN = '运营点了讲解'
 /** 页面没有新的一帧时最多等这么久。后面还有两次点击间隔和回读，引擎 15 秒就算超时 */
@@ -139,6 +149,8 @@ const UNDRAWN_WAIT_MS = 3000
 /** 回读没读到以后，再接着看多久、多久看一次 */
 export const FOLLOW_MS = 15_000
 const FOLLOW_POLL_MS = 1000
+/** 两次点击至少隔 1 秒：回车后 1 秒内弹出来的提示，不会是后面的讲解弹的 */
+const OWN_TIP_MS = 1000
 
 class Aborted extends Error {}
 /** 运营动了页面：停手，而且不再碰回复框 */
@@ -171,34 +183,47 @@ export async function runReply(ctx: ReplyContext, record: ActionRecord, signal: 
   let sentAt = 0
   /** 评论区里见过的昵称，平台提示里有就换掉 */
   const viewers = new Set<string>()
+  let readTips: (() => Promise<string[] | undefined>) | undefined
+  /** 到现在为止弹过的平台提示，原样 */
+  let raw: string[] = []
 
   const readList = async (): Promise<ReplyComment[]> => {
     const comments = await bridge.readComments()
     for (const c of comments) viewers.add(c.user)
     return comments
   }
-  /** 评论列表里有没有新出现这条 */
-  const appeared = (comments: ReplyComment[]): boolean => newComments(before, comments).some((c) => squash(c.text) === squash(text))
-  const readTips = async (): Promise<ReplyTips> => digestTips(await (bridge.readTips?.() ?? Promise.resolve([])).catch(() => []), text, record.replyBody ?? text, viewers)
+  const lookTips = async (): Promise<void> => {
+    raw = (await readTips?.().catch(() => undefined)) ?? raw
+  }
+  /** own：肯定是说这条的那些，不给就是全部 */
+  const digest = (own?: readonly string[]): ReplyTips => digestTips(raw, text, record.replyBody ?? text, viewers, own)
 
-  /** 接着看，看到按回车后第 20 秒。只读评论列表，没有任何操作，所以接管了也不停。left：没清空的回复框是怎么收拾的 */
-  const follow = (told?: { tips: ReplyTips; result: ExecResult; left?: string }) => async (): Promise<ExecResult> => {
+  /** 接着看，看到按回车后第 20 秒。只读评论列表和平台提示，没有任何操作，所以接管了也不停。left：没清空的回复框是怎么收拾的 */
+  const follow = (told?: { refused: boolean; result: ExecResult; left?: string }) => async (): Promise<ExecResult> => {
     const idle = new AbortController().signal
-    const tips = told?.tips ?? (await readTips())
+    if (!told) {
+      // 给讲解让路的那条，按完回车没多久就到这里了，提示要等平台回话才弹
+      await ctx.sleep(sentAt + OWN_TIP_MS - ctx.now(), idle)
+      await lookTips()
+    }
+    const own = raw
     const left = told?.left ? `。${told.left}` : ''
     const total = Math.round((ctx.confirmTimeoutMs + FOLLOW_MS) / 1000)
     let readable = false
     while (ctx.now() - sentAt < ctx.confirmTimeoutMs + FOLLOW_MS) {
       await ctx.sleep(FOLLOW_POLL_MS, idle)
+      // 提示可能晚几秒才弹；又发下一条回复以后就读不到这条的了，所以每次都读
+      await lookTips()
       try {
         const comments = await readList()
         readable = comments.length > 0
-        if (appeared(comments)) return { ok: true, verified: true, detail: `已发送评论“${brief(text)}”，过了 ${Math.round((ctx.now() - sentAt) / 1000)} 秒才在评论列表里看到` }
+        if (replyAppeared(before, comments, text)) return { ok: true, verified: true, detail: `已发送评论“${brief(text)}”，过了 ${Math.round((ctx.now() - sentAt) / 1000)} 秒才在评论列表里看到` }
       } catch {
         readable = false
       }
     }
-    if (told && tips.refused) return told.result
+    if (told?.refused) return told.result
+    const tips = digest(own)
     if (!readable) return { ok: true, verified: false, detail: `不确定有没有发出去：按了回车，但后来读不到新评论，请到百应评论区看一眼${left}${tips.text}` }
     if (tips.accepted) return { ok: true, verified: false, detail: `不确定有没有发出去：按了回车，${total} 秒内评论列表里一直没有“${brief(text)}”，请到百应评论区看一眼${left}${tips.text}` }
     return { ok: false, verified: false, pressed: true, detail: `没发出去：按了回车，但 ${total} 秒内评论列表里一直没有“${brief(text)}”${left}${tips.text || '。没看到平台提示，原因不知道'}` }
@@ -357,7 +382,7 @@ export async function runReply(ctx: ReplyContext, record: ActionRecord, signal: 
     await ctx.waitClickSlot(signal)
     check()
     // 平台不让发时弹的提示一两秒就没了，按回车之前就开始留意。多留 10 秒给按回车前的核对
-    await bridge.watchTips?.(ctx.confirmTimeoutMs + 10_000).catch(() => undefined)
+    readTips = await bridge.watchTips?.(ctx.confirmTimeoutMs + 10_000).catch(() => undefined)
     const ready = await readBox()
     if (!ready.focused) throw new Bail('要按回车时输入焦点已经不在回复框上了')
     if (ready.value !== text) throw new Bail(`要按回车时回复框里的内容变了，现在是“${brief(ready.value ?? '')}”`)
@@ -377,10 +402,11 @@ export async function runReply(ctx: ReplyContext, record: ActionRecord, signal: 
       const box = await bridge.readInput(COMMENT_INPUT)
       cleared = box.found && (box.value ?? '') === ''
       if (!cleared) return undefined
-      return appeared(await readList()) ? true : undefined
+      return replyAppeared(before, await readList(), text) ? true : undefined
     }, ctx.confirmTimeoutMs)
     const seconds = Math.round(ctx.confirmTimeoutMs / 100) / 10
-    const tips = await readTips()
+    await lookTips()
+    const tips = digest()
     if (done) {
       ctx.step('verify', '回复框已清空，评论列表里出现了这条')
       return { ok: true, verified: true, detail: `已发送评论“${brief(text)}”，评论列表里已出现${tips.refused ? tips.text : ''}` }
@@ -391,7 +417,7 @@ export async function runReply(ctx: ReplyContext, record: ActionRecord, signal: 
       const result: ExecResult = tips.refused
         ? { ok: false, verified: false, pressed: true, detail: `没发出去：${unseen}${tips.text}` }
         : { ok: true, verified: false, detail: `${unseen}，不确定有没有发出去，再接着看 ${FOLLOW_MS / 1000} 秒${tips.text}` }
-      return { ...result, later: follow({ tips, result }) }
+      return { ...result, later: follow({ refused: tips.refused, result }) }
     }
     ctx.step('verify', '回复框没有清空')
     // 按了回车但框里的字还在：多半没发出去，也可能只是页面反应慢。运营没动过页面的话把字删掉，免得留在框里
@@ -403,7 +429,7 @@ export async function runReply(ctx: ReplyContext, record: ActionRecord, signal: 
     }
     const stuck = `按了回车，但 ${seconds} 秒内回复框没有清空`
     const result: ExecResult = { ...fail(`${tips.refused ? `没发出去：${stuck}` : `${stuck}，评论可能没有发出去，请到百应评论区看一眼`}。${how}${tips.text}`), pressed: true }
-    return { ...result, later: follow({ tips, result, left: how }) }
+    return { ...result, later: follow({ refused: tips.refused, result, left: how }) }
   } catch (error) {
     if (error instanceof Aborted) {
       if (phase === 'before') return fail(`${stopped()}，没有输入，也没有发送`)

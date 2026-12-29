@@ -116,6 +116,8 @@ export interface FakeBridge extends FlashBridge, ReplyBridge {
     commentDelayMs?: number
     /** 回车后页面弹出来的平台提示 */
     tips?: string[]
+    /** 回车后过多久才弹，毫秒 */
+    tipsDelayMs?: number
     /** 读评论列表出错 */
     commentsDown?: boolean
     /** 滚轮没反应（列表不动）：软件窗口被挡住或最小化时就是这样 */
@@ -433,10 +435,8 @@ export function createFakeBridge(now: () => number = Date.now): FakeBridge {
     },
     async watchTips() {
       bridge.calls.push('watchTips')
-      tips = []
-    },
-    async readTips() {
-      return tips
+      const mine: string[] = (tips = [])
+      return async () => (mine === tips ? [...mine] : undefined)
     },
     async insertText(text, signal) {
       bridge.calls.push('insert')
@@ -454,7 +454,10 @@ export function createFakeBridge(now: () => number = Date.now): FakeBridge {
       bridge.hooks.beforeKey?.('Enter')
       if (signal?.aborted) throw new Error('已中止，没有再发出点击或按键')
       bridge.keys.push('Enter')
-      tips = bridge.faults.tips ?? []
+      const watched = tips
+      const pop = (): void => void watched.push(...(bridge.faults.tips ?? []))
+      if (bridge.faults.tipsDelayMs) setTimeout(pop, bridge.faults.tipsDelayMs)
+      else pop()
       const r = state.reply
       if (r.focus !== 'reply' || bridge.faults.enterNoop || r.value.trim() === '') return
       const text = r.value.trim()

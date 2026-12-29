@@ -48,7 +48,7 @@
         ?fault=replynoop     回复框里按回车没反应（字还留在框里，评论没发出去）
         ?fault=replylost     回复框里按回车后框清空了，但评论列表里没有出现这条（回读应该失败）
         ?fault=replylate     回复框里按回车后框清空了，评论过 8 秒才出现在列表里
-        ?fault=replyblocked  平台不让发：框清空了，弹一条“评论发送失败……”的提示，1 秒后消失，评论列表里没有这条。
+        ?fault=replyblocked  平台不让发：框清空了，过半秒弹一条“评论发送失败……”的提示，1 秒后消失，评论列表里没有这条。
                              提示的结构照 antd 的 message 搭，类名前缀用百应弹窗上见过的 auxo；真实的提示长什么样没见过
         ?fault=replymax      回复框最多只能输入 5 个字（输入的内容会被截短，核对应该对不上）
         ?fault=replyprefill  回复框里已经有运营打了一半的字
@@ -417,7 +417,8 @@
           if (!text) return
           state.replies.push(text)
           box.value = ''
-          if (faults.has('replyblocked')) return showMessage('评论发送失败，内容包含敏感信息')
+          // 真实页面要等平台回话才弹，不会一按回车就有
+          if (faults.has('replyblocked')) return void setTimeout(() => showMessage('评论发送失败，内容包含敏感信息'), 500)
           if (faults.has('replylost')) return
           if (faults.has('replylate')) return void setTimeout(() => addComment(MY_NAME, text), 8000)
           paired?.postMessage({ reply: text })

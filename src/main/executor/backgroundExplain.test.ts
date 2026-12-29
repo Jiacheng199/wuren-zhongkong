@@ -1328,8 +1328,7 @@ describe('RD-0026：运营手动发的回复和运营点的讲解排队，互不
         ? { found: true, count: 1, placeholder: HINT, value: page.box, focused: page.focused, editable: true, operatorInputCount: 0 }
         : { found: false, count: 0 },
       readComments: async () => (page.hideReplies ? [] : page.replies).map((text) => ({ user: '小店', text })),
-      watchTips: async () => [],
-      readTips: async () => page.tips,
+      watchTips: async () => async () => page.tips,
       insertText: async (text: string, signal?: AbortSignal) => { await alive(signal); page.box += text },
       pressEnter: async (signal?: AbortSignal, recheck?: () => Promise<void>) => { await alive(signal, recheck); page.replies.push(page.box); page.box = '' },
       pressKey: async (_k: string, _n: number, signal?: AbortSignal) => { await alive(signal); page.box = '' }
@@ -1436,6 +1435,33 @@ describe('RD-0026：运营手动发的回复和运营点的讲解排队，互不
     expect(t.find(id)).toMatchObject({ status: 'succeeded', detail: expect.stringMatching(/过了 \d+ 秒才在评论列表里看到/) })
     expect(t.engine.getState().alerts).toEqual([])
     expect(t.page.replies).toEqual([TEXT])
+    t.dispose()
+  })
+
+  it.each([
+    ['发送太频繁，请稍后再试', 500, /^没发出去：.*。平台提示：发送太频繁，请稍后再试$/],
+    ['系统繁忙，请稍后再试', 500, /^没发出去：.*。平台提示：系统繁忙，请稍后再试$/],
+    ['评论已提交，审核通过后展示', 500, /^不确定有没有发出去：.*。平台提示：评论已提交，审核通过后展示$/],
+    ['讲解成功', 1800, /^没发出去：.*。没看到平台提示，原因不知道$/]
+  ])('RD-0104：按完回车就给讲解让路，后来才弹提示“%s”（第 %i 毫秒）：接着看的时候照样读到', async (tip, ms, detail) => {
+    const t = setup()
+    withReplies(t)
+    t.page.hideReplies = true
+    t.page.replies.push('以前的一句')
+    const id = drafted(t)
+    t.engine.confirm(id)
+    await typed(t)
+    t.engine.explainByOperator(3)
+    for (let i = 0; i < 300 && t.page.box; i++) await tick(10)
+    setTimeout(() => (t.page.tips = [tip]), ms)
+    t.page.hideReplies = false
+    t.page.replies.splice(1)
+    await tick(2500)
+    expect(t.page.explaining).toBe(3)
+    expect(t.find(id)).toMatchObject({ checking: true, detail: expect.stringContaining('运营点了讲解') })
+    await tick(20_000)
+    expect(t.find(id).detail).toMatch(detail)
+    expect(t.find(id).checking).toBeUndefined()
     t.dispose()
   })
 

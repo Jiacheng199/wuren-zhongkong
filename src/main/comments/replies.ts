@@ -344,10 +344,10 @@ export function createReplyProposer(options: {
       else if (detail.includes('已暂停')) label = '已暂停'
       else if (detail.includes('没有打开')) label = '评论回复未开启'
       else label = '被拦下，原因待查'
-    } else if (status === 'failed' && record.checking) {
-      label = '发送后未能确认，还在接着看'
     } else if (status === 'failed' && detail.startsWith('没发出去：')) {
       label = detail.includes('平台提示：') ? '没发出去，平台弹了提示' : '没发出去，原因不知道'
+    } else if (status === 'failed' && record.checking) {
+      label = '发送后未能确认，还在接着看'
     } else if (status === 'failed' && /不确定|没有确认|回读|没看到这条回复/.test(detail)) {
       label = '发送后未能确认'
     }
@@ -379,8 +379,7 @@ export function createReplyProposer(options: {
 
   const track = (records: readonly ActionRecord[]): void => {
     for (const r of records) {
-      // 有了结果的也再看：当时说没发出去的，后来可能在评论列表里看到了
-      if (statuses.has(r.id)) trackRecord(r)
+      if (statuses.get(r.id)?.final === false) trackRecord(r)
       finish(r)
     }
   }
