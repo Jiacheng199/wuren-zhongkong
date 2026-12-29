@@ -115,7 +115,7 @@ export function reasonLabel(reason: TriggerReason): string {
     case 'manual':
       return '运营手动'
     case 'comment':
-      return `评论“${reason.text}”（${reason.byModel ? '模型起草' : '标准答案'}）`
+      return `评论“${reason.text}”（${reason.byOperator ? '运营手动' : reason.byModel ? '模型起草' : '标准答案'}）`
     case 'keepExplain':
       return `持续讲解 ${reason.cartIndex} 号，第 ${reason.round} 次再弹讲解卡`
   }

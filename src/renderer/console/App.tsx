@@ -92,7 +92,7 @@ export function ConsoleApp({ source, selfCheck, demo }: { source: ConsoleSource;
         <UpcomingPanel items={state.upcoming} timeline={source.config?.timeline} actions={actions} now={now} />
         <RecentPanel records={state.recent} mediaLogs={source.mediaLogs} now={now}>
           {!demo && (
-            <CommentActivity live={state.liveStartedAt !== undefined} paused={state.mode === 'paused'} stalled={source.pageWindow.state?.rendering === 'stalled'} />
+            <CommentActivity live={state.liveStartedAt !== undefined} paused={state.mode === 'paused'} stalled={source.pageWindow.state?.rendering === 'stalled'} mentionAuthor={source.config?.commentReply?.mentionAuthor === true} />
           )}
         </RecentPanel>
       </div>

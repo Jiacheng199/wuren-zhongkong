@@ -8,6 +8,7 @@
  * - 结构化输出靠提示词要求只输出 JSON，自己解析；不传各家不一定支持的参数（response_format、temperature、max_tokens 之类）。
  */
 import type { ModelApiEffective as ModelApi } from '../config/modelApi'
+import { PLATFORM_REPLY_MAX } from '@shared/consoleComments'
 import { isDeepSeek } from '@shared/deepseek'
 import type { ProductFact } from '@shared/productCatalog'
 import type { ModelApiTestResult, ProductKnowledge } from '@shared/types'
@@ -67,7 +68,7 @@ const MAX_KNOWLEDGE_CHARS = 6000
 const MAX_PRODUCTS = 80
 const MAX_ANSWERS = 60
 /** 抖音/百应直播中控台评论回复输入框硬上限（超过会被受控输入框整段拒收） */
-export const MAX_PLATFORM_REPLY_CHARS = 50
+export const MAX_PLATFORM_REPLY_CHARS = PLATFORM_REPLY_MAX
 
 // 提示词和保存边界共用短句，避免把模型回显的评论、凭据或推理写入状态。
 const missing = (topic: string): string => `问${topic}，资料没有说明`

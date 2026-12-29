@@ -340,6 +340,15 @@ describe('回复评论：中途被打断', () => {
     expect(bridge.calls).toHaveLength(calls)
   })
 
+  it('不是接管叫停的：写叫停的原因，不说成一键接管', async () => {
+    const { bridge, run } = setup()
+    const c = new AbortController()
+    bridge.hooks.afterInsert = () => c.abort('百应页面切到了前面')
+    const result = await run(reply(), c.signal)
+    expect(result.detail).toBe(`已中止（百应页面切到了前面）：回复框里留着没发出去的“${TEXT}”，没有按回车，请手动删掉或自己发出去`)
+    expect(bridge.keys).toEqual([])
+  })
+
   it('一键接管（按了回车之后）：如实说“发了但没确认”，之后不再有任何操作', async () => {
     const { bridge, run } = setup()
     const c = new AbortController()

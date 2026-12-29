@@ -11,7 +11,7 @@ import './prompterMessage.css'
 const PROBLEM_MS = 8000
 
 /** 拼音还没选字时的按键是给输入法的：回车是上屏，Esc 是取消选字 */
-const isComposing = (e: KeyboardEvent): boolean => e.nativeEvent.isComposing || e.keyCode === 229
+export const isComposing = (e: KeyboardEvent): boolean => e.nativeEvent.isComposing || e.keyCode === 229
 
 export interface PrompterMessageBarProps {
   api: Pick<PrompterMessagesApi, 'send' | 'withdraw'>

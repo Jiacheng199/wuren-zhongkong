@@ -31,8 +31,14 @@
  * 软件自己发出去的回复，读回来时不能再触发：评论文字（去掉开头的 @昵称 后）和标准答案原文、或最近 10 分钟提过的回复原文一样，
  * 或者页面认出是账号自己的评论（PageComment 上的 self），就当作自己的回复，不匹配、不进高频统计。
  *
+ * 运营在控制台手动回复一条（replyManually，RD-0026）：上面这些条件都不看，运营点“发送”就是确认；
+ * 同一位观众的冷却也从这时算起，这条评论原来的卡片、正在起草的都作废。发出去的文字只认一次回显：手动回的话常常很短，
+ * 像上面那样记 10 分钟，观众说一样的话就漏了。
+ *
  * 隐私：reason 和 summary 会进操作日志，都不带昵称；只有要发出去的 replyText 里有“@昵称”。
  */
+import { composeReply, type ManualReplyResult } from '@shared/consoleComments'
+import type { Engine } from '@shared/engine'
 import type { ActionRecord, ActionRequest, ActionStatus, EngineState, SessionConfig } from '@shared/types'
 import { buildModelInput, type ContextProduct } from './knowledge'
 import { createClassifier, type ClassifyBatch } from './classification'
@@ -49,6 +55,7 @@ export interface ReplyEnginePort {
   getState(): Pick<EngineState, 'mode' | 'liveStartedAt' | 'pending' | 'recent'> & Partial<Pick<EngineState, 'currentExplain'>>
   submit(request: ActionRequest): ActionRecord
   subscribe?(listener: (state: EngineState) => void): () => void
+  replyByOperator?: Engine['replyByOperator']
 }
 
 export interface ReplyCandidate {
@@ -84,7 +91,20 @@ export interface ReplyProposal {
   text(): string
   /** 当前进展：模型起草中 / 模型判断不回 / 等运营确认 / 已发送…… */
   status(): ReplyStatus | undefined
+  /** 运营自己回了：还在起草的不再提交 */
+  drop(): void
 }
+
+export interface ManualReply {
+  /** 观众的原话和昵称 */
+  comment: string
+  user: string
+  text: string
+  mention: boolean
+  /** 软件为同一条评论提过的回复 */
+  proposal?: ReplyProposal
+}
+export type ManualReplyStart = { ok: false; message: string } | { ok: true; actionId: string; text: string; done: Promise<ManualReplyResult> }
 
 /** 节流和门槛参数（来自 CommentRules.reply）。只给一个数字时等于 answerCooldownMs */
 export interface ReplyThrottle {
@@ -115,6 +135,8 @@ export interface ReplyProposer {
   /** 考虑要不要为这条评论提建议回复；提了返回提案 */
   consider(candidate: ReplyCandidate, answers: readonly StandardAnswer[], throttle: ReplyThrottle | number): ReplyProposal | null
   statusOf(actionId: string): ReplyStatus | undefined
+  /** 运营手动回复一条。发不了时说明原因，什么都不动；收下了，done 等到回读完才有结果 */
+  replyManually(reply: ManualReply): ManualReplyStart
   /** 模型的路子：没在用（回复没开或 source 不是 model）/ 接口没配 / 可以用 */
   modelStatus(): ReplyModelStatus
   /** 限流后的回复模型（给提词屏的建议回复共用）；没有时为 undefined */
@@ -143,6 +165,8 @@ const MAX_QUESTION_CHARS = 40
 /** 讲解中的那一行滚出屏幕、核对不到超过这么久，就不再当它是“正在讲解”：宁可不回，不拿别的商品的资料去答 */
 export const STALE_EXPLAIN_MS = 3 * 60_000
 const OWN_TEXT_MEMORY_MS = 10 * 60 * 1000
+/** 手动回复出了结果、还没读到回显时，再等这么久 */
+const MANUAL_ECHO_MS = 30_000
 
 const QUESTION_PATTERN = /[?？]|吗|嘛|什么|怎么|多少|几|哪|有没有|能不能|可不可以|是不是|啥|咋|呢/
 const CONTACT_PATTERN = /https?:|www\.|\.com|微信|vx|wx|qq|1[3-9]\d{9}/i
@@ -282,6 +306,8 @@ export function createReplyProposer(options: {
   modelLimits?: LimitedModelOptions
   /** 给模型的资料：知识库、本场商品表 */
   getContext?: () => ReplyContext | undefined
+  /** 百应页面这会儿为什么不能操作（在前面显示着、还在加载……）；能操作返回 undefined。手动回复发之前先问 */
+  whyNotAct?: () => string | undefined
   now?: () => number
 }): ReplyProposer {
   const { engine } = options
@@ -310,10 +336,29 @@ export function createReplyProposer(options: {
     statuses.set(id, { label, final: !OPEN_STATUSES.has(status) })
   }
   const sentTexts = new Map<string, number>()
+  /** 手动回复的动作编号 → 发出去的全文。没出结果前一样的都算自己的（观众可能抢先说了同样的话），出了结果最多再认一条 */
+  const echoes = new Map<string, { text: string; seen: boolean; until: number }>()
   let openId: string | undefined
+  /** 手动回复在等的结果 */
+  const waiting = new Map<string, (result: ManualReplyResult) => void>()
+  const finish = (record: ActionRecord): void => {
+    const done = waiting.get(record.id)
+    if (!done || record.status === 'executing') return
+    waiting.delete(record.id)
+    const echo = echoes.get(record.id)
+    if (echo?.seen) echoes.delete(record.id)
+    else if (echo) echo.until = now() + MANUAL_ECHO_MS
+    if (record.status === 'succeeded') return done({ ok: true })
+    const why = record.detail ?? '没发成，再试一次'
+    // 接管时停在哪一步不知道
+    done({ ok: false, message: record.status === 'cancelled' ? `${why}。有没有发出去，到百应评论区看一眼` : why })
+  }
 
   const track = (records: readonly ActionRecord[]): void => {
-    for (const r of records) if (statuses.get(r.id)?.final === false) trackRecord(r)
+    for (const r of records) {
+      if (statuses.get(r.id)?.final === false) trackRecord(r)
+      finish(r)
+    }
   }
   const syncFrom = (state: Pick<EngineState, 'pending' | 'recent'>): void => {
     track(state.pending)
@@ -392,6 +437,7 @@ export function createReplyProposer(options: {
 
     let text = ''
     let actionId = ''
+    let dropped = false
     let local: ReplyStatus = { label: '模型起草中', final: false }
     const settle = (label: string): void => {
       local = { label, final: true }
@@ -406,13 +452,17 @@ export function createReplyProposer(options: {
       },
       byModel: true,
       text: () => text,
-      status: () => (actionId ? statusOf(actionId) : local)
+      status: () => (actionId ? statusOf(actionId) : local),
+      drop: () => {
+        dropped = true
+      }
     }
 
     let failure = '模型没有回应，原因待查'
     void model
       .draft(input, (reason) => { failure = reason })
       .then((out) => {
+        if (dropped) return settle('运营已手动回复')
         if (generation !== started || engine.getState().liveStartedAt !== live) return settle('接管或下播，已取消')
         if (!out) return settle(failure)
         if (out.invalid || typeof out.reply !== 'boolean') return settle('模型返回格式异常')
@@ -467,6 +517,14 @@ export function createReplyProposer(options: {
       for (const [sent, at] of sentTexts) {
         if (t - at > OWN_TEXT_MEMORY_MS) sentTexts.delete(sent)
         else if (sent === norm || sent === bare) return true
+      }
+      for (const [id, echo] of echoes) {
+        if (t > echo.until) echoes.delete(id)
+        else if (echo.text === norm) {
+          if (echo.until === Infinity) echo.seen = true
+          else echoes.delete(id)
+          return true
+        }
       }
       return bare !== '' && answers.some((a) => a.enabled !== false && normalizeText(a.answer) === bare)
     },
@@ -533,7 +591,39 @@ export function createReplyProposer(options: {
       trackRecord(record)
       if (OPEN_STATUSES.has(record.status)) openId = record.id
       const actionId = record.id
-      return { actionId, answerId: answer.id, replyText, byModel: false, text: () => replyText, status: () => statusOf(actionId) }
+      return { actionId, answerId: answer.id, replyText, byModel: false, text: () => replyText, status: () => statusOf(actionId), drop: () => undefined }
+    },
+
+    replyManually({ comment, user, text, mention, proposal }) {
+      const no = (message: string): ManualReplyStart => ({ ok: false, message })
+      const name = mentionName(user)
+      if (mention && !name) return no('这位观众的昵称 @ 不了，去掉“带 @昵称”再发')
+      const { body, full, length } = composeReply(text, mention ? name : undefined)
+      if (!body) return no('还没写内容')
+      if (length > MAX_PLATFORM_REPLY_CHARS) return no(`一共 ${length} 个字，百应最多 ${MAX_PLATFORM_REPLY_CHARS} 个字`)
+      if (!engine.replyByOperator) return no('这个版本还不能手动回复')
+      const state = engine.getState()
+      // 暂停、没开播、只读由引擎说
+      const why = state.mode === 'running' && state.liveStartedAt !== undefined ? options.whyNotAct?.() : undefined
+      if (why) return no(why)
+      const accepted = engine.replyByOperator({
+        comment,
+        replyText: full,
+        replyBody: body,
+        summary: `运营手动回复“${clip(comment, 20)}”：${clip(body, 20)}`,
+        ...(proposal?.actionId ? { replaces: proposal.actionId } : {})
+      })
+      if (!accepted.ok) return accepted
+      proposal?.drop()
+      const t = now()
+      if (name !== undefined) lastByUser.set(name, t)
+      const actionId = accepted.id
+      echoes.set(actionId, { text: normalizeText(full), seen: false, until: Infinity })
+      statuses.set(actionId, { label: STATUS_LABELS.executing, final: false })
+      const done = new Promise<ManualReplyResult>((resolve) => waiting.set(actionId, resolve))
+      // 没有要等的步骤时，这会儿可能已经有结果了
+      syncFrom(engine.getState())
+      return { ok: true, actionId, text: full, done }
     },
 
     statusOf,
@@ -546,6 +636,8 @@ export function createReplyProposer(options: {
 
     stop() {
       generation++
+      for (const done of waiting.values()) done({ ok: false, message: '软件正在退出' })
+      waiting.clear()
       try {
         model?.abortAll()
         unsubscribe?.()

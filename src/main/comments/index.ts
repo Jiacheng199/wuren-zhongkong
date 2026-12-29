@@ -18,7 +18,7 @@ export { RECORD_COLUMNS } from './csv'
 export { createReplyProposer, DEFAULT_MAX_COMMENT_AGE_SEC, DEFAULT_REPLY_COOLDOWN_SEC, isSendableAnswer, looksLikeQuestion, isIgnoredNickname, matchReplyAnswer, mentionName, WILDCARD, type ReplyEnginePort, type ReplyProposer, type ReplyThrottle } from './replies'
 export { findStandardAnswer, matchAnswerByKeyword, notConfiguredSuggester } from './answers'
 export { classifyComment, compileFlags, DEFAULT_COMMENT_RULES, extractCartIndex, mergeRules, normalizeText } from './rules'
-export { COMMENT_IPC, wireCommentIpc, type CommentsApi, type CommentsConfig } from './ipc'
+export { COMMENT_IPC, wireCommentIpc, wireConsoleComments, type CommentsApi, type CommentsConfig } from './ipc'
 export * from './types'
 export {
   buildReplyMessages,

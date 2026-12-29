@@ -5,6 +5,7 @@
 import type { UsageSnapshot } from '../main/admin/usage'
 import type { CommentAssistantState } from '../main/comments/types'
 import type { SelfCheckReport } from '../main/selfcheck/types'
+import type { ConsoleComment, ManualReplyInput, ManualReplyResult } from './consoleComments'
 import type { HotfixActionResult, HotfixStatus, HotfixTarget } from './hotfix'
 import type { LiveScreenVariant, OpenLiveScreenOptions, ProductMetricsState } from './productMetrics'
 import type { ProductTableView, SessionProductsView } from './productCatalog'
@@ -221,6 +222,11 @@ export interface WzkApi extends ImportApi {
   /** 评论助手：高频问题、建议回复、标红评论（只读评论，不往页面上做任何操作） */
   getComments(): Promise<CommentAssistantState>
   onComments(listener: (state: CommentAssistantState) => void): () => void
+  /** 最近的观众评论原话和昵称，新的在前。只有控制台取得到 */
+  getConsoleComments?(): Promise<ConsoleComment[]>
+  onConsoleComments?(listener: (rows: ConsoleComment[]) => void): () => void
+  /** 运营在控制台手动回复一条，由软件代发（不出卡片）。等发完、回读完才返回；没发成时 message 是原因 */
+  replyComment?(input: ManualReplyInput): Promise<ManualReplyResult>
 
   /** 直播大屏近 5 分钟商品排行、点击率、转化率（纯只读采集，供提词屏与控制台展示，RD-0068） */
   getProductMetrics?(): Promise<ProductMetricsState>

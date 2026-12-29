@@ -18,6 +18,20 @@ export interface ExecResult {
   pageBusy?: boolean
 }
 
+/** 运营在控制台手动回复一条评论（RD-0026） */
+export interface OperatorReply {
+  /** 观众的原话，记日志用 */
+  comment: string
+  /** 要发出去的全文，可能带“@昵称 ” */
+  replyText: string
+  /** 去掉“@昵称 ”的正文，日志里写它 */
+  replyBody: string
+  /** 给人看的一句话，不带昵称 */
+  summary: string
+  /** 同一条评论原来那张卡片的编号：这次发的时候一起作废 */
+  replaces?: string
+}
+
 /** 真正去页面上操作的一方。引擎保证：暂停时不调用、调用间隔 ≥ minClickIntervalMs。 */
 export interface ActionExecutor {
   /** signal 被中止时（一键接管）必须立刻停手，不再发任何点击 */
@@ -43,6 +57,11 @@ export interface Engine {
    * 暂停中拒绝（先恢复）；两次页面点击间隔 ≥ 1 秒照旧。还没实现时为 undefined。
    */
   explainByOperator?(cartIndex: number): { ok: boolean; message?: string }
+  /**
+   * 运营在控制台手动回复一条评论，由软件代发：不出卡片、不倒数，不看自动回复开没开、发送间隔和单场上限，但计入已发条数。
+   * 暂停、只读、没开播、同一句话正在发或 60 秒内刚发过时拒绝。收下了返回动作编号，结果看 state.recent。
+   */
+  replyByOperator?(reply: OperatorReply): { ok: true; id: string } | { ok: false; message: string }
   /**
    * 运营在控制台点了某条告警的“×”：把这一条从 state.alerts 里拿掉，记一条日志。只是不再显示，
    * 不改变任何状态（不恢复、不解除停用）；同样的问题再出现会重新告警。找不到这个 id 时什么都不做。还没实现时为 undefined。

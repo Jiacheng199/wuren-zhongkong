@@ -242,7 +242,10 @@ export function buildRecap(session: RecapSession, allLogs: readonly LogEntry[], 
 
   // ───────── 其余 ─────────
   const pops = actions.filter((a) => a.kind === 'explainPop' && a.reason?.type === 'keepExplain')
-  const replies = actions.filter((a) => a.kind === 'replyComment')
+  const isManualReply = (a: Action): boolean => a.reason?.type === 'comment' && a.reason.byOperator === true
+  const replies = actions.filter((a) => a.kind === 'replyComment' && !isManualReply(a))
+  const manualReplies = actions.filter(isManualReply)
+  const manualSent = manualReplies.filter((a) => a.last.status === 'succeeded').length
   const replyCount = (status: LogEntry['status']): number => replies.filter((a) => a.last.status === status).length
   // “模型判断要不要播”的记录不是播放：判成不播、等模型时被停掉的算没播，其余不计（真播了另有一条）
   const media = logs
@@ -303,6 +306,7 @@ export function buildRecap(session: RecapSession, allLogs: readonly LogEntry[], 
       blocked: replyCount('blocked'),
       failed: replyCount('failed')
     },
+    ...(manualReplies.length > 0 ? { manualReplies: { sent: manualSent, failed: manualReplies.length - manualSent } } : {}),
     media: {
       played: media.filter((e) => e.status === 'succeeded' || e.status === 'cancelled').length,
       blocked: media.filter((e) => e.status === 'blocked').length,

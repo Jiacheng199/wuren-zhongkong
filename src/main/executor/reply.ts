@@ -24,7 +24,7 @@
  *
  * 任何一步对不上就停，不按回车。已经输入进去的字怎么办：
  * - 运营没有动过页面、焦点还在回复框上：用退格键把软件自己输入的字删掉，并确认删干净了（不留半截话给运营）；
- * - 运营动了页面（点了、按了键盘）或者一键接管：一下都不再动，字留在框里，在结果里写明请运营自己处理
+ * - 运营动了页面（点了、按了键盘）或者一键接管、页面切到前面这类被叫停：一下都不再动，字留在框里，在结果里写明请运营自己处理
  *   （这时再发按键可能删掉运营刚打的字，而且接管后不允许再有任何自动操作）；
  * - 字进了“给主播发消息”的输入框：不再动，写明请人工删掉。
  */
@@ -153,6 +153,8 @@ export async function runReply(ctx: ReplyContext, record: ActionRecord, signal: 
   const check = (): void => {
     if (signal.aborted) throw new Aborted()
   }
+  /** 被谁叫停的：不是接管时，叫停的地方会给原因 */
+  const stopped = (): string => `已中止（${typeof signal.reason === 'string' ? signal.reason : '一键接管'}）`
   const guarded = async <T>(promise: Promise<T>): Promise<T> => {
     const value = await promise
     check()
@@ -329,15 +331,15 @@ export async function runReply(ctx: ReplyContext, record: ActionRecord, signal: 
     try {
       how = await tidyUp()
     } catch {
-      how = '已中止（一键接管），回复框里可能留着没发出去的字，请手动删掉'
+      how = `${stopped()}，回复框里可能留着没发出去的字，请手动删掉`
     }
     return fail(`按了回车，但 ${seconds} 秒内回复框没有清空，评论应该没有发出去。${how}`)
   } catch (error) {
     if (error instanceof Aborted) {
-      if (phase === 'before') return fail('已中止（一键接管），没有输入，也没有发送')
-      if (phase === 'clicked') return fail('已中止（一键接管）：只点了一下回复框，没有输入，也没有发送')
-      if (phase === 'typed') return fail(`已中止（一键接管）：回复框里留着没发出去的“${brief(text)}”，没有按回车，请手动删掉或自己发出去`)
-      return { ok: true, verified: false, detail: '已中止（一键接管）：已经按了回车，有没有发出去没有确认，请看一下评论列表' }
+      if (phase === 'before') return fail(`${stopped()}，没有输入，也没有发送`)
+      if (phase === 'clicked') return fail(`${stopped()}：只点了一下回复框，没有输入，也没有发送`)
+      if (phase === 'typed') return fail(`${stopped()}：回复框里留着没发出去的“${brief(text)}”，没有按回车，请手动删掉或自己发出去`)
+      return { ok: true, verified: false, detail: `${stopped()}：已经按了回车，有没有发出去没有确认，请看一下评论列表` }
     }
     if (phase === 'sent') return { ok: true, verified: false, detail: `已经按了回车，但回读时出错（${error instanceof Error ? error.message : String(error)}），有没有发出去没有确认` }
     if (error instanceof Interrupted) {
@@ -353,7 +355,7 @@ export async function runReply(ctx: ReplyContext, record: ActionRecord, signal: 
     try {
       return fail(`${prefix}，没有按回车。${await tidyUp()}`)
     } catch {
-      return fail(`${prefix}，没有按回车。已中止（一键接管），回复框里可能留着没发出去的字，请手动删掉`)
+      return fail(`${prefix}，没有按回车。${stopped()}，回复框里可能留着没发出去的字，请手动删掉`)
     }
   }
 }

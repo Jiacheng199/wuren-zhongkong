@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { Engine, ExecResult } from '@shared/engine'
+import type { ActionRecord } from '@shared/types'
 import type { PageRules } from '@shared/adapter'
 import { PAGE_EVENTS_EX, type PageSnapshotEx } from '../../preload/page/protocol'
 import { createPageBridge, type PageBridgeEx } from './bridge'
@@ -27,6 +28,9 @@ import {
 } from './sameSessionGuard'
 
 type GuardExecResult = ExecResult & { guardBlockKey?: string }
+
+/** 运营在控制台手动发的回复（RD-0026） */
+const isOperatorReply = (r: ActionRecord): boolean => r.kind === 'replyComment' && r.reason.type === 'comment' && r.reason.byOperator === true
 
 /** 续弹时页面没就绪，连着这么多次以内只跳过，再多就算失败（和执行器里页面点不了时一样） */
 const NOT_READY_SKIP_LIMIT = 6
@@ -143,20 +147,24 @@ export function installBackgroundExplain(
   const seen = createCartCatalog()
   let catalogKey: string | undefined
   let active: AbortController | undefined
+  let activeRecord: ActionRecord | undefined
   let cutoff = -Infinity
+  /** 运营点讲解的时间：在这之前排着的让路，运营手动发的回复除外 */
+  let manualCutoff = -Infinity
   let lastManual: string | undefined
   let disposed = false
   /** 续弹连着几次没就绪 */
   let notReadyPops = 0
-  const interrupt = () => {
+  /** 原因会写进回复的结果里给运营看，见 reply.ts */
+  const interrupt = (why: string) => {
     cutoff = Date.now()
-    active?.abort()
+    active?.abort(why)
   }
   const onExplainIntent = () => {
-    if (!overrideManual()) interrupt()
+    if (!overrideManual()) interrupt('运营在百应页面上操作了')
   }
   const work = hiddenWorkPage(host, front, source, visible => {
-    if (visible && (original || !page)) interrupt()
+    if (visible && (original || !page)) interrupt('百应页面切到了前面')
     if (!visible) {
       lastPopGuardAlertKey = undefined
       lastBlockKey = undefined
@@ -168,7 +176,7 @@ export function installBackgroundExplain(
     page = undefined
     lastPopGuardAlertKey = undefined
     lastBlockKey = undefined
-    interrupt()
+    interrupt(reason ?? '软件正在退出')
     seen.clear()
     work.invalidate()
     old?.close()
@@ -188,7 +196,7 @@ export function installBackgroundExplain(
   let bound = false
   const browser = browseGuard(front, rules, engine, (attached) => {
     bound = attached
-    interrupt()
+    interrupt(attached ? '打开了浏览页' : '关掉了浏览页')
     const old = page
     page = undefined
     old?.close()
@@ -219,6 +227,15 @@ export function installBackgroundExplain(
     readOnly,
     stalled: stalled()
   })
+  /** 现在为什么不能在页面上操作，和 execute 开头拦下的条件一致；能操作返回 undefined。只问不告警。只读由引擎说 */
+  const whyNotAct = (): string | undefined => {
+    if (readOnly) return
+    const needsHidden = !lastSnap || !liveKey(lastSnap) || originalOnly()
+    if (!blocked && browser.allowed() && (!needsHidden || (!page && work.allowed()))) return
+    const guard = describeGuard()
+    if (guard && !guard.blockKey.startsWith('work:visible')) return guard.actionMessage
+    return '百应页面正在前面显示着，软件不会去点。切到别的标签，或者点“后台运行”以后再发'
+  }
   const getState = (): BackgroundExplainState => {
     const browse = browser.info()
     const idInfo = analyzeIdentity(lastSnap, browse.conflict)
@@ -289,14 +306,15 @@ export function installBackgroundExplain(
           blocked = false
           lastPopGuardAlertKey = undefined
           lastBlockKey = undefined
-        } else interrupt()
+        } else interrupt('一键接管')
       }
       const manual = state.recent[0]
       if (manual?.status !== 'executing' || manual.reason.type !== 'manual' || manual.id === lastManual ||
           (manual.kind !== 'explain' && manual.kind !== 'explainPop')) return
       lastManual = manual.id
-      cutoff = Math.max(cutoff, manual.createdAt - 1)
-      active?.abort()
+      manualCutoff = manual.createdAt - 1
+      // 运营手动发的回复不掐：停在半路会把字留在回复框里，讲解排在它后面就行
+      if (activeRecord && !isOperatorReply(activeRecord)) active?.abort('运营点了讲解')
     }),
     source.onSnapshot(snap => {
       const changed = sceneChanged(snap)
@@ -315,7 +333,7 @@ export function installBackgroundExplain(
       }
     }),
     source.onManualAction(action => {
-      if (!overrideManual() && (action.kind === 'explain' || action.kind === 'explainPop' || action.kind === 'replyComment')) interrupt()
+      if (!overrideManual() && (action.kind === 'explain' || action.kind === 'explainPop' || action.kind === 'replyComment')) interrupt('运营在百应页面上操作了')
     })
   ]
   const execute: NonNullable<ExecutorOptions['backgroundAction']> = async (record, parent, run) => {
@@ -360,7 +378,7 @@ export function installBackgroundExplain(
       recordDiag(lastSnap, false, 'none', 'unsupportedKind')
       return { ...cancelled, detail: '后台无法安全核对改价或发放，请在百应手动操作' }
     }
-    if (disposed || parent.aborted || record.createdAt <= cutoff) {
+    if (disposed || parent.aborted || record.createdAt <= cutoff || (record.createdAt <= manualCutoff && !isOperatorReply(record))) {
       recordDiag(lastSnap, false, 'none', disposed ? 'disposed' : parent.aborted ? 'aborted' : 'staleBeforeCutoff')
       return cancelled
     }
@@ -371,6 +389,7 @@ export function installBackgroundExplain(
       : undefined
     const controller = new AbortController()
     active = controller
+    activeRecord = record
     const signal = AbortSignal.any([controller.signal, parent])
     let inputSent = false
     let currentSnap: PageSnapshotEx | undefined = lastSnap
@@ -525,6 +544,7 @@ export function installBackgroundExplain(
     } finally {
       original = false
       active = undefined
+      activeRecord = undefined
     }
   }
   function dispose() {
@@ -549,7 +569,7 @@ export function installBackgroundExplain(
   host?.once('closed', dispose)
   return {
     execute, dispose,
-    work, originalOnly, describeGuard, getState,
+    work, originalOnly, describeGuard, whyNotAct, getState,
     diagnostics: diags.recent,
     ready: () => browser.allowed() && !blocked && !disposed && !stalled() && (!engine.getState().pausedAt || engine.getState().mode === 'running' || engine.getState().pausedBy === 'startup'),
     reader(key: string) {

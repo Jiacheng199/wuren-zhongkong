@@ -9,7 +9,7 @@ import { CONFIG_SECTIONS, IPC, type ConfigSection, type WindowName } from '@shar
 import { PRODUCT_METRICS_IPC, type OpenLiveScreenOptions } from '@shared/productMetrics'
 import { DEFAULT_PROMPTER_SCREEN } from '@shared/prompterScreen'
 import type { EngineState, ModelPurpose, PageProbeExportResult, PageWindowState, SessionConfig, UpdateInfo } from '@shared/types'
-import { createCommentAssistant, createCommentRecorder, createReplyProposer, wireCommentIpc, type CommentAssistant, type CommentRecorder } from './comments'
+import { createCommentAssistant, createCommentRecorder, createReplyProposer, wireCommentIpc, wireConsoleComments, type CommentAssistant, type CommentRecorder } from './comments'
 import { createConfigStore } from './config'
 import { createModelApiStore, registerModelApiIpc, type ModelApiEffective } from './config/modelApi'
 import { createModelProbe } from './config/modelProbe'
@@ -875,7 +875,7 @@ function start(): void {
       const manual = attachCartSweeper({ bridge: readOnly, connection })
       const reader = background ? automaticCart(readOnly, background, connection, manual, () => false) : manual
       cartSweeper = reader
-      backgroundInfo = background ? { getState: background.getState, diagnostics: background.diagnostics, describeGuard: background.describeGuard } : undefined
+      backgroundInfo = background ? { getState: background.getState, diagnostics: background.diagnostics, describeGuard: background.describeGuard, whyNotAct: background.whyNotAct } : undefined
       webContents.once('destroyed', () => { reader.stop(); connection.dispose(); readOnly.dispose() })
       setLiveElapsed = (minutes) => void connection.setLiveElapsedMinutes(minutes)
       void readOnly.setRules(activeBaiyingRules).catch(() => undefined)
@@ -932,7 +932,8 @@ function start(): void {
       getModelApi: () => getModelApi?.('reply'),
       modelLimits: { onAlert: (message) => engine.raiseAlert({ code: 'other', feature: 'F4', message }) },
       // 给模型的只有知识库、商品表和产品信息表里能公开的几列（连同评论文字），不带昵称、账号、店铺 ID
-      getContext: () => ({ knowledge: config.get().comments?.knowledge?.text, products: sessionProducts(), productsComplete: cartSweeper?.getStatus().complete === true })
+      getContext: () => ({ knowledge: config.get().comments?.knowledge?.text, products: sessionProducts(), productsComplete: cartSweeper?.getStatus().complete === true }),
+      whyNotAct: () => backgroundInfo?.whyNotAct()
     })
     comments = createCommentAssistant({
       onComment: (listener) => pageBridge.onComment(listener),
@@ -942,6 +943,9 @@ function start(): void {
       replier
     })
     wireCommentIpc({ assistant: comments, ipcMain, broadcast })
+    // 评论原话和昵称只给控制台（RD-0026）
+    const consoleWc = mainWindow.console.webContents
+    wireConsoleComments({ assistant: comments, ipcMain, isConsole: (sender) => sender === consoleWc, send: (channel, rows) => !consoleWc.isDestroyed() && consoleWc.send(channel, rows) })
     pageBridge.onComment((comment) => prompterScreen.ingestComment(comment))
   }
 

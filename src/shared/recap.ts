@@ -171,7 +171,10 @@ export interface RecapReport {
   keepExplain: { succeeded: number; failed: number }
   /** 各商品讲解成功的次数（只有经软件点的；运营在页面上点的日志里没有序号） */
   products: { cartIndex: number; count: number }[]
+  /** 软件提出的回复。运营手动回复的不算，单独在 manualReplies */
   replies: { proposed: number; sent: number; expired: number; cancelled: number; blocked: number; failed: number }
+  /** 运营在控制台手动回复的；没有就不写 */
+  manualReplies?: { sent: number; failed: number }
   media: { played: number; blocked: number; failed: number }
   /** 点了没成功的动作 */
   failures: { at: number; elapsedMs: number; summary: string; detail?: string }[]

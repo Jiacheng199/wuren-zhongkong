@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Rect } from '@shared/adapter'
 import type { ActionRecord } from '@shared/types'
 import { DEFAULT_LIMITS, DEFAULT_VOICE } from '@shared/types'
@@ -1234,4 +1234,196 @@ describe('RD-0087：一下没读全、没就绪只算这一次没成，真故障
     '后台讲解的登录状态或直播场次已变化', '两页账号、店铺或直播场次无法核对', '后台讲解页停止刷新',
     '后台讲解按钮被遮挡', '讲解按钮被页面弹窗挡住，未点击', '商品列表被遮住了，没法滚动', '直播场次变化，已停止回复'
   ])('“%s”仍然要停掉全部', (reason) => expect(isFatalBackgroundReason(reason)).toBe(true))
+})
+
+describe('RD-0026：手动回复发之前，先说得出现在能不能在页面上操作', () => {
+  function setup(readOnly = false) {
+    const { front, view } = makeFront()
+    const engine = createEngine({ logStore: createMemoryLogStore(), allowAuto: true })
+    engine.setConfig({ products: [], voice: DEFAULT_VOICE, timeline: [], levels: { F1: 'hint', F2: 'confirm', F3: 'hint' }, limits: DEFAULT_LIMITS })
+    engine.resume()
+    const listeners = new Set<(s: PageSnapshotEx) => void>()
+    const source = {
+      getSnapshot: async () => buildSnap(makeItems(3), [1, 2, 3], undefined, Date.now()),
+      onSnapshot: (fn: (s: PageSnapshotEx) => void) => { listeners.add(fn); return () => { listeners.delete(fn) } },
+      onManualAction: () => () => {}
+    } as unknown as PageBridgeEx
+    const connection = connectPageToEngine(source, engine)
+    const bg = installBackgroundExplain(front as never, source, RULES, engine, connection.catalog, readOnly)!
+    for (const fn of listeners) fn(buildSnap(makeItems(3), [1, 2, 3], undefined, Date.now()))
+    const show = (visible: boolean) => {
+      view.setVisible(visible)
+      front.emit('wzk-work-page-visibility', visible)
+    }
+    const page: { isLoadingMainFrame(): boolean; isFocused(): boolean } = front
+    return { front: page, bg, show, engine, dispose: () => { bg.dispose(); connection.dispose() } }
+  }
+
+  it('收在后台能操作；在前面显示着、正在加载、拿着输入焦点时说原因；问一下不会多出告警', () => {
+    const t = setup()
+    expect(t.bg.whyNotAct()).toBeUndefined()
+    t.show(true)
+    expect(t.bg.whyNotAct()).toMatch(/百应页面正在前面显示着/)
+    t.show(false)
+    expect(t.bg.whyNotAct()).toBeUndefined()
+    t.front.isLoadingMainFrame = () => true
+    expect(t.bg.whyNotAct()).toContain('正在加载')
+    t.front.isLoadingMainFrame = () => false
+    t.front.isFocused = () => true
+    expect(t.bg.whyNotAct()).toContain('输入焦点')
+    expect(t.engine.getState().alerts).toEqual([])
+    t.dispose()
+  })
+
+  it('只读模式交给引擎说，这里不抢', () => {
+    const t = setup(true)
+    expect(t.bg.whyNotAct()).toBeUndefined()
+    t.dispose()
+  })
+})
+
+describe('RD-0026：运营手动发的回复和运营点的讲解排队，互不掐掉', () => {
+  const HINT = '回复观众或直接发评，enter一键发送'
+  const TEXT = '正常码，放心拍'
+
+  /** 真的引擎和执行器，假的页面：正在讲 5 号 */
+  function setup(overrideManual = true) {
+    const { front, view } = makeFront()
+    const engine = createEngine({ logStore: createMemoryLogStore(), allowAuto: true })
+    engine.setConfig({ products: [], voice: DEFAULT_VOICE, timeline: [], levels: { F1: 'hint', F2: 'confirm', F3: 'hint' }, limits: DEFAULT_LIMITS })
+    const items = makeItems(6)
+    const page = { explaining: 5, box: '', focused: false, replies: [] as string[], clicks: [] as number[] }
+    let target = 0
+    const hooks: { explainRead?: () => Promise<void> } = {}
+    const listeners = new Set<(s: PageSnapshotEx) => void>()
+    const manual = new Set<(a: { kind: string; text: string; at: number }) => void>()
+    const snap = (): PageSnapshotEx => ({ ...buildSnap(items, [1, 2, 3, 4, 5, 6], page.explaining, Date.now()), cartPartial: false })
+    const alive = async (signal?: AbortSignal, recheck?: () => Promise<void>): Promise<void> => {
+      await recheck?.()
+      if (signal?.aborted) throw Error('已中止')
+    }
+    const source = {
+      getSnapshot: async () => snap(),
+      onSnapshot: (fn: (s: PageSnapshotEx) => void) => { listeners.add(fn); return () => { listeners.delete(fn) } },
+      onManualAction: (fn: (a: { kind: string; text: string; at: number }) => void) => { manual.add(fn); return () => { manual.delete(fn) } },
+      cartView: async () => ({
+        rows: items.map((r, i) => ({ cartIndex: r.cartIndex, rect: { x: 0, y: 100 + i * 50, width: 600, height: 48 }, visible: 'full' as const })),
+        wheelPoint: { x: 300, y: 200 }, visibleHeight: 400, rowHeight: 50, scrollTop: 0
+      }),
+      scrollCartBy: async () => 0,
+      locate: async (t: { cartIndex?: number; type?: string }) => {
+        if (t.type === 'input') { target = 0; return { found: true, visible: true, rect: BTN_RECT, text: HINT } }
+        await hooks.explainRead?.()
+        target = t.cartIndex!
+        return { found: true, visible: true, rect: BTN_RECT, text: page.explaining === target ? '取消讲解' : '讲解' }
+      },
+      clickAt: async (_r: Rect, signal?: AbortSignal, recheck?: () => Promise<void>) => {
+        await alive(signal, recheck)
+        if (target === 0) page.focused = true
+        else { page.clicks.push(target); page.explaining = target }
+      },
+      readInput: async (key: string) => key === 'commentInput'
+        ? { found: true, count: 1, placeholder: HINT, value: page.box, focused: page.focused, editable: true, operatorInputCount: 0 }
+        : { found: false, count: 0 },
+      readComments: async () => page.replies.map((text) => ({ user: '小店', text })),
+      insertText: async (text: string, signal?: AbortSignal) => { await alive(signal); page.box += text },
+      pressEnter: async (signal?: AbortSignal, recheck?: () => Promise<void>) => { await alive(signal, recheck); page.replies.push(page.box); page.box = '' },
+      pressKey: async (_k: string, _n: number, signal?: AbortSignal) => { await alive(signal); page.box = '' }
+    } as unknown as PageBridgeEx
+    const connection = connectPageToEngine(source, engine)
+    const bg = installBackgroundExplain(front as never, source, RULES, engine, connection.catalog, false, undefined, () => overrideManual)!
+    engine.setExecutor(createExecutor({ bridge: source, backgroundAction: bg.execute, verifyPollMs: 10, verifyTimeoutMs: 300 }))
+    engine.resume()
+    engine.reportPage({ liveStartedAt: Date.now() - 600_000, liveStartSource: 'page' })
+    for (const fn of listeners) fn(snap())
+    const send = (text = TEXT): string => {
+      const r = engine.replyByOperator({ comment: '偏大吗', replyText: text, replyBody: text, summary: `运营手动回复“偏大吗”：${text}` })
+      if (!r.ok) throw Error(r.message)
+      return r.id
+    }
+    const find = (id: string) => engine.getState().recent.find((r) => r.id === id)!
+    const explained = (n: number) => engine.getState().recent.find((r) => r.kind === 'explain' && r.cartIndex === n)
+    const show = (visible: boolean) => { view.setVisible(visible); front.emit('wzk-work-page-visibility', visible) }
+    return { engine, page, hooks, send, find, explained, show, touch: () => { for (const fn of manual) fn({ kind: 'explain', text: '讲解', at: Date.now() }) }, dispose: () => { bg.dispose(); connection.dispose() } }
+  }
+  const tick = (ms: number) => vi.advanceTimersByTimeAsync(ms)
+  const typed = async (t: ReturnType<typeof setup>) => {
+    for (let i = 0; i < 200 && !t.page.box; i++) await tick(10)
+    expect(t.page.box).toBe(TEXT)
+  }
+  beforeEach(() => { vi.useFakeTimers() })
+  afterEach(() => { vi.useRealTimers() })
+
+  it.each([0, 100])('回复正在发（点“发送”后 %i 毫秒），运营又点了讲解：回复发完再讲，回复框是空的', async (ms) => {
+    const t = setup()
+    const id = t.send()
+    if (ms === 0) await tick(0)
+    else await typed(t)
+    expect(t.engine.explainByOperator(3)).toMatchObject({ ok: true })
+    await tick(10_000)
+    expect(t.find(id)).toMatchObject({ status: 'succeeded' })
+    expect(t.explained(3)).toMatchObject({ status: 'succeeded' })
+    expect(t.page).toMatchObject({ replies: [TEXT], box: '', explaining: 3 })
+    expect(t.engine.getState().alerts).toEqual([])
+    t.dispose()
+  })
+
+  it('回复还排在后面，运营换了要讲的商品：前一个讲解让路，回复照发，再讲新的', async () => {
+    const t = setup()
+    let release!: () => void
+    t.hooks.explainRead = () => new Promise((r) => { release = r })
+    t.engine.explainByOperator(2)
+    await tick(10)
+    const id = t.send()
+    await tick(10)
+    t.engine.explainByOperator(4)
+    t.hooks.explainRead = undefined
+    release()
+    await tick(10_000)
+    expect(t.find(id)).toMatchObject({ status: 'succeeded' })
+    expect(t.page).toMatchObject({ replies: [TEXT], box: '', explaining: 4, clicks: [4] })
+    t.dispose()
+  })
+
+  it('一键接管照旧立刻停：正在发的不按回车，后面排着的讲解也不点', async () => {
+    const t = setup()
+    const id = t.send()
+    await typed(t)
+    t.engine.explainByOperator(3)
+    t.engine.takeover('button')
+    await tick(10_000)
+    expect(t.find(id).status).toBe('cancelled')
+    expect(t.page).toMatchObject({ replies: [], explaining: 5, clicks: [] })
+    t.dispose()
+  })
+
+  it('发到一半百应页面切到前面：照旧停手；没点过接管，就不说是接管', async () => {
+    const t = setup()
+    const id = t.send()
+    await typed(t)
+    t.show(true)
+    await tick(10_000)
+    expect(t.page.replies).toEqual([])
+    expect(t.find(id)).toMatchObject({ status: 'failed', detail: expect.stringContaining('百应页面切到了前面') })
+    expect(t.find(id).detail).not.toContain('接管')
+    t.dispose()
+  })
+
+  it('排着队的时候百应页面切到前面过，或者（没开覆盖）运营在百应页面上点了讲解：照旧作废，不补发', async () => {
+    for (const how of ['show', 'touch'] as const) {
+      const t = setup(how === 'show')
+      let release!: () => void
+      t.hooks.explainRead = () => new Promise((r) => { release = r })
+      t.engine.explainByOperator(2)
+      await tick(10)
+      const id = t.send()
+      if (how === 'show') { t.show(true); t.show(false) } else t.touch()
+      t.hooks.explainRead = undefined
+      release()
+      await tick(10_000)
+      expect(t.page).toMatchObject({ replies: [], box: '', clicks: [] })
+      expect(t.find(id).status).toBe('failed')
+      t.dispose()
+    }
+  })
 })

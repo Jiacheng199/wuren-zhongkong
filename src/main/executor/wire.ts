@@ -605,6 +605,7 @@ export interface PageAdapterBackground {
   getState(): BackgroundExplainState
   diagnostics(): SameSessionDiag[]
   describeGuard(snap?: PageSnapshotEx): GuardVerdict | undefined
+  whyNotAct(): string | undefined
 }
 
 export interface PageAdapter {
@@ -712,7 +713,8 @@ export function installPageAdapter(options: InstallOptions): PageAdapter {
           background: {
             getState: background.getState,
             diagnostics: background.diagnostics,
-            describeGuard: background.describeGuard
+            describeGuard: background.describeGuard,
+            whyNotAct: background.whyNotAct
           }
         }
       : {}),

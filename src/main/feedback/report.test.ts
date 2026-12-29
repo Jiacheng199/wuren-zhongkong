@@ -103,6 +103,26 @@ describe('过滤', () => {
     expect(out.find((s) => s.id === 'alerts')!.text).toContain('回复评论')
   })
 
+  it('运营手动回复：写明是手动的，评论、回复一个字都不带，短到两三个字的回复也不带', async () => {
+    const logStore = createMemoryLogStore()
+    const engine = createEngine({ logStore })
+    engine.setConfig(config)
+    engine.setExecutor({ execute: () => Promise.resolve({ ok: true, verified: false, detail: '已按回车，但没有读到“有的”，不确定有没有发出去' }) })
+    engine.resume()
+    engine.reportPage({ liveStartedAt: Date.now() })
+    engine.replyByOperator({ comment: '有黑的吗', replyText: '@小鹿爱吃糖 有的', replyBody: '有的', summary: '运营手动回复“有黑的吗”：有的' })
+    await vi.advanceTimersByTimeAsync(2000)
+    const logs = logStore.recent(100).reverse()
+    expect(logs.filter((e) => e.summary.includes('有黑的吗')).map((e) => e.kind)).toEqual(['replyComment', 'replyComment', 'alert'])
+
+    const out = buildSections(input({ now: Date.now(), logs, state: { ...state, alerts: engine.getState().alerts } }))
+    for (const leaked of ['小鹿爱吃糖', '有黑的', '有的']) expect(JSON.stringify(out)).not.toContain(leaked)
+    expect(out.find((s) => s.id === 'log')!.text).toContain('回复评论｜运营手动回复｜失败')
+    expect(out.find((s) => s.id === 'log')!.text).toContain('不确定有没有发出去')
+    // 日志已经找不到的告警也认得出
+    expect(texts({ state: { ...state, alerts: engine.getState().alerts } }).alerts).toMatch(/还在：运营手动回复评论（内容没带）$/)
+  })
+
   it('触发那条日志已经找不到的告警，也认得出是回复评论', () => {
     const alerts = [{ id: 'a', code: 'pageActionFailed' as const, at: NOW, message: '回复“这个“真皮”的吗”：是真皮哦：没发出去' }]
     expect(texts({ state: { ...state, alerts } }).alerts).toBe('21:00:00 还在：回复评论（内容没带）')

@@ -73,7 +73,7 @@ export type TriggerReason =
   /** 持续讲解的第 round 次续弹 */
   | { type: 'keepExplain'; cartIndex: number; round: number }
   /** 评论助手：观众问了什么，匹配到了哪条标准答案 */
-  | { type: 'comment'; text: string; nickname?: string; answerId?: string; /** 回复是模型按知识库起草的（不是标准答案原文） */ byModel?: boolean }
+  | { type: 'comment'; text: string; nickname?: string; answerId?: string; /** 回复是模型按知识库起草的（不是标准答案原文） */ byModel?: boolean; /** 运营在控制台自己写的 */ byOperator?: true }
 
 export interface ActionRequest {
   kind: ActionKind
@@ -91,6 +91,8 @@ export interface ActionRequest {
   toStock?: number
   /** replyComment 用：要发出去的文字（1–100 字，纯文本，不含链接和联系方式） */
   replyText?: string
+  /** replyText 去掉“@昵称 ”以后的正文。有它时，日志和告警里只写它，不写昵称 */
+  replyBody?: string
   /** 给人看的一句话，例如“3 号小白鞋 即将改价 199 → 99” */
   summary: string
 }
