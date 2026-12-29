@@ -10,9 +10,11 @@ const ACCEPTED = /成功|审核/
 const ABOUT_REPLY = /评论|回复|发送|发言|发布|内容|文字|敏感|违规/
 /** 说的是别的事 */
 const ABOUT_OTHER = /讲解|商品|库存|价格|改价|优惠券|福袋|红包/
+/** 只是说又来了几条，和这条回复没关系（“3 条新评论待审核”） */
+const NEWS = /条新(?:评论|消息)/
 /** 观众的动静，不是平台提示，而且带昵称。明说了评论发没发成的不算（“未下单的用户不能评论”） */
-const VIEWERS = /来了|条新(?:评论|消息)|进入直播间|加入直播间|加入粉丝|关注了|点赞|送出|下单|购买|拍下|中奖/
-const aboutViewer = (t: string): boolean => VIEWERS.test(t) && !(ABOUT_REPLY.test(t) && (REFUSED.test(t) || ACCEPTED.test(t)))
+const VIEWERS = /来了|进入直播间|加入直播间|加入粉丝|关注了|点赞|送出|下单|购买|拍下|中奖/
+const aboutViewer = (t: string): boolean => NEWS.test(t) || (VIEWERS.test(t) && !(ABOUT_REPLY.test(t) && (REFUSED.test(t) || ACCEPTED.test(t))))
 const MAX_TIP_CHARS = 40
 
 export interface ReplyTips {

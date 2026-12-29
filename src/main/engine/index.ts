@@ -36,7 +36,7 @@
  *
  * 已经在讲解的商品，运营再点“讲解”（操作台，或确认了一张指向它的卡片）：页面上再点“讲解”会变成取消讲解，
  *   所以改成再弹一次讲解卡（explainPop），弹成后接上持续讲解（配置里开了的话）。
- *   恢复后等着续弹某一号时点“现在接上”也只弹讲解卡：它不在讲解就不点，绝不点“讲解”换掉正在讲的商品。
+ *   那一行滚出屏幕、恢复后等着续弹（“现在接上”），这会儿核对不了的也一样：到页面上看，它不在讲解就不点，绝不点“讲解”换掉正在讲的商品。
  * 暂停恢复后自动接上持续讲解（2026-12-14 用户定，所有接管来源都一样，包括启动、崩溃重启）：恢复时持续讲解开着、
  *   还在直播、页面上回读到有商品正在讲解并且核对过，就接上它（等一个完整间隔再弹）；暂停期间运营点过“停止”的不接。
  *   恢复本身仍然只能由运营手动点。
@@ -1134,8 +1134,8 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       if (state.currentExplain?.cartIndex === cartIndex) return { ok: false, message: `商品列表还没读到 ${cartIndex} 号这一行。点操作台的“读全部商品”，读到${waiting ? '就自动接上' : '再点一次'}` }
       return { ok: false, message: `页面上没读到 ${cartIndex} 号，先在页面上确认一下有没有这个商品` }
     }
-    // 等着续弹这一号（“现在接上”）：还没核对过它在不在讲解，只能去弹讲解卡。点“讲解”会把直播间正在讲的换掉
-    if (waiting) return repopByOperator(cartIndex)
+    // 以为在讲的是这一号、但还没核对过：按钮上写的是“现在接上”“再弹一次”，只能去弹讲解卡。点“讲解”会把直播间正在讲的换掉
+    if (waiting || state.currentExplain?.cartIndex === cartIndex) return repopByOperator(cartIndex)
 
     let message: string | undefined
     batch(() => {
@@ -1183,7 +1183,8 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     let message = ''
     batch(() => {
       lastManual.set('explain', now())
-      for (const record of [...live.values()]) {
+      // 没核对过的只看不点，这一号可能没在讲：卡片留着
+      for (const record of sure ? [...live.values()] : []) {
         if (record.kind === 'explain' && record.status === 'pendingConfirm' && record.cartIndex === cartIndex) {
           transition(record, 'cancelled', '运营已在操作台上点了讲解，这张卡片作废')
         }
@@ -1200,7 +1201,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       const queuePart = !waiting ? '' : ahead > 0 ? `（已排队，前面还有 ${ahead} 个动作）` : '（稍等一下，两次点击至少隔 1 秒）'
       message = sure
         ? `${cartIndex} 号已在讲解，正在再弹一次讲解卡${keepPart}${queuePart}`
-        : `去页面上找 ${cartIndex} 号了：还在讲解就再弹一次讲解卡，接上持续讲解；不在讲解就不点${queuePart}`
+        : `去页面上找 ${cartIndex} 号了：还在讲解就再弹一次讲解卡${keepPart}；不在讲解就不点${queuePart}`
     })
     return { ok: true, message }
   }
@@ -1345,9 +1346,9 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     return { ok: true, id }
   }
 
-  /** 收掉手动回复的告警。写着“不确定、再接着看”的留着，等它自己的结论；平台已经说了不让发的，照旧收 */
+  /** 收掉手动回复的告警。还在接着看、说不准有没有发出去的留着，等它自己的结论；平台已经说了不让发的，照旧收 */
   function dropOperatorReplyAlerts(): void {
-    const unsure = (a: Alert): boolean => a.code === 'verifyMismatch' && state.recent.some((r) => r.checking && a.key === OPERATOR_REPLY_ALERT_KEY + r.id)
+    const unsure = (a: Alert): boolean => state.recent.some((r) => r.checking && !r.detail?.startsWith('没发出去：') && a.key === OPERATOR_REPLY_ALERT_KEY + r.id)
     dropAlerts((a) => a.key?.startsWith(OPERATOR_REPLY_ALERT_KEY) === true && !unsure(a))
   }
 
@@ -1966,7 +1967,13 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       keepHold = n !== undefined ? { cartIndex: n } : 'unread'
       batch(() => {
         stopKeep('运营点了停止')
+        // “现在接上”还在页面上找、还在排队的也叫停，不然弹成了又会接上
+        for (const id of [...manualPops]) {
+          if (running?.id === id) stopRunning()
+          transition(live.get(id)!, 'cancelled', '运营点了停止')
+        }
         endKeepWait('运营点了停止')
+        pump()
       })
     },
     keepMentioned,

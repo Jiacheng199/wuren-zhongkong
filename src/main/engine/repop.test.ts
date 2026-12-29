@@ -618,7 +618,7 @@ describe('恢复时核对不到谁在讲解：先等着，核对到了再接（R
     const t = await resumedAway()
     t.engine.reportPage({ cart: CART.map((r) => ({ ...r, pageRowId: `row-${r.cartIndex}` })), currentExplain: AWAY })
     t.results.push({ ok: false, verified: false, detail: '3 号现在不在讲解中，没有点“弹出讲解卡”' })
-    expect(t.engine.explainByOperator(3)).toEqual({ ok: true, message: '去页面上找 3 号了：还在讲解就再弹一次讲解卡，接上持续讲解；不在讲解就不点' })
+    expect(t.engine.explainByOperator(3)).toEqual({ ok: true, message: '去页面上找 3 号了：还在讲解就再弹一次讲解卡，弹出来后接上持续讲解；不在讲解就不点' })
     await tick(0)
     expect(t.calls[0]!.record).toMatchObject({ kind: 'explainPop', cartIndex: 3, pageTarget: { rowId: 'row-3', title: '袜子' } })
     expect(t.keep()).toBeUndefined()
@@ -642,6 +642,63 @@ describe('恢复时核对不到谁在讲解：先等着，核对到了再接（R
     expect(bridge.hits).toEqual(really === 3 ? ['pop:3'] : [])
     expect(bridge.state.cart.filter((r) => r.explaining).map((r) => r.cartIndex)).toEqual(really === undefined ? [] : [really])
     expect(t.keep()?.cartIndex).toBe(really === 3 ? 3 : undefined)
+  })
+
+  it.each([['在讲 2 号', 2], ['3 号还在讲', 3]] as const)('点了“不接了”以后、页面上其实%s，再点“接上持续讲解”：按钮写的是再弹，也只弹讲解卡，不会把讲解换到 3 号', async (_name, really) => {
+    const bridge = createFakeBridge()
+    for (const row of bridge.state.cart) row.explaining = row.cartIndex === really
+    const t = await resumedAway({ products: [] })
+    t.engine.setExecutor(createExecutor({ bridge }))
+    t.engine.stopKeepExplain()
+    expect(t.engine.explainByOperator(3)).toMatchObject({ ok: true })
+    await tick(10_000)
+    expect(bridge.hits).toEqual(really === 3 ? ['pop:3'] : [])
+    expect(bridge.state.cart.filter((r) => r.explaining).map((r) => r.cartIndex)).toEqual([really])
+    expect(t.keep()?.cartIndex).toBe(really === 3 ? 3 : undefined)
+  })
+
+  it('点了“现在接上”、软件还在页面上找 3 号，又点“不接了”：这次再弹叫停，不弹、不接', async () => {
+    const t = await resumedAway({ intervalSec: 10 })
+    let found!: (res: ExecResult) => void
+    t.results.push(new Promise((done) => (found = done)))
+    t.engine.explainByOperator(3)
+    await tick(3000)
+    t.engine.stopKeepExplain()
+    expect(t.calls[0]!.signal.aborted).toBe(true)
+    expect(t.find(t.calls[0]!.record.id)).toMatchObject({ status: 'cancelled', detail: '运营点了停止' })
+    found(OK)
+    await tick(60_000)
+    expect(t.keep()).toBeUndefined()
+    expect(t.calls).toHaveLength(1)
+    // 只有暂停之前的那一次
+    expect(t.logs().filter((l) => l.summary.startsWith('开始持续讲解'))).toHaveLength(1)
+  })
+
+  it('“现在接上”还排在 2 号的讲解后面时点“不接了”：只取消再弹，2 号照常讲', async () => {
+    const t = await resumedAway()
+    let done2!: (res: ExecResult) => void
+    t.results.push(new Promise((done) => (done2 = done)))
+    t.engine.explainByOperator(2)
+    expect(t.engine.explainByOperator(3).message).toContain('已排队')
+    t.engine.stopKeepExplain()
+    expect(t.calls[0]!.signal.aborted).toBe(false)
+    done2(OK)
+    await tick(5000)
+    expect(t.kinds()).toEqual(['explain'])
+    expect(t.keep()).toMatchObject({ cartIndex: 2 })
+  })
+
+  it('等着 3 号时出了 3 号的确认卡片，又点“现在接上”：3 号不在讲解、没有点，卡片还在，确认了照常讲', async () => {
+    const t = await resumedAway()
+    const card = t.engine.submit(voice(3))
+    expect(card.status).toBe('pendingConfirm')
+    t.results.push({ ok: false, verified: false, skipped: true, detail: '3 号现在不在讲解中，没有点“弹出讲解卡”' })
+    t.engine.explainByOperator(3)
+    await tick(2000)
+    expect(t.find(card.id)?.status).toBe('pendingConfirm')
+    t.engine.confirm(card.id)
+    await tick(0)
+    expect(t.kinds()).toEqual(['explainPop', 'explain'])
   })
 
   it('正在讲的那个号还没读到这一行时点“现在接上”：说清是列表没读到、怎么办，不说成页面上没有；别的号照旧', async () => {

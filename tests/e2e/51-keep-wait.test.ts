@@ -9,7 +9,7 @@
  * 5. 同样的列表，8 号在讲解但不在第一屏，商品列表还没读到就点了“恢复”：第一屏里没有它也接着等，读到 8 号就接上；
  *    等的时候点了“不接了”，读到 8 号也不接、不弹。
  * 6. 同样的列表，等着续弹 1 号时页面上其实已经换成 17 号、两行都没画出来：点“现在接上”不会把讲解换回 1 号；
- *    点“不接了”以后读到 17 号也不接、不弹。
+ *    点“不接了”以后读到 17 号也不接、不弹；点了“不接了”又点“接上持续讲解”，也不会把讲解换回 1 号。
  *
  * 控制台上的按钮都用真的鼠标点。假页面用虚拟列表：滚出去的行连元素都没有，和真实中控台一样。
  */
@@ -353,6 +353,16 @@ it.skipIf(!enabled)('等着续弹 1 号、页面上其实已经换成 17 号：�
     expect((await m.k.state()).keepExplain).toBeUndefined()
     expect(await app.js('page', '__mock.state.pops')).toEqual(pops)
     expect(await m.explaining()).toBe(17)
+
+    await switchedAway(17)
+    await m.click('console', '点“不接了”', button('不接了'))
+    await m.click('console', '点“接上持续讲解”', button('接上持续讲解'))
+    const again = await m.k.waitRecent('又去看过 1 号的结果', (r) => r.id !== pop.id && r.cartIndex === 1 && r.reason.type === 'manual' && r.status !== 'executing', 20_000)
+    expect(await m.explaining()).toBe(17)
+    expect(again).toMatchObject({ kind: 'explainPop', status: 'failed', detail: expect.stringContaining('1 号现在不在讲解中') })
+    expect((await m.k.page()).clicks).toBe(0)
+    // 看过一眼就不再当成 1 号在讲解，真想换到 1 号，那一行的按钮已经变回“讲解”
+    await until('不再写 1 号在讲解', async () => (await m.k.state()).currentExplain?.cartIndex !== 1)
     expect(await m.k.problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
   } finally {
     await app.close()

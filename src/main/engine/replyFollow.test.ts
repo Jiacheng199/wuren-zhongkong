@@ -17,6 +17,9 @@ const unsure = (last: ExecResult, ms = LATE_MS): ExecResult => ({
   later: () => new Promise((done) => setTimeout(() => done(last), ms))
 })
 
+/** 按了回车、回复框 5 秒没清空：算没成，但有没有发出去一样说不准，也接着看 */
+const stuck = (last: ExecResult): ExecResult => ({ ...unsure(last), ok: false, pressed: true, detail: '按了回车，但 5 秒内回复框没有清空，评论可能没有发出去，请到百应评论区看一眼' })
+
 function setup(level: 'confirm' | 'auto' = 'confirm') {
   const logStore = createMemoryLogStore()
   const calls: ActionRecord[] = []
@@ -230,15 +233,20 @@ const byOperator = (engine: ReturnType<typeof createEngine>) => async (text: str
   return r.id
 }
 
-it.each([['发成了', { ok: true, verified: true } as ExecResult, 0], ['也没看到', unsure(SENT), 1]] as const)('手动回复 A 还在接着看，又回复了 B，B%s：A 的告警留着，最后写明没发出去', async (_name, b, left) => {
+it.each([
+  ['列表里没看到', '发成了', unsure(NEVER), { ok: true, verified: true } as ExecResult, 0],
+  ['列表里没看到', '也没看到', unsure(NEVER), unsure(SENT), 1],
+  ['回复框没清空', '发成了', stuck(NEVER), { ok: true, verified: true } as ExecResult, 0],
+  ['回复框没清空', '也没清空', stuck(NEVER), stuck(SENT), 1]
+] as const)('手动回复 A %s、还在接着看，又回复了 B，B %s：A 的告警留着，最后写明没发出去', async (_a, _b, a, b, left) => {
   const { engine, results, alerts } = setup()
   const send = byOperator(engine)
-  results.push(unsure(NEVER), b)
+  results.push(a, b)
   await send('今天发')
   await tick(3000)
   await send('明天发')
   expect(alerts()).toHaveLength(1 + left)
-  expect(alerts().at(-1)).toMatch(/^运营手动回复：今天发：.*再接着看 15 秒$/)
+  expect(alerts().at(-1)).toBe(`运营手动回复：今天发：${a.detail}`)
   await tick(LATE_MS)
   expect(alerts()).toEqual([`运营手动回复：今天发：${NEVER.detail}`])
   // 有了结论的，下一条发成了就收掉

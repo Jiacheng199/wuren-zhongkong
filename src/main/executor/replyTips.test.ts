@@ -16,6 +16,7 @@ describe('平台提示整理成一句话（RD-0104）', () => {
 
   it('说的是别的事、观众的动静：不算', () => {
     expect(digest(['讲解卡弹出失败', '优惠券已达上限', '小鹿爱吃糖 来了', '某某 关注了主播', '3 条新评论']).text).toBe('')
+    expect(digest(['有 3 条新评论待审核', '您有 2 条新消息，评论审核中'])).toEqual({ refused: false, accepted: false, text: '' })
     expect(digest(['评论里不能带商品链接'])).toMatchObject({ refused: true })
   })
 
