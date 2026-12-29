@@ -3,6 +3,7 @@
  * 放在可滚动区的最上面，待确认卡片和告警仍然固定在它上面。
  */
 import { useEffect, useRef, useState } from 'react'
+import { pageProductId } from '@shared/productCatalog'
 import type { EngineState, PageWindowState } from '@shared/types'
 import { afterExplainNow, cartFreshness, explainButton, filterCart, formatPrice, inflightOutcome, showOperator, stalledText, type Inflight, type RowMessage } from './operator'
 import type { CartReadControl, ConsoleActions, PageWindowControl } from './source'
@@ -10,6 +11,7 @@ import { backgroundGuideView } from './backgroundGuide'
 import { cartReadLine, readAllButton } from './cartRead'
 import { plainText } from './notices'
 import { foldToggle, loadFolded, operatorSections, operatorSummary, saveFolded, type FoldStorage } from './operatorFold'
+import { ProductIds, useStyleNos } from './ProductIds'
 
 /** 这台电脑上的 localStorage；用不了（比如被禁了）就不记 */
 function foldStorage(): FoldStorage | null {
@@ -34,6 +36,8 @@ export function OperatorPanel({ state, page, pageControl, actions, readOnly, now
     })
   }
 
+  const styleNos = useStyleNos(folded ? undefined : state.cart)
+
   // 点了讲解以后，从最近操作里等结果
   useEffect(() => {
     if (!inflight) return
@@ -49,7 +53,7 @@ export function OperatorPanel({ state, page, pageControl, actions, readOnly, now
   const cart = state.cart
   const empty = cartRead.status?.complete && cartRead.status.known === 0
   const fresh = cartFreshness(cart, state.cartUpdatedAt, now)
-  const rows = cart ? filterCart(cart, query) : []
+  const rows = cart ? filterCart(cart, query, styleNos) : []
   const explainingRow = cart?.find((r) => r.explaining)
   const paused = state.mode === 'paused'
   const sections = operatorSections(folded)
@@ -142,13 +146,13 @@ export function OperatorPanel({ state, page, pageControl, actions, readOnly, now
               ref={inputRef}
               className="op-input"
               type="text"
-              placeholder="输入序号或名称，比如 37"
+              placeholder="序号、名称、货号或商品 ID"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Escape') setQuery('')
               }}
-              aria-label="按序号或名称找商品"
+              aria-label="按序号、名称、货号或商品 ID 找商品"
             />
             {query ? (
               <button className="btn btn-small" onClick={() => (setQuery(''), inputRef.current?.focus())}>
@@ -167,17 +171,21 @@ export function OperatorPanel({ state, page, pageControl, actions, readOnly, now
             {rows.map((r) => {
               const b = explainButton({ cartIndex: r.cartIndex, paused, readOnly, inflight, explaining: r.explaining })
               const msg = rowMsg?.cartIndex === r.cartIndex ? rowMsg : null
+              const id = pageProductId(r)
               return (
                 <li key={r.cartIndex} className={`op-row${r.explaining ? ' is-explaining' : ''}`}>
-                  <span className="op-idx">{r.cartIndex}</span>
+                  <div className="op-no">
+                    <span className="op-idx">{r.cartIndex}</span>
+                    {r.explaining && <span className="op-tag">讲解中</span>}
+                  </div>
                   <div className="op-main">
                     <div className="op-title" title={r.title}>
                       {r.title}
                     </div>
                     <div className="op-sub">
-                      {formatPrice(r.price)}
-                      {r.explaining && <span className="op-tag">讲解中</span>}
+                      <ProductIds id={id} styleNos={id ? styleNos.get(id) : undefined} />
                     </div>
+                    <span className="op-price">{formatPrice(r.price)}</span>
                     {msg && <div className={`op-msg${msg.tone === 'info' ? ' is-info' : ''}`}>{plainText(msg.text)}</div>}
                   </div>
                   <button className={`btn op-btn${b.disabled ? '' : r.explaining ? ' op-btn-repop' : ' op-btn-go'}`} disabled={b.disabled} title={b.title} onClick={() => onExplain(r.cartIndex, r.explaining)}>

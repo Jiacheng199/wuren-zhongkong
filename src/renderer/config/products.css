@@ -4,6 +4,10 @@
 .session-scroll thead th { position: sticky; top: 0; background: #181b20; }
 .session-scroll td { padding: 6px 4px; overflow-wrap: anywhere; }
 .session-scroll :is(th, td):first-child:not([colspan]) { width: 48px; }
+/* 这里一行放不下可以换行，货号不截 */
+.session-ids { color: #8b929d; }
+.session-ids .pid { flex-wrap: wrap; gap: 0 12px; font-size: 12px; }
+.session-ids .pid-style { white-space: normal; }
 .session-scroll :is(th, td):nth-child(3) { width: 140px; }
 :is(.session-scroll, .manual-products) button.tag { white-space: nowrap; }
 /* 手动商品表整个收在一个折叠块里，里面的几段不再各套一层框 */

@@ -2,6 +2,7 @@
 import { Fragment, useState } from 'react'
 import type { SessionProductRow } from '@shared/productCatalog'
 import type { Product } from '@shared/types'
+import { ProductIds } from '../console/ProductIds'
 import { CatalogSyncLine } from './CatalogSyncLine'
 import { Section } from './fields'
 import { useSessionProducts, type SessionProducts } from './useSessionProducts'
@@ -36,7 +37,7 @@ export function SessionProductsList({ manual, clearing }: { manual: readonly Pro
   const [open, setOpen] = useState<number | null>(null)
   const hint = data ? readHint(data) : null
   return (
-    <Section title="本场商品（自动）" hint="软件自己从百应页面上读商品、挂上产品信息，不用手动选。">
+    <Section title="本场商品（自动）" hint="软件自己从百应页面上读商品、挂上产品信息，不用手动选。点一下商品 ID 就选中，可以复制。">
       <div ref={ref} className="session-products">
         {problem && <p className="warn note">⚠ {problem}</p>}
         {data && (
@@ -62,7 +63,7 @@ export function SessionProductsList({ manual, clearing }: { manual: readonly Pro
               <thead>
                 <tr>
                   <th>序号</th>
-                  <th>页面标题</th>
+                  <th>页面标题、货号、商品 ID</th>
                   <th>产品信息</th>
                 </tr>
               </thead>
@@ -73,7 +74,12 @@ export function SessionProductsList({ manual, clearing }: { manual: readonly Pro
                     <Fragment key={r.cartIndex}>
                       <tr>
                         <td>{r.cartIndex}</td>
-                        <td>{r.title || <span className="muted">没读到标题</span>}</td>
+                        <td>
+                          {r.title || <span className="muted">没读到标题</span>}
+                          <div className="session-ids">
+                            <ProductIds id={r.productId} styleNos={r.styleNos} />
+                          </div>
+                        </td>
                         <td>
                           {r.info !== 'linked' ? (
                             <span className={r.info === 'empty' ? 'muted' : 'warn'}>{notLinked(r, manual)}</span>

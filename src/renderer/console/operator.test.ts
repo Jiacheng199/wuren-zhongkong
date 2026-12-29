@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import type { StyleNoLookup } from '@shared/productCatalog'
 import type { ActionRecord, ActionStatus, CartRow } from '@shared/types'
 import { createDemo, createDemoPageWindow } from './demo'
 import { cartFreshness, explainButton, filterCart, formatPrice, inflightOutcome, showOperator, stalledText } from './operator'
@@ -51,6 +52,39 @@ describe('按序号 / 名称快速找', () => {
 
   it('没有的序号返回空', () => {
     expect(filterCart(cart, '99')).toEqual([])
+  })
+
+  describe('按货号和商品 ID 找（RD-0101）', () => {
+    const idOf = (n: number): string => String(3_800_000_000_000_000_000n + BigInt(n) * 1_000_003n)
+    const rows = cart.map((r) => ({ ...r, pageRowId: idOf(r.cartIndex) }))
+    const styleNos = new Map<string, StyleNoLookup>([[idOf(7), ['T01-Black', 'T01-棕']], [idOf(8), ['88012', '801']], [idOf(9), 'notFound'], [idOf(12), ['37']]])
+    const find = (q: string) => filterCart(rows, q, styleNos).map((r) => r.cartIndex)
+
+    it('货号不分大小写、全角半角，哪个颜色的都行', () => {
+      expect(find('t01-b')).toEqual([7])
+      expect(find('Ｔ01-棕')).toEqual([7])
+      expect(find('没有')).toEqual([])
+    })
+    it('纯数字先按序号，有这个序号就不混进别的商品', () => {
+      expect(find('37')).toEqual([37])
+      expect(find('8')).toEqual([8])
+    })
+    it('没有这个序号：四位以上按货号找，六位以上也按商品 ID 找，整个贴进来只剩那一个', () => {
+      expect(find('8801')).toEqual([8])
+      expect(find(idOf(20))).toEqual([20])
+      expect(find(idOf(20).slice(-8))).toEqual([20])
+      expect(find('3800')).toEqual([])
+    })
+    it('三位以内、没有这个序号：只有货号正好就是它才算，不拿货号里带这几个数字的顶替', () => {
+      expect(find('801')).toEqual([8])
+      expect(find('880')).toEqual([])
+      expect(find('60')).toEqual([])
+    })
+    it('货号还没取到，或者这一行只有不像商品 ID 的行标识：照旧按序号、名称、ID 找，不报错', () => {
+      expect(filterCart(rows, 't01')).toEqual([])
+      expect(filterCart(rows, idOf(20)).map((r) => r.cartIndex)).toEqual([20])
+      expect(filterCart([{ ...rows[0]!, pageRowId: 'row-123456' }], '123456', styleNos)).toEqual([])
+    })
   })
 })
 

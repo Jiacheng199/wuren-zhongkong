@@ -304,13 +304,23 @@ button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 .op-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-bottom: 1px solid var(--line); }
 .op-row:last-child { border-bottom: 0; }
 .op-row.is-explaining { background: rgba(78, 161, 255, .14); box-shadow: inset 3px 0 0 var(--info); }
-.op-idx { flex: none; width: 30px; text-align: center; font-family: var(--font-num); font-weight: 700; font-size: 15px; color: var(--text); }
-.op-row.is-explaining .op-idx { color: var(--info); }
-.op-main { flex: 1; min-width: 0; }
-.op-title { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.op-sub { font-size: 12px; color: var(--sub); font-family: var(--font-num); display: flex; align-items: center; gap: 6px; }
-.op-tag { font-family: var(--font); font-size: 11px; padding: 0 6px; border-radius: 4px; background: var(--info); color: #001428; font-weight: 700; }
-.op-msg { font-size: 12px; color: var(--danger); margin-top: 1px; word-break: break-all; }
+/* “讲解中”放在序号下面，不占标题的宽度：款式名常在长标题的后面，截短了几款就分不出来 */
+.op-no { flex: none; width: 30px; display: flex; flex-direction: column; align-items: center; line-height: 1.2; }
+.op-idx { font-family: var(--font-num); font-weight: 700; font-size: 15px; color: var(--text); }
+.op-row.is-explaining .op-idx, .op-tag { color: var(--info); }
+.op-tag { font-size: 11px; font-weight: 700; white-space: nowrap; }
+/* 标题占满第一行；第二行是货号、商品 ID，价格在最右边 */
+.op-main { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 6px; align-items: center; }
+.op-title { grid-column: 1 / -1; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.op-sub { min-width: 0; font-size: 12px; color: var(--sub); font-family: var(--font-num); }
+.op-price { font-size: 12px; color: var(--sub); font-family: var(--font-num); }
+/* 控制台最窄时第二行放不下价格，只好放在标题右边 */
+@media (max-width: 400px) {
+  .op-title { grid-column: 1; }
+  .op-sub { grid-column: 1 / -1; }
+  .op-price { grid-area: 1 / 2; }
+}
+.op-msg { grid-column: 1 / -1; font-size: 12px; color: var(--danger); margin-top: 1px; word-break: break-all; }
 .op-btn { flex: none; min-width: 64px; padding: 5px 10px; font-size: 13px; }
 .op-btn-go { border-color: var(--info); color: var(--info); background: transparent; }
 .op-btn:disabled { opacity: .6; cursor: not-allowed; }

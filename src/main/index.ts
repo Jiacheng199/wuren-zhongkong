@@ -688,7 +688,7 @@ function start(): void {
       catalog?.use(origin)
       return productTable().view()
     })
-    ipcMain.handle(IPC.getSessionProducts, () => sessionProductsView(sessionProducts(), catalog?.getStatus() ?? { count: 0 }))
+    ipcMain.handle(IPC.getSessionProducts, () => sessionProductsView(sessionProducts(), catalog?.getStatus() ?? { count: 0 }, catalog))
     ipcMain.handle(IPC.productMetricsGetState, () => productMetrics.getState())
     ipcMain.handle(IPC.openLiveScreen, (_e, rawVariant?: unknown, rawOptions?: unknown) => {
       const variant = rawVariant === 'shop' || rawVariant === 'talent' ? rawVariant : undefined

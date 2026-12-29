@@ -2,9 +2,10 @@
  * 本场商品 = 百应页面上读到的商品列表，先按页面这一行的商品编号、再按手动商品表和标题，挂上产品信息表里的资料。
  * 只用来给回复模型挑资料和在配置页显示；不写回开播配置，不影响讲解、改价按哪张表认商品（CLAUDE.md 第 21 条）。
  */
-import { pageProductId, type CatalogResolve, type CatalogStatus, type ProductCatalog, type ProductFact, type ProductInfoStatus, type SessionProductsView } from '@shared/productCatalog'
+import { pageProductId, type CatalogResolve, type CatalogStatus, type ProductCatalog, type ProductFact, type ProductInfoStatus, type SessionProductsView, type StyleNoLookup } from '@shared/productCatalog'
 import type { CartRow, EngineState, Product } from '@shared/types'
 import { titlesMatch } from '../executor/flash'
+import { styleNoOf } from '../media/product/resolver'
 import { extractCartIndexes, normalizeText } from './rules'
 
 export interface SessionProduct extends Product {
@@ -121,10 +122,16 @@ export function pageIdSummary(cart: readonly CartRow[] | undefined, catalog: Pic
   return `本场商品：页面 ${cart?.length ?? 0} 个，读到编号 ${ids.length} 个，按编号对上产品信息 ${hits} 个（表里 ${catalog?.getStatus().count ?? 0} 个）`
 }
 
-/** 给开播配置“商品”页看的：序号、页面标题、资料，不带手动表里的价格；表里没有的带上商品 ID，方便补飞书 */
-export function sessionProductsView(products: readonly SessionProduct[], catalog: CatalogStatus): SessionProductsView {
+/** 只按商品 ID 查：标题一样的可能是另一款，写错货号比不写更糟 */
+function lookupStyleNos(productId: string, catalog: Pick<ProductCatalog, 'resolve'>): StyleNoLookup {
+  const hit = catalog.resolve({ productId })
+  return hit.ok ? [styleNoOf(hit.item), ...hit.item.skuCodes].filter(Boolean) : hit.reason
+}
+
+/** 给界面看的：序号、页面标题、商品 ID、资料，不带手动表里的价格。传了 table 才带公司货号；货号和商品 ID 只到界面为止，不进日志、不给模型 */
+export function sessionProductsView(products: readonly SessionProduct[], catalog: CatalogStatus, table?: Pick<ProductCatalog, 'resolve'>): SessionProductsView {
   // 一个号只列一行：有没核实的讲解行时列它，控制台的标签说的就是正在讲的那一款
   const shown = products.filter((p) => p.unverified || !products.some((q) => q.unverified && q.cartIndex === p.cartIndex))
-  const rows = shown.map((p) => ({ cartIndex: p.cartIndex, title: p.title, info: p.info, ...(p.facts ? { facts: p.facts } : {}), ...(p.manualUnused ? { manualUnused: p.manualUnused } : {}), ...(p.info === 'notFound' && p.pageId ? { productId: p.pageId } : {}) }))
+  const rows = shown.map((p) => ({ cartIndex: p.cartIndex, title: p.title, info: p.info, ...(p.facts ? { facts: p.facts } : {}), ...(p.manualUnused ? { manualUnused: p.manualUnused } : {}), ...(p.pageId ? { productId: p.pageId, ...(table ? { styleNos: lookupStyleNos(p.pageId, table) } : {}) } : {}) }))
   return { rows, withId: shown.filter((p) => p.pageId).length, linked: rows.filter((r) => r.info === 'linked').length, catalog }
 }
