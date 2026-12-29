@@ -276,7 +276,7 @@ describe('installPageAdapter：执行器干活前叫停空闲滚动、被挡住�
     expect(noteAction).toHaveBeenCalledTimes(1)
     expect(adapter.isBusy()).toBe(false)
     expect(signals).toEqual([
-      { reason: 'covered', message: '2 号商品的“讲解”按钮被页面上的弹窗或浮层挡住了，软件没有点。请调出页面看一下，关掉弹窗后收回，再手动恢复', at: expect.any(Number), detail: '挡在上面的是 div.mask 800×600，12 个字' }
+      { reason: 'covered', message: '2 号商品的“讲解”按钮被页面上的弹窗或浮层挡住了，软件没有点。请在百应页面上把它关掉', at: expect.any(Number), detail: '挡在上面的是 div.mask 800×600，12 个字' }
     ])
     adapter.dispose()
   })

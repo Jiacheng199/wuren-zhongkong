@@ -837,7 +837,7 @@ function start(): void {
       if (signal.reason === 'covered') {
         const summoned = summonForOperator()
         if (summoned && !backgroundInfo) {
-          engine.raiseAlert({ code: 'other', message: `${signal.message}。已把百应页面调出来并暂停，处理好后点“恢复”` })
+          engine.raiseAlert({ code: 'other', message: `${signal.message}。软件已暂停，并把百应页面调到了前面，好了再点“恢复”` })
         }
         return
       }
@@ -845,7 +845,7 @@ function start(): void {
       if (!summonForOperator()) return
       // 登录失效引擎自己会告警；后台讲解那边已经暂停并告警过的不重复发。其余在这里说明为什么把页面调出来了
       const told = before.pausedBy === 'pageSummoned'
-      if (signal.reason !== 'loginExpired' && !told) engine.raiseAlert({ code: 'other', message: `${signal.message}。已把百应页面调出来并暂停，处理好后点“恢复”` })
+      if (signal.reason !== 'loginExpired' && !told) engine.raiseAlert({ code: 'other', message: `${signal.message}。软件已暂停，并把百应页面调到了前面，好了再点“恢复”` })
     }
     const activeBaiyingRules = hotfix?.getActiveRules() ?? BAIYING_RULES_DRAFT
     const overrideManualWhileRunning = (): boolean => config.get().overrideManualWhileRunning !== false

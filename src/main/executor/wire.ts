@@ -383,7 +383,7 @@ export function connectPageToEngine(bridge: Pick<PageBridgeEx, 'onSnapshot' | 'o
       return
     }
     notConsoleSignaled = true
-    signal('notConsole', '百应页面不在直播中控台上了，请调出页面看一下，回到中控台后收回', lastNonConsoleKind === 'shopAdmin' ? '页面在抖店后台' : '页面在别的网址上')
+    signal('notConsole', '百应页面不在直播中控台上了，请点标签栏的“直播中控台”回去', lastNonConsoleKind === 'shopAdmin' ? '页面在抖店后台' : '页面在别的网址上')
   }
 
   const onSnapshot = (snap: PageSnapshotEx): void => {
@@ -676,7 +676,7 @@ export function installPageAdapter(options: InstallOptions): PageAdapter {
         reason: isIdle ? 'idleModal' : 'covered',
         message: isIdle
           ? `百应弹出“检测到您长时间未操作”保护弹窗，挡住了${info.label}，软件没有点。${IDLE_MODAL_HINT}`
-          : `${info.label}被页面上的弹窗或浮层挡住了，软件没有点。请调出页面看一下，关掉弹窗后收回，再手动恢复`,
+          : `${info.label}被页面上的弹窗或浮层挡住了，软件没有点。请在百应页面上把它关掉`,
         at: Date.now(),
         ...(info.blocker ? { detail: `挡在上面的是 ${info.blocker}` } : {})
       })

@@ -9,8 +9,9 @@
  * 这里记下最近一次“有新帧”的时刻，连续 stallMs（默认 6 秒）没有新帧就算停了。
  * 页面的脚本整个卡死时连心跳都报不上来，也一样算“没有新帧”。
  *
- * 不误报：页面在加载、跳转（did-start-loading 到 did-stop-loading 之间）、渲染进程崩溃之后还没重新加载时，
+ * 不误报：整个页面在加载、跳转（主框架 did-start-navigation 到 did-stop-loading 之间）、渲染进程崩溃之后还没重新加载时，
  * 状态是 unknown，不判断；加载完从那一刻起重新计时。
+ * 不漏报：页面里的小框架（iframe）加载也会触发 did-start-loading / did-stop-loading，但页面还是原来那一页，不能重新计时（RD-0026）。
  *
  * 用法（集成会话在 src/main/index.ts 里接，页面桥建好之后）：
  *
@@ -28,8 +29,8 @@ export type RenderStatus = 'ok' | 'stalled' | 'unknown'
 
 /** 只用到 webContents 的这几样，写成最小接口方便测试 */
 export interface RenderWatchContents {
-  on(event: 'did-start-loading' | 'did-stop-loading' | 'render-process-gone' | 'destroyed', listener: (...args: any[]) => void): unknown
-  removeListener(event: 'did-start-loading' | 'did-stop-loading' | 'render-process-gone' | 'destroyed', listener: (...args: any[]) => void): unknown
+  on(event: 'did-start-navigation' | 'did-stop-loading' | 'render-process-gone' | 'destroyed', listener: (...args: any[]) => void): unknown
+  removeListener(event: 'did-start-navigation' | 'did-stop-loading' | 'render-process-gone' | 'destroyed', listener: (...args: any[]) => void): unknown
   isLoading(): boolean
   isDestroyed(): boolean
 }
@@ -84,7 +85,7 @@ export function createRenderWatch(options: RenderWatchOptions): RenderWatch {
   const clearTimer = options.clearInterval ?? ((h: unknown) => clearInterval(h as ReturnType<typeof setInterval>))
 
   let status: RenderStatus = 'unknown'
-  /** 正在加载 / 跳转；或者渲染进程没了、还没重新加载 */
+  /** 整个页面正在加载 / 跳转；或者渲染进程没了、还没重新加载 */
   let loading = wc.isLoading()
   let gone = false
   /** 从这个时刻起算“多久没有新帧” */
@@ -143,11 +144,14 @@ export function createRenderWatch(options: RenderWatchOptions): RenderWatch {
     }
   }
 
-  const onStartLoading = (): void => {
+  const onStartNavigation = (event: { isMainFrame: boolean; isSameDocument: boolean }): void => {
+    if (!event.isMainFrame || event.isSameDocument) return
     loading = true
     setStatus('unknown')
   }
   const onStopLoading = (): void => {
+    // 只是小框架加载完了：还是原来那一页，接着计时
+    if (!loading && !gone) return
     loading = false
     gone = false
     // 新的文档：从现在起重新计时，之前的帧不算
@@ -163,7 +167,7 @@ export function createRenderWatch(options: RenderWatchOptions): RenderWatch {
   const onDestroyed = (): void => dispose()
 
   const offFrames = options.bridge.onFrames(onBeat)
-  wc.on('did-start-loading', onStartLoading)
+  wc.on('did-start-navigation', onStartNavigation)
   wc.on('did-stop-loading', onStopLoading)
   wc.on('render-process-gone', onGone)
   wc.on('destroyed', onDestroyed)
@@ -175,7 +179,7 @@ export function createRenderWatch(options: RenderWatchOptions): RenderWatch {
     clearTimer(timer)
     offFrames()
     if (!wc.isDestroyed()) {
-      wc.removeListener('did-start-loading', onStartLoading)
+      wc.removeListener('did-start-navigation', onStartNavigation)
       wc.removeListener('did-stop-loading', onStopLoading)
       wc.removeListener('render-process-gone', onGone)
       wc.removeListener('destroyed', onDestroyed)

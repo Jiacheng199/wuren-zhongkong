@@ -4,6 +4,8 @@
  * 停帧的做法：在预加载脚本那个隔离环境里扣住 requestAnimationFrame，页面别的都照常。
  * 帧心跳、“点之前等新的一帧”走的都是真的代码，Mac 和 Windows 上表现一样。
  */
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { launchApp, launchWithScreen, sleep, until, type App } from './app'
 import { enabled, kit, mockConfig, requireBuild } from './kit'
@@ -19,6 +21,9 @@ async function prepare(app: App) {
     h.clicks = 0
     const input = h.home.sendInputEvent.bind(h.home)
     h.home.sendInputEvent = e => { if (e.type === 'mouseDown') h.clicks++; input(e) }
+    h.wakes = 0
+    const repaint = h.home.invalidate.bind(h.home)
+    h.home.invalidate = () => { h.wakes++; repaint() }
     // 999 是预加载脚本所在的隔离环境
     h.freeze = on => h.home.executeJavaScriptInIsolatedWorld(999, [{ code: on
       ? 'if (!window.__raf) { window.__raf = window.requestAnimationFrame; window.__held = []; window.requestAnimationFrame = cb => { window.__held.push(cb); return 0 } } true'
@@ -28,7 +33,14 @@ async function prepare(app: App) {
     ...k,
     freeze: (on: boolean) => app.run('await h.freeze(arg)', on),
     clicks: () => app.run<number>('return h.clicks'),
+    /** 要求整页重画过几次 */
+    wakes: () => app.run<number>('return h.wakes'),
     shown: () => app.run<boolean>('return h.view.getVisible()'),
+    /** 运营在标签栏上点大屏那个标签，原页藏到后面 */
+    hide: async () => {
+      await app.run("const bar = h.electron.webContents.getAllWebContents().find(w => w.getURL().includes('/webTabs/index.html')); await bar.executeJavaScript(\"document.querySelector('.tab button').click()\", true)")
+      await until('原页藏起来', () => app.run<boolean>('return !h.view.getVisible()'))
+    },
     pageWindow: () => app.js<PageWindow>('console', 'window.wzk.getPageWindowState()'),
     stallAlert: async () => (await k.state()).alerts.find((a) => a.code === 'pageStalled'),
     explain: (n: number) => app.js<{ ok: boolean }>('console', `window.wzk.explainNow(${n})`),
@@ -73,6 +85,8 @@ describe.skipIf(!enabled)('联调：百应原页藏着时停止刷新', { timeou
       expect((await k.state()).mode).toBe('running')
       expect(await k.shown()).toBe(false)
       expect(await k.pageWindow()).toMatchObject({ rendering: 'stalled', hidden: true })
+      // 告警里说“正在试着让它重新刷新”：真的要求重画了一次
+      expect(await k.wakes()).toBe(1)
       at = Date.now()
       await k.explain(6)
       const later = await k.result(6, at)
@@ -99,8 +113,7 @@ describe.skipIf(!enabled)('联调：百应原页藏着时停止刷新', { timeou
       await until('红字和“查看百应页面”按钮', () => app.js<boolean>('console', `(() => { const box = document.querySelector('.op-stalled'); const btn = box && [...box.querySelectorAll('button')].find(b => b.textContent.includes('查看百应页面')); if (!btn) return false; btn.click(); return true })()`), 14_000)
       await until('原页到前面', k.shown)
       expect((await k.state()).mode).toBe('running')
-      await app.run("const bar = h.electron.webContents.getAllWebContents().find(w => w.getURL().includes('/webTabs/index.html')); await bar.executeJavaScript(\"document.querySelector('.tab button').click()\", true)")
-      await until('又藏起来', async () => !(await k.shown()))
+      await k.hide()
 
       // 连着停满约 20 秒：暂停，原页调到前面
       await until('暂停', async () => (await k.state()).mode === 'paused', 30_000)
@@ -126,6 +139,55 @@ describe.skipIf(!enabled)('联调：百应原页藏着时停止刷新', { timeou
     }
   })
 
+  it('原页在前面时停了很久：刚好起来就切走，不误暂停；这时弹出“长时间未操作”弹窗，等满约 20 秒点不了就暂停并告警', async () => {
+    requireBuild()
+    const app = await launch()
+    try {
+      const k = await prepare(app)
+      await k.resume()
+      const front = async () => {
+        await app.js('console', 'window.wzk.setPageSummoned(true)')
+        await until('原页到前面', k.shown)
+      }
+      await front()
+      await k.freeze(true)
+      await sleep(23_000)
+      expect(await k.pageWindow()).toMatchObject({ rendering: 'stalled', hidden: false })
+      expect((await k.state()).mode).toBe('running')
+      expect(await k.stallAlert()).toBeUndefined()
+      // 画起来了，运营马上切走：掐着一次心跳刚报完，下一次要再过 2 秒，软件还以为停着
+      await app.run("await new Promise((r) => h.home.ipc.once('page:frames', r)); await h.freeze(false)")
+      await k.hide()
+      await sleep(4000)
+      expect((await k.state()).mode).toBe('running')
+      expect(await k.shown()).toBe(false)
+      expect(await k.stallAlert()).toBeUndefined()
+
+      await front()
+      await k.freeze(true)
+      await sleep(1500)
+      const modalAt = Date.now()
+      await app.js('page', 'window.__mock.setIdleModal(true); true')
+      await until('等不到新的一帧，暂停', async () => (await k.state()).mode === 'paused', 35_000)
+      expect(Date.now() - modalAt).toBeGreaterThan(18_000)
+      expect(await k.clicks()).toBe(0)
+      const s = await k.state()
+      expect(s.pausedBy).toBe('pageSummoned')
+      expect(s.alerts.find((a) => a.code === 'pageBlocked')?.message).toContain('一直没有刷新，软件没有点')
+      // 又画起来了：暂停着不点；运营点“恢复”，软件才去点弹窗
+      await k.freeze(false)
+      await sleep(3000)
+      expect(await k.clicks()).toBe(0)
+      await k.resume()
+      await until('弹窗被点掉', () => app.js<boolean>('page', '!window.__mock.state.idleModal'))
+      expect(await k.clicks()).toBe(1)
+      await until('弹窗的告警收掉', async () => !(await k.state()).alerts.some((a) => a.code === 'pageBlocked'))
+      expect(await k.problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
+    } finally {
+      await app.close()
+    }
+  })
+
   it('开着配置面板、又停在别的标签：一样先告警，回复不往页面上点；停满约 20 秒才暂停，原页真的露出来', async () => {
     requireBuild()
     const app = await launch()
@@ -138,6 +200,9 @@ describe.skipIf(!enabled)('联调：百应原页藏着时停止刷新', { timeou
       await k.untilUptime(12)
       await k.freeze(true)
       const frozenAt = Date.now()
+      // 停着的时候页面里的小框架一直在加载，不能让“停了多久”重新算
+      await app.run("h.frameLoads = 0; h.home.on('did-stop-loading', () => h.frameLoads++)")
+      await app.js('page', "setInterval(() => { document.getElementById('small')?.remove(); const f = document.createElement('iframe'); f.id = 'small'; f.hidden = true; f.srcdoc = '<p>1</p>'; document.body.append(f) }, 4000); true")
       await app.js('page', "__mock.addComment('观众', '能开票吗')")
       const reply = await k.waitRecent('自动回复的结果', (r) => r.kind === 'replyComment' && r.status !== 'executing', 15_000)
       expect(reply).toMatchObject({ status: 'failed' })
@@ -149,6 +214,7 @@ describe.skipIf(!enabled)('联调：百应原页藏着时停止刷新', { timeou
       expect(await app.run('return !!h.find("config")')).toBe(true)
       await until('暂停', async () => (await k.state()).mode === 'paused', 30_000)
       expect(Date.now() - frozenAt).toBeGreaterThan(18_000)
+      expect(await app.run<number>('return h.frameLoads')).toBeGreaterThanOrEqual(3)
       await until('原页露出来', k.shown)
       expect((await k.stallAlert())?.message).toContain('已暂停')
       expect(await k.clicks()).toBe(0)
@@ -174,6 +240,27 @@ describe.skipIf(!enabled)('联调：百应原页藏着时停止刷新', { timeou
       await until('登录失效的告警', async () => (await k.state()).alerts.some((a) => a.code === 'loginExpired'))
       await until('原页调到前面', k.shown)
       expect((await k.state()).mode).toBe('paused')
+      expect(await k.problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
+    } finally {
+      await app.close()
+    }
+  })
+
+  it('藏在别的标签后面时跳到别处：暂停，把原页调到前面，告警不重复发', async () => {
+    requireBuild()
+    const app = await launch()
+    try {
+      const k = await prepare(app)
+      await k.resume()
+      expect(await k.shown()).toBe(false)
+      const file = join(app.dataRoot, 'elsewhere.html')
+      writeFileSync(file, '<!doctype html><p>别的页面</p>', 'utf8')
+      await app.run('await h.home.loadFile(arg)', file)
+      await until('原页调到前面', k.shown, 15_000)
+      const s = await k.state()
+      // 能操作的时候，跳走的那一刻后台讲解已经暂停并告警过，这里只调出来、不重复发
+      expect(s.alerts.map((a) => a.message)).toEqual(['百应页面已重新加载，已暂停。请核对百应后手动恢复'])
+      expect(s.mode).toBe('paused')
       expect(await k.problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
     } finally {
       await app.close()

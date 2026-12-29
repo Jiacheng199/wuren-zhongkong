@@ -14,6 +14,9 @@ export const IDLE_MODAL_CLICKED_PAUSED_ALERT_MESSAGE =
   `百应“检测到您长时间未操作”保护弹窗还在。软件已经点过一次“恢复”，没等到它关掉就暂停了，不会再点。${IDLE_MODAL_HINT}`
 export const IDLE_MODAL_AUTO_FAIL_ALERT_MESSAGE =
   `自动点击百应“检测到您长时间未操作”保护弹窗“恢复”未成功，已切回百应原页并暂停。${IDLE_MODAL_HINT}`
+/** 页面一直没有刷新，等到最后也没点（RD-0026） */
+export const IDLE_MODAL_UNDRAWN_ALERT_MESSAGE =
+  `百应弹出“检测到您长时间未操作”保护弹窗，但百应页面一直没有刷新，软件没有点，已切回百应原页并暂停。${IDLE_MODAL_HINT}；弹窗点不动就先点标签栏左边的重新加载`
 export const IDLE_MODAL_COOLDOWN_ALERT_MESSAGE =
   `百应“检测到您长时间未操作”保护弹窗短时间内再次弹出，为防止循环点击已切回百应原页并暂停。${IDLE_MODAL_HINT}`
 export const IDLE_MODAL_SUMMON_MESSAGE =

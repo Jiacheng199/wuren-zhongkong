@@ -20,7 +20,8 @@ import {
   IDLE_MODAL_CLICKED_PAUSED_ALERT_MESSAGE,
   IDLE_MODAL_COOLDOWN_ALERT_MESSAGE,
   IDLE_MODAL_PAUSED_ALERT_MESSAGE,
-  IDLE_MODAL_SUMMON_MESSAGE
+  IDLE_MODAL_SUMMON_MESSAGE,
+  IDLE_MODAL_UNDRAWN_ALERT_MESSAGE
 } from './blockerMessage'
 import type { SummonSignal } from './wire'
 
@@ -31,8 +32,10 @@ export const IDLE_MODAL_DEFAULTS = {
   verifyTimeoutMs: 1500,
   /** 回读轮询间隔（毫秒） */
   verifyPollMs: 120,
-  /** 页面没有在刷新时先不点，隔这么久再看（毫秒）。一直不刷新的，主进程会暂停，这里跟着停手（RD-0026） */
-  undrawnRetryMs: 1000
+  /** 页面没有在刷新时先不点，隔这么久再看（毫秒，RD-0026） */
+  undrawnRetryMs: 1000,
+  /** 同一个弹窗因为页面不刷新等满这么久还点不了，就按没成处理：告警、暂停、调到前面（毫秒）。原页在前面时停了没有别处管 */
+  undrawnLimitMs: 20_000
 } as const
 
 export interface IdleModalDismisserOptions {
@@ -96,8 +99,17 @@ export function createIdleModalDismisser(options: IdleModalDismisserOptions): Id
   /** 本轮弹窗上已经点过“恢复”：之后不能再说“软件未点击” */
   let clickedForCurrentModal = false
   let undrawnTimer: ReturnType<typeof setTimeout> | undefined
+  /** 本轮弹窗从什么时候起因为页面不刷新在等 */
+  let undrawnSince: number | undefined
 
-  const retryWhenDrawn = (): void => {
+  /** 页面没有在刷新，看到的位置可能是旧的：先不点，过一会再看；等太久了就交给人工 */
+  const waitForDraw = (): void => {
+    undrawnSince ??= now()
+    const waitedMs = now() - undrawnSince
+    if (waitedMs >= IDLE_MODAL_DEFAULTS.undrawnLimitMs) {
+      escalate(`百应页面没有在刷新，等了 ${Math.round(waitedMs / 1000)} 秒，一次都没有点`, IDLE_MODAL_UNDRAWN_ALERT_MESSAGE)
+      return
+    }
     clearTimeout(undrawnTimer)
     undrawnTimer = setTimeout(() => {
       if (lastSnap && isLiveIdleModal(lastSnap)) void attemptAutoDismiss(lastSnap)
@@ -123,6 +135,7 @@ export function createIdleModalDismisser(options: IdleModalDismisserOptions): Id
   const clearModalState = (): void => {
     failedForCurrentModal = false
     clickedForCurrentModal = false
+    undrawnSince = undefined
     if (alertRaised) {
       alertRaised = false
       alertMessage = ''
@@ -200,7 +213,7 @@ export function createIdleModalDismisser(options: IdleModalDismisserOptions): Id
 
       const located = await bridge.locate({ type: 'idleProtectionResume', passive: true })
       if (signal.aborted || disposed) return
-      if (located.undrawn) return retryWhenDrawn()
+      if (located.undrawn) return waitForDraw()
       if (!located.found || !located.visible || located.disabled || !located.rect || located.text?.trim() !== '恢复') {
         lastAttemptAt = now()
         escalate(
@@ -223,7 +236,7 @@ export function createIdleModalDismisser(options: IdleModalDismisserOptions): Id
         const recheck = await bridge.locate({ type: 'idleProtectionResume', passive: true })
         const r = recheck.rect
         if (recheck.undrawn) {
-          retryWhenDrawn()
+          waitForDraw()
           throw new ClickAbortedError()
         }
         if (
@@ -338,6 +351,7 @@ export function createIdleModalDismisser(options: IdleModalDismisserOptions): Id
       if (allowAutoClick && isLiveIdleModal(lastSnap) && !inFlight) {
         failedForCurrentModal = false
         summonSignaled = false
+        undrawnSince = undefined
         void attemptAutoDismiss(lastSnap)
       }
     })

@@ -4,6 +4,7 @@ import type { EngineState, LogEntry } from '@shared/types'
 import type { LocateResultEx, LocateTargetEx, PageSnapshotEx } from '../../preload/page/protocol'
 import { ClickAbortedError, type PageBridgeEx } from './bridge'
 import { createIdleModalDismisser } from './idleModalDismiss'
+import { IDLE_MODAL_UNDRAWN_ALERT_MESSAGE } from './blockerMessage'
 import type { SummonSignal } from './wire'
 
 const BTN_RECT = { x: 420, y: 310, width: 88, height: 36 }
@@ -204,6 +205,50 @@ describe('RD-0072：百应“长时间未操作”闲置保护弹窗自动点击
         expect(h.summons).toEqual([])
         h.dismisser.dispose()
       }
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('RD-0026：页面一直不刷新：同一个弹窗等满 20 秒就告警、暂停、调到前面，不无限重试；运营点“恢复”后重新等', async () => {
+    vi.useFakeTimers()
+    try {
+      let drawing = false
+      let asks = 0
+      const h = makeHarness({ mode: 'running', undrawn: () => !drawing && ++asks > 0 })
+      const tick = async (sec: number) => {
+        for (let i = 0; i < sec; i++) {
+          h.advance(1000)
+          await vi.advanceTimersByTimeAsync(1000)
+        }
+      }
+      h.emitSnap({ modalOpen: true })
+      await tick(19)
+      expect(h.summons).toEqual([])
+      expect(h.alerts).toEqual([])
+      await tick(2)
+      expect(h.clicks).toBe(0)
+      expect(h.summons.map((s) => s.reason)).toEqual(['idleModal'])
+      expect(h.alerts).toEqual([{ code: 'pageBlocked', message: IDLE_MODAL_UNDRAWN_ALERT_MESSAGE }])
+      expect(h.logs).toHaveLength(1)
+      expect(h.logs[0]!.detail).toContain('等了 20 秒，一次都没有点')
+      // 上层收到信号会暂停。之后不再问页面，告警也不改口
+      h.setMode('paused')
+      const before = asks
+      h.emitSnap()
+      await tick(5)
+      expect(asks).toBe(before)
+      expect(h.alerts).toHaveLength(1)
+      // 运营点“恢复”，弹窗还在、页面也还没好：重新等，不马上又暂停；画起来就点掉
+      h.setMode('running')
+      await tick(10)
+      expect(h.summons).toHaveLength(1)
+      drawing = true
+      await tick(2)
+      expect(h.clicks).toBe(1)
+      expect(h.modalOpen).toBe(false)
+      expect(h.summons).toHaveLength(1)
+      h.dismisser.dispose()
     } finally {
       vi.useRealTimers()
     }

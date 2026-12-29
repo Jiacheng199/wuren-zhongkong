@@ -983,7 +983,7 @@ describe('RD-0087：一下没读全、没就绪只算这一次没成，真故障
     let target = 0
     let clicks = 0
     let reads = 0
-    const hooks: { view?: () => void; read?: () => void } = {}
+    const hooks: { view?: () => void; read?: () => void; box?: () => object } = {}
     const listeners = new Set<(s: PageSnapshotEx) => void>()
     const plain = (): PageSnapshotEx => ({ ...buildSnap(items, [1, 2, 3, 4, 5, 6], explaining, Date.now()), cartPartial: false, ...base })
     const source = {
@@ -1002,7 +1002,10 @@ describe('RD-0087：一下没读全、没就绪只算这一次没成，真故障
         }
       },
       scrollCartBy: async () => 0,
+      readComments: async () => [],
+      readInput: async (key: string) => (key === 'commentInput' ? { found: true, count: 1, value: '', editable: true, placeholder: '回复观众' } : { found: false, count: 0 }),
       locate: async (t: { cartIndex?: number; type?: string }) => {
+        if (t.type === 'input') return hooks.box!()
         target = t.cartIndex!
         return { found: true, visible: true, rect: BTN_RECT, text: t.type === 'cartButton' ? '弹出讲解卡' : explaining === t.cartIndex ? '取消讲解' : '讲解' }
       },
@@ -1025,7 +1028,7 @@ describe('RD-0087：一下没读全、没就绪只算这一次没成，真故障
       const record = makeExplainRecord(n, ++at)
       return exec.execute(kind === 'explain' ? record : { ...record, id: `act-pop-${at}`, kind, reason: { type: 'keepExplain', cartIndex: n, round: 1 } }, new AbortController().signal)
     }
-    return { bg, front, engine, run, push, hooks, onSummonOriginal, clicks: () => clicks, dispose: () => { bg.dispose(); connection.dispose() } }
+    return { bg, exec, front, engine, run, push, hooks, onSummonOriginal, clicks: () => clicks, dispose: () => { bg.dispose(); connection.dispose() } }
   }
   const running = (t: ReturnType<typeof setup>) => {
     expect(t.engine.getState().mode).toBe('running')
@@ -1061,6 +1064,19 @@ describe('RD-0087：一下没读全、没就绪只算这一次没成，真故障
     expect(t.bg.ready()).toBe(true)
     expect(await t.run('explain', 3)).toMatchObject({ ok: true, verified: true })
     expect(t.clicks()).toBe(1)
+    t.dispose()
+  })
+
+  it('RD-0026：找到回复框以后、点之前一刻才停止刷新：不点，不算连续失败，说清是页面没在刷新', async () => {
+    const t = setup()
+    let asks = 0
+    t.hooks.box = () => ({ found: true, rect: BTN_RECT, text: '回复观众', ...(++asks === 1 ? { visible: true } : { visible: false, hidden: 'blocked', undrawn: true }) })
+    const record: ActionRecord = { ...makeExplainRecord(3, Date.now() + 1000), kind: 'replyComment', feature: 'F4', reason: { type: 'comment', text: '能开票吗', answerId: 'a1' }, replyText: '可以备注抬头' }
+    const result = await t.exec.execute(record, new AbortController().signal)
+    expect(asks).toBe(2)
+    expect(result).toMatchObject({ ok: false, verified: false, pageBusy: true, detail: expect.stringContaining('没有在刷新') })
+    expect(t.clicks()).toBe(0)
+    running(t)
     t.dispose()
   })
 

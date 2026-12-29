@@ -99,13 +99,91 @@ describe('原页藏着时停止刷新（RD-0026）', () => {
     expect(t.did.slice(5)).toEqual(['收告警'])
   })
 
-  it('点了“恢复”又藏回去、其实一直没好：马上再暂停、再调出来', () => {
+  it('点了“恢复”又藏回去、其实一直没好：重新告警再等，还是不行才又暂停、调出来', () => {
     const t = setup()
     t.run(22, false)
     t.state.mode = 'running'
     t.state.hidden = true
-    t.run(2, false)
-    expect(t.did.slice(5)).toEqual(['收告警', '唤醒', '暂停 pageSummoned', '调到前面', '告警'])
+    t.run(12, false)
+    expect(t.did.slice(5)).toEqual(['收告警', '唤醒', '告警'])
+    t.run(6, false)
+    expect(t.did.slice(8)).toEqual(['暂停 pageSummoned', '调到前面', '告警'])
+  })
+
+  it('在前面时已经停了很久，才切到后面：先告警再等，不马上暂停；一直不行约 14 秒后才暂停', () => {
+    const t = setup({ hidden: false })
+    t.run(60, false)
+    t.state.hidden = true
+    vi.advanceTimersByTime(1000)
+    expect(t.did).toEqual(['唤醒', '告警'])
+    expect(t.alerts[0]).toContain('已经 61 秒没有刷新')
+    expect(t.alerts[0]).toContain('再过 14 秒还不行会暂停')
+    expect(t.state.mode).toBe('running')
+    t.run(12, false)
+    expect(t.state.mode).toBe('running')
+    t.run(4, false)
+    expect(t.did.slice(2)).toEqual(['暂停 pageSummoned', '调到前面', '告警'])
+  })
+
+  it('在前面停了 23 秒，刚画起来就切走，心跳还没报上来：不暂停，心跳一到就收掉告警', () => {
+    const t = setup({ hidden: false })
+    t.run(22, false)
+    vi.advanceTimersByTime(1000)
+    t.state.hidden = true
+    vi.advanceTimersByTime(1000)
+    expect(t.state.mode).toBe('running')
+    t.run(2, true)
+    expect(t.did).toEqual(['唤醒', '告警', '收告警'])
+    t.run(30, true)
+    expect(t.did).toHaveLength(3)
+    expect(t.state.mode).toBe('running')
+  })
+
+  it('藏着正常刷新时电脑睡了一小时：醒来先告警再等，画起来就收掉', () => {
+    const t = setup()
+    vi.setSystemTime(Date.now() + 3_600_000)
+    vi.advanceTimersByTime(1000)
+    expect(t.did).toEqual(['唤醒', '告警'])
+    t.run(2, true)
+    expect(t.did.slice(2)).toEqual(['收告警'])
+    expect(t.state.mode).toBe('running')
+  })
+
+  it('停着的时候调到前面看了一眼又藏回去：重新告警、重新等', () => {
+    const t = setup()
+    t.run(16, false)
+    t.state.hidden = false
+    t.run(10, false)
+    expect(t.did).toEqual(['唤醒', '告警'])
+    t.state.hidden = true
+    t.run(12, false)
+    expect(t.did.slice(2)).toEqual(['唤醒', '告警'])
+    expect(t.alerts[1]).toMatch(/已经 2[78] 秒没有刷新/)
+    t.run(6, false)
+    expect(t.did.slice(4)).toEqual(['暂停 pageSummoned', '调到前面', '告警'])
+  })
+
+  it('暂停着已经停了很久，运营点“恢复”：先告警再等，不马上又暂停', () => {
+    const t = setup({ mode: 'paused' })
+    t.run(40, false)
+    t.state.mode = 'running'
+    t.run(12, false)
+    expect(t.did).toEqual(['唤醒', '告警', '唤醒', '告警'])
+    expect(t.alerts[1]).toContain('软件没有暂停')
+    t.run(6, false)
+    expect(t.did.slice(4)).toEqual(['暂停 pageSummoned', '调到前面', '告警'])
+  })
+
+  it('停着的时候页面里的小框架一直在加载：照样满 20 秒暂停，时长不少算', () => {
+    const t = setup()
+    for (let i = 0; i < 6; i++) {
+      t.wc.emit('did-start-loading')
+      t.wc.emit('did-start-navigation', { isMainFrame: false, isSameDocument: false })
+      t.wc.emit('did-stop-loading')
+      t.run(4, false)
+    }
+    expect(t.did).toEqual(['唤醒', '告警', '暂停 pageSummoned', '调到前面', '告警'])
+    expect(t.guard.feedbackLine()).toContain('1 次，最长 24 秒，现在正停着，已经 24 秒')
   })
 
   it('本来就暂停着：只告警，不抢着把原页调到前面', () => {
@@ -138,12 +216,14 @@ describe('原页藏着时停止刷新（RD-0026）', () => {
   it('停着的时候页面重新加载：加载时不判断，画出来了才算恢复', () => {
     const t = setup()
     t.run(10, false)
-    t.wc.emit('did-start-loading')
+    t.wc.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
     t.run(30, false)
     expect(t.did).toEqual(['唤醒', '告警'])
     t.wc.emit('did-stop-loading')
     t.run(4, true)
     expect(t.did).toEqual(['唤醒', '告警', '收告警'])
+    // 从最后一帧算到又画起来，重新加载不让时长变短
+    expect(t.guard.feedbackLine()).toContain('1 次，最长 42 秒，现在没停')
   })
 
   it('dispose 之后不再看', () => {

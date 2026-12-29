@@ -18,6 +18,14 @@ class FakeContents extends EventEmitter implements RenderWatchContents {
   startLoading(): void {
     this.loading = true
     this.emit('did-start-loading')
+    this.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+  }
+  /** 页面里插了一个小框架（iframe），或者页面自己换了一下网址里的参数：页面还是原来那一页 */
+  subframeLoad(): void {
+    this.emit('did-start-loading')
+    this.emit('did-start-navigation', { isMainFrame: false, isSameDocument: false })
+    this.emit('did-stop-loading')
+    this.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true })
   }
   stopLoading(): void {
     this.loading = false
@@ -141,6 +149,19 @@ describe('帧心跳', () => {
     expect(events).toEqual([])
     run(2000, 0)
     expect(watch.getStatus()).toBe('stalled')
+  })
+
+  it('只是页面里的小框架在加载：不重新计时，该算停的照样算停，一直不变回“不判断”（RD-0026）', () => {
+    const { wc, watch, events, run } = setup()
+    run(2000, 60)
+    for (let i = 0; i < 6; i++) {
+      wc.subframeLoad()
+      run(4000, 0)
+    }
+    expect(events).toEqual(['停了 6000'])
+    expect(watch.getInfo()).toMatchObject({ status: 'stalled', noFrameMs: 24_000 })
+    wc.subframeLoad()
+    expect(watch.getInfo()).toMatchObject({ status: 'stalled', noFrameMs: 24_000 })
   })
 
   it('一开始页面就在加载：加载完之前不判断', () => {
