@@ -20,7 +20,9 @@ const ROWS = [
   ['HAO-五', '10005', '白色', '五号面料丙', '五号内里丁', '是', '6', '732.5', '218.9', '8643', 'GC-五', '内部说明五'],
   ['HAO-九九', '90099', '红色', '页外面料戊', '页外内里己', '是', '7', '733.5', '217.9', '8644', 'GC-九九', '内部说明九九']
 ]
-/** 内部列的值、货号、商品 ID、假页面上 3 号和 5 号的价格、昵称 */
+/** 界面也不该拿到的：内部列的值、页面上没有的那一款 */
+const INTERNAL = /GC-|内部说明|73[123]\.5|21[789]\.9|864[234]|90099/
+/** 不能给模型的：再加上货号、商品 ID、假页面上 3 号和 5 号的价格、昵称 */
 const PRIVATE = /HAO-|GC-|内部说明|73[123]\.5|21[789]\.9|864[234]|1000[35]|90099|¥|129|价格 |鹤望兰/
 
 describe.skipIf(!enabled)('联调：商品资料进评论回复', { timeout: 120_000 }, () => {
@@ -61,7 +63,9 @@ describe.skipIf(!enabled)('联调：商品资料进评论回复', { timeout: 120
         { label: '内里加绒', value: '不加绒' },
         { label: '跟高', value: '4 厘米' }
       ])
-      expect(JSON.stringify(view)).not.toMatch(PRIVATE)
+      expect(JSON.stringify(view)).not.toMatch(INTERNAL)
+      // 货号和商品 ID 只给界面看（RD-0101）
+      expect(view.rows[2]).toMatchObject({ productId: '10003', styleNos: ['HAO-三'] })
 
       // 软件刚打开时到的评论算页面上原来就有的，不问模型（同链路 13）
       await until('过了评论助手的启动宽限期', async () => (await k.uptime()) - startedAt > 9, 30_000)

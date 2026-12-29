@@ -107,11 +107,11 @@ describe('手动表和页面对不对得上', () => {
     for (const extra of [{ productId: A }, { pageRowId: A }]) expect(build(extra)).toMatchObject({ info: 'linked', facts: [{ label: '鞋面材料', value: '牛反绒' }] })
     expect(build({}).info).toBe('ambiguous')
   })
-  it('给配置页看的只有序号、标题、资料，对上的不带商品 ID，也不带手动表的价格', () => {
+  it('给界面看的只有序号、标题、商品 ID、资料，不带手动表的价格；没传产品信息表就不带货号', () => {
     const view = sessionProductsView(buildSessionProducts({ products: [manual({})], cart: [row(1, { title: '测试款德比鞋' }), row(2, { productId: A }), row(3)], catalog }), { count: 2 })
     expect(view).toMatchObject({ linked: 1, catalog: { count: 2 } })
     expect(view.rows.map((r) => [r.cartIndex, r.info])).toEqual([[1, 'noId'], [2, 'linked'], [3, 'noId']])
-    expect(JSON.stringify(view)).not.toMatch(new RegExp(`${A}|price|knowledge|T01`))
+    expect(JSON.stringify(view)).not.toMatch(/price|knowledge|T01/)
   })
 })
 describe('先认页面这一行的编号，再认手动表和标题', () => {
@@ -157,10 +157,27 @@ describe('先认页面这一行的编号，再认手动表和标题', () => {
   it('没读到编号（行标识不像商品 ID 也算）、标题也对不上：noId', () => {
     expect(build({ cart: [row(1), row(2, { pageRowId: 'row-2' })] }).map((s) => s.info)).toEqual(['noId', 'noId'])
   })
-  it('给界面的：只有“表里没有”的带商品 ID，另外数出读到编号的有几个', () => {
-    const v = sessionProductsView(build({ cart: [row(1), row(2, { pageRowId: B }), row(3, { pageRowId: C }), row(4, { title: '切尔西短靴', pageRowId: B })] }), { count: 2 })
-    expect(v).toMatchObject({ withId: 3, linked: 1 })
-    expect(v.rows.map((r) => [r.info, r.productId])).toEqual([['noId', undefined], ['linked', undefined], ['notFound', C], ['ambiguous', undefined]])
+  it('给界面的：读到商品 ID 的都带上，货号只按 ID 查，不按标题；另外数出读到 ID 的有几个', () => {
+    const cart = [row(1), row(2, { pageRowId: B }), row(3, { pageRowId: C }), row(4, { title: '切尔西短靴', pageRowId: B }), row(5, { title: '切尔西短靴' }), row(6, { pageRowId: 'row-6' })]
+    const v = sessionProductsView(build({ cart }), { count: 2 }, { resolve: (q) => t2.resolve(q, () => []) })
+    expect(v).toMatchObject({ withId: 3, linked: 2 })
+    expect(v.rows.map((r) => [r.info, r.productId, r.styleNos])).toEqual([
+      ['noId', undefined, undefined],
+      ['linked', B, ['NEW']],
+      ['notFound', C, 'notFound'],
+      // 标题碰巧和 A 那一款一样，货号还是 B 的
+      ['ambiguous', B, ['NEW']],
+      // 标题对得上，但没读到 ID：资料照挂，货号不写
+      ['linked', undefined, undefined],
+      ['noId', undefined, undefined]
+    ])
+  })
+  it('一个 ID 几个颜色就几个货号；货号没填不拿“ID+编号”充数；表是空的、一个 ID 对上两款，各说各的', () => {
+    const nos = (cart: CartRow[], t: Pick<typeof table, 'resolve'> | undefined) =>
+      sessionProductsView(buildSessionProducts({ products: [], cart }), { count: 0 }, { resolve: (q) => t?.resolve(q, () => []) ?? { ok: false, reason: 'empty' } }).rows.map((r) => r.styleNos)
+    expect(nos([row(1, { pageRowId: A }), row(2, { pageRowId: B })], table)).toEqual([['T01-黑', 'T01-棕'], []])
+    expect(nos([row(1, { pageRowId: A })], undefined)).toEqual(['empty'])
+    expect(nos([row(1, { pageRowId: A })], buildTable([['货号', '商品ID'], ['甲', A], ['乙', A]]))).toEqual(['ambiguous'])
   })
   it('讲解行没核实、又不在列表里：序号可能已经移位，只回答“这个”，点了号码的不用它', async () => {
     const seen = async (comment: string, products: Product[] = []): Promise<ReplyModelInput['products']> => {

@@ -13,9 +13,9 @@ import { SESSION_POLL_MS } from './useSessionProducts'
 const TITLES = ['小白鞋', '乐福鞋', '短靴', '凉鞋']
 const VIEW = {
   rows: [
-    { cartIndex: 1, title: '小白鞋', info: 'linked', facts: [{ label: '鞋面材料', value: '牛反绒' }] },
-    { cartIndex: 2, title: '乐福鞋', info: 'linked' },
-    { cartIndex: 3, title: '短靴', info: 'notFound' },
+    { cartIndex: 1, title: '小白鞋', info: 'linked', facts: [{ label: '鞋面材料', value: '牛反绒' }], productId: '3800000000000000001', styleNos: ['T01-黑', 'T01-棕'] },
+    { cartIndex: 2, title: '乐福鞋', info: 'linked', productId: '3800000000000000002', styleNos: [] },
+    { cartIndex: 3, title: '短靴', info: 'notFound', productId: '3800000000000000003', styleNos: 'notFound' },
     { cartIndex: 4, title: '凉鞋', info: 'ambiguous' },
     // 只写在手动表里，页面上没有
     { cartIndex: 9, title: '手动表里的老商品', info: 'linked' }
@@ -72,17 +72,17 @@ const click = (el: HTMLElement | undefined) => act(async () => el!.click())
 const rows = () => [...host.querySelectorAll('.session-products tbody tr')].map((r) => [...r.querySelectorAll('td')].map((d) => d.textContent))
 
 describe('本场商品（自动）', () => {
-  it('第一块就是它：只算页面上读到的，每一行写明挂没挂上，点开看资料', async () => {
+  it('第一块就是它：只算页面上读到的，每一行写明货号、商品 ID、挂没挂上，点开看资料', async () => {
     await render(products())
     expect(host.querySelector('h2')!.textContent).toBe('本场商品（自动）')
     expect(host.querySelector('.session-count')!.textContent).toBe('读到 4 个，挂上 2 个')
     expect(host.textContent).toContain('产品信息更新于 12/28 09:05，共 12 款（飞书）')
     expect(host.textContent).not.toContain('还没读全')
     expect(rows()).toEqual([
-      ['1', '小白鞋', '已挂上，看资料'],
-      ['2', '乐福鞋', '已挂上，资料是空的'],
-      ['3', '短靴', '信息表里没有'],
-      ['4', '凉鞋', '对上不止一个，没挂']
+      ['1', '小白鞋货号 T01-黑、T01-棕ID 3800000000000000001', '已挂上，看资料'],
+      ['2', '乐福鞋货号 没读到ID 3800000000000000002', '已挂上，资料是空的'],
+      ['3', '短靴货号 表里没有ID 3800000000000000003', '信息表里没有'],
+      ['4', '凉鞋商品 ID 没读到', '对上不止一个，没挂']
     ])
     await click(button('看资料'))
     expect(rows()[1]).toEqual(['鞋面材料牛反绒'])
@@ -116,7 +116,7 @@ describe('本场商品（自动）', () => {
     await render(products())
     expect(host.textContent).toContain('还缺 3 个。到直播控制的操作台点“读全部商品”')
     expect(host.textContent).toContain('产品信息表还是空的　⚠ 缓存读不出来')
-    expect(rows()).toEqual([['1', '小白鞋', '信息表还是空的']])
+    expect(rows()).toEqual([['1', '小白鞋商品 ID 没读到', '信息表还是空的']])
 
     getCartRead.mockResolvedValue(null)
     getState.mockResolvedValueOnce(pageState([]))
@@ -162,8 +162,8 @@ describe('本场商品（自动）', () => {
     getSessionProducts.mockResolvedValue({ rows: saved.map((p) => ({ cartIndex: p.cartIndex, title: p.title, info: 'ambiguous' as ProductInfoStatus })), linked: 0, catalog: { count: 5 } })
     await render(products(config({ products: saved })))
     expect(rows()).toEqual([
-      ['1', '【直播专享】小白鞋女款', '标题和手动表的不一样，没挂'],
-      ['2', '乐福鞋', '对上不止一个，没挂']
+      ['1', '【直播专享】小白鞋女款商品 ID 没读到', '标题和手动表的不一样，没挂'],
+      ['2', '乐福鞋商品 ID 没读到', '对上不止一个，没挂']
     ])
   })
 })
