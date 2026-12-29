@@ -126,7 +126,7 @@ async function setup(o: SetupOptions = {}) {
     const transcript = parseTranscript(finals.map((f) => csvLine([formatLocalTime(f.at), '', f.text, f.note ?? ''])))
     return buildRecap({ id: 'x', startedAt: T0, endedAt: Date.now(), state: 'ended' }, store.recent(5000).reverse(), transcript)
   }
-  return { engine, config, voice, talk, show, shown, at, asked, finals, recap, logs: () => store.recent(5000).reverse(), page: () => engine.getState().currentExplain?.cartIndex }
+  return { engine, config, voice, talk, onResult: l.onResult, show, shown, at, asked, finals, recap, logs: () => store.recent(5000).reverse(), page: () => engine.getState().currentExplain?.cartIndex }
 }
 
 /** 说到这个词时是第几毫秒 */
@@ -528,6 +528,31 @@ describe('说的就是正在讲的号，续弹断着', () => {
 })
 
 describe('没点成、改口、讲解关着', () => {
+  it.each([
+    ['前台收到终句', 1250, true, true],
+    ['跨句去重已过期', 5500, true, true],
+    ['前台收到中间结果', 1250, false, true],
+    ['没开复核，前台收到中间结果', 5500, false, false]
+  ] as const)('RD-0107 %s，切后台后同号旧话不能替代确认', async (_name, gap, isFinal, review) => {
+    let ready = false
+    const t = await setup({ review: review ? undefined : false, ms: 150, clickMs: 0, backgroundReady: () => ready })
+    const text = '讲解三号链接'
+    t.onResult({ sentenceId: 's1', text, isFinal: true, at: Date.now() })
+    await tick(gap)
+    const card = t.engine.getState().pending[0]!
+    expect(card).toMatchObject({ cartIndex: 3, status: 'pendingConfirm' })
+    t.onResult({ sentenceId: 's2', text, isFinal, at: Date.now() })
+    await tick(30)
+    ready = true
+    if (!isFinal) t.onResult({ sentenceId: 's2', text, isFinal: true, at: Date.now() })
+    await tick(300)
+    expect(t.shown).toEqual([])
+    expect(t.engine.getState().pending).toMatchObject([{ id: card.id, deadlineAt: card.deadlineAt }])
+    t.onResult({ sentenceId: 's3', text, isFinal: true, at: Date.now() })
+    await tick(300)
+    expect(t.shown).toEqual([3])
+  })
+
   it.each([false, true])('RD-0107 后台就绪后，5 秒内明确再说一次同号也能切换，模型复核 %s', async (review) => {
     let ready = false
     const t = await setup({ review: review ? undefined : false, ms: 0, clickMs: 0, backgroundReady: () => ready })
