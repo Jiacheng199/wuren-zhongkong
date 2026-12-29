@@ -9,9 +9,11 @@ export const IDLE_MODAL_ALERT_MESSAGE =
   `百应弹出“检测到您长时间未操作”保护弹窗，挡住了商品列表和讲解按钮。${IDLE_MODAL_HINT}`
 export const IDLE_MODAL_PAUSED_ALERT_MESSAGE =
   '百应弹出“检测到您长时间未操作”保护弹窗（当前已暂停，软件未点击）。点控制台“恢复”后会自动尝试点击弹窗“恢复”，也可先在百应原页手动点击'
+export const IDLE_MODAL_NOT_LIVE_ALERT_MESSAGE =
+  '百应弹出“检测到您长时间未操作”保护弹窗。还没开播，软件不会点，请在百应原页点弹窗里的“恢复”'
 /** 点过一次、还没等到弹窗关掉就被别的原因暂停了：不能说“未点击”（RD-0098） */
 export const IDLE_MODAL_CLICKED_PAUSED_ALERT_MESSAGE =
-  `百应“检测到您长时间未操作”保护弹窗还在。软件已经点过一次“恢复”，没等到它关掉就暂停了，不会再点。${IDLE_MODAL_HINT}`
+  `百应“检测到您长时间未操作”保护弹窗还在。软件已经点过一次“恢复”，没等到它关掉就暂停了。${IDLE_MODAL_HINT}`
 export const IDLE_MODAL_AUTO_FAIL_ALERT_MESSAGE =
   `自动点击百应“检测到您长时间未操作”保护弹窗“恢复”未成功，已切回百应原页并暂停。${IDLE_MODAL_HINT}`
 export const IDLE_MODAL_COOLDOWN_ALERT_MESSAGE =

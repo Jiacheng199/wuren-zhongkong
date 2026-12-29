@@ -19,6 +19,7 @@ import {
   IDLE_MODAL_AUTO_FAIL_ALERT_MESSAGE,
   IDLE_MODAL_CLICKED_PAUSED_ALERT_MESSAGE,
   IDLE_MODAL_COOLDOWN_ALERT_MESSAGE,
+  IDLE_MODAL_NOT_LIVE_ALERT_MESSAGE,
   IDLE_MODAL_PAUSED_ALERT_MESSAGE,
   IDLE_MODAL_SUMMON_MESSAGE
 } from './blockerMessage'
@@ -82,7 +83,8 @@ export function createIdleModalDismisser(options: IdleModalDismisserOptions): Id
 
   let disposed = false
   let inFlight: AbortController | undefined
-  let lastAttemptAt = -Infinity
+  /** 上一次真的点出去是什么时候。没点出去的不算，不然运营点了“恢复”也不会再点 */
+  let lastClickAt = -Infinity
   let lastSnap: PageSnapshotEx | undefined
   let lastMode = engine.getState().mode
   let alertRaised = false
@@ -102,9 +104,10 @@ export function createIdleModalDismisser(options: IdleModalDismisserOptions): Id
     }
   }
 
-  const raiseBlockedAlert = (message: string): void => {
+  /** fresh：又失败了一次，运营之前关掉过同一句也要重新提（第 22 条）；页面反复上报的不重复提 */
+  const raiseBlockedAlert = (message: string, fresh = false): void => {
     if (!alerts) return
-    if (alertRaised && alertMessage === message) return
+    if (!fresh && alertRaised && alertMessage === message) return
     alertRaised = true
     alertMessage = message
     engine.raiseAlert({ code: 'pageBlocked', feature: 'F5', message })
@@ -152,25 +155,23 @@ export function createIdleModalDismisser(options: IdleModalDismisserOptions): Id
       summary: '百应“长时间未操作”保护弹窗未能自动恢复，已暂停并切回原页',
       detail: logDetail
     })
-    raiseBlockedAlert(blockedMessage)
+    raiseBlockedAlert(blockedMessage, true)
     emitFallbackSummon(blockedMessage, logDetail)
   }
 
-  const canAutoDismiss = (snap: PageSnapshotEx | undefined): boolean => {
-    if (!allowAutoClick || !isLiveIdleModal(snap)) return false
-    const st = engine.getState()
-    if (st.mode !== 'running') return false
-    return st.liveStartedAt !== undefined || snap.live === true
-  }
+  const isLive = (snap: PageSnapshotEx): boolean => engine.getState().liveStartedAt !== undefined || snap.live === true
+  const canAutoDismiss = (snap: PageSnapshotEx | undefined): boolean =>
+    allowAutoClick && isLiveIdleModal(snap) && engine.getState().mode === 'running' && isLive(snap)
 
   async function attemptAutoDismiss(triggerSnap: PageSnapshotEx): Promise<void> {
     if (disposed || inFlight || failedForCurrentModal) return
     if (!canAutoDismiss(triggerSnap)) return
 
     const startedAt = now()
-    if (startedAt - lastAttemptAt < cooldownMs) {
-      const remainSec = Math.max(1, Math.ceil((cooldownMs - (startedAt - lastAttemptAt)) / 1000))
-      escalate(`距离上次自动点击未满冷却时间（剩余约 ${remainSec} 秒），停止重复点击`, IDLE_MODAL_COOLDOWN_ALERT_MESSAGE)
+    if (startedAt - lastClickAt < cooldownMs) {
+      const remainSec = Math.max(1, Math.ceil((cooldownMs - (startedAt - lastClickAt)) / 1000))
+      // 还是同一个弹窗、上次没点掉，不能说成“再次弹出”
+      escalate(`距离上次自动点击未满冷却时间（剩余约 ${remainSec} 秒），停止重复点击`, clickedForCurrentModal ? IDLE_MODAL_AUTO_FAIL_ALERT_MESSAGE : IDLE_MODAL_COOLDOWN_ALERT_MESSAGE)
       return
     }
 
@@ -191,7 +192,6 @@ export function createIdleModalDismisser(options: IdleModalDismisserOptions): Id
       const located = await bridge.locate({ type: 'idleProtectionResume', passive: true })
       if (signal.aborted || disposed) return
       if (!located.found || !located.visible || located.disabled || !located.rect || located.text?.trim() !== '恢复') {
-        lastAttemptAt = now()
         escalate(
           `未定位到唯一可点击的“恢复”按钮（found=${located.found}，visible=${Boolean(located.visible)}，disabled=${Boolean(located.disabled)}）`,
           IDLE_MODAL_AUTO_FAIL_ALERT_MESSAGE
@@ -200,8 +200,6 @@ export function createIdleModalDismisser(options: IdleModalDismisserOptions): Id
       }
 
       const rect = located.rect
-      const previousAttemptAt = lastAttemptAt
-      lastAttemptAt = now()
       await bridge.clickAt(rect, signal, async () => {
         if (signal.aborted || disposed || engine.getState().mode !== 'running') {
           throw new ClickAbortedError()
@@ -224,11 +222,10 @@ export function createIdleModalDismisser(options: IdleModalDismisserOptions): Id
         ) {
           throw new Error('保护弹窗“恢复”按钮位置或状态已变化，未点击')
         }
-      }).catch((error: unknown) => {
-        // 点之前被叫停，鼠标事件没发出去：不占“60 秒内只点一次”的名额，不然运营点了“恢复”也不会再点
-        if (error instanceof ClickAbortedError) lastAttemptAt = previousAttemptAt
-        throw error
+        // 核对都过了，下一步就发鼠标事件
+        lastClickAt = now()
       })
+      lastClickAt = now()
       clicked = true
       clickedForCurrentModal = true
 
@@ -278,6 +275,8 @@ export function createIdleModalDismisser(options: IdleModalDismisserOptions): Id
       )
     } finally {
       if (inFlight === controller) inFlight = undefined
+      // 半路被暂停：弹窗还在的话把告警补上。页面不再变化时不会有下一份读数来提醒（RD-0098）
+      if (signal.aborted && !disposed && lastSnap) observe(lastSnap)
     }
   }
 
@@ -303,7 +302,9 @@ export function createIdleModalDismisser(options: IdleModalDismisserOptions): Id
 
     // 允许点击，但当前处于暂停态或未开播：严格遵守“暂停绝不点击”红线，仅发告警提醒
     if (!canAutoDismiss(snap)) {
-      raiseBlockedAlert(clickedForCurrentModal ? IDLE_MODAL_CLICKED_PAUSED_ALERT_MESSAGE : IDLE_MODAL_PAUSED_ALERT_MESSAGE)
+      raiseBlockedAlert(
+        clickedForCurrentModal ? IDLE_MODAL_CLICKED_PAUSED_ALERT_MESSAGE : isLive(snap) ? IDLE_MODAL_PAUSED_ALERT_MESSAGE : IDLE_MODAL_NOT_LIVE_ALERT_MESSAGE
+      )
       return
     }
 
@@ -320,7 +321,7 @@ export function createIdleModalDismisser(options: IdleModalDismisserOptions): Id
         return
       }
       // 运营从暂停点击控制台“恢复”进入运行态：若百应保护弹窗此刻仍在，立刻尝试自动点击“恢复”（受冷却保护）
-      if (allowAutoClick && isLiveIdleModal(lastSnap) && !inFlight) {
+      if (canAutoDismiss(lastSnap) && lastSnap && !inFlight) {
         failedForCurrentModal = false
         summonSignaled = false
         void attemptAutoDismiss(lastSnap)

@@ -384,4 +384,61 @@ describe('RD-0072：百应“长时间未操作”闲置保护弹窗自动点击
     expect(h.summons).toEqual([])
     h.dismisser.dispose()
   })
+
+  it('暂停中弹出、恢复后点了没关掉又被暂停：页面不再变化也马上改成“已经点过一次”（RD-0098）', async () => {
+    let pause = (): void => {}
+    const h = makeHarness({ mode: 'paused', sticky: true, verifyTimeoutMs: 300, verifyPollMs: 30, onWait: () => pause() })
+    h.emitSnap({ modalOpen: true })
+    expect(h.alerts.at(-1)!.message).toContain('当前已暂停，软件未点击')
+    pause = () => h.setMode('paused')
+    h.setMode('running')
+    await h.flush()
+
+    expect(h.clicks).toBe(1)
+    expect(h.alerts.at(-1)!.message).toContain('已经点过一次')
+    h.dismisser.dispose()
+  })
+
+  it('同一个弹窗一直没关，马上点“恢复”：不说“再次弹出”；运营关掉过告警也重新提（RD-0098）', async () => {
+    const h = makeHarness({ mode: 'running', sticky: true, verifyTimeoutMs: 120, verifyPollMs: 30 })
+    h.emitSnap({ modalOpen: true })
+    await h.flush()
+    h.setMode('paused')
+    h.advance(5_000)
+    h.setMode('running')
+    await h.flush()
+
+    expect(h.clicks).toBe(1)
+    expect(h.alerts).toHaveLength(2)
+    expect(h.alerts[1]!.message).toContain('未成功')
+    expect(h.summons).toHaveLength(2)
+    h.dismisser.dispose()
+  })
+
+  it('没开播：告警说没开播不会点，不说“已暂停”（RD-0098）', async () => {
+    const h = makeHarness({ mode: 'running', liveStartedAt: undefined as unknown as number })
+    h.emitSnap({ modalOpen: true, live: false })
+    await h.flush()
+
+    expect(h.clicks).toBe(0)
+    expect(h.alerts.at(-1)!.message).toContain('还没开播')
+    expect(h.alerts.at(-1)!.message).not.toContain('已暂停')
+    h.dismisser.dispose()
+  })
+
+  it('点了没关掉以后下播，再点“恢复”：原来那条“未成功”不被换掉（RD-0098）', async () => {
+    const h = makeHarness({ mode: 'running', liveStartedAt: undefined as unknown as number, sticky: true, verifyTimeoutMs: 120, verifyPollMs: 30 })
+    h.emitSnap({ modalOpen: true })
+    await h.flush()
+    h.setMode('paused')
+    h.emitSnap({ live: false })
+    h.setMode('running')
+    h.emitSnap()
+    await h.flush()
+
+    expect(h.clicks).toBe(1)
+    expect(h.alerts).toHaveLength(1)
+    expect(h.alerts[0]!.message).toContain('未成功')
+    h.dismisser.dispose()
+  })
 })
