@@ -79,9 +79,9 @@ describe.skipIf(!enabled)('联调：直播中看用量', { timeout: 180_000 }, (
       expect(await p.row('对话模型')).toEqual(['—', '—', '—'])
       expect(await p.row('素材配音')).toEqual([])
 
-      // “判断口令和播素材”的“试一下”：1.5 秒没答就中止，走的是直播时同一段代码
+      // “判断口令和播素材”的“试一下”：走的是直播时同一段代码，最多等 10 秒就中止
       await p.click('点“判断口令和播素材”的“试一下”', "[...document.querySelectorAll('.ai-model')].find((m) => m.innerText.includes('判断口令和播素材'))?.querySelector('.ai-model-ctl > button')")
-      await until('不用刷新就算进来', async () => (await p.row('对话模型')).join('|') === '1 次没拿到用量|1 次没拿到用量|1 次没拿到用量')
+      await until('不用刷新就算进来', async () => (await p.row('对话模型')).join('|') === '1 次没拿到用量|1 次没拿到用量|1 次没拿到用量', 20_000)
       expect(await p.text()).toContain('可能已收费，也可能没送到')
 
       await p.click('点开对账办法', "[...document.querySelectorAll('.usage summary')].find((s) => s.innerText.includes('对账'))")

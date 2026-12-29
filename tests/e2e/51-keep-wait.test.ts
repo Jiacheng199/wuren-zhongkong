@@ -50,6 +50,9 @@ function waitKit(app: App) {
   }
   /** 运营在百应页面上用鼠标点 1 号的“讲解” */
   const explainOne = async (): Promise<void> => {
+    // Windows 测试桌面上窗口默认很窄，商品行的按钮会被右边那一栏盖住，先拉宽
+    await app.run("const wc = h.need('page'); h.electron.BaseWindow.getAllWindows().find((w) => w.contentView.children.some((v) => v.webContents === wc)).setContentSize(1544, 875)")
+    await until('窗口拉宽了', () => app.js('page', 'innerWidth > 1000'))
     await click('page', '点页面上 1 号的“讲解”', `[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === '讲解' && b.closest('[role="button"]')?.querySelector('input')?.value === '1')`)
     await until('读到 1 号在讲解', async () => (await k.state()).currentExplain?.cartIndex === 1)
   }
