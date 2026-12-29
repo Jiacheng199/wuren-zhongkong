@@ -224,6 +224,27 @@ describe('sanitizeConfig：提词屏的实时评论、下单提示、OBS 画面�
   })
 })
 
+describe('sanitizeConfig：弹商品信息（RD-0103）', () => {
+  const card = (productCard: unknown) => {
+    const r = sanitizeConfig({ prompterScreen: { ...DEFAULT_PROMPTER_SCREEN, productCard } })
+    return { card: r.config.prompterScreen!.productCard, problems: r.problems }
+  }
+  it('旧配置没有这一项：不报问题也不补；正常的原样留着，存盘再读回来一样', () => {
+    expect(card(undefined)).toEqual({ card: undefined, problems: [] })
+    const productCard = { seconds: 12, autoOnSwitch: true }
+    expect(card(productCard)).toEqual({ card: productCard, problems: [] })
+    createFileConfigStore({ dir }).set({ ...defaultConfig(), prompterScreen: { ...DEFAULT_PROMPTER_SCREEN, productCard } })
+    expect(createFileConfigStore({ dir }).get().prompterScreen!.productCard).toEqual(productCard)
+  })
+  it('秒数取整并夹在 3–30 里，格式不对用默认的，都说一句', () => {
+    for (const [seconds, fixed] of [[1, 3], [99, 30], [7.6, 8], ['快', 5]] as const) {
+      expect(card({ seconds, autoOnSwitch: false })).toEqual({ card: { seconds: fixed, autoOnSwitch: false }, problems: [`「商品信息显示几秒」${seconds} 超出允许范围（3–30 的整数），已改成 ${fixed}`] })
+    }
+    expect(card('x')).toEqual({ card: { seconds: 5, autoOnSwitch: false }, problems: ['「弹商品信息」格式不对，已恢复成默认'] })
+    expect(card({ seconds: 5, autoOnSwitch: 1 })).toEqual({ card: { seconds: 5, autoOnSwitch: false }, problems: ['「换商品时自动弹一次」开关格式不对，已改成关闭'] })
+  })
+})
+
 describe('sanitizeConfig：中控发给主播的话（RD-0095）', () => {
   const presets = (messages: unknown) => {
     const r = sanitizeConfig({ prompterScreen: { ...DEFAULT_PROMPTER_SCREEN, messages } })

@@ -5,6 +5,9 @@
 .pmsg-line .op-input { height: 26px; padding: 0 8px; font-size: 13px; }
 .pmsg-line .btn:disabled { opacity: .45; cursor: not-allowed; }
 .pmsg-label { flex: none; color: var(--sub); font-size: 12px; }
+.pmsg-line .pmsg-card, .pmsg-chips .pmsg-card { flex: none; height: 26px; padding: 0 9px; border-color: var(--info); font-size: 12px; white-space: nowrap; }
+/* 最窄的控制台：让出“给主播”三个字的地方，预设还能露两条 */
+@media (max-width: 400px) { .pmsg-label { display: none; } }
 .pmsg-none { flex: 1; min-width: 0; color: var(--muted); font-size: 12px; }
 .pmsg-closed { flex: 1; min-width: 0; color: var(--warn); }
 /* 平时只露一行，放不下的整个换到看不见的第二行。用 clip：hidden 的还能被滚开，同一个位置就换成了别的预设 */

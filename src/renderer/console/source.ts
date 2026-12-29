@@ -8,7 +8,8 @@ import { DEFAULT_PROMPTER_PRESETS } from '@shared/prompterMessage'
 import type { AppSettingsStatus, CartReadStatus, EngineState, LogEntry, PageWindowState, SessionConfig } from '@shared/types'
 import { useEngineState } from '../useEngineState'
 import { usePrompterMessages } from '../usePrompterMessages'
-import { createDemo, createDemoCartRead, createDemoPageWindow, createDemoPrompterMessages, demoMediaLogs, type ConsoleActions, type DemoOptions } from './demo'
+import { useProductCard } from '../useProductCard'
+import { createDemo, createDemoCartRead, createDemoPageWindow, createDemoProductCard, createDemoPrompterMessages, demoMediaLogs, type ConsoleActions, type DemoOptions } from './demo'
 import { cartReadPollMs, hasCartReadApi, loadCartRead, readAllCart, readAllMessage, type ReadAllResult } from './cartRead'
 import { PAGE_WINDOW_POLL_MS, closeBackgroundBrowse as closeBackgroundBrowseCall, enterBackgroundBrowse, loadPageWindowState, togglePageWindow } from './pageWindow'
 import { recentMediaLogs } from './media'
@@ -54,6 +55,8 @@ export interface ConsoleSource {
   cartRead: CartReadControl
   /** 给主播发消息。没有接口（旧版本）时 state 为 null，整行不显示 */
   prompterMessages: Pick<PrompterMessageBarProps, 'state' | 'api' | 'presets'>
+  /** 弹商品信息。没有接口（旧版本）时 state 为 null，不显示按钮 */
+  productCard: NonNullable<PrompterMessageBarProps['card']>
 }
 
 export interface MediaSource {
@@ -345,6 +348,10 @@ const livePrompterMessages: ConsoleSource['prompterMessages']['api'] = {
   send: (input) => window.wzkPrompter!.messages!.send(input),
   withdraw: (id) => window.wzkPrompter!.messages!.withdraw(id)
 }
+const liveProductCard: ConsoleSource['productCard']['api'] = {
+  show: () => window.wzkPrompter!.productCard!.show(),
+  hide: () => window.wzkPrompter!.productCard!.hide()
+}
 
 export function useLiveSource(): ConsoleSource {
   const [sessionConfig, setSessionConfig] = useSessionConfig()
@@ -359,7 +366,8 @@ export function useLiveSource(): ConsoleSource {
     media: useMedia(),
     pageWindow: usePageWindow(getLiveApi),
     cartRead: useCartRead(getLiveCartApi),
-    prompterMessages: { state: usePrompterMessages(), api: livePrompterMessages, presets: sessionConfig?.prompterScreen?.messages?.presets ?? DEFAULT_PROMPTER_PRESETS }
+    prompterMessages: { state: usePrompterMessages(), api: livePrompterMessages, presets: sessionConfig?.prompterScreen?.messages?.presets ?? DEFAULT_PROMPTER_PRESETS },
+    productCard: { state: useProductCard(), api: liveProductCard }
   }
 }
 
@@ -398,7 +406,8 @@ export function useDemoSource(): ConsoleSource {
   const getDemoCartApi = useCallback(() => demoCartRead, [demoCartRead])
   const cartRead = useCartRead(getDemoCartApi)
   const prompterMessages = useDemoPrompterMessages()
-  return { state, actions, mediaLogs, appSettings, config, media, pageWindow, cartRead, prompterMessages }
+  const productCard = useDemoProductCard()
+  return { state, actions, mediaLogs, appSettings, config, media, pageWindow, cartRead, prompterMessages, productCard }
 }
 
 /** 网址带 msg=closed 时提词屏没开；msg=empty 时预设删光了；msg=stuck 时发出去显示不出来 */
@@ -408,4 +417,11 @@ function useDemoPrompterMessages(): ConsoleSource['prompterMessages'] {
   const [state, setState] = useState(demo.getState)
   useEffect(() => demo.subscribe(setState), [demo])
   return { state, api: demo, presets: mode === 'empty' ? [] : DEFAULT_PROMPTER_PRESETS }
+}
+
+function useDemoProductCard(): ConsoleSource['productCard'] {
+  const demo = useMemo(() => createDemoProductCard(new URLSearchParams(window.location.search).get('msg') !== 'closed'), [])
+  const [state, setState] = useState(demo.getState)
+  useEffect(() => demo.subscribe(setState), [demo])
+  return { state, api: demo }
 }

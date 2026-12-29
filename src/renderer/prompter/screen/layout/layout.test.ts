@@ -67,6 +67,22 @@ scenes.push(...said)
 /** 三块全关的原来的排版：没有中控消息时，素材倒计时也不盖住提醒和等确认 */
 const plain = [true, false].flatMap((rank) => each(`三块全关${rank ? '' : '没有商品榜'}`, ALL, { old: true, rank, pending: SHORT.slice(0, 2), notices: [NOTICE], media: MEDIA }, [undefined]))
 
+/** 弹商品信息（RD-0103）。facts 里的数字、名称都是编的 */
+const CARD = {
+  name: '经典中帮德训牛反绒复古男鞋',
+  styleNo: 'DX-2601 等 3 个',
+  facts: Object.entries({ 跟高: '3.5 厘米', 内里材料: '猪皮', 内里加绒: '加绒', 加绒克数: '350g/㎡，毛高 8mm', 尺码建议: '按平时皮鞋的码拍，脚背高、脚宽的拍大一码', 尺码范围: '38-44', 鞋面材料: '头层牛反绒', 大底材料: '橡胶发泡', 中底材料: 'EVA', 颜色: '黑色、棕色、燕麦色', 特殊工艺: '手工缝线、做旧抛光', 卖点: '头层牛反绒，越穿越有味道；大底轻，久站不累；加绒款里外都是真皮' }).map(([label, value]) => ({ label, value }))
+}
+/** 每一项都填到收表时的上限（120 字，卖点 300 字） */
+const HUGE = { ...CARD, name: CARD.name.repeat(4), facts: CARD.facts.map((f) => ({ ...f, value: '黑色、棕色 3.5 厘米；燕麦色 4 厘米；'.repeat(20).slice(0, f.label === '卖点' ? 300 : 120) })) }
+const SMALL = [[360, 640], [500, 500], [360, 360]] as const
+const card = each('商品信息', [...ALL, ...SMALL], { card: CARD }, [undefined, 'wide'])
+const cardBusy = each('商品信息加两条中控的话和素材倒数', ALL, { card: CARD, messages: [['价格说错了，先更正', 'urgent'], ['再讲一遍尺码', 'normal']], media: LONG_MEDIA, paused: true }, [undefined, 'tall'])
+const cardFew = each('商品信息只有两项', ALL, { card: { name: '圆头小皮鞋', facts: [{ label: '跟高', value: '4 厘米' }, { label: '尺码建议', value: '按皮鞋尺码拍' }] } }, [undefined])
+const cardHuge = each('商品信息填得很满', [...ALL, ...SMALL], { card: HUGE }, [undefined])
+const cardMoved = each('商品信息填得很满、弹着时改了序号', [...ALL, ...SMALL], { card: HUGE, moved: true }, [undefined])
+const cards = [...card, ...cardBusy, ...cardFew, ...cardHuge, ...cardMoved]
+
 let results: Record<string, Seen[]> = {}
 
 function of(scene: Scene, what: string): Seen[] {
@@ -112,7 +128,39 @@ describe.skipIf(!enabled)('提词屏排版：Electron 里真画出来量', () =>
     }
   }, 180_000)
 
-  it.each(scenes.filter((s) => !s.old).map((s) => [s.name, s] as const))('%s：该看到的都完整，没有半截的，也没有互相压住', (_name, scene) => {
+  it.each(cards.map((s) => [s.name, s] as const))('%s：盖住整个窗口，露出来的每一项都完整，数字没被切，中控的话和倒数在上面', (_name, scene) => {
+    const [box] = of(scene, 'card')
+    expect(box!.box).toEqual({ left: 0, top: 0, right: scene.w, bottom: scene.h })
+    const parts = ['cardHead', 'cardKey', 'cardMore', 'cardNumber', 'message', 'countdown'].flatMap((what) => of(scene, what))
+    expect(parts.filter((s) => s.seen < FULL).map((s) => `${s.what}「${s.text.slice(0, 12)}」只露出 ${s.seen}%`)).toEqual([])
+    const blocks = ['message', 'countdown', 'cardHead', 'cardKey', 'cardMore'].flatMap((what) => of(scene, what))
+    for (const [i, a] of blocks.entries())
+      for (const b of blocks.slice(i + 1)) {
+        const x = Math.min(a.box.right, b.box.right) - Math.max(a.box.left, b.box.left)
+        const y = Math.min(a.box.bottom, b.box.bottom) - Math.max(a.box.top, b.box.top)
+        expect(x > 1 && y > 1, `${a.what} 和 ${b.what} 压在一起`).toBe(false)
+      }
+    expect(of(scene, 'message')).toHaveLength(scene.messages?.length ?? 0)
+    expect(of(scene, 'countdown')).toHaveLength(scene.media ? 1 : 0)
+  })
+
+  it.each([...card, ...cardBusy, ...cardFew].filter((s) => s.h >= 700).map((s) => [s.name, s] as const))('%s：重点列一项不少，字够大，比其余的醒目', (_name, scene) => {
+    const keys = of(scene, 'cardKey')
+    const more = of(scene, 'cardMore')
+    expect(keys).toHaveLength(scene.card === CARD ? 6 : 2)
+    expect(more).toHaveLength(scene.card === CARD ? 6 : 0)
+    // 短边的 4.6%：1080 的屏上约 50 像素
+    expect(keys[0]!.px).toBeGreaterThanOrEqual(Math.min(scene.w, scene.h) * 0.046)
+    for (const m of more) expect(keys[0]!.px).toBeGreaterThan(m.px * 1.5)
+  })
+
+  it.each([...cardHuge, ...cardMoved].map((s) => [s.name, s] as const))('%s：重点列都在，放不下的其余几项整项不显示', (_name, scene) => {
+    expect(of(scene, 'cardKey')).toHaveLength(6)
+    const dropped = 6 - of(scene, 'cardMore').length
+    expect(of(scene, 'cardHead')[0]!.text.includes(`还有 ${dropped} 项放不下`)).toBe(dropped > 0)
+  })
+
+  it.each(scenes.filter((s) => !s.old && !s.card).map((s) => [s.name, s] as const))('%s：该看到的都完整，没有半截的，也没有互相压住', (_name, scene) => {
     const bad = results[scene.name]!.filter((s) => (['top', 'message', 'current', 'pending', 'notice', 'order', 'countdown'].includes(s.what) ? s.seen < FULL : s.seen > 0 && s.seen < FULL))
     expect(bad.map((s) => `${s.what}「${s.text.slice(0, 12)}」只露出 ${s.seen}%`)).toEqual([])
     if (shown(scene, 'comments').length) expect(shown(scene, 'comment').length).toBeGreaterThan(0)

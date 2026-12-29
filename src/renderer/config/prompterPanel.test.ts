@@ -4,6 +4,7 @@ import { act, createElement as h } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DEFAULT_PRODUCT_CARD } from '@shared/productCard'
 import { DEFAULT_PROMPTER_PRESETS, PROMPTER_MESSAGE_MAX, PROMPTER_PRESETS_MAX, type PrompterPreset } from '@shared/prompterMessage'
 import { DEFAULT_PROMPTER_SCREEN, type ObsSourceList, type PrompterScreenConfig } from '@shared/prompterScreen'
 import type { SessionConfig } from '@shared/types'
@@ -33,7 +34,7 @@ const click = (el: HTMLElement) => act(async () => el.click())
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.stubGlobal('wzk', { openWindow })
-  vi.stubGlobal('wzkPrompter', { listObsSources, messages: {} })
+  vi.stubGlobal('wzkPrompter', { listObsSources, messages: {}, productCard: {} })
   vi.stubGlobal('wzkMedia', {
     onStatus: (l: (s: unknown) => void) => {
       mediaStatus = l
@@ -75,6 +76,39 @@ describe('评论和下单提示', () => {
     expect(renderToStaticMarkup(panel(configWith({}, { prompterProductRank: { ...rank, autoConnect: false } })))).toContain(note)
     expect(renderToStaticMarkup(panel(configWith({}, { prompterProductRank: { ...rank, enabled: false } })))).not.toContain(note)
     expect(renderToStaticMarkup(panel(configWith({ orderAlert: { enabled: false } }, { prompterProductRank: { ...rank, enabled: false } })))).not.toContain(note)
+  })
+})
+
+describe('弹商品信息', () => {
+  const seconds = (): HTMLInputElement => host.querySelector('input[aria-label="商品信息显示几秒"]')!
+  const enterSeconds = (value: string) =>
+    act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(seconds(), value)
+      seconds().dispatchEvent(new Event('input', { bubbles: true }))
+      seconds().dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+    })
+  it('默认 5 秒、不自动弹；改哪个发哪个，别的设置不动', async () => {
+    await render(configWith())
+    expect(seconds().value).toBe('5')
+    expect(toggle('换商品时自动弹一次').checked).toBe(false)
+    await click(toggle('换商品时自动弹一次'))
+    expect(onPatch).toHaveBeenLastCalledWith({ prompterScreen: { ...DEFAULT_PROMPTER_SCREEN, productCard: { seconds: 5, autoOnSwitch: true } } })
+    await enterSeconds('12')
+    expect(onPatch).toHaveBeenLastCalledWith({ prompterScreen: { ...DEFAULT_PROMPTER_SCREEN, productCard: { seconds: 12, autoOnSwitch: false } } })
+    expect(DEFAULT_PRODUCT_CARD).toEqual({ seconds: 5, autoOnSwitch: false })
+  })
+  it('超出 3–30 的标出来；清空不算改', async () => {
+    await render(configWith({ productCard: { seconds: 99, autoOnSwitch: false } }))
+    expect(seconds().getAttribute('aria-invalid')).toBe('true')
+    expect(host.textContent).toContain('超出能填的范围，保存时会自动改到范围内')
+    await enterSeconds('')
+    expect(onPatch).not.toHaveBeenCalled()
+  })
+  it('旧版主程序没有这个功能：说要升级，不给改', () => {
+    vi.stubGlobal('wzkPrompter', { listObsSources, messages: {} })
+    const html = renderToStaticMarkup(panel(configWith()))
+    expect(html).toContain('现在装的这一版还不能弹商品信息')
+    expect(html).not.toContain('商品信息显示几秒')
   })
 })
 

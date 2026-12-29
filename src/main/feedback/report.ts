@@ -25,6 +25,7 @@ const KIND: Record<LogEntry['kind'], string> = {
   skipUpcoming: '跳过脚本',
   mediaCue: '素材',
   prompterMessage: '给主播发消息',
+  productCard: '弹商品信息',
   appStart: '软件打开'
 } satisfies Record<ActionKind, string> & Record<string, string>
 
