@@ -55,12 +55,13 @@ export function formatListCoveredMessage(blockerKind?: PageBlockerKind): string 
   return '商品列表被遮住了，没法滚动'
 }
 
-export function formatReplyCoveredMessage(blockerKind?: PageBlockerKind): string {
+/** blocker：挡着的东西的形状，认不出是什么时写进去，排查用 */
+export function formatReplyCoveredMessage(blockerKind?: PageBlockerKind, blocker?: string): string {
   if (blockerKind === 'idleProtection') {
     return `百应弹出“检测到您长时间未操作”保护弹窗，挡住了评论回复框，没有发。${IDLE_MODAL_HINT}`
   }
   if (blockerKind === 'sideMenu') return `评论回复框被百应左边展开的菜单挡住了，没有发。${SIDE_MENU_HINT}`
-  return '评论回复框被页面上的弹窗或浮层挡住了，没有发。请先在百应页面上把它关掉'
+  return `评论回复框被页面上的弹窗或浮层挡住了，没有发${blocker ? `（挡着的是 ${blocker}）` : ''}。请先在百应页面上把它关掉`
 }
 
 export function formatRecheckCoveredMessage(blockerKind?: PageBlockerKind, targetLabel = '讲解按钮'): string {

@@ -81,7 +81,7 @@ export interface LocateResultEx extends LocateResult {
   undrawn?: boolean
   /** 按钮是灰的（disabled、aria-disabled="true"）。看得见也不该点 */
   disabled?: boolean
-  /** 挡在上面的东西的形状（标签、class、大小、字数；不带文字内容）。只有 covered 时才有 */
+  /** 挡在上面的东西的形状（标签、class、大小、字数；不带文字内容）。covered 时才有；输入框只被盖住一部分、别处还点得到时也有 */
   blocker?: string
   /**
    * 挡在上面的元素属于已知平台保护弹窗时的脱敏枚举标识（不带任何原文）。

@@ -149,6 +149,14 @@ class Bail extends Error {
 }
 
 export async function runReply(ctx: ReplyContext, record: ActionRecord, signal: AbortSignal): Promise<ExecResult> {
+  // 执行步骤不进操作日志，光看“已发送评论”不知道碰没碰到菜单，所以写进结果里（RD-0104）
+  let how: string | undefined
+  const result = await sendReply(ctx, record, signal, (text) => { how = text })
+  return how ? { ...result, detail: `${result.detail ?? ''}（${how}）` } : result
+}
+
+/** noteCover：回复框被盖着、最后还是点到了，说一声是怎么点到的 */
+async function sendReply(ctx: ReplyContext, record: ActionRecord, signal: AbortSignal, noteCover: (how: string) => void): Promise<ExecResult> {
   const { bridge } = ctx
   const problem = replyTextProblem(record.replyText)
   if (problem) return fail(problem)
@@ -257,7 +265,8 @@ export async function runReply(ctx: ReplyContext, record: ActionRecord, signal: 
     const before = await guarded(bridge.readComments())
 
     // 3. 点一下回复框
-    let menuTold = false
+    /** 什么时候告诉页面鼠标离开的，只说一次 */
+    let menuToldAt: number | undefined
     const findBox = async (): Promise<LocateResultEx> => {
       const locate = (): Promise<LocateResultEx> => bridge.locate({ type: 'input', key: COMMENT_INPUT })
       let found = await guarded(locate())
@@ -269,8 +278,8 @@ export async function runReply(ctx: ReplyContext, record: ActionRecord, signal: 
         }, UNDRAWN_WAIT_MS) ?? found
       }
       // 被左边展开的菜单盖着（哪怕只盖住一部分）：告诉页面鼠标已经不在上面，等它收起来再找。收不起来就看还有没有露着的地方
-      if (found.blockerKind === 'sideMenu' && bridge.leaveMouse && !menuTold) {
-        menuTold = true
+      if (found.blockerKind === 'sideMenu' && bridge.leaveMouse && menuToldAt === undefined) {
+        menuToldAt = ctx.now()
         bridge.leaveMouse()
         found = await waitFor(async () => {
           found = await locate()
@@ -283,17 +292,21 @@ export async function runReply(ctx: ReplyContext, record: ActionRecord, signal: 
     const findFrom = ctx.now()
     for (let moved = 0; ; moved++) {
       const found = await findBox()
+      const menuMs = menuToldAt === undefined ? undefined : ctx.now() - menuToldAt
       ctx.step('locate', `评论回复框 found=${found.found} visible=${String(found.visible)}${found.blocker ? ` 挡着的是 ${found.blocker}` : ''}`)
       if (!found.found || !found.rect) return fail('页面上找不到评论回复框，没有发')
       if (!acceptable(found.text)) return fail(`找到的输入框提示语是“${found.text ?? ''}”，不像评论回复框，没有往里填`)
       // 被弹窗、菜单挡住：一下都没点、什么都没填，不算“没发出去”（不计入连续失败）
-      if (found.hidden === 'covered') return { ...fail(formatReplyCoveredMessage(found.blockerKind)), pageBusy: true }
+      if (found.hidden === 'covered') return { ...fail(formatReplyCoveredMessage(found.blockerKind, found.blocker)), pageBusy: true }
       if (found.undrawn) return { ...fail('百应页面没有在刷新，看到的位置可能是旧的，没有点回复框，也没有发'), pageBusy: true }
       if (!found.visible) return fail(found.hidden === 'offscreen' ? '评论回复框不在屏幕内，没有发' : '评论回复框被遮住了或不在屏幕内，没有发')
       await ctx.waitClickSlot(signal)
       check()
       try {
         await sending(bridge.clickAt(found.rect, signal))
+        if (found.blockerKind === 'sideMenu') noteCover('百应左边展开的菜单没收起来，点的是回复框露着的那一块')
+        else if (found.blocker) noteCover(`回复框被盖住一部分，挡着的是 ${found.blocker}，点的是露着的那一块`)
+        else if (menuMs !== undefined) noteCover(`百应左边展开的菜单挡着回复框，等了 ${Math.round(menuMs / 100) / 10} 秒收起来了才点`)
         break
       } catch (error) {
         // 点之前核对发现框挪了位置（菜单正好收起来之类），一下都没点：重新找。找了很久的就算了，引擎只等 15 秒

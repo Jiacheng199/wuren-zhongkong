@@ -211,7 +211,8 @@ describe('回复评论：不该发的时候不发', () => {
 
     it('告诉页面鼠标离开，菜单过一会儿收起来：照常点回复框正中间发出去，只说一次', async () => {
       const t = menu((told, ms) => (told && ms >= 400 ? {} : { rect: RIGHT, blockerKind: 'sideMenu' }))
-      expect(await t.run(reply())).toMatchObject({ ok: true, verified: true })
+      // 写进结果（进操作日志），事后分得清菜单是收起来了还是点了露着的地方
+      expect(await t.run(reply())).toEqual({ ok: true, verified: true, detail: `已发送评论“${TEXT}”，评论列表里已出现（百应左边展开的菜单挡着回复框，等了 0.5 秒收起来了才点）` })
       expect(t.leave).toHaveBeenCalledTimes(1)
       expect(t.bridge.clicks).toEqual([{ x: 150, y: 3030, at: expect.any(Number) }])
     })
@@ -219,7 +220,7 @@ describe('回复评论：不该发的时候不发', () => {
     it('菜单收不起来、右半截露着：等一会儿就点露着的那一块，照常发出去', async () => {
       const t = menu(() => ({ rect: RIGHT, blockerKind: 'sideMenu' }))
       const from = Date.now()
-      expect(await t.run(reply())).toMatchObject({ ok: true, verified: true })
+      expect(await t.run(reply())).toEqual({ ok: true, verified: true, detail: `已发送评论“${TEXT}”，评论列表里已出现（百应左边展开的菜单没收起来，点的是回复框露着的那一块）` })
       expect(t.leave).toHaveBeenCalledTimes(1)
       expect(t.bridge.clicks).toEqual([{ x: 200, y: 3030, at: expect.any(Number) }])
       expect(t.bridge.clicks[0]!.at - from).toBeLessThan(2500)
@@ -231,6 +232,18 @@ describe('回复评论：不该发的时候不发', () => {
       expect(result).toEqual({ ok: false, verified: false, pageBusy: true, detail: '评论回复框被百应左边展开的菜单挡住了，没有发。请回到百应原页，把鼠标移开菜单，等它收起来再切走' })
       expect(t.leave).toHaveBeenCalledTimes(1)
       expectUntouched(t.bridge)
+    })
+
+    it('认不出是什么的东西盖住一部分：点露着的那一块，结果里写上它的形状；后面没发成也写', async () => {
+      const how = '（回复框被盖住一部分，挡着的是 div.tip 60×90，2 个字，点的是露着的那一块）'
+      const t = menu(() => ({ rect: RIGHT, blocker: 'div.tip 60×90，2 个字' }))
+      expect(await t.run(reply())).toEqual({ ok: true, verified: true, detail: `已发送评论“${TEXT}”，评论列表里已出现${how}` })
+      expect(t.leave).not.toHaveBeenCalled()
+      const failed = menu(() => ({ rect: RIGHT, blocker: 'div.tip 60×90，2 个字' }))
+      failed.bridge.insertText = async () => { throw new Error('页面没有反应') }
+      const result = await failed.run(reply())
+      expect(result.ok).toBe(false)
+      expect(result.detail!.endsWith(how)).toBe(true)
     })
 
     it('等菜单收起来的时候一键接管：马上停，一下都不点', async () => {
@@ -246,9 +259,9 @@ describe('回复评论：不该发的时候不发', () => {
       expectUntouched(t.bridge)
     })
 
-    it('被真正的弹窗挡住：不发“鼠标离开”，说法和以前一样', async () => {
-      const t = menu(() => ({ visible: false, hidden: 'covered' }))
-      expect(await t.run(reply())).toEqual({ ok: false, verified: false, pageBusy: true, detail: '评论回复框被页面上的弹窗或浮层挡住了，没有发。请先在百应页面上把它关掉' })
+    it('被真正的弹窗挡住：不发“鼠标离开”，说法和以前一样，另外写上挡着的东西的形状', async () => {
+      const t = menu(() => ({ visible: false, hidden: 'covered', blocker: 'div.notice 265×400，9 个字' }))
+      expect(await t.run(reply())).toEqual({ ok: false, verified: false, pageBusy: true, detail: '评论回复框被页面上的弹窗或浮层挡住了，没有发（挡着的是 div.notice 265×400，9 个字）。请先在百应页面上把它关掉' })
       expect(t.leave).not.toHaveBeenCalled()
       expectUntouched(t.bridge)
     })

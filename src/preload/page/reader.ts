@@ -102,6 +102,8 @@ const IDLE_MODAL_SECURITY_EXCLUSIONS = [
 
 /** 真正的弹窗：公告、登录、验证码（常放在 iframe 里）这类，要运营自己处理 */
 const POPUP_SELECTOR = `${IDLE_MODAL_SELECTOR}, [role="alertdialog"], [aria-modal="true"], .auxo-modal-mask, iframe`
+/** 没写弹窗标记的，靠这些字认 */
+const POPUP_WORDS = [...IDLE_MODAL_SECURITY_EXCLUSIONS, '公告', '登录', '我知道了']
 /** 百应左边导航菜单里的项（2026-12-12 页面清单、2026-12-29 用户截图） */
 const SIDE_MENU_ITEMS = ['直播预告', '直播计划', '直播中控台', '直播明细', '直播回放', '直播货盘', '直播设置', '橱窗商品管理', '橱窗装修']
 
@@ -752,13 +754,13 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     }
     return false
   }
-  /** 压在 el 上的 top 是不是真正的弹窗。没写 role 的，看这一层里有没有登录、验证码这类字 */
+  /** 压在 el 上的 top 是不是真正的弹窗。没写 role 的，看这一层里有没有公告、登录、验证码这类字 */
   const isPopup = (top: Element, el: Element): boolean => {
     if (blockerKindOf(top) || top.closest(POPUP_SELECTOR)) return true
     let layer = top
     while (layer.parentElement && !layer.parentElement.contains(el)) layer = layer.parentElement
     const text = squash(layer.textContent)
-    return IDLE_MODAL_SECURITY_EXCLUSIONS.some((word) => text.includes(word))
+    return POPUP_WORDS.some((word) => text.includes(word))
   }
 
   function cartView(passive = false): CartView {
@@ -1003,18 +1005,21 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     const top = inView(c) ? geometry.topElementAt(c.x, c.y) : null
     let cover = top && top !== el && !el.contains(top) && !top.contains(el) ? top : undefined
     strangers.clear()
+    innerPoints(rect).forEach(hit)
     if (target.type === 'input') {
       // 输入框只要点到就能拿到输入焦点，不像按钮要防点偏：被浮层盖住一部分时，点露着的那一块（RD-0104）。
-      // 真正的弹窗盖着时不找露着的地方，照样当成被挡住
+      // 真正的弹窗盖着、或者正中间被认不出的东西盖着时不找露着的地方，照样当成被挡住，让运营知道
       const open = exposedPart(rect, hit)
       const around = [...strangers]
       const menu = around.filter((s) => isSideMenu(s, el))
-      const popup = around.find((s) => !menu.includes(s) && isPopup(s, el))
-      if (open && !popup) return { found: true, rect: open, text, visible: true, ...(disabled ? { disabled } : {}), ...(menu[0] ? { blockerKind: 'sideMenu' } : {}) }
+      const popup = around.find((s) => !menu.includes(s) && (s === cover || isPopup(s, el)))
+      if (open && !popup) {
+        const over = menu[0] ?? around[0]
+        return { found: true, rect: open, text, visible: true, ...(disabled ? { disabled } : {}), ...(over ? { blocker: shapeOf(over, '') } : {}), ...(menu[0] ? { blockerKind: 'sideMenu' } : {}) }
+      }
       cover = popup ?? cover ?? menu[0] ?? around[0]
     } else {
       // 按钮的正中间露着、只有一角被左边菜单压住：也说清是菜单挡着，不然会当成“不在屏幕内”。照样不点
-      innerPoints(rect).forEach(hit)
       cover ??= [...strangers].find((s) => isSideMenu(s, el))
     }
     const blocked = !!top && top !== el && !el.contains(top) && top.contains(el)

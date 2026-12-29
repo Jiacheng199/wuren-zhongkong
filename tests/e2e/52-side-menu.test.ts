@@ -8,6 +8,8 @@
  * 2. 菜单收不起来：点露着的右半截发出去。
  * 3. 整个回复框都被盖住：一下都不点，说清是左边的菜单、怎么办；连着几条都这样也不停用自动回复；菜单收起来以后照常发。
  * 4. 暂停着切走的不动页面，菜单还开着；恢复以后讲解按钮被它盖住：先让它收起来再点一次。
+ * 5. 同样暂停着切走，恢复以后来了评论：先让菜单收起来，再点回复框正中间发出去。
+ * 6. 盖住正中间的是没有标记的公告，不是菜单：不去点露着的地方，告诉运营被挡住了。
  */
 import { describe, expect, it } from 'vitest'
 import { BAIYING_RULES } from '../../src/preload/page/defaultRules'
@@ -134,7 +136,9 @@ describe.skipIf(!enabled)('联调：左边展开的菜单盖住回复框', { tim
       await k.leave()
       await k.warm()
       expect(await k.menuOpen()).toBe(true)
-      expect(await k.ask('能开票吗', ANSWERS.invoice)).toMatchObject({ status: 'succeeded' })
+      const r = await k.ask('能开票吗', ANSWERS.invoice)
+      expect(r).toMatchObject({ status: 'succeeded' })
+      expect(r.detail).toContain('菜单没收起来，点的是回复框露着的那一块')
       expect(await k.replies()).toEqual([ANSWERS.invoice])
       expect(await k.menuOpen()).toBe(true)
       const downs = await k.downs()
@@ -215,6 +219,65 @@ describe.skipIf(!enabled)('联调：左边展开的菜单盖住回复框', { tim
       expect(await k.sent('mouseDown')).toHaveLength(1)
       expect(await k.mock('state')).toMatchObject({ explaining: 2, clicks: 1, menuLeaves: 1, menuClicks: 0 })
       expect((await k.state()).mode).toBe('running')
+      expect(await k.problems()).toEqual(clean)
+    } finally {
+      await app.close()
+    }
+  })
+
+  it('暂停着切走、菜单开着，恢复以后来了评论：先让菜单收起来，再点回复框正中间发出去', async () => {
+    requireBuild()
+    const app = await launch()
+    try {
+      const k = await prepare(app)
+      await k.warm()
+      await k.takeover()
+      await k.leave()
+      await k.hover()
+      await k.resume()
+      await sleep(1000)
+      expect(await app.run('return h.sent')).toEqual([])
+      expect(await k.menuOpen()).toBe(true)
+      const r = await k.ask('能开票吗', ANSWERS.invoice)
+      expect(r).toMatchObject({ status: 'succeeded' })
+      expect(r.detail).toMatch(/百应左边展开的菜单挡着回复框，等了 [\d.]+ 秒收起来了才点/)
+      expect(await k.replies()).toEqual([ANSWERS.invoice])
+      expect(await k.sent('mouseLeave')).toEqual([{ type: 'mouseLeave', x: -1, y: -1, visible: false }])
+      const downs = await k.downs()
+      expect(downs).toHaveLength(1)
+      expect(downs[0]).toMatchObject({ onBox: true, menuRight: 0 })
+      expect(Math.abs(downs[0]!.x - (downs[0]!.left + downs[0]!.right) / 2)).toBeLessThanOrEqual(1)
+      expect(await k.mock('state')).toMatchObject({ menuLeaves: 1, menuClicks: 0, clicks: 0 })
+      expect(await k.problems()).toEqual(clean)
+    } finally {
+      await app.close()
+    }
+  })
+
+  it('没有标记的公告盖住回复框正中间、右边还露着：不点，告诉运营被挡住了', async () => {
+    requireBuild()
+    const app = await launch()
+    try {
+      const k = await prepare(app)
+      await k.leave()
+      await k.warm()
+      const open = await app.js<boolean>('page', `(() => {
+        const box = window.__mock.replyBox().getBoundingClientRect(), notice = document.createElement('div')
+        notice.style.cssText = 'position:fixed;z-index:400;background:#fff;top:200px;height:600px;left:' + box.left + 'px;width:' + box.width * 0.7 + 'px'
+        notice.textContent = '本周规则有更新'
+        document.body.append(notice)
+        return document.elementFromPoint(box.right - 10, box.y + box.height / 2) === window.__mock.replyBox()
+      })()`)
+      expect(open).toBe(true)
+      const r = await k.ask('能开票吗', ANSWERS.invoice)
+      expect(r).toMatchObject({ status: 'failed' })
+      expect(r.detail).toMatch(/^评论回复框被页面上的弹窗或浮层挡住了，没有发（挡着的是 div \d+×600，7 个字）。请先在百应页面上把它关掉$/)
+      expect(await k.sent('mouseDown')).toEqual([])
+      expect(await k.replies()).toEqual([])
+      const s = await k.state()
+      expect(s.mode).toBe('running')
+      expect(s.degraded).toBeUndefined()
+      expect(s.alerts).toHaveLength(1)
       expect(await k.problems()).toEqual(clean)
     } finally {
       await app.close()

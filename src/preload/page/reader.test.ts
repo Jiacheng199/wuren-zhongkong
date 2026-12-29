@@ -773,7 +773,7 @@ describe('RD-0104：左边展开的菜单盖住回复框、按钮', () => {
   it('菜单盖住左半截：给出右边露着的那一块，说明是菜单；菜单收起来就是整个框', () => {
     const t = covered(MENU)
     const found = t.locate()
-    expect(found).toMatchObject({ found: true, visible: true, blockerKind: 'sideMenu', text: REPLY_HINT })
+    expect(found).toMatchObject({ found: true, visible: true, blockerKind: 'sideMenu', blocker: 'li 192×650，4 个字', text: REPLY_HINT })
     expect(found.hidden).toBeUndefined()
     expect(found.rect!.x).toBeGreaterThanOrEqual(202)
     expect(found.rect!.x + found.rect!.width).toBeLessThanOrEqual(391)
@@ -793,6 +793,9 @@ describe('RD-0104：左边展开的菜单盖住回复框、按钮', () => {
     ['写了 role 的弹窗', '<div role="dialog"><p>平台公告</p></div>'],
     ['没写 role 的验证码', '<div><p>请完成安全验证，拖动滑块</p></div>'],
     ['装在 iframe 里的验证码', '<iframe></iframe>'],
+    ['没写 role 的公告', '<div><h3>平台公告</h3><p>今晚维护</p></div>'],
+    ['只有“我知道了”的提示', '<div><p>规则有更新</p><a>我知道了</a></div>'],
+    ['没写 role 的登录框', '<div><p>登录已过期</p><a>去登录</a></div>'],
     ['弹窗里正好有菜单项的字', '<div role="dialog">直播预告 直播计划 直播中控台</div>']
   ])('%s盖住左半截：不找露着的地方，照样算被弹窗挡住', (_name, html) => {
     const found = covered(html).locate()
@@ -805,11 +808,21 @@ describe('RD-0104：左边展开的菜单盖住回复框、按钮', () => {
     expect(found).toMatchObject({ visible: false, hidden: 'covered', blockerKind: 'idleProtection' })
   })
 
-  it('认不出是什么的小浮层盖住一部分：点露着的那块；盖得只剩一条：算被挡住，不说成“不在屏幕内”', () => {
+  it('认不出是什么的浮层：没盖住正中间就点露着的那块，带上它的形状；盖住了正中间就算被挡住，露着再多也不点', () => {
     const found = covered('<div>提示</div>').locate()
-    expect(found).toMatchObject({ visible: true })
+    expect(found).toMatchObject({ visible: true, blocker: 'div 192×650，2 个字' })
     expect(found.blockerKind).toBeUndefined()
     page!.close()
+    // 右边还露着 116 像素宽
+    const middle = covered('<div>提示</div>', { width: 265 }).locate()
+    expect(middle).toMatchObject({ visible: false, hidden: 'covered', rect: BOX, blocker: 'div 265×650，2 个字' })
+    expect(middle.blockerKind).toBeUndefined()
+    page!.close()
+    // 换成左边的菜单，正中间盖住了也点露着的
+    expect(covered(MENU, { width: 265 }).locate()).toMatchObject({ visible: true, blockerKind: 'sideMenu' })
+  })
+
+  it('浮层盖得只剩一条：算被挡住，不说成“不在屏幕内”', () => {
     // 正中间露着，露出来的只有一小条
     const thin = covered('<div>提示</div>', { x: 0, width: 1000, y: 486, height: 63 }).locate()
     expect(thin).toMatchObject({ visible: false, hidden: 'covered' })

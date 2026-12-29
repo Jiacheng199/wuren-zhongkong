@@ -1014,7 +1014,8 @@ describe('RD-0087：一下没读全、没就绪只算这一次没成，真故障
         if (signal?.aborted) throw Error('已中止')
         clicks++
         explaining = target
-      }
+      },
+      leaveMouse: vi.fn()
     } as unknown as PageBridgeEx
     const connection = connectPageToEngine(source, engine)
     const onSummonOriginal = vi.fn()
@@ -1028,7 +1029,7 @@ describe('RD-0087：一下没读全、没就绪只算这一次没成，真故障
       const record = makeExplainRecord(n, ++at)
       return exec.execute(kind === 'explain' ? record : { ...record, id: `act-pop-${at}`, kind, reason: { type: 'keepExplain', cartIndex: n, round: 1 } }, new AbortController().signal)
     }
-    return { bg, exec, front, engine, run, push, hooks, onSummonOriginal, clicks: () => clicks, dispose: () => { bg.dispose(); connection.dispose() } }
+    return { bg, exec, front, engine, run, push, hooks, onSummonOriginal, leave: source.leaveMouse!, clicks: () => clicks, dispose: () => { bg.dispose(); connection.dispose() } }
   }
   const running = (t: ReturnType<typeof setup>) => {
     expect(t.engine.getState().mode).toBe('running')
@@ -1099,6 +1100,18 @@ describe('RD-0087：一下没读全、没就绪只算这一次没成，真故障
     const result = await t.exec.execute(reply(), new AbortController().signal)
     expect(result).toEqual({ ok: false, verified: false, pageBusy: true, detail: '评论回复框被百应左边展开的菜单挡住了（请回到百应原页，把鼠标移开菜单，等它收起来再切走），没有发送' })
     expect(t.clicks()).toBe(0)
+    running(t)
+    t.dispose()
+  })
+
+  it('RD-0104：回复之前发现被左边菜单盖着：先告诉原页鼠标离开，菜单收起来再点一次', async () => {
+    const t = setup()
+    const box = { found: true, visible: true, rect: BTN_RECT, text: '回复观众' }
+    t.hooks.box = () => (vi.mocked(t.leave).mock.calls.length > 0 ? box : { ...box, visible: false, hidden: 'covered', blockerKind: 'sideMenu' })
+    const result = await t.exec.execute({ ...makeExplainRecord(3, Date.now() + 1000), kind: 'replyComment', feature: 'F4', reason: { type: 'comment', text: '能开票吗', answerId: 'a1' }, replyText: '可以备注抬头' }, new AbortController().signal)
+    expect(t.leave).toHaveBeenCalledTimes(1)
+    expect(t.clicks()).toBe(1)
+    expect(result.detail).toContain('收起来了才点')
     running(t)
     t.dispose()
   })

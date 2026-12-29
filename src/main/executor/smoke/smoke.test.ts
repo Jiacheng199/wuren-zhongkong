@@ -595,7 +595,7 @@ describe.skipIf(!enabled)('冒烟测试：Electron + 假中控台页面，真点
     })
 
     smoke('回复评论：回复框被遮住', '回复框被弹窗遮住：不点、不发', ({ name }) => {
-      expect(get(name).result).toEqual({ ok: false, verified: false, pageBusy: true, detail: '评论回复框被页面上的弹窗或浮层挡住了，没有发。请先在百应页面上把它关掉' })
+      expect(get(name).result).toEqual({ ok: false, verified: false, pageBusy: true, detail: expect.stringMatching(/^评论回复框被页面上的弹窗或浮层挡住了，没有发（挡着的是 .+ \d+×\d+，\d+ 个字）。请先在百应页面上把它关掉$/) })
       expect(boxesOf(name)).toMatchObject({ reply: '', replies: [] })
       expectHostUntouched(name)
     })
