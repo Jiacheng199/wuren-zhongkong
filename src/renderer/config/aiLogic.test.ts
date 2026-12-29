@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { ModelApiStatus } from '@shared/types'
+import type { ModelApiStatus, ModelUseHealth } from '@shared/types'
 import {
   BAILIAN_MODEL,
   BAILIAN_URL,
@@ -11,6 +11,7 @@ import {
   formFromStatus,
   formProblem,
   formUrl,
+  healthNotes,
   isBailianHost,
   isBailianUrl,
   listNote,
@@ -190,6 +191,33 @@ describe('每件事用哪个模型', () => {
     expect(purposeReady(saved({ model: '', intentModel: 'b' }), 'reply')).toBe(false)
     expect(purposeReady(saved({ hasKey: false }), 'intent')).toBe(false)
     expect(purposeReady(none, 'intent')).toBe(false)
+  })
+})
+
+describe('最近答得怎么样', () => {
+  const at = (h: number, m: number): number => new Date(2026, 11, 29, h, m).getTime()
+  const use = (p: Partial<ModelUseHealth>): ModelUseHealth => ({ model: 'm', host: 'a.example.com', since: at(16, 0), ok: 0, failed: 0, failStreak: 0, oftenSlow: false, ...p })
+  const slow = { at: at(16, 58), why: '没按时答，等了 1.5 秒还没答完（上限 1.5 秒）', fix: '多半是这个模型太慢，换个快的' }
+
+  it('没用过：不说通也不说不通', () => {
+    expect(healthNotes('intent', {}, false)).toEqual([{ kind: 'muted', text: '这次打开软件后还没用过它。点“试一下”，看通没通、要多久' }])
+    // 只有评论回复用过，判断口令这一格照样算没用过
+    expect(healthNotes('intent', { reply: use({ ok: 1, lastOk: { at: 1, ms: 1 } }) }, true)[0]!.kind).toBe('muted')
+  })
+  it('没答上来：几点、连着几次、为什么、怎么办；和评论回复同一个时说可以单独选', () => {
+    const [note] = healthNotes('intent', { explain: use({ failed: 12, failStreak: 12, lastFail: slow }) }, true)
+    expect(note).toEqual({ kind: 'error', text: '讲解口令：16:58 没答上来，已经连着 12 次。原因：没按时答，等了 1.5 秒还没答完（上限 1.5 秒）。多半是这个模型太慢，换个快的。现在和评论回复用的是同一个，可以取消勾选，在这里单独选一个快的' })
+    expect(healthNotes('intent', { explain: use({ failed: 1, failStreak: 1, lastFail: slow }) }, false)[0]).toMatchObject({ kind: 'warn', text: expect.not.stringContaining('同一个') })
+    // 不是慢的问题，换不换单独的模型都没用
+    expect(healthNotes('intent', { media: use({ failed: 1, failStreak: 1, lastFail: { ...slow, why: '密钥不对' } }) }, true)[0]!.text).not.toContain('同一个')
+  })
+  it('答上来了：写用了多久；经常太慢的照说；两件事各写一行', () => {
+    const lastOk = { at: at(16, 47), ms: 812 }
+    expect(healthNotes('reply', { reply: use({ ok: 1, lastOk }) }, true)).toEqual([{ kind: 'ok', text: '16:47 答上来了，用了 0.8 秒' }])
+    expect(healthNotes('intent', { explain: use({ ok: 1, lastOk }), media: use({ ok: 1, lastOk, oftenSlow: true }) }, false).map((n) => n.kind)).toEqual(['ok', 'warn'])
+  })
+  it('试一下通过以后、直播里还没再用到：如实说', () => {
+    expect(healthNotes('intent', { explain: use({ failed: 3, lastFail: slow }) }, false)).toEqual([{ kind: 'muted', text: '讲解口令：16:58 没答上来过，之后还没再用到' }])
   })
 })
 

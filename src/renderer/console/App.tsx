@@ -35,7 +35,7 @@ import { NO_PANELS, footerMark, loadPanels } from './panels'
 import type { MediaSource, PageWindowControl } from './source'
 import { cardMode, directExplainResult, isDirectExplain } from './direct'
 import { runningDetail, statusTiles, type ModeConfig } from './tiles'
-import { alertSection, backupNotice, plainText, upcomingMode } from './notices'
+import { alertFocus, alertSection, backupNotice, plainText, upcomingMode } from './notices'
 import { BackupNotice, BackupStatusBadge, useBackupStatus } from '../backup-config/BackupStatusBadge'
 import { READ_ONLY_CONFIRM_LABEL, READ_ONLY_COUNTDOWN_NOTE, appModeBanner, confirmBlocked, isReadOnly, type AppMode } from './readOnly'
 import { liveClockView } from './liveClock'
@@ -524,7 +524,7 @@ function AlertsPanel({ alerts, now, actions, bgGuide, pageWindow }: { alerts: Al
             <div className="alert-msg">
               {plainText(a.message)}
               {alertSection(a.code) && (
-                <button className="alert-go" onClick={() => actions.openWindow('config', alertSection(a.code))}>
+                <button className="alert-go" onClick={() => actions.openWindow('config', alertSection(a.code), alertFocus(a.code))}>
                   去设置
                 </button>
               )}

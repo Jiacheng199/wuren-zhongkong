@@ -18,9 +18,11 @@ export interface AiPanelProps {
   active?: boolean
   /** 接口和模型有没有没保存的修改；变了才回调，卸载时回调 false。两个开关不算，它们跟着顶上的“保存”走 */
   onDirtyChange?: (dirty: boolean) => void
+  /** 控制台告警点“去设置”过来的：每次加一，滚到判断口令用的模型那一格并亮一下 */
+  focus?: number
 }
 
-export function AiPanel({ config, onIntent, active = true, onDirtyChange }: AiPanelProps) {
+export function AiPanel({ config, onIntent, active = true, onDirtyChange, focus }: AiPanelProps) {
   const [status, setStatus] = useModelApiStatus()
   const available = status !== 'unavailable'
   const wasActive = useRef(true) // 第一次由 useModelApiStatus 自己读
@@ -44,8 +46,8 @@ export function AiPanel({ config, onIntent, active = true, onDirtyChange }: AiPa
   return (
     <>
       <UsagePanel active={active} />
-      <ModelApiPanel status={status} onStatus={setStatus} active={active} onDirtyChange={onDirtyChange} />
-      <Section title="让模型判断主播的真实意思" hint="改了这两个开关，要点顶上的“保存”才生效。模型没答上来时，按原来的规则走。">
+      <ModelApiPanel status={status} onStatus={setStatus} active={active} onDirtyChange={onDirtyChange} focus={focus} />
+      <Section title="让模型判断主播的真实意思" hint="用的是上面“判断口令和播素材”选的模型。改了这两个开关，要点顶上的“保存”才生效。模型没答上来时，按原来的规则走。">
         <Toggle
           label="讲解口令"
           desc={

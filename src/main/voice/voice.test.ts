@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Engine } from '@shared/engine'
 import { DEFAULT_LIMITS, DEFAULT_VOICE, type ActionRequest, type EngineState, type SessionConfig } from '@shared/types'
+import type { ModelApiEffective, ModelCall } from '../config/modelApi'
 import { createReplayAsr } from './asr/replay'
 import type { AsrListeners, StreamingAsr, Timers } from './asr/types'
 import type { MicSource, MicStatusReport } from './channels'
@@ -1180,7 +1181,7 @@ describe('口令复核模型（intentJudge）', () => {
     }
     return { fetch, answer, fail, bodies, get waiting() { return pending.length }, get first() { return pending[0] } }
   }
-  const setup = async (opts: { level?: EngineState['levels']['F2']; enabled?: boolean; live?: boolean; paused?: boolean; noMic?: boolean } = {}) => {
+  const setup = async (opts: { level?: EngineState['levels']['F2']; enabled?: boolean; live?: boolean; paused?: boolean; noMic?: boolean; onCall?: ModelApiEffective['onCall'] } = {}) => {
     const engine = fakeEngine(opts.level ?? 'auto')
     const state = { mode: opts.paused ? 'paused' : 'running', levels: { F1: 'hint', F2: opts.level ?? 'auto', F3: 'hint' } } as EngineState
     vi.mocked(engine.getState).mockImplementation(() => state)
@@ -1199,7 +1200,7 @@ describe('口令复核模型（intentJudge）', () => {
       isLive: () => opts.live ?? true,
       onEvent: (e) => events.push(e),
       onFinalSentence: (f) => finals.push({ text: f.text, note: f.note }),
-      intentJudge: { enabled: () => enabled, getModelApi: () => API, fetch: model.fetch as never, timeoutMs: 1500 }
+      intentJudge: { enabled: () => enabled, getModelApi: () => ({ ...API, onCall: opts.onCall }), fetch: model.fetch as never, timeoutMs: 1500 }
     })
     await voice.start()
     let n = 0
@@ -1490,18 +1491,37 @@ describe('口令复核模型（intentJudge）', () => {
     await voice.stop()
   })
 
-  it('连续失败 3 次报一次 judgeHealth，答对一次报恢复', async () => {
-    const { model, events, say, voice } = await setup()
-    for (let i = 0; i < 4; i++) {
-      say(`讲解${i + 1}号链接`)
-      await model.fail(500)
-    }
-    const health = () => events.filter((e) => e.type === 'judgeHealth')
-    expect(health()).toEqual([{ type: 'judgeHealth', ok: false, message: '口令复核模型连不上，暂时只按规则判断' }])
+  it('每次答没答上来都报出去（告警靠它）；同号接着说只剩一小截时间、被改口取代的不算模型没答上来', async () => {
+    const calls: ModelCall[] = []
+    const { model, engine, say, voice } = await setup({ onCall: (c) => calls.push(c) })
+    say('讲解1号链接')
+    await model.fail(500)
+    say('讲解2号链接')
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(calls.map((c) => [c.feature, c.ms, c.failure?.kind, c.failure?.status, c.failure?.limitMs])).toEqual([
+      ['explain', 0, 'error', 500, 1500],
+      ['explain', 1500, 'timeout', undefined, 1500]
+    ])
+    // 0.8 秒时同号又说一遍：第二次只剩 0.7 秒，照样按时按规则执行，但不能算成模型太慢
+    engine.submit.mockClear()
+    say('讲解3号链接')
+    await vi.advanceTimersByTimeAsync(800)
+    say('现在讲解3号链接')
+    await vi.advanceTimersByTimeAsync(700)
+    expect(engine.submit).toHaveBeenCalledTimes(1)
+    expect(calls).toHaveLength(2)
+    await voice.stop()
+  })
+
+  it('等的时候暂停了没提交，但模型是答上来的：照样算答上来', async () => {
+    const calls: ModelCall[] = []
+    const { model, engine, state, say, voice } = await setup({ onCall: (c) => calls.push(c) })
     say('讲解9号链接')
+    state.mode = 'paused'
     await model.answer('{"explain": true, "cartIndex": 9, "why": "要讲"}')
-    expect(health()).toHaveLength(2)
-    expect(health()[1]).toMatchObject({ ok: true })
+    expect(engine.submit).not.toHaveBeenCalled()
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.failure).toBeUndefined()
     await voice.stop()
   })
 

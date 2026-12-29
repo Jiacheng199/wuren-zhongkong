@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ModelCall } from '../config/modelApi'
 import {
   buildReplyMessages,
   chatCompletionsUrl,
@@ -389,7 +390,54 @@ describe('限流和超时', () => {
   })
 })
 
-it('DeepSeek 官方接口默认关闭思考，起草、试连接和两路判断都遵守开关', async () => {
+it('起草评论回复：答上来、超时、出错、答得不对都报给 onCall；被更新的请求挤掉的不报', async () => {
+  vi.useFakeTimers()
+  try {
+    const calls: ModelCall[] = []
+    const answers: ((r: { status: number; body: string } | Error) => void)[] = []
+    const api: ModelApi = { url: 'https://llm.example.test/v1', model: 'm', key: 'sk-test-key', onCall: (c) => void calls.push(c) }
+    // 和真的 fetch 一样：中止时按中止的原因报错
+    const fetch: FetchLike = (_u, init) =>
+      new Promise((resolve, reject) => {
+        init.signal.addEventListener('abort', () => reject(init.signal.reason as Error))
+        answers.push((r) => (r instanceof Error ? reject(r) : resolve({ ok: r.status === 200, status: r.status, text: async () => r.body })))
+      })
+    const m = createLimitedModel(createOpenAiCompatibleModel({ getApi: () => api, fetch }), { maxInflight: 1 })
+    const ask = async (r?: { status: number; body: string } | Error) => {
+      const p = m.draft(INPUT)
+      await vi.advanceTimersByTimeAsync(300)
+      if (r) answers.at(-1)!(r)
+      else await vi.advanceTimersByTimeAsync(4000)
+      return p
+    }
+    const said = (content: string) => ({ status: 200, body: JSON.stringify({ choices: [{ message: { content } }] }) })
+    await ask(said('{"reply":true,"text":"48 小时内发"}'))
+    await ask()
+    await ask({ status: 429, body: 'slow down sk-test-key' })
+    await ask(Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } }))
+    await ask(said('好的'))
+    const old = m.draft(INPUT)
+    await vi.advanceTimersByTimeAsync(0)
+    await ask(said('{"reply":false}'))
+    expect(await old).toBeNull()
+    expect(calls.map((c) => [c.feature, c.failure?.kind, c.failure?.status])).toEqual([
+      ['reply', undefined, undefined],
+      ['reply', 'timeout', undefined],
+      ['reply', 'error', 429],
+      ['reply', 'error', undefined],
+      ['reply', 'invalid', undefined],
+      ['reply', undefined, undefined]
+    ])
+    expect(calls[0]!.ms).toBe(300)
+    expect(calls[1]!.failure!.limitMs).toBe(4000)
+    expect(calls[3]!.failure!.error).toContain('ECONNREFUSED')
+    expect(JSON.stringify(calls)).not.toContain('sk-test-key')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('DeepSeek 官方接口默认关闭思考；打开“深度思考”只管起草和它的试连接，两路判断一直不用', async () => {
   const { testIntentModel } = await import('../config/modelProbe')
   const { createIntentJudge } = await import('../voice/intentJudge')
   const { createMediaJudge } = await import('../media/intentJudge')
@@ -407,9 +455,12 @@ it('DeepSeek 官方接口默认关闭思考，起草、试连接和两路判断�
   await createMediaJudge({ getModelApi: () => api, fetch }).judge({ text: '播放', partial: false, context: [], trigger: '播放', cueName: '视频' })
   api.thinking = true
   await testReplyModel(api, { fetch })
+  await testIntentModel(api, { fetch })
+  await createIntentJudge({ getModelApi: () => api, fetch }).judge({ text: '讲解 3 号', candidates: [3], context: [], rule: { explain: true, cartIndex: 3 } })
+  await createMediaJudge({ getModelApi: () => api, fetch }).judge({ text: '播放', partial: false, context: [], trigger: '播放', cueName: '视频' })
   api.url = 'https://api.deepseek.com.example.org'
   await testReplyModel(api, { fetch })
-  expect(sent).toEqual(['disabled', 'disabled', 'disabled', 'disabled', 'disabled', 'enabled', undefined])
-  expect(usage.mock.calls.map(c => c[2])).toEqual(['test', 'reply', 'test', 'explain', 'media', 'test', 'test'])
+  expect(sent).toEqual(['disabled', 'disabled', 'disabled', 'disabled', 'disabled', 'enabled', 'disabled', 'disabled', 'disabled', undefined])
+  expect(usage.mock.calls.map(c => c[2])).toEqual(['test', 'reply', 'test', 'explain', 'media', 'test', 'test', 'explain', 'media', 'test'])
   expect(usage).toHaveBeenCalledWith('deepseek-flash', { prompt_tokens: 100, completion_tokens: 20 }, 'reply', 'https://api.deepseek.com/v1')
 })

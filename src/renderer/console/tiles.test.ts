@@ -146,5 +146,7 @@ describe('打开开播配置对应的页', () => {
     const api = { openWindow: vi.fn().mockResolvedValue(undefined) } as unknown as WzkApi
     createLiveActions(() => api).openWindow('config', 'media')
     expect(api.openWindow).toHaveBeenCalledWith('config', 'media')
+    createLiveActions(() => api).openWindow('config', 'ai', 'intentModel')
+    expect(api.openWindow).toHaveBeenLastCalledWith('config', 'ai', 'intentModel')
   })
 })

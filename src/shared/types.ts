@@ -144,7 +144,7 @@ export type AlertCode =
   | 'pageBlocked' // 百应弹出“检测到您长时间未操作”等全屏保护遮罩，挡住商品列表与按钮，已切回百应原页并暂停
   | 'mediaPlayFailed' // 语音播素材：播放失败、输出设备找不到、本机素材服务没起来
   | 'backupFailed' // 云端备份：连续传不上去，或者备份位置公开可读（不暂停，直播不受影响）
-  | 'voiceJudgeDown' // 口令复核模型连续出错或超时：暂时只按规则判断（不暂停；模型恢复后自动清掉）
+  | 'voiceJudgeDown' // 判断讲解口令、判断播素材的模型连着没答上来或经常太慢：照原来的规则走（不暂停；好了自动清掉）
   | 'screenDown' // 直播大屏崩溃后正在重开，或自动连了几次都没连上（不暂停，讲解和回复不受影响；读到数据后自动清掉）
   | 'takeoverHotkeyDown' // 接管快捷键一个都没注册上（注册上后自动清掉）
   | 'other'
@@ -496,6 +496,30 @@ export interface ModelListResult {
   /** 没读到的原因，给运营看 */
   message?: string
 }
+
+/** 模型用在哪：回复评论、判断讲解口令、判断播素材。后两样用的是同一个模型（ModelPurpose 的 intent） */
+export type ModelUse = 'reply' | 'explain' | 'media'
+
+/** 某一样用途的模型最近答得怎么样。只在内存里，重开软件、换了模型或密钥就从头记 */
+export interface ModelUseHealth {
+  model: string
+  /** 接口的域名，不带路径 */
+  host: string
+  /** 从什么时候开始记的（第一次用它） */
+  since: number
+  ok: number
+  failed: number
+  /** 答上来的平均用时（毫秒） */
+  avgMs?: number
+  lastOk?: { at: number; ms: number }
+  /** 最近一次没答上来：什么时候、为什么、该怎么办 */
+  lastFail?: { at: number; why: string; fix: string }
+  /** 到现在连着几次没答上来 */
+  failStreak: number
+  /** 最近 10 次里有一半以上没按时答完（之后要好到 2 次以内才算好） */
+  oftenSlow: boolean
+}
+export type ModelHealth = Partial<Record<ModelUse, ModelUseHealth>>
 
 export interface ModelApiTestResult {
   ok: boolean

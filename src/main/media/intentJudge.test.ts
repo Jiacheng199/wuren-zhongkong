@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import type { ModelCall } from '../config/modelApi'
 import { buildMediaJudgeMessages, createMediaJudge, parseMediaJudgeOutput } from './intentJudge'
 import { fakeTimers } from './testkit'
 
@@ -50,6 +51,26 @@ describe('问模型', () => {
     const p = j.judge(input)
     timers.advance(1500)
     expect(await p).toMatchObject({ ok: false, kind: 'timeout' })
+  })
+  it('答没答上来都报给 onCall；被停掉的不报；不带密钥和主播的原话', async () => {
+    const calls: ModelCall[] = []
+    const timers = fakeTimers()
+    const withFetch = (fetch: Parameters<typeof createMediaJudge>[0]['fetch']) => createMediaJudge({ getModelApi: () => ({ ...api, onCall: (c) => void calls.push(c) }), timers, fetch })
+    await withFetch(reply('{"play": true}')).judge(input)
+    await withFetch(async () => ({ ok: false, status: 402, text: async () => `no balance sk-secret-123 ${input.text}` })).judge(input)
+    const slow = withFetch(() => new Promise(() => undefined)).judge(input)
+    timers.advance(1500)
+    await slow
+    const ctrl = new AbortController()
+    const stopped = withFetch(() => new Promise(() => undefined)).judge(input, ctrl.signal)
+    ctrl.abort()
+    await stopped
+    expect(calls.map((c) => [c.feature, c.failure?.kind, c.failure?.status, c.failure?.limitMs])).toEqual([
+      ['media', undefined, undefined, undefined],
+      ['media', 'error', 402, 1500],
+      ['media', 'timeout', undefined, 1500]
+    ])
+    for (const word of ['sk-secret-123', input.text]) expect(JSON.stringify(calls)).not.toContain(word)
   })
   it('HTTP 出错：error，报错文字里不带密钥', async () => {
     const j = createMediaJudge({ getModelApi: () => api, fetch: async () => ({ ok: false, status: 401, text: async () => 'invalid key sk-secret-123' }) })

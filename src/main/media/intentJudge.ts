@@ -8,10 +8,11 @@
  * - 只让模型输出一行 JSON：{ "play": true|false, "why": "不超过 20 字" }；不合规算出错。
  * - 调用方（controller）按结果走：模型说不播就不播；超时（默认 1.5 秒）、出错、没填接口按原来的规则直接播。
  * - OpenAI 兼容的 chat/completions，地址、模型名、密钥用开播配置“AI 模型”里“判断主播意思”那一份（集成会话传进来）。
- *   temperature 0、max_tokens 小、不开流式。密钥只放请求头，不进返回值和报错文字。
+ *   temperature 0、max_tokens 小、不开流式、不让模型先“思考”。密钥只放请求头，不进返回值和报错文字。
+ * - 答没答上来报给 api.onCall，config/modelHealth.ts 记着，用来告警和告诉运营为什么。
  * 照 src/main/voice/intentJudge.ts（讲解口令的复核）的做法写，两边各管各的。
  */
-import { ModelHttpError, recordUsage, thinkingOptions, usableApi, type FetchLike, type ModelApi } from '../comments/model'
+import { ModelHttpError, ONLY_THOUGHT, causeText, noThinkingOptions, onlyThought, recordUsage, reportCall, usableApi, type FetchLike, type ModelApi } from '../comments/model'
 import { realTimers, type Timers } from './controller'
 
 export interface MediaJudgeInput {
@@ -27,7 +28,8 @@ export interface MediaJudgeInput {
 
 export type MediaJudgeOutcome =
   | { ok: true; play: boolean; why: string; ms: number }
-  | { ok: false; kind: 'timeout' | 'error' | 'invalid' | 'aborted' | 'notConfigured'; error: string; ms: number }
+  | { ok: false; kind: 'timeout' | 'error' | 'invalid'; error: string; ms: number; /** 接口返回的 HTTP 状态 */ status?: number }
+  | { ok: false; kind: 'aborted' | 'notConfigured'; error: string; ms: number }
 
 export interface MediaJudge {
   /** 接口填全了没有 */
@@ -100,8 +102,9 @@ export function createMediaJudge(options: MediaJudgeOptions): MediaJudge {
       return undefined
     }
   }
-  /** 报错文字里万一带了密钥，抹掉 */
-  const scrub = (text: string, key: string): string => (key ? text.split(key).join('***') : text).slice(0, 160)
+  /** 报错文字里万一带了密钥、主播的原话（可能念到昵称），抹掉 */
+  const scrub = (text: string, key: string, said: string[]): string =>
+    said.filter((s) => s.length >= 4).reduce((t, s) => t.split(s).join('…'), key ? text.split(key).join('***') : text).slice(0, 160)
 
   return {
     configured: () => current() !== undefined,
@@ -111,6 +114,11 @@ export function createMediaJudge(options: MediaJudgeOptions): MediaJudge {
       const api = current()
       if (!api) return { ok: false, kind: 'notConfigured', error: '“判断主播意思”的模型接口没填', ms: 0 }
       if (signal?.aborted) return { ok: false, kind: 'aborted', error: '已经停止', ms: 0 }
+      /** 答没答上来都报一声（被取消的不报） */
+      const done = (r: Exclude<MediaJudgeOutcome, { kind: 'aborted' | 'notConfigured' }>): MediaJudgeOutcome => {
+        reportCall(api, 'media', r, timeoutMs)
+        return r
+      }
       const ctrl = new AbortController()
       let timedOut = false
       const onAbort = (): void => ctrl.abort()
@@ -131,30 +139,30 @@ export function createMediaJudge(options: MediaJudgeOptions): MediaJudge {
           doFetch(api.endpoint, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${api.key}` },
-            body: JSON.stringify({ model: api.model, ...thinkingOptions(api), messages: buildMediaJudgeMessages(input), temperature: 0, max_tokens: maxTokens, stream: false }),
+            body: JSON.stringify({ model: api.model, ...noThinkingOptions(api), messages: buildMediaJudgeMessages(input), temperature: 0, max_tokens: maxTokens, stream: false }),
             signal: ctrl.signal
           })
         )
         const raw = await race(res.text())
         if (ctrl.signal.aborted) throw new Error('aborted')
-        if (!res.ok) throw new ModelHttpError(res.status, scrub(raw.replace(/\s+/g, ' ').trim(), api.key))
+        if (!res.ok) throw new ModelHttpError(res.status, scrub(raw.replace(/\s+/g, ' ').trim(), api.key, [input.text, ...input.context]))
         let body: { choices?: { message?: { content?: unknown } }[] }
         try {
           body = JSON.parse(raw) as typeof body
         } catch {
-          return { ok: false, kind: 'invalid', error: '接口返回的不是 JSON', ms: ms() }
+          return done({ ok: false, kind: 'invalid', error: '接口返回的不是 JSON', ms: ms() })
         }
         recordUsage(api, body, 'media')
+        if (onlyThought(body.choices?.[0]?.message)) return done({ ok: false, kind: 'invalid', error: ONLY_THOUGHT, ms: ms() })
         const content = body.choices?.[0]?.message?.content
-        if (typeof content !== 'string') return { ok: false, kind: 'invalid', error: '接口返回的格式不对（没有 choices[0].message.content）', ms: ms() }
+        if (typeof content !== 'string') return done({ ok: false, kind: 'invalid', error: '接口返回的格式不对（没有 choices[0].message.content）', ms: ms() })
         const parsed = parseMediaJudgeOutput(content)
-        if (!parsed) return { ok: false, kind: 'invalid', error: '模型的回答不合规（不是要求的 JSON）', ms: ms() }
-        return { ok: true, ...parsed, ms: ms() }
+        if (!parsed) return done({ ok: false, kind: 'invalid', error: '模型的回答不合规（不是要求的 JSON）', ms: ms() })
+        return done({ ok: true, ...parsed, ms: ms() })
       } catch (err) {
-        if (timedOut) return { ok: false, kind: 'timeout', error: `超过 ${timeoutMs} 毫秒没答`, ms: ms() }
+        if (timedOut) return done({ ok: false, kind: 'timeout', error: `超过 ${timeoutMs} 毫秒没答`, ms: ms() })
         if (signal?.aborted) return { ok: false, kind: 'aborted', error: '已经停止', ms: ms() }
-        const text = err instanceof Error ? err.message : String(err)
-        return { ok: false, kind: 'error', error: scrub(text, api.key), ms: ms() }
+        return done({ ok: false, kind: 'error', error: scrub(causeText(err), api.key, []), ms: ms(), ...(err instanceof ModelHttpError ? { status: err.status } : {}) })
       } finally {
         timers.clearTimeout(timer)
         signal?.removeEventListener('abort', onAbort)

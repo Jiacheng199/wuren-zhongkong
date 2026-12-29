@@ -10,7 +10,7 @@ import type { HotfixActionResult, HotfixStatus, HotfixTarget } from './hotfix'
 import type { LiveScreenVariant, OpenLiveScreenOptions, ProductMetricsState } from './productMetrics'
 import type { ProductTableView, SessionProductsView } from './productCatalog'
 import type { CommentHistory, ImportApi, RecapReport, RecapSession } from './recap'
-import type { AppSettingsInput, AppSettingsStatus, CartReadStatus, EngineState, LogEntry, ModelApiInput, ModelApiStatus, ModelApiTestResult, ModelListResult, ModelPurpose, PageProbeExportResult, PageWindowState, SessionConfig, UpdateInfo } from './types'
+import type { AppSettingsInput, AppSettingsStatus, CartReadStatus, EngineState, LogEntry, ModelApiInput, ModelApiStatus, ModelApiTestResult, ModelHealth, ModelListResult, ModelPurpose, PageProbeExportResult, PageWindowState, SessionConfig, UpdateInfo } from './types'
 
 export const IPC = {
   getState: 'engine:getState',
@@ -28,6 +28,8 @@ export const IPC = {
   getModelApi: 'modelApi:get',
   setModelApi: 'modelApi:set',
   testModelApi: 'modelApi:test',
+  /** 模型最近答得怎么样 */
+  getModelHealth: 'modelApi:health',
   listModels: 'modelApi:list',
   getModelUsage: 'modelApi:usage',
   /** 这台电脑上的软件设置：允许在页面上操作、语音密钥（只写不读）；重开软件 */
@@ -76,6 +78,8 @@ export const IPC = {
   /** 运营关主窗口时，主进程问开播配置“有没有没保存的修改”，界面回一句提醒文字或 null */
   unsavedAsk: 'app:unsavedAsk',
   unsavedAnswer: 'app:unsavedAnswer',
+  /** 告警上的“去设置”要停在这一页的哪一格：界面换到那一页后来取一次（取完就清） */
+  takeConfigFocus: 'config:takeFocus',
   /** 开播配置打开时该停在哪一页：界面一加载就取一次（取完就清）；窗口已经开着时走 gotoConfigSection */
   takeConfigSection: 'config:takeSection',
   gotoConfigSection: 'config:gotoSection',
@@ -101,6 +105,9 @@ export const IPC = {
 /** 开播配置的几页（左边的菜单） */
 export const CONFIG_SECTIONS = ['products', 'explain', 'comments', 'media', 'prompter', 'script', 'ai', 'computer'] as const
 export type ConfigSection = (typeof CONFIG_SECTIONS)[number]
+
+/** 某一页里要指给运营看的一格。intentModel：“AI 模型”页里判断口令和播素材用的模型 */
+export type ConfigFocus = 'intentModel'
 
 export type WindowName = 'config' | 'prompter' | 'recap' | 'feedback'
 /** 在主窗口里打开的面板（CLAUDE.md 第 31 条）；提词屏是独立窗口，不在里面 */
@@ -134,6 +141,8 @@ export interface WzkApi extends ImportApi {
   setModelApi(input: ModelApiInput): Promise<ModelApiStatus>
   /** 用已保存的设置、按真实用法发一个小请求，看通不通、多快。不传按 reply */
   testModelApi(purpose?: ModelPurpose): Promise<ModelApiTestResult>
+  /** 模型最近答得怎么样（答上来几次、多久、最后一次为什么没答上来）；旧版主程序没有 */
+  getModelHealth?(): Promise<ModelHealth>
   /** 用已保存的地址和密钥读可用的模型名 */
   listModels(): Promise<ModelListResult>
   getModelUsage(): Promise<UsageSnapshot>
@@ -194,8 +203,8 @@ export interface WzkApi extends ImportApi {
   useProductTable?(origin: 'file' | 'feishu'): Promise<ProductTableView>
 
   recentLogs(limit: number): Promise<LogEntry[]>
-  /** section 只对 config 有用：打开后停在哪一页 */
-  openWindow(name: WindowName, section?: ConfigSection): Promise<void>
+  /** section 只对 config 有用：打开后停在哪一页；focus：再指到那一页的哪一格 */
+  openWindow(name: WindowName, section?: ConfigSection, focus?: ConfigFocus): Promise<void>
   /** 关掉一个界面。开播配置有没保存的修改时，由界面自己先问过再调 */
   closeWindow(name: WindowName): Promise<void>
   getPanels(): Promise<PanelState>
@@ -205,6 +214,8 @@ export interface WzkApi extends ImportApi {
   /** 开播配置用：运营关主窗口时主进程来问有没有没保存的修改，返回提醒文字或 null */
   onUnsavedAsk(listener: () => string | null): () => void
   takeConfigSection(): Promise<ConfigSection | null>
+  /** 旧版主程序没有 */
+  takeConfigFocus?(): Promise<ConfigFocus | null>
   onConfigSection(listener: (section: ConfigSection) => void): () => void
 
   /** 下播复盘：本机有记录的场次，新的在前（正在播的也在里面） */
