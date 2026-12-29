@@ -1181,7 +1181,7 @@ describe('口令复核模型（intentJudge）', () => {
     }
     return { fetch, answer, fail, bodies, get waiting() { return pending.length }, get first() { return pending[0] } }
   }
-  const setup = async (opts: { level?: EngineState['levels']['F2']; enabled?: boolean; live?: boolean; paused?: boolean; noMic?: boolean; onCall?: ModelApiEffective['onCall'] } = {}) => {
+  const setup = async (opts: { level?: EngineState['levels']['F2']; enabled?: boolean; live?: boolean; paused?: boolean; noMic?: boolean; onCall?: ModelApiEffective['onCall']; now?: () => number } = {}) => {
     const engine = fakeEngine(opts.level ?? 'auto')
     const state = { mode: opts.paused ? 'paused' : 'running', levels: { F1: 'hint', F2: opts.level ?? 'auto', F3: 'hint' } } as EngineState
     vi.mocked(engine.getState).mockImplementation(() => state)
@@ -1196,7 +1196,7 @@ describe('口令复核模型（intentJudge）', () => {
       provider: p.provider,
       // 没麦克风时识别不管开没开播都连着，用来单独测“没开播不问模型”
       ...(opts.noMic ? {} : { mic: fakeMic() }),
-      timers,
+      timers: opts.now ? { ...timers, now: opts.now } : timers,
       isLive: () => opts.live ?? true,
       onEvent: (e) => events.push(e),
       onFinalSentence: (f) => finals.push({ text: f.text, note: f.note }),
@@ -1510,6 +1510,16 @@ describe('口令复核模型（intentJudge）', () => {
     await vi.advanceTimersByTimeAsync(700)
     expect(engine.submit).toHaveBeenCalledTimes(1)
     expect(calls).toHaveLength(2)
+    await voice.stop()
+  })
+
+  it('主进程忙，两次取时间之间过了几毫秒：真正的超时照样报，不当成“只剩一小截”', async () => {
+    const calls: ModelCall[] = []
+    let late = 0
+    const { say, voice } = await setup({ onCall: (c) => calls.push(c), now: () => Date.now() + late++ })
+    say('讲解2号链接')
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(calls.map((c) => c.failure?.kind)).toEqual(['timeout'])
     await voice.stop()
   })
 

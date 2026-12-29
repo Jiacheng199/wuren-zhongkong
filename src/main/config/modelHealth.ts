@@ -3,11 +3,12 @@
  *
  * - 没答上来的原因分清楚（没按时答、密钥、模型名、额度、服务商出错、网络、回答不合要求），
  *   告警、“AI 模型”页、反馈里都用同一句话。
- * - 判断口令和播素材连着 3 次没答上来，或者最近 10 次有一半没按时答完，就告警（不暂停，照原来的规则走）；
+ * - 判断口令和播素材连着 3 次没答上来，或者最近 10 次有一半没按时答完（连着的一阵只算 2 次），就告警（不暂停，照原来的规则走）；
  *   原因变了告警跟着换，好了自己收掉。回复评论的告警在 comments/model.ts，这里只记不告警。
  * - 只在内存里，不存盘。不记问了什么、答了什么，不带密钥。
  */
-import type { ModelHealth, ModelUse, ModelUseHealth } from '@shared/types'
+import type { ModelApiTestResult, ModelHealth, ModelPurpose, ModelUse, ModelUseHealth } from '@shared/types'
+import { REPLY_TIMEOUT_MS } from '../comments/model'
 import type { ModelApiEffective, ModelCall, ModelFailure } from './modelApi'
 
 export const MODEL_USES: readonly ModelUse[] = ['reply', 'explain', 'media']
@@ -16,6 +17,8 @@ export const FAIL_ALERT_AFTER = 3
 const RECENT = 10
 const SLOW_ON = 5
 const SLOW_OFF = 2
+/** 被服务商的内容审核拦下：是那句话的问题，不是模型的 */
+const BLOCKED = 'blocked'
 
 const seconds = (ms: number): string => `${+(ms / 1000).toFixed(1)} 秒`
 
@@ -39,6 +42,8 @@ export function describeFailure(f: ModelFailure, ms: number): { kind: string; wh
     return { kind: 'slow', why: `没按时答，等了 ${seconds(ms)}还没答完（上限 ${seconds(limit)}）`, fix: '多半是这个模型太慢，换个快的' }
   }
   if (f.kind === 'invalid') {
+    // 指到了网页或别的接口：换模型没用
+    if (/^接口返回的/.test(f.error)) return { kind: 'address', why: `有回应，但回答用不了：${f.error}`, fix: '检查“模型接口”里的地址，地址没错就换个模型' }
     return { kind: 'answer', why: `有回应，但回答用不了：${f.error}`, fix: /思考/.test(f.error) ? '换个不会先“思考”的模型' : '换个模型' }
   }
   const { status } = f
@@ -50,13 +55,16 @@ export function describeFailure(f: ModelFailure, ms: number): { kind: string; wh
   const words = serverWords(f.error)
   const tail = `（HTTP ${status}）${words ? `，服务商说：“${words}”` : ''}`
   const out = (kind: string, why: string, fix: string): { kind: string; why: string; fix: string } => ({ kind: `${kind}${status}`, why: `${why}${tail}`, fix })
-  // 百炼欠费是 400、免费额度用完是 403，要看原话
-  if (status === 402 || /arrearage|insufficient.{0,20}(balance|quota)|free.?tier|good standing|欠费|余额不足|额度/i.test(f.error)) return out('quota', '账户没钱或额度用完了', '到服务商那里充值或加额度')
+  // 同一个 400，可能是内容审核、欠费、模型要先思考、模型名不对，要看原话
+  if (/inappropriate content|data.?inspection|content.?exists.?risk|content.?filter|敏感内容/i.test(f.error)) return { ...out('', '这句话被服务商的内容审核拦了', '不用改设置'), kind: BLOCKED }
+  if (status === 402 || /arrearage|overdue|unpaid|insufficient.{0,20}(balance|quota)|free.?tier|good standing|欠费|余额不足|额度/i.test(f.error)) return out('quota', '账户没钱或额度用完了', '到服务商那里充值或加额度')
   if (status === 429) return out('quota', '请求太频繁，或额度用完了', '过几分钟还这样，就到服务商那里看额度')
   if (status === 401) return out('key', '密钥不对', '到“模型接口”里换密钥')
   if (status === 403) return out('key', '密钥没有权限用这个模型', '换个模型，或换一把密钥')
   if (status === 404) return out('model', '没有这个模型，或接口地址不对', '检查模型名和“模型接口”里的地址')
-  if (status === 400 || status === 422) return out('model', '服务商不认这个请求，多半是模型名不对', '检查模型名，或换个模型')
+  if (/enable_thinking.{0,40}(set to false|restricted to true|only support stream)/i.test(f.error)) return out('thinking', '这个模型要先“思考”，这里用不了', '换个不会先“思考”的模型')
+  if (/model.{0,80}not.{0,4}(exist|found)|model names are|模型.{0,20}不存在/i.test(f.error)) return out('model', '没有这个模型', '检查模型名')
+  if (status === 400 || status === 422) return out('request', '服务商不认这个请求', '换个模型试试')
   if (status >= 500) return out('server', '服务商那边出错了', '等几分钟，一直这样就换个模型')
   return out('http', '接口报错', '过一会儿还这样，就换个模型')
 }
@@ -82,8 +90,8 @@ export interface ModelHealthOptions {
 export interface ModelHealthTracker {
   /** 用了一次模型（接 ModelApiStoreOptions.onCall） */
   note(call: ModelCall): void
-  /** “试一下”通过了：现在是通的，告警收掉，连着几次从头数 */
-  testPassed(): void
+  /** “试一下”的结果。通过了：连着几次从头数，因为它挂着的告警收掉。经常太慢的不算好了，要多答对几次或换个模型才收 */
+  tested(purpose: ModelPurpose, r: ModelApiTestResult): void
   /** 接口设置或开关改了：换了接口、模型、密钥的从头记，关掉的收掉告警 */
   sync(): void
   get(): ModelHealth
@@ -98,6 +106,8 @@ interface Entry {
   okMs: number
   /** 最近几次是不是没按时答完 */
   slow: boolean[]
+  /** 这一阵已经连着几次没按时答完 */
+  burst: number
   /** 正挂着的告警是哪一类 */
   alerted?: string
 }
@@ -131,7 +141,9 @@ export function createModelHealth(options: ModelHealthOptions): ModelHealthTrack
     if (!isJudge(use)) return
     const v = e.view
     const { name, fallback, sometimes } = ALERT_WORDS[use]
-    if (last && v.failStreak >= FAIL_ALERT_AFTER) setAlert(use, e, last.kind, () => `${name}（${v.model}）：${last.why}。${last.fix}。${fallback}`)
+    // 已经说了“经常太慢”，又连着几次没按时答完：还是同一件事，不来回换
+    const same = e.alerted === 'oftenSlow' && last?.kind === 'slow'
+    if (last && v.failStreak >= FAIL_ALERT_AFTER && !same) setAlert(use, e, last.kind, () => `${name}（${v.model}）：${last.why}。${last.fix}。${fallback}`)
     else setAlert(use, e, v.oftenSlow ? 'oftenSlow' : undefined, () => `${name}（${v.model}）经常没按时答完。这个模型太慢，换个快的。${sometimes}`)
   }
 
@@ -141,11 +153,12 @@ export function createModelHealth(options: ModelHealthOptions): ModelHealthTrack
     entries.delete(use)
     setAlert(use, e, undefined, () => '')
   }
-  /** 连着几次从头数，告警收掉；答上来几次、最后一次为什么没答上来留着 */
+  /** 都从头数，告警收掉；答上来几次、最后一次为什么没答上来留着 */
   const restart = (use: ModelUse): void => {
     const e = entries.get(use)
     if (!e) return
     e.slow = []
+    e.burst = 0
     e.view = { ...e.view, failStreak: 0, oftenSlow: false }
     setAlert(use, e, undefined, () => '')
   }
@@ -163,16 +176,23 @@ export function createModelHealth(options: ModelHealthOptions): ModelHealthTrack
         e = undefined
       }
       if (!e) {
-        e = { sign: sign(api), okMs: 0, slow: [], view: { model: api.model, host: hostOf(api.url), since: at, ok: 0, failed: 0, failStreak: 0, oftenSlow: false } }
+        e = { sign: sign(api), okMs: 0, slow: [], burst: 0, view: { model: api.model, host: hostOf(api.url), since: at, ok: 0, failed: 0, failStreak: 0, oftenSlow: false } }
         entries.set(use, e)
       }
-      // 连着没答上来的那一阵过去了，从头数：断过网、现在好了，不能说成“经常太慢”
-      if (!call.failure && e.view.failStreak >= FAIL_ALERT_AFTER) e.slow = []
-      e.slow = [...e.slow, call.failure?.kind === 'timeout'].slice(-RECENT)
+      const why = call.failure && describeFailure(call.failure, call.ms)
+      if (why?.kind === BLOCKED) {
+        // 只记一笔：不算连着没答上来，告警不动，也不盖掉正连着的那个原因
+        e.view = { ...e.view, failed: e.view.failed + 1, ...(e.view.failStreak ? {} : { lastFail: { at, why: why.why, fix: why.fix } }) }
+        return
+      }
+      const late = call.failure?.kind === 'timeout'
+      if (!call.failure) e.burst = 0
+      else if (late) e.burst++
+      // 连着的一阵最多算 2 次：断过一阵网、现在好了，不说成“经常太慢”；一阵一阵反复来的，照样攒得够
+      if (!late || e.burst <= SLOW_OFF) e.slow = [...e.slow, late].slice(-RECENT)
       const slow = e.slow.filter(Boolean).length
       const oftenSlow = slow > (e.view.oftenSlow ? SLOW_OFF : SLOW_ON - 1)
-      if (call.failure) {
-        const why = describeFailure(call.failure, call.ms)
+      if (why) {
         e.view = { ...e.view, failed: e.view.failed + 1, failStreak: e.view.failStreak + 1, oftenSlow, lastFail: { at, why: why.why, fix: why.fix } }
         check(use, e, why)
       } else {
@@ -182,9 +202,16 @@ export function createModelHealth(options: ModelHealthOptions): ModelHealthTrack
         check(use, e)
       }
     },
-    testPassed() {
-      restart('explain')
-      restart('media')
+    tested(purpose, r) {
+      // 回复评论能通、但超过直播时等的时间，也不算好了；判断口令的 1.5 秒试的时候已经卡过
+      if (!r.ok || (purpose === 'reply' && (r.ms ?? 0) > REPLY_TIMEOUT_MS)) return
+      for (const use of MODEL_USES) {
+        const e = entries.get(use)
+        if (!e || isJudge(use) !== (purpose === 'intent')) continue
+        e.burst = 0
+        e.view = { ...e.view, failStreak: 0 }
+        check(use, e)
+      }
     },
     sync() {
       for (const use of MODEL_USES) {

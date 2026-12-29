@@ -433,7 +433,7 @@ function start(): void {
       store: modelApi,
       test: async (purpose) => {
         const r = await modelProbe.test(purpose)
-        if (r.ok && purpose === 'intent') health.testPassed()
+        health.tested(purpose, r)
         return r
       },
       list: modelProbe.list,

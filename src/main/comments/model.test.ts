@@ -437,6 +437,32 @@ it('起草评论回复：答上来、超时、出错、答得不对都报给 onC
   }
 })
 
+it.each<[string, string, string, RegExp]>([
+  ['网页', '<html><body>登录</body></html>', 'invalid', /不是 JSON/],
+  ['别的接口', '{"code":0,"data":{}}', 'invalid', /格式不对/],
+  ['空的', 'null', 'invalid', /格式不对/],
+  ['回答是空的', '{"choices":[{"message":{"content":null}}]}', 'invalid', /格式不对/],
+  ['报错', '{"error":{"message":"token expired sk-test-key"}}', 'error', /接口报错（HTTP 200），服务商说：“token expired \*\*\*”/]
+])('起草评论回复：接口回了 200，里面却是%s，不能说成连不上', async (_name, body, kind, words) => {
+  const { describeFailure } = await import('../config/modelHealth')
+  const { createIntentJudge } = await import('../voice/intentJudge')
+  const { createMediaJudge } = await import('../media/intentJudge')
+  const calls: ModelCall[] = []
+  const getApi = (): ModelApi => ({ url: 'https://llm.example.test/v1', model: 'm', key: 'sk-test-key', onCall: (c) => void calls.push(c) })
+  const fetch: FetchLike = async () => ({ ok: true, status: 200, text: async () => body })
+  await createOpenAiCompatibleModel({ getApi, fetch }).draft(INPUT, new AbortController().signal).catch(() => undefined)
+  // 判断口令、播素材的说法要一样
+  await createIntentJudge({ getModelApi: getApi, fetch }).judge({ text: '讲解 3 号', candidates: [3], context: [], rule: { explain: true, cartIndex: 3 } })
+  await createMediaJudge({ getModelApi: getApi, fetch }).judge({ text: '播放', partial: false, context: [], trigger: '播放', cueName: '视频' })
+  expect(calls.map((c) => [c.feature, c.failure?.kind])).toEqual([['reply', kind], ['explain', kind], ['media', kind]])
+  for (const c of calls) {
+    const { why, fix } = describeFailure(c.failure!, c.ms)
+    expect(why).toMatch(words)
+    expect(why).not.toMatch(/连不上|sk-test/)
+    if (kind === 'invalid') expect(fix).toMatch(/^检查“模型接口”里的地址/)
+  }
+})
+
 it('DeepSeek 官方接口默认关闭思考；打开“深度思考”只管起草和它的试连接，两路判断一直不用', async () => {
   const { testIntentModel } = await import('../config/modelProbe')
   const { createIntentJudge } = await import('../voice/intentJudge')

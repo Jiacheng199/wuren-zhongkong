@@ -219,6 +219,10 @@ describe('最近答得怎么样', () => {
   it('试一下通过以后、直播里还没再用到：如实说', () => {
     expect(healthNotes('intent', { explain: use({ failed: 3, lastFail: slow }) }, false)).toEqual([{ kind: 'muted', text: '讲解口令：16:58 没答上来过，之后还没再用到' }])
   })
+  it('有一句被内容审核拦了：写清不是模型的问题，不标红', () => {
+    const lastFail = { at: at(16, 58), why: '这句话被服务商的内容审核拦了（HTTP 400）', fix: '不用改设置' }
+    expect(healthNotes('reply', { reply: use({ ok: 2, failed: 1, lastOk: { at: at(16, 50), ms: 800 }, lastFail }) }, false)).toEqual([{ kind: 'muted', text: '16:58 有一句没答：这句话被服务商的内容审核拦了（HTTP 400）。不用改设置' }])
+  })
 })
 
 describe('试一下的结果', () => {

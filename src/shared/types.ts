@@ -516,7 +516,7 @@ export interface ModelUseHealth {
   lastFail?: { at: number; why: string; fix: string }
   /** 到现在连着几次没答上来 */
   failStreak: number
-  /** 最近 10 次里有一半以上没按时答完（之后要好到 2 次以内才算好） */
+  /** 最近 10 次里有一半以上没按时答完，连着的一阵只算 2 次（之后要好到 2 次以内才算好） */
   oftenSlow: boolean
 }
 export type ModelHealth = Partial<Record<ModelUse, ModelUseHealth>>

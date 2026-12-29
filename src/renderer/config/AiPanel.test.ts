@@ -298,6 +298,24 @@ describe('判断口令用的模型：找得到、看得出通没通', () => {
     }
   })
 
+  it.each([['reply', 0], ['intent', 1]] as const)('点“试一下”通过了：“已经连着几次没答上来”当场就没了，不和“通了”一起挂着（%s）', async (_purpose, nth) => {
+    const bad = { model: 'm1', host: 'llm.example.test', since: 0, ok: 0, failed: 5, failStreak: 5, oftenSlow: false, lastFail: { at: 0, why: '密钥没有权限用这个模型（HTTP 403）', fix: '换个模型' } }
+    health = { reply: bad, explain: bad }
+    await open(SAVED)
+    act(() => root.unmount())
+    root = createRoot(host)
+    await show()
+    const cell = (): string => host.querySelectorAll('.ai-model')[nth + 1]!.textContent!
+    expect(cell()).toContain('已经连着 5 次')
+    ;(window as unknown as { wzk: Record<string, unknown> }).wzk['testModelApi'] = async () => {
+      health = { reply: { ...bad, failStreak: 0 }, explain: { ...bad, failStreak: 0 } }
+      return { ok: true, message: '通了', ms: 300 }
+    }
+    await click(button('试一下', nth))
+    expect(cell()).toContain('通了')
+    expect(cell()).not.toContain('已经连着')
+  })
+
   it('从告警过来：滚到这一格、亮几秒；再点一次还会亮；自己翻到这一页不亮', async () => {
     vi.useFakeTimers()
     const scrolled = vi.fn()

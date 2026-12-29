@@ -621,14 +621,16 @@ export function createVoice(options: VoiceOptions): Voice {
     }
     const cartIndex = ruleCmd?.uncertain ? undefined : ruleCmd?.cartIndex
     const sameTarget = cartIndex !== undefined && (judging?.cartIndex === cartIndex || judging?.candidates.includes(cartIndex) === true)
-    const firstAt = sameTarget && judging ? judging.firstAt : timers.now()
+    /** 同号接着说：时间接着第一句算 */
+    const goingOn = sameTarget && judging ? judging.firstAt : undefined
+    const firstAt = goingOn ?? timers.now()
     cancelJudge(sameTarget ? `被后一句取代（同号新口令 ${cartIndex} 号）` : `被后一句取代（改口为 ${candidates.join('、')} 号）`)
     const ctrl = new AbortController()
     const mine = { ctrl, sentenceId: result.sentenceId, cartIndex, candidates: [...candidates], firstAt, current }
     judging = mine
     const since = result.at - contextMs
     const context = recent.filter((r) => r.at >= since).slice(-contextMax).map((r) => r.text)
-    const outcome = await judge!.judge({ text: result.text, context, candidates, ...(current !== undefined ? { current } : {}), rule }, ctrl.signal, firstAt)
+    const outcome = await judge!.judge({ text: result.text, context, candidates, ...(current !== undefined ? { current } : {}), rule }, ctrl.signal, goingOn)
     const replaced = judging !== mine || ctrl.signal.aborted
     if (!replaced) judging = null
     const ruleText = rule.explain ? `规则：要讲 ${rule.cartIndex} 号` : `规则：不讲${rule.reason ? `（${rule.reason}）` : ''}`

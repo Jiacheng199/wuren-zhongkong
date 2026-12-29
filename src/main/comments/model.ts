@@ -247,6 +247,12 @@ export function onlyThought(message: unknown): boolean {
 }
 export const ONLY_THOUGHT = '模型只顾着“思考”，没给出答案'
 
+/** 接口连上了、也回了，但里面没有模型的回答（多半是地址填错，指到了网页或别的接口）。不能说成“连不上” */
+export class ModelAnswerError extends Error {}
+
+/** 有的服务商回的是 200，里面却是一段报错 */
+export const isErrorBody = (body: unknown): boolean => !!(body as { error?: unknown } | null)?.error
+
 type CallResult = { ok: true; ms: number } | { ok: false; kind: ModelFailure['kind']; error: string; status?: number; ms: number }
 
 /** 报一次“问了模型，答上来没有”；试一下的不算。没答上来时只带原因，不带问了什么 */
@@ -330,13 +336,15 @@ export async function chat(doFetch: FetchLike, api: ModelApi & { endpoint: strin
   if (!res.ok) throw new ModelHttpError(res.status, shortError(raw, api.key))
   let body: { choices?: { message?: { content?: unknown } }[] }
   try {
-    body = JSON.parse(raw) as typeof body
+    body = (JSON.parse(raw) ?? {}) as typeof body
   } catch {
-    throw new Error('接口返回的不是 JSON，不像 OpenAI 兼容接口')
+    throw new ModelAnswerError('接口返回的不是 JSON，不像 OpenAI 兼容接口')
   }
   recordUsage(api, body, 'reply')
   const content = body.choices?.[0]?.message?.content
-  if (typeof content !== 'string') throw new Error('接口返回的格式不对（没有 choices[0].message.content），不像 OpenAI 兼容接口')
+  if (typeof content !== 'string') {
+    throw isErrorBody(body) ? new ModelHttpError(res.status, shortError(raw, api.key)) : new ModelAnswerError('接口返回的格式不对（没有 choices[0].message.content），不像 OpenAI 兼容接口')
+  }
   return content
 }
 
@@ -381,7 +389,7 @@ export function createOpenAiCompatibleModel(options: OpenAiCompatibleOptions): R
         const why: unknown = signal.reason
         const ms = Date.now() - since
         if (why instanceof ModelTimeout) reportCall(api, 'reply', { ok: false, kind: 'timeout', error: '', ms }, why.limitMs)
-        else if (!signal.aborted) reportCall(api, 'reply', { ok: false, kind: 'error', error: shortError(causeText(error), api.key), ms, ...(error instanceof ModelHttpError ? { status: error.status } : {}) })
+        else if (!signal.aborted) reportCall(api, 'reply', { ok: false, kind: error instanceof ModelAnswerError ? 'invalid' : 'error', error: shortError(causeText(error), api.key), ms, ...(error instanceof ModelHttpError ? { status: error.status } : {}) })
         throw error
       }
       try {
@@ -431,7 +439,7 @@ export async function testReplyModel(
       return { ok: false, message: `接口报错（HTTP ${error.status}）${error.detail ? `：${error.detail}` : ''}`, ms }
     }
     const msg = error instanceof Error ? error.message : String(error)
-    if (/OpenAI 兼容/.test(msg)) return { ok: false, message: msg, ms }
+    if (error instanceof ModelAnswerError) return { ok: false, message: msg, ms }
     return { ok: false, message: `地址不通：${shortError(msg, usable.key)}`, ms }
   } finally {
     clearTimeout(timer)
@@ -439,6 +447,9 @@ export async function testReplyModel(
 }
 
 // ───── 限流和超时：起草回复和提词屏的建议回复共用同一个包装后的模型，额度一起算 ─────
+
+/** 起草一条回复最多等多久 */
+export const REPLY_TIMEOUT_MS = 4000
 
 export interface LimitedModelOptions {
   /** 单次超时。默认 4 秒 */
@@ -464,7 +475,7 @@ export interface LimitedModel {
 
 export function createLimitedModel(model: ReplyModel, options: LimitedModelOptions = {}): LimitedModel {
   const now = options.now ?? Date.now
-  const timeoutMs = options.timeoutMs ?? 4000
+  const timeoutMs = options.timeoutMs ?? REPLY_TIMEOUT_MS
   const maxInflight = Math.max(1, options.maxInflight ?? 2)
   const perMinute = Math.max(1, options.perMinute ?? 20)
   const alertAfter = Math.max(1, options.alertAfterFailures ?? 3)

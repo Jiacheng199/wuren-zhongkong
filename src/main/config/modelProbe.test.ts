@@ -150,6 +150,8 @@ describe('测试“判断主播意思”', () => {
   it('答错、回答不合规：不算通过', async () => {
     expect(await testIntentModel(API, { fetch: answer('{"explain": false, "why": "不讲"}') })).toMatchObject({ ok: false, message: expect.stringContaining('答错了') })
     expect(await testIntentModel(API, { fetch: answer('好的，我明白了') })).toMatchObject({ ok: false, message: expect.stringContaining('回答用不了') })
+    const page = await testIntentModel(API, { fetch: async () => ({ ok: true, status: 200, text: async () => '<html></html>' }) })
+    expect(page.message).toMatch(/回答用不了：接口返回的不是 JSON。检查“模型接口”里的地址/)
   })
 
   it('1.5 秒没答完就不算通过；多等一会儿，说清它到底用了多久', async () => {

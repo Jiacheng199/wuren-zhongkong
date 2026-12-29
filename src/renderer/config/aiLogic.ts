@@ -235,6 +235,7 @@ export function healthNotes(purpose: ModelPurpose, health: ModelHealth, same: bo
     }
     if (h.oftenSlow) return [{ kind: 'warn', text: `${label}最近经常没按时答完，这个模型太慢，换个快的${own}` }]
     if (h.lastOk && h.lastOk.at >= (h.lastFail?.at ?? 0)) return [{ kind: 'ok', text: `${label}${clock(h.lastOk.at)} 答上来了，用了 ${(h.lastOk.ms / 1000).toFixed(1)} 秒` }]
+    if (h.lastFail && /内容审核/.test(h.lastFail.why)) return [{ kind: 'muted', text: `${label}${clock(h.lastFail.at)} 有一句没答：${h.lastFail.why}。${h.lastFail.fix}` }]
     return h.lastFail ? [{ kind: 'muted', text: `${label}${clock(h.lastFail.at)} 没答上来过，之后还没再用到` }] : []
   })
   return notes.length ? notes : [{ kind: 'muted', text: '这次打开软件后还没用过它。点“试一下”，看通没通、要多久' }]

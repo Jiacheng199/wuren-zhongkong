@@ -15,17 +15,28 @@ describe('没答上来的原因', () => {
     ['401', http(401, 'invalid api key'), /密钥不对（HTTP 401）/, /换密钥/],
     ['403', http(403, 'Access to model denied'), /没有权限用这个模型（HTTP 403）/, /换个模型/],
     ['404', http(404, 'The model `x` does not exist'), /没有这个模型，或接口地址不对（HTTP 404）/, /检查模型名/],
-    ['400', http(400, 'Model Not Exist'), /多半是模型名不对（HTTP 400）/, /检查模型名/],
+    ['400 模型名不对', http(400, 'Model Not Exist'), /^没有这个模型（HTTP 400）/, /检查模型名/],
+    ['200 里说模型名不对', http(200, '{"error":{"message":"The model x does not exist"}}'), /^没有这个模型（HTTP 200）/, /检查模型名/],
+    // 和模型名无关的 400：不能让运营去改一个本来没错的模型名
+    ['400 别的', http(400, 'This model only support stream mode, please enable the stream parameter'), /^服务商不认这个请求（HTTP 400）/, /^换个模型试试$/],
+    ['400 模型要先思考', http(400, 'parameter.enable_thinking must be set to false for non-streaming calls'), /要先“思考”/, /不会先“思考”的模型/],
+    ['400 只能思考', http(400, 'The value of the enable_thinking parameter is restricted to True.'), /要先“思考”/, /不会先“思考”的模型/],
+    ['百炼内容审核', http(400, '{"error":{"code":"data_inspection_failed","message":"Input data may contain inappropriate content."}}'), /^这句话被服务商的内容审核拦了（HTTP 400）/, /^不用改设置$/],
+    ['DeepSeek 内容审核', http(400, 'Content Exists Risk'), /^这句话被服务商的内容审核拦了/, /^不用改设置$/],
     ['402', http(402, 'Insufficient Balance'), /账户没钱或额度用完了（HTTP 402）/, /充值/],
     // 百炼：欠费是 400，免费额度用完是 403
     ['百炼欠费', http(400, 'Access denied, please make sure your account is in good standing.'), /账户没钱/, /充值/],
     ['百炼免费额度', http(403, '{"error":{"code":"AllocationQuota.FreeTierOnly","message":"The free tier of the model has been exhausted."}}'), /额度用完了/, /额度/],
+    ['百炼停服', http(403, 'Service suspended due to unpaid fees'), /账户没钱/, /充值/],
     ['429', http(429), /请求太频繁，或额度用完了（HTTP 429）$/, /过几分钟/],
     ['503', http(503, 'overloaded'), /服务商那边出错了（HTTP 503）/, /等几分钟/],
     ['网络', { kind: 'error', error: 'fetch failed（ENOTFOUND）' }, /^连不上接口（ENOTFOUND）$/, /能不能上网/],
     ['说不清的网络错', { kind: 'error', error: 'fetch failed' }, /^连不上接口$/, /能不能上网/],
     ['密钥里有中文', { kind: 'error', error: 'Cannot convert argument to a ByteString because the character at index 7 has a value of 23494' }, /密钥里有空格、换行或中文/, /重新粘贴/],
     ['回答不合要求', { kind: 'invalid', error: '模型的回答不合规（不是要求的 JSON）' }, /有回应，但回答用不了/, /换个模型/],
+    // 地址填错一段，指到网页或别的接口：有回应，但不是模型在答。换模型没用，要改地址
+    ['回的是网页', { kind: 'invalid', error: '接口返回的不是 JSON' }, /有回应，但回答用不了：接口返回的不是 JSON/, /^检查“模型接口”里的地址/],
+    ['回的不是模型的格式', { kind: 'invalid', error: '接口返回的格式不对（没有 choices[0].message.content）' }, /有回应/, /^检查“模型接口”里的地址/],
     ['只思考没答', { kind: 'invalid', error: '模型只顾着“思考”，没给出答案' }, /思考/, /不会先“思考”的模型/]
   ])('%s', (_name, failure, why, fix) => {
     const r = describeFailure(failure, 1500)
@@ -105,6 +116,30 @@ describe('记最近答得怎么样、告警', () => {
     expect(alerts.map(([, m]) => m === null)).toEqual([false, true])
   })
 
+  it.each([['每次连着 3 次', 'xxxo'.repeat(3)], ['有长有短', 'xxxoxxoxxxoxxxo']])('一阵一阵地没按时答完（%s）：恢复了也说经常太慢，不来回收掉又冒出来', (_name, seq) => {
+    for (const c of seq) call('explain', c === 'x' ? slow : undefined)
+    expect(last()).toEqual(['explain', '判断讲解口令的模型（flash）经常没按时答完。这个模型太慢，换个快的。没答完的那几次按规则判断'])
+    const { oftenSlow, failStreak } = h.get().explain!
+    expect({ oftenSlow, failStreak }).toEqual({ oftenSlow: true, failStreak: 0 })
+    const before = alerts.length
+    for (const c of 'xxxoxxxo') call('explain', c === 'x' ? slow : undefined)
+    expect(alerts).toHaveLength(before)
+    // 挂着“经常太慢”时换了别的原因，照样换
+    times(3, () => call('explain', http(401)))
+    expect(last()![1]).toContain('密钥不对')
+  })
+
+  it('这句话被服务商的内容审核拦了：记一次、写清楚，不算连着没答上来，不告警，也不盖掉真正的原因', () => {
+    const blocked = http(400, 'Input data may contain inappropriate content.')
+    times(5, () => call('explain', blocked))
+    expect(alerts).toEqual([])
+    expect(h.get().explain).toMatchObject({ failed: 5, failStreak: 0, lastFail: { fix: '不用改设置' } })
+    times(3, () => call('explain', slow))
+    call('explain', blocked)
+    expect(alerts).toHaveLength(1)
+    expect(h.get().explain).toMatchObject({ failed: 9, failStreak: 3, lastFail: { why: expect.stringContaining('没按时答') } })
+  })
+
   it('播素材的分开记、分开告警，写明现在直接播；评论回复只记不告警（它有自己的告警）', () => {
     times(3, () => call('media', slow))
     times(5, () => call('reply', slow))
@@ -139,11 +174,32 @@ describe('记最近答得怎么样、告警', () => {
     on.explain = true
     times(3, () => call('explain', slow))
     expect(alerts).toHaveLength(3)
-    h.testPassed()
+    h.tested('intent', { ok: false, message: '没通', ms: 80 })
+    h.tested('reply', { ok: true, message: '通了', ms: 80 })
+    expect(alerts).toHaveLength(3)
+    h.tested('intent', { ok: true, message: '通了', ms: 800 })
     expect(last()).toEqual(['explain', null])
     expect(h.get().explain).toMatchObject({ failed: 6, failStreak: 0, lastFail: { fix: '多半是这个模型太慢，换个快的' } })
     times(3, () => call('explain', slow))
     expect(alerts).toHaveLength(5)
+  })
+
+  it('回复评论的“试一下”：通过了只把它自己的连着次数归零；能通但超过直播时等的 4 秒，不算好了', () => {
+    times(5, () => call('reply', { ...slow, limitMs: 4000 }))
+    times(3, () => call('explain', slow))
+    h.tested('reply', { ok: true, message: '通了，用时 6000 毫秒', ms: 6000 })
+    expect(h.get().reply!.failStreak).toBe(5)
+    h.tested('reply', { ok: true, message: '通了，用时 900 毫秒', ms: 900 })
+    expect(h.get().reply).toMatchObject({ failed: 5, failStreak: 0 })
+    expect(h.get().explain!.failStreak).toBe(3)
+    expect(alerts).toHaveLength(1)
+  })
+
+  it('“试一下”碰巧快了一次：经常太慢的告警还在，要换个快的才收', () => {
+    for (const c of 'xxoxxox') call('explain', c === 'x' ? slow : undefined)
+    h.tested('intent', { ok: true, message: '通了', ms: 1200 })
+    expect(alerts).toHaveLength(1)
+    expect(h.get().explain).toMatchObject({ failStreak: 0, oftenSlow: true })
   })
 
   it('反馈里的一行：各用哪个模型、几次、多久、最后一次为什么；只写域名，不带密钥，去敏以后还读得出来', () => {

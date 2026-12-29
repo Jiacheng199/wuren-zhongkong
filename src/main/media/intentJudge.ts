@@ -12,7 +12,7 @@
  * - 答没答上来报给 api.onCall，config/modelHealth.ts 记着，用来告警和告诉运营为什么。
  * 照 src/main/voice/intentJudge.ts（讲解口令的复核）的做法写，两边各管各的。
  */
-import { ModelHttpError, ONLY_THOUGHT, causeText, noThinkingOptions, onlyThought, recordUsage, reportCall, usableApi, type FetchLike, type ModelApi } from '../comments/model'
+import { ModelHttpError, ONLY_THOUGHT, causeText, isErrorBody, noThinkingOptions, onlyThought, recordUsage, reportCall, usableApi, type FetchLike, type ModelApi } from '../comments/model'
 import { realTimers, type Timers } from './controller'
 
 export interface MediaJudgeInput {
@@ -145,16 +145,18 @@ export function createMediaJudge(options: MediaJudgeOptions): MediaJudge {
         )
         const raw = await race(res.text())
         if (ctrl.signal.aborted) throw new Error('aborted')
-        if (!res.ok) throw new ModelHttpError(res.status, scrub(raw.replace(/\s+/g, ' ').trim(), api.key, [input.text, ...input.context]))
+        const failed = (): Error => new ModelHttpError(res.status, scrub(raw.replace(/\s+/g, ' ').trim(), api.key, [input.text, ...input.context]))
+        if (!res.ok) throw failed()
         let body: { choices?: { message?: { content?: unknown } }[] }
         try {
-          body = JSON.parse(raw) as typeof body
+          body = (JSON.parse(raw) ?? {}) as typeof body
         } catch {
           return done({ ok: false, kind: 'invalid', error: '接口返回的不是 JSON', ms: ms() })
         }
         recordUsage(api, body, 'media')
         if (onlyThought(body.choices?.[0]?.message)) return done({ ok: false, kind: 'invalid', error: ONLY_THOUGHT, ms: ms() })
         const content = body.choices?.[0]?.message?.content
+        if (typeof content !== 'string' && isErrorBody(body)) throw failed()
         if (typeof content !== 'string') return done({ ok: false, kind: 'invalid', error: '接口返回的格式不对（没有 choices[0].message.content）', ms: ms() })
         const parsed = parseMediaJudgeOutput(content)
         if (!parsed) return done({ ok: false, kind: 'invalid', error: '模型的回答不合规（不是要求的 JSON）', ms: ms() })

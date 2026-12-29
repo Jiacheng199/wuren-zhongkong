@@ -2,7 +2,7 @@
  * “保存接口和模型”分别保存语音识别和文字模型设置。读列表和试用只涉及文字接口。
  * 密钥只写不读：界面上只知道“填没填”，从来拿不到原文。
  */
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { ASR_MODELS, type AppSettingsStatus, type ModelApiStatus, type ModelHealth, type ModelPurpose } from '@shared/types'
 import { isDeepSeek } from '@shared/deepseek'
 import { Choice, Row, Section, Toggle } from './fields'
@@ -70,21 +70,24 @@ function useSpeechSettings(active: boolean) {
   return [settings, setSettings] as const
 }
 
-/** 直播里最近答得怎么样：看得见这一页时每 3 秒读一次。旧版主程序没有这个，返回 undefined */
+/** 直播里最近答得怎么样：看得见这一页时每 3 秒读一次，也可以叫它马上读一次。旧版主程序没有这个，一直是 undefined */
 function useModelHealth(active: boolean) {
   const [health, setHealth] = useState<ModelHealth>()
+  const read = useCallback(async (): Promise<void> => {
+    try {
+      const h = await window.wzk?.getModelHealth?.()
+      if (h) setHealth(h)
+    } catch {
+      // 读不到就先显示上一次的
+    }
+  }, [])
   useEffect(() => {
     if (!active || typeof window.wzk?.getModelHealth !== 'function') return
-    let alive = true
-    const read = (): void => void window.wzk.getModelHealth?.().then((h) => alive && setHealth(h), () => undefined)
-    read()
-    const timer = setInterval(read, 3000)
-    return () => {
-      alive = false
-      clearInterval(timer)
-    }
-  }, [active])
-  return health
+    void read()
+    const timer = setInterval(() => void read(), 3000)
+    return () => clearInterval(timer)
+  }, [active, read])
+  return [health, read] as const
 }
 
 /** 能选也能手填的模型框。箭头键选、回车定、Esc 收起 */
@@ -253,7 +256,7 @@ function ModelApiForm(props: ModelApiPanelProps & { status: ModelApiStatus; acti
   // 只改语音时不能把未保存的推荐值写入评论接口，尤其是从环境变量读取的配置。
   const speechOnly = asrDirty && !apiDirty
   const { active, focus } = props
-  const health = useModelHealth(active)
+  const [health, readHealth] = useModelHealth(active)
   const intentRow = useRef<HTMLDivElement>(null)
   const [lit, setLit] = useState(false)
   const loaded = health !== undefined
@@ -343,6 +346,8 @@ function ModelApiForm(props: ModelApiPanelProps & { status: ModelApiStatus; acti
       } catch (e) {
         note = { kind: 'error', text: `没试成：${ipcErrorText(e)}` }
       }
+      // 试通过了，下面那行“已经连着几次没答上来”要一起换掉，不能和“通了”同时挂着
+      await readHealth()
       if (!stale()) setResults((r) => ({ ...r, [purpose]: note }))
     })
 

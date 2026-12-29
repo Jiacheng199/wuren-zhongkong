@@ -11,7 +11,7 @@
  * - 超时（默认 1500 毫秒）用注入的定时器，到点中止请求。
  * - 答没答上来报给 api.onCall，config/modelHealth.ts 记着，用来告警和告诉运营为什么。
  */
-import { ModelHttpError, ONLY_THOUGHT, causeText, noThinkingOptions, onlyThought, recordUsage, reportCall, usableApi, type FetchLike, type ModelApi } from '../comments/model'
+import { ModelHttpError, ONLY_THOUGHT, causeText, isErrorBody, noThinkingOptions, onlyThought, recordUsage, reportCall, usableApi, type FetchLike, type ModelApi } from '../comments/model'
 import { realTimers, type Timers } from './asr/types'
 
 export interface IntentJudgeInput {
@@ -45,7 +45,7 @@ export interface IntentJudgeOptions {
 export interface IntentJudge {
   /** 接口填全了没有 */
   configured(): boolean
-  /** 问一次。不会抛错：出错、超时、被中止都在返回值里 */
+  /** 问一次。不会抛错：出错、超时、被中止都在返回值里。firstAt：同号接着说时第一句是几点问的，时间接着它算；不传就从头算 */
   judge(input: IntentJudgeInput, signal?: AbortSignal, firstAt?: number): Promise<IntentJudgeOutcome>
 }
 
@@ -158,16 +158,18 @@ export function createIntentJudge(options: IntentJudgeOptions): IntentJudge {
         }))
         const raw = await race(res.text())
         if (ctrl.signal.aborted) throw new Error('aborted')
-        if (!res.ok) throw new ModelHttpError(res.status, scrub(raw.replace(/\s+/g, ' ').trim(), api.key, [input.text, ...input.context]))
+        const failed = (): Error => new ModelHttpError(res.status, scrub(raw.replace(/\s+/g, ' ').trim(), api.key, [input.text, ...input.context]))
+        if (!res.ok) throw failed()
         let body: { choices?: { message?: { content?: unknown } }[] }
         try {
-          body = JSON.parse(raw) as typeof body
+          body = (JSON.parse(raw) ?? {}) as typeof body
         } catch {
           return done({ ok: false, kind: 'invalid', error: '接口返回的不是 JSON', ms: ms() })
         }
         recordUsage(api, body, 'explain')
         if (onlyThought(body.choices?.[0]?.message)) return done({ ok: false, kind: 'invalid', error: ONLY_THOUGHT, ms: ms() })
         const content = body.choices?.[0]?.message?.content
+        if (typeof content !== 'string' && isErrorBody(body)) throw failed()
         if (typeof content !== 'string') return done({ ok: false, kind: 'invalid', error: '接口返回的格式不对（没有 choices[0].message.content）', ms: ms() })
         const parsed = parseIntentOutput(content, input.candidates)
         if (!parsed) return done({ ok: false, kind: 'invalid', error: '模型的回答不合规（不是要求的 JSON，或号码不在候选里）', ms: ms() })

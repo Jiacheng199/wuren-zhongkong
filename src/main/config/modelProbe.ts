@@ -159,7 +159,7 @@ export async function testIntentModel(api: ModelApi, options: { fetch?: FetchLik
     return { ok: false, message: `接口通了（用时 ${ms} 毫秒），但答错了：“${INTENT_SAMPLE.text}”应该判断为要讲 3 号。建议换个模型`, ms }
   }
   if (r.kind === 'timeout') return { ok: false, message: `等了 ${INTENT_TEST_WAIT_MS / 1000} 秒都没答：连不上，或者这个模型太慢（要在 ${limit}内答完）。${FALLBACK}，换个更快的模型再试`, ms }
-  if (r.kind === 'invalid') return { ok: false, message: `接口有回应（用时 ${ms} 毫秒），但回答用不了：${r.error}。${FALLBACK}，建议换个模型`, ms }
+  if (r.kind === 'invalid') return { ok: false, message: `接口有回应（用时 ${ms} 毫秒），但回答用不了：${r.error}。${describeFailure({ kind: 'invalid', error: r.error }, ms).fix}。${FALLBACK}`, ms }
   if (r.kind === 'notConfigured') return { ok: false, message: '接口没填好：地址要以 https:// 开头，模型名和密钥都要填', ms }
   const status = 'status' in r ? r.status : undefined
   const { why, fix } = describeFailure({ kind: 'error', error: r.error, ...(status ? { status } : {}) }, ms)

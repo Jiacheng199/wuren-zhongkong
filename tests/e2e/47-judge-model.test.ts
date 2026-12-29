@@ -3,8 +3,9 @@
  *
  * 1. 模型一直不答 → 控制台告警写清是哪个模型、为什么、怎么办（不再笼统说“连不上”），口令照规则出卡片；原因变了告警跟着换。
  * 2. 最小的窗口里点告警上的“去设置” → 直接停在“AI 模型”页判断口令用的模型那一格，亮着，写着最近为什么没答上来。
- * 3. 模型好了，在那一格点“试一下” → 写通了、用了多久；控制台两条告警自己收掉。
+ * 3. 在那一格点“试一下”，通过了 → 写通了、用了多久，不再写“已经连着几次没答上来”；直播里还没再问过模型，控制台两条告警就收掉。
  * 4. 反馈里有一行：各用哪个模型、答上来几次、最后一次为什么没答上来。
+ * 5. 告警挂着、已经暂停（不会再问模型）：关掉“讲解口令”，讲解口令那条当场收掉；换个模型，剩下那条也收掉。
  *
  * 模型接口是假的（换掉主进程的 fetch），不连外网；地址、模型名、密钥都是现编的。界面上用真的鼠标点。
  */
@@ -36,7 +37,7 @@ describe.skipIf(!enabled)('联调：判断口令的模型没答上来', { timeou
     app = await launchWithScreen({
       dataRoot,
       config: { ...base, levels: { ...base.levels, F2: 'confirm' }, limits: { ...base.limits, explainDedupeSec: 0, confirmExpireSec: 3 }, voiceIntentModel: { enabled: true, media: true } },
-      replay: cycleScript(['讲解3号链接', '帮这位宝宝备注加急', '讲解5号链接'], 3.5),
+      replay: cycleScript(['讲解3号链接', '帮这位宝宝备注加急', '讲解5号链接', '这位宝宝也备注加急'], 3.5),
       env: { WZK_MEDIA_MUTE: '1' }
     })
     k = kit(app)
@@ -48,13 +49,13 @@ describe.skipIf(!enabled)('联调：判断口令的模型没答上来', { timeou
     await app?.close()
   })
 
-  /** 假接口：slow 一直不答（和真的 fetch 一样，中止了才报错）；key 密钥不对；ok 答得又快又对 */
-  const model = (mode: 'slow' | 'key' | 'ok'): Promise<unknown> =>
+  /** 假接口：slow 一直不答（和真的 fetch 一样，中止了才报错）；key 密钥不对；try 只答得上“试一下”那句，直播里的还是密钥不对；ok 答得又快又对 */
+  const model = (mode: 'slow' | 'key' | 'try' | 'ok'): Promise<unknown> =>
     app.run(
       `globalThis.fetch = (_url, init) => {
         if (arg === 'slow') return new Promise((_, no) => init.signal.addEventListener('abort', () => no(init.signal.reason)))
-        if (arg === 'key') return Promise.resolve(new Response('{"error":{"message":"Authentication Fails"}}', { status: 401 }))
         const said = JSON.parse(init.body).messages.at(-1).content
+        if (arg === 'key' || (arg === 'try' && !said.includes('我们来看 3 号链接'))) return Promise.resolve(new Response('{"error":{"message":"Authentication Fails"}}', { status: 401 }))
         const n = Number(/候选号码：(\\d+)/.exec(said)?.[1])
         return Promise.resolve(new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(n ? { explain: true, cartIndex: n, why: '要讲' } : { play: false, why: '不播' }) } }] })))
       }`,
@@ -140,26 +141,53 @@ describe.skipIf(!enabled)('联调：判断口令的模型没答上来', { timeou
     expect(seen).toMatch(/播素材：\d\d:\d\d 没答上来/)
   })
 
-  it('模型好了，在那一格点“试一下”：写通了、用了多久；两条告警自己收掉，之后写最近一次用了多久', async () => {
-    await model('ok')
+  const health = (): Promise<ModelHealth> => app.js<ModelHealth>('console', 'window.wzk.getModelHealth()')
+
+  it('在那一格点“试一下”：写通了、用了多久，两条告警当场收掉；直播里又答上来了，写最近一次用了多久', async () => {
+    expect(await alerts()).toHaveLength(2)
+    await model('try')
     await click('config', '那一格的“试一下”', `[...${intentRow}.querySelectorAll('button')].find((b) => b.innerText.trim() === '试一下')`)
-    await until('写着通了', () => app.js<boolean>('config', `/通了，答对了，用时 \\d+ 毫秒/.test(${intentRow}.innerText)`))
-    await until('告警收掉', async () => (await alerts()).length === 0)
+    const passed = await until('写着通了', () => app.js<string | null>('config', `(() => { const t = ${intentRow}.innerText; return /通了，答对了，用时 \\d+ 毫秒/.test(t) ? t : null })()`))
+    expect(passed).not.toContain('已经连着')
+    await until('告警收掉', async () => (await alerts()).length === 0, 3_000)
+    // 直播里还一次都没答上来过：收掉告警的只能是“试一下”
+    const { explain, media } = await health()
+    expect([explain!.ok, media!.ok]).toEqual([0, 0])
+    await model('ok')
     await until('写着最近一次用了多久', () => app.js<boolean>('config', `/讲解口令：\\d\\d:\\d\\d 答上来了，用了 [\\d.]+ 秒/.test(${intentRow}.innerText)`), 30_000)
     expect(await alerts()).toEqual([])
   })
 
   it('反馈里有一行：各用哪个、几次、最后一次为什么；哪里都没有密钥', async () => {
-    const health = await app.js<ModelHealth>('console', 'window.wzk.getModelHealth()')
-    expect(health.explain!.failed).toBeGreaterThanOrEqual(4)
+    const now = await health()
+    expect(now.explain!.failed).toBeGreaterThanOrEqual(4)
     expect(await k.clickFooter('反馈')).toBe(true)
     const basic = await until('反馈读出运行状态', () => app.js<string>('feedback', "window.wzkFeedback.preview().then((p) => p.sections.find((s) => s.id === 'basic').text)").catch(() => null), 20_000)
     const line = basic.split('\n').find((l) => l.startsWith('AI 模型：'))!
     expect(line).toContain('评论 reply-model（llm.example.test），还没用过')
     expect(line).toMatch(/讲解口令 judge-model（llm\.example\.test），\d\d:\d\d:\d\d 起答上来 \d+ 次、没答上来 \d+ 次，平均 [\d.]+ 秒，.*最近没答上来 \d\d:\d\d:\d\d：密钥不对（HTTP 401）/)
     const logs = readdirSync(join(app.userData, 'logs')).map((n) => readFileSync(join(app.userData, 'logs', n), 'utf8')).join('')
-    for (const text of [basic, logs, app.output(), JSON.stringify(health)]) expect(text).not.toContain(KEY)
+    for (const text of [basic, logs, app.output(), JSON.stringify(now)]) expect(text).not.toContain(KEY)
     // 1.5 秒没答完、密钥不对，都只是告警，一直在运行
     expect((await k.state()).mode).toBe('running')
+  })
+
+  it('告警挂着时关掉“讲解口令”、换个模型：各自的告警当场收掉，不用等下一次问模型', async () => {
+    await model('key')
+    await alertAbout('判断讲解口令', /密钥不对/)
+    await alertAbout('判断播素材', /密钥不对/)
+    // 暂停以后不再问模型：下面收掉告警的只能是改设置这一下
+    await k.takeover()
+    await until('已暂停', async () => (await k.state()).mode === 'paused')
+    expect(await alerts()).toHaveLength(2)
+    await app.js('console', 'window.wzk.getConfig().then((c) => window.wzk.setConfig({ ...c, voiceIntentModel: { ...c.voiceIntentModel, enabled: false } }))')
+    const left = await until('讲解口令那条收掉', async () => {
+      const a = await alerts()
+      return a.length === 1 ? a : null
+    }, 3_000)
+    expect(left[0]!.message).toContain('判断播素材')
+    await app.js('console', "window.wzk.setModelApi({ url: 'https://llm.example.test/v1', model: 'reply-model', intentModel: 'faster-model' })")
+    await until('换了模型，剩下那条也收掉', async () => (await alerts()).length === 0, 3_000)
+    expect(await health()).toEqual({})
   })
 })
