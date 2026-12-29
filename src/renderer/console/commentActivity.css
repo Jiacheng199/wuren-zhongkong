@@ -12,3 +12,30 @@
 .comment-activity strong { color: var(--info); margin-right: 5px; }
 .comment-activity summary { cursor: pointer; }
 .comment-activity > div { margin-top: 3px; color: var(--sub); }
+/* 写回复时摘要只占一行：又来了几条在变，下面的输入框不能跟着挪 */
+.comment-activity summary.is-held { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* 展开的评论：列表自己滚，不撑高下面的最近操作 */
+.ca-list { list-style: none; margin: 6px 0 0; padding: 0; max-height: min(46vh, 380px); overflow-y: auto; scrollbar-gutter: stable; border-top: 1px solid var(--line); }
+.ca-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 6px 2px; border-bottom: 1px solid var(--line); }
+.ca-row:last-child { border-bottom: 0; }
+.ca-main { flex: 1; min-width: 0; }
+.ca-head { display: flex; gap: 6px; font-size: 12px; color: var(--sub); }
+.ca-time { flex: none; }
+.ca-user { min-width: 0; color: #c4b5fd; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ca-text { word-break: break-all; }
+.ca-status { font-size: 12px; line-height: 1.4; color: var(--sub); }
+.ca-status.tone-ok { color: var(--ok); }
+.ca-row > .btn { flex: none; }
+.ca-form, .ca-problem { flex: 1 1 100%; min-width: 0; }
+.ca-form { display: flex; flex-direction: column; gap: 5px; }
+.ca-form textarea { flex: none; width: 100%; box-sizing: border-box; resize: none; font-size: 13px; line-height: 1.4; }
+.ca-line { display: flex; align-items: center; gap: 6px; }
+.ca-line .btn { flex: none; white-space: nowrap; }
+.ca-line .btn:disabled { opacity: .45; cursor: not-allowed; }
+.ca-mention { flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: 12px; white-space: nowrap; }
+.ca-mention input { margin: 0; accent-color: var(--info); }
+.ca-count { flex: 1; min-width: 0; text-align: right; font-size: 12px; color: var(--sub); white-space: nowrap; }
+.ca-count.tone-danger { color: var(--danger); font-weight: 700; }
+.ca-send:not(:disabled) { border-color: var(--info); background: var(--info); color: #001428; font-weight: 700; }
+.ca-problem { font-size: 12px; line-height: 1.4; color: var(--danger); }

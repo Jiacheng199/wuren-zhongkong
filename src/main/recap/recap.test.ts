@@ -98,6 +98,27 @@ describe('口令的结果和延迟', () => {
     expect(r.failures[0]).toMatchObject({ summary: '该切到 3 号了' })
   })
 
+  it('运营手动回复单独数：不算进软件的回复，不算人工干预里的确认、取消，讲过去以后紧接着回评论也不算疑似误触发', async () => {
+    const { engine, results, say, report } = setup('auto')
+    engine.reportPage({ liveStartedAt: T0 })
+    engine.setConfig({ products, voice: DEFAULT_VOICE, timeline: [], levels: { F1: 'confirm', F2: 'auto', F3: 'confirm' }, limits: { ...DEFAULT_LIMITS }, commentReply: { enabled: true, level: 'confirm', minIntervalSec: 10, maxPerSession: 60 } })
+    say(3)
+    await tick(5 * SEC)
+    const card = engine.submit({ kind: 'replyComment', feature: 'F4', level: 'confirm', replyText: '48 小时发货', summary: '回复“什么时候发货”', reason: { type: 'comment', text: '什么时候发货' } })
+    const manual = (body: string, replaces?: string) => engine.replyByOperator({ comment: '什么时候发货', replyText: body, replyBody: body, summary: `运营手动回复：${body}`, ...(replaces ? { replaces } : {}) })
+    manual('今天就发', card.id)
+    await tick(3 * SEC)
+    results.push({ ok: false, verified: false, detail: '没找到回复框' })
+    manual('明天到')
+    await tick(3 * SEC)
+    const r = report()
+    expect(r.voice.outcomes).toEqual({ succeeded: 1 })
+    expect(r.suspects).toEqual({ missed: [], wrong: [] })
+    expect(r.replies).toMatchObject({ proposed: 1, sent: 0, cancelled: 1, failed: 0 })
+    expect(r.manualReplies).toEqual({ sent: 1, failed: 1 })
+    expect(r.operator).toMatchObject({ interventions: 0, confirms: 0, cancels: 0 })
+  })
+
   it('播素材：模型判断的记录不算播放；判成不播、等模型时被停的算没播', async () => {
     const { store, report } = setup('auto')
     const media = (e: Partial<LogEntry>): void => void store.append({ at: Date.now(), feature: 'F5', kind: 'mediaCue', summary: '素材', ...e })

@@ -8,9 +8,11 @@
  * - 建议回复先查标准答案库，命中了就只用标准答案；没命中才问大模型，大模型的建议一律标“需人工核对”。
  */
 import type { PageComment } from '@shared/adapter'
+import { CONSOLE_COMMENTS_KEEP, type ConsoleComment, type ManualReplyResult } from '@shared/consoleComments'
+import { clean } from '../prompter/liveComments'
 import { findStandardAnswer, matchAnswerByKeyword, notConfiguredSuggester } from './answers'
 import type { CommentRecorder, RecordEntry } from './recorder'
-import { DEFAULT_MAX_COMMENT_AGE_SEC, DEFAULT_REPLY_COOLDOWN_SEC, type ReplyProposer } from './replies'
+import { DEFAULT_MAX_COMMENT_AGE_SEC, DEFAULT_REPLY_COOLDOWN_SEC, mentionName, type ReplyProposal, type ReplyProposer } from './replies'
 import { classifyComment, compileFlags, extractCartIndexes, mergeRules, normalizeText, type FlagMatcher } from './rules'
 import {
   CATEGORY_LABELS,
@@ -80,6 +82,11 @@ export interface CommentAssistant {
   getState(): CommentAssistantState
   /** 状态一变就通知，返回取消订阅的函数 */
   subscribe(listener: (state: CommentAssistantState) => void): () => void
+  /** 最近的观众评论，带原话和昵称，新的在前。只给控制台，不并进 getState（那份会广播给所有界面） */
+  getFeed(): ConsoleComment[]
+  subscribeFeed(listener: (rows: ConsoleComment[]) => void): () => void
+  /** 运营在控制台手动回复一条；等到发完、回读完才返回 */
+  replyManually(input: unknown): Promise<ManualReplyResult>
   /** 立刻按当前时间重算一次（定时器也会调） */
   refresh(): void
   /** 停止接收评论、停掉定时器、清空内存里的评论 */
@@ -102,6 +109,19 @@ interface StoredComment {
 interface HotEntry {
   since: number
 }
+
+/** 控制台列表里的一条 */
+interface FeedRow {
+  id: string
+  row: RecordEntry
+  /** 在 replyFirstSeen 里的键：手动回过就记进去，页面再报一遍也不自动回 */
+  key?: string
+  proposal?: ReplyProposal
+  /** 手动回复在引擎里的动作 */
+  manualId?: string
+}
+/** 控制台只列 30 条，多留一些：写到一半被新评论挤下去的，照样能发 */
+const FEED_MEMORY = 300
 
 type LlmEntry = { status: 'pending' } | { status: 'done'; text: string | null }
 
@@ -151,6 +171,10 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
   // 平台编号稳定时按编号判重。无编号又无法证实是追加时，沿用首次看到的资格。
   const replyFirstSeen = new Map<string, { at: number; skip?: string }>()
   const activity: RecordEntry[] = []
+  let feed: FeedRow[] = []
+  let feedSeq = 0
+  let feedSignature = '[]'
+  const feedListeners = new Set<(rows: ConsoleComment[]) => void>()
   let sessionPath: string | undefined
   const REPLY_MEMORY_MAX = 20_000
   const hot = new Map<string, HotEntry>()
@@ -221,9 +245,41 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
       if (sessionPath) firstCommentAt = undefined
       sessionPath = record?.path
       activity.length = 0
+      feed = []
       replyFirstSeen.clear()
     }
     return record
+  }
+
+  const feedView = (): ConsoleComment[] =>
+    feed.slice(0, CONSOLE_COMMENTS_KEEP).map(({ id, row }) => {
+      const status = row.reply?.getStatus()?.label ?? row.skipReason ?? '原因待查'
+      const user = clean(row.user, 30)
+      const mention = mentionName(row.user)
+      const replied = status.startsWith('已发送')
+      return {
+        id,
+        at: row.at,
+        ...(user ? { user } : {}),
+        text: clean(row.text, 200),
+        status: replied ? status.replace('已发送', '已回复') : status,
+        ...(replied ? { replied: true as const } : {}),
+        ...(mention ? { mention } : {})
+      }
+    })
+
+  const pushFeed = (): void => {
+    const rows = feedView()
+    const next = JSON.stringify(rows)
+    if (next === feedSignature) return
+    feedSignature = next
+    for (const listener of [...feedListeners]) {
+      try {
+        listener(rows)
+      } catch (error) {
+        report(error)
+      }
+    }
   }
 
   let state: CommentAssistantState = emptyState(now())
@@ -359,6 +415,7 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
       })),
       replyModel: replyModelStatus()
     }
+    pushFeed()
     const nextSignature = JSON.stringify({ ...next, updatedAt: 0 })
     state = next
     if (nextSignature === signature) return
@@ -452,8 +509,12 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
         if (opening) syncSession()
         activity.unshift(row)
         activity.length = Math.min(activity.length, 5)
+        // 运营翻出来的旧评论不是刚刚说的，不排到最上面
+        const item: FeedRow | undefined = comment.history ? undefined : { id: `c${++feedSeq}`, row }
+        if (item) feed = [item, ...feed].slice(0, FEED_MEMORY)
         const fallback = `text:${normalizeText(user)}\u0000${normalizeText(text)}`
         const key = comment.messageId ? `id:${comment.messageId}` : fallback
+        if (item) item.key = key
         let seen = replyFirstSeen.get(key)
         const snapshot = opening || comment.snapshotIndex !== undefined
         const appended = !comment.messageId && comment.appended && !snapshot
@@ -491,6 +552,7 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
         )
         if (proposal) {
           seen.skip = '相同评论已处理'
+          if (item) item.proposal = proposal
           row.reply = {
             get text() { return proposal.text() },
             getStatus: () => proposal.status(),
@@ -512,6 +574,33 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
     } else accepted(entry, false)
     countComment()
     recompute()
+  }
+
+  const replyManually = async (input: unknown): Promise<ManualReplyResult> => {
+    const { id, text, mention } = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>
+    if (typeof id !== 'string' || typeof text !== 'string' || !options.replier) return { ok: false, message: '没发成，重新点一次“回复”' }
+    const item = feed.find((f) => f.id === id)
+    if (!item) return { ok: false, message: '这条评论已经不在了（下播了，或者太早），没有发' }
+    const replier = options.replier
+    const { row, manualId, proposal, key } = item
+    if (manualId && replier.statusOf(manualId)?.final === false) return { ok: false, message: '这条正在发，等结果出来' }
+    const started = replier.replyManually({ comment: row.text, user: row.user, text, mention: mention === true, ...(proposal ? { proposal } : {}) })
+    if (!started.ok) return started
+    item.manualId = started.actionId
+    const seen = key !== undefined ? replyFirstSeen.get(key) : undefined
+    if (seen) seen.skip = '运营已手动回复'
+    // 摘要、列表和评论记录都改看手动回复的进展
+    row.reply = {
+      text: started.text,
+      getStatus: () => {
+        const s = replier.statusOf(started.actionId)
+        return s && { label: `${s.label}（运营手动）`, final: s.final }
+      }
+    }
+    recompute()
+    const result = await started.done
+    recompute()
+    return result
   }
 
   const safeIngest = (comment: PageComment): void => {
@@ -540,6 +629,14 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
         listeners.delete(listener)
       }
     },
+    getFeed: feedView,
+    subscribeFeed(listener) {
+      feedListeners.add(listener)
+      return () => {
+        feedListeners.delete(listener)
+      }
+    },
+    replyManually,
     refresh: () => {
       try {
         recompute()
@@ -560,12 +657,14 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
       comments = []
       seenIds.clear()
       activity.length = 0
+      feed = []
       replyFirstSeen.clear()
       hot.clear()
       llm.clear()
       state = emptyState(now())
       signature = ''
       listeners.clear()
+      feedListeners.clear()
     }
   }
 }

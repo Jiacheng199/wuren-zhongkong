@@ -1196,3 +1196,49 @@ describe('RD-0087：一下没读全、没就绪只算这一次没成，真故障
     '后台讲解按钮被遮挡', '讲解按钮被页面弹窗挡住，未点击', '商品列表被遮住了，没法滚动', '直播场次变化，已停止回复'
   ])('“%s”仍然要停掉全部', (reason) => expect(isFatalBackgroundReason(reason)).toBe(true))
 })
+
+describe('RD-0026：手动回复发之前，先说得出现在能不能在页面上操作', () => {
+  function setup(readOnly = false) {
+    const { front, view } = makeFront()
+    const engine = createEngine({ logStore: createMemoryLogStore(), allowAuto: true })
+    engine.setConfig({ products: [], voice: DEFAULT_VOICE, timeline: [], levels: { F1: 'hint', F2: 'confirm', F3: 'hint' }, limits: DEFAULT_LIMITS })
+    engine.resume()
+    const listeners = new Set<(s: PageSnapshotEx) => void>()
+    const source = {
+      getSnapshot: async () => buildSnap(makeItems(3), [1, 2, 3], undefined, Date.now()),
+      onSnapshot: (fn: (s: PageSnapshotEx) => void) => { listeners.add(fn); return () => { listeners.delete(fn) } },
+      onManualAction: () => () => {}
+    } as unknown as PageBridgeEx
+    const connection = connectPageToEngine(source, engine)
+    const bg = installBackgroundExplain(front as never, source, RULES, engine, connection.catalog, readOnly)!
+    for (const fn of listeners) fn(buildSnap(makeItems(3), [1, 2, 3], undefined, Date.now()))
+    const show = (visible: boolean) => {
+      view.setVisible(visible)
+      front.emit('wzk-work-page-visibility', visible)
+    }
+    const page: { isLoadingMainFrame(): boolean; isFocused(): boolean } = front
+    return { front: page, bg, show, engine, dispose: () => { bg.dispose(); connection.dispose() } }
+  }
+
+  it('收在后台能操作；在前面显示着、正在加载、拿着输入焦点时说原因；问一下不会多出告警', () => {
+    const t = setup()
+    expect(t.bg.whyNotAct()).toBeUndefined()
+    t.show(true)
+    expect(t.bg.whyNotAct()).toMatch(/百应页面正在前面显示着/)
+    t.show(false)
+    expect(t.bg.whyNotAct()).toBeUndefined()
+    t.front.isLoadingMainFrame = () => true
+    expect(t.bg.whyNotAct()).toContain('正在加载')
+    t.front.isLoadingMainFrame = () => false
+    t.front.isFocused = () => true
+    expect(t.bg.whyNotAct()).toContain('输入焦点')
+    expect(t.engine.getState().alerts).toEqual([])
+    t.dispose()
+  })
+
+  it('只读模式交给引擎说，这里不抢', () => {
+    const t = setup(true)
+    expect(t.bg.whyNotAct()).toBeUndefined()
+    t.dispose()
+  })
+})
