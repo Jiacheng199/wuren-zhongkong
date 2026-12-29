@@ -568,7 +568,8 @@ describe('RD-0076 隐藏工作页虚拟列表滚回旧在讲商品与并发讲�
       ['同名换行', false, { pageRowId: 'rowB' }, false],
       ['行标识没变但标题换了', false, { title: '另一款' }, false],
       ['商品编号未变', true, {}, true],
-      ['商品编号消失且换行', true, { productId: undefined, pageRowId: 'rowB' }, false]
+      ['商品编号消失且换行', true, { productId: undefined, pageRowId: 'rowB' }, false],
+      ['发起时未读到行，确认时也没有商品编号', undefined, {}, false]
     ] as const)('%s', async (_, withId, change, allowed) => {
       const rows = makeCatalog(3, withId)
       const ctx = makeVirtualSource(rows, [3], undefined)
@@ -594,8 +595,8 @@ describe('RD-0076 隐藏工作页虚拟列表滚回旧在讲商品与并发讲�
         }
       }))
       engine.resume()
-      catalog.ingest(ctx.currentSnap())
-      engine.reportPage({ cart: ctx.currentSnap().cart, liveStartedAt: Date.now() })
+      if (withId !== undefined) catalog.ingest(ctx.currentSnap())
+      engine.reportPage({ cart: withId === undefined ? [] : ctx.currentSnap().cart, liveStartedAt: Date.now() })
       const { id } = engine.submit({
         kind: 'explain', feature: 'F2', level: 'confirm', cartIndex: 3, summary: '讲解 3 号',
         reason: { type: 'voice', text: '讲解 3 号', verb: '讲解', cartIndex: 3 }
@@ -613,6 +614,14 @@ describe('RD-0076 隐藏工作页虚拟列表滚回旧在讲商品与并发讲�
       expect(ctx.clicks).toHaveLength(allowed ? 1 : 0)
       expect(engine.getState().recent.find(r => r.id === id)?.status).toBe(allowed ? 'succeeded' : 'failed')
       expect(engine.getState().keepExplain?.productId).toBe(allowed ? 'prod-3' : undefined)
+      if (allowed) {
+        await vi.advanceTimersByTimeAsync(60_000)
+        expect(ctx.clicks).toHaveLength(2)
+        Object.assign(rows[2]!, { productId: undefined, pageRowId: 'rowB' })
+        catalog.ingest(ctx.currentSnap())
+        await vi.advanceTimersByTimeAsync(60_000)
+        expect(ctx.clicks).toHaveLength(2)
+      }
     })
   })
 

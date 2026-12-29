@@ -30,6 +30,12 @@ export interface CartItem {
   explaining: boolean
 }
 
+export function matchesPageTarget(target: PageRowTarget, row: Partial<CartItem>): boolean {
+  return 'productId' in target
+    ? row.productId === target.productId
+    : row.pageRowId === target.rowId && row.title === target.title
+}
+
 export interface GrantItem {
   kind: 'luckyBag' | 'coupon'
   name: string

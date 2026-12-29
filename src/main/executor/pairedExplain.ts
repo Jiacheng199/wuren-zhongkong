@@ -1,4 +1,4 @@
-import type { CartItem } from '@shared/adapter'
+import { matchesPageTarget, type CartItem } from '@shared/adapter'
 import type { ActionRecord } from '@shared/types'
 import type { LocateTargetEx, PageSnapshotEx } from '../../preload/page/protocol'
 import type { PageBridgeEx } from './bridge'
@@ -82,7 +82,7 @@ export function checkPair(
   if (!a.productId || !b.productId) throw Error(`${n} 号缺少稳定商品编号，无法核实两页是否为同一商品`)
   if ([front, back].some(p => p.cart.some(r => r.cartIndex !== n && r.productId === b.productId))) throw Error('同一商品编号对应多个序号')
   if (!sameProduct(a, b) || (cached && !sameProduct(cached, b))) throw Error(`${n} 号在两页的商品编号或标题不一致`)
-  if (record.pageTarget && (a.pageRowId !== record.pageTarget.rowId || a.title !== record.pageTarget.title)) throw Error('讲解商品已变化')
+  if (record.pageTarget && !matchesPageTarget(record.pageTarget, a)) throw Error('讲解商品已变化')
   if (record.productId && record.productId !== b.productId) throw Error('讲解商品编号不符')
   for (const page of [front, back]) {
     const active = explainingRows(page)

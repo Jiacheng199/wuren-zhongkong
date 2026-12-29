@@ -57,6 +57,7 @@ import {
   type AutomationLevel,
   type EngineState,
   type FeatureId,
+  type PageRowTarget,
   type Product,
   type SessionConfig,
   type TakeoverSource
@@ -308,7 +309,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
   /** 听到口令直接讲解的 */
   const directIds = new Set<string>()
   /** 只为最后一条语音换品保留确认机会，旧口令的拦截结果可能晚到 */
-  let latestVoiceSwitch: string | undefined
+  let latestVoiceSwitch: { id: string; pageTarget: PageRowTarget } | undefined
   let voiceDirectEnabled = false
   /** 直接讲解连续没成功的次数；成功一次清零 */
   let directFails = 0
@@ -716,9 +717,9 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     return { level, note }
   }
 
-  function replaceVoiceSwitch(why: string, id?: string): void {
-    const prev = latestVoiceSwitch ? live.get(latestVoiceSwitch) : undefined
-    latestVoiceSwitch = id
+  function replaceVoiceSwitch(why: string, next?: typeof latestVoiceSwitch): void {
+    const prev = latestVoiceSwitch && live.get(latestVoiceSwitch.id)
+    latestVoiceSwitch = next
     if (prev?.confirmInBackground && prev.id !== running?.id) transition(prev, 'cancelled', why)
   }
 
@@ -741,15 +742,17 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       if (isFlash(record.kind)) record.fromPrice ??= product.price
     }
     // 没有商品表的讲解：只能按页面序号认。页面上读到过这一行的商品编号就钉住，执行器点之前核对（换了商品就不点）
-    const pageRow = record.kind === 'explain' && !product && record.cartIndex !== undefined ? cartRow(record.cartIndex) : undefined
+    const pageRow = record.kind === 'explain' && record.cartIndex !== undefined ? cartRow(record.cartIndex) : undefined
     if (pageRow?.productId !== undefined) record.productId ??= pageRow.productId
     // 百应页面常常只画“ID”两个字。用同一行的稳定标识和标题核对语音讲解，不冒充导入表的商品 ID。
     const noProducts = (config?.products.length ?? 0) === 0
-    if (noProducts && record.reason.type === 'voice' && !record.productId && pageRow?.pageRowId && pageRow.title.trim()) {
+    let voiceTarget: PageRowTarget | undefined
+    if (record.reason.type === 'voice' && !pageRow?.productId && pageRow?.pageRowId && pageRow.title.trim()) {
       const id = pageRow.pageRowId
       const matching = state.cart?.filter((c) => c.pageRowId === id || c.cartIndex === pageRow.cartIndex)
-      if (matching?.length === 1) record.pageTarget = { rowId: id, title: pageRow.title }
+      if (matching?.length === 1) voiceTarget = { rowId: id, title: pageRow.title }
     }
+    if (noProducts && !record.productId && voiceTarget) record.pageTarget = voiceTarget
     const pageKnown = noProducts && (!!pageRow?.productId || !!record.pageTarget)
 
     const verdict = evaluate(record, product, pageKnown)
@@ -773,7 +776,11 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     record.level = verdict.level === 'direct' ? 'auto' : verdict.level
     const id = record.id
     if (record.kind === 'explain' && record.reason.type === 'voice' && record.level !== 'hint' && !('uncertain' in record.reason)) {
-      replaceVoiceSwitch(`主播改口，卡片收回（改口为 ${record.cartIndex} 号）`, record.level === 'auto' ? id : undefined)
+      // 只给前台拦下的确认卡保留口令发出时的身份。没有可信的行标识和标题时，确认必须读到相同商品编号。
+      const productId = pageRow?.productId || record.productId
+      if (!voiceTarget && productId) voiceTarget = { productId }
+      const next = record.level === 'auto' && voiceTarget ? { id, pageTarget: voiceTarget } : undefined
+      replaceVoiceSwitch(`主播改口，卡片收回（改口为 ${record.cartIndex} 号）`, next)
     }
     if (verdict.level === 'direct') {
       record.status = 'executing'
@@ -984,11 +991,11 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     if (res.skipped) {
       // 执行器为了让着运营（运营正在滚动或点页面）没有动页面：记为失败，但不重试、不告警、不停掉这个动作
       undoStartMarks(record)
-      if (record.id === latestVoiceSwitch && res.guardBlockKey?.startsWith('work:visible:')) {
+      if (record.id === latestVoiceSwitch?.id && res.guardBlockKey?.startsWith('work:visible:')) {
         // 把自动执行的标记一并清掉，保留商品身份。确认时又切回前台也不延长原期限。
         forget(record.id)
         const card: ActionRecord = {
-          ...record, statusAt: now(), level: 'confirm', confirmInBackground: true,
+          ...record, pageTarget: latestVoiceSwitch.pageTarget, statusAt: now(), level: 'confirm', confirmInBackground: true,
           detail: '百应原页在前台，未点击。开启后台运行或切到其他标签后再确认讲解'
         }
         waitForConfirmation(card)
@@ -1925,7 +1932,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
         const held = keepHold === 'unread' && cur !== undefined && cur.unverifiedSince === undefined
         if (held) keepHold = { cartIndex: cur.cartIndex }
         if (cur && cur.unverifiedSince === undefined && cur.cartIndex !== onPage?.cartIndex) {
-          const card = latestVoiceSwitch && live.get(latestVoiceSwitch)
+          const card = latestVoiceSwitch && live.get(latestVoiceSwitch.id)
           if (card && card.confirmInBackground && (onPage || card.cartIndex === cur.cartIndex)) {
             replaceVoiceSwitch(`页面已切到 ${cur.cartIndex} 号，这张卡片作废`)
           }

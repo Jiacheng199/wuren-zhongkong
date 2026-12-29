@@ -70,6 +70,13 @@ describe.each([
     expect(reader.locate({ type: 'explainButton', cartIndex: 99 })).toEqual({ found: false })
   })
 
+  it('确认卡要求核对商品编号时，定位按钮的这次读取也要核对', () => {
+    const { reader } = open(search)
+    const target = { type: 'explainButton', cartIndex: 1, pageTarget: { productId: '10001' } } as const
+    expect(reader.locate(target).found).toBe(true)
+    expect(reader.locate({ ...target, cartIndex: 2 }).found).toBe(false)
+  })
+
   it('找“发放”按钮：按种类和名称找，福袋和券不会串', () => {
     const { reader } = open(search)
     expect(reader.locate({ type: 'grantButton', kind: 'luckyBag', name: '整点福袋' })).toMatchObject({ found: true, text: '发放', visible: true })

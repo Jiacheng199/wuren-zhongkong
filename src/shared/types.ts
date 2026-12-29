@@ -108,11 +108,8 @@ export type ActionStatus =
   | 'expired' // 确认请求 10 秒没人处理
   | 'blocked' // 被护栏拦下：超出价格上下限、重复触发、限频、人工优先等
 
-/** 百应商品行的稳定标识只在同一页面内比对，不能当作平台商品 ID。 */
-export interface PageRowTarget {
-  rowId: string
-  title: string
-}
+/** 点击前必须核对的商品。行标识和标题只在同一页面内比对，不能当作平台商品 ID。 */
+export type PageRowTarget = { rowId: string; title: string } | { productId: string }
 
 export interface ActionRecord extends ActionRequest {
   pageTarget?: PageRowTarget

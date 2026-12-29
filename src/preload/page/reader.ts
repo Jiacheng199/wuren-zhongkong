@@ -2,7 +2,7 @@
  * 按规则读页面：读出 PageSnapshot、找元素位置、读评论、判断一次点击点的是什么。
  * 全部只读——唯一会“动”页面的是 locate 在需要时把元素滚进可视区。
  */
-import type { CartItem, GrantItem, LocateResult, PageRules, PageSnapshot } from '@shared/adapter'
+import { matchesPageTarget, type CartItem, type GrantItem, type LocateResult, type PageRules, type PageSnapshot } from '@shared/adapter'
 import { collectChunks, findByText, findHeading, isDisabled, regionOf, repeatedRows, rowsOf, type Chunk } from './dom'
 import { exposedPart } from './exposed'
 import { centerOf, type Geometry } from './geometry'
@@ -929,7 +929,7 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
       const row = rows[0]!
       // 和按钮位置用同一次扫描，避免滚动、倒数或等待点击间隔时换品。
       const expected = target.pageTarget
-      if (expected && (row.fields['pageRowId'] !== expected.rowId || row.fields['title'] !== expected.title)) return undefined
+      if (expected && !matchesPageTarget(expected, row.fields)) return undefined
       return target.type === 'cartButton' ? row.buttons[target.button] : row.anchor
     }
     if (target.type === 'idleProtectionResume') return findIdleProtectionResumeButton(doc, geometry)

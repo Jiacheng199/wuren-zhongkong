@@ -1,5 +1,5 @@
 import type { BaseWindow, WebContents, WebContentsView } from 'electron'
-import type { CartItem } from '@shared/adapter'
+import { matchesPageTarget, type CartItem } from '@shared/adapter'
 import type { ActionRecord } from '@shared/types'
 import type { PageSnapshotEx } from '../../preload/page/protocol'
 import type { PageBridgeEx } from './bridge'
@@ -149,7 +149,7 @@ export function originalExplain(
   if (!row) throw Error(`目标商品 ${n} 号尚未在商品列表中读到（读表未全），等读全商品后再试`)
   if (!row.title || !(row.productId || row.pageRowId)) throw Error(`目标商品 ${n} 号缺少可核对的商品编号或页面行标识，未执行`)
   if ((record.productId && row.productId && record.productId !== row.productId) ||
-      (record.pageTarget && (record.pageTarget.rowId !== row.pageRowId || record.pageTarget.title !== row.title))) {
+      (record.pageTarget && !matchesPageTarget(record.pageTarget, row))) {
     throw Error(`目标商品 ${n} 号的商品编号、行标识或标题已变化，未执行`)
   }
   const initialRow = snap.currentExplainCartIndex === undefined
