@@ -139,6 +139,118 @@ describe('手动回复', () => {
     expect(sent).toHaveLength(2)
   })
 
+  it('RD-0104：昵称里有一长串数字：默认不勾 @，写明为什么；要带可以自己勾', async () => {
+    await mount([comment(2, { mention: '用户1234567890123', mentionRisky: true }), comment(1)], { mentionAuthor: true })
+    await expand()
+    await click(button('回复', rowOf('第2句')))
+    expect($<HTMLInputElement>('input[type=checkbox]').checked).toBe(false)
+    expect($('.ca-form').textContent).toContain('昵称里有一长串数字，带 @ 可能发不出去，默认不带')
+    await click($('input[type=checkbox]'))
+    await type('有的')
+    await click(button('发送'))
+    expect(sent[0]!.input).toEqual({ id: 'c2', text: '有的', mention: true })
+    await mount([comment(1)], { mentionAuthor: true })
+    await click(button('收起'))
+    await click(button('回复', rowOf('第1句')))
+    expect($<HTMLInputElement>('input[type=checkbox]').checked).toBe(true)
+    expect($('.ca-form').textContent).not.toContain('一长串数字')
+  })
+
+  it('RD-0104：按了回车没看到：原因跟着后来的结论变；后来看到了就收起来，免得再发一遍', async () => {
+    const send = async (n: number): Promise<void> => {
+      await click(button('回复', rowOf(`第${n}句`)))
+      await type('有的')
+      await enter()
+      await act(async () => push([comment(2), comment(1, { status: '还在接着看', problem: '不确定，再接着看 15 秒' })]))
+      await act(async () => sent.at(-1)!.done({ ok: false, tried: true, message: '不确定，再接着看 15 秒' }))
+      expect($('.ca-problem').textContent).toBe('不确定，再接着看 15 秒')
+    }
+    await mount([comment(2), comment(1)])
+    await expand()
+    await send(1)
+    await act(async () => push([comment(2), comment(1, { status: '没发出去', problem: '没发出去：原因不知道' })]))
+    expect($('.ca-problem').textContent).toBe('没发出去：原因不知道')
+    expect($<HTMLTextAreaElement>('textarea').value).toBe('有的')
+    await click(button('收起'))
+
+    await send(1)
+    await act(async () => push([comment(2), comment(1, { status: '已回复（运营手动）', replied: true })]))
+    expect($('.ca-problem')).toBeNull()
+    expect($('textarea')).toBeNull()
+    // 草稿也没了，再点“回复”是空的
+    await click(button('回复', rowOf('第1句')))
+    expect($<HTMLTextAreaElement>('textarea').value).toBe('')
+    await click(button('收起'))
+
+    // 等的时候已经在改成别的话了：不收，写的字留着
+    await send(1)
+    await type('换一句')
+    await act(async () => push([comment(2), comment(1, { status: '已回复（运营手动）', replied: true })]))
+    expect($('.ca-problem')).toBeNull()
+    expect($<HTMLTextAreaElement>('textarea').value).toBe('换一句')
+  })
+
+  it('RD-0104：还在接着看时又按了一次回车、被拦下：写拦下的原因；有了结论换成结论，看到了照样收起来', async () => {
+    const watching = comment(1, { status: '还在接着看', problem: '不确定，再接着看 15 秒' })
+    const twice = async (): Promise<void> => {
+      await enter()
+      await act(async () => push([watching]))
+      await act(async () => sent.at(-1)!.done({ ok: false, tried: true, message: '不确定，再接着看 15 秒' }))
+      await enter()
+      await act(async () => sent.at(-1)!.done({ ok: false, message: '这句刚发过，还在看有没有发出去，等结果出来再说' }))
+      expect($('.ca-problem').textContent).toBe('这句刚发过，还在看有没有发出去，等结果出来再说')
+    }
+    await mount([comment(1)])
+    await expand()
+    await click(button('回复'))
+    await type('有的')
+    await twice()
+    await act(async () => push([comment(1, { status: '没发出去', problem: '没发出去：原因不知道' })]))
+    expect($('.ca-problem').textContent).toBe('没发出去：原因不知道')
+    // 有了结论以后再按被拦下：写这次的原因，不拿结论盖掉
+    await enter()
+    await act(async () => sent.at(-1)!.done({ ok: false, message: '同一句话 60 秒内刚发过，没有再发' }))
+    expect($('.ca-problem').textContent).toBe('同一句话 60 秒内刚发过，没有再发')
+
+    await twice()
+    await act(async () => push([comment(1, { status: '已回复（运营手动）', replied: true })]))
+    expect($('.ca-problem')).toBeNull()
+    expect($('textarea')).toBeNull()
+    await click(button('回复'))
+    expect($<HTMLTextAreaElement>('textarea').value).toBe('')
+  })
+
+  it('RD-0104：还在接着看时去写别的那条：先发的看到了就清掉它的草稿，正在写的不动', async () => {
+    await mount([comment(2), comment(1)])
+    await expand()
+    await click(button('回复', rowOf('第1句')))
+    await type('有的')
+    await enter()
+    await act(async () => sent[0]!.done({ ok: false, tried: true, message: '不确定，再接着看 15 秒' }))
+    await click(button('收起'))
+    await click(button('回复', rowOf('第2句')))
+    await type('写到一')
+    await act(async () => push([comment(2), comment(1, { status: '已回复（运营手动）', replied: true })]))
+    expect($<HTMLTextAreaElement>('textarea').value).toBe('写到一')
+    await click(button('收起'))
+    await click(button('回复', rowOf('第1句')))
+    expect($<HTMLTextAreaElement>('textarea').value).toBe('')
+    await click(button('收起'))
+    await click(button('回复', rowOf('第2句')))
+    expect($<HTMLTextAreaElement>('textarea').value).toBe('写到一')
+  })
+
+  it('以前回过的评论再回一句、还没发就被拦下：原因照样看得到', async () => {
+    await mount([comment(1, { status: '已回复', replied: true })])
+    await expand()
+    await click(button('回复', rowOf('第1句')))
+    await type('再补一句')
+    await enter()
+    await act(async () => sent[0]!.done({ ok: false, message: '百应页面正在前面显示着' }))
+    expect($('.ca-problem').textContent).toBe('百应页面正在前面显示着')
+    expect($<HTMLTextAreaElement>('textarea').value).toBe('再补一句')
+  })
+
   it('打字时来了新评论：列表不动，写的字、焦点、输入框都还是原来那个，处理结果照常更新；收起后再显示新的', async () => {
     await mount([comment(2), comment(1)])
     await expand()

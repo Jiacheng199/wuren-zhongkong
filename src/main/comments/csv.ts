@@ -89,7 +89,7 @@ export const OWN_REPLY = '这条是软件发出的回复'
 function statusPriority(status: string): number {
   if (status === OWN_REPLY) return 6
   if (status.startsWith('已发送')) return 5
-  if (/^发送失败|^发送后未能确认|^已取消|已作废|^被拦下/.test(status)) return 4
+  if (/^发送失败|^没发出去|^发送后未能确认|^已取消|已作废|^被拦下/.test(status)) return 4
   if (/^(已提出|模型起草中|发送中|倒数中|等运营确认)/.test(status)) return 2
   if (!status) return -1
   if (/仅记录|原因待查/.test(status)) return 0

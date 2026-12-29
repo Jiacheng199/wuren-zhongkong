@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PageComment } from '@shared/adapter'
 import type { ActionRecord, ActionRequest, ActionStatus, EngineState, SessionConfig } from '@shared/types'
+import type { ExecResult } from '@shared/engine'
 import { DEFAULT_LIMITS, DEFAULT_VOICE } from '@shared/types'
 import { createEngine } from '../engine'
 import { createCommentAssistant } from './assistant'
-import { createReplyProposer, isIgnoredNickname, isSendableAnswer, mentionName, looksLikeQuestion, matchReplyAnswer, type ReplyEnginePort } from './replies'
+import { createReplyProposer, isIgnoredNickname, isSendableAnswer, mentionName, riskyMention, looksLikeQuestion, matchReplyAnswer, type ReplyEnginePort } from './replies'
 import type { RecordEntry } from './recorder'
 import type { CommentRules, StandardAnswer } from './types'
 
@@ -181,6 +182,7 @@ describe('提出建议回复', () => {
         level: 'confirm',
         reason: { type: 'comment', text: '什么时候发货呀？', answerId: 'ship' },
         replyText: '今天拍，48 小时内发货',
+        replyBody: '今天拍，48 小时内发货',
         summary: '回复“什么时候发货呀？”：今天拍，48 小时内发货'
       }
     ])
@@ -313,6 +315,33 @@ describe('@ 对应的观众', () => {
     expect(JSON.stringify(submitted[0]!.reason)).not.toContain('测试用户A')
     expect(submitted[0]!.summary).not.toContain('测试用户A')
     expect(records[0]!.reply!.text).toBe('@测试用户A 今天拍，48 小时内发货')
+    // 日志和告警里写它，不写昵称
+    expect(submitted[0]!.replyBody).toBe('今天拍，48 小时内发货')
+  })
+
+  it('RD-0104：昵称里有一长串数字的不带 @，直接发正文；别的昵称照旧', () => {
+    for (const name of ['用户1234567890123', '用户12345', '小鹿1234567', '８８８８８８８号']) {
+      expect([name, riskyMention(name)]).toEqual([name, true])
+      const { say, submitted } = setup(on)
+      say(name, '什么时候发货？')
+      expect(submitted.map((r) => r.replyText)).toEqual(['今天拍，48 小时内发货'])
+    }
+    for (const name of ['用户甲', '用户1234', '小鹿123456', '2026年12月29', 'momo']) {
+      expect([name, riskyMention(name)]).toEqual([name, false])
+      const { say, submitted } = setup(on)
+      say(name, '什么时候发货？')
+      expect(submitted.map((r) => r.replyText)).toEqual([`@${name} 今天拍，48 小时内发货`])
+    }
+  })
+
+  it('RD-0104：不带 @ 时没有写给谁，同一条答案按不带 @ 的规矩冷却；读回来认得出是自己发的', () => {
+    const { say, submitted, settle, records } = setup(on)
+    say('用户1234567890123', '什么时候发货？')
+    settle('a0', 'succeeded')
+    say('用户3210987654321', '什么时候发货？')
+    expect(submitted).toHaveLength(1)
+    say('测试主播号', '今天拍，48 小时内发货')
+    expect(records.at(-1)!.own).toBe(true)
   })
 
   it('昵称清理：去换行、首尾空白、连续空白并一个、去掉 @', () => {
@@ -535,6 +564,33 @@ describe('自动直接发与操作摘要', () => {
     engine.resume()
     expect(ask('六').status()?.label).toBe('达到单场回复上限')
     expect(execute).toHaveBeenCalledTimes(3)
+    replier.stop()
+  })
+
+  it('RD-0104：上一条按了回车、还在接着看：不挡新来的评论，照常提回复', async () => {
+    const results: ExecResult[] = [{ ok: true, verified: false, detail: '不确定有没有发出去，再接着看 15 秒', later: () => new Promise(() => undefined) }]
+    const engine = createEngine({ executor: { execute: async () => results.shift() ?? { ok: true, verified: true } } })
+    const config: SessionConfig = {
+      products: [], voice: DEFAULT_VOICE, timeline: [], levels: { F1: 'confirm', F2: 'confirm', F3: 'confirm' },
+      limits: { ...DEFAULT_LIMITS, autoCountdownSec: 0 },
+      commentReply: { enabled: true, level: 'auto', minIntervalSec: 10, maxPerSession: 60 }
+    }
+    engine.setConfig(config)
+    engine.reportPage({ liveStartedAt: Date.now() })
+    engine.resume()
+    const replier = createReplyProposer({ engine, getConfig: () => config.commentReply })
+    const skipped: string[] = []
+    const ask = (id: string) => replier.consider(
+      { user: id, text: '包邮吗', category: 'other', flagged: false, onSkip: (why) => skipped.push(why) },
+      [{ id, keywords: ['包邮'], answer: id + '号包邮' }], 0
+    )
+    const first = ask('一')
+    await vi.advanceTimersByTimeAsync(11 * SEC)
+    expect(first?.status()).toMatchObject({ label: '发送后未能确认，还在接着看', final: false, checking: true })
+    const second = ask('二')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(skipped).toEqual([])
+    expect(second?.status()?.label).toBe('已发送')
     replier.stop()
   })
 

@@ -109,7 +109,7 @@ function basicText(i: ReportInput): string {
   ].join('\n')
 }
 
-/** 同一条告警反复出现的合成一行 */
+/** 同一条告警反复出现的合成一行；还挂着的那条日志里也有，只留“还在”这一行 */
 function alertText(now: readonly Alert[], logs: readonly LogEntry[], clean: (t: string) => string): string {
   const past = new Map<string, { at: number; count: number }>()
   for (const e of logs) {
@@ -118,8 +118,18 @@ function alertText(now: readonly Alert[], logs: readonly LogEntry[], clean: (t: 
     const found = past.get(message)
     past.set(message, { at: e.at, count: (found?.count ?? 0) + 1 })
   }
+  const still = now.map((a) => {
+    const message = oneLine(clean(a.message))
+    // 挂着的时候文字可能改过（回复后来有了结论）：日志里是同一时刻、同一种的那条
+    const logged = logs.find((e) => e.kind === 'alert' && e.at === a.at && e.detail === a.code && (e.feature ?? 'F5') === (a.feature ?? 'F5'))
+    const first = logged && oneLine(clean(logged.summary))
+    const count = past.get(message)?.count ?? (first !== undefined ? past.get(first)?.count : undefined) ?? 1
+    past.delete(message)
+    if (first !== undefined) past.delete(first)
+    return `${clock(a.at)} 还在：${message}${count > 1 ? `（这段时间共 ${count} 次，这是最后一次）` : ''}`
+  })
   return [
-    ...now.map((a) => `${clock(a.at)} 还在：${oneLine(clean(a.message))}`),
+    ...still,
     ...[...past].map(([message, { at, count }]) => `${clock(at)} ${message}${count > 1 ? `（这段时间共 ${count} 次，这是最后一次）` : ''}`)
   ].join('\n')
 }

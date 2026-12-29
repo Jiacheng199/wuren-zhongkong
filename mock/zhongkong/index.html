@@ -47,6 +47,9 @@
                              pointer-events: none，鼠标点到的是外面那层 span。__mock.enablePop() 让它恢复
         ?fault=replynoop     回复框里按回车没反应（字还留在框里，评论没发出去）
         ?fault=replylost     回复框里按回车后框清空了，但评论列表里没有出现这条（回读应该失败）
+        ?fault=replylate     回复框里按回车后框清空了，评论过 8 秒才出现在列表里
+        ?fault=replyblocked  平台不让发：框清空了，过半秒弹一条“评论发送失败……”的提示，1 秒后消失，评论列表里没有这条。
+                             提示的结构照 antd 的 message 搭，类名前缀用百应弹窗上见过的 auxo；真实的提示长什么样没见过
         ?fault=replymax      回复框最多只能输入 5 个字（输入的内容会被截短，核对应该对不上）
         ?fault=replyprefill  回复框里已经有运营打了一半的字
         ?fault=replysteal    回复框一拿到输入焦点，焦点就被抢到“给主播发消息”的输入框去（防填错用）
@@ -60,7 +63,8 @@
         回复框里按回车（不按 Shift、不在输入法选字中）= 直接发评：记进 state.replies，评论列表里多一条（昵称“我的小店”），框清空；
         fault=slow 时评论 1.5 秒后才出现。“给主播发消息”的输入框要点旁边的“发送”才发，记进 state.hostMessages，不进评论列表。
 
-      给测试用的接口：window.__mock（state、addComment、setOnline、openOverlay、closeOverlay、openEdit、closeEdit、replyBox、hostBox）。
+      给测试用的接口：window.__mock（state、addComment、setOnline、openOverlay、closeOverlay、openEdit、closeEdit、replyBox、hostBox、
+      setFault（不刷新页面，直接开关上面的 fault））。
       样式名故意写成打包后那种随机串，规则不能依赖它们。
     -->
     <style>
@@ -71,6 +75,8 @@
       button:hover, [role='button']:hover { border-color: #1966ff; color: #1966ff; }
       button[disabled], [aria-disabled='true'] { cursor: not-allowed; color: #a8abb2; background: #f2f3f5; border-color: #e5e6eb; }
       h3, h4 { margin: 0; }
+      .auxo-message { position: fixed; top: 8px; left: 0; right: 0; z-index: 1010; text-align: center; pointer-events: none; }
+      .auxo-message-notice-content { display: inline-block; padding: 9px 16px; background: #fff; border-radius: 4px; box-shadow: 0 3px 12px rgba(0, 0, 0, .2); }
       ul { list-style: none; margin: 0; padding: 0; }
       #mock-note { background: #fff7e6; border-bottom: 1px solid #ffd591; padding: 4px 16px; font-size: 12px; color: #8a5a00; }
       #mock-switches { padding: 8px 16px 16px; font-size: 12px; color: #6b7785; }
@@ -411,10 +417,21 @@
           if (!text) return
           state.replies.push(text)
           box.value = ''
+          // 真实页面要等平台回话才弹，不会一按回车就有
+          if (faults.has('replyblocked')) return void setTimeout(() => showMessage('评论发送失败，内容包含敏感信息'), 500)
           if (faults.has('replylost')) return
+          if (faults.has('replylate')) return void setTimeout(() => addComment(MY_NAME, text), 8000)
           paired?.postMessage({ reply: text })
           if (faults.has('slow')) setTimeout(() => addComment(MY_NAME, text), 1500)
           else addComment(MY_NAME, text)
+        }
+        /** 平台弹的一条提示：挂在 body 上，1 秒后拿掉 */
+        function showMessage(text) {
+          let box = document.querySelector('.auxo-message')
+          if (!box) document.body.appendChild((box = h('<div class="auxo-message"><div></div></div>')))
+          const notice = h(`<div class="auxo-message-notice"><div class="auxo-message-notice-content"><div class="auxo-message-custom-content auxo-message-error"><span role="img" aria-label="close-circle"></span><span>${esc(text)}</span></div></div></div>`)
+          box.firstElementChild.appendChild(notice)
+          setTimeout(() => notice.remove(), 1000)
         }
         function sendHost() {
           state.clicks++
@@ -827,7 +844,7 @@
             link('按钮被遮住', '?fault=covered'), link('长时间未操作弹窗', '?fault=idleModal'), link('列表在屏幕外', '?fault=offscreen'), link('登录失效', '?fault=login'),
             link('按钮改名', '?fault=renamed'), link('标题和状态改字', '?fault=reworded'), link('保存没反应', '?fault=savenoop'), link('保存后价格没变', '?fault=savestale'),
             link('输入框填不进去', '?fault=inputlocked'), link('改版 + 屏幕外', '?variant=v2&fault=offscreen'),
-            link('回车发不出去', '?fault=replynoop'), link('发了但列表里没有', '?fault=replylost'), link('回复框里有字', '?fault=replyprefill'), link('回复框限 5 个字', '?fault=replymax'), link('焦点被抢走', '?fault=replysteal')
+            link('回车发不出去', '?fault=replynoop'), link('发了但列表里没有', '?fault=replylost'), link('8 秒后才出现', '?fault=replylate'), link('平台不让发', '?fault=replyblocked'), link('回复框里有字', '?fault=replyprefill'), link('回复框限 5 个字', '?fault=replymax'), link('焦点被抢走', '?fault=replysteal')
           ].join('')
         }
 
@@ -848,6 +865,7 @@
           variant,
           faults: [...faults],
           addComment,
+          setFault(name, on) { if (on) faults.add(name); else faults.delete(name) },
           setOnline(n) { state.online = n; renderHeader() },
           openOverlay() { state.overlay = true; renderOverlay() },
           closeOverlay() { state.overlay = false; renderOverlay() },

@@ -67,6 +67,11 @@ export interface PageBridgeEx extends PageBridge {
   /** 读评论列表，旧的在前、新的在后（回复评论后回读用；平时的新评论走 onComment） */
   readComments(): Promise<{ user: string; text: string }[]>
   /**
+   * 从现在起留意页面上弹出来的平台提示 ms 毫秒（只读），之前记下的清掉。
+   * 返回值用来读这一次留意到的文字，原样，过了时间也能读；又从头留意了就是 undefined，不会读到下一条回复的提示
+   */
+  watchTips(ms: number): Promise<() => Promise<string[] | undefined>>
+  /**
    * 把一段文字一次送进页面上当前有输入焦点的元素（所以要先点一下输入框、确认焦点在它上面）。
    * 页面收到的是一次真实的输入事件，不产生按键事件；不直接改输入框的值。中文、表情符号都可以。
    * signal 中止后不再发。
@@ -122,6 +127,8 @@ export function createPageBridge(webContents: PageWebContents, options: PageBrid
   let rules = options.rules
   let seq = 0
   let disposed = false
+  /** 第几次留意平台提示 */
+  let tipWatch = 0
   const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>()
   const snapshotListeners = new Set<(s: PageSnapshotEx) => void>()
   const commentListeners = new Set<(c: PageComment) => void>()
@@ -209,6 +216,11 @@ export function createPageBridge(webContents: PageWebContents, options: PageBrid
     readForm: (key: string) => request<FormState>(PAGE_CHANNELS_EX.readForm, key),
     readInput: (key: string) => request<InputState>(PAGE_CHANNELS_EX.readInput, key),
     readComments: () => request<{ user: string; text: string }[]>(PAGE_CHANNELS_EX.readComments, null),
+    async watchTips(ms) {
+      const mine = ++tipWatch
+      await request<string[]>(PAGE_CHANNELS_EX.tips, { watchMs: ms })
+      return async () => (mine === tipWatch ? request<string[]>(PAGE_CHANNELS_EX.tips, null) : undefined)
+    },
 
     async insertText(text, signal) {
       if (signal?.aborted) throw new ClickAbortedError()

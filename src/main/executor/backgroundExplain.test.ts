@@ -1293,7 +1293,8 @@ describe('RD-0026：运营手动发的回复和运营点的讲解排队，互不
     const engine = createEngine({ logStore: createMemoryLogStore(), allowAuto: true })
     engine.setConfig({ products: [], voice: DEFAULT_VOICE, timeline: [], levels: { F1: 'hint', F2: 'confirm', F3: 'hint' }, limits: DEFAULT_LIMITS })
     const items = makeItems(6)
-    const page = { explaining: 5, box: '', focused: false, replies: [] as string[], clicks: [] as number[], hideReplies: false }
+    let stalled = false
+    const page = { explaining: 5, box: '', focused: false, replies: [] as string[], clicks: [] as number[], hideReplies: false, tips: [] as string[] }
     let target = 0
     const hooks: { explainRead?: () => Promise<void> } = {}
     const listeners = new Set<(s: PageSnapshotEx) => void>()
@@ -1327,12 +1328,13 @@ describe('RD-0026：运营手动发的回复和运营点的讲解排队，互不
         ? { found: true, count: 1, placeholder: HINT, value: page.box, focused: page.focused, editable: true, operatorInputCount: 0 }
         : { found: false, count: 0 },
       readComments: async () => (page.hideReplies ? [] : page.replies).map((text) => ({ user: '小店', text })),
+      watchTips: async () => async () => page.tips,
       insertText: async (text: string, signal?: AbortSignal) => { await alive(signal); page.box += text },
       pressEnter: async (signal?: AbortSignal, recheck?: () => Promise<void>) => { await alive(signal, recheck); page.replies.push(page.box); page.box = '' },
       pressKey: async (_k: string, _n: number, signal?: AbortSignal) => { await alive(signal); page.box = '' }
     } as unknown as PageBridgeEx
     const connection = connectPageToEngine(source, engine)
-    const bg = installBackgroundExplain(front as never, source, RULES, engine, connection.catalog, false, undefined, () => overrideManual)!
+    const bg = installBackgroundExplain(front as never, source, RULES, engine, connection.catalog, false, undefined, () => overrideManual, () => stalled)!
     engine.setExecutor(createExecutor({ bridge: source, backgroundAction: bg.execute, verifyPollMs: 10, verifyTimeoutMs: 300 }))
     engine.resume()
     engine.reportPage({ liveStartedAt: Date.now() - 600_000, liveStartSource: 'page' })
@@ -1345,7 +1347,7 @@ describe('RD-0026：运营手动发的回复和运营点的讲解排队，互不
     const find = (id: string) => engine.getState().recent.find((r) => r.id === id)!
     const explained = (n: number) => engine.getState().recent.find((r) => r.kind === 'explain' && r.cartIndex === n)
     const show = (visible: boolean) => { view.setVisible(visible); front.emit('wzk-work-page-visibility', visible) }
-    return { engine, page, hooks, send, find, explained, show, touch: () => { for (const fn of manual) fn({ kind: 'explain', text: '讲解', at: Date.now() }) }, dispose: () => { bg.dispose(); connection.dispose() } }
+    return { engine, page, hooks, send, find, explained, show, stall: (on: boolean) => { stalled = on }, touch: () => { for (const fn of manual) fn({ kind: 'explain', text: '讲解', at: Date.now() }) }, dispose: () => { bg.dispose(); connection.dispose() } }
   }
   const tick = (ms: number) => vi.advanceTimersByTimeAsync(ms)
   const typed = async (t: ReturnType<typeof setup>) => {
@@ -1413,6 +1415,82 @@ describe('RD-0026：运营手动发的回复和运营点的讲解排队，互不
     expect(t.page.replies).toEqual(['第一句', '第二句', '第三句'])
     expect(t.engine.getState().degraded).toBeUndefined()
     expect(t.engine.getState().alerts).toEqual([])
+    t.dispose()
+  })
+
+  it('RD-0104：按了回车没读到，执行的位置先让出来：接着看的时候讲解照常点；后来出现了改成已发出、收掉告警', async () => {
+    const t = setup()
+    withReplies(t)
+    t.page.hideReplies = true
+    const id = drafted(t)
+    t.engine.confirm(id)
+    await tick(8000)
+    expect(t.find(id)).toMatchObject({ status: 'failed', checking: true, detail: expect.stringContaining('再接着看 15 秒') })
+    expect(t.engine.getState().alerts).toHaveLength(1)
+    t.engine.explainByOperator(3)
+    await tick(2000)
+    expect(t.page.explaining).toBe(3)
+    t.page.hideReplies = false
+    await tick(2000)
+    expect(t.find(id)).toMatchObject({ status: 'succeeded', detail: expect.stringMatching(/过了 \d+ 秒才在评论列表里看到/) })
+    expect(t.engine.getState().alerts).toEqual([])
+    expect(t.page.replies).toEqual([TEXT])
+    t.dispose()
+  })
+
+  it.each([
+    ['发送太频繁，请稍后再试', 500, /^没发出去：.*。平台提示：发送太频繁，请稍后再试$/],
+    ['系统繁忙，请稍后再试', 500, /^没发出去：.*。平台提示：系统繁忙，请稍后再试$/],
+    ['评论已提交，审核通过后展示', 500, /^不确定有没有发出去：.*。平台提示：评论已提交，审核通过后展示$/],
+    ['讲解成功', 1800, /^没发出去：.*。没看到平台提示，原因不知道$/]
+  ])('RD-0104：按完回车就给讲解让路，后来才弹提示“%s”（第 %i 毫秒）：接着看的时候照样读到', async (tip, ms, detail) => {
+    const t = setup()
+    withReplies(t)
+    t.page.hideReplies = true
+    t.page.replies.push('以前的一句')
+    const id = drafted(t)
+    t.engine.confirm(id)
+    await typed(t)
+    t.engine.explainByOperator(3)
+    for (let i = 0; i < 300 && t.page.box; i++) await tick(10)
+    setTimeout(() => (t.page.tips = [tip]), ms)
+    t.page.hideReplies = false
+    t.page.replies.splice(1)
+    await tick(2500)
+    expect(t.page.explaining).toBe(3)
+    expect(t.find(id)).toMatchObject({ checking: true, detail: expect.stringContaining('运营点了讲解') })
+    await tick(20_000)
+    expect(t.find(id).detail).toMatch(detail)
+    expect(t.find(id).checking).toBeUndefined()
+    t.dispose()
+  })
+
+  it('RD-0104：接着看的时候百应页面停止刷新了：看到的是旧列表，不说没发出去，仍然说不确定', async () => {
+    const t = setup()
+    withReplies(t)
+    t.page.hideReplies = true
+    t.page.replies.push('以前的一句')
+    const id = drafted(t)
+    t.engine.confirm(id)
+    await tick(8000)
+    expect(t.find(id)).toMatchObject({ checking: true })
+    t.page.hideReplies = false
+    t.page.replies.splice(1)
+    t.stall(true)
+    await tick(20_000)
+    expect(t.find(id)).toMatchObject({ status: 'failed', detail: '不确定有没有发出去：按了回车，但后来读不到新评论，请到百应评论区看一眼' })
+    t.dispose()
+  })
+
+  it('RD-0104：没读到时把页面上弹过的平台提示写进结果', async () => {
+    const t = setup()
+    withReplies(t)
+    t.page.hideReplies = true
+    t.page.tips = ['发送太频繁，请稍后再试']
+    const id = drafted(t)
+    t.engine.confirm(id)
+    await tick(8000)
+    expect(t.find(id)).toMatchObject({ status: 'failed', detail: expect.stringMatching(/^没发出去：.*平台提示：发送太频繁，请稍后再试$/) })
     t.dispose()
   })
 

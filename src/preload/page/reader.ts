@@ -63,6 +63,8 @@ export interface PageReader {
   isInput(target: Element, key: string): boolean
   /** 评论列表，旧的在前、新的在后 */
   readComments(onRows?: (rows: Element[]) => void): RawComment[]
+  /** 商品列表和评论列表的各行 */
+  listRows(): Element[]
   /** 这个元素（一次点击的目标）是不是购物车 / 福袋 / 券的按钮 */
   classify(target: Element): Omit<ManualActionPayload, 'at'> | null
   /**
@@ -1010,6 +1012,12 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     })
   }
 
+  function listRows(): Element[] {
+    if (!rules) return []
+    const s = scan()
+    return [RULE_KEYS.cart, RULE_KEYS.comments].flatMap((key) => readList(s, key)?.rows.map((r) => r.row) ?? [])
+  }
+
   function classify(target: Element): Omit<ManualActionPayload, 'at'> | null {
     if (!rules) return null
     const s = scan()
@@ -1063,6 +1071,7 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     readInput,
     isInput,
     readComments,
+    listRows,
     classify,
     cartView,
     scrollCart,

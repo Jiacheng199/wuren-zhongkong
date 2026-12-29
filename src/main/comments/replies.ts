@@ -17,6 +17,8 @@
  *     打开 @ 昵称时改成“同一条答案 + 同一个昵称”；另外同一个昵称 userCooldownSec 秒内只提一次（默认 120 秒）。
  * 11. 打开 @ 昵称（commentReply.mentionAuthor）时：昵称清理后（去换行、首尾空白、连续空白并成一个、去掉 @）不能为空、
  *     不超过 20 个字（不截断，免得 @ 错人），“@昵称 答案”整段不超过 100 字。否则不提。
+ *     昵称里有一长串数字的（默认昵称“用户+13 位数字”这类）不带 @，直接发正文（RD-0104）：2026-12-29 有一条这样的
+ *     回复框清空了、评论区没有，用户确认没发出去；推测是平台把长数字当成引流拦下了，没有证据。
  *
  * 12. 只回“引擎在运行时新到的评论”：软件启动（评论助手建好）时页面上已经有的那一批、暂停期间 / 没开播时到的评论，
  *     只记录不提，之后页面再报一遍也不补提；评论从第一次读到算起超过 reply.maxCommentAgeSec（默认 60 秒）也不再提。
@@ -125,6 +127,10 @@ export interface ReplyStatus {
   label: string
   /** 已经有结果（发了、作废了、被拦了），评论记录可以写这一行了 */
   final: boolean
+  /** 按过回车，正在接着看有没有出现：结果还会变，但不挡别的回复 */
+  checking?: true
+  /** 没发成的原因，原样；可能带页面上的文字，只给控制台看，不进摘要和评论记录 */
+  why?: string
 }
 
 export interface ReplyProposer {
@@ -208,6 +214,11 @@ export function mentionName(raw: string | undefined): string | undefined {
   // 按字（码点）数，和引擎的 100 字上限算法一致
   if (name === '' || [...name].length > MAX_MENTION_NAME_CHARS) return undefined
   return name
+}
+
+/** 昵称里有一长串数字：默认昵称“用户+一串数字”，或者连着 7 位以上数字。@ 了可能发不出去 */
+export function riskyMention(name: string): boolean {
+  return /^用户[0-9０-９]{5,}|[0-9０-９]{7,}/.test(name)
 }
 
 /** 去掉开头的“@昵称 ”（可能有好几个），用来认软件自己发的回复 */
@@ -333,10 +344,19 @@ export function createReplyProposer(options: {
       else if (detail.includes('已暂停')) label = '已暂停'
       else if (detail.includes('没有打开')) label = '评论回复未开启'
       else label = '被拦下，原因待查'
+    } else if (status === 'failed' && detail.startsWith('没发出去：')) {
+      label = detail.includes('平台提示：') ? '没发出去，平台弹了提示' : '没发出去，原因不知道'
+    } else if (status === 'failed' && record.checking) {
+      label = '发送后未能确认，还在接着看'
     } else if (status === 'failed' && /不确定|没有确认|回读|没看到这条回复/.test(detail)) {
       label = '发送后未能确认'
     }
-    statuses.set(id, { label, final: !OPEN_STATUSES.has(status) })
+    statuses.set(id, {
+      label,
+      final: !OPEN_STATUSES.has(status) && !record.checking,
+      ...(record.checking && { checking: true }),
+      ...(status === 'failed' && detail && { why: detail })
+    })
   }
   const sentTexts = new Map<string, number>()
   /** 手动回复的动作编号 → 发出去的全文。没出结果前一样的都算自己的（观众可能抢先说了同样的话），出了结果最多再认一条 */
@@ -354,7 +374,7 @@ export function createReplyProposer(options: {
     if (record.status === 'succeeded') return done({ ok: true })
     const why = record.detail ?? '没发成，再试一次'
     // 接管时停在哪一步不知道
-    done({ ok: false, message: record.status === 'cancelled' ? `${why}。有没有发出去，到百应评论区看一眼` : why })
+    done({ ok: false, tried: true, message: record.status === 'cancelled' ? `${why}。有没有发出去，到百应评论区看一眼` : why })
   }
 
   const track = (records: readonly ActionRecord[]): void => {
@@ -378,7 +398,7 @@ export function createReplyProposer(options: {
     if (state.pending.some((r) => r.kind === 'replyComment')) return true
     if (openId === undefined) return false
     const s = statuses.get(openId)
-    if (s && !s.final) return true
+    if (s && !s.final && !s.checking) return true
     openId = undefined
     return false
   }
@@ -406,9 +426,9 @@ export function createReplyProposer(options: {
     if (candidate.flagged) return skip(candidate, '评论触发安全规则')
     if (comment === '' || [...comment].length > MAX_MODEL_COMMENT_CHARS) return skip(candidate, '评论长度不符合要求')
     if (/[@＠]/.test(comment)) return skip(candidate, '评论含 @，不自动回复')
-    const mention = config.mentionAuthor === true
     const name = mentionName(candidate.user)
-    if (mention && !name) return skip(candidate, '无法确认要提及的昵称')
+    if (config.mentionAuthor === true && !name) return skip(candidate, '无法确认要提及的昵称')
+    const mention = config.mentionAuthor === true && !riskyMention(name!)
     const prefix = mention ? `@${name} ` : ''
     const prefixLen = [...prefix].length
     const canMention = mention && MAX_PLATFORM_REPLY_CHARS - prefixLen >= MIN_MENTION_BODY_CHARS
@@ -494,6 +514,7 @@ export function createReplyProposer(options: {
           // 不带昵称：reason 会进操作日志
           reason: { type: 'comment', text: comment, byModel: true },
           replyText: full,
+          replyBody: body,
           // summary 也进日志：用不带 @ 的回复
           summary: `回复“${clip(comment, 20)}”：${clip(body, 20)}`
         }
@@ -558,10 +579,10 @@ export function createReplyProposer(options: {
       if (config.source === 'model') return considerByModel(candidate, answers, config, userCooldownMs, tooOld)
       const answer = matchReplyAnswer(candidate, answers, throttle.requireQuestion !== false)
       if (!answer) return null
-      const mention = config.mentionAuthor === true
       const name = mentionName(candidate.user)
       // 打开 @ 时读不到能用的昵称就不提；同一个昵称的节流在 @ 开不开时都算
-      if (mention && !name) return skip(candidate, '无法确认要提及的昵称')
+      if (config.mentionAuthor === true && !name) return skip(candidate, '无法确认要提及的昵称')
+      const mention = config.mentionAuthor === true && !riskyMention(name!)
       const t = now()
       const answerKey = mention ? `${answer.id}\u0000${name}` : answer.id
       const last = lastByAnswer.get(answerKey)
@@ -584,6 +605,7 @@ export function createReplyProposer(options: {
         // 不带昵称：reason 会进操作日志
         reason: { type: 'comment', text: candidate.text.trim(), answerId: answer.id },
         replyText,
+        replyBody: answerText,
         // summary 也进日志：用答案原文，不带“@昵称”
         summary: `回复“${clip(candidate.text, 20)}”：${clip(answerText, 20)}`
       }
