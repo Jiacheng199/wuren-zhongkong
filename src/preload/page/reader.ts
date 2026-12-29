@@ -4,6 +4,7 @@
  */
 import type { CartItem, GrantItem, LocateResult, PageRules, PageSnapshot } from '@shared/adapter'
 import { collectChunks, findByText, findHeading, isDisabled, regionOf, repeatedRows, rowsOf, type Chunk } from './dom'
+import { exposedPart } from './exposed'
 import { centerOf, type Geometry } from './geometry'
 import type { CartView, FormState, InputState, LocateResultEx, LocateTargetEx, ManualActionPayload, PageBlockerKind, PageSnapshotEx, RuleVitals, SetRulesResult } from './protocol'
 import { CART_EDIT_PRICE, CART_EXPLAIN_POP, RULE_KEYS, parseRuleSet, type ElementRule, type FieldRule, type FlagCondition, type FormFieldRule, type FormRule, type InputRule, type ListRule, type RegionQuery, type Rule, type RuleSet } from './rules'
@@ -63,6 +64,8 @@ export interface PageReader {
   isInput(target: Element, key: string): boolean
   /** 评论列表，旧的在前、新的在后 */
   readComments(onRows?: (rows: Element[]) => void): RawComment[]
+  /** 商品列表和评论列表的各行 */
+  listRows(): Element[]
   /** 这个元素（一次点击的目标）是不是购物车 / 福袋 / 券的按钮 */
   classify(target: Element): Omit<ManualActionPayload, 'at'> | null
   /**
@@ -98,6 +101,13 @@ const IDLE_MODAL_SECURITY_EXCLUSIONS = [
   '短信验证',
   '手机验证'
 ]
+
+/** 真正的弹窗：公告、登录、验证码（常放在 iframe 里）这类，要运营自己处理 */
+const POPUP_SELECTOR = `${IDLE_MODAL_SELECTOR}, [role="alertdialog"], [aria-modal="true"], .auxo-modal-mask, iframe`
+/** 没写弹窗标记的，靠这些字认 */
+const POPUP_WORDS = [...IDLE_MODAL_SECURITY_EXCLUSIONS, '公告', '登录', '我知道了']
+/** 百应左边导航菜单里的项（2026-12-12 页面清单、2026-12-29 用户截图） */
+const SIDE_MENU_ITEMS = ['直播预告', '直播计划', '直播中控台', '直播明细', '直播回放', '直播货盘', '直播设置', '橱窗商品管理', '橱窗装修']
 
 /**
  * 纯只读识别：判断元素是否为百应“检测到您长时间未操作”可见保护弹窗/遮罩。
@@ -731,6 +741,30 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     return undefined
   }
 
+  /**
+   * 压在 el 上的 top 是不是百应左边展开的导航菜单（RD-0104）。从 top 往上找，不越过也包着 el 的那一层。
+   * 按菜单项的字或 role 认，不看样式名；要靠着屏幕左边，铺满屏幕的是弹窗，不算。
+   */
+  const isSideMenu = (top: Element, el: Element): boolean => {
+    if (top.closest(POPUP_SELECTOR)) return false
+    const screen = geometry.viewport().width
+    for (let cur: Element | null = top; cur && !cur.contains(el); cur = cur.parentElement) {
+      const text = squash(cur.textContent)
+      if (SIDE_MENU_ITEMS.filter((item) => text.includes(item)).length < 3 && cur.querySelectorAll('[role="menuitem"]').length < 3) continue
+      const r = geometry.rect(cur)
+      return r.x < screen / 4 && r.width < screen * 0.6
+    }
+    return false
+  }
+  /** 压在 el 上的 top 是不是真正的弹窗。没写 role 的，看这一层里有没有公告、登录、验证码这类字 */
+  const isPopup = (top: Element, el: Element): boolean => {
+    if (blockerKindOf(top) || top.closest(POPUP_SELECTOR)) return true
+    let layer = top
+    while (layer.parentElement && !layer.parentElement.contains(el)) layer = layer.parentElement
+    const text = squash(layer.textContent)
+    return POPUP_WORDS.some((word) => text.includes(word))
+  }
+
   function cartView(passive = false): CartView {
     const empty: CartView = { rows: [], visibleHeight: 0, rowHeight: 0 }
     if (!rules) return empty
@@ -921,18 +955,22 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
       const v = geometry.viewport()
       return p.x >= 0 && p.y >= 0 && p.x < v.width && p.y < v.height
     }
+    /** 压在这些点上的不相干的东西（弹窗、浮层）。包着它的外层不算 */
+    const strangers = new Set<Element>()
+    const hit = (p: { x: number; y: number }): boolean => {
+      const top = inView(p) ? geometry.topElementAt(p.x, p.y) : null
+      if (!top) return false
+      if (top === el || el.contains(top)) return true
+      if (!top.contains(el)) strangers.add(top)
+      return false
+    }
+    const innerPoints = (r: typeof rect): { x: number; y: number }[] => {
+      const c = centerOf(r)
+      return [c, { x: c.x - r.width / 4, y: c.y - r.height / 4 }, { x: c.x + r.width / 4, y: c.y - r.height / 4 }, { x: c.x - r.width / 4, y: c.y + r.height / 4 }, { x: c.x + r.width / 4, y: c.y + r.height / 4 }]
+    }
     // 可见 = 有大小，并且中心点和四个内缩点上最上面一层都是它自己。
     // 只看中心点不够：按钮可能卡在滚动区域的边上，中心刚好露出来，坐标一取整就点到外面去了。
-    const hittable = (r: typeof rect): boolean => {
-      if (r.width <= 0 || r.height <= 0) return false
-      const c = centerOf(r)
-      const points = [c, { x: c.x - r.width / 4, y: c.y - r.height / 4 }, { x: c.x + r.width / 4, y: c.y - r.height / 4 }, { x: c.x - r.width / 4, y: c.y + r.height / 4 }, { x: c.x + r.width / 4, y: c.y + r.height / 4 }]
-      return points.every((p) => {
-        if (!inView(p)) return false
-        const top = geometry.topElementAt(p.x, p.y)
-        return !!top && (top === el || el.contains(top))
-      })
-    }
+    const hittable = (r: typeof rect): boolean => r.width > 0 && r.height > 0 && innerPoints(r).every(hit)
     let rect = geometry.rect(el)
     let visible = hittable(rect)
     /**
@@ -967,13 +1005,31 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     const c = centerOf(rect)
     const v = geometry.viewport()
     const top = inView(c) ? geometry.topElementAt(c.x, c.y) : null
-    const covered = !!top && top !== el && !el.contains(top) && !top.contains(el)
+    let cover = top && top !== el && !el.contains(top) && !top.contains(el) ? top : undefined
+    strangers.clear()
+    innerPoints(rect).forEach(hit)
+    if (target.type === 'input') {
+      // 输入框只要点到就能拿到输入焦点，不像按钮要防点偏：被浮层盖住一部分时，点露着的那一块（RD-0104）。
+      // 真正的弹窗盖着、或者正中间被认不出的东西盖着时不找露着的地方，照样当成被挡住，让运营知道
+      const open = exposedPart(rect, hit)
+      const around = [...strangers]
+      const menu = around.filter((s) => isSideMenu(s, el))
+      const popup = around.find((s) => !menu.includes(s) && (s === cover || isPopup(s, el)))
+      if (open && !popup) {
+        const over = menu[0] ?? around[0]
+        return { found: true, rect: open, text, visible: true, ...(disabled ? { disabled } : {}), ...(over ? { blocker: shapeOf(over, '') } : {}), ...(menu[0] ? { blockerKind: 'sideMenu' } : {}) }
+      }
+      cover = popup ?? cover ?? menu[0] ?? around[0]
+    } else {
+      // 按钮的正中间露着、只有一角被左边菜单压住：也说清是菜单挡着，不然会当成“不在屏幕内”。照样不点
+      cover ??= [...strangers].find((s) => isSideMenu(s, el))
+    }
     const blocked = !!top && top !== el && !el.contains(top) && top.contains(el)
     const allIn = [c, { x: rect.x + 1, y: rect.y + 1 }, { x: rect.x + rect.width - 1, y: rect.y + rect.height - 1 }].every(inView)
-    const hidden = covered ? 'covered' : blocked && allIn ? 'blocked' : 'offscreen'
+    const hidden = cover ? 'covered' : blocked && allIn ? 'blocked' : 'offscreen'
     const r = (n: number): number => Math.round(n)
     const diag = `按钮在 (${r(rect.x)}, ${r(rect.y)}) 宽 ${r(rect.width)} 高 ${r(rect.height)}，视口 ${r(v.width)}×${r(v.height)}，中心点${!inView(c) ? '不在视口里' : top ? `上是 ${shapeOf(top, top === el || el.contains(top) ? '是按钮自己' : top.contains(el) ? '是按钮外面那层' : '不相干')}` : '上什么都没有'}${pointerEventsNone(el) ? `，按钮本身 pointer-events: none${lockHolder(el)}` : ''}${disabled ? '，按钮是灰的' : ''}`
-    const blockerKind = covered && top ? blockerKindOf(top) : undefined
+    const blockerKind = cover && (blockerKindOf(cover) ?? (isSideMenu(cover, el) ? 'sideMenu' : undefined))
     return {
       found: true,
       rect,
@@ -981,7 +1037,7 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
       visible,
       hidden,
       ...(disabled ? { disabled } : {}),
-      ...(covered ? { blocker: shapeOf(top, '') } : {}),
+      ...(cover ? { blocker: shapeOf(cover, '') } : {}),
       ...(blockerKind ? { blockerKind } : {}),
       diag
     }
@@ -1008,6 +1064,12 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
       const type = reply ? '观众回复' : fields['type'] || (['求讲解', '问询', '粉丝'].includes(kind) ? kind : undefined)
       return { user: fields['user'] ?? '', text, ...(messageId ? { messageId } : {}), ...(type ? { type } : {}) }
     })
+  }
+
+  function listRows(): Element[] {
+    if (!rules) return []
+    const s = scan()
+    return [RULE_KEYS.cart, RULE_KEYS.comments].flatMap((key) => readList(s, key)?.rows.map((r) => r.row) ?? [])
   }
 
   function classify(target: Element): Omit<ManualActionPayload, 'at'> | null {
@@ -1063,6 +1125,7 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     readInput,
     isInput,
     readComments,
+    listRows,
     classify,
     cartView,
     scrollCart,

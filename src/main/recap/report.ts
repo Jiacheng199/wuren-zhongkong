@@ -2,9 +2,9 @@
  * 下播复盘的汇总（纯函数）：操作日志 + 话术记录 → 一份 RecapReport。
  *
  * 能确定的只有日志里写了的。“漏触发”“误触发”日志里没有，只能按前后动作猜，所以叫“疑似”，列出来给运营看：
- * - 疑似漏：运营手动点了讲解，而且前 30 秒内主播提过号码、软件却没讲成（判断不是要讲、卡片作废、被拦下、没点成）。
+ * - 疑似漏：运营手动点了讲解，而且前 30 秒内主播提过号码、软件却没讲成（判断不是要讲、没来得及提交、倒数时收回、卡片作废、被拦下、没点成）。
  *   暂停期间手动点的不算（本来就该人点）；前面没提过号码的不算（运营自己想切）。
- * - 疑似误：卡片被运营取消；或者讲成以后 15 秒内，运营又点了别的商品的讲解、或者一键接管。
+ * - 疑似误：卡片被运营取消；或者讲成以后 15 秒内（从讲过去算，不管号码是多久以前说的），运营又点了别的商品的讲解、或者一键接管。
  */
 import type { LogEntry } from '@shared/types'
 import type { CountItem, LatencyStat, RecapReport, RecapSession, RecapSuspect, VoiceOutcome } from '@shared/recap'
@@ -34,6 +34,7 @@ interface Mention {
   action?: Action
   outcome?: VoiceOutcome
   ignoredWhy?: string
+  unsentWhy?: string
 }
 
 const OPERATOR_TAKEOVERS = new Set(['快捷键', '控制台按钮', '主播口令', '查看百应页面'])
@@ -62,6 +63,15 @@ export function groupActions(logs: readonly LogEntry[]): Action[] {
   return [...byId.values()]
 }
 
+/**
+ * 主播说出这个号码的时间，口令的用时从这里算。以前从交给引擎那一刻算：主播一口气说一分钟不停顿时，
+ * 等他说完的那几十秒就看不见了。0.1.147 及以前的日志里没有记，退回交给引擎的时间。
+ */
+function spokenAtOf(action: Action): number {
+  const spokenAt = action.reason?.type === 'voice' ? action.reason.spokenAt : undefined
+  return spokenAt !== undefined && spokenAt <= action.first.at ? spokenAt : action.first.at
+}
+
 function outcomeOf(action: Action): VoiceOutcome {
   const { status, detail = '' } = action.last
   switch (status) {
@@ -72,6 +82,7 @@ function outcomeOf(action: Action): VoiceOutcome {
       return status
     case 'cancelled':
       if (detail === '运营取消') return 'cancelled'
+      if (/^(倒数时收回|主播改口)/.test(detail)) return 'takenBack'
       return /运营已在操作台/.test(detail) ? 'yielded' : 'takenOver'
     case 'blocked':
       return /^运营已(手动操作|在操作台)/.test(detail) ? 'yielded' : 'blocked'
@@ -154,12 +165,13 @@ export function buildRecap(session: RecapSession, allLogs: readonly LogEntry[], 
     outcomes[outcome] = (outcomes[outcome] ?? 0) + 1
     if (outcome === 'succeeded' && action.kind === 'explain') {
       const waited = action.entries.some((e) => e.status === 'pendingConfirm')
-      ;(waited ? confirmed : direct).push(action.last.at - action.first.at)
+      ;(waited ? confirmed : direct).push(action.last.at - spokenAtOf(action))
     }
     const reason = action.reason as { text: string }
-    mentions.push({ at: action.first.at, text: reason.text, ...(action.cartIndex !== undefined ? { cartIndex: action.cartIndex } : {}), action, outcome })
+    mentions.push({ at: spokenAtOf(action), text: reason.text, ...(action.cartIndex !== undefined ? { cartIndex: action.cartIndex } : {}), action, outcome })
   }
   for (const m of transcript.ignored) mentions.push({ at: m.at, text: m.text, ...(m.cartIndex !== undefined ? { cartIndex: m.cartIndex } : {}), ignoredWhy: m.why })
+  for (const m of transcript.unsent) mentions.push({ at: m.at, text: m.text, cartIndex: m.cartIndex, unsentWhy: m.why })
   for (const m of transcript.bare) mentions.push({ at: m.at, text: m.text, ignoredWhy: '只说了“几号”，没带“链接”，也没有动作词' })
   mentions.sort((a, b) => a.at - b.at)
 
@@ -207,12 +219,17 @@ export function buildRecap(session: RecapSession, allLogs: readonly LogEntry[], 
     const m = mentions.filter((x) => x.outcome === 'succeeded' && x.action!.last.at <= t.at && t.at - x.action!.last.at <= WRONG_WINDOW_MS).at(-1)
     if (m) addWrong(m, `讲过去以后 ${seconds(t.at - m.action!.last.at)} 秒，运营一键接管（${t.source}）`)
   }
+  /** 讲成了的看是什么时候讲过去的：主播一口气说很久，号码可能是一分钟前说的 */
+  const settledAt = (m: Mention): number => (m.outcome === 'succeeded' ? m.action!.last.at : m.at)
   let lastManualAt = Number.NEGATIVE_INFINITY
   for (const click of manual) {
     const merged = click.at - lastManualAt < MANUAL_MERGE_MS
     lastManualAt = click.at
     if (merged || isPaused(click.at)) continue
-    const m = mentions.filter((x) => x.at <= click.at && click.at - x.at <= MISS_WINDOW_MS).at(-1)
+    const m = mentions
+      .filter((x) => x.at <= click.at && (click.at - x.at <= MISS_WINDOW_MS || (x.outcome === 'succeeded' && settledAt(x) <= click.at && click.at - settledAt(x) <= WRONG_WINDOW_MS)))
+      .sort((a, b) => settledAt(a) - settledAt(b))
+      .at(-1)
     if (!m || used.has(m)) continue
     const sameItem = click.cartIndex === undefined || m.cartIndex === undefined || click.cartIndex === m.cartIndex
     if (m.outcome === 'succeeded') {
@@ -227,13 +244,17 @@ export function buildRecap(session: RecapSession, allLogs: readonly LogEntry[], 
     const why =
       m.ignoredWhy !== undefined
         ? `软件没当成要讲（${m.ignoredWhy}）`
-        : m.outcome === 'expired'
-          ? '出了卡片，没人点，作废了'
-          : m.outcome === 'blocked'
-            ? `被拦下：${m.action!.last.detail ?? '原因没记'}`
-            : m.outcome === 'failed'
-              ? `点了没成功：${m.action!.last.detail ?? '原因没记'}`
-              : undefined
+        : m.unsentWhy !== undefined
+          ? `听到了，没提交（${m.unsentWhy}）`
+          : m.outcome === 'takenBack'
+            ? `软件收回来了：${m.action!.last.detail ?? '原因没记'}`
+            : m.outcome === 'expired'
+              ? '出了卡片，没人点，作废了'
+              : m.outcome === 'blocked'
+                ? `被拦下：${m.action!.last.detail ?? '原因没记'}`
+                : m.outcome === 'failed'
+                  ? `点了没成功：${m.action!.last.detail ?? '原因没记'}`
+                  : undefined
     if (!why) continue
     used.add(m)
     missed.push(suspect(m, `${why}；${seconds(click.at - m.at)} 秒后运营自己点了讲解`))

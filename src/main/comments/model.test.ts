@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ModelCall } from '../config/modelApi'
 import {
   buildReplyMessages,
   chatCompletionsUrl,
@@ -244,6 +245,28 @@ describe('OpenAI 兼容客户端', () => {
     expect((error as Error).message.length).toBeLessThan(220)
   })
 
+  it.each<[string, (sent: string) => { status: number; body: string }]>([
+    ['报错', (sent) => ({ status: 400, body: `{"error":{"message":"bad input: ${sent}"}}` })],
+    ['200 里装着报错', (sent) => ({ status: 200, body: JSON.stringify({ error: { message: `bad input: ${sent}` } }) })],
+    ['评论正好落在截短的地方', (sent) => ({ status: 400, body: `${'x'.repeat(150)} ${sent}` })]
+  ])('服务商把评论原样带回来（%s）：记下的原因、抛出的错误、告警里都没有评论', async (_name, answer) => {
+    const calls: ModelCall[] = []
+    const alerts: string[] = []
+    const comment = '身高一六零  体重<一百>穿"几"码'
+    const model = createOpenAiCompatibleModel({
+      getApi: () => ({ ...API, onCall: (c) => void calls.push(c) }),
+      fetch: async (_u, init) => {
+        const sent = /<评论>(.*)<\/评论>/.exec((JSON.parse(init.body) as { messages: { content: string }[] }).messages[1]!.content)![1]!
+        const { status, body } = answer(sent)
+        return { ok: status === 200, status, text: async () => body }
+      }
+    })
+    await createLimitedModel(model, { alertAfterFailures: 1, onAlert: (m) => alerts.push(m) }).draft({ ...INPUT, comment })
+    expect(calls[0]!.failure).toMatchObject({ kind: 'error', error: expect.stringContaining('HTTP') })
+    expect(alerts).toHaveLength(1)
+    for (const leaked of ['身高', '一六零', '几']) expect(JSON.stringify([calls, alerts])).not.toContain(leaked)
+  })
+
   it('返回格式不像 OpenAI 兼容接口时抛错', async () => {
     const model = createOpenAiCompatibleModel({ getApi: () => API, fetch: () => Promise.resolve({ ok: true, status: 200, text: async () => '{}' }) })
     await expect(model.draft(INPUT, new AbortController().signal)).rejects.toThrow('OpenAI 兼容')
@@ -311,6 +334,74 @@ describe('测试连接', () => {
       })
       await vi.advanceTimersByTimeAsync(3001)
       expect((await p).message).toBe('超时：3 秒没有回应')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('没拿到用量的请求', () => {
+  const answer = (body: unknown, status = 200): FetchLike => async () => ({ ok: status < 300, status, text: async () => (typeof body === 'string' ? body : JSON.stringify(body)) })
+  const reject = (error: unknown): FetchLike => () => Promise.reject(error)
+  const lost = (code: string): Error => Object.assign(new TypeError('fetch failed'), { cause: { code } })
+  /** 真的 fetch 收到中止信号就报错 */
+  const hang: FetchLike = (_u, init) => new Promise((_, no) => init.signal.addEventListener('abort', () => no(init.signal.reason)))
+  const run = async (fetch: FetchLike, abort = false): Promise<unknown[]> => {
+    const onUsage = vi.fn()
+    const ctrl = new AbortController()
+    const p = createOpenAiCompatibleModel({ getApi: () => ({ url: 'https://llm.example.test/v1', model: 'm', key: 'k', onUsage }), fetch }).draft(INPUT, ctrl.signal)
+    if (abort) ctrl.abort()
+    await p.catch(() => undefined)
+    return onUsage.mock.calls.map((c) => c.slice(0, 3))
+  }
+
+  it('等回应时被取消、中途断线、回来的不是 JSON：各记一次没拿到', async () => {
+    const once = [['m', undefined, 'reply']]
+    expect(await run(hang, true)).toEqual(once)
+    expect(await run(reject(lost('UND_ERR_SOCKET')))).toEqual(once)
+    expect(await run(answer('<html>'))).toEqual(once)
+  })
+
+  it('服务商明确报错、根本没连上：不记', async () => {
+    expect(await run(answer('bad key', 401))).toEqual([])
+    expect(await run(answer('busy', 503))).toEqual([])
+    expect(await run(reject(lost('ENOTFOUND')))).toEqual([])
+    expect(await run(reject(lost('ECONNREFUSED')))).toEqual([])
+  })
+
+  it('回的是 200、里面却是报错；密钥里有中文，请求根本没发出去：都不记，三处一样', async () => {
+    const { createIntentJudge } = await import('../voice/intentJudge')
+    const { createMediaJudge } = await import('../media/intentJudge')
+    const used = async (fetch: FetchLike | undefined, key = 'k'): Promise<unknown[]> => {
+      const onUsage = vi.fn()
+      const getApi = (): ModelApi => ({ url: 'https://llm.example.test/v1', model: 'm', key, onUsage })
+      await createOpenAiCompatibleModel({ getApi, fetch }).draft(INPUT, new AbortController().signal).catch(() => undefined)
+      await createIntentJudge({ getModelApi: getApi, fetch }).judge({ text: '讲解 3 号', candidates: [3], context: [], rule: { explain: true, cartIndex: 3 } })
+      await createMediaJudge({ getModelApi: getApi, fetch }).judge({ text: '播放', partial: false, context: [], trigger: '播放', cueName: '视频' })
+      return onUsage.mock.calls.map((c) => c.slice(1, 3))
+    }
+    const usage = { prompt_tokens: 10, completion_tokens: 0 }
+    expect(await used(answer({ error: { message: 'insufficient balance' } }))).toEqual([])
+    // 报错里带了用量的照记
+    expect(await used(answer({ error: { message: 'content filter' }, usage }))).toEqual([[usage, 'reply'], [usage, 'explain'], [usage, 'media']])
+    // 用真的 fetch：带着中文的密钥放不进请求头，还没连接就报错
+    expect(await used(undefined, '密钥填错了')).toEqual([])
+  })
+
+  it('正常回来的只记一次，不会又算成没拿到', async () => {
+    const usage = { prompt_tokens: 10, completion_tokens: 2 }
+    expect(await run(answer({ choices: [{ message: { content: '{"reply":false}' } }], usage }))).toEqual([['m', usage, 'reply']])
+    expect(await run(answer({ choices: [], usage }))).toEqual([['m', usage, 'reply']])
+  })
+
+  it('试一下超时：算接口测试的，也记一次', async () => {
+    vi.useFakeTimers()
+    try {
+      const onUsage = vi.fn()
+      const p = testReplyModel({ url: 'https://llm.example.test/v1', model: 'm', key: 'k', onUsage }, { fetch: hang })
+      await vi.advanceTimersByTimeAsync(10_001)
+      expect((await p).ok).toBe(false)
+      expect(onUsage.mock.calls.map((c) => c.slice(0, 3))).toEqual([['m', undefined, 'test']])
     } finally {
       vi.useRealTimers()
     }
@@ -389,7 +480,101 @@ describe('限流和超时', () => {
   })
 })
 
-it('DeepSeek 官方接口默认关闭思考，起草、试连接和两路判断都遵守开关', async () => {
+it('起草评论回复：答上来、超时、出错、答得不对都报给 onCall；被更新的请求挤掉的不报', async () => {
+  vi.useFakeTimers()
+  try {
+    const calls: ModelCall[] = []
+    const answers: ((r: { status: number; body: string } | Error) => void)[] = []
+    const api: ModelApi = { url: 'https://llm.example.test/v1', model: 'm', key: 'sk-test-key', onCall: (c) => void calls.push(c) }
+    // 和真的 fetch 一样：中止时按中止的原因报错
+    const fetch: FetchLike = (_u, init) =>
+      new Promise((resolve, reject) => {
+        init.signal.addEventListener('abort', () => reject(init.signal.reason as Error))
+        answers.push((r) => (r instanceof Error ? reject(r) : resolve({ ok: r.status === 200, status: r.status, text: async () => r.body })))
+      })
+    const m = createLimitedModel(createOpenAiCompatibleModel({ getApi: () => api, fetch }), { maxInflight: 1 })
+    const ask = async (r?: { status: number; body: string } | Error) => {
+      const p = m.draft(INPUT)
+      await vi.advanceTimersByTimeAsync(300)
+      if (r) answers.at(-1)!(r)
+      else await vi.advanceTimersByTimeAsync(4000)
+      return p
+    }
+    const said = (content: string) => ({ status: 200, body: JSON.stringify({ choices: [{ message: { content } }] }) })
+    await ask(said('{"reply":true,"text":"48 小时内发"}'))
+    await ask()
+    await ask({ status: 429, body: 'slow down sk-test-key' })
+    await ask(Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } }))
+    await ask(said('好的'))
+    const old = m.draft(INPUT)
+    await vi.advanceTimersByTimeAsync(0)
+    await ask(said('{"reply":false}'))
+    expect(await old).toBeNull()
+    expect(calls.map((c) => [c.feature, c.failure?.kind, c.failure?.status])).toEqual([
+      ['reply', undefined, undefined],
+      ['reply', 'timeout', undefined],
+      ['reply', 'error', 429],
+      ['reply', 'error', undefined],
+      ['reply', 'invalid', undefined],
+      ['reply', undefined, undefined]
+    ])
+    expect(calls[0]!.ms).toBe(300)
+    expect(calls[1]!.failure!.limitMs).toBe(4000)
+    expect(calls[3]!.failure!.error).toContain('ECONNREFUSED')
+    expect(JSON.stringify(calls)).not.toContain('sk-test-key')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('起草评论回复超时：DeepSeek 官方接口开着“深度思考”的要带上，好提醒先关它；判断口令不用思考，不带', async () => {
+  const { createIntentJudge } = await import('../voice/intentJudge')
+  vi.useFakeTimers()
+  try {
+    const calls: ModelCall[] = []
+    const fetch: FetchLike = (_u, init) => new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason as Error)))
+    const ask = async (url: string, thinking?: boolean): Promise<unknown> => {
+      const getApi = (): ModelApi => ({ url, model: 'm', key: 'sk-test-key', ...(thinking === undefined ? {} : { thinking }), onCall: (c) => void calls.push(c) })
+      const all = [createLimitedModel(createOpenAiCompatibleModel({ getApi, fetch })).draft(INPUT), createIntentJudge({ getModelApi: getApi, fetch }).judge({ text: '讲解 3 号', candidates: [3], context: [], rule: { explain: true, cartIndex: 3 } })]
+      await vi.advanceTimersByTimeAsync(4000)
+      await Promise.all(all)
+      return calls.splice(0).map((c) => [c.feature, c.failure?.kind, c.failure?.thinking])
+    }
+    expect(await ask('https://api.deepseek.com', true)).toEqual([['explain', 'timeout', undefined], ['reply', 'timeout', true]])
+    expect(await ask('https://api.deepseek.com', false)).toEqual([['explain', 'timeout', undefined], ['reply', 'timeout', undefined]])
+    expect(await ask('https://llm.example.test/v1', true)).toEqual([['explain', 'timeout', undefined], ['reply', 'timeout', undefined]])
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it.each<[string, string, string, RegExp]>([
+  ['网页', '<html><body>登录</body></html>', 'invalid', /不是 JSON/],
+  ['别的接口', '{"code":0,"data":{}}', 'invalid', /格式不对/],
+  ['空的', 'null', 'invalid', /格式不对/],
+  ['回答是空的', '{"choices":[{"message":{"content":null}}]}', 'invalid', /格式不对/],
+  ['报错', '{"error":{"message":"token expired sk-test-key"}}', 'error', /接口报错（HTTP 200），服务商说：“token expired \*\*\*”/]
+])('起草评论回复：接口回了 200，里面却是%s，不能说成连不上', async (_name, body, kind, words) => {
+  const { describeFailure } = await import('../config/modelHealth')
+  const { createIntentJudge } = await import('../voice/intentJudge')
+  const { createMediaJudge } = await import('../media/intentJudge')
+  const calls: ModelCall[] = []
+  const getApi = (): ModelApi => ({ url: 'https://llm.example.test/v1', model: 'm', key: 'sk-test-key', onCall: (c) => void calls.push(c) })
+  const fetch: FetchLike = async () => ({ ok: true, status: 200, text: async () => body })
+  await createOpenAiCompatibleModel({ getApi, fetch }).draft(INPUT, new AbortController().signal).catch(() => undefined)
+  // 判断口令、播素材的说法要一样
+  await createIntentJudge({ getModelApi: getApi, fetch }).judge({ text: '讲解 3 号', candidates: [3], context: [], rule: { explain: true, cartIndex: 3 } })
+  await createMediaJudge({ getModelApi: getApi, fetch }).judge({ text: '播放', partial: false, context: [], trigger: '播放', cueName: '视频' })
+  expect(calls.map((c) => [c.feature, c.failure?.kind])).toEqual([['reply', kind], ['explain', kind], ['media', kind]])
+  for (const c of calls) {
+    const { why, fix } = describeFailure(c.failure!, c.ms)
+    expect(why).toMatch(words)
+    expect(why).not.toMatch(/连不上|sk-test/)
+    if (kind === 'invalid') expect(fix).toMatch(/^检查“模型接口”里的地址/)
+  }
+})
+
+it('DeepSeek 官方接口默认关闭思考；打开“深度思考”只管起草和它的试连接，两路判断一直不用', async () => {
   const { testIntentModel } = await import('../config/modelProbe')
   const { createIntentJudge } = await import('../voice/intentJudge')
   const { createMediaJudge } = await import('../media/intentJudge')
@@ -407,9 +592,12 @@ it('DeepSeek 官方接口默认关闭思考，起草、试连接和两路判断�
   await createMediaJudge({ getModelApi: () => api, fetch }).judge({ text: '播放', partial: false, context: [], trigger: '播放', cueName: '视频' })
   api.thinking = true
   await testReplyModel(api, { fetch })
+  await testIntentModel(api, { fetch })
+  await createIntentJudge({ getModelApi: () => api, fetch }).judge({ text: '讲解 3 号', candidates: [3], context: [], rule: { explain: true, cartIndex: 3 } })
+  await createMediaJudge({ getModelApi: () => api, fetch }).judge({ text: '播放', partial: false, context: [], trigger: '播放', cueName: '视频' })
   api.url = 'https://api.deepseek.com.example.org'
   await testReplyModel(api, { fetch })
-  expect(sent).toEqual(['disabled', 'disabled', 'disabled', 'disabled', 'disabled', 'enabled', undefined])
-  expect(usage.mock.calls.map(c => c[2])).toEqual(['test', 'reply', 'test', 'explain', 'media', 'test', 'test'])
+  expect(sent).toEqual(['disabled', 'disabled', 'disabled', 'disabled', 'disabled', 'enabled', 'disabled', 'disabled', 'disabled', undefined])
+  expect(usage.mock.calls.map(c => c[2])).toEqual(['test', 'reply', 'test', 'explain', 'media', 'test', 'test', 'explain', 'media', 'test'])
   expect(usage).toHaveBeenCalledWith('deepseek-flash', { prompt_tokens: 100, completion_tokens: 20 }, 'reply', 'https://api.deepseek.com/v1')
 })

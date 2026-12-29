@@ -1,0 +1,237 @@
+/*
+ * 弹商品信息（RD-0103）：盖住整个提词屏。字号都跟着 --pi 走（重点列的值 = 1em），ProductCardView 量出放得下的最大的一档。
+ * 重点列是大字方块，按长短自己排成几行；其余的在横屏里排右边一栏，竖屏里排下面。
+ */
+
+.pi {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: clamp(8px, 1.6vmin, 26px);
+  padding: clamp(10px, 2.2vmin, 34px);
+  background: var(--bg);
+}
+
+.pi > .pm {
+  flex: none;
+}
+
+/* 还剩多久：最上面一条线慢慢变短 */
+.pi-bar {
+  position: absolute;
+  inset: 0 0 auto;
+  height: clamp(4px, 0.8vmin, 12px);
+  background: var(--accent);
+  transform-origin: left;
+  transition: transform 0.25s linear;
+}
+
+.pi-body {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 0.28em;
+  font-size: var(--pi, 9vmin);
+  animation: pp-in 0.2s ease-out;
+}
+
+.pi-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 0.32em;
+}
+
+.pi-index {
+  flex: none;
+  font-size: 1.5em;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.pi-index small {
+  font-size: 0.46em;
+  margin-left: 0.08em;
+}
+
+.pi-title {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.pi-name {
+  font-size: 0.5em;
+  font-weight: 600;
+  line-height: 1.22;
+}
+
+.pi-style,
+.pi-left {
+  font-size: 0.34em;
+  line-height: 1.4;
+  color: #a9b0bb;
+}
+
+.pi-left {
+  flex: none;
+  align-self: flex-start;
+  text-align: right;
+}
+
+.pi-dropped {
+  display: block;
+  font-size: 0.8em;
+}
+
+.pi-facts {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.28em;
+}
+
+.pi-facts dl,
+.pi-facts dd {
+  margin: 0;
+}
+
+.pi-fact[hidden] {
+  display: none;
+}
+
+.pi-facts dt {
+  color: #a9b0bb;
+}
+
+.pi-facts dd {
+  overflow-wrap: anywhere;
+}
+
+/* 数字和单位不从中间折行 */
+.pi-num {
+  font-weight: inherit;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 重点 */
+.pi-key {
+  flex: 1 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.18em;
+}
+
+.pi-key > .pi-fact {
+  flex: 1 1 auto;
+  max-width: 100%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 0.14em 0.34em 0.18em;
+  border-radius: 0.16em;
+  border-left: 0.09em solid var(--accent);
+  background: var(--card);
+}
+
+.pi-key dt {
+  font-size: 0.4em;
+  line-height: 1.4;
+}
+
+.pi-key dd {
+  font-weight: 700;
+  line-height: 1.16;
+  text-wrap: balance;
+}
+
+.pi-key .pi-num {
+  color: #8fdcff;
+}
+
+/* 其余 */
+.pi-more {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  font-size: 0.5em;
+}
+
+/* 重点列都没填：其余的放大些 */
+.pi-more:only-child {
+  font-size: 0.8em;
+}
+
+/* 一项都没放下，就把地方全让给重点 */
+.pi-more:not(:has(> .pi-fact:not([hidden]))) {
+  display: none;
+}
+
+.pi-more > .pi-fact:not([hidden]) {
+  flex: 1 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 0.7em;
+  padding: 0.28em 0.3em;
+  line-height: 1.3;
+}
+
+.pi-more > .pi-fact + .pi-fact {
+  border-top: 1px solid var(--line);
+}
+
+.pi-more dt {
+  flex: none;
+  width: 4.2em;
+  font-size: 0.8em;
+}
+
+.pi-more dd {
+  flex: 1;
+  min-width: 0;
+  font-weight: 500;
+}
+
+@media (min-aspect-ratio: 6/5) {
+  .pi-facts {
+    flex-direction: row;
+  }
+
+  .pi-key {
+    flex: 3 1 0;
+    min-width: 0;
+  }
+
+  .pi-more {
+    flex: 2 1 0;
+    min-width: 0;
+  }
+}
+
+/* 素材快播完：资料上面一条，写着名字和秒数 */
+.pp .pi > .pp-media-countdown {
+  position: static;
+  flex: none;
+  transform: none;
+  flex-direction: row;
+  justify-content: center;
+  gap: 0.6em;
+  padding: 0.1em 0.9em;
+}
+
+.pp .pi > .pp-media-countdown .pp-media-countdown-num {
+  font-size: clamp(44px, 11vmin, 170px);
+}
+
+.pp .pi > .pp-media-countdown .pp-media-countdown-name {
+  min-width: 0;
+}

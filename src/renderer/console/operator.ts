@@ -2,6 +2,7 @@
  * 操作台（后台操作页第 1 步）：百应页面收到后台后，运营在控制台上直接看商品、点讲解。
  * 这里是纯函数：按序号 / 名称筛选、数据新不新、讲解按钮的状态、点了之后从最近操作里取结果。
  */
+import { pageProductId, type StyleNoLookup } from '@shared/productCatalog'
 import type { ActionRecord, CartRow, PageWindowState } from '@shared/types'
 
 /** 超过这么久没更新，标成“可能不是最新” */
@@ -23,20 +24,27 @@ export function stalledText(page: Pick<PageWindowState, 'hidden'>): string {
 
 /**
  * 按输入筛选。输入纯数字：序号正好等于它的排最前，其次是序号以它开头的（输入 3 时 3、30–39 都在）；
- * 输入文字：标题里包含它的。空输入原样返回（按序号排好）。
+ * 没有这个序号时，四位以上的数字再按货号找，六位以上的也按商品 ID 找；三位以内的只有货号正好就是它才算，免得没读到的号被别的商品顶替、急着点错。
+ * 输入文字：标题或货号里包含它的。空输入原样返回（按序号排好）。styleNos 是商品 ID → 货号，还没取到就不按货号找。
  */
-export function filterCart(rows: CartRow[], query: string): CartRow[] {
+export function filterCart(rows: CartRow[], query: string, styleNos?: ReadonlyMap<string, StyleNoLookup>): CartRow[] {
   const sorted = [...rows].sort((a, b) => a.cartIndex - b.cartIndex)
   const q = query.trim().replace(/号$/, '').trim()
   if (!q) return sorted
+  const fold = (s: string): string => s.normalize('NFKC').toLowerCase()
+  const codesOf = (r: CartRow): string[] => {
+    const found = styleNos?.get(pageProductId(r) ?? '')
+    return found && typeof found !== 'string' ? found.map(fold) : []
+  }
   if (/^\d+$/.test(q)) {
     const n = Number(q)
     const exact = sorted.filter((r) => r.cartIndex === n)
     const prefix = sorted.filter((r) => r.cartIndex !== n && String(r.cartIndex).startsWith(q))
-    return [...exact, ...prefix]
+    if (exact.length || prefix.length) return [...exact, ...prefix]
+    return sorted.filter((r) => codesOf(r).some((c) => (q.length < 4 ? c === q : c.includes(q))) || (q.length >= 6 && !!pageProductId(r)?.includes(q)))
   }
-  const lower = q.toLowerCase()
-  return sorted.filter((r) => r.title.toLowerCase().includes(lower))
+  const lower = fold(q)
+  return sorted.filter((r) => fold(r.title).includes(lower) || codesOf(r).some((c) => c.includes(lower)))
 }
 
 export interface Freshness {
@@ -59,19 +67,19 @@ export function cartFreshness(cart: CartRow[] | undefined, cartUpdatedAt: number
 export interface Inflight {
   cartIndex: number
   startedAt: number
-  /** 点的是正在讲解的那一行（再弹一次）：结果是续弹记录，explainNow 成功就算完成 */
+  /** 点的是正在讲解的那一行（再弹一次）：结果是续弹记录，explainNow 成功并带着说明就算完成 */
   repop?: boolean
 }
 
 /**
  * explainNow 返回以后怎么办：
  * - 失败：结束等待，红字显示 message；
- * - 再弹一次成功：结束等待，用返回的说明（没有就给一句默认的）；
- * - 讲解成功：继续从最近操作里等结果，有返回的说明就先显示出来。
+ * - 再弹一次成功、有说明：结束等待，显示说明；
+ * - 讲解成功，或者再弹一次没带说明（这一行还没核对上，软件先到页面上找）：继续从最近操作里等结果，有返回的说明就先显示出来。
  */
 export function afterExplainNow(inflight: Inflight, r: { ok: boolean; message?: string }): { keepWaiting: boolean; msg: RowMessage | null } {
   if (!r.ok) return { keepWaiting: false, msg: { cartIndex: inflight.cartIndex, text: r.message ?? '没点成', tone: 'error' } }
-  if (inflight.repop) return { keepWaiting: false, msg: { cartIndex: inflight.cartIndex, text: r.message ?? '已再弹一次讲解卡，持续讲解接上了', tone: 'info' } }
+  if (inflight.repop && r.message) return { keepWaiting: false, msg: { cartIndex: inflight.cartIndex, text: r.message, tone: 'info' } }
   return { keepWaiting: true, msg: r.message ? { cartIndex: inflight.cartIndex, text: r.message, tone: 'info' } : null }
 }
 

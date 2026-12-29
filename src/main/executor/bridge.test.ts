@@ -61,6 +61,19 @@ function fakeWebContents(answer: (channel: string, payload: unknown) => unknown 
 beforeEach(() => vi.useFakeTimers())
 afterEach(() => vi.useRealTimers())
 
+describe('RD-0104：告诉页面鼠标已经离开', () => {
+  it('只发一个“鼠标离开”，坐标在页面外面；不点、不移动、不问页面；页面关了就不发', () => {
+    const page = fakeWebContents()
+    const bridge = createPageBridge(page.wc)
+    bridge.leaveMouse!()
+    expect(page.inputs).toEqual([{ type: 'mouseLeave', x: -1, y: -1 }])
+    expect(page.sent).toEqual([])
+    page.destroy()
+    bridge.leaveMouse!()
+    expect(page.inputs).toHaveLength(1)
+  })
+})
+
 describe('页面桥：一问一答', () => {
   it('getSnapshot / locate：发请求，按 id 对上回答', async () => {
     const page = fakeWebContents((channel, payload) => (channel === PAGE_CHANNELS.snapshot ? { page: 'liveConsole' } : { found: true, echo: payload }))
@@ -254,6 +267,17 @@ describe('页面桥：键盘输入和读表单', () => {
     expect(await bridge.readInput('commentInput')).toEqual({ found: true, count: 1, key: 'commentInput' })
     expect(await bridge.readComments()).toEqual([{ user: '甲', text: '好' }])
     expect(page.sent.map((s) => s.channel)).toEqual([PAGE_CHANNELS_EX.readInput, PAGE_CHANNELS_EX.readComments])
+  })
+
+  it('watchTips：要求页面留意平台提示，过后再问；又从头留意了，前一次的就读不到，不会拿下一条的当自己的', async () => {
+    const page = fakeWebContents((_channel, payload) => (payload ? [] : ['发送太频繁']))
+    const bridge = createPageBridge(page.wc)
+    const first = await bridge.watchTips(5000)
+    expect(await first()).toEqual(['发送太频繁'])
+    expect(page.sent.map((s) => s.channel)).toEqual([PAGE_CHANNELS_EX.tips, PAGE_CHANNELS_EX.tips])
+    const second = await bridge.watchTips(5000)
+    expect(await first()).toBeUndefined()
+    expect(await second()).toEqual(['发送太频繁'])
   })
 
   it('已经中止：一个键都不发', async () => {

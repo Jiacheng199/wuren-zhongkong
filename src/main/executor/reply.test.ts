@@ -3,8 +3,8 @@ import type { ExecResult } from '@shared/engine'
 import type { ActionRecord } from '@shared/types'
 import { createExecutor, type ExecutorOptions } from './executor'
 import { createFakeBridge, type FakeBridge } from './fakeBridge'
-import { assertDrawn } from './pageNotReady'
-import { newComments, replyTextProblem } from './reply'
+import { assertDrawn, ButtonMovedError } from './pageNotReady'
+import { newComments, replyAppeared, replyTextProblem } from './reply'
 
 let seq = 0
 const TEXT = '亲，3 号链接有货的，今天下单明天发😀'
@@ -196,6 +196,105 @@ describe('回复评论：不该发的时候不发', () => {
     expectUntouched(b.bridge)
   })
 
+  describe('RD-0104：左边展开的菜单盖住回复框', () => {
+    const RIGHT = { x: 150, y: 3000, width: 100, height: 60 }
+    /** at 说第几次找、有没有说过“鼠标离开”时页面是什么样 */
+    function menu(at: (told: boolean, sinceTold: number) => object) {
+      const t = setup()
+      const locate = t.bridge.locate.bind(t.bridge)
+      let toldAt: number | undefined
+      const leave = vi.fn(() => { toldAt ??= Date.now() })
+      t.bridge.leaveMouse = leave
+      t.bridge.locate = async (target) => ({ ...(await locate(target)), ...at(toldAt !== undefined, Date.now() - (toldAt ?? 0)) }) as never
+      return { ...t, leave }
+    }
+
+    it('告诉页面鼠标离开，菜单过一会儿收起来：照常点回复框正中间发出去，只说一次', async () => {
+      const t = menu((told, ms) => (told && ms >= 400 ? {} : { rect: RIGHT, blockerKind: 'sideMenu' }))
+      // 写进结果（进操作日志），事后分得清菜单是收起来了还是点了露着的地方
+      expect(await t.run(reply())).toEqual({ ok: true, verified: true, detail: `已发送评论“${TEXT}”，评论列表里已出现（百应左边展开的菜单挡着回复框，等了 0.5 秒收起来了才点）` })
+      expect(t.leave).toHaveBeenCalledTimes(1)
+      expect(t.bridge.clicks).toEqual([{ x: 150, y: 3030, at: expect.any(Number) }])
+    })
+
+    it('菜单收不起来、右半截露着：等一会儿就点露着的那一块，照常发出去', async () => {
+      const t = menu(() => ({ rect: RIGHT, blockerKind: 'sideMenu' }))
+      const from = Date.now()
+      expect(await t.run(reply())).toEqual({ ok: true, verified: true, detail: `已发送评论“${TEXT}”，评论列表里已出现（百应左边展开的菜单没收起来，点的是回复框露着的那一块）` })
+      expect(t.leave).toHaveBeenCalledTimes(1)
+      expect(t.bridge.clicks).toEqual([{ x: 200, y: 3030, at: expect.any(Number) }])
+      expect(t.bridge.clicks[0]!.at - from).toBeLessThan(2500)
+    })
+
+    it('整个框都盖住、一直收不起来：不点，说清是左边的菜单和怎么办，不计入连续失败', async () => {
+      const t = menu(() => ({ visible: false, hidden: 'covered', blockerKind: 'sideMenu' }))
+      const result = await t.run(reply())
+      expect(result).toEqual({ ok: false, verified: false, pageBusy: true, detail: '评论回复框被百应左边展开的菜单挡住了，没有发。请回到百应原页，把鼠标移开菜单，等它收起来再切走' })
+      expect(t.leave).toHaveBeenCalledTimes(1)
+      expectUntouched(t.bridge)
+    })
+
+    it('认不出是什么的东西盖住一部分：点露着的那一块，结果里写上它的形状；后面没发成也写', async () => {
+      const how = '（回复框被盖住一部分，挡着的是 div.tip 60×90，2 个字，点的是露着的那一块）'
+      const t = menu(() => ({ rect: RIGHT, blocker: 'div.tip 60×90，2 个字' }))
+      expect(await t.run(reply())).toEqual({ ok: true, verified: true, detail: `已发送评论“${TEXT}”，评论列表里已出现${how}` })
+      expect(t.leave).not.toHaveBeenCalled()
+      const failed = menu(() => ({ rect: RIGHT, blocker: 'div.tip 60×90，2 个字' }))
+      failed.bridge.insertText = async () => { throw new Error('页面没有反应') }
+      const result = await failed.run(reply())
+      expect(result.ok).toBe(false)
+      expect(result.detail!.endsWith(how)).toBe(true)
+    })
+
+    it('等菜单收起来的时候一键接管：马上停，一下都不点', async () => {
+      const t = menu(() => ({ visible: false, hidden: 'covered', blockerKind: 'sideMenu' }))
+      const controller = new AbortController()
+      t.leave.mockImplementation(() => { setTimeout(() => controller.abort(), 300) })
+      const locates = () => t.bridge.calls.filter((c) => c === 'locate').length
+      const running = t.run(reply(), controller.signal)
+      await vi.advanceTimersByTimeAsync(300)
+      const at = locates()
+      expect((await running).detail).toBe('已中止（一键接管），没有输入，也没有发送')
+      expect(locates()).toBeLessThanOrEqual(at + 1)
+      expectUntouched(t.bridge)
+    })
+
+    it('被真正的弹窗挡住：不发“鼠标离开”，说法和以前一样，另外写上挡着的东西的形状', async () => {
+      const t = menu(() => ({ visible: false, hidden: 'covered', blocker: 'div.notice 265×400，9 个字' }))
+      expect(await t.run(reply())).toEqual({ ok: false, verified: false, pageBusy: true, detail: '评论回复框被页面上的弹窗或浮层挡住了，没有发（挡着的是 div.notice 265×400，9 个字）。请先在百应页面上把它关掉' })
+      expect(t.leave).not.toHaveBeenCalled()
+      expectUntouched(t.bridge)
+    })
+
+    it('点之前核对发现框挪了位置：不照旧位置点，重新找一次再点；一直在挪就不点，不计入连续失败', async () => {
+      for (const times of [1, 9]) {
+        const t = setup()
+        const click = t.bridge.clickAt.bind(t.bridge)
+        let asked = 0
+        t.bridge.clickAt = async (rect, signal) => {
+          if (++asked <= times) throw new ButtonMovedError('评论回复框的位置有变化')
+          return click(rect, signal)
+        }
+        const result = await t.run(reply())
+        if (times === 1) {
+          expect(result).toMatchObject({ ok: true, verified: true })
+          expect(t.bridge.clicks).toHaveLength(1)
+        } else {
+          expect(result).toEqual({ ok: false, verified: false, pageBusy: true, detail: '评论回复框的位置有变化，没有发送' })
+          expect(asked).toBe(3)
+          expectUntouched(t.bridge)
+        }
+      }
+    })
+
+    it('回复框真的不在屏幕里：说不在屏幕内，不说被遮住', async () => {
+      const t = menu(() => ({ visible: false, hidden: 'offscreen' }))
+      expect(await t.run(reply())).toEqual({ ok: false, verified: false, detail: '评论回复框不在屏幕内，没有发' })
+      expect(t.leave).not.toHaveBeenCalled()
+      expectUntouched(t.bridge)
+    })
+  })
+
   it('页面桥不支持键盘输入：不发', async () => {
     const bridge = createFakeBridge()
     const executor = createExecutor({ bridge: { getSnapshot: () => bridge.getSnapshot(), locate: (t) => bridge.locate(t), clickAt: (r, s) => bridge.clickAt(r, s) } })
@@ -373,7 +472,7 @@ describe('回复评论：回读', () => {
     const { bridge, run } = setup()
     bridge.faults.enterNoop = true
     const result = await run(reply('亲，有货的'))
-    expect(result).toEqual({ ok: false, verified: false, pressed: true, detail: '按了回车，但 5 秒内回复框没有清空，评论可能没有发出去，请到百应评论区看一眼。已把没发出去的字从回复框里删掉' })
+    expect(result).toEqual({ ok: false, verified: false, pressed: true, later: expect.any(Function), detail: '按了回车，但 5 秒内回复框没有清空，评论可能没有发出去，请到百应评论区看一眼。已把没发出去的字从回复框里删掉' })
     expect(bridge.keys.filter((k) => k === 'Enter')).toHaveLength(1)
     expect(bridge.state.reply.value).toBe('')
     expect(bridge.state.reply.sent).toEqual([])
@@ -383,7 +482,7 @@ describe('回复评论：回读', () => {
     const { bridge, run } = setup()
     bridge.faults.replyLost = true
     const result = await run(reply('亲，有货的'))
-    expect(result).toEqual({ ok: true, verified: false, detail: '已按回车、回复框已清空，但 5 秒内评论列表里没有读到“亲，有货的”，不确定有没有发出去' })
+    expect(result).toEqual({ ok: true, verified: false, later: expect.any(Function), detail: '已按回车、回复框已清空，但 5 秒内评论列表里没有读到“亲，有货的”，不确定有没有发出去，再接着看 15 秒' })
     expect(bridge.keys).toEqual(['Enter'])
   })
 
@@ -398,6 +497,123 @@ describe('回复评论：回读', () => {
     const { bridge, run } = setup({ reply: { confirmTimeoutMs: 2000 } })
     bridge.faults.commentDelayMs = 3000
     expect((await run(reply('亲，有货的'))).detail).toContain('2 秒内评论列表里没有读到')
+  })
+})
+
+describe('回复评论：5 秒没读到以后接着看（RD-0104）', () => {
+  /** 发一条，拿到第一次的结果以后接着看完。during：接着看的这段时间对页面做了什么 */
+  async function sendAndFollow(
+    faults: FakeBridge['faults'], record: ActionRecord = { ...reply('@小鹿 有货的'), replyBody: '有货的' }, midway?: (bridge: FakeBridge) => void, before?: (bridge: FakeBridge) => void
+  ) {
+    const bridge = createFakeBridge()
+    Object.assign(bridge.faults, faults)
+    before?.(bridge)
+    const executor = createExecutor({ bridge })
+    let first: ExecResult | undefined
+    let last: ExecResult | undefined
+    void executor.execute(record, new AbortController().signal).then((r) => (first = r))
+    await vi.advanceTimersByTimeAsync(7000)
+    const calls = bridge.calls.length
+    void first!.later?.().then((r) => (last = r))
+    await vi.advanceTimersByTimeAsync(5000)
+    midway?.(bridge)
+    await vi.advanceTimersByTimeAsync(11_000)
+    return { bridge, first: first!, last, during: [...new Set(bridge.calls.slice(calls))] }
+  }
+
+  it('后来出现了：算发出去了，写清过了几秒；接着看的时候只读评论列表', async () => {
+    const { bridge, first, last, during } = await sendAndFollow({ commentDelayMs: 8000 })
+    expect(first).toMatchObject({ ok: true, verified: false, detail: expect.stringContaining('不确定有没有发出去，再接着看 15 秒') })
+    expect(last).toEqual({ ok: true, verified: true, detail: expect.stringMatching(/^已发送评论“@小鹿 有货的”，过了 [89] 秒才在评论列表里看到$/) })
+    expect(during).toEqual(['readComments'])
+    expect(bridge.keys).toEqual(['Enter'])
+    expect(bridge.state.reply.sent).toEqual(['@小鹿 有货的'])
+  })
+
+  it('一直没有、也没弹提示：写没发出去、原因不知道，不重发', async () => {
+    const { bridge, last } = await sendAndFollow({ replyLost: true })
+    expect(last).toEqual({ ok: false, verified: false, pressed: true, detail: '没发出去：按了回车，但 20 秒内评论列表里一直没有“@小鹿 有货的”。没看到平台提示，原因不知道' })
+    expect(bridge.keys).toEqual(['Enter'])
+  })
+
+  it.each(['评论发送失败，内容包含敏感信息', '发送太频繁，请稍后再试'])('平台弹提示说不让发（%s）：马上写没发出去和平台的原话；过后还是没有，结论不变', async (tip) => {
+    const { bridge, first, last } = await sendAndFollow({ replyLost: true, tips: [tip] })
+    expect(first).toMatchObject({ ok: false, verified: false, pressed: true, detail: `没发出去：已按回车、回复框已清空，但 5 秒内评论列表里没有读到“@小鹿 有货的”。平台提示：${tip}` })
+    expect(last).toMatchObject({ ok: false, detail: first.detail })
+    expect(bridge.keys).toEqual(['Enter'])
+  })
+
+  it('平台弹了提示，后来评论还是出现了：以看到的为准', async () => {
+    expect((await sendAndFollow({ commentDelayMs: 8000, tips: ['网络异常，请稍后重试'] })).last).toMatchObject({ ok: true, verified: true })
+  })
+
+  it('平台说在审核、评论列表读不到了：仍然说不确定', async () => {
+    const reviewing = await sendAndFollow({ replyLost: true, tips: ['发送成功，审核后展示'] })
+    expect(reviewing.first.detail).toContain('不确定有没有发出去')
+    expect(reviewing.last).toMatchObject({ ok: true, verified: false, detail: expect.stringMatching(/^不确定有没有发出去.*平台提示：发送成功，审核后展示$/) })
+    const down = await sendAndFollow({ replyLost: true }, undefined, (bridge) => (bridge.faults.commentsDown = true))
+    expect(down.last).toMatchObject({ ok: true, verified: false, detail: '不确定有没有发出去：按了回车，但后来读不到新评论，请到百应评论区看一眼' })
+  })
+
+  it('回复框没清空、平台弹了提示：两样都写，框里的字照样收拾', async () => {
+    const { bridge, first, last } = await sendAndFollow({ enterNoop: true, tips: ['内容违规，发送失败'] })
+    expect(first.detail).toBe('没发出去：按了回车，但 5 秒内回复框没有清空。已把没发出去的字从回复框里删掉。平台提示：内容违规，发送失败')
+    expect(last?.detail).toBe(first.detail)
+    expect(bridge.state.reply.value).toBe('')
+  })
+
+  it('提示第 6 秒才弹：照样写进结果；说在审核的仍然说不确定', async () => {
+    const refused = await sendAndFollow({ replyLost: true, tips: ['评论发送失败，请稍后重试'], tipsDelayMs: 6000 })
+    expect(refused.first).toMatchObject({ ok: true, verified: false, detail: expect.not.stringContaining('平台提示') })
+    expect(refused.last).toEqual({ ok: false, verified: false, pressed: true, detail: '没发出去：按了回车，但 20 秒内评论列表里一直没有“@小鹿 有货的”。平台提示：评论发送失败，请稍后重试' })
+    const reviewing = await sendAndFollow({ replyLost: true, tips: ['评论已提交，审核通过后展示'], tipsDelayMs: 6000 })
+    expect(reviewing.last).toMatchObject({ ok: true, verified: false, detail: expect.stringMatching(/^不确定有没有发出去.*平台提示：评论已提交，审核通过后展示$/) })
+  })
+
+  it('接着看的时候才弹、又没提到评论的提示，可能是讲解弹的：写出来，不据此下结论', async () => {
+    const { last } = await sendAndFollow({ replyLost: true, tips: ['操作成功', '讲解成功'], tipsDelayMs: 6000 })
+    expect(last).toEqual({ ok: false, verified: false, pressed: true, detail: '没发出去：按了回车，但 20 秒内评论列表里一直没有“@小鹿 有货的”。后来页面还弹过：操作成功，不知道是不是说这条的' })
+  })
+
+  it('接着看的时候又发了下一条：下一条的提示不会写到这条上', async () => {
+    const { last } = await sendAndFollow({ replyLost: true }, undefined, (bridge) => {
+      bridge.faults.tips = ['评论发送失败，内容包含敏感信息']
+      void createExecutor({ bridge }).execute(reply('下一条'), new AbortController().signal)
+    })
+    expect(last?.detail).toMatch(/没看到平台提示，原因不知道$/)
+  })
+
+  it('回读出错、有没有发出去没确认：接着看，后来看到了算发出去了', async () => {
+    const { first, last } = await sendAndFollow({ commentDelayMs: 1500 }, undefined, undefined, (bridge) => {
+      const read = bridge.readComments
+      let failed = false
+      bridge.readComments = async () => {
+        if (!failed && bridge.keys.includes('Enter')) {
+          failed = true
+          throw new Error('页面 3000 毫秒内没有回答')
+        }
+        return read()
+      }
+    })
+    expect(first).toMatchObject({ ok: true, verified: false, detail: expect.stringContaining('回读时出错') })
+    expect(last).toMatchObject({ ok: true, verified: true })
+  })
+
+  it('列表里还留着以前发过的同一句，中间有一条评论被删：不会认成这次的', async () => {
+    const text = '整机保修一年'
+    const old = { user: '我的小店', text }
+    const run = (lost: boolean) =>
+      sendAndFollow({ replyLost: lost, commentDelayMs: 8000 }, reply(text), (bridge) => bridge.state.reply.comments.splice(3, 1), (bridge) => {
+        bridge.state.reply.comments = [{ user: '甲', text: '有货吗' }, old, { user: '乙', text: '保修吗' }, { user: '丙', text: '骂人的话' }, { user: '丁', text: '多久发货' }]
+      })
+    expect((await run(true)).last).toMatchObject({ ok: false, detail: expect.stringMatching(/^没发出去：/) })
+    expect((await run(false)).last).toMatchObject({ ok: true, verified: true })
+  })
+
+  it('5 秒内就读到了：照旧算成功，不再接着看；平台提示和发评论没关系就不写', async () => {
+    const { first, last } = await sendAndFollow({ tips: ['评论成功'] })
+    expect(first).toEqual({ ok: true, verified: true, detail: '已发送评论“@小鹿 有货的”，评论列表里已出现' })
+    expect(last).toBeUndefined()
   })
 })
 
@@ -417,5 +633,18 @@ describe('newComments：评论列表里新出现的', () => {
   })
   it('完全对不上（列表整个换了）：全算新的', () => {
     expect(newComments([c('一')], [c('二'), c('三')])).toEqual([c('二'), c('三')])
+  })
+  it('replyAppeared：前后对不上时，同一个人的这句话比发之前多了才算', () => {
+    const mine = c('有货的', '小店')
+    const list = [c('一'), mine, c('二'), c('三')]
+    expect(replyAppeared(list, [c('一'), mine, c('三')], '有货的')).toBe(false)
+    expect(replyAppeared(list, [c('一'), mine, c('三'), mine], '有货的')).toBe(true)
+    // 头尾碰巧一样，只对得上一条
+    expect(replyAppeared([mine, c('一'), c('二'), mine], [mine, c('二'), mine], '有货的')).toBe(false)
+    // 旧的那句正好被挤掉，前后还对得上
+    expect(replyAppeared([mine, c('一'), c('二')], [c('一'), c('二'), mine], '有货的')).toBe(true)
+    // 整屏都换了
+    expect(replyAppeared([c('一'), c('二')], [c('三'), mine], '有货的')).toBe(true)
+    expect(replyAppeared([], [mine], '有货的')).toBe(true)
   })
 })

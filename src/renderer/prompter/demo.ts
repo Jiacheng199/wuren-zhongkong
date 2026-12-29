@@ -2,6 +2,7 @@
  * 演示模式（网址带 ?demo=1）用的假状态：只由“演示开始时间”和“现在”决定，会自己变化。
  * 不经过 window.wzk，普通浏览器里也能打开看效果。
  */
+import { PRODUCT_CARD_SECONDS, splitCardFacts, type ProductCardState } from '@shared/productCard'
 import { PRODUCT_METRICS_STALE_MS, type ProductMetricsState, type RankedProductMetric } from '@shared/productMetrics'
 import { PROMPTER_MESSAGE_MS, type PrompterMessage, type PrompterMessagesState } from '@shared/prompterMessage'
 import { LIVE_COMMENTS_KEEP, ORDER_ALERT_KEEP, type LiveComment, type OrderAlert, type PrompterScreenState } from '@shared/prompterScreen'
@@ -354,4 +355,23 @@ export function demoPrompterMessages(startedAt: number, now: number): PrompterMe
     return { id: `demo-message-${round}-${i}`, text, level, at, until: at + PROMPTER_MESSAGE_MS[level] }
   })
   return { screenOpen: true, messages: messages.filter((m) => m.at <= now && now < m.until).reverse() }
+}
+
+/** 每轮商品讲到 3 号、开讲 8 秒时弹一次商品信息 */
+export function demoProductCard(startedAt: number, now: number): ProductCardState {
+  const round = 5 * EXPLAIN_PERIOD
+  const at = startedAt + Math.floor(Math.max(0, now - startedAt) / round) * round + 2 * EXPLAIN_PERIOD + 8 * SEC
+  const until = at + PRODUCT_CARD_SECONDS.default * SEC
+  if (now < at || now >= until) return { screenOpen: true, card: null }
+  const facts = splitCardFacts([
+    { label: '颜色', value: '白色、米色' },
+    { label: '鞋面材料', value: '头层牛皮' },
+    { label: '内里材料', value: '猪皮' },
+    { label: '内里加绒', value: '不加绒' },
+    { label: '大底材料', value: '橡胶' },
+    { label: '跟高', value: '3.5 厘米' },
+    { label: '尺码范围', value: '35-40' },
+    { label: '尺码建议', value: '按平时的码拍，脚背高拍大一码' }
+  ])
+  return { screenOpen: true, card: { id: `demo-card-${at}`, cartIndex: 3, name: '经典款百搭小白鞋', styleNo: 'DEMO-01', ...facts, at, until } }
 }

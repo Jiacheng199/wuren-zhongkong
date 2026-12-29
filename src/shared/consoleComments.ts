@@ -24,6 +24,10 @@ export interface ConsoleComment {
   replied?: true
   /** @ 的时候用的昵称；读不到、太长 @ 不了的没有 */
   mention?: string
+  /** 昵称里有一长串数字，@ 了可能发不出去：默认不带（RD-0104） */
+  mentionRisky?: true
+  /** 手动回复这会儿没发成的原因。后来看到发出去了就没有了 */
+  problem?: string
 }
 
 export interface ManualReplyInput {
@@ -37,6 +41,8 @@ export interface ManualReplyResult {
   ok: boolean
   /** 没发成的原因，给运营看 */
   message?: string
+  /** 已经到页面上发过了：之后的结果会变，看列表里这条的 problem 和 replied */
+  tried?: true
 }
 
 /** 要发出去的文字。界面数字数、主进程发送用同一份：换行并成空格，去掉控制字符和首尾空白 */

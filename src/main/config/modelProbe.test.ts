@@ -150,22 +150,35 @@ describe('测试“判断主播意思”', () => {
   it('答错、回答不合规：不算通过', async () => {
     expect(await testIntentModel(API, { fetch: answer('{"explain": false, "why": "不讲"}') })).toMatchObject({ ok: false, message: expect.stringContaining('答错了') })
     expect(await testIntentModel(API, { fetch: answer('好的，我明白了') })).toMatchObject({ ok: false, message: expect.stringContaining('回答用不了') })
+    const page = await testIntentModel(API, { fetch: async () => ({ ok: true, status: 200, text: async () => '<html></html>' }) })
+    expect(page.message).toMatch(/回答用不了：接口返回的不是 JSON。检查“模型接口”里的地址/)
   })
 
-  it('1.5 秒没答：说太慢、会按规则走', async () => {
+  it('1.5 秒没答完就不算通过；多等一会儿，说清它到底用了多久', async () => {
+    vi.useFakeTimers()
+    const late: FetchLike = () => new Promise((resolve) => setTimeout(() => void answer('{"explain": true, "cartIndex": 3}')('', {} as never).then(resolve), 3200))
+    const p = testIntentModel(API, { fetch: late })
+    await vi.advanceTimersByTimeAsync(3200)
+    const r = await p
+    expect(r).toMatchObject({ ok: false, ms: 3200 })
+    expect(r.message).toMatch(/^太慢：接口是通的，但用了 3200 毫秒，要在 1.5 秒内答完/)
+    expect(r.message).toContain('按规则走')
+  })
+
+  it('等了 10 秒都没答：不硬说是哪一种', async () => {
     vi.useFakeTimers()
     const p = testIntentModel(API, { fetch: () => new Promise(() => undefined) })
-    await vi.advanceTimersByTimeAsync(1500)
+    await vi.advanceTimersByTimeAsync(10_000)
     const r = await p
     expect(r.ok).toBe(false)
-    expect(r.message).toContain('太慢')
-    expect(r.message).toContain('按规则走')
+    expect(r.message).toContain('连不上，或者这个模型太慢')
   })
 
   it.each([
     [401, '密钥不对'],
-    [404, '模型名或接口地址不对'],
-    [500, '接口报错']
+    [402, '账户没钱或额度用完了'],
+    [404, '没有这个模型，或接口地址不对'],
+    [500, '服务商那边出错了']
   ])('HTTP %i 说清原因，密钥抹掉', async (status, text) => {
     const r = await testIntentModel(API, { fetch: async () => ({ ok: false, status, text: async () => `bad ${KEY}` }) })
     expect(r).toMatchObject({ ok: false, message: expect.stringContaining(text) })
@@ -194,9 +207,9 @@ describe('createModelProbe', () => {
 
   it('没填好时说清缺哪一项', () => {
     expect(missingItem(status({ url: '' }), 'reply')).toContain('接口地址')
-    expect(missingItem(status({ model: '', intentModel: 'i' }), 'reply')).toContain('“回复评论”用的模型名')
+    expect(missingItem(status({ model: '', intentModel: 'i' }), 'reply')).toContain('“评论回复”用的模型名')
     expect(missingItem(status({ model: '', intentModel: 'i' }), 'intent')).toBeUndefined()
-    expect(missingItem(status({ model: '' }), 'intent')).toContain('“判断主播意思”用的模型名')
+    expect(missingItem(status({ model: '' }), 'intent')).toContain('“判断口令和播素材”用的模型名')
     expect(missingItem(status({ model: '' }))).toBeUndefined()
     expect(missingItem(status({ hasKey: false }), 'reply')).toContain('API Key')
     expect(missingItem(status({ hasKey: false, useAsrKey: true }), 'reply')).toContain('语音服务密钥还没填')

@@ -1,0 +1,9 @@
+/* 公司货号和抖店商品 ID。窄的地方先截货号（鼠标停上去看全），ID 一位都不能少 */
+.pid { display: flex; gap: 8px; min-width: 0; font-size: 11px; white-space: nowrap; }
+.pid-style { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.pid-style.is-missing .pid-code { color: #e3b341; }
+.pid-id { flex: none; }
+/* 点一下就整个选中 */
+.pid-num { user-select: all; cursor: text; }
+/* 操作台窄，不写“货号”“ID”这几个字，给货号留地方；没有货号的照写，不然看不出说的是什么 */
+.op-sub :is(.pid-id, .pid-style:not(.is-missing)) .pid-label { display: none; }

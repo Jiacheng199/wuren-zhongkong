@@ -2,10 +2,12 @@
  * 演示模式（网址带 ?demo=1）：不连引擎，用一份会自己变化的假状态。
  * 只给单独开发和截图用，正式运行时不会走到这里。时间全部由调用方传入，方便用假时钟测试。
  */
-import type { ConfigSection, WindowName } from '@shared/ipc'
+import type { ConfigFocus, ConfigSection, WindowName } from '@shared/ipc'
+import type { ProductCardApi, ProductCardState } from '@shared/productCard'
 import type { PrompterMessagesApi, PrompterMessagesState } from '@shared/prompterMessage'
 import type { ActionRecord, ActionRequest, Alert, CartReadStatus, CartRow, EngineState, LogEntry, PageWindowState, TakeoverSource, UpcomingItem } from '@shared/types'
 import { createPrompterMessages } from '../../main/prompter/messages'
+import { createProductCards } from '../../main/prompter/productCard'
 
 export interface ConsoleActions {
   takeover(): void
@@ -14,7 +16,7 @@ export interface ConsoleActions {
   cancel(id: string): void
   skipUpcoming(id: string): void
   /** section 只对 config 有用：打开后停在哪一页 */
-  openWindow(name: WindowName, section?: ConfigSection): void
+  openWindow(name: WindowName, section?: ConfigSection, focus?: ConfigFocus): void
   /** 手动校正开播时间：现在已经播了多少分钟（0–1440） */
   setLiveElapsedMinutes(minutes: number): void
   /** 停止持续讲解（不再自动续弹“弹出讲解卡”） */
@@ -148,7 +150,7 @@ export interface DemoOptions {
 const MORE_ALERTS: Pick<Alert, 'code' | 'feature' | 'message'>[] = [
   { code: 'verifyMismatch', feature: 'F2', message: '讲解 2 号 运动袜：点完回读页面，对不上；已停止这个商品后续的自动执行' },
   { code: 'asrError', feature: 'F2', message: '语音识别断开了，正在重连，口令暂时听不到' },
-  { code: 'voiceJudgeDown', feature: 'F2', message: 'AI 模型连续 3 次没答上来，暂时只按规则判断口令' },
+  { code: 'voiceJudgeDown', feature: 'F2', message: '判断讲解口令的模型（qwen-plus）：没按时答，等了 1.5 秒还没答完（上限 1.5 秒）。多半是这个模型太慢，换个快的。现在只按规则判断' },
   { code: 'mediaPlayFailed', feature: 'F5', message: '素材“下单提示”没播成：输出设备找不到' }
 ]
 
@@ -561,5 +563,29 @@ export function createDemoPrompterMessages(options: { open?: boolean; stuck?: bo
       return r
     },
     withdraw: async (id) => messages.withdraw(id)
+  }
+}
+
+/** 演示用的“弹商品信息”：计时、收起用主进程那一套，0.3 秒后算提词屏画出来了 */
+export function createDemoProductCard(open: boolean): Pick<ProductCardApi, 'show' | 'hide'> & { getState(): ProductCardState; subscribe(listener: (state: ProductCardState) => void): () => void } {
+  const listeners = new Set<(state: ProductCardState) => void>()
+  const cards = createProductCards({
+    pick: () => ({ ok: true, explain: { cartIndex: 3 }, content: { cartIndex: 3, name: '小白鞋', key: [{ label: '跟高', value: '3.5 厘米' }], more: [] } }),
+    onChange: (s) => listeners.forEach((l) => l(s))
+  })
+  cards.setScreenOpen(open)
+  return {
+    getState: cards.getState,
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    async show() {
+      const r = cards.show()
+      const id = cards.getState().card?.id
+      if (r.ok) setTimeout(() => cards.shown(id), 300)
+      return r
+    },
+    hide: async () => cards.hide()
   }
 }

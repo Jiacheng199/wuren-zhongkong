@@ -86,7 +86,7 @@ export type ProductInfoStatus = 'linked' | 'empty' | 'notFound' | 'noId' | 'ambi
 
 /**
  * 页面这一行的抖店商品 ID。真实百应的行上没有写明商品 ID，但行标识（data-rbd-draggable-id）就是它
- * （2026-12-29 核对：百应商品接口 14 万多行里推广 ID 和商品 ID 全部相同）。只用来查产品资料，不用来决定点哪里。
+ * （2026-12-29 核对：百应商品接口 14 万多行里推广 ID 和商品 ID 全部相同）。只用来查产品资料、给人看，不用来决定点哪里。
  */
 export function pageProductId(row: { productId?: string; pageRowId?: string } | null | undefined): string | undefined {
   const id = row?.productId?.trim()
@@ -95,12 +95,17 @@ export function pageProductId(row: { productId?: string; pageRowId?: string } | 
   return rowId && /^[1-9]\d{14,21}$/.test(rowId) ? rowId : undefined
 }
 
+/** 按商品 ID 在产品信息表里查公司货号：查到的几个（一个颜色一个，没读到货号就是空的），查不到写为什么 */
+export type StyleNoLookup = readonly string[] | 'empty' | 'notFound' | 'ambiguous'
+
 export interface SessionProductRow {
   cartIndex: number
   title: string
   info: ProductInfoStatus
-  /** 只在 notFound 时有：给运营复制去补飞书表 */
+  /** 页面这一行的抖店商品 ID（pageProductId）；没读到就没有 */
   productId?: string
+  /** 公司货号，只按 productId 查，不按标题、序号对（RD-0101）；没读到 ID 就没有 */
+  styleNos?: StyleNoLookup
   facts?: readonly ProductFact[]
   /** 手动商品表这一行和页面对不上，价格和资料没用上 */
   manualUnused?: true

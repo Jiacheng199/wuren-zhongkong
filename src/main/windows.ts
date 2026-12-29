@@ -2,7 +2,7 @@
 import { pathToFileURL } from 'node:url'
 import { join } from 'node:path'
 import { app, BaseWindow, BrowserWindow, WebContentsView, dialog, ipcMain, screen } from 'electron'
-import { IPC, CONFIG_SECTIONS, WORKSPACES, type Workspace, type ConfigSection, type PanelName, type PanelState, type WindowName } from '@shared/ipc'
+import { IPC, CONFIG_SECTIONS, WORKSPACES, type Workspace, type ConfigFocus, type ConfigSection, type PanelName, type PanelState, type WindowName } from '@shared/ipc'
 import type { LiveScreenVariant, ScreenSection, ScreenTabInfo } from '@shared/productMetrics'
 import { installWebTabs, liveUrl, trustedPage, type EnterBrowseResult, type OpenLiveScreenInternalOptions, type WebTabsBrowseState } from './webTabs'
 import { PROMPTER_MIN_SIZE, keepPrompterWindow, loadPrompterWindow } from './prompter/window'
@@ -363,7 +363,7 @@ export function createMainWindow(shopId = 'default'): MainWindow {
     if (!view || window.isDestroyed()) return
     panels.delete(name)
     root.removeChildView(view)
-    if (name === 'config') configSection = null
+    if (name === 'config') configSection = configFocus = null
     if (!view.webContents.isDestroyed()) view.webContents.close()
     if (selected() === name) show('live')
     else changed()
@@ -523,6 +523,8 @@ export const panelState = (): PanelState => panelHost?.state() ?? { open: [], to
 const WINDOW_LOOK = { prompter: { width: 720, height: 900, title: '提词屏' } }
 
 let configSection: ConfigSection | null = null
+/** 换到那一页以后要指给运营看哪一格 */
+let configFocus: ConfigFocus | null = null
 /** 开播配置一加载就来取：该停在哪一页。取完就清 */
 export function takeConfigSection(): ConfigSection | null {
   const s = configSection
@@ -530,8 +532,15 @@ export function takeConfigSection(): ConfigSection | null {
   return s
 }
 
-export function openWindow(name: WindowName, section?: ConfigSection): void {
+export function takeConfigFocus(): ConfigFocus | null {
+  const f = configFocus
+  configFocus = null
+  return f
+}
+
+export function openWindow(name: WindowName, section?: ConfigSection, focus?: ConfigFocus): void {
   if (isPanel(name)) {
+    if (name === 'config') configFocus = focus ?? null
     panelHost?.open(name, section)
     return
   }

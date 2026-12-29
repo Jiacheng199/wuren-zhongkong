@@ -190,7 +190,7 @@ function showUsage(rows) {
     const speech = r.seconds ? (r.seconds / 3600).toFixed(2) + ' 小时' : r.characters ? number(r.characters) + ' 字符' : '—'
     for (const v of [r.model, r.calls, r.input, r.output, speech, r.missing]) tr.insertCell().textContent = number(v)
   }
-  $('usage').replaceChildren(rows.length ? table : el('p', '暂未收到模型响应'))
+  $('usage').replaceChildren(rows.length ? table : el('p', '暂无用量记录'))
 }
 function read(s) {
   revision = s.revision
@@ -253,7 +253,7 @@ async function refresh() {
     showProbes(device.probes)
     showUsage(s.usage)
     $('alerts').replaceChildren(...(s.alerts.length ? s.alerts.map(a => el('p', clock(a.at) + '　' + a.code + '　' + a.message)) : [el('p','暂无告警')]))
-    text('provider', '当前模型 ' + (s.model || '未配置') + ' · ' + (s.hasKey ? '已有密钥' : '未设置密钥') + (s.deepseek ? '' : ' · 下发将切换到 DeepSeek，影响评论和口令判断'))
+    text('provider', '当前模型 ' + (s.model || '未配置') + ' · ' + (s.hasKey ? '已有密钥' : '未设置密钥') + (s.deepseek ? '' : ' · 下发将切换到 DeepSeek，影响评论回复、判断口令和播素材'))
     text('reply', (s.enabled ? '已开启' : '未开启') + ' · ' + (s.level === 'auto' ? '倒数后自动发' : '我确认后再发'))
   } catch { text('network', '后台连接中断，请重新打开启动文件'); $('controls').disabled = true }
 }

@@ -20,6 +20,11 @@ export interface ExecResult {
   pressed?: boolean
   /** 按过回车、正在回读时给运营点的讲解让路了：没确认，但不算没发出去，不计入连续失败 */
   yielded?: boolean
+  /**
+   * 按过回车、还没在评论列表里看到（RD-0104）：引擎收下这次结果以后调它，接着只读地看一会儿，给出最后的结果。
+   * 不点不输入，不占执行的位置，后面的讲解、续弹照常
+   */
+  later?: () => Promise<ExecResult>
 }
 
 /** 运营在控制台手动回复一条评论（RD-0026） */
@@ -50,7 +55,8 @@ export interface Engine {
   /** 提交一个动作请求。引擎按档位走：提示 / 等确认 / 倒数，并做全部护栏检查。 */
   submit(request: ActionRequest): ActionRecord
   confirm(id: string): void
-  cancel(id: string): void
+  /** why：不是运营点的取消要写明原因（主播改口时，语音把还在倒数的收回来）。不写就是运营取消 */
+  cancel(id: string, why?: string): void
   /** 时间轴（C 路）告诉引擎未来 5 分钟内要做什么，控制台据此显示“即将执行” */
   setUpcoming(items: UpcomingItem[]): void
   /** 运营在控制台跳过某一条；时间轴从 getState().upcoming 里读 skipped */
@@ -71,8 +77,13 @@ export interface Engine {
    * 不改变任何状态（不恢复、不解除停用）；同样的问题再出现会重新告警。找不到这个 id 时什么都不做。还没实现时为 undefined。
    */
   dismissAlert?(id: string): void
-  /** 运营在控制台点“停止持续讲解” */
+  /** 运营在控制台点“停止持续讲解”；恢复后还在等着接的，也不再等 */
   stopKeepExplain(): void
+  /**
+   * 主播提到了正在讲解的这个号（不用再切）：持续讲解开着却没在续弹，就接上。
+   * 核对不到、运营点过停止、连续没成功停掉的都不接。接上了返回 true。
+   */
+  keepMentioned?(cartIndex: number): boolean
 
   /** 一键接管：1 秒内停下全部自动操作，正在倒数、等确认、执行中的全部取消 */
   takeover(source: TakeoverSource): void
@@ -82,7 +93,7 @@ export interface Engine {
   /** 页面适配层发现运营手动点了同类按钮：同类动作在 manualPrioritySec 内不自动执行 */
   noteManualAction(kind: ActionKind): void
   /** 页面适配层上报的页面状态变化 */
-  reportPage(patch: Partial<Pick<EngineState, 'currentExplain' | 'onlineCount' | 'liveStartedAt' | 'liveStartSource' | 'cart' | 'cartUpdatedAt'>>): void
+  reportPage(patch: Partial<Pick<EngineState, 'currentExplain' | 'onlineCount' | 'liveStartedAt' | 'liveStartSource' | 'cart' | 'cartPartial' | 'cartUpdatedAt'>>): void
   /**
    * 直播大屏上读到的在线人数；断开、过期传 undefined。只在直播中、百应页面自己读不到时用来填 state.onlineCount，
    * 页面读得到就以页面的为准（RD-0027）。

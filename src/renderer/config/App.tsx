@@ -39,6 +39,8 @@ export function App() {
   const [importing, setImporting] = useState(false)
   const [saving, setSaving] = useState(false)
   const content = useRef<HTMLElement>(null)
+  /** 告警上点“去设置”过来的次数：每次都把那一格指给运营看 */
+  const [aiFocus, setAiFocus] = useState(0)
   const mediaAvailable = hasMediaApi(window)
 
   // 素材面板的“保存、放弃、有没有改动”。没打开过素材页就是 null：没有草稿，也不挡住保存
@@ -71,6 +73,7 @@ export function App() {
   useEffect(() => {
     const open = (s: ConfigSection | null): void => {
       if (s && CONFIG_SECTIONS.includes(s)) go(s, false)
+      void window.wzk.takeConfigFocus?.().then((f) => f === 'intentModel' && setAiFocus((n) => n + 1), () => undefined)
     }
     void window.wzk.takeConfigSection().then(open, () => undefined)
     return window.wzk.onConfigSection(open)
@@ -245,7 +248,7 @@ export function App() {
       case 'script':
         return <TimelinePanel config={draft} onChange={(timeline) => patch({ timeline })} onPatch={patch} onGo={go} />
       case 'ai':
-        return <AiPanel config={draft} active={section === 'ai'} onDirtyChange={setAiDirty} onIntent={(voiceIntentModel) => patch({ voiceIntentModel })} />
+        return <AiPanel config={draft} active={section === 'ai'} focus={aiFocus} onDirtyChange={setAiDirty} onIntent={(voiceIntentModel) => patch({ voiceIntentModel })} />
       case 'computer':
         return <ComputerPanel />
     }

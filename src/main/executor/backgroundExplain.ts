@@ -9,11 +9,11 @@ import { PAGE_EVENTS_EX, type PageSnapshotEx } from '../../preload/page/protocol
 import { createPageBridge, type PageBridgeEx } from './bridge'
 import { createCartCatalog, type CartCatalog } from './cartCatalog'
 import { canRead, hiddenHint, hiddenWorkPage, originalExplain, unreadableHint, workPageFault } from './hiddenWorkPage'
-import { formatRecheckCoveredMessage, isModalBlockedReason } from './blockerMessage'
+import { isModalBlockedReason } from './blockerMessage'
 import { browseGuard } from './browseGuard'
 import { COMMENT_INPUT, YIELD_TO_EXPLAIN } from './reply'
 import type { ExecutorOptions } from './executor'
-import { assertDrawn, PageNotReadyError } from './pageNotReady'
+import { assertDrawn, ButtonMovedError, coveredAtLast, PageNotReadyError } from './pageNotReady'
 import { liveKey, pairedBridge, sessionKey, settleExplain } from './pairedExplain'
 import { createRenderWatch } from './renderWatch'
 import {
@@ -173,6 +173,10 @@ export function installBackgroundExplain(
       lastPopGuardAlertKey = undefined
       lastBlockKey = undefined
       engine.clearAlert('backgroundUnavailable')
+      // 运营切走时鼠标可能正停在左边的菜单上，藏起来的页面收不到“鼠标离开”，菜单会一直开着挡住回复框（RD-0104）。
+      // 暂停中不动页面：恢复以后真被挡着时，动手之前会再说一次
+      const at = work.state()
+      if (!readOnly && engine.getState().mode === 'running' && (at === 'ready' || at === 'focused')) source.leaveMouse?.()
     }
   })
   const reset = (reason?: string) => {
@@ -482,13 +486,18 @@ export function installBackgroundExplain(
         let gone = false
         /** 字发走以后已经读过一遍评论列表 */
         let looked = false
+        let over = false
         const replyResult = await run({
           getSnapshot: back.getSnapshot, locate,
+          leaveMouse: () => { check(); back.leaveMouse?.() },
           readComments: async () => {
+            // 已经有了第一次的结果、正在接着看：页面不刷新时看到的是旧列表，不能据此说没发出去。独立后台页一停就关掉了，本来就读不到
+            if (over && !current && stalled()) throw new PageNotReadyError('百应页面没有在刷新')
             const comments = await back.readComments()
             looked = gone
             return comments
           },
+          watchTips: back.watchTips,
           readInput: async (key) => {
             // 字已经发走，看了一遍列表还没出现，剩下的只是等：运营点的讲解先走
             if (looked && yieldWanted) controller.abort(YIELD_TO_EXPLAIN)
@@ -501,17 +510,18 @@ export function installBackgroundExplain(
             const hit = await locate()
             check()
             if (hit.found && !hit.visible && hit.hidden === 'covered') {
-              throw Error(formatRecheckCoveredMessage(hit.blockerKind, '评论回复框'))
+              throw coveredAtLast(hit.blockerKind, '评论回复框')
             }
             assertDrawn(hit)
             if (!hit.visible || !hit.rect || hit.rect.x !== rect.x || hit.rect.y !== rect.y ||
-                hit.rect.width !== rect.width || hit.rect.height !== rect.height) throw Error('后台回复框位置变化')
+                hit.rect.width !== rect.width || hit.rect.height !== rect.height) throw new ButtonMovedError('评论回复框的位置有变化')
             markInput()
           }),
           insertText: async (text, s) => { await verify(); typing = true; markInput(); return back.insertText(text, s) },
           pressEnter: async s => { await back.pressEnter(s, async () => { await verify(); markInput() }); entered = true },
           pressKey: (key, n, s) => { check(); markInput(); return back.pressKey(key, n, s, check) }
         }, signal)
+        over = true
         recordDiag(snap, inputSent, replyResult.ok && replyResult.verified ? 'verified' : replyResult.ok ? 'mismatch' : inputSent ? 'unchanged' : 'none', replyResult.ok ? undefined : 'replyFailed')
         return replyResult
       }

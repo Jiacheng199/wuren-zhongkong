@@ -2,8 +2,8 @@
  * “保存接口和模型”分别保存语音识别和文字模型设置。读列表和试用只涉及文字接口。
  * 密钥只写不读：界面上只知道“填没填”，从来拿不到原文。
  */
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import { ASR_MODELS, type AppSettingsStatus, type ModelApiStatus, type ModelPurpose } from '@shared/types'
+import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { ASR_MODELS, type AppSettingsStatus, type ModelApiStatus, type ModelHealth, type ModelPurpose } from '@shared/types'
 import { isDeepSeek } from '@shared/deepseek'
 import { Choice, Row, Section, Toggle } from './fields'
 import {
@@ -16,6 +16,7 @@ import {
   formFromStatus,
   formProblem,
   formUrl,
+  healthNotes,
   listNote as listResultNote,
   modelFor,
   modelOptions,
@@ -67,6 +68,26 @@ function useSpeechSettings(active: boolean) {
     }
   }, [active])
   return [settings, setSettings] as const
+}
+
+/** 直播里最近答得怎么样：看得见这一页时每 3 秒读一次，也可以叫它马上读一次。旧版主程序没有这个，一直是 undefined */
+function useModelHealth(active: boolean) {
+  const [health, setHealth] = useState<ModelHealth>()
+  const read = useCallback(async (): Promise<void> => {
+    try {
+      const h = await window.wzk?.getModelHealth?.()
+      if (h) setHealth(h)
+    } catch {
+      // 读不到就先显示上一次的
+    }
+  }, [])
+  useEffect(() => {
+    if (!active || typeof window.wzk?.getModelHealth !== 'function') return
+    void read()
+    const timer = setInterval(() => void read(), 3000)
+    return () => clearInterval(timer)
+  }, [active, read])
+  return [health, read] as const
 }
 
 /** 能选也能手填的模型框。箭头键选、回车定、Esc 收起 */
@@ -176,6 +197,8 @@ export interface ModelApiPanelProps {
   active?: boolean
   /** 接口和模型有没有没保存的修改；变了才回调，卸载时回调 false */
   onDirtyChange?: (dirty: boolean) => void
+  /** 见 AiPanelProps.focus */
+  focus?: number
 }
 
 export function ModelApiPanel(props: ModelApiPanelProps) {
@@ -232,7 +255,19 @@ function ModelApiForm(props: ModelApiPanelProps & { status: ModelApiStatus; acti
   const dirty = apiDirty || asrDirty
   // 只改语音时不能把未保存的推荐值写入评论接口，尤其是从环境变量读取的配置。
   const speechOnly = asrDirty && !apiDirty
-  const { active } = props
+  const { active, focus } = props
+  const [health, readHealth] = useModelHealth(active)
+  const intentRow = useRef<HTMLDivElement>(null)
+  const [lit, setLit] = useState(false)
+  const loaded = health !== undefined
+  // 最近的情况晚一步读到，会把这一格撑高：读到以后再滚一次，免得下半截被保存条挡住
+  useEffect(() => {
+    if (!focus) return
+    intentRow.current?.scrollIntoView?.({ block: 'center' })
+    setLit(true)
+    const timer = setTimeout(() => setLit(false), 6000)
+    return () => clearTimeout(timer)
+  }, [focus, loaded])
   // 离开过这一页，密钥可能在别处换过：以前试出来的结果不再算数
   useEffect(() => {
     if (!active) setResults({})
@@ -307,10 +342,12 @@ function ModelApiForm(props: ModelApiPanelProps & { status: ModelApiStatus; acti
       setResults((r) => ({ ...r, [purpose]: undefined }))
       let note: ResultNote
       try {
-        note = testNote(purpose, await window.wzk.testModelApi(purpose))
+        note = testNote(purpose, await window.wzk.testModelApi(purpose), purpose === 'reply' && !!form.thinking && isDeepSeek(formUrl(form, status)))
       } catch (e) {
         note = { kind: 'error', text: `没试成：${ipcErrorText(e)}` }
       }
+      // 试通过了，下面那行“已经连着几次没答上来”要一起换掉，不能和“通了”同时挂着
+      await readHealth()
       if (!stale()) setResults((r) => ({ ...r, [purpose]: note }))
     })
 
@@ -345,6 +382,13 @@ function ModelApiForm(props: ModelApiPanelProps & { status: ModelApiStatus; acti
             {note.text}
           </p>
         )}
+        {health &&
+          !missing &&
+          healthNotes(purpose, health, form.intentSame).map((n) => (
+            <p key={n.text} className={`ai-result ai-health ${n.kind}`}>
+              {n.text}
+            </p>
+          ))}
       </>
     )
   }
@@ -378,8 +422,8 @@ function ModelApiForm(props: ModelApiPanelProps & { status: ModelApiStatus; acti
       </Section>
 
       <Section
-        title="文字模型"
-        hint="评论回复选“让模型起草”后使用。可从接口读取模型列表，也可以手填。"
+        title="每件事用哪个模型"
+        hint="在模型框里选或手填，再点“试一下”：通没通、要多久，会写在旁边。地址和密钥在下面的“模型接口”里填。"
         actions={
           <button disabled={readBlocked} onClick={() => void readModels()}>
             {busy === 'list' ? '正在读…' : unsaved ? '保存并读取可选模型' : '读取可选模型'}
@@ -392,7 +436,7 @@ function ModelApiForm(props: ModelApiPanelProps & { status: ModelApiStatus; acti
           </p>
         )}
         {isDeepSeek(formUrl(form, status)) && (
-          <Toggle label="深度思考" desc="DeepSeek 回复评论、判断口令和测试连接共用。默认关闭，开启后可能更慢、消耗更多 Token。" checked={!!form.thinking} disabled={busy !== null} onChange={(thinking) => set({ thinking })} />
+          <Toggle label="深度思考" desc="只管评论回复。默认关闭，开启后可能更慢、消耗更多 Token。判断口令和播素材要在 1.5 秒内答完，一直不用。" checked={!!form.thinking} disabled={busy !== null} onChange={(thinking) => set({ thinking })} />
         )}
         <div className="ai-model">
           <div className="ai-model-name">
@@ -404,28 +448,29 @@ function ModelApiForm(props: ModelApiPanelProps & { status: ModelApiStatus; acti
             {tryRow('reply')}
           </div>
         </div>
-        <div className="ai-model">
+        <div className={lit ? 'ai-model lit' : 'ai-model'} ref={intentRow}>
           <div className="ai-model-name">
-            <b>判断主播意思</b>
-            <small>判断超时（1.5 秒）时按原规则处理</small>
+            <b>判断口令和播素材</b>
+            <small>当前模型：{modelFor('intent', status) || '未设置'}{modelFor('intent', status) && !status.hasKey && '（缺少密钥）'}</small>
+            <small>主播说到“N 号链接”或素材触发词时，由它判断是不是真的要讲、要播。1.5 秒没答完就按规则走</small>
           </div>
           <div className="ai-model-ctl">
             <label className="ai-same">
               <input type="checkbox" checked={form.intentSame} onChange={(e) => set({ intentSame: e.target.checked, intentModel: !e.target.checked && !form.intentModel ? form.model : form.intentModel })} />
-              和回复评论用同一个
+              和评论回复用同一个
             </label>
             {form.intentSame ? (
               <span className="ai-combo ai-same-name muted">{form.model.trim() || '还没选'}</span>
             ) : (
-              <ModelBox label="判断主播意思用的模型" placeholder="没选就用回复评论的那个" value={form.intentModel} models={models} provider={form.provider} onChange={(intentModel) => set({ intentModel })} />
+              <ModelBox label="判断主播意思用的模型" placeholder="没选就用评论回复的那个" value={form.intentModel} models={models} provider={form.provider} onChange={(intentModel) => set({ intentModel })} />
             )}
             {tryRow('intent')}
           </div>
         </div>
       </Section>
 
-      <Section title="文字模型接口" hint="评论回复和判断主播意思共用这个接口。">
-        {status.source === 'env' && <p className="warn">现在用的是开发用的设置（{status.model}）。保存文字模型设置后，改用这里填的。</p>}
+      <Section title="模型接口（地址和密钥）" hint="上面的模型都从这里连：选服务商、填密钥，点“保存接口和模型”，再到上面点“试一下”。">
+        {status.source === 'env' && <p className="warn">现在用的是开发用的设置（{status.model}）。保存接口和模型后，改用这里填的。</p>}
         <Choice<Provider>
           name="ai-provider"
           value={form.provider}
@@ -505,7 +550,7 @@ function ModelApiForm(props: ModelApiPanelProps & { status: ModelApiStatus; acti
           ) : saveNote ? (
             <span className={saveNote.kind}>{saveNote.text}</span>
           ) : !keyReady ? (
-            <span className="warn">文字接口还没填密钥，模型用不了</span>
+            <span className="warn">模型接口还没填密钥，模型用不了</span>
           ) : dirty ? (
             <span className="warn">接口和模型有没保存的修改</span>
           ) : unsaved ? (

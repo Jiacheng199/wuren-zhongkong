@@ -53,7 +53,7 @@ export interface ParaformerOptions {
   timers?: Timers
   reconnectBaseMs?: number
   reconnectMaxMs?: number
-  /** 新发出去的音频秒数（计费用量）。每约 1 分钟报一次，连接结束时补齐 */
+  /** 新增的计费秒数。约每 10 秒报一次，连接结束时补齐；和服务端对账后发现多记了会报负数 */
   onUsage?: (usage: AsrUsage) => void
 }
 
@@ -64,35 +64,39 @@ export interface AsrUsage {
   seconds: number
 }
 
-const USAGE_STEP_SEC = 60
+const USAGE_STEP_SEC = 10
 
 /**
- * 一次识别任务用了多少秒。百炼按输入音频的秒数计费，静音也算，所以按本机真的发出去的音频算。
- * 每句话说完时服务端给出计费秒数（payload.usage.duration），比本机算的多就补上差额；
- * 比本机少不往下减：文档没写明它含不含句子之间的静音，结果也总比刚发出去的音频晚一点。
+ * 一次识别任务用了多少秒。每句话说完时服务端给出“当前任务计费时长”（payload.usage.duration，整个任务累计的秒数），
+ * 以它为准；它之后又发出去的音频先按本机算，等下一句的数来了再对上，多记的往回扣（报负数）。
+ * 依据：https://help.aliyun.com/zh/model-studio/paraformer-server-events 、fun-asr-server-events
+ * 单价页只写“按输入音频的秒数计费”，没写静音算不算，所以两句话之间先当作算。
  */
 export function createAudioTally(sampleRate: number, report: (seconds: number) => void) {
-  let sent = 0
-  let extra = 0 // 服务端比本机多算的，也按采样点数记
+  let billed = 0 // 服务端给的，也按采样点数记
+  let since = 0 // 那之后又发出去的
   let reported = 0
   const settle = (total: number): void => {
-    if (total <= reported) return
+    if (total === reported) return
     const seconds = total - reported
     reported = total
     report(seconds)
   }
   return {
     sent(samples: number): void {
-      sent += samples
-      const total = Math.floor((sent + extra) / sampleRate)
-      if (total - reported >= USAGE_STEP_SEC) settle(total)
+      since += samples
+      const total = Math.floor((billed + since) / sampleRate)
+      if (Math.abs(total - reported) >= USAGE_STEP_SEC) settle(total)
     },
     billed(duration: unknown): void {
-      if (typeof duration === 'number' && Number.isSafeInteger(duration)) extra = Math.max(extra, duration * sampleRate - sent)
+      // 累计的数只会涨；变小了就不是这个意思，不认
+      if (typeof duration !== 'number' || !Number.isSafeInteger(duration) || duration * sampleRate <= billed) return
+      billed = duration * sampleRate
+      since = 0
     },
     /** 连接结束，不足一秒的进一。可以重复调用 */
     finish(): void {
-      settle(Math.ceil((sent + extra) / sampleRate))
+      settle(Math.ceil((billed + since) / sampleRate))
     }
   }
 }
@@ -179,6 +183,9 @@ export function createParaformerAsr(options: ParaformerOptions): StreamingAsr {
           language_hints: ['zh'],
           ...(model.startsWith('fun-asr-') ? {} : { inverse_text_normalization_enabled: true, punctuation_prediction_enabled: true }),
           max_sentence_silence: options.maxSentenceSilenceMs ?? 800,
+          // “启用后可防止 VAD 断句切割过长”：主播一口气说很久时服务端也会断句。两款模型的文档都有这一项（见 docs/语音识别选型.md）。
+          // 只是帮忙，口令不靠它：话没说完也会判断（midSentence.ts）
+          multi_threshold_mode_enabled: true,
           heartbeat: true,
           // 百炼热词表绑定创建时的模型，不能带到另一款模型
           ...(options.vocabularyId && model === baseModel ? { vocabulary_id: options.vocabularyId } : {})

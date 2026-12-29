@@ -1,5 +1,6 @@
 /** window.wzkPrompter 的实现（预加载脚本用，只依赖 ipcRenderer） */
 import type { IpcRenderer, IpcRendererEvent } from 'electron'
+import { PRODUCT_CARD_IPC } from '@shared/productCard'
 import { PROMPTER_MESSAGE_IPC } from '@shared/prompterMessage'
 import { PROMPTER_SCREEN_IPC, type PrompterScreenApi } from '@shared/prompterScreen'
 
@@ -24,6 +25,13 @@ export function createPrompterScreenApi(ipc: Pick<IpcRenderer, 'invoke' | 'on' |
       send: (input) => ipc.invoke(PROMPTER_MESSAGE_IPC.send, input),
       withdraw: (id) => ipc.invoke(PROMPTER_MESSAGE_IPC.withdraw, id),
       shown: (ids) => ipc.send(PROMPTER_MESSAGE_IPC.shown, ids)
+    },
+    productCard: {
+      get: () => ipc.invoke(PRODUCT_CARD_IPC.get),
+      onChange: (l) => on(PRODUCT_CARD_IPC.changed, l),
+      show: () => ipc.invoke(PRODUCT_CARD_IPC.show),
+      hide: () => ipc.invoke(PRODUCT_CARD_IPC.hide),
+      shown: (id) => ipc.send(PRODUCT_CARD_IPC.shown, id)
     }
   }
 }

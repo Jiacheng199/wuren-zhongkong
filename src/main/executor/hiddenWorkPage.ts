@@ -6,8 +6,7 @@ import type { PageBridgeEx } from './bridge'
 import type { CatalogRow } from './cartCatalog'
 import { explainingRows, rowNames, type ExecutorBridge } from './executor'
 import { settleExplain } from './pairedExplain'
-import { formatRecheckCoveredMessage } from './blockerMessage'
-import { assertDrawn, buttonMoved, PageNotReadyError } from './pageNotReady'
+import { assertDrawn, buttonMoved, coveredAtLast, PageNotReadyError } from './pageNotReady'
 import { identityChanged, type WorkPageState } from './sameSessionGuard'
 
 export const hiddenHint =
@@ -235,6 +234,7 @@ export function originalExplain(
   const locatePassive = () => { check(); return source.locate({ ...button, passive: true }) }
   return {
     getSnapshot, locate,
+    leaveMouse: () => { check(); source.leaveMouse?.() },
     cartView: async () => {
       check()
       const view = await source.cartView({ passive: true })
@@ -252,7 +252,7 @@ export function originalExplain(
       const found = await locatePassive()
       check()
       if (!clicked && found.found && !found.visible && found.hidden === 'covered') {
-        throw Error(formatRecheckCoveredMessage(found.blockerKind))
+        throw coveredAtLast(found.blockerKind)
       }
       assertDrawn(found)
       if (!clicked && pop && (!item || !item.explaining)) {

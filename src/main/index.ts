@@ -13,6 +13,7 @@ import type { EngineState, ModelPurpose, PageProbeExportResult, PageWindowState,
 import { createCommentAssistant, createCommentRecorder, createReplyProposer, wireCommentIpc, wireConsoleComments, type CommentAssistant, type CommentRecorder } from './comments'
 import { createConfigStore } from './config'
 import { createModelApiStore, registerModelApiIpc, type ModelApiEffective } from './config/modelApi'
+import { createModelHealth, type ModelHealthTracker } from './config/modelHealth'
 import { createModelProbe } from './config/modelProbe'
 import { createAppSettingsStore } from './appSettings'
 import { createEngine } from './engine'
@@ -45,11 +46,12 @@ import { micLine } from './feedback/micLine'
 import { createDevice } from './admin/device'
 import type { LiveDiagnosticsWire } from './admin/wire'
 import { usageMeter } from './admin/usage'
-import { allUiWebContents, closeWindow, configWindowOpen, createMainWindow, openWindow, panelState, setUiHotfixProvider, showLive, takeConfigSection, windowMode, type MainWindow } from './windows'
+import { allUiWebContents, closeWindow, configWindowOpen, createMainWindow, openWindow, panelState, setUiHotfixProvider, showLive, takeConfigFocus, takeConfigSection, windowMode, type MainWindow } from './windows'
 import { createHotfixController, type HotfixController } from './hotfix'
 import { createRulesWatch } from './hotfix/rulesWatch'
 import type { HotfixTarget } from '@shared/hotfix'
 import { installPrompterScreen } from './prompter'
+import { pickProductCard } from './prompter/cardProduct'
 import { createProductMetricsTracker, createScreenSampleArbiter, sanitizeScreenSample } from './metrics/productMetrics'
 import { attachSessionScreenNetworkDiag, createScreenNetworkDiagTracker } from './metrics/screenNetworkDiag'
 import { createAutoScreen, currentScreenVariant, type AutoScreenInput } from './metrics/autoScreen'
@@ -212,7 +214,9 @@ function start(): void {
   /** 各用途的模型现在生效的接口设置（地址、模型名、密钥）；只在主进程里用，不传给界面、不进日志 */
   let getModelApi: ((purpose?: ModelPurpose) => ModelApiEffective | undefined) | undefined
   let getModelSecrets: (() => string[]) | undefined
-  let addSpeechUsage: ReturnType<typeof usageMeter>['addSpeech'] | undefined
+  let usage: ReturnType<typeof usageMeter> | undefined
+  /** 模型最近答得怎么样：告警、“AI 模型”页、反馈都看它（RD-0102） */
+  let modelHealth: ModelHealthTracker | undefined
   /** 语音服务和模型接口的密钥：云端备份、反馈往外送之前从文字里抹掉 */
   const extraSecrets = (): string[] => [process.env['DASHSCOPE_API_KEY'], ...(getModelSecrets?.() ?? [])].filter((x): x is string => typeof x === 'string' && x.length > 0)
 
@@ -233,7 +237,16 @@ function start(): void {
   })
   productMetrics.setConfig(config.get().prompterProductRank)
   /** 提词屏当主播副屏：OBS 画面、下单提示、实时评论（RD-0088～0090），只显示 */
-  const prompterScreen = installPrompterScreen({ ipcMain, getObs: () => media?.obs, log: (e) => logStore.append(e) })
+  const prompterScreen = installPrompterScreen({
+    ipcMain,
+    getObs: () => media?.obs,
+    // 弹商品信息（RD-0103）：只查内存，不碰页面，和暂停、只读、开没开播都没关系
+    pickCard: () => {
+      const { currentExplain: explain, cart, cartPartial } = engine.getState()
+      return pickProductCard({ explain, cart, cartPartial, products: config.get().products, ...(catalog ? { catalog } : {}), now: Date.now() })
+    },
+    log: (e) => logStore.append(e)
+  })
   prompterScreen.setConfig(config.get().prompterScreen)
   const activeScreenTabs = new Set<Electron.WebContents>()
   const activeScreenTabIds = new Set<number>()
@@ -400,9 +413,10 @@ function start(): void {
     // 存储到用的时候才读写，所以 safeStorage 只会在 app ready 之后被调用
     const meter = usageMeter(app.getPath('userData'))
     ipcMain.handle(IPC.getModelUsage, meter.recent)
-    addSpeechUsage = meter.addSpeech
+    usage = meter
     const modelApi = createModelApiStore({
       onUsage: meter.add,
+      onCall: (call) => modelHealth?.note(call),
       dir: () => app.getPath('userData'),
       safeStorage,
       env: process.env,
@@ -411,7 +425,30 @@ function start(): void {
       getAsrKey: () => appSettings.getAsrKey() ?? process.env['DASHSCOPE_API_KEY']
     })
     const modelProbe = createModelProbe({ store: modelApi })
-    registerModelApiIpc({ ipcMain, store: modelApi, test: modelProbe.test, list: modelProbe.list })
+    // 判断口令、判断播素材的模型没答上来：写清原因告警，不暂停；换了设置、关了开关、好了就收掉
+    const health = createModelHealth({
+      current: (use) => modelApi.getEffective(use === 'reply' ? 'reply' : 'intent'),
+      enabled: (use) => config.get().voiceIntentModel?.[use === 'explain' ? 'enabled' : 'media'] === true,
+      onAlert: (use, message) => {
+        const media = use === 'media' ? { key: 'media' } : {}
+        if (message === null) engine.clearAlert('voiceJudgeDown', media.key)
+        else engine.raiseAlert({ code: 'voiceJudgeDown', feature: media.key ? 'F5' : 'F2', ...media, message })
+      }
+    })
+    modelHealth = health
+    modelApi.subscribe(health.sync)
+    config.subscribe(health.sync)
+    registerModelApiIpc({
+      ipcMain,
+      store: modelApi,
+      test: async (purpose) => {
+        const r = await modelProbe.test(purpose)
+        health.tested(purpose, r)
+        return r
+      },
+      list: modelProbe.list,
+      health: health.get
+    })
     getModelApi = (purpose) => modelApi.getEffective(purpose)
     getModelSecrets = () => modelApi.getSecrets()
     const buildLiveDiagnostics = (): LiveDiagnosticsWire => {
@@ -666,14 +703,15 @@ function start(): void {
       await recorder?.flush()
       return readCommentHistory(join(app.getPath('userData'), 'comments'), file)
     })
-    ipcMain.handle(IPC.openWindow, (_e, name: WindowName, section: unknown) => {
-      openWindow(name, CONFIG_SECTIONS.includes(section as ConfigSection) ? (section as ConfigSection) : undefined)
+    ipcMain.handle(IPC.openWindow, (_e, name: WindowName, section: unknown, focus: unknown) => {
+      openWindow(name, CONFIG_SECTIONS.includes(section as ConfigSection) ? (section as ConfigSection) : undefined, focus === 'intentModel' ? focus : undefined)
     })
     ipcMain.handle(IPC.closeWindow, (_e, name: unknown) => {
       if (name === 'config' || name === 'prompter' || name === 'recap' || name === 'feedback') closeWindow(name)
     })
     ipcMain.handle(IPC.getPanels, () => panelState())
     ipcMain.handle(IPC.takeConfigSection, () => takeConfigSection())
+    ipcMain.handle(IPC.takeConfigFocus, () => takeConfigFocus())
     const productTable = () => {
       if (!feishuSync) throw new Error('产品信息表还没准备好，稍等一下')
       return feishuSync
@@ -688,7 +726,7 @@ function start(): void {
       catalog?.use(origin)
       return productTable().view()
     })
-    ipcMain.handle(IPC.getSessionProducts, () => sessionProductsView(sessionProducts(), catalog?.getStatus() ?? { count: 0 }))
+    ipcMain.handle(IPC.getSessionProducts, () => sessionProductsView(sessionProducts(), catalog?.getStatus() ?? { count: 0 }, catalog))
     ipcMain.handle(IPC.productMetricsGetState, () => productMetrics.getState())
     ipcMain.handle(IPC.openLiveScreen, (_e, rawVariant?: unknown, rawOptions?: unknown) => {
       const variant = rawVariant === 'shop' || rawVariant === 'talent' ? rawVariant : undefined
@@ -949,7 +987,10 @@ function start(): void {
       getConfig: () => config.get().commentReply,
       // 模型接口由运营在开播配置里填；没配好就一个请求都不发
       getModelApi: () => getModelApi?.('reply'),
-      modelLimits: { onAlert: (message) => engine.raiseAlert({ code: 'other', feature: 'F4', message }) },
+      modelLimits: {
+        onAlert: (message) => engine.raiseAlert({ code: 'other', feature: 'F4', key: 'replyModel', message }),
+        onRecovered: () => engine.clearAlert('other', 'replyModel')
+      },
       // 给模型的只有知识库、商品表和产品信息表里能公开的几列（连同评论文字），不带昵称、账号、店铺 ID
       getContext: () => ({ knowledge: config.get().comments?.knowledge?.text, products: sessionProducts(), productsComplete: cartSweeper?.getStatus().complete === true }),
       whyNotAct: () => backgroundInfo?.whyNotAct()
@@ -1047,7 +1088,10 @@ function start(): void {
       main = createMainWindow()
       main.window.on('closed', () => app.quit())
       // Windows 关机 / 注销时不会走 will-quit，这次也算正常退出
-      main.window.on('session-end', () => stability.markCleanExit())
+      main.window.on('session-end', () => {
+        usage?.flush()
+        stability.markCleanExit()
+      })
       const productCatalog = createProductCatalog(app.getPath('userData'), () => config.get().products)
       catalog = productCatalog
       feishuSync = createFeishuSync(productCatalog, () => adminPeer?.() ?? { address: '', online: false })
@@ -1062,7 +1106,7 @@ function start(): void {
         onObsChanged: () => prompterScreen.obsChanged(),
         userDataDir: app.getPath('userData'),
         openSettings: () => void openWindow('config', 'media'),
-        onTtsUsage: ({ characters, ...u }) => addSpeechUsage?.({ ...u, feature: 'tts', amount: characters }),
+        onTtsUsage: ({ characters, ...u }) => usage?.addSpeech({ ...u, feature: 'tts', amount: characters }),
         // 命中触发词后由模型判断是不是真要播（CLAUDE.md 第 28 条）：默认关
         intentJudge: { enabled: () => config.get().voiceIntentModel?.media === true, getModelApi: () => getModelApi?.('intent') }
       })
@@ -1074,8 +1118,10 @@ function start(): void {
       })
       transcript = tr
       const syncTranscriptLive = (st: EngineState): void => {
+        usage?.setLive(st.liveStartedAt, st.liveStartSource)
         productMetrics.setCurrentExplainIndex(st.currentExplain?.cartIndex)
         prompterScreen.setLive(st.liveStartedAt)
+        prompterScreen.noteExplain(st.currentExplain)
         screenOnline.setLive(st.liveStartedAt)
         const comments = recorder?.setLive(st.liveStartedAt, st.liveStartSource)
         const ended = tr.setLive(st.liveStartedAt, st.liveStartSource)
@@ -1092,7 +1138,7 @@ function start(): void {
         // 没开播不连语音识别服务、不上传音频（CLAUDE.md 第 16 条）
         isLive: () => engine.getState().liveStartedAt !== undefined,
         onFinalSentence: (sentence) => tr.push(sentence),
-        onUsage: ({ seconds, ...u }) => addSpeechUsage?.({ ...u, feature: 'asr', amount: seconds }),
+        onUsage: ({ seconds, ...u }) => usage?.addSpeech({ ...u, feature: 'asr', amount: seconds }),
         getConfig: () => config.get(),
         // 素材正在播、以及刚播完的回声保护期内，麦克风收到的可能是素材自己的声音：不提交讲解口令（“停一下”照常生效）
         shouldIgnoreCommands: () => media?.isEchoWindow() ?? false,
@@ -1105,11 +1151,7 @@ function start(): void {
         onEvent: (e) => {
           // 识别出来的文字送给素材模块匹配触发词；其余事件照旧只在开发时打日志
           if (e.type === 'result') media?.pushAsrResult(e.result)
-          else if (e.type === 'judgeHealth') {
-            // 复核模型连续出错：只告警，不暂停，口令照常按规则判断；恢复后自动清掉
-            if (e.ok) engine.clearAlert('voiceJudgeDown')
-            else engine.raiseAlert({ code: 'voiceJudgeDown', feature: 'F2', message: e.message })
-          } else if (!app.isPackaged) console.log('[voice]', JSON.stringify(e))
+          else if (!app.isPackaged) console.log('[voice]', JSON.stringify(e))
         }
       })
       // 云端备份：只在真实页面 + 正在直播时上传；假页面模式和自动化测试里不传、不连网
@@ -1157,6 +1199,8 @@ function start(): void {
             `语音：${voice ? voice.getStatus().text : '没启动'}`,
             // 麦克风排查线索（RD-0036）：设备名、采集状态、最后有声音的时间、重新接过几次
             micLine(voice?.getMicDiagnostics()),
+            // 各用哪个模型、最近答上来几次、为什么没答上来（RD-0102）
+            ...(modelHealth ? [modelHealth.feedbackLine()] : []),
             `百应页面：${page.separate ? `独立窗口，${page.summoned ? '显示着' : '收在后台'}` : '嵌在主窗口里'}，${{ ok: '在正常刷新', stalled: '没在刷新', unknown: '还没量到刷新状态' }[page.rendering ?? 'unknown']}`,
             ...(stallGuard ? [stallGuard.feedbackLine()] : []),
             (() => {
@@ -1247,6 +1291,8 @@ function start(): void {
       void Promise.allSettled([recorder.stop(), transcript?.dispose(), recap.pending()]).finally(() => app.quit())
       return
     }
+    // 已经报上来的都写盘。识别断开时才报的最后不到 10 秒赶不上，界面“费用怎么算”里写明了
+    usage?.flush()
     timeline.stop()
     prompterScreen.dispose()
     comments?.stop()

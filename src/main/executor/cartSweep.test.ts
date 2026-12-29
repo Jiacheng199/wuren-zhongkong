@@ -89,6 +89,40 @@ describe('空闲时滚一遍商品列表', () => {
     expect(p.mock.listScrollTop()).toBe(before)
   })
 
+  it('60 个商品、一行 208 像素（和真实中控台一样高）：要滚好几步，也滚回原来的位置，讲解中的 1 号还读得到', async () => {
+    const { sweeper, reader, page: p } = open('variant=real&live=1&count=60&listHeight=420&rowHeight=208')
+    p.mock.state.explaining = 1
+    p.mock.scrollListTo(0)
+    expect(await sweeper.sweepNow()).toMatchObject({ status: 'done', known: 60, missing: [] })
+    expect(p.mock.listScrollTop()).toBe(0)
+    expect(reader.snapshot().currentExplainCartIndex).toBe(1)
+  })
+
+  it('读到一半被动作打断、接着读完：滚回第一次读之前的位置，不是半路停下的位置', async () => {
+    const origin = {}
+    let stopAt = 8
+    let stopped = false
+    const t = open('variant=real&live=1&count=60&listHeight=420&rowHeight=208', { origin, isAllowed: () => !stopped, onStep: (s) => void (s.includes('往下滚') && --stopAt === 0 && (stopped = true)) })
+    t.page.mock.state.explaining = 1
+    t.page.mock.scrollListTo(0)
+    expect(await t.sweeper.sweepNow()).toMatchObject({ status: 'stopped' })
+    expect(t.page.mock.listScrollTop()).toBeGreaterThan(3000)
+    expect(t.reader.snapshot().currentExplainCartIndex).toBeUndefined()
+
+    const resume = (): ReturnType<typeof createCartSweeper> =>
+      createCartSweeper({ bridge: t.bridge, catalog: t.catalog, ingest: (s) => void t.catalog.ingest(s), isBusy: () => false, origin, resumeIndex: t.catalog.rows().length, sleep: async () => undefined, setInterval: () => 0, clearInterval: () => undefined, settleTimeoutMs: 0, endWaitMs: 0 })
+    expect(await resume().sweepNow()).toMatchObject({ status: 'done', known: 60, missing: [] })
+    expect(t.page.mock.listScrollTop()).toBe(0)
+    expect(t.reader.snapshot().currentExplainCartIndex).toBe(1)
+
+    // 打断它的动作就是讲解 30 号、列表停在 30 号：留在这里，不滚回最初的位置
+    t.page.mock.state.explaining = 30
+    t.page.mock.scrollListTo(29 * 208)
+    expect(await resume().sweepNow()).toMatchObject({ status: 'done' })
+    expect(t.page.mock.listScrollTop()).toBe(29 * 208)
+    expect(t.reader.snapshot().currentExplainCartIndex).toBe(30)
+  })
+
   it('每一步都和上一步画出的行接得上（不跳过）', async () => {
     const { sweeper, reader, bridge } = open()
     const seen: number[][] = []

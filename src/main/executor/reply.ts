@@ -5,6 +5,9 @@
  * → 按坐标点一下回复框，确认输入焦点落在它上面 → 把文字输入进去 → 核对框里的内容和要发的一字不差
  * → 按回车 → 回读：回复框清空，并且评论列表里新出现了这条文字。
  *
+ * 5 秒没读到（RD-0104）：先把执行的位置让出来，再只读地接着看 15 秒（返回值里的 later，由引擎来调）。后来看到了就是发出去了；
+ * 一直没有、或者平台弹提示说不让发，就是没发出去；列表读不了、页面不刷新、平台说在审核，仍然说不确定。都不重发。
+ *
  * 文字怎么输入：用主进程的 webContents.insertText 一次把整段文字送进有输入焦点的元素。
  * 2026-12-12 在 Electron 45 里对 React 19 的受控输入框实测过两种方式（窗口不显示、没有系统焦点的情况下）：
  * - insertText：页面收到一次真实的输入事件（beforeinput / input，isTrusted），React 的 onChange 照常触发，
@@ -33,7 +36,8 @@ import type { ExecResult } from '@shared/engine'
 import type { ActionRecord } from '@shared/types'
 import type { InputState, LocateResultEx, LocateTargetEx, PageSnapshotEx } from '../../preload/page/protocol'
 import { formatReplyCoveredMessage } from './blockerMessage'
-import { PageNotReadyError } from './pageNotReady'
+import { ButtonMovedError, PageNotReadyError } from './pageNotReady'
+import { digestTips, type ReplyTips } from './replyTips'
 
 export const COMMENT_INPUT = 'commentInput'
 export const HOST_MESSAGE_INPUT = 'hostMessageInput'
@@ -49,9 +53,13 @@ export interface ReplyBridge {
   getSnapshot(): Promise<PageSnapshotEx>
   locate(target: LocateTargetEx): Promise<LocateResult>
   clickAt(rect: Rect, signal?: AbortSignal): Promise<void>
+  /** 告诉页面鼠标已经离开，让悬停展开的菜单自己收起来 */
+  leaveMouse?(): void
   readInput(key: string): Promise<InputState>
   /** 评论列表，旧的在前、新的在后 */
   readComments(): Promise<ReplyComment[]>
+  /** 从现在起留意页面上弹出来的平台提示 ms 毫秒，只读。返回值用来读这一次留意到的文字，过后也能读；又开始留意下一条了就是 undefined */
+  watchTips?(ms: number): Promise<(() => Promise<string[] | undefined>) | undefined>
   /** 把一段文字送进当前有输入焦点的元素 */
   insertText(text: string, signal?: AbortSignal): Promise<void>
   pressEnter(signal?: AbortSignal): Promise<void>
@@ -124,10 +132,31 @@ export function newComments(before: ReplyComment[], after: ReplyComment[]): Repl
   return after.slice()
 }
 
+/**
+ * after 里有没有新出现这句话。中间有评论被删时前后对不上，newComments 会把整屏都当成新的，
+ * 以前发过的同一句就会被认成这次的（RD-0104）。所以对得上的不到一半时，同一个人的这句话比发之前多了才算。
+ */
+export function replyAppeared(before: ReplyComment[], after: ReplyComment[], text: string): boolean {
+  const mine = (list: ReplyComment[]): ReplyComment[] => list.filter((c) => squash(c.text) === squash(text))
+  const fresh = newComments(before, after)
+  if (after.length - fresh.length >= before.length / 2) return mine(fresh).length > 0
+  const count = (list: ReplyComment[], user: string): number => mine(list).filter((c) => c.user === user).length
+  return mine(after).some((c) => count(after, c.user) > count(before, c.user))
+}
+
 /** 运营点了讲解，回复让路 */
 export const YIELD_TO_EXPLAIN = '运营点了讲解'
 /** 页面没有新的一帧时最多等这么久。后面还有两次点击间隔和回读，引擎 15 秒就算超时 */
 const UNDRAWN_WAIT_MS = 3000
+/** 回读没读到以后，再接着看多久、多久看一次 */
+export const FOLLOW_MS = 15_000
+const FOLLOW_POLL_MS = 1000
+/** 两次点击至少隔 1 秒：回车后 1 秒内弹出来的提示，不会是后面的讲解弹的 */
+const OWN_TIP_MS = 1000
+/** 告诉页面鼠标离开以后，等左边的菜单收起来最多这么久（RD-0104） */
+const MENU_WAIT_MS = 1500
+/** 点之前核对发现回复框只是挪了位置（一下都没点）：最多重新找这么多次 */
+const MOVED_RETRIES = 2
 
 class Aborted extends Error {}
 /** 运营动了页面：停手，而且不再碰回复框 */
@@ -143,6 +172,16 @@ class Bail extends Error {
 }
 
 export async function runReply(ctx: ReplyContext, record: ActionRecord, signal: AbortSignal): Promise<ExecResult> {
+  // 执行步骤不进操作日志，光看“已发送评论”不知道碰没碰到菜单，所以写进结果里（RD-0104）
+  let how: string | undefined
+  const result = await sendReply(ctx, record, signal, (text) => { how = text })
+  const add = (r: ExecResult): ExecResult => (how ? { ...r, detail: `${r.detail ?? ''}（${how}）` } : r)
+  const { later } = result
+  return { ...add(result), ...(later ? { later: () => later().then(add) } : {}) }
+}
+
+/** noteCover：回复框被盖着、最后还是点到了，说一声是怎么点到的 */
+async function sendReply(ctx: ReplyContext, record: ActionRecord, signal: AbortSignal, noteCover: (how: string) => void): Promise<ExecResult> {
   const { bridge } = ctx
   const problem = replyTextProblem(record.replyText)
   if (problem) return fail(problem)
@@ -154,6 +193,57 @@ export async function runReply(ctx: ReplyContext, record: ActionRecord, signal: 
   let operatorCount: number | undefined
   /** 开始时“给主播发消息”的输入框里的内容（找不到这个框就是 undefined） */
   let hostBefore: string | undefined
+  /** 发之前评论列表里有哪些 */
+  let before: ReplyComment[] = []
+  /** 按回车的时刻 */
+  let sentAt = 0
+  /** 评论区里见过的昵称，平台提示里有就换掉 */
+  const viewers = new Set<string>()
+  let readTips: (() => Promise<string[] | undefined>) | undefined
+  /** 到现在为止弹过的平台提示，原样 */
+  let raw: string[] = []
+
+  const readList = async (): Promise<ReplyComment[]> => {
+    const comments = await bridge.readComments()
+    for (const c of comments) viewers.add(c.user)
+    return comments
+  }
+  const lookTips = async (): Promise<void> => {
+    raw = (await readTips?.().catch(() => undefined)) ?? raw
+  }
+  /** own：肯定是说这条的那些，不给就是全部 */
+  const digest = (own?: readonly string[]): ReplyTips => digestTips(raw, text, record.replyBody ?? text, viewers, own)
+
+  /** 接着看，看到按回车后第 20 秒。只读评论列表和平台提示，没有任何操作，所以接管了也不停。left：没清空的回复框是怎么收拾的 */
+  const follow = (told?: { refused: boolean; result: ExecResult; left?: string }) => async (): Promise<ExecResult> => {
+    const idle = new AbortController().signal
+    if (!told) {
+      // 给讲解让路的那条，按完回车没多久就到这里了，提示要等平台回话才弹
+      await ctx.sleep(sentAt + OWN_TIP_MS - ctx.now(), idle)
+      await lookTips()
+    }
+    const own = raw
+    const left = told?.left ? `。${told.left}` : ''
+    const total = Math.round((ctx.confirmTimeoutMs + FOLLOW_MS) / 1000)
+    let readable = false
+    while (ctx.now() - sentAt < ctx.confirmTimeoutMs + FOLLOW_MS) {
+      await ctx.sleep(FOLLOW_POLL_MS, idle)
+      // 提示可能晚几秒才弹；又发下一条回复以后就读不到这条的了，所以每次都读
+      await lookTips()
+      try {
+        const comments = await readList()
+        readable = comments.length > 0
+        if (replyAppeared(before, comments, text)) return { ok: true, verified: true, detail: `已发送评论“${brief(text)}”，过了 ${Math.round((ctx.now() - sentAt) / 1000)} 秒才在评论列表里看到` }
+      } catch {
+        readable = false
+      }
+    }
+    if (told?.refused) return told.result
+    const tips = digest(own)
+    if (!readable) return { ok: true, verified: false, detail: `不确定有没有发出去：按了回车，但后来读不到新评论，请到百应评论区看一眼${left}${tips.text}` }
+    if (tips.accepted) return { ok: true, verified: false, detail: `不确定有没有发出去：按了回车，${total} 秒内评论列表里一直没有“${brief(text)}”，请到百应评论区看一眼${left}${tips.text}` }
+    return { ok: false, verified: false, pressed: true, detail: `没发出去：按了回车，但 ${total} 秒内评论列表里一直没有“${brief(text)}”${left}${tips.text || '。没看到平台提示，原因不知道'}` }
+  }
 
   const check = (): void => {
     if (signal.aborted) throw new Aborted()
@@ -248,29 +338,58 @@ export async function runReply(ctx: ReplyContext, record: ActionRecord, signal: 
     operatorCount = first.operatorInputCount
     const host = await guarded(bridge.readInput(HOST_MESSAGE_INPUT))
     hostBefore = host.found ? (host.value ?? '') : undefined
-    const before = await guarded(bridge.readComments())
+    before = await guarded(readList())
 
     // 3. 点一下回复框
-    // 页面卡一下、没有新的一帧时等一等再找，和讲解一样；不然卡一两秒这条就丢了
-    let found = await guarded(bridge.locate({ type: 'input', key: COMMENT_INPUT }))
-    if ((found as LocateResultEx).undrawn) {
-      found = await waitFor(async () => {
-        found = await bridge.locate({ type: 'input', key: COMMENT_INPUT })
-        return (found as LocateResultEx).undrawn ? undefined : found
-      }, UNDRAWN_WAIT_MS) ?? found
+    /** 什么时候告诉页面鼠标离开的，只说一次 */
+    let menuToldAt: number | undefined
+    const findBox = async (): Promise<LocateResultEx> => {
+      const locate = (): Promise<LocateResultEx> => bridge.locate({ type: 'input', key: COMMENT_INPUT })
+      let found = await guarded(locate())
+      // 页面卡一下、没有新的一帧时等一等再找，和讲解一样；不然卡一两秒这条就丢了
+      if (found.undrawn) {
+        found = await waitFor(async () => {
+          found = await locate()
+          return found.undrawn ? undefined : found
+        }, UNDRAWN_WAIT_MS) ?? found
+      }
+      // 被左边展开的菜单盖着（哪怕只盖住一部分）：告诉页面鼠标已经不在上面，等它收起来再找。收不起来就看还有没有露着的地方
+      if (found.blockerKind === 'sideMenu' && bridge.leaveMouse && menuToldAt === undefined) {
+        menuToldAt = ctx.now()
+        bridge.leaveMouse()
+        found = await waitFor(async () => {
+          found = await locate()
+          return found.visible && !found.blockerKind ? found : undefined
+        }, MENU_WAIT_MS) ?? found
+      }
       check()
+      return found
     }
-    ctx.step('locate', `评论回复框 found=${found.found} visible=${String(found.visible)}`)
-    if (!found.found || !found.rect) return fail('页面上找不到评论回复框，没有发')
-    if (!acceptable(found.text)) return fail(`找到的输入框提示语是“${found.text ?? ''}”，不像评论回复框，没有往里填`)
-    const foundEx = found as LocateResultEx
-    // 被弹窗挡住：一下都没点、什么都没填，不算“没发出去”（不计入连续失败）
-    if (foundEx.hidden === 'covered') return { ...fail(formatReplyCoveredMessage(foundEx.blockerKind)), pageBusy: true }
-    if (foundEx.undrawn) return { ...fail('百应页面没有在刷新，看到的位置可能是旧的，没有点回复框，也没有发'), pageBusy: true }
-    if (!found.visible) return fail('评论回复框被遮住了或不在屏幕内，没有发')
-    await ctx.waitClickSlot(signal)
-    check()
-    await sending(bridge.clickAt(found.rect, signal))
+    const findFrom = ctx.now()
+    for (let moved = 0; ; moved++) {
+      const found = await findBox()
+      const menuMs = menuToldAt === undefined ? undefined : ctx.now() - menuToldAt
+      ctx.step('locate', `评论回复框 found=${found.found} visible=${String(found.visible)}${found.blocker ? ` 挡着的是 ${found.blocker}` : ''}`)
+      if (!found.found || !found.rect) return fail('页面上找不到评论回复框，没有发')
+      if (!acceptable(found.text)) return fail(`找到的输入框提示语是“${found.text ?? ''}”，不像评论回复框，没有往里填`)
+      // 被弹窗、菜单挡住：一下都没点、什么都没填，不算“没发出去”（不计入连续失败）
+      if (found.hidden === 'covered') return { ...fail(formatReplyCoveredMessage(found.blockerKind, found.blocker)), pageBusy: true }
+      if (found.undrawn) return { ...fail('百应页面没有在刷新，看到的位置可能是旧的，没有点回复框，也没有发'), pageBusy: true }
+      if (!found.visible) return fail(`${found.hidden === 'offscreen' ? '评论回复框不在屏幕内，没有发' : '评论回复框被遮住了或不在屏幕内，没有发'}${found.diag ? `（${found.diag.replace(/^按钮/, '回复框')}）` : ''}`)
+      await ctx.waitClickSlot(signal)
+      check()
+      try {
+        await sending(bridge.clickAt(found.rect, signal))
+        if (found.blockerKind === 'sideMenu') noteCover('百应左边展开的菜单没收起来，点的是回复框露着的那一块')
+        else if (found.blocker) noteCover(`回复框被盖住一部分，挡着的是 ${found.blocker}，点的是露着的那一块`)
+        else if (menuMs !== undefined) noteCover(`百应左边展开的菜单挡着回复框，等了 ${Math.round(menuMs / 100) / 10} 秒收起来了才点`)
+        break
+      } catch (error) {
+        // 点之前核对发现框挪了位置（菜单正好收起来之类），一下都没点：重新找。找了很久的就算了，引擎只等 15 秒
+        if (!(error instanceof ButtonMovedError) || moved >= MOVED_RETRIES || ctx.now() - findFrom > UNDRAWN_WAIT_MS + MENU_WAIT_MS) throw error
+        ctx.step('locate', `${error.message}，没有点，重新找第 ${moved + 1} 次`)
+      }
+    }
     ctx.noteClick()
     phase = 'clicked'
     ctx.step('click', '评论回复框')
@@ -307,6 +426,8 @@ export async function runReply(ctx: ReplyContext, record: ActionRecord, signal: 
     // 6. 发之前最后核对一遍：和上一次点击至少隔够时间，这期间运营动了页面就不发
     await ctx.waitClickSlot(signal)
     check()
+    // 平台不让发时弹的提示一两秒就没了，按回车之前就开始留意。多留 10 秒给按回车前的核对
+    readTips = await bridge.watchTips?.(ctx.confirmTimeoutMs + 10_000).catch(() => undefined)
     const ready = await readBox()
     if (!ready.focused) throw new Bail('要按回车时输入焦点已经不在回复框上了')
     if (ready.value !== text) throw new Bail(`要按回车时回复框里的内容变了，现在是“${brief(ready.value ?? '')}”`)
@@ -315,28 +436,33 @@ export async function runReply(ctx: ReplyContext, record: ActionRecord, signal: 
     // 7. 按回车
     await sending(bridge.pressEnter(signal))
     ctx.noteClick()
+    sentAt = ctx.now()
     phase = 'sent'
     ctx.step('click', '回车')
     check()
 
     // 8. 回读：回复框清空，评论列表里新出现了这条
     let cleared = false
-    const want = squash(text)
     const done = await waitFor(async () => {
       const box = await bridge.readInput(COMMENT_INPUT)
       cleared = box.found && (box.value ?? '') === ''
       if (!cleared) return undefined
-      const comments = await bridge.readComments()
-      return newComments(before, comments).some((c) => squash(c.text) === want) ? true : undefined
+      return replyAppeared(before, await readList(), text) ? true : undefined
     }, ctx.confirmTimeoutMs)
     const seconds = Math.round(ctx.confirmTimeoutMs / 100) / 10
+    await lookTips()
+    const tips = digest()
     if (done) {
       ctx.step('verify', '回复框已清空，评论列表里出现了这条')
-      return { ok: true, verified: true, detail: `已发送评论“${brief(text)}”，评论列表里已出现` }
+      return { ok: true, verified: true, detail: `已发送评论“${brief(text)}”，评论列表里已出现${tips.refused ? tips.text : ''}` }
     }
     if (cleared) {
       ctx.step('verify', `${ctx.confirmTimeoutMs} 毫秒内评论列表里没有出现这条`)
-      return { ok: true, verified: false, detail: `已按回车、回复框已清空，但 ${seconds} 秒内评论列表里没有读到“${brief(text)}”，不确定有没有发出去` }
+      const unseen = `已按回车、回复框已清空，但 ${seconds} 秒内评论列表里没有读到“${brief(text)}”`
+      const result: ExecResult = tips.refused
+        ? { ok: false, verified: false, pressed: true, detail: `没发出去：${unseen}${tips.text}` }
+        : { ok: true, verified: false, detail: `${unseen}，不确定有没有发出去，再接着看 ${FOLLOW_MS / 1000} 秒${tips.text}` }
+      return { ...result, later: follow({ refused: tips.refused, result }) }
     }
     ctx.step('verify', '回复框没有清空')
     // 按了回车但框里的字还在：多半没发出去，也可能只是页面反应慢。运营没动过页面的话把字删掉，免得留在框里
@@ -346,7 +472,9 @@ export async function runReply(ctx: ReplyContext, record: ActionRecord, signal: 
     } catch {
       how = `${stopped()}，回复框里可能留着没发出去的字，请手动删掉`
     }
-    return { ...fail(`按了回车，但 ${seconds} 秒内回复框没有清空，评论可能没有发出去，请到百应评论区看一眼。${how}`), pressed: true }
+    const stuck = `按了回车，但 ${seconds} 秒内回复框没有清空`
+    const result: ExecResult = { ...fail(`${tips.refused ? `没发出去：${stuck}` : `${stuck}，评论可能没有发出去，请到百应评论区看一眼`}。${how}${tips.text}`), pressed: true }
+    return { ...result, later: follow({ refused: tips.refused, result, left: how }) }
   } catch (error) {
     if (error instanceof Aborted) {
       if (phase === 'before') return fail(`${stopped()}，没有输入，也没有发送`)
@@ -354,10 +482,10 @@ export async function runReply(ctx: ReplyContext, record: ActionRecord, signal: 
       if (phase === 'typed') return fail(`${stopped()}：回复框里留着没发出去的“${brief(text)}”，没有按回车，请手动删掉或自己发出去`)
       return {
         ok: true, verified: false, detail: `${stopped()}：已经按了回车，有没有发出去没有确认，请看一下评论列表`,
-        ...(signal.reason === YIELD_TO_EXPLAIN && { yielded: true })
+        ...(signal.reason === YIELD_TO_EXPLAIN && { yielded: true, later: follow() })
       }
     }
-    if (phase === 'sent') return { ok: true, verified: false, detail: `已经按了回车，但回读时出错（${error instanceof Error ? error.message : String(error)}），有没有发出去没有确认` }
+    if (phase === 'sent') return { ok: true, verified: false, detail: `已经按了回车，但回读时出错（${error instanceof Error ? error.message : String(error)}），有没有发出去没有确认`, later: follow() }
     if (error instanceof Interrupted) {
       if (phase === 'typed') return fail(`${error.message}，没有按回车。回复框里可能留着没发出去的“${brief(text)}”，没有再动它，请运营自己处理`)
       return fail(`${error.message}，没有输入，也没有发送`)

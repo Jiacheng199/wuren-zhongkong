@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Engine } from '@shared/engine'
 import { DEFAULT_LIMITS, DEFAULT_VOICE, type ActionRequest, type EngineState, type SessionConfig } from '@shared/types'
+import type { ModelApiEffective, ModelCall } from '../config/modelApi'
 import { createReplayAsr } from './asr/replay'
 import type { AsrListeners, StreamingAsr, Timers } from './asr/types'
 import type { MicSource, MicStatusReport } from './channels'
@@ -64,7 +65,8 @@ describe('createVoice + 回放', () => {
       cartIndex: 3,
       productId: 'p3',
       summary: '该切到 3 号了（小白鞋）',
-      reason: { type: 'voice', text: '来，讲解3号链接', verb: '讲解', cartIndex: 3, confidence: 1 }
+      // 说出号码的那一刻（用时从这里算）
+      reason: { type: 'voice', text: '来，讲解3号链接', verb: '讲解', cartIndex: 3, confidence: 1, spokenAt: 10_200 }
     })
     expect(submitted[1]).toMatchObject({ cartIndex: 12, productId: 'p12', summary: '该切到 12 号了（羊毛大衣）' })
     // 配置里没有 7 号：照样提交，productId 为空
@@ -1150,6 +1152,21 @@ describe('回应观众的话：拿不准的不自动执行，挡掉的看得出�
     expect(finals[0]!.note).toBe('提到 8 号链接，没触发讲解（正在讲解的就是这个商品）')
     await voice.stop()
   })
+
+  it('没有动作词、提到的就是正在讲解的号，持续讲解断着：交给引擎接上，日志和话术记录写明；拿不准的不接', async () => {
+    const { engine, events, finals, say, voice } = await setup({ level: 'confirm', current: 8 })
+    const keepMentioned = vi.fn((_n: number) => true)
+    engine.keepMentioned = keepMentioned
+    say('8号链接是纯棉的', 0)
+    expect(engine.submit).not.toHaveBeenCalled()
+    expect(keepMentioned.mock.calls).toEqual([[8]])
+    expect(finals[0]!.note).toBe('提到 8 号链接，没触发讲解（正在讲解的就是这个商品，已接上持续讲解）')
+    expect(events).toContainEqual(expect.objectContaining({ type: 'command', submitted: false, detail: '正在讲解的就是这个商品，已接上持续讲解' }))
+    say('感谢张姐下单8号链接', 10_000)
+    say('你问的是，8号链接吗', 20_000)
+    expect(keepMentioned).toHaveBeenCalledTimes(1)
+    await voice.stop()
+  })
 })
 
 describe('口令复核模型（intentJudge）', () => {
@@ -1180,7 +1197,7 @@ describe('口令复核模型（intentJudge）', () => {
     }
     return { fetch, answer, fail, bodies, get waiting() { return pending.length }, get first() { return pending[0] } }
   }
-  const setup = async (opts: { level?: EngineState['levels']['F2']; enabled?: boolean; live?: boolean; paused?: boolean; noMic?: boolean } = {}) => {
+  const setup = async (opts: { level?: EngineState['levels']['F2']; enabled?: boolean; live?: boolean; paused?: boolean; noMic?: boolean; onCall?: ModelApiEffective['onCall']; now?: () => number } = {}) => {
     const engine = fakeEngine(opts.level ?? 'auto')
     const state = { mode: opts.paused ? 'paused' : 'running', levels: { F1: 'hint', F2: opts.level ?? 'auto', F3: 'hint' } } as EngineState
     vi.mocked(engine.getState).mockImplementation(() => state)
@@ -1195,11 +1212,11 @@ describe('口令复核模型（intentJudge）', () => {
       provider: p.provider,
       // 没麦克风时识别不管开没开播都连着，用来单独测“没开播不问模型”
       ...(opts.noMic ? {} : { mic: fakeMic() }),
-      timers,
+      timers: opts.now ? { ...timers, now: opts.now } : timers,
       isLive: () => opts.live ?? true,
       onEvent: (e) => events.push(e),
       onFinalSentence: (f) => finals.push({ text: f.text, note: f.note }),
-      intentJudge: { enabled: () => enabled, getModelApi: () => API, fetch: model.fetch as never, timeoutMs: 1500 }
+      intentJudge: { enabled: () => enabled, getModelApi: () => ({ ...API, onCall: opts.onCall }), fetch: model.fetch as never, timeoutMs: 1500 }
     })
     await voice.start()
     let n = 0
@@ -1450,6 +1467,26 @@ describe('口令复核模型（intentJudge）', () => {
     await voice.stop()
   })
 
+  it('模型答不用切、说的就是正在讲解的号：不提交，断了的续弹照样交给引擎接上；像在回应观众的不接', async () => {
+    const { engine, state, model, finals, say, voice } = await setup()
+    state.currentExplain = { cartIndex: 8 }
+    const keepMentioned = vi.fn((_n: number) => true)
+    engine.keepMentioned = keepMentioned
+    say('8号链接是纯棉的')
+    expect(keepMentioned).not.toHaveBeenCalled()
+    await model.answer('{"explain": false, "why": "已经在讲了"}')
+    expect(keepMentioned.mock.calls).toEqual([[8]])
+    expect(finals[0]!.note).toMatch(/^模型：不讲（已经在讲了），规则：要讲 8 号，按模型（\d+ 毫秒）；正在讲解的就是这个商品，已接上持续讲解$/)
+    say('感谢张姐下单8号链接')
+    await model.answer('{"explain": false, "why": "感谢下单"}')
+    say('你问的是8号链接吗')
+    await model.answer('{"explain": false, "why": "复述提问"}')
+    expect(keepMentioned).toHaveBeenCalledTimes(1)
+    expect(finals[2]!.note).not.toContain('已接上')
+    expect(engine.submit).not.toHaveBeenCalled()
+    await voice.stop()
+  })
+
   it('模型救回规则挡掉的句子', async () => {
     const { engine, model, finals, say, voice } = await setup({ level: 'auto' })
     say('感谢张姐下单8号链接')
@@ -1490,18 +1527,47 @@ describe('口令复核模型（intentJudge）', () => {
     await voice.stop()
   })
 
-  it('连续失败 3 次报一次 judgeHealth，答对一次报恢复', async () => {
-    const { model, events, say, voice } = await setup()
-    for (let i = 0; i < 4; i++) {
-      say(`讲解${i + 1}号链接`)
-      await model.fail(500)
-    }
-    const health = () => events.filter((e) => e.type === 'judgeHealth')
-    expect(health()).toEqual([{ type: 'judgeHealth', ok: false, message: '口令复核模型连不上，暂时只按规则判断' }])
+  it('每次答没答上来都报出去（告警靠它）；同号接着说只剩一小截时间、被改口取代的不算模型没答上来', async () => {
+    const calls: ModelCall[] = []
+    const { model, engine, say, voice } = await setup({ onCall: (c) => calls.push(c) })
+    say('讲解1号链接')
+    await model.fail(500)
+    say('讲解2号链接')
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(calls.map((c) => [c.feature, c.ms, c.failure?.kind, c.failure?.status, c.failure?.limitMs])).toEqual([
+      ['explain', 0, 'error', 500, 1500],
+      ['explain', 1500, 'timeout', undefined, 1500]
+    ])
+    // 0.8 秒时同号又说一遍：第二次只剩 0.7 秒，照样按时按规则执行，但不能算成模型太慢
+    engine.submit.mockClear()
+    say('讲解3号链接')
+    await vi.advanceTimersByTimeAsync(800)
+    say('现在讲解3号链接')
+    await vi.advanceTimersByTimeAsync(700)
+    expect(engine.submit).toHaveBeenCalledTimes(1)
+    expect(calls).toHaveLength(2)
+    await voice.stop()
+  })
+
+  it('主进程忙，两次取时间之间过了几毫秒：真正的超时照样报，不当成“只剩一小截”', async () => {
+    const calls: ModelCall[] = []
+    let late = 0
+    const { say, voice } = await setup({ onCall: (c) => calls.push(c), now: () => Date.now() + late++ })
+    say('讲解2号链接')
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(calls.map((c) => c.failure?.kind)).toEqual(['timeout'])
+    await voice.stop()
+  })
+
+  it('等的时候暂停了没提交，但模型是答上来的：照样算答上来', async () => {
+    const calls: ModelCall[] = []
+    const { model, engine, state, say, voice } = await setup({ onCall: (c) => calls.push(c) })
     say('讲解9号链接')
+    state.mode = 'paused'
     await model.answer('{"explain": true, "cartIndex": 9, "why": "要讲"}')
-    expect(health()).toHaveLength(2)
-    expect(health()[1]).toMatchObject({ ok: true })
+    expect(engine.submit).not.toHaveBeenCalled()
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.failure).toBeUndefined()
     await voice.stop()
   })
 

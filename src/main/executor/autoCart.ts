@@ -41,6 +41,8 @@ export function automaticCart(source: PageBridgeEx, background: Background, conn
   let quietUntil = 0
   let retryMs = 0
   let endCheck: ReturnType<typeof setTimeout> | undefined
+  /** 原页的列表最初滚在哪。补读中途被打断、出错重来都留着，读完滚回去才清 */
+  let origin: { top?: number } = {}
   const independent = (s: Snapshot) => background.originalOnly?.() ? undefined : pairedKey(s)
   function blocked() {
     if (busy() || Date.now() < quietUntil) return '等待当前操作结束'
@@ -142,9 +144,11 @@ export function automaticCart(source: PageBridgeEx, background: Background, conn
           if (rows.length !== end || !valid(rows) || rows.some((r, i) => r.cartIndex !== i + 1)) return
           catalog.confirmEnd(end)
           markComplete()
+          connection.reportCart()
           clearTimeout(timer)
           timer = undefined
-          schedule(120000)
+          // 补读到底、还没滚回去就被打断了：马上再读一遍，把列表滚回去
+          schedule(origin.top === undefined ? 120000 : 1000)
         }, 1500)
       }
     }
@@ -152,6 +156,7 @@ export function automaticCart(source: PageBridgeEx, background: Background, conn
   connection.setCartReader(observe)
   const off = background.onNavigation(() => {
     latest = undefined
+    origin = {}
     invalidate('等待直播间加载')
     connection.reportCart()
   })
@@ -192,7 +197,7 @@ export function automaticCart(source: PageBridgeEx, background: Background, conn
             else await bridge.scrollAt(point, delta, signal, current)
           }
         },
-        resumeIndex, catalog: stage, isBusy: busy, isAllowed: current, stepGapMs: lease ? 40 : 180, settlePollMs: lease ? 65 : 100,
+        resumeIndex, ...(lease && { origin }), catalog: stage, isBusy: busy, isAllowed: current, stepGapMs: lease ? 40 : 180, settlePollMs: lease ? 65 : 100,
         ingest(s) {
           if (!current()) throw Error('本轮已失效')
           if ((lease && (s.url !== latest?.url || s.cartTotalEstimate !== latest.cartTotalEstimate)) ||
@@ -203,8 +208,9 @@ export function automaticCart(source: PageBridgeEx, background: Background, conn
           }
           saved.estimate = s.cartTotalEstimate
           stage.ingest(s)
-          // 同一隐藏原页刚核实的行立即可供讲解；独立页仍须整轮一致才可合并。
-          if (lease && catalog.ingest(s)) connection.reportCart()
+          // 同一隐藏原页刚核实的行立即可供讲解，谁在讲解也一起更新（页面自己报得慢，滚得快时会漏掉讲解中的那一行）；
+          // 独立页仍须整轮一致才可合并。
+          if (lease) connection.ingest(s)
         }
       })
       const result = await scan.sweepNow()
@@ -223,6 +229,7 @@ export function automaticCart(source: PageBridgeEx, background: Background, conn
       }
       // 只提交本轮商品，讲解、评论、在线人数仍完全来自前台。
       const at = markComplete()
+      origin = {}
       catalog.clear()
       catalog.ingest({ at, cart: rows.map(r => ({ ...r, explaining: false })) })
       catalog.confirmEnd(rows.length)

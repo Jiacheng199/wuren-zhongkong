@@ -67,7 +67,7 @@ export type ActionKind =
 
 /** 触发原因：每次操作都要能追溯到“哪句话、哪条脚本” */
 export type TriggerReason =
-  | { type: 'voice'; text: string; verb: string; cartIndex?: number }
+  | { type: 'voice'; text: string; verb: string; cartIndex?: number; /** 主播说出这个号码的时间（毫秒）：口令的用时从这里算，不从提交算 */ spokenAt?: number }
   | { type: 'timeline'; ruleId: string; ruleName?: string }
   | { type: 'manual'; by: 'operator' }
   /** 持续讲解的第 round 次续弹 */
@@ -124,6 +124,8 @@ export interface ActionRecord extends ActionRequest {
   deadlineAt?: number
   /** blocked / failed 的原因，给人看 */
   detail?: string
+  /** 回复评论：按过回车、评论列表里还没看到，正在接着看。这时的 failed 不是最后的结果 */
+  checking?: true
 }
 
 export type AlertCode =
@@ -144,7 +146,7 @@ export type AlertCode =
   | 'pageBlocked' // 百应弹出“检测到您长时间未操作”等全屏保护遮罩，挡住商品列表与按钮，已切回百应原页并暂停
   | 'mediaPlayFailed' // 语音播素材：播放失败、输出设备找不到、本机素材服务没起来
   | 'backupFailed' // 云端备份：连续传不上去，或者备份位置公开可读（不暂停，直播不受影响）
-  | 'voiceJudgeDown' // 口令复核模型连续出错或超时：暂时只按规则判断（不暂停；模型恢复后自动清掉）
+  | 'voiceJudgeDown' // 判断讲解口令、判断播素材的模型连着没答上来或经常太慢：照原来的规则走（不暂停；好了自动清掉）
   | 'screenDown' // 直播大屏崩溃后正在重开，或自动连了几次都没连上（不暂停，讲解和回复不受影响；读到数据后自动清掉）
   | 'takeoverHotkeyDown' // 接管快捷键一个都没注册上（注册上后自动清掉）
   | 'other'
@@ -242,7 +244,7 @@ export interface EngineState {
    * 持续讲解（2026-12-12 定）：某个商品讲解成功后（口令确认，或运营手动点了讲解），引擎每隔 intervalSec
    * 自动点一次这一行的“弹出讲解卡”，不再逐次确认。没有在持续讲解为 undefined。
    * 停下来的条件：换品（改为持续新商品）、运营手动取消讲解、一键接管、下播、商品不在列表里、连续 2 次回读对不上、运营点“停止”。
-   * 接管后恢复不会自己接着续弹，要重新讲解一次才开始。
+   * 运营点“恢复”后自动接上页面上正在讲解的商品；当时核对不到就先等着，见 keepWaiting。
    */
   keepExplain?: {
     cartIndex: number
@@ -257,12 +259,19 @@ export interface EngineState {
     /** 下一次续弹的时间；控制台用来显示倒计时 */
     nextPopAt?: number
   }
+  /**
+   * 点了“恢复”，但当时核对不到页面上谁在讲解：先等着，核对到了就自动接上持续讲解。没在等为 undefined。
+   * unread：还没读到谁在讲解（列表没读到，或者只读到一部分）；rowAway：知道上次在讲几号（cartIndex），但那一行这会儿读不到。
+   */
+  keepWaiting?: { reason: 'unread' | 'rowAway'; cartIndex?: number }
   onlineCount?: number
   /**
    * 页面上读到的商品列表（后台操作页第 1 步：控制台据此显示“操作台”，运营在上面点讲解）。
    * 只有读到的那些行；页面是虚拟列表时可能不全。没读到过为 undefined。
    */
   cart?: CartRow[]
+  /** cart 只读到了一部分（一屏只画几行，还没滚着读全）：没读到的行里可能有正在讲解的。读全了、不知道时没有 */
+  cartPartial?: true
   /** cart 是什么时候读到的；控制台用来显示“几秒前更新”，太旧就标出来 */
   cartUpdatedAt?: number
   upcoming: UpcomingItem[]
@@ -279,7 +288,7 @@ export interface LogEntry {
   id: string
   at: number
   feature: FeatureId
-  kind: ActionKind | 'takeover' | 'resume' | 'alert' | 'selfCheck' | 'skipUpcoming' | 'mediaCue' | 'prompterMessage' | 'appStart'
+  kind: ActionKind | 'takeover' | 'resume' | 'alert' | 'selfCheck' | 'skipUpcoming' | 'mediaCue' | 'prompterMessage' | 'productCard' | 'appStart'
   reason?: TriggerReason
   summary: string
   status?: ActionStatus
@@ -496,6 +505,30 @@ export interface ModelListResult {
   /** 没读到的原因，给运营看 */
   message?: string
 }
+
+/** 模型用在哪：回复评论、判断讲解口令、判断播素材。后两样用的是同一个模型（ModelPurpose 的 intent） */
+export type ModelUse = 'reply' | 'explain' | 'media'
+
+/** 某一样用途的模型最近答得怎么样。只在内存里，重开软件、换了模型或密钥就从头记 */
+export interface ModelUseHealth {
+  model: string
+  /** 接口的域名，不带路径 */
+  host: string
+  /** 从什么时候开始记的（第一次用它） */
+  since: number
+  ok: number
+  failed: number
+  /** 答上来的平均用时（毫秒） */
+  avgMs?: number
+  lastOk?: { at: number; ms: number }
+  /** 最近一次没答上来：什么时候、为什么、该怎么办 */
+  lastFail?: { at: number; why: string; fix: string }
+  /** 到现在连着几次没答上来 */
+  failStreak: number
+  /** 最近 10 次里有一半以上没按时答完，连着的一阵只算 2 次（之后要好到 2 次以内才算好） */
+  oftenSlow: boolean
+}
+export type ModelHealth = Partial<Record<ModelUse, ModelUseHealth>>
 
 export interface ModelApiTestResult {
   ok: boolean

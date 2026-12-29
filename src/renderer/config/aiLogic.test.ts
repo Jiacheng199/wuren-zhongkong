@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { ModelApiStatus } from '@shared/types'
+import type { ModelApiStatus, ModelUseHealth } from '@shared/types'
 import {
   BAILIAN_MODEL,
   BAILIAN_URL,
@@ -11,6 +11,7 @@ import {
   formFromStatus,
   formProblem,
   formUrl,
+  healthNotes,
   isBailianHost,
   isBailianUrl,
   listNote,
@@ -193,6 +194,43 @@ describe('每件事用哪个模型', () => {
   })
 })
 
+describe('最近答得怎么样', () => {
+  const at = (h: number, m: number): number => new Date(2026, 11, 29, h, m).getTime()
+  const use = (p: Partial<ModelUseHealth>): ModelUseHealth => ({ model: 'm', host: 'a.example.com', since: at(16, 0), ok: 0, failed: 0, failStreak: 0, oftenSlow: false, ...p })
+  const slow = { at: at(16, 58), why: '没按时答，等了 1.5 秒还没答完（上限 1.5 秒）', fix: '多半是这个模型太慢，换个快的' }
+
+  it('没用过：不说通也不说不通', () => {
+    expect(healthNotes('intent', {}, false)).toEqual([{ kind: 'muted', text: '这次打开软件后还没用过它。点“试一下”，看通没通、要多久' }])
+    // 只有评论回复用过，判断口令这一格照样算没用过
+    expect(healthNotes('intent', { reply: use({ ok: 1, lastOk: { at: 1, ms: 1 } }) }, true)[0]!.kind).toBe('muted')
+  })
+  it('没答上来：几点、连着几次、为什么、怎么办；和评论回复同一个时说可以单独选', () => {
+    const [note] = healthNotes('intent', { explain: use({ failed: 12, failStreak: 12, lastFail: slow }) }, true)
+    expect(note).toEqual({ kind: 'error', text: '讲解口令：16:58 没答上来，已经连着 12 次。原因：没按时答，等了 1.5 秒还没答完（上限 1.5 秒）。多半是这个模型太慢，换个快的。现在和评论回复用的是同一个，可以取消勾选，在这里单独选一个快的' })
+    expect(healthNotes('intent', { explain: use({ failed: 1, failStreak: 1, lastFail: slow }) }, false)[0]).toMatchObject({ kind: 'warn', text: expect.not.stringContaining('同一个') })
+    // 不是慢的问题，换不换单独的模型都没用
+    expect(healthNotes('intent', { media: use({ failed: 1, failStreak: 1, lastFail: { ...slow, why: '密钥不对' } }) }, true)[0]!.text).not.toContain('同一个')
+  })
+  it('答上来了：写用了多久；经常太慢的照说；两件事各写一行', () => {
+    const lastOk = { at: at(16, 47), ms: 812 }
+    expect(healthNotes('reply', { reply: use({ ok: 1, lastOk }) }, true)).toEqual([{ kind: 'ok', text: '16:47 答上来了，用了 0.8 秒' }])
+    expect(healthNotes('intent', { explain: use({ ok: 1, lastOk }), media: use({ ok: 1, lastOk, oftenSlow: true }) }, false).map((n) => n.kind)).toEqual(['ok', 'warn'])
+  })
+  it('经常太慢、开着“深度思考”：说先关它，不说换模型', () => {
+    const fix = '先关掉上面的“深度思考”，还慢再换个快的模型'
+    const reply = use({ ok: 5, failed: 5, oftenSlow: true, lastOk: { at: at(16, 59), ms: 3000 }, lastFail: { ...slow, fix } })
+    expect(healthNotes('reply', { reply }, false)).toEqual([{ kind: 'warn', text: `最近经常没按时答完，${fix}` }])
+    expect(healthNotes('reply', { reply: { ...reply, lastFail: slow } }, false)[0]!.text).toBe('最近经常没按时答完，这个模型太慢，换个快的')
+  })
+  it('试一下通过以后、直播里还没再用到：如实说', () => {
+    expect(healthNotes('intent', { explain: use({ failed: 3, lastFail: slow }) }, false)).toEqual([{ kind: 'muted', text: '讲解口令：16:58 没答上来过，之后还没再用到' }])
+  })
+  it('有一句被内容审核拦了：写清不是模型的问题，不标红', () => {
+    const lastFail = { at: at(16, 58), why: '这句话被服务商的内容审核拦了（HTTP 400）', fix: '不用改设置' }
+    expect(healthNotes('reply', { reply: use({ ok: 2, failed: 1, lastOk: { at: at(16, 50), ms: 800 }, lastFail }) }, false)).toEqual([{ kind: 'muted', text: '16:58 有一句没答：这句话被服务商的内容审核拦了（HTTP 400）。不用改设置' }])
+  })
+})
+
 describe('试一下的结果', () => {
   it('通了：带毫秒数，话里已经有的不重复', () => {
     expect(testNote('reply', { ok: true, message: '通了', ms: 420.4 })).toEqual({ kind: 'ok', text: '通了（用了 420 毫秒）' })
@@ -202,6 +240,14 @@ describe('试一下的结果', () => {
     expect(testNote('intent', { ok: false, message: '太慢：超过 1.5 秒没答', ms: 1500 }).kind).toBe('warn')
     expect(testNote('reply', { ok: true, message: '通了', ms: 4200 })).toMatchObject({ kind: 'warn', text: expect.stringMatching(/太慢.*4200 毫秒.*不提回复/) })
     expect(testNote('reply', { ok: true, message: '通了', ms: 1600 }).kind).toBe('ok')
+  })
+  it('评论回复开着“深度思考”试一下，慢了、超时了：说先关它', () => {
+    expect(testNote('reply', { ok: true, message: '通了', ms: 6000 }, true).text).toMatch(/太慢.*不提回复。先关掉上面的“深度思考”再试$/)
+    expect(testNote('reply', { ok: false, message: '超时：10 秒没有回应', ms: 10_000 }, true)).toEqual({ kind: 'error', text: '超时：10 秒没有回应。先关掉上面的“深度思考”再试' })
+    // 不慢、不是超时、没开的，不提
+    expect(testNote('reply', { ok: true, message: '通了', ms: 1600 }, true).text).not.toContain('深度思考')
+    expect(testNote('reply', { ok: false, message: '密钥不对', ms: 90 }, true).text).toBe('密钥不对')
+    expect(testNote('reply', { ok: true, message: '通了', ms: 6000 }).text).toMatch(/建议换个更快的模型$/)
   })
   it('没通：照实说', () => {
     expect(testNote('reply', { ok: false, message: '密钥不对', ms: 90 })).toEqual({ kind: 'error', text: '密钥不对' })

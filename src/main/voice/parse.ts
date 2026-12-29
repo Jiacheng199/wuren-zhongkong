@@ -222,6 +222,8 @@ export interface VoiceAnalysis {
   blocked: BlockedMention[]
   /** 这句话里“N 号 + 链接说法”（链接 / 链 / 宝贝 / 商品 / 款）的号码，按出现顺序、不重复。给口令复核模型当候选 */
   candidates: number[]
+  /** command 用的是原文哪个位置的号码 */
+  commandAt?: number
 }
 
 /** 分句的标点（不含空格：识别结果常在数字两边加空格，那不是分句） */
@@ -239,25 +241,36 @@ export interface NormalizeResult {
 }
 
 export function normalizeText(raw: string): NormalizeResult {
+  const { index: _index, ...rest } = normalizeWithIndex(raw)
+  return rest
+}
+
+/** 多给一个 index：text 里每个字在原文里的下标 */
+function normalizeWithIndex(raw: string): NormalizeResult & { index: number[] } {
   const half = toHalfWidthDigits(raw).toLowerCase()
   const breaks: number[] = []
   const questions: number[] = []
+  const index: number[] = []
   let text = ''
+  let next = 0
   for (const ch of half) {
+    const at = next
+    next += ch.length
     if (PUNCT_CHAR.test(ch)) {
       if (CLAUSE_BREAK.test(ch) && breaks[breaks.length - 1] !== text.length) breaks.push(text.length)
       if ((ch === '?' || ch === '？') && questions[questions.length - 1] !== text.length) questions.push(text.length)
       continue
     }
+    for (let k = 0; k < ch.length; k++) index.push(at + k)
     text += ch
   }
   let corrected = false
   for (const [re, to] of TYPO_FIXES) {
-    const next = text.replace(re, to)
-    if (next !== text) corrected = true
-    text = next
+    const fixed = text.replace(re, to)
+    if (fixed !== text) corrected = true
+    text = fixed
   }
-  return { text, corrected, breaks, questions }
+  return { text, corrected, breaks, questions, index }
 }
 
 interface NumberHit {
@@ -464,7 +477,7 @@ const IMMEDIATE = /(?:现在|直接|立刻)(?:给大家)?(?:讲解?|看|过|切�
 
 /** 解析一句话；紧邻的前文只用于辨别被分句的预告。 */
 export function analyzeVoiceCommand(raw: string, template: VoiceCommandTemplate, previous?: { tail: string; announced?: number }): VoiceAnalysis {
-  const { text, corrected, breaks, questions } = normalizeText(raw)
+  const { text, corrected, breaks, questions, index } = normalizeWithIndex(raw)
   const blocked: BlockedMention[] = []
   if (!text) return { command: null, blocked, candidates: [] }
 
@@ -592,7 +605,65 @@ export function analyzeVoiceCommand(raw: string, template: VoiceCommandTemplate,
     ? { type: 'explain', text: raw, verb: LOOSE_EXPLAIN_VERB, cartIndex: hit.cartIndex, confidence: round2(confidence), loose: true }
     : { type: 'explain', text: raw, verb: verbOriginal.get(verb.verb) ?? verb.verb, cartIndex: hit.cartIndex, confidence: round2(confidence) }
   if (uncertain) command.uncertain = uncertain
-  return { command, blocked: blockedRest, candidates }
+  return { command, blocked: blockedRest, candidates, commandAt: index[hit.start] }
+}
+
+/** 一句话里的一个号码。位置都是原文下标 */
+export interface NumberMention {
+  cartIndex: number
+  /** 第几个号码，从 0 数 */
+  ordinal: number
+  /** 去掉标点以后在第几个字：识别后来才补上标点时，这个位置不会变 */
+  pos: number
+  start: number
+  /** 链接说法结束的位置 */
+  end: number
+  /** 带“链接”这类说法 */
+  link: boolean
+  /** 带“链接”这类说法，或者有动作词：可能是口令。只是顺口带到的数字为 false */
+  relevant: boolean
+  /** 号码后面又说了几个字（不算标点） */
+  after: number
+  /** 号码后面说完了的小句一共几个字：标点紧跟着号码是 0，后面还没有标点是 -1 */
+  closed: number
+}
+
+/** 按出现顺序找出这句话里的号码（“三号楼”“12 月 3 号”这类不算）。只管位置，不判断是不是要讲 */
+export function locateNumbers(raw: string, template: VoiceCommandTemplate): NumberMention[] {
+  const { text, breaks, index } = normalizeWithIndex(raw)
+  const verbs = (template.looseExplain !== false ? [...template.explainVerbs, ...LOOSE_EXTRA_VERBS] : template.explainVerbs).map((v) => normalizeText(v).text).filter(Boolean)
+  return findNumberHits(text, breaks)
+    .filter((h) => !h.bad)
+    .map((h, ordinal) => ({
+      cartIndex: h.cartIndex,
+      ordinal,
+      pos: h.start,
+      start: index[h.start]!,
+      end: index[h.end - 1]! + 1,
+      link: h.link !== 'none',
+      relevant: h.link !== 'none' || findVerb(text, h, verbs) !== null,
+      after: text.length - h.end,
+      closed: Math.max(-1, ...breaks.map((b) => b - h.end))
+    }))
+}
+
+/**
+ * 单独成一小句的停止口令（“……鞋底特别软，停一下，”）。
+ * 主播一口气说几十秒不断句时，整句太长，上面按整句长短给的把握分永远不够，喊了停也听不到，所以按小句再找一遍。
+ * 小句里除了停止词最多多两个字：“我们先停一下给大家讲讲”这种聊天不算。closed：小句后面已经有标点。
+ */
+export function findStopClauses(raw: string, template: VoiceCommandTemplate): Array<{ word: string; clause: string; closed: boolean }> {
+  const { text, breaks } = normalizeText(raw)
+  const words = template.stopWords.map((word) => ({ word, w: normalizeText(word).text })).filter((x) => x.w)
+  const cuts = [0, ...breaks.filter((b) => b > 0 && b < text.length), text.length]
+  return cuts.slice(1).flatMap((end, i) => {
+    const clause = text.slice(cuts[i], end)
+    const hit = words.find(({ w }) => {
+      const at = clause.indexOf(w)
+      return at >= 0 && clause.length <= w.length + 2 && !NEGATION.test(clause.slice(0, at))
+    })
+    return hit ? [{ word: hit.word, clause, closed: breaks.includes(end) }] : []
+  })
 }
 
 export function parseVoiceCommand(raw: string, template: VoiceCommandTemplate): ParsedVoiceCommand | null {

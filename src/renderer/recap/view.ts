@@ -53,6 +53,7 @@ const OUTCOMES: [VoiceOutcome, string][] = [
   ['hinted', '只提示'],
   ['expired', '没人点，作废'],
   ['cancelled', '运营取消'],
+  ['takenBack', '倒数时改口，收回'],
   ['yielded', '运营先点了，让路'],
   ['takenOver', '接管时取消'],
   ['blocked', '被拦下'],
@@ -85,11 +86,11 @@ export function headline(r: RecapReport): Stat[] {
     ? {
         label: '听到口令到讲过去',
         value: secText(voice.latencyDirect.p50),
-        note: `从识别出口令算起，${voice.latencyDirect.count} 次的中位数；目标 3 秒内`,
+        note: `从说出号码算起，${voice.latencyDirect.count} 次的中位数；目标 3 秒内`,
         tone: voice.latencyDirect.p50 <= TARGET_LATENCY_MS ? 'ok' : 'warn'
       }
     : voice.latencyConfirmed
-      ? { label: '听到口令到讲过去', value: secText(voice.latencyConfirmed.p50), note: `从识别出口令算起，${voice.latencyConfirmed.count} 次的中位数；包含等人点确认的时间` }
+      ? { label: '听到口令到讲过去', value: secText(voice.latencyConfirmed.p50), note: `从说出号码算起，${voice.latencyConfirmed.count} 次的中位数；包含等人点确认的时间` }
       : { label: '听到口令到讲过去', value: '—', note: '这一场没有口令讲成' }
   return [
     ...stats,

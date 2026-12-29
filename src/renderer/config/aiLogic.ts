@@ -1,6 +1,6 @@
 /** “AI 模型”一页的逻辑：表单和保存请求互转、能不能试、试完怎么说、两个开关怎么合并。不碰界面 */
 import { isDeepSeek } from '@shared/deepseek'
-import type { ModelApiInput, ModelApiStatus, ModelApiTestResult, ModelListResult, ModelPurpose, SessionConfig } from '@shared/types'
+import type { ModelApiInput, ModelApiStatus, ModelApiTestResult, ModelHealth, ModelListResult, ModelPurpose, ModelUse, SessionConfig } from '@shared/types'
 import { buildModelApiInput, type KeyMode } from './logic'
 
 export type Provider = 'bailian' | 'other'
@@ -208,15 +208,38 @@ export interface ResultNote {
   text: string
 }
 
-/** “试一下”的结果：主进程给的那句话已经说了通不通、哪里不对，这里补上毫秒数和是不是太慢 */
-export function testNote(purpose: ModelPurpose, r: ModelApiTestResult): ResultNote {
+/** “试一下”的结果：主进程给的那句话已经说了通不通、哪里不对，这里补上毫秒数和是不是太慢。thinking：试的时候开着“深度思考” */
+export function testNote(purpose: ModelPurpose, r: ModelApiTestResult, thinking = false): ResultNote {
   const ms = r.ms === undefined ? undefined : Math.round(r.ms)
   const text = ms === undefined || !r.ok || r.message.includes('毫秒') ? r.message : `${r.message}（用了 ${ms} 毫秒）`
   if (/^太慢/.test(r.message)) return { kind: 'warn', text }
-  if (!r.ok) return { kind: 'error', text }
+  const thinkFirst = '先关掉上面的“深度思考”再试'
+  if (!r.ok) return { kind: 'error', text: thinking && /^超时/.test(text) ? `${text}。${thinkFirst}` : text }
   if (ms === undefined || ms <= SLOW_MS[purpose]) return { kind: 'ok', text }
   const after = purpose === 'intent' ? '直播时超过 1.5 秒就按原来的规则走' : '直播时超过 4 秒就不等了，这条评论不提回复'
-  return { kind: 'warn', text: `能通，但太慢：用了 ${ms} 毫秒。${after}，建议换个更快的模型` }
+  return { kind: 'warn', text: `能通，但太慢：用了 ${ms} 毫秒。${after}${thinking ? `。${thinkFirst}` : '，建议换个更快的模型'}` }
+}
+
+const USES: Record<ModelPurpose, [ModelUse, string][]> = { reply: [['reply', '']], intent: [['explain', '讲解口令：'], ['media', '播素材：']] }
+const clock = (at: number): string => new Date(at).toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' })
+
+/** 模型框旁边那几行：直播里最近答得怎么样。same：判断主播意思和评论回复用的是同一个 */
+export function healthNotes(purpose: ModelPurpose, health: ModelHealth, same: boolean): { kind: ResultNote['kind'] | 'muted'; text: string }[] {
+  const notes = USES[purpose].flatMap(([use, label]): ReturnType<typeof healthNotes> => {
+    const h = health[use]
+    if (!h) return []
+    const own = same && purpose === 'intent' ? '。现在和评论回复用的是同一个，可以取消勾选，在这里单独选一个快的' : ''
+    if (h.failStreak > 0 && h.lastFail) {
+      const { at, why, fix } = h.lastFail
+      const slow = /没按时答/.test(why)
+      return [{ kind: h.failStreak >= 3 ? 'error' : 'warn', text: `${label}${clock(at)} 没答上来${h.failStreak > 1 ? `，已经连着 ${h.failStreak} 次` : ''}。原因：${why}。${fix}${slow ? own : ''}` }]
+    }
+    if (h.oftenSlow) return [{ kind: 'warn', text: `${label}最近经常没按时答完，${/深度思考/.test(h.lastFail?.fix ?? '') ? h.lastFail!.fix : '这个模型太慢，换个快的'}${own}` }]
+    if (h.lastOk && h.lastOk.at >= (h.lastFail?.at ?? 0)) return [{ kind: 'ok', text: `${label}${clock(h.lastOk.at)} 答上来了，用了 ${(h.lastOk.ms / 1000).toFixed(1)} 秒` }]
+    if (h.lastFail && /内容审核/.test(h.lastFail.why)) return [{ kind: 'muted', text: `${label}${clock(h.lastFail.at)} 有一句没答：${h.lastFail.why}。${h.lastFail.fix}` }]
+    return h.lastFail ? [{ kind: 'muted', text: `${label}${clock(h.lastFail.at)} 没答上来过，之后还没再用到` }] : []
+  })
+  return notes.length ? notes : [{ kind: 'muted', text: '这次打开软件后还没用过它。点“试一下”，看通没通、要多久' }]
 }
 
 /** “读取可选模型”的结果。读到了也可能带一句说明（太多，只列了一部分），不当成出错 */

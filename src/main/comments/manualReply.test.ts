@@ -355,4 +355,76 @@ describe('手动回复', () => {
     expect(await again).toEqual({ ok: true })
     expect(texts()).toEqual(['有的', '是真皮', '是真皮'])
   })
+
+  it('RD-0104：按了回车没看到的，列表里先写还在接着看；后来看到了改成已回复，一直没有就写没发出去和原因', async () => {
+    const { say, reply, row, results, records, assistant } = setup()
+    const later = (last: ExecResult): ExecResult => ({
+      ok: true, verified: false, detail: '5 秒内没有读到，不确定有没有发出去，再接着看 15 秒', later: () => new Promise((done) => setTimeout(() => done(last), 15 * SEC))
+    })
+    const seen = later({ ok: true, verified: true, detail: '已发送' })
+    const never = later({ ok: false, verified: false, pressed: true, detail: '没发出去：一直没有。平台提示：发送太频繁' })
+    results.push(seen, never)
+    say('甲', '有黑色吗')
+    say('乙', '真皮的吗')
+    for (const [comment, text] of [['有黑色吗', '有的'], ['真皮的吗', '是真皮']] as const) {
+      const done = reply(comment, text)
+      await tick(2000)
+      expect(await done).toEqual({ ok: false, tried: true, message: expect.stringContaining('再接着看 15 秒') })
+      expect(row(comment)).toMatchObject({ status: '发送后未能确认，还在接着看（运营手动）', problem: expect.stringContaining('不确定有没有发出去') })
+      // 还在看的时候评论记录先不写这一行
+      expect(records.find((r) => r.text === comment)!.reply!.getStatus()!.final).toBe(false)
+      await tick(16 * SEC)
+    }
+    expect(row('有黑色吗')).toMatchObject({ status: '已回复（运营手动）', replied: true })
+    expect(row('有黑色吗').problem).toBeUndefined()
+    expect(row('真皮的吗')).toMatchObject({ status: '没发出去，平台弹了提示（运营手动）', problem: '没发出去：一直没有。平台提示：发送太频繁' })
+    expect(records.find((r) => r.text === '真皮的吗')!.reply!.getStatus()!.final).toBe(true)
+    // 平台的原话只给控制台，不进广播给所有界面的状态
+    expect(JSON.stringify(assistant.getState())).not.toContain('太频繁')
+  })
+
+  it.each([
+    ['平台弹了提示说不让发', '没发出去：5 秒内没有读到。平台提示：网络异常，请稍后重试', '没发出去，平台弹了提示（运营手动）'],
+    ['回复框 5 秒没清空', '按了回车，但 5 秒内回复框没有清空，评论可能没有发出去，请到百应评论区看一眼。回复框是空的', '发送后未能确认，还在接着看（运营手动）']
+  ])('RD-0104：%s，后来又出现了：改成已回复；没有结论之前评论记录不写这一行', async (_name, detail, label) => {
+    const { say, reply, row, results, records } = setup()
+    results.push({ ok: false, verified: false, pressed: true, detail, later: () => new Promise((done) => setTimeout(() => done({ ok: true, verified: true, detail: '已发送' }), 15 * SEC)) })
+    say('甲', '有黑色吗')
+    const done = reply('有黑色吗', '有的')
+    await tick(2000)
+    expect(await done).toMatchObject({ ok: false, tried: true, message: detail })
+    const status = () => records.find((r) => r.text === '有黑色吗')!.reply!.getStatus()!
+    expect(row('有黑色吗')).toMatchObject({ status: label, problem: detail })
+    expect(status().final).toBe(false)
+    await tick(16 * SEC)
+    expect(row('有黑色吗')).toMatchObject({ status: '已回复（运营手动）', replied: true })
+    expect(row('有黑色吗').problem).toBeUndefined()
+    expect(status()).toMatchObject({ label: '已发送（运营手动）', final: true })
+  })
+
+  it('RD-0104：还在接着看的时候可以换一句再回同一条评论；一字不差的那句先不让发', async () => {
+    const { say, reply, results, texts } = setup()
+    results.push({ ok: true, verified: false, detail: '不确定有没有发出去，再接着看 15 秒', later: () => new Promise(() => undefined) })
+    say('甲', '有黑色吗')
+    const first = reply('有黑色吗', '有的')
+    await tick(2000)
+    await first
+    expect(await reply('有黑色吗', '有的')).toEqual({ ok: false, message: '这句刚发过，还在看有没有发出去，等结果出来再说' })
+    const second = reply('有黑色吗', '有黑色的')
+    await tick(2000)
+    expect(await second).toEqual({ ok: true })
+    expect(texts()).toEqual(['有的', '有黑色的'])
+  })
+
+  it('RD-0104：昵称里有一长串数字的标出来，界面上默认不带 @；运营硬要带也照发', async () => {
+    const { say, row, reply, texts } = setup()
+    say('用户1234567890123', '有黑色吗')
+    say('甲', '真皮的吗')
+    expect(row('有黑色吗')).toMatchObject({ mention: '用户1234567890123', mentionRisky: true })
+    expect(row('真皮的吗')).not.toHaveProperty('mentionRisky')
+    const done = reply('有黑色吗', '有的', true)
+    await tick(2000)
+    expect(await done).toEqual({ ok: true })
+    expect(texts()).toEqual(['@用户1234567890123 有的'])
+  })
 })

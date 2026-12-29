@@ -10,6 +10,7 @@ import { probePage } from './probe'
 import { PAGE_CHANNELS_EX, PAGE_EVENTS_EX, type ExpectClick, type FrameBeat, type InputState, type LocateTargetEx, type ManualActionPayload, type PageCommentEx, type PageReadyPayload } from './protocol'
 import { RULE_KEYS } from './rules'
 import { createPageReader, type PageReader, type RawComment } from './reader'
+import { createTipWatch } from './tips'
 
 export interface AgentTimers {
   setTimeout(fn: () => void, ms: number): unknown
@@ -94,6 +95,7 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
   const isRealClick = deps.isRealClick ?? ((e: MouseEvent) => e.isTrusted)
   const newReader = (): PageReader => createPageReader({ document: doc, href: () => win.location.href, geometry: deps.geometry, now: timers.now })
   const reader = newReader()
+  const tips = createTipWatch({ document: doc, rendered: deps.geometry.rendered, now: timers.now, rows: reader.listRows })
 
   let observer: MutationObserver | undefined
   let timer: unknown
@@ -463,6 +465,11 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
           return { ...reader.readInput(String(payload)), operatorInputCount } satisfies InputState
         case PAGE_CHANNELS_EX.readComments:
           return reader.readComments()
+        case PAGE_CHANNELS_EX.tips: {
+          const watchMs = Number((payload as { watchMs?: number } | null)?.watchMs) || 0
+          if (watchMs > 0) tips.start(watchMs)
+          return tips.read()
+        }
         case PAGE_CHANNELS_EX.scrollCart:
           if (payload && typeof payload === 'object' && 'before' in payload && 'deltaY' in payload) {
             return Date.now() < Number(payload.before) ? reader.scrollCart(Number(payload.deltaY), true) : 0
@@ -493,6 +500,7 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
       started = true
       observer = new (win as Window & typeof globalThis).MutationObserver((changes) => {
         schedule()
+        tips.see(changes)
         // 评论滚出列表就读不到了，列表有新内容时不等下一次全页快照。
         const list = commentList
         if (list?.isConnected && changes.some((m) => m.type !== 'attributes' && list.contains(m.target))) readComments()

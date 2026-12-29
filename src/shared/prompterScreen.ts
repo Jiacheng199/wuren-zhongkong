@@ -6,6 +6,7 @@
  * - 读不到就如实说读不到，不拿旧数据充数。
  */
 
+import type { ProductCardApi, ProductCardConfig } from './productCard'
 import type { PrompterMessagesApi, PrompterPreset } from './prompterMessage'
 
 /** OBS 画面从哪来：camera = OBS 的虚拟摄像头（流畅，是 OBS 输出的整个画面）；source = 软件向 OBS 要某个场景或来源的截图（可以只看一个动画来源） */
@@ -27,6 +28,8 @@ export interface PrompterScreenConfig {
   }
   /** 中控给主播发消息的预设。没有这一项 = 用 DEFAULT_PROMPTER_PRESETS；空数组 = 运营自己删光了 */
   messages?: { presets: PrompterPreset[] }
+  /** 弹商品信息。没有这一项 = 用 DEFAULT_PRODUCT_CARD */
+  productCard?: ProductCardConfig
 }
 
 export const OBS_PICTURE_FPS = { min: 2, max: 20, default: 10 } as const
@@ -149,6 +152,8 @@ export interface PrompterScreenApi {
   toggleFullScreen(): void
   /** 中控给主播发消息。旧版主程序没有 */
   messages?: PrompterMessagesApi
+  /** 弹商品信息。旧版主程序没有 */
+  productCard?: ProductCardApi
 }
 
 declare global {

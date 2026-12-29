@@ -3,7 +3,7 @@
 import { act, createElement as h } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ModelApiInput, ModelApiStatus, ModelApiTestResult, ModelListResult, SessionConfig } from '@shared/types'
+import type { ModelApiInput, ModelApiStatus, ModelApiTestResult, ModelHealth, ModelListResult, SessionConfig } from '@shared/types'
 import { defaultConfig } from '../../main/config/sanitize'
 import { AiPanel } from './AiPanel'
 import { BAILIAN_URL, MEDIA_INTENT_CONFIRM } from './aiLogic'
@@ -270,6 +270,90 @@ describe('一直挂着、切走再切回来', () => {
   })
 })
 
+describe('判断口令用的模型：找得到、看得出通没通', () => {
+  const row = (): HTMLElement => [...host.querySelectorAll<HTMLElement>('.ai-model')].find((r) => r.textContent!.includes('判断口令和播素材'))!
+  let health: ModelHealth
+  const show = async (focus = 0): Promise<void> => {
+    ;(window as unknown as { wzk: Record<string, unknown> }).wzk['getModelHealth'] = async () => health
+    await act(async () => root.render(h(AiPanel, { config: defaultConfig(), onIntent, focus })))
+    await act(async () => undefined)
+  }
+
+  it('这一格写着现在用哪个、最近为什么没答上来，旁边就有“试一下”；看着的时候跟着更新', async () => {
+    vi.useFakeTimers()
+    try {
+      health = { explain: { model: 'm1', host: 'llm.example.test', since: 0, ok: 0, failed: 4, failStreak: 4, oftenSlow: false, lastFail: { at: 0, why: '没按时答，等了 1.5 秒还没答完（上限 1.5 秒）', fix: '多半是这个模型太慢，换个快的' } } }
+      await open(SAVED)
+      act(() => root.unmount())
+      root = createRoot(host)
+      await show()
+      expect(row().textContent).toContain('当前模型：m1')
+      expect(row().textContent).toMatch(/讲解口令：.*没答上来，已经连着 4 次。原因：没按时答.*换个快的/)
+      expect([...row().querySelectorAll('button')].map((b) => b.textContent)).toContain('试一下')
+      health = { explain: { model: 'm1', host: 'llm.example.test', since: 0, ok: 1, failed: 4, failStreak: 0, oftenSlow: false, lastOk: { at: 1, ms: 700 } } }
+      await act(async () => vi.advanceTimersByTimeAsync(3000))
+      expect(row().textContent).toMatch(/答上来了，用了 0\.7 秒/)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([['reply', 0], ['intent', 1]] as const)('点“试一下”通过了：“已经连着几次没答上来”当场就没了，不和“通了”一起挂着（%s）', async (_purpose, nth) => {
+    const bad = { model: 'm1', host: 'llm.example.test', since: 0, ok: 0, failed: 5, failStreak: 5, oftenSlow: false, lastFail: { at: 0, why: '密钥没有权限用这个模型（HTTP 403）', fix: '换个模型' } }
+    health = { reply: bad, explain: bad }
+    await open(SAVED)
+    act(() => root.unmount())
+    root = createRoot(host)
+    await show()
+    const cell = (): string => host.querySelectorAll('.ai-model')[nth + 1]!.textContent!
+    expect(cell()).toContain('已经连着 5 次')
+    ;(window as unknown as { wzk: Record<string, unknown> }).wzk['testModelApi'] = async () => {
+      health = { reply: { ...bad, failStreak: 0 }, explain: { ...bad, failStreak: 0 } }
+      return { ok: true, message: '通了', ms: 300 }
+    }
+    await click(button('试一下', nth))
+    expect(cell()).toContain('通了')
+    expect(cell()).not.toContain('已经连着')
+  })
+
+  it('从告警过来：滚到这一格、亮几秒；再点一次还会亮；自己翻到这一页不亮', async () => {
+    vi.useFakeTimers()
+    const scrolled = vi.fn()
+    ;(HTMLElement.prototype as unknown as { scrollIntoView: unknown }).scrollIntoView = function (this: HTMLElement) {
+      scrolled(this.textContent!.includes('判断口令和播素材'))
+    }
+    try {
+      health = {}
+      await open(SAVED)
+      await show(0)
+      expect(row().classList.contains('lit')).toBe(false)
+      for (const n of [1, 2]) {
+        await show(n)
+        expect(row().classList.contains('lit')).toBe(true)
+        expect(scrolled).toHaveBeenCalledTimes(n)
+        await act(async () => vi.advanceTimersByTimeAsync(6000))
+        expect(row().classList.contains('lit')).toBe(false)
+      }
+      expect(scrolled).toHaveBeenLastCalledWith(true)
+    } finally {
+      vi.useRealTimers()
+      delete (HTMLElement.prototype as unknown as { scrollIntoView?: unknown }).scrollIntoView
+    }
+  })
+
+  it('和评论回复分开选、还没选：占位字的叫法和上面那一格的名字一样', async () => {
+    await open(SAVED)
+    await click(row().querySelector<HTMLElement>('.ai-same input')!)
+    expect(row().querySelector<HTMLInputElement>('input[aria-label="判断主播意思用的模型"]')!.placeholder).toBe('没选就用评论回复的那个')
+  })
+
+  it('旧版主程序没有这个：照常显示，不出错', async () => {
+    await open(SAVED)
+    expect(row().textContent).toContain('当前模型：m1')
+    expect(row().querySelector('.ai-health')).toBeNull()
+  })
+})
+
 describe('两个开关', () => {
   const switches = (): HTMLInputElement[] => [...host.querySelectorAll<HTMLInputElement>('input[role="switch"]')]
   it('打开各自确认，另一个开关的值保留', async () => {
@@ -297,6 +381,21 @@ describe('两个开关', () => {
     expect(host.textContent).toMatch(/接口或模型还没配好，现在不会生效/)
     expect(host.textContent).toMatch(/接口或模型还没配好，打开了也不会生效/)
   })
+})
+
+it('DeepSeek 开着深度思考，试一下太慢：说先关掉它；没开着的、判断口令的照旧说换模型', async () => {
+  const deepseek = { ...SAVED, url: 'https://api.deepseek.com', model: 'deepseek-flash' }
+  const said = async (thinking: boolean, nth: number): Promise<string> => {
+    await open({ ...deepseek, thinking }, { test: { ok: true, message: '通了', ms: 6000 } })
+    await click(button('试一下', nth))
+    const text = host.querySelectorAll('.ai-model')[nth + 1]!.querySelector('.ai-result')!.textContent!
+    act(() => root.unmount())
+    root = createRoot(host)
+    return text
+  }
+  expect(await said(true, 0)).toContain('先关掉上面的“深度思考”再试')
+  expect(await said(true, 1)).toContain('建议换个更快的模型')
+  expect(await said(false, 0)).toContain('建议换个更快的模型')
 })
 
 it('DeepSeek 开关默认关闭，手动切换保存生效', async () => {

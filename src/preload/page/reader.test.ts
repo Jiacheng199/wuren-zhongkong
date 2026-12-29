@@ -736,6 +736,139 @@ describe('评论回复框：边界情况', () => {
   })
 })
 
+describe('RD-0104：左边展开的菜单盖住回复框、按钮', () => {
+  const BOX = { x: 25, y: 486, width: 366, height: 72 }
+  const PANEL = { x: 10, y: 42, width: 192, height: 650 }
+  type Box = typeof BOX
+  const inside = (r: Box, x: number, y: number): boolean => x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height
+
+  /** 照着用户截图摆：1000×700 的屏幕，回复框在左边，cover 这个元素盖在 at 那一块上面 */
+  function covered(html: string, at: Partial<Box> = {}, button?: Box) {
+    page = loadMock('variant=real&live=1')
+    const p = page
+    const area = { ...PANEL, ...at }
+    const holder = p.document.createElement('div')
+    holder.innerHTML = html
+    const cover = holder.firstElementChild!
+    p.document.body.appendChild(cover)
+    const box = p.mock.replyBox()!
+    const explain = p.buttons('讲解')[2]!
+    let scrolled = 0
+    const geometry = {
+      ...p.geometry,
+      scrollIntoView: () => void scrolled++,
+      rect: (el: Element) => (el === box ? BOX : cover.contains(el) ? area : button && el === explain ? button : p.geometry.rect(el)),
+      topElementAt: (x: number, y: number) => {
+        if (cover.isConnected && inside(area, x, y)) return cover.querySelector('li') ?? cover
+        if (inside(BOX, x, y)) return box
+        return button && inside(button, x, y) ? explain : p.document.body
+      }
+    }
+    const reader = createPageReader({ document: p.document, href: () => p.window.location.href, geometry, now: () => 1000 })
+    reader.setRules(REAL_RULES_ON_MOCK)
+    return { reader, cover, locate: () => reader.locate({ type: 'input', key: 'commentInput' }, true), explain: () => reader.locate({ type: 'explainButton', cartIndex: 3 }, true), scrolled: () => scrolled }
+  }
+  const MENU = '<div><div>直播</div><ul><li>直播预告</li><li>直播计划</li><li>直播中控台</li><li>直播明细</li></ul></div>'
+
+  it('菜单盖住左半截：给出右边露着的那一块，说明是菜单；菜单收起来就是整个框', () => {
+    const t = covered(MENU)
+    const found = t.locate()
+    expect(found).toMatchObject({ found: true, visible: true, blockerKind: 'sideMenu', blocker: 'li 192×650，4 个字', text: REPLY_HINT })
+    expect(found.hidden).toBeUndefined()
+    expect(found.rect!.x).toBeGreaterThanOrEqual(202)
+    expect(found.rect!.x + found.rect!.width).toBeLessThanOrEqual(391)
+    expect(t.locate()).toEqual(found)
+    t.cover.remove()
+    expect(t.locate()).toEqual({ found: true, visible: true, rect: BOX, text: REPLY_HINT })
+  })
+
+  it('整个框都被菜单盖住：不可见，说清是左边的菜单；菜单项没有认识的字时按 role 认', () => {
+    expect(covered(MENU, { width: 400 }).locate()).toMatchObject({ visible: false, hidden: 'covered', blockerKind: 'sideMenu', rect: BOX })
+    page!.close()
+    const roles = '<ul role="menu"><li role="menuitem">甲</li><li role="menuitem">乙</li><li role="menuitem">丙</li></ul>'
+    expect(covered(roles, { width: 400 }).locate()).toMatchObject({ visible: false, hidden: 'covered', blockerKind: 'sideMenu' })
+  })
+
+  it.each([
+    ['写了 role 的弹窗', '<div role="dialog"><p>平台公告</p></div>'],
+    ['没写 role 的验证码', '<div><p>请完成安全验证，拖动滑块</p></div>'],
+    ['装在 iframe 里的验证码', '<iframe></iframe>'],
+    ['没写 role 的公告', '<div><h3>平台公告</h3><p>今晚维护</p></div>'],
+    ['只有“我知道了”的提示', '<div><p>规则有更新</p><a>我知道了</a></div>'],
+    ['没写 role 的登录框', '<div><p>登录已过期</p><a>去登录</a></div>'],
+    ['弹窗里正好有菜单项的字', '<div role="dialog">直播预告 直播计划 直播中控台</div>']
+  ])('%s盖住左半截：不找露着的地方，照样算被弹窗挡住', (_name, html) => {
+    const found = covered(html).locate()
+    expect(found).toMatchObject({ visible: false, hidden: 'covered', rect: BOX })
+    expect(found.blockerKind).toBeUndefined()
+  })
+
+  it('“长时间未操作”保护弹窗盖住一部分：认得出来，不给能点的位置', () => {
+    const found = covered('<div role="dialog"><h3>检测到您长时间未操作</h3><p>已自动唤起保护机制</p></div>').locate()
+    expect(found).toMatchObject({ visible: false, hidden: 'covered', blockerKind: 'idleProtection' })
+  })
+
+  it('认不出是什么的浮层：没盖住正中间就点露着的那块，带上它的形状；盖住了正中间就算被挡住，露着再多也不点', () => {
+    const found = covered('<div>提示</div>').locate()
+    expect(found).toMatchObject({ visible: true, blocker: 'div 192×650，2 个字' })
+    expect(found.blockerKind).toBeUndefined()
+    page!.close()
+    // 右边还露着 116 像素宽
+    const middle = covered('<div>提示</div>', { width: 265 }).locate()
+    expect(middle).toMatchObject({ visible: false, hidden: 'covered', rect: BOX, blocker: 'div 265×650，2 个字' })
+    expect(middle.blockerKind).toBeUndefined()
+    page!.close()
+    // 换成左边的菜单，正中间盖住了也点露着的
+    expect(covered(MENU, { width: 265 }).locate()).toMatchObject({ visible: true, blockerKind: 'sideMenu' })
+  })
+
+  it('浮层盖得只剩一条：算被挡住，不说成“不在屏幕内”', () => {
+    // 正中间露着，露出来的只有一小条
+    const thin = covered('<div>提示</div>', { x: 0, width: 1000, y: 486, height: 63 }).locate()
+    expect(thin).toMatchObject({ visible: false, hidden: 'covered' })
+  })
+
+  it('“讲解”按钮不放宽：盖住一角就不可见，说清是菜单；别的东西盖住一角和以前一样', () => {
+    const corner: Box = { x: 180, y: 100, width: 60, height: 30 }
+    expect(covered(MENU, {}, corner).explain()).toMatchObject({ found: true, visible: false, hidden: 'covered', blockerKind: 'sideMenu', rect: corner })
+    page!.close()
+    const other = covered('<div>提示</div>', {}, corner).explain()
+    expect(other).toMatchObject({ found: true, visible: false, hidden: 'offscreen' })
+    expect(other.blockerKind).toBeUndefined()
+  })
+
+  it('铺满屏幕的抽屉、右边的下拉菜单：不当成左边的菜单', () => {
+    const full = covered(MENU, { x: 0, y: 0, width: 1000, height: 700 }).locate()
+    expect(full).toMatchObject({ visible: false, hidden: 'covered' })
+    expect(full.blockerKind).toBeUndefined()
+    page!.close()
+    const right = covered(MENU, { x: 250 }).locate()
+    expect(right.visible).toBe(true)
+    expect(right.blockerKind).toBeUndefined()
+    expect(right.rect!.x + right.rect!.width).toBeLessThanOrEqual(250)
+  })
+})
+
+describe('假页面：左边的悬停菜单', () => {
+  it('鼠标进来展开，离开后收起；menustuck 收不起来', async () => {
+    const move = (p: MockPage, type: string): void => {
+      const Mouse = (p.window as unknown as { MouseEvent: typeof MouseEvent }).MouseEvent
+      p.document.querySelector('.sm_T4')!.dispatchEvent(new Mouse(type))
+    }
+    for (const stuck of [false, true]) {
+      const p = open(`variant=real&live=1&menu=1${stuck ? '&fault=menustuck' : ''}`, REAL_RULES_ON_MOCK).page
+      expect(p.mock.menuOpen()).toBe(false)
+      move(p, 'mouseenter')
+      expect(p.mock.menuOpen()).toBe(true)
+      move(p, 'mouseleave')
+      await new Promise((done) => setTimeout(done, 260))
+      expect(p.mock.menuOpen()).toBe(stuck)
+      expect(p.mock.state).toMatchObject({ menuLeaves: 1, menuClicks: 0 })
+      p.close()
+    }
+  })
+})
+
 describe('RD-0058：隐藏工作页 trackScroll 与 restoreScroll 保护首次滚动位置', () => {
   it('多次滚入后 restoreScroll 只还原回首次滚动前的横纵向位置，未传 trackScroll 不记录', () => {
     const { page, reader } = open()

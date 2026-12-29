@@ -5,8 +5,11 @@
 .pmsg-line .op-input { height: 26px; padding: 0 8px; font-size: 13px; }
 .pmsg-line .btn:disabled { opacity: .45; cursor: not-allowed; }
 .pmsg-label { flex: none; color: var(--sub); font-size: 12px; }
+.pmsg-line .pmsg-card, .pmsg-chips .pmsg-card { flex: none; height: 26px; padding: 0 9px; border-color: var(--info); font-size: 12px; white-space: nowrap; }
+/* 最窄的控制台：让出“给主播”三个字的地方，预设还能露两条 */
+@media (max-width: 400px) { .pmsg-label { display: none; } }
 .pmsg-none { flex: 1; min-width: 0; color: var(--muted); font-size: 12px; }
-.pmsg-closed { flex: 1; min-width: 0; color: var(--warn); }
+.pmsg-closed { flex: 1; min-width: 0; color: var(--warn); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* 平时只露一行，放不下的整个换到看不见的第二行。用 clip：hidden 的还能被滚开，同一个位置就换成了别的预设 */
 .pmsg-chips { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 5px; }
 .pmsg-line .pmsg-chips { height: 26px; overflow: clip; overflow-clip-margin: 4px; }
@@ -21,6 +24,11 @@
 .wzk-scroll { anchor-name: --console-scroll; }
 .pmsg-float { position: fixed; z-index: 5; left: 0; right: 0; top: min(anchor(--console-pending bottom, 100vh), anchor(--console-scroll top)); bottom: anchor(--console-scroll bottom); display: flex; flex-direction: column; justify-content: flex-end; pointer-events: none; }
 .pmsg-pop { max-height: 100%; display: flex; flex-direction: column; gap: 7px; padding: 8px 12px; border-top: 1px solid var(--info); background: var(--panel); box-shadow: 0 -6px 18px rgba(0, 0, 0, .45); pointer-events: auto; }
+/* 正在写评论回复，滚动区又矮（窗口矮，或者有等你处理的）：两行会把输入框整个盖住，先只留发给主播的那一行。商品信息到点自己收；“没显示出来”是提醒，不收 */
+.wzk-fixed:has(> .pending) + .wzk-scroll:has(details[open] .ca-form) ~ .pmsg .pmsg-line:has(.pmsg-popped):not(:has(.tone-warn)):has(+ .pmsg-line) { display: none; }
+@media (max-height: 620px) {
+  .wzk-scroll:has(details[open] .ca-form) ~ .pmsg .pmsg-line:has(.pmsg-popped):not(:has(.tone-warn)):has(+ .pmsg-line) { display: none; }
+}
 .pmsg-warning { flex: none; color: var(--danger); font-size: 12px; }
 .pmsg-edit { height: 26px; padding: 0 4px; border: 0; background: none; color: var(--sub); font-size: 12px; text-decoration: underline; text-underline-offset: 3px; }
 /* 已经发出去的：提词屏上现在的一两条 */

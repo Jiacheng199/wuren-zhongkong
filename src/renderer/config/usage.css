@@ -10,6 +10,11 @@
 .usage .grid thead th:not(:first-child) { text-align: right; }
 .usage .grid tbody th { max-width: 270px; white-space: normal; }
 .usage .grid tbody tr:first-child { font-weight: 600; }
+.usage .usage-overview tbody tr:first-child { font-weight: inherit; }
+.usage-overview :is(td, th) { vertical-align: top; }
+.usage-overview td > b { font-size: 15px; }
+.usage-overview small { display: block; color: #aab0ba; font-weight: 400; white-space: normal; }
+.usage details p { margin: 6px 0; }
 .usage .grid button { font-size: 13px; text-align: left; max-width: 100%; background: transparent; border-color: transparent; color: #a9ccff; padding: 4px 8px; }
 .usage .grid tr:has([aria-pressed=true]) { background: #172b48; }
 .usage .grid tr:has([aria-pressed=true]) th { box-shadow: inset 3px 0 #8fb8f6; }

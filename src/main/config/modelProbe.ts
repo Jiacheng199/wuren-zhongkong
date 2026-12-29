@@ -1,7 +1,8 @@
 /**
  * AI 模型接口的两个“试一下”（运营在“AI 模型”页手动点才会发请求）：
  * - list：向接口读可用的模型名（GET {地址}/models，OpenAI 兼容格式）。
- * - test：按用途测试。回复评论发一个最小的请求；判断主播意思用真实的提示词问一句现编的话，1.5 秒内答对才算通过。
+ * - test：按用途测试。回复评论发一个最小的请求；判断主播意思用真实的提示词问一句现编的话，1.5 秒内答对才算通过，
+ *   没答完就多等一会儿，告诉运营它到底要多久。
  *
  * 密钥只放在请求头里；返回的说明里不带密钥，也不带服务器返回的原文（测试里的报错原文由模型客户端截短并抹掉密钥）。
  */
@@ -9,14 +10,17 @@ import type { ModelApiStatus, ModelApiTestResult, ModelListResult, ModelPurpose 
 import { testReplyModel, type FetchLike, type ModelApi } from '../comments/model'
 import { createIntentJudge, type IntentJudgeInput } from '../voice/intentJudge'
 import { MAX_MODEL, type ModelApiConnection, type ModelApiStore } from './modelApi'
+import { describeFailure } from './modelHealth'
 
 export const LIST_TIMEOUT_MS = 8000
 /** 返回体最多读这么多字节，超了就不读了 */
 export const LIST_MAX_BYTES = 4 * 1024 * 1024
 /** 最多列出多少个模型 */
 export const LIST_MAX_MODELS = 500
-/** 和直播时判断主播意思的超时一致 */
+/** 和直播时判断主播意思的超时一致：超过这个就算没通过 */
 export const INTENT_TIMEOUT_MS = 1500
+/** 试一下时多等一会儿，好说清它到底要多久；直播时不会等这么久 */
+export const INTENT_TEST_WAIT_MS = 10_000
 
 export type ListFetch = (url: string, init: { method: 'GET'; headers: Record<string, string>; redirect: 'manual'; signal: AbortSignal }) => Promise<Response>
 
@@ -145,30 +149,28 @@ const INTENT_SAMPLE: IntentJudgeInput = {
 const FALLBACK = '直播时答不上来会按规则走'
 
 export async function testIntentModel(api: ModelApi, options: { fetch?: FetchLike } = {}): Promise<ModelApiTestResult> {
-  const judge = createIntentJudge({ getModelApi: () => ({ ...api, testing: true }), timeoutMs: INTENT_TIMEOUT_MS, ...(options.fetch ? { fetch: options.fetch } : {}) })
+  const judge = createIntentJudge({ getModelApi: () => ({ ...api, testing: true }), timeoutMs: INTENT_TEST_WAIT_MS, ...(options.fetch ? { fetch: options.fetch } : {}) })
   const r = await judge.judge(INTENT_SAMPLE)
   const { ms } = r
   const limit = `${INTENT_TIMEOUT_MS / 1000} 秒`
   if (r.ok) {
-    if (ms > INTENT_TIMEOUT_MS) return { ok: false, message: `太慢：用了 ${ms} 毫秒，要在 ${limit}内答完。${FALLBACK}，建议换个更快的模型`, ms }
+    if (ms > INTENT_TIMEOUT_MS) return { ok: false, message: `太慢：接口是通的，但用了 ${ms} 毫秒，要在 ${limit}内答完。${FALLBACK}，换个更快的模型`, ms }
     if (r.explain && r.cartIndex === 3) return { ok: true, message: `通了，答对了，用时 ${ms} 毫秒。直播时超过 ${limit}没答会按规则走`, ms }
     return { ok: false, message: `接口通了（用时 ${ms} 毫秒），但答错了：“${INTENT_SAMPLE.text}”应该判断为要讲 3 号。建议换个模型`, ms }
   }
-  if (r.kind === 'timeout') return { ok: false, message: `太慢：超过 ${limit}没答。${FALLBACK}，建议换个更快的模型`, ms }
-  if (r.kind === 'invalid') return { ok: false, message: `接口有回应（用时 ${ms} 毫秒），但回答用不了：${r.error}。${FALLBACK}，建议换个模型`, ms }
+  if (r.kind === 'timeout') return { ok: false, message: `等了 ${INTENT_TEST_WAIT_MS / 1000} 秒都没答：连不上，或者这个模型太慢（要在 ${limit}内答完）。${FALLBACK}，换个更快的模型再试`, ms }
+  if (r.kind === 'invalid') return { ok: false, message: `接口有回应（用时 ${ms} 毫秒），但回答用不了：${r.error}。${describeFailure({ kind: 'invalid', error: r.error }, ms).fix}。${FALLBACK}`, ms }
   if (r.kind === 'notConfigured') return { ok: false, message: '接口没填好：地址要以 https:// 开头，模型名和密钥都要填', ms }
-  const status = Number(/^HTTP (\d{3})/.exec(r.error)?.[1])
-  if (status === 401 || status === 403) return { ok: false, message: `密钥不对或没有权限（${r.error}）`, ms }
-  if (status === 404 || status === 400) return { ok: false, message: `模型名或接口地址不对（${r.error}）`, ms }
-  if (status) return { ok: false, message: `接口报错（${r.error}）`, ms }
-  return { ok: false, message: `连不上接口：${r.error}`, ms }
+  const status = 'status' in r ? r.status : undefined
+  const { why, fix } = describeFailure({ kind: 'error', error: r.error, ...(status ? { status } : {}) }, ms)
+  return { ok: false, message: `没通：${why}。${fix}`, ms }
 }
 
 /** 还缺什么：返回给运营看的一句话；都填了返回 undefined。不传 purpose 时不看模型名 */
 export function missingItem(status: ModelApiStatus, purpose?: ModelPurpose): string | undefined {
   if (!status.url) return '还没填接口地址，填好保存后再试'
   if (purpose && !(status.model || (purpose === 'intent' && status.intentModel))) {
-    return `还没填“${purpose === 'intent' ? '判断主播意思' : '回复评论'}”用的模型名，填好保存后再试`
+    return `还没填“${purpose === 'intent' ? '判断口令和播素材' : '评论回复'}”用的模型名，填好保存后再试`
   }
   if (!status.hasKey) {
     return status.useAsrKey ? '选了用语音服务密钥，但语音服务密钥还没填，到“这台电脑”里填好后再试' : '还没填 API Key，填好保存后再试'

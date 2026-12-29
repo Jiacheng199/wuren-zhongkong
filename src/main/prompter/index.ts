@@ -1,12 +1,15 @@
 /** 提词屏的 OBS 画面、下单提示、实时评论：装配和 IPC。各块的逻辑在同目录的三个文件里。 */
 import { BrowserWindow, type IpcMain, type WebContents } from 'electron'
 import type { PageComment } from '@shared/adapter'
+import { PRODUCT_CARD_IPC } from '@shared/productCard'
 import { PROMPTER_MESSAGE_IPC } from '@shared/prompterMessage'
 import { DEFAULT_PROMPTER_SCREEN, PROMPTER_SCREEN_IPC, type PrompterScreenConfig, type PrompterScreenState } from '@shared/prompterScreen'
+import type { EngineState } from '@shared/types'
 import { createLiveCommentFeed } from './liveComments'
 import { createObsPicture, type ObsReader } from './obsPicture'
 import { createPrompterMessages, type PrompterMessagesOptions } from './messages'
 import { createOrderAlertTracker } from './orderAlert'
+import { createProductCards, type ProductCardsOptions } from './productCard'
 
 export interface PrompterScreen {
   getState(): PrompterScreenState
@@ -19,16 +22,20 @@ export interface PrompterScreen {
   screenRoomChanged(): void
   ingestComment(comment: PageComment): void
   obsChanged(): void
+  /** 现在讲解的是哪一款：弹商品信息用 */
+  noteExplain(explain: EngineState['currentExplain']): void
   dispose(): void
 }
 
-export function installPrompterScreen(options: { ipcMain: Pick<IpcMain, 'handle' | 'on' | 'removeHandler' | 'removeListener'>; getObs(): ObsReader | undefined; log?: PrompterMessagesOptions['log'] }): PrompterScreen {
+export function installPrompterScreen(options: { ipcMain: Pick<IpcMain, 'handle' | 'on' | 'removeHandler' | 'removeListener'>; getObs(): ObsReader | undefined; pickCard: ProductCardsOptions['pick']; log?: PrompterMessagesOptions['log'] & ProductCardsOptions['log'] }): PrompterScreen {
   const { ipcMain } = options
   /** 只往订阅过的窗口推：评论带昵称，不广播给所有界面 */
   const subscribers = new Set<WebContents>()
   const watchers = new Set<WebContents>()
   /** 收中控消息的界面：提词屏和控制台 */
   const messageViews = new Set<WebContents>()
+  /** 收商品信息的界面：提词屏和控制台 */
+  const cardViews = new Set<WebContents>()
   const send = (targets: Set<WebContents>, channel: string, payload: unknown): void => {
     for (const wc of targets) if (!wc.isDestroyed()) wc.send(channel, payload)
   }
@@ -43,10 +50,14 @@ export function installPrompterScreen(options: { ipcMain: Pick<IpcMain, 'handle'
 
   const messages = createPrompterMessages({ onChange: (s) => send(messageViews, PROMPTER_MESSAGE_IPC.changed, s), ...(options.log ? { log: options.log } : {}) })
 
+  const cards = createProductCards({ pick: options.pickCard, onChange: (s) => send(cardViews, PRODUCT_CARD_IPC.changed, s), ...(options.log ? { log: options.log } : {}) })
+
   const forget = (wc: WebContents): void => {
     subscribers.delete(wc)
     messageViews.delete(wc)
+    cardViews.delete(wc)
     messages.setScreenOpen(subscribers.size > 0)
+    cards.setScreenOpen(subscribers.size > 0)
     if (watchers.delete(wc)) obs.setWatching(watchers.size > 0)
   }
   const known = new WeakSet<WebContents>()
@@ -66,6 +77,7 @@ export function installPrompterScreen(options: { ipcMain: Pick<IpcMain, 'handle'
     subscribers.add(e.sender)
     // 只有提词屏会订阅，订阅了就是开着
     messages.setScreenOpen(true)
+    cards.setScreenOpen(true)
     return getState()
   })
   ipcMain.handle(PROMPTER_MESSAGE_IPC.get, (e) => {
@@ -80,6 +92,17 @@ export function installPrompterScreen(options: { ipcMain: Pick<IpcMain, 'handle'
     if (subscribers.has(e.sender)) messages.shown(ids)
   }
   ipcMain.on(PROMPTER_MESSAGE_IPC.shown, onShown)
+  ipcMain.handle(PRODUCT_CARD_IPC.get, (e) => {
+    track(e.sender)
+    cardViews.add(e.sender)
+    return cards.getState()
+  })
+  ipcMain.handle(PRODUCT_CARD_IPC.show, () => cards.show())
+  ipcMain.handle(PRODUCT_CARD_IPC.hide, () => cards.hide())
+  const onCardShown = (e: Electron.IpcMainEvent, id: unknown): void => {
+    if (subscribers.has(e.sender)) cards.shown(id)
+  }
+  ipcMain.on(PRODUCT_CARD_IPC.shown, onCardShown)
   ipcMain.handle(PROMPTER_SCREEN_IPC.obsSources, () => obs.listSources())
   const onWatch = (e: Electron.IpcMainEvent, on: unknown): void => {
     track(e.sender)
@@ -102,6 +125,7 @@ export function installPrompterScreen(options: { ipcMain: Pick<IpcMain, 'handle'
       orders.setEnabled(c.orderAlert.enabled)
       comments.setConfig(c.liveComments)
       obs.setConfig(c.obs)
+      cards.setConfig(c.productCard)
     },
     setLive(at) {
       orders.setLive(at)
@@ -112,6 +136,7 @@ export function installPrompterScreen(options: { ipcMain: Pick<IpcMain, 'handle'
     screenRoomChanged: orders.newRoom,
     ingestComment: (comment) => comments.ingest(comment),
     obsChanged: () => obs.obsChanged(),
+    noteExplain: cards.noteExplain,
     dispose() {
       ipcMain.removeHandler(PROMPTER_SCREEN_IPC.subscribe)
       ipcMain.removeHandler(PROMPTER_SCREEN_IPC.obsSources)
@@ -119,12 +144,16 @@ export function installPrompterScreen(options: { ipcMain: Pick<IpcMain, 'handle'
       ipcMain.removeListener(PROMPTER_SCREEN_IPC.toggleFullScreen, onToggle)
       for (const c of [PROMPTER_MESSAGE_IPC.get, PROMPTER_MESSAGE_IPC.send, PROMPTER_MESSAGE_IPC.withdraw]) ipcMain.removeHandler(c)
       ipcMain.removeListener(PROMPTER_MESSAGE_IPC.shown, onShown)
+      for (const c of [PRODUCT_CARD_IPC.get, PRODUCT_CARD_IPC.show, PRODUCT_CARD_IPC.hide]) ipcMain.removeHandler(c)
+      ipcMain.removeListener(PRODUCT_CARD_IPC.shown, onCardShown)
       messages.dispose()
+      cards.dispose()
       comments.dispose()
       obs.dispose()
       subscribers.clear()
       watchers.clear()
       messageViews.clear()
+      cardViews.clear()
     }
   }
 }

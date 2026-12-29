@@ -124,6 +124,7 @@ describe('模型起草回复', () => {
         level: 'confirm',
         reason: { type: 'comment', text: '什么时候到', byModel: true },
         replyText: '@测试用户A 下单后 48 小时内发货',
+        replyBody: '下单后 48 小时内发货',
         summary: '回复“什么时候到”：下单后 48 小时内发货'
       }
     ])
@@ -134,6 +135,14 @@ describe('模型起草回复', () => {
       products: [{ cartIndex: 3, title: '测试小白鞋', price: 99 }],
       currentExplain: { cartIndex: 3, title: '测试小白鞋' }
     })
+  })
+
+  it('RD-0104：昵称里有一长串数字的不带 @，50 个字都留给正文', async () => {
+    const { say, submitted, inputs } = setup()
+    say('用户1234567890123', '什么时候到')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(submitted.map((r) => r.replyText)).toEqual(['下单后 48 小时内发货'])
+    expect(inputs[0]).not.toHaveProperty('maxChars')
   })
 
   it('发给模型的东西里没有昵称', async () => {

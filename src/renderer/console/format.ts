@@ -82,7 +82,9 @@ export const KIND_LABEL: Record<ActionKind, string> = {
   replyComment: '回复评论'
 }
 
-export function actionStatusLabel(status: ActionStatus): { text: string; tone: Tone } {
+/** checking：回复按过回车，还在看有没有出现，这时的“失败”不是最后的结果。平台已经说了不让发的（detail 里写着没发出去）照写失败 */
+export function actionStatusLabel(status: ActionStatus, checking = false, detail = ''): { text: string; tone: Tone } {
+  if (checking && !detail.startsWith('没发出去：')) return { text: '确认中', tone: 'warn' }
   switch (status) {
     case 'hinted':
       return { text: '已提示', tone: 'info' }
@@ -139,7 +141,7 @@ export const ALERT_CODE_LABEL: Record<AlertCode, string> = {
   asrError: '语音识别出错',
   mediaPlayFailed: '素材播放失败',
   backupFailed: '云端备份没传上去',
-  voiceJudgeDown: 'AI 模型连不上，按规则判断',
+  voiceJudgeDown: 'AI 模型没答上来，按规则走',
   takeoverHotkeyDown: '接管快捷键用不了',
   screenDown: '直播大屏没连上',
   other: '其他'

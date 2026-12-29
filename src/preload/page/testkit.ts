@@ -49,9 +49,13 @@ export interface MockApi {
     replies: string[]
     /** 发给主播看板的消息 */
     hostMessages: string[]
+    /** 左边的悬停菜单收到几次“鼠标离开”、被点了几次 */
+    menuLeaves: number
+    menuClicks: number
   }
   replyBox(): HTMLTextAreaElement | null
   hostBox(): HTMLTextAreaElement | null
+  menuOpen(): boolean
   addComment(user: string, text: string): void
   setOnline(n: number): void
   openOverlay(): void

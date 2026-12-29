@@ -15,7 +15,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync,
 import { join } from 'node:path'
 import { IPC } from '@shared/ipc'
 import type { UsageFeature } from '../admin/usage'
-import type { ModelApiInput, ModelApiStatus, ModelApiTestResult, ModelListResult, ModelPurpose } from '@shared/types'
+import type { ModelApiInput, ModelApiStatus, ModelApiTestResult, ModelHealth, ModelListResult, ModelPurpose, ModelUse } from '@shared/types'
 
 /** Electron safeStorage 用到的那几个方法；单元测试传假的 */
 export interface SafeStorageLike {
@@ -37,11 +37,35 @@ export interface ModelApiStoreOptions {
   isPackaged?: boolean
   fileName?: string
   onUsage?: ModelApiEffective['onUsage']
+  /** 每次用模型的结果（试一下的不算），给 modelHealth.ts 记 */
+  onCall?: ModelApiEffective['onCall']
+}
+
+/** 问了模型一次的结果。只有用的哪个、多久、为什么没成，没有问了什么、答了什么，也没有密钥 */
+export interface ModelCall {
+  feature: ModelUse
+  model: string
+  url: string
+  ms: number
+  /** 没答上来的原因；没有就是答上来了 */
+  failure?: ModelFailure
+}
+export interface ModelFailure {
+  kind: 'timeout' | 'error' | 'invalid'
+  /** 出错的原话（密钥已抹掉） */
+  error: string
+  /** 接口返回的 HTTP 状态；没有就是没连上 */
+  status?: number
+  /** 最多等多久（毫秒），超时才有 */
+  limitMs?: number
+  /** 起草评论回复时开着 DeepSeek 的“深度思考” */
+  thinking?: true
 }
 
 export interface ModelApiEffective {
   thinking?: boolean
   testing?: boolean
+  onCall?: (call: ModelCall) => void
   onUsage?: (model: string, usage: unknown, feature: UsageFeature, url: string) => void
   url: string
   model: string
@@ -305,6 +329,7 @@ export function createModelApiStore(options: ModelApiStoreOptions): ModelApiStor
       const api: ModelApiEffective = { ...conn, model }
       if (stored?.thinking) api.thinking = true
       if (options.onUsage) api.onUsage = options.onUsage
+      if (options.onCall) api.onCall = options.onCall
       return api
     },
     getConnection,
@@ -326,7 +351,7 @@ export interface IpcMainLike {
 }
 
 /**
- * 注册四个通道：读状态、保存、按用途测试、读模型列表。test、list 由外面注入（见 modelProbe.ts）。
+ * 注册五个通道：读状态、保存、按用途测试、读模型列表、最近答得怎么样。test、list、health 由外面注入（见 modelProbe.ts、modelHealth.ts）。
  * 返回给界面的东西里没有密钥。
  */
 export function registerModelApiIpc(options: {
@@ -334,8 +359,10 @@ export function registerModelApiIpc(options: {
   store: ModelApiStore
   test: (purpose: ModelPurpose) => Promise<ModelApiTestResult>
   list: () => Promise<ModelListResult>
+  health?: () => ModelHealth
 }): void {
   const { ipcMain, store, test, list } = options
+  ipcMain.handle(IPC.getModelHealth, () => options.health?.() ?? {})
   ipcMain.handle(IPC.getModelApi, () => store.getStatus())
   ipcMain.handle(IPC.setModelApi, (_e, input: unknown) => {
     if (!input || typeof input !== 'object') throw new Error('接口设置格式不对')

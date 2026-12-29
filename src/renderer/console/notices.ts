@@ -2,7 +2,7 @@
  * 控制台上各种提示点了去哪、没内容时占不占位置、引擎给的原因怎么写得让人看懂。
  * 纯函数，不碰 React、不碰 window。
  */
-import type { ConfigSection } from '@shared/ipc'
+import type { ConfigFocus, ConfigSection } from '@shared/ipc'
 import type { Alert, AlertCode, TimelineRule, UpcomingItem } from '@shared/types'
 import type { BackupStatus } from '../../main/backup/types'
 import { statusView, type StatusView } from '../backup-config/logic'
@@ -17,6 +17,11 @@ const ALERT_SECTION: Partial<Record<AlertCode, ConfigSection>> = {
 
 export function alertSection(code: AlertCode): ConfigSection | undefined {
   return ALERT_SECTION[code]
+}
+
+/** “去设置”还要指到那一页的哪一格 */
+export function alertFocus(code: AlertCode): ConfigFocus | undefined {
+  return code === 'voiceJudgeDown' ? 'intentModel' : undefined
 }
 
 /**

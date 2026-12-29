@@ -78,7 +78,8 @@ describe('操作台：正在讲解的那一行“再弹一次”', () => {
       keepWaiting: false,
       msg: { cartIndex: 3, text: '已再弹一次讲解卡，持续讲解接上了', tone: 'info' }
     })
-    expect(afterExplainNow({ cartIndex: 3, startedAt: T, repop: true }, { ok: true }).msg?.text).toBe('已再弹一次讲解卡，持续讲解接上了')
+    // 没有说明：这一行还没核对上，软件在页面上找，没弹也没接上，接着等结果
+    expect(afterExplainNow({ cartIndex: 3, startedAt: T, repop: true }, { ok: true })).toEqual({ keepWaiting: true, msg: null })
   })
 
   it('失败：结束，红字显示 message', () => {
@@ -112,6 +113,16 @@ describe('“接上持续讲解”入口', () => {
     expect(keepResumeEntry({ ...base, keepExplain: { cartIndex: 3, since: T, count: 1 } })).toBeNull()
     expect(keepResumeEntry({ ...base, explainingIndex: undefined })).toBeNull()
     expect(keepResumeEntry({ ...base, keepEnabled: false })).toBeNull()
+  })
+
+  it('恢复后在等着自己接上：写明在等什么；不知道在讲几号时没有序号（也就没有“现在接上”）；接上了、配置里关了就没有', () => {
+    const away = { ...base, keepWaiting: { reason: 'rowAway' as const, cartIndex: 3 } }
+    expect(keepResumeEntry(away)).toEqual({ cartIndex: 3, text: '等着续弹 3 号', waitingFor: '这一行读不到，读到就接', label: '现在接上' })
+    const unread = keepResumeEntry({ ...base, explainingIndex: undefined, keepWaiting: { reason: 'unread' } })
+    expect(unread).toMatchObject({ text: '等着续弹', waitingFor: '还没读到谁在讲解，读到就自动接' })
+    expect(unread).not.toHaveProperty('cartIndex')
+    expect(keepResumeEntry({ ...away, keepExplain: { cartIndex: 3, since: T, count: 0 } })).toBeNull()
+    expect(keepResumeEntry({ ...away, keepEnabled: false })).toBeNull()
   })
 
   it('配置取不到时照样显示（由引擎决定能不能接）', () => {

@@ -67,6 +67,11 @@ export interface PageBridgeEx extends PageBridge {
   /** 读评论列表，旧的在前、新的在后（回复评论后回读用；平时的新评论走 onComment） */
   readComments(): Promise<{ user: string; text: string }[]>
   /**
+   * 从现在起留意页面上弹出来的平台提示 ms 毫秒（只读），之前记下的清掉。
+   * 返回值用来读这一次留意到的文字，原样，过了时间也能读；又从头留意了就是 undefined，不会读到下一条回复的提示
+   */
+  watchTips(ms: number): Promise<() => Promise<string[] | undefined>>
+  /**
    * 把一段文字一次送进页面上当前有输入焦点的元素（所以要先点一下输入框、确认焦点在它上面）。
    * 页面收到的是一次真实的输入事件，不产生按键事件；不直接改输入框的值。中文、表情符号都可以。
    * signal 中止后不再发。
@@ -76,6 +81,11 @@ export interface PageBridgeEx extends PageBridge {
   pressEnter(signal?: AbortSignal, check?: () => Promise<void>): Promise<void>
   /** signal 中止后不会再发任何鼠标事件，并抛出 ClickAbortedError */
   clickAt(rect: Rect, signal?: AbortSignal, recheck?: () => Promise<void>): Promise<void>
+  /**
+   * 告诉页面“鼠标已经离开了”，让鼠标移上去才展开的菜单自己收起来（RD-0104）。不是点击，页面上什么都不会触发。
+   * 原页藏起来以后收不到真的鼠标离开，菜单会一直开着。只能对藏着的原页用，要不要发由调用的地方判断。
+   */
+  leaveMouse?(): void
   /** 购物车列表现在画出了哪些行、能往哪边滚（虚拟列表：没画出来的行不存在） */
   cartView(options?: { passive?: boolean }): Promise<CartView>
   /**
@@ -122,6 +132,8 @@ export function createPageBridge(webContents: PageWebContents, options: PageBrid
   let rules = options.rules
   let seq = 0
   let disposed = false
+  /** 第几次留意平台提示 */
+  let tipWatch = 0
   const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>()
   const snapshotListeners = new Set<(s: PageSnapshotEx) => void>()
   const commentListeners = new Set<(c: PageComment) => void>()
@@ -209,6 +221,11 @@ export function createPageBridge(webContents: PageWebContents, options: PageBrid
     readForm: (key: string) => request<FormState>(PAGE_CHANNELS_EX.readForm, key),
     readInput: (key: string) => request<InputState>(PAGE_CHANNELS_EX.readInput, key),
     readComments: () => request<{ user: string; text: string }[]>(PAGE_CHANNELS_EX.readComments, null),
+    async watchTips(ms) {
+      const mine = ++tipWatch
+      await request<string[]>(PAGE_CHANNELS_EX.tips, { watchMs: ms })
+      return async () => (mine === tipWatch ? request<string[]>(PAGE_CHANNELS_EX.tips, null) : undefined)
+    },
 
     async insertText(text, signal) {
       if (signal?.aborted) throw new ClickAbortedError()
@@ -270,6 +287,12 @@ export function createPageBridge(webContents: PageWebContents, options: PageBrid
       webContents.sendInputEvent({ type: 'mouseMove', x, y })
       webContents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 })
       webContents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 })
+    },
+
+    leaveMouse() {
+      if (disposed || webContents.isDestroyed()) return
+      // 坐标给在页面外面：页面以后重新排版时，不会又当成鼠标停在哪个东西上
+      webContents.sendInputEvent({ type: 'mouseLeave', x: -1, y: -1 })
     },
 
     cartView: (options) => request<CartView>(PAGE_CHANNELS_EX.cartView, { passive: options?.passive === true }),

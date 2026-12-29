@@ -183,7 +183,7 @@ export function CommentsPanel(props: {
           )}
           {reply.enabled && !useModel && !usableAnswers && <p className="warn note">⚠ 标准答案库里还没有能用的回答，现在不会有回复。</p>}
         </div>
-        <Toggle label="回复前面加上 @昵称" desc="读不到昵称的评论就不回复。" checked={reply.mentionAuthor === true} onChange={(mentionAuthor) => setReply({ mentionAuthor })} />
+        <Toggle label="回复前面加上 @昵称" desc="读不到昵称的评论就不回复。昵称里有一长串数字的不带 @，只发正文。" checked={reply.mentionAuthor === true} onChange={(mentionAuthor) => setReply({ mentionAuthor })} />
         <Fold title="间隔和上限" summary={`两条至少隔 ${reply.minIntervalSec} 秒 · 一场最多 ${reply.maxPerSession} 条`}>
           {range('minIntervalSec', '两条回复至少隔多久', '没隔够时间的评论，先不回复。', '秒')}
           {range('maxPerSession', '一场最多发几条', '发满以后这一场不再回复。', '条')}

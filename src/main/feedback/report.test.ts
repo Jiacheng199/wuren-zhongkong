@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_LIMITS, DEFAULT_VOICE, type EngineState, type LogEntry, type SessionConfig } from '@shared/types'
 import type { FeedbackSectionId } from '@shared/feedback'
 import { createEngine } from '../engine'
+import { digestTips } from '../executor/replyTips'
 import { toLogInput } from '../media/log'
 import { createMemoryLogStore } from '../store'
 import { createRedactor } from './redact'
@@ -123,6 +124,39 @@ describe('过滤', () => {
     expect(texts({ state: { ...state, alerts: engine.getState().alerts } }).alerts).toMatch(/还在：运营手动回复评论（内容没带）$/)
   })
 
+  it('RD-0104：没发出去的原因和平台提示带得出来，评论、回复、昵称还是不带；告警只有一行', async () => {
+    const logStore = createMemoryLogStore()
+    const engine = createEngine({ logStore })
+    engine.setConfig({ ...config, commentReply: { enabled: true, level: 'confirm', minIntervalSec: 30, maxPerSession: 60 } })
+    engine.setExecutor({ execute: () => Promise.resolve({ ok: false, verified: false, pressed: true, detail: '没发出去：5 秒内评论列表里没有读到“@小鹿爱吃糖 亲，48 小时…”。平台提示：发送太频繁，请稍后再试' }) })
+    engine.resume()
+    const r = engine.submit({ kind: 'replyComment', feature: 'F4', level: 'confirm', replyText: '@小鹿爱吃糖 亲，48 小时内发货', replyBody: '亲，48 小时内发货', summary: '回复“身高一六零穿几码”：亲，48 小时内发货', reason: { type: 'comment', text: '身高一六零穿几码' } })
+    engine.confirm(r.id)
+    await vi.advanceTimersByTimeAsync(2000)
+    const logs = logStore.recent(100).reverse()
+    expect(JSON.stringify([logs, engine.getState().alerts])).not.toContain('小鹿爱吃糖')
+    const out = buildSections(input({ now: Date.now(), logs, state: { ...state, alerts: engine.getState().alerts } }))
+    for (const leaked of ['一六零', '48 小时']) expect(JSON.stringify(out)).not.toContain(leaked)
+    expect(out.find((s) => s.id === 'log')!.text).toContain('平台提示：发送太频繁，请稍后再试')
+    expect(out.find((s) => s.id === 'alerts')!.text.split('\n')).toEqual([expect.stringMatching(/还在：回复评论：没发出去.*平台提示：发送太频繁，请稍后再试$/)])
+  })
+
+  it('平台提示里引用了别人的评论、被截短的回复：反馈里只留提示的意思，原文一个字都不带', async () => {
+    const reply = '亲，这款按皮鞋码拍'
+    const tips = digestTips(['评论“鞋子掉皮是不是假货”已被屏蔽', '回复"亲，这款按皮…"发送失败', '小明同学已下单 1 件'], `@小鹿爱吃糖 ${reply}`, reply, ['小鹿爱吃糖'])
+    const logStore = createMemoryLogStore()
+    const engine = createEngine({ logStore })
+    engine.setConfig({ ...config, commentReply: { enabled: true, level: 'confirm', minIntervalSec: 30, maxPerSession: 60 } })
+    engine.setExecutor({ execute: () => Promise.resolve({ ok: false, verified: false, pressed: true, detail: `没发出去：5 秒内没有读到${tips.text}` }) })
+    engine.resume()
+    const r = engine.submit({ kind: 'replyComment', feature: 'F4', level: 'confirm', replyText: `@小鹿爱吃糖 ${reply}`, replyBody: reply, summary: `回复“身高一六零穿几码”：${reply}`, reason: { type: 'comment', text: '身高一六零穿几码' } })
+    engine.confirm(r.id)
+    await vi.advanceTimersByTimeAsync(2000)
+    const out = buildSections(input({ now: Date.now(), logs: logStore.recent(100).reverse(), state: { ...state, alerts: engine.getState().alerts } }))
+    for (const leaked of ['掉皮', '假货', '皮鞋码', '这款按皮', '一六零', '小鹿', '小明']) expect(JSON.stringify(out)).not.toContain(leaked)
+    for (const id of ['log', 'alerts']) expect(out.find((s) => s.id === id)!.text).toContain('平台提示：评论「…」已被屏蔽；回复「…」发送失败')
+  })
+
   it('触发那条日志已经找不到的告警，也认得出是回复评论', () => {
     const alerts = [{ id: 'a', code: 'pageActionFailed' as const, at: NOW, message: '回复“这个“真皮”的吗”：是真皮哦：没发出去' }]
     expect(texts({ state: { ...state, alerts } }).alerts).toBe('21:00:00 还在：回复评论（内容没带）')
@@ -194,6 +228,18 @@ describe('带上哪些内容', () => {
     const many = Array.from({ length: 350 }, (_, i) => log({ kind: 'takeover', summary: `第${i}条` }))
     expect(texts({ logs: many }).log.split('\n')).toHaveLength(300)
     expect(texts({ logs: many }).log).toContain('第349条')
+  })
+
+  it('RD-0104：还挂着的告警日志里也有，只写“还在”那一行；挂着的时候文字改过也一样', () => {
+    const alert = { id: 'a', code: 'verifyMismatch' as const, feature: 'F4' as const, at: NOW - 2 * MIN, message: '麦克风换过：没有声音' }
+    const same = log({ feature: 'F4', at: NOW - 2 * MIN, summary: alert.message, detail: 'verifyMismatch' })
+    const other = log({ at: NOW - 3 * MIN, summary: '断网了', detail: 'offline' })
+    expect(texts({ logs: [other, same], state: { ...state, alerts: [alert] } }).alerts).toBe('20:58:00 还在：麦克风换过：没有声音\n20:57:00 断网了')
+    const reworded = { ...alert, message: '麦克风换过：后来查清了，插头松了' }
+    expect(texts({ logs: [other, same], state: { ...state, alerts: [reworded] } }).alerts).toBe('20:58:00 还在：麦克风换过：后来查清了，插头松了\n20:57:00 断网了')
+    // 之前也出现过同样的：次数照写
+    const earlier = log({ feature: 'F4', at: NOW - 9 * MIN, summary: alert.message, detail: 'verifyMismatch' })
+    expect(texts({ logs: [earlier, same], state: { ...state, alerts: [alert] } }).alerts).toBe('20:58:00 还在：麦克风换过：没有声音（这段时间共 2 次，这是最后一次）')
   })
 
   it('同样的告警合成一行', () => {

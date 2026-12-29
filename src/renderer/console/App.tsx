@@ -35,7 +35,7 @@ import { NO_PANELS, footerMark, loadPanels } from './panels'
 import type { MediaSource, PageWindowControl } from './source'
 import { cardMode, directExplainResult, isDirectExplain } from './direct'
 import { runningDetail, statusTiles, type ModeConfig } from './tiles'
-import { alertSection, backupNotice, plainText, upcomingMode } from './notices'
+import { alertFocus, alertSection, backupNotice, plainText, upcomingMode } from './notices'
 import { BackupNotice, BackupStatusBadge, useBackupStatus } from '../backup-config/BackupStatusBadge'
 import { READ_ONLY_CONFIRM_LABEL, READ_ONLY_COUNTDOWN_NOTE, appModeBanner, confirmBlocked, isReadOnly, type AppMode } from './readOnly'
 import { liveClockView } from './liveClock'
@@ -96,7 +96,7 @@ export function ConsoleApp({ source, selfCheck, demo }: { source: ConsoleSource;
           )}
         </RecentPanel>
       </div>
-      <PrompterMessageBar {...source.prompterMessages} now={now} onOpenPrompter={() => actions.openWindow('prompter')} onEditPresets={() => actions.openWindow('config', 'prompter')} />
+      <PrompterMessageBar {...source.prompterMessages} card={source.productCard} now={now} onOpenPrompter={() => actions.openWindow('prompter')} onEditPresets={() => actions.openWindow('config', 'prompter')} />
       <PageBar control={source.pageWindow} />
       <footer className="wzk-footer">
         <button className={`btn btn-ghost btn-selfcheck${selfCheckFailed ? ' has-problem' : ''}`} onClick={openSelfCheck} title={selfCheckFailed ? '上一次自检有没通过的项' : '开播前检查登录、页面元素、排品、麦克风、快捷键'}>
@@ -170,11 +170,22 @@ function PageBar({ control }: { control: PageWindowControl }) {
 }
 
 function StatusPanel({ state, now, demo, actions, config, media, readOnly }: { state: EngineState; now: number; demo: boolean; actions: ConsoleActions; config: ModeConfig | null; media: MediaSource; readOnly: boolean }) {
-  const tiles = statusTiles({ levels: state.levels, degraded: state.degraded, keepExplain: state.keepExplain, config, media: media.settings, judging: media.status?.judging })
+  const tiles = statusTiles({ levels: state.levels, degraded: state.degraded, keepExplain: state.keepExplain, keepWaiting: state.keepWaiting, config, media: media.settings, judging: media.status?.judging })
   const head = headline(state, runningDetail(tiles, readOnly))
   const clock = liveClockView(state, now)
   const mic = micLabel(state.mic)
-  const resumeEntry = keepResumeFor(state, config?.keepExplain?.enabled, readOnly)
+  // 点了“停止”“不接了”，同一个位置马上换成“接上持续讲解”，或者整条没了、“一键接管”移上来：1 秒内原地留着、不能点，免得双击点错
+  const [justStopped, setJustStopped] = useState(false)
+  const resumeEntry = keepResumeFor(state, config?.keepExplain?.enabled, readOnly, justStopped)
+  useEffect(() => {
+    if (!justStopped) return
+    const timer = window.setTimeout(() => setJustStopped(false), 1000)
+    return () => window.clearTimeout(timer)
+  }, [justStopped])
+  const stopKeep = (): void => {
+    setJustStopped(true)
+    actions.stopKeepExplain()
+  }
   const micBody = (
     <>
       <span className="mic-bars" aria-hidden>
@@ -223,50 +234,70 @@ function StatusPanel({ state, now, demo, actions, config, media, readOnly }: { s
           </div>
         )}
       </div>
-      <KeepExplainBar state={state} now={now} onStop={actions.stopKeepExplain} />
-      <KeepResumeBar state={state} entry={resumeEntry} actions={actions} />
+      <KeepExplainBar state={state} now={now} onStop={stopKeep} />
+      <KeepResumeBar state={state} entry={resumeEntry} actions={actions} onStop={stopKeep} />
     </section>
   )
 }
 
-function keepResumeFor(state: EngineState, keepEnabled: boolean | undefined, readOnly: boolean): KeepResumeEntry | null {
+function keepResumeFor(state: EngineState, keepEnabled: boolean | undefined, readOnly: boolean, justStopped: boolean): KeepResumeEntry | null {
   const row = state.cart?.find((r) => r.explaining)
   return keepResumeEntry({
     keepExplain: state.keepExplain,
+    keepWaiting: state.keepWaiting,
     explainingIndex: row?.cartIndex ?? state.currentExplain?.cartIndex,
     explainingTitle: row?.title ?? state.currentExplain?.title,
     keepEnabled,
     paused: state.mode === 'paused',
-    readOnly
+    readOnly,
+    justStopped
   })
 }
 
-/** 有商品在讲解、但没在持续讲解时：一个明显的“接上持续讲解”（等于在操作台点这一行的“再弹一次”） */
-function KeepResumeBar({ state, entry, actions }: { state: EngineState; entry: KeepResumeEntry | null; actions: ConsoleActions }) {
+/** 有商品在讲解、但没在持续讲解时：一个明显的“接上持续讲解”（等于在操作台点这一行）。恢复后在等着自己接上时，写明在等什么，可以不接 */
+function KeepResumeBar({ state, entry, actions, onStop }: { state: EngineState; entry: KeepResumeEntry | null; actions: ConsoleActions; onStop: () => void }) {
   const [busy, setBusy] = useState(false)
-  const [msg, setMsg] = useState<{ text: string; ok: boolean } | null>(null)
+  /** 点按钮留下的说明：点的是几号、什么时候点的 */
+  const [msg, setMsg] = useState<{ text: string; ok: boolean; cartIndex: number; at: number } | null>(null)
+  const waiting = entry?.waitingFor !== undefined
+  const keeping = state.keepExplain !== undefined
+  // 这一号后来有结果了：“去找了”“正在执行”都过时了，没成的原因告警里有
+  const settled = msg !== null && state.recent.some((r) => (r.kind === 'explain' || r.kind === 'explainPop') && r.cartIndex === msg.cartIndex && r.statusAt >= msg.at && (r.status === 'succeeded' || r.status === 'failed'))
+  // 开始等、不等了、接上了、有结果了：上一次点按钮留下的话都不能再挂着
+  useEffect(() => setMsg(null), [waiting, keeping, settled])
   // 接上以后入口就消失了，说明留在持续讲解条上意义不大，这里只在失败时留着
   if (!entry) return msg && !msg.ok ? <div className="keep-resume-msg is-error">{msg.text}</div> : null
+  const { cartIndex, waitingFor } = entry
   const onClick = (): void => {
+    if (cartIndex === undefined) return
+    const at = Date.now()
     setBusy(true)
     setMsg(null)
-    void actions.explainNow(entry.cartIndex).then((r) => {
+    void actions.explainNow(cartIndex).then((r) => {
       setBusy(false)
-      setMsg({ ok: r.ok, text: r.message ?? (r.ok ? '已接上' : '没接上') })
+      // 成功但没带说明：只是开始到页面上找，还没接上。接上了这一条自己会换成“正在持续讲解”
+      setMsg(r.ok && !r.message ? null : { ok: r.ok, text: r.message ?? '没接上', cartIndex, at })
     })
   }
   return (
-    <div className="keep-resume">
+    <div className="keep-resume" role={waitingFor && 'status'}>
       <div className="keep-resume-main">
         <div className="keep-resume-text">
           <span>{entry.text}</span>
-          <ExplainInfoTag state={state} cartIndex={entry.cartIndex} />
+          {!waitingFor && cartIndex !== undefined && <ExplainInfoTag state={state} cartIndex={cartIndex} />}
         </div>
-        {entry.disabledReason ? <div className="keep-resume-sub">{entry.disabledReason}</div> : msg && <div className={`keep-resume-sub${msg.ok ? '' : ' is-error'}`}>{msg.text}</div>}
+        {entry.disabledReason ? <div className="keep-resume-sub">{entry.disabledReason}</div> : msg ? <div className={`keep-resume-sub${msg.ok ? '' : ' is-error'}`}>{msg.text}</div> : waitingFor && <div className="keep-resume-sub">{waitingFor}</div>}
       </div>
-      <button className="btn keep-resume-btn" disabled={busy || !!entry.disabledReason} onClick={onClick} title="再弹一次讲解卡，并接上持续讲解">
-        {busy ? '正在接…' : entry.label}
-      </button>
+      {cartIndex !== undefined && (
+        <button className="btn keep-resume-btn" disabled={busy || !!entry.disabledReason} onClick={onClick} title={waitingFor ? '软件到页面上找到这一行：还在讲解就再弹一次讲解卡，接上持续讲解；不在讲解就不点' : '再弹一次讲解卡，并接上持续讲解'}>
+          {busy ? '正在接…' : entry.label}
+        </button>
+      )}
+      {waitingFor && (
+        <button className="btn keep-stop" onClick={onStop} title="不再等着接持续讲解；页面上的讲解不动">
+          不接了
+        </button>
+      )}
     </div>
   )
 }
@@ -524,7 +555,7 @@ function AlertsPanel({ alerts, now, actions, bgGuide, pageWindow }: { alerts: Al
             <div className="alert-msg">
               {plainText(a.message)}
               {alertSection(a.code) && (
-                <button className="alert-go" onClick={() => actions.openWindow('config', alertSection(a.code))}>
+                <button className="alert-go" onClick={() => actions.openWindow('config', alertSection(a.code), alertFocus(a.code))}>
                   去设置
                 </button>
               )}
@@ -620,7 +651,7 @@ function RecentPanel({ records, mediaLogs, now, children }: { records: ActionRec
               )
             }
             const r = row.record
-            const st = actionStatusLabel(r.status)
+            const st = actionStatusLabel(r.status, r.checking, r.detail)
             const lines = recentLines(r)
             return (
               <li key={`${r.id}-${r.statusAt}`} className={`row row-recent${isReply(r) ? ' row-reply' : ''}${isDirectExplain(r) ? ' row-direct' : ''}`}>
