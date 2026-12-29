@@ -11,6 +11,7 @@
  */
 
 import type { CartItem } from '@shared/adapter'
+import type { PageSnapshotEx } from '../../preload/page/protocol'
 
 /** 大屏有商品和金额，百应原页还要核对售出件数和商品身份 */
 interface SaleRow {
@@ -21,27 +22,32 @@ interface SaleRow {
   sold?: number
   id?: string
 }
-export type Rows = ReadonlyMap<number, SaleRow>
+export type CartCoverage = Pick<PageSnapshotEx, 'cartPartial' | 'cartTotalEstimate'>
+export type Rows = ReadonlyMap<number, SaleRow> & { readonly cartTotal?: number }
 const fromCart = (rows: Rows): boolean => rows.values().next().value?.sold !== undefined
 
 /** 只看原页这一刻画出的商品，虚拟列表可能从任意序号开始 */
-export function cartSales(cart: readonly CartItem[] | undefined, previous: Rows, at: number): Rows {
+export function cartSales(cart: readonly CartItem[] | undefined, previous: Rows, at: number, coverage?: CartCoverage): Rows {
   const rows = new Map<number, SaleRow>()
   if (!Array.isArray(cart)) return rows
+  let complete = !coverage?.cartPartial && (coverage?.cartTotalEstimate ?? 0) <= cart.length
+  let sum = 0
   for (const item of cart) {
     if (!item) return new Map()
     const { cartIndex, title, gmvYuan, sold, productId, pageRowId } = item
     if (!Number.isSafeInteger(cartIndex) || cartIndex <= 0 || rows.has(cartIndex) || typeof title !== 'string' || !title.trim()) return new Map()
     if (!Number.isSafeInteger(sold) || sold < 0 || !Number.isFinite(gmvYuan) || gmvYuan < 0) return new Map()
+    if (cartIndex !== rows.size + 1) complete = false
+    sum += gmvYuan
     const was = previous.get(cartIndex)
     const yuanAt = was && was.yuan === gmvYuan ? was.yuanAt : at
     rows.set(cartIndex, { title, yuan: gmvYuan, yuanAt, sold, id: productId ?? pageRowId })
   }
-  return rows
+  return complete && rows.size ? Object.assign(rows, { cartTotal: cents(sum) }) : rows
 }
 
 export function sameProducts(from: Rows, to: Rows): boolean {
-  if (from.size !== to.size) return false
+  if (from.size !== to.size || (from.cartTotal === undefined) !== (to.cartTotal === undefined)) return false
   for (const [i, row] of to) {
     const was = from.get(i)
     if (!was || !row.title || row.title !== was.title || row.id !== was.id) return false
@@ -225,14 +231,16 @@ export function createOrderMatcher(exact: (yuan: number | undefined) => yuan is 
       const cart = fromCart(told.goods.rows)
       const stale = cart && rows.some(({ index }) => movedAt - (last!.rows.get(index)!.yuanAt ?? soldAt) > NEXT_MS)
       const before = known && !stale && told.goods.rows.size ? told.goods.rows : undefined
+      // 大盘先涨后，局部列表的同价增量也可能是下一单。只有完整列表的基准总额也对得上才补号。
+      const canFollow = !cart || (before?.cartTotal !== undefined && before.cartTotal === told.money.yuan)
       // 没有准的成交额时，只有大屏同屏刷新的商品行才允许一单对一行。
       let cartIndexes: number[] | undefined
-      if (before && paid > 0 && goods.count === count) cartIndexes = paidLinks(before, goods.rows, paid, orders)
+      if (before && paid > 0 && goods.count === count && (soldAt <= movedAt || canFollow)) cartIndexes = paidLinks(before, goods.rows, paid, orders)
       else if (!cart && !exact(last!.yuan) && orders === 1 && rows.length === 1 && rows[0]!.by > 0) cartIndexes = [rows[0]!.index]
       return {
         ...(paid > 0 ? { yuan: paid } : {}),
         ...(cartIndexes ? { cartIndexes } : {}),
-        ...(before && !cartIndexes && paid > 0 ? { before } : {})
+        ...(before && canFollow && !cartIndexes && paid > 0 ? { before } : {})
       }
     },
 

@@ -945,7 +945,7 @@ function start(): void {
     const pageBridge = bridge
     pageBridge.onSnapshot((snap) => {
       const canReadSales = snap.page === 'liveConsole' && snap.loggedIn && snap.live && !snap.offline && !snap.cartRestricted
-      prompterScreen.noteCart(canReadSales ? snap.cart : undefined)
+      prompterScreen.noteCart(canReadSales ? snap.cart : undefined, snap)
       transcript?.observeTalk(snap)
       hotfix?.notePage(snap.page === 'liveConsole' && snap.loggedIn && !snap.live)
       if (snap.page === 'liveConsole' && snap.loggedIn) {

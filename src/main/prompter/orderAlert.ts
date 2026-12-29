@@ -14,7 +14,7 @@ import type { CartItem } from '@shared/adapter'
 import { DEFAULT_PROMPTER_SCREEN, ORDER_ALERT_KEEP, type OrderAlert, type OrderAlertState } from '@shared/prompterScreen'
 import { realTimers, type Timers } from '../media/controller'
 import { sanitizeScreenSample } from '../metrics/productMetrics'
-import { cartSales, createOrderMatcher, paidLinks, sameProducts, type Rows } from './orderMatch'
+import { cartSales, createOrderMatcher, paidLinks, sameProducts, type CartCoverage, type Rows } from './orderMatch'
 
 export interface OrderAlertTracker {
   getState(): OrderAlertState
@@ -22,7 +22,7 @@ export interface OrderAlertTracker {
   /** 大屏标签接上 / 断开 */
   setConnected(connected: boolean): void
   /** 百应原页售出和成交金额，只用来核对链接，不单独触发提示 */
-  noteCart(cart: readonly CartItem[] | undefined): void
+  noteCart(cart: readonly CartItem[] | undefined, coverage?: CartCoverage): void
   /**
    * 一帧大屏快照（来自页面，按不可信数据校验）。sourceId 是哪个大屏标签，换了标签要重新取基准。
    * resumed：大屏刚从“商品”切回“数据”后第一份读到数的，中间没读不算断过。
@@ -397,9 +397,9 @@ export function createOrderAlertTracker(options: { onChange(state: OrderAlertSta
 
   return {
     getState,
-    noteCart(cart) {
+    noteCart(cart, coverage) {
       if (!enabled || live === undefined) return
-      const rows = cartSales(cart, sales, now())
+      const rows = cartSales(cart, sales, now(), coverage)
       if (usingCart && !sameProducts(sales, rows)) {
         matcher.clearRows()
         if (track) track.before = undefined
