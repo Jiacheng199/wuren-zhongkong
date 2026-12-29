@@ -17,9 +17,22 @@ describe('主播的话认成哪一类', () => {
     expect(matchProductIntent('看一下素材', s({ playWithoutType: false }))).toBeNull()
     expect(matchProductIntent('给大家看鞋面', s({ actionWords: ['给 大家 看'] }))).toBeNull()
   })
+  it.each([
+    '给大家看一下细节，视频先不用放',
+    '展示一下做工。视频是昨天拍的',
+    '看一下，素材在电脑上',
+    '给大家看一下细节视频先不用放',
+    '先不要给大家看一下细节视频',
+    '不用播一下上脚效果视频',
+    '别展示一下做工素材'
+  ])('泛词不跨句拼口令，明确否定也不播：%s', (text) => {
+    expect(matchProductIntent(text, s())).toBeNull()
+  })
   it('泛词不盖过用户的明确口令，自定义类型照常匹配', () => {
     const custom = s({ actionWords: ['给大家看', '切片'], types: [{ id: 'a', name: '慢镜头', words: ['回放'] }] })
     expect(matchProductIntent('给大家看鞋面，切片回放', custom)).toMatchObject({ actionWord: '切片', type: { name: '慢镜头' } })
+    expect(matchProductIntent('不用切片回放', custom)).toBeNull()
+    expect(matchProductIntent('不用担心，给大家看一下回放视频', custom)?.type?.name).toBe('慢镜头')
     expect(matchProductIntent('播一下上脚效果视频', custom)).toBeNull()
   })
   it('动作词 + 类型口令词', () => {
@@ -45,6 +58,7 @@ describe('主播的话认成哪一类', () => {
   it('素材自己说的话先挖掉（回声）', () => {
     const echo = cue({ id: 'e', echoText: '播一下上脚效果视频', source: { type: 'video', file: 'v.mp4', originalName: 'v.mp4' } })
     expect(matchProductIntent('播一下上脚效果视频', s(), [echo])).toBeNull()
+    expect(matchProductIntent('播一下，上脚效果视频，给大家看鞋面', s(), [echo])).toBeNull()
   })
   it('总开关关着不认', () => {
     expect(matchProductIntent('播一下上脚', s({ enabled: false }))).toBeNull()

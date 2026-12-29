@@ -79,6 +79,7 @@ describe('货号素材：播', () => {
   it('展示实物不触发货号素材，也不查表或弹缺素材提示', () => {
     const t = setup()
     t.say('首先给大家看鞋面。')
+    t.say('给大家看一下细节，视频先不用放')
     expect(t.player.plays).toHaveLength(0)
     t.state.explain = undefined
     t.say('看一下这双鞋的做工')
@@ -95,6 +96,10 @@ describe('货号素材：播', () => {
     t.say('看一下这双鞋的细节', false)
     t.say('看一下这双鞋的细节和做工', false)
     t.say('看一下这双鞋的细节和做工')
+    t.say('给大家看一下细节，视频', false)
+    t.say('给大家看一下细节，视频先', false)
+    t.say('给大家看一下细节，视频先不用放')
+    t.say('先别播一下上脚效果视频')
     expect(t.asked()).toBe(0)
     expect(t.player.plays).toHaveLength(0)
     t.say('播一下上脚效果视频')
