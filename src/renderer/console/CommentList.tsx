@@ -1,6 +1,6 @@
 /** “最近评论”展开以后的列表：原话、处理结果，每条可以原地写一句回复（RD-0026） */
 import { useEffect, useRef, useState } from 'react'
-import { composeReply, PLATFORM_REPLY_MAX, type ConsoleComment } from '@shared/consoleComments'
+import { composeReply, PLATFORM_REPLY_MAX, type ConsoleComment, type ManualReplyResult } from '@shared/consoleComments'
 import { formatClock } from './format'
 import { isComposing } from './PrompterMessageBar'
 
@@ -35,14 +35,23 @@ export function CommentList({ comments, held, onHold, paused, mentionAuthor }: C
   const [writing, setWriting] = useState<string | null>(null)
   const [drafts, setDrafts] = useState<Record<string, Draft>>({})
   const [sending, setSending] = useState<string | null>(null)
-  /** early：暂停着点的，一下都没发 */
-  const [problem, setProblem] = useState<{ id: string; text: string; early: boolean } | null>(null)
+  /** early：暂停着点的，一下都没发。tried：到页面上发过了，后来的结论看这条评论自己的 problem。sent：发的是哪句 */
+  const [problem, setProblem] = useState<{ id: string; text: string; early: boolean; tried: boolean; sent: string } | null>(null)
   const current = useRef(writing)
   current.current = writing
   // “已暂停”这类没发之前的原因，恢复以后就不对了。发到一半被停的要留着：运营得去看一眼发没发出去
   useEffect(() => {
     if (!paused) setProblem((p) => (p?.early ? null : p))
   }, [paused])
+  const sentAfterAll = problem?.tried === true && latest.get(problem.id)?.replied === true
+  // 当时说没看到，后来在百应评论区看到了：写的那句已经发出去了，收起来，免得再发一遍。已经改成别的话的不动
+  useEffect(() => {
+    if (!sentAfterAll || !problem) return
+    setProblem(null)
+    if (drafts[problem.id]?.text !== problem.sent) return
+    setDrafts(({ [problem.id]: _sent, ...rest }) => rest)
+    if (current.current === problem.id) stop()
+  }, [sentAfterAll])
   // 鼠标在列表上动的时候先停住，不然刚要点“回复”就被新评论往下推一行，点成别人的
   const idle = useRef<ReturnType<typeof setTimeout>>(undefined)
   useEffect(() => () => clearTimeout(idle.current), [])
@@ -60,7 +69,7 @@ export function CommentList({ comments, held, onHold, paused, mentionAuthor }: C
     onHold(rows)
     setWriting(row.id)
     setProblem(null)
-    setDrafts((d) => (d[row.id] ? d : { ...d, [row.id]: { text: '', mention: mentionAuthor && row.mention !== undefined } }))
+    setDrafts((d) => (d[row.id] ? d : { ...d, [row.id]: { text: '', mention: mentionAuthor && row.mention !== undefined && !row.mentionRisky } }))
   }
   const stop = (): void => {
     setWriting(null)
@@ -73,10 +82,10 @@ export function CommentList({ comments, held, onHold, paused, mentionAuthor }: C
     setProblem(null)
     void window.wzk
       .replyComment({ id: row.id, text: draft.text, mention: draft.mention })
-      .catch(() => ({ ok: false, message: '没发成，再试一次' }))
+      .catch((): ManualReplyResult => ({ ok: false, message: '没发成，再试一次' }))
       .then((r) => {
         setSending(null)
-        if (!r.ok) return setProblem({ id: row.id, text: r.message ?? '没发成，再试一次', early: paused })
+        if (!r.ok) return setProblem({ id: row.id, text: r.message ?? '没发成，再试一次', early: paused, tried: r.tried === true, sent: draft.text })
         setDrafts(({ [row.id]: _sent, ...rest }) => rest)
         // 等结果的时候已经去写别的那条了，就不收
         if (current.current === row.id) stop()
@@ -115,7 +124,7 @@ export function CommentList({ comments, held, onHold, paused, mentionAuthor }: C
             )}
             {problem?.id === row.id && (
               <div className="ca-problem" role="alert">
-                {problem.text}
+                {(problem.tried && row.problem) || problem.text}
               </div>
             )}
           </li>
@@ -179,6 +188,7 @@ function ReplyForm({ row, draft, sending, onChange, onSend, onClose }: { row: Co
           {mine ? '发送中…' : '发送'}
         </button>
       </div>
+      {row.mentionRisky && <div className="ca-status">昵称里有一长串数字，带 @ 可能发不出去，默认不带</div>}
     </div>
   )
 }

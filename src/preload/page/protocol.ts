@@ -26,6 +26,11 @@ export const PAGE_CHANNELS_EX = {
   readInput: 'page:readInput',
   /** 读评论列表（回复评论后回读用）。回答 { user, text }[]，旧的在前、新的在后 */
   readComments: 'page:readComments',
+  /**
+   * 页面上弹出来的平台提示（message、notification、表单错误这类，常常一两秒就没了）。只读。
+   * payload: { watchMs } = 从现在起留意这么多毫秒，之前记下的清掉；payload: null = 读留意到的文字。回答 string[]
+   */
+  tips: 'page:tips',
   /** 用几套规则各读一遍当前页面，比较谁读得到（只读，不改页面正在用的规则）。payload: PageRules[]；回答 RuleVitals[] */
   tryRules: 'page:tryRules'
 } as const

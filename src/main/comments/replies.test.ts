@@ -4,7 +4,7 @@ import type { ActionRecord, ActionRequest, ActionStatus, EngineState, SessionCon
 import { DEFAULT_LIMITS, DEFAULT_VOICE } from '@shared/types'
 import { createEngine } from '../engine'
 import { createCommentAssistant } from './assistant'
-import { createReplyProposer, isIgnoredNickname, isSendableAnswer, mentionName, looksLikeQuestion, matchReplyAnswer, type ReplyEnginePort } from './replies'
+import { createReplyProposer, isIgnoredNickname, isSendableAnswer, mentionName, riskyMention, looksLikeQuestion, matchReplyAnswer, type ReplyEnginePort } from './replies'
 import type { RecordEntry } from './recorder'
 import type { CommentRules, StandardAnswer } from './types'
 
@@ -181,6 +181,7 @@ describe('提出建议回复', () => {
         level: 'confirm',
         reason: { type: 'comment', text: '什么时候发货呀？', answerId: 'ship' },
         replyText: '今天拍，48 小时内发货',
+        replyBody: '今天拍，48 小时内发货',
         summary: '回复“什么时候发货呀？”：今天拍，48 小时内发货'
       }
     ])
@@ -313,6 +314,33 @@ describe('@ 对应的观众', () => {
     expect(JSON.stringify(submitted[0]!.reason)).not.toContain('测试用户A')
     expect(submitted[0]!.summary).not.toContain('测试用户A')
     expect(records[0]!.reply!.text).toBe('@测试用户A 今天拍，48 小时内发货')
+    // 日志和告警里写它，不写昵称
+    expect(submitted[0]!.replyBody).toBe('今天拍，48 小时内发货')
+  })
+
+  it('RD-0104：昵称里有一长串数字的不带 @，直接发正文；别的昵称照旧', () => {
+    for (const name of ['用户1234567890123', '用户12345', '小鹿1234567', '８８８８８８８号']) {
+      expect([name, riskyMention(name)]).toEqual([name, true])
+      const { say, submitted } = setup(on)
+      say(name, '什么时候发货？')
+      expect(submitted.map((r) => r.replyText)).toEqual(['今天拍，48 小时内发货'])
+    }
+    for (const name of ['用户甲', '用户1234', '小鹿123456', '2026年12月29', 'momo']) {
+      expect([name, riskyMention(name)]).toEqual([name, false])
+      const { say, submitted } = setup(on)
+      say(name, '什么时候发货？')
+      expect(submitted.map((r) => r.replyText)).toEqual([`@${name} 今天拍，48 小时内发货`])
+    }
+  })
+
+  it('RD-0104：不带 @ 时没有写给谁，同一条答案按不带 @ 的规矩冷却；读回来认得出是自己发的', () => {
+    const { say, submitted, settle, records } = setup(on)
+    say('用户1234567890123', '什么时候发货？')
+    settle('a0', 'succeeded')
+    say('用户3210987654321', '什么时候发货？')
+    expect(submitted).toHaveLength(1)
+    say('测试主播号', '今天拍，48 小时内发货')
+    expect(records.at(-1)!.own).toBe(true)
   })
 
   it('昵称清理：去换行、首尾空白、连续空白并一个、去掉 @', () => {

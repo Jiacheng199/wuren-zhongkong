@@ -47,7 +47,7 @@ export interface RecordEntry {
   /** 未提回复时的固定原因，不含评论、昵称或模型原文。 */
   skipReason?: string
   /** 软件为这条评论提了建议回复：回复原文和当前进展 */
-  reply?: { readonly text: string; getStatus: () => { label: string; final: boolean } | undefined; byModel?: boolean }
+  reply?: { readonly text: string; getStatus: () => { label: string; final: boolean; checking?: true; why?: string } | undefined; byModel?: boolean }
 }
 
 /** 用到的文件操作，测试时可以换成会出错的版本 */

@@ -67,6 +67,7 @@ describe('状态文案', () => {
     expect(actionStatusLabel('hinted').text).toBe('已提示')
     expect(actionStatusLabel('succeeded')).toEqual({ text: '成功', tone: 'ok' })
     expect(actionStatusLabel('failed').tone).toBe('danger')
+    expect(actionStatusLabel('failed', true)).toEqual({ text: '确认中', tone: 'warn' })
     expect(actionStatusLabel('cancelled').text).toBe('已取消')
     expect(actionStatusLabel('expired').text).toBe('过期')
     expect(actionStatusLabel('blocked')).toEqual({ text: '被拦下', tone: 'danger' })

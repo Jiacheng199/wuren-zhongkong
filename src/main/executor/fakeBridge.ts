@@ -114,6 +114,10 @@ export interface FakeBridge extends FlashBridge, ReplyBridge {
     replyLost?: boolean
     /** 回车后过多久评论才出现在列表里，毫秒 */
     commentDelayMs?: number
+    /** 回车后页面弹出来的平台提示 */
+    tips?: string[]
+    /** 读评论列表出错 */
+    commentsDown?: boolean
     /** 滚轮没反应（列表不动）：软件窗口被挡住或最小化时就是这样 */
     scrollNoop?: boolean
     /** 页面内滚动也没反应 */
@@ -175,6 +179,7 @@ export function createFakeBridge(now: () => number = Date.now): FakeBridge {
     reply: { value: '', host: '', comments: [{ user: '小鹿', text: '3 号链接多少钱' }], sent: [], operatorInputCount: 0 }
   }
   let inputReads = 0
+  let tips: string[] = []
   let snapshots = 0
   /** rowsFrozen 时：行没换，只是位置挪了这么多 */
   let frozenOffset = 0
@@ -423,7 +428,15 @@ export function createFakeBridge(now: () => number = Date.now): FakeBridge {
     },
     async readComments() {
       bridge.calls.push('readComments')
+      if (bridge.faults.commentsDown) throw new Error('页面 3000 毫秒内没有回答')
       return state.reply.comments.map((c) => ({ ...c }))
+    },
+    async watchTips() {
+      bridge.calls.push('watchTips')
+      tips = []
+    },
+    async readTips() {
+      return tips
     },
     async insertText(text, signal) {
       bridge.calls.push('insert')
@@ -441,6 +454,7 @@ export function createFakeBridge(now: () => number = Date.now): FakeBridge {
       bridge.hooks.beforeKey?.('Enter')
       if (signal?.aborted) throw new Error('已中止，没有再发出点击或按键')
       bridge.keys.push('Enter')
+      tips = bridge.faults.tips ?? []
       const r = state.reply
       if (r.focus !== 'reply' || bridge.faults.enterNoop || r.value.trim() === '') return
       const text = r.value.trim()

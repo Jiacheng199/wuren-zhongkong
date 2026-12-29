@@ -256,6 +256,14 @@ describe('页面桥：键盘输入和读表单', () => {
     expect(page.sent.map((s) => s.channel)).toEqual([PAGE_CHANNELS_EX.readInput, PAGE_CHANNELS_EX.readComments])
   })
 
+  it('watchTips / readTips：要求页面留意平台提示，过后再问', async () => {
+    const page = fakeWebContents((_channel, payload) => (payload ? [] : ['发送太频繁']))
+    const bridge = createPageBridge(page.wc)
+    await bridge.watchTips(5000)
+    expect(await bridge.readTips()).toEqual(['发送太频繁'])
+    expect(page.sent.map((s) => s.channel)).toEqual([PAGE_CHANNELS_EX.tips, PAGE_CHANNELS_EX.tips])
+  })
+
   it('已经中止：一个键都不发', async () => {
     const page = fakeWebContents()
     const c = new AbortController()

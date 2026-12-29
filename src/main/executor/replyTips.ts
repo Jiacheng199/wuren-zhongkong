@@ -1,0 +1,53 @@
+/**
+ * 回复发完以后，把页面上弹过的平台提示整理成能写进结果的一句话（RD-0104）。
+ * 没有见过百应的原话，字眼按常见说法写；认不出来的照样写给运营看，只是不据此下结论。
+ */
+
+/** 不让发 */
+const REFUSED = /失败|违规|违反|敏感|不当|频繁|太快|过快|不能|无法|不支持|不允许|禁止|禁言|限制|超出|超过|上限|拦截|屏蔽|不通过|未通过|不合规|稍后|重试|风险/
+/** 收下了：这时评论列表里没有，也不能说没发出去 */
+const ACCEPTED = /成功|审核/
+const ABOUT_REPLY = /评论|回复|发送|发言|发布|内容|文字|频繁|敏感|违规/
+/** 说的是别的事 */
+const ABOUT_OTHER = /讲解|商品|库存|价格|改价|优惠券|福袋|红包/
+/** 观众的动静，不是平台提示，而且带昵称 */
+const VIEWERS = /来了|条新(?:评论|消息)|进入直播间|加入直播间|加入粉丝|关注了|下单了|购买了|点赞|送出/
+const MAX_TIP_CHARS = 40
+
+export interface ReplyTips {
+  /** 平台明说不让发 */
+  refused: boolean
+  /** 平台说收下了、在审核 */
+  accepted: boolean
+  /** “。平台提示：……”；没有提示是空的 */
+  text: string
+}
+
+/** 结果会进日志和告警：昵称、发出去的原文、一长串数字都换掉。引号换掉是因为反馈会把引号里的整段抹掉 */
+function clean(tip: string, reply: string, body: string, names: readonly string[]): string {
+  let out = tip.split(reply).join('这句话')
+  if ([...body].length > 1) out = out.split(body).join('这句话')
+  for (const name of names) out = out.split(name).join('观众')
+  out = out
+    .replace(/[@＠][^\s，。：:；]+/g, '@观众')
+    .replace(/\d{5,}/g, '…')
+    .replace(/[“”"]/g, (q) => (q === '”' ? '」' : '「'))
+    .replace(/\s+/g, ' ')
+    .replace(/[。；\s]+$/, '')
+  const chars = [...out]
+  return chars.length > MAX_TIP_CHARS ? `${chars.slice(0, MAX_TIP_CHARS).join('')}…` : out
+}
+
+/** reply：发出去的全文；body：去掉“@昵称 ”以后的 */
+export function digestTips(raw: readonly string[], reply: string, body: string, viewers: Iterable<string>): ReplyTips {
+  const tips = raw.filter((t) => !VIEWERS.test(t) && (ABOUT_REPLY.test(t) || !ABOUT_OTHER.test(t)))
+  // 长的先换，免得短昵称把长昵称拆开。一个字的不换，换了提示就没法看了
+  const mention = reply.slice(0, reply.length - body.length).replace(/^@/, '').trim()
+  const names = [...new Set([...viewers, mention])].filter((n) => [...n].length > 1).sort((a, b) => b.length - a.length)
+  const refused = tips.some((t) => REFUSED.test(t))
+  return {
+    refused,
+    accepted: !refused && tips.some((t) => ACCEPTED.test(t)),
+    text: tips.length > 0 ? `。平台提示：${tips.map((t) => clean(t, reply, body, names)).join('；')}` : ''
+  }
+}

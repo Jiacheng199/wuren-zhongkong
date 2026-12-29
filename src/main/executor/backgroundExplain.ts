@@ -482,13 +482,17 @@ export function installBackgroundExplain(
         let gone = false
         /** 字发走以后已经读过一遍评论列表 */
         let looked = false
+        let over = false
         const replyResult = await run({
           getSnapshot: back.getSnapshot, locate,
           readComments: async () => {
+            // 已经有了第一次的结果、正在接着看：页面不刷新时看到的是旧列表，不能据此说没发出去
+            if (over && (current ? current.watch.getStatus() !== 'ok' : stalled())) throw new PageNotReadyError('百应页面没有在刷新')
             const comments = await back.readComments()
             looked = gone
             return comments
           },
+          watchTips: back.watchTips, readTips: back.readTips,
           readInput: async (key) => {
             // 字已经发走，看了一遍列表还没出现，剩下的只是等：运营点的讲解先走
             if (looked && yieldWanted) controller.abort(YIELD_TO_EXPLAIN)
@@ -512,6 +516,7 @@ export function installBackgroundExplain(
           pressEnter: async s => { await back.pressEnter(s, async () => { await verify(); markInput() }); entered = true },
           pressKey: (key, n, s) => { check(); markInput(); return back.pressKey(key, n, s, check) }
         }, signal)
+        over = true
         recordDiag(snap, inputSent, replyResult.ok && replyResult.verified ? 'verified' : replyResult.ok ? 'mismatch' : inputSent ? 'unchanged' : 'none', replyResult.ok ? undefined : 'replyFailed')
         return replyResult
       }

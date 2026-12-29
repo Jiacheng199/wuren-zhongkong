@@ -12,7 +12,7 @@ import { CONSOLE_COMMENTS_KEEP, type ConsoleComment, type ManualReplyResult } fr
 import { clean } from '../prompter/liveComments'
 import { findStandardAnswer, matchAnswerByKeyword, notConfiguredSuggester } from './answers'
 import type { CommentRecorder, RecordEntry } from './recorder'
-import { CANCELLED_LABEL, DEFAULT_MAX_COMMENT_AGE_SEC, DEFAULT_REPLY_COOLDOWN_SEC, mentionName, type ReplyProposal, type ReplyProposer } from './replies'
+import { CANCELLED_LABEL, DEFAULT_MAX_COMMENT_AGE_SEC, DEFAULT_REPLY_COOLDOWN_SEC, mentionName, riskyMention, type ReplyProposal, type ReplyProposer } from './replies'
 import { classifyComment, compileFlags, extractCartIndexes, mergeRules, normalizeText, type FlagMatcher } from './rules'
 import {
   CATEGORY_LABELS,
@@ -252,8 +252,9 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
   }
 
   const feedView = (): ConsoleComment[] =>
-    feed.slice(0, CONSOLE_COMMENTS_KEEP).map(({ id, row }) => {
-      const status = row.reply?.getStatus()?.label ?? row.skipReason ?? '原因待查'
+    feed.slice(0, CONSOLE_COMMENTS_KEEP).map(({ id, row, manualId }) => {
+      const reply = row.reply?.getStatus()
+      const status = reply?.label ?? row.skipReason ?? '原因待查'
       const user = clean(row.user, 30)
       const mention = mentionName(row.user)
       const replied = status.startsWith('已发送')
@@ -264,7 +265,9 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
         text: clean(row.text, 200),
         status: replied ? status.replace('已发送', '已回复') : status,
         ...(replied ? { replied: true as const } : {}),
-        ...(mention ? { mention } : {})
+        ...(mention ? { mention } : {}),
+        ...(mention && riskyMention(mention) ? { mentionRisky: true as const } : {}),
+        ...(manualId && reply?.why ? { problem: reply.why } : {})
       }
     })
 
@@ -583,7 +586,8 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
     if (!item) return { ok: false, message: '这条评论已经不在了（下播了，或者太早），没有发' }
     const replier = options.replier
     const { row, manualId, proposal, key } = item
-    if (manualId && replier.statusOf(manualId)?.final === false) return { ok: false, message: '这条正在发，等结果出来' }
+    const last = manualId ? replier.statusOf(manualId) : undefined
+    if (last && !last.final && !last.checking) return { ok: false, message: '这条正在发，等结果出来' }
     const started = replier.replyManually({ comment: row.text, user: row.user, text, mention: mention === true, ...(proposal ? { proposal } : {}) })
     if (!started.ok) return started
     item.manualId = started.actionId
@@ -595,7 +599,7 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
       getStatus: () => {
         const s = replier.statusOf(started.actionId)
         // 发到一半被接管：可能已经按了回车，不能只写“已取消”
-        return s && { label: s.label === CANCELLED_LABEL ? '发到一半被暂停，有没有发出去请到百应看一眼' : `${s.label}（运营手动）`, final: s.final }
+        return s && { ...s, label: s.label === CANCELLED_LABEL ? '发到一半被暂停，有没有发出去请到百应看一眼' : `${s.label}（运营手动）` }
       }
     }
     recompute()

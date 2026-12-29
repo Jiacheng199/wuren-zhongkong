@@ -66,6 +66,10 @@ export interface PageBridgeEx extends PageBridge {
   readInput(key: string): Promise<InputState>
   /** 读评论列表，旧的在前、新的在后（回复评论后回读用；平时的新评论走 onComment） */
   readComments(): Promise<{ user: string; text: string }[]>
+  /** 从现在起留意页面上弹出来的平台提示 ms 毫秒（只读），之前记下的清掉 */
+  watchTips(ms: number): Promise<unknown>
+  /** 留意到的提示文字，原样 */
+  readTips(): Promise<string[]>
   /**
    * 把一段文字一次送进页面上当前有输入焦点的元素（所以要先点一下输入框、确认焦点在它上面）。
    * 页面收到的是一次真实的输入事件，不产生按键事件；不直接改输入框的值。中文、表情符号都可以。
@@ -209,6 +213,8 @@ export function createPageBridge(webContents: PageWebContents, options: PageBrid
     readForm: (key: string) => request<FormState>(PAGE_CHANNELS_EX.readForm, key),
     readInput: (key: string) => request<InputState>(PAGE_CHANNELS_EX.readInput, key),
     readComments: () => request<{ user: string; text: string }[]>(PAGE_CHANNELS_EX.readComments, null),
+    watchTips: (ms) => request<string[]>(PAGE_CHANNELS_EX.tips, { watchMs: ms }),
+    readTips: () => request<string[]>(PAGE_CHANNELS_EX.tips, null),
 
     async insertText(text, signal) {
       if (signal?.aborted) throw new ClickAbortedError()

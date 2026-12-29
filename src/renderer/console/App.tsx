@@ -620,7 +620,7 @@ function RecentPanel({ records, mediaLogs, now, children }: { records: ActionRec
               )
             }
             const r = row.record
-            const st = actionStatusLabel(r.status)
+            const st = actionStatusLabel(r.status, r.checking)
             const lines = recentLines(r)
             return (
               <li key={`${r.id}-${r.statusAt}`} className={`row row-recent${isReply(r) ? ' row-reply' : ''}${isDirectExplain(r) ? ' row-direct' : ''}`}>

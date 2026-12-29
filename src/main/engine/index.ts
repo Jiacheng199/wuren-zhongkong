@@ -21,6 +21,8 @@
  *   没打开就拦下；确认档等运营确认才发；自动档（默认不开）倒数 3 秒可取消。
  *   文字 1–100 字、发送间隔、单场上限、同一段文字 60 秒内不重复；连续 2 次没发出去就停用，接管后再恢复才重新打开。
  *   自动档（第 14 条，2026-12-13 起放开）：配置里选了 auto 就认，不看 allowAuto；连续 2 次没发出去，本场退回确认档。
+ *   按了回车、评论列表里还没看到（RD-0104）：先记失败、告警、计数，执行器接着只读地看；后来看到了就改成成功、收掉告警、不算失败，
+ *   因为它停用的重新打开；一直没有就写没发出去。都不重发。
  *
  *   运营在控制台手动回复 replyByOperator（RD-0026）：不出卡片、不倒数，不看开没开、间隔和单场上限，但计入条数；
  *   没发成只告警，不算进上面的连续失败，发成了也不解除停用。
@@ -329,8 +331,10 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
   let lastReplyAt = Number.NEGATIVE_INFINITY
   /** 本场已经发了几条 */
   let replyCount = 0
-  /** 连续没发出去的次数；成功一次清零 */
-  let replyFails = 0
+  /** 连续没发出去的几条（动作编号）；成功一次清空 */
+  let replyFails: string[] = []
+  /** 因为连续没发出去停用了：告警里写的那半句、是不是同时退回了确认档 */
+  let replyStop: { tail: string; droppedAuto: boolean } | undefined
   /** 回复框被弹窗挡住，这一阵子已经告警过了 */
   let replyBusyAlerted = false
   /** 文字 → 上一次发它的时间。只留 60 秒内的，不会越积越多 */
@@ -406,13 +410,21 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
   }
 
   // ───────── 告警 ─────────
-  function addAlert(alert: Omit<Alert, 'id' | 'at'>, log = true): void {
+  /** 返回这条告警的编号 */
+  function addAlert(alert: Omit<Alert, 'id' | 'at'>, log = true): string {
     const same = (a: Alert): boolean => a.code === alert.code && a.feature === alert.feature && a.key === alert.key
     // 一模一样的告警已经挂着，就不重复刷
-    if (state.alerts.some((a) => same(a) && a.message === alert.message)) return
+    const shown = state.alerts.find((a) => same(a) && a.message === alert.message)
+    if (shown) return shown.id
     const full: Alert = { ...alert, id: nextId('alert'), at: now() }
     touch({ alerts: [full, ...state.alerts.filter((a) => !same(a))] })
     if (log) writeLog({ at: full.at, feature: alert.feature ?? 'F5', kind: 'alert', summary: alert.message, detail: alert.code })
+    return full.id
+  }
+
+  /** 改一条还挂着的告警的文字；关掉了的不再弹出来 */
+  function rewordAlert(id: string, message: string): void {
+    if (state.alerts.some((a) => a.id === id && a.message !== message)) touch({ alerts: state.alerts.map((a) => (a.id === id ? { ...a, message } : a)) })
   }
 
   /** 收掉符合条件的告警；一条都没有就不通知 */
@@ -1150,29 +1162,83 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     replyBusyAlerted = false
     dropAlerts((a) => a.key === REPLY_BUSY_ALERT_KEY)
     if (res.ok && res.verified) {
-      replyFails = 0
+      replyFails = []
       transition(record, 'succeeded', res.detail)
       return
     }
     // 回车已经按了，为了先讲解没等到回读：不是没发出去，不算失败次数，也不告警
     if (res.yielded) {
-      transition(record, 'failed', res.detail)
+      followReply(replyFailed(record, res, res.detail), res)
       return
     }
     const code = res.ok ? 'verifyMismatch' : 'pageActionFailed'
     const why = res.detail ?? (res.ok ? '发送后回读评论列表，没看到这条回复' : '页面操作失败')
-    replyFails++
-    const stop = replyFails >= REPLY_MAX_FAILS
+    replyFails.push(record.id)
+    const stop = replyFails.length >= REPLY_MAX_FAILS
     // 自动发送连续没发出去：除了停用，本场还退回“确认后发送”（恢复后也是确认档）
     const dropAuto = stop && replyCfg.level === 'auto' && !fallbacks.has(REPLY_AUTO_FALLBACK_KEY)
-    const detail = stop
-      ? `${why}；连续 ${replyFails} 次没发出去，回复评论已停用，接管处理后再恢复才会重新打开${dropAuto || fallbacks.has(REPLY_AUTO_FALLBACK_KEY) ? '；自动发送本场退回“确认后发送”' : ''}`
-      : why
-    if (stop) halted.set(REPLY_HALT_KEY, detail)
+    const tail = stop
+      ? `；连续 ${replyFails.length} 次没发出去，回复评论已停用，接管处理后再恢复才会重新打开${dropAuto || fallbacks.has(REPLY_AUTO_FALLBACK_KEY) ? '；自动发送本场退回“确认后发送”' : ''}`
+      : ''
+    const detail = why + tail
+    if (stop) {
+      halted.set(REPLY_HALT_KEY, detail)
+      replyStop = { tail, droppedAuto: dropAuto }
+    }
     if (dropAuto) fallbacks.set(REPLY_AUTO_FALLBACK_KEY, detail)
     syncDegraded()
-    transition(record, 'failed', detail)
-    addAlert({ code, feature: 'F4', ...(stop && { key: REPLY_HALT_KEY }), message: `${record.summary}：${detail}` })
+    const failed = replyFailed(record, res, detail)
+    const alertId = addAlert({ code, feature: 'F4', ...(stop && { key: REPLY_HALT_KEY }), message: `${record.summary}：${detail}` })
+    followReply(failed, res, alertId)
+  }
+
+  /** 记下没成功；说不准发没发出去、还要接着看的，标上“确认中” */
+  function replyFailed(record: ActionRecord, res: ExecResult, detail: string | undefined): ActionRecord {
+    return transition(res.later && res.ok ? { ...record, checking: true } : record, 'failed', detail)
+  }
+
+  /**
+   * 按过回车、评论列表里还没看到的，执行器接着只读地看（RD-0104），有了结果再改这条记录和它的告警。
+   * 不占执行位置，后面的讲解、续弹照常。
+   */
+  function followReply(failed: ActionRecord, res: ExecResult, alertId?: string): void {
+    if (!res.later) return
+    const { checking, ...record } = failed
+    const finish = (last: ExecResult): void => {
+      const why = withoutMention(record, last.detail)
+      if (last.ok && last.verified) {
+        if (alertId !== undefined) dropAlerts((a) => a.id === alertId)
+        transition(record, 'succeeded', `${why ?? '已发送'}${forgiveReply(record.id) ? '；因为它停用的回复评论已重新打开' : ''}`)
+        return
+      }
+      // 结论没变（平台当时就说了不让发）：不再记一遍
+      if (why === res.detail && !checking) return
+      const final = `${why ?? '不确定有没有发出去，请到百应评论区看一眼'}${replyFails.at(-1) === record.id && replyStop ? replyStop.tail : ''}`
+      transition(record, 'failed', final)
+      const message = `${record.summary}：${final}`
+      if (alertId !== undefined) rewordAlert(alertId, message)
+      // 给讲解让路的那条当时没告警，现在知道没发出去了
+      else if (!last.ok) addAlert({ code: 'pageActionFailed', feature: 'F4', message })
+    }
+    void res.later().then(
+      (last) => batch(() => finish(last)),
+      () => batch(() => finish({ ok: true, verified: false }))
+    )
+  }
+
+  /** 当时没看到的一条其实发出去了：它和它前面的都不再算连着没发出去。因此停用的重新打开，打开了返回 true */
+  function forgiveReply(id: string): boolean {
+    const at = replyFails.indexOf(id)
+    if (at < 0) return false
+    replyFails = replyFails.slice(at + 1)
+    const stop = replyStop
+    if (!stop || replyFails.length >= REPLY_MAX_FAILS) return false
+    replyStop = undefined
+    halted.delete(REPLY_HALT_KEY)
+    if (stop.droppedAuto) fallbacks.delete(REPLY_AUTO_FALLBACK_KEY)
+    syncDegraded()
+    for (const a of state.alerts) if (a.key === REPLY_HALT_KEY) rewordAlert(a.id, a.message.replace(stop.tail, ''))
+    return true
   }
 
   /** 运营在控制台手动回复一条评论 */
@@ -1226,10 +1292,11 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     // 明确没发出去的，马上能再发同一句；说不准有没有发出去的不退，免得同一句话发两遍
     if (!res.ok && known && !res.pressed) undoStartMarks(record)
     const detail = res.detail ?? (res.ok ? '发送后回读评论列表，没看到这条回复' : '页面操作失败')
-    transition(record, 'failed', detail)
+    const failed = replyFailed(record, res, detail)
     // 单独一条：不能把“自动回复已停用”那条顶掉
     dropAlerts((a) => a.key === OPERATOR_REPLY_ALERT_KEY)
-    addAlert({ code: res.ok ? 'verifyMismatch' : 'pageActionFailed', feature: 'F4', key: OPERATOR_REPLY_ALERT_KEY, message: `${record.summary}：${detail}` })
+    const alertId = addAlert({ code: res.ok ? 'verifyMismatch' : 'pageActionFailed', feature: 'F4', key: OPERATOR_REPLY_ALERT_KEY, message: `${record.summary}：${detail}` })
+    followReply(failed, res, alertId)
   }
 
   // ───────── 持续讲解 ─────────
@@ -1586,7 +1653,8 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
         const directStopped = fallbacks.has(DIRECT_FALLBACK_KEY)
         halted.clear()
         syncDegraded()
-        replyFails = 0
+        replyFails = []
+        replyStop = undefined
         // 下面会收掉这条告警：恢复后还被挡住要再提
         replyBusyAlerted = false
         directFails = 0
@@ -1728,7 +1796,8 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     clearHalted() {
       halted.clear()
       fallbacks.clear()
-      replyFails = 0
+      replyFails = []
+      replyStop = undefined
       directFails = 0
       syncDegraded()
     },
