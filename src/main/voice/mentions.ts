@@ -61,6 +61,10 @@ const WHOLE_MAX = 90
 const BEFORE = 40
 const AFTER = 50
 const BREAK = /[,，.。!！?？;；:：、…]/
+/** 感谢、复述提问的引子。一口气念一长串名字才说到号码的，引子在更前面：从它那里截起，不然看不出是在感谢 */
+const LEAD = /感谢|谢谢|多谢|恭喜|欢迎|有[^，,。]{0,4}(?:问|说|要)/
+/** 引子最多往前找这么多字：一分钟前的“谢谢”跟现在这个号没关系 */
+const LEAD_BEFORE = 90
 
 /** 送去判断的一段：[开头, 结尾)，尽量从标点处断开，不会把别的号码切成两半 */
 export function focusWindow(raw: string, focus: NumberMention, all: readonly NumberMention[]): [number, number] {
@@ -70,6 +74,10 @@ export function focusWindow(raw: string, focus: NumberMention, all: readonly Num
   if (from > 0) {
     const cut = raw.slice(from, Math.max(from, focus.start - 15)).search(BREAK)
     if (cut >= 0) from += cut + 1
+    // 只在前一个号码以后找：再往前的是在说那个号
+    const least = Math.max(0, focus.start - LEAD_BEFORE, ...all.filter((m) => m.end <= focus.start).map((m) => m.end))
+    const lead = raw.slice(least, focus.start).search(LEAD)
+    if (lead >= 0) from = Math.min(from, least + lead)
   }
   if (to < raw.length) {
     for (let i = to; i > focus.end + 25; i--) {

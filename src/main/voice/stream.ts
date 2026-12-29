@@ -120,17 +120,21 @@ export function soundsLikeCompare(raw: string, m: Pick<NumberMention, 'start' | 
 
 /** 号码后面紧跟着的这些话，规则按小句看不全（“7 号链接，已经卖完了”“7 号链接待会再讲”） */
 const TAIL_DOUBTS: Array<[BlockReason, RegExp]> = [
-  ['stock', /卖完|没货|抢完|抢光|卖光|拍完|下架|售罄|断货|补货|没有了/],
-  ['finished', /(讲|说|介绍|过|看)完|(讲|说|介绍)过/],
+  // “卖完就没有了”“拍完记得截图”“抢完不补货”“上次说过它很暖和”是在催单、在介绍，不算
+  ['stock', /卖完(?!就)|没有?货|抢完(?![就不])|抢光|卖光|拍完(?!就|记得|截图)|下架|售罄|断货|(?<!不)补货|(?<!就)没有了/],
+  ['finished', /(讲|说|介绍|过|看)完(?!就|尺码)|(?<!上次|之前)(讲|说|介绍)过(?!很多|好多)/],
   ['later', /待会|等会|等一会|一会儿?再|稍后|下次|明天(再|讲|给|上)/],
-  ['negation', /先不|不讲|不说|不介绍/],
+  ['negation', /先不|不讲(?![究价虚])|不说|不介绍/],
   ['question', /吗|是吧|对吧|对不对|是不是|多少钱|有没有|能不能/],
-  ['thanks', /出单|下单了|拍了一单|被拍/]
+  ['thanks', /出单|下单了|[出拍下卖走]了[0-9一二两三四五六七八九十]+[单双]|被拍|付款|成交|拍了(?![今明就马立以之直])|(?<!没)抢到|备注[好了]|[你您们]备注|留一双|发出去|感谢|谢谢|恭喜/]
 ]
-/** 号码后面十个字里有没有让人拿不准的话。只用来多听一会儿、再问一次或改成出卡片，不拿它当命中 */
-export function tailDoubt(raw: string, m: Pick<NumberMention, 'end'>): BlockReason | undefined {
-  const tail = normalizeText(raw.slice(m.end)).text.slice(0, 10).replace(/好吗|好不好|行吗|可以吗/g, '')
-  return TAIL_DOUBTS.find(([, re]) => re.test(tail))?.[0]
+/** 号码后面十个字里有哪些让人拿不准的话（说到别的号码的那一小句不算）。只用来多听一会儿、再问一次或改成出卡片，不拿它当命中 */
+export function tailDoubts(raw: string, m: Pick<NumberMention, 'end'>): BlockReason[] {
+  const rest = raw.slice(m.end)
+  const next = rest.search(/[0-9一二两三四五六七八九十]{1,4} ?号/)
+  const own = next < 0 ? rest : rest.slice(0, next).replace(/[，,。！!？?；;][^，,。！!？?；;]*$/, '')
+  const tail = normalizeText(own).text.slice(0, 10).replace(/好吗|好不好|行吗|可以吗/g, '')
+  return TAIL_DOUBTS.filter(([, re]) => re.test(tail)).map(([reason]) => reason)
 }
 
 export interface PushOptions {
@@ -279,16 +283,20 @@ export function createCommandStream(options: CommandStreamOptions): CommandStrea
         // 由模型复核时，触发过的那个号码后来被识别改成了别的数字（“七号”→“十七号”），也当成新说的
         const corrected = (m: SeenMention): boolean => opts?.review === true && m.id === s.firedId && m.cartIndex !== s.fired?.cartIndex
         const isLater = (m: SeenMention | undefined): m is SeenMention => s.fired?.type === 'explain' && m !== undefined && (m.id > (s.firedId ?? 0) || corrected(m))
+        // 没开复核时，切过去以后顺口拿别的号来对比、说它没有货了，不算又要切；整句说完也不算
+        const passing =
+          !opts?.review && s.rule?.loose === true && target !== undefined && (soundsLikeCompare(result.text, target) || tailDoubts(result.text, target).length > 0)
         // 后面又说到别的号码：改口、换品，可以再触发。同一个号反复说不再触发，除非页面上早就换成别的商品了
         const again =
           isLater(target) &&
+          !passing &&
           (target.cartIndex !== s.fired.cartIndex || (opts?.current !== undefined && opts.current !== target.cartIndex && target.spokenAt - (s.firedAt ?? 0) >= dedupeMs))
         if (!again) {
           s.rule = undefined
           s.ruleMention = undefined
           // 触发过的那个号码不用再问；后面说到的别的号码（规则没算的）照样可以问
           if (!isLater(s.focus) || s.focus.cartIndex === s.fired.cartIndex) s.candidates = []
-          if (result.isFinal && !opts?.review && (!confident || keyOf(confident) !== keyOf(s.fired))) options.onMismatch?.(s.fired, confident, result)
+          if (result.isFinal && !opts?.review && !passing && (!confident || keyOf(confident) !== keyOf(s.fired))) options.onMismatch?.(s.fired, confident, result)
           return null
         }
       }
@@ -303,7 +311,7 @@ export function createCommandStream(options: CommandStreamOptions): CommandStrea
       const key = keyOf(cmd)
       let early = false
       // 宽松命中（没有动作词）和拿不准的，要等一句话说完，或者后半句听得到了：“3 号链接……卖完了”说到一半时不能先报
-      if (!result.isFinal && (cmd.loose || cmd.uncertain) && !(s.ruleMention && heardEnough(s.ruleMention) && !(cmd.loose && (soundsLikeCompare(result.text, s.ruleMention) || tailDoubt(result.text, s.ruleMention))))) {
+      if (!result.isFinal && (cmd.loose || cmd.uncertain) && !(s.ruleMention && heardEnough(s.ruleMention) && !(cmd.loose && (soundsLikeCompare(result.text, s.ruleMention) || tailDoubts(result.text, s.ruleMention).length > 0)))) {
         s.lastKey = undefined
         s.stable = 0
         return null
