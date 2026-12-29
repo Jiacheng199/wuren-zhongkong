@@ -833,10 +833,13 @@ export function createVoice(options: VoiceOptions): Voice {
         finalReceived.add(result.sentenceId)
         if (finalReceived.size > 500) finalReceived.delete(finalReceived.values().next().value!)
       }
-      // 前台拦下时没有点击。允许主播另说一次，由引擎核对后台是否就绪。
-      if (partialId !== result.sentenceId) safeEngine('getState', () => {
-        const waiting = engine.getState().pending?.find(r => r.confirmInBackground)
-        if (waiting?.cartIndex !== undefined) stream.clearDedupe(waiting.cartIndex)
+      let blockedRepeat: number | undefined
+      safeEngine('backgroundReady', () => {
+        blockedRepeat = engine.getState().pending?.find(r => r.confirmInBackground)?.cartIndex
+        if (blockedRepeat !== undefined && engine.backgroundReady?.()) {
+          stream.clearDedupe(blockedRepeat)
+          blockedRepeat = undefined
+        }
       })
       partialId = result.isFinal ? undefined : result.sentenceId
       if (partialId && engineMode() === 'paused') interruptedId = partialId
@@ -847,7 +850,7 @@ export function createVoice(options: VoiceOptions): Voice {
       const ignored = markIgnored(result)
       // 忽略的句子：讲解口令丢掉，停止口令照常接管
       const review = !ignored && !interrupted && judgeActive()
-      const fired = stream.push(result, { onlyStop: ignored || interrupted, review, current: headingExplain() })
+      const fired = stream.push(result, { onlyStop: ignored || interrupted, review, current: headingExplain(), blockedRepeat })
       if (interrupted && result.isFinal && stream.verdictOf(result.sentenceId)?.mentioned) {
         setNote(result.sentenceId, '口令中途已接管，未执行')
       }

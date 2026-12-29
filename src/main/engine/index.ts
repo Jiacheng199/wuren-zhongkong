@@ -1756,6 +1756,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
   // ───────── 对外接口 ─────────
   return {
     getState: () => state,
+    backgroundReady: options.backgroundReady,
     subscribe(listener) {
       listeners.add(listener)
       return () => {

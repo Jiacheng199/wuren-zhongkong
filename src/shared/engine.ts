@@ -51,6 +51,8 @@ export interface ActionExecutor {
 
 export interface Engine {
   getState(): EngineState
+  /** 语音收到同号口令时，核对百应后台是否已经就绪 */
+  backgroundReady?(): boolean
   /** 状态一变就回调；返回取消订阅的函数 */
   subscribe(listener: (state: EngineState) => void): () => void
 

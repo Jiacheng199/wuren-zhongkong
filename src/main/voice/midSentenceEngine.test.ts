@@ -544,13 +544,37 @@ describe('没点成、改口、讲解关着', () => {
     t.onResult({ sentenceId: 's2', text, isFinal, at: Date.now() })
     await tick(30)
     ready = true
-    if (!isFinal) t.onResult({ sentenceId: 's2', text, isFinal: true, at: Date.now() })
+    if (!isFinal) {
+      await tick(1200)
+      t.onResult({ sentenceId: 's2', text, isFinal: true, at: Date.now() })
+    }
     await tick(300)
     expect(t.shown).toEqual([])
     expect(t.engine.getState().pending).toMatchObject([{ id: card.id, deadlineAt: card.deadlineAt }])
     t.onResult({ sentenceId: 's3', text, isFinal: true, at: Date.now() })
     await tick(300)
     expect(t.shown).toEqual([3])
+  })
+
+  it('RD-0107 后台重说但答复时回到前台，保留原卡，临期的前台口令也不补点', async () => {
+    let ready = false
+    const t = await setup({ ms: 150, clickMs: 0, backgroundReady: () => ready })
+    const say = (sentenceId: string) => t.onResult({ sentenceId, text: '讲解三号链接', isFinal: true, at: Date.now() })
+    say('s1')
+    await tick(1250)
+    const card = t.engine.getState().pending[0]!
+    ready = true
+    say('s2')
+    await tick(30)
+    ready = false
+    await tick(300)
+    expect(t.engine.getState().pending).toMatchObject([{ id: card.id, deadlineAt: card.deadlineAt }])
+    await tick(card.deadlineAt! - Date.now() - 50)
+    say('s3')
+    ready = true
+    await tick(300)
+    expect(t.engine.getState().pending).toEqual([])
+    expect(t.shown).toEqual([])
   })
 
   it.each([false, true])('RD-0107 后台就绪后，5 秒内明确再说一次同号也能切换，模型复核 %s', async (review) => {
