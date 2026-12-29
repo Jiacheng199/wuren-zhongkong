@@ -107,7 +107,7 @@ describe('OBS 方式播货号素材', () => {
     const file = t.index.entries[0]!.files[0]!
     if (reason === '文件已失效') t.index.byToken.clear()
     else t.index.byToken.set(file.token, { ...file, path: 'D:\\素材\\其他.mp4' })
-    await t.say('看一下上脚')
+    await t.say('播一下上脚')
     expect(t.sets()).toHaveLength(0)
     expect(t.obs.program).toBe('直播')
     expect(t.alerts.join()).toContain('请重新扫描')
@@ -115,7 +115,7 @@ describe('OBS 方式播货号素材', () => {
   })
   it('先读原值，再换文件（只动 local_file / is_local_file / looping），再切场景、从头播', async () => {
     const t = await setup()
-    await t.say('给大家看一下上脚效果')
+    await t.say('播一下上脚效果视频')
     const types = t.obs.requests.map((r) => r.type).filter((x) => !['GetVersion', 'GetSceneList', 'GetMediaInputStatus'].includes(x))
     expect(types).toEqual(['GetCurrentProgramScene', 'GetInputSettings', 'SetInputSettings', 'SetCurrentProgramScene', 'TriggerMediaInputAction'])
     expect(t.sets()[0]!.data).toEqual({ inputName: '货号视频', inputSettings: { local_file: 'D:\\素材\\ABC123\\上脚.mp4', is_local_file: true, looping: false }, overlay: true })
@@ -125,7 +125,7 @@ describe('OBS 方式播货号素材', () => {
   })
   it('播完切回原场景，然后把文件换回原来的（原来没写的字段按 OBS 默认值换回）', async () => {
     const t = await setup()
-    await t.say('看一下上脚')
+    await t.say('播一下上脚')
     // 自己发了“从头播”以后 1 秒内的“播完”不算
     t.timers.advance(1000)
     t.obs.event('MediaInputPlaybackEnded', { inputName: '货号视频' })
@@ -141,7 +141,7 @@ describe('OBS 方式播货号素材', () => {
   })
   it.each([null, 9e15])('读不到素材时长（%s）：到设置的最长秒数切回并换回文件，不等 10 分钟', async (duration) => {
     const t = await setup((o) => (o.mediaDuration = duration))
-    await t.say('看一下上脚')
+    await t.say('播一下上脚')
     expect(t.obs.program).toBe('货号素材')
     t.timers.advance(t.pm.maxPlaySec * 1000)
     await flush()
@@ -151,7 +151,7 @@ describe('OBS 方式播货号素材', () => {
   })
   it('一键接管：切回并换回文件', async () => {
     const t = await setup()
-    await t.say('看一下上脚')
+    await t.say('播一下上脚')
     t.setPaused(true)
     t.controller.onEngineMode('paused')
     await flush()
@@ -160,14 +160,14 @@ describe('OBS 方式播货号素材', () => {
   })
   it('停止口令：切回并换回文件', async () => {
     const t = await setup()
-    await t.say('看一下上脚')
+    await t.say('播一下上脚')
     await t.say('我回来了')
     expect(t.obs.program).toBe('直播')
     expect(t.obs.inputSettings.get('货号视频')!['local_file']).toBe('C:\\素材\\占位.mp4')
   })
   it('运营自己在 OBS 里切走了：不再切回，但把文件换回', async () => {
     const t = await setup()
-    await t.say('看一下上脚')
+    await t.say('播一下上脚')
     t.obs.operatorSwitch('直播')
     await flush()
     expect(t.obs.inputSettings.get('货号视频')!['local_file']).toBe('C:\\素材\\占位.mp4')
@@ -175,28 +175,28 @@ describe('OBS 方式播货号素材', () => {
   })
   it('媒体源不存在：不换文件、不切场景、告警', async () => {
     const t = await setup((o) => o.inputs.delete('货号视频'))
-    await t.say('看一下上脚')
+    await t.say('播一下上脚')
     expect(t.obs.program).toBe('直播')
     expect(t.sets()).toHaveLength(0)
     expect(t.alerts.join()).toContain('没有叫“货号视频”的来源')
   })
   it('指定的来源不是“媒体源”：不换、不切', async () => {
     const t = await setup((o) => o.inputKinds.set('货号视频', 'vlc_source'))
-    await t.say('看一下上脚')
+    await t.say('播一下上脚')
     expect(t.sets()).toHaveLength(0)
     expect(t.obs.program).toBe('直播')
     expect(t.alerts.join()).toContain('不是“媒体源”')
   })
   it('场景不存在：文件换了也马上换回，画面不切', async () => {
     const t = await setup((o) => (o.scenes = ['直播']))
-    await t.say('看一下上脚')
+    await t.say('播一下上脚')
     expect(t.obs.program).toBe('直播')
     expect(t.obs.inputSettings.get('货号视频')!['local_file']).toBe('C:\\素材\\占位.mp4')
     expect(t.alerts.join()).toContain('没有场景“货号素材”')
   })
   it('换文件的过程中被一键接管：不切场景，文件换回', async () => {
     const t = await setup()
-    t.controller.pushAsr({ sentenceId: 'x', text: '看一下上脚', isFinal: true, at: 0 })
+    t.controller.pushAsr({ sentenceId: 'x', text: '播一下上脚', isFinal: true, at: 0 })
     // 等到 SetInputSettings 发出去之前挂住
     await flush(4)
     t.obs.hold = true
@@ -215,7 +215,7 @@ describe('OBS 方式播货号素材', () => {
       const t = await setup()
       const before = { ...t.obs.inputSettings.get('货号视频')! }
       t.obs.hold = true
-      t.controller.pushAsr({ sentenceId: 'x', text: '看一下上脚', isFinal: true, at: 0 })
+      t.controller.pushAsr({ sentenceId: 'x', text: '播一下上脚', isFinal: true, at: 0 })
       await flush()
       // 现在的场景、媒体源的原值都读到了，换文件的请求挂着
       for (let i = 0; i < 2; i++) {
@@ -236,7 +236,7 @@ describe('OBS 方式播货号素材', () => {
   })
   it('切回时 OBS 卡住没回应，缓过来以后：画面切回，文件也换回', async () => {
     const t = await setup()
-    await t.say('看一下上脚')
+    await t.say('播一下上脚')
     t.obs.hold = true
     t.controller.onEngineMode('paused')
     await flush()
@@ -252,7 +252,7 @@ describe('OBS 方式播货号素材', () => {
     const t = await setup()
     const handle = t.obs.handle.bind(t.obs)
     t.obs.handle = (s, msg) => (msg.d['requestType'] === 'SetInputSettings' ? s.out(7, { requestType: 'SetInputSettings', requestId: msg.d['requestId'], requestStatus: { result: false, code: 400, comment: '不行' } }) : handle(s, msg))
-    await t.say('看一下上脚')
+    await t.say('播一下上脚')
     expect(t.alerts.join()).toContain('文件没换成')
     expect(t.switchLogs.map((l) => l.summary).join()).not.toContain('换回')
     expect(t.obs.program).toBe('直播')

@@ -98,7 +98,7 @@ function Inner(props: ProductMediaPanelProps & { api: WzkMediaApi }) {
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [testId, setTestId] = useState('')
-  const [testText, setTestText] = useState('给大家看一下上脚效果')
+  const [testText, setTestText] = useState('播一下上脚效果视频')
   const [test, setTest] = useState<ProductTestResult | null>(null)
   useEffect(() => api.onStatus(setStatus), [api])
 
@@ -127,7 +127,7 @@ function Inner(props: ProductMediaPanelProps & { api: WzkMediaApi }) {
     <div className="media-panel product-media-panel">
       <Section
         title="按商品找素材"
-        hint="主播说“给大家看一下这双鞋的上脚效果”时，软件看现在讲解的是几号链接，去产品信息表查出货号，在素材文件夹里找这个货号的“上脚效果”素材直接播；没有就在主播大屏上提示“没有相关素材”，几秒后消失，不算故障。和上面的素材共用停止口令和一键接管，同一时间只播一条。"
+        hint="主播说“播一下上脚效果视频”时，软件按当前讲解的商品查货号，播放对应的上脚效果素材。找不到时，提词屏会短暂提示“没有相关素材”。和上面的素材共用停止口令和一键接管，同一时间只播一条。"
         actions={
           !managed ? (
             <>
@@ -202,12 +202,12 @@ function Inner(props: ProductMediaPanelProps & { api: WzkMediaApi }) {
         </div>
         <div className="mc-block">
           <b>动作词</b>
-          <p className="hint">主播说到动作词，才看是哪一类。</p>
-          <WordList words={draft.actionWords} placeholder="比如：看一下、给大家看（输入后按回车添加）" onChange={(actionWords) => patch({ actionWords: actionWords.slice(0, PRODUCT_LIMITS.maxWords) })} />
+          <p className="hint">建议说“播一下上脚效果视频”。用“给大家看”“看一下”“展示一下”时，后面要明确说“视频”“音频”或“素材”。只说“给大家看鞋面”或“看一下细节”不会播。</p>
+          <WordList words={draft.actionWords} placeholder="比如“播一下”“放视频”，输入后按回车添加" onChange={(actionWords) => patch({ actionWords: actionWords.slice(0, PRODUCT_LIMITS.maxWords) })} />
         </div>
         <Toggle
           label="只说动作词也播"
-          desc="主播只说“给大家看一下”、没说哪一类时：这个货号只有一个素材就播它，有多个就播文件名排第一的。“给大家看一下”在直播里很常见，嫌播得太多就关掉。"
+          desc="打开后，说“播一下视频”但没说哪一类时，播放这个货号按文件名排第一的素材。展示实物的说法仍然不会播。"
           checked={draft.playWithoutType}
           onChange={(playWithoutType) => patch({ playWithoutType })}
         />

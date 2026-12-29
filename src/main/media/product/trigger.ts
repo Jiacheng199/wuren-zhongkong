@@ -53,7 +53,7 @@ export function createProductTrigger(): ProductTrigger {
         s.done = true
         return { ...m, early: false }
       }
-      // 只说了动作词、还没说哪一类的中间结果不提前交：主播常常是“给大家看一下……这双鞋的上脚效果”，类型在后面
+      // 只说了动作词、还没说哪一类的中间结果不提前交：主播常常是“播一下……这双鞋的上脚效果视频”，类型在后面
       if (!m.type) {
         s.stable = 0
         s.lastKey = undefined

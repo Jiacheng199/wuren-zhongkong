@@ -104,7 +104,7 @@ describe('按商品找素材面板', () => {
     const { api } = fakeApi()
     await render()
     await act(async () => button('查一下').click())
-    expect(api.productTest).toHaveBeenCalledWith({ text: '给大家看一下上脚效果' })
+    expect(api.productTest).toHaveBeenCalledWith({ text: '播一下上脚效果视频' })
     expect(host.textContent).toContain('会播“ABC123/上脚.mp4”')
     expect(host.textContent).toContain('按标题在产品信息表里对上了')
     expect(host.textContent).toContain('← 会播这个')

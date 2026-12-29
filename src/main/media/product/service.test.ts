@@ -63,7 +63,7 @@ describe('服务层', () => {
     await t.svc.rescan()
     expect(t.svc.view().scan?.productsWithMedia).toBe(0)
     expect(t.svc.test({}).message).toContain('没有可用的货号')
-    const r = t.svc.test({ text: '给大家看一下上脚效果' })
+    const r = t.svc.test({ text: '播一下上脚效果视频' })
     expect(r).toMatchObject({ ok: false, groups: [] })
     expect(r).not.toHaveProperty('styleNo')
     expect(r).not.toHaveProperty('chosen')
@@ -101,7 +101,7 @@ describe('服务层', () => {
     put('ABC123-BLK/细节.mp4')
     const t = setup()
     await t.svc.rescan()
-    const r = t.svc.test({ text: '给大家看一下上脚效果' })
+    const r = t.svc.test({ text: '播一下上脚效果视频' })
     expect(r).toMatchObject({ ok: true, cartIndex: 3, title: '男款跑鞋', matchedBy: 'title', styleNo: 'ABC123', skus: ['ABC123-BLK'], chosen: 'ABC123/上脚1.mp4' })
     expect(r.groups).toEqual([
       { code: 'ABC123-BLK', kind: 'sku', files: [{ name: 'ABC123-BLK/细节.mp4', types: ['细节'] }] },
@@ -120,7 +120,7 @@ describe('服务层', () => {
     expect(t.svc.test({ productId: '1001' })).toMatchObject({ ok: true, matchedBy: 'productId' })
     expect(t.svc.test({ productId: '9999' }).message).toContain('找不到')
     expect(t.svc.test({ text: '你好' }).intent).toContain('不会触发')
-    expect(t.svc.test({ text: '看一下整体' }).message).toContain('没有整体的素材')
+    expect(t.svc.test({ text: '播一下整体' }).message).toContain('没有整体的素材')
   })
   it('货号 A 与 A-1 属于不同款，不能把 A-1 的素材播给 A，换表后立即重算', async () => {
     put('A-1/上脚.mp4')
@@ -128,7 +128,7 @@ describe('服务层', () => {
     const t = setup({ catalog })
     await t.svc.rescan()
     expect(t.svc.resolve(undefined)).toMatchObject({ ok: false, reason: 'noMedia' })
-    expect(t.svc.test({ productId: '2002', text: '看一下上脚' })).toMatchObject({ chosen: 'A-1/上脚.mp4' })
+    expect(t.svc.test({ productId: '2002', text: '播一下上脚' })).toMatchObject({ chosen: 'A-1/上脚.mp4' })
     expect(t.svc.view().scan?.productsWithMedia).toBe(1)
     catalog.items.pop()
     catalog.items[0]!.skuCodes = ['A-1']

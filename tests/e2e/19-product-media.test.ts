@@ -26,7 +26,7 @@ describe.skipIf(!enabled)('货号素材联调', () => {
   let app: App
   const env = { WZK_MEDIA_MUTE: '1', WZK_E2E_MEDIA: '1' }
   const button = (label: string) => app.js('config', `[...document.querySelectorAll('.product-media-panel button')].find(b => b.textContent.trim() === '${label}').click()`)
-  const check = (id: string) => app.js('console', `window.wzkMedia.productTest({ productId: '${id}', text: '给大家看一下上脚效果' })`)
+  const check = (id: string) => app.js('console', `window.wzkMedia.productTest({ productId: '${id}', text: '播一下上脚效果视频' })`)
   afterAll(async () => { await app?.close() })
 
   it('界面导入本机产品表，选文件夹，顶栏同时保存两种素材设置，命中 SKU 优先', async () => {
@@ -53,6 +53,9 @@ describe.skipIf(!enabled)('货号素材联调', () => {
     await app.js('config', "document.querySelector('.topbar .primary').click()")
     await until('两份设置都保存，且扫描完成', () => app.js<boolean>('console', "window.wzkMedia.getStatus().then(s => !s.voiceTrigger && s.product.enabled && s.product.scan?.files === 2)"))
     expect(await check('10001')).toMatchObject({ ok: true, styleNo: 'A001', chosen: 'S001/上脚.wav' })
+    const display = await app.js('console', "window.wzkMedia.productTest({ productId: '10001', text: '首先给大家看鞋面。' })")
+    expect(display).toMatchObject({ ok: true, intent: expect.stringContaining('不会触发') })
+    expect(display).not.toHaveProperty('chosen')
     expect(await check('10002')).toMatchObject({ ok: false, styleNo: 'B002' })
     expect(await check('99999')).toMatchObject({ ok: false })
     expect(await kit(app).problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
@@ -61,7 +64,7 @@ describe.skipIf(!enabled)('货号素材联调', () => {
   it('重启离线读表，回放口令只播在讲的商品，换到缺素材商品时大屏提示', async () => {
     const { dataRoot } = app
     await app.close({ keepData: true })
-    const replay = Array.from({ length: 13 }, (_, i) => '00:' + String(3 + i * 4).padStart(2, '0') + ' 给大家看一下上脚效果').join('\n')
+    const replay = Array.from({ length: 13 }, (_, i) => '00:' + String(3 + i * 4).padStart(2, '0') + ' 播一下上脚效果视频').join('\n')
     app = await launchApp({ dataRoot, env, replay })
     const k = kit(app)
     await until('重启后索引恢复', () => app.js<boolean>('console', 'window.wzkMedia.getStatus().then(s => !s.voiceTrigger && s.product.enabled && s.product.scan?.files === 2)'))
