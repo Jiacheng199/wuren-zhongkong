@@ -1121,6 +1121,7 @@ describe('商品屏不刷新时，用百应原页核对成交链接', () => {
     { cartIndex: 1, title: '正在讲解', explaining: true, sold: 5, gmvYuan: 500 },
     { cartIndex: 2, title: '另一款', pageRowId, explaining: false, sold, gmvYuan }
   ]
+  const visible = (sold: number, yuan: number) => cart(sold, yuan).map((r) => ({ ...r, cartIndex: r.cartIndex + 34 }))
   const screen = (n: number, yuan: number) => {
     wait(500)
     tracker.ingest(sample(n, yuan, [[1, 599]]), 1, { rowsStale: true })
@@ -1139,7 +1140,7 @@ describe('商品屏不刷新时，用百应原页核对成交链接', () => {
     expect(alerts).toMatchObject([{ orders: 1, amountYuan: 99, cartIndexes: [2] }])
   })
 
-  it('百应成交晚到也只补号一次，原提示的时间不变', () => {
+  it('百应成交晚到，大盘复核后才在原提示上补号，时间不变', () => {
     screen(11, 1099)
     screen(11, 1099)
     expect(alerts).toMatchObject([{ orders: 1, amountYuan: 99 }])
@@ -1147,11 +1148,45 @@ describe('商品屏不刷新时，用百应原页核对成交链接', () => {
     expect(first.cartIndexes).toBeUndefined()
     tracker.noteCart(cart(6, 599))
     tracker.noteCart(cart(6, 599))
+    expect(tracker.getState().recent).toEqual([first])
+    screen(11, 1099)
     expect(tracker.getState().recent).toEqual([{ ...first, cartIndexes: [2] }])
   })
 
+  it('视野外的 37 号先成交，下一单同价的 36 号先涨，不能补给上一单', () => {
+    tracker.noteCart(visible(3, 200))
+    for (let i = 0; i < 40; i++) screen(10, 1000)
+    screen(11, 1099)
+    screen(11, 1099)
+    const first = alerts[0]!
+    expect(first.cartIndexes).toBeUndefined()
+    tracker.noteCart(visible(4, 299))
+    screen(12, 1198)
+    screen(12, 1198)
+    wait(2000)
+    expect(total()).toBe(2)
+    expect(tracker.getState().recent[1]).toEqual(first)
+  })
+
+  it.each([
+    ['单数缺失且金额先涨', sample(undefined, 1198)],
+    ['单数回落', sample(10, 1099)],
+    ['金额变化', sample(11, 1198)],
+    ['金额缺失', sample(11)],
+    ['大屏被挡', { ...sample(11, 1099), blocked: true }]
+  ] as const)('%s，恢复后也不能再给原提示补号', (_name, interrupted) => {
+    screen(11, 1099)
+    screen(11, 1099)
+    const first = alerts[0]!
+    expect(first.cartIndexes).toBeUndefined()
+    wait(500)
+    tracker.ingest(interrupted, 1, { rowsStale: true })
+    tracker.noteCart(cart(6, 599))
+    screen(11, 1099)
+    expect(tracker.getState().recent).toEqual([first])
+  })
+
   it('虚拟列表只画了 35、36 号，核对这两行的增量，不拿它们的累计额当全场', () => {
-    const visible = (sold: number, yuan: number) => cart(sold, yuan).map((r) => ({ ...r, cartIndex: r.cartIndex + 34 }))
     tracker.noteCart(visible(3, 200))
     for (let i = 0; i < 40; i++) screen(10, 1000)
     tracker.noteCart(visible(4, 299))

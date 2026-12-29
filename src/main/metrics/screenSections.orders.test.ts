@@ -213,6 +213,43 @@ const T0 = 1_800_000_000_000
 beforeEach(() => void vi.useFakeTimers({ now: T0 }))
 afterEach(() => void vi.useRealTimers())
 
+it.each([
+  [2, [36]],
+  [10, undefined]
+] as const)('百应先涨后停在商品屏 %i 帧，同值快照不延长核对期限', (frames, expected) => {
+  const orders = createOrderAlertTracker({ onChange: () => {} })
+  orders.setLive(T0)
+  orders.setConnected(true)
+  const sections = createScreenSections({ needs: () => ({ products: true, orders: true, overview: true }), goto: () => true })
+  const read = (section: ScreenSection, orderCount: number, gmvYuan: number) => {
+    vi.advanceTimersByTime(500)
+    const sample: ScreenProductSample = {
+      at: Date.now(),
+      tab: 'cart',
+      rows: [],
+      overview: { orderCount, gmvYuan },
+      columns: { hasClicks5m: true, hasClickRate: false, hasClickConvertRate: false, hasExposureConvertRate: false }
+    }
+    const out = sections.observe(sample, section)
+    if (out.orders) orders.ingest(sample, 1, { ...out.orders, rowsStale: true })
+  }
+  const cart = (sold: number) => [
+    { cartIndex: 35, title: '甲', explaining: true, sold: 5, gmvYuan: 500 },
+    { cartIndex: 36, title: '乙', explaining: false, sold, gmvYuan: sold * 99 }
+  ]
+  orders.noteCart(cart(3))
+  for (let i = 0; i < 40; i++) read('data', 10, 1000)
+  orders.noteCart(cart(4))
+  for (let i = 0; i < frames; i++) {
+    read('product', 10, 1000)
+    orders.noteCart(cart(4))
+  }
+  read('data', 11, 1099)
+  read('data', 11, 1099)
+  expect(orders.getState().recent).toMatchObject([{ orders: 1, amountYuan: 99 }])
+  expect(orders.getState().recent[0]!.cartIndexes).toEqual(expected)
+})
+
 describe('轮换一小时', () => {
   describe('下单提示', () => {
     it.each([1, 20, 60])('每分钟 %i 单：不漏、不误报，九成 8 秒内提示', (perMin) => {
