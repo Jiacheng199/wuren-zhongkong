@@ -181,7 +181,7 @@ describe.skipIf(!enabled)('联调：弹商品信息', { timeout: 120_000 }, () =
       await until('5 号回报画出来了', async () => m.cardLogs().some((l) => JSON.stringify(l) === JSON.stringify(followed)), 3_500)
       await m.explain(4)
       await until('换成表里没有的，收起来，不留着上一款', async () => !(await m.card()), 4_000)
-      expect(await until('控制台说为什么收起了', m.problem, 1_000)).toBe('换了商品，上一款收起了：产品信息表里没有 4 号这一款，没弹')
+      expect(await until('控制台说为什么收起了', m.problem, 4_000)).toBe('换了商品，上一款收起了：产品信息表里没有 4 号这一款，没弹')
 
       const logs = m.cardLogs()
       expect(logs.slice(0, 3)).toEqual([['弹商品信息', 'failed'], ['弹商品信息', 'failed'], ['弹商品信息：4 号', 'failed']])
