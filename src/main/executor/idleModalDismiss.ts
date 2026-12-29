@@ -17,6 +17,7 @@ import { ClickAbortedError, type PageBridgeEx } from './bridge'
 import {
   IDLE_MODAL_ALERT_MESSAGE,
   IDLE_MODAL_AUTO_FAIL_ALERT_MESSAGE,
+  IDLE_MODAL_CLICKED_PAUSED_ALERT_MESSAGE,
   IDLE_MODAL_COOLDOWN_ALERT_MESSAGE,
   IDLE_MODAL_PAUSED_ALERT_MESSAGE,
   IDLE_MODAL_SUMMON_MESSAGE
@@ -90,6 +91,8 @@ export function createIdleModalDismisser(options: IdleModalDismisserOptions): Id
   let summonSignaled = false
   /** 本轮弹窗已经走过自动点击但失败/受冷却拦截，弹窗关闭前不再重复尝试 */
   let failedForCurrentModal = false
+  /** 本轮弹窗上已经点过“恢复”：之后不能再说“软件未点击” */
+  let clickedForCurrentModal = false
 
   const safeLog = (entry: Omit<LogEntry, 'id' | 'at'>): void => {
     try {
@@ -109,6 +112,7 @@ export function createIdleModalDismisser(options: IdleModalDismisserOptions): Id
 
   const clearModalState = (): void => {
     failedForCurrentModal = false
+    clickedForCurrentModal = false
     if (alertRaised) {
       alertRaised = false
       alertMessage = ''
@@ -196,6 +200,7 @@ export function createIdleModalDismisser(options: IdleModalDismisserOptions): Id
       }
 
       const rect = located.rect
+      const previousAttemptAt = lastAttemptAt
       lastAttemptAt = now()
       await bridge.clickAt(rect, signal, async () => {
         if (signal.aborted || disposed || engine.getState().mode !== 'running') {
@@ -219,8 +224,13 @@ export function createIdleModalDismisser(options: IdleModalDismisserOptions): Id
         ) {
           throw new Error('保护弹窗“恢复”按钮位置或状态已变化，未点击')
         }
+      }).catch((error: unknown) => {
+        // 点之前被叫停，鼠标事件没发出去：不占“60 秒内只点一次”的名额，不然运营点了“恢复”也不会再点
+        if (error instanceof ClickAbortedError) lastAttemptAt = previousAttemptAt
+        throw error
       })
       clicked = true
+      clickedForCurrentModal = true
 
       const deadline = now() + verifyTimeoutMs
       let closed = false
@@ -288,13 +298,15 @@ export function createIdleModalDismisser(options: IdleModalDismisserOptions): Id
       return
     }
 
+    // 这一轮已经试过、没成，告警里写了原因：弹窗关掉之前一直留着，不能被下面“软件未点击”那句换掉（RD-0098）
+    if (failedForCurrentModal) return
+
     // 允许点击，但当前处于暂停态或未开播：严格遵守“暂停绝不点击”红线，仅发告警提醒
     if (!canAutoDismiss(snap)) {
-      raiseBlockedAlert(IDLE_MODAL_PAUSED_ALERT_MESSAGE)
+      raiseBlockedAlert(clickedForCurrentModal ? IDLE_MODAL_CLICKED_PAUSED_ALERT_MESSAGE : IDLE_MODAL_PAUSED_ALERT_MESSAGE)
       return
     }
 
-    if (failedForCurrentModal) return
     void attemptAutoDismiss(snap)
   }
 

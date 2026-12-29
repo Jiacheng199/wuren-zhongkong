@@ -151,6 +151,16 @@ describe.skipIf(!enabled)('联调：百应长时间未操作保护弹窗自动�
       expect(await app.run<number>('return h.frontClicks')).toBe(1)
       expect(await app.js<boolean>('page', '!!window.__mock.state.idleModal')).toBe(true)
 
+      // 页面之后每次有变化都会再报一遍弹窗还在：告警要一直写“未成功”，不能改口说没点过（RD-0098）
+      for (let i = 0; i < 3; i++) {
+        const before = (await k.state()).onlineCount
+        await app.js('page', 'window.__mock.setOnline(window.__mock.state.online + 1000); true')
+        await until('控制台收到弹窗还在时的下一次读数', async () => (await k.state()).onlineCount !== before)
+        const messages = (await k.state()).alerts.filter((a) => a.code === 'pageBlocked').map((a) => a.message)
+        expect(messages).toHaveLength(1)
+        expect(messages[0]).toContain('未成功')
+      }
+
       // 人工关闭弹窗后告警自动清除，但引擎保持 paused（不自动恢复）
       await app.js('page', 'window.__mock.setIdleModal(false); true')
       await until('人工关闭后自动清除 pageBlocked 告警', async () => {

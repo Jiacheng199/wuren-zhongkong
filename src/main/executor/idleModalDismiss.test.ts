@@ -33,6 +33,10 @@ function makeHarness(options?: {
   locateResult?: LocateResultEx
   clickThrows?: Error
   loginAfterClick?: boolean
+  /** 点之前最后一次核对时插一脚（比如刚好被暂停） */
+  beforeRecheck?: () => void
+  /** 点完等弹窗关掉的那段时间里插一脚 */
+  onWait?: () => void
 }) {
   let currentNow = 100_000
   let modalOpen = false
@@ -98,6 +102,7 @@ function makeHarness(options?: {
     },
     async clickAt(rect, signal, recheck) {
       if (signal?.aborted) throw new ClickAbortedError()
+      options?.beforeRecheck?.()
       await recheck?.()
       if (signal?.aborted) throw new ClickAbortedError()
       if (options?.clickThrows) throw options.clickThrows
@@ -130,6 +135,7 @@ function makeHarness(options?: {
     sleep: async (ms, signal) => {
       if (signal?.aborted) return
       currentNow += ms
+      options?.onWait?.()
       await Promise.resolve()
     }
   })
@@ -306,6 +312,76 @@ describe('RD-0072：百应“长时间未操作”闲置保护弹窗自动点击
     expect(h.clicks).toBe(1)
     expect(h.summons).toHaveLength(1)
     expect(h.logs[0]!.detail).toContain('登录状态')
+    h.dismisser.dispose()
+  })
+
+  it('点了没关掉、已经暂停：页面再报多少次，告警都还是“未成功”，不改口说没点过（RD-0098）', async () => {
+    const h = makeHarness({ mode: 'running', sticky: true, verifyTimeoutMs: 120, verifyPollMs: 30 })
+    h.emitSnap({ modalOpen: true })
+    await h.flush()
+    h.setMode('paused')
+    for (let i = 0; i < 3; i++) h.emitSnap()
+    await h.flush()
+
+    expect(h.clicks).toBe(1)
+    expect(h.alerts).toHaveLength(1)
+    expect(h.alerts[0]!.message).toContain('未成功')
+
+    // 人工关掉以后又弹出来一个新的：这一个确实没点过，照实说
+    h.emitSnap({ modalOpen: false })
+    expect(h.clearedAlerts).toEqual(['pageBlocked'])
+    h.emitSnap({ modalOpen: true })
+    expect(h.alerts.at(-1)!.message).toContain('当前已暂停，软件未点击')
+    h.dismisser.dispose()
+  })
+
+  it('找不到“恢复”按钮、一次没点：暂停后告警也不变（RD-0098）', async () => {
+    const h = makeHarness({ mode: 'running', locateResult: { found: false } })
+    h.emitSnap({ modalOpen: true })
+    await h.flush()
+    h.setMode('paused')
+    h.emitSnap()
+
+    expect(h.clicks).toBe(0)
+    expect(h.alerts).toHaveLength(1)
+    h.dismisser.dispose()
+  })
+
+  it('点完还在等它关掉时被别的原因暂停：告警写明点过一次，不说没点过（RD-0098）', async () => {
+    let pause = (): void => {}
+    const h = makeHarness({ mode: 'running', sticky: true, verifyTimeoutMs: 300, verifyPollMs: 30, onWait: () => pause() })
+    pause = () => h.setMode('paused')
+    h.emitSnap({ modalOpen: true })
+    await h.flush()
+    h.emitSnap()
+
+    expect(h.clicks).toBe(1)
+    expect(h.summons).toEqual([])
+    expect(h.alerts).toHaveLength(1)
+    expect(h.alerts[0]!.message).toContain('已经点过一次')
+    expect(h.alerts[0]!.message).not.toContain('软件未点击')
+    h.dismisser.dispose()
+  })
+
+  it('点之前刚好被暂停、没点出去：不占 60 秒的名额，点“恢复”后照样会点（RD-0098）', async () => {
+    let pause = (): void => {}
+    const h = makeHarness({ mode: 'running', beforeRecheck: () => pause() })
+    pause = () => {
+      pause = () => {}
+      h.setMode('paused')
+    }
+    h.emitSnap({ modalOpen: true })
+    await h.flush()
+    expect(h.clicks).toBe(0)
+    h.emitSnap()
+    expect(h.alerts.at(-1)!.message).toContain('当前已暂停，软件未点击')
+
+    h.advance(5_000)
+    h.setMode('running')
+    await h.flush()
+    expect(h.clicks).toBe(1)
+    expect(h.modalOpen).toBe(false)
+    expect(h.summons).toEqual([])
     h.dismisser.dispose()
   })
 })
