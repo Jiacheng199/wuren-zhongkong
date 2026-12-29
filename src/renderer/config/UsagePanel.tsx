@@ -77,6 +77,7 @@ function Overview({ data }: { data: UsageSnapshot }) {
         ))}</tbody>
       </table>
     </div>
+    {session && !session.live && <p className="note">上一场只算到下播。下播后给评论归类用的对话模型不在“上一场”里，只算进当天。</p>}
     {lost && <p className="note warn">
       “没拿到用量”是超时、断线或接口没返回用量，可能已收费，也可能没送到，没有算进上面的数。
       {lostFrom && `超时和断线的从 ${lostFrom} 起才数。`}
@@ -180,7 +181,7 @@ export function UsagePanel({ active }: { active: boolean }) {
           <p>语音识别：每句话说完，百炼会返回这次连接到目前为止的计费秒数，以它为准；两句话之间先按发出去的音频算。软件连着识别就在发音频，没人说话也在发。paraformer-realtime-v2 每小时约 0.86 元，fun-asr-realtime 每小时约 1.19 元。</p>
           <p>对话模型：按接口返回的 Token 逐次估算，思考过程算在输出里，命中缓存的按缓存价。DeepSeek 官方 Flash 和 V4 Pro 分峰谷，周一至周五 9–12 点、14–18 点按峰价，没有扣除节假日。百炼北京站 qwen-flash 按单次输入量分档。别的接口和模型没有单价，只记用量。</p>
           <p>素材配音：每万字符 1 元，一个汉字算 2 个字符，按百炼返回的字符数算。</p>
-          <p>软件崩溃或断电时，最后十几秒可能没记上。</p>
+          <p>直播中关软件、关电脑，或者软件崩溃、断电，最后十几秒可能没记上。</p>
         </details>
         {data.lifetime.length > 0 && <details className="hint">
           <summary>本机历史累计（含近期）</summary>

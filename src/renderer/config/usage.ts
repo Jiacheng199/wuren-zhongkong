@@ -15,8 +15,8 @@ function add(sum: UsageTotals, r: UsageTotals) {
   sum.missing += r.missing
   sum.priced += r.priced
   sum.costE8 += r.costE8
-  if (r.seconds) sum.seconds = (sum.seconds ?? 0) + r.seconds
-  if (r.characters) sum.characters = (sum.characters ?? 0) + r.characters
+  if (r.seconds !== undefined) sum.seconds = (sum.seconds ?? 0) + r.seconds
+  if (r.characters !== undefined) sum.characters = (sum.characters ?? 0) + r.characters
 }
 
 export function usageSummary(data: UsageSnapshot, period: number, by: Dimension) {
@@ -92,20 +92,20 @@ export function durationText(seconds: number) {
   const m = Math.floor(seconds % 3600 / 60)
   return h ? `${h} 小时 ${m} 分` : m ? `${m} 分 ${seconds % 60} 秒` : `${seconds} 秒`
 }
-/** 只有语音、没有 Token 的行 */
-export const speechOnly = (r: Amount) => !(r.input + r.output) && !!(r.seconds || r.characters)
+/** 只有语音、没有 Token 的行。语音的量可能正好是 0，看有没有这一项，不看大小 */
+export const speechOnly = (r: Amount) => !(r.input + r.output) && (r.seconds !== undefined || r.characters !== undefined)
 export const usageText = (r: Amount) => r.missing === r.calls ? '—' : amountText(r) + (r.missing ? '*' : '')
 export function amountText(r: Amount) {
   const parts: string[] = []
   if (!speechOnly(r)) parts.push((r.input + r.output).toLocaleString('zh-CN') + ' Token')
-  if (r.seconds) parts.push(durationText(r.seconds))
-  if (r.characters) parts.push(r.characters.toLocaleString('zh-CN') + ' 字符')
+  if (r.seconds !== undefined) parts.push(durationText(r.seconds))
+  if (r.characters !== undefined) parts.push(r.characters.toLocaleString('zh-CN') + ' 字符')
   return parts.join('，')
 }
 /** 趋势图画哪一种量：有 Token 画 Token，只有语音时先画时长 */
 export function trendUnit(total: UsageTotals): { label: string; of: (r: UsageTotals) => number } {
   if (!speechOnly(total)) return { label: 'Token', of: tokens }
-  return total.seconds ? { label: '时长', of: r => r.seconds ?? 0 } : { label: '字符', of: r => r.characters ?? 0 }
+  return total.seconds !== undefined ? { label: '时长', of: r => r.seconds ?? 0 } : { label: '字符', of: r => r.characters ?? 0 }
 }
 export const costText = (r: UsageTotals) =>
   !r.priced ? '—' : '¥' + money.format(r.costE8 / 1e8) + (r.priced < r.calls ? '*' : '')

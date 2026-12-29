@@ -1251,7 +1251,7 @@ function start(): void {
       void Promise.allSettled([recorder.stop(), transcript?.dispose(), recap.pending()]).finally(() => app.quit())
       return
     }
-    // before-quit 之后还可能收到几秒语音用量
+    // 已经报上来的都写盘。识别断开时才报的最后不到 10 秒赶不上，界面“费用怎么算”里写明了
     usage?.flush()
     timeline.stop()
     prompterScreen.dispose()

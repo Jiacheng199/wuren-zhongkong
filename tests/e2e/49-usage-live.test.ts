@@ -4,10 +4,11 @@
  * 1. 旧版留下的用量文件接着用；不用点开就看得到今天的语音识别时长，写清从哪天起记、哪些不含。
  * 2. 直播中模型超时：不点任何刷新，几秒内“今天”和“本场”都写出有一次没拿到用量。
  * 3. 软件被强行结束后重开：累计和本场都还在。
+ * 4. 一阵子没有新用量时正常退出：写下“刚才还在播”，重开后本场接着算；下播后写“上一场”，说明不含哪些。
  *
  * 按钮全用真的鼠标点。模型接口是假的，永远不回；语音只用预先写好的用量（联调不开麦克风）。
  */
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -47,8 +48,8 @@ function panel(app: App) {
   }
 }
 
-describe.skipIf(!enabled)('联调：直播中看用量', { timeout: 120_000 }, () => {
-  it('旧记录接着用、超时自动算进来、强行结束后重开还在', async () => {
+describe.skipIf(!enabled)('联调：直播中看用量', { timeout: 180_000 }, () => {
+  it('旧记录接着用、超时自动算进来；强行结束、正常退出后重开都还在，本场接着算', async () => {
     requireBuild()
     const dataRoot = mkdtempSync(join(tmpdir(), 'wzk-e2e-'))
     const dir = join(dataRoot, 'user-data')
@@ -58,6 +59,7 @@ describe.skipIf(!enabled)('联调：直播中看用量', { timeout: 120_000 }, (
     writeFileSync(join(dir, 'model-usage-daily.json'), JSON.stringify([{ ...row, day: today(), model: 'paraformer-realtime-v2', feature: 'asr', priced: 1, costE8: 900 * 24_000 }]))
     const launch = { dataRoot, config: mockConfig() }
 
+    let quitAt = 0
     let app = await launchApp(launch)
     try {
       const p = panel(app)
@@ -99,6 +101,28 @@ describe.skipIf(!enabled)('联调：直播中看用量', { timeout: 120_000 }, (
       await p.click('点开用量', "document.querySelector('.usage .ui-fold-head')")
       await until('重开后还在', async () => (await p.row('对话模型')).join('|') === '1 次没拿到用量|1 次没拿到用量|1 次没拿到用量')
       expect((await p.row('语音识别'))[0]).toBe('15 分 0 秒 约 ¥0.22')
+      expect(await app.run('return h.blocked')).toEqual([])
+      await sleep(6500) // 开播那次写盘已经过了，之后没有新用量
+    } finally {
+      quitAt = Date.now()
+      await app.close({ keepData: true })
+    }
+    const { session } = JSON.parse(readFileSync(join(dir, 'model-usage-info.json'), 'utf8')) as { session: { at: number; ended: boolean } }
+    expect(session.ended).toBe(false)
+    expect(session.at).toBeGreaterThanOrEqual(quitAt)
+
+    app = await launchApp(launch)
+    try {
+      const p = panel(app)
+      await until('假页面在直播', async () => (await kit(app).state()).liveStartedAt !== undefined)
+      await p.open()
+      await p.click('点开用量', "document.querySelector('.usage .ui-fold-head')")
+      await until('正常退出再开，本场还在', async () => (await p.row('对话模型'))[1] === '1 次没拿到用量')
+      expect(await p.text()).not.toContain('归类')
+      await app.js('page', "[...document.querySelectorAll('span')].find((e) => e.textContent === '直播中').textContent = '已下播'; true")
+      await until('下播后写成上一场', () => p.ui("document.querySelector('.usage-overview thead').innerText.includes('上一场')"))
+      expect((await p.row('对话模型'))[1]).toBe('1 次没拿到用量')
+      expect(await p.text()).toContain('下播后给评论归类用的对话模型不在“上一场”里')
       expect(await app.run('return h.blocked')).toEqual([])
     } finally {
       await app.close()

@@ -54,11 +54,11 @@ const valid = (r: Totals) =>
 const validPriced = (r: UsageTotals) =>
   valid(r) && features.includes((r as SessionRow).feature) && count(r.priced) && r.priced <= r.calls - r.missing && count(r.costE8) && !(!r.priced && r.costE8)
 const isSpeech = (r: SessionRow) => r.feature === 'asr' || r.feature === 'tts'
-const speechPart = ({ seconds, characters }: Totals) => ({ ...(seconds ? { seconds } : {}), ...(characters ? { characters } : {}) })
+const speechPart = ({ seconds, characters }: Totals) => ({ ...(seconds !== undefined ? { seconds } : {}), ...(characters !== undefined ? { characters } : {}) })
 
 /** 软件中途重开，隔这么久以内算同一场（和话术记录、评论记录一样） */
 const RESUME_MS = 30 * 60_000
-/** 下播后识别还要收尾：这么久以内报来的仍算上一场 */
+/** 下播后识别还要收尾：这么久以内报来的语音仍算上一场 */
 const TAIL_MS = 10_000
 
 /** 只累加接口返回的用量，不保存请求或回复内容。 */
@@ -114,6 +114,8 @@ export function usageMeter(dir: string) {
     // 没有这个文件、或者坏了：按上面推出来的算。累计的量不在这里，丢不了
   }
   let timer: ReturnType<typeof setTimeout> | undefined
+  /** 在播时每分钟写一次盘：很久没有新用量时，盘上也看得出刚才还在播 */
+  let beat: ReturnType<typeof setInterval> | undefined
   function save(path: string, data: unknown) {
     if (unreadable.has(path)) return
     try {
@@ -124,9 +126,10 @@ export function usageMeter(dir: string) {
   const saveInfo = () => save(infoFile, { since, session })
   if (!hadInfo) saveInfo()
   function flush() {
-    if (!timer) return
+    if (!timer && !live) return
     clearTimeout(timer)
     timer = undefined
+    if (session && live) session.at = Date.now()
     writeFailed = false
     save(file, [...rows])
     save(dailyFile, [...daily.values()])
@@ -144,9 +147,12 @@ export function usageMeter(dir: string) {
     daily.set(rowKey(row), row)
     return row
   }
-  /** 这一笔算进哪一场。不在播、也不是刚下播的收尾，就不算进任何一场 */
+  /**
+   * 这一笔算进哪一场。不在播就不算进任何一场，只有语音识别刚下播时的收尾算进上一场。
+   * 对话模型不留这个尾巴：下播后给评论归类要连发很多批，只收进来头几批，拿上一场的数对账就不准了
+   */
   function sessionRow(feature: UsageFeature): SessionRow | undefined {
-    if (!session || (!live && Date.now() - session.at > TAIL_MS)) return
+    if (!session || (!live && (feature !== 'asr' || Date.now() - session.at > TAIL_MS))) return
     let row = session.rows.find(r => r.feature === feature)
     if (!row) session.rows.push(row = { feature, calls: 0, input: 0, output: 0, missing: 0, priced: 0, costE8: 0 })
     return row
@@ -162,7 +168,10 @@ export function usageMeter(dir: string) {
     if (!session || (!live && !was)) return
     session.at = now
     session.ended = !live
-    if (live !== was) timer ??= setTimeout(flush, 5000)
+    if (live === was) return
+    timer ??= setTimeout(flush, 5000)
+    clearInterval(beat)
+    if (live) beat = setInterval(flush, 60_000)
   }
   const rowsFor = (total: Totals, name: string, feature?: UsageFeature): AnyRow[] =>
     [total, feature && dailyRow(name, feature), feature && sessionRow(feature)].filter(r => r !== undefined)
@@ -180,7 +189,7 @@ export function usageMeter(dir: string) {
         if (amount === undefined) r.missing++
         else if (r.priced !== undefined && cost !== undefined) r.priced++
       }
-      if (amount) r[unit] = Math.max(0, (r[unit] ?? 0) + amount)
+      if (amount !== undefined) r[unit] = Math.max(0, (r[unit] ?? 0) + amount)
       if (r.costE8 !== undefined && cost !== undefined) r.costE8 = Math.max(0, r.costE8 + cost)
     }
     timer ??= setTimeout(flush, 5000)

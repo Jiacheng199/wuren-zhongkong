@@ -246,8 +246,16 @@ it('记开始时间的文件坏了：累计不受影响，也不算存储异常'
   }
 })
 
-it('本场：中途重开软件接着算，校正开播时间不清零，下播收尾的几秒仍算进去；下一场从头算', () => {
-  const minute = 60_000
+/** 软件退出：正常退出会补写一次；强行结束的什么都不写。之后它的定时器都没了 */
+function quit(meter: ReturnType<typeof usageMeter>, normally = true) {
+  if (normally) meter.flush()
+  const now = Date.now()
+  vi.clearAllTimers() // 会把时钟也拨回去
+  vi.setSystemTime(now)
+}
+const minute = 60_000
+
+it('本场：中途重开软件接着算，校正开播时间不清零，下播收尾的几秒语音仍算进去；下一场从头算', () => {
   const sum = (m: ReturnType<typeof usageMeter>) => m.recent().session?.rows.find(r => r.feature === 'asr')?.seconds
   let meter = usageMeter(dir)
   meter.addSpeech({ ...asr, amount: 7 }) // 没开播
@@ -259,7 +267,7 @@ it('本场：中途重开软件接着算，校正开播时间不清零，下播�
   meter.addSpeech({ ...asr, amount: 60 })
   expect(meter.recent().session).toMatchObject({ live: true, from })
   expect(sum(meter)).toBe(120)
-  meter.flush()
+  quit(meter)
 
   vi.advanceTimersByTime(20 * minute)
   meter = usageMeter(dir)
@@ -271,6 +279,7 @@ it('本场：中途重开软件接着算，校正开播时间不清零，下播�
   meter.setLive(undefined)
   vi.advanceTimersByTime(2000)
   meter.addSpeech({ ...asr, task: 't2', amount: 4 })
+  meter.add(flash, usage, 'reply', ds) // 下播后给评论归类：不管快慢都不算进上一场
   expect(meter.recent().session).toMatchObject({ live: false, from, rows: [{ seconds: 184, calls: 2 }, { feature: 'explain', calls: 1, missing: 1 }] })
   vi.advanceTimersByTime(minute)
   meter.add(flash, usage, 'test', ds) // 下播后试接口，不算进上一场
@@ -279,19 +288,54 @@ it('本场：中途重开软件接着算，校正开播时间不清零，下播�
   meter.setLive(Date.now(), 'seen')
   expect(meter.recent().session).toEqual({ live: true, from: Date.now(), rows: [] })
   meter.addSpeech({ ...asr, task: 't3', amount: 10 })
-  meter.flush()
+  quit(meter)
   // 隔了半个多小时，或者页面上读到的开播时间比上次还在播的时候晚：是新的一场
   vi.advanceTimersByTime(31 * minute)
   meter = usageMeter(dir)
   meter.setLive(Date.now(), 'seen')
   expect(sum(meter)).toBeUndefined()
   meter.addSpeech({ ...asr, task: 't4', amount: 10 })
-  meter.flush()
+  quit(meter)
   vi.advanceTimersByTime(5 * minute)
   meter = usageMeter(dir)
   meter.setLive(Date.now() - minute, 'page')
   expect(sum(meter)).toBeUndefined()
   meter.flush()
+})
+
+it.each([['正常退出', true], ['强行结束', false]])('本场：接管 40 分钟没有新用量，%s后马上重开，仍是同一场', (_how, normally) => {
+  let meter = usageMeter(dir)
+  const from = Date.now()
+  meter.setLive(from, 'seen')
+  meter.addSpeech({ ...asr, amount: 3600 })
+  vi.advanceTimersByTime(40 * minute)
+  quit(meter, normally)
+  vi.advanceTimersByTime(minute)
+  meter = usageMeter(dir)
+  meter.setLive(Date.now(), 'seen')
+  expect(meter.recent().session).toMatchObject({ live: true, from, rows: [{ seconds: 3600 }] })
+  // 下播后不再写“还在播”：过了半小时再开播是新的一场
+  meter.setLive(undefined)
+  vi.advanceTimersByTime(40 * minute)
+  quit(meter)
+  meter = usageMeter(dir)
+  meter.setLive(Date.now(), 'seen')
+  expect(meter.recent().session).toMatchObject({ from: Date.now(), rows: [] })
+  quit(meter)
+})
+
+it('跨零点后第一笔是往回扣的：今天的语音写“0 秒”，不写成 Token；重开后也一样', () => {
+  vi.setSystemTime(new Date('2026-12-17T15:59:00Z'))
+  let meter = usageMeter(dir)
+  meter.addSpeech({ ...asr, amount: 60 })
+  vi.setSystemTime(new Date('2026-12-17T16:00:01Z'))
+  meter.addSpeech({ ...asr, amount: -5 })
+  for (let i = 0; i < 2; i++) {
+    const { today } = usageOverview(meter.recent())[0]!
+    expect([usageText(today), aboutCost(today), trendUnit(today).label]).toEqual(['0 秒', '¥0', '时长'])
+    meter.flush()
+    meter = usageMeter(dir)
+  }
 })
 
 it('一眼看的表：语音识别、对话模型、素材配音分开算；没拿到用量的只报次数', () => {
