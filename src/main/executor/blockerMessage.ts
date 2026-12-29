@@ -24,6 +24,9 @@ export const IDLE_MODAL_COOLDOWN_ALERT_MESSAGE =
 export const IDLE_MODAL_SUMMON_MESSAGE =
   '百应弹出“检测到您长时间未操作”保护弹窗，已切回百应原页并暂停。请先点弹窗里的“恢复”，再点控制台“恢复”'
 
+/** 原页藏着时运营碰不到菜单，要先回到原页（RD-0104） */
+const SIDE_MENU_HINT = '请回到百应原页，把鼠标移开菜单，等它收起来再切走'
+
 export function formatCoveredMessage(options: {
   label: string
   waitedSec: string
@@ -33,6 +36,9 @@ export function formatCoveredMessage(options: {
   const { label, waitedSec, blockerKind, diag } = options
   if (blockerKind === 'idleProtection') {
     return `百应弹出“检测到您长时间未操作”保护弹窗，挡住了${label}，等了 ${waitedSec} 秒还在，没有点。${IDLE_MODAL_HINT}`
+  }
+  if (blockerKind === 'sideMenu') {
+    return `${label}被百应左边展开的菜单挡住了，等了 ${waitedSec} 秒还没收起来，没有点。${SIDE_MENU_HINT}`
   }
   const why = diag ? `（${diag}）` : ''
   return `${label}被页面上的弹窗或浮层挡住了，等了 ${waitedSec} 秒还在，没有点${why}。请先在百应页面上把它关掉`
@@ -53,6 +59,7 @@ export function formatReplyCoveredMessage(blockerKind?: PageBlockerKind): string
   if (blockerKind === 'idleProtection') {
     return `百应弹出“检测到您长时间未操作”保护弹窗，挡住了评论回复框，没有发。${IDLE_MODAL_HINT}`
   }
+  if (blockerKind === 'sideMenu') return `评论回复框被百应左边展开的菜单挡住了，没有发。${SIDE_MENU_HINT}`
   return '评论回复框被页面上的弹窗或浮层挡住了，没有发。请先在百应页面上把它关掉'
 }
 
@@ -60,6 +67,7 @@ export function formatRecheckCoveredMessage(blockerKind?: PageBlockerKind, targe
   if (blockerKind === 'idleProtection') {
     return `百应弹出“检测到您长时间未操作”保护弹窗，挡住了${targetLabel}，未点击`
   }
+  if (blockerKind === 'sideMenu') return `${targetLabel}被百应左边展开的菜单挡住了（${SIDE_MENU_HINT}）`
   return `${targetLabel}被页面弹窗挡住，未点击`
 }
 

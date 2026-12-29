@@ -23,6 +23,10 @@
         &pageSize=20         （只对虚拟列表）“滚到底才加载下一页”：一开始只有前 20 个，滚到列表底部 300 毫秒后再加载 20 个，
                              直到 count 个（static=1 时下一轮事件循环就加载；&loadDelay=毫秒 可以改；
                              &loadDelay=manual 时不自己加载，等测试调 __mock.flushLoad()）。不加就是一次全有
+        &menu=1              （只对 variant=real&live=1）左边的导航菜单平时只有窄窄一条，鼠标移上去展开成一块浮层（2026-12-29 用户截图）：
+                             盖住评论区左半边和回复框的左半截，回复框的正中间刚好还露着；鼠标移开 200 毫秒后收起
+        &menuWidth=192       （配合 menu）展开以后多宽，默认 192。400 会把整个回复框都盖住
+        ?fault=menustuck     （配合 menu）鼠标移开也不收起
         &listTop=400         （只对虚拟列表）列表顶边离页面顶部多远。真实中控台在 1140×908 的窗口里，列表从 400 左右开始、
                              一直伸到屏幕下面，只露出 2 整行，页面本身也能滚
         ?fault=scrolllock    （只对虚拟列表）列表滚动时，商品行暂时“点不到”（pointer-events: none），停下 250 毫秒后恢复——
@@ -196,6 +200,13 @@
       .rl-tabs { display: flex; gap: 10px; padding: 6px 0; }
       .rl-side section > div > div > div[data-type] { padding: 4px 0; font-size: 13px; }
       .rl-ops [role="separator"] { width: 100%; height: 0; }
+      /* 左边的悬停菜单：平时一条，展开后浮在评论区上面 */
+      .sm_T4 { position: fixed; left: 0; top: 42px; bottom: 0; width: 10px; z-index: 300; background: #e5e6eb; }
+      .sm_T4 > div { position: absolute; left: 10px; top: 0; bottom: 0; background: #fff; overflow: hidden; }
+      .sm_T4 li[role="menuitem"] { height: 38px; line-height: 38px; padding-left: 40px; }
+      .rl-app.rl-menu .rl-body { padding-left: 10px; }
+      .rl-app.rl-menu aside { display: none; }
+      .rl-app.rl-menu .rl-side { width: 405px; padding: 12px 24px 12px 15px; }
     </style>
   </head>
   <body>
@@ -216,6 +227,8 @@
         const ROW_H = listHeight ? Math.max(40, Math.min(400, Number(params.get('rowHeight')) || 96)) : 96
         const listTop = Math.max(0, Number(params.get('listTop')) || 0)
         const pageSize = listHeight ? Math.max(0, Math.floor(Number(params.get('pageSize')) || 0)) : 0
+        const hoverMenu = realLive && params.get('menu') === '1'
+        const menuWidth = Math.max(40, Number(params.get('menuWidth')) || 192)
         const manualLoad = params.get('loadDelay') === 'manual'
         const loadDelay = params.has('loadDelay') && !manualLoad ? Math.max(0, Number(params.get('loadDelay')) || 0) : null
         /** loadDelay=manual 时：滚到底以后等着的那次加载 */
@@ -267,6 +280,9 @@
           pops: [],
           /** 从回复框发出去的评论（直接发评） */
           replies: [],
+          /** 左边的悬停菜单收到几次“鼠标离开”、被点了几次 */
+          menuLeaves: 0,
+          menuClicks: 0,
           /** 发给主播看板的消息（不是评论；软件绝不应该往这里写东西） */
           hostMessages: [],
           overlay: faults.has('covered'),
@@ -575,6 +591,10 @@
               </div>
             </div>`)
           root.appendChild(page)
+          if (hoverMenu) {
+            page.classList.add('rl-menu')
+            page.appendChild(makeHoverMenu(menu))
+          }
           page.querySelector('.rl-msg').appendChild(makeButton('发送', false, sendHost))
           wireBoxes(page.querySelector('[data-k="reply"]'), page.querySelector('[data-k="host"]'))
           page.querySelector('.rl-side').prepend(count('评论设置'), count('打开看板'))
@@ -618,6 +638,23 @@
           renderRealRows()
           renderOverlay()
           renderIdleModal()
+        }
+
+        /** 左边的悬停菜单：鼠标进来展开，离开 200 毫秒后收起。没有别的开关 */
+        function makeHoverMenu(menu) {
+          const bar = h('<nav class="sm_T4"></nav>')
+          const panel = h(`<div style="width:${menuWidth}px"><ul role="menu"><li role="none"><div>直播</div><ul>${menu(['直播预告', '直播计划', '直播中控台', '直播明细', '直播闪购', '直播回放', '直播货盘', '直播设置', '抖客直播间分销'])}</ul></li><li role="none"><div>橱窗</div><ul>${menu(['经营概览', '橱窗商品管理', '购物积分', '粉丝心愿', '橱窗装修'])}</ul></li></ul></div>`)
+          let closing
+          bar.addEventListener('mouseenter', () => {
+            clearTimeout(closing)
+            if (!panel.isConnected) bar.appendChild(panel)
+          })
+          bar.addEventListener('mouseleave', () => {
+            state.menuLeaves++
+            if (!faults.has('menustuck')) closing = setTimeout(() => panel.remove(), 200)
+          })
+          panel.addEventListener('click', () => state.menuClicks++)
+          return bar
         }
 
         const real = { rows: null, comments: null, scroller: null }
@@ -823,7 +860,7 @@
           const box = document.getElementById('mock-switches')
           const link = (label, search) => `<a href="${location.pathname}${search}" class="${location.search === search ? 'cur' : ''}">${label}</a>`
           box.innerHTML = '测试开关：' + [
-            link('正常', ''), link('改版', '?variant=v2'), link('贴近真实（没开播）', '?variant=real'), link('贴近真实（开播中）', '?variant=real&live=1'), link('贴近真实（30 个商品，虚拟列表）', '?variant=real&live=1&count=30&listHeight=420'), link('点击没反应', '?fault=noop'), link('点击慢', '?fault=slow'),
+            link('正常', ''), link('改版', '?variant=v2'), link('贴近真实（没开播）', '?variant=real'), link('贴近真实（开播中）', '?variant=real&live=1'), link('贴近真实（30 个商品，虚拟列表）', '?variant=real&live=1&count=30&listHeight=420'), link('左边的悬停菜单', '?variant=real&live=1&menu=1'), link('点击没反应', '?fault=noop'), link('点击慢', '?fault=slow'),
             link('按钮被遮住', '?fault=covered'), link('长时间未操作弹窗', '?fault=idleModal'), link('列表在屏幕外', '?fault=offscreen'), link('登录失效', '?fault=login'),
             link('按钮改名', '?fault=renamed'), link('标题和状态改字', '?fault=reworded'), link('保存没反应', '?fault=savenoop'), link('保存后价格没变', '?fault=savestale'),
             link('输入框填不进去', '?fault=inputlocked'), link('改版 + 屏幕外', '?variant=v2&fault=offscreen'),
@@ -862,6 +899,8 @@
           /** 回复框、“给主播发消息”的输入框（没有就是 null） */
           replyBox: () => boxes.reply,
           hostBox: () => boxes.host,
+          /** 左边的悬停菜单现在展开着没有 */
+          menuOpen: () => !!document.querySelector('.sm_T4 > div'),
           /** 虚拟列表：滚到指定位置（模拟运营自己滚动列表）；返回实际滚到了哪 */
           scrollListTo(px) {
             if (!real.scroller) return 0

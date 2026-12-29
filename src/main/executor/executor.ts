@@ -31,7 +31,7 @@ export type ExecutorBridge = Pick<PageBridge, 'locate'> & {
   clickAt(rect: Rect, signal?: AbortSignal): Promise<void>
 } & Partial<Pick<FlashBridge, 'readForm' | 'typeText' | 'pressKey'>> &
   /** 有这几个方法才能回复评论 */
-  Partial<Pick<ReplyBridge, 'readInput' | 'readComments' | 'insertText' | 'pressEnter'>> &
+  Partial<Pick<ReplyBridge, 'readInput' | 'readComments' | 'insertText' | 'pressEnter' | 'leaveMouse'>> &
   /** 有这两个方法，目标商品没画出来（虚拟列表）时会滚动列表去找；没有就只看已经画出来的行 */
   Partial<SeekBridge>
 
@@ -323,7 +323,8 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
             readComments: () => readComments(),
             insertText: (t, s) => insertText(t, s),
             pressEnter: (s) => pressEnter(s),
-            pressKey: (k, n, s) => pressKey(k, n, s)
+            pressKey: (k, n, s) => pressKey(k, n, s),
+            ...(bridge.leaveMouse ? { leaveMouse: () => bridge.leaveMouse!() } : {})
           },
           now,
           verifyPollMs,
@@ -611,7 +612,13 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
         const limit = p.courteous ? Math.min(DEFAULTS.popBlockedWaitMs, blockedWaitMs) : blockedWaitMs
         const latest = Math.max(from + 1500, Math.min(from + limit, startedAt + DEFAULTS.blockedLatestMs))
         let nudgedOnce = false
+        let menuTold = false
         while (transient(found) && now() < (patient(found) ? latest : from + 1500)) {
+          // 被左边展开的菜单挡着：告诉页面鼠标已经不在上面，让它自己收起来，再接着等（RD-0104）
+          if (found.blockerKind === 'sideMenu' && !menuTold && !signal.aborted) {
+            menuTold = true
+            bridge.leaveMouse?.()
+          }
           await sleep(150, signal)
           if (signal.aborted) return aborted(false)
           // 页面没有在刷新时，滚了也没用
@@ -646,7 +653,8 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
       if (p.cartIndex !== undefined) disabledStreak.delete(p.cartIndex)
       if (!found.visible) {
         if (found.hidden === 'covered') {
-          covered({
+          // 菜单不是弹窗：不把页面调到前面，也不暂停
+          if (found.blockerKind !== 'sideMenu') covered({
             label: p.label,
             ...(p.cartIndex !== undefined ? { cartIndex: p.cartIndex } : {}),
             ...(found.blocker ? { blocker: found.blocker } : {}),

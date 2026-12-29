@@ -694,6 +694,15 @@ describe('页面代理：键盘（回复评论用）', () => {
     expect((agent.handle(PAGE_CHANNELS_EX.cartView, { passive: true }) as CartView).operatorInputAgoMs).toBe(0)
   })
 
+  it('RD-0104：鼠标离开页面不算运营动过页面，也不上报手动操作', () => {
+    const { page, agent } = start()
+    const Mouse = (page.window as unknown as { MouseEvent: typeof MouseEvent }).MouseEvent
+    for (const type of ['mouseout', 'mouseleave']) page.buttons('讲解')[2]!.dispatchEvent(new Mouse(type, { bubbles: true, clientX: -1, clientY: -1 }))
+    expect(box(agent).operatorInputCount).toBe(0)
+    expect((agent.handle(PAGE_CHANNELS_EX.cartView, { passive: true }) as CartView).operatorInputAgoMs).toBeUndefined()
+    expect(manual()).toEqual([])
+  })
+
   it('软件登记过的按键不算运营动的：登记几下抵几下，过期作废', async () => {
     const { page, agent } = start()
     agent.handle(PAGE_CHANNELS_EX.expectClick, { x: 0, y: 0, keys: 2 })

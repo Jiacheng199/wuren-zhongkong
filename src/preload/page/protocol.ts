@@ -61,7 +61,8 @@ export interface PageCommentEx extends PageComment {
   history?: boolean
 }
 
-export type PageBlockerKind = 'idleProtection'
+/** idleProtection = 百应“长时间未操作”保护弹窗；sideMenu = 百应左边的导航菜单，鼠标移上去就展开成一块浮层（RD-0104） */
+export type PageBlockerKind = 'idleProtection' | 'sideMenu'
 
 /**
  * 找元素的结果。比 @shared/adapter 的 LocateResult 多一个“为什么不可见”：
@@ -82,7 +83,10 @@ export interface LocateResultEx extends LocateResult {
   disabled?: boolean
   /** 挡在上面的东西的形状（标签、class、大小、字数；不带文字内容）。只有 covered 时才有 */
   blocker?: string
-  /** 挡在上面的元素属于已知平台保护弹窗时的脱敏枚举标识（不带任何原文） */
+  /**
+   * 挡在上面的元素属于已知平台保护弹窗时的脱敏枚举标识（不带任何原文）。
+   * 输入框只被左边菜单盖住一部分、别处还点得到时，visible 是 true（rect 是露着的那一块），这里也会写 sideMenu
+   */
   blockerKind?: PageBlockerKind
   /** 看不见的时候：按钮在哪、视口多大、中心点上是什么（只有数字和形状，不带文字内容），写进失败说明里排查用 */
   diag?: string

@@ -61,6 +61,19 @@ function fakeWebContents(answer: (channel: string, payload: unknown) => unknown 
 beforeEach(() => vi.useFakeTimers())
 afterEach(() => vi.useRealTimers())
 
+describe('RD-0104：告诉页面鼠标已经离开', () => {
+  it('只发一个“鼠标离开”，坐标在页面外面；不点、不移动、不问页面；页面关了就不发', () => {
+    const page = fakeWebContents()
+    const bridge = createPageBridge(page.wc)
+    bridge.leaveMouse!()
+    expect(page.inputs).toEqual([{ type: 'mouseLeave', x: -1, y: -1 }])
+    expect(page.sent).toEqual([])
+    page.destroy()
+    bridge.leaveMouse!()
+    expect(page.inputs).toHaveLength(1)
+  })
+})
+
 describe('页面桥：一问一答', () => {
   it('getSnapshot / locate：发请求，按 id 对上回答', async () => {
     const page = fakeWebContents((channel, payload) => (channel === PAGE_CHANNELS.snapshot ? { page: 'liveConsole' } : { found: true, echo: payload }))

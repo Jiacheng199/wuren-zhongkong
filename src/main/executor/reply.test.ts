@@ -3,7 +3,7 @@ import type { ExecResult } from '@shared/engine'
 import type { ActionRecord } from '@shared/types'
 import { createExecutor, type ExecutorOptions } from './executor'
 import { createFakeBridge, type FakeBridge } from './fakeBridge'
-import { assertDrawn } from './pageNotReady'
+import { assertDrawn, ButtonMovedError } from './pageNotReady'
 import { newComments, replyTextProblem } from './reply'
 
 let seq = 0
@@ -194,6 +194,92 @@ describe('回复评论：不该发的时候不发', () => {
     expect(await c.run(reply())).toMatchObject({ ok: true, verified: true })
     expect(await b.run(reply())).toEqual({ ok: false, verified: false, pageBusy: true, detail: '百应页面没有在刷新，看到的位置可能是旧的，没有发送' })
     expectUntouched(b.bridge)
+  })
+
+  describe('RD-0104：左边展开的菜单盖住回复框', () => {
+    const RIGHT = { x: 150, y: 3000, width: 100, height: 60 }
+    /** at 说第几次找、有没有说过“鼠标离开”时页面是什么样 */
+    function menu(at: (told: boolean, sinceTold: number) => object) {
+      const t = setup()
+      const locate = t.bridge.locate.bind(t.bridge)
+      let toldAt: number | undefined
+      const leave = vi.fn(() => { toldAt ??= Date.now() })
+      t.bridge.leaveMouse = leave
+      t.bridge.locate = async (target) => ({ ...(await locate(target)), ...at(toldAt !== undefined, Date.now() - (toldAt ?? 0)) }) as never
+      return { ...t, leave }
+    }
+
+    it('告诉页面鼠标离开，菜单过一会儿收起来：照常点回复框正中间发出去，只说一次', async () => {
+      const t = menu((told, ms) => (told && ms >= 400 ? {} : { rect: RIGHT, blockerKind: 'sideMenu' }))
+      expect(await t.run(reply())).toMatchObject({ ok: true, verified: true })
+      expect(t.leave).toHaveBeenCalledTimes(1)
+      expect(t.bridge.clicks).toEqual([{ x: 150, y: 3030, at: expect.any(Number) }])
+    })
+
+    it('菜单收不起来、右半截露着：等一会儿就点露着的那一块，照常发出去', async () => {
+      const t = menu(() => ({ rect: RIGHT, blockerKind: 'sideMenu' }))
+      const from = Date.now()
+      expect(await t.run(reply())).toMatchObject({ ok: true, verified: true })
+      expect(t.leave).toHaveBeenCalledTimes(1)
+      expect(t.bridge.clicks).toEqual([{ x: 200, y: 3030, at: expect.any(Number) }])
+      expect(t.bridge.clicks[0]!.at - from).toBeLessThan(2500)
+    })
+
+    it('整个框都盖住、一直收不起来：不点，说清是左边的菜单和怎么办，不计入连续失败', async () => {
+      const t = menu(() => ({ visible: false, hidden: 'covered', blockerKind: 'sideMenu' }))
+      const result = await t.run(reply())
+      expect(result).toEqual({ ok: false, verified: false, pageBusy: true, detail: '评论回复框被百应左边展开的菜单挡住了，没有发。请回到百应原页，把鼠标移开菜单，等它收起来再切走' })
+      expect(t.leave).toHaveBeenCalledTimes(1)
+      expectUntouched(t.bridge)
+    })
+
+    it('等菜单收起来的时候一键接管：马上停，一下都不点', async () => {
+      const t = menu(() => ({ visible: false, hidden: 'covered', blockerKind: 'sideMenu' }))
+      const controller = new AbortController()
+      t.leave.mockImplementation(() => { setTimeout(() => controller.abort(), 300) })
+      const locates = () => t.bridge.calls.filter((c) => c === 'locate').length
+      const running = t.run(reply(), controller.signal)
+      await vi.advanceTimersByTimeAsync(300)
+      const at = locates()
+      expect((await running).detail).toBe('已中止（一键接管），没有输入，也没有发送')
+      expect(locates()).toBeLessThanOrEqual(at + 1)
+      expectUntouched(t.bridge)
+    })
+
+    it('被真正的弹窗挡住：不发“鼠标离开”，说法和以前一样', async () => {
+      const t = menu(() => ({ visible: false, hidden: 'covered' }))
+      expect(await t.run(reply())).toEqual({ ok: false, verified: false, pageBusy: true, detail: '评论回复框被页面上的弹窗或浮层挡住了，没有发。请先在百应页面上把它关掉' })
+      expect(t.leave).not.toHaveBeenCalled()
+      expectUntouched(t.bridge)
+    })
+
+    it('点之前核对发现框挪了位置：不照旧位置点，重新找一次再点；一直在挪就不点，不计入连续失败', async () => {
+      for (const times of [1, 9]) {
+        const t = setup()
+        const click = t.bridge.clickAt.bind(t.bridge)
+        let asked = 0
+        t.bridge.clickAt = async (rect, signal) => {
+          if (++asked <= times) throw new ButtonMovedError('评论回复框的位置有变化')
+          return click(rect, signal)
+        }
+        const result = await t.run(reply())
+        if (times === 1) {
+          expect(result).toMatchObject({ ok: true, verified: true })
+          expect(t.bridge.clicks).toHaveLength(1)
+        } else {
+          expect(result).toEqual({ ok: false, verified: false, pageBusy: true, detail: '评论回复框的位置有变化，没有发送' })
+          expect(asked).toBe(3)
+          expectUntouched(t.bridge)
+        }
+      }
+    })
+
+    it('回复框真的不在屏幕里：说不在屏幕内，不说被遮住', async () => {
+      const t = menu(() => ({ visible: false, hidden: 'offscreen' }))
+      expect(await t.run(reply())).toEqual({ ok: false, verified: false, detail: '评论回复框不在屏幕内，没有发' })
+      expect(t.leave).not.toHaveBeenCalled()
+      expectUntouched(t.bridge)
+    })
   })
 
   it('页面桥不支持键盘输入：不发', async () => {
