@@ -108,5 +108,5 @@ contextBridge.exposeInMainWorld('wzkMedia', createMediaApi(ipcRenderer))
 contextBridge.exposeInMainWorld('wzkBackup', createBackupApi(ipcRenderer))
 // 反馈：反馈窗口和开播配置里的设置用（飞书群机器人地址只写不读）
 contextBridge.exposeInMainWorld('wzkFeedback', createFeedbackApi(ipcRenderer))
-// 提词屏：OBS 画面、下单提示、实时评论（只显示）
+// 提词屏：OBS 画面、下单提示、商品资料（只显示）
 contextBridge.exposeInMainWorld('wzkPrompter', createPrompterScreenApi(ipcRenderer))

@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type RefObject } from 'react'
 import type { ProductCardState } from '@shared/productCard'
 import type { ProductMetricsState } from '@shared/productMetrics'
 import { visibleMessages, type PrompterMessagesState } from '@shared/prompterMessage'
-import { DEFAULT_PROMPTER_SCREEN, type PrompterScreenState } from '@shared/prompterScreen'
+import { DEFAULT_PROMPTER_SCREEN, explainKey, type PrompterScreenState } from '@shared/prompterScreen'
 import type { EngineState, SessionConfig } from '@shared/types'
 import { countdownNumber, formatRemain, secondsLeft } from '../../main/media/countdown'
 import type { MediaStatus, ProductHint } from '../../main/media/types'
@@ -24,7 +24,7 @@ import {
 } from './logic'
 import { ProductRankCard } from './ProductRankCard'
 import { buildProductRankView } from './productRankLogic'
-import { LiveComments } from './screen/LiveComments'
+import { ProductDetails } from './screen/ProductDetails'
 import { OperatorMessages } from './screen/OperatorMessages'
 import { ObsView } from './screen/ObsView'
 import { OrderAlertBanner } from './screen/OrderAlertBanner'
@@ -41,7 +41,7 @@ export interface PrompterProps {
   mediaEnding?: MediaEnding
   /** 直播大屏近 5 分钟商品榜（可选，缺省时按未连接大屏展示） */
   productMetrics?: ProductMetricsState | null
-  /** OBS 画面、下单提示、实时评论；还没拿到、或旧版主程序没有时为 null */
+  /** OBS 画面、下单提示、当前商品资料；还没拿到、或旧版主程序没有时为 null */
   screen?: PrompterScreenState | null
   /** 中控发来的话；还没拿到、或旧版主程序没有时为 null */
   messages?: PrompterMessagesState | null
@@ -122,7 +122,10 @@ export function Prompter({ state, config, comments, productHint, mediaEnding, pr
   // 旧版主程序没有这几块的状态（screen 为 null），一律不显示
   const screenConfig = config?.prompterScreen ?? DEFAULT_PROMPTER_SCREEN
   const obsOn = Boolean(screen) && screenConfig.obs.enabled
-  const commentsOn = Boolean(screen?.comments.enabled)
+  const productOn = screen?.product !== undefined
+  const product = screen?.product
+  const matched = product && state.currentExplain && product.key === explainKey(state.currentExplain) && (product.until === undefined || now <= product.until) ? product : null
+  const name = matched?.name || current?.name
   const orderOn = Boolean(screen) && screenConfig.orderAlert.enabled
   const card = productCard?.card && now < productCard.card.until ? productCard.card : null
   const said = visibleMessages(messages?.messages ?? [], now)
@@ -178,7 +181,7 @@ export function Prompter({ state, config, comments, productHint, mediaEnding, pr
             <span className="pp-num">{current.cartIndex}</span>
             <small>号</small>
           </span>
-          {current.name && <span className="pp-name">{current.name}</span>}
+          {name && <span className="pp-name">{name}</span>}
         </div>
       ) : (
         <div className="pp-product pp-empty-product">暂无讲解商品</div>
@@ -257,8 +260,8 @@ export function Prompter({ state, config, comments, productHint, mediaEnding, pr
 
   const questions = <AudienceQuestions state={comments} now={now} />
 
-  // 三块都没开：还是原来的排版
-  if (!obsOn && !commentsOn && !orderOn) {
+  // 旧版主程序没有常驻资料，其他两块也没开时用原来的排版
+  if (!obsOn && !productOn && !orderOn) {
     return (
       <main className={`pp${paused ? ' pp-paused' : ''}${rankView.visible ? '' : ' pp-no-rank'}`}>
         {top}
@@ -278,10 +281,10 @@ export function Prompter({ state, config, comments, productHint, mediaEnding, pr
 
   const orderBanner = orderOn && <OrderAlertBanner state={screen?.orders} now={now} />
   const pendingList = pending.length > 0 && <div className="ps-pendings">{pendingCards}</div>
-  /** 占中间一大块的：评论，没开评论就是商品榜 */
+  /** 老版本主程序还没有常驻商品资料，这里照旧放商品榜 */
   const body = (
     <div className="ps-body">
-      {commentsOn ? <LiveComments state={screen?.comments} now={now} /> : rankCard}
+      {productOn ? <ProductDetails product={matched} /> : rankCard}
       {!obsOn && !card && mediaCountdown}
     </div>
   )
@@ -292,7 +295,7 @@ export function Prompter({ state, config, comments, productHint, mediaEnding, pr
     </div>
   )
   const obsClass = obsOn ? (obsWide ? ' ps-obs-wide' : ' ps-obs-tall') : ''
-  const mainClass = `pp pp-screen${paused ? ' pp-paused' : ''}${commentsOn || rankView.visible ? '' : ' pp-no-rank'}${obsClass}`
+  const mainClass = `pp pp-screen${paused ? ' pp-paused' : ''}${productOn || rankView.visible ? '' : ' pp-no-rank'}${obsClass}`
 
   // 横屏分两三列，竖屏一列排下来。窗口从横拉成竖时 OBS 画面会重新接一次
   if (isPortrait()) {
@@ -308,7 +311,7 @@ export function Prompter({ state, config, comments, productHint, mediaEnding, pr
             {body}
             {picture}
           </div>
-          {commentsOn && rankCard}
+          {productOn && rankCard}
           {questions}
           {nextCard}
         </div>
@@ -317,8 +320,8 @@ export function Prompter({ state, config, comments, productHint, mediaEnding, pr
     )
   }
 
-  // 横的画面矮：开了评论时，它下面空出来的地方放商品榜；竖的画面自己占一整列
-  const rankUnderObs = obsOn && obsWide && commentsOn && rankView.visible
+  // 横的画面矮：它下面空出来的地方放商品榜；竖的画面自己占一整列
+  const rankUnderObs = obsOn && obsWide && productOn && rankView.visible
   return (
     <main className={`${mainClass}${rankUnderObs ? ' ps-rank-under' : ''}`}>
       {top}
@@ -331,7 +334,7 @@ export function Prompter({ state, config, comments, productHint, mediaEnding, pr
       <aside className="ps-col ps-side">
         {pendingList}
         <div className="ps-flow">
-          {commentsOn && !rankUnderObs && rankCard}
+          {productOn && !rankUnderObs && rankCard}
           {questions}
           {nextCard}
         </div>

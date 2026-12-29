@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { splitCardFacts } from '@shared/productCard'
 import type { ProductFact } from '@shared/productCatalog'
 import type { PrompterMessage } from '@shared/prompterMessage'
-import type { OrderAlert } from '@shared/prompterScreen'
+import { productDetails, type OrderAlert } from '@shared/prompterScreen'
 import type { ActionRecord } from '@shared/types'
 import '../../../shared.css'
 import '../../prompter.css'
@@ -19,8 +19,8 @@ export interface Scene {
   h: number
   /** OBS 画面是竖的还是横的；不写 = 没开 */
   obs?: 'tall' | 'wide'
-  /** 默认开；多行文字 = 最后几条换成这些 */
-  comments?: boolean | string[]
+  /** 当前商品资料，缺省时用演示值，null 表示没查到 */
+  details?: ProductFact[] | null
   rank?: boolean
   /** 商品榜五列都开，带大盘概况条 */
   wideRank?: boolean
@@ -54,15 +54,13 @@ export interface Seen {
 }
 
 const NOW = 1_700_000_070_000
-const START = NOW - 70_000
+const START = NOW - 85_000
 
 function props(s: Scene, cartIndex = 12): Parameters<typeof Prompter>[0] {
   const base = demoState(START, NOW)
   const record = (over: Partial<ActionRecord>): ActionRecord => ({ ...base.recent[0]!, ...over })
-  const screen = demoPrompterScreen(START, NOW)
-  const said = Array.isArray(s.comments) ? s.comments : []
-  const list = screen.comments.comments
-  said.forEach((text, i) => Object.assign(list[list.length - said.length + i]!, { text, user: '昵称特别长的观众'.repeat(4).slice(0, 30) }))
+  const sample = demoPrompterScreen(START, NOW).product!
+  const details = s.details ? productDetails(s.details) : sample.details
   const metrics = demoProductMetrics(START, NOW)
   if (s.wideRank) Object.assign(metrics, { overview: { onlineCount: 1284, productClicks: 5310, orderCount: 128, gmvYuan: 23_400 }, ranking: metrics.ranking.map((r) => ({ ...r, gmvYuan: 12_500, stock: 1200 })) })
   const flagged = Array.from({ length: s.flags ?? 1 }, (_, i) => ({ id: `f${i}`, at: NOW, user: '观众', text: '是不是假货啊，别是骗子', reasons: ['敏感词：假货'] }))
@@ -91,7 +89,7 @@ function props(s: Scene, cartIndex = 12): Parameters<typeof Prompter>[0] {
       ? null
       : {
           orders: s.noData ? { status: 'noData', recent: [] } : { status: 'ready', recent: s.order ? [{ id: 'o', at: NOW - 1000, ...s.order }] : [] },
-          comments: s.comments === false ? { enabled: false, live: true, comments: [] } : screen.comments,
+          product: s.details === null ? null : { ...sample, details },
           obs: { state: 'ok', sourceName: s.obs }
         },
     ...(s.card ? { productCard: { screenOpen: true, card: { id: 'card', cartIndex, name: s.card.name, ...(s.card.styleNo ? { styleNo: s.card.styleNo } : {}), ...splitCardFacts(s.card.facts), at: NOW - 1000, until: NOW + 4000 } } } : {}),
@@ -126,8 +124,8 @@ const WHAT = {
   notice: '.pp-notice',
   order: '.ps-order, .ps-order-nodata',
   obs: '.ps-obs',
-  comments: '.ps-comments',
-  comment: '.ps-comment',
+  product: '.ps-product',
+  detail: '.ps-product dd',
   rank: '.pp-rank',
   rankRow: '.pp-rank-row',
   questions: '.pp-questions',

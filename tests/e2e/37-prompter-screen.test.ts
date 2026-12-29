@@ -1,8 +1,7 @@
 /**
- * 链路 37：提词屏当主播副屏（RD-0088 OBS 画面、RD-0089 下单提示、RD-0090 实时评论）。
+ * 链路 37：提词屏当主播副屏（OBS 画面、下单提示、当前商品资料）。
  *
- * 1. 实时评论：观众发言 1.5 秒内上屏，从上到下由旧到新；可以不显示昵称、可以整块关掉；一键接管暂停中照样显示。
- *    评论只推给提词屏，昵称和原话不进日志、不进引擎状态、不打印。
+ * 1. 当前商品资料取代实时评论。原话和昵称仍在控制台可见，提词屏不再订阅实时评论。商品资料与切款见链路 48。
  * 2. 下单提示：第一份成交数只当基准；涨了 5 秒内提示几单；数字掉到 0 再回来不提示；不碰大屏。
  * 3. OBS 画面（source 模式）：连本机的假 OBS，canvas 里真的画上并且跟着变；来源不存在时说明白；
  *    没人看就不再要图；从头到尾只读 OBS。虚拟摄像头不测（会碰真设备）。
@@ -15,14 +14,14 @@ import { join } from 'node:path'
 import { WebSocketServer } from 'ws'
 import { describe, expect, it } from 'vitest'
 import type { ProductMetricsState, ScreenOverviewMetrics } from '@shared/productMetrics'
-import { DEFAULT_PROMPTER_SCREEN, PROMPTER_SCREEN_IPC, type PrompterScreenConfig, type PrompterScreenState } from '@shared/prompterScreen'
+import { DEFAULT_PROMPTER_SCREEN, type PrompterScreenConfig, type PrompterScreenState } from '@shared/prompterScreen'
 import type { EngineState } from '@shared/types'
 import { FakeObs } from '../../src/main/media/obs/fakeObs'
 import { launchApp, PATIENCE, sleep, until, type App } from './app'
 import { enabled, kit, mockConfig, requireBuild } from './kit'
 
 const COMMENTS = '[data-testid="prompter-live-comments"]'
-const COMMENT = '[data-testid="prompter-live-comment"]'
+const DETAILS = '[data-testid="prompter-product-details"]'
 const ORDER = '[data-testid="prompter-order-alert"]'
 const OBS = '[data-testid="prompter-obs"]'
 
@@ -57,8 +56,8 @@ async function expectQuiet(k: ReturnType<typeof kit>, before: EngineState): Prom
   expect(await k.problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
 }
 
-describe.skipIf(!enabled)('联调：提词屏当主播副屏（RD-0088～0090）', { timeout: 60_000 * PATIENCE }, () => {
-  it('实时评论：1.5 秒内上屏，可以不显示昵称、整块关掉，接管暂停中照样显示；只推给提词屏，不进日志', async () => {
+describe.skipIf(!enabled)('联调：提词屏当主播副屏', { timeout: 60_000 * PATIENCE }, () => {
+  it('实时评论只在控制台显示，提词屏常驻五项商品资料，暂停中也一样', async () => {
     requireBuild()
     // 别处不会出现的昵称和文字，最后拿来搜日志
     const users = ['鹤望兰七四一', '鹤望兰八五二', '鹤望兰九六三']
@@ -82,24 +81,14 @@ describe.skipIf(!enabled)('联调：提词屏当主播副屏（RD-0088～0090）
         h.electron.app.on('web-contents-created', (_e, wc) => watch(wc))
       `)
       const say = (i: number): Promise<unknown> => app.js('page', `window.__mock.addComment(${JSON.stringify(users[i])}, ${JSON.stringify(texts[i])})`)
-      /** 屏上从上到下的暗号评论；滚出去、被裁掉、看不见的不算 */
-      const shown = (): Promise<string[]> =>
-        app.js(
-          'prompter',
-          `(() => {
-            const box = document.querySelector('${COMMENTS}')
-            if (!box) return []
-            const area = box.getBoundingClientRect()
-            return [...box.querySelectorAll('${COMMENT}')]
-              .map((el) => ({ text: el.textContent, r: el.getBoundingClientRect() }))
-              .filter(({ text, r }) => {
-                const middle = (r.top + r.bottom) / 2
-                return text.includes('琉璃瓦') && r.height > 0 && middle > Math.max(0, area.top) && middle < Math.min(innerHeight, area.bottom)
-              })
-              .sort((a, b) => a.r.top - b.r.top)
-              .map(({ text }) => text)
-          })()`
-        )
+      const check = async (i: number): Promise<void> => {
+        await say(i)
+        await until('控制台收到评论', () => app.js<boolean>('console', `window.wzk.getConsoleComments().then((rows) => rows.some((r) => r.text === ${JSON.stringify(texts[i])} && r.user === ${JSON.stringify(users[i])}))`))
+        expect(await p.has(COMMENTS)).toBe(false)
+        expect(await app.js('prompter', `[...document.querySelectorAll('${DETAILS} dt')].map((el) => el.innerText)`)).toEqual(['跟高', '内里', '鞋面', '鞋底', '卖点'])
+        expect(await k.prompterText()).not.toMatch(secret)
+        expect(await p.state()).not.toHaveProperty('comments')
+      }
 
       // static=1：假页面自己不刷评论，屏上只有开播首屏那几条和这里发的
       await k.switchPage('static=1')
@@ -108,34 +97,13 @@ describe.skipIf(!enabled)('联调：提词屏当主播副屏（RD-0088～0090）
       const before = await k.state()
       await p.open()
 
-      for (const i of [0, 1]) {
-        await say(i)
-        await until(`第 ${i + 1} 条评论 1.5 秒内上屏`, async () => (await shown()).length === i + 1, 1_500)
-      }
-      const lines = await shown()
-      for (const i of [0, 1]) {
-        expect(lines[i]).toContain(texts[i])
-        expect(lines[i]).toContain(users[i])
-      }
-
-      await p.setConfig({ liveComments: { enabled: true, showUser: false } })
-      await until('昵称消失，文字还在', async () => {
-        const all = await app.js<string>('prompter', `document.querySelector('${COMMENTS}').textContent`)
-        return texts.slice(0, 2).every((t) => all.includes(t)) && !all.includes('鹤望兰')
-      })
-      // 不显示昵称时，主进程就不该把昵称交给界面
-      expect((await p.state()).comments.comments.filter((c) => c.user !== undefined)).toEqual([])
-
-      await p.setConfig({ liveComments: { enabled: false, showUser: true } })
-      await until('关掉以后整块消失', async () => !(await p.has(COMMENTS)))
-      await p.setConfig({})
-      await until('打开以后又出现', () => p.has(COMMENTS))
+      await check(0)
+      await check(1)
       await expectQuiet(k, before)
 
       await k.takeover()
       await until('已经暂停', async () => (await k.state()).mode === 'paused')
-      await say(2)
-      await until('暂停中发的评论 1.5 秒内上屏', async () => (await shown()).some((t) => t.includes(texts[2]!) && t.includes(users[2]!)), 1_500)
+      await check(2)
       const paused = await k.state()
       expect(paused.pausedBy).toBe('button')
       expect(paused.alerts).toEqual(before.alerts)
@@ -143,7 +111,7 @@ describe.skipIf(!enabled)('联调：提词屏当主播副屏（RD-0088～0090）
       // 只推给提词屏
       const pushes = await app.run<Array<{ channel: string; url: string }>>('return h.pushes')
       expect(pushes.filter((x) => !x.url.includes('/prompter/index.html'))).toEqual([])
-      expect(pushes.some((x) => x.channel === PROMPTER_SCREEN_IPC.comments)).toBe(true)
+      expect(pushes.some((x) => x.channel === 'prompterScreen:comments')).toBe(false)
       // 昵称和原话不进操作日志、不打印、不进引擎状态
       const logDir = join(app.userData, 'logs')
       const logs = readdirSync(logDir).map((name) => readFileSync(join(logDir, name), 'utf8'))

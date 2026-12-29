@@ -1,11 +1,10 @@
-/** 提词屏的 OBS 画面、下单提示、实时评论：装配和 IPC。各块的逻辑在同目录的三个文件里。 */
+/** 提词屏的 OBS 画面、下单提示、当前商品资料和中控消息。 */
 import { BrowserWindow, type IpcMain, type WebContents } from 'electron'
-import type { PageComment } from '@shared/adapter'
 import { PRODUCT_CARD_IPC } from '@shared/productCard'
 import { PROMPTER_MESSAGE_IPC } from '@shared/prompterMessage'
-import { DEFAULT_PROMPTER_SCREEN, PROMPTER_SCREEN_IPC, type PrompterScreenConfig, type PrompterScreenState } from '@shared/prompterScreen'
+import { DEFAULT_PROMPTER_SCREEN, PROMPTER_SCREEN_IPC, explainKey, productDetails, type PrompterScreenConfig, type PrompterScreenState } from '@shared/prompterScreen'
 import type { EngineState } from '@shared/types'
-import { createLiveCommentFeed } from './liveComments'
+import { STALE_EXPLAIN_MS } from '../comments/replies'
 import { createObsPicture, type ObsReader } from './obsPicture'
 import { createPrompterMessages, type PrompterMessagesOptions } from './messages'
 import { createOrderAlertTracker } from './orderAlert'
@@ -20,16 +19,16 @@ export interface PrompterScreen {
   ingestScreenSample(sample: unknown, sourceId: number, opts?: { resumed?: boolean; rowsStale?: boolean }): void
   /** 大屏换到另一场了 */
   screenRoomChanged(): void
-  ingestComment(comment: PageComment): void
+  refreshProduct(): void
   obsChanged(): void
-  /** 现在讲解的是哪一款：弹商品信息用 */
-  noteExplain(explain: EngineState['currentExplain']): void
+  /** 现在讲解的是哪一款：常驻资料和弹商品信息共用 */
+  noteExplain(state: Pick<EngineState, 'currentExplain' | 'cart'>): void
   dispose(): void
 }
 
 export function installPrompterScreen(options: { ipcMain: Pick<IpcMain, 'handle' | 'on' | 'removeHandler' | 'removeListener'>; getObs(): ObsReader | undefined; pickCard: ProductCardsOptions['pick']; log?: PrompterMessagesOptions['log'] & ProductCardsOptions['log'] }): PrompterScreen {
   const { ipcMain } = options
-  /** 只往订阅过的窗口推：评论带昵称，不广播给所有界面 */
+  /** 只往订阅过的提词屏推 */
   const subscribers = new Set<WebContents>()
   const watchers = new Set<WebContents>()
   /** 收中控消息的界面：提词屏和控制台 */
@@ -41,7 +40,6 @@ export function installPrompterScreen(options: { ipcMain: Pick<IpcMain, 'handle'
   }
 
   const orders = createOrderAlertTracker({ onChange: (s) => send(subscribers, PROMPTER_SCREEN_IPC.orders, s) })
-  const comments = createLiveCommentFeed({ onChange: (s) => send(subscribers, PROMPTER_SCREEN_IPC.comments, s) })
   const obs = createObsPicture({
     getObs: options.getObs,
     onStatus: (s) => send(subscribers, PROMPTER_SCREEN_IPC.obsStatus, s),
@@ -52,8 +50,10 @@ export function installPrompterScreen(options: { ipcMain: Pick<IpcMain, 'handle'
 
   const cards = createProductCards({ pick: options.pickCard, onChange: (s) => send(cardViews, PRODUCT_CARD_IPC.changed, s), ...(options.log ? { log: options.log } : {}) })
 
+  let product: PrompterScreenState['product'] = null
   const forget = (wc: WebContents): void => {
     subscribers.delete(wc)
+    if (!subscribers.size) product = null
     messageViews.delete(wc)
     cardViews.delete(wc)
     messages.setScreenOpen(subscribers.size > 0)
@@ -70,10 +70,36 @@ export function installPrompterScreen(options: { ipcMain: Pick<IpcMain, 'handle'
       if (e.isMainFrame && !e.isSameDocument) forget(wc)
     })
   }
-  const getState = (): PrompterScreenState => ({ orders: orders.getState(), comments: comments.getState(), obs: obs.getStatus() })
+  let lastExplain: EngineState['currentExplain']
+  let lastCart: EngineState['cart']
+  const readProduct = (): PrompterScreenState['product'] => {
+    try {
+      const picked = options.pickCard()
+      if (!picked.ok) return null
+      const { explain, content } = picked
+      return {
+        key: explainKey(explain),
+        name: content.name,
+        details: productDetails([...content.key, ...content.more]),
+        ...(explain.unverifiedSince !== undefined ? { until: explain.unverifiedSince + STALE_EXPLAIN_MS } : {})
+      }
+    } catch {
+      // 查不到就清空，不能留着上一款，也不能影响讲解。
+      return null
+    }
+  }
+  const refreshProduct = (): void => {
+    if (!subscribers.size) return
+    const next = readProduct()
+    if (JSON.stringify(next) === JSON.stringify(product)) return
+    product = next
+    send(subscribers, PROMPTER_SCREEN_IPC.product, product)
+  }
+  const getState = (): PrompterScreenState => ({ orders: orders.getState(), product, obs: obs.getStatus() })
 
   ipcMain.handle(PROMPTER_SCREEN_IPC.subscribe, (e) => {
     track(e.sender)
+    product = readProduct()
     subscribers.add(e.sender)
     // 只有提词屏会订阅，订阅了就是开着
     messages.setScreenOpen(true)
@@ -123,20 +149,27 @@ export function installPrompterScreen(options: { ipcMain: Pick<IpcMain, 'handle'
     setConfig(config) {
       const c = config ?? DEFAULT_PROMPTER_SCREEN
       orders.setEnabled(c.orderAlert.enabled)
-      comments.setConfig(c.liveComments)
+      refreshProduct()
       obs.setConfig(c.obs)
       cards.setConfig(c.productCard)
     },
     setLive(at) {
       orders.setLive(at)
-      comments.setLive(at)
     },
     setScreenConnected: (connected) => orders.setConnected(connected),
     ingestScreenSample: orders.ingest,
     screenRoomChanged: orders.newRoom,
-    ingestComment: (comment) => comments.ingest(comment),
+    refreshProduct,
     obsChanged: () => obs.obsChanged(),
-    noteExplain: cards.noteExplain,
+    noteExplain({ currentExplain, cart }) {
+      // 引擎会频繁更新电平、人数。讲解和商品列表没变时不重查产品表。
+      if (currentExplain !== lastExplain || cart !== lastCart) {
+        lastExplain = currentExplain
+        lastCart = cart
+        refreshProduct()
+      }
+      cards.noteExplain(currentExplain)
+    },
     dispose() {
       ipcMain.removeHandler(PROMPTER_SCREEN_IPC.subscribe)
       ipcMain.removeHandler(PROMPTER_SCREEN_IPC.obsSources)
@@ -148,7 +181,6 @@ export function installPrompterScreen(options: { ipcMain: Pick<IpcMain, 'handle'
       ipcMain.removeListener(PRODUCT_CARD_IPC.shown, onCardShown)
       messages.dispose()
       cards.dispose()
-      comments.dispose()
       obs.dispose()
       subscribers.clear()
       watchers.clear()

@@ -9,7 +9,7 @@
  */
 import type { PageComment } from '@shared/adapter'
 import { CONSOLE_COMMENTS_KEEP, type ConsoleComment, type ManualReplyResult } from '@shared/consoleComments'
-import { clean } from '../prompter/liveComments'
+import { cleanText } from '@shared/cleanText'
 import { findStandardAnswer, matchAnswerByKeyword, notConfiguredSuggester } from './answers'
 import type { CommentRecorder, RecordEntry } from './recorder'
 import { CANCELLED_LABEL, DEFAULT_MAX_COMMENT_AGE_SEC, DEFAULT_REPLY_COOLDOWN_SEC, mentionName, riskyMention, type ReplyProposal, type ReplyProposer } from './replies'
@@ -255,14 +255,14 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
     feed.slice(0, CONSOLE_COMMENTS_KEEP).map(({ id, row, manualId }) => {
       const reply = row.reply?.getStatus()
       const status = reply?.label ?? row.skipReason ?? '原因待查'
-      const user = clean(row.user, 30)
+      const user = cleanText(row.user, 30)
       const mention = mentionName(row.user)
       const replied = status.startsWith('已发送')
       return {
         id,
         at: row.at,
         ...(user ? { user } : {}),
-        text: clean(row.text, 200),
+        text: cleanText(row.text, 200),
         status: replied ? status.replace('已发送', '已回复') : status,
         ...(replied ? { replied: true as const } : {}),
         ...(mention ? { mention } : {}),

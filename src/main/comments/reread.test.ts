@@ -1,15 +1,15 @@
-/** 页面重画、运营翻评论时，整条链路（页面读取 → 评论记录、高频问题、自动回复、提词屏）都不重复、不漏。真实百应的评论没有消息编号，这里也没有。 */
+/** 页面重画、运营翻评论时，整条链路（页面读取 → 评论记录、高频问题、自动回复、控制台）都不重复、不漏。真实百应的评论没有消息编号，这里也没有。 */
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PAGE_CHANNELS, PAGE_EVENTS, type PageComment } from '@shared/adapter'
+import { CONSOLE_COMMENTS_KEEP } from '@shared/consoleComments'
 import { DEFAULT_LIMITS, DEFAULT_VOICE, type ActionRecord, type ActionRequest, type EngineState, type SessionConfig } from '@shared/types'
 import { createPageAgent } from '../../preload/page/agent'
 import { BAIYING_RULES, MOCK_RULES } from '../../preload/page/defaultRules'
 import { loadMock } from '../../preload/page/testkit'
 import { createEngine } from '../engine'
-import { createLiveCommentFeed } from '../prompter/liveComments'
 import { createCommentAssistant } from './assistant'
 import { parseCsv, recordFileName } from './csv'
 import { createCommentRecorder } from './recorder'
@@ -64,16 +64,14 @@ async function setup() {
   })
   let say!: (c: PageComment) => void
   const assistant = createCommentAssistant({ onComment: (l) => { say = l; return () => undefined }, getAnswers: () => ANSWERS, recorder, replier, tickMs: 0 })
-  const feed = createLiveCommentFeed({ onChange: () => undefined })
-  feed.setLive(START)
   const rows = async (): Promise<string[]> => {
     await recorder.flush()
     return parseCsv(await readFile(join(dir, recordFileName(START)), 'utf8')).slice(1).map((r) => `${r[2]}:${r[3]}`)
   }
-  const shown = () => feed.getState().comments.map((c) => `${c.user}:${c.text}`)
+  const shown = () => assistant.getFeed().reverse().map((c) => `${c.user}:${c.text}`)
   return {
     replies, rows, shown,
-    open: (real = false): Tab => openPage((c) => { say(c); feed.ingest(c) }, real),
+    open: (real = false): Tab => openPage(say, real),
     counts: async () => ({ rows: (await rows()).length, replies: replies.length, hot: assistant.getState().hot.length, recent: assistant.getState().recentCount, shown: shown().length })
   }
 }
@@ -97,7 +95,7 @@ function realList(tab: Tab) {
 }
 
 describe('页面重画，首屏分几批，没有编号', { timeout: 30_000 }, () => {
-  it('刷新后先画一部分再补上：不多记、不误报高频、不重复回复，提词屏不变', async () => {
+  it('刷新后先画一部分再补上：不多记、不误报高频、不重复回复，控制台不变', async () => {
     const t = await setup()
     let tab = t.open()
     await tick(10_000)
@@ -399,7 +397,7 @@ describe('运营翻评论，百应结构', { timeout: 30_000 }, () => {
     for (let i = 40; i < 60; i += batch) await list.add(Array.from({ length: Math.min(batch, 60 - i) }, (_, n) => line(i + n)))
     await tick(200_000)
     expect(await t.rows()).toEqual(text(all.slice(20)))
-    expect(t.shown()).toEqual(text(all.slice(20)))
+    expect(t.shown()).toEqual(text(all.slice(-CONSOLE_COMMENTS_KEEP)))
     expect(t.replies.length).toBeGreaterThan(0)
     return { t, tab, all, list }
   }
@@ -420,13 +418,13 @@ describe('运营翻评论，百应结构', { timeout: 30_000 }, () => {
       const next: [string, string][] = [line(59), line(56), ['新来的', ASK]]
       for (const row of next) await list.add([row])
       expect(await t.rows()).toEqual(text(all.slice(20)))
-      expect(t.shown()).toEqual(text(all.slice(20)))
+      expect(t.shown()).toEqual(text(all.slice(-CONSOLE_COMMENTS_KEEP)))
       expect(t.replies).toHaveLength(before.replies + 1)
       tab.close()
     }
   )
 
-  it.each([['kept', 3], ['kept', 8], ['rebuilt', 3], ['rebuilt', 8]] as const)('%s，每格 %i 行：翻到软件没读过的旧评论，只记一次，不回复，不排到提词屏最下面', async (how, step) => {
+  it.each([['kept', 3], ['kept', 8], ['rebuilt', 3], ['rebuilt', 8]] as const)('%s，每格 %i 行：翻到软件没读过的旧评论，只记一次，不回复，不排到控制台最上面', async (how, step) => {
     const { t, tab, all, list } = await opened(how)
     const before = await t.counts()
     const shown = t.shown()
@@ -447,13 +445,13 @@ describe('运营翻评论，百应结构', { timeout: 30_000 }, () => {
     await list.add([line(56), ['新来的', ASK], line(59)], false)
     while (list.first < 43) await list.scroll(3)
     expect(await t.rows()).toEqual(text(all.slice(20)))
-    expect(t.shown()).toEqual(text(all.slice(20)))
+    expect(t.shown()).toEqual(text(all.slice(-CONSOLE_COMMENTS_KEEP)))
     // 整个重建的列表里，软件分不清末尾的同文是不是新说的，这里问的是新的人，照回
     expect(t.replies).toHaveLength(before.replies + 1)
     tab.close()
   })
 
-  it('一下跳到很早以前没读过的地方，停一会儿，再慢慢往下翻：每条只记一次，不回复，提词屏不重排', async () => {
+  it('一下跳到很早以前没读过的地方，停一会儿，再慢慢往下翻：每条只记一次，不回复，控制台不重排', async () => {
     const t = await setup()
     const tab = t.open(true)
     const all = Array.from({ length: 120 }, (_, i): [string, string] => (i % 15 === 5 ? [`观众${i}`, ASK] : ['观众', `第 ${i} 条`]))
@@ -484,7 +482,7 @@ describe('运营翻评论，百应结构', { timeout: 30_000 }, () => {
     tab.close()
   })
 
-  it('刷新后往上翻到刷新前记过的：不多记，提词屏不变', async () => {
+  it('刷新后往上翻到刷新前记过的：不多记，控制台不变', async () => {
     const { t, tab, all } = await opened('kept')
     const before = await t.counts()
     tab.close()
@@ -570,7 +568,7 @@ describe('运营翻评论，百应结构', { timeout: 30_000 }, () => {
     tab.close()
   })
 
-  it('翻出来的旧评论里有和屏上读过的一字不差的：多记一条，提词屏不变', async () => {
+  it('翻出来的旧评论里有和屏上读过的一字不差的：多记一条，控制台不变', async () => {
     const t = await setup()
     const tab = t.open(true)
     const list = realList(tab)

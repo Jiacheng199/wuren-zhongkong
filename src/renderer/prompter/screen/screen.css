@@ -1,7 +1,7 @@
 /*
- * 提词屏当主播副屏用（RD-0088～0090）：OBS 画面、实时评论、下单提示，以及有这几块时的排版。
- * 排版都写在 .pp-screen 下面：三块都没开时没有这个类，还是 prompter.css 原来的样子。
- * 内容多的时候：正在讲解、等确认、提醒、下单提示要多高给多高；评论从最早的开始让，剩下的高度按商品榜、观众问题、下一个脚本动作的先后分，
+ * 提词屏当主播副屏用（RD-0088～0090）：OBS 画面、当前商品资料、下单提示，以及有这几块时的排版。
+ * 排版都写在 .pp-screen 下面：旧版主程序上没有这个类，还是 prompter.css 原来的样子。
+ * 内容多的时候：正在讲解、等确认、提醒、下单提示要多高给多高；剩下的高度按商品榜、观众问题、下一个脚本动作的先后分，
  * 不够一块的最小高度就整块不显示（见 .ps-flow）。
  */
 
@@ -85,7 +85,7 @@
   max-height: 46vh;
 }
 
-/* 评论，或者没开评论时的商品榜；没开 OBS 画面时素材倒计时盖在它上面 */
+/* 商品资料，或旧版主程序上的商品榜；没开 OBS 画面时素材倒计时盖在它上面 */
 .ps-body {
   flex: 1 1 0;
   position: relative;
@@ -132,7 +132,7 @@
   flex: none;
 }
 
-/* 评论和商品榜都没有：正在讲解放大，占住空出来的地方 */
+/* 旧版主程序没有商品资料和商品榜：正在讲解放大，占住空出来的地方 */
 .pp-screen.pp-no-rank .pp-current {
   flex: 1 1 0;
 }
@@ -391,7 +391,7 @@
   font-size: clamp(15px, 2.7vmin, 36px);
 }
 
-/* 素材快播完：开了 OBS 画面就盖在画面上，没开就盖在评论（没开评论就是商品榜）上，正在讲解、等确认、提醒和下单提示都不盖 */
+/* 素材快播完：开了 OBS 画面就盖在画面上，没开就盖在商品资料上，正在讲解、等确认、提醒和下单提示都不盖 */
 .pp-screen .pp-media-countdown {
   position: absolute;
   inset: 50% 3% auto;
@@ -427,7 +427,7 @@
   font-size: clamp(40px, min(16vmin, 42cqh), 260px);
 }
 
-/* 评论和商品榜都没有：自己占一行，不盖住放大的“正在讲解” */
+/* 旧版主程序没有商品资料和商品榜：自己占一行，不盖住放大的“正在讲解” */
 .pp-screen.pp-no-rank .ps-body {
   flex: none;
 }
@@ -437,76 +437,73 @@
   transform: none;
 }
 
-/* ───── 实时评论 ───── */
+/* ───── 当前商品资料 ───── */
 
-.ps-comments {
-  flex: 1 1 var(--ps-comments-min, 0px);
+.ps-product {
+  flex: 1 1 var(--ps-product-min, 0px);
   min-height: 0;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
+  container-type: size;
 }
 
-.ps-comments > .pp-label {
-  flex: none;
-}
-
-/* 从底下往上排（每条的 order 是反的），放不下的旧评论整条换到看不见的第二列去，不露半截字 */
-.ps-comment-list {
-  flex: 1 1 0;
-  min-height: 0;
+.ps-product dl {
+  height: 100%;
   margin: 0;
-  padding: 0;
-  list-style: none;
-  display: flex;
-  flex-flow: column-reverse wrap;
-  align-content: flex-start;
-  gap: 0.36em;
-  overflow: hidden;
-  font-size: clamp(17px, 3.7vmin, 60px);
+  display: grid;
+  align-content: space-evenly;
+  font-size: min(4.4vmin, 6.6cqw, 10.4cqh);
+  line-height: 1.3;
 }
 
-.ps-comment {
-  flex: none;
-  width: 100%;
+.ps-product dl > div {
+  display: grid;
+  grid-template-columns: 2.35em minmax(0, 1fr);
+  align-items: baseline;
 }
 
-.ps-comment-body {
-  line-height: 1.32;
+.ps-product dt {
+  font-size: 0.82em;
+  color: var(--accent);
+}
+
+.ps-product dd {
+  margin: 0;
   font-weight: 600;
   overflow: hidden;
   overflow-wrap: anywhere;
   display: -webkit-box;
-  -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
 }
 
-.ps-comment-user {
-  display: inline-block;
-  max-width: 7.2em;
-  margin-right: 0.6em;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  vertical-align: bottom;
-  font-size: 0.74em;
-  line-height: calc(1.32em / 0.74);
+.ps-product .ps-missing {
   font-weight: 400;
   color: var(--muted);
 }
 
-.ps-comment-fresh {
-  animation: ps-comment-in 0.32s ease-out;
+.ps-product dl > :last-child dd {
+  -webkit-line-clamp: 3;
 }
 
-@keyframes ps-comment-in {
-  from {
-    opacity: 0;
-    margin-bottom: -1.7em;
+@container (min-height: 65vmin) or (max-aspect-ratio: 1/1) {
+  .ps-product dd {
+    -webkit-line-clamp: 2;
   }
-  to {
-    opacity: 1;
-    margin-bottom: 0;
+}
+
+/* 竖屏上下空间紧张，前四项分两列，卖点单占一行。 */
+@container (min-aspect-ratio: 5/2) and (max-height: 29vmin) {
+  .ps-product dl {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 0.45em;
+    font-size: min(3.5vmin, 4.4cqw, 18cqh);
+  }
+
+  .ps-product dl > :last-child {
+    grid-column: 1 / -1;
+  }
+
+  .ps-product dl > :last-child dd {
+    -webkit-line-clamp: 2;
   }
 }
 
@@ -579,7 +576,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ps-comment-fresh,
   .ps-order,
   .ps-order-leaving {
     animation: none;
@@ -588,11 +584,11 @@
 
 /*
  * 竖屏和接近方形的窗口（宽不超过高的 1.2 倍，见 Prompter.tsx）：一列排下来。
- * 第一块 .ps-hero 放正在讲解、下单提示、提醒、等确认、评论和 OBS 画面，总是留着；下面几块按先后，放得下几块放几块，空出来的高度还给评论和画面。
+ * 第一块 .ps-hero 放正在讲解、下单提示、提醒、等确认、商品资料和 OBS 画面，总是留着；下面几块按先后，放得下几块放几块，空出来的高度还给商品资料和画面。
  */
 .pp.pp-screen.ps-portrait {
-  /* 评论至少留这么高：标题加两条 */
-  --ps-comments-min: max(14vh, 17.5vmin);
+  /* 商品资料至少留这么高 */
+  --ps-product-min: max(14vh, 17.5vmin);
   display: flex;
   flex-direction: column;
 }
@@ -666,7 +662,7 @@
   max-height: max-content;
 }
 
-/* 没开画面：横着排成一条，少盖几条评论 */
+/* 没开画面：横着排成一条，少盖几项资料 */
 .ps-hero > .ps-body > .pp-media-countdown {
   flex-direction: row;
   gap: 0.6em;
@@ -682,12 +678,12 @@
   text-align: left;
 }
 
-/* 评论和商品榜都没有：高度给正在讲解 */
+/* 旧版主程序没有商品资料和商品榜：高度给正在讲解 */
 .pp-no-rank .ps-hero {
   grid-template-rows: minmax(max-content, 1fr) repeat(2, max-content) minmax(0, max-content) max-content;
 }
 
-/* 横的画面占满一行：够高的竖屏，或者没有评论和商品榜 */
+/* 横的画面占满一行：够高的竖屏，或者旧版主程序没有商品榜 */
 .pp-no-rank.ps-obs-wide .ps-hero {
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(max-content, 1fr) max-content minmax(0, max-content) max-content minmax(0, max-content);
@@ -705,7 +701,7 @@
 
 @media (max-aspect-ratio: 2/3) {
   .pp.pp-screen.ps-portrait {
-    --ps-comments-min: 12vh;
+    --ps-product-min: 12vh;
   }
 
   .ps-obs-tall .ps-hero {

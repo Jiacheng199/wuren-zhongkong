@@ -15,7 +15,7 @@ const NUMBER = /(\d+(?:\.\d+)?(?:\s*[-~～–—至到]\s*\d+(?:\.\d+)?)?\s*(?:(
 /** 文字按数字切开，单数位是数字 */
 export const splitNumbers = (text: string): string[] => text.split(new RegExp(NUMBER, 'gi'))
 
-function Value({ text }: { text: string }) {
+export function ProductValue({ text }: { text: string }) {
   return (
     <>
       {splitNumbers(text).map((part, i) =>
@@ -38,7 +38,7 @@ const Facts = ({ facts, className }: { facts: readonly ProductFact[]; className:
         <div key={f.label} className="pi-fact">
           <dt>{f.label}</dt>
           <dd>
-            <Value text={f.value} />
+            <ProductValue text={f.value} />
           </dd>
         </div>
       ))}

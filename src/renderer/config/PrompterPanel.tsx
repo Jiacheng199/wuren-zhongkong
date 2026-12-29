@@ -1,4 +1,4 @@
-/** “提词屏”一页：主播副屏上显示什么（RD-0088～0090）。商品榜也在这一页 */
+/** “提词屏”一页：主播副屏上显示什么。商品榜也在这一页 */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   DEFAULT_PRODUCT_COLLECT_FIELDS,
@@ -39,7 +39,7 @@ export function PrompterPanel({ config, onPatch, onGo }: Props) {
 }
 
 function ShowSection({ config, screen, ready, onChange, onGo }: { config: SessionConfig; screen: PrompterScreenConfig; ready: boolean; onChange(patch: Partial<PrompterScreenConfig>): void; onGo: Props['onGo'] }) {
-  const { liveComments, orderAlert } = screen
+  const { orderAlert } = screen
   const rank = config.prompterProductRank
   const autoConnect = rank?.autoConnect !== false
   return (
@@ -47,20 +47,8 @@ function ShowSection({ config, screen, ready, onChange, onGo }: { config: Sessio
       <Row label="给主播看的窗口" desc="拖到主播面前的屏幕上，双击或按 F11 全屏。软件会记住放在哪。">
         <button onClick={() => void window.wzk.openWindow('prompter')}>打开提词屏</button>
       </Row>
-      {!ready && <p className="warn note">现在装的这一版还没有实时评论、下单提示和 OBS 画面，升级软件后才能用。</p>}
-      <Toggle
-        label="实时评论"
-        desc="开播后，观众的新评论滚动显示在提词屏上。"
-        checked={liveComments.enabled}
-        disabled={!ready}
-        onChange={(enabled) => onChange({ liveComments: { ...liveComments, enabled } })}
-      />
-      <Toggle
-        label="评论前面显示昵称"
-        checked={liveComments.showUser}
-        disabled={!ready || !liveComments.enabled}
-        onChange={(showUser) => onChange({ liveComments: { ...liveComments, showUser } })}
-      />
+      {!ready && <p className="warn note">现在装的这一版还没有下单提示和 OBS 画面，升级软件后才能用。</p>}
+      {window.wzkPrompter?.onProduct && <p className="hint note">提词屏一直显示当前商品的跟高、内里、鞋面、鞋底和卖点。资料来自产品信息表，换款时自动更新。</p>}
       <Toggle
         label="下单提示"
         desc="要接通直播大屏才有：大屏上的成交数涨了才提示。"
@@ -435,7 +423,7 @@ export function PrompterRankSection({ config, onPatch }: Pick<Props, 'config' | 
     <Section title="提词屏 · 直播大屏后台采集">
       <Toggle
         label="在提词屏显示近 5 分钟商品榜"
-        desc="在主播提词屏左侧展示直播大屏商品排行、点击率、转化率与大盘实时概况。"
+        desc="在提词屏展示直播大屏商品排行、点击率、转化率与大盘实时概况。"
         checked={rank.enabled}
         onChange={(enabled) => update({ enabled })}
       />

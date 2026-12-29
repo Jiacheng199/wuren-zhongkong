@@ -1,6 +1,7 @@
 /**
  * 链路 48：弹商品信息（RD-0103）。中控在控制台点一下，提词屏整屏换成正在讲解的那一款的资料，几秒后回到原来的样子。
  *
+ * 常驻资料跟当前商品走，关闭实时评论的旧配置也能看到五项，换到表里没有的直接清空。
  * 1. 手动弹：没开提词屏、没在讲解、表里没有，都不弹并就地说为什么；弹出来盖满整个窗口，价格、库存这些内部列不在里面；
  *    紧急的话看得到，普通的话不丢；到点收起、再点重新计时、提前收起；一键接管暂停中照样弹；弹着时换了商品跟着换，换到表里没有的说一声；
  *    弹着时关掉提词屏，再点说提词屏没开。
@@ -15,16 +16,17 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { DEFAULT_PROMPTER_SCREEN } from '@shared/prompterScreen'
 import type { SessionConfig } from '@shared/types'
 import { launchApp, launchWithScreen, sleep, until, type App, type LaunchOptions } from './app'
 import { enabled, kit, mockConfig, requireBuild } from './kit'
 
 /** 10003、10005 是假页面上 3 号、5 号的商品 ID；4 号表里没有 */
 const ROWS = [
-  ['货号', '商品ID', '商品名称', '颜色', '内里材料', '内里是否加绒', '加绒款克数和密度', '跟高', '尺码建议', '尺码范围', '售卖价格（元）', '成本价', '库存', '工厂货号', '决策说明'],
-  ['HAO-三', '10003', '三号测试鞋', '黑色', '三号内里乙', '是', '350g/㎡', '3.5', '按皮鞋的码拍', '38-44', '731.5', '219.9', '8642', 'GC-三', '内部说明三'],
-  ['HAO-三', '10003', '三号测试鞋', '棕色', '三号内里乙', '是', '350g/㎡', '3.5', '按皮鞋的码拍', '38-44', '731.5', '219.9', '8642', 'GC-三', '内部说明三'],
-  ['HAO-五', '10005', '五号测试鞋', '白色', '五号内里丁', '否', '无', '6', '', '35-40', '732.5', '218.9', '8643', 'GC-五', '内部说明五']
+  ['货号', '商品ID', '商品名称', '颜色', '内里材料', '内里是否加绒', '加绒款克数和密度', '跟高（cm）', '尺码建议', '尺码范围', '售卖价格（元）', '成本价', '库存', '工厂货号', '决策说明', '鞋面材料', '大底材料', '中底材料', '已确认卖点'],
+  ['HAO-三', '10003', '三号测试鞋', '黑色', '三号内里乙', '是', '350g/㎡', '3.5', '按皮鞋的码拍', '38-44', '731.5', '219.9', '8642', 'GC-三', '内部说明三', '头层牛皮', '橡胶', 'EVA', '三号轻便透气'],
+  ['HAO-三', '10003', '三号测试鞋', '棕色', '三号内里乙', '是', '350g/㎡', '3.5', '按皮鞋的码拍', '38-44', '731.5', '219.9', '8642', 'GC-三', '内部说明三', '头层牛皮', '橡胶', 'EVA', '三号轻便透气'],
+  ['HAO-五', '10005', '五号测试鞋', '白色', '五号内里丁', '否', '无', '6', '', '35-40', '732.5', '218.9', '8643', 'GC-五', '内部说明五', '反绒皮', '发泡底', '', '']
 ]
 const PRIVATE = /73[12]\.5|21[89]\.9|864[23]|GC-|内部说明/
 
@@ -106,6 +108,37 @@ function cardKit(app: App) {
 }
 
 describe.skipIf(!enabled)('联调：弹商品信息', { timeout: 120_000 }, () => {
+  it('打开已有讲解的提词屏，五项资料常驻，切款和暂停不串款', async () => {
+    requireBuild()
+    const prompterScreen = { ...DEFAULT_PROMPTER_SCREEN, liveComments: { enabled: false, showUser: false }, orderAlert: { enabled: false } }
+    const app = await start(launchApp, { prompterScreen })
+    try {
+      const m = cardKit(app)
+      await m.begin()
+      await m.explain(3)
+      await m.openPrompter()
+      const details = (): Promise<string[]> => app.js('prompter', `[...document.querySelectorAll('[data-testid="prompter-product-details"] dd')].map((el) => {
+        const r = el.getBoundingClientRect()
+        return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)) ? el.innerText : ''
+      })`)
+      await until('打开即显示正在讲解的款', async () => (await details())[0] === '3.5 厘米')
+      expect(await details()).toEqual(['3.5 厘米', '三号内里乙 · 加绒 · 350g/㎡', '头层牛皮', '大底 橡胶 · 中底 EVA', '三号轻便透气'])
+      await m.k.takeover()
+      await m.explain(5)
+      await until('暂停中切到 5 号', async () => (await details())[0] === '6 厘米')
+      expect(await details()).toEqual(['6 厘米', '五号内里丁 · 不加绒', '反绒皮', '大底 发泡底', '未填写'])
+      await m.explain(4)
+      await until('表里没有的款也保留五个位置，旧值全部清空', async () => {
+        const values = await details()
+        return values.length === 5 && values.every((v) => v === '暂无资料')
+      })
+      expect(m.cardLogs()).toEqual([])
+      expect(await m.k.problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
+    } finally {
+      await app.close()
+    }
+  })
+
   it('手动弹：不能弹的说原因，弹出来盖满提词屏，紧急的话看得到，到点回去，暂停中照样弹，换了商品跟着换', async () => {
     requireBuild()
     const app = await start(launchApp)
@@ -145,6 +178,7 @@ describe.skipIf(!enabled)('联调：弹商品信息', { timeout: 120_000 }, () =
       expect(lasted).toBeGreaterThan(3_800)
       expect(lasted).toBeLessThan(6_500)
       expect(await app.js('prompter', "!!document.querySelector('[data-testid=\"prompter-product-card\"]')")).toBe(false)
+      expect(await app.js('prompter', `document.querySelector('[data-testid="prompter-product-details"]').innerText`)).toContain('三号轻便透气')
       expect(await m.visible('价格说错了，先更正')).toBe(true)
       expect(await m.visible('语速放慢一点')).toBe(true)
 

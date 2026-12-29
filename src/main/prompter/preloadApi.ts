@@ -13,7 +13,7 @@ export function createPrompterScreenApi(ipc: Pick<IpcRenderer, 'invoke' | 'on' |
   return {
     subscribe: () => ipc.invoke(PROMPTER_SCREEN_IPC.subscribe),
     onOrders: (l) => on(PROMPTER_SCREEN_IPC.orders, l),
-    onComments: (l) => on(PROMPTER_SCREEN_IPC.comments, l),
+    onProduct: (l) => on(PROMPTER_SCREEN_IPC.product, l),
     onObsStatus: (l) => on(PROMPTER_SCREEN_IPC.obsStatus, l),
     onObsFrame: (l) => on(PROMPTER_SCREEN_IPC.obsFrame, l),
     watchObs: (yes) => ipc.send(PROMPTER_SCREEN_IPC.obsWatch, yes),

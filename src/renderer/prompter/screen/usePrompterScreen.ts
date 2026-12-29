@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { PrompterScreenState } from '@shared/prompterScreen'
 
-/** 订阅 OBS 画面状态、下单提示、实时评论。旧版主程序没有这个接口时一直是 null，界面不显示这几块 */
+/** 订阅 OBS 画面状态、下单提示、当前商品资料。旧版主程序没有这个接口时一直是 null，界面不显示这几块 */
 export function usePrompterScreen(): PrompterScreenState | null {
   const [state, setState] = useState<PrompterScreenState | null>(null)
   useEffect(() => {
@@ -15,7 +15,7 @@ export function usePrompterScreen(): PrompterScreenState | null {
       early = { ...early, ...part }
       setState((s) => (s ? { ...s, ...part } : s))
     }
-    const offs = [api.onOrders((orders) => put({ orders })), api.onComments((comments) => put({ comments })), api.onObsStatus((obs) => put({ obs }))]
+    const offs = [api.onOrders((orders) => put({ orders })), api.onProduct?.((product) => put({ product })), api.onObsStatus((obs) => put({ obs }))]
     void api
       .subscribe()
       .then((s) => {
@@ -24,7 +24,7 @@ export function usePrompterScreen(): PrompterScreenState | null {
       .catch(() => undefined)
     return () => {
       alive = false
-      for (const off of offs) off()
+      for (const off of offs) off?.()
     }
   }, [])
   return state

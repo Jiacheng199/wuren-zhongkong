@@ -410,7 +410,7 @@ export interface SessionConfig {
   }
   /** 提词屏“近 5 分钟商品榜”显示与高亮设置（RD-0068 / RD-0082）。不填等于默认开启 Top 5 + 信号高亮 + 自动后台大屏 */
   prompterProductRank?: PrompterProductRankConfig
-  /** 提词屏当主播副屏：OBS 画面、下单提示、实时评论（RD-0088～0090）。不填等于 DEFAULT_PROMPTER_SCREEN */
+  /** 提词屏当主播副屏：OBS 画面、下单提示、商品资料。不填等于 DEFAULT_PROMPTER_SCREEN */
   prompterScreen?: PrompterScreenConfig
   /**
    * 接管中（运行中）是否允许软件覆盖运营在百应页面上的手动操作，且讲解状态变化不退出接管（RD-0081）。

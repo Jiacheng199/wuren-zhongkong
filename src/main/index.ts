@@ -236,7 +236,7 @@ function start(): void {
     onChange: (diag) => productMetrics.setNetworkDiagnostic(diag)
   })
   productMetrics.setConfig(config.get().prompterProductRank)
-  /** 提词屏当主播副屏：OBS 画面、下单提示、实时评论（RD-0088～0090），只显示 */
+  /** 提词屏当主播副屏：OBS 画面、下单提示、商品资料，只显示 */
   const prompterScreen = installPrompterScreen({
     ipcMain,
     getObs: () => media?.obs,
@@ -1006,7 +1006,6 @@ function start(): void {
     // 评论原话和昵称只给控制台（RD-0026）
     const consoleWc = mainWindow.console.webContents
     wireConsoleComments({ assistant: comments, ipcMain, isConsole: (sender) => sender === consoleWc, send: (channel, rows) => !consoleWc.isDestroyed() && consoleWc.send(channel, rows) })
-    pageBridge.onComment((comment) => prompterScreen.ingestComment(comment))
   }
 
   void app
@@ -1094,6 +1093,7 @@ function start(): void {
       })
       const productCatalog = createProductCatalog(app.getPath('userData'), () => config.get().products)
       catalog = productCatalog
+      productCatalog.subscribe(prompterScreen.refreshProduct)
       feishuSync = createFeishuSync(productCatalog, () => adminPeer?.() ?? { address: '', online: false })
       installPage(main)
       rulesWatch.start()
@@ -1121,7 +1121,7 @@ function start(): void {
         usage?.setLive(st.liveStartedAt, st.liveStartSource)
         productMetrics.setCurrentExplainIndex(st.currentExplain?.cartIndex)
         prompterScreen.setLive(st.liveStartedAt)
-        prompterScreen.noteExplain(st.currentExplain)
+        prompterScreen.noteExplain(st)
         screenOnline.setLive(st.liveStartedAt)
         const comments = recorder?.setLive(st.liveStartedAt, st.liveStartSource)
         const ended = tr.setLive(st.liveStartedAt, st.liveStartSource)

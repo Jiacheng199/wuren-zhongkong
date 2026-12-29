@@ -5,7 +5,7 @@
 import { PRODUCT_CARD_SECONDS, splitCardFacts, type ProductCardState } from '@shared/productCard'
 import { PRODUCT_METRICS_STALE_MS, type ProductMetricsState, type RankedProductMetric } from '@shared/productMetrics'
 import { PROMPTER_MESSAGE_MS, type PrompterMessage, type PrompterMessagesState } from '@shared/prompterMessage'
-import { LIVE_COMMENTS_KEEP, ORDER_ALERT_KEEP, type LiveComment, type OrderAlert, type PrompterScreenState } from '@shared/prompterScreen'
+import { ORDER_ALERT_KEEP, explainKey, productDetails, type OrderAlert, type PrompterScreenState } from '@shared/prompterScreen'
 import { DEFAULT_LIMITS, DEFAULT_VOICE, type ActionRecord, type EngineState, type SessionConfig, type UpcomingItem } from '@shared/types'
 
 export const DEMO_CONFIG: SessionConfig = {
@@ -22,7 +22,6 @@ export const DEMO_CONFIG: SessionConfig = {
   limits: DEFAULT_LIMITS,
   prompterScreen: {
     orderAlert: { enabled: true },
-    liveComments: { enabled: true, showUser: true },
     obs: { enabled: true, mode: 'camera', source: '', fps: 10 }
   }
 }
@@ -286,25 +285,9 @@ export function demoProductMetrics(startedAt: number, now: number): ProductMetri
   }
 }
 
-/** 每 3 秒来一条评论；演示一开始就当作已经聊了一会儿 */
-const COMMENT_PERIOD = 3 * SEC
-const COMMENTS_BEFORE = 12
 /** 每 22 秒来一单，第 6 秒来第一单 */
 const ORDER_PERIOD = 22 * SEC
 const ORDER_FROM = 6 * SEC
-
-const DEMO_COMMENTS: Pick<LiveComment, 'user' | 'text'>[] = [
-  { user: '山里的风', text: '主播好' },
-  { user: '小满不吃糖', text: '小白鞋偏码吗？平时穿 38' },
-  { user: '一只橘子', text: '3 号链接有黑色吗' },
-  { user: '早睡第九天', text: '已拍，什么时候发货' },
-  { user: '云朵工厂', text: '阔腿裤会不会很长，我 155 能穿吗，有没有加短的版本，想配小白鞋穿，另外洗了会不会缩水' },
-  { text: '来了来了' },
-  { user: '晚风吹过南边的小山坡上那棵树', text: '有运费险吗' },
-  { user: '阿柚', text: '托特包能装 14 寸电脑吗' },
-  { user: '半糖去冰', text: '想看上身效果' },
-  { user: '今天也要开心', text: 'T 恤透不透' }
-]
 
 const DEMO_ORDERS: Pick<OrderAlert, 'orders' | 'amountYuan' | 'cartIndexes'>[] = [
   { orders: 2, amountYuan: 398, cartIndexes: [3] },
@@ -313,15 +296,11 @@ const DEMO_ORDERS: Pick<OrderAlert, 'orders' | 'amountYuan' | 'cartIndexes'>[] =
   { orders: 1 }
 ]
 
-/** 演示用的 OBS 画面状态、下单提示、实时评论 */
+/** 演示用的 OBS 画面状态、下单提示、当前商品资料 */
 export function demoPrompterScreen(startedAt: number, now: number): PrompterScreenState {
   const t = Math.max(0, now - startedAt)
-  const lastComment = Math.floor(t / COMMENT_PERIOD)
-  const comments: LiveComment[] = []
-  for (let i = Math.max(-COMMENTS_BEFORE, lastComment - LIVE_COMMENTS_KEEP + 1); i <= lastComment; i++) {
-    comments.push({ id: `demo-comment-${i}`, at: startedAt + i * COMMENT_PERIOD, ...DEMO_COMMENTS[mod(i, DEMO_COMMENTS.length)]! })
-  }
-
+  const explain = demoState(startedAt, now).currentExplain
+  const product = explain?.cartIndex === 3 ? { key: explainKey(explain), name: '小白鞋', details: productDetails(DEMO_FACTS) } : null
   const recent: OrderAlert[] = []
   let totalOrders = 128
   let totalYuan = 23_400
@@ -334,7 +313,7 @@ export function demoPrompterScreen(startedAt: number, now: number): PrompterScre
 
   return {
     orders: { status: 'ready', totalOrders, totalYuan, recent: recent.slice(0, ORDER_ALERT_KEEP) },
-    comments: { enabled: true, live: true, comments },
+    product,
     obs: { state: 'ok', sourceName: '直播场景' }
   }
 }
@@ -357,21 +336,24 @@ export function demoPrompterMessages(startedAt: number, now: number): PrompterMe
   return { screenOpen: true, messages: messages.filter((m) => m.at <= now && now < m.until).reverse() }
 }
 
+const DEMO_FACTS = [
+  { label: '颜色', value: '白色、米色' },
+  { label: '鞋面材料', value: '头层牛皮' },
+  { label: '内里材料', value: '猪皮' },
+  { label: '内里加绒', value: '不加绒' },
+  { label: '大底材料', value: '橡胶' },
+  { label: '跟高', value: '3.5 厘米' },
+  { label: '尺码范围', value: '35-40' },
+  { label: '尺码建议', value: '按平时的码拍，脚背高拍大一码' },
+  { label: '卖点', value: '透气百搭，日常通勤好搭配' }
+]
+
 /** 每轮商品讲到 3 号、开讲 8 秒时弹一次商品信息 */
 export function demoProductCard(startedAt: number, now: number): ProductCardState {
   const round = 5 * EXPLAIN_PERIOD
   const at = startedAt + Math.floor(Math.max(0, now - startedAt) / round) * round + 2 * EXPLAIN_PERIOD + 8 * SEC
   const until = at + PRODUCT_CARD_SECONDS.default * SEC
   if (now < at || now >= until) return { screenOpen: true, card: null }
-  const facts = splitCardFacts([
-    { label: '颜色', value: '白色、米色' },
-    { label: '鞋面材料', value: '头层牛皮' },
-    { label: '内里材料', value: '猪皮' },
-    { label: '内里加绒', value: '不加绒' },
-    { label: '大底材料', value: '橡胶' },
-    { label: '跟高', value: '3.5 厘米' },
-    { label: '尺码范围', value: '35-40' },
-    { label: '尺码建议', value: '按平时的码拍，脚背高拍大一码' }
-  ])
+  const facts = splitCardFacts(DEMO_FACTS)
   return { screenOpen: true, card: { id: `demo-card-${at}`, cartIndex: 3, name: '经典款百搭小白鞋', styleNo: 'DEMO-01', ...facts, at, until } }
 }
