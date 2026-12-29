@@ -205,3 +205,78 @@ it('刷新中断保留已核实目录，身份变化清空', async () => {
   expect(ids()).toEqual([])
   sweeper.stop()
 })
+
+/** 收在后台的原页：60 行、一屏画 3 行；页面自己不报变化，只有补读时读到的快照 */
+function longList() {
+  const t = setup(true)
+  const ROW = 200
+  const page = { top: 0, explaining: undefined as number | undefined }
+  const drawn = () => {
+    const first = Math.min(57, Math.floor(page.top / ROW))
+    return [first + 1, first + 2, first + 3]
+  }
+  const snap = (): PageSnapshotEx => ({
+    ...t.full, at: Date.now(), cartTotalEstimate: 60,
+    cart: drawn().map(n => ({ cartIndex: n, pageRowId: 'row' + n, title: '商品' + n, explaining: n === page.explaining })),
+    ...(page.top >= 57 * ROW && { cartAtEnd: true }),
+    currentExplainCartIndex: drawn().find(n => n === page.explaining)
+  })
+  Object.assign(t.source, {
+    getSnapshot: async () => snap(),
+    cartView: async () => ({
+      rows: drawn().map(n => ({ cartIndex: n, rect: { x: 0, y: (n - 1) * ROW - page.top, width: 300, height: ROW }, visible: 'full' })),
+      scrollTop: page.top, atStart: page.top === 0, atEnd: page.top >= 57 * ROW, rowHeight: ROW, visibleHeight: 3 * ROW, wheelPoint: { x: 1, y: 1 }
+    }),
+    scrollCartBy: async (delta: number) => { page.top = Math.max(0, Math.min(57 * ROW, page.top + delta)) }
+  })
+  const explained = () => t.reportPage.mock.calls.map(([p]) => p).filter(p => 'currentExplain' in p).at(-1)?.currentExplain
+  const until = async (cond: () => boolean, ms = 60_000) => {
+    for (let i = 0; i < ms && !cond(); i += 20) await vi.advanceTimersByTimeAsync(20)
+    expect(cond()).toBe(true)
+  }
+  return { ...t, page, snap, explained, until, show: () => t.emit(snap()) }
+}
+
+it('补读时才读到的讲解中的商品，也报给引擎（页面自己报得慢，那几行可能一闪就过去了）', async () => {
+  const { sweeper, page, show, explained, until, reportPage } = longList()
+  page.explaining = 30
+  show()
+  expect(explained()).toBeUndefined()
+  await until(() => sweeper.getStatus().complete)
+  expect(reportPage.mock.calls.some(([p]) => p.currentExplain?.cartIndex === 30 && p.currentExplain.unverifiedSince === undefined)).toBe(true)
+  expect(explained()).toMatchObject({ cartIndex: 30 })
+  sweeper.stop()
+})
+
+it('读到一半被动作打断，接着读完滚回最初的位置，讲解中的 1 号又读得到（RD-0105）', async () => {
+  const { sweeper, page, show, explained, until } = longList()
+  page.explaining = 1
+  show()
+  await until(() => page.top > 4000)
+  await sweeper.pause()
+  sweeper.noteAction()
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(page.top).toBeGreaterThan(4000)
+  expect(explained()).toMatchObject({ cartIndex: 1, unverifiedSince: expect.any(Number) })
+  await until(() => sweeper.getStatus().complete && !sweeper.isSweeping(), 20_000)
+  expect(page.top).toBe(0)
+  expect(explained()).toEqual({ cartIndex: 1, title: '商品1', pageRowId: 'row1' })
+  sweeper.stop()
+})
+
+it('读到底、正要滚回去时被打断：序号齐了也不等两分钟，很快再读一遍滚回最初的位置', async () => {
+  const { sweeper, page, show, explained, until, reportPage } = longList()
+  page.explaining = 1
+  show()
+  await until(() => page.top === 57 * 200)
+  await sweeper.pause()
+  sweeper.noteAction()
+  await vi.advanceTimersByTimeAsync(100)
+  show()
+  await until(() => sweeper.getStatus().complete, 2000)
+  // 读全了这件事也报给引擎
+  expect(reportPage.mock.calls.map(([p]) => p).filter(p => 'cartPartial' in p).at(-1)).toMatchObject({ cartPartial: undefined })
+  await until(() => page.top === 0 && !sweeper.isSweeping(), 20_000)
+  expect(explained()).toEqual({ cartIndex: 1, title: '商品1', pageRowId: 'row1' })
+  sweeper.stop()
+})

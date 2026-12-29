@@ -33,6 +33,7 @@ export interface TileInput {
   /** 连续没成功，本场被软件停掉或退回先确认的 */
   degraded?: EngineState['degraded']
   keepExplain?: EngineState['keepExplain']
+  keepWaiting?: EngineState['keepWaiting']
   config: ModeConfig | null | undefined
   media: Pick<MediaCueSettings, 'cues' | 'voiceTrigger'> | null | undefined
   /** 正在问模型要不要播的那一条（最多 1.5 秒）；只换这一格里的字，格子不增不减 */
@@ -65,8 +66,8 @@ function explainTile(input: TileInput): StatusTile {
   const sec = config?.limits?.autoCountdownSec ?? DEFAULT_LIMITS.autoCountdownSec
   // 持续讲解只在确认、自动两种方式下才会工作
   const keepOn = (config?.keepExplain?.enabled === true || !!input.keepExplain) && (level === 'confirm' || level === 'auto')
-  const base = { key: 'explain' as const, name: '讲解', section: 'explain' as const, note: keepOn ? '持续讲解' : undefined }
-  const keepTitle = keepOn ? '。讲解成功后会隔一会儿自动再弹讲解卡' : ''
+  const base = { key: 'explain' as const, name: '讲解', section: 'explain' as const, note: !keepOn ? undefined : input.keepWaiting ? '等着续弹' : '持续讲解' }
+  const keepTitle = !keepOn ? '' : input.keepWaiting ? '。恢复后还没接上持续讲解，正在等页面核对' : '。讲解成功后会隔一会儿自动再弹讲解卡'
   switch (level) {
     case 'off':
       return { ...base, value: '已关闭', tone: 'muted', auto: false, title: '开播自检关掉了讲解：页面上找不到需要的按钮' }

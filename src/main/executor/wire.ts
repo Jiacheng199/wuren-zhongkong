@@ -485,14 +485,15 @@ export function connectPageToEngine(bridge: Pick<PageBridgeEx, 'onSnapshot' | 'o
     }
     if (reportCart && (reader || catalog.rows().length > 0)) {
       const cart = cartRows()
-      const cartKey = JSON.stringify(cart)
+      const cartPartial = catalog.partial() === true && !(catalog.totalConfirmed() && catalog.missing().length === 0) ? true : undefined
+      const cartKey = JSON.stringify([cart, cartPartial])
       const updatedAt = catalog.oldestSeenAt()
       // 列表变了就报；没变的话“读到的时刻”往后挪了 CART_REFRESH_MS 以上才重报一次
       const fresher = updatedAt !== undefined && (lastCartUpdatedAt === undefined || updatedAt - lastCartUpdatedAt >= CART_REFRESH_MS)
       if (cartKey !== lastCartKey || fresher) {
         lastCartKey = cartKey
         lastCartUpdatedAt = updatedAt
-        Object.assign(patch, { cart, cartUpdatedAt: updatedAt })
+        Object.assign(patch, { cart, cartPartial, cartUpdatedAt: updatedAt })
       }
     }
     if (Object.keys(patch).length > 0) engine.reportPage(patch)

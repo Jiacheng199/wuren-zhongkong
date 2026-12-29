@@ -76,8 +76,13 @@ export interface Engine {
    * 不改变任何状态（不恢复、不解除停用）；同样的问题再出现会重新告警。找不到这个 id 时什么都不做。还没实现时为 undefined。
    */
   dismissAlert?(id: string): void
-  /** 运营在控制台点“停止持续讲解” */
+  /** 运营在控制台点“停止持续讲解”；恢复后还在等着接的，也不再等 */
   stopKeepExplain(): void
+  /**
+   * 主播提到了正在讲解的这个号（不用再切）：持续讲解开着却没在续弹，就接上。
+   * 核对不到、运营点过停止、连续没成功停掉的都不接。接上了返回 true。
+   */
+  keepMentioned?(cartIndex: number): boolean
 
   /** 一键接管：1 秒内停下全部自动操作，正在倒数、等确认、执行中的全部取消 */
   takeover(source: TakeoverSource): void
@@ -87,7 +92,7 @@ export interface Engine {
   /** 页面适配层发现运营手动点了同类按钮：同类动作在 manualPrioritySec 内不自动执行 */
   noteManualAction(kind: ActionKind): void
   /** 页面适配层上报的页面状态变化 */
-  reportPage(patch: Partial<Pick<EngineState, 'currentExplain' | 'onlineCount' | 'liveStartedAt' | 'liveStartSource' | 'cart' | 'cartUpdatedAt'>>): void
+  reportPage(patch: Partial<Pick<EngineState, 'currentExplain' | 'onlineCount' | 'liveStartedAt' | 'liveStartSource' | 'cart' | 'cartPartial' | 'cartUpdatedAt'>>): void
   /**
    * 直播大屏上读到的在线人数；断开、过期传 undefined。只在直播中、百应页面自己读不到时用来填 state.onlineCount，
    * 页面读得到就以页面的为准（RD-0027）。

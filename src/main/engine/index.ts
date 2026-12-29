@@ -102,6 +102,8 @@ export const CART_STALE_MS = 30_000
 export const CART_TOUCH_MS = 5_000
 /** 续弹连续几次没成功就停 */
 export const KEEP_EXPLAIN_MAX_FAILS = 2
+/** 恢复时核对不到谁在讲解，最多等这么久 */
+export const KEEP_WAIT_MAX_MS = 10 * 60_000
 
 export interface EngineTimers {
   setTimeout(fn: () => void, ms: number): unknown
@@ -146,6 +148,7 @@ export interface EngineExtras {
    * 条件和自动启动一样：已恢复运行、配置里开了、F2 是确认档、页面上有正在讲解的商品。启动了返回 true。
    */
   startKeepExplain(): boolean
+  keepMentioned(cartIndex: number): boolean
   /** 运营在操作台上点了某一行的“讲解”。@shared 的接口里现在是可选的，这里是必需 */
   explainByOperator(cartIndex: number): { ok: boolean; message?: string }
   replyByOperator(reply: OperatorReply): { ok: true; id: string } | { ok: false; message: string }
@@ -356,6 +359,12 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
   const manualPops = new Set<string>()
   /** 这次暂停期间运营点过“停止持续讲解”：恢复时不自动接上 */
   let keepStoppedWhilePaused = false
+  let keepWaitTimer: unknown
+  /**
+   * 运营点停的、连续没成功停掉的：主播再提到这个号也不自动接。重新开始持续讲解、又接管一次就清掉。
+   * 'unread'：点停止时还不知道谁在讲解，以后第一次读到的那个就是（中间只读到几行、没看到讲解中的，不算）；运营又点了讲解才算新的一次。
+   */
+  let keepHold: { cartIndex: number } | 'unread' | undefined
 
   /** 停用、退回变了以后告诉控制台；没变就不通知 */
   function syncDegraded(): void {
@@ -676,7 +685,9 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
 
     const verdict = evaluate(record, product, pageKnown)
     if ('block' in verdict) {
-      record.detail = verdict.block
+      // 主播说的就是正在讲解的这个号，不用再点；持续讲解断着就接上。像在回应观众、拿不准的不算
+      const joined = record.kind === 'explain' && record.reason.type === 'voice' && !('uncertain' in record.reason) && record.cartIndex !== undefined && keepMentioned(record.cartIndex)
+      record.detail = joined ? `${verdict.block}；已接上持续讲解` : verdict.block
       put(record)
       if (verdict.alert) addAlert(verdict.alert)
       return record
@@ -1010,6 +1021,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     if ('currentExplain' in patch && !sameExplain(patch.currentExplain, state.currentExplain)) out.currentExplain = patch.currentExplain
     const cartChanged = 'cart' in patch && !sameCart(patch.cart, state.cart)
     if (cartChanged) out.cart = patch.cart
+    if ('cartPartial' in patch && patch.cartPartial !== state.cartPartial) out.cartPartial = patch.cartPartial
     if ('cartUpdatedAt' in patch && patch.cartUpdatedAt !== state.cartUpdatedAt) {
       const prev = state.cartUpdatedAt
       const next = patch.cartUpdatedAt
@@ -1344,6 +1356,8 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
    */
   function startKeep(target: Pick<KeepState, 'cartIndex' | 'productId' | 'title' | 'pageTarget'>, restartClock = false, source?: string): boolean {
     if (!keepAllowed() || notInProducts(target.cartIndex)) return false
+    endKeepWait()
+    keepHold = undefined
     const at = now()
     const current = state.keepExplain
     if (current && current.cartIndex === target.cartIndex) {
@@ -1513,6 +1527,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     if (keepFails >= KEEP_EXPLAIN_MAX_FAILS) {
       transition(record, 'failed', `${why}；连续 ${keepFails} 次没成功，持续讲解已停`)
       stopKeep(`连续 ${keepFails} 次没成功（${why}）`)
+      keepHold = { cartIndex: k.cartIndex }
       addAlert({
         code,
         feature: 'F2',
@@ -1525,31 +1540,99 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     scheduleKeep(at + keepCfg.intervalMs)
   }
 
+  /** 页面上的商品列表读到了没有 */
+  const cartRead = (): boolean => (state.cart?.length ?? 0) > 0
+
+  /** 接的是页面上核对过的这一个：有商品编号按编号认，没有就钉住行标识和标题，执行器点之前再核对 */
+  function keepFromPage(cur: NonNullable<EngineState['currentExplain']>, source: string): boolean {
+    const pageTarget = !cur.productId && cur.pageRowId && cur.title ? { rowId: cur.pageRowId, title: cur.title } : undefined
+    return startKeep({ ...cur, ...(pageTarget && { pageTarget }) }, false, source)
+  }
+
+  function logNotResumed(why: string, detail?: string): void {
+    const n = state.currentExplain?.cartIndex
+    writeLog({ feature: 'F2', kind: 'explainPop', summary: `恢复后没有接上持续讲解（${why}）`, ...(detail && { detail }), ...(n !== undefined && { cartIndex: n }) })
+  }
+
+  const KEEP_JOIN_HINT = '要接上，点控制台上的“接上持续讲解”'
+  /** 页面上换成别的商品、或者第一次读到有商品在讲解，本来就会自动开始（见 reportPage） */
+  const KEEP_LATER_HINT = '读到有商品在讲解时会自动接上'
+
   /**
    * 恢复后自动接上持续讲解（所有接管来源都一样）：持续讲解开着、还在直播、页面上回读到有商品正在讲解并且核对过，
    * 就接上它，等一个完整间隔再弹。暂停期间运营点过“停止”的不接。持续讲解没开时什么都不做、不记日志。
+   * 只是这会儿核对不到（还没读到谁在讲解、讲解中的那一行读不到），先等着，见 settleKeepWait。
    */
   function resumeKeep(): void {
     const stopped = keepStoppedWhilePaused
     keepStoppedWhilePaused = false
     if (!keepCfg.enabled) return
     const cur = state.currentExplain
-    let why: string | undefined
-    if (stopped) why = '暂停期间运营点了“停止持续讲解”'
-    else if (!keepAllowed()) why = state.levels.F2 === 'off' ? '讲解已关闭' : '讲解选的是只提示'
-    else if (state.liveStartedAt === undefined) why = '没在直播'
-    else if (!cur) why = '页面上没有正在讲解的商品'
-    else if (cur.unverifiedSince !== undefined) why = `页面上暂时核对不到 ${cur.cartIndex} 号（讲解行不在屏幕上）`
-    else if (!startKeep(cur, false, '来源：暂停恢复后按页面回读接上')) why = `${cur.cartIndex} 号不在本场排品里`
-    if (why) {
-      writeLog({
-        feature: 'F2',
-        kind: 'explainPop',
-        summary: `恢复后没有接上持续讲解（${why}）`,
-        detail: '要接上请在操作台上再点一次正在讲解的商品的“讲解”',
-        ...(cur && { cartIndex: cur.cartIndex })
-      })
+    if (stopped) logNotResumed('暂停期间运营点了“停止持续讲解”', KEEP_JOIN_HINT)
+    else if (!keepAllowed()) logNotResumed(state.levels.F2 === 'off' ? '讲解已关闭' : '讲解选的是只提示')
+    else if (!cur && !cartRead()) waitKeep('unread')
+    else if (state.liveStartedAt === undefined) logNotResumed('没在直播')
+    else if (!cur && state.cartPartial) waitKeep('unread')
+    else if (!cur) logNotResumed('页面上没看到正在讲解的商品', KEEP_LATER_HINT)
+    else if (cur.unverifiedSince !== undefined) waitKeep('rowAway', cur.cartIndex)
+    else if (!keepFromPage(cur, '来源：暂停恢复后按页面回读接上')) logNotResumed(`${cur.cartIndex} 号不在本场排品里`)
+  }
+
+  function waitKeep(reason: 'unread' | 'rowAway', cartIndex?: number): void {
+    touch({ keepWaiting: { reason, ...(cartIndex !== undefined && { cartIndex }) } })
+    keepWaitTimer = timers.setTimeout(() => {
+      keepWaitTimer = undefined
+      const minutes = Math.round(KEEP_WAIT_MAX_MS / 60_000)
+      const n = state.keepWaiting?.cartIndex
+      batch(() =>
+        n === undefined
+          ? endKeepWait(`等了 ${minutes} 分钟，一直没读到谁在讲解`, KEEP_LATER_HINT)
+          : endKeepWait(`等了 ${minutes} 分钟，一直核对不到 ${n} 号`, KEEP_JOIN_HINT)
+      )
+    }, KEEP_WAIT_MAX_MS)
+    writeLog({
+      feature: 'F2',
+      kind: 'explainPop',
+      summary: `恢复后先等着接持续讲解（${reason === 'unread' ? '还没读到谁在讲解' : `页面上暂时核对不到 ${cartIndex} 号`}）`,
+      detail: '核对到正在讲解的商品就自动接上',
+      ...(cartIndex !== undefined && { cartIndex })
+    })
+  }
+
+  /** 不再等着接。没给原因的是已经接上了，不另记日志 */
+  function endKeepWait(why?: string, detail?: string): void {
+    if (!state.keepWaiting) return
+    if (keepWaitTimer !== undefined) timers.clearTimeout(keepWaitTimer)
+    keepWaitTimer = undefined
+    touch({ keepWaiting: undefined })
+    if (why) logNotResumed(why, detail)
+  }
+
+  /** 等着接的时候页面有了新情况：核对到正在讲解的商品就接上；整份列表都读到了、没看到有商品在讲解，就不等了 */
+  function settleKeepWait(): void {
+    if (!state.keepWaiting) return
+    const cur = state.currentExplain
+    if (!cur) {
+      if (!cartRead()) return
+      if (state.liveStartedAt === undefined) endKeepWait('没在直播')
+      else if (!state.cartPartial) endKeepWait('页面上没看到正在讲解的商品', KEEP_LATER_HINT)
+      // 上次讲的那个已经不在讲解了，别的行还没读全
+      else if (state.keepWaiting.reason !== 'unread') touch({ keepWaiting: { reason: 'unread' } })
+      return
     }
+    if (cur.unverifiedSince !== undefined || state.liveStartedAt === undefined) return
+    if (!keepFromPage(cur, '来源：恢复后等到页面核对上，自动接上')) endKeepWait(`${cur.cartIndex} 号不在本场排品里`)
+  }
+
+  /** 主播提到了正在讲解的这个号，却没在续弹：接上（不点“讲解”，那会变成取消讲解） */
+  function keepMentioned(cartIndex: number): boolean {
+    if (state.keepExplain || state.liveStartedAt === undefined || !explainingVerified(cartIndex)) return false
+    if (keepHold !== undefined && keepHold !== 'unread' && keepHold.cartIndex === cartIndex) return false
+    let started = false
+    batch(() => {
+      started = keepFromPage(state.currentExplain!, '来源：主播提到了正在讲解的这个商品')
+    })
+    return started
   }
 
   // ───────── 对外接口 ─────────
@@ -1616,10 +1699,15 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
         const wasRunning = state.mode === 'running'
         // 第一件事：切到暂停。之后 pump / 倒数到点 / 确认都会直接返回，不会再调用执行器
         if (wasRunning) touch({ mode: 'paused', pausedBy: source, pausedAt: now() })
-        // 新的一次暂停：“暂停期间点过停止”重新算
-        if (wasRunning) keepStoppedWhilePaused = false
+        // 新的一次暂停：“点过停止”重新算
+        if (wasRunning) {
+          keepStoppedWhilePaused = false
+          keepHold = undefined
+        }
         // 持续讲解立刻停；恢复时页面上有核对过的讲解中商品就接上（见 resume）
-        stopKeep(source === 'pageSummoned' ? '查看百应页面，已暂停' : '一键接管')
+        const keepWhy = source === 'pageSummoned' ? '查看百应页面，已暂停' : '一键接管'
+        stopKeep(keepWhy)
+        endKeepWait(keepWhy)
         stopRunning()
         if (wake !== undefined) {
           timers.clearTimeout(wake)
@@ -1681,6 +1769,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       batch(() => {
         const at = now()
         lastManual.set(kind, at)
+        if (kind === 'explain' && keepHold === 'unread') keepHold = undefined
         writeLog({ at, feature: FEATURE_OF[kind], kind, reason: { type: 'manual', by: 'operator' }, summary: '运营在页面上手动操作' })
         // RD-0081：接管中允许覆盖手动操作时，保留操作日志，但不再取消正在倒数或排队的自动动作
         if (overrideManual() && state.mode === 'running') return
@@ -1712,11 +1801,20 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       batch(() => {
         touch(changed)
         // 页面适配层每次都把几项一起报上来，所以只看“变没变”，不看有没有这个字段
-        if (before.liveStartedAt !== undefined && state.liveStartedAt === undefined) stopKeep('已下播')
+        if (before.liveStartedAt !== undefined && state.liveStartedAt === undefined) {
+          stopKeep('已下播')
+          endKeepWait('已下播')
+        }
+        settleKeepWait()
         const prev = before.currentExplain
         const cur = state.currentExplain
+        // 还不知道谁在讲解的时候运营就点了停止：第一次读到的这个，不接
+        const held = keepHold === 'unread' && cur !== undefined
+        if (held) keepHold = { cartIndex: cur.cartIndex }
         if (cur === undefined) {
           if (prev !== undefined) stopKeep('页面上已经不在讲解')
+        } else if (held) {
+          // 不接
         } else if (cur.cartIndex !== prev?.cartIndex && cur.unverifiedSince === undefined) {
           // 页面上讲解的商品变了（运营手动点了讲解，或换品）：改为持续这个商品；不允许持续时停掉原来的。
           // 只比序号：unverifiedSince 出现或消失（那一行滚出、滚回屏幕）不算换品，也不算取消；没核对过的值不拿来启动
@@ -1780,10 +1878,11 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       }
       batch(() => {
         touch({ levels: { F1: clamp(next.levels.F1), F2: clamp(next.levels.F2), F3: clamp(next.levels.F3) } })
+        const off = !keepCfg.enabled ? '配置里关掉了持续讲解' : keepAllowed() ? undefined : state.levels.F2 === 'off' ? '讲解已关闭' : '讲解改成了只提示'
+        if (off) endKeepWait(off)
         const k = state.keepExplain
         if (!k) return
-        if (!keepCfg.enabled) stopKeep('配置里关掉了持续讲解')
-        else if (!keepAllowed()) stopKeep(state.levels.F2 === 'off' ? '讲解已关闭' : '讲解改成了只提示')
+        if (off) stopKeep(off)
         else if (notInProducts(k.cartIndex)) stopKeep('商品不在本场排品里')
         else if (keepCfg.intervalMs !== oldIntervalMs) scheduleKeep(Math.max(now(), (k.lastPopAt ?? k.since) + keepCfg.intervalMs))
       })
@@ -1805,8 +1904,14 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
 
     stopKeepExplain() {
       if (state.mode === 'paused') keepStoppedWhilePaused = true
-      batch(() => stopKeep('运营点了停止'))
+      const n = (state.keepExplain ?? state.currentExplain)?.cartIndex
+      keepHold = n !== undefined ? { cartIndex: n } : 'unread'
+      batch(() => {
+        stopKeep('运营点了停止')
+        endKeepWait('运营点了停止')
+      })
     },
+    keepMentioned,
     explainByOperator,
     replyByOperator,
     startKeepExplain() {
