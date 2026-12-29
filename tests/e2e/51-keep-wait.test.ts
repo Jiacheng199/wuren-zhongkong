@@ -282,8 +282,18 @@ it.skipIf(!enabled)('列表还没读到就点了恢复，又点了“不接了�
     await m.openLongList(8, true)
     await until('商品列表没读到', async () => ((await m.k.state()).cart?.length ?? 0) === 0)
     await m.resume()
-    await m.click('console', '点“不接了”', button('不接了'))
+    // 控制台够高时“一键接管”排在这一条下面：连点两下，第二下不能点中它。Windows 测试桌面拉不出这么高的窗口，直接拉高控制台这一块
+    await app.run(`
+      const wc = h.need('console')
+      const view = h.electron.BaseWindow.getAllWindows().flatMap((w) => w.contentView.children).find((v) => v.webContents === wc)
+      view.setBounds({ ...view.getBounds(), height: 946 })
+    `)
+    await until('控制台拉高了', () => app.js('console', 'innerHeight === 946'))
+    expect(await app.js('console', `${button('不接了')}.getBoundingClientRect().bottom < document.querySelector('button.takeover').getBoundingClientRect().top`)).toBe(true)
+    await m.click('console', '连点两下“不接了”', button('不接了'), true)
     await until('不再等', async () => (await m.k.state()).keepWaiting === undefined)
+    await until('过一会儿这一条自己收起来', () => app.js('console', "!document.querySelector('.keep-resume')"))
+    expect((await m.k.state()).mode).toBe('running')
     expect(m.logged('恢复后没有接上持续讲解（运营点了停止）')).toBe(true)
 
     await app.run('h.letRead()')

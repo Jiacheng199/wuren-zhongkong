@@ -174,9 +174,9 @@ function StatusPanel({ state, now, demo, actions, config, media, readOnly }: { s
   const head = headline(state, runningDetail(tiles, readOnly))
   const clock = liveClockView(state, now)
   const mic = micLabel(state.mic)
-  const resumeEntry = keepResumeFor(state, config?.keepExplain?.enabled, readOnly)
-  // 点了“停止”“不接了”，同一个位置马上换成“接上持续讲解”：1 秒内不能点，免得双击点反
+  // 点了“停止”“不接了”，同一个位置马上换成“接上持续讲解”，或者整条没了、“一键接管”移上来：1 秒内原地留着、不能点，免得双击点错
   const [justStopped, setJustStopped] = useState(false)
+  const resumeEntry = keepResumeFor(state, config?.keepExplain?.enabled, readOnly, justStopped)
   useEffect(() => {
     if (!justStopped) return
     const timer = window.setTimeout(() => setJustStopped(false), 1000)
@@ -235,12 +235,12 @@ function StatusPanel({ state, now, demo, actions, config, media, readOnly }: { s
         )}
       </div>
       <KeepExplainBar state={state} now={now} onStop={stopKeep} />
-      <KeepResumeBar state={state} entry={resumeEntry} actions={actions} justStopped={justStopped} onStop={stopKeep} />
+      <KeepResumeBar state={state} entry={resumeEntry} actions={actions} onStop={stopKeep} />
     </section>
   )
 }
 
-function keepResumeFor(state: EngineState, keepEnabled: boolean | undefined, readOnly: boolean): KeepResumeEntry | null {
+function keepResumeFor(state: EngineState, keepEnabled: boolean | undefined, readOnly: boolean, justStopped: boolean): KeepResumeEntry | null {
   const row = state.cart?.find((r) => r.explaining)
   return keepResumeEntry({
     keepExplain: state.keepExplain,
@@ -249,30 +249,34 @@ function keepResumeFor(state: EngineState, keepEnabled: boolean | undefined, rea
     explainingTitle: row?.title ?? state.currentExplain?.title,
     keepEnabled,
     paused: state.mode === 'paused',
-    readOnly
+    readOnly,
+    justStopped
   })
 }
 
 /** 有商品在讲解、但没在持续讲解时：一个明显的“接上持续讲解”（等于在操作台点这一行）。恢复后在等着自己接上时，写明在等什么，可以不接 */
-function KeepResumeBar({ state, entry, actions, justStopped, onStop }: { state: EngineState; entry: KeepResumeEntry | null; actions: ConsoleActions; justStopped: boolean; onStop: () => void }) {
+function KeepResumeBar({ state, entry, actions, onStop }: { state: EngineState; entry: KeepResumeEntry | null; actions: ConsoleActions; onStop: () => void }) {
   const [busy, setBusy] = useState(false)
-  const [msg, setMsg] = useState<{ text: string; ok: boolean } | null>(null)
+  /** 点按钮留下的说明：点的是几号、什么时候点的 */
+  const [msg, setMsg] = useState<{ text: string; ok: boolean; cartIndex: number; at: number } | null>(null)
   const waiting = entry?.waitingFor !== undefined
-  // 刚开始等的时候，上一次点按钮留下的话不能盖住“在等什么”
-  useEffect(() => {
-    if (waiting) setMsg(null)
-  }, [waiting])
+  const keeping = state.keepExplain !== undefined
+  // 这一号后来有结果了：“去找了”“正在执行”都过时了，没成的原因告警里有
+  const settled = msg !== null && state.recent.some((r) => (r.kind === 'explain' || r.kind === 'explainPop') && r.cartIndex === msg.cartIndex && r.statusAt >= msg.at && (r.status === 'succeeded' || r.status === 'failed'))
+  // 开始等、不等了、接上了、有结果了：上一次点按钮留下的话都不能再挂着
+  useEffect(() => setMsg(null), [waiting, keeping, settled])
   // 接上以后入口就消失了，说明留在持续讲解条上意义不大，这里只在失败时留着
   if (!entry) return msg && !msg.ok ? <div className="keep-resume-msg is-error">{msg.text}</div> : null
   const { cartIndex, waitingFor } = entry
   const onClick = (): void => {
     if (cartIndex === undefined) return
+    const at = Date.now()
     setBusy(true)
     setMsg(null)
     void actions.explainNow(cartIndex).then((r) => {
       setBusy(false)
       // 成功但没带说明：只是开始到页面上找，还没接上。接上了这一条自己会换成“正在持续讲解”
-      setMsg(r.ok && !r.message ? null : { ok: r.ok, text: r.message ?? '没接上' })
+      setMsg(r.ok && !r.message ? null : { ok: r.ok, text: r.message ?? '没接上', cartIndex, at })
     })
   }
   return (
@@ -285,7 +289,7 @@ function KeepResumeBar({ state, entry, actions, justStopped, onStop }: { state: 
         {entry.disabledReason ? <div className="keep-resume-sub">{entry.disabledReason}</div> : msg ? <div className={`keep-resume-sub${msg.ok ? '' : ' is-error'}`}>{msg.text}</div> : waitingFor && <div className="keep-resume-sub">{waitingFor}</div>}
       </div>
       {cartIndex !== undefined && (
-        <button className="btn keep-resume-btn" disabled={busy || justStopped || !!entry.disabledReason} onClick={onClick} title={waitingFor ? '软件到页面上找到这一行，核对后接上持续讲解' : '再弹一次讲解卡，并接上持续讲解'}>
+        <button className="btn keep-resume-btn" disabled={busy || !!entry.disabledReason} onClick={onClick} title={waitingFor ? '软件到页面上找到这一行，核对后接上持续讲解' : '再弹一次讲解卡，并接上持续讲解'}>
           {busy ? '正在接…' : entry.label}
         </button>
       )}

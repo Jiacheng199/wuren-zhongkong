@@ -64,6 +64,8 @@ export function keepResumeEntry(opts: {
   keepEnabled: boolean | undefined
   paused: boolean
   readOnly: boolean
+  /** 刚点了“停止”“不接了”（1 秒内）：原地留一条，上面没有能点的 */
+  justStopped?: boolean
 }): KeepResumeEntry | null {
   if (opts.keepExplain || opts.keepEnabled === false) return null
   const wait = opts.keepWaiting
@@ -77,8 +79,8 @@ export function keepResumeEntry(opts: {
       disabledReason: opts.readOnly ? '只读模式，不能在页面上操作' : undefined
     }
   }
-  if (opts.explainingIndex === undefined) return null
+  if (opts.explainingIndex === undefined) return opts.justStopped ? { text: '不续弹了', label: '', disabledReason: '刚停下' } : null
   const text = `现在讲解 ${opts.explainingIndex} 号${opts.explainingTitle ? ` ${opts.explainingTitle}` : ''}，没在持续讲解`
-  const disabledReason = opts.paused ? '已暂停，先点“恢复”' : opts.readOnly ? '只读模式，不能在页面上操作' : undefined
+  const disabledReason = opts.paused ? '已暂停，先点“恢复”' : opts.readOnly ? '只读模式，不能在页面上操作' : opts.justStopped ? '刚停下' : undefined
   return { cartIndex: opts.explainingIndex, text, label: '接上持续讲解', disabledReason }
 }
