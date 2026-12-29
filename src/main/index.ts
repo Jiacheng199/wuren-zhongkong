@@ -186,14 +186,16 @@ function start(): void {
   }
   /** 页面桥：窗口建好以后才有。自检读页面、评论助手听评论都靠它 */
   let bridge: PageBridgeEx | undefined
+  /** 有卡片等着处理，或者正在页面上执行：先不换规则，免得点之前和回读用的是两套 */
+  const actionBusy = (): boolean => engine.isExecuting() || engine.getState().pending.length > 0
   /** 热更规则读不到页面、换之前的规则读得到：退回去 */
   const rulesWatch = createRulesWatch({
     getTrial: () => hotfix?.getRulesTrial(),
     tryRules: async (list) => (bridge ? bridge.tryRules(list.map((r) => pageRules(r))) : []),
-    isBusy: () => engine.getState().pending.some((x) => x.status === 'executing'),
+    isBusy: () => engine.isExecuting(),
     onBroken: (to, lost) => hotfix?.rejectRules(to, lost),
-    onMixed: (lost, gained) =>
-      engine.raiseAlert({ code: 'other', feature: 'F5', message: `百应规则热更新读不到${lost.join('、')}（换之前的规则读得到），但多读到了${gained.join('、')}，没有自动退回。请联系开发者核对规则` })
+    onWarn: (lost, gained) =>
+      engine.raiseAlert({ code: 'other', feature: 'F5', message: `百应规则热更新读不到${lost.join('、')}（换之前的规则读得到）${gained.length ? `，但多读到了${gained.join('、')}` : ''}，没有自动退回。请联系开发者核对规则` })
   })
   let comments: CommentAssistant | undefined
   let recorder: CommentRecorder | undefined
@@ -615,11 +617,10 @@ function start(): void {
       }
       return hotfix.getStatus()
     })
-    ipcMain.handle(IPC.checkHotfix, async () => (hotfix ? hotfix.check() : { ok: false, message: '热更新模块尚未就绪' }))
+    ipcMain.handle(IPC.checkHotfix, async () => (hotfix ? hotfix.check(true) : { ok: false, message: '热更新模块尚未就绪' }))
     ipcMain.handle(IPC.applyHotfix, (_e, target?: unknown) => {
       if (!hotfix) return { ok: false, message: '热更新模块尚未就绪' }
-      const st = engine.getState()
-      if (st.pending.some((x) => x.status === 'executing' || x.status === 'pendingConfirm' || x.status === 'countdown')) {
+      if (actionBusy()) {
         return { ok: false, message: '还有卡片在等确认或正在执行，处理完再应用热更新', status: hotfix.getStatus() }
       }
       return hotfix.apply((target === 'rules' || target === 'ui' || target === 'all' ? target : 'all') as HotfixTarget)
@@ -892,6 +893,7 @@ function start(): void {
     const pageBridge = bridge
     pageBridge.onSnapshot((snap) => {
       transcript?.observeTalk(snap)
+      hotfix?.notePage(snap.page === 'liveConsole' && snap.loggedIn && !snap.live)
       if (snap.page === 'liveConsole' && snap.loggedIn) {
         onLiveConsole = true
       } else if (snap.page === 'login' || !snap.loggedIn) {
@@ -989,6 +991,7 @@ function start(): void {
         isPackaged: app.isPackaged,
         builtinRules: mockHotfix ? MOCK_RULES : BAIYING_RULES_DRAFT,
         isLive: () => engine.getState().liveStartedAt !== undefined,
+        isBusy: actionBusy,
         readAdminIp: getAdminPeerIp,
         onRulesApplied: (rules) => {
           if (!useMock || mockHotfix) void bridge?.setRules(pageRules(rules)).catch(() => undefined)
@@ -998,7 +1001,7 @@ function start(): void {
         onAlert: (message) => engine.raiseAlert({ code: 'other', feature: 'F5', message })
       })
       hotfix.init()
-      engine.subscribe((st) => hotfix?.noteLive(st.liveStartedAt !== undefined, st.pending.some((x) => x.status === 'executing' || x.status === 'pendingConfirm' || x.status === 'countdown')))
+      engine.subscribe(() => hotfix?.noteState())
       setUiHotfixProvider({
         resolveEntry: (name) => hotfix?.resolveUiEntry(name) ?? null,
         reportFailure: (version, reason) => {

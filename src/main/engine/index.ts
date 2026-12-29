@@ -124,6 +124,8 @@ export interface EngineExtras {
   getHalted(): Record<string, string>
   /** 解除全部停用（resume() 也会解除） */
   clearHalted(): void
+  /** 有动作正在页面上执行，或者排着队马上要执行（含自动续弹）。它们不在 state.pending 里，自动续弹连 state.recent 里也没有，要问这里 */
+  isExecuting(): boolean
   /** 运营在控制台点“停止持续讲解”：不取消页面上的讲解，只是不再续弹 */
   stopKeepExplain(): void
   /**
@@ -1610,6 +1612,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       executor = next
     },
 
+    isExecuting: () => running !== undefined || queue.length > 0,
     getHalted: () => ({ ...Object.fromEntries(halted), ...Object.fromEntries(fallbacks) }),
     clearHalted() {
       halted.clear()

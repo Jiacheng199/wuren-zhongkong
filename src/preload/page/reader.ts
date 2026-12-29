@@ -630,7 +630,7 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
   }
 
   function vitals(): RuleVitals {
-    const out: RuleVitals = { page: 'other', live: 0, cart: 0, ids: 0, explain: 0, comments: 0, replyInput: 0 }
+    const out: RuleVitals = { page: 'other', live: 0, cart: 0, ids: 0, explain: 0, explaining: 0, pop: 0, comments: 0, replyInput: 0 }
     if (!rules) return out
     const s = scan()
     out.page = pageKind(s, deps.href())
@@ -640,6 +640,8 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     out.cart = rows.length
     out.ids = rows.filter((r) => r.fields['productId'] || r.fields['pageRowId']).length
     out.explain = rows.filter((r) => r.anchor).length
+    out.explaining = rows.filter((r) => r.flags['explaining']).length
+    out.pop = rows.filter((r) => r.buttons[CART_EXPLAIN_POP]).length
     out.comments = readComments().length
     out.replyInput = Number(inputsOf(s, RULE_KEYS.commentInput).length === 1)
     return out

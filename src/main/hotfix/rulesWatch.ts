@@ -4,6 +4,7 @@
  * 判断办法：在同一个页面、同一时刻，用热更规则和换之前的规则（启动时就带着热更规则的，还有内置规则）各读一遍，只比数量。
  * - 热更规则读不到、旧规则读得到，才算热更规则坏。两份都读不到（百应真改版、页面没画完、没开播本来就没有）不算。
  * - 热更规则也读到了旧规则读不到的东西：说不准谁好，不退，只告警。
+ * - 只差评论、回复框：不退，只告警。没人说话时评论本来就是 0 条，旧规则读到的可能是别处的字。
  * - 连着几次都这样才退；退过的那一版记下来不再自动装，所以不会来回换。
  */
 import type { PageRules } from '@shared/adapter'
@@ -21,8 +22,14 @@ export interface RulesTrial {
   fallbacks: { to: RulesFallback; rules: PageRules }[]
 }
 
+/** 只差这几样不退回 */
+const WARN_ONLY = ['评论', '大部分评论', '评论回复框']
+const major = (items: string[]): string[] => items.filter((x) => !WARN_ONLY.includes(x))
+
 /** 旧规则读得到、现在的规则读不到的东西，给运营看的名字。loginTrusted = 现在的规则以前读到过中控台 */
 export function lostItems(cur: RuleVitals, old: RuleVitals, loginTrusted = false): string[] {
+  // 旧规则认出要登录、现在的规则当成中控台却什么都没读到：认不出登录失效。读得到东西的，是旧规则认错了
+  if (old.page === 'login' && cur.page === 'liveConsole') return cur.live + cur.cart + cur.comments + cur.replyInput === 0 ? ['登录状态'] : []
   if (old.page !== 'liveConsole') return []
   if (cur.page !== 'liveConsole') {
     // 旧规则也没读到商品，说明不了问题；以前读得到中控台、现在说要登录，那是真的要登录
@@ -30,7 +37,7 @@ export function lostItems(cur: RuleVitals, old: RuleVitals, loginTrusted = false
     return [cur.page === 'login' ? '登录状态' : '直播中控台页面']
   }
   // 个别行读法不一样不算，少了一半以上才算读不到（比如只认得“取消讲解”，不认得“讲解”）
-  const fewer = (key: 'cart' | 'ids' | 'explain'): boolean => cur[key] * 2 < old[key]
+  const fewer = (key: 'cart' | 'ids' | 'explain' | 'pop' | 'comments'): boolean => cur[key] * 2 < old[key]
   const lost: string[] = []
   // 讲解按钮开播才有。没有它，旧规则说的“直播中”可能是别处的字，不能当真
   if (old.live && !cur.live && (old.explain > 0 || cur.explain > 0)) lost.push('直播状态')
@@ -38,9 +45,15 @@ export function lostItems(cur: RuleVitals, old: RuleVitals, loginTrusted = false
   else {
     if (fewer('ids')) lost.push('商品编号')
     if (fewer('explain')) lost.push('讲解按钮')
+    // 讲解中的只该有一行：一行都读不到、或者把好几行都当成讲解中，点完回读都对不上
+    if (old.explaining === 1 && cur.explaining !== 1) lost.push('讲解中的商品')
+    if (fewer('pop')) lost.push('“弹出讲解卡”按钮')
   }
-  if (old.comments && !cur.comments) lost.push('评论')
-  if (old.replyInput && !cur.replyInput) lost.push('评论回复框')
+  // 没开播时没有评论和回复框，不比
+  if (old.live || cur.live) {
+    if (fewer('comments')) lost.push(cur.comments ? '大部分评论' : '评论')
+    if (old.replyInput && !cur.replyInput) lost.push('评论回复框')
+  }
   return lost
 }
 
@@ -51,8 +64,8 @@ export interface RulesWatchOptions {
   /** 有动作正在执行：等它做完再退 */
   isBusy(): boolean
   onBroken(to: RulesFallback, lost: string[]): void
-  /** 有的读不到、有的比旧规则多读到：不退，告诉人看一眼（每份规则只说一次） */
-  onMixed(lost: string[], gained: string[]): void
+  /** 有的读不到、有的比旧规则多读到，或者只差评论、回复框：不退，告诉人看一眼（每份规则只说一次） */
+  onWarn(lost: string[], gained: string[]): void
 }
 
 export interface RulesWatch {
@@ -66,10 +79,10 @@ export function createRulesWatch(options: RulesWatchOptions): RulesWatch {
   let timer: ReturnType<typeof setInterval> | undefined
   let watching: PageRules | undefined
   let asking = false
-  let verdict: 'broken' | 'mixed' | undefined
+  let verdict: 'broken' | 'warn' | undefined
   let strikes = 0
   let consoleSeen = false
-  let mixedTold = false
+  let warned = false
 
   const tick = async (): Promise<void> => {
     const trial = options.getTrial()
@@ -78,7 +91,7 @@ export function createRulesWatch(options: RulesWatchOptions): RulesWatch {
       verdict = undefined
       strikes = 0
       consoleSeen = false
-      mixedTold = false
+      warned = false
     }
     if (!trial || asking) return
     asking = true
@@ -90,16 +103,17 @@ export function createRulesWatch(options: RulesWatchOptions): RulesWatch {
       const worse = trial.fallbacks
         .map((f, i) => ({ to: f.to, lost: lostItems(cur, olds[i]!, consoleSeen), gained: lostItems(olds[i]!, cur) }))
         .filter((x) => x.lost.length > 0)
-      const found = worse.find((x) => x.gained.length === 0) ?? worse[0]
-      const next = !found ? undefined : found.gained.length === 0 ? 'broken' : 'mixed'
+      const broken = worse.find((x) => major(x.lost).length > 0 && major(x.gained).length === 0)
+      const found = broken ?? worse[0]
+      const next = broken ? 'broken' : found ? 'warn' : undefined
       strikes = next === verdict ? strikes + 1 : 1
       verdict = next
       if (!found || strikes < RULES_WATCH_STRIKES) return
       if (next === 'broken') {
         if (!options.isBusy()) options.onBroken(found.to, found.lost)
-      } else if (!mixedTold) {
-        mixedTold = true
-        options.onMixed(found.lost, found.gained)
+      } else if (!warned) {
+        warned = true
+        options.onWarn(found.lost, found.gained)
       }
     } catch {
       // 页面没回答（正在加载、刚崩）：不能算规则坏，重新数

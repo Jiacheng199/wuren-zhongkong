@@ -7,7 +7,7 @@
  * 3. urlPatterns.liveConsole 每一项必须为 https://buyin.jinritemai.com/ 前缀，严禁把中控台指向外部域名。
  * 4. 直播中严禁热替换或立即回滚生效中的规则，只允许暂存到 staged.json，待下播后 apply()。
  * 5. 启动加载任何异常/篡改/缺失一律静默回落内置 builtinRules，绝不阻断启动。
- * 6. 换上以后读不到页面、旧规则却读得到（./rulesWatch 判断）：退回旧规则，这一版记进 rejected.json 不再自动装。
+ * 6. 换上以后读不到页面、旧规则却读得到（./rulesWatch 判断）：退回旧规则，这一版记进 rejected.json 不再自动装（运营手动点“检查热更新”可以再装）。
  *    直播中也退：换回来的是原来就能用的规则，不是新规则。
  */
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
@@ -79,7 +79,8 @@ export interface RulesHotfixActionResult {
 
 export interface RulesHotfixManager {
   loadInitialRules(): PageRules
-  check(): Promise<RulesHotfixCheckResult>
+  /** manual = 运营手动点的：退回过的那一版也再装一次（百应分批改版时，上次读不到是因为这台电脑上还是老页面） */
+  check(manual?: boolean): Promise<RulesHotfixCheckResult>
   apply(): RulesHotfixActionResult
   rollback(): RulesHotfixActionResult
   getActiveRules(): PageRules
@@ -398,6 +399,14 @@ export function createRulesHotfixManager(options: RulesHotfixManagerOptions): Ru
     // 没退回过，或者文件坏了：当作没有
   }
   const rejectKey = (version: string, sha256: string): string => `${version}@${sha256}`
+  const saveRejected = (next: string[]): void => {
+    rejected = next.slice(-REJECTED_MAX)
+    try {
+      atomicWriteJson0600(rejectedFile, rejected)
+    } catch {
+      // 磁盘写不进去：这次运行里照样记得
+    }
+  }
 
   const getStatus = (): HotfixTrackStatus => {
     const status: HotfixTrackStatus = {
@@ -574,12 +583,7 @@ export function createRulesHotfixManager(options: RulesHotfixManagerOptions): Ru
     const bad = activeVersion
     const back = to === 'previous' ? previous : undefined
     // 先记下来再换：中途退出，下次启动也不会再用这一版
-    rejected = [...rejected, rejectKey(bad, activeSha256!)].slice(-REJECTED_MAX)
-    try {
-      atomicWriteJson0600(rejectedFile, rejected)
-    } catch {
-      // 磁盘写不进去：这次运行里照样不再装
-    }
+    saveRejected([...rejected, rejectKey(bad, activeSha256!)])
     if (back) {
       try {
         renameSync(previousFile, activeFile)
@@ -598,10 +602,10 @@ export function createRulesHotfixManager(options: RulesHotfixManagerOptions): Ru
     }
     lastError = `规则 ${bad} 读不到${lost.join('、')}，已退回，不再自动装`
     options.onRulesApplied?.(activeRules)
-    return `百应规则热更新 ${bad} 读不到${lost.join('、')}，换之前的规则读得到，已自动退回${back ? `规则 ${back.version}` : '内置规则'}。这一版不会再自动装，请联系开发者改好后换个版本号重新发布`
+    return `百应规则热更新 ${bad} 读不到${lost.join('、')}，换之前的规则读得到，已自动退回${back ? `规则 ${back.version}` : '内置规则'}。这一版不会再自动装，请联系开发者核对。如果是这台电脑上的百应还没改版，等改版后点“检查热更新”可以再装`
   }
 
-  const check = async (): Promise<RulesHotfixCheckResult> => {
+  const check = async (manual = false): Promise<RulesHotfixCheckResult> => {
     lastCheckedAt = now()
     const source = options.getSource()
     if (!source) {
@@ -729,7 +733,9 @@ export function createRulesHotfixManager(options: RulesHotfixManagerOptions): Ru
       }
     }
 
-    if (rejected.includes(rejectKey(manifest.version, expectedSha256))) {
+    const key = rejectKey(manifest.version, expectedSha256)
+    const again = rejected.includes(key)
+    if (again && !manual) {
       lastError = `规则 ${manifest.version} 在这台电脑上读不到页面，已经退回过，不再自动装`
       return { ok: false, changed: false, message: lastError, status: getStatus() }
     }
@@ -790,13 +796,15 @@ export function createRulesHotfixManager(options: RulesHotfixManagerOptions): Ru
     pendingRollback = false
     stagedVersion = manifest.version
     lastError = undefined
+    if (again) saveRejected(rejected.filter((x) => x !== key))
+    const note = again ? '（这一版之前退回过，再试一次，读不到会再退回）' : ''
 
     if (options.isLive()) {
       return {
         ok: true,
         changed: false,
         staged: true,
-        message: `直播中已暂存规则热更新 ${manifest.version}，下播后自动换上`,
+        message: `直播中已暂存规则热更新 ${manifest.version}，下播后自动换上${note}`,
         status: getStatus()
       }
     }
@@ -806,7 +814,7 @@ export function createRulesHotfixManager(options: RulesHotfixManagerOptions): Ru
       ok: applied.ok,
       changed: applied.ok,
       staged: !applied.ok,
-      message: applied.message,
+      message: `${applied.message}${note}`,
       status: applied.status
     }
   }

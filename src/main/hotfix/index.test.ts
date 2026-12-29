@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PageRules } from '@shared/adapter'
 import type { RulesHotfixManifest, UiHotfixManifest } from '@shared/hotfix'
 import { BAIYING_RULES_DRAFT } from '../executor'
@@ -267,62 +267,140 @@ describe('hotfix controller (src/main/hotfix/index.ts)', () => {
     ctrl.dispose()
   })
 
-  it('下播后自动换上直播中下载好的规则：有动作在处理时等一等，没直播过不动，记一条日志', async () => {
+  /** 一台电脑：publish 换掉远端的清单，open 用同一个数据目录（重）开软件 */
+  function rulesMachine() {
     const keys = makeKeys()
-    const baseUrl = 'https://oss.example.com/wzk/'
-    const v1 = buildSignedRules(keys, '20261229.1')
-    const v2 = buildSignedRules(keys, '20261229.2')
-    let manifest = v1.manifestBuf
-    let live = true
-    const onRulesApplied = vi.fn()
+    const dir = makeTempDir()
+    const built = [buildSignedRules(keys, '20261229.1'), buildSignedRules(keys, '20261229.2')]
+    const state = { live: false, busy: false, online: true }
+    let manifest = built[0]!.manifestBuf
     const notes: string[] = []
     const alerts: string[] = []
-    const ctrl = createHotfixController({
-      dir: makeTempDir(),
-      appVersion: '0.1.133',
-      isPackaged: false,
-      builtinRules: BAIYING_RULES_DRAFT,
-      isLive: () => live,
-      publicKeyPem: keys.publicKeyPem,
-      env: { WZK_HOTFIX_URL: baseUrl },
-      fetcher: async (url) => {
-        if (url.endsWith('rules-manifest.json')) return manifest
-        for (const v of [v1, v2]) if (url.endsWith(v.artifactPath)) return v.artifactBuf
-        throw new Error('热更新下载失败（HTTP 404）')
-      },
-      onRulesApplied,
-      onRulesNote: (m) => notes.push(m),
-      onAlert: (m) => alerts.push(m),
-      checkIntervalMs: 0
-    })
-    ctrl.init()
-    ctrl.noteLive(true, false)
+    const onRulesApplied = vi.fn()
+    const open = () => {
+      const ctrl = createHotfixController({
+        dir,
+        appVersion: '0.1.133',
+        isPackaged: false,
+        builtinRules: BAIYING_RULES_DRAFT,
+        isLive: () => state.live,
+        isBusy: () => state.busy,
+        publicKeyPem: keys.publicKeyPem,
+        env: { WZK_HOTFIX_URL: 'https://oss.example.com/wzk/' },
+        fetcher: async (url) => {
+          if (!state.online) throw new Error('连不上')
+          if (url.endsWith('rules-manifest.json')) return manifest
+          for (const v of built) if (url.endsWith(v.artifactPath)) return v.artifactBuf
+          throw new Error('热更新下载失败（HTTP 404）')
+        },
+        onRulesApplied,
+        onRulesNote: (m) => notes.push(m),
+        onAlert: (m) => alerts.push(m),
+        checkIntervalMs: 0
+      })
+      ctrl.init()
+      return ctrl
+    }
+    return { state, notes, alerts, onRulesApplied, open, publishSecond: () => (manifest = built[1]!.manifestBuf) }
+  }
+
+  it('下播后自动换上直播中下载好的规则：有动作在处理时等一等，没直播过不动，记一条日志', async () => {
+    const pc = rulesMachine()
+    const ctrl = pc.open()
+    pc.state.live = true
+    ctrl.noteState()
     await ctrl.check()
     expect(ctrl.getStatus().rules).toMatchObject({ activeSource: 'builtin', stagedVersion: '20261229.1' })
-    expect(notes).toEqual([])
+    expect(pc.notes).toEqual([])
 
-    live = false
-    ctrl.noteLive(false, true)
+    pc.state.live = false
+    pc.state.busy = true
+    ctrl.noteState()
     expect(ctrl.getStatus().rules.activeSource).toBe('builtin')
-    ctrl.noteLive(false, false)
+    pc.state.busy = false
+    ctrl.noteState()
     expect(ctrl.getStatus().rules).toMatchObject({ activeSource: 'hotfix', activeVersion: '20261229.1' })
-    expect(onRulesApplied).toHaveBeenCalledTimes(1)
-    expect(notes).toEqual(['下播后自动换百应规则：规则热更新 20261229.1 已生效'])
+    expect(pc.onRulesApplied).toHaveBeenCalledTimes(1)
+    expect(pc.notes).toEqual(['下播后自动换百应规则：规则热更新 20261229.1 已生效'])
 
-    // 又下载好一份，但没再直播过：引擎状态变来变去也不动它（留给检查更新、手动应用）
-    live = true
-    manifest = v2.manifestBuf
+    // 又下载好一份，但引擎没说过直播：状态变来变去也不动它（留给检查更新、手动应用）
+    pc.state.live = true
+    pc.publishSecond()
     await ctrl.check()
-    live = false
-    for (let i = 0; i < 3; i++) ctrl.noteLive(false, false)
+    pc.state.live = false
+    for (let i = 0; i < 3; i++) ctrl.noteState()
     expect(ctrl.getStatus().rules).toMatchObject({ activeVersion: '20261229.1', stagedVersion: '20261229.2' })
 
     // 读不到页面：退回并告警
     expect(ctrl.getRulesTrial()?.rules.version).toBe('20261229.1')
     ctrl.rejectRules('builtin', ['直播状态'])
     expect(ctrl.getStatus().rules.activeSource).toBe('builtin')
-    expect(alerts).toEqual([expect.stringContaining('20261229.1 读不到直播状态')])
+    expect(pc.alerts).toEqual([expect.stringContaining('20261229.1 读不到直播状态')])
     ctrl.dispose()
+  })
+
+  describe('下播后没来得及换就关了软件', () => {
+    beforeEach(() => void vi.useFakeTimers())
+    afterEach(() => void vi.useRealTimers())
+
+    /** 直播中下载好、关掉、再打开；升级服务也关了 */
+    async function reopened() {
+      const pc = rulesMachine()
+      const first = pc.open()
+      pc.state.live = true
+      first.noteState()
+      await first.check()
+      first.dispose()
+      pc.state.live = false
+      pc.state.online = false
+      const ctrl = pc.open()
+      expect(ctrl.getStatus().rules).toMatchObject({ activeSource: 'builtin', stagedVersion: '20261229.1' })
+      return { ...pc, ctrl }
+    }
+
+    it('重开后页面连续 30 秒都是没在直播的中控台：不联网也换上，记日志', async () => {
+      const { ctrl, notes } = await reopened()
+      ctrl.noteState()
+      ctrl.notePage(true)
+      vi.advanceTimersByTime(29_000)
+      ctrl.notePage(true)
+      ctrl.noteState()
+      expect(ctrl.getStatus().rules.activeSource).toBe('builtin')
+      vi.advanceTimersByTime(1_000)
+      expect(ctrl.getStatus().rules).toMatchObject({ activeSource: 'hotfix', activeVersion: '20261229.1' })
+      expect(notes).toEqual(['重开后自动换百应规则：规则热更新 20261229.1 已生效'])
+      ctrl.dispose()
+    })
+
+    it('页面刚打开时没读到“直播中”、后来读到了：不换，等下播再换', async () => {
+      const { ctrl, state, notes } = await reopened()
+      ctrl.notePage(true)
+      vi.advanceTimersByTime(20_000)
+      state.live = true
+      ctrl.noteState()
+      ctrl.notePage(false)
+      vi.advanceTimersByTime(60_000)
+      expect(ctrl.getStatus().rules.activeSource).toBe('builtin')
+      state.live = false
+      ctrl.noteState()
+      expect(notes).toEqual(['下播后自动换百应规则：规则热更新 20261229.1 已生效'])
+      ctrl.dispose()
+    })
+
+    it('页面在登录页、别处：不算没在直播；到点时有卡片在处理就等它处理完', async () => {
+      const { ctrl, state } = await reopened()
+      ctrl.notePage(false)
+      vi.advanceTimersByTime(60_000)
+      expect(ctrl.getStatus().rules.activeSource).toBe('builtin')
+      ctrl.notePage(true)
+      state.busy = true
+      vi.advanceTimersByTime(30_000)
+      expect(ctrl.getStatus().rules.activeSource).toBe('builtin')
+      state.busy = false
+      ctrl.noteState()
+      expect(ctrl.getStatus().rules.activeSource).toBe('hotfix')
+      ctrl.dispose()
+    })
   })
 
   it('reportUiLoadFailure 触发拉黑回退内置并上报运营告警', async () => {

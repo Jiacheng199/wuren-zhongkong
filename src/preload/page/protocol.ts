@@ -260,10 +260,12 @@ export interface InputState {
 export interface RuleVitals {
   page: PageSnapshot['page']
   live: number
-  /** 序号和标题都读到了的商品行；其中有商品编号或行标识的；其中有讲解按钮的 */
+  /** 序号和标题都读到了的商品行；其中有商品编号或行标识的；有讲解按钮的；在讲解中的；有“弹出讲解卡”的 */
   cart: number
   ids: number
   explain: number
+  explaining: number
+  pop: number
   comments: number
   replyInput: number
 }
