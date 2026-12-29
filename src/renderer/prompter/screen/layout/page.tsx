@@ -1,6 +1,8 @@
 /** 排版测试用的页面：按测试给的内容画出提词屏，再量每一块在屏幕上露出多少（见 layout.test.ts） */
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
+import { splitCardFacts } from '@shared/productCard'
+import type { ProductFact } from '@shared/productCatalog'
 import type { PrompterMessage } from '@shared/prompterMessage'
 import type { OrderAlert } from '@shared/prompterScreen'
 import type { ActionRecord } from '@shared/types'
@@ -35,6 +37,8 @@ export interface Scene {
   /** 观众问题和标红评论一共几条标红 */
   flags?: number
   paused?: boolean
+  /** 弹着商品信息：名称、货号、资料 */
+  card?: { name: string; styleNo?: string; facts: ProductFact[] }
 }
 
 /** 屏上的一块：seen = 露出来的面积占它自己的百分之几 */
@@ -42,6 +46,8 @@ export interface Seen {
   what: string
   text: string
   seen: number
+  /** 字号（像素） */
+  px: number
   box: { left: number; top: number; right: number; bottom: number }
 }
 
@@ -86,6 +92,7 @@ function props(s: Scene): Parameters<typeof Prompter>[0] {
           comments: s.comments === false ? { enabled: false, live: true, comments: [] } : screen.comments,
           obs: { state: 'ok', sourceName: s.obs }
         },
+    ...(s.card ? { productCard: { screenOpen: true, card: { id: 'card', cartIndex: 12, name: s.card.name, ...(s.card.styleNo ? { styleNo: s.card.styleNo } : {}), ...splitCardFacts(s.card.facts), at: NOW - 1000, until: NOW + 4000 } } } : {}),
     now: NOW
   }
 }
@@ -106,7 +113,7 @@ function look(el: Element, what: string): Seen {
     if (style.display !== 'contents' && style.overflow !== 'visible') cut(p.getBoundingClientRect())
   }
   const area = own.width * own.height
-  return { what, text: el.textContent ?? '', seen: area > 0 ? Math.round((100 * (box.right - box.left) * (box.bottom - box.top)) / area) : 0, box }
+  return { what, text: el.textContent ?? '', px: parseFloat(getComputedStyle(el).fontSize), seen: area > 0 ? Math.round((100 * (box.right - box.left) * (box.bottom - box.top)) / area) : 0, box }
 }
 
 const WHAT = {
@@ -125,7 +132,12 @@ const WHAT = {
   question: '.pc-q',
   flag: '.pc-flag',
   next: '.pp-next',
-  countdown: '.pp-media-countdown'
+  countdown: '.pp-media-countdown',
+  card: '.pi',
+  cardHead: '.pi-head',
+  cardKey: '.pi-key dd',
+  cardMore: '.pi-more > .pi-fact:not([hidden])',
+  cardNumber: '.pi-fact:not([hidden]) .pi-num'
 }
 
 const root = createRoot(document.getElementById('root')!)

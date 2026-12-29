@@ -8,10 +8,11 @@ import {
   type ProductCollectFields,
   type ProductRankSortBy
 } from '@shared/productMetrics'
+import { DEFAULT_PRODUCT_CARD, PRODUCT_CARD_SECONDS, type ProductCardConfig } from '@shared/productCard'
 import { DEFAULT_PROMPTER_PRESETS, PROMPTER_MESSAGE_MAX, PROMPTER_MESSAGE_MS, PROMPTER_PRESETS_MAX, type PrompterMessageLevel } from '@shared/prompterMessage'
 import { DEFAULT_PROMPTER_SCREEN, OBS_PICTURE_FPS, type ObsPictureMode, type ObsSourceList, type PrompterScreenConfig } from '@shared/prompterScreen'
 import type { SessionConfig } from '@shared/types'
-import { Choice, Row, Section, Toggle } from './fields'
+import { Choice, NumberInput, Row, Section, Toggle } from './fields'
 import { hasPrompterScreenApi, ipcErrorText, obsFpsOptions, obsSourceOptions } from './logic'
 import { addPreset, cleanPresetText, editPreset, fitPresetText, movePreset } from './prompterPresets'
 import './prompter.css'
@@ -30,6 +31,7 @@ export function PrompterPanel({ config, onPatch, onGo }: Props) {
     <div className="prompter-page">
       <ShowSection config={config} screen={screen} ready={ready} onChange={update} onGo={onGo} />
       <MessagesSection messages={screen.messages} onChange={(messages) => update({ messages })} />
+      <ProductCardSection card={screen.productCard} onChange={(productCard) => update({ productCard })} />
       <ObsSection obs={screen.obs} ready={ready} onChange={(obs) => update({ obs })} onGo={onGo} />
       <PrompterRankSection config={config} onPatch={onPatch} />
     </div>
@@ -138,6 +140,37 @@ function MessagesSection({ messages, onChange }: { messages: MessagesConfig; onC
           <PresetText label="加一句" placeholder={`写好按回车，最多 ${PROMPTER_MESSAGE_MAX} 个字`} value="" onCommit={(text) => set(addPreset(presets, text))} />
         </div>
       )}
+    </Section>
+  )
+}
+
+/** 弹商品信息（RD-0103）：控制台上的按钮弹出来显示几秒，换商品时要不要自己弹 */
+function ProductCardSection({ card = DEFAULT_PRODUCT_CARD, onChange }: { card: ProductCardConfig | undefined; onChange(next: ProductCardConfig): void }) {
+  // 旧版主程序存盘时会把这几项丢掉，不能让人白改
+  if (!window.wzkPrompter?.productCard) {
+    return (
+      <Section title="弹商品信息">
+        <p className="warn note">现在装的这一版还不能弹商品信息，升级软件后才能用。</p>
+      </Section>
+    )
+  }
+  const { min, max } = PRODUCT_CARD_SECONDS
+  const out = !Number.isInteger(card.seconds) || card.seconds < min || card.seconds > max
+  return (
+    <Section title="弹商品信息" hint="在控制台上点“弹商品信息”，提词屏整屏换成正在讲解的那一款的跟高、内里、克重、尺码建议这些，过几秒回到原来的样子。内容来自产品信息表，没填的不显示。">
+      <Row label="显示几秒" desc={out ? <span className="warn">超出能填的范围，保存时会自动改到范围内。</span> : `默认 ${PRODUCT_CARD_SECONDS.default} 秒。`}>
+        <NumberInput ariaLabel="商品信息显示几秒" value={card.seconds} width={72} invalid={out} onCommit={(n) => n !== undefined && onChange({ ...card, seconds: n })} />
+        <span className="unit">秒</span>
+        <span className="range">
+          {min}–{max}
+        </span>
+      </Row>
+      <Toggle
+        label="换商品时自动弹一次"
+        desc="换了讲解的商品就自己弹。同一款反复弹讲解卡、一下子没读到，都不会重复弹。"
+        checked={card.autoOnSwitch}
+        onChange={(autoOnSwitch) => onChange({ ...card, autoOnSwitch })}
+      />
     </Section>
   )
 }

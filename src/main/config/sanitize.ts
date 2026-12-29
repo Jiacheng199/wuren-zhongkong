@@ -11,6 +11,7 @@ import {
   type PrompterProductRankConfig
 } from '@shared/productMetrics'
 import { PROMPTER_MESSAGE_MAX, PROMPTER_PRESETS_MAX, type PrompterPreset } from '@shared/prompterMessage'
+import { DEFAULT_PRODUCT_CARD, PRODUCT_CARD_SECONDS } from '@shared/productCard'
 import { DEFAULT_PROMPTER_SCREEN, OBS_PICTURE_FPS, OBS_SOURCE_NAME_MAX, type PrompterScreenConfig } from '@shared/prompterScreen'
 import { DEFAULT_LIMITS, DEFAULT_VOICE, type AutomationLevel, type Product, type ProductKnowledge, type SessionConfig, type TimelineRule } from '@shared/types'
 import { clean } from '../prompter/liveComments'
@@ -221,6 +222,17 @@ function sanitizePrompterScreen(raw: unknown, problems: string[]): PrompterScree
   }
   const presets = sanitizePresets(raw.messages, problems)
   if (presets) out.messages = { presets }
+  // 没写过就不写，用默认的
+  if (raw.productCard !== undefined) {
+    const card = group('productCard', '弹商品信息')
+    out.productCard = { ...DEFAULT_PRODUCT_CARD, autoOnSwitch: flag(card.autoOnSwitch, '换商品时自动弹一次', DEFAULT_PRODUCT_CARD.autoOnSwitch) }
+    if (card.seconds !== undefined) {
+      const { min, max } = PRODUCT_CARD_SECONDS
+      const n = typeof card.seconds === 'number' && Number.isFinite(card.seconds) ? Math.round(card.seconds) : NaN
+      out.productCard.seconds = Number.isNaN(n) ? PRODUCT_CARD_SECONDS.default : Math.min(max, Math.max(min, n))
+      if (out.productCard.seconds !== card.seconds) problems.push(`「商品信息显示几秒」${String(card.seconds)} 超出允许范围（${min}–${max} 的整数），已改成 ${out.productCard.seconds}`)
+    }
+  }
   return out
 }
 

@@ -3,6 +3,7 @@
 import { act, createElement as h } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ProductCard, ProductCardResult, ProductCardState } from '@shared/productCard'
 import { DEFAULT_PROMPTER_PRESETS, type PrompterMessageInput, type PrompterMessagesState, type PrompterPreset, type PrompterSendResult } from '@shared/prompterMessage'
 import type { EngineState } from '@shared/types'
 import { createPrompterMessages } from '../../main/prompter/messages'
@@ -190,7 +191,7 @@ it('提词屏没开：不给预设，只给“打开提词屏”；打了一半�
   await click('打字')
   await type('先别')
   await render({ screenOpen: false, messages: [] })
-  expect(host.textContent).toContain('提词屏没开，发了主播也看不到')
+  expect(host.textContent).toContain('提词屏没开，主播看不到')
   expect(input()).toBeNull()
   expect(button('语速放慢一点')).toBeUndefined()
   await click('打开提词屏')
@@ -208,6 +209,63 @@ it('预设删光了：说明一声，照样能打字，也能去加', async () =
   expect(send).toHaveBeenLastCalledWith({ text: '停', level: 'normal' })
   await click('加几句预设')
   expect(onEditPresets).toHaveBeenCalledOnce()
+})
+
+describe('弹商品信息', () => {
+  const show = vi.fn(async (): Promise<ProductCardResult> => ({ ok: true }))
+  const hide = vi.fn(async (): Promise<void> => undefined)
+  const CARD: ProductCard = { id: 'c1', cartIndex: 3, name: '小白鞋', key: [], more: [], at: 1000, until: 6000 }
+  const withCard = (card: ProductCard | null, now = 1000, state: PrompterMessagesState = OPEN) => {
+    const cardState: ProductCardState = { screenOpen: state.screenOpen, card }
+    return act(async () => root.render(h(PrompterMessageBar, { api: { send, withdraw }, state, presets: DEFAULT_PROMPTER_PRESETS, card: { api: { show, hide }, state: cardState }, now, onOpenPrompter, onEditPresets })))
+  }
+  const line = () => host.querySelector('.pmsg-popped')?.textContent
+
+  it('一直有按钮，一点就弹：平时、打字时、提词屏没开时都在；旧版主程序没有这个接口就没有按钮', async () => {
+    await withCard(null)
+    await click('弹商品信息')
+    await click('打字')
+    await click('弹商品信息')
+    expect(document.activeElement).toBe(input())
+    show.mockResolvedValueOnce({ ok: false, message: '提词屏没开，主播看不到，没弹' })
+    await withCard(null, 1000, { screenOpen: false, messages: [] })
+    await click('弹商品信息')
+    expect(show).toHaveBeenCalledTimes(3)
+    expect(host.querySelector('[role=alert]')?.textContent).toBe('提词屏没开，主播看不到，没弹')
+    await render(OPEN)
+    expect(button('弹商品信息')).toBeUndefined()
+  })
+
+  it('没弹成就地说原因，出错也说一声；再弹成功原因就没了', async () => {
+    await withCard(null)
+    show.mockResolvedValueOnce({ ok: false, message: '产品信息表里没有 3 号这一款，没弹' })
+    await click('弹商品信息')
+    expect(host.querySelector('[role=alert]')?.textContent).toBe('产品信息表里没有 3 号这一款，没弹')
+    show.mockRejectedValueOnce(new Error('通道断了'))
+    await click('弹商品信息')
+    expect(host.querySelector('[role=alert]')?.textContent).toBe('没弹出去，再点一次')
+    await click('弹商品信息')
+    expect(host.querySelector('[role=alert]')).toBeNull()
+  })
+
+  it('弹着的时候写是哪一款、还剩几秒，没画出来也说；能提前收起', async () => {
+    await withCard(CARD)
+    expect(line()).toBe('3 号 小白鞋正在显示…收起')
+    await withCard({ ...CARD, shownAt: 1200 }, 2100)
+    expect(line()).toBe('3 号 小白鞋剩 4 秒收起')
+    await withCard({ ...CARD, until: 31_000 }, 4000)
+    expect(line()).toBe('3 号 小白鞋没显示出来收起')
+    await click('收起')
+    expect(hide).toHaveBeenCalledOnce()
+    // 收起、到点以后原地留一会儿，没有按钮：第二下点不到底下的“讲解”
+    await withCard(null, 4200)
+    expect(line()).toBe('3 号 小白鞋已收起')
+    expect(button('收起')).toBeUndefined()
+    await withCard(null, 5600)
+    expect(line()).toBe('3 号 小白鞋已收起')
+    await withCard(null, 5800)
+    expect(line()).toBeUndefined()
+  })
 })
 
 describe('接到真实数据来源', () => {

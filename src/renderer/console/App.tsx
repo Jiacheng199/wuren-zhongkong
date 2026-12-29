@@ -96,7 +96,7 @@ export function ConsoleApp({ source, selfCheck, demo }: { source: ConsoleSource;
           )}
         </RecentPanel>
       </div>
-      <PrompterMessageBar {...source.prompterMessages} now={now} onOpenPrompter={() => actions.openWindow('prompter')} onEditPresets={() => actions.openWindow('config', 'prompter')} />
+      <PrompterMessageBar {...source.prompterMessages} card={source.productCard} now={now} onOpenPrompter={() => actions.openWindow('prompter')} onEditPresets={() => actions.openWindow('config', 'prompter')} />
       <PageBar control={source.pageWindow} />
       <footer className="wzk-footer">
         <button className={`btn btn-ghost btn-selfcheck${selfCheckFailed ? ' has-problem' : ''}`} onClick={openSelfCheck} title={selfCheckFailed ? '上一次自检有没通过的项' : '开播前检查登录、页面元素、排品、麦克风、快捷键'}>

@@ -3,9 +3,11 @@
  * 只给单独开发和截图用，正式运行时不会走到这里。时间全部由调用方传入，方便用假时钟测试。
  */
 import type { ConfigSection, WindowName } from '@shared/ipc'
+import type { ProductCardApi, ProductCardState } from '@shared/productCard'
 import type { PrompterMessagesApi, PrompterMessagesState } from '@shared/prompterMessage'
 import type { ActionRecord, ActionRequest, Alert, CartReadStatus, CartRow, EngineState, LogEntry, PageWindowState, TakeoverSource, UpcomingItem } from '@shared/types'
 import { createPrompterMessages } from '../../main/prompter/messages'
+import { createProductCards } from '../../main/prompter/productCard'
 
 export interface ConsoleActions {
   takeover(): void
@@ -561,5 +563,29 @@ export function createDemoPrompterMessages(options: { open?: boolean; stuck?: bo
       return r
     },
     withdraw: async (id) => messages.withdraw(id)
+  }
+}
+
+/** 演示用的“弹商品信息”：计时、收起用主进程那一套，0.3 秒后算提词屏画出来了 */
+export function createDemoProductCard(open: boolean): Pick<ProductCardApi, 'show' | 'hide'> & { getState(): ProductCardState; subscribe(listener: (state: ProductCardState) => void): () => void } {
+  const listeners = new Set<(state: ProductCardState) => void>()
+  const cards = createProductCards({
+    pick: () => ({ ok: true, explain: { cartIndex: 3 }, content: { cartIndex: 3, name: '小白鞋', key: [{ label: '跟高', value: '3.5 厘米' }], more: [] } }),
+    onChange: (s) => listeners.forEach((l) => l(s))
+  })
+  cards.setScreenOpen(open)
+  return {
+    getState: cards.getState,
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    async show() {
+      const r = cards.show()
+      const id = cards.getState().card?.id
+      if (r.ok) setTimeout(() => cards.shown(id), 300)
+      return r
+    },
+    hide: async () => cards.hide()
   }
 }

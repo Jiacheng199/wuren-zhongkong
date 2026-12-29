@@ -1,5 +1,6 @@
 /** 提词屏的界面：只负责显示，数据由 main.tsx 传进来（真实状态或演示状态）。 */
 import { useEffect, useRef, useState, type RefObject } from 'react'
+import type { ProductCardState } from '@shared/productCard'
 import type { ProductMetricsState } from '@shared/productMetrics'
 import { visibleMessages, type PrompterMessagesState } from '@shared/prompterMessage'
 import { DEFAULT_PROMPTER_SCREEN, type PrompterScreenState } from '@shared/prompterScreen'
@@ -27,6 +28,7 @@ import { LiveComments } from './screen/LiveComments'
 import { OperatorMessages } from './screen/OperatorMessages'
 import { ObsView } from './screen/ObsView'
 import { OrderAlertBanner } from './screen/OrderAlertBanner'
+import { ProductCardView } from './screen/ProductCardView'
 import './screen/screen.css'
 
 export interface PrompterProps {
@@ -45,6 +47,10 @@ export interface PrompterProps {
   messages?: PrompterMessagesState | null
   /** 中控的话真的画出来以后回报；要传固定的函数，别每次渲染新建 */
   onMessagesShown?(ids: string[]): void
+  /** 弹商品信息；还没拿到、或旧版主程序没有时为 null */
+  productCard?: ProductCardState | null
+  /** 商品信息真的画出来以后回报；要传固定的函数 */
+  onCardShown?(id: string): void
   now: number
   demo?: boolean
 }
@@ -89,7 +95,7 @@ function usePictureWide(box: RefObject<HTMLDivElement | null>): boolean {
 /** 竖屏和接近方形的窗口。界面每 0.25 秒重画一次，不用另外听窗口大小 */
 const isPortrait = (): boolean => typeof window !== 'undefined' && window.matchMedia('(max-aspect-ratio: 6/5)').matches
 
-export function Prompter({ state, config, comments, productHint, mediaEnding, productMetrics, screen, messages, onMessagesShown, now, demo }: PrompterProps) {
+export function Prompter({ state, config, comments, productHint, mediaEnding, productMetrics, screen, messages, onMessagesShown, productCard, onCardShown, now, demo }: PrompterProps) {
   const samples = useRef<OnlineSample[]>([])
   const obsBox = useRef<HTMLDivElement>(null)
   const obsWide = usePictureWide(obsBox)
@@ -118,7 +124,9 @@ export function Prompter({ state, config, comments, productHint, mediaEnding, pr
   const obsOn = Boolean(screen) && screenConfig.obs.enabled
   const commentsOn = Boolean(screen?.comments.enabled)
   const orderOn = Boolean(screen) && screenConfig.orderAlert.enabled
+  const card = productCard?.card && now < productCard.card.until ? productCard.card : null
   const said = visibleMessages(messages?.messages ?? [], now)
+  const saidList = <OperatorMessages messages={said} now={now} onShown={onMessagesShown} />
 
   const top = (
     <header className="pp-top">
@@ -157,7 +165,7 @@ export function Prompter({ state, config, comments, productHint, mediaEnding, pr
           <span className="pp-num">{formatElapsed(now - state.liveStartedAt)}</span>
         </span>
       )}
-      <OperatorMessages messages={said} now={now} onShown={onMessagesShown} />
+      {!card && saidList}
     </header>
   )
 
@@ -200,6 +208,9 @@ export function Prompter({ state, config, comments, productHint, mediaEnding, pr
       <span className="pp-media-countdown-name">{mediaEnding.name}</span>
     </div>
   )
+
+  // 弹商品信息时盖住整个窗口：底下的照常走（OBS 画面不用重新接），中控的话和素材倒数挪到它上面来
+  const cardLayer = card && <ProductCardView card={card} now={now} paused={paused} messages={saidList} countdown={mediaCountdown} onShown={onCardShown} />
 
   const noticeList = (
     <section className="pp-notices" aria-label="提醒" aria-live="polite">
@@ -253,13 +264,14 @@ export function Prompter({ state, config, comments, productHint, mediaEnding, pr
         {top}
         {currentBlock}
         {rankCard}
-        {mediaCountdown}
+        {!card && mediaCountdown}
         {noticeList}
         <aside className="pp-side">
           {pendingCards}
           {nextCard}
           {questions}
         </aside>
+        {cardLayer}
       </main>
     )
   }
@@ -270,13 +282,13 @@ export function Prompter({ state, config, comments, productHint, mediaEnding, pr
   const body = (
     <div className="ps-body">
       {commentsOn ? <LiveComments state={screen?.comments} now={now} /> : rankCard}
-      {!obsOn && mediaCountdown}
+      {!obsOn && !card && mediaCountdown}
     </div>
   )
   const picture = obsOn && (
     <div className="ps-obs" ref={obsBox}>
       <ObsView config={screenConfig.obs} status={screen?.obs} demo={demo} />
-      {mediaCountdown}
+      {!card && mediaCountdown}
     </div>
   )
   const obsClass = obsOn ? (obsWide ? ' ps-obs-wide' : ' ps-obs-tall') : ''
@@ -300,6 +312,7 @@ export function Prompter({ state, config, comments, productHint, mediaEnding, pr
           {questions}
           {nextCard}
         </div>
+        {cardLayer}
       </main>
     )
   }
@@ -329,6 +342,7 @@ export function Prompter({ state, config, comments, productHint, mediaEnding, pr
           {rankUnderObs && rankCard}
         </div>
       )}
+      {cardLayer}
     </main>
   )
 }

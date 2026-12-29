@@ -50,6 +50,7 @@ import { createHotfixController, type HotfixController } from './hotfix'
 import { createRulesWatch } from './hotfix/rulesWatch'
 import type { HotfixTarget } from '@shared/hotfix'
 import { installPrompterScreen } from './prompter'
+import { pickProductCard } from './prompter/cardProduct'
 import { createProductMetricsTracker, createScreenSampleArbiter, sanitizeScreenSample } from './metrics/productMetrics'
 import { attachSessionScreenNetworkDiag, createScreenNetworkDiagTracker } from './metrics/screenNetworkDiag'
 import { createAutoScreen, currentScreenVariant, type AutoScreenInput } from './metrics/autoScreen'
@@ -233,7 +234,16 @@ function start(): void {
   })
   productMetrics.setConfig(config.get().prompterProductRank)
   /** 提词屏当主播副屏：OBS 画面、下单提示、实时评论（RD-0088～0090），只显示 */
-  const prompterScreen = installPrompterScreen({ ipcMain, getObs: () => media?.obs, log: (e) => logStore.append(e) })
+  const prompterScreen = installPrompterScreen({
+    ipcMain,
+    getObs: () => media?.obs,
+    // 弹商品信息（RD-0103）：只查内存，不碰页面，和暂停、只读、开没开播都没关系
+    pickCard: () => {
+      const { currentExplain: explain, cart } = engine.getState()
+      return pickProductCard({ explain, cart, products: config.get().products, ...(catalog ? { catalog } : {}), now: Date.now() })
+    },
+    log: (e) => logStore.append(e)
+  })
   prompterScreen.setConfig(config.get().prompterScreen)
   const activeScreenTabs = new Set<Electron.WebContents>()
   const activeScreenTabIds = new Set<number>()
@@ -1076,6 +1086,7 @@ function start(): void {
       const syncTranscriptLive = (st: EngineState): void => {
         productMetrics.setCurrentExplainIndex(st.currentExplain?.cartIndex)
         prompterScreen.setLive(st.liveStartedAt)
+        prompterScreen.noteExplain(st.currentExplain)
         screenOnline.setLive(st.liveStartedAt)
         const comments = recorder?.setLive(st.liveStartedAt, st.liveStartSource)
         const ended = tr.setLive(st.liveStartedAt, st.liveStartSource)

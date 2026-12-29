@@ -12,9 +12,10 @@ import './prompter.css'
 import './comments/comments.css'
 import { useEngineState } from '../useEngineState'
 import { usePrompterMessages } from '../usePrompterMessages'
+import { useProductCard } from '../useProductCard'
 import { demoCommentState } from './comments/demo'
 import { useCommentState } from './comments/useCommentState'
-import { DEMO_CONFIG, demoProductMetrics, demoPrompterMessages, demoPrompterScreen, demoState } from './demo'
+import { DEMO_CONFIG, demoProductCard, demoProductMetrics, demoPrompterMessages, demoPrompterScreen, demoState } from './demo'
 import { mediaEndingOf, Prompter, type MediaEnding } from './Prompter'
 import { usePrompterScreen } from './screen/usePrompterScreen'
 
@@ -53,6 +54,7 @@ function useProductMetrics(): ProductMetricsState | null {
 
 /** 中控的话画出来了，告诉主进程；写在组件外面，每次渲染都是同一个函数 */
 const reportShown = (ids: string[]): void => window.wzkPrompter?.messages?.shown(ids)
+const reportCardShown = (id: string): void => window.wzkPrompter?.productCard?.shown(id)
 
 function LiveApp() {
   const state = useEngineState()
@@ -61,6 +63,7 @@ function LiveApp() {
   const productMetrics = useProductMetrics()
   const screen = usePrompterScreen()
   const messages = usePrompterMessages()
+  const productCard = useProductCard()
   const [productHint, setProductHint] = useState<ProductHint>()
   // 正在播的素材：整段显示还剩多久，最后几秒放大数数（RD-0037、RD-00xx）
   const [mediaEnding, setMediaEnding] = useState<MediaEnding>()
@@ -89,6 +92,8 @@ function LiveApp() {
       screen={screen}
       messages={messages}
       onMessagesShown={reportShown}
+      productCard={productCard}
+      onCardShown={reportCardShown}
       now={now}
     />
   )
@@ -105,6 +110,7 @@ function DemoApp() {
       productMetrics={demoProductMetrics(startedAt, now)}
       screen={demoPrompterScreen(startedAt, now)}
       messages={demoPrompterMessages(startedAt, now)}
+      productCard={demoProductCard(startedAt, now)}
       now={now}
       demo
     />
