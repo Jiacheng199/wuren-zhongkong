@@ -9,11 +9,11 @@ import { PAGE_EVENTS_EX, type PageSnapshotEx } from '../../preload/page/protocol
 import { createPageBridge, type PageBridgeEx } from './bridge'
 import { createCartCatalog, type CartCatalog } from './cartCatalog'
 import { canRead, hiddenHint, hiddenWorkPage, originalExplain, unreadableHint, workPageFault } from './hiddenWorkPage'
-import { formatRecheckCoveredMessage, isModalBlockedReason } from './blockerMessage'
+import { isModalBlockedReason } from './blockerMessage'
 import { browseGuard } from './browseGuard'
 import { COMMENT_INPUT, YIELD_TO_EXPLAIN } from './reply'
 import type { ExecutorOptions } from './executor'
-import { assertDrawn, PageNotReadyError } from './pageNotReady'
+import { assertDrawn, ButtonMovedError, coveredAtLast, PageNotReadyError } from './pageNotReady'
 import { liveKey, pairedBridge, sessionKey, settleExplain } from './pairedExplain'
 import { createRenderWatch } from './renderWatch'
 import {
@@ -173,6 +173,10 @@ export function installBackgroundExplain(
       lastPopGuardAlertKey = undefined
       lastBlockKey = undefined
       engine.clearAlert('backgroundUnavailable')
+      // 运营切走时鼠标可能正停在左边的菜单上，藏起来的页面收不到“鼠标离开”，菜单会一直开着挡住回复框（RD-0104）。
+      // 暂停中不动页面：恢复以后真被挡着时，动手之前会再说一次
+      const at = work.state()
+      if (!readOnly && engine.getState().mode === 'running' && (at === 'ready' || at === 'focused')) source.leaveMouse?.()
     }
   })
   const reset = (reason?: string) => {
@@ -485,6 +489,7 @@ export function installBackgroundExplain(
         let over = false
         const replyResult = await run({
           getSnapshot: back.getSnapshot, locate,
+          leaveMouse: () => { check(); back.leaveMouse?.() },
           readComments: async () => {
             // 已经有了第一次的结果、正在接着看：页面不刷新时看到的是旧列表，不能据此说没发出去。独立后台页一停就关掉了，本来就读不到
             if (over && !current && stalled()) throw new PageNotReadyError('百应页面没有在刷新')
@@ -505,11 +510,11 @@ export function installBackgroundExplain(
             const hit = await locate()
             check()
             if (hit.found && !hit.visible && hit.hidden === 'covered') {
-              throw Error(formatRecheckCoveredMessage(hit.blockerKind, '评论回复框'))
+              throw coveredAtLast(hit.blockerKind, '评论回复框')
             }
             assertDrawn(hit)
             if (!hit.visible || !hit.rect || hit.rect.x !== rect.x || hit.rect.y !== rect.y ||
-                hit.rect.width !== rect.width || hit.rect.height !== rect.height) throw Error('后台回复框位置变化')
+                hit.rect.width !== rect.width || hit.rect.height !== rect.height) throw new ButtonMovedError('评论回复框的位置有变化')
             markInput()
           }),
           insertText: async (text, s) => { await verify(); typing = true; markInput(); return back.insertText(text, s) },

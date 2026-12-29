@@ -81,6 +81,11 @@ export interface PageBridgeEx extends PageBridge {
   pressEnter(signal?: AbortSignal, check?: () => Promise<void>): Promise<void>
   /** signal 中止后不会再发任何鼠标事件，并抛出 ClickAbortedError */
   clickAt(rect: Rect, signal?: AbortSignal, recheck?: () => Promise<void>): Promise<void>
+  /**
+   * 告诉页面“鼠标已经离开了”，让鼠标移上去才展开的菜单自己收起来（RD-0104）。不是点击，页面上什么都不会触发。
+   * 原页藏起来以后收不到真的鼠标离开，菜单会一直开着。只能对藏着的原页用，要不要发由调用的地方判断。
+   */
+  leaveMouse?(): void
   /** 购物车列表现在画出了哪些行、能往哪边滚（虚拟列表：没画出来的行不存在） */
   cartView(options?: { passive?: boolean }): Promise<CartView>
   /**
@@ -282,6 +287,12 @@ export function createPageBridge(webContents: PageWebContents, options: PageBrid
       webContents.sendInputEvent({ type: 'mouseMove', x, y })
       webContents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 })
       webContents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 })
+    },
+
+    leaveMouse() {
+      if (disposed || webContents.isDestroyed()) return
+      // 坐标给在页面外面：页面以后重新排版时，不会又当成鼠标停在哪个东西上
+      webContents.sendInputEvent({ type: 'mouseLeave', x: -1, y: -1 })
     },
 
     cartView: (options) => request<CartView>(PAGE_CHANNELS_EX.cartView, { passive: options?.passive === true }),

@@ -1014,7 +1014,8 @@ describe('RD-0087：一下没读全、没就绪只算这一次没成，真故障
         if (signal?.aborted) throw Error('已中止')
         clicks++
         explaining = target
-      }
+      },
+      leaveMouse: vi.fn()
     } as unknown as PageBridgeEx
     const connection = connectPageToEngine(source, engine)
     const onSummonOriginal = vi.fn()
@@ -1028,7 +1029,7 @@ describe('RD-0087：一下没读全、没就绪只算这一次没成，真故障
       const record = makeExplainRecord(n, ++at)
       return exec.execute(kind === 'explain' ? record : { ...record, id: `act-pop-${at}`, kind, reason: { type: 'keepExplain', cartIndex: n, round: 1 } }, new AbortController().signal)
     }
-    return { bg, exec, front, engine, run, push, hooks, onSummonOriginal, clicks: () => clicks, dispose: () => { bg.dispose(); connection.dispose() } }
+    return { bg, exec, front, engine, run, push, hooks, onSummonOriginal, leave: source.leaveMouse!, clicks: () => clicks, dispose: () => { bg.dispose(); connection.dispose() } }
   }
   const running = (t: ReturnType<typeof setup>) => {
     expect(t.engine.getState().mode).toBe('running')
@@ -1077,6 +1078,40 @@ describe('RD-0087：一下没读全、没就绪只算这一次没成，真故障
     expect(asks).toBe(2)
     expect(result).toMatchObject({ ok: false, verified: false, pageBusy: true, detail: expect.stringContaining('没有在刷新') })
     expect(t.clicks()).toBe(0)
+    running(t)
+    t.dispose()
+  })
+
+  it('RD-0104：找到回复框以后、点之前核对：挪了位置就重新找再点；被左边菜单盖住就不点，不算连续失败，不暂停', async () => {
+    const reply = (): ActionRecord => ({ ...makeExplainRecord(3, Date.now() + 1000), kind: 'replyComment', feature: 'F4', reason: { type: 'comment', text: '能开票吗', answerId: 'a1' }, replyText: '可以备注抬头' })
+    const box = { found: true, visible: true, rect: BTN_RECT, text: '回复观众' }
+    const moved = setup()
+    let asks = 0
+    // 第 1 次找到的是露着的半截，点之前菜单正好收起来了
+    moved.hooks.box = () => (++asks === 1 ? { ...box, rect: { ...BTN_RECT, x: BTN_RECT.x + 30, width: BTN_RECT.width - 30 } } : box)
+    await moved.exec.execute(reply(), new AbortController().signal)
+    expect(asks).toBe(4)
+    expect(moved.clicks()).toBe(1)
+    moved.dispose()
+
+    const t = setup()
+    asks = 0
+    t.hooks.box = () => (++asks === 1 ? box : { ...box, visible: false, hidden: 'covered', blockerKind: 'sideMenu' })
+    const result = await t.exec.execute(reply(), new AbortController().signal)
+    expect(result).toEqual({ ok: false, verified: false, pageBusy: true, detail: '评论回复框被百应左边展开的菜单挡住了（请回到百应原页，把鼠标移开菜单，等它收起来再切走），没有发送' })
+    expect(t.clicks()).toBe(0)
+    running(t)
+    t.dispose()
+  })
+
+  it('RD-0104：回复之前发现被左边菜单盖着：先告诉原页鼠标离开，菜单收起来再点一次', async () => {
+    const t = setup()
+    const box = { found: true, visible: true, rect: BTN_RECT, text: '回复观众' }
+    t.hooks.box = () => (vi.mocked(t.leave).mock.calls.length > 0 ? box : { ...box, visible: false, hidden: 'covered', blockerKind: 'sideMenu' })
+    const result = await t.exec.execute({ ...makeExplainRecord(3, Date.now() + 1000), kind: 'replyComment', feature: 'F4', reason: { type: 'comment', text: '能开票吗', answerId: 'a1' }, replyText: '可以备注抬头' }, new AbortController().signal)
+    expect(t.leave).toHaveBeenCalledTimes(1)
+    expect(t.clicks()).toBe(1)
+    expect(result.detail).toContain('收起来了才点')
     running(t)
     t.dispose()
   })
@@ -1227,7 +1262,9 @@ describe('RD-0087：一下没读全、没就绪只算这一次没成，真故障
     '讲解按钮或状态已变化，未点击',
     '讲解按钮的位置有变化（刚才在 (1, 2) 3×4，点之前到了 (5, 6) 3×4），没有点',
     '商品列表这会儿没读全，没有点',
-    '后台工作页尚未就绪'
+    '后台工作页尚未就绪',
+    '讲解按钮被百应左边展开的菜单挡住了（请回到百应原页，把鼠标移开菜单，等它收起来再切走），没有点',
+    '3 号商品的“讲解”按钮被百应左边展开的菜单挡住了，等了 5 秒还没收起来，没有点。请回到百应原页，把鼠标移开菜单，等它收起来再切走'
   ])('“%s”不算要停掉全部的故障', (reason) => expect(isFatalBackgroundReason(reason)).toBe(false))
 
   it.each([
@@ -1247,7 +1284,8 @@ describe('RD-0026：手动回复发之前，先说得出现在能不能在页面
     const source = {
       getSnapshot: async () => buildSnap(makeItems(3), [1, 2, 3], undefined, Date.now()),
       onSnapshot: (fn: (s: PageSnapshotEx) => void) => { listeners.add(fn); return () => { listeners.delete(fn) } },
-      onManualAction: () => () => {}
+      onManualAction: () => () => {},
+      leaveMouse: vi.fn()
     } as unknown as PageBridgeEx
     const connection = connectPageToEngine(source, engine)
     const bg = installBackgroundExplain(front as never, source, RULES, engine, connection.catalog, readOnly)!
@@ -1256,8 +1294,8 @@ describe('RD-0026：手动回复发之前，先说得出现在能不能在页面
       view.setVisible(visible)
       front.emit('wzk-work-page-visibility', visible)
     }
-    const page: { isLoadingMainFrame(): boolean; isFocused(): boolean } = front
-    return { front: page, bg, show, engine, dispose: () => { bg.dispose(); connection.dispose() } }
+    const page: { isLoadingMainFrame(): boolean; isFocused(): boolean; emit(name: string, ...args: unknown[]): boolean } = front
+    return { front: page, bg, show, engine, leave: source.leaveMouse!, dispose: () => { bg.dispose(); connection.dispose() } }
   }
 
   it('收在后台能操作；在前面显示着、正在加载、拿着输入焦点时说原因；问一下不会多出告警', () => {
@@ -1274,6 +1312,36 @@ describe('RD-0026：手动回复发之前，先说得出现在能不能在页面
     expect(t.bg.whyNotAct()).toContain('输入焦点')
     expect(t.engine.getState().alerts).toEqual([])
     t.dispose()
+  })
+
+  it('RD-0104：原页藏到后面的那一刻告诉它鼠标离开，每次藏只说一次；露出来、暂停中、只读模式都不说', () => {
+    const t = setup()
+    expect(t.leave).not.toHaveBeenCalled()
+    t.show(true)
+    expect(t.leave).not.toHaveBeenCalled()
+    t.show(false)
+    t.show(false)
+    expect(t.leave).toHaveBeenCalledTimes(1)
+    t.show(true)
+    expect(t.leave).toHaveBeenCalledTimes(1)
+    t.engine.takeover('button')
+    t.show(false)
+    expect(t.leave).toHaveBeenCalledTimes(1)
+    t.engine.resume()
+    t.show(true)
+    t.show(false)
+    expect(t.leave).toHaveBeenCalledTimes(2)
+    // 说是藏起来了，其实还露着：不发，免得动了运营正在看的页面
+    t.show(true)
+    t.front.emit('wzk-work-page-visibility', false)
+    expect(t.leave).toHaveBeenCalledTimes(2)
+    expect(t.engine.getState().alerts).toEqual([])
+    t.dispose()
+    const readOnly = setup(true)
+    readOnly.show(true)
+    readOnly.show(false)
+    expect(readOnly.leave).not.toHaveBeenCalled()
+    readOnly.dispose()
   })
 
   it('只读模式交给引擎说，这里不抢', () => {

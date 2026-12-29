@@ -17,7 +17,8 @@ import { createPageReader } from '../../preload/page/reader'
 import { loadMock, type MockPage } from '../../preload/page/testkit'
 import type { ExecResult } from '@shared/engine'
 import type { LocateResultEx } from '../../preload/page/protocol'
-import { createExecutor, type CoveredInfo } from './executor'
+import { isModalBlockedReason } from './blockerMessage'
+import { createExecutor, type CoveredInfo, type ExecutorBridge } from './executor'
 
 vi.setConfig({ testTimeout: 30_000 })
 
@@ -42,7 +43,7 @@ function setup(search = VIRTUAL, extra: Partial<Parameters<typeof createExecutor
   const wheels: number[] = []
   const clicks: { x: number; y: number; hit: string }[] = []
   const covered: CoveredInfo[] = []
-  const bridge = {
+  const bridge: ExecutorBridge = {
     getSnapshot: async () => reader.snapshot(),
     locate: async (t: Parameters<typeof reader.locate>[0]) => reader.locate(t),
     cartView: async (o?: { passive?: boolean }) => reader.cartView(o?.passive === true),
@@ -63,7 +64,7 @@ function setup(search = VIRTUAL, extra: Partial<Parameters<typeof createExecutor
   }
   const executor = createExecutor({ bridge, verifyPollMs: 10, verifyTimeoutMs: 500, seek: { settlePollMs: 10, settleTimeoutMs: 100 }, ...extra, onCovered: (i) => covered.push(i) })
   const drawnRow = (i: number) => reader.cartView(true).rows.find((r) => r.cartIndex === i)
-  return { page: p, reader, executor, wheels, clicks, covered, drawnRow, run: (i: number) => executor.execute(record(i), new AbortController().signal) }
+  return { page: p, reader, bridge, executor, wheels, clicks, covered, drawnRow, run: (i: number) => executor.execute(record(i), new AbortController().signal) }
 }
 
 describe('百应无商品表时的语音讲解（真实规则 → 页面目录 → 引擎 → 执行器 → 回读）', () => {
@@ -234,6 +235,41 @@ describe('后台操作页：看不见的按钮', () => {
     expect(list.clicks).toEqual([])
     expect(list.page.mock.state.idleModal).toBe(true)
     expect(list.covered).toEqual([{ recordId: 'act-17', label: '商品列表', cartIndex: 17, blockerKind: 'idleProtection' }])
+  })
+})
+
+describe('RD-0104：“讲解”按钮被百应左边展开的菜单挡住', () => {
+  /** 菜单挡着时执行器读到的样子；说过“鼠标离开” collapseMs 毫秒以后菜单收起来 */
+  function menu(collapseMs: number) {
+    const t = setup('variant=real&live=1', { blockedWaitMs: 600 })
+    let toldAt: number | undefined
+    const leave = vi.fn(() => { toldAt ??= Date.now() })
+    const real = t.bridge.locate.bind(t.bridge)
+    t.bridge.leaveMouse = leave
+    t.bridge.locate = async (target) => {
+      const found = await real(target)
+      return toldAt !== undefined && Date.now() - toldAt >= collapseMs ? found : ({ ...found, visible: false, hidden: 'covered', blockerKind: 'sideMenu', blocker: 'li 192×38，5 个字' } as LocateResultEx)
+    }
+    return { ...t, leave }
+  }
+
+  it('告诉页面鼠标离开，等它收起来再找一次，照常点一下', async () => {
+    const t = menu(200)
+    expect(await t.run(2)).toMatchObject({ ok: true, verified: true })
+    expect(t.leave).toHaveBeenCalledTimes(1)
+    expect(t.clicks).toHaveLength(1)
+    expect(t.covered).toEqual([])
+  })
+
+  it('收不起来：不点，说清是左边的菜单和怎么办；不当成弹窗把页面调到前面', async () => {
+    const t = menu(Infinity)
+    const result = await t.run(2)
+    expect(result).toMatchObject({ ok: false, verified: false, pageBusy: true })
+    expect(result.detail).toMatch(/^2 号商品的“讲解”按钮被百应左边展开的菜单挡住了，等了 [\d.]+ 秒还没收起来，没有点。请回到百应原页，把鼠标移开菜单，等它收起来再切走$/)
+    expect(isModalBlockedReason(result.detail!)).toBe(false)
+    expect(t.leave).toHaveBeenCalledTimes(1)
+    expect(t.clicks).toEqual([])
+    expect(t.covered).toEqual([])
   })
 })
 
