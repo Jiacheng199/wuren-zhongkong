@@ -431,6 +431,8 @@ describe('恢复时核对不到谁在讲解：先等着，核对到了再接（R
     expect(waiting(t)).toEqual({ reason: 'rowAway', cartIndex: 3 })
     return t
   }
+  /** 列表很长、第一屏只画得出前两行；讲解中的 3 号在下面 */
+  const FIRST_ROWS = { cart: CART.slice(0, 2), cartPartial: true as const }
 
   it('讲解中的那一行暂时读不到：状态和日志都写明在等；读回来就接上，等一个完整间隔再弹', async () => {
     const t = await resumedAway({ intervalSec: 10 })
@@ -449,6 +451,16 @@ describe('恢复时核对不到谁在讲解：先等着，核对到了再接（R
     expect(t.kinds()).toEqual(['explainPop'])
   })
 
+  it('那一行还没核对上时，页面上别的东西变了（在线人数、又读到几行商品）：不接，接着等', async () => {
+    const t = await resumedAway({ intervalSec: 10 })
+    t.engine.reportPage({ onlineCount: 123 })
+    t.engine.reportPage({ cart: [...CART, { cartIndex: 4, title: '围巾', explaining: false }], currentExplain: { ...AWAY, unverifiedSince: 2 } })
+    await tick(60_000)
+    expect(t.keep()).toBeUndefined()
+    expect(waiting(t)).toEqual({ reason: 'rowAway', cartIndex: 3 })
+    expect(t.calls).toHaveLength(0)
+  })
+
   it('等着的时候页面上换成别的在讲：续新的那个', async () => {
     const t = await resumedAway()
     t.engine.reportPage({ currentExplain: { cartIndex: 1 } })
@@ -459,7 +471,7 @@ describe('恢复时核对不到谁在讲解：先等着，核对到了再接（R
   it('软件刚打开、页面还没读到就点了恢复：等第一次读到；读到了没有商品在讲解，就如实记下、不再等', async () => {
     const t = setup()
     expect(waiting(t)).toEqual({ reason: 'unread' })
-    expect(logged(t, '恢复后先等着接持续讲解（还没读到页面上的商品列表）')).toBe(true)
+    expect(logged(t, '恢复后先等着接持续讲解（还没读到谁在讲解）')).toBe(true)
     t.engine.reportPage({ cart: CART, currentExplain: { cartIndex: 2 } })
     expect(t.keep()).toMatchObject({ cartIndex: 2, nextPopAt: Date.now() + 60_000 })
     expect(waiting(t)).toBeUndefined()
@@ -470,6 +482,40 @@ describe('恢复时核对不到谁在讲解：先等着，核对到了再接（R
     expect(none.logs().at(-1)).toMatchObject({ summary: '恢复后没有接上持续讲解（页面上没看到正在讲解的商品）', detail: '读到有商品在讲解时会自动接上' })
     none.engine.reportPage({ currentExplain: { cartIndex: 2 } })
     expect(none.keep()).toMatchObject({ cartIndex: 2 })
+  })
+
+  it('列表只读到一部分、讲解中的不在里面：接着等，读到了就接；读全了也没有才不等', async () => {
+    const t = setup()
+    t.engine.reportPage(FIRST_ROWS)
+    expect(waiting(t)).toEqual({ reason: 'unread' })
+    t.engine.reportPage({ currentExplain: { cartIndex: 3 } })
+    expect(t.keep()).toMatchObject({ cartIndex: 3, nextPopAt: Date.now() + 60_000 })
+    expect(waiting(t)).toBeUndefined()
+
+    // 点恢复时就只读到一部分：一样等
+    const late = setup({ resume: false })
+    late.engine.reportPage(FIRST_ROWS)
+    late.engine.resume()
+    expect(waiting(late)).toEqual({ reason: 'unread' })
+    late.engine.reportPage({ cartPartial: undefined })
+    expect(waiting(late)).toBeUndefined()
+    expect(logged(late, '恢复后没有接上持续讲解（页面上没看到正在讲解的商品）')).toBe(true)
+
+    // 一直没读全：到 10 分钟为止
+    const never = setup()
+    never.engine.reportPage(FIRST_ROWS)
+    await tick(600_000)
+    expect(waiting(never)).toBeUndefined()
+    expect(never.logs().at(-1)).toMatchObject({ summary: '恢复后没有接上持续讲解（等了 10 分钟，一直没读到谁在讲解）', detail: '读到有商品在讲解时会自动接上' })
+  })
+
+  it('等的那个读到了、已经不在讲解：别的行还没读全就接着找，不再说在等它', async () => {
+    const t = await resumedAway()
+    t.engine.reportPage({ cart: CART.slice(1), cartPartial: true, currentExplain: undefined })
+    expect(waiting(t)).toEqual({ reason: 'unread' })
+    await tick(300_000)
+    t.engine.reportPage({ currentExplain: { cartIndex: 1 } })
+    expect(t.keep()).toMatchObject({ cartIndex: 1 })
   })
 
   it('接的是核对过的这一个：读得到商品编号带编号，读不到就钉住行标识和标题', async () => {
@@ -518,12 +564,42 @@ describe('恢复时核对不到谁在讲解：先等着，核对到了再接（R
     t.engine.reportPage({ currentExplain: { cartIndex: 2 } })
     expect(t.keep()).toMatchObject({ cartIndex: 2 })
 
-    // 第一次读到时没有商品在讲解：之后点的讲解是新的一次，照常开始
-    const later = setup()
-    later.engine.stopKeepExplain()
-    later.engine.reportPage({ cart: CART })
-    later.engine.reportPage({ currentExplain: { cartIndex: 3 } })
-    expect(later.keep()).toMatchObject({ cartIndex: 3 })
+  })
+
+  it('还没读到谁在讲解就点了“不接了”：先读到前几行、后来才读到讲解中的那个，也不接', async () => {
+    for (const before of [{}, FIRST_ROWS]) {
+      const t = setup({ intervalSec: 10 })
+      t.engine.reportPage(before)
+      expect(waiting(t)).toEqual({ reason: 'unread' })
+      t.engine.stopKeepExplain()
+      t.engine.reportPage(FIRST_ROWS)
+      t.engine.reportPage({ onlineCount: 5 })
+      t.engine.reportPage({ cartPartial: undefined })
+      t.engine.reportPage({ currentExplain: { cartIndex: 3 } })
+      t.engine.submit(voice(3))
+      await tick(600_000)
+      expect(t.keep()).toBeUndefined()
+      expect(t.calls).toHaveLength(0)
+      // 之后换了商品照常
+      t.engine.reportPage({ currentExplain: { cartIndex: 2 } })
+      expect(t.keep()).toMatchObject({ cartIndex: 2 })
+    }
+  })
+
+  it('还没读到就点了“不接了”，之后运营又点了讲解：是新的一次，照常开始', async () => {
+    const page = setup()
+    page.engine.stopKeepExplain()
+    page.engine.reportPage(FIRST_ROWS)
+    page.engine.noteManualAction('explain')
+    page.engine.reportPage({ currentExplain: { cartIndex: 3 } })
+    expect(page.keep()).toMatchObject({ cartIndex: 3 })
+
+    const desk = setup()
+    desk.engine.stopKeepExplain()
+    desk.engine.reportPage(FIRST_ROWS)
+    expect(desk.engine.explainByOperator(3)).toMatchObject({ ok: true })
+    await tick(0)
+    expect(desk.keep()).toMatchObject({ cartIndex: 3 })
   })
 
   it('等的时候已经由别的动作开始续弹：不再等，原来那个读回来也不抢', async () => {

@@ -1465,6 +1465,26 @@ describe('口令复核模型（intentJudge）', () => {
     await voice.stop()
   })
 
+  it('模型答不用切、说的就是正在讲解的号：不提交，断了的续弹照样交给引擎接上；像在回应观众的不接', async () => {
+    const { engine, state, model, finals, say, voice } = await setup()
+    state.currentExplain = { cartIndex: 8 }
+    const keepMentioned = vi.fn((_n: number) => true)
+    engine.keepMentioned = keepMentioned
+    say('8号链接是纯棉的')
+    expect(keepMentioned).not.toHaveBeenCalled()
+    await model.answer('{"explain": false, "why": "已经在讲了"}')
+    expect(keepMentioned.mock.calls).toEqual([[8]])
+    expect(finals[0]!.note).toMatch(/^模型：不讲（已经在讲了），规则：要讲 8 号，按模型（\d+ 毫秒）；正在讲解的就是这个商品，已接上持续讲解$/)
+    say('感谢张姐下单8号链接')
+    await model.answer('{"explain": false, "why": "感谢下单"}')
+    say('你问的是8号链接吗')
+    await model.answer('{"explain": false, "why": "复述提问"}')
+    expect(keepMentioned).toHaveBeenCalledTimes(1)
+    expect(finals[2]!.note).not.toContain('已接上')
+    expect(engine.submit).not.toHaveBeenCalled()
+    await voice.stop()
+  })
+
   it('模型救回规则挡掉的句子', async () => {
     const { engine, model, finals, say, voice } = await setup({ level: 'auto' })
     say('感谢张姐下单8号链接')

@@ -259,7 +259,7 @@ export interface EngineState {
   }
   /**
    * 点了“恢复”，但当时核对不到页面上谁在讲解：先等着，核对到了就自动接上持续讲解。没在等为 undefined。
-   * unread：页面的商品列表还没读到；rowAway：知道上次在讲几号（cartIndex），但那一行这会儿读不到。
+   * unread：还没读到谁在讲解（列表没读到，或者只读到一部分）；rowAway：知道上次在讲几号（cartIndex），但那一行这会儿读不到。
    */
   keepWaiting?: { reason: 'unread' | 'rowAway'; cartIndex?: number }
   onlineCount?: number
@@ -268,6 +268,8 @@ export interface EngineState {
    * 只有读到的那些行；页面是虚拟列表时可能不全。没读到过为 undefined。
    */
   cart?: CartRow[]
+  /** cart 只读到了一部分（一屏只画几行，还没滚着读全）：没读到的行里可能有正在讲解的。读全了、不知道时没有 */
+  cartPartial?: true
   /** cart 是什么时候读到的；控制台用来显示“几秒前更新”，太旧就标出来 */
   cartUpdatedAt?: number
   upcoming: UpcomingItem[]

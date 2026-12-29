@@ -644,6 +644,21 @@ describe('商品列表上报（EngineState.cart）', () => {
     expect(connection.catalog.missing()).toEqual([11, 12])
   })
 
+  it('报上去的列表写明是不是只读到一部分：读全了、滚到底数过了才算全', () => {
+    const { engine, emit, connection } = setup({ cart: true })
+    const partial = (): unknown => engine.reportPage.mock.calls.at(-1)![0].cartPartial
+    emit({ cart: rows(1, 6), cartPartial: true, cartTotalEstimate: 12 })
+    expect(partial()).toBe(true)
+    emit({ cart: rows(7, 12), cartPartial: true, cartTotalEstimate: 12 })
+    // 序号齐了，但总数是估的
+    expect(partial()).toBe(true)
+    connection.catalog.confirmEnd(12)
+    connection.reportCart()
+    expect(partial()).toBeUndefined()
+    emit({ cart: rows(1, 3) })
+    expect(partial()).toBeUndefined()
+  })
+
   it('讲解中的那一行滚出屏幕了：拼好的列表里照样标着它在讲解', () => {
     const { engine, emit } = setup({ cart: true })
     emit({ cart: rows(1, 6, 2), cartPartial: true, cartTotalEstimate: 20, currentExplainCartIndex: 2 })

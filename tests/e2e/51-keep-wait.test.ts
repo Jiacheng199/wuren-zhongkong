@@ -2,10 +2,12 @@
  * 链路 51：点“恢复”时核对不到谁在讲解，先等着，核对到了再接上持续讲解；主播说到正在讲解的号也能接上（RD-0105）。
  *
  * 1. 1 号在讲解，列表滚到别处、1 号那一行读不到时点“恢复” → 控制台写明在等 → 滚回来就接上，隔一个间隔再弹，不碰“讲解”按钮。
- * 2. 页面的商品列表还没读到时点“恢复” → 写明在等；读到了没有商品在讲解就不等了。再等一次时点“不接了”：滚回来、主播再说这个号都不接。
+ * 2. 页面的商品列表还没读到时点“恢复” → 写明在等；读全了没有商品在讲解就不等了。再等一次时点“不接了”：滚回来、主播再说这个号都不接。
  * 3. 直播中途才打开持续讲解，没在续弹：主播说到正在讲解的 1 号，就接上。
  *
  * 4. 照直播现场的样子：软件刚打开，60 个商品（一行和真实的一样高）正在自动读，1 号那一行被滚走了，这时点“恢复” → 读完滚回来就接上。
+ * 5. 同样的列表，8 号在讲解但不在第一屏，商品列表还没读到就点了“恢复”：第一屏里没有它也接着等，读到 8 号就接上；
+ *    等的时候点了“不接了”，读到 8 号也不接、不弹。
  *
  * 控制台上的按钮都用真的鼠标点。假页面用虚拟列表：滚出去的行连元素都没有，和真实中控台一样。
  */
@@ -15,6 +17,8 @@ import { launchApp, launchWithScreen, sleep, until, type App } from './app'
 import { cycleScript, enabled, kit, mockConfig, requireBuild } from './kit'
 
 const LIST = '?variant=real&live=1&pair=1&static=1&listHeight=420&count=30'
+/** 和真实中控台一样：没有商品编号、只有行标识，一行 208 像素，60 个商品 */
+const LONG_LIST = '?variant=real&live=1&rowKeys=1&listHeight=420&rowHeight=208&count=60'
 const config = mockConfig({ products: [], levels: { F1: 'hint', F2: 'confirm', F3: 'hint' }, keepExplain: { enabled: true, intervalSec: 10 } })
 const button = (label: string): string => `[...document.querySelectorAll('button')].find((b) => b.innerText.trim() === ${JSON.stringify(label)})`
 
@@ -67,7 +71,29 @@ function waitKit(app: App) {
   const explaining = (): Promise<number> => app.js('page', '__mock.state.explaining')
   /** 软件在后台工作页上弹过哪几号的讲解卡；后台页还没开就是没弹过 */
   const pops = (): Promise<number[]> => app.run("return h.find('background') ? h.js('background', '__mock.state.pops') : []")
-  return { k, click, resume, explainOne, scrollAway, scrollBack, bar, logged, explaining, pops }
+  /**
+   * 百应页面收在后台时，打开 60 个商品的列表，第 n 号正在讲解，列表停在最上面。
+   * hold：先不让页面拿到规则，软件什么都读不到（和页面刚打开时一样），h.letRead() 以后才读得到
+   */
+  const openLongList = async (n: number, hold = false): Promise<void> => {
+    await app.run(`
+      h.need('console').setBackgroundThrottling(false)
+      const wc = h.need('page')
+      const send = wc.send.bind(wc)
+      let held = arg.hold ? [] : undefined
+      h.letRead = () => { const last = held.at(-1); held = undefined; send(...last) }
+      wc.send = (name, msg) => {
+        if (name === 'page:setRules') {
+          msg.payload = { ...msg.payload, rules: arg.rules }
+          if (held) return void held.push([name, msg])
+        }
+        send(name, msg)
+      }
+      wc.once('dom-ready', () => void wc.executeJavaScript('__mock.state.explaining = ' + arg.n + '; __mock.scrollListTo(0)'))
+    `, { rules: BAIYING_RULES.rules, n, hold })
+    await k.switchPage(LONG_LIST, { waitRead: false })
+  }
+  return { k, click, resume, explainOne, scrollAway, scrollBack, bar, logged, explaining, pops, openLongList }
 }
 
 it.skipIf(!enabled)('讲解中的那一行读不到时点恢复：控制台写明在等，滚回来就自动接上，最窄的窗口里也放得下', { timeout: 90_000 }, async () => {
@@ -86,7 +112,7 @@ it.skipIf(!enabled)('讲解中的那一行读不到时点恢复：控制台写�
     const clicks = (await m.k.page()).clicks
     await m.scrollAway()
     await m.resume()
-    await until('控制台写明在等 1 号', async () => (await m.bar()).includes('等着接上 1 号的持续讲解'))
+    await until('控制台写明在等 1 号', async () => (await m.bar()).includes('等着续弹 1 号'))
     expect(await m.bar()).toContain('这一行读不到，读到就接')
     expect(await app.js('console', "document.querySelector('.tile-note')?.innerText")).toBe('等着续弹')
     expect(m.logged('恢复后先等着接持续讲解（页面上暂时核对不到 1 号）')).toBe(true)
@@ -95,8 +121,16 @@ it.skipIf(!enabled)('讲解中的那一行读不到时点恢复：控制台写�
     expect(await app.js('console', `(() => {
       const seen = (el) => { const r = el.getBoundingClientRect(); return r.height > 0 && r.top >= 0 && r.left >= 0 && r.bottom <= innerHeight && r.right <= innerWidth && el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)) }
       const bar = document.querySelector('.keep-resume')
-      return { takeover: seen(document.querySelector('button.takeover')), confirm: seen(document.querySelector('.pcard .btn-confirm')), join: seen(${button('现在接上')}), stop: seen(${button('不接了')}), fits: bar.scrollWidth <= bar.clientWidth && document.documentElement.scrollWidth <= innerWidth }
-    })()`)).toEqual({ takeover: true, confirm: true, join: true, stop: true, fits: true })
+      // 两行字都没被省略号吃掉、没换行；序号是两位数也放得下
+      const text = document.querySelector('.keep-resume-text > span')
+      const sub = document.querySelector('.keep-resume-sub')
+      const room = document.querySelector('.keep-resume-main').clientWidth
+      return {
+        takeover: seen(document.querySelector('button.takeover')), confirm: seen(document.querySelector('.pcard .btn-confirm')), join: seen(${button('现在接上')}), stop: seen(${button('不接了')}),
+        fits: bar.scrollWidth <= bar.clientWidth && document.documentElement.scrollWidth <= innerWidth,
+        text: text.scrollWidth <= text.clientWidth && text.scrollWidth + 10 <= room, sub: sub.clientHeight < 24
+      }
+    })()`)).toEqual({ takeover: true, confirm: true, join: true, stop: true, fits: true, text: true, sub: true })
     await sleep(3000)
     expect((await m.k.state()).keepExplain).toBeUndefined()
 
@@ -119,7 +153,7 @@ it.skipIf(!enabled)('讲解中的那一行读不到时点恢复：控制台写�
   }
 })
 
-it.skipIf(!enabled)('列表还没读到时先等，读到了没有商品在讲解就不等；点了“不接了”，滚回来、主播再说这个号都不接', { timeout: 90_000 }, async () => {
+it.skipIf(!enabled)('列表还没读到时先等，读全了没有商品在讲解就不等；点了“不接了”，滚回来、主播再说这个号都不接', { timeout: 90_000 }, async () => {
   requireBuild()
   const app = await launchApp({ config, replay: cycleScript(['1号链接是纯棉的'], 7) })
   try {
@@ -128,11 +162,11 @@ it.skipIf(!enabled)('列表还没读到时先等，读到了没有商品在讲�
     await m.k.switchPage('?fault=login', { waitRead: false })
     await until('商品列表没读到', async () => ((await m.k.state()).cart?.length ?? 0) === 0)
     await m.resume()
-    await until('控制台写明在等商品列表', async () => (await m.bar()).includes('还没读到商品列表，读到就自动接'))
+    await until('控制台写明在等商品列表', async () => (await m.bar()).includes('还没读到谁在讲解，读到就自动接'))
     expect(await app.js('console', `!!${button('现在接上')}`)).toBe(false)
 
     await m.k.switchPage(LIST, { waitRead: false })
-    await until('读到了、没有商品在讲解，不再等', async () => (await m.k.state()).keepWaiting === undefined)
+    await until('读全了、没有商品在讲解，不再等', async () => (await m.k.state()).keepWaiting === undefined, 20_000)
     expect(m.logged('恢复后没有接上持续讲解（页面上没看到正在讲解的商品）｜读到有商品在讲解时会自动接上')).toBe(true)
     await m.explainOne()
     await until('运营讲解了 1 号，自动开始续弹', async () => (await m.k.state()).keepExplain?.cartIndex === 1)
@@ -195,17 +229,7 @@ it.skipIf(!enabled)('软件刚打开、60 个商品还在自动读时点恢复�
   const app = await launchWithScreen({ config, replay: '01:59 欢迎大家' })
   try {
     const m = waitKit(app)
-    await app.run(`
-      h.need('console').setBackgroundThrottling(false)
-      const wc = h.need('page')
-      const send = wc.send.bind(wc)
-      wc.send = (name, msg) => {
-        if (name === 'page:setRules') msg.payload = { ...msg.payload, rules: arg }
-        send(name, msg)
-      }
-    `, BAIYING_RULES.rules)
-    await m.k.switchPage('?variant=real&live=1&rowKeys=1&listHeight=420&rowHeight=208&count=60', { waitRead: false })
-    await app.js('page', '__mock.state.explaining = 1; __mock.scrollListTo(0)')
+    await m.openLongList(1)
     await until('读到 1 号在讲解', async () => (await m.k.state()).currentExplain?.cartIndex === 1)
     await until('自动读把 1 号那一行滚走了', async () => (await m.k.state()).currentExplain?.unverifiedSince !== undefined)
     await m.resume()
@@ -216,6 +240,64 @@ it.skipIf(!enabled)('软件刚打开、60 个商品还在自动读时点恢复�
     expect(await m.explaining()).toBe(1)
     expect(await app.js('page', '__mock.state.pops')).toEqual([1])
     expect((await m.k.page()).clicks).toBe(1)
+    expect(await m.k.problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
+  } finally {
+    await app.close()
+  }
+})
+
+it.skipIf(!enabled)('列表还没读到就点了恢复，讲解中的 8 号不在第一屏：读到它之前一直等，读到就接上', { timeout: 90_000 }, async () => {
+  requireBuild()
+  const app = await launchWithScreen({ config, replay: '01:59 欢迎大家' })
+  try {
+    const m = waitKit(app)
+    await m.openLongList(8, true)
+    await until('商品列表没读到', async () => ((await m.k.state()).cart?.length ?? 0) === 0)
+    await m.resume()
+    await until('控制台写明在等', async () => (await m.bar()).includes('还没读到谁在讲解，读到就自动接'))
+    await app.run('h.letRead()')
+    expect(await until('接上 8 号', async () => (await m.k.state()).keepExplain, 30_000)).toMatchObject({ cartIndex: 8, pageTarget: { rowId: expect.any(String), title: expect.any(String) } })
+    expect(m.logged('来源：恢复后等到页面核对上，自动接上')).toBe(true)
+    // 第一屏里没有 8 号，没有就此说“没看到”
+    expect(m.logged('页面上没看到正在讲解的商品')).toBe(false)
+    expect(await m.explaining()).toBe(8)
+    expect(await m.k.problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
+  } finally {
+    await app.close()
+  }
+})
+
+it.skipIf(!enabled)('列表还没读到就点了恢复，又点了“不接了”：后来读到 8 号在讲解也不接、不弹', { timeout: 90_000 }, async () => {
+  requireBuild()
+  const app = await launchWithScreen({ config, replay: '01:59 欢迎大家' })
+  try {
+    const m = waitKit(app)
+    await m.openLongList(8, true)
+    await until('商品列表没读到', async () => ((await m.k.state()).cart?.length ?? 0) === 0)
+    await m.resume()
+    await m.click('console', '点“不接了”', button('不接了'))
+    await until('不再等', async () => (await m.k.state()).keepWaiting === undefined)
+    expect(m.logged('恢复后没有接上持续讲解（运营点了停止）')).toBe(true)
+
+    await app.run('h.letRead()')
+    await until('读到 8 号在讲解', async () => (await m.k.state()).currentExplain?.cartIndex === 8, 30_000)
+    await until('60 个读全了', async () => {
+      const s = await m.k.state()
+      return s.cart?.length === 60 && !s.cartPartial
+    }, 30_000)
+    // 之后列表又滚到 8 号，一样不接
+    await app.js('page', '__mock.scrollListTo(6 * 208)')
+    await until('8 号就在屏幕上', async () => {
+      const cur = (await m.k.state()).currentExplain
+      return cur?.cartIndex === 8 && cur.unverifiedSince === undefined
+    })
+    await sleep(11_000)
+    expect((await m.k.state()).keepExplain).toBeUndefined()
+    expect(m.logged('开始持续讲解')).toBe(false)
+    expect(await app.js('page', '__mock.state.pops')).toEqual([])
+    expect(await m.explaining()).toBe(8)
+    // 想接还是可以自己点
+    await until('控制台有“接上持续讲解”', () => app.js('console', `!!${button('接上持续讲解')}`))
     expect(await m.k.problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
   } finally {
     await app.close()

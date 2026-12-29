@@ -71,8 +71,8 @@ export function keepResumeEntry(opts: {
     const n = wait.cartIndex
     return {
       ...(n !== undefined && { cartIndex: n }),
-      text: n === undefined ? '等着接上持续讲解' : `等着接上 ${n} 号的持续讲解`,
-      waitingFor: wait.reason === 'unread' ? '还没读到商品列表，读到就自动接' : '这一行读不到，读到就接',
+      text: n === undefined ? '等着续弹' : `等着续弹 ${n} 号`,
+      waitingFor: wait.reason === 'unread' ? '还没读到谁在讲解，读到就自动接' : '这一行读不到，读到就接',
       label: '现在接上',
       disabledReason: opts.readOnly ? '只读模式，不能在页面上操作' : undefined
     }

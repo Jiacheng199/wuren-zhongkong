@@ -87,7 +87,7 @@ export interface Engine {
   /** 页面适配层发现运营手动点了同类按钮：同类动作在 manualPrioritySec 内不自动执行 */
   noteManualAction(kind: ActionKind): void
   /** 页面适配层上报的页面状态变化 */
-  reportPage(patch: Partial<Pick<EngineState, 'currentExplain' | 'onlineCount' | 'liveStartedAt' | 'liveStartSource' | 'cart' | 'cartUpdatedAt'>>): void
+  reportPage(patch: Partial<Pick<EngineState, 'currentExplain' | 'onlineCount' | 'liveStartedAt' | 'liveStartSource' | 'cart' | 'cartPartial' | 'cartUpdatedAt'>>): void
   /**
    * 直播大屏上读到的在线人数；断开、过期传 undefined。只在直播中、百应页面自己读不到时用来填 state.onlineCount，
    * 页面读得到就以页面的为准（RD-0027）。

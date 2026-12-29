@@ -37,6 +37,8 @@ export interface CartSweepOptions {
   bridge: CartSweepBridge
   /** 同一后台页被讲解打断时，回到最后一个连续读到的商品并重新核对。 */
   resumeIndex?: number
+  /** 最初一次开始读之前列表滚在哪（这里填）。被打断后接着读的传同一个对象：读完滚回最初的位置，不是半路停下的位置（RD-0105） */
+  origin?: { top?: number }
   catalog: Pick<CartCatalog, 'missing' | 'partial' | 'rows' | 'total' | 'totalConfirmed' | 'oldestSeenAt' | 'confirmEnd'>
   /** 读到的快照交给接线（connection.ingest），和页面自己报上来的一样拼进商品列表 */
   ingest(snapshot: PageSnapshotEx): void
@@ -380,7 +382,10 @@ export function createCartSweeper(options: CartSweepOptions): CartSweeper {
       if (view.rows.length === 0) return resultOf('skipped', steps, run.mode.manual, new Stop('noList'))
       quiet(view)
       if (!view.wheelPoint) return resultOf('skipped', steps, run.mode.manual, new Stop('noWheelPoint'))
-      const originalTop = view.scrollTop
+      const origin = options.origin ?? {}
+      // 讲解中的那一行这会儿就画着（比如刚讲了它），以现在的位置为准
+      if (origin.top === undefined || snap.currentExplainCartIndex !== undefined) origin.top = view.scrollTop
+      const originalTop = origin.top
 
       const anchor = options.resumeIndex
       if (anchor) {

@@ -701,7 +701,9 @@ export function createVoice(options: VoiceOptions): Voice {
       }
       handleCommand({ command, sentenceId: result.sentenceId, early: false, at: result.at })
     }
-    return `${modelText}，${ruleText}，按模型（${outcome.ms} 毫秒）`
+    // 模型说不讲 = 不用切过去。说的就是正在讲解的这个号时本来就不用切，断了的续弹照样接上（引擎核对；运营点过停止的不接）
+    const joined = !outcome.explain && !!ruleCmd && !ruleCmd.uncertain && ruleCmd.cartIndex !== undefined && engine.keepMentioned?.(ruleCmd.cartIndex) === true
+    return `${modelText}，${ruleText}，按模型（${outcome.ms} 毫秒）${joined ? `；${BLOCK_REASON_TEXT.current}，已接上持续讲解` : ''}`
   }
 
   /** 话术记录按说话顺序报：前面还有句子在等模型时，后面的排队 */
