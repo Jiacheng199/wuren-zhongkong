@@ -195,7 +195,7 @@ function start(): void {
     isBusy: () => engine.isExecuting(),
     onBroken: (to, lost) => hotfix?.rejectRules(to, lost),
     onWarn: (lost, gained) =>
-      engine.raiseAlert({ code: 'other', feature: 'F5', message: `百应规则热更新读不到${lost.join('、')}（换之前的规则读得到）${gained.length ? `，但多读到了${gained.join('、')}` : ''}，没有自动退回。请联系开发者核对规则` })
+      engine.raiseAlert({ code: 'other', feature: 'F5', key: 'hotfixRules', message: `百应规则热更新读不到${lost.join('、')}（换之前的规则读得到）${gained.length ? `，但多读到了${gained.join('、')}` : ''}，没有自动退回。请联系开发者核对规则` })
   })
   let comments: CommentAssistant | undefined
   let recorder: CommentRecorder | undefined
@@ -852,8 +852,8 @@ function start(): void {
         return
       }
       if (signal.reason === 'covered') {
-        const summoned = summonForOperator()
-        if (summoned && !backgroundInfo) {
+        // 一暂停，后台讲解那边就按“被叫停”收尾、不再告警，所以原因要在这里说
+        if (summonForOperator()) {
           engine.raiseAlert({ code: 'other', key: 'summon', message: `${signal.message}。软件已暂停，并把百应页面调到了前面，好了再点“恢复”` })
         }
         return
@@ -930,6 +930,7 @@ function start(): void {
         isHidden: originalPageHidden,
         wake: () => main?.wakeOriginalPage?.(),
         summon: summonOriginalPage,
+        hasBrowse: () => main?.getBrowseState?.().hasBrowse === true,
         log: (entry) => logStore.append(entry),
         windowState: () => (main && !main.window.isDestroyed() && main.window.isMinimized() ? '主窗口最小化着' : '主窗口没有最小化')
       }))
@@ -1025,11 +1026,13 @@ function start(): void {
         isBusy: actionBusy,
         readAdminIp: getAdminPeerIp,
         onRulesApplied: (rules) => {
+          // 换了一份规则，说上一份的那条告警作废。自动退回的，原因随后再提
+          engine.clearAlert('other', 'hotfixRules')
           if (!useMock || mockHotfix) void bridge?.setRules(pageRules(rules)).catch(() => undefined)
         },
         onRulesNote: (summary) => logStore.append({ feature: 'F5', kind: 'alert', summary }),
         onUiReloadNeeded: scheduleUiReload,
-        onAlert: (message) => engine.raiseAlert({ code: 'other', feature: 'F5', message })
+        onAlert: (message, about) => engine.raiseAlert({ code: 'other', feature: 'F5', key: about === 'rules' ? 'hotfixRules' : 'hotfixUi', message })
       })
       hotfix.init()
       engine.subscribe(() => hotfix?.noteState())

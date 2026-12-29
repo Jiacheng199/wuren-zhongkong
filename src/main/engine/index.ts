@@ -78,6 +78,8 @@ export const REPLY_SAME_TEXT_MS = 60_000
 /** 回复评论：连续几次没发出去就停用 */
 export const REPLY_MAX_FAILS = 2
 const REPLY_HALT_KEY = 'replyComment'
+/** 运营手动回复没发成的告警 */
+const OPERATOR_REPLY_ALERT_KEY = 'operatorReply'
 /** 告警、日志里写给运营看的功能名 */
 const FEATURE_LABEL = { F1: '改价', F2: '讲解', F3: '福袋和券' } as const
 /** 本场退回确认档的两项（getHalted() 里能查到；恢复不解除，新的一场或运营重新打开才解除） */
@@ -1162,7 +1164,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     if (dropAuto) fallbacks.set(REPLY_AUTO_FALLBACK_KEY, detail)
     syncDegraded()
     transition(record, 'failed', detail)
-    addAlert({ code, feature: 'F4', message: `${record.summary}：${detail}` })
+    addAlert({ code, feature: 'F4', ...(stop && { key: REPLY_HALT_KEY }), message: `${record.summary}：${detail}` })
   }
 
   /** 运营在控制台手动回复一条评论 */
@@ -1210,13 +1212,16 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
   function onOperatorReplyResult(record: ActionRecord, res: ExecResult, known: boolean): void {
     if (res.ok && res.verified) {
       transition(record, 'succeeded', res.detail)
+      dropAlerts((a) => a.key === OPERATOR_REPLY_ALERT_KEY)
       return
     }
     // 明确没发出去的，马上能再发同一句；说不准有没有发出去的不退，免得同一句话发两遍
-    if (!res.ok && known) undoStartMarks(record)
+    if (!res.ok && known && !res.pressed) undoStartMarks(record)
     const detail = res.detail ?? (res.ok ? '发送后回读评论列表，没看到这条回复' : '页面操作失败')
     transition(record, 'failed', detail)
-    addAlert({ code: res.ok ? 'verifyMismatch' : 'pageActionFailed', feature: 'F4', message: `${record.summary}：${detail}` })
+    // 单独一条：不能把“自动回复已停用”那条顶掉
+    dropAlerts((a) => a.key === OPERATOR_REPLY_ALERT_KEY)
+    addAlert({ code: res.ok ? 'verifyMismatch' : 'pageActionFailed', feature: 'F4', key: OPERATOR_REPLY_ALERT_KEY, message: `${record.summary}：${detail}` })
   }
 
   // ───────── 持续讲解 ─────────

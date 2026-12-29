@@ -1056,6 +1056,7 @@ describe('RD-0087：一下没读全、没就绪只算这一次没成，真故障
       expect(result.detail).toContain('没有在刷新')
     }
     expect(t.bg.ready()).toBe(false)
+    expect(t.bg.whyNotAct()).toContain('没有在刷新')
     expect(t.bg.describeGuard()?.cartMessage).toContain('没有在刷新，恢复后自动补读')
     expect(view).not.toHaveBeenCalled()
     expect(t.clicks()).toBe(0)

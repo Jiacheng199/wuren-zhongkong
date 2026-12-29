@@ -367,7 +367,7 @@ describe('回复评论：回读', () => {
     const { bridge, run } = setup()
     bridge.faults.enterNoop = true
     const result = await run(reply('亲，有货的'))
-    expect(result).toEqual({ ok: false, verified: false, detail: '按了回车，但 5 秒内回复框没有清空，评论应该没有发出去。已把没发出去的字从回复框里删掉' })
+    expect(result).toEqual({ ok: false, verified: false, pressed: true, detail: '按了回车，但 5 秒内回复框没有清空，评论可能没有发出去，请到百应评论区看一眼。已把没发出去的字从回复框里删掉' })
     expect(bridge.keys.filter((k) => k === 'Enter')).toHaveLength(1)
     expect(bridge.state.reply.value).toBe('')
     expect(bridge.state.reply.sent).toEqual([])

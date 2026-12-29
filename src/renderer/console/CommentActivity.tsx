@@ -65,7 +65,7 @@ export const CommentActivity = memo(function CommentActivity(props: Props) {
   }, [])
   const comments = useConsoleComments()
   const [open, setOpen] = useState(false)
-  // 写回复时列表停在这一刻：新评论不往上顶，正在写的那条不会跳走、挤掉
+  // 写回复、鼠标在上面动的时候列表停在这一刻：新评论不往上顶，正在写的那条不会跳走、挤掉
   const [held, setHeld] = useState<ConsoleComment[] | null>(null)
   const listed = props.live && !!comments?.length
   useEffect(() => {
@@ -76,7 +76,7 @@ export const CommentActivity = memo(function CommentActivity(props: Props) {
     return (
       <details className="comment-activity" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
         <summary className={open && held ? 'is-held' : undefined}>
-          <strong>最近评论</strong> {open && held ? `写回复时列表先不动${newer ? ` · 又来了 ${newer} 条` : ''}` : commentSummary(state, props)}
+          <strong>最近评论</strong> {open && held ? `列表先不动${newer ? ` · 又来了 ${newer} 条` : ''}` : commentSummary(state, props)}
         </summary>
         {(open || held) && <CommentList comments={comments} held={held} onHold={setHeld} paused={props.paused} mentionAuthor={props.mentionAuthor === true} />}
       </details>

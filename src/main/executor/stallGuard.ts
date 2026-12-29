@@ -28,6 +28,8 @@ export interface StallGuardOptions {
   wake(): void
   /** 把原页调到前面 */
   summon(): void
+  /** 开没开着浏览页：恢复的步骤不一样 */
+  hasBrowse?(): boolean
   log(entry: Omit<LogEntry, 'id' | 'at'>): void
   /** 停的时候主窗口怎么样，写进反馈 */
   windowState?(): string
@@ -59,7 +61,7 @@ export function createStallGuard(options: StallGuardOptions): StallGuard {
   /** 最近一次停的时候原页、主窗口在什么状态 */
   let where = ''
   /** 挂着的是哪一条告警。同一条只发一次，运营关掉了不再冒出来 */
-  let shown: 'running' | 'idle' | 'paused' | undefined
+  let shown: 'running' | 'idle' | 'front' | 'paused' | undefined
 
   const alert = (kind: NonNullable<typeof shown>, message: string): void => {
     if (shown === kind) return
@@ -90,8 +92,12 @@ export function createStallGuard(options: StallGuardOptions): StallGuard {
       longestMs = Math.max(longestMs, stoppedMs)
       if (!hidden || !running) waitFrom = undefined
       // 在前面时这里只记次数：讲解、续弹、回复本来就不点；保护弹窗的“恢复”在前面也点，它自己等、等不到自己告警（见 ./idleModalDismiss）。
-      // 已经告警的留着，等它恢复
-      if (!hidden || shown === 'paused') return
+      if (shown === 'paused') return
+      if (!hidden) {
+        // 告警以后被运营调到前面、还停着：“再过几秒会暂停”就不对了
+        if (shown !== undefined) alert('front', `百应原页已经 ${seconds(stoppedMs)} 秒没有刷新，现在就在前面。一直不动就点标签栏左边的重新加载，软件会暂停，好了再点“恢复”`)
+        return
+      }
       if (running && waitFrom === undefined) {
         waitFrom = now()
         shown = undefined
@@ -104,7 +110,7 @@ export function createStallGuard(options: StallGuardOptions): StallGuard {
       }
       engine.takeover('pageSummoned')
       options.summon()
-      return alert('paused', `百应原页已经 ${seconds(stoppedMs)} 秒没有刷新，软件已暂停，并把原页调到了前面。先看页面内容在不在动，一直不动就点标签栏左边的重新加载；正常了再点“恢复”，然后切到别的标签或点“后台运行”`)
+      return alert('paused', `百应原页已经 ${seconds(stoppedMs)} 秒没有刷新，软件已暂停，并把原页调到了前面。先看页面内容在不在动，${options.hasBrowse?.() ? '在动就点“恢复”，再点“返回浏览页”；一直不动就点标签栏左边的重新加载，再在控制台点“关闭浏览页返回原页”，正常了点“恢复”，然后点“后台运行”' : '一直不动就点标签栏左边的重新加载；正常了再点“恢复”，然后切到别的标签或点“后台运行”'}`)
     }
     // 正在加载、崩溃了：不判断，等它画出新的一帧
     if (status !== 'ok' || since === undefined) return

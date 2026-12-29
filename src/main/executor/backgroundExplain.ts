@@ -233,10 +233,10 @@ export function installBackgroundExplain(
   const whyNotAct = (): string | undefined => {
     if (readOnly) return
     const needsHidden = !lastSnap || !liveKey(lastSnap) || originalOnly()
-    if (!blocked && browser.allowed() && (!needsHidden || (!page && work.allowed()))) return
+    if (!blocked && !stalled() && browser.allowed() && (!needsHidden || (!page && work.allowed()))) return
     const guard = describeGuard()
     if (guard && !guard.blockKey.startsWith('work:visible')) return guard.actionMessage
-    return '百应页面正在前面显示着，软件不会去点。切到别的标签，或者点“后台运行”以后再发'
+    return `百应页面正在前面显示着，软件不会去点。切到别的标签，或者点“${browser.attached() ? '返回浏览页' : '后台运行'}”以后再发`
   }
   const getState = (): BackgroundExplainState => {
     const browse = browser.info()

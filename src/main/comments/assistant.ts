@@ -12,7 +12,7 @@ import { CONSOLE_COMMENTS_KEEP, type ConsoleComment, type ManualReplyResult } fr
 import { clean } from '../prompter/liveComments'
 import { findStandardAnswer, matchAnswerByKeyword, notConfiguredSuggester } from './answers'
 import type { CommentRecorder, RecordEntry } from './recorder'
-import { DEFAULT_MAX_COMMENT_AGE_SEC, DEFAULT_REPLY_COOLDOWN_SEC, mentionName, type ReplyProposal, type ReplyProposer } from './replies'
+import { CANCELLED_LABEL, DEFAULT_MAX_COMMENT_AGE_SEC, DEFAULT_REPLY_COOLDOWN_SEC, mentionName, type ReplyProposal, type ReplyProposer } from './replies'
 import { classifyComment, compileFlags, extractCartIndexes, mergeRules, normalizeText, type FlagMatcher } from './rules'
 import {
   CATEGORY_LABELS,
@@ -594,7 +594,8 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
       text: started.text,
       getStatus: () => {
         const s = replier.statusOf(started.actionId)
-        return s && { label: `${s.label}（运营手动）`, final: s.final }
+        // 发到一半被接管：可能已经按了回车，不能只写“已取消”
+        return s && { label: s.label === CANCELLED_LABEL ? '发到一半被暂停，有没有发出去请到百应看一眼' : `${s.label}（运营手动）`, final: s.final }
       }
     }
     recompute()

@@ -43,7 +43,7 @@ export interface HotfixControllerOptions {
   isBusy?: () => boolean
   onRulesApplied?: (rules: PageRules) => void
   onUiReloadNeeded?: () => void
-  onAlert?: (message: string) => void
+  onAlert?: (message: string, about: 'ui' | 'rules') => void
   /** 规则换了一份：为什么、换成什么，给操作日志用 */
   onRulesNote?: (message: string) => void
   /** 仅用于测试或显式注入 */
@@ -477,7 +477,7 @@ export function createHotfixController(options: HotfixControllerOptions): Hotfix
 
   const reportUiLoadFailure = (version: string, reason: string): { blacklisted: boolean } => {
     const res = uiManager.reportLoadFailure(version, reason)
-    options.onAlert?.(`前端热更新 ${version} 加载异常（${reason}），已自动熔断拉黑并回退至内置界面`)
+    options.onAlert?.(`前端热更新 ${version} 加载异常（${reason}），已自动熔断拉黑并回退至内置界面`, 'ui')
     return { blacklisted: res.blacklisted }
   }
 
@@ -534,7 +534,7 @@ export function createHotfixController(options: HotfixControllerOptions): Hotfix
     noteState,
     notePage,
     getRulesTrial: () => rulesManager.getTrial(),
-    rejectRules: (to, lost) => options.onAlert?.(rulesManager.reject(to, lost)),
+    rejectRules: (to, lost) => options.onAlert?.(rulesManager.reject(to, lost), 'rules'),
     dispose
   }
 }

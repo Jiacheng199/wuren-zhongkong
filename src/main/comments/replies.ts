@@ -171,6 +171,9 @@ const MANUAL_ECHO_MS = 30_000
 const QUESTION_PATTERN = /[?？]|吗|嘛|什么|怎么|多少|几|哪|有没有|能不能|可不可以|是不是|啥|咋|呢/
 const CONTACT_PATTERN = /https?:|www\.|\.com|微信|vx|wx|qq|1[3-9]\d{9}/i
 
+/** 评论列表里手动回复被叫停时要换一句说法，见 assistant.ts */
+export const CANCELLED_LABEL = '已取消'
+
 const STATUS_LABELS: Record<ActionStatus, string> = {
   hinted: '已提示',
   pendingConfirm: '等运营确认',
@@ -178,7 +181,7 @@ const STATUS_LABELS: Record<ActionStatus, string> = {
   executing: '发送中',
   succeeded: '已发送',
   failed: '发送失败',
-  cancelled: '已取消',
+  cancelled: CANCELLED_LABEL,
   expired: '没人确认，已作废',
   blocked: '被拦下'
 }

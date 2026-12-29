@@ -100,9 +100,7 @@ button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 .mic-bars i:nth-child(4) { height: 14px; }
 .mic-bars i.on { background: currentColor; }
 /* 麦克风有问题时整块能点，去“这台电脑”看 */
-.mic-problem { padding: 2px 8px; margin: -2px 0 -2px -8px; border: 0; border-radius: 6px; background: transparent; font: inherit; font-family: var(--font-num); font-weight: 600; }
-.mic-problem:hover { background: rgba(255, 77, 79, .12); }
-.mic-go, .alert-go { font-size: 12px; font-weight: 400; text-decoration: underline; text-underline-offset: 3px; }
+.alert-go { font-size: 12px; font-weight: 400; text-decoration: underline; text-underline-offset: 3px; }
 .explaining { display: flex; align-items: baseline; gap: 6px; margin-left: auto; min-width: 0; max-width: 100%; color: var(--sub); white-space: nowrap; }
 /* 标题长了省略标题，后面的资料标签不能被挤掉 */
 .explaining-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }

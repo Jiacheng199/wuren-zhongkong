@@ -214,6 +214,36 @@ describe('运营手动回复', () => {
     expect(engine.submit(auto('自动三')).detail).toContain('已停用')
   })
 
+  it('自动回复停用以后手动又没发成：两条告警都看得到；手动发成了只收手动那条', async () => {
+    const { engine, results, send } = setup({ reply: { minIntervalSec: 10 } })
+    results.push(FAIL, FAIL, FAIL)
+    for (const text of ['自动一', '自动二']) {
+      await tick(11_000)
+      engine.confirm(engine.submit(auto(text)).id)
+      await tick(2000)
+    }
+    send('手动一')
+    await tick(2000)
+    const about = (word: string): number => engine.getState().alerts.filter((a) => a.message.includes(word)).length
+    expect([about('回复评论已停用'), about('运营手动回复')]).toEqual([1, 1])
+    send('手动二')
+    await tick(2000)
+    expect([about('回复评论已停用'), about('运营手动回复')]).toEqual([1, 0])
+  })
+
+  it('按过回车、说不准发没发出去：60 秒内不许再发同一句；一下都没按的可以马上再发', async () => {
+    const { calls, results, send } = setup()
+    results.push({ ...FAIL, pressed: true }, FAIL)
+    send('有的')
+    await tick(2000)
+    expect(send('有的')).toMatchObject({ ok: false, message: expect.stringContaining('同一句话 60 秒内刚发过') })
+    expect(send('换一句').ok).toBe(true)
+    await tick(2000)
+    expect(send('换一句').ok).toBe(true)
+    await tick(2000)
+    expect(calls.map((c) => c.record.replyText)).toEqual(['有的', '换一句', '换一句'])
+  })
+
   it('同一条评论的卡片：在等确认、倒数的一起作废；已经在发的先等它，不再发一遍', async () => {
     const { engine, calls, find, send } = setup({ execMs: 3000 })
     const card = engine.submit(auto('48 小时发货'))

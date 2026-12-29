@@ -9,6 +9,9 @@ interface Draft {
   mention: boolean
 }
 
+/** 鼠标停下不动这么久，列表接着更新 */
+export const HOVER_HOLD_MS = 3000
+
 /** held 之后又来了几条 */
 export function newerThan(held: readonly ConsoleComment[], comments: readonly ConsoleComment[]): number {
   const known = new Set(held.map((r) => r.id))
@@ -32,11 +35,26 @@ export function CommentList({ comments, held, onHold, paused, mentionAuthor }: C
   const [writing, setWriting] = useState<string | null>(null)
   const [drafts, setDrafts] = useState<Record<string, Draft>>({})
   const [sending, setSending] = useState<string | null>(null)
-  const [problem, setProblem] = useState<{ id: string; text: string } | null>(null)
+  /** early：暂停着点的，一下都没发 */
+  const [problem, setProblem] = useState<{ id: string; text: string; early: boolean } | null>(null)
   const current = useRef(writing)
   current.current = writing
-  // “已暂停”这类原因恢复以后就不对了
-  useEffect(() => setProblem(null), [paused])
+  // “已暂停”这类没发之前的原因，恢复以后就不对了。发到一半被停的要留着：运营得去看一眼发没发出去
+  useEffect(() => {
+    if (!paused) setProblem((p) => (p?.early ? null : p))
+  }, [paused])
+  // 鼠标在列表上动的时候先停住，不然刚要点“回复”就被新评论往下推一行，点成别人的
+  const idle = useRef<ReturnType<typeof setTimeout>>(undefined)
+  useEffect(() => () => clearTimeout(idle.current), [])
+  const release = (): void => {
+    clearTimeout(idle.current)
+    if (current.current === null) onHold(null)
+  }
+  const linger = (): void => {
+    if (!held) onHold(rows)
+    clearTimeout(idle.current)
+    idle.current = setTimeout(release, HOVER_HOLD_MS)
+  }
 
   const start = (row: ConsoleComment): void => {
     onHold(rows)
@@ -58,7 +76,7 @@ export function CommentList({ comments, held, onHold, paused, mentionAuthor }: C
       .catch(() => ({ ok: false, message: '没发成，再试一次' }))
       .then((r) => {
         setSending(null)
-        if (!r.ok) return setProblem({ id: row.id, text: r.message ?? '没发成，再试一次' })
+        if (!r.ok) return setProblem({ id: row.id, text: r.message ?? '没发成，再试一次', early: paused })
         setDrafts(({ [row.id]: _sent, ...rest }) => rest)
         // 等结果的时候已经去写别的那条了，就不收
         if (current.current === row.id) stop()
@@ -66,7 +84,7 @@ export function CommentList({ comments, held, onHold, paused, mentionAuthor }: C
   }
 
   return (
-    <ul className="ca-list">
+    <ul className="ca-list" onPointerMove={linger} onPointerLeave={release}>
       {rows.map((row) => {
         const draft = drafts[row.id]
         const open = writing === row.id && draft !== undefined

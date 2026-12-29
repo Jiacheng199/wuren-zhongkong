@@ -105,6 +105,29 @@ describe.skipIf(!enabled)('联调：百应长时间未操作保护弹窗自动�
     }
   })
 
+  it('普通弹窗挡住讲解按钮：不点弹窗，暂停、把原页调到前面，并且有一条告警写明是被弹窗挡住', async () => {
+    requireBuild()
+    const app = await launchWithScreen({ config: mockConfig({ products: [] }), replay: '01:59 欢迎大家' })
+    try {
+      const k = kit(app)
+      await k.resume()
+      await app.js('page', 'window.__mock.openOverlay(); true')
+      await app.js('console', 'window.wzk.explainNow(2)')
+      await until('暂停并调到前面', async () => (await k.state()).pausedBy === 'pageSummoned' && !(await app.run<boolean>('return h.originalHidden()')), 20_000)
+      const { alerts } = await k.state()
+      expect(alerts.filter((a) => a.message.includes('弹窗'))).toHaveLength(1)
+      expect(alerts[0]!.message).toMatch(/弹窗.*软件已暂停.*调到了前面/)
+      expect(await app.js<boolean>('page', '!!window.__mock.state.overlay')).toBe(true)
+      // 关掉弹窗、点了恢复，这条就收掉
+      await app.js('page', 'window.__mock.closeOverlay(); true')
+      await k.resume()
+      expect((await k.state()).alerts.filter((a) => a.message.includes('弹窗'))).toEqual([])
+      expect(await k.problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
+    } finally {
+      await app.close()
+    }
+  })
+
   it('普通弹窗绝不误点；闲置保护弹窗无法关闭（sticky）时仅点 1 次并立即降级暂停、切回原页与告警', async () => {
     requireBuild()
     const app = await launchWithScreen({

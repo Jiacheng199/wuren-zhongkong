@@ -222,7 +222,7 @@ describe('手动回复', () => {
     engine.takeover('hotkey')
     await tick(100)
     expect(await done).toMatchObject({ ok: false, message: expect.stringContaining('一键接管') })
-    expect(row('有黑色吗')).toMatchObject({ status: '已取消（运营手动）' })
+    expect(row('有黑色吗')).toMatchObject({ status: '发到一半被暂停，有没有发出去请到百应看一眼' })
     expect(row('有黑色吗').replied).toBeUndefined()
   })
 

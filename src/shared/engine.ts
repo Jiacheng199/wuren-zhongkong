@@ -16,6 +16,8 @@ export interface ExecResult {
    * 算失败、要告警，但页面没有被动过，不计入“连续几次没成功”，也不停掉这个商品的自动执行
    */
   pageBusy?: boolean
+  /** 已经按过回车，但说不准发没发出去：同一句话不能马上再发 */
+  pressed?: boolean
 }
 
 /** 运营在控制台手动回复一条评论（RD-0026） */

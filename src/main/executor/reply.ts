@@ -326,14 +326,14 @@ export async function runReply(ctx: ReplyContext, record: ActionRecord, signal: 
       return { ok: true, verified: false, detail: `已按回车、回复框已清空，但 ${seconds} 秒内评论列表里没有读到“${brief(text)}”，不确定有没有发出去` }
     }
     ctx.step('verify', '回复框没有清空')
-    // 按了回车但框里的字还在：多半没发出去。运营没动过页面的话把字删掉，免得留在框里
+    // 按了回车但框里的字还在：多半没发出去，也可能只是页面反应慢。运营没动过页面的话把字删掉，免得留在框里
     let how: string
     try {
       how = await tidyUp()
     } catch {
       how = `${stopped()}，回复框里可能留着没发出去的字，请手动删掉`
     }
-    return fail(`按了回车，但 ${seconds} 秒内回复框没有清空，评论应该没有发出去。${how}`)
+    return { ...fail(`按了回车，但 ${seconds} 秒内回复框没有清空，评论可能没有发出去，请到百应评论区看一眼。${how}`), pressed: true }
   } catch (error) {
     if (error instanceof Aborted) {
       if (phase === 'before') return fail(`${stopped()}，没有输入，也没有发送`)

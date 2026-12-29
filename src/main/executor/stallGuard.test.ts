@@ -7,7 +7,7 @@ import { createRenderWatch, type RenderWatchContents } from './renderWatch'
 import { createStallGuard } from './stallGuard'
 
 /** 用真的帧心跳判断，页面每 2 秒报一次画了几帧 */
-function setup(options: { hidden?: boolean; mode?: 'running' | 'paused' } = {}) {
+function setup(options: { hidden?: boolean; mode?: 'running' | 'paused'; browse?: boolean } = {}) {
   const wc = Object.assign(new EventEmitter(), { isLoading: () => false, isDestroyed: () => false }) as EventEmitter & RenderWatchContents
   let beat: (b: FrameBeat) => void = () => {}
   let guard: ReturnType<typeof createStallGuard> | undefined
@@ -26,6 +26,7 @@ function setup(options: { hidden?: boolean; mode?: 'running' | 'paused' } = {}) 
       clearAlert: () => { did.push('收告警') }
     },
     isHidden: () => state.hidden,
+    hasBrowse: () => options.browse === true,
     wake: () => did.push('唤醒'),
     summon: () => { did.push('调到前面'); state.hidden = false },
     log: (e) => logs.push(e),
@@ -154,13 +155,25 @@ describe('原页藏着时停止刷新（RD-0026）', () => {
     t.run(16, false)
     t.state.hidden = false
     t.run(10, false)
-    expect(t.did).toEqual(['唤醒', '告警'])
+    // 到前面以后不会再自己暂停，原来那句“再过 14 秒会暂停”要换掉
+    expect(t.did).toEqual(['唤醒', '告警', '告警'])
+    expect(t.alerts[1]).toContain('现在就在前面')
+    expect(t.alerts[1]).not.toContain('还不行会暂停')
     t.state.hidden = true
     t.run(12, false)
-    expect(t.did.slice(2)).toEqual(['唤醒', '告警'])
-    expect(t.alerts[1]).toMatch(/已经 2[78] 秒没有刷新/)
+    expect(t.did.slice(3)).toEqual(['唤醒', '告警'])
+    expect(t.alerts[2]).toMatch(/已经 2[78] 秒没有刷新/)
     t.run(6, false)
-    expect(t.did.slice(4)).toEqual(['暂停 pageSummoned', '调到前面', '告警'])
+    expect(t.did.slice(5)).toEqual(['暂停 pageSummoned', '调到前面', '告警'])
+    expect(t.alerts.at(-1)).toContain('点“后台运行”')
+  })
+
+  it('开着浏览页时，暂停的告警按浏览页的步骤写', () => {
+    const t = setup({ browse: true })
+    t.run(26, false)
+    expect(t.state.mode).toBe('paused')
+    expect(t.alerts.at(-1)).toContain('在动就点“恢复”，再点“返回浏览页”')
+    expect(t.alerts.at(-1)).toContain('关闭浏览页返回原页')
   })
 
   it('暂停着已经停了很久，运营点“恢复”：先告警再等，不马上又暂停', () => {

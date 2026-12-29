@@ -161,6 +161,59 @@ describe('手动回复', () => {
     expect($<HTMLTextAreaElement>('textarea').value).toBe('写到一')
   })
 
+  it('鼠标在列表上动的时候先停住，点“回复”不会点成别人的；停下不动 3 秒、移开都接着更新', async () => {
+    vi.useFakeTimers()
+    try {
+      await mount([comment(1)])
+      await expand()
+      const move = (type: string): Promise<void> => act(async () => void $('.ca-list').dispatchEvent(new MouseEvent(type, { bubbles: true, relatedTarget: document.body })))
+      const texts = (): string[] => [...host.querySelectorAll('.ca-text')].map((x) => x.textContent!)
+      await move('pointermove')
+      await act(async () => push([comment(2), comment(1)]))
+      expect(texts()).toEqual(['第1句'])
+      expect($('summary').textContent).toContain('又来了 1 条')
+      await act(async () => vi.advanceTimersByTime(3000))
+      expect(texts()).toEqual(['第2句', '第1句'])
+
+      await move('pointermove')
+      await act(async () => push([comment(3), comment(2), comment(1)]))
+      expect(texts()).toEqual(['第2句', '第1句'])
+      await move('pointerout')
+      expect(texts()).toEqual(['第3句', '第2句', '第1句'])
+
+      // 点开写回复以后，鼠标停多久、移开都不放
+      await move('pointermove')
+      await click(button('回复', rowOf('第1句')))
+      await act(async () => push([comment(4), comment(3), comment(2), comment(1)]))
+      await act(async () => vi.advanceTimersByTime(10_000))
+      await move('pointerout')
+      expect(texts()).toEqual(['第3句', '第2句', '第1句'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('发到一半被暂停：原因一直留着，点了“恢复”也还在；暂停着点的“已暂停”，恢复后就收掉', async () => {
+    await mount([comment(1)])
+    await expand()
+    await click(button('回复', rowOf('第1句')))
+    await type('有的')
+    await enter()
+    const show = (paused: boolean): Promise<void> => act(async () => root.render(createElement(CommentActivity, { ...props, paused })))
+    await show(true)
+    await act(async () => sent[0]!.done({ ok: false, message: '一键接管，已取消。有没有发出去，到百应评论区看一眼' }))
+    expect($('.ca-problem').textContent).toContain('有没有发出去')
+    await show(false)
+    expect($('.ca-problem').textContent).toContain('有没有发出去')
+
+    await show(true)
+    await enter()
+    await act(async () => sent[1]!.done({ ok: false, message: '已暂停，先点恢复再发' }))
+    expect($('.ca-problem').textContent).toContain('先点恢复')
+    await show(false)
+    expect($('.ca-problem')).toBeNull()
+  })
+
   it('写到一半上面出了确认卡片、留给评论的地方变小：把正在写的滚回看得见的地方；没在写就不动', async () => {
     let resized!: () => void
     vi.stubGlobal('ResizeObserver', class { constructor(fn: () => void) { resized = fn } observe() {} disconnect() {} })
