@@ -68,4 +68,19 @@ describe('问模型', () => {
     ctrl.abort()
     expect(await p).toMatchObject({ ok: false, kind: 'aborted' })
   })
+  it('用量：超时、被中止各记一次“没拿到用量”；报错的不记', async () => {
+    const used: unknown[] = []
+    const timers = fakeTimers()
+    const judge = (fetch: Parameters<typeof createMediaJudge>[0]['fetch']) =>
+      createMediaJudge({ getModelApi: () => ({ ...api, onUsage: (_m, usage, feature) => void used.push([usage, feature]) }), timers, fetch })
+    const late = judge(() => new Promise(() => undefined)).judge(input)
+    timers.advance(1500)
+    await late
+    const ctrl = new AbortController()
+    const stopped = judge(() => new Promise(() => undefined)).judge(input, ctrl.signal)
+    ctrl.abort()
+    await stopped
+    await judge(reply('busy', 503)).judge(input)
+    expect(used).toEqual([[undefined, 'media'], [undefined, 'media']])
+  })
 })

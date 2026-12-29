@@ -94,4 +94,30 @@ describe('createIntentJudge', () => {
     ctrl.abort()
     await expect(p).resolves.toMatchObject({ ok: false, kind: 'aborted' })
   })
+
+  it('用量：超时、被后一句取代、回来的不是 JSON 各记一次“没拿到用量”；报错的、没发请求的不记', async () => {
+    const used: unknown[] = []
+    const ask = (fetch: FetchLike, signal?: AbortSignal) =>
+      createIntentJudge({ getModelApi: () => ({ ...API, onUsage: (_m, usage, feature) => void used.push([usage, feature]) }), fetch, timers }).judge(input, signal)
+    const never: FetchLike = () => new Promise(() => undefined)
+    const lost = [undefined, 'explain']
+
+    const late = ask(never)
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(await late).toMatchObject({ kind: 'timeout' })
+    expect(used).toEqual([lost])
+
+    const ctrl = new AbortController()
+    const replaced = ask(never, ctrl.signal)
+    ctrl.abort()
+    await replaced
+    expect(used).toEqual([lost, lost])
+
+    expect(await ask(async () => ({ ok: true, status: 200, text: async () => '<html>' }))).toMatchObject({ kind: 'invalid' })
+    expect(used).toEqual([lost, lost, lost])
+
+    await ask(() => reply('busy', 503))
+    await ask(never, ctrl.signal) // 发之前就已经取消了
+    expect(used).toHaveLength(3)
+  })
 })

@@ -212,7 +212,7 @@ function start(): void {
   /** 各用途的模型现在生效的接口设置（地址、模型名、密钥）；只在主进程里用，不传给界面、不进日志 */
   let getModelApi: ((purpose?: ModelPurpose) => ModelApiEffective | undefined) | undefined
   let getModelSecrets: (() => string[]) | undefined
-  let addSpeechUsage: ReturnType<typeof usageMeter>['addSpeech'] | undefined
+  let usage: ReturnType<typeof usageMeter> | undefined
   /** 语音服务和模型接口的密钥：云端备份、反馈往外送之前从文字里抹掉 */
   const extraSecrets = (): string[] => [process.env['DASHSCOPE_API_KEY'], ...(getModelSecrets?.() ?? [])].filter((x): x is string => typeof x === 'string' && x.length > 0)
 
@@ -400,7 +400,7 @@ function start(): void {
     // 存储到用的时候才读写，所以 safeStorage 只会在 app ready 之后被调用
     const meter = usageMeter(app.getPath('userData'))
     ipcMain.handle(IPC.getModelUsage, meter.recent)
-    addSpeechUsage = meter.addSpeech
+    usage = meter
     const modelApi = createModelApiStore({
       onUsage: meter.add,
       dir: () => app.getPath('userData'),
@@ -1047,7 +1047,10 @@ function start(): void {
       main = createMainWindow()
       main.window.on('closed', () => app.quit())
       // Windows 关机 / 注销时不会走 will-quit，这次也算正常退出
-      main.window.on('session-end', () => stability.markCleanExit())
+      main.window.on('session-end', () => {
+        usage?.flush()
+        stability.markCleanExit()
+      })
       const productCatalog = createProductCatalog(app.getPath('userData'), () => config.get().products)
       catalog = productCatalog
       feishuSync = createFeishuSync(productCatalog, () => adminPeer?.() ?? { address: '', online: false })
@@ -1062,7 +1065,7 @@ function start(): void {
         onObsChanged: () => prompterScreen.obsChanged(),
         userDataDir: app.getPath('userData'),
         openSettings: () => void openWindow('config', 'media'),
-        onTtsUsage: ({ characters, ...u }) => addSpeechUsage?.({ ...u, feature: 'tts', amount: characters }),
+        onTtsUsage: ({ characters, ...u }) => usage?.addSpeech({ ...u, feature: 'tts', amount: characters }),
         // 命中触发词后由模型判断是不是真要播（CLAUDE.md 第 28 条）：默认关
         intentJudge: { enabled: () => config.get().voiceIntentModel?.media === true, getModelApi: () => getModelApi?.('intent') }
       })
@@ -1074,6 +1077,7 @@ function start(): void {
       })
       transcript = tr
       const syncTranscriptLive = (st: EngineState): void => {
+        usage?.setLive(st.liveStartedAt, st.liveStartSource)
         productMetrics.setCurrentExplainIndex(st.currentExplain?.cartIndex)
         prompterScreen.setLive(st.liveStartedAt)
         screenOnline.setLive(st.liveStartedAt)
@@ -1092,7 +1096,7 @@ function start(): void {
         // 没开播不连语音识别服务、不上传音频（CLAUDE.md 第 16 条）
         isLive: () => engine.getState().liveStartedAt !== undefined,
         onFinalSentence: (sentence) => tr.push(sentence),
-        onUsage: ({ seconds, ...u }) => addSpeechUsage?.({ ...u, feature: 'asr', amount: seconds }),
+        onUsage: ({ seconds, ...u }) => usage?.addSpeech({ ...u, feature: 'asr', amount: seconds }),
         getConfig: () => config.get(),
         // 素材正在播、以及刚播完的回声保护期内，麦克风收到的可能是素材自己的声音：不提交讲解口令（“停一下”照常生效）
         shouldIgnoreCommands: () => media?.isEchoWindow() ?? false,
@@ -1247,6 +1251,8 @@ function start(): void {
       void Promise.allSettled([recorder.stop(), transcript?.dispose(), recap.pending()]).finally(() => app.quit())
       return
     }
+    // before-quit 之后还可能收到几秒语音用量
+    usage?.flush()
     timeline.stop()
     prompterScreen.dispose()
     comments?.stop()

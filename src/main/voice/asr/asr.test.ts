@@ -423,20 +423,20 @@ describe('语音识别用量', () => {
     expect(used).toEqual([])
   })
 
-  it('一直没人说话也按发出去的时长记：每 60 秒一次，结束时补上零头，不足一秒进一', async () => {
+  it('一直没人说话也按发出去的时长记：每 10 秒一次，结束时补上零头，不足一秒进一', async () => {
     const { asr, sockets, used, say } = await connected()
     accept(sockets[0]!)
-    say(130.5)
-    expect(used.map((u) => u.seconds)).toEqual([60, 60])
+    say(20.5)
+    expect(used.map((u) => u.seconds)).toEqual([10, 10])
     const stopped = asr.stop()
     sockets[0]!.close()
     await stopped
-    expect(used.map((u) => u.seconds)).toEqual([60, 60, 11])
+    expect(used.map((u) => u.seconds)).toEqual([10, 10, 1])
     expect(used[0]).toMatchObject({ model: 'paraformer-realtime-v2', url: DEFAULT_PARAFORMER_URL })
     expect(new Set(used.map((u) => u.task)).size).toBe(1)
   })
 
-  it('服务端给的计费秒数不和本机的相加，比本机多就补上差额', async () => {
+  it('服务端给的是整个任务累计的计费秒数，不和本机的相加，比本机多就补上差额', async () => {
     const { sockets, used, say } = await connected()
     accept(sockets[0]!)
     say(10)
@@ -448,15 +448,30 @@ describe('语音识别用量', () => {
     expect(total(used)).toBe(25)
   })
 
-  it('服务端给的比本机少（比如只算说话的那几秒）：不把已经发出去的冲掉', async () => {
+  it('服务端给的比本机少：以服务端的为准，先前多记的往回扣；最后一句之后发出去的照算', async () => {
     const { sockets, used, say } = await connected()
     accept(sockets[0]!)
     say(20)
+    expect(total(used)).toBe(20)
     billed(sockets[0]!, 3)
     say(20)
-    billed(sockets[0]!, 5)
+    expect(total(used)).toBe(23)
+    billed(sockets[0]!, 15)
+    say(4)
     sockets[0]!.close()
-    expect(total(used)).toBe(40)
+    expect(total(used)).toBe(19)
+    expect(used.some((u) => u.seconds < 0)).toBe(true)
+  })
+
+  it('服务端给的数变小、是 0、不是整数：不认，照本机的算', async () => {
+    const { sockets, used, say } = await connected()
+    accept(sockets[0]!)
+    say(10)
+    billed(sockets[0]!, 10)
+    say(10)
+    for (const bad of [4, 0, 1.5, -3, NaN]) billed(sockets[0]!, bad)
+    sockets[0]!.close()
+    expect(total(used)).toBe(20)
   })
 
   it('断线重连：每次连接各算各的，发送失败的、重连期间丢掉的不算', async () => {
