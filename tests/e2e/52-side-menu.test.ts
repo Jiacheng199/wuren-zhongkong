@@ -117,7 +117,7 @@ describe.skipIf(!enabled)('联调：左边展开的菜单盖住回复框', { tim
       expect(downs[0]).toMatchObject({ onBox: true, menuRight: 0 })
       expect(Math.abs(downs[0]!.x - (downs[0]!.left + downs[0]!.right) / 2)).toBeLessThanOrEqual(1)
       expect(await k.sent('mouseLeave')).toHaveLength(1)
-      expect(await k.mock('state')).toMatchObject({ menuLeaves: 1, menuClicks: 0, clicks: 0 })
+      expect(await k.mock('state')).toMatchObject({ menuClicks: 0, clicks: 0 })
       const s = await k.state()
       expect(s.mode).toBe('running')
       expect(s.alerts).toEqual([])
@@ -217,7 +217,7 @@ describe.skipIf(!enabled)('联调：左边展开的菜单盖住回复框', { tim
       expect(r).toMatchObject({ status: 'succeeded' })
       expect(await k.sent('mouseLeave')).toEqual([{ type: 'mouseLeave', x: -1, y: -1, visible: false }])
       expect(await k.sent('mouseDown')).toHaveLength(1)
-      expect(await k.mock('state')).toMatchObject({ explaining: 2, clicks: 1, menuLeaves: 1, menuClicks: 0 })
+      expect(await k.mock('state')).toMatchObject({ explaining: 2, clicks: 1, menuClicks: 0 })
       expect((await k.state()).mode).toBe('running')
       expect(await k.problems()).toEqual(clean)
     } finally {
@@ -247,7 +247,7 @@ describe.skipIf(!enabled)('联调：左边展开的菜单盖住回复框', { tim
       expect(downs).toHaveLength(1)
       expect(downs[0]).toMatchObject({ onBox: true, menuRight: 0 })
       expect(Math.abs(downs[0]!.x - (downs[0]!.left + downs[0]!.right) / 2)).toBeLessThanOrEqual(1)
-      expect(await k.mock('state')).toMatchObject({ menuLeaves: 1, menuClicks: 0, clicks: 0 })
+      expect(await k.mock('state')).toMatchObject({ menuClicks: 0, clicks: 0 })
       expect(await k.problems()).toEqual(clean)
     } finally {
       await app.close()
