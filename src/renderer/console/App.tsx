@@ -273,7 +273,7 @@ function KeepResumeBar({ state, entry, actions }: { state: EngineState; entry: K
         {entry.disabledReason ? <div className="keep-resume-sub">{entry.disabledReason}</div> : msg ? <div className={`keep-resume-sub${msg.ok ? '' : ' is-error'}`}>{msg.text}</div> : waitingFor && <div className="keep-resume-sub">{waitingFor}</div>}
       </div>
       {cartIndex !== undefined && (
-        <button className="btn keep-resume-btn" disabled={busy || !!entry.disabledReason} onClick={onClick} title={waitingFor ? '软件到页面上找到这一行，核对后接上持续讲解' : '再弹一次讲解卡，并接上持续讲解'}>
+        <button className="btn keep-resume-btn" disabled={busy || !!entry.disabledReason} onClick={onClick} title={waitingFor ? '软件到页面上找到这一行：还在讲解就再弹一次讲解卡，接上持续讲解；不在讲解就不点' : '再弹一次讲解卡，并接上持续讲解'}>
           {busy ? '正在接…' : entry.label}
         </button>
       )}

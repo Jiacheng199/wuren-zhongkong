@@ -8,7 +8,7 @@
  * - 只在内存里，不存盘。不记问了什么、答了什么，不带密钥。
  */
 import type { ModelApiTestResult, ModelHealth, ModelPurpose, ModelUse, ModelUseHealth } from '@shared/types'
-import { REPLY_TIMEOUT_MS } from '../comments/model'
+import { REPLY_TIMEOUT_MS, UNSENDABLE_KEY } from '../comments/model'
 import type { ModelApiEffective, ModelCall, ModelFailure } from './modelApi'
 
 export const MODEL_USES: readonly ModelUse[] = ['reply', 'explain', 'media']
@@ -48,7 +48,7 @@ export function describeFailure(f: ModelFailure, ms: number): { kind: string; wh
   }
   const { status } = f
   if (status === undefined) {
-    if (/ByteString|header value/i.test(f.error)) return { kind: 'key', why: '密钥里有空格、换行或中文，发不出去', fix: '到“模型接口”里重新粘贴密钥' }
+    if (UNSENDABLE_KEY.test(f.error)) return { kind: 'key', why: '密钥里有空格、换行或中文，发不出去', fix: '到“模型接口”里重新粘贴密钥' }
     const code = /\b(?:E[A-Z_]{4,}|UND_ERR_\w+|[A-Z]+_CERT\w*|CERT_\w+)\b/.exec(f.error)?.[0]
     return { kind: 'network', why: `连不上接口${code ? `（${code}）` : ''}`, fix: '先看这台电脑能不能上网，再检查“模型接口”里的地址' }
   }

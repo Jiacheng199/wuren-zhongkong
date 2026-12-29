@@ -36,6 +36,7 @@
  *
  * 已经在讲解的商品，运营再点“讲解”（操作台，或确认了一张指向它的卡片）：页面上再点“讲解”会变成取消讲解，
  *   所以改成再弹一次讲解卡（explainPop），弹成后接上持续讲解（配置里开了的话）。
+ *   恢复后等着续弹某一号时点“现在接上”也只弹讲解卡：它不在讲解就不点，绝不点“讲解”换掉正在讲的商品。
  * 暂停恢复后自动接上持续讲解（2026-12-14 用户定，所有接管来源都一样，包括启动、崩溃重启）：恢复时持续讲解开着、
  *   还在直播、页面上回读到有商品正在讲解并且核对过，就接上它（等一个完整间隔再弹）；暂停期间运营点过“停止”的不接。
  *   恢复本身仍然只能由运营手动点。
@@ -82,8 +83,8 @@ export const REPLY_MAX_FAILS = 2
 const REPLY_HALT_KEY = 'replyComment'
 /** 页面这阵子点不了、回复没发的告警 */
 const REPLY_BUSY_ALERT_KEY = 'replyBusy'
-/** 运营手动回复没发成的告警 */
-const OPERATOR_REPLY_ALERT_KEY = 'operatorReply'
+/** 运营手动回复没发成的告警，后面接动作编号：还说不准的那条，不能被下一条顶掉、收掉 */
+const OPERATOR_REPLY_ALERT_KEY = 'operatorReply:'
 /** 告警、日志里写给运营看的功能名 */
 const FEATURE_LABEL = { F1: '改价', F2: '讲解', F3: '福袋和券' } as const
 /** 本场退回确认档的两项（getHalted() 里能查到；恢复不解除，新的一场或运营重新打开才解除） */
@@ -342,6 +343,8 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
   let replyFails: string[] = []
   /** 因为连续没发出去停用了：告警里写的那半句、是不是同时退回了确认档 */
   let replyStop: { tail: string; droppedAuto: boolean } | undefined
+  /** 害得自动发送退回确认档的那几条。恢复不清：恢复以后才查实发出去了的，也要还回自动档 */
+  let replyDropped: string[] = []
   /** 回复框被弹窗挡住，这一阵子已经告警过了 */
   let replyBusyAlerted = false
   /** 文字 → 上一次发它的时间。只留 60 秒内的，不会越积越多 */
@@ -366,7 +369,8 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
   let keepWaitTimer: unknown
   /**
    * 运营点停的、连续没成功停掉的：主播再提到这个号也不自动接。重新开始持续讲解、又接管一次就清掉。
-   * 'unread'：点停止时还不知道谁在讲解，以后第一次读到的那个就是（中间只读到几行、没看到讲解中的，不算）；运营又点了讲解才算新的一次。
+   * 'unread'：点停止时不知道这会儿谁在讲解（没读到，或者没在续弹、只剩没核对过的旧记录），以后第一次核对到的那个就是
+   * （中间只读到几行、没看到讲解中的，不算）；运营又点了讲解才算新的一次。
    */
   let keepHold: { cartIndex: number } | 'unread' | undefined
 
@@ -1085,6 +1089,9 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     }
     const pid = productId ?? product?.id ?? state.currentExplain?.productId
     if (pid !== undefined) record.productId = pid
+    // 页面上读不到商品编号（真实百应就是）：钉住行标识和标题，执行器点之前核对
+    const row = cartRow(cartIndex)
+    if (row && !row.productId && row.pageRowId && row.title.trim()) record.pageTarget = { rowId: row.pageRowId, title: row.title }
     manualPops.add(record.id)
     return record
   }
@@ -1120,8 +1127,15 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     if (sameItem.some((r) => r.status === 'executing')) return { ok: false, message: `${cartIndex} 号有动作正在执行，稍等一下` }
     if (explainingVerified(cartIndex)) return repopByOperator(cartIndex)
     const row = cartRow(cartIndex)
+    const waiting = state.keepWaiting?.cartIndex === cartIndex
     // 只在列表是新的、却没有这一行时拦（操作台上点的那一行本来就来自 state.cart，正常不会走到这里）
-    if (cartFresh() && !row && (state.cart?.length ?? 0) > 0) return { ok: false, message: `页面上没读到 ${cartIndex} 号，先在页面上确认一下有没有这个商品` }
+    if (cartFresh() && !row && (state.cart?.length ?? 0) > 0) {
+      // 列表重新读过、还没读到正在讲的那一行：不是页面上没有
+      if (state.currentExplain?.cartIndex === cartIndex) return { ok: false, message: `商品列表还没读到 ${cartIndex} 号这一行。点操作台的“读全部商品”，读到${waiting ? '就自动接上' : '再点一次'}` }
+      return { ok: false, message: `页面上没读到 ${cartIndex} 号，先在页面上确认一下有没有这个商品` }
+    }
+    // 等着续弹这一号（“现在接上”）：还没核对过它在不在讲解，只能去弹讲解卡。点“讲解”会把直播间正在讲的换掉
+    if (waiting) return repopByOperator(cartIndex)
 
     let message: string | undefined
     batch(() => {
@@ -1163,8 +1177,9 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     return message ? { ok: true, message } : { ok: true }
   }
 
-  /** 操作台上点了正在讲解的那一行：再弹一次讲解卡，弹成后接上持续讲解 */
+  /** 操作台上点了正在讲解的那一行、等着续弹时点了“现在接上”：再弹一次讲解卡，弹成后接上持续讲解。不在讲解的，执行器不点 */
   function repopByOperator(cartIndex: number): { ok: boolean; message?: string } {
+    const sure = explainingVerified(cartIndex)
     let message = ''
     batch(() => {
       lastManual.set('explain', now())
@@ -1175,6 +1190,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       }
       const pop = repopRecord(cartIndex, { type: 'manual', by: 'operator' })
       pop.summary = `操作台：${pop.summary}`
+      if (!sure) pop.detail = `还没核对到 ${cartIndex} 号在不在讲解，到页面上看过再弹`
       const ahead = queue.length + (running ? 1 : 0)
       put(pop)
       queue.push(pop.id)
@@ -1182,7 +1198,9 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       const keepPart = !keepAllowed() ? '' : state.keepExplain?.cartIndex === cartIndex ? '，持续讲解照常' : '，弹出来后接上持续讲解'
       const waiting = live.get(pop.id)?.status === 'executing' && running?.id !== pop.id
       const queuePart = !waiting ? '' : ahead > 0 ? `（已排队，前面还有 ${ahead} 个动作）` : '（稍等一下，两次点击至少隔 1 秒）'
-      message = `${cartIndex} 号已在讲解，正在再弹一次讲解卡${keepPart}${queuePart}`
+      message = sure
+        ? `${cartIndex} 号已在讲解，正在再弹一次讲解卡${keepPart}${queuePart}`
+        : `去页面上找 ${cartIndex} 号了：还在讲解就再弹一次讲解卡，接上持续讲解；不在讲解就不点${queuePart}`
     })
     return { ok: true, message }
   }
@@ -1224,6 +1242,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     if (stop) {
       halted.set(REPLY_HALT_KEY, detail)
       replyStop = { tail, droppedAuto: dropAuto }
+      replyDropped = dropAuto ? [...replyFails] : []
     }
     if (dropAuto) fallbacks.set(REPLY_AUTO_FALLBACK_KEY, detail)
     syncDegraded()
@@ -1269,7 +1288,10 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
   /** 当时没看到的一条其实发出去了：它和它前面的都不再算连着没发出去。因此停用的重新打开，打开了返回 true */
   function forgiveReply(id: string): boolean {
     const at = replyFails.indexOf(id)
-    if (at < 0) return false
+    if (at < 0) {
+      if (replyDropped.includes(id) && fallbacks.delete(REPLY_AUTO_FALLBACK_KEY)) syncDegraded()
+      return false
+    }
     replyFails = replyFails.slice(at + 1)
     const stop = replyStop
     if (!stop || replyFails.length >= REPLY_MAX_FAILS) return false
@@ -1323,11 +1345,17 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     return { ok: true, id }
   }
 
+  /** 收掉手动回复的告警。写着“不确定、再接着看”的留着，等它自己的结论；平台已经说了不让发的，照旧收 */
+  function dropOperatorReplyAlerts(): void {
+    const unsure = (a: Alert): boolean => a.code === 'verifyMismatch' && state.recent.some((r) => r.checking && a.key === OPERATOR_REPLY_ALERT_KEY + r.id)
+    dropAlerts((a) => a.key?.startsWith(OPERATOR_REPLY_ALERT_KEY) === true && !unsure(a))
+  }
+
   /** 手动回复的结果：没发成就告警。不算进自动回复的连续失败，也不解除它的停用 */
   function onOperatorReplyResult(record: ActionRecord, res: ExecResult, known: boolean): void {
     if (res.ok && res.verified) {
       transition(record, 'succeeded', res.detail)
-      dropAlerts((a) => a.key === OPERATOR_REPLY_ALERT_KEY)
+      dropOperatorReplyAlerts()
       return
     }
     // 明确没发出去的，马上能再发同一句；说不准有没有发出去的不退，免得同一句话发两遍
@@ -1335,8 +1363,8 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     const detail = res.detail ?? (res.ok ? '发送后回读评论列表，没看到这条回复' : '页面操作失败')
     const failed = replyFailed(record, res, detail)
     // 单独一条：不能把“自动回复已停用”那条顶掉
-    dropAlerts((a) => a.key === OPERATOR_REPLY_ALERT_KEY)
-    const alertId = addAlert({ code: res.ok ? 'verifyMismatch' : 'pageActionFailed', feature: 'F4', key: OPERATOR_REPLY_ALERT_KEY, message: `${record.summary}：${detail}` })
+    dropOperatorReplyAlerts()
+    const alertId = addAlert({ code: res.ok ? 'verifyMismatch' : 'pageActionFailed', feature: 'F4', key: OPERATOR_REPLY_ALERT_KEY + record.id, message: `${record.summary}：${detail}` })
     followReply(failed, res, alertId)
   }
 
@@ -1836,8 +1864,8 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
         settleKeepWait()
         const prev = before.currentExplain
         const cur = state.currentExplain
-        // 还不知道谁在讲解的时候运营就点了停止：第一次读到的这个，不接
-        const held = keepHold === 'unread' && cur !== undefined
+        // 还不知道谁在讲解的时候运营就点了停止：第一次核对到的这个，不接
+        const held = keepHold === 'unread' && cur !== undefined && cur.unverifiedSince === undefined
         if (held) keepHold = { cartIndex: cur.cartIndex }
         if (cur && cur.unverifiedSince === undefined && cur.cartIndex !== onPage?.cartIndex) onPage = { cartIndex: cur.cartIndex, at: now() }
         if (cur === undefined) {
@@ -1933,7 +1961,8 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
 
     stopKeepExplain() {
       if (state.mode === 'paused') keepStoppedWhilePaused = true
-      const n = (state.keepExplain ?? state.currentExplain)?.cartIndex
+      const cur = state.currentExplain
+      const n = (state.keepExplain ?? (cur?.unverifiedSince === undefined ? cur : undefined))?.cartIndex
       keepHold = n !== undefined ? { cartIndex: n } : 'unread'
       batch(() => {
         stopKeep('运营点了停止')

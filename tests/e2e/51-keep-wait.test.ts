@@ -8,6 +8,8 @@
  * 4. 照直播现场的样子：软件刚打开，60 个商品（一行和真实的一样高）正在自动读，1 号那一行被滚走了，这时点“恢复” → 读完滚回来就接上。
  * 5. 同样的列表，8 号在讲解但不在第一屏，商品列表还没读到就点了“恢复”：第一屏里没有它也接着等，读到 8 号就接上；
  *    等的时候点了“不接了”，读到 8 号也不接、不弹。
+ * 6. 同样的列表，等着续弹 1 号时页面上其实已经换成 17 号、两行都没画出来：点“现在接上”不会把讲解换回 1 号；
+ *    点“不接了”以后读到 17 号也不接、不弹。
  *
  * 控制台上的按钮都用真的鼠标点。假页面用虚拟列表：滚出去的行连元素都没有，和真实中控台一样。
  */
@@ -301,6 +303,56 @@ it.skipIf(!enabled)('列表还没读到就点了恢复，又点了“不接了�
     expect(await m.explaining()).toBe(8)
     // 想接还是可以自己点
     await until('控制台有“接上持续讲解”', () => app.js('console', `!!${button('接上持续讲解')}`))
+    expect(await m.k.problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
+  } finally {
+    await app.close()
+  }
+})
+
+it.skipIf(!enabled)('等着续弹 1 号、页面上其实已经换成 17 号：点“现在接上”不会把讲解换回 1 号；点了“不接了”，读到 17 号也不接', { timeout: 120_000 }, async () => {
+  requireBuild()
+  const app = await launchWithScreen({ config, replay: '01:59 欢迎大家' })
+  try {
+    const m = waitKit(app)
+    await m.openLongList(1)
+    await until('60 个读全了，1 号在讲解', async () => {
+      const s = await m.k.state()
+      return s.cart?.length === 60 && !s.cartPartial && s.currentExplain?.cartIndex === 1
+    }, 30_000)
+    /** 列表停在 30 多号，1 号和 17 号都没画出来；讲解在别处（浏览页、手机）换成了 n 号 */
+    const switchedAway = async (n: number): Promise<void> => {
+      await m.click('console', '点“一键接管”', "document.querySelector('button.takeover')")
+      await until('已暂停', async () => (await m.k.state()).mode === 'paused')
+      await app.js('page', `__mock.scrollListTo(0); __mock.state.explaining = 1; __mock.scrollListTo(208); __mock.scrollListTo(0)`)
+      await until('1 号核对过', async () => { const cur = (await m.k.state()).currentExplain; return cur?.cartIndex === 1 && cur.unverifiedSince === undefined })
+      await app.js('page', `__mock.scrollListTo(32 * 208)`)
+      await until('1 号那一行读不到了', async () => (await m.k.state()).currentExplain?.unverifiedSince !== undefined)
+      await app.js('page', `__mock.state.explaining = ${n}`)
+      await m.resume()
+      await until('控制台写明在等 1 号', async () => (await m.bar()).includes('等着续弹 1 号'))
+    }
+    await m.resume()
+    await switchedAway(17)
+    await m.click('console', '点“现在接上”', button('现在接上'))
+    const pop = await m.k.waitRecent('去看过 1 号的结果', (r) => r.cartIndex === 1 && r.reason.type === 'manual' && r.status !== 'executing', 20_000)
+    expect(await m.explaining()).toBe(17)
+    expect(pop).toMatchObject({ kind: 'explainPop', status: 'failed', detail: expect.stringContaining('1 号现在不在讲解中') })
+    expect((await m.k.page()).clicks).toBe(0)
+    // 找 1 号的路上读到了 17 号在讲解：续 17 号
+    await until('接上 17 号', async () => (await m.k.state()).keepExplain?.cartIndex === 17)
+
+    await switchedAway(17)
+    await m.click('console', '点“不接了”', button('不接了'))
+    await until('不再等', async () => (await m.k.state()).keepWaiting === undefined)
+    const pops = await app.js('page', '__mock.state.pops')
+    await app.js('page', '__mock.scrollListTo(0)')
+    await until('1 号不在讲解了', async () => (await m.k.state()).currentExplain === undefined)
+    await app.js('page', '__mock.scrollListTo(15 * 208)')
+    await until('读到 17 号在讲解', async () => (await m.k.state()).currentExplain?.cartIndex === 17)
+    await sleep(11_000)
+    expect((await m.k.state()).keepExplain).toBeUndefined()
+    expect(await app.js('page', '__mock.state.pops')).toEqual(pops)
+    expect(await m.explaining()).toBe(17)
     expect(await m.k.problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
   } finally {
     await app.close()

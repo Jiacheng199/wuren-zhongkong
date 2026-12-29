@@ -987,7 +987,10 @@ function start(): void {
       getConfig: () => config.get().commentReply,
       // 模型接口由运营在开播配置里填；没配好就一个请求都不发
       getModelApi: () => getModelApi?.('reply'),
-      modelLimits: { onAlert: (message) => engine.raiseAlert({ code: 'other', feature: 'F4', message }) },
+      modelLimits: {
+        onAlert: (message) => engine.raiseAlert({ code: 'other', feature: 'F4', key: 'replyModel', message }),
+        onRecovered: () => engine.clearAlert('other', 'replyModel')
+      },
       // 给模型的只有知识库、商品表和产品信息表里能公开的几列（连同评论文字），不带昵称、账号、店铺 ID
       getContext: () => ({ knowledge: config.get().comments?.knowledge?.text, products: sessionProducts(), productsComplete: cartSweeper?.getStatus().complete === true }),
       whyNotAct: () => backgroundInfo?.whyNotAct()

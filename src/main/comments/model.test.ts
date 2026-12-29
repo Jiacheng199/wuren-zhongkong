@@ -245,6 +245,28 @@ describe('OpenAI 兼容客户端', () => {
     expect((error as Error).message.length).toBeLessThan(220)
   })
 
+  it.each<[string, (sent: string) => { status: number; body: string }]>([
+    ['报错', (sent) => ({ status: 400, body: `{"error":{"message":"bad input: ${sent}"}}` })],
+    ['200 里装着报错', (sent) => ({ status: 200, body: JSON.stringify({ error: { message: `bad input: ${sent}` } }) })],
+    ['评论正好落在截短的地方', (sent) => ({ status: 400, body: `${'x'.repeat(150)} ${sent}` })]
+  ])('服务商把评论原样带回来（%s）：记下的原因、抛出的错误、告警里都没有评论', async (_name, answer) => {
+    const calls: ModelCall[] = []
+    const alerts: string[] = []
+    const comment = '身高一六零  体重<一百>穿"几"码'
+    const model = createOpenAiCompatibleModel({
+      getApi: () => ({ ...API, onCall: (c) => void calls.push(c) }),
+      fetch: async (_u, init) => {
+        const sent = /<评论>(.*)<\/评论>/.exec((JSON.parse(init.body) as { messages: { content: string }[] }).messages[1]!.content)![1]!
+        const { status, body } = answer(sent)
+        return { ok: status === 200, status, text: async () => body }
+      }
+    })
+    await createLimitedModel(model, { alertAfterFailures: 1, onAlert: (m) => alerts.push(m) }).draft({ ...INPUT, comment })
+    expect(calls[0]!.failure).toMatchObject({ kind: 'error', error: expect.stringContaining('HTTP') })
+    expect(alerts).toHaveLength(1)
+    for (const leaked of ['身高', '一六零', '几']) expect(JSON.stringify([calls, alerts])).not.toContain(leaked)
+  })
+
   it('返回格式不像 OpenAI 兼容接口时抛错', async () => {
     const model = createOpenAiCompatibleModel({ getApi: () => API, fetch: () => Promise.resolve({ ok: true, status: 200, text: async () => '{}' }) })
     await expect(model.draft(INPUT, new AbortController().signal)).rejects.toThrow('OpenAI 兼容')
@@ -345,6 +367,25 @@ describe('没拿到用量的请求', () => {
     expect(await run(answer('busy', 503))).toEqual([])
     expect(await run(reject(lost('ENOTFOUND')))).toEqual([])
     expect(await run(reject(lost('ECONNREFUSED')))).toEqual([])
+  })
+
+  it('回的是 200、里面却是报错；密钥里有中文，请求根本没发出去：都不记，三处一样', async () => {
+    const { createIntentJudge } = await import('../voice/intentJudge')
+    const { createMediaJudge } = await import('../media/intentJudge')
+    const used = async (fetch: FetchLike | undefined, key = 'k'): Promise<unknown[]> => {
+      const onUsage = vi.fn()
+      const getApi = (): ModelApi => ({ url: 'https://llm.example.test/v1', model: 'm', key, onUsage })
+      await createOpenAiCompatibleModel({ getApi, fetch }).draft(INPUT, new AbortController().signal).catch(() => undefined)
+      await createIntentJudge({ getModelApi: getApi, fetch }).judge({ text: '讲解 3 号', candidates: [3], context: [], rule: { explain: true, cartIndex: 3 } })
+      await createMediaJudge({ getModelApi: getApi, fetch }).judge({ text: '播放', partial: false, context: [], trigger: '播放', cueName: '视频' })
+      return onUsage.mock.calls.map((c) => c.slice(1, 3))
+    }
+    const usage = { prompt_tokens: 10, completion_tokens: 0 }
+    expect(await used(answer({ error: { message: 'insufficient balance' } }))).toEqual([])
+    // 报错里带了用量的照记
+    expect(await used(answer({ error: { message: 'content filter' }, usage }))).toEqual([[usage, 'reply'], [usage, 'explain'], [usage, 'media']])
+    // 用真的 fetch：带着中文的密钥放不进请求头，还没连接就报错
+    expect(await used(undefined, '密钥填错了')).toEqual([])
   })
 
   it('正常回来的只记一次，不会又算成没拿到', async () => {

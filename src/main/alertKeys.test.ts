@@ -596,7 +596,7 @@ describe('评论、直播脚本', () => {
     })
     const model = createLimitedModel(
       { configured: true, draft: async () => { throw new Error('接口报错') } },
-      { alertAfterFailures: 1, onAlert: (message) => engine.raiseAlert({ code: 'other', feature: 'F4', message }) }
+      { alertAfterFailures: 1, onAlert: (message) => engine.raiseAlert({ code: 'other', feature: 'F4', key: 'replyModel', message }) }
     )
     try {
       recorder.setLive(Date.now(), 'seen')

@@ -8,6 +8,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ActionExecutor, ExecResult } from '@shared/engine'
 import { DEFAULT_LIMITS, DEFAULT_VOICE, type ActionRecord, type ActionRequest, type EngineState, type LogEntry, type Product, type SessionConfig, type TakeoverSource } from '@shared/types'
+import { createExecutor } from '../executor/executor'
+import { createFakeBridge } from '../executor/fakeBridge'
 import { createMemoryLogStore } from '../store'
 import { createEngine } from './index'
 
@@ -610,6 +612,91 @@ describe('恢复时核对不到谁在讲解：先等着，核对到了再接（R
     expect(waiting(t)).toBeUndefined()
     await tick(600_000)
     expect(logged(t, '等了')).toBe(false)
+  })
+
+  it('等着 3 号时点“现在接上”：只去弹 3 号的讲解卡，钉住页面上这一行，绝不点“讲解”；弹成了接上，不在讲解就如实说', async () => {
+    const t = await resumedAway()
+    t.engine.reportPage({ cart: CART.map((r) => ({ ...r, pageRowId: `row-${r.cartIndex}` })), currentExplain: AWAY })
+    t.results.push({ ok: false, verified: false, detail: '3 号现在不在讲解中，没有点“弹出讲解卡”' })
+    expect(t.engine.explainByOperator(3)).toEqual({ ok: true, message: '去页面上找 3 号了：还在讲解就再弹一次讲解卡，接上持续讲解；不在讲解就不点' })
+    await tick(0)
+    expect(t.calls[0]!.record).toMatchObject({ kind: 'explainPop', cartIndex: 3, pageTarget: { rowId: 'row-3', title: '袜子' } })
+    expect(t.keep()).toBeUndefined()
+    expect(t.engine.getState().alerts.map((a) => a.message)).toEqual([expect.stringContaining('3 号现在不在讲解中')])
+
+    await tick(2000)
+    expect(t.engine.explainByOperator(3)).toMatchObject({ ok: true })
+    await tick(0)
+    expect(t.kinds()).toEqual(['explainPop', 'explainPop'])
+    expect(t.keep()).toMatchObject({ cartIndex: 3, pageTarget: { rowId: 'row-3', title: '袜子' } })
+    expect(waiting(t)).toBeUndefined()
+  })
+
+  it.each([['在讲 2 号', 2], ['没有商品在讲解', undefined], ['3 号还在讲', 3]] as const)('等着 3 号、页面上其实%s时点“现在接上”：不会把讲解换到 3 号', async (_name, really) => {
+    const bridge = createFakeBridge()
+    for (const row of bridge.state.cart) row.explaining = row.cartIndex === really
+    const t = await resumedAway({ products: [] })
+    t.engine.setExecutor(createExecutor({ bridge }))
+    expect(t.engine.explainByOperator(3)).toMatchObject({ ok: true })
+    await tick(10_000)
+    expect(bridge.hits).toEqual(really === 3 ? ['pop:3'] : [])
+    expect(bridge.state.cart.filter((r) => r.explaining).map((r) => r.cartIndex)).toEqual(really === undefined ? [] : [really])
+    expect(t.keep()?.cartIndex).toBe(really === 3 ? 3 : undefined)
+  })
+
+  it('正在讲的那个号还没读到这一行时点“现在接上”：说清是列表没读到、怎么办，不说成页面上没有；别的号照旧', async () => {
+    const t = await resumedAway()
+    t.engine.reportPage({ ...FIRST_ROWS, cartUpdatedAt: Date.now() })
+    expect(t.engine.explainByOperator(3)).toEqual({ ok: false, message: '商品列表还没读到 3 号这一行。点操作台的“读全部商品”，读到就自动接上' })
+    expect(waiting(t)).toEqual({ reason: 'rowAway', cartIndex: 3 })
+    expect(t.engine.explainByOperator(9)).toEqual({ ok: false, message: '页面上没读到 9 号，先在页面上确认一下有没有这个商品' })
+    // 不等了就不会自动接，不能这么说
+    t.engine.stopKeepExplain()
+    expect(t.engine.explainByOperator(3)).toEqual({ ok: false, message: '商品列表还没读到 3 号这一行。点操作台的“读全部商品”，读到再点一次' })
+    expect(t.calls).toHaveLength(0)
+  })
+
+  it('等着 3 号时点了“不接了”：之后读到别的号早就在讲解，也不接、不弹；运营又点了讲解、之后又换了商品，照常', async () => {
+    const t = await resumedAway({ intervalSec: 10 })
+    t.engine.stopKeepExplain()
+    // 先读到 3 号不在讲解，再读到 1 号在讲解
+    t.engine.reportPage({ currentExplain: undefined })
+    t.engine.reportPage({ currentExplain: { cartIndex: 1 } })
+    await tick(600_000)
+    expect(t.keep()).toBeUndefined()
+    expect(t.calls).toHaveLength(0)
+    t.engine.reportPage({ currentExplain: { cartIndex: 2 } })
+    expect(t.keep()).toMatchObject({ cartIndex: 2 })
+
+    const again = await resumedAway()
+    again.engine.stopKeepExplain()
+    again.engine.noteManualAction('explain')
+    again.engine.reportPage({ currentExplain: { cartIndex: 1 } })
+    expect(again.keep()).toMatchObject({ cartIndex: 1 })
+  })
+
+  it('暂停期间核对不到 3 号时点了停止：恢复后读到别的号在讲解，也不接', async () => {
+    const t = setup({ intervalSec: 10 })
+    await keeping(t)
+    t.engine.takeover('button')
+    t.engine.reportPage({ cart: CART, currentExplain: AWAY })
+    t.engine.stopKeepExplain()
+    t.engine.resume()
+    t.engine.reportPage({ currentExplain: { cartIndex: 1 } })
+    await tick(60_000)
+    expect(t.keep()).toBeUndefined()
+    expect(t.calls).toHaveLength(0)
+  })
+
+  it('正在续弹 3 号（那一行滚出了屏幕）时点停止：只停 3 号，之后换了商品照常续', async () => {
+    const t = setup()
+    await keeping(t)
+    t.engine.reportPage({ currentExplain: AWAY })
+    t.engine.stopKeepExplain()
+    t.engine.reportPage({ currentExplain: { cartIndex: 3 } })
+    expect(t.keep()).toBeUndefined()
+    t.engine.reportPage({ currentExplain: { cartIndex: 1 } })
+    expect(t.keep()).toMatchObject({ cartIndex: 1 })
   })
 
   it('最多等 10 分钟：到点不再等、如实记日志；之后读回来也不自己接', async () => {

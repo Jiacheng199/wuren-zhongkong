@@ -154,6 +154,9 @@ function productBlock(p: ReplyModelProduct): string {
   return lines.join('\n')
 }
 
+/** 发给模型的评论：尖括号换掉，免得评论自己“关上”标签 */
+const sentComment = (input: ReplyModelInput): string => input.comment.replace(/[<>]/g, ' ').trim()
+
 /** 拼给模型的资料和评论。只用传进来的字段，不会带进昵称 */
 export function buildReplyMessages(input: ReplyModelInput): { role: 'system' | 'user'; content: string }[] {
   const parts: string[] = []
@@ -179,8 +182,8 @@ export function buildReplyMessages(input: ReplyModelInput): { role: 'system' | '
   if (input.currentExplain) {
     parts.push(`【正在讲解】${input.currentExplain.cartIndex} 号${input.currentExplain.title ? `：${input.currentExplain.title}` : ''}`)
   }
-  // 评论里的尖括号换掉，免得评论自己“关上”标签；资料里的尖括号可能是“脚长 < 25”，只去掉冒充评论的标签
-  const comment = input.comment.replace(/[<>]/g, ' ').trim()
+  // 资料里的尖括号可能是“脚长 < 25”，只去掉冒充评论的标签
+  const comment = sentComment(input)
   const material = parts.join('\n\n').replace(/<\s*\/?\s*评论\s*>/g, ' ')
   const avoid = (input.avoid ?? []).map((a) => a.trim()).filter(Boolean)
   const maxChars =
@@ -274,8 +277,11 @@ export function causeText(error: unknown): string {
 }
 
 export function recordUsage(api: ModelApi, body: unknown, feature: 'reply' | 'explain' | 'media'): void {
+  const usage = (body as { usage?: unknown } | null | undefined)?.usage
+  // 回的是 200、里面却是报错：和 HTTP 报错一样不记
+  if (!usage && isErrorBody(body)) return
   try {
-    api.onUsage?.(api.model, (body as { usage?: unknown } | null)?.usage, api.testing ? 'test' : feature, api.url)
+    api.onUsage?.(api.model, usage, api.testing ? 'test' : feature, api.url)
   } catch {
     // 统计失败不能影响直播
   }
@@ -283,13 +289,15 @@ export function recordUsage(api: ModelApi, body: unknown, feature: 'reply' | 'ex
 
 /** 域名解析不了、连不上：请求没送出去，不会收费 */
 const NOT_SENT = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT'])
+/** 密钥放不进请求头（有中文、换行）时 fetch 的报错 */
+export const UNSENDABLE_KEY = /ByteString|header value/i
 
 /**
  * 发了请求却没等到结果（超时、被取消、中途断线）：服务商可能照样收费，记一次“没拿到用量”，不编数。
- * 服务商明确报错的（HTTP 4xx、5xx）和根本没连上的不记。
+ * 服务商明确报错的（HTTP 4xx、5xx）、根本没连上的、密钥里有中文或换行发不出去的不记。
  */
 export function recordLost(api: ModelApi, error: unknown, feature: 'reply' | 'explain' | 'media'): void {
-  if (error instanceof ModelHttpError || NOT_SENT.has((error as { cause?: { code?: string } } | null)?.cause?.code ?? '')) return
+  if (error instanceof ModelHttpError || UNSENDABLE_KEY.test(causeText(error)) || NOT_SENT.has((error as { cause?: { code?: string } } | null)?.cause?.code ?? '')) return
   recordUsage(api, undefined, feature)
 }
 
@@ -320,10 +328,11 @@ export function usableApi(api: ModelApi | undefined): (ModelApi & { endpoint: st
 
 const MAX_ERROR_CHARS = 160
 
-/** 服务端报错原文：截短、把密钥（万一被回显）抹掉 */
-function shortError(body: string, key: string): string {
+/** 服务端报错原文：把密钥、问的那条评论（万一被回显）抹掉，再截短 */
+function shortError(body: string, key: string, said: readonly string[] = []): string {
   let s = body.replace(/\s+/g, ' ').trim()
   if (key) s = s.split(key).join('***')
+  for (const t of said) if (t.length >= 4) s = s.split(t).join('…')
   return s.length > MAX_ERROR_CHARS ? `${s.slice(0, MAX_ERROR_CHARS)}…` : s
 }
 
@@ -336,8 +345,8 @@ export class ModelHttpError extends Error {
   }
 }
 
-/** 发一次 chat completions，返回 choices[0].message.content */
-export async function chat(doFetch: FetchLike, api: ModelApi & { endpoint: string }, messages: { role: string; content: string }[], signal: AbortSignal): Promise<string> {
+/** 发一次 chat completions，返回 choices[0].message.content。said：报错里不许带出来的原话 */
+export async function chat(doFetch: FetchLike, api: ModelApi & { endpoint: string }, messages: { role: string; content: string }[], signal: AbortSignal, said?: readonly string[]): Promise<string> {
   let raw: string
   let status: number
   try {
@@ -349,7 +358,7 @@ export async function chat(doFetch: FetchLike, api: ModelApi & { endpoint: strin
     })
     raw = await res.text()
     status = res.status
-    if (!res.ok) throw new ModelHttpError(res.status, shortError(raw, api.key))
+    if (!res.ok) throw new ModelHttpError(res.status, shortError(raw, api.key, said))
   } catch (error) {
     recordLost(api, error, 'reply')
     throw error
@@ -364,7 +373,7 @@ export async function chat(doFetch: FetchLike, api: ModelApi & { endpoint: strin
   recordUsage(api, body, 'reply')
   const content = body.choices?.[0]?.message?.content
   if (typeof content !== 'string') {
-    throw isErrorBody(body) ? new ModelHttpError(status, shortError(raw, api.key)) : new ModelAnswerError('接口返回的格式不对（没有 choices[0].message.content），不像 OpenAI 兼容接口')
+    throw isErrorBody(body) ? new ModelHttpError(status, shortError(raw, api.key, said)) : new ModelAnswerError('接口返回的格式不对（没有 choices[0].message.content），不像 OpenAI 兼容接口')
   }
   return content
 }
@@ -403,9 +412,11 @@ export function createOpenAiCompatibleModel(options: OpenAiCompatibleOptions): R
       const api = current()
       if (!api) throw new Error('回复模型的接口没配')
       const since = Date.now()
+      const comment = sentComment(input).replace(/\s+/g, ' ')
       let content: string
       try {
-        content = await chat(doFetch, api, buildReplyMessages(input), signal)
+        // 报错多半是一段 JSON，里面的引号带着反斜杠
+        content = await chat(doFetch, api, buildReplyMessages(input), signal, [comment, JSON.stringify(comment).slice(1, -1)])
       } catch (error) {
         const why: unknown = signal.reason
         const ms = Date.now() - since

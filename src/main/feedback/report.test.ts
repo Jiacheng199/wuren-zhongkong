@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_LIMITS, DEFAULT_VOICE, type EngineState, type LogEntry, type SessionConfig } from '@shared/types'
 import type { FeedbackSectionId } from '@shared/feedback'
 import { createEngine } from '../engine'
+import { digestTips } from '../executor/replyTips'
 import { toLogInput } from '../media/log'
 import { createMemoryLogStore } from '../store'
 import { createRedactor } from './redact'
@@ -138,6 +139,22 @@ describe('过滤', () => {
     for (const leaked of ['一六零', '48 小时']) expect(JSON.stringify(out)).not.toContain(leaked)
     expect(out.find((s) => s.id === 'log')!.text).toContain('平台提示：发送太频繁，请稍后再试')
     expect(out.find((s) => s.id === 'alerts')!.text.split('\n')).toEqual([expect.stringMatching(/还在：回复评论：没发出去.*平台提示：发送太频繁，请稍后再试$/)])
+  })
+
+  it('平台提示里引用了别人的评论、被截短的回复：反馈里只留提示的意思，原文一个字都不带', async () => {
+    const reply = '亲，这款按皮鞋码拍'
+    const tips = digestTips(['评论“鞋子掉皮是不是假货”已被屏蔽', '回复"亲，这款按皮…"发送失败', '小明同学已下单 1 件'], `@小鹿爱吃糖 ${reply}`, reply, ['小鹿爱吃糖'])
+    const logStore = createMemoryLogStore()
+    const engine = createEngine({ logStore })
+    engine.setConfig({ ...config, commentReply: { enabled: true, level: 'confirm', minIntervalSec: 30, maxPerSession: 60 } })
+    engine.setExecutor({ execute: () => Promise.resolve({ ok: false, verified: false, pressed: true, detail: `没发出去：5 秒内没有读到${tips.text}` }) })
+    engine.resume()
+    const r = engine.submit({ kind: 'replyComment', feature: 'F4', level: 'confirm', replyText: `@小鹿爱吃糖 ${reply}`, replyBody: reply, summary: `回复“身高一六零穿几码”：${reply}`, reason: { type: 'comment', text: '身高一六零穿几码' } })
+    engine.confirm(r.id)
+    await vi.advanceTimersByTimeAsync(2000)
+    const out = buildSections(input({ now: Date.now(), logs: logStore.recent(100).reverse(), state: { ...state, alerts: engine.getState().alerts } }))
+    for (const leaked of ['掉皮', '假货', '皮鞋码', '这款按皮', '一六零', '小鹿', '小明']) expect(JSON.stringify(out)).not.toContain(leaked)
+    for (const id of ['log', 'alerts']) expect(out.find((s) => s.id === id)!.text).toContain('平台提示：评论「…」已被屏蔽；回复「…」发送失败')
   })
 
   it('触发那条日志已经找不到的告警，也认得出是回复评论', () => {
