@@ -72,7 +72,7 @@ export function ConsoleApp({ source, selfCheck, demo }: { source: ConsoleSource;
         <AppModeBar mode={source.appSettings} actions={actions} />
         <StatusPanel state={state} now={now} demo={demo} actions={actions} config={source.config} media={source.media} readOnly={readOnly} />
         <TakeoverButton state={state} actions={actions} now={now} hotkey={source.appSettings?.takeoverHotkey} />
-        <PendingPanel pending={state.pending} actions={actions} now={now} mode={source.appSettings} />
+        <PendingPanel pending={state.pending} actions={actions} now={now} mode={source.appSettings} page={source.pageWindow.state} />
         <AlertsPanel alerts={state.alerts} now={now} actions={actions} bgGuide={bgGuide} pageWindow={source.pageWindow} />
         <BackupNotice view={backupNotice(backup, state.alerts, now)} onClick={() => actions.openWindow('config', 'computer')} />
       </div>
@@ -365,7 +365,7 @@ function TakeoverButton({ state, actions, now, hotkey }: { state: EngineState; a
   )
 }
 
-function PendingPanel({ pending, actions, now, mode }: { pending: ActionRecord[]; actions: ConsoleActions; now: number; mode: AppMode | null }) {
+function PendingPanel({ pending, actions, now, mode, page }: { pending: ActionRecord[]; actions: ConsoleActions; now: number; mode: AppMode | null; page: PageWindowControl['state'] }) {
   const list = sortPending(pending)
   const box = useRef<HTMLElement>(null)
   const known = useRef<string[]>([])
@@ -385,16 +385,18 @@ function PendingPanel({ pending, actions, now, mode }: { pending: ActionRecord[]
       </h2>
       <div className="pending-list">
         {list.map((p) => (
-          <PendingCard key={p.id} record={p} actions={actions} now={now} mode={mode} />
+          <PendingCard key={p.id} record={p} actions={actions} now={now} mode={mode} page={page} />
         ))}
       </div>
     </section>
   )
 }
 
-function PendingCard({ record, actions, now, mode }: { record: ActionRecord; actions: ConsoleActions; now: number; mode: AppMode | null }) {
+function PendingCard({ record, actions, now, mode, page }: { record: ActionRecord; actions: ConsoleActions; now: number; mode: AppMode | null; page: PageWindowControl['state'] }) {
   if (isReply(record)) return <ReplyCard record={record} actions={actions} now={now} mode={mode} />
   const blocked = confirmBlocked(record.kind, mode)
+  const bg = page?.background
+  const waiting = record.confirmInBackground && (bg?.phase !== 'ready' || page?.rendering === 'stalled')
   const sec = remainingSec(record.deadlineAt, now)
   const ratio = remainingRatio(record, now)
   const cm = cardMode(record)
@@ -418,6 +420,13 @@ function PendingCard({ record, actions, now, mode }: { record: ActionRecord; act
       </div>
       <div className="pcard-summary">{record.summary}</div>
       <div className="pcard-reason">{reasonLabel(record.reason)}</div>
+      {waiting && (
+        <div className="pcard-readonly">
+          {bg?.phase === 'visible'
+            ? `先点“${bg.hasBrowseCopy ? '返回浏览页' : '开启后台运行'}”或切到其他标签，再确认讲解。`
+            : '等后台就绪后再确认讲解。'}
+        </div>
+      )}
       {cm !== 'executing' && (
         <div className="bar">
           <i style={{ width: `${ratio * 100}%` }} />
@@ -434,8 +443,8 @@ function PendingCard({ record, actions, now, mode }: { record: ActionRecord; act
           </button>
         ) : (
           <>
-            <button className={`btn btn-confirm${blocked ? ' is-blocked' : ''}`} disabled={blocked} aria-label={blocked ? READ_ONLY_CONFIRM_LABEL : undefined} onClick={() => actions.confirm(record.id)} title={blocked ? '只读模式：到开播配置里打开“允许软件在百应页面上操作”，再重开软件' : undefined}>
-              {blocked ? READ_ONLY_CONFIRM_LABEL : '确认'}
+            <button className={`btn btn-confirm${blocked ? ' is-blocked' : ''}`} disabled={blocked || waiting} aria-label={blocked ? READ_ONLY_CONFIRM_LABEL : undefined} onClick={() => actions.confirm(record.id)} title={blocked ? '只读模式：到开播配置里打开“允许软件在百应页面上操作”，再重开软件' : undefined}>
+              {blocked ? READ_ONLY_CONFIRM_LABEL : waiting ? '等后台就绪' : '确认'}
             </button>
             <button className="btn btn-cancel" onClick={() => actions.cancel(record.id)}>
               取消

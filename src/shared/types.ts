@@ -122,6 +122,8 @@ export interface ActionRecord extends ActionRequest {
   statusAt: number
   /** countdown / pendingConfirm 的到期时间 */
   deadlineAt?: number
+  /** 前台拦下的语音换品，等后台就绪后由运营确认 */
+  confirmInBackground?: true
   /** blocked / failed 的原因，给人看 */
   detail?: string
   /** 回复评论：按过回车、评论列表里还没看到，正在接着看。这时的 failed 不是最后的结果 */

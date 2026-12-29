@@ -283,6 +283,11 @@ it.skipIf(!enabled)('RD-0062：前台拦下口令后可开启后台再确认，�
         r.kind === 'explain' && r.reason.type === 'voice' && r.cartIndex === 3 && r.status !== 'executing')
     }, 18_000)
     expect(voice).toMatchObject({ status: 'pendingConfirm', level: 'confirm' })
+    await until('待确认卡提醒开启后台，前台禁用确认', () => app.js<boolean>('console',
+      "document.querySelector('.pcard .btn-confirm')?.disabled && document.querySelector('.pcard').innerText.includes('开启后台运行')"))
+    await app.js('console', `window.wzk.confirm(${JSON.stringify(voice.id)})`)
+    expect((await k.state()).pending).toMatchObject([{ id: voice.id, deadlineAt: voice.deadlineAt }])
+    expect((await k.state()).recent.some(r => r.id === voice.id)).toBe(false)
     expect(await app.run('return h.frontInputs')).toEqual([])
 
     // 直接在控制台操作台一键点“开启后台运行”：打开浏览副本、隐藏原页、自动就绪，引导条收起、等待告警清除，随后 1 号讲解在隐藏原页成功执行
@@ -295,11 +300,12 @@ it.skipIf(!enabled)('RD-0062：前台拦下口令后可开启后台再确认，�
       return hiddenWork && ready && guideGone && alertGone
     })
     expect((await k.state()).pending.some(r => r.id === voice.id)).toBe(true)
-    expect((await k.page()).clicks).toBe(0)
+    expect(await app.run('return h.home.executeJavaScript("__mock.state.clicks")')).toBe(0)
     await k.confirm(voice)
     const switched = await k.waitRecent('确认后在隐藏原页讲解 3 号', r => r.id === voice.id && r.status !== 'executing')
     expect(switched).toMatchObject({ status: 'succeeded', cartIndex: 3 })
-    expect(await k.page()).toMatchObject({ clicks: 1, explaining: 3 })
+    expect(await app.run('return h.home.executeJavaScript("__mock.state")')).toMatchObject({ clicks: 1, explaining: 3 })
+    expect(await app.run('return h.copy.executeJavaScript("__mock.state.clicks")')).toBe(0)
     expect(await app.js('console', 'window.wzk.explainNow(1)')).toMatchObject({ ok: true })
     const ok1 = await k.waitRecent('后台就绪后 1 号讲解成功', r => r.kind === 'explain' && r.cartIndex === 1 && r.id !== failed1.id && r.status !== 'executing')
     expect(ok1.status).toBe('succeeded')

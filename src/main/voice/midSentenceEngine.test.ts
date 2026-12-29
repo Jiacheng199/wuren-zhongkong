@@ -44,12 +44,13 @@ interface SetupOptions {
   cart?: { rows: number[]; partial?: true }
   /** 第几次点的时候页面被弹窗挡住 */
   busyAt?: number
+  backgroundReady?: () => boolean
 }
 
 async function setup(o: SetupOptions = {}) {
   let l!: AsrListeners
   const store = createMemoryLogStore()
-  const engine = createEngine({ logStore: store, allowAuto: true })
+  const engine = createEngine({ logStore: store, allowAuto: true, backgroundReady: o.backgroundReady })
   const mode = o.mode ?? 'direct'
   const config: SessionConfig = {
     products: Array.from({ length: 20 }, (_, i) => ({ id: `p${i + 1}`, cartIndex: i + 1, title: `商品${i + 1}`, aliases: [], price: 100 })),
@@ -67,6 +68,7 @@ async function setup(o: SetupOptions = {}) {
     execute: (r) =>
       new Promise((done) =>
         setTimeout(() => {
+          if (o.backgroundReady?.() === false) return done({ ok: false, verified: false, skipped: true, guardBlockKey: 'work:visible:missing' })
           if (++clicks === o.busyAt) return done({ ok: false, verified: false, pageBusy: true, detail: '页面被弹窗挡住' })
           if (r.kind === 'explain' && engine.getState().currentExplain?.cartIndex !== r.cartIndex) {
             shown.push(r.cartIndex!)
@@ -526,6 +528,25 @@ describe('说的就是正在讲的号，续弹断着', () => {
 })
 
 describe('没点成、改口、讲解关着', () => {
+  it.each([false, true])('RD-0107 后台就绪后，5 秒内明确再说一次同号也能切换，模型复核 %s', async (review) => {
+    let ready = false
+    const t = await setup({ review: review ? undefined : false, ms: 0, clickMs: 0, backgroundReady: () => ready })
+    await t.talk('讲解三号链接', { after: 100 })
+    const card = t.engine.getState().pending[0]!
+    expect(card).toMatchObject({ cartIndex: 3, status: 'pendingConfirm' })
+    await t.talk('讲解三号链接', { after: 100 })
+    expect(t.engine.getState().pending).toMatchObject([{ id: card.id, deadlineAt: card.deadlineAt }])
+    ready = true
+    await tick(1000)
+    expect(t.shown).toEqual([])
+    await t.talk('讲解三号链接', { after: 300 })
+    expect(t.shown).toEqual([3])
+    expect(t.engine.getState().pending).toEqual([])
+    t.engine.confirm(card.id)
+    await tick(2000)
+    expect(t.logs().filter(l => l.kind === 'explain' && l.status === 'succeeded')).toHaveLength(1)
+  })
+
   it('页面被弹窗挡住没点成：主播照告警说的在同一句里再说一遍，会再点', async () => {
     for (const page of [12, null]) {
       for (const gap of [A.slice(0, 12), A.slice(0, 45)]) {

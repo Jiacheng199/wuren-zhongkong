@@ -1081,7 +1081,7 @@ describe('持续讲解防刷屏与 5 → 6 → 1 四种状态回读分支', () =
 
   function createScenario() {
     const logStore = createMemoryLogStore()
-    const engine = createEngine({ logStore, allowAuto: true })
+    const engine = createEngine({ logStore, allowAuto: true, backgroundReady: () => !guardBlock })
     const cfg: SessionConfig = {
       products: [],
       voice: DEFAULT_VOICE,
@@ -1162,19 +1162,20 @@ describe('持续讲解防刷屏与 5 → 6 → 1 四种状态回读分支', () =
     expect(s.inputSentCount()).toBe(1)
   })
 
-  it('5 → 6 → 1 分支 A（首次被拦，页面未变）：6 号与 1 号失败绝不把 1 号标成成功，下一次续弹仍锁定 5 号，且不误拦后续 1 号口令', async () => {
+  it('5 → 6 → 1 分支 A（首次被拦，页面未变）：只保留 1 号卡，续弹仍锁定 5 号，后台就绪后不误拦新口令', async () => {
     const s = createScenario()
     await vi.advanceTimersByTimeAsync(25_000)
     const r6 = s.say(6)
     await vi.advanceTimersByTimeAsync(0)
-    expect(s.engine.getState().recent.find(r => r.id === r6.id)?.status).toBe('failed')
+    expect(s.engine.getState().pending).toMatchObject([{ id: r6.id, status: 'pendingConfirm' }])
     expect(s.engine.getState().keepExplain?.cartIndex).toBe(5)
 
     // 间隔超过 minClickIntervalMs（1 秒），再触发 1 号口令
     await vi.advanceTimersByTimeAsync(1500)
     const r1 = s.say(1)
     await vi.advanceTimersByTimeAsync(0)
-    expect(s.engine.getState().recent.find(r => r.id === r1.id)?.status).toBe('failed')
+    expect(s.engine.getState().recent.find(r => r.id === r6.id)?.status).toBe('cancelled')
+    expect(s.engine.getState().pending).toMatchObject([{ id: r1.id, status: 'pendingConfirm' }])
     expect(s.engine.getState().currentExplain?.cartIndex).toBe(5)
     expect(s.engine.getState().keepExplain?.cartIndex).toBe(5)
     expect(s.inputSentCount()).toBe(0)
@@ -1182,17 +1183,19 @@ describe('持续讲解防刷屏与 5 → 6 → 1 四种状态回读分支', () =
     // 页面未变，后台解除拦截后再次说 1 号：不会被误判“1 号正在讲解中”，可正常执行成功
     s.setGuardBlock(undefined)
     await vi.advanceTimersByTimeAsync(1500)
+    expect(s.inputSentCount()).toBe(0)
     const r1Again = s.say(1)
     await vi.advanceTimersByTimeAsync(0)
+    expect(s.engine.getState().recent.find(r => r.id === r1.id)?.status).toBe('cancelled')
     expect(s.engine.getState().recent.find(r => r.id === r1Again.id)?.status).toBe('succeeded')
     expect(s.inputSentCount()).toBe(1)
   })
 
-  it('5 → 6 → 1 分支 B/C（人工另处改为 1 或平台迟到回读到 1）：失败记录保持 failed，页面核实 1 号后可追溯切换续弹目标，且新 1 号口令不重复点', async () => {
+  it('5 → 6 → 1 分支 B/C（人工另处改为 1 或平台迟到回读到 1）：页面核实 1 号后撤卡、切换续弹目标，且新 1 号口令不重复点', async () => {
     const s = createScenario()
     const r1 = s.say(1)
     await vi.advanceTimersByTimeAsync(0)
-    expect(s.engine.getState().recent.find(r => r.id === r1.id)?.status).toBe('failed')
+    expect(s.engine.getState().pending).toMatchObject([{ id: r1.id, status: 'pendingConfirm' }])
     expect(s.inputSentCount()).toBe(0)
 
     // 8 秒后页面回读到 1 号已变为讲解中（人工另处操作或平台迟到回读）
@@ -1205,8 +1208,9 @@ describe('持续讲解防刷屏与 5 → 6 → 1 四种状态回读分支', () =
       ],
       currentExplainCartIndex: 1
     })
-    // 先前的 1 号失败记录绝不能被改成成功
-    expect(s.engine.getState().recent.find(r => r.id === r1.id)?.status).toBe('failed')
+    s.engine.confirm(r1.id)
+    expect(s.engine.getState().recent.find(r => r.id === r1.id)?.status).toBe('cancelled')
+    expect(s.inputSentCount()).toBe(0)
     // 持续讲解目标切换到 1 号，日志中明确可追溯来源为“页面回读”
     expect(s.engine.getState().keepExplain?.cartIndex).toBe(1)
     expect(s.logs().some(l => l.kind === 'explainPop' && l.summary.includes('开始持续讲解 1 号') && l.detail?.includes('页面回读'))).toBe(true)
@@ -1237,10 +1241,10 @@ describe('持续讲解防刷屏与 5 → 6 → 1 四种状态回读分支', () =
     expect(s.engine.getState().currentExplain?.cartIndex).toBe(5)
     expect(s.engine.getState().currentExplain?.unverifiedSince).toBeDefined()
 
-    // 1 号被护栏拦截失败：5 号仍保持 unverifiedSince，1 号绝不被标成正在讲解
+    // 1 号在等确认，5 号仍保持 unverifiedSince，1 号绝不被标成正在讲解
     const r1 = s.say(1)
     await vi.advanceTimersByTimeAsync(0)
-    expect(s.engine.getState().recent.find(r => r.id === r1.id)?.status).toBe('failed')
+    expect(s.engine.getState().pending).toMatchObject([{ id: r1.id, status: 'pendingConfirm' }])
     expect(s.engine.getState().currentExplain?.cartIndex).toBe(5)
     expect(s.engine.getState().keepExplain?.cartIndex).toBe(5)
 

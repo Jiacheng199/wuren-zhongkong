@@ -27,8 +27,6 @@ import {
   type GuardVerdict
 } from './sameSessionGuard'
 
-type GuardExecResult = ExecResult & { guardBlockKey?: string }
-
 /** 运营在控制台手动发的回复（RD-0026） */
 const isOperatorReply = (r: ActionRecord): boolean => r.kind === 'replyComment' && r.reason.type === 'comment' && r.reason.byOperator === true
 
@@ -372,7 +370,7 @@ export function installBackgroundExplain(
         cancelReason
       }))
     }
-    const blockWithGuard = (snap: PageSnapshotEx | undefined, fallbackKey: string, fallbackMessage: string): GuardExecResult => {
+    const blockWithGuard = (snap: PageSnapshotEx | undefined, fallbackKey: string, fallbackMessage: string): ExecResult => {
       const verdict = describeGuard(snap)
       const blockKey = verdict?.blockKey ?? fallbackKey
       const message = verdict?.actionMessage ?? fallbackMessage

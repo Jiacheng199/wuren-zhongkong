@@ -133,7 +133,10 @@ else start()
 function start(): void {
   const logStore = createLogStore({ dir: join(app.getPath('userData'), 'logs') })
   // 自动档 2026-12-14 起放开（CLAUDE.md 第 17 条）：默认仍是“确认”，运营在开播配置里手动选了“自动”才走倒数后自动执行
-  const engine = createEngine({ logStore, allowAuto: true, initialPausedBy: boot.crashed ? 'crashRecovery' : 'startup' })
+  const engine = createEngine({
+    logStore, allowAuto: true, initialPausedBy: boot.crashed ? 'crashRecovery' : 'startup',
+    backgroundReady: () => !pageStalled() && pageWindowState().background?.phase === 'ready'
+  })
   const hotkeys = createTakeoverHotkeys({
     shortcuts: globalShortcut,
     onTakeover: () => engine.takeover('hotkey'),

@@ -833,6 +833,11 @@ export function createVoice(options: VoiceOptions): Voice {
         finalReceived.add(result.sentenceId)
         if (finalReceived.size > 500) finalReceived.delete(finalReceived.values().next().value!)
       }
+      // 前台拦下时没有点击。允许主播另说一次，由引擎核对后台是否就绪。
+      if (partialId !== result.sentenceId) safeEngine('getState', () => {
+        const waiting = engine.getState().pending?.find(r => r.confirmInBackground)
+        if (waiting?.cartIndex !== undefined) stream.clearDedupe(waiting.cartIndex)
+      })
       partialId = result.isFinal ? undefined : result.sentenceId
       if (partialId && engineMode() === 'paused') interruptedId = partialId
       // 仍在暂停时照旧交给引擎拦截并记日志；恢复后不能把暂停前的半句当成新指令。
