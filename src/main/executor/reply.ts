@@ -24,7 +24,7 @@
  *
  * 任何一步对不上就停，不按回车。已经输入进去的字怎么办：
  * - 运营没有动过页面、焦点还在回复框上：用退格键把软件自己输入的字删掉，并确认删干净了（不留半截话给运营）；
- * - 运营动了页面（点了、按了键盘）或者一键接管：一下都不再动，字留在框里，在结果里写明请运营自己处理
+ * - 运营动了页面（点了、按了键盘）或者一键接管、页面切到前面这类被叫停：一下都不再动，字留在框里，在结果里写明请运营自己处理
  *   （这时再发按键可能删掉运营刚打的字，而且接管后不允许再有任何自动操作）；
  * - 字进了“给主播发消息”的输入框：不再动，写明请人工删掉。
  */
@@ -33,6 +33,7 @@ import type { ExecResult } from '@shared/engine'
 import type { ActionRecord } from '@shared/types'
 import type { InputState, LocateResultEx, LocateTargetEx, PageSnapshotEx } from '../../preload/page/protocol'
 import { formatReplyCoveredMessage } from './blockerMessage'
+import { PageNotReadyError } from './pageNotReady'
 
 export const COMMENT_INPUT = 'commentInput'
 export const HOST_MESSAGE_INPUT = 'hostMessageInput'
@@ -123,6 +124,11 @@ export function newComments(before: ReplyComment[], after: ReplyComment[]): Repl
   return after.slice()
 }
 
+/** 运营点了讲解，回复让路 */
+export const YIELD_TO_EXPLAIN = '运营点了讲解'
+/** 页面没有新的一帧时最多等这么久。后面还有两次点击间隔和回读，引擎 15 秒就算超时 */
+const UNDRAWN_WAIT_MS = 3000
+
 class Aborted extends Error {}
 /** 运营动了页面：停手，而且不再碰回复框 */
 class Interrupted extends Error {}
@@ -152,6 +158,8 @@ export async function runReply(ctx: ReplyContext, record: ActionRecord, signal: 
   const check = (): void => {
     if (signal.aborted) throw new Aborted()
   }
+  /** 被谁叫停的：不是接管时，叫停的地方会给原因 */
+  const stopped = (): string => `已中止（${typeof signal.reason === 'string' ? signal.reason : '一键接管'}）`
   const guarded = async <T>(promise: Promise<T>): Promise<T> => {
     const value = await promise
     check()
@@ -243,13 +251,22 @@ export async function runReply(ctx: ReplyContext, record: ActionRecord, signal: 
     const before = await guarded(bridge.readComments())
 
     // 3. 点一下回复框
-    const found = await guarded(bridge.locate({ type: 'input', key: COMMENT_INPUT }))
+    // 页面卡一下、没有新的一帧时等一等再找，和讲解一样；不然卡一两秒这条就丢了
+    let found = await guarded(bridge.locate({ type: 'input', key: COMMENT_INPUT }))
+    if ((found as LocateResultEx).undrawn) {
+      found = await waitFor(async () => {
+        found = await bridge.locate({ type: 'input', key: COMMENT_INPUT })
+        return (found as LocateResultEx).undrawn ? undefined : found
+      }, UNDRAWN_WAIT_MS) ?? found
+      check()
+    }
     ctx.step('locate', `评论回复框 found=${found.found} visible=${String(found.visible)}`)
     if (!found.found || !found.rect) return fail('页面上找不到评论回复框，没有发')
     if (!acceptable(found.text)) return fail(`找到的输入框提示语是“${found.text ?? ''}”，不像评论回复框，没有往里填`)
     const foundEx = found as LocateResultEx
     // 被弹窗挡住：一下都没点、什么都没填，不算“没发出去”（不计入连续失败）
     if (foundEx.hidden === 'covered') return { ...fail(formatReplyCoveredMessage(foundEx.blockerKind)), pageBusy: true }
+    if (foundEx.undrawn) return { ...fail('百应页面没有在刷新，看到的位置可能是旧的，没有点回复框，也没有发'), pageBusy: true }
     if (!found.visible) return fail('评论回复框被遮住了或不在屏幕内，没有发')
     await ctx.waitClickSlot(signal)
     check()
@@ -322,20 +339,23 @@ export async function runReply(ctx: ReplyContext, record: ActionRecord, signal: 
       return { ok: true, verified: false, detail: `已按回车、回复框已清空，但 ${seconds} 秒内评论列表里没有读到“${brief(text)}”，不确定有没有发出去` }
     }
     ctx.step('verify', '回复框没有清空')
-    // 按了回车但框里的字还在：多半没发出去。运营没动过页面的话把字删掉，免得留在框里
+    // 按了回车但框里的字还在：多半没发出去，也可能只是页面反应慢。运营没动过页面的话把字删掉，免得留在框里
     let how: string
     try {
       how = await tidyUp()
     } catch {
-      how = '已中止（一键接管），回复框里可能留着没发出去的字，请手动删掉'
+      how = `${stopped()}，回复框里可能留着没发出去的字，请手动删掉`
     }
-    return fail(`按了回车，但 ${seconds} 秒内回复框没有清空，评论应该没有发出去。${how}`)
+    return { ...fail(`按了回车，但 ${seconds} 秒内回复框没有清空，评论可能没有发出去，请到百应评论区看一眼。${how}`), pressed: true }
   } catch (error) {
     if (error instanceof Aborted) {
-      if (phase === 'before') return fail('已中止（一键接管），没有输入，也没有发送')
-      if (phase === 'clicked') return fail('已中止（一键接管）：只点了一下回复框，没有输入，也没有发送')
-      if (phase === 'typed') return fail(`已中止（一键接管）：回复框里留着没发出去的“${brief(text)}”，没有按回车，请手动删掉或自己发出去`)
-      return { ok: true, verified: false, detail: '已中止（一键接管）：已经按了回车，有没有发出去没有确认，请看一下评论列表' }
+      if (phase === 'before') return fail(`${stopped()}，没有输入，也没有发送`)
+      if (phase === 'clicked') return fail(`${stopped()}：只点了一下回复框，没有输入，也没有发送`)
+      if (phase === 'typed') return fail(`${stopped()}：回复框里留着没发出去的“${brief(text)}”，没有按回车，请手动删掉或自己发出去`)
+      return {
+        ok: true, verified: false, detail: `${stopped()}：已经按了回车，有没有发出去没有确认，请看一下评论列表`,
+        ...(signal.reason === YIELD_TO_EXPLAIN && { yielded: true })
+      }
     }
     if (phase === 'sent') return { ok: true, verified: false, detail: `已经按了回车，但回读时出错（${error instanceof Error ? error.message : String(error)}），有没有发出去没有确认` }
     if (error instanceof Interrupted) {
@@ -344,12 +364,14 @@ export async function runReply(ctx: ReplyContext, record: ActionRecord, signal: 
     }
     const message = error instanceof Error ? error.message : String(error)
     const prefix = error instanceof Bail ? message : `页面操作出错：${message}`
+    // 点之前页面没就绪：一下都没点，和被弹窗挡住一样不计入连续失败
+    if (phase === 'before' && error instanceof PageNotReadyError) return { ...fail(`${message}，没有发送`), pageBusy: true }
     if (phase !== 'typed') return fail(`${prefix}，没有发送`)
     if (error instanceof Bail && !error.tidy) return fail(`${prefix}。没有按回车，也没有再动页面`)
     try {
       return fail(`${prefix}，没有按回车。${await tidyUp()}`)
     } catch {
-      return fail(`${prefix}，没有按回车。已中止（一键接管），回复框里可能留着没发出去的字，请手动删掉`)
+      return fail(`${prefix}，没有按回车。${stopped()}，回复框里可能留着没发出去的字，请手动删掉`)
     }
   }
 }

@@ -16,6 +16,7 @@ import type { Engine, LogStore } from '@shared/engine'
 import type { AutomationLevel, SessionConfig, VoiceCommand } from '@shared/types'
 import { realTimers, type AsrError, type AsrState, type StreamingAsr, type Timers } from './asr/types'
 import type { MicChoice, MicDevice, MicSource, MicStatusReport } from './channels'
+import { DEFAULT_MIC_ALERT_KEY } from './devices'
 import { createMicMonitor, type MicMonitorOptions } from './mic'
 import { analyzeFrame } from './mic'
 import { createMicWatchdog, type MicDiagnostics, type MicProblem, type MicWatchdogConfig, type MicWatchState } from './micWatchdog'
@@ -962,11 +963,11 @@ export function createVoice(options: VoiceOptions): Voice {
             } catch (err) {
               emit({ type: 'internalError', where: 'mic.stop', message: errText(err) })
             }
-            await mic.start(device)
+            await openMic(mic)
           },
-          onAlert: (message) => {
+          onAlert: (message, gaveUp) => {
             emit({ type: 'micError', message })
-            guard('micAlert', () => monitor?.raise(message))()
+            guard('micAlert', () => monitor?.raise(message, gaveUp))()
           },
           onState: (state, problem): void => emit({ type: 'micWatch', state, ...(problem ? { problem } : {}), reconnects: watchdog?.diagnostics().reconnects ?? 0 })
         })
@@ -995,20 +996,43 @@ export function createVoice(options: VoiceOptions): Voice {
     if (!asrActive && lastLoudAt === now) evaluate('sound')
   }
 
-  /** 麦克风打不开不抛错：告警（micSilent 码，恢复有信号时由电平监测清掉），识别照常连着 */
+  /** “选中的麦克风没找到，已改用系统默认”现在挂着的文字；没这回事为 '' */
+  let defaultMicText = ''
+  let usedDefault = false
+  const clearDefaultMic = (): void => {
+    if (!defaultMicText) return
+    defaultMicText = ''
+    safeEngine('clearAlert', () => engine.clearAlert('micSilent', DEFAULT_MIC_ALERT_KEY))
+  }
+  /** 打开麦克风；这次用的不是系统默认顶替的，就收掉“已改用系统默认” */
+  const openMic = async (source: MicSource): Promise<void> => {
+    usedDefault = false
+    await source.start(device)
+    if (!usedDefault) clearDefaultMic()
+  }
+
+  /** 麦克风打不开不抛错：告警（micSilent 码，由电平监测统一提和收），识别照常连着 */
   const startMic = async (): Promise<void> => {
     if (!mic || !provider.needsAudio) return
     monitor?.start()
     watchdog?.started()
     try {
-      await mic.start(device)
+      await openMic(mic)
     } catch (err) {
       onMicError(`打开麦克风失败：${errText(err)}`)
     }
   }
-  const onMicError = (message: string): void => {
+  const onMicError = (message: string, kind?: 'fallback'): void => {
     emit({ type: 'micError', message })
-    safeEngine('raiseAlert', () => engine.raiseAlert({ code: 'micSilent', feature: 'F2', message }))
+    if (kind !== 'fallback') {
+      guard('micAlert', () => monitor?.openFailed(message))()
+      return
+    }
+    usedDefault = true
+    // 重新接的时候又报一样的：已经提过（或运营已经关掉），不再提
+    if (message === defaultMicText) return
+    defaultMicText = message
+    safeEngine('raiseAlert', () => engine.raiseAlert({ code: 'micSilent', feature: 'F2', key: DEFAULT_MIC_ALERT_KEY, message }))
   }
   const cleanup = async (): Promise<void> => {
     cancelJudge('识别会话已结束')
@@ -1029,6 +1053,7 @@ export function createVoice(options: VoiceOptions): Voice {
       emit({ type: 'internalError', where: 'mic.stop', message: errText(err) })
     }
     guard('monitor.stop', () => monitor?.stop())()
+    clearDefaultMic()
     guard('watchdog.stop', () => watchdog?.stopped())()
     try {
       await provider.stop()
@@ -1079,6 +1104,7 @@ export function createVoice(options: VoiceOptions): Voice {
             if (prevSubscribedMode === 'paused' && state.mode !== 'paused') stream.clearDedupe()
             prevSubscribedMode = state.mode
             if (state.mode === 'paused' && partialId) interruptedId = partialId
+            if (state.mode === 'paused') watchdog?.paused()
             const pendingJudge = judging
             if (pendingJudge) {
               if (state.mode === 'paused' || !liveForJudge()) cancelJudge(state.mode === 'paused' ? '等模型时已暂停' : '等模型时已下播')
@@ -1149,6 +1175,9 @@ export function createVoice(options: VoiceOptions): Voice {
         } catch (err) {
           emit({ type: 'internalError', where: 'mic.stop', message: errText(err) })
         }
+        // 运营换了麦克风：上一个的告警都不算了，从头看
+        guard('monitor.stop', () => monitor?.stop())()
+        clearDefaultMic()
         await startMic()
       }
     },

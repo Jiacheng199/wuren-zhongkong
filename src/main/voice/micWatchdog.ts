@@ -109,8 +109,8 @@ export interface MicWatchdogOptions {
   canAct: () => boolean
   timers?: Timers
   config?: Partial<MicWatchdogConfig>
-  /** 要告警（换告警文字）；同一种 realertMs 内只调一次；文字里不带设备 ID。收告警由电平监测按 signal.ts 的规则做 */
-  onAlert?: (message: string) => void
+  /** 要告警（换告警文字）；同一种 realertMs 内只调一次；文字里不带设备 ID；gaveUp 是接不上、不再自己试了。收告警由电平监测按 signal.ts 的规则做 */
+  onAlert?: (message: string, gaveUp: boolean) => void
   /** 状态变了（给日志用） */
   onState?: (state: MicWatchState, problem?: MicProblem) => void
 }
@@ -124,6 +124,8 @@ export interface MicWatchdog {
   status(report: MicStatusReport): void
   /** 运营换了麦克风等：停下来的也重新试 */
   reset(): void
+  /** 暂停了：两次检查之间就恢复的也算恢复过，停下来的重新试 */
+  paused(): void
   diagnostics(): MicDiagnostics
 }
 
@@ -176,7 +178,7 @@ export function createMicWatchdog(options: MicWatchdogOptions): MicWatchdog {
     const last = alertedAt.get(kind)
     if (last !== undefined && now - last < cfg.realertMs) return
     alertedAt.set(kind, now)
-    safe(() => options.onAlert?.(message))
+    safe(() => options.onAlert?.(message, kind === 'failed'))
   }
 
   /** 刚接上：重新计时 */
@@ -229,7 +231,7 @@ export function createMicWatchdog(options: MicWatchdogOptions): MicWatchdog {
         alert(
           'deviceSilent',
           `麦克风接着，但一直没有声音（重新接了 ${cfg.maxSilentAttempts} 次也一样）：请检查麦克风的静音开关、线有没有插好、` +
-            '开播配置里选的是不是主播用的那个麦克风；插拔或换了设备后软件会自己再试'
+            'Windows 设置 → 系统 → 声音 → 输入里选的是不是主播用的那个麦克风；插拔或换了设备后软件会自己再试'
         )
         return
       }
@@ -240,7 +242,7 @@ export function createMicWatchdog(options: MicWatchdogOptions): MicWatchdog {
         alert(
           'failed',
           `麦克风接不上（${MIC_PROBLEM_TEXT[problem]}，已经重试了 ${cfg.maxAttempts} 次）：请检查麦克风有没有插好、有没有被别的软件独占，` +
-            '接好后点“恢复”或在开播配置里重新选一次麦克风，软件会再试'
+            '接好后点“一键接管”再点“恢复”，软件会再试'
         )
         return
       }
@@ -356,6 +358,9 @@ export function createMicWatchdog(options: MicWatchdogOptions): MicWatchdog {
       freshStart()
       // 正在重开的让它做完；停下来的、等着重试的都清零重来
       if (state !== 'restarting') setState('ok')
+    },
+    paused() {
+      couldAct = false
     },
     diagnostics() {
       return {

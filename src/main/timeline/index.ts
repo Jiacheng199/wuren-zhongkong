@@ -184,7 +184,7 @@ export function createTimeline(options: TimelineOptions): Timeline {
     if (skipped.has(id)) return
     const built = buildRequest(rule, phase, config, engine.getState().levels)
     if (!built.ok) {
-      if (!built.skip) engine.raiseAlert({ code: 'other', feature: 'F0', message: `直播脚本「${rule.name}」没执行：${built.why}` })
+      if (!built.skip) engine.raiseAlert({ code: 'other', feature: 'F0', key: rule.id, message: `直播脚本「${rule.name}」没执行：${built.why}` })
       return
     }
     const record = engine.submit(built.request)

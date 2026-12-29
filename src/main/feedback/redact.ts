@@ -2,7 +2,7 @@
  * 反馈往外发之前的过滤。自动带上的日志、告警、报错都从这里过：
  * 1. 密钥：已知原文整串抹掉，长得像密钥的也抹掉（用云端备份的 scrubText），另加飞书机器人地址。
  * 2. 账号、店铺 ID：网址只留域名，8 位以上的数字（店铺 ID、商品编号、手机号）、邮箱、Windows 用户名抹掉。
- * 3. 评论和回复：回复评论的那几条日志只留“发生了什么”，不留文字。
+ * 3. 评论和回复：回复评论的那几条日志（运营手动回复的也算）只留“发生了什么”，不留文字。
  * 4. 口令原话：主播可能念到观众昵称，从日志里抹掉，单独放一块，默认不带。
  */
 import type { LogEntry } from '@shared/types'
@@ -78,7 +78,8 @@ export function createRedactor(known: readonly LogEntry[], secrets: readonly str
 
   const text = (raw: string): string => {
     let out = raw
-    for (const s of replies) out = out.split(s).join('回复评论')
+    // 告警在它后面还会引用回复原文，手动回复常常只有两三个字，下面按原文替换替不到，引号里的整段去掉
+    for (const s of replies) if (out.includes(s)) out = dropQuoted(out.split(s).join('回复评论'))
     // 没对上号的（那条日志更早）：认得出是回复评论的，引号后面整段不要
     if (REPLY.test(out)) out = out.replace(/回复[“"][\s\S]*/, '回复评论（内容没带）')
     for (const s of commentTexts) out = out.split(s).join('（评论没带）')
@@ -90,7 +91,8 @@ export function createRedactor(known: readonly LogEntry[], secrets: readonly str
     text,
     entry(e) {
       if (isReply(e)) {
-        return { summary: '回复评论', detail: text(dropQuoted(replyReason(e))) }
+        const byOperator = e.reason?.type === 'comment' && e.reason.byOperator
+        return { summary: byOperator ? '运营手动回复' : '回复评论', detail: text(dropQuoted(replyReason(e))) }
       }
       // 模型写的原因可能转述了主播念到的昵称，原文对不上，直接去掉
       const summary = e.mediaJudge ? e.summary.replace(/(模型判断(?:要播|不播))（[\s\S]*）(?=，用时)/, '$1') : e.summary

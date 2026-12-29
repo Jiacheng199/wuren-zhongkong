@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { Engine, ExecResult } from '@shared/engine'
+import type { ActionRecord } from '@shared/types'
 import type { PageRules } from '@shared/adapter'
 import { PAGE_EVENTS_EX, type PageSnapshotEx } from '../../preload/page/protocol'
 import { createPageBridge, type PageBridgeEx } from './bridge'
@@ -10,9 +11,9 @@ import { createCartCatalog, type CartCatalog } from './cartCatalog'
 import { canRead, hiddenHint, hiddenWorkPage, originalExplain, unreadableHint, workPageFault } from './hiddenWorkPage'
 import { formatRecheckCoveredMessage, isModalBlockedReason } from './blockerMessage'
 import { browseGuard } from './browseGuard'
-import { COMMENT_INPUT } from './reply'
+import { COMMENT_INPUT, YIELD_TO_EXPLAIN } from './reply'
 import type { ExecutorOptions } from './executor'
-import { PageNotReadyError } from './pageNotReady'
+import { assertDrawn, PageNotReadyError } from './pageNotReady'
 import { liveKey, pairedBridge, sessionKey, settleExplain } from './pairedExplain'
 import { createRenderWatch } from './renderWatch'
 import {
@@ -21,11 +22,15 @@ import {
   classifyBackgroundGuard,
   createDiagnosticLog,
   identityChanged,
+  STALLED_KEY,
   type BackgroundExplainState,
   type GuardVerdict
 } from './sameSessionGuard'
 
 type GuardExecResult = ExecResult & { guardBlockKey?: string }
+
+/** 运营在控制台手动发的回复（RD-0026） */
+const isOperatorReply = (r: ActionRecord): boolean => r.kind === 'replyComment' && r.reason.type === 'comment' && r.reason.byOperator === true
 
 /** 续弹时页面没就绪，连着这么多次以内只跳过，再多就算失败（和执行器里页面点不了时一样） */
 const NOT_READY_SKIP_LIMIT = 6
@@ -121,7 +126,9 @@ export function installBackgroundExplain(
   catalog: CartCatalog,
   readOnly = false,
   onSummonOriginal?: () => void,
-  overrideManualWhileRunning?: () => boolean
+  overrideManualWhileRunning?: () => boolean,
+  /** 原页停止刷新了：不点、不滚，等它恢复（RD-0026） */
+  isStalled?: () => boolean
 ) {
   // 单页夹具只用于隔离联调的旧执行器用例，不能用于真实页面。
   if (!BaseWindow || (!app.isPackaged && process.env['WZK_MOCK'] === '1' && process.env['WZK_E2E_PIPE'] && process.env['WZK_E2E_SINGLE_PAGE'] === '1')) return
@@ -140,20 +147,28 @@ export function installBackgroundExplain(
   const seen = createCartCatalog()
   let catalogKey: string | undefined
   let active: AbortController | undefined
+  let activeRecord: ActionRecord | undefined
+  /** 正在发的回复已经开始往回复框里打字 */
+  let typing = false
+  /** 打了字以后运营点了讲解：发走就让路 */
+  let yieldWanted = false
   let cutoff = -Infinity
+  /** 运营点讲解的时间：在这之前排着的让路，运营手动发的回复除外 */
+  let manualCutoff = -Infinity
   let lastManual: string | undefined
   let disposed = false
   /** 续弹连着几次没就绪 */
   let notReadyPops = 0
-  const interrupt = () => {
+  /** 原因会写进回复的结果里给运营看，见 reply.ts */
+  const interrupt = (why: string) => {
     cutoff = Date.now()
-    active?.abort()
+    active?.abort(why)
   }
   const onExplainIntent = () => {
-    if (!overrideManual()) interrupt()
+    if (!overrideManual()) interrupt('运营在百应页面上操作了')
   }
   const work = hiddenWorkPage(host, front, source, visible => {
-    if (visible && (original || !page)) interrupt()
+    if (visible && (original || !page)) interrupt('百应页面切到了前面')
     if (!visible) {
       lastPopGuardAlertKey = undefined
       lastBlockKey = undefined
@@ -165,7 +180,7 @@ export function installBackgroundExplain(
     page = undefined
     lastPopGuardAlertKey = undefined
     lastBlockKey = undefined
-    interrupt()
+    interrupt(reason ?? '软件正在退出')
     seen.clear()
     work.invalidate()
     old?.close()
@@ -185,7 +200,7 @@ export function installBackgroundExplain(
   let bound = false
   const browser = browseGuard(front, rules, engine, (attached) => {
     bound = attached
-    interrupt()
+    interrupt(attached ? '打开了浏览页' : '关掉了浏览页')
     const old = page
     page = undefined
     old?.close()
@@ -206,14 +221,25 @@ export function installBackgroundExplain(
   const sceneChanged = (snap: PageSnapshotEx) =>
     liveKey(snap) !== catalogKey && (!lastLive || identityChanged(lastSnap, snap))
   const originalOnly = () => bound || (!page && work.allowed())
+  const stalled = () => isStalled?.() === true && originalOnly()
   const describeGuard = (snap?: PageSnapshotEx): GuardVerdict | undefined => classifyBackgroundGuard({
     snap: snap ?? lastSnap,
     workState: work.state(),
     browse: browser.info(),
     hasIndependentPage: !!page,
     blocked,
-    readOnly
+    readOnly,
+    stalled: stalled()
   })
+  /** 现在为什么不能在页面上操作，和 execute 开头拦下的条件一致；能操作返回 undefined。只问不告警。只读由引擎说 */
+  const whyNotAct = (): string | undefined => {
+    if (readOnly) return
+    const needsHidden = !lastSnap || !liveKey(lastSnap) || originalOnly()
+    if (!blocked && !stalled() && browser.allowed() && (!needsHidden || (!page && work.allowed()))) return
+    const guard = describeGuard()
+    if (guard && !guard.blockKey.startsWith('work:visible')) return guard.actionMessage
+    return `百应页面正在前面显示着，软件不会去点。切到别的标签，或者点“${browser.attached() ? '返回浏览页' : '后台运行'}”以后再发`
+  }
   const getState = (): BackgroundExplainState => {
     const browse = browser.info()
     const idInfo = analyzeIdentity(lastSnap, browse.conflict)
@@ -277,6 +303,12 @@ export function installBackgroundExplain(
     refresh()
   }
   const off = [
+    // 规则热更新、退回以后，已经开着的浏览副本和独立后台页也换；以后新开的用新规则
+    source.onRules?.(next => {
+      rules = next
+      browser.setRules(next)
+      void page?.bridge.setRules(next).catch(() => undefined)
+    }) ?? (() => {}),
     engine.subscribe(state => {
       if (state.mode !== lastMode) {
         lastMode = state.mode
@@ -284,14 +316,17 @@ export function installBackgroundExplain(
           blocked = false
           lastPopGuardAlertKey = undefined
           lastBlockKey = undefined
-        } else interrupt()
+        } else interrupt('一键接管')
       }
       const manual = state.recent[0]
       if (manual?.status !== 'executing' || manual.reason.type !== 'manual' || manual.id === lastManual ||
           (manual.kind !== 'explain' && manual.kind !== 'explainPop')) return
       lastManual = manual.id
-      cutoff = Math.max(cutoff, manual.createdAt - 1)
-      active?.abort()
+      manualCutoff = manual.createdAt - 1
+      // 运营手动发的、已经开始打字的回复不掐：停在半路会把字留在回复框里，后面的回复就都发不出去；讲解排在它后面，晚一两秒
+      if (!activeRecord || isOperatorReply(activeRecord)) return
+      if (typing) yieldWanted = true
+      else active?.abort(YIELD_TO_EXPLAIN)
     }),
     source.onSnapshot(snap => {
       const changed = sceneChanged(snap)
@@ -310,7 +345,7 @@ export function installBackgroundExplain(
       }
     }),
     source.onManualAction(action => {
-      if (!overrideManual() && (action.kind === 'explain' || action.kind === 'explainPop' || action.kind === 'replyComment')) interrupt()
+      if (!overrideManual() && (action.kind === 'explain' || action.kind === 'explainPop' || action.kind === 'replyComment')) interrupt('运营在百应页面上操作了')
     })
   ]
   const execute: NonNullable<ExecutorOptions['backgroundAction']> = async (record, parent, run) => {
@@ -339,7 +374,8 @@ export function installBackgroundExplain(
       const message = verdict?.actionMessage ?? fallbackMessage
       lastBlockKey = blockKey
       recordDiag(snap, false, 'none', blockKey)
-      if (blockKey !== 'guard:blocked' && blockKey !== 'guard:readOnly') {
+      // 停止刷新的告警由主进程统一发，这里不重复
+      if (blockKey !== 'guard:blocked' && blockKey !== 'guard:readOnly' && blockKey !== STALLED_KEY) {
         if (!isAutoPop || lastPopGuardAlertKey !== blockKey) {
           engine.raiseAlert({ code: 'backgroundUnavailable', message })
         }
@@ -354,16 +390,20 @@ export function installBackgroundExplain(
       recordDiag(lastSnap, false, 'none', 'unsupportedKind')
       return { ...cancelled, detail: '后台无法安全核对改价或发放，请在百应手动操作' }
     }
-    if (disposed || parent.aborted || record.createdAt <= cutoff) {
+    // 运营后来才点确认的卡片、后来才轮到的回复，按那时候算，不能因为卡片出得早就悄悄作废
+    const since = reply || record.level === 'confirm' ? record.statusAt : record.createdAt
+    if (disposed || parent.aborted || since <= cutoff || (since <= manualCutoff && !isOperatorReply(record))) {
       recordDiag(lastSnap, false, 'none', disposed ? 'disposed' : parent.aborted ? 'aborted' : 'staleBeforeCutoff')
       return cancelled
     }
+    if (stalled()) return blockWithGuard(lastSnap, STALLED_KEY, '百应原页没有在刷新，没有操作')
     const before = engine.getState().currentExplain
     const previous = before?.productId && record.kind === 'explain' && before.cartIndex !== record.cartIndex
       ? seen.rows().find(r => r.cartIndex === before.cartIndex && r.productId === before.productId && r.title === before.title)
       : undefined
     const controller = new AbortController()
     active = controller
+    activeRecord = record
     const signal = AbortSignal.any([controller.signal, parent])
     let inputSent = false
     let currentSnap: PageSnapshotEx | undefined = lastSnap
@@ -438,8 +478,24 @@ export function installBackgroundExplain(
         }
         await verify()
         const locate = () => back.locate({ type: 'input', key: COMMENT_INPUT, passive: true })
+        let entered = false
+        let gone = false
+        /** 字发走以后已经读过一遍评论列表 */
+        let looked = false
         const replyResult = await run({
-          getSnapshot: back.getSnapshot, locate, readComments: back.readComments, readInput: back.readInput,
+          getSnapshot: back.getSnapshot, locate,
+          readComments: async () => {
+            const comments = await back.readComments()
+            looked = gone
+            return comments
+          },
+          readInput: async (key) => {
+            // 字已经发走，看了一遍列表还没出现，剩下的只是等：运营点的讲解先走
+            if (looked && yieldWanted) controller.abort(YIELD_TO_EXPLAIN)
+            const box = await back.readInput(key)
+            if (entered && key === COMMENT_INPUT && box.found && !box.value) gone = true
+            return box
+          },
           clickAt: (rect, s) => back.clickAt(rect, s, async () => {
             await verify()
             const hit = await locate()
@@ -447,12 +503,13 @@ export function installBackgroundExplain(
             if (hit.found && !hit.visible && hit.hidden === 'covered') {
               throw Error(formatRecheckCoveredMessage(hit.blockerKind, '评论回复框'))
             }
+            assertDrawn(hit)
             if (!hit.visible || !hit.rect || hit.rect.x !== rect.x || hit.rect.y !== rect.y ||
                 hit.rect.width !== rect.width || hit.rect.height !== rect.height) throw Error('后台回复框位置变化')
             markInput()
           }),
-          insertText: async (text, s) => { await verify(); markInput(); return back.insertText(text, s) },
-          pressEnter: s => back.pressEnter(s, async () => { await verify(); markInput() }),
+          insertText: async (text, s) => { await verify(); typing = true; markInput(); return back.insertText(text, s) },
+          pressEnter: async s => { await back.pressEnter(s, async () => { await verify(); markInput() }); entered = true },
           pressKey: (key, n, s) => { check(); markInput(); return back.pressKey(key, n, s, check) }
         }, signal)
         recordDiag(snap, inputSent, replyResult.ok && replyResult.verified ? 'verified' : replyResult.ok ? 'mismatch' : inputSent ? 'unchanged' : 'none', replyResult.ok ? undefined : 'replyFailed')
@@ -517,6 +574,9 @@ export function installBackgroundExplain(
     } finally {
       original = false
       active = undefined
+      activeRecord = undefined
+      typing = false
+      yieldWanted = false
     }
   }
   function dispose() {
@@ -541,9 +601,9 @@ export function installBackgroundExplain(
   host?.once('closed', dispose)
   return {
     execute, dispose,
-    work, originalOnly, describeGuard, getState,
+    work, originalOnly, describeGuard, whyNotAct, getState,
     diagnostics: diags.recent,
-    ready: () => browser.allowed() && !blocked && !disposed && (!engine.getState().pausedAt || engine.getState().mode === 'running' || engine.getState().pausedBy === 'startup'),
+    ready: () => browser.allowed() && !blocked && !disposed && !stalled() && (!engine.getState().pausedAt || engine.getState().mode === 'running' || engine.getState().pausedBy === 'startup'),
     reader(key: string) {
       if (disposed || blocked || catalogKey !== key || active) throw Error('正在等待同场后台页')
       return open(key).bridge

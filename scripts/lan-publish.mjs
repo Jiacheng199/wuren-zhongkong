@@ -8,7 +8,8 @@
  * 2) 发布纯前端 UI 热更新（直接在 Mac mini 构建 + 签名 + 落盘，2 秒上线）：
  *    node scripts/lan-publish.mjs ui --version <ui版本号> [--min-app 0.1.138] [--channel stable] [--renderer-dir out/renderer]
  * 3) 发布百应规则热更新：
- *    node scripts/lan-publish.mjs rules --version <规则版本号> [--min-app 0.1.138] [--channel stable]
+ *    node scripts/lan-publish.mjs rules --version <规则版本号> --rules-file <规则 JSON> [--min-app 0.1.138] [--max-app 0.1.146] [--channel stable]
+ *    --max-app 不写就用仓库里最新安装包的版本：规则只管到这一版，以后的新版用自带的规则。
  */
 import { createHash, sign, verify } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
@@ -131,6 +132,15 @@ export function publishLanInstaller(options) {
   }
 }
 
+/** 规则管到哪一版为止：没指定就是现在发布着的最新安装包。不写上限的话，它会一直盖过以后新版自带的规则 */
+function rulesMaxAppVersion(options, updatesDir) {
+  if (options.maxAppVersion) return options.maxAppVersion
+  const yml = join(updatesDir, 'latest.yml')
+  const version = existsSync(yml) ? parseLatestYml(readFileSync(yml, 'utf8')).version : ''
+  if (!version) throw new Error(`不知道规则该管到哪一版：${updatesDir} 里没有 latest.yml，请用 --max-app 写明现在最新的软件版本`)
+  return version
+}
+
 export function publishLanHotfix(kind, options) {
   const updatesDir = resolve(expandHome(options.updatesDir || DEFAULT_UPDATES_DIR))
   const stageDir = mkdtempSync(join(tmpdir(), `wzk-lan-hf-${kind}-`))
@@ -145,27 +155,29 @@ export function publishLanHotfix(kind, options) {
             rendererDir: resolve(options.rendererDir || 'out/renderer'),
             outDir: stageDir,
             privateKeyPath: options.privateKeyPath,
-            notes: options.notes
+            note: options.notes
           })
         : buildRulesHotfix({
             version: options.version,
             minAppVersion: options.minAppVersion || '0.1.135',
-            maxAppVersion: options.maxAppVersion,
+            maxAppVersion: rulesMaxAppVersion(options, updatesDir),
             channels: options.channels || ['stable'],
+            rulesFile: options.rulesFile,
             outDir: stageDir,
             privateKeyPath: options.privateKeyPath,
-            notes: options.notes
+            note: options.notes
           })
 
-    // 先拷贝压缩包/产物，最后原子切换 manifest.json
-    const artifactRel = built.manifest.artifactPath
-    atomicCopy(join(stageDir, artifactRel), join(updatesDir, artifactRel))
-    const manifestRel = kind === 'ui' ? 'hotfix/ui-manifest.json' : 'hotfix/rules-manifest.json'
-    atomicCopy(join(stageDir, manifestRel), join(updatesDir, manifestRel))
+    // 先拷贝压缩包/产物，最后原子切换 manifest.json。客户端从 <源地址>/hotfix/ 下取这两个文件
+    const artifactRel = `hotfix/${built.manifest.artifact.path}`
+    atomicCopy(built.artifactPath, join(updatesDir, artifactRel))
+    const manifestRel = `hotfix/${basename(built.manifestPath)}`
+    atomicCopy(built.manifestPath, join(updatesDir, manifestRel))
 
     return {
       kind,
       version: built.manifest.version,
+      maxAppVersion: built.manifest.maxAppVersion,
       artifactPath: artifactRel,
       manifestPath: manifestRel,
       keyFingerprint: built.envelope.keyFingerprint,
@@ -194,6 +206,7 @@ function parseCli(argv) {
     else if (tok === '--max-app') opts.maxAppVersion = next()
     else if (tok === '--channel') opts.channels = next().split(',').map((s) => s.trim()).filter(Boolean)
     else if (tok === '--renderer-dir') opts.rendererDir = next()
+    else if (tok === '--rules-file') opts.rulesFile = next()
     else if (tok === '--notes') opts.notes = next()
     else if (tok === '-h' || tok === '--help') opts.help = true
     else throw new Error(`未知参数：${tok}`)
@@ -219,7 +232,7 @@ if (isEntrypoint()) {
     } else if (opts.sub === 'ui' || opts.sub === 'rules') {
       if (!opts.version) throw new Error(`${opts.sub} 模式需要 --version <版本号>`)
       const res = publishLanHotfix(opts.sub, opts)
-      console.log(`[lan-publish] ${opts.sub} 热更新已签名发布到局域网仓库：${res.version} (fingerprint=${res.keyFingerprint}) -> ${res.updatesDir}`)
+      console.log(`[lan-publish] ${opts.sub} 热更新已签名发布到局域网仓库：${res.version}${res.maxAppVersion ? `，管到软件 ${res.maxAppVersion} 为止` : ''} (fingerprint=${res.keyFingerprint}) -> ${res.updatesDir}`)
     } else {
       throw new Error(`未知子命令：${opts.sub}`)
     }

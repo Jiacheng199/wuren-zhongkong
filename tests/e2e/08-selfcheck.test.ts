@@ -110,6 +110,32 @@ describe.skipIf(!enabled)('联调：开播自检', () => {
     expect((await k.state()).levels).toEqual({ F1: 'off', F2: 'off', F3: 'off' })
   })
 
+  it('页面读取自己提的“找不到”和自检的告警各管各的：页面恢复了，自检那条还在（讲解还关着）；再自检通过，页面上还缺的那条也还在', async () => {
+    const missing = async (feature?: string) => (await k.state()).alerts.filter((a) => a.code === 'elementMissing' && a.feature === feature).map((a) => a.message)
+    // 改名的页面缺着东西满 15 秒，页面读取也提一条
+    await until('页面读取提了找不到', async () => (await missing()).length === 1, 40_000)
+    expect(await missing('F0')).toHaveLength(1)
+
+    // 页面恢复正常：页面读取的那条收掉；功能还关着，自检的那条要还看得见
+    await k.switchPage('')
+    await until('页面读取的那条收掉了', async () => (await missing()).length === 0)
+    expect((await k.state()).levels).toEqual({ F1: 'off', F2: 'off', F3: 'off' })
+    expect(await missing('F0')).toHaveLength(1)
+    const shown = await k.consoleText()
+    expect(shown).toMatch(/开播自检：页面上找不到需要的元素，已关闭.*讲解/)
+    expect(shown).toContain('再点一次“开播自检”会重新打开')
+
+    // 页面上在线人数没了：不影响自检打开功能，但一直缺着
+    await app.js('page', `[...document.querySelectorAll('body *')].filter((e) => !e.children.length && e.textContent.trim() === '在线人数').forEach((e) => e.parentElement.remove())`)
+    await until('提了找不到在线人数', async () => (await missing()).some((m) => m.includes('在线人数')), 40_000)
+    await k.recordInput()
+    const report = await recheck()
+    expect(report.disabled).toEqual({})
+    expect(await missing('F0')).toEqual([])
+    expect(await missing()).toEqual([expect.stringContaining('在线人数')])
+    expect(await k.consoleText()).toContain('找不到：在线人数')
+  })
+
   it('页面恢复正常后重新检查：元素找到了，档位按配置恢复，告警收掉', async () => {
     await k.switchPage('')
     await k.recordInput()
@@ -131,7 +157,7 @@ describe.skipIf(!enabled)('联调：开播自检', () => {
 
   it('每次自检写一条日志；自检全程只读页面，没有任何点击和键盘输入', async () => {
     const logs = app.logs().filter((l) => l['kind'] === 'selfCheck')
-    expect(logs).toHaveLength(5)
+    expect(logs).toHaveLength(6)
     expect(logs[2]!['summary']).toContain('已关闭')
     expect(await k.inputs()).toEqual([])
     expect((await k.page()).clicks).toBe(0)

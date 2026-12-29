@@ -1,5 +1,7 @@
 import { memo, useEffect, useState } from 'react'
+import type { ConsoleComment } from '@shared/consoleComments'
 import type { CommentAssistantState } from '../../main/comments/types'
+import { CommentList, newerThan } from './CommentList'
 import { formatClock } from './format'
 import './commentActivity.css'
 
@@ -9,6 +11,8 @@ interface Props {
   live: boolean
   paused: boolean
   stalled: boolean
+  /** 配置里回复要不要带“@昵称 ”：手动回复默认跟着它 */
+  mentionAuthor?: boolean
 }
 
 export function commentSummary(state: Snapshot | null, { live, paused, stalled }: Props): string {
@@ -27,7 +31,24 @@ export function commentSummary(state: Snapshot | null, { live, paused, stalled }
   return notes.join(' · ')
 }
 
-/** 一条固定摘要，展开看最近五条。只显示采集时间和处理结果。 */
+/** 控制台自己的评论通道，带原话和昵称。旧版主程序没有这个接口时一直是 null */
+function useConsoleComments(): ConsoleComment[] | null {
+  const [rows, setRows] = useState<ConsoleComment[] | null>(null)
+  useEffect(() => {
+    const api = window.wzk
+    if (!api?.getConsoleComments || !api.onConsoleComments) return
+    let initial = true
+    const off = api.onConsoleComments((next) => {
+      initial = false
+      setRows(next)
+    })
+    void api.getConsoleComments().then((next) => { if (initial) setRows(next) }, () => undefined)
+    return () => { initial = false; off() }
+  }, [])
+  return rows
+}
+
+/** 一条固定摘要，不带原话和昵称；展开看最近的评论，可以逐条手动回复 */
 export const CommentActivity = memo(function CommentActivity(props: Props) {
   const [state, setState] = useState<Snapshot | null>(null)
   useEffect(() => {
@@ -42,7 +63,27 @@ export const CommentActivity = memo(function CommentActivity(props: Props) {
     void api.getComments().then((s) => { if (initial) update(s) }, () => undefined)
     return () => { initial = false; off() }
   }, [])
-  const rows = props.live ? state?.activity ?? [] : []
+  const comments = useConsoleComments()
+  const [open, setOpen] = useState(false)
+  // 写回复、鼠标在上面动的时候列表停在这一刻：新评论不往上顶，正在写的那条不会跳走、挤掉
+  const [held, setHeld] = useState<ConsoleComment[] | null>(null)
+  const listed = props.live && !!comments?.length
+  useEffect(() => {
+    if (!listed) setHeld(null)
+  }, [listed])
+  if (listed) {
+    const newer = held ? newerThan(held, comments) : 0
+    return (
+      <details className="comment-activity" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
+        <summary className={open && held ? 'is-held' : undefined}>
+          <strong>最近评论</strong> {open && held ? `列表先不动${newer ? ` · 又来了 ${newer} 条` : ''}` : commentSummary(state, props)}
+        </summary>
+        {(open || held) && <CommentList comments={comments} held={held} onHold={setHeld} paused={props.paused} mentionAuthor={props.mentionAuthor === true} />}
+      </details>
+    )
+  }
+  // 旧版主程序：只有时间和处理结果
+  const rows = props.live && !comments ? state?.activity ?? [] : []
   const summary = <><strong>最近评论</strong> {commentSummary(state, props)}</>
   return rows.length > 1 ? (
     <details className="comment-activity">

@@ -21,6 +21,8 @@ export interface PublishLanHotfixOptions {
   maxAppVersion?: string
   channels?: string[]
   rendererDir?: string
+  /** rules 必填：规则 JSON 的路径 */
+  rulesFile?: string
   updatesDir?: string
   privateKeyPath?: string
   notes?: string
@@ -29,6 +31,7 @@ export interface PublishLanHotfixOptions {
 export interface PublishLanHotfixResult {
   kind: 'ui' | 'rules'
   version: string
+  maxAppVersion?: string
   artifactPath: string
   manifestPath: string
   keyFingerprint: string

@@ -9,7 +9,6 @@ import { statusView, type StatusView } from '../backup-config/logic'
 
 /** 这几种告警到开播配置里能处理：点“去设置”打开哪一页。其余告警没有按钮 */
 const ALERT_SECTION: Partial<Record<AlertCode, ConfigSection>> = {
-  micSilent: 'computer',
   asrError: 'computer',
   backupFailed: 'computer',
   mediaPlayFailed: 'media',

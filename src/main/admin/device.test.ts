@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import type { EngineState } from '@shared/types'
 import { createModelApiStore } from '../config/modelApi'
 import { createFileConfigStore } from '../config/store'
+import { createEngine } from '../engine'
 import { createDevice, sanitizeLiveDiagnostics } from './device'
 import { usageMeter } from './usage'
 import { PROBE_LIMIT, pair, seal, unseal, type LiveDiagnosticsWire } from './wire'
@@ -28,6 +29,13 @@ it('配对仅限内网，篡改密文、重放到不同挑战或方向均无效'
   expect(() => unseal(key, 'change/b', msg)).toThrow()
   expect(() => unseal(key, 'report/a', msg)).toThrow()
   expect(() => unseal(key, 'change/a', msg.slice(1))).toThrow()
+})
+
+it('告警超过 8 条：给后台看的是最新的 8 条', () => {
+  const engine = createEngine({})
+  for (let i = 1; i <= 10; i++) engine.raiseAlert({ code: 'other', key: String(i), message: `第 ${i} 条` })
+  const device = createDevice({ dir, config: createFileConfigStore({ dir, allowAuto: true }), modelApi: createModelApiStore({ dir, safeStorage: storage }), storage, version: 'mock', state: engine.getState, editing: () => false, secrets: () => [], usage: () => [] })
+  expect(device.snapshot().alerts.map((a) => a.message)).toEqual([10, 9, 8, 7, 6, 5, 4, 3].map((i) => `第 ${i} 条`))
 })
 
 it('管理后台只改授权字段，保留商品和发送方式，阻止直播中、编辑中或过期的更改', async () => {

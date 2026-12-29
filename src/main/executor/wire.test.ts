@@ -725,7 +725,7 @@ describe('该把页面调出来的信号', () => {
     await vi.advanceTimersByTimeAsync(4999)
     expect(signals).toEqual([])
     await vi.advanceTimersByTimeAsync(1)
-    expect(signals).toEqual([{ reason: 'notConsole', message: '百应页面不在直播中控台上了，请调出页面看一下，回到中控台后收回', at: 10_018_000, detail: '页面在抖店后台' }])
+    expect(signals).toEqual([{ reason: 'notConsole', message: '百应页面不在直播中控台上了，请点标签栏的“直播中控台”回去', at: 10_018_000, detail: '页面在抖店后台' }])
     // 一直在别处：不重复报
     emit({ page: 'shopAdmin' })
     await vi.advanceTimersByTimeAsync(20_000)

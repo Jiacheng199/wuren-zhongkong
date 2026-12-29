@@ -383,7 +383,7 @@ export function connectPageToEngine(bridge: Pick<PageBridgeEx, 'onSnapshot' | 'o
       return
     }
     notConsoleSignaled = true
-    signal('notConsole', '百应页面不在直播中控台上了，请调出页面看一下，回到中控台后收回', lastNonConsoleKind === 'shopAdmin' ? '页面在抖店后台' : '页面在别的网址上')
+    signal('notConsole', '百应页面不在直播中控台上了，请点标签栏的“直播中控台”回去', lastNonConsoleKind === 'shopAdmin' ? '页面在抖店后台' : '页面在别的网址上')
   }
 
   const onSnapshot = (snap: PageSnapshotEx): void => {
@@ -567,6 +567,8 @@ export interface InstallOptions {
    * 不传默认返回 true；集成会话可传入 `() => config.get().overrideManualWhileRunning !== false`。
    */
   overrideManualWhileRunning?: () => boolean
+  /** 藏着的原页是不是停止刷新了（见 ./stallGuard）：停着时不点、不滚 */
+  isStalled?: () => boolean
   /**
    * 读全部商品（见 ./cartSweep）。运营手动要求（adapter.sweeper.readAll()）总是可以用；
    * 传了 sweep 才会空闲时自动读，whyNotAllowed / isAllowed 由集成会话组合（比如页面收在后台、页面在刷新）。
@@ -603,6 +605,7 @@ export interface PageAdapterBackground {
   getState(): BackgroundExplainState
   diagnostics(): SameSessionDiag[]
   describeGuard(snap?: PageSnapshotEx): GuardVerdict | undefined
+  whyNotAct(): string | undefined
 }
 
 export interface PageAdapter {
@@ -659,7 +662,8 @@ export function installPageAdapter(options: InstallOptions): PageAdapter {
     connection.catalog,
     false,
     options.onSummonOriginal,
-    overrideManual
+    overrideManual,
+    options.isStalled
   )
   const inner = createExecutor({
     ...options.executor,
@@ -673,7 +677,7 @@ export function installPageAdapter(options: InstallOptions): PageAdapter {
         reason: isIdle ? 'idleModal' : 'covered',
         message: isIdle
           ? `百应弹出“检测到您长时间未操作”保护弹窗，挡住了${info.label}，软件没有点。${IDLE_MODAL_HINT}`
-          : `${info.label}被页面上的弹窗或浮层挡住了，软件没有点。请调出页面看一下，关掉弹窗后收回，再手动恢复`,
+          : `${info.label}被页面上的弹窗或浮层挡住了，软件没有点。请在百应页面上把它关掉`,
         at: Date.now(),
         ...(info.blocker ? { detail: `挡在上面的是 ${info.blocker}` } : {})
       })
@@ -709,7 +713,8 @@ export function installPageAdapter(options: InstallOptions): PageAdapter {
           background: {
             getState: background.getState,
             diagnostics: background.diagnostics,
-            describeGuard: background.describeGuard
+            describeGuard: background.describeGuard,
+            whyNotAct: background.whyNotAct
           }
         }
       : {}),

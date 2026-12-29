@@ -15,15 +15,16 @@ export function charCount(text: string): number {
   return [...text].length
 }
 
-/** 回复从哪来：模型按知识库起草，还是标准答案库原文 */
+/** 回复从哪来：运营自己写的、模型按知识库起草，还是标准答案库原文 */
 export interface ReplySource {
-  kind: 'model' | 'answer'
+  kind: 'operator' | 'model' | 'answer'
   label: string
   /** 模型起草的要提醒运营先看内容 */
   hint?: string
 }
 
 export function replySource(reason: ActionRecord['reason']): ReplySource {
+  if (reason.type === 'comment' && reason.byOperator) return { kind: 'operator', label: '运营手动' }
   if (reason.type === 'comment' && reason.byModel) {
     return { kind: 'model', label: '模型起草', hint: '模型按知识库起草的，先看一眼内容再点确认' }
   }

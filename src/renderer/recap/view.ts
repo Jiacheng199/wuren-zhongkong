@@ -130,6 +130,7 @@ export function sections(r: RecapReport): { title: string; rows: [string, string
       rows: rows(
         ['人工干预', `${operator.interventions} 次：确认 ${operator.confirms}，取消 ${operator.cancels}，接管 ${operator.takeovers.reduce((n, t) => n + t.count, 0)}${operator.takeovers.length ? `（${counts(operator.takeovers)}）` : ''}`],
         ['自己点讲解', `页面上 ${operator.manualOnPage} 次（取消讲解可能也算在内），操作台 ${operator.manualOnPanel} 次`],
+        ['自己回复评论', r.manualReplies && `发出 ${r.manualReplies.sent} 条${r.manualReplies.failed ? `，没发成 ${r.manualReplies.failed} 条` : ''}`],
         ['软件自己暂停', counts(operator.autoPauses)]
       )
     },

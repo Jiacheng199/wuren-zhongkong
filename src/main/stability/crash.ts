@@ -14,6 +14,9 @@ export interface CrashedPage {
   id: number
   isDestroyed(): boolean
   reload(): void
+  /** 进程现在还是没了的（webContents.isCrashed） */
+  isCrashed?(): boolean
+  getURL?(): string
 }
 
 export interface RenderGoneDetails {
@@ -32,7 +35,7 @@ export interface CrashGuardDeps {
   exit: (code: number) => void
   /** 弹一个错误框（dialog.showErrorBox）；不再自动重启时用 */
   showError?: (title: string, message: string) => void
-  /** 给页面起个运营看得懂的名字：百应页面 / 控制台 / 界面窗口 */
+  /** 给页面起个运营看得懂的名字：中控台页面 / 控制台界面 / 提词屏 / 界面窗口 */
   labelOf?: (page: CrashedPage) => string
   /** 只读、不参与执行的页面：崩了只记日志，由打开它的模块自己重开 */
   readOnlyPage?: (page: CrashedPage) => boolean
@@ -52,6 +55,8 @@ export interface CrashGuard {
   onRenderGone(page: CrashedPage, details: RenderGoneDetails): void
   /** GPU 等子进程没了：只写日志（Electron 会自己把它拉起来） */
   onChildGone(details: { type: string; reason: string; name?: string }): void
+  /** 运营点了“恢复”：哪几条页面崩溃的告警（key）可以收掉。不再重新加载、还没活过来的那个页面不算，它的告警要留着 */
+  settled(): string[]
   dispose(): void
 }
 
@@ -112,6 +117,8 @@ export function createCrashGuard(deps: CrashGuardDeps): CrashGuard {
   let fatalHandled = false
   const reloadTimes = new Map<number, number[]>()
   const reloadTimers = new Map<number, ReturnType<typeof setTimeout>>()
+  /** 告警还没收掉的页面；stuck 是反复崩溃、已经不再重新加载的 */
+  const gone = new Map<string, { page: CrashedPage; stuck: boolean }>()
 
   return {
     onUncaughtException(error) {
@@ -148,7 +155,10 @@ export function createCrashGuard(deps: CrashGuardDeps): CrashGuard {
     onRenderGone(page, details) {
       // 正常关闭窗口也会触发，不算崩溃
       if (details.reason === 'clean-exit') return
-      const label = deps.labelOf?.(page) ?? '界面'
+      let label = '界面窗口'
+      attempt(() => {
+        label = deps.labelOf?.(page) ?? label
+      })
       const reason = REASON_LABEL[details.reason] ?? details.reason
       let readOnly = false
       attempt(() => {
@@ -160,7 +170,9 @@ export function createCrashGuard(deps: CrashGuardDeps): CrashGuard {
       const at = now()
       const times = (reloadTimes.get(page.id) ?? []).filter((t) => at - t < reloadWindowMs)
       const reloading = times.length < maxReloads
-      attempt(() => deps.engine.raiseAlert(renderGoneAlert(label, reason, reloading)))
+      const key = String(page.id)
+      gone.set(key, { page, stuck: !reloading })
+      attempt(() => deps.engine.raiseAlert(renderGoneAlert(label, reason, reloading, key)))
       if (!reloading) {
         reloadTimes.set(page.id, times)
         return
@@ -182,6 +194,12 @@ export function createCrashGuard(deps: CrashGuardDeps): CrashGuard {
     onChildGone(details) {
       if (details.reason === 'clean-exit') return
       log(`子进程退出：${details.type}${details.name ? `（${details.name}）` : ''}，${REASON_LABEL[details.reason] ?? details.reason}`)
+    },
+
+    settled() {
+      const keys = [...gone].filter(([, { page, stuck }]) => !stuck || page.isDestroyed() || page.isCrashed?.() === false).map(([key]) => key)
+      for (const key of keys) gone.delete(key)
+      return keys
     },
 
     dispose() {

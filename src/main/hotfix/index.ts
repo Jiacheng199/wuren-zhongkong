@@ -5,7 +5,7 @@
  * 1. 统一协调百应读取规则（rulesHotfix）与纯静态前端界面（uiHotfix）两条独立轨道；
  * 2. 管理本机灰度分组（<userData>/hotfix/channel.json，0600 原子写入）；
  * 3. 安装版严格锁定内置 Ed25519 公钥与 HTTPS 升级源（复用 updater/config.ts），严禁任何开发期环境变量覆写；
- * 4. 直播中严格隔离：仅下载、验签、暂存，绝不热替换规则或刷新前端页面；
+ * 4. 直播中严格隔离：仅下载、验签、暂存，绝不热替换规则或刷新前端页面；下播后（来不及就下次打开、确认没在直播后）自动换上暂存的规则；
  * 5. 对外暴露脱敏状态与受控操作供 IPC 与主窗口 UI 加载器使用。
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
@@ -17,9 +17,11 @@ import {
   type HotfixStatus,
   type HotfixTarget
 } from '@shared/hotfix'
+import { NOT_LIVE_GRACE_MS } from '../executor/wire'
 import { resolveUpdateSource } from '../updater/config'
 import { sanitizeChannel } from './crypto'
 import { createRulesHotfixManager, type HotfixFetcher, type HotfixSource, type RulesHotfixManager } from './rulesHotfix'
+import type { RulesFallback, RulesTrial } from './rulesWatch'
 import { createUiHotfixManager, type UiHotfixManager } from './uiHotfix'
 
 const CHANNEL_FILE_NAME = 'channel.json'
@@ -37,9 +39,13 @@ export interface HotfixControllerOptions {
   isPackaged: boolean
   builtinRules: PageRules
   isLive: () => boolean
+  /** 有动作等着处理或正在执行：先不自动换规则 */
+  isBusy?: () => boolean
   onRulesApplied?: (rules: PageRules) => void
   onUiReloadNeeded?: () => void
-  onAlert?: (message: string) => void
+  onAlert?: (message: string, about: 'ui' | 'rules') => void
+  /** 规则换了一份：为什么、换成什么，给操作日志用 */
+  onRulesNote?: (message: string) => void
   /** 仅用于测试或显式注入 */
   env?: Record<string, string | undefined>
   readUpdateConfigFile?: () => string | null
@@ -60,10 +66,18 @@ export interface HotfixController {
   reportUiLoadFailure(version: string, reason: string): { blacklisted: boolean }
   markUiLoadHealthy(version: string): void
   getStatus(): HotfixStatus
-  check(): Promise<HotfixActionResult>
+  /** manual = 运营手动点的：退回过的规则也再装一次 */
+  check(manual?: boolean): Promise<HotfixActionResult>
   apply(target?: HotfixTarget): HotfixActionResult
   rollback(target?: HotfixTarget): HotfixActionResult
   setChannel(channel: string): HotfixActionResult
+  /** 引擎状态一变就叫它。下播（引擎已经过了宽限）而且没有动作在处理时，换上直播中下载好、验过签的规则 */
+  noteState(): void
+  /** 页面读到的是不是“没在直播的中控台”。上次下载好、没来得及换就关了软件的规则，靠它在重开后换上 */
+  notePage(offAir: boolean): void
+  getRulesTrial(): RulesTrial | undefined
+  /** 生效中的热更规则读不到页面（./rulesWatch 判断的）：退回去并告警 */
+  rejectRules(to: RulesFallback, lost: string[]): void
   dispose(): void
 }
 
@@ -271,6 +285,7 @@ export function createHotfixController(options: HotfixControllerOptions): Hotfix
   const init = (): void => {
     channel = loadChannel()
     rulesManager.loadInitialRules()
+    leftover = rulesManager.getStatus().stagedVersion !== undefined
     uiManager.activateStagedOnBoot()
 
     const intervalMs = options.checkIntervalMs ?? (options.isPackaged ? DEFAULT_BG_CHECK_INTERVAL_MS : 0)
@@ -286,7 +301,7 @@ export function createHotfixController(options: HotfixControllerOptions): Hotfix
     }
   }
 
-  const check = async (): Promise<HotfixActionResult> => {
+  const check = async (manual = false): Promise<HotfixActionResult> => {
     if (checking) {
       return { ok: false, message: '正在检查热更新，请稍候', status: getStatus() }
     }
@@ -295,7 +310,8 @@ export function createHotfixController(options: HotfixControllerOptions): Hotfix
     }
     checking = true
     try {
-      const [rulesRes, uiRes] = await Promise.all([rulesManager.check(), uiManager.check()])
+      const [rulesRes, uiRes] = await Promise.all([rulesManager.check(manual), uiManager.check()])
+      if (rulesRes.changed) options.onRulesNote?.(`检查热更新：${rulesRes.message}`)
       if (uiRes.action === 'rollback' && !options.isLive()) {
         options.onUiReloadNeeded?.()
       }
@@ -357,6 +373,7 @@ export function createHotfixController(options: HotfixControllerOptions): Hotfix
 
     if (target === 'rules') {
       const r = rulesManager.apply()
+      if (r.ok) options.onRulesNote?.(`运营点了应用热更新：${r.message}`)
       return { ok: r.ok, message: r.message, status: getStatus() }
     }
     if (target === 'ui') {
@@ -370,8 +387,10 @@ export function createHotfixController(options: HotfixControllerOptions): Hotfix
     const hasStagedRules = Boolean(rulesManager.getStatus().stagedVersion)
     if (hasStagedRules) {
       const r = rulesManager.apply()
-      if (r.ok) appliedMessages.push(r.message)
-      else failureMessages.push(`规则：${r.message}`)
+      if (r.ok) {
+        appliedMessages.push(r.message)
+        options.onRulesNote?.(`运营点了应用热更新：${r.message}`)
+      } else failureMessages.push(`规则：${r.message}`)
     }
 
     const uiAttempt = uiManager.apply()
@@ -400,6 +419,7 @@ export function createHotfixController(options: HotfixControllerOptions): Hotfix
     const target = normalizeTarget(rawTarget)
     if (target === 'rules') {
       const r = rulesManager.rollback()
+      if (r.ok) options.onRulesNote?.(`运营点了回退：${r.message}`)
       return { ok: r.ok, message: r.message, status: getStatus() }
     }
     if (target === 'ui') {
@@ -419,6 +439,7 @@ export function createHotfixController(options: HotfixControllerOptions): Hotfix
     }
 
     const r = rulesManager.rollback()
+    if (r.ok) options.onRulesNote?.(`运营点了回退：${r.message}`)
     const u = uiManager.rollback()
     if (u.ok && !u.deferred) options.onUiReloadNeeded?.()
     return {
@@ -456,14 +477,45 @@ export function createHotfixController(options: HotfixControllerOptions): Hotfix
 
   const reportUiLoadFailure = (version: string, reason: string): { blacklisted: boolean } => {
     const res = uiManager.reportLoadFailure(version, reason)
-    options.onAlert?.(`前端热更新 ${version} 加载异常（${reason}），已自动熔断拉黑并回退至内置界面`)
+    options.onAlert?.(`前端热更新 ${version} 加载异常（${reason}），已自动熔断拉黑并回退至内置界面`, 'ui')
     return { blacklisted: res.blacklisted }
+  }
+
+  /** 该看一眼有没有等着换的规则了，和为什么 */
+  let due: '下播后' | '重开后' | undefined
+  const noteState = (): void => {
+    const live = options.isLive()
+    if (live) due = '下播后'
+    if (live || !due || options.isBusy?.()) return
+    const why = due
+    due = undefined
+    if (rulesManager.getStatus().stagedVersion) options.onRulesNote?.(`${why}自动换百应规则：${rulesManager.apply().message}`)
+  }
+
+  /** 打开软件时就有一份等着换的 */
+  let leftover = false
+  let offAirTimer: NodeJS.Timeout | undefined
+  const notePage = (offAir: boolean): void => {
+    if (!offAir) {
+      clearTimeout(offAirTimer)
+      offAirTimer = undefined
+      return
+    }
+    if (!leftover || disposed) return
+    // 页面刚打开时读不到“直播中”，不能当成没在直播：和判断下播一样，连续这么久才算
+    offAirTimer ??= setTimeout(() => {
+      leftover = false
+      due ??= '重开后'
+      noteState()
+    }, NOT_LIVE_GRACE_MS)
+    offAirTimer.unref()
   }
 
   const dispose = (): void => {
     disposed = true
     if (initialTimer) clearTimeout(initialTimer)
     if (repeatTimer) clearInterval(repeatTimer)
+    clearTimeout(offAirTimer)
     initialTimer = undefined
     repeatTimer = undefined
   }
@@ -479,6 +531,10 @@ export function createHotfixController(options: HotfixControllerOptions): Hotfix
     apply,
     rollback,
     setChannel,
+    noteState,
+    notePage,
+    getRulesTrial: () => rulesManager.getTrial(),
+    rejectRules: (to, lost) => options.onAlert?.(rulesManager.reject(to, lost), 'rules'),
     dispose
   }
 }

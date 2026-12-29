@@ -657,6 +657,142 @@ describe('createRulesHotfixManager', () => {
     expect(onRulesApplied).toHaveBeenLastCalledWith(BAIYING_RULES)
   })
 
+  describe('读不到页面时退回（RD-0028）', () => {
+    /** 一台电脑：同一个数据目录可以反复重开；publish 换掉远端的清单 */
+    function machine() {
+      const dir = makeTempDir()
+      const keys = makeTestKeyPair()
+      const routes: Record<string, Buffer> = {}
+      const { fetcher, calls } = createMockFetcher(routes)
+      const applied: string[] = []
+      const state = { live: false }
+      const publish = (version: string, rules = makeUpdatedRules(version)): void => {
+        const b = buildSignedBundle({ keys, rules, manifestVersion: version })
+        routes[`${BASE_URL}hotfix/rules-manifest.json`] = b.manifestBuf
+        routes[`${BASE_URL}hotfix/${b.artifactPath}`] = b.servedArtifactBuf
+      }
+      const open = () => {
+        const m = createRulesHotfixManager({
+          dir,
+          appVersion: '0.1.0',
+          builtinRules: BAIYING_RULES,
+          getSource: () => ({ url: BASE_URL }),
+          getChannel: () => 'stable',
+          isLive: () => state.live,
+          publicKeyPem: keys.publicKeyPem,
+          fetcher,
+          onRulesApplied: (r) => applied.push(r.version)
+        })
+        m.loadInitialRules()
+        return m
+      }
+      const breakArtifact = (): void => {
+        for (const url of Object.keys(routes)) if (!url.endsWith('rules-manifest.json')) routes[url] = Buffer.from('坏的')
+      }
+      return { publish, breakArtifact, open, applied, calls, state }
+    }
+
+    it('退回换之前那份：重开后还是那份；坏的那版不再装；改了内容或换了版本号的能装', async () => {
+      const pc = machine()
+      let m = pc.open()
+      expect(m.getTrial()).toBeUndefined()
+      pc.publish('v1')
+      await m.check()
+      expect(m.getTrial()!.fallbacks.map((f) => f.to)).toEqual(['builtin'])
+      pc.publish('v2')
+      await m.check()
+      expect(m.getTrial()!.fallbacks.map((f) => [f.to, f.rules.version])).toEqual([['previous', 'v1'], ['builtin', BAIYING_RULES.version]])
+
+      // 换上以后还没来得及判断就重开：换之前那份还在
+      m = pc.open()
+      expect(m.getTrial()!.fallbacks.map((f) => f.to)).toEqual(['previous', 'builtin'])
+
+      expect(m.reject('previous', ['商品列表', '讲解按钮'])).toBe('百应规则热更新 v2 读不到商品列表、讲解按钮，换之前的规则读得到，已自动退回规则 v1。这一版不会再自动装，请联系开发者核对。如果是这台电脑上的百应还没改版，等改版后点“检查热更新”可以再装')
+      expect(m.getStatus()).toMatchObject({ activeSource: 'hotfix', activeVersion: 'v1' })
+      expect(pc.applied).toEqual(['v1', 'v2', 'v1'])
+
+      for (const manager of [m, (m = pc.open())]) {
+        expect(manager.getStatus()).toMatchObject({ activeSource: 'hotfix', activeVersion: 'v1' })
+        pc.calls.length = 0
+        expect(await manager.check()).toMatchObject({ ok: false, changed: false, message: expect.stringContaining('不再自动装') })
+        // 只看了清单，没有再下载
+        expect(pc.calls).toHaveLength(1)
+        expect(manager.getStatus()).toMatchObject({ activeVersion: 'v1', lastError: expect.stringContaining('v2') })
+      }
+
+      pc.publish('v2', { ...makeUpdatedRules('v2'), urlPatterns: { ...BAIYING_RULES.urlPatterns, login: ['https://buyin.jinritemai.com/login-new'] } })
+      expect((await m.check()).changed).toBe(true)
+      m.reject('previous', ['商品列表'])
+      pc.publish('v3')
+      expect((await m.check()).changed).toBe(true)
+      expect(m.getStatus().activeVersion).toBe('v3')
+      expect(m.getStatus().lastError).toBeUndefined()
+    })
+
+    it('退回内置：直播中也退，等着换的那份留着；重开后还是内置', async () => {
+      const pc = machine()
+      const m = pc.open()
+      pc.publish('v1')
+      await m.check()
+      pc.state.live = true
+      m.reject('builtin', ['讲解按钮'])
+      expect(m.getStatus().activeSource).toBe('builtin')
+      expect(pc.applied).toEqual(['v1', BAIYING_RULES.version])
+      expect(m.getTrial()).toBeUndefined()
+      expect((await m.check()).staged).toBeUndefined()
+      pc.publish('v2')
+      expect((await m.check()).staged).toBe(true)
+      expect(pc.open().getStatus()).toMatchObject({ activeSource: 'builtin', stagedVersion: 'v2' })
+    })
+
+    it('退回过的那版：定时检查不装，运营手动点检查再装一次；还读不到就再退回、再记住', async () => {
+      const pc = machine()
+      const m = pc.open()
+      pc.publish('v1')
+      await m.check()
+      m.reject('builtin', ['商品列表'])
+      expect(await m.check()).toMatchObject({ ok: false, changed: false })
+      expect(await m.check(true)).toMatchObject({ ok: true, changed: true, message: expect.stringContaining('之前退回过') })
+      expect(m.getStatus()).toMatchObject({ activeSource: 'hotfix', activeVersion: 'v1' })
+      // 重开后照样用着，不会被当成退回过的
+      const again = pc.open()
+      expect(again.getStatus()).toMatchObject({ activeSource: 'hotfix', activeVersion: 'v1' })
+      again.reject('builtin', ['商品列表'])
+      expect(await again.check()).toMatchObject({ ok: false, message: expect.stringContaining('不再自动装') })
+
+      // 直播中手动点：只下载
+      pc.state.live = true
+      expect(await again.check(true)).toMatchObject({ ok: true, changed: false, staged: true, message: expect.stringMatching(/下播后自动换上.*之前退回过/) })
+      expect(again.getStatus()).toMatchObject({ activeSource: 'builtin', stagedVersion: 'v1' })
+    })
+
+    it('手动点检查但没下载成：还算退回过的，定时检查不会自己装', async () => {
+      const pc = machine()
+      const m = pc.open()
+      pc.publish('v1')
+      await m.check()
+      m.reject('builtin', ['商品列表'])
+      pc.breakArtifact()
+      expect((await m.check(true)).ok).toBe(false)
+      pc.publish('v1')
+      expect((await m.check()).message).toContain('不再自动装')
+    })
+
+    it('一键回退内置版以后，不再留着换之前那份', async () => {
+      const pc = machine()
+      const m = pc.open()
+      for (const v of ['v1', 'v2']) {
+        pc.publish(v)
+        await m.check()
+      }
+      m.rollback()
+      pc.publish('v3')
+      await m.check()
+      expect(m.getTrial()!.fallbacks.map((f) => f.to)).toEqual(['builtin'])
+      expect(pc.open().getTrial()!.fallbacks.map((f) => f.to)).toEqual(['builtin'])
+    })
+  })
+
   it('rejects non-HTTPS source URLs and enforces streaming byte limits in defaultHttpsFetcher', async () => {
     const dir = makeTempDir()
     const keys = makeTestKeyPair()

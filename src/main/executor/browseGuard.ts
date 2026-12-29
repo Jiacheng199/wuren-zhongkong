@@ -363,6 +363,11 @@ export function browseGuard(
   }
   return {
     recheck, info, attached: () => !!copy,
+    /** 换规则：开着的副本马上换，以后再开的也用新的 */
+    setRules(next: PageRules) {
+      rules = next
+      void observer?.setRules(next).catch(() => undefined)
+    },
     allowed: () => !copy || (state === 'ready' && !copy.isDestroyed() && !copyNavigating && copy.getURL() === home.getURL()),
     observe(s?: PageSnapshotEx) {
       if (work && copy && (!s || identityChanged(work, s) || s.url !== work.url)) stop('原直播工作页已变化')

@@ -92,7 +92,7 @@ export function ConsoleApp({ source, selfCheck, demo }: { source: ConsoleSource;
         <UpcomingPanel items={state.upcoming} timeline={source.config?.timeline} actions={actions} now={now} />
         <RecentPanel records={state.recent} mediaLogs={source.mediaLogs} now={now}>
           {!demo && (
-            <CommentActivity live={state.liveStartedAt !== undefined} paused={state.mode === 'paused'} stalled={source.pageWindow.state?.rendering === 'stalled'} />
+            <CommentActivity live={state.liveStartedAt !== undefined} paused={state.mode === 'paused'} stalled={source.pageWindow.state?.rendering === 'stalled'} mentionAuthor={source.config?.commentReply?.mentionAuthor === true} />
           )}
         </RecentPanel>
       </div>
@@ -208,16 +208,9 @@ function StatusPanel({ state, now, demo, actions, config, media, readOnly }: { s
         ))}
       </div>
       <div className="status-row">
-        {state.mic.ok ? (
-          <div className={`mic tone-${mic.tone}`} title="麦克风">
-            {micBody}
-          </div>
-        ) : (
-          <button type="button" className={`mic mic-problem tone-${mic.tone}`} title="打开开播配置的“这台电脑”" onClick={() => actions.openWindow('config', 'computer')}>
-            {micBody}
-            <span className="mic-go">去设置</span>
-          </button>
-        )}
+        <div className={`mic tone-${mic.tone}`} title="麦克风">
+          {micBody}
+        </div>
         <LiveClockNote view={clock} liveStartedAt={state.liveStartedAt} now={now} onCorrect={actions.setLiveElapsedMinutes} />
         {/* 下面的持续讲解条、“接上持续讲解”已经写了是哪个商品，就不再重复 */}
         {state.currentExplain && !resumeEntry && state.keepExplain?.cartIndex !== state.currentExplain.cartIndex && (

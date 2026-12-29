@@ -553,7 +553,7 @@ describe.skipIf(!enabled)('冒烟测试：Electron + 假中控台页面，真点
     })
 
     smoke('回复评论：回车没反应', '回车没反应：报失败，把没发出去的字删掉', ({ name }) => {
-      expect(get(name).result).toEqual({ ok: false, verified: false, detail: '按了回车，但 5 秒内回复框没有清空，评论应该没有发出去。已把没发出去的字从回复框里删掉' })
+      expect(get(name).result).toEqual({ ok: false, verified: false, pressed: true, detail: '按了回车，但 5 秒内回复框没有清空，评论可能没有发出去，请到百应评论区看一眼。已把没发出去的字从回复框里删掉' })
       expect(boxesOf(name)).toMatchObject({ reply: '', replies: [], mine: [] })
       expectHostUntouched(name)
     })

@@ -6,7 +6,8 @@ const T = 1_765_000_000_000
 
 describe('告警的“去设置”', () => {
   it('能在开播配置里处理的才有', () => {
-    expect(alertSection('micSilent')).toBe('computer')
+    // 开播配置里没有麦克风的设置，怎么处理写在告警里
+    expect(alertSection('micSilent')).toBeUndefined()
     expect(alertSection('asrError')).toBe('computer')
     expect(alertSection('backupFailed')).toBe('computer')
     expect(alertSection('mediaPlayFailed')).toBe('media')

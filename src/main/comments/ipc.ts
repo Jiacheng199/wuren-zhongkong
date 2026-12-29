@@ -4,6 +4,7 @@
  * - CommentsConfig → src/shared/types.ts 的 SessionConfig.comments（可选字段）
  * - window.wzk.getComments / onComments → src/shared/ipc.ts 的 WzkApi，src/preload/console.ts 实现
  */
+import { CONSOLE_COMMENTS_IPC, type ConsoleComment, type ManualReplyResult } from '@shared/consoleComments'
 import type { CommentAssistant } from './assistant'
 import type { CommentAssistantState, CommentRules, StandardAnswer } from './types'
 
@@ -48,5 +49,31 @@ export function wireCommentIpc(deps: {
   return () => {
     unsubscribe()
     deps.ipcMain.removeHandler(COMMENT_IPC.getState)
+  }
+}
+
+/** 控制台的评论原话和手动回复：只认控制台窗口，只推给它。返回解除接线的函数 */
+export function wireConsoleComments(deps: {
+  assistant: Pick<CommentAssistant, 'getFeed' | 'subscribeFeed' | 'replyManually'>
+  ipcMain: IpcMainLike
+  isConsole: (sender: unknown) => boolean
+  send: (channel: string, payload: ConsoleComment[]) => void
+}): () => void {
+  const fromConsole = (event: unknown): boolean => deps.isConsole((event as { sender?: unknown } | undefined)?.sender)
+  deps.ipcMain.handle(CONSOLE_COMMENTS_IPC.get, (event) => (fromConsole(event) ? deps.assistant.getFeed() : []))
+  deps.ipcMain.handle(CONSOLE_COMMENTS_IPC.reply, (event, input): Promise<ManualReplyResult> | ManualReplyResult =>
+    fromConsole(event) ? deps.assistant.replyManually(input) : { ok: false, message: '只能在控制台上回复' }
+  )
+  const unsubscribe = deps.assistant.subscribeFeed((rows) => {
+    try {
+      deps.send(CONSOLE_COMMENTS_IPC.changed, rows)
+    } catch {
+      // 控制台正好关了之类，不影响助手
+    }
+  })
+  return () => {
+    unsubscribe()
+    deps.ipcMain.removeHandler(CONSOLE_COMMENTS_IPC.get)
+    deps.ipcMain.removeHandler(CONSOLE_COMMENTS_IPC.reply)
   }
 }

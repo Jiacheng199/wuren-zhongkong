@@ -25,6 +25,8 @@ export interface ObsServiceOptions {
   onReport(report: PlayerReport): void
   onSwitchLog?(entry: ObsSwitchLog): void
   onAlert?(message: string): void
+  /** 见 switcher：上面那条告警可以收掉了 */
+  onAlertSettled?(): void
 }
 
 export interface ObsService {
@@ -104,7 +106,8 @@ export function createObsService(options: ObsServiceOptions): ObsService {
     timers,
     onReport: options.onReport,
     ...(options.onSwitchLog ? { onSwitchLog: options.onSwitchLog } : {}),
-    ...(options.onAlert ? { onAlert: options.onAlert } : {})
+    ...(options.onAlert ? { onAlert: options.onAlert } : {}),
+    ...(options.onAlertSettled ? { onAlertSettled: options.onAlertSettled } : {})
   })
   connection.onConnected(refreshScenes)
   connection.onEvent((type, data) => {

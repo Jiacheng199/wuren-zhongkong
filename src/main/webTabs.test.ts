@@ -73,6 +73,7 @@ const hoisted = await vi.hoisted(async () => {
     reload = vi.fn()
     setWindowOpenHandler = vi.fn()
     capturePage = vi.fn(async () => ({}))
+    invalidate = vi.fn()
   }
 
   class FakeWebContentsView {
@@ -462,9 +463,52 @@ describe('webTabs：SPA 参数同步、导航中止自动恢复与 enterBrowse/g
     expect(page.getVisible()).toBe(true)
     expect(copy.isDestroyed()).toBe(false)
 
+    // 原页停在登录页时只调出来，不替运营跳走
+    tabs.enterBrowse()
+    home.setURL('https://buyin.jinritemai.com/mpa/account/login')
+    home.loadURL.mockClear()
+    tabs.showHome()
+    await new Promise((r) => setTimeout(r, 20))
+    expect(page.getVisible()).toBe(true)
+    expect(home.getURL()).toContain('/account/login')
+    expect(home.loadURL).not.toHaveBeenCalled()
+
     // 窗口关闭后再调 showHome() 安全无异常
     host.emit('closed')
     expect(() => tabs.showHome()).not.toThrow()
+  })
+
+  it('RD-0026：藏着的原页截图一直不返回，过 2 秒就不等了接着截；停止刷新时能马上重画一次；在前面、关了窗口都不动', async () => {
+    vi.useFakeTimers()
+    try {
+      const { host, page, home, tabs } = createHost()
+      home.emit('wzk-browse-ready', true)
+      tabs.wakeHome()
+      expect(home.invalidate).not.toHaveBeenCalled()
+      expect(tabs.enterBrowse()).toEqual({ ok: true })
+      expect(page.getVisible()).toBe(false)
+      home.capturePage.mockImplementation(() => new Promise(() => {}))
+      await vi.advanceTimersByTimeAsync(1900)
+      expect(home.capturePage).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(4000)
+      expect(home.capturePage).toHaveBeenCalledTimes(3)
+      tabs.wakeHome()
+      expect(home.invalidate).toHaveBeenCalledTimes(1)
+      expect(home.capturePage).toHaveBeenCalledTimes(4)
+      expect(page.getVisible()).toBe(false)
+      // 恢复正常后照旧每 250 毫秒一次
+      home.capturePage.mockImplementation(async () => ({}))
+      await vi.advanceTimersByTimeAsync(2100)
+      home.capturePage.mockClear()
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(home.capturePage).toHaveBeenCalledTimes(4)
+      host.emit('closed')
+      home.capturePage.mockClear()
+      tabs.wakeHome()
+      expect(home.capturePage).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('RD-0068：openLiveScreen 挂载只读 screen.js 预加载脚本、触发 wzk-screen-page 事件、复用已有大屏标签并在后台启动 5s 保活心跳', async () => {

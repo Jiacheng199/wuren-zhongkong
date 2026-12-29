@@ -37,6 +37,7 @@
         ?fault=offscreen     列表被挤到屏幕外，要滚动才看得到
         ?fault=login         登录失效，只显示登录框
         ?fault=renamed       按钮文字被平台改了（规则应该报“找不到”）
+        ?fault=reworded      （原版、v2）商品区标题和开播状态的字被平台改了，按钮文字没变：自带规则读不到商品和“直播中”，换一份规则就能读
         ?fault=savenoop      改价窗口里点“保存”没反应（窗口不关，价格不变）
         ?fault=savestale     点“保存”后窗口关了，但列表里的价格和库存没变
         ?fault=inputlocked   改价窗口里的输入框填不进去
@@ -225,6 +226,8 @@
         const LABEL_GRANT = faults.has('renamed') ? '立即发' : '发放'
         const LABEL_EDIT = faults.has('renamed') ? '调价' : '改价'
         const LABEL_GRANTED = faults.has('renamed') ? '发过了' : '已发放'
+        const TITLE_GOODS = faults.has('reworded') ? '本场商品' : '直播商品'
+        const TEXT_LIVE = faults.has('reworded') ? '开播中' : '直播中'
         const MAX_COMMENTS = 50
 
         const titles = [
@@ -479,12 +482,12 @@
               <div>
                 <header class="hd_3fK9a">
                   <div class="ttl_Qm1zP">直播中控台</div>
-                  <div class="st_8dLw0"><span class="dot_a1"></span><span>直播中</span><span>已开播</span><span data-k="elapsed"></span></div>
+                  <div class="st_8dLw0"><span class="dot_a1"></span><span>${TEXT_LIVE}</span><span>已开播</span><span data-k="elapsed"></span></div>
                   <div class="stat_Zp4"><span>在线人数</span><strong data-k="online"></strong></div>
                 </header>
                 <main class="mn_7Hq">
                   <section class="pn_c81">
-                    <div class="ph_x2"><h3>直播商品</h3><span data-k="cartCount"></span></div>
+                    <div class="ph_x2"><h3>${TITLE_GOODS}</h3><span data-k="cartCount"></span></div>
                     <div class="ls_77a" data-k="cart"></div>
                   </section>
                   <section class="pn_c81">
@@ -507,7 +510,7 @@
                 <div class="top-xYz">
                   <b>直播中控台</b>
                   <ul>
-                    <li><em>直播中</em></li>
+                    <li><em>${TEXT_LIVE}</em></li>
                     <li>已开播 <span data-k="elapsed"></span></li>
                     <li><label>在线人数</label><i data-k="online"></i></li>
                   </ul>
@@ -515,7 +518,7 @@
                 <div class="body-Lm2">
                   <div class="col-a">
                     <div class="card-Kd9">
-                      <div class="card-head-P1"><div role="heading" aria-level="3">直播商品</div><span data-k="cartCount"></span></div>
+                      <div class="card-head-P1"><div role="heading" aria-level="3">${TITLE_GOODS}</div><span data-k="cartCount"></span></div>
                       <ul class="scroll-Q7" data-k="cart"></ul>
                     </div>
                   </div>
@@ -822,7 +825,7 @@
           box.innerHTML = '测试开关：' + [
             link('正常', ''), link('改版', '?variant=v2'), link('贴近真实（没开播）', '?variant=real'), link('贴近真实（开播中）', '?variant=real&live=1'), link('贴近真实（30 个商品，虚拟列表）', '?variant=real&live=1&count=30&listHeight=420'), link('点击没反应', '?fault=noop'), link('点击慢', '?fault=slow'),
             link('按钮被遮住', '?fault=covered'), link('长时间未操作弹窗', '?fault=idleModal'), link('列表在屏幕外', '?fault=offscreen'), link('登录失效', '?fault=login'),
-            link('按钮改名', '?fault=renamed'), link('保存没反应', '?fault=savenoop'), link('保存后价格没变', '?fault=savestale'),
+            link('按钮改名', '?fault=renamed'), link('标题和状态改字', '?fault=reworded'), link('保存没反应', '?fault=savenoop'), link('保存后价格没变', '?fault=savestale'),
             link('输入框填不进去', '?fault=inputlocked'), link('改版 + 屏幕外', '?variant=v2&fault=offscreen'),
             link('回车发不出去', '?fault=replynoop'), link('发了但列表里没有', '?fault=replylost'), link('回复框里有字', '?fault=replyprefill'), link('回复框限 5 个字', '?fault=replymax'), link('焦点被抢走', '?fault=replysteal')
           ].join('')

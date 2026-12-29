@@ -203,8 +203,10 @@ export interface MainWindow {
   closeBrowse?: () => Promise<EnterBrowseResult>
   /** 读取脱敏的 webTabs 后台运行入口状态 */
   getBrowseState?: () => WebTabsBrowseState
-  /** 一键切回原百应工作页（若有遮挡面板先切回 live，再切回 active = 0，不销毁其他业务标签页） */
+  /** 一键切回原百应工作页（若有遮挡面板先切回 live，再切回 active = 0，不销毁其他业务标签页，也不跳转） */
   showOriginalPage?: () => void
+  /** 藏着的原页停止刷新时，试着让它重新画 */
+  wakeOriginalPage?: () => void
   /** 一键在内置浏览器打开（或切到）抖音罗盘直播大屏标签，只读不点（支持 shop/talent 切换、后台静默打开或收至后台） */
   openLiveScreen?: (variant?: LiveScreenVariant, options?: OpenLiveScreenInternalOptions) => EnterBrowseResult
   /** 当前是否已打开直播大屏标签 */
@@ -506,7 +508,7 @@ export function createMainWindow(shopId = 'default'): MainWindow {
       if (!win.isDestroyed()) loadRenderer(win, name)
     }
   }
-  return { window, page, console: consoleView, navigation, enterBrowse, closeBrowse, getBrowseState: tabs.getBrowseState, showOriginalPage, openLiveScreen, hasLiveScreen: tabs.hasLiveScreen, setLiveRoom: tabs.setLiveRoom, getLiveScreenInfo: tabs.getLiveScreenInfo, gotoScreenSection: tabs.gotoScreenSection, isScreenPage: tabs.isScreenPage, reloadUi }
+  return { window, page, console: consoleView, navigation, enterBrowse, closeBrowse, getBrowseState: tabs.getBrowseState, showOriginalPage, wakeOriginalPage: tabs.wakeHome, openLiveScreen, hasLiveScreen: tabs.hasLiveScreen, setLiveRoom: tabs.setLiveRoom, getLiveScreenInfo: tabs.getLiveScreenInfo, gotoScreenSection: tabs.gotoScreenSection, isScreenPage: tabs.isScreenPage, reloadUi }
 }
 
 export const showLive = (): void => panelHost?.navigate('live')

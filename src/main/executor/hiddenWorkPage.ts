@@ -7,7 +7,7 @@ import type { CatalogRow } from './cartCatalog'
 import { explainingRows, rowNames, type ExecutorBridge } from './executor'
 import { settleExplain } from './pairedExplain'
 import { formatRecheckCoveredMessage } from './blockerMessage'
-import { buttonMoved, PageNotReadyError } from './pageNotReady'
+import { assertDrawn, buttonMoved, PageNotReadyError } from './pageNotReady'
 import { identityChanged, type WorkPageState } from './sameSessionGuard'
 
 export const hiddenHint =
@@ -254,6 +254,7 @@ export function originalExplain(
       if (!clicked && found.found && !found.visible && found.hidden === 'covered') {
         throw Error(formatRecheckCoveredMessage(found.blockerKind))
       }
+      assertDrawn(found)
       if (!clicked && pop && (!item || !item.explaining)) {
         throw Error(`${n} 号现在不在讲解中，没有点“弹出讲解卡”`)
       }

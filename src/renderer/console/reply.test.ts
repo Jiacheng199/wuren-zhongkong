@@ -116,6 +116,12 @@ describe('最近操作里的回复评论', () => {
     expect(recentLines(r)).toEqual({ text: '回复评论：@小鹿乱撞 下单后 48 小时内发货哦', sub: '模型起草 · 回复 小鹿乱撞：“什么时候发货啊”' })
   })
 
+  it('运营手动回复的写明是运营手动', () => {
+    const r = reply({ status: 'succeeded', replyText: '有的', reason: { type: 'comment', text: '有黑色吗', byOperator: true } })
+    expect(recentLines(r)).toEqual({ text: '回复评论：有的', sub: '运营手动 · 回复 观众：“有黑色吗”' })
+    expect(reasonLabel(r.reason)).toBe('评论“有黑色吗”（运营手动）')
+  })
+
   it('其他动作照旧：summary + 触发原因', () => {
     expect(recentLines(other('explain', undefined, 'succeeded'))).toEqual({ text: 'explain', sub: '口令“讲解 3 号链接”' })
   })

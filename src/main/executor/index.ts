@@ -12,6 +12,7 @@ export { createPageBridge, ClickAbortedError, type PageBridgeEx, type PageBridge
 export { IDLE_MODAL_DEFAULTS, createIdleModalDismisser, type IdleModalDismisser, type IdleModalDismisserOptions } from './idleModalDismiss'
 export { createExecutor, type CoveredInfo, type ExecStep, type ExecutorBridge, type ExecutorOptions } from './executor'
 export { RENDER_STALL_MS, createRenderWatch, type RenderRecoverInfo, type RenderStallInfo, type RenderStatus, type RenderWatch, type RenderWatchContents, type RenderWatchOptions } from './renderWatch'
+export { STALL_PAUSE_MS, createStallGuard, type StallGuard, type StallGuardOptions } from './stallGuard'
 export { createCartCatalog, type CartCatalog, type CatalogRow } from './cartCatalog'
 export { SWEEP_DEFAULTS, createCartSweeper, type CartReadCode, type CartReadStatus, type CartSweepBridge, type CartSweeper, type CartSweepOptions, type SweepResult } from './cartSweep'
 export { priceText, titlesMatch, type FlashBridge } from './flash'

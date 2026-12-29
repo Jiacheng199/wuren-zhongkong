@@ -25,7 +25,9 @@ export const PAGE_CHANNELS_EX = {
   /** 读一个输入框（评论回复框是 'commentInput'）现在的状态。payload: 规则的 key；回答 InputState */
   readInput: 'page:readInput',
   /** 读评论列表（回复评论后回读用）。回答 { user, text }[]，旧的在前、新的在后 */
-  readComments: 'page:readComments'
+  readComments: 'page:readComments',
+  /** 用几套规则各读一遍当前页面，比较谁读得到（只读，不改页面正在用的规则）。payload: PageRules[]；回答 RuleVitals[] */
+  tryRules: 'page:tryRules'
 } as const
 
 /** 页面 → 主进程的补充事件（单向上报，和 PAGE_EVENTS 一样） */
@@ -74,6 +76,8 @@ export interface LocateResultEx extends LocateResult {
    * - blocked：中心点在屏幕里，但点到的是按钮外面那一层（按钮本身 pointer-events: none，常见于按钮变灰、页面正在刷新）。
    */
   hidden?: 'covered' | 'offscreen' | 'blocked'
+  /** 页面没有在刷新，所以不给能点的位置（这时 hidden 是 blocked） */
+  undrawn?: boolean
   /** 按钮是灰的（disabled、aria-disabled="true"）。看得见也不该点 */
   disabled?: boolean
   /** 挡在上面的东西的形状（标签、class、大小、字数；不带文字内容）。只有 covered 时才有 */
@@ -252,6 +256,20 @@ export interface InputState {
   focusedPlaceholder?: string
   /** 运营到现在一共动过几次页面（滚轮、按下鼠标、触摸、按键盘；软件自己发的不算）。两次读到的数不一样 = 这期间运营动过 */
   operatorInputCount?: number
+}
+
+/** 一套规则在当前页面上读到了多少关键的东西。只有数量（live、replyInput 是 0 或 1），不带页面上的文字 */
+export interface RuleVitals {
+  page: PageSnapshot['page']
+  live: number
+  /** 序号和标题都读到了的商品行；其中有商品编号或行标识的；有讲解按钮的；在讲解中的；有“弹出讲解卡”的 */
+  cart: number
+  ids: number
+  explain: number
+  explaining: number
+  pop: number
+  comments: number
+  replyInput: number
 }
 
 export interface PageReadyPayload {

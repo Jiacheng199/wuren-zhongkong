@@ -22,6 +22,9 @@
  *   文字 1–100 字、发送间隔、单场上限、同一段文字 60 秒内不重复；连续 2 次没发出去就停用，接管后再恢复才重新打开。
  *   自动档（第 14 条，2026-12-13 起放开）：配置里选了 auto 就认，不看 allowAuto；连续 2 次没发出去，本场退回确认档。
  *
+ *   运营在控制台手动回复 replyByOperator（RD-0026）：不出卡片、不倒数，不看开没开、间隔和单场上限，但计入条数；
+ *   没发成只告警，不算进上面的连续失败，发成了也不解除停用。
+ *
  * 听到口令直接讲解（第 13 条）：config.voiceDirectExplain.enabled 打开时，语音触发、商品表里能确定是哪个商品、
  *   本来会出确认卡片的讲解，不进待确认、不倒数，直接排队执行（记录的 level 记成 auto，在“最近操作”里能看到）。
  *   暂停、限速、人工优先、去重照旧；连续 2 次没成功就告警，本场退回确认档。
@@ -40,7 +43,7 @@
  *   商品编号钉在记录上，执行器点之前滚到这一行重新读并核对，这一行换了商品就不点——这才是真正的保险。
  *   这一行缺少可核对的标识、列表里没有这个序号、还没读到列表：照旧出卡片。说明里都写明按页面第 N 号。
  */
-import type { ActionExecutor, Engine, ExecResult, LogStore } from '@shared/engine'
+import type { ActionExecutor, Engine, ExecResult, LogStore, OperatorReply } from '@shared/engine'
 import {
   DEFAULT_LIMITS,
   type ActionKind,
@@ -75,10 +78,18 @@ export const REPLY_SAME_TEXT_MS = 60_000
 /** 回复评论：连续几次没发出去就停用 */
 export const REPLY_MAX_FAILS = 2
 const REPLY_HALT_KEY = 'replyComment'
+/** 页面这阵子点不了、回复没发的告警 */
+const REPLY_BUSY_ALERT_KEY = 'replyBusy'
+/** 运营手动回复没发成的告警 */
+const OPERATOR_REPLY_ALERT_KEY = 'operatorReply'
 /** 告警、日志里写给运营看的功能名 */
 const FEATURE_LABEL = { F1: '改价', F2: '讲解', F3: '福袋和券' } as const
 /** 本场退回确认档的两项（getHalted() 里能查到；恢复不解除，新的一场或运营重新打开才解除） */
 const DIRECT_FALLBACK_KEY = 'voiceDirectExplain'
+/** 停掉、退回这类一直有效的告警各用自己的 key（按商品停的用 haltKey），别被后面“这次没点成”的顶掉 */
+const DIRECT_ALERT_KEY = 'directExplain'
+const KEEP_ALERT_KEY = 'keepExplain'
+const LOG_ALERT_KEY = 'logWrite'
 const REPLY_AUTO_FALLBACK_KEY = 'commentReplyAuto'
 /** 直接讲解连续几次没成功就退回确认档 */
 export const DIRECT_EXPLAIN_MAX_FAILS = 2
@@ -124,6 +135,8 @@ export interface EngineExtras {
   getHalted(): Record<string, string>
   /** 解除全部停用（resume() 也会解除） */
   clearHalted(): void
+  /** 有动作正在页面上执行，或者排着队马上要执行（含自动续弹）。它们不在 state.pending 里，自动续弹连 state.recent 里也没有，要问这里 */
+  isExecuting(): boolean
   /** 运营在控制台点“停止持续讲解”：不取消页面上的讲解，只是不再续弹 */
   stopKeepExplain(): void
   /**
@@ -133,6 +146,7 @@ export interface EngineExtras {
   startKeepExplain(): boolean
   /** 运营在操作台上点了某一行的“讲解”。@shared 的接口里现在是可选的，这里是必需 */
   explainByOperator(cartIndex: number): { ok: boolean; message?: string }
+  replyByOperator(reply: OperatorReply): { ok: true; id: string } | { ok: false; message: string }
   /** 运营在控制台关掉一条告警。@shared 的接口里现在是可选的，这里是必需 */
   dismissAlert(id: string): void
 }
@@ -202,6 +216,16 @@ function actionKey(r: ActionRequest): string {
 function haltKey(r: ActionRequest): string {
   if (isFlash(r.kind)) return `price:${r.productId ?? r.cartIndex ?? '?'}`
   return actionKey(r)
+}
+
+/** 执行器的说明里会带要发的文字（最多前 20 个字）：把“@昵称 ”去掉，昵称不进日志和告警 */
+function withoutMention(r: ActionRequest, text: string | undefined): string | undefined {
+  if (!text || !r.replyText || r.replyBody === undefined || !r.replyText.endsWith(r.replyBody)) return text
+  const mention = r.replyText.slice(0, r.replyText.length - r.replyBody.length)
+  if (!mention) return text
+  // 昵称很长时，前 20 个字里连它都没写完
+  const cut = [...mention].slice(0, 20).join('')
+  return text.split(mention).join('').split(cut).join('')
 }
 
 const defaultTimers: EngineTimers = {
@@ -301,7 +325,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     minIntervalMs: REPLY_DEFAULT_INTERVAL_SEC * 1000,
     maxPerSession: REPLY_DEFAULT_MAX_PER_SESSION
   }
-  /** 上一次真正发送（调用执行器）的时间 */
+  /** 上一次真正发送（调用执行器）的时间。运营手动发的不算：别的评论已经出了卡片、在倒数，不能因此发不出去 */
   let lastReplyAt = Number.NEGATIVE_INFINITY
   /** 本场已经发了几条 */
   let replyCount = 0
@@ -311,6 +335,8 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
   let replyBusyAlerted = false
   /** 文字 → 上一次发它的时间。只留 60 秒内的，不会越积越多 */
   const replyTextAt = new Map<string, number>()
+  /** 运营在控制台手动发的回复 */
+  const operatorReplies = new Set<string>()
   // 持续讲解
   let keepCfg = { enabled: false, intervalMs: KEEP_EXPLAIN_DEFAULT_INTERVAL_SEC * 1000 }
   let keepTimer: unknown
@@ -337,6 +363,8 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     const old = state.degraded
     if (old?.directExplain === next.directExplain && old?.replyAuto === next.replyAuto && old?.reply === next.reply) return
     touch({ degraded: Object.keys(next).length > 0 ? next : undefined })
+    // 直接讲解重新打开了、换了一场：“本场已停掉”不再成立
+    if (old?.directExplain && !next.directExplain) dropAlerts((a) => a.key === DIRECT_ALERT_KEY)
   }
 
   // ───────── 日志 ─────────
@@ -345,15 +373,18 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     if (!logStore) return
     try {
       logStore.append(entry as StoreInput)
+      if (!logBroken) return
       logBroken = false
+      dropAlerts((a) => a.key === LOG_ALERT_KEY)
     } catch (error) {
       if (logBroken) return
       logBroken = true
       // 日志写不进去要让运营知道，但不能因此影响接管等操作
-      addAlert({ code: 'other', feature: 'F5', message: `操作日志写入失败：${String(error)}` }, false)
+      addAlert({ code: 'other', feature: 'F5', key: LOG_ALERT_KEY, message: `操作日志写入失败：${String(error)}` }, false)
     }
   }
-  const logRecord = (record: ActionRecord): void =>
+  const logRecord = (record: ActionRecord): void => {
+    const replyText = record.kind === 'replyComment' ? (record.replyBody ?? record.replyText) : undefined
     writeLog({
       at: record.statusAt,
       feature: record.feature,
@@ -363,8 +394,8 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       status: record.status,
       level: record.level,
       // 回复评论：日志里要能看到发出去的是哪段文字（触发它的评论在 reason 里）
-      detail: record.kind === 'replyComment' && record.replyText ? [`回复内容：${record.replyText}`, record.detail].filter(Boolean).join('；') : record.detail,
-      ...(record.kind === 'replyComment' && record.replyText !== undefined && { replyText: record.replyText }),
+      detail: replyText ? [`回复内容：${replyText}`, record.detail].filter(Boolean).join('；') : record.detail,
+      ...(replyText !== undefined && { replyText }),
       actionId: record.id,
       // 有就写：稳定性那一路靠这几项配对“改价了还没恢复”
       ...(record.productId !== undefined && { productId: record.productId }),
@@ -372,15 +403,21 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       ...(record.toPrice !== undefined && { toPrice: record.toPrice }),
       ...(record.fromPrice !== undefined && { fromPrice: record.fromPrice })
     })
+  }
 
   // ───────── 告警 ─────────
   function addAlert(alert: Omit<Alert, 'id' | 'at'>, log = true): void {
-    const same = (a: Alert): boolean => a.code === alert.code && a.feature === alert.feature
+    const same = (a: Alert): boolean => a.code === alert.code && a.feature === alert.feature && a.key === alert.key
     // 一模一样的告警已经挂着，就不重复刷
     if (state.alerts.some((a) => same(a) && a.message === alert.message)) return
     const full: Alert = { ...alert, id: nextId('alert'), at: now() }
     touch({ alerts: [full, ...state.alerts.filter((a) => !same(a))] })
     if (log) writeLog({ at: full.at, feature: alert.feature ?? 'F5', kind: 'alert', summary: alert.message, detail: alert.code })
+  }
+
+  /** 收掉符合条件的告警；一条都没有就不通知 */
+  function dropAlerts(match: (a: Alert) => boolean): void {
+    if (state.alerts.some(match)) touch({ alerts: state.alerts.filter((a) => !match(a)) })
   }
 
   // ───────── 动作记录的存放 ─────────
@@ -418,6 +455,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     directIds.delete(id)
     manualPops.delete(id)
     silentPops.delete(id)
+    operatorReplies.delete(id)
     attempts.delete(id)
     queue = queue.filter((q) => q !== id)
   }
@@ -743,7 +781,8 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       return
     }
     // 等确认、排队这段时间里情况可能变了，执行前再查一次
-    const hard = hardCheck(record)
+    const offAir = state.liveStartedAt === undefined ? { block: '已经下播，没有发' } : undefined
+    const hard: ReturnType<typeof hardCheck> = operatorReplies.has(id) ? offAir : hardCheck(record)
     if (hard) {
       transition(record, 'blocked', hard.block)
       if (hard.alert) addAlert(hard.alert)
@@ -766,8 +805,8 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     attempts.set(id, attempt)
     const key = actionKey(record)
     if (record.kind === 'replyComment') {
-      lastReplyAt = now()
-      replyTextAt.set(record.replyText ?? '', lastReplyAt)
+      if (!operatorReplies.has(id)) lastReplyAt = now()
+      replyTextAt.set(record.replyText ?? '', now())
       if (attempt === 1) replyCount++
     } else if (record.kind !== 'explainPop') {
       // 续弹不参与去重和间隔，不记
@@ -838,7 +877,9 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     })
   }
 
-  function onResult(record: ActionRecord, res: ExecResult, mayRetry: boolean): void {
+  /** mayRetry 为假：超时叫停的，页面处于什么状态不知道 */
+  function onResult(record: ActionRecord, raw: ExecResult, mayRetry: boolean): void {
+    const res = { ...raw, ...(raw.detail !== undefined && { detail: withoutMention(record, raw.detail) }) }
     if (record.kind === 'explainPop') {
       onPopResult(record, res)
       return
@@ -847,6 +888,10 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       // 执行器为了让着运营（运营正在滚动或点页面）没有动页面：记为失败，但不重试、不告警、不停掉这个动作
       undoStartMarks(record)
       transition(record, 'failed', res.detail ?? '运营正在操作页面，这次没有执行')
+      return
+    }
+    if (operatorReplies.has(record.id)) {
+      onOperatorReplyResult(record, res, mayRetry)
       return
     }
     if (record.kind === 'replyComment') {
@@ -884,7 +929,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       if (stop) fallbacks.set(DIRECT_FALLBACK_KEY, detail)
       syncDegraded()
       transition(record, 'failed', detail)
-      addAlert({ code, feature: 'F2', message: `${record.summary}：${detail}` })
+      addAlert({ code, feature: 'F2', ...(stop && { key: DIRECT_ALERT_KEY }), message: `${record.summary}：${detail}` })
       return
     }
     const tried = attempts.get(record.id) ?? 1
@@ -898,7 +943,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     const detail = `${why}${tried > 1 ? '（已重试 1 次）' : ''}；已停止${scope}后续的自动执行`
     halted.set(haltKey(record), detail)
     transition(record, 'failed', detail)
-    addAlert({ code, feature: record.feature, message: `${record.summary}：${detail}` })
+    addAlert({ code, feature: record.feature, key: haltKey(record), message: `${record.summary}：${detail}` })
   }
 
   // ───────── 页面商品列表 ─────────
@@ -1098,14 +1143,20 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       undoStartMarks(record)
       const detail = res.detail ?? '页面暂时点不了，没有发'
       transition(record, 'failed', detail)
-      if (!replyBusyAlerted) addAlert({ code: 'pageActionFailed', feature: 'F4', message: `${record.summary}：${detail}` })
+      if (!replyBusyAlerted) addAlert({ code: 'pageActionFailed', feature: 'F4', key: REPLY_BUSY_ALERT_KEY, message: `${record.summary}：${detail}` })
       replyBusyAlerted = true
       return
     }
     replyBusyAlerted = false
+    dropAlerts((a) => a.key === REPLY_BUSY_ALERT_KEY)
     if (res.ok && res.verified) {
       replyFails = 0
       transition(record, 'succeeded', res.detail)
+      return
+    }
+    // 回车已经按了，为了先讲解没等到回读：不是没发出去，不算失败次数，也不告警
+    if (res.yielded) {
+      transition(record, 'failed', res.detail)
       return
     }
     const code = res.ok ? 'verifyMismatch' : 'pageActionFailed'
@@ -1121,7 +1172,64 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     if (dropAuto) fallbacks.set(REPLY_AUTO_FALLBACK_KEY, detail)
     syncDegraded()
     transition(record, 'failed', detail)
-    addAlert({ code, feature: 'F4', message: `${record.summary}：${detail}` })
+    addAlert({ code, feature: 'F4', ...(stop && { key: REPLY_HALT_KEY }), message: `${record.summary}：${detail}` })
+  }
+
+  /** 运营在控制台手动回复一条评论 */
+  function replyByOperator(reply: OperatorReply): { ok: true; id: string } | { ok: false; message: string } {
+    const no = (message: string): { ok: false; message: string } => ({ ok: false, message })
+    if (state.mode !== 'running') return no('已暂停，先点恢复再发')
+    if (!executor) return no('现在是只读模式（没有打开“允许软件在百应页面上操作”），软件不会发')
+    if (state.liveStartedAt === undefined) return no('还没开播（页面上没看到直播中），不能发')
+    const replyText = reply.replyText.trim()
+    const chars = [...replyText].length
+    if (chars < 1 || chars > REPLY_MAX_CHARS) return no(`回复要在 1 到 ${REPLY_MAX_CHARS} 个字之间`)
+    const card = reply.replaces === undefined ? undefined : live.get(reply.replaces)
+    if (card?.status === 'executing') return no('软件正在发这条的回复，等结果出来再说')
+    if ([...live.values()].some((r) => r.kind === 'replyComment' && r.status === 'executing' && r.replyText === replyText)) return no('同一句话正在发，等结果出来')
+    const at = now()
+    const sentAt = replyTextAt.get(replyText)
+    if (sentAt !== undefined && at - sentAt < REPLY_SAME_TEXT_MS) return no(`同一句话 ${Math.round(REPLY_SAME_TEXT_MS / 1000)} 秒内刚发过，没有再发。真要再发，改几个字`)
+
+    const id = nextId('act')
+    batch(() => {
+      // 和在页面上手动回复一样，10 秒内自动回复让路
+      lastManual.set('replyComment', at)
+      if (card) transition(card, 'cancelled', '运营自己回了这条评论，这张卡片作废')
+      operatorReplies.add(id)
+      put({
+        kind: 'replyComment',
+        feature: 'F4',
+        level: 'confirm',
+        reason: { type: 'comment', text: reply.comment, byOperator: true },
+        replyText,
+        replyBody: reply.replyBody,
+        summary: reply.summary,
+        id,
+        createdAt: at,
+        status: 'executing',
+        statusAt: at
+      })
+      queue.push(id)
+      pump()
+    })
+    return { ok: true, id }
+  }
+
+  /** 手动回复的结果：没发成就告警。不算进自动回复的连续失败，也不解除它的停用 */
+  function onOperatorReplyResult(record: ActionRecord, res: ExecResult, known: boolean): void {
+    if (res.ok && res.verified) {
+      transition(record, 'succeeded', res.detail)
+      dropAlerts((a) => a.key === OPERATOR_REPLY_ALERT_KEY)
+      return
+    }
+    // 明确没发出去的，马上能再发同一句；说不准有没有发出去的不退，免得同一句话发两遍
+    if (!res.ok && known && !res.pressed) undoStartMarks(record)
+    const detail = res.detail ?? (res.ok ? '发送后回读评论列表，没看到这条回复' : '页面操作失败')
+    transition(record, 'failed', detail)
+    // 单独一条：不能把“自动回复已停用”那条顶掉
+    dropAlerts((a) => a.key === OPERATOR_REPLY_ALERT_KEY)
+    addAlert({ code: res.ok ? 'verifyMismatch' : 'pageActionFailed', feature: 'F4', key: OPERATOR_REPLY_ALERT_KEY, message: `${record.summary}：${detail}` })
   }
 
   // ───────── 持续讲解 ─────────
@@ -1187,6 +1295,8 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     keepRound = 0
     keepGuardBlock = undefined
     touch({ keepExplain: next })
+    // 又续上了：“持续讲解已停”不再成立
+    dropAlerts((a) => a.key === KEEP_ALERT_KEY)
     armKeep(at + keepCfg.intervalMs)
     writeLog({
       at,
@@ -1338,6 +1448,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       addAlert({
         code,
         feature: 'F2',
+        key: KEEP_ALERT_KEY,
         message: `持续讲解已停：${keepLabel(k)} 连续 ${KEEP_EXPLAIN_MAX_FAILS} 次弹出讲解卡没成功（${why}）。要继续请重新讲解一次`
       })
       return
@@ -1472,17 +1583,20 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       if (state.mode === 'running') return
       batch(() => {
         const lifted = halted.size
+        const directStopped = fallbacks.has(DIRECT_FALLBACK_KEY)
         halted.clear()
         syncDegraded()
         replyFails = 0
+        // 下面会收掉这条告警：恢复后还被挡住要再提
+        replyBusyAlerted = false
         directFails = 0
         keepGuardBlock = undefined
         touch({
           mode: 'running',
           pausedBy: undefined,
           pausedAt: undefined,
-          // 停用解除了，对应的两类告警也一起收掉
-          alerts: state.alerts.filter((a) => a.code !== 'pageActionFailed' && a.code !== 'verifyMismatch')
+          // 停用解除了，对应的两类告警也一起收掉；直接讲解恢复了也还停着，它那条留着
+          alerts: state.alerts.filter((a) => (directStopped && a.key === DIRECT_ALERT_KEY) || (a.code !== 'pageActionFailed' && a.code !== 'verifyMismatch'))
         })
         writeLog({
           feature: 'F5',
@@ -1552,9 +1666,8 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     raiseAlert(alert) {
       addAlert(alert)
     },
-    clearAlert(code) {
-      if (!state.alerts.some((a) => a.code === code)) return
-      touch({ alerts: state.alerts.filter((a) => a.code !== code) })
+    clearAlert(code, key) {
+      dropAlerts((a) => a.code === code && a.key === key)
     },
     dismissAlert(id) {
       // 只是不再显示：不恢复、不解除任何停用；同样的问题再出现会重新告警
@@ -1610,6 +1723,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       executor = next
     },
 
+    isExecuting: () => running !== undefined || queue.length > 0,
     getHalted: () => ({ ...Object.fromEntries(halted), ...Object.fromEntries(fallbacks) }),
     clearHalted() {
       halted.clear()
@@ -1624,6 +1738,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       batch(() => stopKeep('运营点了停止'))
     },
     explainByOperator,
+    replyByOperator,
     startKeepExplain() {
       let started = false
       batch(() => {

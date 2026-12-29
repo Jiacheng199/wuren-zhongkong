@@ -7,8 +7,10 @@
  * 3. urlPatterns.liveConsole 每一项必须为 https://buyin.jinritemai.com/ 前缀，严禁把中控台指向外部域名。
  * 4. 直播中严禁热替换或立即回滚生效中的规则，只允许暂存到 staged.json，待下播后 apply()。
  * 5. 启动加载任何异常/篡改/缺失一律静默回落内置 builtinRules，绝不阻断启动。
+ * 6. 换上以后读不到页面、旧规则却读得到（./rulesWatch 判断）：退回旧规则，这一版记进 rejected.json 不再自动装（运营手动点“检查热更新”可以再装）。
+ *    直播中也退：换回来的是原来就能用的规则，不是新规则。
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { PageRules } from '@shared/adapter'
 import {
@@ -29,6 +31,7 @@ import {
   sha256Hex,
   verifySignedEnvelope
 } from './crypto'
+import type { RulesFallback, RulesTrial } from './rulesWatch'
 
 const LIVE_CONSOLE_PREFIX = 'https://buyin.jinritemai.com/'
 const LIVE_CONSOLE_HOST = 'buyin.jinritemai.com'
@@ -36,6 +39,8 @@ const REQUIRED_RULE_KEYS = [RULE_KEYS.live, RULE_KEYS.cart, RULE_KEYS.login] as 
 const MAX_VERSION_LEN = 64
 const MAX_URL_PATTERN_LEN = 512
 const DEFAULT_FETCH_TIMEOUT_MS = 15_000
+/** 最多记住这么多个退回过的版本 */
+const REJECTED_MAX = 50
 
 export interface HotfixSource {
   url: string
@@ -74,10 +79,15 @@ export interface RulesHotfixActionResult {
 
 export interface RulesHotfixManager {
   loadInitialRules(): PageRules
-  check(): Promise<RulesHotfixCheckResult>
+  /** manual = 运营手动点的：退回过的那一版也再装一次（百应分批改版时，上次读不到是因为这台电脑上还是老页面） */
+  check(manual?: boolean): Promise<RulesHotfixCheckResult>
   apply(): RulesHotfixActionResult
   rollback(): RulesHotfixActionResult
   getActiveRules(): PageRules
+  /** 生效中的热更规则和能退回的规则；用着内置规则时是 undefined */
+  getTrial(): RulesTrial | undefined
+  /** 生效中的热更规则读不到页面：退回去，并记住这一版不再自动装。返回给运营看的说明 */
+  reject(to: RulesFallback, lost: string[]): string
   getStatus(): HotfixTrackStatus
 }
 
@@ -364,6 +374,9 @@ export function createRulesHotfixManager(options: RulesHotfixManagerOptions): Ru
   const rulesDir = join(options.dir, 'hotfix', 'rules')
   const activeFile = join(rulesDir, 'active.json')
   const stagedFile = join(rulesDir, 'staged.json')
+  /** 换上现在这份之前用的热更规则；之前用的是内置规则就没有 */
+  const previousFile = join(rulesDir, 'previous.json')
+  const rejectedFile = join(rulesDir, 'rejected.json')
   const publicKeyPem = options.publicKeyPem ?? HOTFIX_PUBLIC_KEY_PEM
   const fetcher = options.fetcher ?? defaultHttpsFetcher
   const now = options.now ?? (() => Date.now())
@@ -376,6 +389,24 @@ export function createRulesHotfixManager(options: RulesHotfixManagerOptions): Ru
   let pendingRollback = false
   let lastCheckedAt: number | undefined
   let lastError: string | undefined
+  let previous: { version: string; rules: PageRules; sha256: string } | undefined
+  /** 退回过的版本。同一个版本号改了内容、或者同样的内容换了版本号，都算新的一版 */
+  let rejected: string[] = []
+  try {
+    const saved: unknown = JSON.parse(readFileSync(rejectedFile, 'utf8'))
+    if (Array.isArray(saved)) rejected = saved.filter((x): x is string => typeof x === 'string')
+  } catch {
+    // 没退回过，或者文件坏了：当作没有
+  }
+  const rejectKey = (version: string, sha256: string): string => `${version}@${sha256}`
+  const saveRejected = (next: string[]): void => {
+    rejected = next.slice(-REJECTED_MAX)
+    try {
+      atomicWriteJson0600(rejectedFile, rejected)
+    } catch {
+      // 磁盘写不进去：这次运行里照样记得
+    }
+  }
 
   const getStatus = (): HotfixTrackStatus => {
     const status: HotfixTrackStatus = {
@@ -393,6 +424,16 @@ export function createRulesHotfixManager(options: RulesHotfixManagerOptions): Ru
     activeVersion = options.builtinRules.version
     activeSha256 = undefined
     activeRules = options.builtinRules
+    previous = undefined
+  }
+
+  /** 热更规则全部清掉，用回内置规则 */
+  const dropHotfix = (): void => {
+    for (const file of [activeFile, stagedFile, previousFile]) removeFileQuietly(file)
+    pendingRollback = false
+    stagedVersion = undefined
+    resetToBuiltInInMemory()
+    options.onRulesApplied?.(options.builtinRules)
   }
 
   const readAndVerifyDiskFile = (filePath: string) => {
@@ -411,11 +452,13 @@ export function createRulesHotfixManager(options: RulesHotfixManagerOptions): Ru
     stagedVersion = undefined
     try {
       const loaded = readAndVerifyDiskFile(activeFile)
-      if (loaded && loaded.ok) {
+      if (loaded && loaded.ok && !rejected.includes(rejectKey(loaded.manifest.version, loaded.sha256))) {
         activeSource = 'hotfix'
         activeVersion = loaded.manifest.version
         activeSha256 = loaded.sha256
         activeRules = loaded.rules
+        const before = readAndVerifyDiskFile(previousFile)
+        previous = before?.ok ? { version: before.manifest.version, rules: before.rules, sha256: before.sha256 } : undefined
       } else {
         resetToBuiltInInMemory()
       }
@@ -442,13 +485,8 @@ export function createRulesHotfixManager(options: RulesHotfixManagerOptions): Ru
     }
 
     if (pendingRollback) {
-      removeFileQuietly(activeFile)
-      removeFileQuietly(stagedFile)
-      pendingRollback = false
-      stagedVersion = undefined
       lastError = undefined
-      resetToBuiltInInMemory()
-      options.onRulesApplied?.(options.builtinRules)
+      dropHotfix()
       return {
         ok: true,
         message: '已回退至内置百应规则',
@@ -478,6 +516,13 @@ export function createRulesHotfixManager(options: RulesHotfixManagerOptions): Ru
       }
     }
 
+    const before = activeSource === 'hotfix' ? { version: activeVersion, rules: activeRules, sha256: activeSha256! } : undefined
+    removeFileQuietly(previousFile)
+    try {
+      if (before) copyFileSync(activeFile, previousFile)
+    } catch {
+      // 换之前那份存不下来：这次运行里还记得，重开后只能退回内置规则
+    }
     try {
       renameSync(stagedFile, activeFile)
     } catch (err) {
@@ -494,6 +539,7 @@ export function createRulesHotfixManager(options: RulesHotfixManagerOptions): Ru
     activeVersion = verified.manifest.version
     activeSha256 = verified.sha256
     activeRules = verified.rules
+    previous = before
     stagedVersion = undefined
     pendingRollback = false
     lastError = undefined
@@ -515,13 +561,8 @@ export function createRulesHotfixManager(options: RulesHotfixManagerOptions): Ru
       }
     }
 
-    removeFileQuietly(activeFile)
-    removeFileQuietly(stagedFile)
-    pendingRollback = false
-    stagedVersion = undefined
     lastError = undefined
-    resetToBuiltInInMemory()
-    options.onRulesApplied?.(options.builtinRules)
+    dropHotfix()
 
     return {
       ok: true,
@@ -530,7 +571,41 @@ export function createRulesHotfixManager(options: RulesHotfixManagerOptions): Ru
     }
   }
 
-  const check = async (): Promise<RulesHotfixCheckResult> => {
+  const getTrial = (): RulesTrial | undefined =>
+    activeSource === 'builtin'
+      ? undefined
+      : {
+          rules: activeRules,
+          fallbacks: [...(previous ? [{ to: 'previous' as const, rules: previous.rules }] : []), { to: 'builtin' as const, rules: options.builtinRules }]
+        }
+
+  const reject = (to: RulesFallback, lost: string[]): string => {
+    const bad = activeVersion
+    const back = to === 'previous' ? previous : undefined
+    // 先记下来再换：中途退出，下次启动也不会再用这一版
+    saveRejected([...rejected, rejectKey(bad, activeSha256!)])
+    if (back) {
+      try {
+        renameSync(previousFile, activeFile)
+      } catch {
+        // 文件没换成：这次用内存里的，下次启动用内置规则
+        removeFileQuietly(activeFile)
+      }
+      activeVersion = back.version
+      activeSha256 = back.sha256
+      activeRules = back.rules
+      previous = undefined
+    } else {
+      removeFileQuietly(activeFile)
+      removeFileQuietly(previousFile)
+      resetToBuiltInInMemory()
+    }
+    lastError = `规则 ${bad} 读不到${lost.join('、')}，已退回，不再自动装`
+    options.onRulesApplied?.(activeRules)
+    return `百应规则热更新 ${bad} 读不到${lost.join('、')}，换之前的规则读得到，已自动退回${back ? `规则 ${back.version}` : '内置规则'}。这一版不会再自动装，请联系开发者核对。如果是这台电脑上的百应还没改版，等改版后点“检查热更新”可以再装`
+  }
+
+  const check = async (manual = false): Promise<RulesHotfixCheckResult> => {
     lastCheckedAt = now()
     const source = options.getSource()
     if (!source) {
@@ -614,12 +689,7 @@ export function createRulesHotfixManager(options: RulesHotfixManagerOptions): Ru
         }
       }
       if (!options.isLive()) {
-        removeFileQuietly(activeFile)
-        removeFileQuietly(stagedFile)
-        pendingRollback = false
-        stagedVersion = undefined
-        resetToBuiltInInMemory()
-        options.onRulesApplied?.(options.builtinRules)
+        dropHotfix()
         return {
           ok: true,
           changed: true,
@@ -661,6 +731,13 @@ export function createRulesHotfixManager(options: RulesHotfixManagerOptions): Ru
         message: `百应规则 ${manifest.version} 已是最新版本`,
         status: getStatus()
       }
+    }
+
+    const key = rejectKey(manifest.version, expectedSha256)
+    const again = rejected.includes(key)
+    if (again && !manual) {
+      lastError = `规则 ${manifest.version} 在这台电脑上读不到页面，已经退回过，不再自动装`
+      return { ok: false, changed: false, message: lastError, status: getStatus() }
     }
 
     let artifactBuf: Buffer
@@ -719,13 +796,15 @@ export function createRulesHotfixManager(options: RulesHotfixManagerOptions): Ru
     pendingRollback = false
     stagedVersion = manifest.version
     lastError = undefined
+    if (again) saveRejected(rejected.filter((x) => x !== key))
+    const note = again ? '（这一版之前退回过，再试一次，读不到会再退回）' : ''
 
     if (options.isLive()) {
       return {
         ok: true,
         changed: false,
         staged: true,
-        message: `直播中已暂存规则热更新 ${manifest.version}，下播后可立即生效`,
+        message: `直播中已暂存规则热更新 ${manifest.version}，下播后自动换上${note}`,
         status: getStatus()
       }
     }
@@ -735,7 +814,7 @@ export function createRulesHotfixManager(options: RulesHotfixManagerOptions): Ru
       ok: applied.ok,
       changed: applied.ok,
       staged: !applied.ok,
-      message: applied.message,
+      message: `${applied.message}${note}`,
       status: applied.status
     }
   }
@@ -746,6 +825,8 @@ export function createRulesHotfixManager(options: RulesHotfixManagerOptions): Ru
     apply,
     rollback,
     getActiveRules: () => activeRules,
+    getTrial,
+    reject,
     getStatus
   }
 }

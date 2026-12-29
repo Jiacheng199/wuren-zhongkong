@@ -73,7 +73,7 @@ export type TriggerReason =
   /** 持续讲解的第 round 次续弹 */
   | { type: 'keepExplain'; cartIndex: number; round: number }
   /** 评论助手：观众问了什么，匹配到了哪条标准答案 */
-  | { type: 'comment'; text: string; nickname?: string; answerId?: string; /** 回复是模型按知识库起草的（不是标准答案原文） */ byModel?: boolean }
+  | { type: 'comment'; text: string; nickname?: string; answerId?: string; /** 回复是模型按知识库起草的（不是标准答案原文） */ byModel?: boolean; /** 运营在控制台自己写的 */ byOperator?: true }
 
 export interface ActionRequest {
   kind: ActionKind
@@ -91,6 +91,8 @@ export interface ActionRequest {
   toStock?: number
   /** replyComment 用：要发出去的文字（1–100 字，纯文本，不含链接和联系方式） */
   replyText?: string
+  /** replyText 去掉“@昵称 ”以后的正文。有它时，日志和告警里只写它，不写昵称 */
+  replyBody?: string
   /** 给人看的一句话，例如“3 号小白鞋 即将改价 199 → 99” */
   summary: string
 }
@@ -138,7 +140,7 @@ export type AlertCode =
   | 'flashNotRestored' // 有改价还没恢复原价
   | 'priceOutOfRange' // 改价目标价超出上下限
   | 'asrError' // 语音识别出错或断线
-  | 'pageStalled' // 收在后台的百应页面停止刷新了（软件滚不动列表、点不准），已自动调出
+  | 'pageStalled' // 藏着的百应原页停止刷新了：先只告警、不点；一直不恢复才暂停并调到前面
   | 'pageBlocked' // 百应弹出“检测到您长时间未操作”等全屏保护遮罩，挡住商品列表与按钮，已切回百应原页并暂停
   | 'mediaPlayFailed' // 语音播素材：播放失败、输出设备找不到、本机素材服务没起来
   | 'backupFailed' // 云端备份：连续传不上去，或者备份位置公开可读（不暂停，直播不受影响）
@@ -152,6 +154,11 @@ export interface Alert {
   code: AlertCode
   message: string
   feature?: FeatureId
+  /**
+   * 同一种告警（code + feature）里分得更细的“哪一件事”。code、feature、key 都相同才算同一件事，新的文字换掉旧的；
+   * 几件事可能同时存在、或者由不同模块提的，要用不同的 key，免得互相顶掉、互相清掉。只有一处会提的可以不写。
+   */
+  key?: string
   at: number
 }
 
@@ -604,6 +611,8 @@ export interface PageWindowState {
   separate: boolean
   /** 页面现在显示在屏幕上；false = 收在后台（透明、不拦鼠标），软件照常读和点 */
   summoned: boolean
+  /** 百应原页藏在面板或别的标签后面，运营现在看不到它 */
+  hidden?: boolean
   /** 页面还在不在刷新（帧心跳）：stalled = 停了，软件滚不动列表；unknown = 还没量到 */
   rendering?: 'ok' | 'stalled' | 'unknown'
   /** 主窗内嵌百应页的后台运行与同场核验状态（旧版本或未接入时为 undefined） */

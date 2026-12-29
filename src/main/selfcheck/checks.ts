@@ -9,6 +9,7 @@ import type { SessionProductsView } from '@shared/productCatalog'
 import type { Alert, AlertCode, CartReadStatus, EngineState, PageWindowState, SessionConfig } from '@shared/types'
 import type { PageSnapshotEx } from '../../preload/page/protocol'
 import { titlesMatch } from '../executor/flash'
+import { DEFAULT_MIC_ALERT_KEY } from '../voice/devices'
 import type { AsrStatus, AsrTestResult, CheckItem, CheckRow, CheckStatus, FeatureLevels, HotkeyStatus, LevelValue, LeveledFeature, SelfCheckReport } from './types'
 
 export interface SelfCheckInput {
@@ -153,7 +154,7 @@ export function checkPageWindow(pw: PageWindowState): CheckItem {
       details: ['页面不刷新时，软件读到的可能是旧内容，也滚不动列表、点不准'],
       advice: pw.separate
         ? '在控制台点“查看百应页面”把页面调出来，确认内容在动以后再收到后台，然后点“重新检查”。反复出现就让页面一直显示着'
-        : '在顶部点“百应”，确认页面恢复刷新后回到“直播控制”，再点“重新检查”。'
+        : '在顶部点“百应”，再点标签栏的“直播中控台”，确认页面恢复刷新后回到“直播控制”，再点“重新检查”。'
     }
   }
   if (!pw.separate) return { ...base, status: 'pass', summary: '嵌在主窗口里', details: [] }
@@ -435,13 +436,13 @@ const COVERED: readonly AlertCode[] = ['loginExpired', 'elementMissing', 'micSil
 const MUST_HANDLE: Partial<Record<AlertCode, string>> = {
   flashNotRestored: '到中控台核对这些商品的价格，手动改回原价',
   crashRecovery: '先看中控台上的价格、福袋和讲解状态是否正常',
-  renderGone: '检查页面是否已经重新加载好，价格和讲解状态是否正常',
+  renderGone: '检查页面是否已经重新加载好，价格和讲解状态是否正常；反复崩溃、不再重新加载的，要关掉软件重新打开',
   pageActionFailed: '到中控台核对那次操作的结果',
   verifyMismatch: '到中控台核对那次操作的结果',
   priceOutOfRange: '到“开播配置”里检查价格上下限和秒杀价',
   offline: '检查网络连接',
   duplicateConsole: '关掉其他地方打开的中控台',
-  pageStalled: '百应页面已经自动调出来了：确认页面正常显示、内容在动，再收到后台；反复出现就让页面一直显示着',
+  pageStalled: '点标签栏的“直播中控台”看一下百应原页，确认内容在动，再切到别的标签（开着浏览页就点“返回浏览页”）；反复出现就在“反馈”里报给开发',
   pageBlocked: '百应页面弹出了“长时间未操作”保护弹窗或全屏遮罩：先在百应原页点弹窗里的“恢复”或关闭弹窗，再点控制台“恢复”'
 }
 
@@ -449,7 +450,9 @@ export function checkAlerts(alerts: readonly Alert[], pageWindow?: PageWindowSta
   const base = { id: 'alerts', title: '没处理的告警' } as const
   // 页面现在还停着刷新时，归“百应页面窗口”那一项
   const stalledNow = pageWindow?.rendering === 'stalled'
-  const rest = alerts.filter((a) => !COVERED.includes(a.code) && !(stalledNow && a.code === 'pageStalled'))
+  // “已改用系统默认麦克风”有声音也要提：麦克风那一项只看有没有信号，看不出接错了
+  const covered = (a: Alert): boolean => COVERED.includes(a.code) && a.key !== DEFAULT_MIC_ALERT_KEY
+  const rest = alerts.filter((a) => !covered(a) && !(stalledNow && a.code === 'pageStalled'))
   if (!rest.length) return { ...base, status: 'pass', summary: '没有没处理的告警', details: [] }
   const serious = rest.filter((a) => MUST_HANDLE[a.code])
   const advice = [...new Set(serious.map((a) => MUST_HANDLE[a.code]!))]

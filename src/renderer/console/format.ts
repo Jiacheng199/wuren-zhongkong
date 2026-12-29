@@ -115,7 +115,7 @@ export function reasonLabel(reason: TriggerReason): string {
     case 'manual':
       return '运营手动'
     case 'comment':
-      return `评论“${reason.text}”（${reason.byModel ? '模型起草' : '标准答案'}）`
+      return `评论“${reason.text}”（${reason.byOperator ? '运营手动' : reason.byModel ? '模型起草' : '标准答案'}）`
     case 'keepExplain':
       return `持续讲解 ${reason.cartIndex} 号，第 ${reason.round} 次再弹讲解卡`
   }
@@ -151,8 +151,8 @@ export function micLabel(mic: EngineState['mic']): { text: string; tone: Tone } 
   return { text: '麦克风正常 · 安静', tone: 'muted' }
 }
 
-/** 因为调出百应页面而暂停时的说明（百应页面放在独立窗口的试验模式） */
-export const PAGE_SUMMONED_PAUSE_DETAIL = '你调出了百应页面，软件已暂停。看完后点“收到后台”，再点“恢复”。'
+/** 软件自己发现要人处理而暂停时的说明；具体什么事写在告警里 */
+export const PAGE_SUMMONED_PAUSE_DETAIL = '百应页面需要你看一下，软件已暂停。照下面的告警处理好，再点“恢复”。'
 
 /** 为什么暂停着，写成一句话的开头 */
 export function pausedReason(source: TakeoverSource | undefined): string {

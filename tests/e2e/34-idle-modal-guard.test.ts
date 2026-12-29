@@ -105,6 +105,29 @@ describe.skipIf(!enabled)('联调：百应长时间未操作保护弹窗自动�
     }
   })
 
+  it('普通弹窗挡住讲解按钮：不点弹窗，暂停、把原页调到前面，并且有一条告警写明是被弹窗挡住', async () => {
+    requireBuild()
+    const app = await launchWithScreen({ config: mockConfig({ products: [] }), replay: '01:59 欢迎大家' })
+    try {
+      const k = kit(app)
+      await k.resume()
+      await app.js('page', 'window.__mock.openOverlay(); true')
+      await app.js('console', 'window.wzk.explainNow(2)')
+      await until('暂停并调到前面', async () => (await k.state()).pausedBy === 'pageSummoned' && !(await app.run<boolean>('return h.originalHidden()')), 20_000)
+      const { alerts } = await k.state()
+      expect(alerts.filter((a) => a.message.includes('弹窗'))).toHaveLength(1)
+      expect(alerts[0]!.message).toMatch(/弹窗.*软件已暂停.*调到了前面/)
+      expect(await app.js<boolean>('page', '!!window.__mock.state.overlay')).toBe(true)
+      // 关掉弹窗、点了恢复，这条就收掉
+      await app.js('page', 'window.__mock.closeOverlay(); true')
+      await k.resume()
+      expect((await k.state()).alerts.filter((a) => a.message.includes('弹窗'))).toEqual([])
+      expect(await k.problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
+    } finally {
+      await app.close()
+    }
+  })
+
   it('普通弹窗绝不误点；闲置保护弹窗无法关闭（sticky）时仅点 1 次并立即降级暂停、切回原页与告警', async () => {
     requireBuild()
     const app = await launchWithScreen({
@@ -150,6 +173,16 @@ describe.skipIf(!enabled)('联调：百应长时间未操作保护弹窗自动�
       // 最多点击 1 次（防死循环）
       expect(await app.run<number>('return h.frontClicks')).toBe(1)
       expect(await app.js<boolean>('page', '!!window.__mock.state.idleModal')).toBe(true)
+
+      // 页面之后每次有变化都会再报一遍弹窗还在：告警要一直写“未成功”，不能改口说没点过（RD-0098）
+      for (let i = 0; i < 3; i++) {
+        const before = (await k.state()).onlineCount
+        await app.js('page', 'window.__mock.setOnline(window.__mock.state.online + 1000); true')
+        await until('控制台收到弹窗还在时的下一次读数', async () => (await k.state()).onlineCount !== before)
+        const messages = (await k.state()).alerts.filter((a) => a.code === 'pageBlocked').map((a) => a.message)
+        expect(messages).toHaveLength(1)
+        expect(messages[0]).toContain('未成功')
+      }
 
       // 人工关闭弹窗后告警自动清除，但引擎保持 paused（不自动恢复）
       await app.js('page', 'window.__mock.setIdleModal(false); true')

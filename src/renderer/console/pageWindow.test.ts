@@ -136,9 +136,9 @@ describe('一键关闭直播浏览页', () => {
 })
 
 describe('因为调出页面而暂停', () => {
-  it('暂停提示写清楚：先收到后台，再点恢复', () => {
+  it('暂停提示写清楚：照告警处理好，再点恢复', () => {
     expect(headline({ mode: 'paused', pausedBy: 'pageSummoned', alerts: [] })).toEqual({ text: '已暂停', detail: PAGE_SUMMONED_PAUSE_DETAIL, tone: 'warn' })
-    expect(PAGE_SUMMONED_PAUSE_DETAIL).toBe('你调出了百应页面，软件已暂停。看完后点“收到后台”，再点“恢复”。')
+    expect(PAGE_SUMMONED_PAUSE_DETAIL).toBe('百应页面需要你看一下，软件已暂停。照下面的告警处理好，再点“恢复”。')
     expect(pausedByLabel('pageSummoned')).toBe('调出百应页面')
   })
 

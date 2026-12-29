@@ -3,6 +3,7 @@ import type { ExecResult } from '@shared/engine'
 import type { ActionRecord } from '@shared/types'
 import { createExecutor, type ExecutorOptions } from './executor'
 import { createFakeBridge, type FakeBridge } from './fakeBridge'
+import { assertDrawn } from './pageNotReady'
 import { newComments, replyTextProblem } from './reply'
 
 let seq = 0
@@ -177,6 +178,24 @@ describe('回复评论：不该发的时候不发', () => {
     expectUntouched(bridge)
   })
 
+  it('RD-0026：页面停止刷新，回复框的位置可能是旧的：不点不输入，不计入连续失败；点之前一刻才停的也一样', async () => {
+    const a = setup()
+    const locate = a.bridge.locate.bind(a.bridge)
+    a.bridge.locate = async (target) => ({ ...(await locate(target)), visible: false, hidden: 'blocked', undrawn: true }) as never
+    expect(await a.run(reply())).toMatchObject({ ok: false, pageBusy: true, detail: expect.stringContaining('没有在刷新') })
+    expectUntouched(a.bridge)
+    const b = setup()
+    b.bridge.clickAt = async () => { assertDrawn({ undrawn: true }) }
+    // 只卡一两秒：等画出来再点，照常发
+    const c = setup()
+    const find = c.bridge.locate.bind(c.bridge)
+    const at = Date.now()
+    c.bridge.locate = async (target) => ({ ...(await find(target)), ...(Date.now() - at < 2000 && { visible: false, hidden: 'blocked', undrawn: true }) }) as never
+    expect(await c.run(reply())).toMatchObject({ ok: true, verified: true })
+    expect(await b.run(reply())).toEqual({ ok: false, verified: false, pageBusy: true, detail: '百应页面没有在刷新，看到的位置可能是旧的，没有发送' })
+    expectUntouched(b.bridge)
+  })
+
   it('页面桥不支持键盘输入：不发', async () => {
     const bridge = createFakeBridge()
     const executor = createExecutor({ bridge: { getSnapshot: () => bridge.getSnapshot(), locate: (t) => bridge.locate(t), clickAt: (r, s) => bridge.clickAt(r, s) } })
@@ -327,6 +346,15 @@ describe('回复评论：中途被打断', () => {
     expect(bridge.calls).toHaveLength(calls)
   })
 
+  it('不是接管叫停的：写叫停的原因，不说成一键接管', async () => {
+    const { bridge, run } = setup()
+    const c = new AbortController()
+    bridge.hooks.afterInsert = () => c.abort('百应页面切到了前面')
+    const result = await run(reply(), c.signal)
+    expect(result.detail).toBe(`已中止（百应页面切到了前面）：回复框里留着没发出去的“${TEXT}”，没有按回车，请手动删掉或自己发出去`)
+    expect(bridge.keys).toEqual([])
+  })
+
   it('一键接管（按了回车之后）：如实说“发了但没确认”，之后不再有任何操作', async () => {
     const { bridge, run } = setup()
     const c = new AbortController()
@@ -345,7 +373,7 @@ describe('回复评论：回读', () => {
     const { bridge, run } = setup()
     bridge.faults.enterNoop = true
     const result = await run(reply('亲，有货的'))
-    expect(result).toEqual({ ok: false, verified: false, detail: '按了回车，但 5 秒内回复框没有清空，评论应该没有发出去。已把没发出去的字从回复框里删掉' })
+    expect(result).toEqual({ ok: false, verified: false, pressed: true, detail: '按了回车，但 5 秒内回复框没有清空，评论可能没有发出去，请到百应评论区看一眼。已把没发出去的字从回复框里删掉' })
     expect(bridge.keys.filter((k) => k === 'Enter')).toHaveLength(1)
     expect(bridge.state.reply.value).toBe('')
     expect(bridge.state.reply.sent).toEqual([])

@@ -87,7 +87,7 @@ export interface TranscriptRecorderOptions {
   /** 保留天数，默认 90 */
   retentionDays?: number
   /** 告警（写失败一次失败期只调一次；换文件调一次）。文字里不带话术内容 */
-  onAlert?: (message: string) => void
+  onAlert?: (message: string, key: 'transcriptRecord' | 'transcriptRotate') => void
   /** 写失败后恢复 */
   onRecovered?: () => void
 }
@@ -229,7 +229,7 @@ export function createTranscriptRecorder(options: TranscriptRecorderOptions): Tr
       // 回调出错不影响记录
     }
   }
-  const alert = (message: string): void => safe(() => options.onAlert?.(message))
+  const alert = (message: string, key: 'transcriptRecord' | 'transcriptRotate'): void => safe(() => options.onAlert?.(message, key))
 
   let lastLive: number | undefined
   let session: Session | undefined
@@ -420,7 +420,7 @@ export function createTranscriptRecorder(options: TranscriptRecorderOptions): Tr
     if (session === s) await writeMarker(s, false)
     if (!s.rotatedAlerted) {
       s.rotatedAlerted = true
-      alert(`话术记录文件超过 ${Math.round(maxFileBytes / 1024 / 1024)} MB，后面的写到新文件 ${file}`)
+      alert(`话术记录文件超过 ${Math.round(maxFileBytes / 1024 / 1024)} MB，后面的写到新文件 ${file}`, 'transcriptRotate')
     }
   }
 
@@ -465,7 +465,7 @@ export function createTranscriptRecorder(options: TranscriptRecorderOptions): Tr
             : code === 'ENOSPC'
               ? '磁盘满了'
               : '稍后会重试'
-        alert(`话术记录写不进去（${why}）`)
+        alert(`话术记录写不进去（${why}）`, 'transcriptRecord')
       }
       return false
     }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ActionRecord, ActionStatus, CartRow } from '@shared/types'
 import { createDemo, createDemoPageWindow } from './demo'
-import { cartFreshness, explainButton, filterCart, formatPrice, inflightOutcome, showOperator } from './operator'
+import { cartFreshness, explainButton, filterCart, formatPrice, inflightOutcome, showOperator, stalledText } from './operator'
 
 const T = 1_765_000_000_000
 const row = (cartIndex: number, title = `商品${cartIndex}`, explaining = false): CartRow => ({ cartIndex, title, price: 99, explaining })
@@ -13,6 +13,14 @@ describe('什么时候显示操作台', () => {
     expect(showOperator({ separate: false, summoned: true })).toBe(true)
     expect(showOperator({ separate: true, summoned: false })).toBe(true)
     expect(showOperator({ separate: true, summoned: true, rendering: 'stalled' })).toBe(true)
+  })
+})
+
+describe('百应原页停止刷新时的红字（RD-0026）', () => {
+  it('藏着：说清楚影响，按钮在旁边；已经在前面：说点哪里；老版本没报藏没藏，按藏着写', () => {
+    expect(stalledText({ hidden: true })).toContain('讲解和回复先不点')
+    expect(stalledText({})).toBe(stalledText({ hidden: true }))
+    expect(stalledText({ hidden: false })).toContain('标签栏左边的重新加载')
   })
 })
 

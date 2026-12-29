@@ -124,6 +124,21 @@ describe('页面桥：规则下发', () => {
     expect(page.sent.map((s) => (s.request.payload as { version: string }).version)).toEqual(['v2', 'v2'])
     expect(errors).toHaveLength(2)
   })
+
+  it('换规则时通知一声；拿几套规则试读不影响正在用的规则', async () => {
+    const page = fakeWebContents((channel) => (channel === PAGE_CHANNELS_EX.tryRules ? ['读数'] : { ok: true, errors: [] }))
+    const bridge = createPageBridge(page.wc, { rules: MOCK_RULES })
+    const changed: string[] = []
+    const off = bridge.onRules!((r) => changed.push(r.version))
+    const next = { ...MOCK_RULES, version: 'v2' }
+    expect(await bridge.tryRules([MOCK_RULES, next])).toEqual(['读数'])
+    expect(page.sent).toEqual([{ channel: PAGE_CHANNELS_EX.tryRules, request: { id: expect.any(Number), payload: [MOCK_RULES, next] } }])
+    expect(changed).toEqual([])
+    await bridge.setRules(next)
+    off()
+    await bridge.setRules(MOCK_RULES)
+    expect(changed).toEqual(['v2'])
+  })
 })
 
 describe('页面桥：按坐标点击', () => {

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { EngineState } from '@shared/types'
+import { createEngine } from '../engine'
 import { createCloudBackup, type CloudBackup, type CloudBackupOptions } from './backup'
 import { createBackupSettingsStore, type BackupSettingsStore } from './settings'
 import { dayKey } from './tail'
@@ -634,6 +635,52 @@ describe('安全', () => {
     expect(oss.text(`${DIR}/话术记录.csv`)).toContain('不能传到公开的地方')
     expect(b.getStatus().phase).toBe('backingUp')
     expect(recovered).toBe(1)
+  })
+
+  describe('正挂着“通了会自动补传”，又发现位置公开可读、已经停传：告警换成已停止（真引擎）', () => {
+    const wire = () => {
+      const engine = createEngine({})
+      return {
+        shown: () => engine.getState().alerts.map((a) => a.message),
+        hooks: {
+          onAlert: (message: string) => engine.raiseAlert({ code: 'backupFailed', feature: 'F5', message }),
+          onRecovered: () => engine.clearAlert('backupFailed')
+        }
+      }
+    }
+
+    it('自动重试时查出来的', async () => {
+      const { shown, hooks } = wire()
+      oss.publicRead = true
+      let reachable = false
+      // 场次信息传上去了，接着查公开不公开的那一步连不上
+      const b = make({ ...hooks, fetch: ((url: string, init: { method?: string }) => (init.method === 'HEAD' && !reachable ? Promise.reject(new Error('net')) : oss.fetch(url, init as never))) as never })
+      b.observe(liveState())
+      await tick(60_000)
+      expect(shown()).toEqual([expect.stringMatching(/通了会自动补传/)])
+      reachable = true
+      await tick(10 * 60_000)
+      expect(b.getStatus().phase).toBe('failed')
+      expect(shown()).toEqual([expect.stringMatching(/云端备份已停止.*公开可读/)])
+    })
+
+    it('运营点“测试上传”时查出来的；改成私有、测试通过后收掉', async () => {
+      const { shown, hooks } = wire()
+      const b = make(hooks)
+      b.observe(liveState())
+      await tick(30_000)
+      oss.offline = true
+      say('一句')
+      await tick(120_000)
+      expect(shown()).toEqual([expect.stringMatching(/通了会自动补传/)])
+      oss.offline = false
+      oss.publicRead = true
+      expect((await b.testUpload()).ok).toBe(false)
+      expect(shown()).toEqual([expect.stringMatching(/云端备份已停止.*公开可读/)])
+      oss.publicRead = false
+      expect((await b.testUpload()).ok).toBe(true)
+      expect(shown()).toEqual([])
+    })
   })
 
   it('只往填的那个桶的域名发请求', async () => {
