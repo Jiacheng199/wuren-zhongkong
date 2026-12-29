@@ -10,12 +10,14 @@ import { pickProductCard } from './cardProduct'
 const NOW = 1_700_000_000_000
 const A = '3800000000000000001'
 const B = '3800000000000000002'
+const C = '3800000000000000003'
 const INTERNAL = { '售卖价格（元）': '731.5', 成本: '219.9', ROI: '3.3', 剩余库存数量: '8642', 'ERP 编码': 'ERP-77', 工厂货号: 'GC-01', 决策说明: '内部说明' }
 const table = buildTable(
   feishuRows([
     { 抖店商品ID: A, 公司货号: 'T01-黑', 商品名称: '测试德训鞋', 颜色: '黑', 内里材料: '猪皮', 内里是否加绒: '是', 加绒款克数和密度: '350g/㎡', 跟高: '3.5', 尺码范围: '38-44', 尺码建议: '按皮鞋码拍', 大底材料: '未定', 品牌: '某牌', ...INTERNAL },
     { 抖店商品ID: A, 公司货号: 'T01-棕', 商品名称: '测试德训鞋', 颜色: '棕', 内里材料: '猪皮', 内里是否加绒: '是', 加绒款克数和密度: '350g/㎡', 跟高: '3.5', ...INTERNAL },
-    { 抖店商品ID: B, 公司货号: 'T02', 商品名称: '只有内部资料的', ...INTERNAL }
+    { 抖店商品ID: B, 公司货号: 'T02', 商品名称: '只有内部资料的', ...INTERNAL },
+    { 抖店商品ID: C, 商品名称: '没填货号的', 跟高: '4' }
   ]).rows
 )
 const pick = (explain: EngineState['currentExplain'], over: { cart?: CartRow[]; products?: Product[]; empty?: boolean; noCatalog?: boolean } = {}) => {
@@ -51,7 +53,7 @@ describe('弹哪一款、上屏什么', () => {
 
   it('讲解行暂时没核实、列表里也没有它（滚出屏幕、列表正在重读）：几分钟内照样弹，太久了不弹', () => {
     expect(pick({ ...row(3, A), unverifiedSince: NOW - 60_000 }, { cart: [row(4, B)] })).toMatchObject({ ok: true, content: { cartIndex: 3 } })
-    expect(pick({ ...row(3, A), unverifiedSince: NOW - STALE_EXPLAIN_MS - 1 })).toEqual({ ok: false, cartIndex: 3, message: '有几分钟没在页面上读到 3 号了，不确定现在讲的还是不是它，没弹' })
+    expect(pick({ ...row(3, A), unverifiedSince: NOW - STALE_EXPLAIN_MS - 1 })).toEqual({ ok: false, cartIndex: 3, message: '有几分钟没在页面上读到 3 号了，没弹。把百应的商品列表滚到 3 号，或在操作台点“读全部商品”，再点一次' })
   })
 
   it('没弹都说清楚为什么', () => {
@@ -69,6 +71,12 @@ describe('弹哪一款、上屏什么', () => {
     expect(why(row(3, A), { cart: [row(3, B)] })).toBe('商品列表里的 3 号和正在讲解的对不上，分不清是哪一款，没弹')
     expect(why(row(3, undefined, '甲'), { cart: [row(3, undefined, '乙')] })).toContain('对不上')
     expect(why(row(3, A), { cart: [row(3, A), row(3, B)] })).toContain('对不上')
+  })
+
+  it('表里没填公司货号：不写货号，商品 ID 不当货号上屏、也不进日志', () => {
+    expect(table.items.some((i) => i.styleNo.includes(C))).toBe(true)
+    const r = pick(row(6, C))
+    expect(r.ok && r.content).toEqual({ cartIndex: 6, name: '没填货号的', key: [{ label: '跟高', value: '4 厘米' }], more: [] })
   })
 
   it('没弹的也带上几号、货号，好记日志', () => {

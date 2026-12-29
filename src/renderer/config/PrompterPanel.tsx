@@ -167,7 +167,7 @@ function ProductCardSection({ card = DEFAULT_PRODUCT_CARD, onChange }: { card: P
       </Row>
       <Toggle
         label="换商品时自动弹一次"
-        desc="换了讲解的商品就自己弹。同一款反复弹讲解卡、一下子没读到，都不会重复弹。"
+        desc="换了讲解的商品就自己弹。同一款反复弹讲解卡、一下子没读到，都不会重复弹。产品信息表里没有的弹不了，控制台上会写原因。"
         checked={card.autoOnSwitch}
         onChange={(autoOnSwitch) => onChange({ ...card, autoOnSwitch })}
       />

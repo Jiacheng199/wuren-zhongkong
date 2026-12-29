@@ -2,7 +2,8 @@
  * 链路 48：弹商品信息（RD-0103）。中控在控制台点一下，提词屏整屏换成正在讲解的那一款的资料，几秒后回到原来的样子。
  *
  * 1. 手动弹：没开提词屏、没在讲解、表里没有，都不弹并就地说为什么；弹出来盖满整个窗口，价格、库存这些内部列不在里面；
- *    紧急的话看得到，普通的话不丢；到点收起、再点重新计时、提前收起；一键接管暂停中照样弹；弹着时换了商品跟着换。
+ *    紧急的话看得到，普通的话不丢；到点收起、再点重新计时、提前收起；一键接管暂停中照样弹；弹着时换了商品跟着换，换到表里没有的说一声；
+ *    弹着时关掉提词屏，再点说提词屏没开。
  * 2. 自动弹：在开播配置“提词屏”页真的点开开关、改成 3 秒、保存；换商品弹一次，同一款续弹讲解卡不再弹。
  *
  * 界面上全用真的鼠标点，窗口用最小的。全程不碰百应页面。
@@ -144,15 +145,19 @@ describe.skipIf(!enabled)('联调：弹商品信息', { timeout: 120_000 }, () =
       expect(await m.visible('价格说错了，先更正')).toBe(true)
       expect(await m.visible('语速放慢一点')).toBe(true)
 
-      // 再点一次重新计时；提前收起
+      // 再点一次重新计时，打字的时候也行；提前收起
       await m.pop()
       await until('又弹出来', m.card, 1_000)
+      await m.press('打字')
       await sleep(3_000)
-      await m.pop()
+      await m.press('再弹一次')
       await sleep(3_000)
       expect(await m.card()).toContain('三号测试鞋')
+      // 两个“收起”：先是商品信息那一条的，它没了才是打字的
       await m.press('收起')
       await until('马上收起来', async () => !(await m.card()), 1_000)
+      await m.press('收起')
+      await until('不打字了', () => app.js<boolean>('console', "!document.querySelector('.pmsg input')"))
 
       // 一键接管：暂停中照样弹，也不会因为弹了就恢复
       await m.k.takeover()
@@ -170,12 +175,22 @@ describe.skipIf(!enabled)('联调：弹商品信息', { timeout: 120_000 }, () =
       expect(next).not.toMatch(PRIVATE)
       await m.explain(4)
       await until('换成表里没有的，收起来，不留着上一款', async () => !(await m.card()), 4_000)
+      expect(await until('控制台说为什么收起了', m.problem, 1_000)).toBe('换了商品，上一款收起了：产品信息表里没有 4 号这一款，没弹')
 
       const logs = m.cardLogs()
       expect(logs.slice(0, 3)).toEqual([['弹商品信息', 'failed'], ['弹商品信息', 'failed'], ['弹商品信息：4 号', 'failed']])
       expect(logs.filter(([s, status]) => s === '弹商品信息：3 号（货号 HAO-三）' && status === 'succeeded')).toHaveLength(4)
       expect(logs).toContainEqual(['换了商品，跟着弹商品信息：5 号（货号 HAO-五）', 'succeeded'])
       expect(JSON.stringify(app.logs())).not.toMatch(/内里乙|内里丁|按皮鞋的码拍/)
+
+      // 弹着时关掉提词屏：再点就说没开，不当成弹出去了
+      await m.explain(3)
+      await m.pop()
+      await until('关之前先弹出来', m.card, 1_000)
+      await app.js('console', "window.wzk.closeWindow('prompter')")
+      await until('控制台知道提词屏关了', async () => (await app.js<string>('console', "document.querySelector('.pmsg').innerText")).includes('打开提词屏'))
+      await m.pop()
+      await until('说提词屏没开', async () => (await m.problem()) === '提词屏没开，主播看不到，没弹')
       expect(await m.k.problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
     } finally {
       await app.close()
@@ -224,6 +239,10 @@ describe.skipIf(!enabled)('联调：弹商品信息', { timeout: 120_000 }, () =
 
       expect(await explainNow(5)).toMatchObject({ ok: true })
       expect(await until('换了商品又弹一次', m.card)).toContain('五号测试鞋')
+      await until('5 号也收起来', async () => !(await m.card()), 6_000)
+      // 没人点过按钮，自动弹没弹成也要说
+      expect(await explainNow(4)).toMatchObject({ ok: true })
+      expect(await until('说为什么没弹', m.problem)).toBe('自动弹：产品信息表里没有 4 号这一款，没弹')
       expect(await m.k.problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
     } finally {
       await app.close()

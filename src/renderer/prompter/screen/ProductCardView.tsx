@@ -60,6 +60,8 @@ export interface ProductCardViewProps {
 export function ProductCardView({ card, now, paused, messages, countdown, onShown }: ProductCardViewProps) {
   const box = useRef<HTMLElement>(null)
   const body = useRef<HTMLDivElement>(null)
+  /** 变了就整块重画：看得出是另一款。重画以后藏起来的那几项又会露出来，所以也要重新量 */
+  const bodyKey = `${card.cartIndex} ${card.name}`
 
   // 每次画完都看一眼要不要重新量：内容、窗口大小、上面的话变了，留给资料的地方就变了
   const measured = useRef('')
@@ -84,7 +86,7 @@ export function ProductCardView({ card, now, paused, messages, countdown, onShow
       )
       draw(best.px, best.keep)
     }
-    const key = [card.id, el.clientWidth, el.clientHeight, el.querySelector('.pm')?.textContent ?? '', Boolean(countdown)].join('|')
+    const key = [card.id, bodyKey, el.clientWidth, el.clientHeight, el.querySelector('.pm')?.textContent ?? '', Boolean(countdown)].join('|')
     if (key === measured.current) return
     measured.current = key
     refit()
@@ -108,8 +110,7 @@ export function ProductCardView({ card, now, paused, messages, countdown, onShow
       <i className="pi-bar" style={{ transform: `scaleX(${left})` }} aria-hidden />
       {messages}
       {countdown}
-      {/* 换了商品就整块重画，看得出是另一款 */}
-      <div ref={body} className="pi-body" key={`${card.cartIndex} ${card.name}`}>
+      <div ref={body} className="pi-body" key={bodyKey}>
         <header className="pi-head">
           <span className="pi-index">
             <span className="pp-num">{card.cartIndex}</span>

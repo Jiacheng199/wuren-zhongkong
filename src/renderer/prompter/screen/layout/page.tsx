@@ -39,6 +39,8 @@ export interface Scene {
   paused?: boolean
   /** 弹着商品信息：名称、货号、资料 */
   card?: { name: string; styleNo?: string; facts: ProductFact[] }
+  /** 这张卡先画成另一个序号，再改成现在的（弹着的时候商品在列表里挪了位置） */
+  moved?: boolean
 }
 
 /** 屏上的一块：seen = 露出来的面积占它自己的百分之几 */
@@ -54,7 +56,7 @@ export interface Seen {
 const NOW = 1_700_000_070_000
 const START = NOW - 70_000
 
-function props(s: Scene): Parameters<typeof Prompter>[0] {
+function props(s: Scene, cartIndex = 12): Parameters<typeof Prompter>[0] {
   const base = demoState(START, NOW)
   const record = (over: Partial<ActionRecord>): ActionRecord => ({ ...base.recent[0]!, ...over })
   const screen = demoPrompterScreen(START, NOW)
@@ -92,7 +94,7 @@ function props(s: Scene): Parameters<typeof Prompter>[0] {
           comments: s.comments === false ? { enabled: false, live: true, comments: [] } : screen.comments,
           obs: { state: 'ok', sourceName: s.obs }
         },
-    ...(s.card ? { productCard: { screenOpen: true, card: { id: 'card', cartIndex: 12, name: s.card.name, ...(s.card.styleNo ? { styleNo: s.card.styleNo } : {}), ...splitCardFacts(s.card.facts), at: NOW - 1000, until: NOW + 4000 } } } : {}),
+    ...(s.card ? { productCard: { screenOpen: true, card: { id: 'card', cartIndex, name: s.card.name, ...(s.card.styleNo ? { styleNo: s.card.styleNo } : {}), ...splitCardFacts(s.card.facts), at: NOW - 1000, until: NOW + 4000 } } } : {}),
     now: NOW
   }
 }
@@ -143,7 +145,9 @@ const WHAT = {
 const root = createRoot(document.getElementById('root')!)
 
 Object.assign(window, {
-  show: (scene: Scene) => flushSync(() => root.render(<Prompter key={scene.name} {...props(scene)} />)),
+  show: (scene: Scene) => {
+    for (const n of scene.moved ? [13, 12] : [12]) flushSync(() => root.render(<Prompter key={scene.name} {...props(scene, n)} />))
+  },
   measure: (): Seen[] => {
     for (const a of document.getAnimations()) a.finish()
     return Object.entries(WHAT).flatMap(([what, selector]) => [...document.querySelectorAll(selector)].map((el) => look(el, what)))

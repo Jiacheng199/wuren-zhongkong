@@ -12,11 +12,14 @@ let states: ProductCardState[]
 let logs: { at: number; summary: string; status?: string; detail?: string; cartIndex?: number }[]
 /** 现在页面上在讲哪个；9 号在产品信息表里没有 */
 let current: Explain | undefined
+/** 页面上读不到商品编号时，几号对上的货号（手动商品表按序号填）；没写就是同一款 */
+let byNumber: Record<number, string> = {}
 const pick = (): CardPick => {
   if (!current) return { ok: false, message: '现在没有正在讲解的商品，没弹' }
   const n = current.cartIndex
   if (n === 9) return { ok: false, message: '产品信息表里没有 9 号这一款，没弹', cartIndex: 9 }
-  return { ok: true, explain: current, content: { cartIndex: n, name: `商品${n}`, styleNo: `T0${n}`, key: [{ label: '跟高', value: '机密资料 4 厘米' }], more: [] } }
+  const { title = '', pageRowId } = current
+  return { ok: true, explain: current, content: { cartIndex: n, name: title, styleNo: pageRowId ? `T0${pageRowId.at(-1)}` : (byNumber[n] ?? `T-${title}`), key: [{ label: '跟高', value: '机密资料 4 厘米' }], more: [] } }
 }
 const make = (config?: { seconds?: number; autoOnSwitch?: boolean }) => {
   const c = createProductCards({ pick, onChange: (s) => states.push(s), log: (e) => logs.push(e) })
@@ -40,6 +43,7 @@ beforeEach(() => {
   states = []
   logs = []
   current = undefined
+  byNumber = {}
 })
 afterEach(() => vi.useRealTimers())
 
@@ -170,6 +174,34 @@ describe('弹着的时候换了商品', () => {
     c.explain(ex(9))
     wait(SWITCH_SETTLE_MS)
     expect(c.getState().card).toBeNull()
+    // 没人点过“收起”，得说清楚是换到了表里没有的
+    expect(states.at(-1)).toEqual({ screenOpen: true, card: null, missed: { at: AT + SWITCH_SETTLE_MS, message: '换了商品，上一款收起了：产品信息表里没有 9 号这一款，没弹' } })
+    c.explain(ex(3))
+    c.show()
+    expect(c.getState().missed).toBeUndefined()
+  })
+  it('两条链接标题一样、又读不到编号：换过去的是另一款就换成它的资料，不会新的序号配旧资料', () => {
+    byNumber = { 3: 'T3', 5: 'T5' }
+    const c = make({ seconds: 30 })
+    c.explain({ cartIndex: 3, title: '德训鞋' })
+    c.show()
+    c.explain({ cartIndex: 5, title: '德训鞋' })
+    wait(SWITCH_SETTLE_MS)
+    expect(states.map((s) => [s.card?.cartIndex, s.card?.styleNo])).toEqual([[3, 'T3'], [5, 'T5']])
+    // 这回认不出来：收起
+    c.explain({ cartIndex: 9, title: '德训鞋' })
+    wait(SWITCH_SETTLE_MS)
+    expect(c.getState().card).toBeNull()
+  })
+  it('读不到编号，同一款只是换了位置（货号、资料都没变）：停住以后把号改过来，不重新计时', () => {
+    const c = make({ seconds: 30 })
+    c.explain({ cartIndex: 3, title: '德训鞋' })
+    c.show()
+    const { id, until } = c.getState().card!
+    c.explain({ cartIndex: 5, title: '德训鞋' })
+    expect(c.up()).toBe(3)
+    wait(SWITCH_SETTLE_MS)
+    expect(c.getState().card).toMatchObject({ id, until, cartIndex: 5 })
   })
   it('一下子没读到、讲解行滚出屏幕、切换时来回跳：弹着的不动', () => {
     const c = make({ seconds: 30 })
@@ -254,7 +286,28 @@ describe('换商品时自动弹一次', () => {
     wait(5000)
     expect(logs).toEqual([])
   })
-  it('页面上读不到商品编号时按标题认是不是同一款', () => {
+  it('换到表里没有的：不弹，控制台上说为什么；之后弹成了、提词屏关了就不再说', () => {
+    const c = make({ autoOnSwitch: true })
+    c.explain(ex(9))
+    wait(SWITCH_SETTLE_MS)
+    expect(states).toEqual([{ screenOpen: true, card: null, missed: { at: AT + SWITCH_SETTLE_MS, message: '自动弹：产品信息表里没有 9 号这一款，没弹' } }])
+    c.explain(ex(3))
+    wait(SWITCH_SETTLE_MS)
+    expect(c.getState()).toMatchObject({ card: { cartIndex: 3 } })
+    expect(c.getState().missed).toBeUndefined()
+    c.explain(ex(9))
+    wait(SWITCH_SETTLE_MS)
+    expect(c.getState().missed).toBeDefined()
+    c.setScreenOpen(false)
+    expect(states.at(-1)).toEqual({ screenOpen: false, card: null })
+  })
+  it('中控自己点的没弹成，不算软件没弹成：原因已经写在他点的地方', () => {
+    const c = make()
+    c.explain(ex(9))
+    c.show()
+    expect(states).toEqual([])
+  })
+  it('页面上读不到商品编号时按标题认是不是同一款；标题一样但货号不一样的也弹', () => {
     const c = make({ autoOnSwitch: true })
     c.explain({ cartIndex: 3, title: '甲' })
     wait(60_000)
@@ -264,5 +317,10 @@ describe('换商品时自动弹一次', () => {
     c.explain({ cartIndex: 4, title: '乙' })
     wait(SWITCH_SETTLE_MS)
     expect(c.up()).toBe(4)
+    wait(60_000)
+    byNumber = { 6: 'T6' }
+    c.explain({ cartIndex: 6, title: '乙' })
+    wait(SWITCH_SETTLE_MS)
+    expect(c.getState().card).toMatchObject({ cartIndex: 6, styleNo: 'T6' })
   })
 })

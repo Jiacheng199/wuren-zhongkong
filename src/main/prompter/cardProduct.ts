@@ -22,7 +22,7 @@ export function pickProductCard({ explain: ex, cart, products, catalog, now }: P
   if (!ex) return { ok: false, message: '现在没有正在讲解的商品，没弹' }
   const n = ex.cartIndex
   const no = (message: string, styleNo?: string): CardPick => ({ ok: false, message, cartIndex: n, ...(styleNo ? { styleNo } : {}) })
-  if (ex.unverifiedSince !== undefined && now - ex.unverifiedSince > STALE_EXPLAIN_MS) return no(`有几分钟没在页面上读到 ${n} 号了，不确定现在讲的还是不是它，没弹`)
+  if (ex.unverifiedSince !== undefined && now - ex.unverifiedSince > STALE_EXPLAIN_MS) return no(`有几分钟没在页面上读到 ${n} 号了，没弹。把百应的商品列表滚到 ${n} 号，或在操作台点“读全部商品”，再点一次`)
   const [row, ...others] = (cart ?? []).filter((r) => r.cartIndex === n)
   const exId = pageProductId(ex)
   const rowId = pageProductId(row)

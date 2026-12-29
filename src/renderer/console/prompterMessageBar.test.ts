@@ -215,8 +215,8 @@ describe('弹商品信息', () => {
   const show = vi.fn(async (): Promise<ProductCardResult> => ({ ok: true }))
   const hide = vi.fn(async (): Promise<void> => undefined)
   const CARD: ProductCard = { id: 'c1', cartIndex: 3, name: '小白鞋', key: [], more: [], at: 1000, until: 6000 }
-  const withCard = (card: ProductCard | null, now = 1000, state: PrompterMessagesState = OPEN) => {
-    const cardState: ProductCardState = { screenOpen: state.screenOpen, card }
+  const withCard = (card: ProductCard | null, now = 1000, state: PrompterMessagesState = OPEN, missed?: ProductCardState['missed']) => {
+    const cardState: ProductCardState = { screenOpen: state.screenOpen, card, ...(missed ? { missed } : {}) }
     return act(async () => root.render(h(PrompterMessageBar, { api: { send, withdraw }, state, presets: DEFAULT_PROMPTER_PRESETS, card: { api: { show, hide }, state: cardState }, now, onOpenPrompter, onEditPresets })))
   }
   const line = () => host.querySelector('.pmsg-popped')?.textContent
@@ -246,6 +246,34 @@ describe('弹商品信息', () => {
     expect(host.querySelector('[role=alert]')?.textContent).toBe('没弹出去，再点一次')
     await click('弹商品信息')
     expect(host.querySelector('[role=alert]')).toBeNull()
+  })
+
+  it('打字时按钮排在最后（地方小只露出最后一行）；弹着时那一条里也能再弹一次', async () => {
+    await withCard(null)
+    await click('打字')
+    expect(host.querySelector('.pmsg-all .pmsg-chips')!.lastElementChild!.textContent).toBe('弹商品信息')
+    expect(button('再弹一次')).toBeUndefined()
+    await withCard({ ...CARD, shownAt: 1200 }, 2100)
+    expect(line()).toBe('3 号 小白鞋剩 4 秒再弹一次收起')
+    await click('再弹一次')
+    expect(show).toHaveBeenCalledOnce()
+    expect(document.activeElement).toBe(input())
+  })
+
+  it('换商品时软件自己没弹成：主动写原因，几秒后消失；和中控刚点的那次比，哪个新写哪个', async () => {
+    const alert = () => host.querySelector('[role=alert]')?.textContent
+    const missed = { at: 5000, message: '自动弹：产品信息表里没有 5 号这一款，没弹' }
+    await withCard(null, 5100, OPEN, missed)
+    expect(alert()).toBe(missed.message)
+    show.mockResolvedValueOnce({ ok: false, message: '现在没有正在讲解的商品，没弹' })
+    await click('弹商品信息')
+    expect(alert()).toBe('现在没有正在讲解的商品，没弹')
+    await withCard(null, 7100, OPEN, { ...missed, at: 7000 })
+    expect(alert()).toBe(missed.message)
+    await withCard(null, 14_900, OPEN, { ...missed, at: 7000 })
+    expect(alert()).toBe(missed.message)
+    await withCard(null, 15_000, OPEN, { ...missed, at: 7000 })
+    expect(alert()).toBeUndefined()
   })
 
   it('弹着的时候写是哪一款、还剩几秒，没画出来也说；能提前收起', async () => {

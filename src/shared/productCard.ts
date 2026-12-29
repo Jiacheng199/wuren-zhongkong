@@ -52,6 +52,8 @@ export interface ProductCardState {
   /** 提词屏窗口开着（加载好了） */
   screenOpen: boolean
   card: ProductCard | null
+  /** 换商品时软件自己要弹、没弹成：为什么、什么时候。中控没点过，得主动告诉他 */
+  missed?: { at: number; message: string }
 }
 
 /** message 是直接给中控看的一句话：为什么没弹 */

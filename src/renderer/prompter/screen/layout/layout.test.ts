@@ -80,7 +80,8 @@ const card = each('商品信息', [...ALL, ...SMALL], { card: CARD }, [undefined
 const cardBusy = each('商品信息加两条中控的话和素材倒数', ALL, { card: CARD, messages: [['价格说错了，先更正', 'urgent'], ['再讲一遍尺码', 'normal']], media: LONG_MEDIA, paused: true }, [undefined, 'tall'])
 const cardFew = each('商品信息只有两项', ALL, { card: { name: '圆头小皮鞋', facts: [{ label: '跟高', value: '4 厘米' }, { label: '尺码建议', value: '按皮鞋尺码拍' }] } }, [undefined])
 const cardHuge = each('商品信息填得很满', [...ALL, ...SMALL], { card: HUGE }, [undefined])
-const cards = [...card, ...cardBusy, ...cardFew, ...cardHuge]
+const cardMoved = each('商品信息填得很满、弹着时改了序号', [...ALL, ...SMALL], { card: HUGE, moved: true }, [undefined])
+const cards = [...card, ...cardBusy, ...cardFew, ...cardHuge, ...cardMoved]
 
 let results: Record<string, Seen[]> = {}
 
@@ -153,7 +154,7 @@ describe.skipIf(!enabled)('提词屏排版：Electron 里真画出来量', () =>
     for (const m of more) expect(keys[0]!.px).toBeGreaterThan(m.px * 1.5)
   })
 
-  it.each(cardHuge.map((s) => [s.name, s] as const))('%s：重点列都在，放不下的其余几项整项不显示', (_name, scene) => {
+  it.each([...cardHuge, ...cardMoved].map((s) => [s.name, s] as const))('%s：重点列都在，放不下的其余几项整项不显示', (_name, scene) => {
     expect(of(scene, 'cardKey')).toHaveLength(6)
     const dropped = 6 - of(scene, 'cardMore').length
     expect(of(scene, 'cardHead')[0]!.text.includes(`还有 ${dropped} 项放不下`)).toBe(dropped > 0)

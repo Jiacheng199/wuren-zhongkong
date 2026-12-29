@@ -94,7 +94,10 @@ export function PrompterMessageBar({ api, state, presets, card, now, onOpenPromp
       弹商品信息
     </button>
   )
-  const warning = expanded && draft.tooLong ? `最多 ${PROMPTER_MESSAGE_MAX} 个字，现在 ${draft.length} 个` : problem && now < problem.until ? problem.text : null
+  // 软件自己弹、没弹成的原因也写在这里；和刚才点的那次比，哪个新写哪个
+  const missed = card?.state?.missed
+  const latest = missed && (!problem || missed.at + PROBLEM_MS > problem.until) ? { text: missed.message, until: missed.at + PROBLEM_MS } : problem
+  const warning = expanded && draft.tooLong ? `最多 ${PROMPTER_MESSAGE_MAX} 个字，现在 ${draft.length} 个` : latest && now < latest.until ? latest.text : null
 
   return (
     <section className="pmsg" aria-label="给主播发消息" onKeyDown={(e) => e.key === 'Escape' && !isComposing(e) && setOpen(false)}>
@@ -111,6 +114,12 @@ export function PrompterMessageBar({ api, state, presets, card, now, onOpenPromp
                 <div className={`pmsg-sent pmsg-popped${pop.goneAt === undefined ? '' : ' is-gone'}`} title={`${pop.text}\n${pop.title}`}>
                   <span className="pmsg-sent-text">{pop.text}</span>
                   <span className={`pmsg-sent-note tone-${pop.tone}`}>{pop.note}</span>
+                  {/* 打字时“弹商品信息”在下面的预设里，地方小时会被挤没 */}
+                  {pop.goneAt === undefined && expanded && (
+                    <button className="pmsg-undo" title="再弹一次正在讲解的这一款，重新计时" onClick={showCard}>
+                      再弹一次
+                    </button>
+                  )}
                   {pop.goneAt === undefined && (
                     <button className="pmsg-undo" aria-label="收起商品信息" onClick={hideCard}>
                       收起
@@ -138,11 +147,11 @@ export function PrompterMessageBar({ api, state, presets, card, now, onOpenPromp
               <div className="pmsg-all">
                 <div className="pmsg-chips">
                   {chips}
-                  {/* 地方小时露出来的是最后一行 */}
-                  {cardButton}
                   <button className="pmsg-edit" onClick={onEditPresets}>
                     {chips.length > 0 ? '改这些预设' : '加几句预设'}
                   </button>
+                  {/* 地方小时只露出最后一行，所以放最后 */}
+                  {cardButton}
                 </div>
               </div>
             )}
