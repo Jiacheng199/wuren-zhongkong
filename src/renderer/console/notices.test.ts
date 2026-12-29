@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { BackupPhase, BackupStatus } from '../../main/backup/types'
-import { alertSection, backupNotice, plainText, upcomingMode } from './notices'
+import { alertFocus, alertSection, backupNotice, plainText, upcomingMode } from './notices'
 
 const T = 1_765_000_000_000
 
@@ -12,6 +12,9 @@ describe('告警的“去设置”', () => {
     expect(alertSection('backupFailed')).toBe('computer')
     expect(alertSection('mediaPlayFailed')).toBe('media')
     expect(alertSection('voiceJudgeDown')).toBe('ai')
+    // 还要指到那一页里判断口令用的模型那一格
+    expect(alertFocus('voiceJudgeDown')).toBe('intentModel')
+    expect(alertFocus('asrError')).toBeUndefined()
     expect(alertSection('loginExpired')).toBeUndefined()
     expect(alertSection('offline')).toBeUndefined()
   })

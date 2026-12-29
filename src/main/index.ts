@@ -13,6 +13,7 @@ import type { EngineState, ModelPurpose, PageProbeExportResult, PageWindowState,
 import { createCommentAssistant, createCommentRecorder, createReplyProposer, wireCommentIpc, wireConsoleComments, type CommentAssistant, type CommentRecorder } from './comments'
 import { createConfigStore } from './config'
 import { createModelApiStore, registerModelApiIpc, type ModelApiEffective } from './config/modelApi'
+import { createModelHealth, type ModelHealthTracker } from './config/modelHealth'
 import { createModelProbe } from './config/modelProbe'
 import { createAppSettingsStore } from './appSettings'
 import { createEngine } from './engine'
@@ -45,7 +46,7 @@ import { micLine } from './feedback/micLine'
 import { createDevice } from './admin/device'
 import type { LiveDiagnosticsWire } from './admin/wire'
 import { usageMeter } from './admin/usage'
-import { allUiWebContents, closeWindow, configWindowOpen, createMainWindow, openWindow, panelState, setUiHotfixProvider, showLive, takeConfigSection, windowMode, type MainWindow } from './windows'
+import { allUiWebContents, closeWindow, configWindowOpen, createMainWindow, openWindow, panelState, setUiHotfixProvider, showLive, takeConfigFocus, takeConfigSection, windowMode, type MainWindow } from './windows'
 import { createHotfixController, type HotfixController } from './hotfix'
 import { createRulesWatch } from './hotfix/rulesWatch'
 import type { HotfixTarget } from '@shared/hotfix'
@@ -213,6 +214,8 @@ function start(): void {
   let getModelApi: ((purpose?: ModelPurpose) => ModelApiEffective | undefined) | undefined
   let getModelSecrets: (() => string[]) | undefined
   let usage: ReturnType<typeof usageMeter> | undefined
+  /** 模型最近答得怎么样：告警、“AI 模型”页、反馈都看它（RD-0102） */
+  let modelHealth: ModelHealthTracker | undefined
   /** 语音服务和模型接口的密钥：云端备份、反馈往外送之前从文字里抹掉 */
   const extraSecrets = (): string[] => [process.env['DASHSCOPE_API_KEY'], ...(getModelSecrets?.() ?? [])].filter((x): x is string => typeof x === 'string' && x.length > 0)
 
@@ -403,6 +406,7 @@ function start(): void {
     usage = meter
     const modelApi = createModelApiStore({
       onUsage: meter.add,
+      onCall: (call) => modelHealth?.note(call),
       dir: () => app.getPath('userData'),
       safeStorage,
       env: process.env,
@@ -411,7 +415,30 @@ function start(): void {
       getAsrKey: () => appSettings.getAsrKey() ?? process.env['DASHSCOPE_API_KEY']
     })
     const modelProbe = createModelProbe({ store: modelApi })
-    registerModelApiIpc({ ipcMain, store: modelApi, test: modelProbe.test, list: modelProbe.list })
+    // 判断口令、判断播素材的模型没答上来：写清原因告警，不暂停；换了设置、关了开关、好了就收掉
+    const health = createModelHealth({
+      current: (use) => modelApi.getEffective(use === 'reply' ? 'reply' : 'intent'),
+      enabled: (use) => config.get().voiceIntentModel?.[use === 'explain' ? 'enabled' : 'media'] === true,
+      onAlert: (use, message) => {
+        const media = use === 'media' ? { key: 'media' } : {}
+        if (message === null) engine.clearAlert('voiceJudgeDown', media.key)
+        else engine.raiseAlert({ code: 'voiceJudgeDown', feature: media.key ? 'F5' : 'F2', ...media, message })
+      }
+    })
+    modelHealth = health
+    modelApi.subscribe(health.sync)
+    config.subscribe(health.sync)
+    registerModelApiIpc({
+      ipcMain,
+      store: modelApi,
+      test: async (purpose) => {
+        const r = await modelProbe.test(purpose)
+        health.tested(purpose, r)
+        return r
+      },
+      list: modelProbe.list,
+      health: health.get
+    })
     getModelApi = (purpose) => modelApi.getEffective(purpose)
     getModelSecrets = () => modelApi.getSecrets()
     const buildLiveDiagnostics = (): LiveDiagnosticsWire => {
@@ -666,14 +693,15 @@ function start(): void {
       await recorder?.flush()
       return readCommentHistory(join(app.getPath('userData'), 'comments'), file)
     })
-    ipcMain.handle(IPC.openWindow, (_e, name: WindowName, section: unknown) => {
-      openWindow(name, CONFIG_SECTIONS.includes(section as ConfigSection) ? (section as ConfigSection) : undefined)
+    ipcMain.handle(IPC.openWindow, (_e, name: WindowName, section: unknown, focus: unknown) => {
+      openWindow(name, CONFIG_SECTIONS.includes(section as ConfigSection) ? (section as ConfigSection) : undefined, focus === 'intentModel' ? focus : undefined)
     })
     ipcMain.handle(IPC.closeWindow, (_e, name: unknown) => {
       if (name === 'config' || name === 'prompter' || name === 'recap' || name === 'feedback') closeWindow(name)
     })
     ipcMain.handle(IPC.getPanels, () => panelState())
     ipcMain.handle(IPC.takeConfigSection, () => takeConfigSection())
+    ipcMain.handle(IPC.takeConfigFocus, () => takeConfigFocus())
     const productTable = () => {
       if (!feishuSync) throw new Error('产品信息表还没准备好，稍等一下')
       return feishuSync
@@ -1109,11 +1137,7 @@ function start(): void {
         onEvent: (e) => {
           // 识别出来的文字送给素材模块匹配触发词；其余事件照旧只在开发时打日志
           if (e.type === 'result') media?.pushAsrResult(e.result)
-          else if (e.type === 'judgeHealth') {
-            // 复核模型连续出错：只告警，不暂停，口令照常按规则判断；恢复后自动清掉
-            if (e.ok) engine.clearAlert('voiceJudgeDown')
-            else engine.raiseAlert({ code: 'voiceJudgeDown', feature: 'F2', message: e.message })
-          } else if (!app.isPackaged) console.log('[voice]', JSON.stringify(e))
+          else if (!app.isPackaged) console.log('[voice]', JSON.stringify(e))
         }
       })
       // 云端备份：只在真实页面 + 正在直播时上传；假页面模式和自动化测试里不传、不连网
@@ -1161,6 +1185,8 @@ function start(): void {
             `语音：${voice ? voice.getStatus().text : '没启动'}`,
             // 麦克风排查线索（RD-0036）：设备名、采集状态、最后有声音的时间、重新接过几次
             micLine(voice?.getMicDiagnostics()),
+            // 各用哪个模型、最近答上来几次、为什么没答上来（RD-0102）
+            ...(modelHealth ? [modelHealth.feedbackLine()] : []),
             `百应页面：${page.separate ? `独立窗口，${page.summoned ? '显示着' : '收在后台'}` : '嵌在主窗口里'}，${{ ok: '在正常刷新', stalled: '没在刷新', unknown: '还没量到刷新状态' }[page.rendering ?? 'unknown']}`,
             ...(stallGuard ? [stallGuard.feedbackLine()] : []),
             (() => {

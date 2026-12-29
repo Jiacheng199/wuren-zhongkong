@@ -7,10 +7,11 @@
  * - 只让模型输出一小段 JSON：{ "explain": true|false, "cartIndex": 数字, "why": "不超过 20 字" }。
  *   explain 不是布尔、cartIndex 不在候选里、JSON 解析不了，都算模型出错（调用方按规则走）。
  * - OpenAI 兼容的 chat/completions；地址、模型名、密钥和回复评论共用（src/main/config/modelApi）。
- *   temperature 0、max_tokens 小、不开流式。密钥只放在请求头里，不进返回值、事件和报错文字。
+ *   temperature 0、max_tokens 小、不开流式、不让模型先“思考”。密钥只放在请求头里，不进返回值、事件和报错文字。
  * - 超时（默认 1500 毫秒）用注入的定时器，到点中止请求。
+ * - 答没答上来报给 api.onCall，config/modelHealth.ts 记着，用来告警和告诉运营为什么。
  */
-import { ModelHttpError, recordLost, recordUsage, thinkingOptions, usableApi, type FetchLike, type ModelApi } from '../comments/model'
+import { ModelHttpError, ONLY_THOUGHT, causeText, isErrorBody, noThinkingOptions, onlyThought, recordLost, recordUsage, reportCall, usableApi, type FetchLike, type ModelApi } from '../comments/model'
 import { realTimers, type Timers } from './asr/types'
 
 export interface IntentJudgeInput {
@@ -28,7 +29,8 @@ export interface IntentJudgeInput {
 
 export type IntentJudgeOutcome =
   | { ok: true; explain: boolean; cartIndex?: number; why: string; ms: number }
-  | { ok: false; kind: 'timeout' | 'error' | 'invalid' | 'aborted' | 'notConfigured'; error: string; ms: number }
+  | { ok: false; kind: 'timeout' | 'error' | 'invalid'; error: string; ms: number; /** 接口返回的 HTTP 状态 */ status?: number }
+  | { ok: false; kind: 'aborted' | 'notConfigured'; error: string; ms: number }
 
 export interface IntentJudgeOptions {
   getModelApi: () => ModelApi | undefined
@@ -43,7 +45,7 @@ export interface IntentJudgeOptions {
 export interface IntentJudge {
   /** 接口填全了没有 */
   configured(): boolean
-  /** 问一次。不会抛错：出错、超时、被中止都在返回值里 */
+  /** 问一次。不会抛错：出错、超时、被中止都在返回值里。firstAt：同号接着说时第一句是几点问的，时间接着它算；不传就从头算 */
   judge(input: IntentJudgeInput, signal?: AbortSignal, firstAt?: number): Promise<IntentJudgeOutcome>
 }
 
@@ -90,13 +92,12 @@ export function parseIntentOutput(raw: string, candidates: number[]): { explain:
   const o = obj as Record<string, unknown>
   if (typeof o['explain'] !== 'boolean') return undefined
   const why = typeof o['why'] === 'string' ? o['why'].trim().slice(0, 40) : ''
-  if (!o['explain']) {
-    // 不讲时 cartIndex 可以不给；给了也得在候选里
-    const n = o['cartIndex']
-    if (n !== undefined && n !== null && !(typeof n === 'number' && candidates.includes(n))) return undefined
-    return { explain: false, ...(typeof n === 'number' ? { cartIndex: n } : {}), why }
-  }
   const n = typeof o['cartIndex'] === 'string' && /^\d+$/.test(o['cartIndex']) ? Number(o['cartIndex']) : o['cartIndex']
+  if (!o['explain']) {
+    // 不讲时 cartIndex 可以不给（有的模型写成 0 或空的）；给了也得在候选里
+    if (n === undefined || n === null || n === 0 || n === '') return { explain: false, why }
+    return typeof n === 'number' && candidates.includes(n) ? { explain: false, cartIndex: n, why } : undefined
+  }
   if (typeof n !== 'number' || !Number.isInteger(n) || !candidates.includes(n)) return undefined
   return { explain: true, cartIndex: n, why }
 }
@@ -113,8 +114,9 @@ export function createIntentJudge(options: IntentJudgeOptions): IntentJudge {
       return undefined
     }
   }
-  /** 报错文字里万一带了密钥，抹掉 */
-  const scrub = (text: string, key: string): string => (key ? text.split(key).join('***') : text).slice(0, 160)
+  /** 报错文字里万一带了密钥、主播的原话（可能念到昵称），抹掉 */
+  const scrub = (text: string, key: string, said: string[]): string =>
+    said.filter((s) => s.length >= 4).reduce((t, s) => t.split(s).join('…'), key ? text.split(key).join('***') : text).slice(0, 160)
 
   return {
     configured: () => current() !== undefined,
@@ -126,6 +128,12 @@ export function createIntentJudge(options: IntentJudgeOptions): IntentJudge {
       const api = current()
       if (!api) return { ok: false, kind: 'notConfigured', error: '口令复核模型的接口没配', ms: 0 }
       if (signal?.aborted) return { ok: false, kind: 'aborted', error: '被后一句取代', ms: 0 }
+      /** 答没答上来都报一声（被取消的不报） */
+      const done = (r: Exclude<IntentJudgeOutcome, { kind: 'aborted' | 'notConfigured' }>): IntentJudgeOutcome => {
+        // 同号接着说、只剩一小截时间的：没答完不能说明模型慢，不算
+        if (r.ok || r.kind !== 'timeout' || remaining >= timeoutMs) reportCall(api, 'explain', r, timeoutMs)
+        return r
+      }
       const ctrl = new AbortController()
       let timedOut = false
       const onAbort = (): void => ctrl.abort()
@@ -145,31 +153,33 @@ export function createIntentJudge(options: IntentJudgeOptions): IntentJudge {
         const res = await race(doFetch(api.endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${api.key}` },
-          body: JSON.stringify({ model: api.model, ...thinkingOptions(api), messages: buildIntentMessages(input), temperature: 0, max_tokens: maxTokens, stream: false }),
+          body: JSON.stringify({ model: api.model, ...noThinkingOptions(api), messages: buildIntentMessages(input), temperature: 0, max_tokens: maxTokens, stream: false }),
           signal: ctrl.signal
         }))
         const raw = await race(res.text())
         if (ctrl.signal.aborted) throw new Error('aborted')
-        if (!res.ok) throw new ModelHttpError(res.status, scrub(raw.replace(/\s+/g, ' ').trim(), api.key))
+        const failed = (): Error => new ModelHttpError(res.status, scrub(raw.replace(/\s+/g, ' ').trim(), api.key, [input.text, ...input.context]))
+        if (!res.ok) throw failed()
         let body: { choices?: { message?: { content?: unknown } }[] }
         try {
-          body = JSON.parse(raw) as typeof body
+          body = (JSON.parse(raw) ?? {}) as typeof body
         } catch {
           recordUsage(api, undefined, 'explain')
-          return { ok: false, kind: 'invalid', error: '接口返回的不是 JSON', ms: ms() }
+          return done({ ok: false, kind: 'invalid', error: '接口返回的不是 JSON', ms: ms() })
         }
         recordUsage(api, body, 'explain')
+        if (onlyThought(body.choices?.[0]?.message)) return done({ ok: false, kind: 'invalid', error: ONLY_THOUGHT, ms: ms() })
         const content = body.choices?.[0]?.message?.content
-        if (typeof content !== 'string') return { ok: false, kind: 'invalid', error: '接口返回的格式不对（没有 choices[0].message.content）', ms: ms() }
+        if (typeof content !== 'string' && isErrorBody(body)) throw failed()
+        if (typeof content !== 'string') return done({ ok: false, kind: 'invalid', error: '接口返回的格式不对（没有 choices[0].message.content）', ms: ms() })
         const parsed = parseIntentOutput(content, input.candidates)
-        if (!parsed) return { ok: false, kind: 'invalid', error: '模型的回答不合规（不是要求的 JSON，或号码不在候选里）', ms: ms() }
-        return { ok: true, ...parsed, ms: ms() }
+        if (!parsed) return done({ ok: false, kind: 'invalid', error: '模型的回答不合规（不是要求的 JSON，或号码不在候选里）', ms: ms() })
+        return done({ ok: true, ...parsed, ms: ms() })
       } catch (err) {
         recordLost(api, err, 'explain')
-        if (timedOut) return { ok: false, kind: 'timeout', error: `超过 ${timeoutMs} 毫秒没答`, ms: ms() }
+        if (timedOut) return done({ ok: false, kind: 'timeout', error: `超过 ${timeoutMs} 毫秒没答`, ms: ms() })
         if (signal?.aborted) return { ok: false, kind: 'aborted', error: '被后一句取代', ms: ms() }
-        const text = err instanceof Error ? err.message : String(err)
-        return { ok: false, kind: 'error', error: scrub(text, api.key), ms: ms() }
+        return done({ ok: false, kind: 'error', error: scrub(causeText(err), api.key, []), ms: ms(), ...(err instanceof ModelHttpError ? { status: err.status } : {}) })
       } finally {
         timers.clearTimeout(timer)
         signal?.removeEventListener('abort', onAbort)

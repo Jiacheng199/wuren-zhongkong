@@ -7,11 +7,11 @@
  * - 发给模型的只有评论文字和资料（知识库、标准答案、本场商品表、当前讲解）：不带昵称、账号、店铺 ID。
  * - 结构化输出靠提示词要求只输出 JSON，自己解析；不传各家不一定支持的参数（response_format、temperature、max_tokens 之类）。
  */
-import type { ModelApiEffective as ModelApi } from '../config/modelApi'
+import { isBailianUrl, type ModelApiEffective as ModelApi, type ModelFailure } from '../config/modelApi'
 import { PLATFORM_REPLY_MAX } from '@shared/consoleComments'
 import { isDeepSeek } from '@shared/deepseek'
 import type { ProductFact } from '@shared/productCatalog'
-import type { ModelApiTestResult, ProductKnowledge } from '@shared/types'
+import type { ModelApiTestResult, ModelUse, ProductKnowledge } from '@shared/types'
 
 
 export interface ReplyModelProduct {
@@ -231,6 +231,48 @@ export function thinkingOptions(api: ModelApi) {
   return isDeepSeek(api.url) ? { thinking: { type: api.thinking === true ? 'enabled' : 'disabled' } } : {}
 }
 
+/**
+ * 判断主播意思只等 1.5 秒，先“思考”再答一定来不及，所以一律关掉，不跟着“深度思考”开关走。
+ * 百炼上只对说明书写明“默认会思考、可以关”的千问和 DeepSeek 传；别的接口和模型不多传参数，免得被拒收。
+ */
+export function noThinkingOptions(api: ModelApi) {
+  if (isDeepSeek(api.url)) return { thinking: { type: 'disabled' } }
+  return isBailianUrl(api.url) && /^(qwen(3\.[5-9]|[4-9])|deepseek-v4)/i.test(api.model) ? { enable_thinking: false } : {}
+}
+
+/** 模型只给了“思考”过程、没给答案（字数用完了） */
+export function onlyThought(message: unknown): boolean {
+  const m = (message ?? {}) as { content?: unknown; reasoning_content?: unknown }
+  return !(typeof m.content === 'string' && m.content.trim()) && typeof m.reasoning_content === 'string' && m.reasoning_content !== ''
+}
+export const ONLY_THOUGHT = '模型只顾着“思考”，没给出答案'
+
+/** 接口连上了、也回了，但里面没有模型的回答（多半是地址填错，指到了网页或别的接口）。不能说成“连不上” */
+export class ModelAnswerError extends Error {}
+
+/** 有的服务商回的是 200，里面却是一段报错 */
+export const isErrorBody = (body: unknown): boolean => !!(body as { error?: unknown } | null)?.error
+
+type CallResult = { ok: true; ms: number } | { ok: false; kind: ModelFailure['kind']; error: string; status?: number; ms: number }
+
+/** 报一次“问了模型，答上来没有”；试一下的不算。没答上来时只带原因，不带问了什么 */
+export function reportCall(api: ModelApi, feature: ModelUse, r: CallResult, limitMs?: number): void {
+  if (api.testing) return
+  const failure = r.ok ? undefined : { kind: r.kind, error: r.error, ...(r.status ? { status: r.status } : {}), ...(limitMs ? { limitMs } : {}) }
+  try {
+    api.onCall?.({ feature, model: api.model, url: api.url, ms: r.ms, ...(failure ? { failure } : {}) })
+  } catch {
+    // 统计失败不能影响直播
+  }
+}
+
+/** 出错的原话。连不上时 fetch 只说“fetch failed”，真正的原因在 cause 里 */
+export function causeText(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error)
+  const code = (error as { cause?: { code?: unknown } } | null)?.cause?.code
+  return typeof code === 'string' && !text.includes(code) ? `${text}（${code}）` : text
+}
+
 export function recordUsage(api: ModelApi, body: unknown, feature: 'reply' | 'explain' | 'media'): void {
   try {
     api.onUsage?.(api.model, (body as { usage?: unknown } | null)?.usage, api.testing ? 'test' : feature, api.url)
@@ -297,6 +339,7 @@ export class ModelHttpError extends Error {
 /** 发一次 chat completions，返回 choices[0].message.content */
 export async function chat(doFetch: FetchLike, api: ModelApi & { endpoint: string }, messages: { role: string; content: string }[], signal: AbortSignal): Promise<string> {
   let raw: string
+  let status: number
   try {
     const res = await doFetch(api.endpoint, {
       method: 'POST',
@@ -305,6 +348,7 @@ export async function chat(doFetch: FetchLike, api: ModelApi & { endpoint: strin
       signal
     })
     raw = await res.text()
+    status = res.status
     if (!res.ok) throw new ModelHttpError(res.status, shortError(raw, api.key))
   } catch (error) {
     recordLost(api, error, 'reply')
@@ -312,15 +356,24 @@ export async function chat(doFetch: FetchLike, api: ModelApi & { endpoint: strin
   }
   let body: { choices?: { message?: { content?: unknown } }[] }
   try {
-    body = JSON.parse(raw) as typeof body
+    body = (JSON.parse(raw) ?? {}) as typeof body
   } catch {
     recordUsage(api, undefined, 'reply')
-    throw new Error('接口返回的不是 JSON，不像 OpenAI 兼容接口')
+    throw new ModelAnswerError('接口返回的不是 JSON，不像 OpenAI 兼容接口')
   }
   recordUsage(api, body, 'reply')
   const content = body.choices?.[0]?.message?.content
-  if (typeof content !== 'string') throw new Error('接口返回的格式不对（没有 choices[0].message.content），不像 OpenAI 兼容接口')
+  if (typeof content !== 'string') {
+    throw isErrorBody(body) ? new ModelHttpError(status, shortError(raw, api.key)) : new ModelAnswerError('接口返回的格式不对（没有 choices[0].message.content），不像 OpenAI 兼容接口')
+  }
   return content
+}
+
+/** 等太久放弃了。放进中止信号里，让发请求的那边分得清是超时，还是被更新的请求挤掉 */
+class ModelTimeout extends Error {
+  constructor(readonly limitMs: number) {
+    super('timeout')
+  }
 }
 
 export interface OpenAiCompatibleOptions {
@@ -349,11 +402,24 @@ export function createOpenAiCompatibleModel(options: OpenAiCompatibleOptions): R
     async draft(input, signal) {
       const api = current()
       if (!api) throw new Error('回复模型的接口没配')
-      const content = await chat(doFetch, api, buildReplyMessages(input), signal)
+      const since = Date.now()
+      let content: string
       try {
-        return parseReplyOutput(content)
+        content = await chat(doFetch, api, buildReplyMessages(input), signal)
+      } catch (error) {
+        const why: unknown = signal.reason
+        const ms = Date.now() - since
+        if (why instanceof ModelTimeout) reportCall(api, 'reply', { ok: false, kind: 'timeout', error: '', ms }, why.limitMs)
+        else if (!signal.aborted) reportCall(api, 'reply', { ok: false, kind: error instanceof ModelAnswerError ? 'invalid' : 'error', error: shortError(causeText(error), api.key), ms, ...(error instanceof ModelHttpError ? { status: error.status } : {}) })
+        throw error
+      }
+      try {
+        const output = parseReplyOutput(content)
+        reportCall(api, 'reply', { ok: true, ms: Date.now() - since })
+        return output
       } catch {
         // 解析不了：当作不回
+        reportCall(api, 'reply', { ok: false, kind: 'invalid', error: '回答不是要求的格式', ms: Date.now() - since })
         return { reply: false, invalid: true }
       }
     }
@@ -394,7 +460,7 @@ export async function testReplyModel(
       return { ok: false, message: `接口报错（HTTP ${error.status}）${error.detail ? `：${error.detail}` : ''}`, ms }
     }
     const msg = error instanceof Error ? error.message : String(error)
-    if (/OpenAI 兼容/.test(msg)) return { ok: false, message: msg, ms }
+    if (error instanceof ModelAnswerError) return { ok: false, message: msg, ms }
     return { ok: false, message: `地址不通：${shortError(msg, usable.key)}`, ms }
   } finally {
     clearTimeout(timer)
@@ -402,6 +468,9 @@ export async function testReplyModel(
 }
 
 // ───── 限流和超时：起草回复和提词屏的建议回复共用同一个包装后的模型，额度一起算 ─────
+
+/** 起草一条回复最多等多久 */
+export const REPLY_TIMEOUT_MS = 4000
 
 export interface LimitedModelOptions {
   /** 单次超时。默认 4 秒 */
@@ -427,7 +496,7 @@ export interface LimitedModel {
 
 export function createLimitedModel(model: ReplyModel, options: LimitedModelOptions = {}): LimitedModel {
   const now = options.now ?? Date.now
-  const timeoutMs = options.timeoutMs ?? 4000
+  const timeoutMs = options.timeoutMs ?? REPLY_TIMEOUT_MS
   const maxInflight = Math.max(1, options.maxInflight ?? 2)
   const perMinute = Math.max(1, options.perMinute ?? 20)
   const alertAfter = Math.max(1, options.alertAfterFailures ?? 3)
@@ -465,7 +534,7 @@ export function createLimitedModel(model: ReplyModel, options: LimitedModelOptio
       let timedOut = false
       const timer = setTimeout(() => {
         timedOut = true
-        controller.abort()
+        controller.abort(new ModelTimeout(timeoutMs))
       }, timeoutMs)
       try {
         const request = Promise.resolve().then(() => model.draft(input, controller.signal))

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FetchLike } from '../comments/model'
+import type { ModelCall } from '../config/modelApi'
 import type { Timers } from './asr/types'
 import { buildIntentMessages, createIntentJudge, parseIntentOutput, type IntentJudgeInput } from './intentJudge'
 
@@ -23,6 +24,9 @@ describe('parseIntentOutput', () => {
     expect(parseIntentOutput('{"explain": true, "cartIndex": 8, "why": "主播要讲"}', [8])).toEqual({ explain: true, cartIndex: 8, why: '主播要讲' })
     expect(parseIntentOutput('```json\n{"explain": false, "why": "感谢下单"}\n```', [8])).toEqual({ explain: false, why: '感谢下单' })
     expect(parseIntentOutput('{"explain": true, "cartIndex": "8", "why": ""}', [8])).toEqual({ explain: true, cartIndex: 8, why: '' })
+    // 不讲时，有的模型把号码写成字符串、0 或空的：意思一样清楚，不算答错
+    expect(parseIntentOutput('{"explain": false, "cartIndex": "8", "why": "感谢"}', [8])).toEqual({ explain: false, cartIndex: 8, why: '感谢' })
+    for (const n of ['0', '""', 'null']) expect(parseIntentOutput(`{"explain": false, "cartIndex": ${n}, "why": "感谢"}`, [8])).toEqual({ explain: false, why: '感谢' })
   })
   it('不合规：号码不在候选里、explain 不是布尔、不是 JSON', () => {
     expect(parseIntentOutput('{"explain": true, "cartIndex": 9, "why": "x"}', [8])).toBeUndefined()
@@ -85,6 +89,53 @@ describe('createIntentJudge', () => {
     expect(j.configured()).toBe(false)
     expect(await j.judge(input)).toMatchObject({ ok: false, kind: 'notConfigured' })
     expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('答没答上来都报给 onCall：带 HTTP 状态、用时、上限；不带密钥和主播的原话；被中止的不报', async () => {
+    const calls: ModelCall[] = []
+    const api = { ...API, onCall: (c: ModelCall) => void calls.push(c) }
+    const judgeWith = (fetch: FetchLike, signal?: AbortSignal) => createIntentJudge({ getModelApi: () => api, fetch, timers }).judge(input, signal)
+    await judgeWith(() => reply('{"explain": true, "cartIndex": 8, "why": "要讲"}'))
+    await judgeWith(() => reply(`{"error":{"message":"bad ${KEY} in ${input.text} after ${input.context[0]}"}}`, 400))
+    await judgeWith(() => Promise.reject(Object.assign(new TypeError('fetch failed'), { cause: { code: 'ENOTFOUND' } })))
+    await judgeWith(() => reply('要讲 8 号'))
+    const slow = judgeWith(() => new Promise(() => undefined))
+    await vi.advanceTimersByTimeAsync(1500)
+    await slow
+    const ctrl = new AbortController()
+    const dropped = judgeWith(() => new Promise(() => undefined), ctrl.signal)
+    ctrl.abort()
+    await dropped
+    expect(calls.map((c) => [c.feature, c.model, c.failure?.kind, c.failure?.status])).toEqual([
+      ['explain', 'flash', undefined, undefined],
+      ['explain', 'flash', 'error', 400],
+      ['explain', 'flash', 'error', undefined],
+      ['explain', 'flash', 'invalid', undefined],
+      ['explain', 'flash', 'timeout', undefined]
+    ])
+    expect(calls[2]!.failure!.error).toContain('ENOTFOUND')
+    expect(calls[4]).toMatchObject({ ms: 1500, failure: { limitMs: 1500 } })
+    for (const word of [KEY, input.text, input.context[0]!]) expect(JSON.stringify(calls)).not.toContain(word)
+  })
+
+  it('不让模型先“思考”：打开了“深度思考”也不用；只“思考”没给答案时说清楚', async () => {
+    const sent: Record<string, unknown>[] = []
+    const ask = (url: string, model: string) =>
+      createIntentJudge({
+        getModelApi: () => ({ url, model, key: KEY, thinking: true }),
+        fetch: async (_u, init) => {
+          sent.push(JSON.parse(init.body) as Record<string, unknown>)
+          return { ok: true, status: 200, text: async () => JSON.stringify({ choices: [{ finish_reason: 'length', message: { content: '', reasoning_content: '主播说' } }] }) }
+        },
+        timers
+      }).judge(input)
+    const bailian = 'https://dashscope.aliyuncs.com/compatible-mode/v1'
+    expect(await ask('https://api.deepseek.com', 'deepseek-flash')).toMatchObject({ ok: false, kind: 'invalid', error: expect.stringContaining('思考') })
+    await ask(bailian, 'qwen3.6-flash')
+    // 默认就不“思考”的、别家的接口：不多传参数，免得被拒收
+    await ask(bailian, 'qwen-flash')
+    await ask('https://llm.example.test/v1', 'qwen3.6-flash')
+    expect(sent.map((b) => [b['thinking'], b['enable_thinking']])).toEqual([[{ type: 'disabled' }, undefined], [undefined, false], [undefined, undefined], [undefined, undefined]])
   })
 
   it('被外面中止：aborted', async () => {

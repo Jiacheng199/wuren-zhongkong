@@ -4,8 +4,10 @@
 .ai-api input.ai-wide { width: 420px; }
 .ai-api input.ai-key { width: 280px; }
 .ai-list-note { margin: 0 0 8px; font-size: 13px; }
-.ai-model { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 16px; align-items: start; padding: 12px 0; border-bottom: 1px solid #22262c; }
+.ai-model { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 16px; align-items: start; padding: 12px 0; border-bottom: 1px solid #22262c; /* 滚过来时让开底部的保存条 */ scroll-margin-bottom: 64px; }
 .ai-model:last-child { border-bottom: none; }
+/* 从告警点“去设置”过来：这一格亮几秒 */
+.ai-model.lit { outline: 2px solid #e0a93b; outline-offset: 6px; border-radius: 4px; background: rgba(224, 169, 59, 0.08); }
 .ai-model-name b { font-weight: 600; }
 .ai-model-name small { display: block; margin-top: 2px; color: #8b929d; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
 .ai-model-ctl select { width: 320px; max-width: 100%; }

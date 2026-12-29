@@ -24,7 +24,7 @@ import { createAudioBuffer, DEFAULT_IDLE, type IdleOptions } from './idle'
 import { createCommandStream, DEDUPE_MS, type AsrResult, type FiredCommand, type SentenceVerdict } from './stream'
 import { BLOCK_REASON_TEXT, normalizeText, type BlockedMention, type ParsedVoiceCommand } from './parse'
 import { CN_NUMBER_CHARS, parseCnNumber } from './cnNumber'
-import { createIntentJudge, type IntentJudge, type IntentJudgeOutcome } from './intentJudge'
+import { createIntentJudge, type IntentJudge } from './intentJudge'
 import { voiceEventToLog } from './log'
 import type { FetchLike, ModelApi } from '../comments/model'
 
@@ -71,8 +71,6 @@ export type VoiceEvent =
       /** decidedBy 为 dropped 时写明具体丢弃原因（不带主播原话） */
       dropReason?: string
     }
-  /** 复核模型连续出错 / 恢复。ok 为 false 时接成告警，为 true 时清掉 */
-  | { type: 'judgeHealth'; ok: boolean; message: string }
   /** 回调里抛出的错误：已经接住，不会变成没人接的异常 */
   | { type: 'internalError'; where: string; message: string }
   /**
@@ -130,14 +128,10 @@ export interface IntentJudgeOptions {
   fetch?: FetchLike
   /** 等模型最多多久，默认 1500 毫秒；超时按规则走 */
   timeoutMs?: number
-  /** 连续失败几次报 judgeHealth，默认 3 */
-  failAlertAfter?: number
   /** 之前几句的范围：默认 30 秒内、最多 5 句 */
   contextMs?: number
   contextMax?: number
 }
-
-export const JUDGE_DOWN_MESSAGE = '口令复核模型连不上，暂时只按规则判断'
 
 export interface FinalSentence {
   at: number
@@ -517,11 +511,8 @@ export function createVoice(options: VoiceOptions): Voice {
   const judge: IntentJudge | null = judgeCfg
     ? createIntentJudge({ getModelApi: judgeCfg.getModelApi, fetch: judgeCfg.fetch, timeoutMs: judgeCfg.timeoutMs, timers })
     : null
-  const failAlertAfter = judgeCfg?.failAlertAfter ?? 3
   const contextMs = judgeCfg?.contextMs ?? 30_000
   const contextMax = judgeCfg?.contextMax ?? 5
-  let judgeFails = 0
-  let judgeDown = false
   /** 正在跑的复核：后一句真正撤回或改换到别的新品时才中止它 */
   let judging: { ctrl: AbortController; sentenceId: string; cartIndex?: number; candidates: number[]; firstAt: number; current?: number } | null = null
   const cancelJudge = (why: string): void => {
@@ -614,23 +605,6 @@ export function createVoice(options: VoiceOptions): Voice {
     return judge.configured() && liveForJudge() && engineMode() !== 'paused'
   }
 
-  const noteJudgeHealth = (outcome: IntentJudgeOutcome): void => {
-    if (outcome.ok) {
-      judgeFails = 0
-      if (judgeDown) {
-        judgeDown = false
-        emit({ type: 'judgeHealth', ok: true, message: '口令复核模型恢复了' })
-      }
-      return
-    }
-    if (outcome.kind === 'aborted' || outcome.kind === 'notConfigured') return
-    judgeFails++
-    if (judgeFails >= failAlertAfter && !judgeDown) {
-      judgeDown = true
-      emit({ type: 'judgeHealth', ok: false, message: JUDGE_DOWN_MESSAGE })
-    }
-  }
-
   /** 复核一句话；返回给话术记录的说明。不抛错 */
   const runJudge = async (result: AsrResult, candidates: number[], ruleFired: FiredCommand | undefined): Promise<string | undefined> => {
     const verdict = stream.verdictOf(result.sentenceId)
@@ -647,14 +621,16 @@ export function createVoice(options: VoiceOptions): Voice {
     }
     const cartIndex = ruleCmd?.uncertain ? undefined : ruleCmd?.cartIndex
     const sameTarget = cartIndex !== undefined && (judging?.cartIndex === cartIndex || judging?.candidates.includes(cartIndex) === true)
-    const firstAt = sameTarget && judging ? judging.firstAt : timers.now()
+    /** 同号接着说：时间接着第一句算 */
+    const goingOn = sameTarget && judging ? judging.firstAt : undefined
+    const firstAt = goingOn ?? timers.now()
     cancelJudge(sameTarget ? `被后一句取代（同号新口令 ${cartIndex} 号）` : `被后一句取代（改口为 ${candidates.join('、')} 号）`)
     const ctrl = new AbortController()
     const mine = { ctrl, sentenceId: result.sentenceId, cartIndex, candidates: [...candidates], firstAt, current }
     judging = mine
     const since = result.at - contextMs
     const context = recent.filter((r) => r.at >= since).slice(-contextMax).map((r) => r.text)
-    const outcome = await judge!.judge({ text: result.text, context, candidates, ...(current !== undefined ? { current } : {}), rule }, ctrl.signal, firstAt)
+    const outcome = await judge!.judge({ text: result.text, context, candidates, ...(current !== undefined ? { current } : {}), rule }, ctrl.signal, goingOn)
     const replaced = judging !== mine || ctrl.signal.aborted
     if (!replaced) judging = null
     const ruleText = rule.explain ? `规则：要讲 ${rule.cartIndex} 号` : `规则：不讲${rule.reason ? `（${rule.reason}）` : ''}`
@@ -676,7 +652,6 @@ export function createVoice(options: VoiceOptions): Voice {
       emit({ ...base, ...(outcome.ok ? { model: { explain: outcome.explain, cartIndex: outcome.cartIndex, why: outcome.why } } : { error: outcome.error }), decidedBy: 'dropped', dropReason: why })
       return `模型复核：没提交（${why}）`
     }
-    noteJudgeHealth(outcome)
     if (!outcome.ok) {
       emit({ ...base, error: outcome.error, decidedBy: 'rule' })
       if (ruleFired) handleCommand(ruleFired)

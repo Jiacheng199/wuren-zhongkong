@@ -3,7 +3,7 @@
 import { act, createElement as h } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ModelApiInput, ModelApiStatus, ModelApiTestResult, ModelListResult, SessionConfig } from '@shared/types'
+import type { ModelApiInput, ModelApiStatus, ModelApiTestResult, ModelHealth, ModelListResult, SessionConfig } from '@shared/types'
 import { defaultConfig } from '../../main/config/sanitize'
 import { AiPanel } from './AiPanel'
 import { BAILIAN_URL, MEDIA_INTENT_CONFIRM } from './aiLogic'
@@ -267,6 +267,84 @@ describe('一直挂着、切走再切回来', () => {
     act(() => root.unmount())
     root = createRoot(host)
     expect(dirty).toEqual([true, false])
+  })
+})
+
+describe('判断口令用的模型：找得到、看得出通没通', () => {
+  const row = (): HTMLElement => [...host.querySelectorAll<HTMLElement>('.ai-model')].find((r) => r.textContent!.includes('判断口令和播素材'))!
+  let health: ModelHealth
+  const show = async (focus = 0): Promise<void> => {
+    ;(window as unknown as { wzk: Record<string, unknown> }).wzk['getModelHealth'] = async () => health
+    await act(async () => root.render(h(AiPanel, { config: defaultConfig(), onIntent, focus })))
+    await act(async () => undefined)
+  }
+
+  it('这一格写着现在用哪个、最近为什么没答上来，旁边就有“试一下”；看着的时候跟着更新', async () => {
+    vi.useFakeTimers()
+    try {
+      health = { explain: { model: 'm1', host: 'llm.example.test', since: 0, ok: 0, failed: 4, failStreak: 4, oftenSlow: false, lastFail: { at: 0, why: '没按时答，等了 1.5 秒还没答完（上限 1.5 秒）', fix: '多半是这个模型太慢，换个快的' } } }
+      await open(SAVED)
+      act(() => root.unmount())
+      root = createRoot(host)
+      await show()
+      expect(row().textContent).toContain('当前模型：m1')
+      expect(row().textContent).toMatch(/讲解口令：.*没答上来，已经连着 4 次。原因：没按时答.*换个快的/)
+      expect([...row().querySelectorAll('button')].map((b) => b.textContent)).toContain('试一下')
+      health = { explain: { model: 'm1', host: 'llm.example.test', since: 0, ok: 1, failed: 4, failStreak: 0, oftenSlow: false, lastOk: { at: 1, ms: 700 } } }
+      await act(async () => vi.advanceTimersByTimeAsync(3000))
+      expect(row().textContent).toMatch(/答上来了，用了 0\.7 秒/)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([['reply', 0], ['intent', 1]] as const)('点“试一下”通过了：“已经连着几次没答上来”当场就没了，不和“通了”一起挂着（%s）', async (_purpose, nth) => {
+    const bad = { model: 'm1', host: 'llm.example.test', since: 0, ok: 0, failed: 5, failStreak: 5, oftenSlow: false, lastFail: { at: 0, why: '密钥没有权限用这个模型（HTTP 403）', fix: '换个模型' } }
+    health = { reply: bad, explain: bad }
+    await open(SAVED)
+    act(() => root.unmount())
+    root = createRoot(host)
+    await show()
+    const cell = (): string => host.querySelectorAll('.ai-model')[nth + 1]!.textContent!
+    expect(cell()).toContain('已经连着 5 次')
+    ;(window as unknown as { wzk: Record<string, unknown> }).wzk['testModelApi'] = async () => {
+      health = { reply: { ...bad, failStreak: 0 }, explain: { ...bad, failStreak: 0 } }
+      return { ok: true, message: '通了', ms: 300 }
+    }
+    await click(button('试一下', nth))
+    expect(cell()).toContain('通了')
+    expect(cell()).not.toContain('已经连着')
+  })
+
+  it('从告警过来：滚到这一格、亮几秒；再点一次还会亮；自己翻到这一页不亮', async () => {
+    vi.useFakeTimers()
+    const scrolled = vi.fn()
+    ;(HTMLElement.prototype as unknown as { scrollIntoView: unknown }).scrollIntoView = function (this: HTMLElement) {
+      scrolled(this.textContent!.includes('判断口令和播素材'))
+    }
+    try {
+      health = {}
+      await open(SAVED)
+      await show(0)
+      expect(row().classList.contains('lit')).toBe(false)
+      for (const n of [1, 2]) {
+        await show(n)
+        expect(row().classList.contains('lit')).toBe(true)
+        expect(scrolled).toHaveBeenCalledTimes(n)
+        await act(async () => vi.advanceTimersByTimeAsync(6000))
+        expect(row().classList.contains('lit')).toBe(false)
+      }
+      expect(scrolled).toHaveBeenLastCalledWith(true)
+    } finally {
+      vi.useRealTimers()
+      delete (HTMLElement.prototype as unknown as { scrollIntoView?: unknown }).scrollIntoView
+    }
+  })
+
+  it('旧版主程序没有这个：照常显示，不出错', async () => {
+    await open(SAVED)
+    expect(row().textContent).toContain('当前模型：m1')
+    expect(row().querySelector('.ai-health')).toBeNull()
   })
 })
 
