@@ -141,10 +141,11 @@ export function createProductVoice(options: ProductVoiceOptions): ProductVoice {
           // 等模型时可能换品、换表或重新扫描。按本次命中的快照核对，不能按共享的 cueId 找回后来命中的商品。
           const stillCurrent = (): boolean => {
             const settings = options.getSettings()
-            if (!settings.enabled || settings.playMode !== pm.playMode || settings.folder !== pm.folder) return false
+            if (!settings.enabled || settings.playMode !== pm.playMode || settings.folder !== pm.folder || settings.source !== pm.source) return false
             const now = options.resolve(type)
+            // 同内容的多个素材名共用物理文件和令牌，只接受同一版索引里的原条目。
             return now.ok && now.cartIndex === res.cartIndex && now.productId === res.productId && now.title === res.title &&
-              now.item.styleNo === res.item.styleNo && now.code === res.code && now.files.some((f) => f.token === file.token)
+              now.item.styleNo === res.item.styleNo && now.code === res.code && now.files.includes(file)
           }
           return { cue, trigger: label, stillCurrent }
         },

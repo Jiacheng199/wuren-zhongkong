@@ -18,6 +18,7 @@
 import { join } from 'node:path'
 import { app, BaseWindow, BrowserWindow, dialog, ipcMain, safeStorage, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import type { Engine, LogStore } from '@shared/engine'
+import type { MediaPeer, MediaReceiver } from '@shared/mediaLibrary'
 import type { ProductCatalog } from '@shared/productCatalog'
 import type { ModelApi } from '../comments/model'
 import { createMediaController } from './controller'
@@ -31,6 +32,7 @@ import { createMediaFiles, MEDIA_DIR_NAME } from './files'
 import { createPlayerWindow } from './mediaWindows'
 import { startMediaServer, type MediaServer } from './server'
 import { isSafeFileName } from './settings'
+import { createMediaPins } from './product/mediaPins'
 import { createProductMediaService } from './product/service'
 import { createProductSettingsStore } from './product/store'
 import type { ProductLogInfo } from './product/types'
@@ -44,6 +46,7 @@ export interface InstallMediaOptions {
   engine: Pick<Engine, 'getState' | 'subscribe' | 'raiseAlert' | 'clearAlert'>
   logStore?: Pick<LogStore, 'append'>
   userDataDir: string
+  mediaPeer?: MediaPeer
   env?: Record<string, string | undefined>
   /** 打开素材设置：开播配置的“播素材”那一页 */
   openSettings: () => void
@@ -63,6 +66,7 @@ export interface InstallMediaOptions {
 }
 
 export interface MediaCues {
+  readonly sync: MediaReceiver
   /** 和 OBS 的连接：提词屏的 OBS 画面只用它读（RD-0088） */
   readonly obs: Pick<ObsService, 'connection' | 'view'>
   /** 喂一条语音识别结果 */
@@ -123,7 +127,9 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
 
   // 货号素材：设置单独一份；产品信息表用 L 路的 catalog；素材文件夹索引
   const productStore = createProductSettingsStore({ dir: options.userDataDir, context: () => ({ stopWords: store.get().stopWords, obsEnabled: store.get().obs.enabled }) })
+  const mediaPins = createMediaPins(options.userDataDir, () => product.collect())
   const product = createProductMediaService({
+    sync: { dir: options.userDataDir, isLive: () => engine.getState().liveStartedAt !== undefined, protected: mediaPins.protected },
     getSettings: () => productStore.get(),
     getCues: () => store.get().cues,
     getCatalog: () => options.catalog,
@@ -158,6 +164,7 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
   // OBS：一个连接对象 + 一份设置（以后每个直播间一份）。密码用系统加密存储单独存，不进 media-cues.json
   const obsSecret = createObsSecretStore({ dir: options.userDataDir, safeStorage })
   const obs = createObsService({
+    mediaPins,
     getSettings: () => store.get().obs,
     secret: obsSecret,
     ...(!app.isPackaged && env['WZK_MOCK'] === '1' ? { socketFactory: mockPageSocketFactory } : {}),
@@ -209,6 +216,7 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
     obsStatus: () => obs.view(),
     // 货号素材的语音命中：和素材触发词走同一条路（暂停、模型判断、冷却、开始播放）
     voiceExtra: (result, info) => productVoice.match(result, info),
+    onPlayingFile: product.onPlayingFile,
     // 货号素材的文件名是扫描时起的名字（只认扫描到的文件）
     resolveFile,
     urlFor,
@@ -372,13 +380,13 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
 
   // OBS：设置里打开了就连（本机连接、不计费，开着软件就连）
   obs.start()
-  // 货号素材：选了文件夹就扫描一遍（异步，不卡启动）
-  product.start()
+  product.start(options.mediaPeer)
 
   if (options.openPlayerOnStart !== false) player.open()
 
   return {
     obs,
+    sync: product,
     pushAsrResult: (result) => controller.pushAsr(result),
     openPlayer: () => void player.open(true),
     openSettings: () => options.openSettings(),
@@ -389,12 +397,13 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
       unsubscribeStore()
       unsubscribeProduct()
       unsubscribeCatalog?.()
+      const syncStopped = product.stop()
       productVoice.dispose()
       controller.dispose()
       obs.stop()
       for (const channel of Object.keys(handlers)) ipcMain.removeHandler(channel)
       player.destroy()
-      await serverReady
+      await Promise.all([serverReady, syncStopped])
       await server?.close()
     }
   }

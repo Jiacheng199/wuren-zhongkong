@@ -2,21 +2,22 @@
  * 货号素材的“家当”打包在一起给 app.ts 用：素材文件夹的索引、查素材、播放用的文件名、测试入口、概况。
  * 产品信息表不归这里：用 L 路的 ProductCatalog（src/shared/productCatalog.ts），没接上时一律“没有相关素材”。
  *
- * - 启动时：设置里选了文件夹就扫描一遍（异步，不卡启动）。
- * - 设置里的文件夹改了（保存后）自动重新扫描；运营点“重新扫描”也扫。同时只认最后一次扫描的结果。
- * - 播放窗口取文件：只认最近一次扫描到的文件（按扫描时起的随机名字找），而且取的时候再核对一遍：还在总文件夹里、是普通文件、
- *   不是链接。所以本机素材服务不会变成“任意文件读取”。
+ * - 已配对的先读缓存。首次同步前可用本地目录，同步成功后即使清单为空也以后台为准。
+ * - 只接受当前索引中的文件，正在播放的一条另存到结束，方便播放窗口继续按段读取。
  * - 查询全是同步的：catalog 查内存，索引在内存，不碰网络。
  */
 import { lstatSync, realpathSync } from 'node:fs'
-import { join } from 'node:path'
+import { realpath } from 'node:fs/promises'
+import { basename, join } from 'node:path'
+import type { MediaPeer, MediaReceiver, MediaSyncStatus } from '@shared/mediaLibrary'
 import type { ProductCatalog } from '@shared/productCatalog'
 import type { Timers } from '../controller'
 import { realTimers } from '../controller'
 import type { MediaCue } from '../types'
 import { intentLabel, matchProductIntent } from './intent'
+import { createMediaSync } from './mediaSync'
 import { currentQuery, linkLabel, resolveProductMedia, styleNoOf, type ExplainInfo, type ProductResolution, type ResolveContext } from './resolver'
-import { filesForCode, indexCatalogFiles, pickProductFiles, scanProductMedia, tokenFor, typesOfFile, type ProductMediaIndex } from './scan'
+import { filesForCode, indexCachedMedia, indexCatalogFiles, pickProductFiles, scanProductMedia, tokenFor, typesOfFile, type ProductMediaIndex } from './scan'
 import type { ProductCatalogView, ProductMediaSettings, ProductMediaType, ProductMediaView, ProductScanView, ProductTestRequest, ProductTestResult } from './types'
 
 export interface ProductContext {
@@ -35,11 +36,14 @@ export interface ProductMediaServiceOptions {
   onChange?(): void
   timers?: Timers
   scan?: typeof scanProductMedia
+  sync?: Pick<Parameters<typeof createMediaSync>[0], 'dir' | 'isLive' | 'protected'>
 }
 
-export interface ProductMediaService {
-  /** 启动：选了文件夹就扫描一遍 */
-  start(): void
+export interface ProductMediaService extends MediaReceiver {
+  start(peer?: MediaPeer): void
+  stop(): Promise<void>
+  collect(): void
+  onPlayingFile(token: string | undefined): void
   /** 设置保存后调：文件夹变了就重新扫描 */
   settingsChanged(): void
   /** 产品信息表更新了（重算“有素材的款数”） */
@@ -58,12 +62,14 @@ const errText = (e: unknown): string => (e instanceof Error ? e.message : String
 export function createProductMediaService(options: ProductMediaServiceOptions): ProductMediaService {
   const timers = options.timers ?? realTimers
   const doScan = options.scan ?? scanProductMedia
-  let index: ProductMediaIndex | undefined
+  let index: (ProductMediaIndex & { cached?: true }) | undefined
+  let peerId: string | undefined
   let realRoot: string | undefined
+  let playing: ReturnType<typeof target>
   let scanning = false
   let scanError: string | undefined
   let scannedFolder = ''
-  let scanSeq = 0
+  let scanTask: AbortController | undefined
   let withMedia: number | undefined
 
   const changed = (): void => {
@@ -98,7 +104,7 @@ export function createProductMediaService(options: ProductMediaServiceOptions): 
     const folder = options.getSettings().folder
     if (!folder && !index && !scanning) return undefined
     return {
-      folder: scannedFolder || folder,
+      folder: index?.cached ? '' : scannedFolder || folder,
       scanning,
       ...(index ? { at: index.at, codes: index.codes, files: index.files, ...(index.truncated ? { truncated: true } : {}) } : { codes: 0, files: 0 }),
       ...(withMedia !== undefined ? { productsWithMedia: withMedia } : {}),
@@ -106,9 +112,11 @@ export function createProductMediaService(options: ProductMediaServiceOptions): 
     }
   }
 
-  const rescan = async (): Promise<ProductScanView> => {
+  const scanLocal = async (): Promise<ProductScanView> => {
     const folder = options.getSettings().folder
-    const my = ++scanSeq
+    scanTask?.abort()
+    scanTask = new AbortController()
+    const { signal } = scanTask
     // 换目录立刻使旧令牌失效。记录本次请求的目录，快速从 A 换到 B 又换回 A 也能废弃 B 的结果。
     if (folder !== scannedFolder) {
       index = undefined
@@ -125,17 +133,13 @@ export function createProductMediaService(options: ProductMediaServiceOptions): 
     scanning = true
     changed()
     try {
-      const next = await doScan(folder, { now: timers.now })
-      if (my !== scanSeq) return scanView() ?? { folder, scanning: true, codes: 0, files: 0 }
+      const [next, root] = await Promise.all([doScan(folder, { now: timers.now, signal }), realpath(folder).catch(() => undefined)])
+      if (signal.aborted) return scanView() ?? { folder, scanning: true, codes: 0, files: 0 }
       index = next
-      try {
-        realRoot = realpathSync(folder)
-      } catch {
-        realRoot = undefined
-      }
+      realRoot = root
       scanError = undefined
     } catch (e) {
-      if (my !== scanSeq) return scanView() ?? { folder, scanning: true, codes: 0, files: 0 }
+      if (signal.aborted) return scanView() ?? { folder, scanning: true, codes: 0, files: 0 }
       index = undefined
       realRoot = undefined
       scanError = errText(e)
@@ -146,9 +150,61 @@ export function createProductMediaService(options: ProductMediaServiceOptions): 
     return scanView()!
   }
 
+  function target(token: string) {
+    const file = index?.byToken.get(token)
+    if (!file || !realRoot) return
+    const cached = !!index?.cached
+    const exact = join(realRoot, cached ? basename(file.path) : file.rel)
+    return { token, path: file.path, exact, cached }
+  }
+
+  // 启动时先等配对缓存读完，避免离线重启短暂播出已被后台删除的旧素材。
+  function refresh() {
+    if (!index?.cached && options.getSettings().folder !== scannedFolder && (scannedFolder || sync?.status().phase !== 'checking')) {
+      void scanLocal()
+    } else changed()
+  }
+
+  const library = options.sync
+  const sync = library && createMediaSync({
+    ...library,
+    getSettings: options.getSettings,
+    protected: path => playing?.path === path || library.protected(path),
+    onChange: refresh,
+    publish(cache) {
+      // 同一配对的清单暂时读不了时保留上次可用的索引。换配对和改本地由下面的入口主动清除。
+      if (!cache) return
+      scanTask?.abort()
+      scannedFolder = ''
+      scanning = false
+      scanError = undefined
+      index = { ...indexCachedMedia(cache, timers.now()), cached: true }
+      realRoot = cache.root
+      countWithMedia()
+      changed()
+    }
+  })
+
+  function clearCache() {
+    if (!index?.cached) return
+    index = undefined
+    realRoot = undefined
+    withMedia = undefined
+  }
+
+  function setPeer(peer?: MediaPeer) {
+    if (peerId !== peer?.id) clearCache()
+    peerId = peer?.id
+    sync?.setPeer(peer)
+    refresh()
+  }
+
+  const status = (): MediaSyncStatus => sync?.status() ?? { phase: 'local', files: 0, bytes: 0 }
+
   const context = (): ResolveContext => {
     const c = options.getContext()
-    return { explain: c.explain, ...(c.cart ? { cart: c.cart } : {}), catalog: options.getCatalog(), index, settings: options.getSettings() }
+    const settings = options.getSettings()
+    return { ...c, catalog: options.getCatalog(), index, settings: index?.cached ? { folder: index.root, types: settings.types } : settings }
   }
 
   const catalogView = (): ProductCatalogView => {
@@ -163,27 +219,44 @@ export function createProductMediaService(options: ProductMediaServiceOptions): 
   }
 
   return {
-    start() {
-      if (options.getSettings().folder) void rescan()
+    start: setPeer,
+    setPeer,
+    status,
+    async stop() {
+      scanTask?.abort()
+      await sync?.stop()
+    },
+    collect: () => sync?.collect(),
+    onPlayingFile(token) {
+      const previous = playing
+      playing = token ? target(token) : undefined
+      if (previous?.cached && !index?.byToken.has(previous.token)) sync?.collect()
     },
     settingsChanged() {
-      if (options.getSettings().folder !== scannedFolder) void rescan()
-      else changed()
+      if (options.getSettings().source === 'local') clearCache()
+      sync?.settingsChanged()
+      refresh()
     },
     catalogChanged() {
       countWithMedia()
       changed()
     },
-    rescan,
+    async rescan() {
+      const source = options.getSettings().source
+      const { phase } = status()
+      if (!sync || source === 'local' || (!source && !index?.cached && (phase === 'unsupported' || phase === 'unpaired'))) return scanLocal()
+      sync.retry()
+      return scanView() ?? { folder: '', scanning: false, codes: 0, files: 0 }
+    },
     resolve: (type) => resolveProductMedia(context(), type),
     resolveToken(name) {
-      const f = index?.byToken.get(name)
-      if (!f || !realRoot) return null
+      const f = playing?.token === name ? playing : target(name)
+      if (!f) return null
       try {
         const st = lstatSync(f.path)
-        if (!st.isFile() || tokenFor(f.path, st) !== name) return null
+        if (!st.isFile() || (f.cached && (f.path !== f.exact || st.nlink !== 1)) || tokenFor(f.path, st) !== name) return null
         // 中间目录被替换成指向同一总目录中其他货号的链接也要拦下。
-        return realpathSync(f.path) === join(realRoot, f.rel) ? f.path : null
+        return realpathSync(f.path) === f.exact ? f.path : null
       } catch {
         return null
       }
@@ -236,7 +309,7 @@ export function createProductMediaService(options: ProductMediaServiceOptions): 
     view() {
       const s = options.getSettings()
       const scan = scanView()
-      return { enabled: s.enabled, catalog: catalogView(), ...(scan ? { scan } : {}) }
+      return { enabled: s.enabled, catalog: catalogView(), ...(scan ? { scan } : {}), sync: status(), usingCache: !!index?.cached }
     },
     index: () => index
   }
