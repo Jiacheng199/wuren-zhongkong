@@ -57,7 +57,7 @@ function sanitizeCue(raw: unknown, seen: Set<string>): MediaCue {
     cooldownSec: clampInt(r['cooldownSec'], CUE_LIMITS.minCooldownSec, CUE_LIMITS.maxCooldownSec, CUE_LIMITS.defaultCooldownSec),
     volume: clampInt(r['volume'], 0, 100, CUE_LIMITS.defaultVolume)
   }
-  if (r['playMode'] === 'obs') cue.playMode = 'obs'
+  if (r['playMode'] === 'obs' || r['playMode'] === 'window') cue.playMode = r['playMode']
   // OBS 切场景的设置：切回播放窗口时也留着，换回来不用重填
   if (isObj(r['obs'])) {
     const o = r['obs']
@@ -77,7 +77,7 @@ function sanitizeCue(raw: unknown, seen: Set<string>): MediaCue {
 }
 
 function sanitizeObsSettings(raw: unknown, d: MediaCueSettings['obs']): MediaCueSettings['obs'] {
-  if (!isObj(raw)) return { ...d }
+  if (!isObj(raw)) return { ...d, enabled: false }
   const url = str(raw['url'], 300)
   return { enabled: raw['enabled'] === true, url: url || d.url }
 }
@@ -107,7 +107,6 @@ export function sanitizeSettings(raw: unknown): MediaCueSettings {
           }
         }
       : {}),
-    // 没有这个字段（老配置）给默认值；运营清空了（空数组）就保持空
     obs: sanitizeObsSettings(raw['obs'], d.obs),
     stopWords: Array.isArray(raw['stopWords']) ? [...new Set(raw['stopWords'].map((t) => str(t, 40)).filter(Boolean))].slice(0, CUE_LIMITS.maxStopWords) : d.stopWords,
     cues: Array.isArray(raw['cues']) ? raw['cues'].slice(0, CUE_LIMITS.maxCues).map((c) => sanitizeCue(c, seen)) : d.cues

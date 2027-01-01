@@ -10,7 +10,7 @@ import { CUE_LIMITS, type MediaCue, type MediaStatus } from '../../main/media/ty
 import { Section } from '../config/fields'
 import { CountdownSection } from './CountdownSection'
 import { CueRow, type CuePreview } from './CueRow'
-import { cueIssues, exampleCue, mediaApi, newCue, plainText } from './logic'
+import { changePlayMode, cueIssues, exampleCue, mediaApi, newCue, plainText } from './logic'
 import { NowPlaying } from './MediaQuickBar'
 import { OutputSection } from './OutputSection'
 import { TriggerSection } from './TriggerSection'
@@ -161,9 +161,14 @@ function MediaCuePanelInner(props: MediaCuePanelProps & { api: WzkMediaApi }) {
 
       <Section
         title="素材"
-        hint="主播说到触发词，就自动播准备好的声音或短视频。"
+        hint={draft.obs.enabled ? '新增素材默认用 OBS。要播本地音频、合成语音或视频，在这条素材的“播放方式”里选“播放窗口”。' : '主播说到触发词，就自动播准备好的声音或短视频。'}
         actions={
-          <button className="primary" disabled={draft.cues.length >= CUE_LIMITS.maxCues} title={draft.cues.length >= CUE_LIMITS.maxCues ? `最多 ${CUE_LIMITS.maxCues} 条` : undefined} onClick={() => add(newCue(tts.available ? 'tts' : 'audio'))}>
+          <button
+            className="primary"
+            disabled={draft.cues.length >= CUE_LIMITS.maxCues}
+            title={draft.cues.length >= CUE_LIMITS.maxCues ? `最多 ${CUE_LIMITS.maxCues} 条` : undefined}
+            onClick={() => add(changePlayMode(newCue(tts.available ? 'tts' : 'audio'), draft.obs.enabled ? 'obs' : 'window'))}
+          >
             + 添加素材
           </button>
         }

@@ -30,7 +30,7 @@ export function OutputSection(props: { api: WzkMediaApi; draft: MediaCueSettings
 
   return (
     <Section title="声音和画面">
-      <Row label="声音输出到" desc="要让观众听到，选直播软件能收到的设备，比如虚拟声卡。">
+      <Row label="声音输出到" desc="本地素材选直播软件能收到的设备，比如虚拟声卡。OBS 素材的声音在 OBS 里设置。">
         <select
           className="mc-output"
           aria-label="声音输出到"
@@ -65,16 +65,13 @@ export function OutputSection(props: { api: WzkMediaApi; draft: MediaCueSettings
           name="mc-route"
           value={draft.obs.enabled ? 'obs' : 'window'}
           options={[
-            { value: 'window', label: '播放窗口', desc: '在直播伴侣里用“窗口采集”选“素材播放”窗口。' },
-            { value: 'obs', label: '用 OBS', desc: '触发时 OBS 切到素材场景，停下时切回来。提词屏要看 OBS 里的场景或来源，也选这个。' }
+            { value: 'window', label: '播放窗口', desc: '直播伴侣用“窗口采集”选“素材播放”。从 OBS 切回并保存会断开连接，先停素材并确认画面已切回。' },
+            { value: 'obs', label: '用 OBS', desc: '新增素材默认用 OBS 切场景，填好场景再保存。提词屏要看 OBS 场景或来源也选这个。' }
           ]}
           onChange={(v) => onPatch({ obs: { ...draft.obs, enabled: v === 'obs' } })}
         />
-        {draft.obs.enabled && (
-          <p className={obsCues ? 'hint' : 'warn'}>
-            {obsCues ? `${obsCues} 条素材用 OBS 切场景，其余的仍在播放窗口里播。` : '还没有素材用 OBS：要用 OBS 播素材，点开素材把“播放方式”改成“OBS 切场景”。只给提词屏看画面就不用管。'}
-          </p>
-        )}
+        <p className="hint">新增普通素材默认用选中的方式。已有素材保持不变，货号素材在“按商品找素材”里单独设置。</p>
+        {draft.obs.enabled && <p className="hint">{obsCues ? `${obsCues} 条普通素材用 OBS 切场景。` : '还没有普通素材用 OBS。'}播放窗口平时隐藏，播放本地视频、手动打开或调整时才显示。</p>}
       </div>
 
       <div className="mc-block">
@@ -85,7 +82,8 @@ export function OutputSection(props: { api: WzkMediaApi; draft: MediaCueSettings
           </button>
         </Row>
       </div>
-      <Fold title="播放窗口没在播时的样子" summary={LOOKS.find((l) => l.value === draft.idleLook)?.label}>
+      <Fold title="播放窗口没在播时的样子" summary={draft.obs.enabled ? '使用 OBS 时隐藏' : LOOKS.find((l) => l.value === draft.idleLook)?.label}>
+        {draft.obs.enabled && <p className="hint">切回“播放窗口”并保存后，空闲时才按这里的选择显示。</p>}
         <Choice name="idleLook" value={draft.idleLook} options={LOOKS} onChange={(idleLook) => onPatch({ idleLook })} />
         {status?.transparencyProblem && <p className="warn">这台电脑上“透明”很可能显示成黑的，请改用“绿幕”或“隐藏窗口”。</p>}
         <ul className="mc-tips">

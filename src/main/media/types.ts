@@ -4,6 +4,7 @@
  * 这个文件不引用 node / electron，界面（src/renderer/media-config、src/renderer/player）也直接用它。
  * 配置现在单独存在用户数据目录的 media-cues.json（见 config.ts），以后并进 SessionConfig 时字段原样搬过去。
  */
+import { DEFAULT_OBS_URL } from './obs/url'
 import type { ProductHint, ProductMediaView } from './product/types'
 
 export type { ProductHint, ProductMediaSettings, ProductMediaView } from './product/types'
@@ -47,7 +48,7 @@ export interface MediaCue {
    */
   loop?: boolean
   /**
-   * 播放方式：window 播放窗口（默认，原来的做法）；obs 让 OBS 切到一个场景（素材在 OBS 里，source 不用）。
+   * 播放方式：window 播放窗口；obs 让 OBS 切到一个场景（素材在 OBS 里，source 不用）。
    * 不填等于 window。
    */
   playMode?: PlayMode
@@ -123,7 +124,7 @@ export interface MediaCueSettings {
   countdown?: { video: boolean; audio: boolean; lastSec?: number }
   /** 停止播放口令：正在播放时主播说到其中一个就停（播放期间、暂停期间都认）。默认“我回来了”，可以清空 */
   stopWords: string[]
-  /** OBS 连接（默认关）。密码不在配置文件里 */
+  /** OBS 连接，新配置默认开。密码不在配置文件里 */
   obs: ObsSettings
   cues: MediaCue[]
 }
@@ -192,7 +193,7 @@ export function defaultMediaSettings(): MediaCueSettings {
     idleLook: 'black',
     maxLoopMinutes: CUE_LIMITS.defaultMaxLoopMinutes,
     stopWords: [...DEFAULT_STOP_WORDS],
-    obs: { enabled: false, url: 'ws://127.0.0.1:4455' },
+    obs: { enabled: true, url: DEFAULT_OBS_URL },
     cues: [structuredClone(EXAMPLE_CUE)]
   }
 }

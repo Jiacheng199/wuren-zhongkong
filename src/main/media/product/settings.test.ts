@@ -11,6 +11,9 @@ describe('货号素材设置的整理', () => {
     const s = sanitizeProductMedia(undefined)
     expect(s).toEqual(defaultProductMediaSettings())
     expect(s.enabled).toBe(false)
+    expect(s.playMode).toBe('obs')
+    expect(sanitizeProductMedia({ enabled: true }).playMode).toBe('window')
+    expect(sanitizeProductMedia({ playMode: 'window' }).playMode).toBe('window')
     expect(s.types.map((t) => t.name)).toEqual(['上脚效果', '细节', '整体'])
     expect(s.actionWords).toEqual(['看一下', '给大家看', '展示一下', '播一下'])
   })
@@ -33,13 +36,13 @@ describe('货号素材设置的校验', () => {
     expect(msg).toContain('有两类都叫“细节”')
   })
   it('选了 OBS 要填场景和媒体源；OBS 连接没开时提醒', () => {
-    const r = checkProductMedia(pm({ enabled: true, folder: '/x', playMode: 'obs' }), { stopWords: [], obsEnabled: false })
+    const r = checkProductMedia(pm({ enabled: true, folder: '/x' }), { stopWords: [], obsEnabled: false })
     expect(r.errors.map((e) => e.message).join()).toContain('要填切到哪个场景')
     expect(r.errors.map((e) => e.message).join()).toContain('媒体源的名字')
     expect(r.warnings.map((e) => e.message).join()).toContain('OBS 连接没打开')
   })
   it('打开了但没选文件夹、动作词和停止口令重叠：提醒', () => {
-    const r = checkProductMedia(pm({ enabled: true, actionWords: ['回来了'] }), { stopWords: ['我回来了'], obsEnabled: true })
+    const r = checkProductMedia(pm({ enabled: true, playMode: 'window', actionWords: ['回来了'] }), { stopWords: ['我回来了'], obsEnabled: true })
     expect(r.errors).toEqual([])
     expect(r.warnings.map((e) => e.message).join()).toContain('还没选素材总文件夹')
     expect(r.warnings.map((e) => e.message).join()).toContain('和停止口令“我回来了”重叠')
@@ -59,9 +62,9 @@ describe('货号素材设置单独存一份', () => {
       store.subscribe((s) => seen.push(s.enabled))
       expect(store.save({ ...defaultProductMediaSettings(), actionWords: ['看'] }).ok).toBe(false)
       expect(store.get().enabled).toBe(false)
-      expect(store.save({ ...defaultProductMediaSettings(), enabled: true, folder: '/x' }).ok).toBe(true)
+      expect(store.save({ ...defaultProductMediaSettings(), enabled: true, playMode: 'window', folder: '/x' }).ok).toBe(true)
       expect(seen).toEqual([true])
-      expect(createProductSettingsStore({ dir, context: ctx }).get()).toMatchObject({ enabled: true, folder: '/x' })
+      expect(createProductSettingsStore({ dir, context: ctx }).get()).toMatchObject({ enabled: true, playMode: 'window', folder: '/x' })
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

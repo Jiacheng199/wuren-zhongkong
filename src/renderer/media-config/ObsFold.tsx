@@ -18,6 +18,7 @@ export function obsSummary(value: ObsSettings, status: ObsStatusView | undefined
   if (!value.enabled) return status?.enabled ? '保存后断开' : '没打开'
   if (obsUrlProblem(value.url)) return '地址不对'
   if (!status?.enabled) return '保存后连接'
+  if (status.url !== value.url) return '保存后重连'
   return STATE_LABEL[status.state]
 }
 
@@ -55,7 +56,7 @@ export function ObsFold(props: { api: WzkMediaApi; value: ObsSettings; status: O
 
   return (
     <Fold title="OBS 连接" summary={obsSummary(value, status)}>
-      <p className="hint">软件只让 OBS 切场景、让视频从头播，不动推流。密码点了就存，测试马上连一次，都不用点“保存”；地址要保存后才生效。</p>
+      <p className="hint">OBS 切场景不会改变推流设置。密码点了就存，测试马上连一次。改地址或切换播放方式后要点“保存”。</p>
       <div className="mc-field">
         <label htmlFor="mc-obs-url">地址</label>
         <div>

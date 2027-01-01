@@ -82,7 +82,7 @@ describe('给运营看的话', () => {
   })
   it('OBS 没打开的提醒不再说“上面的”', () => {
     const c = cue({ id: 'a', name: '离开', playMode: 'obs', obs: { scene: 'S', durationSec: 30 } })
-    expect(cueIssues(c, checkSettings(settingsWith([c]))).warnings.join()).toMatch(/没选 OBS/)
+    expect(cueIssues(c, checkSettings(settingsWith([c], { obs: { enabled: false, url: 'ws://127.0.0.1:4455' } }))).warnings.join()).toMatch(/没选 OBS/)
   })
   it('保存没通过：说清哪条素材、什么问题，还有几处', () => {
     const cues = [cue({ id: 'a', name: '加急', source: { type: 'audio', file: '', originalName: '' } }), cue({ id: 'b', name: '', triggers: ['急'] })]

@@ -86,7 +86,7 @@ export function defaultProductMediaSettings(): ProductMediaSettings {
     hintSec: PRODUCT_LIMITS.defaultHintSec,
     maxPlaySec: PRODUCT_LIMITS.defaultPlaySec,
     volume: 100,
-    playMode: 'window',
+    playMode: 'obs',
     obs: { scene: '', mediaInput: '' }
   }
 }
