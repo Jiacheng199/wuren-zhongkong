@@ -11,12 +11,12 @@
  * 5. 答案写了类别的，评论归到的类别必须相同（评论归不了类时，以关键词为准）。
  * 6. 链接号：答案写了号的，评论里必须是同一个号；评论里提了号（或者提了但认不准是几号）、答案没写号的，不提（问的是具体商品，通用答案可能答非所问）。
  * 7. 只有一条答案命中；两条不同的答案同样命中，说明拿不准，不提。
- * 8. 答案原文 1–100 字，不含链接、联系方式。
+ * 8. 答案原文 1–50 字，不含链接、联系方式。
  * 9. 评论里没有 @（别人 @ 了我们、或者“@某人 好的”这种，都不回，免得来回触发）。
  * 10. 节流：同时最多 1 条在等确认 / 倒数 / 发送中的回复请求；同一条标准答案 answerCooldownSec 秒内只提一次（默认 120 秒），
  *     打开 @ 昵称时改成“同一条答案 + 同一个昵称”；另外同一个昵称 userCooldownSec 秒内只提一次（默认 120 秒）。
  * 11. 打开 @ 昵称（commentReply.mentionAuthor）时：昵称清理后（去换行、首尾空白、连续空白并成一个、去掉 @）不能为空、
- *     不超过 20 个字（不截断，免得 @ 错人），“@昵称 答案”整段不超过 100 字。否则不提。
+ *     不超过 20 个字（不截断，免得 @ 错人）。“@昵称 答案”整段超过 50 字时只发正文。
  *     昵称里有一长串数字的（默认昵称“用户+13 位数字”这类）不带 @，直接发正文（RD-0104）：2026-12-29 有一条这样的
  *     回复框清空了、评论区没有，用户确认没发出去；推测是平台把长数字当成引流拦下了，没有证据。
  *
@@ -591,13 +591,9 @@ export function createReplyProposer(options: {
       if (lastUser !== undefined && t - lastUser < userCooldownMs) return skip(candidate, '观众回复冷却中')
 
       const answerText = answer.answer.trim()
-      const mentionPrefix = mention ? `@${name} ` : ''
-      const withMention = mentionPrefix ? `${mentionPrefix}${answerText}` : answerText
-      if ([...withMention].length > MAX_REPLY_CHARS) return skip(candidate, '回复超过 100 字')
-      const replyText =
-        mentionPrefix && [...withMention].length > MAX_PLATFORM_REPLY_CHARS && [...answerText].length <= MAX_PLATFORM_REPLY_CHARS
-          ? answerText
-          : withMention
+      if ([...answerText].length > MAX_PLATFORM_REPLY_CHARS) return skip(candidate, `回复超过 ${MAX_PLATFORM_REPLY_CHARS} 字`)
+      const withMention = mention ? `@${name} ${answerText}` : answerText
+      const replyText = [...withMention].length <= MAX_PLATFORM_REPLY_CHARS ? withMention : answerText
       const request: ActionRequest = {
         kind: 'replyComment',
         feature: 'F4',

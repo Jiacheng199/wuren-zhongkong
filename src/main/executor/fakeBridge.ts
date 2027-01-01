@@ -449,9 +449,10 @@ export function createFakeBridge(now: () => number = Date.now): FakeBridge {
       else if (r.focus === 'reply' && !bridge.faults.replyReadonly) r.value += shown
       bridge.hooks.afterInsert?.()
     },
-    async pressEnter(signal) {
+    async pressEnter(signal, recheck) {
       bridge.calls.push('enter')
       bridge.hooks.beforeKey?.('Enter')
+      if (recheck) await recheck()
       if (signal?.aborted) throw new Error('已中止，没有再发出点击或按键')
       bridge.keys.push('Enter')
       const watched = tips

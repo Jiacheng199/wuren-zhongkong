@@ -31,7 +31,7 @@ export type ExecutorBridge = Pick<PageBridge, 'locate'> & {
   clickAt(rect: Rect, signal?: AbortSignal): Promise<void>
 } & Partial<Pick<FlashBridge, 'readForm' | 'typeText' | 'pressKey'>> &
   /** 有这几个方法才能回复评论 */
-  Partial<Pick<ReplyBridge, 'readInput' | 'readComments' | 'insertText' | 'pressEnter' | 'watchTips' | 'leaveMouse'>> &
+  Partial<Pick<ReplyBridge, 'readInput' | 'readComments' | 'verifyReplyInput' | 'insertText' | 'pressEnter' | 'watchTips' | 'leaveMouse'>> &
   /** 有这两个方法，目标商品没画出来（虚拟列表）时会滚动列表去找；没有就只看已经画出来的行 */
   Partial<SeekBridge>
 
@@ -322,8 +322,9 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
             readInput: (k) => readInput(k),
             readComments: () => readComments(),
             watchTips: async (ms) => bridge.watchTips?.(ms),
-            insertText: (t, s) => insertText(t, s),
-            pressEnter: (s) => pressEnter(s),
+            verifyReplyInput: bridge.verifyReplyInput,
+            insertText,
+            pressEnter,
             pressKey: (k, n, s) => pressKey(k, n, s),
             ...(bridge.leaveMouse ? { leaveMouse: () => bridge.leaveMouse!() } : {})
           },
