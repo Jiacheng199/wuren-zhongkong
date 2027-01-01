@@ -19,12 +19,12 @@ import { createHash } from 'node:crypto'
 import type { Stats } from 'node:fs'
 import { lstat, readdir } from 'node:fs/promises'
 import { extname, join, relative, sep } from 'node:path'
-import { headOf, mediaKindOf, normCode, type ProductMediaFile, type ProductMediaIndex, type TopEntry } from './mediaIndex'
+import { skipMediaName } from '@shared/mediaLibrary'
+import type { CachedMedia } from './mediaCache'
+import { compareMediaNames, headOf, mediaKindOf, normCode, type ProductMediaFile, type ProductMediaIndex, type TopEntry } from './mediaIndex'
 import { PRODUCT_LIMITS } from './types'
 
 export * from './mediaIndex'
-
-const skipName = (name: string): boolean => name.startsWith('.') || name.startsWith('~$') || /^(\$recycle\.bin|system volume information|thumbs\.db|desktop\.ini)$/i.test(name)
 
 /** 令牌包含扫描时的文件身份。原路径换了文件，需要重新扫描。 */
 export function tokenFor(path: string, st: Stats): string {
@@ -38,6 +38,30 @@ export interface ScanOptions {
   maxFiles?: number
   maxDepth?: number
   now?: () => number
+  signal?: AbortSignal
+}
+
+function buildIndex(root: string, files: ProductMediaFile[], at: number, truncated = false): ProductMediaIndex {
+  const groups = new Map<string, TopEntry>()
+  const byToken = new Map<string, ProductMediaFile>()
+  const heads = new Set<string>()
+  for (const f of files) {
+    const slash = f.rel.indexOf('/')
+    const name = f.rel.slice(0, slash < 0 ? f.rel.lastIndexOf('.') : slash)
+    let entry = groups.get(name)
+    if (!entry) {
+      entry = { norm: normCode(name), files: [] }
+      groups.set(name, entry)
+      heads.add(headOf(entry.norm))
+    }
+    entry.files.push(f)
+    byToken.set(f.token, f)
+  }
+  return { root, at, entries: [...groups.values()], files: files.length, codes: heads.size, truncated, byToken }
+}
+
+export function indexCachedMedia(cache: CachedMedia, at: number): ProductMediaIndex {
+  return buildIndex(cache.root, cache.entries.map(({ rel, path, token }) => ({ rel, path, token, kind: mediaKindOf(rel)! })), at)
 }
 
 /** 扫一遍总文件夹。文件夹读不了时抛出给运营看的话 */
@@ -45,67 +69,37 @@ export async function scanProductMedia(root: string, options: ScanOptions = {}):
   const maxFiles = options.maxFiles ?? PRODUCT_LIMITS.maxScanFiles
   const maxDepth = options.maxDepth ?? PRODUCT_LIMITS.maxScanDepth
   const now = options.now ?? Date.now
-  let top
-  try {
-    top = await readdir(root, { withFileTypes: true })
-  } catch (e) {
-    throw new Error(`素材文件夹读不了（${root}）：${e instanceof Error ? e.message : String(e)}`)
-  }
-  let count = 0
+  const files: ProductMediaFile[] = []
   let truncated = false
-  const byToken = new Map<string, ProductMediaFile>()
-  const append = async (p: string, kind: 'audio' | 'video', out: ProductMediaFile[]): Promise<void> => {
-    const st = await lstat(p).catch(() => undefined)
-    if (!st?.isFile()) return
-    const f: ProductMediaFile = { path: p, rel: toRel(root, p), kind, token: tokenFor(p, st) }
-    byToken.set(f.token, f)
-    count++
-    out.push(f)
-  }
-  const walk = async (dir: string, depth: number, out: ProductMediaFile[]): Promise<void> => {
+  const walk = async (dir: string, depth: number): Promise<void> => {
     if (depth > maxDepth || truncated) return
     let list
     try {
       list = await readdir(dir, { withFileTypes: true })
-    } catch {
+    } catch (e) {
+      if (!depth) throw new Error(`素材文件夹读不了（${root}）：${e instanceof Error ? e.message : String(e)}`)
       return
     }
-    list.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN', { numeric: true }))
+    options.signal?.throwIfAborted()
+    list.sort((a, b) => compareMediaNames(a.name, b.name))
     for (const d of list) {
-      if (count >= maxFiles) {
+      options.signal?.throwIfAborted()
+      if (files.length >= maxFiles) {
         truncated = true
         return
       }
-      if (skipName(d.name) || d.isSymbolicLink()) continue
+      if (skipMediaName(d.name) || d.isSymbolicLink()) continue
       const p = join(dir, d.name)
-      if (d.isDirectory()) await walk(p, depth + 1, out)
+      if (d.isDirectory()) await walk(p, depth + 1)
       else if (d.isFile()) {
         const kind = mediaKindOf(d.name)
-        if (kind) await append(p, kind, out)
+        if (!kind) continue
+        const st = await lstat(p).catch(() => undefined)
+        if (st?.isFile()) files.push({ path: p, rel: toRel(root, p), kind, token: tokenFor(p, st) })
       }
     }
   }
-  const entries: TopEntry[] = []
-  top.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN', { numeric: true }))
-  for (const d of top) {
-    if (count >= maxFiles) {
-      truncated = true
-      break
-    }
-    if (skipName(d.name) || d.isSymbolicLink()) continue
-    const p = join(root, d.name)
-    if (d.isDirectory()) {
-      const files: ProductMediaFile[] = []
-      await walk(p, 1, files)
-      if (files.length) entries.push({ norm: normCode(d.name), files })
-    } else if (d.isFile()) {
-      const kind = mediaKindOf(d.name)
-      if (!kind) continue
-      const files: ProductMediaFile[] = []
-      await append(p, kind, files)
-      if (files.length) entries.push({ norm: normCode(d.name.slice(0, d.name.length - extname(d.name).length)), files })
-    }
-  }
-  const heads = new Set(entries.map((e) => headOf(e.norm)))
-  return { root, at: now(), entries, files: count, codes: heads.size, truncated, byToken }
+  await walk(root, 0)
+  options.signal?.throwIfAborted()
+  return buildIndex(root, files, now(), truncated)
 }

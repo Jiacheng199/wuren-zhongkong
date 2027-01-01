@@ -62,7 +62,8 @@ export function mediaKindOf(name: string): 'audio' | 'video' | null {
   return ext === '.mp4' || ext === '.webm' ? 'video' : 'audio'
 }
 
-const byRel = (a: ProductMediaFile, b: ProductMediaFile): number => a.rel.localeCompare(b.rel, 'zh-CN', { numeric: true })
+export const compareMediaNames = new Intl.Collator('zh-CN', { numeric: true }).compare
+const byRel = (a: ProductMediaFile, b: ProductMediaFile): number => compareMediaNames(a.rel, b.rel)
 
 /**
  * 换表或重扫时只走一遍目录。A 和 A-1 是两款时，A-1 的文件归较长的货号；

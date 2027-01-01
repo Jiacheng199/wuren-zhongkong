@@ -23,6 +23,7 @@ export interface ResolveContext {
   cart?: ReadonlyArray<ExplainInfo>
   catalog: ProductCatalog | undefined
   index: ProductMediaIndex | undefined
+  unavailable?: string
   settings: { types: readonly ProductMediaType[]; folder: string }
 }
 
@@ -97,7 +98,8 @@ export function resolveProductMedia(ctx: ResolveContext, type: ProductMediaType 
   const styleNo = styleNoOf(item)
   const code = styleNo || item.skuCodes[0] || ''
   if (!ctx.settings.folder || !ctx.index) {
-    return { ok: false, reason: 'noFolder', hint: `${link}没有${what}`, detail: ctx.settings.folder ? '货号素材文件夹还没扫描好或读不了' : '还没选货号素材文件夹', ...base, code }
+    const detail = ctx.unavailable ?? (ctx.settings.folder ? '货号素材文件夹还没扫描好或读不了' : '还没选货号素材文件夹')
+    return { ok: false, reason: 'noFolder', hint: `${link}没有${what}`, detail, ...base, code }
   }
   const picked = pickProductFiles(ctx.index, { ...(styleNo ? { spu: styleNo } : {}), skus: item.skuCodes }, ctx.settings.types, type)
   if (!('files' in picked)) {

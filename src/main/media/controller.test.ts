@@ -3,7 +3,7 @@ import { createMediaController, type MediaLogEntry } from './controller'
 import { cue, fakePlayer, fakeTimers, settingsWith } from './testkit'
 import type { MediaCueSettings } from './types'
 
-function setup(opts: { settings?: MediaCueSettings; paused?: boolean; missing?: string[] } = {}) {
+function setup(opts: { settings?: MediaCueSettings; paused?: boolean; missing?: string[]; onPlayingFile?: (token: string | undefined) => void } = {}) {
   const timers = fakeTimers()
   const player = fakePlayer()
   const logs: MediaLogEntry[] = []
@@ -21,6 +21,7 @@ function setup(opts: { settings?: MediaCueSettings; paused?: boolean; missing?: 
     getSettings: () => settings,
     isPaused: () => state.paused,
     player,
+    onPlayingFile: opts.onPlayingFile,
     resolveFile: (n) => (missing.has(n) ? null : `/media/${n}`),
     urlFor: (n) => `http://127.0.0.1:1/t/${n}`,
     log: (e) => logs.push(e),
@@ -39,6 +40,45 @@ function setup(opts: { settings?: MediaCueSettings; paused?: boolean; missing?: 
   const endLast = () => c.onPlayerReport({ type: 'ended', playId: player.plays.at(-1)!.playId })
   return { c, timers, player, logs, alerts, state, missing, say, startLast, endLast, setSettings: (s: MediaCueSettings) => (settings = s) }
 }
+
+describe('播放文件保留', () => {
+  it.each(['window', 'obs'])('%s 先保留令牌再交给播放器，结束、抛错和退出都释放', (mode) => {
+    const token = 'pm-test.mp4'
+    const video = cue({ id: 'product', source: { type: 'video', file: token, originalName: '上脚.mp4' } })
+    if (mode === 'obs') {
+      video.playMode = 'obs'
+      video.obs = { scene: '素材', mediaInput: '视频', durationSec: 30, localFile: `/media/${token}` }
+    }
+    const held: Array<string | undefined> = []
+    const t = setup({ settings: settingsWith([video]), onPlayingFile: (file) => held.push(file) })
+    const play = t.player.play
+    t.player.play = (cmd) => {
+      expect(held.at(-1)).toBe(token)
+      play(cmd)
+    }
+    expect(t.c.play('product').ok).toBe(true)
+    t.endLast()
+    t.player.failNext = new Error('播放失败')
+    expect(t.c.play('product').ok).toBe(false)
+    expect(t.c.play('product').ok).toBe(true)
+    t.c.dispose()
+    expect(held).toEqual([token, undefined, token, undefined, token, undefined])
+  })
+
+  it('不保留校验未通过的文件，旧播放器迟到的结束消息不影响下一条', () => {
+    const held: Array<string | undefined> = []
+    const t = setup({ missing: ['video-1.mp4'], onPlayingFile: (file) => held.push(file) })
+    expect(t.c.play('video').ok).toBe(false)
+    expect(held).toEqual([])
+    t.c.play('jiaji')
+    const old = t.startLast()
+    t.c.play('xiadan')
+    t.c.onPlayerReport({ type: 'ended', playId: old.playId })
+    expect(held).toEqual(['tts-1.mp3', undefined, 'audio-xiadan.mp3'])
+    t.c.onEngineMode('paused')
+    expect(held.at(-1)).toBeUndefined()
+  })
+})
 
 describe('语音触发播放', () => {
   it('听到触发词直接播，不走确认；指令里带地址、音量、种类', () => {

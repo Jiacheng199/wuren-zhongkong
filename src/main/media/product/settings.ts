@@ -1,6 +1,6 @@
 /** 货号素材设置的整理和校验（纯函数，界面里也用） */
 import { normalizeCueText } from '../match'
-import { PRODUCT_LIMITS, defaultProductMediaSettings, type ProductMediaSettings, type ProductMediaType } from './types'
+import { PRODUCT_LIMITS, defaultProductMediaSettings, type ProductMediaSettings, type ProductMediaType, type ProductMediaView } from './types'
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 const str = (v: unknown, max = 200): string => (typeof v === 'string' ? v.trim().slice(0, max) : '')
@@ -27,11 +27,17 @@ export function sanitizeProductMedia(raw: unknown): ProductMediaSettings {
         return { id, name: str(r['name'], PRODUCT_LIMITS.maxTypeNameChars), words: words(r['words'], []) }
       })
     : d.types
+  const source = raw['source']
+  const limit = raw['liveLimitMBps']
   const obs = isObj(raw['obs']) ? raw['obs'] : {}
   return {
     version: 1,
     enabled: raw['enabled'] === true,
     folder: str(raw['folder'], 1000),
+    ...(source === 'local' || source === 'admin' ? { source } : {}),
+    liveLimitMBps: typeof limit === 'number' && Number.isFinite(limit)
+      ? Math.min(PRODUCT_LIMITS.maxLiveLimitMBps, Math.max(PRODUCT_LIMITS.minLiveLimitMBps, limit))
+      : d.liveLimitMBps,
     actionWords: words(raw['actionWords'], d.actionWords),
     types,
     playWithoutType: typeof raw['playWithoutType'] === 'boolean' ? raw['playWithoutType'] : d.playWithoutType,
@@ -52,7 +58,13 @@ export function productWordProblem(w: string): string | null {
   return null
 }
 
-export interface ProductCheckContext {
+type SourceState = Pick<ProductMediaView, 'sync' | 'usingCache'>
+
+export function defaultProductSource({ sync, usingCache }: SourceState = {}) {
+  return usingCache || (sync && !['unpaired', 'unsupported', 'local'].includes(sync.phase)) ? 'admin' : 'local'
+}
+
+export interface ProductCheckContext extends SourceState {
   /** 素材那边的停止口令（动作词和它重叠时提醒） */
   stopWords: readonly string[]
   /** OBS 连接开着没有 */
@@ -90,7 +102,7 @@ export function checkProductMedia(pm: ProductMediaSettings, ctx: ProductCheckCon
     if (!pm.obs.mediaInput) errors.push({ message: `${P}：播放方式选了 OBS，要填场景里媒体源的名字（软件会换它的文件）` })
   }
   if (pm.enabled) {
-    if (!pm.folder) warnings.push({ message: `${P}：还没选素材总文件夹，触发时都会提示“没有素材”` })
+    if ((pm.source ?? defaultProductSource(ctx)) === 'local' && !pm.folder) warnings.push({ message: `${P}：还没选素材总文件夹，触发时都会提示“没有素材”` })
     if (!pm.actionWords.length) warnings.push({ message: `${P}：没有动作词，语音不会触发` })
     if (pm.playMode === 'obs' && !ctx.obsEnabled) warnings.push({ message: `${P}：播放方式选了 OBS，但“画面怎么进直播间”没选 OBS（OBS 连接没打开），触发时画面不会切` })
     // 动作词和停止口令重叠：正在播时说它会停，没在播时说它可能播起货号素材

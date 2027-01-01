@@ -11,7 +11,7 @@ import { realTimers } from '../controller'
 import type { ObsSettings, ObsStatusView, ObsTestResult, PlayCommand, PlayerReport } from '../types'
 import { createObsConnection, withoutRetry, type ObsConnection, type ObsSocketFactory, type ObsStatus } from './connection'
 import type { ObsSecretStore } from './secret'
-import { createObsSwitcher, type ObsSwitchLog, type ObsSwitcher } from './switcher'
+import { createObsSwitcher, type ObsSwitchLog, type ObsSwitcher, type ObsSwitcherOptions } from './switcher'
 
 export interface ObsServiceOptions {
   /** 这个连接用哪份设置（以后每个直播间一份） */
@@ -20,6 +20,7 @@ export interface ObsServiceOptions {
   /** 密码按这个 id 存，默认 'default' */
   id?: string
   socketFactory?: ObsSocketFactory
+  mediaPins?: ObsSwitcherOptions['mediaPins']
   timers?: Timers
   onChange?(): void
   onReport(report: PlayerReport): void
@@ -104,6 +105,7 @@ export function createObsService(options: ObsServiceOptions): ObsService {
   const switcher = createObsSwitcher({
     connection,
     timers,
+    mediaPins: options.mediaPins,
     onReport: options.onReport,
     ...(options.onSwitchLog ? { onSwitchLog: options.onSwitchLog } : {}),
     ...(options.onAlert ? { onAlert: options.onAlert } : {}),

@@ -502,6 +502,7 @@ function start(): void {
       feedback: () => feedback,
       acceptance: () => feedback,
       products: () => feishuSync,
+      media: () => media?.sync,
       diagnostics: buildLiveDiagnostics
     })
     adminPeer = () => device.manage()
@@ -747,7 +748,7 @@ function start(): void {
       autoScreen.manualOpened()
       return main?.openLiveScreen ? main.openLiveScreen(variant, force ? { ...options, force } : options) : { ok: false, message: '主窗口尚未就绪' }
     })
-    return { imageRelay: device.imageRelay, acceptanceRelay: device.acceptanceRelay, getAdminPeerIp: device.getPeerIp }
+    return { imageRelay: device.imageRelay, acceptanceRelay: device.acceptanceRelay, getAdminPeerIp: device.getPeerIp, getMediaPeer: device.getMediaPeer }
   }
 
   const installPage = (mainWindow: MainWindow): void => {
@@ -1022,7 +1023,7 @@ function start(): void {
         app.userAgentFallback = sanitizeAppUserAgent(app.userAgentFallback, app.getName(), 'wuren-zhongkong')
       }
       if (app.isPackaged && await blockForImportantUpdate()) return
-      const { imageRelay, acceptanceRelay, getAdminPeerIp } = registerIpc()
+      const { imageRelay, acceptanceRelay, getAdminPeerIp, getMediaPeer } = registerIpc()
       logStore.prune()
       // 软件一打开就是暂停：留一条，复盘时算得清哪段时间没在自动工作
       logStore.append({ feature: 'F5', kind: 'appStart', summary: boot.crashed ? '软件重新打开（上次异常退出），已暂停' : '软件打开，已暂停' })
@@ -1106,6 +1107,7 @@ function start(): void {
       timeline.start()
       media = installMediaCues({
         engine,
+        mediaPeer: getMediaPeer(),
         catalog: productCatalog,
         logStore,
         onObsChanged: () => prompterScreen.obsChanged(),
