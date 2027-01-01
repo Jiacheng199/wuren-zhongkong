@@ -62,14 +62,14 @@ writeFileSync(out, [
   "import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto'",
   "import { isIPv4 } from 'node:net'",
   "import { createServer } from 'node:http'",
-  "import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'",
-  "import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'",
+  "import { constants, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, watch, writeFileSync } from 'node:fs'",
+  "import { lstat, mkdir, open, readFile, readdir, realpath, rename, unlink, writeFile } from 'node:fs/promises'",
   "import { homedir, networkInterfaces } from 'node:os'",
-  "import { join, resolve, sep } from 'node:path'",
+  "import { extname, isAbsolute, join, resolve, sep } from 'node:path'",
   "import { execFile } from 'node:child_process'",
   '',
   'const assets = ' + JSON.stringify(assets),
-  ...['src/shared/productCatalog.ts', 'src/main/admin/wire.ts', 'admin/feedback.mjs', 'admin/acceptance.mjs', 'admin/products.mjs'].map(part),
+  ...['src/shared/productCatalog.ts', 'src/shared/mediaLibrary.ts', 'src/main/admin/wire.ts', 'admin/feedback.mjs', 'admin/acceptance.mjs', 'admin/products.mjs', 'admin/mediaLibrary.mjs'].map(part),
   server,
   'if (!process.env.WZK_ADMIN_IMPORT_ONLY)' + start
 ].join('\n'), { mode: 0o600 })

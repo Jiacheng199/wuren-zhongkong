@@ -4,6 +4,7 @@ import { hostname } from 'node:os'
 import { join } from 'node:path'
 import type { EngineState } from '@shared/types'
 import { isDeepSeek } from '@shared/deepseek'
+import { cleanMediaSyncStatus, type MediaPeer, type MediaReceiver } from '@shared/mediaLibrary'
 import { cleanProductTable, type ProductTableStatus, type ProductTableWire } from '@shared/productCatalog'
 import { scrubText } from '../backup/scrub'
 import type { ModelApiStore, SafeStorageLike } from '../config/modelApi'
@@ -197,6 +198,7 @@ export interface DeviceOptions {
   } | undefined
   /** 飞书产品信息表（RD-0092）：Mac 后台读好、筛好，跟着心跳下发。没接上时心跳里不带它 */
   products?: () => ProductTableReceiver | undefined
+  media?: () => MediaReceiver | undefined
 }
 export interface ProductTableReceiver {
   rev(): string
@@ -214,6 +216,7 @@ export function createDevice(o: DeviceOptions) {
   const file = join(o.dir, 'admin-pair.bin')
   let peer: ReturnType<typeof pair> | undefined
   let online = false
+  let mediaSession: AbortController | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   let ack: { id: string; result: string } | undefined
   const instance = randomUUID()
@@ -245,6 +248,7 @@ export function createDevice(o: DeviceOptions) {
       // 新的排在前面：超过 8 条时带最新的 8 条
       alerts: state.alerts.slice(0, 8).map(a => ({ at: a.at, code: a.code, message: scrubText(a.message, secrets).slice(0, 200) })),
       usage: o.usage(), ack,
+      mediaSync: cleanMediaSyncStatus(o.media?.()?.status()),
       ...(diagnostics ? { diagnostics } : {})
     }
   }
@@ -296,19 +300,46 @@ export function createDevice(o: DeviceOptions) {
     )
   }
 
-  function notifyPeerState() {
-    o.acceptance?.()?.setPeerState({ paired: !!peer, online })
+  function getMediaPeer(): MediaPeer | undefined {
+    const p = peer
+    if (!p) return
+    if (!online) return { id: p.id }
+    const session = mediaSession
+    if (!session) return { id: p.id, unsupported: true }
+    return {
+      id: p.id,
+      async request(data, signal) {
+        const timeout = AbortSignal.timeout(data.op === 'watch' ? 30000 : 10000)
+        const active = AbortSignal.any([signal, session.signal, timeout])
+        active.throwIfAborted()
+        const send = connection(p, active, 'X-Media-Library')
+        const challenge = await send()
+        const nonce = randomUUID()
+        const reply = await send(seal(p.key, 'media-library/' + challenge, { ...data, nonce }), challenge)
+        active.throwIfAborted()
+        return unseal(p.key, 'media-reply/' + nonce, reply)
+      }
+    }
   }
 
-  function connection(p: NonNullable<typeof peer>, timeout: number, extraHeader?: 'X-Feedback-Image' | 'X-Acceptance-Result' | 'X-Page-Probe') {
+  function notifyPeerState(supportsMedia = false) {
+    mediaSession?.abort()
+    mediaSession = supportsMedia ? new AbortController() : undefined
+    o.acceptance?.()?.setPeerState({ paired: !!peer, online })
+    o.media?.()?.setPeer(getMediaPeer())
+  }
+
+  function connection(p: NonNullable<typeof peer>, timeout: number | AbortSignal,
+    extraHeader?: 'X-Feedback-Image' | 'X-Acceptance-Result' | 'X-Page-Probe' | 'X-Media-Library') {
     const url = 'http://' + p.ip + ':' + PORT + '/' + p.id
-    const signal = AbortSignal.timeout(timeout)
+    const signal = typeof timeout === 'number' ? AbortSignal.timeout(timeout) : timeout
     return async (body?: string, challenge?: string) => {
       const headers: Record<string, string> = {}
       if (challenge) headers['X-Challenge'] = challenge
       if (extraHeader && body) headers[extraHeader] = '1'
       const res = await fetch(url, { signal, headers, method: body ? 'POST' : 'GET', body, redirect: 'error', cache: 'no-store' })
-      if (!res.ok || !res.headers.has('content-length') || Number(res.headers.get('content-length')) > LIMIT) {
+      const length = Number(res.headers.get('content-length'))
+      if (!res.ok || !Number.isSafeInteger(length) || length <= 0 || length > LIMIT || res.headers.has('content-encoding')) {
         await res.body?.cancel()
         throw new Error('连接失败')
       }
@@ -425,7 +456,8 @@ export function createDevice(o: DeviceOptions) {
       const change: Change | null = isEnvelope ? (response.change ?? null) : response
       const wasOnline = online
       online = true
-      if (!wasOnline) notifyPeerState()
+      const supportsMedia = isEnvelope && response.mediaVersion === 1
+      if (!wasOnline || !!mediaSession !== supportsMedia) notifyPeerState(supportsMedia)
       if (change && change.id !== ack?.id) {
         try { ack = { id: change.id, result: apply(change) } }
         catch { ack = { id: change.id, result: '保存失败，请检查本机配置' } }
@@ -478,5 +510,5 @@ export function createDevice(o: DeviceOptions) {
     }
     return { address: peer?.ip ?? '', online }
   }
-  return { manage, stop, snapshot, apply, imageRelay, acceptanceRelay, probeRelay, getPeerIp: () => peer?.ip }
+  return { manage, stop, snapshot, apply, imageRelay, acceptanceRelay, probeRelay, getMediaPeer, getPeerIp: () => peer?.ip }
 }

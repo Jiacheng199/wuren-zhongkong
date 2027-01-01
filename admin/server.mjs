@@ -10,6 +10,8 @@ import { pair, PORT, LIMIT, IMAGE_LIMIT, PROBE_LIMIT, privateIP, seal, unseal } 
 import { feedbackSender } from './feedback.mjs'
 import { createAcceptanceBridge } from './acceptance.mjs'
 import { createProductBridge } from './products.mjs'
+import { createMediaLibrary } from './mediaLibrary.mjs'
+import { cleanMediaSyncStatus } from '../src/shared/mediaLibrary.ts'
 
 const local = 'http://127.0.0.1:18640'
 const secret = () => randomBytes(32).toString('base64url')
@@ -179,14 +181,31 @@ export async function feedbackFor(dir, ids) {
   } catch { return [] }
 }
 
-export function createAdmin(dir, ip, sendImage = feedbackSender(dir), acceptance = createAcceptanceBridge(dir), products = createProductBridge(dir)) {
+function chooseMediaFolder() {
+  const script = `try
+    activate
+    set mediaFolder to POSIX path of (choose folder with prompt "选择货号素材文件夹")
+    display dialog ("确认同步这个文件夹？" & linefeed & mediaFolder & linefeed & "所有开启后台同步的直播电脑都会更新。新目录中没有的素材将从同步缓存移除。") buttons {"取消", "确认同步"} default button "取消" cancel button "取消"
+    return mediaFolder
+  on error number -128
+    return ""
+  end try`
+  return new Promise((resolve, reject) => {
+    execFile('/usr/bin/osascript', ['-e', script], { timeout: 180000 }, (err, stdout) => {
+      if (err) reject(err)
+      else resolve(stdout.replace(/\n$/, ''))
+    })
+  })
+}
+
+export function createAdmin(dir, ip, sendImage = feedbackSender(dir), acceptance = createAcceptanceBridge(dir), products = createProductBridge(dir), mediaLibrary = createMediaLibrary(dir)) {
   mkdirSync(dir, { mode: 0o700, recursive: true })
   const db = join(dir, 'devices.json')
   const devices = new Map()
   const token = secret()
   function add(name, secret) {
     const { id, key } = pair(ip + '/' + secret)
-    devices.set(id, { name, secret, key, id, challenges: new Map() })
+    devices.set(id, { name, secret, key, id, challenges: new Map(), mediaCursor: randomUUID() })
     return id
   }
   if (existsSync(db)) for (const row of JSON.parse(readFileSync(db, 'utf8'))) add(row.name, row.secret)
@@ -201,7 +220,38 @@ export function createAdmin(dir, ip, sendImage = feedbackSender(dir), acceptance
       d.result = '未收到回执，请重新读取设备配置'
     }
   }
-  const lan = serve(async req => {
+  function notifyMedia(d) {
+    d.mediaCursor = randomUUID()
+    d.wakeMedia?.()
+  }
+  const unsubscribe = mediaLibrary.subscribe(() => devices.forEach(notifyMedia))
+  async function mediaReply(d, request, res) {
+    if (request.op === 'watch') {
+      if (typeof request.cursor !== 'string' || request.cursor.length > 128) return
+      if (request.cursor === d.mediaCursor) {
+        // 每台设备最多保留一个等待请求，断线、撤销配对或重试时立即释放。
+        d.wakeMedia?.()
+        await new Promise(resolve => {
+          function wake() {
+            clearTimeout(timer)
+            res.off('close', wake)
+            d.wakeMedia = undefined
+            resolve()
+          }
+          const timer = setTimeout(wake, 20000)
+          d.wakeMedia = wake
+          res.once('close', wake)
+        })
+      }
+      return { op: 'notice', cursor: d.mediaCursor, head: mediaLibrary.head() }
+    }
+    if (request.op !== 'page' && request.op !== 'chunk') return
+    if (d.readingMedia) return { op: 'stale' }
+    d.readingMedia = true
+    try { return await mediaLibrary.read(request) }
+    finally { d.readingMedia = false }
+  }
+  const lan = serve(async (req, res) => {
     const d = devices.get(req.url.slice(1))
     if (!d || req.headers.origin || !privateIP(req.socket.remoteAddress)) return
     if (req.method === 'GET') {
@@ -213,6 +263,13 @@ export function createAdmin(dir, ip, sendImage = feedbackSender(dir), acceptance
     const c = req.headers['x-challenge']
     if (req.method !== 'POST' || !(d.challenges.get(c) > Date.now())) return
     d.challenges.delete(c)
+    if (req.headers['x-media-library'] === '1') {
+      const request = unseal(d.key, 'media-library/' + c, await body(req, 4096))
+      if (devices.get(d.id) !== d || res.destroyed || typeof request?.nonce !== 'string' || !UUID_RE.test(request.nonce)) return
+      const reply = await mediaReply(d, request, res)
+      if (!reply || devices.get(d.id) !== d || res.destroyed) return
+      return seal(d.key, 'media-reply/' + request.nonce, reply)
+    }
     if (req.headers['x-feedback-image'] === '1') {
       const image = unseal(d.key, 'feedback-image/' + c, await body(req, IMAGE_LIMIT))
       if (!devices.has(d.id) || typeof image?.nonce !== 'string' || !/^[a-f0-9-]{36}$/.test(image.nonce)) return
@@ -285,6 +342,7 @@ export function createAdmin(dir, ip, sendImage = feedbackSender(dir), acceptance
     const report = unseal(d.key, 'report/' + c, await body(req))
     if (!devices.has(d.id) || typeof report.nonce !== 'string' || typeof report.data?.revision !== 'string') return
     const nextData = { ...report.data }
+    if ('mediaSync' in nextData) nextData.mediaSync = cleanMediaSyncStatus(nextData.mediaSync)
     if ('diagnostics' in nextData) {
       const diag = sanitizeDiagnostics(nextData.diagnostics)
       if (diag) nextData.diagnostics = diag
@@ -303,10 +361,12 @@ export function createAdmin(dir, ip, sendImage = feedbackSender(dir), acceptance
     // 新版客户端才带 productRev；产品表不和验收清单、要下发的配置挤在同一次响应里（会超过 512 KB），下一次心跳再给
     const wantsProducts = typeof report.productRev === 'string'
     if (wantsProducts && report.productSync === true) products.requested()
-    if (hasFeedbackIds || nextAcceptance || wantsProducts) {
+    const wantsMedia = !!nextData.mediaSync
+    if (hasFeedbackIds || nextAcceptance || wantsProducts || wantsMedia) {
       const feedback = hasFeedbackIds ? await feedbackFor(dir, report.feedbackIds) : []
       if (!devices.has(d.id)) return
       const payload = { change: d.pending ?? null, feedback }
+      if (wantsMedia) payload.mediaVersion = 1
       if (nextAcceptance) payload.acceptance = nextAcceptance
       if (wantsProducts) {
         const table = products.table()
@@ -317,6 +377,11 @@ export function createAdmin(dir, ip, sendImage = feedbackSender(dir), acceptance
     }
     return seal(d.key, 'change/' + report.nonce, d.pending ?? null)
   })
+  lan.once('close', () => {
+    unsubscribe()
+    mediaLibrary.close()
+  })
+  let choosingMedia = false
   const ui = serve(async (req, res) => {
     if (req.headers.host !== new URL(local).host) return
     if (req.method === 'GET' && ['/', '/admin.js', '/style.css'].includes(req.url)) {
@@ -331,12 +396,30 @@ export function createAdmin(dir, ip, sendImage = feedbackSender(dir), acceptance
       return {
         ip,
         products: products.status(),
+        mediaLibrary: mediaLibrary.status(),
         acceptance: acceptance?.summary?.() ?? { total: 0, pendingCount: 0, syncedAt: null, syncing: false, error: '' },
         devices: [...devices.values()].map(d => {
           expire(d)
           return { id: d.id, name: d.name, data: d.data, seen: d.seen, online: !offline(d), pending: !!d.pending, result: d.result, probes: d.probes ?? [] }
         })
       }
+    }
+    if (x.action === 'chooseMediaFolder') {
+      if (choosingMedia) return { error: '正在选择素材文件夹' }
+      choosingMedia = true
+      try {
+        const folder = await chooseMediaFolder()
+        if (!folder) return { cancelled: true }
+        await mediaLibrary.select(folder)
+        return { mediaLibrary: mediaLibrary.status() }
+      } catch { return { error: '无法选择素材文件夹，请检查权限后重试' } }
+      finally { choosingMedia = false }
+    }
+    if (x.action === 'rescanMedia') {
+      try {
+        await mediaLibrary.rescan()
+        return { mediaLibrary: mediaLibrary.status() }
+      } catch { return { error: '无法重新扫描素材，请检查磁盘和文件夹权限' } }
     }
     if (x.action === 'refreshAcceptance') {
       return { acceptance: await acceptance.refresh() }
@@ -350,8 +433,13 @@ export function createAdmin(dir, ip, sendImage = feedbackSender(dir), acceptance
     }
     const d = devices.get(x.id)
     if (!d) return
+    if (x.action === 'retryMedia') {
+      notifyMedia(d)
+      return { ok: true, queued: offline(d) }
+    }
     if (x.action === 'remove') {
       devices.delete(x.id)
+      d.wakeMedia?.()
       save()
       return { ok: true }
     }
@@ -366,7 +454,7 @@ export function createAdmin(dir, ip, sendImage = feedbackSender(dir), acceptance
     timer.unref()
     return { ok: true }
   })
-  return { ui, lan, token, acceptance, products }
+  return { ui, lan, token, acceptance, products, mediaLibrary }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

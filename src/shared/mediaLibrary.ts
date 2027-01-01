@@ -79,3 +79,33 @@ export function checkMediaEntries(entries: readonly MediaEntry[]): number {
   }
   return bytes
 }
+
+/** 同步状态只发送这些固定文本，避免把系统错误里的路径或连接信息发给其他设备。 */
+export const MEDIA_SYNC_ERRORS = {
+  ENOSPC: '缓存空间不足，请清理磁盘后重试',
+  EBADMSG: '素材校验失败，请重扫后重试',
+  EACCES: '缓存目录不可用，请检查权限',
+  EINVAL: '素材清单无效，请重扫后重试',
+  source: '后台素材目录不可用，请在 Mac 检查文件夹',
+  fallback: '同步失败，请检查连接后重试'
+} as const
+
+export function cleanMediaSyncStatus(value: unknown): MediaSyncStatus | undefined {
+  if (!value || typeof value !== 'object') return
+  const status = value as Partial<MediaSyncStatus>
+  const { phase, files, bytes } = status
+  const count = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0
+  if (!count(files) || files > MEDIA_RULES.maxScanFiles || !count(bytes)) return
+  if (phase === 'downloading') {
+    const { done, total } = status
+    if (!count(done) || !count(total) || done > total) return
+    return { phase, files, bytes, done, total }
+  }
+  if (phase === 'error') {
+    const error = Object.values(MEDIA_SYNC_ERRORS).find(message => message === status.error) ?? MEDIA_SYNC_ERRORS.fallback
+    return { phase, files, bytes, error }
+  }
+  if (phase && ['local', 'unpaired', 'offline', 'waiting', 'checking', 'ready', 'unsupported'].includes(phase)) {
+    return { phase, files, bytes }
+  }
+}
