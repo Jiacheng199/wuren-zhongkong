@@ -1,11 +1,17 @@
 import { createHash } from 'node:crypto'
-import { link, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { link, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, statfs, symlink, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { MEDIA_CHUNK, type MediaEntry } from '@shared/mediaLibrary'
 import { createMediaCache } from './mediaCache'
 import { tokenFor } from './scan'
+
+vi.mock('node:fs/promises', async original => {
+  const fs = await original<typeof import('node:fs/promises')>()
+  return { ...fs, statfs: vi.fn(fs.statfs), readFile: vi.fn(fs.readFile) }
+})
 
 const peer = 'a'.repeat(32)
 let dir: string
@@ -23,6 +29,7 @@ const getNew = async () => Buffer.from('new')
 const install = () => cache().apply('old', [old], getOld, ignore, signal())
 
 beforeEach(async () => {
+  vi.resetAllMocks()
   dir = await mkdtemp(join(tmpdir(), 'wzk-cache-'))
   playing = undefined
 })
@@ -88,6 +95,44 @@ it('调换和删除后保留正在播的文件，切回后只清理本程序写�
   expect(await readFile(original, 'utf8')).toBe('用户原片')
 })
 
+it('播放结束回收只重查在播旧片，不反复读取整份索引', async () => {
+  const pc = cache()
+  const first = await pc.apply('one', [old], getOld, ignore, signal())
+  playing = first.entries[0]!.path
+  const retired = playing
+  await pc.apply('two', [next], getNew, ignore, signal())
+  const restarted = cache()
+  await restarted.load()
+  vi.mocked(readFile).mockClear()
+  await pc.collect()
+  expect(existsSync(retired)).toBe(true)
+  playing = undefined
+  await restarted.collect()
+  await restarted.collect()
+  expect(existsSync(retired)).toBe(false)
+  expect(vi.mocked(readFile).mock.calls.some(([path]) => path === join(first.root, 'index.json'))).toBe(false)
+})
+
+it('索引被替换后不能用旧回收清单删除已重新启用的片', async () => {
+  const pc = cache()
+  const first = await pc.apply('one', [old], getOld, ignore, signal())
+  await pc.apply('two', [next], getNew, ignore, signal())
+  const latest = await cache().apply('three', [old], getOld, ignore, signal())
+  expect(latest.entries[0]!.path).toBe(first.entries[0]!.path)
+  await pc.collect()
+  expect(await cache().load()).toEqual(latest)
+})
+
+it('原连接也不能在归属标记失效后继续回收或同步', async () => {
+  const pc = cache()
+  const first = await pc.apply('one', [old], getOld, ignore, signal())
+  await pc.apply('two', [next], getNew, ignore, signal())
+  await writeFile(join(first.root, '.owner'), '其他目录')
+  await pc.collect()
+  expect(await readFile(first.entries[0]!.path, 'utf8')).toBe('old')
+  await expect(pc.apply('three', [], getNew, ignore, signal())).rejects.toMatchObject({ code: 'EACCES' })
+})
+
 it('本地坏片不进索引，其他片继续可用，修复时不原地覆盖', async () => {
   const other = file('B.mp3', 'old')
   const first = await cache().apply('one', [old, other], getOld, ignore, signal())
@@ -122,6 +167,48 @@ it('磁盘不够时在拉取前停止，取消时不发布，坏分块和校验�
   expect((await apply(Buffer.from('new'))).rev).toBe('two')
 })
 
+it('空间不足时仅回收废弃下载，保留旧索引、在播文件和本次续传进度', async () => {
+  const first = await install()
+  const chunk = 'a'.repeat(MEDIA_CHUNK)
+  const stale = file(old.rel, chunk + 'b')
+  const current = file(old.rel, chunk + 'c')
+  for (const entry of [stale, current]) {
+    await expect(cache().apply('partial', [entry], async (_, offset) => {
+      if (offset) throw new Error('断网')
+      return Buffer.from(chunk)
+    }, ignore, signal())).rejects.toThrow('断网')
+  }
+  const names = await readdir(first.root)
+  const abandoned = join(first.root, names.find(n => n.startsWith(stale.sha256))!)
+  const disk = await statfs(dir)
+  vi.mocked(statfs).mockImplementation(async () => ({ ...disk, bsize: 4096, bavail: existsSync(abandoned) ? 1 : 49 }))
+  const fetch = vi.fn(async () => Buffer.from('c'))
+  const retry = () => cache().apply('new', [current], fetch, ignore, signal())
+  playing = abandoned
+  await expect(retry()).rejects.toMatchObject({ code: 'ENOSPC' })
+  expect(fetch).not.toHaveBeenCalled()
+  expect(await cache().load()).toEqual(first)
+  playing = undefined
+  const saved = await retry()
+  expect(fetch).toHaveBeenCalledExactlyOnceWith(current, MEDIA_CHUNK)
+  expect(existsSync(abandoned)).toBe(false)
+  expect(await readFile(first.entries[0]!.path, 'utf8')).toBe('old')
+  expect(await readFile(saved.entries[0]!.path, 'utf8')).toBe(chunk + 'c')
+})
+
+it('空间不足也不删除已替换的临时文件和原片', async () => {
+  const first = await install()
+  await expect(cache().apply('partial', [next], async () => { throw new Error('断网') }, ignore, signal()))
+    .rejects.toThrow('断网')
+  const part = join(first.root, (await readdir(first.root)).find(n => n.endsWith('.part'))!)
+  await rename(part, join(dir, '备份'))
+  await writeFile(part, '用户原片')
+  vi.mocked(statfs).mockResolvedValue({ ...await statfs(dir), bavail: 0 })
+  await expect(cache().apply('other', [], getNew, ignore, signal())).rejects.toMatchObject({ code: 'ENOSPC' })
+  expect(await readFile(part, 'utf8')).toBe('用户原片')
+  expect(await cache().load()).toEqual(first)
+})
+
 it('清单不能指定缓存路径，硬链接不能用于播放和回收', async () => {
   expect(() => cache('../x')).toThrow()
   const first = await install()
@@ -134,6 +221,33 @@ it('清单不能指定缓存路径，硬链接不能用于播放和回收', asyn
   await cache().collect()
   expect(await readFile(original, 'utf8')).toBe('old')
   expect(await readFile(path, 'utf8')).toBe('old')
+})
+
+it('手动删除整份缓存后，原连接下重新检查会清空索引并允许重新下载', async () => {
+  const pc = cache()
+  const first = await pc.apply('one', [old], getOld, ignore, signal())
+  await rm(first.root, { recursive: true })
+  expect(await pc.load()).toBeUndefined()
+  const restored = await pc.apply('one', [old], getOld, ignore, signal())
+  expect(await readFile(restored.entries[0]!.path, 'utf8')).toBe('old')
+  await rm(dirname(first.root), { recursive: true })
+  const second = await pc.apply('two', [next], getNew, ignore, signal())
+  expect(await cache().load()).toEqual(second)
+})
+
+it.each(['root', 'parent', 'link'])('目录已被调包时不能当作缓存丢失后重建 %s', async which => {
+  const pc = cache()
+  const first = await pc.apply('one', [old], getOld, ignore, signal())
+  const path = which === 'root' ? first.root : dirname(first.root)
+  const backup = join(dir, '备份')
+  const outside = join(dir, '用户目录')
+  await rename(path, backup)
+  await mkdir(outside)
+  if (which === 'link') await symlink(outside, path, 'junction')
+  else await mkdir(path)
+  await expect(pc.load()).rejects.toMatchObject({ code: 'EACCES' })
+  await expect(pc.apply('two', [next], getNew, ignore, signal())).rejects.toMatchObject({ code: 'EACCES' })
+  await expect(lstat(join(first.root, '.owner'))).rejects.toMatchObject({ code: 'ENOENT' })
 })
 
 it.each(['root', 'parent'])('缓存目录被替换成链接时拒绝更新和回收 %s', async which => {

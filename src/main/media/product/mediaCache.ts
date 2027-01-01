@@ -17,6 +17,7 @@ const checksumOf = (data: Manifest) => createHash('sha256').update(JSON.stringif
 const suffix = () => randomBytes(8).toString('hex')
 const identity = (st: Stats) => [st.dev, st.ino, st.birthtimeMs].join(':')
 const objectKey = (e: MediaEntry) => e.sha256 + extname(e.rel).toLowerCase()
+const storedKey = (name: string) => name.slice(0, 64) + extname(name.replace(/\.part$/, ''))
 const validRev = (rev: string) => typeof rev === 'string' && rev.length > 0 && rev.length <= 128
 const failure = (code: string, text: string) => Object.assign(new Error(text), { code })
 const unsafe = () => failure('EACCES', '货号素材缓存路径不安全')
@@ -57,8 +58,16 @@ async function digest(path: string, signal: AbortSignal) {
   return hash.digest('hex')
 }
 
-async function readManifest(root: string): Promise<Manifest | undefined> {
-  const text = await readText(join(root, 'index.json'))
+async function fileToken(path: string) {
+  const st = await regular(path)
+  return st && tokenFor(path, st)
+}
+
+async function readManifest(root: string) {
+  const path = join(root, 'index.json')
+  const token = await fileToken(path)
+  if (!token) return
+  const text = await readText(path)
   if (!text) return
   try {
     const { checksum, ...data }: Manifest & { checksum: string } = JSON.parse(text)
@@ -69,7 +78,7 @@ async function readManifest(root: string): Promise<Manifest | undefined> {
       if (typeof e.name !== 'string' || !objectName.test(e.name) || !e.name.startsWith(e.sha256 + '-') ||
         extname(e.name) !== extname(e.rel).toLowerCase()) return
     }
-    return data
+    return { ...data, token }
   } catch {
     return undefined
   }
@@ -95,35 +104,56 @@ export function createMediaCache(options: { dir: string; peerId: string; protect
   // macOS 的 /var、/tmp 本身是系统链接，临时用户目录也会在这里。
   const base = process.platform === 'darwin' ? dir.replace(/^\/(var|tmp)\//, '/private/$1/') : dir
   let root: string
-  let rootId: string | undefined
+  let ids: { base: string; parent: string; root: string; marker: string } | undefined
+  let pending: { token: string; refs: Set<ObjectRef> } | undefined
 
-  async function directory() {
-    if (!rootId) {
+  async function directory(action?: 'open' | 'reclaim') {
+    // 只有新一轮检查或同步可以重建已删除的目录，下载和回收中途不能换目录。
+    if (!ids || (action === 'open' && !(await stat(root)))) {
       // Windows 的临时目录可能是 8.3 短路径。逐级拒绝链接，再采用磁盘返回的长路径。
       for (let p = base; p !== dirname(p); p = dirname(p)) {
         if (!(await lstat(p)).isDirectory()) throw unsafe()
       }
+      const baseId = identity(await lstat(base))
+      if (ids && ids.base !== baseId) throw unsafe()
       const parent = join(await realpath(base), 'product-media')
       root = join(parent, options.peerId)
       for (const path of [parent, root]) {
-        if (!(await stat(path))) await mkdir(path)
+        const existing = await stat(path)
+        if (!existing) await mkdir(path)
+        else if (ids && (path === root || ids.parent !== identity(existing))) throw unsafe()
         if (!(await lstat(path)).isDirectory() || relative(path, await realpath(path))) throw unsafe()
       }
       const marker = join(root, '.owner')
-      const id = options.peerId + ':' + identity(await lstat(root))
+      const rootId = identity(await lstat(root))
+      const id = options.peerId + ':' + rootId
       if (!(await regular(marker)) && !(await readdir(root)).length) {
         await writeFile(marker, id, { flag: 'wx', flush: true })
       }
-      if (await readText(marker) !== id) throw unsafe()
-      rootId = identity(await lstat(root))
+      const token = await fileToken(marker)
+      if (!token || await readText(marker) !== id) throw unsafe()
+      ids = { base: baseId, parent: identity(await lstat(parent)), root: rootId, marker: token }
     }
     const st = await lstat(root)
-    if (!st.isDirectory() || rootId !== identity(st) || relative(root, await realpath(root))) throw unsafe()
+    if (!st.isDirectory() || ids.root !== identity(st) || relative(root, await realpath(root))) throw unsafe()
+    if (action && (ids.base !== identity(await lstat(base)) || ids.parent !== identity(await lstat(dirname(root))) ||
+      ids.marker !== await fileToken(join(root, '.owner')))) throw unsafe()
+  }
+
+  async function readIndex() {
+    const manifest = await readManifest(root)
+    pending = undefined
+    if (manifest?.retired.length) {
+      const live = new Set(manifest.entries.map(e => e.name))
+      const refs = new Set(manifest.retired.filter(ref => ref && !live.has(ref.name)))
+      pending = { token: manifest.token, refs }
+    }
+    return manifest
   }
 
   async function load(): Promise<CachedMedia | undefined> {
-    await directory()
-    const manifest = await readManifest(root)
+    await directory('open')
+    const manifest = await readIndex()
     if (!manifest) return
     const entries: Manifest['entries'] = []
     for (const entry of manifest.entries) {
@@ -131,6 +161,15 @@ export function createMediaCache(options: { dir: string; peerId: string; protect
     }
     await directory()
     return snapshot(root, entries.length === manifest.entries.length ? manifest.rev : '', entries)
+  }
+
+  async function reclaim(ref: ObjectRef, token: string | undefined) {
+    await directory('reclaim')
+    if (await fileToken(join(root, 'index.json')) !== token) throw unsafe()
+    if (!await owned(root, ref)) return true
+    const path = join(root, ref.name)
+    if (options.protected(path)) return false
+    return unlink(path).then(() => true, () => false)
   }
 
   async function apply(
@@ -141,8 +180,8 @@ export function createMediaCache(options: { dir: string; peerId: string; protect
     if (!validRev(rev)) throw failure('EINVAL', '货号素材版本无效')
     const total = checkMediaEntries(entries)
     const files = entries.map(({ rel, size, sha256 }) => ({ rel, size, sha256 }))
-    await directory()
-    const previous = await readManifest(root)
+    await directory('open')
+    const previous = await readIndex()
     const journal = join(root, 'downloads.jsonl')
     const staged = new Map<string, ObjectRef>()
     for (const line of (await readText(journal)).split('\n')) {
@@ -157,7 +196,7 @@ export function createMediaCache(options: { dir: string; peerId: string; protect
     const ready = new Map<string, ObjectRef>()
     const parts = new Map<string, ObjectRef & { size: number }>()
     const wanted = new Map(files.map(e => [objectKey(e), e.size]))
-    for (const ref of [...previous?.retired ?? [], ...previous?.entries ?? [], ...staged.values()]) {
+    for (let ref of [...previous?.retired ?? [], ...previous?.entries ?? [], ...staged.values()]) {
       signal.throwIfAborted()
       let st = await owned(root, ref)
       // 成片刚改名就退出，日志里只有原临时文件的身份。核对身份和完整内容后才复用。
@@ -166,15 +205,14 @@ export function createMediaCache(options: { dir: string; peerId: string; protect
         const path = join(root, final)
         const found = await stat(path)
         if (found?.isFile() && found.nlink === 1 && identity(found) === ref.token && await digest(path, signal) === final.slice(0, 64)) {
-          ref.name = final
-          ref.token = tokenFor(path, found)
+          ref = { name: final, token: tokenFor(path, found) }
           st = await owned(root, ref)
         }
       }
       if (!st) continue
       const { name, token } = ref
       retired.set(name, { name, token })
-      const key = name.slice(0, 64) + extname(name.replace(/\.part$/, ''))
+      const key = storedKey(name)
       const size = wanted.get(key)
       if (!size) continue
       if (name.endsWith('.part') && st.size <= size) parts.set(key, { name, token, size: st.size })
@@ -183,11 +221,22 @@ export function createMediaCache(options: { dir: string; peerId: string; protect
 
     const disk = await statfs(root)
     // 临时索引、回收记录和下载日志也占空间，旧版要等发布后才能清理。
-    let needed = disk.bsize + Buffer.byteLength(JSON.stringify(files)) + 512 * files.length + 192 * retired.size
+    let needed = disk.bsize + Buffer.byteLength(JSON.stringify(files)) + 512 * files.length
     for (const [key, size] of wanted) {
       if (!ready.has(key)) needed += Math.ceil((size - (parts.get(key)?.size ?? 0)) / disk.bsize) * disk.bsize
     }
-    if (needed > disk.bavail * disk.bsize) throw failure('ENOSPC', '货号素材缓存空间不足')
+    if (needed + 192 * retired.size > disk.bavail * disk.bsize) {
+      // 空间不足时先清理两版都不再需要的残留下载，旧版仍可离线播放。
+      const keep = new Set(previous?.entries.map(objectKey))
+      for (const ref of retired.values()) {
+        signal.throwIfAborted()
+        const key = storedKey(ref.name)
+        if (wanted.has(key) || keep.has(key)) continue
+        if (await reclaim(ref, previous?.token)) retired.delete(ref.name)
+      }
+      const free = await statfs(root)
+      if (needed + 192 * retired.size > free.bavail * free.bsize) throw failure('ENOSPC', '货号素材缓存空间不足')
+    }
 
     let done = 0
     progress(done, total)
@@ -276,10 +325,12 @@ export function createMediaCache(options: { dir: string; peerId: string; protect
     const manifest = { rev, entries: next, retired: [...retired.values()] }
     const data = JSON.stringify({ ...manifest, checksum: checksumOf(manifest) })
     const file = await open(temp, 'wx')
+    let written: Stats
     try {
       try {
         await file.writeFile(data)
         await file.sync()
+        written = await file.stat()
       } finally {
         await file.close()
       }
@@ -291,21 +342,27 @@ export function createMediaCache(options: { dir: string; peerId: string; protect
       await directory().then(() => unlink(temp)).catch(() => {})
       throw error
     }
+    pending = undefined
+    if (retired.size) {
+      const st = await regular(index).catch(() => undefined)
+      if (st && identity(st) === identity(written) && st.size === written.size) {
+        pending = { token: tokenFor(index, st), refs: new Set(manifest.retired) }
+      }
+    }
     await directory().then(() => unlink(journal)).catch(() => {})
     return snapshot(root, rev, next)
   }
 
   async function collect() {
     try {
-      await directory()
-      const current = await readManifest(root)
-      if (!current) return
-      const live = new Set(current.entries.map(e => e.name))
-      for (const ref of current.retired) {
-        if (!await owned(root, ref) || live.has(ref.name)) continue
+      if (!ids) {
         await directory()
-        const path = join(root, ref.name)
-        if (!options.protected(path)) await unlink(path).catch(() => {})
+        await readIndex()
+      }
+      if (!pending) return
+      const { token, refs } = pending
+      for (const ref of refs) {
+        if (await reclaim(ref, token)) refs.delete(ref)
       }
     } catch { /* 目录异常或文件还在占用，留给下次回收 */ }
   }
