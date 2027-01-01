@@ -15,6 +15,47 @@ async function mediaDirectory(path) {
   return st
 }
 
+// 复制暂停时文件时间和大小也会稳定。只跳读已识别的容器头，核对声明的长度。
+async function checkMediaContent(file, size, rel) {
+  const ext = extname(rel).toLowerCase()
+  if (!['.wav', '.mp4', '.m4a'].includes(ext)) return
+  const incomplete = () => new Error('素材文件不完整，请检查文件是否复制完成')
+  const header = Buffer.alloc(16)
+  async function read(offset) {
+    const length = Math.min(header.length, size - offset)
+    if ((await file.read(header, 0, length, offset)).bytesRead !== length) throw mediaChanged()
+  }
+  await read(0)
+  if (ext === '.wav') {
+    if (header.toString('latin1', 0, 4) !== 'RIFF') return
+    const end = 8 + header.readUInt32LE(4)
+    if (end < 12 || end > size) throw incomplete()
+    if (header.toString('latin1', 8, 12) !== 'WAVE') return
+    for (let pos = 12; pos < end;) {
+      if (end - pos < 8) throw incomplete()
+      await read(pos)
+      const length = header.readUInt32LE(4)
+      if (length > end - pos - 8) throw incomplete()
+      pos += 8 + length + length % 2
+    }
+    return
+  }
+  if (!['ftyp', 'moov', 'mdat', 'moof', 'free', 'wide', 'skip'].includes(header.toString('latin1', 4, 8))) return
+  for (let pos = 0; pos < size;) {
+    if (size - pos < 8) throw incomplete()
+    if (pos) await read(pos)
+    let length = header.readUInt32BE(0)
+    if (!length) return // 长度为 0 的块延伸到文件末尾。
+    if (length === 1) {
+      if (size - pos < 16) throw incomplete()
+      length = Number(header.readBigUInt64BE(8))
+      if (length < 16) throw incomplete()
+    }
+    if (length < 8 || length > size - pos) throw incomplete()
+    pos += length
+  }
+}
+
 // 文件名只来自本机扫描。打开前后核对路径和句柄，改名、替换或写入中的内容都不下发。
 async function withMediaFile({ path, stamp }, read) {
   const checkPath = async () => {
@@ -84,6 +125,18 @@ export function createMediaLibrary(dir) {
     return st
   }
 
+  async function save(data) {
+    await mkdir(dir, { recursive: true })
+    try {
+      await writeFile(tmp, JSON.stringify(data), { mode: 0o600, flag: 'wx' })
+      if (closed) throw mediaChanged()
+      await rename(tmp, config)
+    } catch (e) {
+      if (e.code !== 'EEXIST') await unlink(tmp).catch(() => {})
+      throw e
+    }
+  }
+
   async function scan(affected) {
     const files = [], directories = []
     const walk = async (path, raw, depth, before) => {
@@ -123,9 +176,10 @@ export function createMediaLibrary(dir) {
       if (closed) throw mediaChanged()
       const sha = hashes.get(f.stamp) ?? nextHashes.get(f.stamp)
       f.sha256 ??= sha ?? await withMediaFile(f, async file => {
+        await checkMediaContent(file, f.size, f.rel)
         const hash = createHash('sha256')
         let size = 0
-        for await (const block of file.createReadStream({ autoClose: false, highWaterMark: 512 * 1024 })) {
+        for await (const block of file.createReadStream({ start: 0, autoClose: false, highWaterMark: 512 * 1024 })) {
           if (closed) throw mediaChanged()
           hash.update(block)
           size += block.length
@@ -142,17 +196,7 @@ export function createMediaLibrary(dir) {
     const entries = files.map(({ rel, size, sha256 }) => ({ rel, size, sha256 }))
     const bytes = checkMediaEntries(entries)
     const rev = createHash('sha256').update(JSON.stringify(entries)).digest('hex')
-    if (snapshot?.rev !== rev || added) {
-      await mkdir(dir, { recursive: true })
-      try {
-        await writeFile(tmp, JSON.stringify({ ...root, hashes: [...nextHashes] }), { mode: 0o600, flag: 'wx' })
-        if (closed) throw mediaChanged()
-        await rename(tmp, config)
-      } catch (e) {
-        if (e.code !== 'EEXIST') await unlink(tmp).catch(() => {})
-        throw e
-      }
-    }
+    if (snapshot?.rev !== rev || added) await save({ ...root, hashes: [...nextHashes] })
     await checkRoot()
     hashes = nextHashes
     snapshot = { rev, files, entries, byHash: new Map(files.map(f => [f.sha256, f])) }
@@ -175,10 +219,13 @@ export function createMediaLibrary(dir) {
         const path = await realpath(folder)
         const id = mediaIdentity(await mediaDirectory(path))
         if (path !== root?.folder || id !== root.id) {
+          // 首次扫描可能失败，重启后也只能重试已确认的新目录。
+          const next = { folder: path, id }
+          await save(next)
           watcher?.close()
           watcher = snapshot = undefined
           hashes.clear()
-          root = { folder: path, id }
+          root = next
           status = { state: 'scanning', folder: path, files: 0, bytes: 0 }
           publish({ state: 'scanning' })
         }

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { chmod, mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, open, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -69,6 +69,41 @@ it('重启后仍确认原目录身份，同名空目录不能清掉缓存，原�
   expect(source.head()).toMatchObject({ state: 'ready', files: 0, bytes: 0 })
 })
 
+it('切换目录后首次扫描失败，重启不会回到已经清空的旧目录', async () => {
+  const old = join(root, 'A.wav'), next = join(dir, '新目录')
+  await writeFile(old, '原素材')
+  await source.select(root)
+  await mkdir(next)
+  const path = join(next, 'B.wav')
+  await writeFile(path, '')
+  await source.select(next)
+  expect(source.head()).toEqual({ state: 'unavailable' })
+  source.close()
+  await rm(old)
+  source = createMediaLibrary(dir)
+  await source.rescan()
+  expect(source.status()).toMatchObject({ folder: await realpath(next), state: 'unavailable' })
+  await writeFile(path, '新素材')
+  await source.rescan()
+  expect(source.head()).toMatchObject({ state: 'ready', files: 1 })
+})
+
+it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('无法保存新目录时显示原目录，恢复权限后重扫仍沿用原目录', async () => {
+  const next = join(dir, '新目录')
+  await mkdir(next)
+  await writeFile(join(next, 'B.wav'), '新素材')
+  await source.select(root)
+  await chmod(dir, 0o500)
+  try {
+    await source.select(next)
+    expect(source.status()).toMatchObject({ folder: await realpath(root), state: 'unavailable' })
+  } finally {
+    await chmod(dir, 0o700)
+  }
+  await source.rescan()
+  expect(source.head()).toMatchObject({ state: 'ready', files: 0 })
+})
+
 it.skipIf(process.platform === 'win32')('目录或文件被换成符号链接时不能继续分发，即使指向原文件', async () => {
   const folder = join(root, 'A'), moved = join(dir, 'B')
   await mkdir(folder)
@@ -128,6 +163,52 @@ it('空文件和超出目录层数不发布，复制过程中不能读到半个�
   await mkdir(deep, { recursive: true })
   await writeFile(join(deep, 'A.wav'), 'x')
   await source.rescan()
+  expect(source.head()).toEqual({ state: 'unavailable' })
+})
+
+it('WAV 覆盖复制中途停住，声明的声音数据写完才发布新版本', async () => {
+  const path = join(root, 'A.wav')
+  const wav = (bytes: number) => {
+    const data = Buffer.alloc(44 + bytes)
+    data.write('RIFF')
+    data.writeUInt32LE(data.length - 8, 4)
+    data.write('WAVEfmt ', 8)
+    data.writeUInt32LE(16, 16)
+    data.writeUInt16LE(1, 20)
+    data.writeUInt16LE(1, 22)
+    data.writeUInt32LE(8000, 24)
+    data.writeUInt32LE(16000, 28)
+    data.writeUInt16LE(2, 32)
+    data.writeUInt16LE(16, 34)
+    data.write('data', 36)
+    data.writeUInt32LE(bytes, 40)
+    return data
+  }
+  const initial = wav(8000), full = wav(16000)
+  await writeFile(path, initial)
+  await source.select(root)
+  expect(source.head()).toMatchObject({ state: 'ready', bytes: initial.length })
+  const file = await open(path, 'w')
+  try {
+    await file.write(full.subarray(0, 48))
+    await source.rescan()
+    expect(source.head()).toEqual({ state: 'unavailable' })
+    await file.write(full.subarray(48))
+  } finally {
+    await file.close()
+  }
+  await vi.waitFor(() => expect(source.head()).toMatchObject({ state: 'ready', bytes: full.length }), { timeout: 5000 })
+  const { entries } = await source.read({ op: 'page', rev: source.head().rev, offset: 0 })
+  expect(entries[0].sha256).toBe(createHash('sha256').update(full).digest('hex'))
+})
+
+it.each([
+  ['A.mp4', '\0\0\0\x20mdat部分内容'],
+  ['B.m4a', '\0\0\0\x01mdat\0\0'],
+  ['C.mp4', '\0\0\0\x10md']
+])('MP4 或 M4A 复制中断，拒绝发布残缺的 %s', async (name, tail) => {
+  await writeFile(join(root, name), '\0\0\0\x10ftypisom\0\0\0\0' + tail)
+  await source.select(root)
   expect(source.head()).toEqual({ state: 'unavailable' })
 })
 
