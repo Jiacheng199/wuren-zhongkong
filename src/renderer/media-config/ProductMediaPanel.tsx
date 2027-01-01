@@ -12,7 +12,7 @@ import type { MediaStatus } from '../../main/media/types'
 import { Choice, Fold, Row, Section, Toggle, WordList } from '../config/fields'
 import { LimitedNumber } from './LimitedNumber'
 import { mediaApi } from './logic'
-import { describeCatalog, describeScan, newProductType } from './productLogic'
+import { describeCatalog, describeScan, describeSync, newProductType } from './productLogic'
 import { useProductSettings } from './useProductSettings'
 import type { MediaPanelHandle } from './useMediaSettings'
 import './media-config.css'
@@ -116,11 +116,25 @@ function Inner(props: ProductMediaPanelProps & { api: WzkMediaApi }) {
       setBusy(null)
     }
   }
+  const rescan = () => {
+    setTest(null)
+    void run('scan', () => api.productRescan())
+  }
   const obsEnabled = status?.obs?.enabled === true
-  const issues = checkProductMedia(draft, { stopWords: [], obsEnabled })
+  const { sync, usingCache, scan: activeScan } = status?.product ?? {}
+  const defaultSource = usingCache || (sync && !['unpaired', 'unsupported', 'local'].includes(sync.phase)) ? 'admin' : 'local'
+  const source = draft.source ?? defaultSource
+  const automatic = source === 'admin'
+  const sourceSaved = source === (saved?.source ?? defaultSource)
+  const issues = checkProductMedia({ ...draft, source }, { stopWords: [], obsEnabled })
   const catalog = describeCatalog(status?.product?.catalog)
-  const folderSaved = !!draft.folder && draft.folder === saved?.folder
-  const scan = folderSaved && status?.product?.scan?.folder === draft.folder ? status.product.scan : undefined
+  const folderSaved = !automatic && sourceSaved && !usingCache && !!draft.folder && draft.folder === saved?.folder
+  const showScan = automatic ? sourceSaved && usingCache : folderSaved && activeScan?.folder === draft.folder
+  const scan = showScan ? activeScan : undefined
+  const syncBusy = sync?.phase === 'downloading' || sync?.phase === 'checking'
+  const cacheHint = usingCache
+    ? `已缓存 ${sync?.files ?? 0} 个文件${scan?.productsWithMedia !== undefined ? `，产品信息表里有 ${scan.productsWithMedia} 款有素材` : ''}`
+    : saved?.folder ? '首次同步完成前仍用本地文件夹。' : '首次同步完成后即可使用。'
   const scanning = busy === 'scan' || scan?.scanning
   const folderHint = !draft.folder
     ? '还没选货号素材文件夹。请单独选择总文件夹，上面的普通素材不会自动导入这里。'
@@ -172,47 +186,71 @@ function Inner(props: ProductMediaPanelProps & { api: WzkMediaApi }) {
         <p className={catalog.ok ? 'muted' : 'warn'}>{catalog.text}</p>
         <p className="hint">可以导入 Excel 第一张表、CSV 或文本表，不超过 20 MB。第一行写列名，必填“货号”，另填“商品ID”“商品标题”“SKU货号”中的至少一列。编号列请用文本格式，避免丢失数字。</p>
 
-        <Row
-          label="素材总文件夹"
-          desc={
-            <>
-              {draft.folder && <span className="mc-folder">{draft.folder}</span>}
-              <span role="status" className={folderSaved ? undefined : 'warn'}>{folderHint}</span>
-            </>
-          }
-        >
-          <button
-            disabled={!!busy}
-            onClick={() =>
-              void run('folder', () => api.productChooseFolder()).then((r) => {
-                if (r?.ok && r.folder) {
-                  patch({ folder: r.folder })
-                  setTest(null)
-                }
-              })
+        <Row label="素材来源" desc={automatic ? 'Mac 上的货号素材会同步到这台电脑，断网也能播放已缓存的文件。' : '只读取这台电脑上的货号素材。'}>
+          <select
+            aria-label="素材来源"
+            value={source}
+            disabled={busy === 'folder'}
+            onChange={(e) => {
+              patch({ source: e.target.value === 'admin' ? 'admin' : 'local' })
+              setTest(null)
+            }}
+          >
+            <option value="admin">管理后台自动同步</option>
+            <option value="local">本地文件夹</option>
+          </select>
+        </Row>
+        {automatic ? (
+          <>
+            {sourceSaved ? (
+              <Row
+                label={<span role="status" className={sync?.phase === 'error' ? 'error' : undefined}>{describeSync(sync)}</span>}
+                desc={cacheHint}
+              >
+                <button disabled={!!busy || saving || syncBusy || sync?.phase === 'unpaired' || sync?.phase === 'unsupported'} onClick={rescan}>重新同步</button>
+              </Row>
+            ) : <p className="hint">保存后开始自动同步，原来的本地文件夹会保留。</p>}
+            <Row label="直播限速" desc="直播时可设 0.5 至 20 MB/s，默认 2 MB/s。非直播不限速。">
+              <LimitedNumber title="直播限速" value={draft.liveLimitMBps} min={PRODUCT_LIMITS.minLiveLimitMBps} max={PRODUCT_LIMITS.maxLiveLimitMBps} onCommit={(liveLimitMBps) => patch({ liveLimitMBps })} /> MB/s
+            </Row>
+          </>
+        ) : (
+          <Row
+            label="素材总文件夹"
+            desc={
+              <>
+                {draft.folder && <span className="mc-folder">{draft.folder}</span>}
+                <span role="status" className={folderSaved ? undefined : 'warn'}>{folderHint}</span>
+              </>
             }
           >
-            选文件夹
-          </button>
-          {folderSaved && (
             <button
-              disabled={!!busy || scanning}
-              onClick={() => {
-                setTest(null)
-                void run('scan', () => api.productRescan())
-              }}
+              disabled={!!busy}
+              onClick={() =>
+                void run('folder', () => api.productChooseFolder()).then((r) => {
+                  if (r?.ok && r.folder) {
+                    patch({ folder: r.folder, source: 'local' })
+                    setTest(null)
+                  }
+                })
+              }
             >
-              {scanning ? '扫描中…' : '重新扫描'}
+              选文件夹
             </button>
-          )}
-        </Row>
+            {folderSaved && (
+              <button disabled={!!busy || saving || scanning} onClick={rescan}>
+                {scanning ? '扫描中…' : '重新扫描'}
+              </button>
+            )}
+          </Row>
+        )}
         {scan?.error && !scanning && <p className="error mc-folder">{scan.error}</p>}
         {catalog.ok && !scanning && scan?.productsWithMedia === 0 && scan.files > 0 && (
           <p className="warn">扫到了文件，但没有匹配到商品。请核对文件名或一级子文件夹名里的货号和产品信息表是否一致。</p>
         )}
         <p className="hint">
           不用一条条配：在这个文件夹里按货号建子文件夹（比如 <code>ABC123/上脚效果.mp4</code>），或者文件名以货号开头（<code>ABC123-上脚效果.mp4</code>、<code>ABC123_细节.mp4</code>）。
-          先找 SKU 货号，再找款号，不分大小写。支持 {PRODUCT_LIMITS.exts.join(' ')}。软件只读文件。选好文件夹并保存后自动扫描。增删或替换文件后，点“重新扫描”。
+          先找 SKU 货号，再找款号，不分大小写。支持 {PRODUCT_LIMITS.exts.join(' ')}。{automatic ? '在 Mac 管理后台选择文件夹，之后在访达里增删或替换素材即可。' : '软件只读文件。选好文件夹并保存后自动扫描。增删或替换文件后，点“重新扫描”。'}
         </p>
 
         <div className="mc-block">

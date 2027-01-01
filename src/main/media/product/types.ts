@@ -139,6 +139,8 @@ export interface ProductMediaView {
   catalog: ProductCatalogView
   scan?: ProductScanView
   sync?: MediaSyncStatus
+  /** 当前索引用的是同步缓存，即使这份缓存为空。 */
+  usingCache?: boolean
 }
 
 /** 货号素材写进操作日志的信息 */

@@ -1,6 +1,6 @@
 /** 货号素材面板里能单测的部分（S 路） */
 import { newTypeId } from '../../main/media/product/settings'
-import { PRODUCT_LIMITS, type ProductCatalogView, type ProductMediaType, type ProductScanView } from '../../main/media/product/types'
+import { PRODUCT_LIMITS, type ProductCatalogView, type ProductMediaType, type ProductMediaView, type ProductScanView } from '../../main/media/product/types'
 
 export function newProductType(): ProductMediaType {
   return { id: newTypeId(), name: '', words: [] }
@@ -23,4 +23,18 @@ export function describeScan(scan: ProductScanView | undefined): string {
   if (scan?.at === undefined) return '还没扫描，请点“重新扫描”。'
   if (!scan.files) return `没扫到可用素材，请检查文件夹位置和文件格式。最多扫描 ${PRODUCT_LIMITS.maxScanDepth} 层子文件夹，跳过隐藏文件和快捷方式。`
   return `扫到 ${scan.codes} 个货号、${scan.files} 个文件${scan.productsWithMedia !== undefined ? `；产品信息表里有 ${scan.productsWithMedia} 款有素材` : ''}；${time(scan.at)} 扫描${scan.truncated ? `。文件太多，只扫了前 ${PRODUCT_LIMITS.maxScanFiles} 个，请确认选的是素材总文件夹，不是整个磁盘` : ''}`
+}
+
+export function describeSync(sync: ProductMediaView['sync']): string {
+  switch (sync?.phase) {
+    case 'unpaired': return '请在“这台电脑”配对 Mac 管理后台'
+    case 'unsupported': return '请升级 Mac 管理后台'
+    case 'offline': return '管理后台离线'
+    case 'waiting': return '等待 Mac 管理后台备好素材'
+    case 'checking': return '正在核对素材'
+    case 'downloading': return sync.total ? `正在同步 ${Math.floor(100 * sync.done / sync.total)}%` : '正在同步'
+    case 'ready': return '同步完成'
+    case 'error': return sync.error
+    default: return '等待同步'
+  }
 }

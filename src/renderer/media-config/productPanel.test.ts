@@ -29,10 +29,12 @@ const button = (text: string) => [...host.querySelectorAll('button')].find((b) =
 
 function fakeApi(status: Partial<MediaStatus> = {}) {
   const saved: ProductMediaSettings[] = []
+  let update!: (s: Partial<MediaStatus>) => void
   const api = {
     getStatus: vi.fn(),
     onStatus: (l: (s: MediaStatus) => void) => {
-      l({ paused: false, voiceTrigger: true, tts: { available: true }, playerOpen: true, ...status })
+      update = (next) => l({ paused: false, voiceTrigger: true, tts: { available: true }, playerOpen: true, ...next })
+      update(status)
       return () => undefined
     },
     productGetSettings: vi.fn(async () => defaultProductMediaSettings()),
@@ -57,7 +59,7 @@ function fakeApi(status: Partial<MediaStatus> = {}) {
     }))
   }
   window.wzkMedia = api as unknown as WzkMediaApi
-  return { api, saved }
+  return { api, saved, update: (next: Partial<MediaStatus>) => update(next) }
 }
 
 async function render(props: Parameters<typeof ProductMediaPanel>[0] = {}) {
@@ -87,6 +89,7 @@ describe('按商品找素材面板', () => {
     expect(button('重新扫描')).toBeUndefined()
     expect(api.productRescan).not.toHaveBeenCalled()
     await act(async () => void (await handle!.save()))
+    expect(saved.at(-1)!.source).toBe('local')
     expect(saved.at(-1)!.folder).toBe('D:\\货号素材')
     expect(handle!.dirty).toBe(false)
     expect(host.textContent).not.toContain('还没选文件夹')
@@ -161,5 +164,77 @@ describe('按商品找素材面板', () => {
     expect(describeScan({ folder: '/x', scanning: false, at: 1, files: 0, codes: 0 })).toContain('文件格式')
     expect(describeScan({ folder: '/x', scanning: true, codes: 0, files: 0 })).toBe('正在扫描…')
     expect(describeScan({ folder: '/x', scanning: false, at: 0, codes: 2, files: 5, productsWithMedia: 1 })).toContain('扫到 2 个货号、5 个文件；产品信息表里有 1 款有素材')
+  })
+})
+
+describe('货号素材来源', () => {
+  const choose = (source: string) => {
+    const select = host.querySelector<HTMLSelectElement>('select[aria-label="素材来源"]')!
+    select.value = source
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+  }
+  const product = { enabled: true, catalog: { connected: true, count: 2 }, sync: { phase: 'offline' as const, files: 4, bytes: 900 }, usingCache: true }
+  const folder = 'D:\\货号素材'
+
+  it('配对后默认自动同步，离线显示缓存。改限速不固定来源，刷新进度保留草稿', async () => {
+    const { api, saved, update } = fakeApi({ product })
+    api.productGetSettings.mockResolvedValue({ ...defaultProductMediaSettings(), enabled: true, playMode: 'window' })
+    await render()
+    expect(host.querySelector<HTMLSelectElement>('select[aria-label="素材来源"]')?.value).toBe('admin')
+    expect(host.textContent).toContain('后台离线')
+    expect(host.textContent).toContain('已缓存 4 个文件')
+    expect(host.textContent).not.toContain('还没选')
+    expect(button('保存').disabled).toBe(true)
+    const limit = host.querySelector<HTMLInputElement>('input[title="直播限速"]')!
+    expect(limit.value).toBe('2')
+    limit.focus()
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(limit, '0.5')
+      limit.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => update({ product: { ...product, sync: { ...product.sync, phase: 'downloading', done: 7, total: 10 } } }))
+    expect(host.textContent).toContain('70%')
+    expect(document.activeElement).toBe(limit)
+    await act(async () => limit.blur())
+    await act(async () => button('保存').click())
+    expect(saved.at(-1)?.liveLimitMBps).toBe(0.5)
+    expect(saved.at(-1)?.source).toBeUndefined()
+  })
+
+  it('首次失败保留本地，空缓存不误报为使用本地。切换来源保存前不能重扫，保存后保留目录', async () => {
+    const { api, saved, update } = fakeApi({ product: { ...product, usingCache: false, sync: { phase: 'error', error: '缓存空间不足，请清理磁盘后重试', files: 0, bytes: 0 } } })
+    api.productGetSettings.mockResolvedValue({ ...defaultProductMediaSettings(), folder })
+    await render()
+    expect(host.textContent).toContain('缓存空间不足，请清理磁盘后重试')
+    expect(host.textContent).toContain('仍用本地文件夹')
+    await act(async () => button('重新同步').click())
+    expect(api.productRescan).toHaveBeenCalledOnce()
+    await act(async () => update({ product: { ...product, sync: { phase: 'ready', files: 0, bytes: 0 } } }))
+    expect(host.textContent).toContain('已缓存 0 个文件')
+    expect(host.textContent).not.toContain('仍用本地文件夹')
+    await act(async () => choose('local'))
+    expect(host.textContent).toContain(folder)
+    expect(button('重新扫描')).toBeUndefined()
+    expect(button('重新同步')).toBeUndefined()
+    await act(async () => button('放弃修改').click())
+    expect(button('重新同步').disabled).toBe(false)
+    await act(async () => choose('local'))
+    await act(async () => button('保存').click())
+    expect(saved.at(-1)).toMatchObject({ source: 'local', folder })
+    await act(async () => update({ product: { ...product, usingCache: false, sync: { phase: 'local', files: 0, bytes: 0 } } }))
+    await act(async () => button('重新扫描').click())
+    expect(api.productRescan).toHaveBeenCalledTimes(2)
+    await act(async () => choose('admin'))
+    expect(button('重新同步')).toBeUndefined()
+    await act(async () => button('保存').click())
+    expect(saved.at(-1)).toMatchObject({ source: 'admin', folder })
+  })
+
+  it.each(['unsupported', 'unpaired'] as const)('%s 未固定来源，保留原本地入口', async (phase) => {
+    fakeApi({ product: { ...product, usingCache: false, sync: { phase, files: 0, bytes: 0 } } })
+    await render()
+    expect(host.querySelector<HTMLSelectElement>('select[aria-label="素材来源"]')?.value).toBe('local')
+    expect(button('选文件夹').disabled).toBe(false)
+    expect(button('保存').disabled).toBe(true)
   })
 })

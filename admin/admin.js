@@ -38,6 +38,114 @@ function renderProducts(p) {
   $('productError').hidden = !notes.length
   text('productError', notes.join('；'))
 }
+function mediaSize(bytes) {
+  if (bytes < 1024) return bytes + ' B'
+  if (bytes < 1024 ** 2) return (bytes / 1024).toFixed(1) + ' KB'
+  if (bytes < 1024 ** 3) return (bytes / 1024 ** 2).toFixed(1) + ' MB'
+  return (bytes / 1024 ** 3).toFixed(1) + ' GB'
+}
+
+let lastLibrary, mediaRevision = 0, mediaBusy = false
+function renderMediaLibrary(library) {
+  if (!library) return
+  lastLibrary = library
+  $('mediaBar').hidden = false
+  const { folder, state, files, bytes, scannedAt, error } = library
+  const scanning = state === 'scanning'
+  $('chooseMediaFolder').disabled = mediaBusy || scanning
+  $('rescanMedia').disabled = mediaBusy || scanning || !folder
+  text('mediaMeta', state === 'ready' || scannedAt ? number(files) + ' 个文件　' + mediaSize(bytes) : '')
+  text('mediaFolder', folder || '选择一个货号素材文件夹，内容变动后自动同步到已配对的直播电脑。')
+  $('mediaScan').className = state === 'unavailable' ? 'err' : ''
+  if (scanning) text('mediaScan', '正在扫描…')
+  else if (state === 'unavailable') text('mediaScan', '扫描失败，' + (error || '请检查文件夹后重新扫描'))
+  else text('mediaScan', scannedAt ? '最近扫描 ' + clock(scannedAt) : '')
+}
+
+for (const action of ['chooseMediaFolder', 'rescanMedia']) {
+  $(action).onclick = async () => {
+    mediaBusy = true
+    renderMediaLibrary(lastLibrary)
+    $('mediaResult').className = ''
+    text('mediaResult', action === 'chooseMediaFolder' ? '请在访达中选择货号素材文件夹…' : '正在扫描…')
+    try {
+      const result = await api(action)
+      text('mediaResult', '')
+      if (result.mediaLibrary) {
+        ++mediaRevision
+        lastLibrary = result.mediaLibrary
+      }
+    } catch (err) {
+      $('mediaResult').className = 'err'
+      text('mediaResult', err.message)
+    } finally {
+      mediaBusy = false
+      renderMediaLibrary(lastLibrary)
+    }
+  }
+}
+
+const mediaRows = new Map()
+const mediaPhases = {
+  unpaired: '尚未配对', local: '使用本地文件夹', offline: '连接中断', waiting: '等待素材', checking: '正在核对',
+  ready: '同步完成', unsupported: '请升级管理后台'
+}
+function createMediaRow({ id, name }) {
+  const row = el('div', '')
+  const status = el('span', '')
+  status.className = 'media-sync'
+  const retry = el('button', '重新同步')
+  retry.setAttribute('aria-label', '重新同步' + name + '的素材')
+  const notice = el('small', '')
+  notice.setAttribute('role', 'status')
+  retry.onclick = async () => {
+    retry.disabled = true
+    try {
+      const result = await api('retryMedia', { id })
+      notice.className = 'ok'
+      notice.textContent = result.queued ? '上线后将重新同步' : '已请求重新同步'
+    } catch (err) {
+      notice.className = 'err'
+      notice.textContent = err.message
+    } finally { retry.disabled = false }
+  }
+  row.append(el('b', name), status, retry, notice)
+  $('mediaDevices').append(row)
+  return { row, status, retry, notice }
+}
+
+function renderMediaDevices(devices) {
+  for (const [id, { row }] of mediaRows) {
+    if (!devices.some(d => d.id === id)) { row.remove(); mediaRows.delete(id) }
+  }
+  for (const d of devices) {
+    if (!mediaRows.has(d.id)) mediaRows.set(d.id, createMediaRow(d))
+    const { status, retry, notice } = mediaRows.get(d.id)
+    if (d.online && notice.className === 'ok') notice.textContent = ''
+    const sync = d.data?.mediaSync
+    const phase = sync?.phase
+    retry.hidden = !d.seen || !Number.isSafeInteger(sync?.files) || ['local', 'unpaired', 'unsupported'].includes(phase)
+    if (!d.seen) { status.textContent = '等待连接'; continue }
+    if (!Number.isSafeInteger(sync?.files)) { status.textContent = d.online ? '请升级 Windows 客户端' : '离线，缓存状态未知'; continue }
+    if (retry.hidden) { status.textContent = (d.online ? '' : '离线，') + mediaPhases[phase]; continue }
+    const cached = '已缓存 ' + number(sync.files) + ' 个文件'
+    if (!d.online) { status.textContent = '离线，' + cached; continue }
+    if (phase === 'downloading' && Number.isSafeInteger(sync.done) && Number.isSafeInteger(sync.total) && sync.total > 0) {
+      const progress = el('progress', '')
+      progress.setAttribute('aria-label', d.name + '的素材同步进度')
+      progress.max = sync.total
+      progress.value = sync.done
+      status.replaceChildren(progress, Math.floor(100 * sync.done / sync.total) + '%　' + mediaSize(sync.done) + ' / ' + mediaSize(sync.total), el('small', cached))
+    } else if (phase === 'error') {
+      const failure = el('span', sync.error)
+      failure.className = 'err'
+      status.replaceChildren(failure, el('small', cached))
+    } else {
+      status.textContent = (mediaPhases[phase] || '等待同步') + '，' + cached
+    }
+  }
+}
+
 async function api(action, fields = {}) {
   const res = await fetch('/api', {
     method: 'POST', headers: { Authorization: 'Bearer ' + sessionStorage.getItem('access'), 'Content-Type': 'application/json' },
@@ -215,11 +323,14 @@ function reset(id) {
 }
 async function refresh() {
   const n = ++sequence
+  const revisionAtStart = mediaRevision
   try {
-    const { devices, ip, acceptance, products } = await api('list')
+    const { devices, ip, acceptance, products, mediaLibrary } = await api('list')
     if (n !== sequence) return
     renderAcceptance(acceptance)
     renderProducts(products)
+    if (revisionAtStart === mediaRevision) renderMediaLibrary(mediaLibrary)
+    renderMediaDevices(devices)
     text('network', '局域网　' + ip + '　·　' + devices.filter(d => d.online).length + ' 台在线')
     device = devices.find(d => d.id === selected) ?? devices[0]
     if (selected !== device?.id) reset(device?.id)
