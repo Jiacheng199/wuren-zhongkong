@@ -25,6 +25,16 @@ export function describeScan(scan: ProductScanView | undefined): string {
   return `扫到 ${scan.codes} 个货号、${scan.files} 个文件${scan.productsWithMedia !== undefined ? `；产品信息表里有 ${scan.productsWithMedia} 款有素材` : ''}；${time(scan.at)} 扫描${scan.truncated ? `。文件太多，只扫了前 ${PRODUCT_LIMITS.maxScanFiles} 个，请确认选的是素材总文件夹，不是整个磁盘` : ''}`
 }
 
+export function describeFallback(folder: string | undefined, scan: ProductScanView | undefined): string {
+  if (!folder) return '首次同步完成后即可使用。'
+  if (scan?.folder === folder) {
+    if (scan.scanning) return '正在扫描本地文件夹…'
+    if (scan.error) return '本地文件夹读取失败，请检查文件夹位置和读取权限。'
+    if (scan.at !== undefined) return scan.files ? '首次同步完成前仍用本地文件夹。' : '本地文件夹没有可用素材。'
+  }
+  return '本地文件夹尚未扫描。'
+}
+
 export function describeSync(sync: ProductMediaView['sync']): string {
   switch (sync?.phase) {
     case 'unpaired': return '请在“这台电脑”配对 Mac 管理后台'

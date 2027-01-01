@@ -4,15 +4,15 @@
  * 传 onHandle 就由顶上的“保存”来存（顶栏要同时存素材列表和这一份）；不传就显示自己的保存按钮。依赖 window.wzkMedia。
  * 产品信息表平时由 Mac 管理后台从飞书读好发过来（RD-0092），这里的导入是备用；都由主进程存在本机，供各功能共用。
  */
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { WzkMediaApi } from '../../main/media/preloadApi'
-import { checkProductMedia, productWordProblem } from '../../main/media/product/settings'
+import { checkProductMedia, defaultProductSource, productWordProblem } from '../../main/media/product/settings'
 import { PRODUCT_LIMITS, type ProductMediaSettings, type ProductMediaType, type ProductTestResult } from '../../main/media/product/types'
 import type { MediaStatus } from '../../main/media/types'
 import { Choice, Fold, Row, Section, Toggle, WordList } from '../config/fields'
 import { LimitedNumber } from './LimitedNumber'
 import { mediaApi } from './logic'
-import { describeCatalog, describeScan, describeSync, newProductType } from './productLogic'
+import { describeCatalog, describeFallback, describeScan, describeSync, newProductType } from './productLogic'
 import { useProductSettings } from './useProductSettings'
 import type { MediaPanelHandle } from './useMediaSettings'
 import './media-config.css'
@@ -102,15 +102,27 @@ function Inner(props: ProductMediaPanelProps & { api: WzkMediaApi }) {
   const [test, setTest] = useState<ProductTestResult | null>(null)
   useEffect(() => api.onStatus(setStatus), [api])
 
+  const { sync, usingCache, scan: activeScan } = status?.product ?? {}
+  const defaultSource = defaultProductSource(status?.product)
+  const source = draft?.source ?? defaultSource
+  const testVersion = useRef(0)
+  useLayoutEffect(() => {
+    testVersion.current++
+    setTest(null)
+  }, [source, saved?.source, saved?.folder, usingCache, activeScan?.folder, activeScan?.at, activeScan?.files])
+
   if (!draft) return <p className="muted">正在读取按商品找素材的设置…</p>
 
   const run = async <T,>(key: string, fn: () => Promise<T>): Promise<T | undefined> => {
+    const version = testVersion.current
+    const stale = () => key === 'test' && version !== testVersion.current
     setBusy(key)
     setError(null)
     try {
-      return await fn()
+      const result = await fn()
+      return stale() ? undefined : result
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      if (!stale()) setError(e instanceof Error ? e.message : String(e))
       return undefined
     } finally {
       setBusy(null)
@@ -121,9 +133,6 @@ function Inner(props: ProductMediaPanelProps & { api: WzkMediaApi }) {
     void run('scan', () => api.productRescan())
   }
   const obsEnabled = status?.obs?.enabled === true
-  const { sync, usingCache, scan: activeScan } = status?.product ?? {}
-  const defaultSource = usingCache || (sync && !['unpaired', 'unsupported', 'local'].includes(sync.phase)) ? 'admin' : 'local'
-  const source = draft.source ?? defaultSource
   const automatic = source === 'admin'
   const sourceSaved = source === (saved?.source ?? defaultSource)
   const issues = checkProductMedia({ ...draft, source }, { stopWords: [], obsEnabled })
@@ -134,7 +143,7 @@ function Inner(props: ProductMediaPanelProps & { api: WzkMediaApi }) {
   const syncBusy = sync?.phase === 'downloading' || sync?.phase === 'checking'
   const cacheHint = usingCache
     ? `已缓存 ${sync?.files ?? 0} 个文件${scan?.productsWithMedia !== undefined ? `，产品信息表里有 ${scan.productsWithMedia} 款有素材` : ''}`
-    : saved?.folder ? '首次同步完成前仍用本地文件夹。' : '首次同步完成后即可使用。'
+    : describeFallback(saved?.folder, activeScan)
   const scanning = busy === 'scan' || scan?.scanning
   const folderHint = !draft.folder
     ? '还没选货号素材文件夹。请单独选择总文件夹，上面的普通素材不会自动导入这里。'
@@ -191,29 +200,21 @@ function Inner(props: ProductMediaPanelProps & { api: WzkMediaApi }) {
             aria-label="素材来源"
             value={source}
             disabled={busy === 'folder'}
-            onChange={(e) => {
-              patch({ source: e.target.value === 'admin' ? 'admin' : 'local' })
-              setTest(null)
-            }}
+            onChange={(e) => patch({ source: e.target.value === 'admin' ? 'admin' : 'local' })}
           >
             <option value="admin">管理后台自动同步</option>
             <option value="local">本地文件夹</option>
           </select>
         </Row>
         {automatic ? (
-          <>
-            {sourceSaved ? (
-              <Row
-                label={<span role="status" className={sync?.phase === 'error' ? 'error' : undefined}>{describeSync(sync)}</span>}
-                desc={cacheHint}
-              >
-                <button disabled={!!busy || saving || syncBusy || sync?.phase === 'unpaired' || sync?.phase === 'unsupported'} onClick={rescan}>重新同步</button>
-              </Row>
-            ) : <p className="hint">保存后开始自动同步，原来的本地文件夹会保留。</p>}
-            <Row label="直播限速" desc="直播时可设 0.5 至 20 MB/s，默认 2 MB/s。非直播不限速。">
-              <LimitedNumber title="直播限速" value={draft.liveLimitMBps} min={PRODUCT_LIMITS.minLiveLimitMBps} max={PRODUCT_LIMITS.maxLiveLimitMBps} onCommit={(liveLimitMBps) => patch({ liveLimitMBps })} /> MB/s
+          sourceSaved ? (
+            <Row
+              label={<span role="status" className={sync?.phase === 'error' ? 'error' : undefined}>{describeSync(sync)}</span>}
+              desc={cacheHint}
+            >
+              <button disabled={!!busy || saving || syncBusy || sync?.phase === 'unpaired' || sync?.phase === 'unsupported'} onClick={rescan}>重新同步</button>
             </Row>
-          </>
+          ) : <p className="hint">保存后开始自动同步，原来的本地文件夹会保留。</p>
         ) : (
           <Row
             label="素材总文件夹"
@@ -244,6 +245,11 @@ function Inner(props: ProductMediaPanelProps & { api: WzkMediaApi }) {
             )}
           </Row>
         )}
+        <div hidden={!automatic}>
+          <Row label="直播限速" desc="直播时可设 0.5 至 20 MB/s，默认 2 MB/s。非直播不限速。">
+            <LimitedNumber title="直播限速" value={draft.liveLimitMBps} min={PRODUCT_LIMITS.minLiveLimitMBps} max={PRODUCT_LIMITS.maxLiveLimitMBps} onCommit={(liveLimitMBps) => patch({ liveLimitMBps })} /> MB/s
+          </Row>
+        </div>
         {scan?.error && !scanning && <p className="error mc-folder">{scan.error}</p>}
         {catalog.ok && !scanning && scan?.productsWithMedia === 0 && scan.files > 0 && (
           <p className="warn">扫到了文件，但没有匹配到商品。请核对文件名或一级子文件夹名里的货号和产品信息表是否一致。</p>
