@@ -126,15 +126,29 @@ describe('播放窗口和停止的设置', () => {
 })
 
 describe('OBS 的设置', () => {
-  it('默认：OBS 连接关着，地址本机 4455；老配置没有这一项给默认', () => {
-    expect(defaultMediaSettings().obs).toEqual({ enabled: false, url: 'ws://127.0.0.1:4455' })
+  it('新配置默认连接本机 OBS，旧配置没开过的仍用播放窗口', () => {
+    expect(defaultMediaSettings().obs).toEqual({ enabled: true, url: 'ws://127.0.0.1:4455' })
     expect(sanitizeSettings({ cues: [] }).obs).toEqual({ enabled: false, url: 'ws://127.0.0.1:4455' })
+    expect(sanitizeSettings({ obs: { enabled: false } }).obs.enabled).toBe(false)
+  })
+  it('开启 OBS 也保留本地视频和已切到 OBS 的原附件', () => {
+    const source = { type: 'video', file: 'video-a.mp4', originalName: '特写.mp4' }
+    const s = sanitizeSettings({
+      obs: { enabled: true },
+      idleLook: 'greenscreen',
+      cues: [{ id: 'a', source }, { id: 'b', source, playMode: 'obs', obs: { scene: '特写' } }, { id: 'c', source, playMode: 'window' }]
+    })
+    expect(s.idleLook).toBe('greenscreen')
+    expect(s.cues[0]).not.toHaveProperty('playMode')
+    expect(s.cues.map((c) => c.source)).toEqual([source, source, source])
+    expect(s.cues[1]).toMatchObject({ playMode: 'obs', obs: { scene: '特写' } })
+    expect(s.cues[2]!.playMode).toBe('window')
   })
   it('配置文件里不会有密码字段', () => {
     const s = sanitizeSettings({ obs: { enabled: true, url: 'ws://127.0.0.1:4456', password: 'x' } })
     expect(s.obs).toEqual({ enabled: true, url: 'ws://127.0.0.1:4456' })
   })
-  it('素材的播放方式：只认 obs，OBS 设置整理好（秒数夹到 3–3600）', () => {
+  it('忽略未知播放方式，OBS 秒数夹到 3–3600', () => {
     const s = sanitizeSettings({ cues: [{ id: 'a', playMode: 'obs', obs: { scene: ' 离开画面 ', mediaInput: '', durationSec: 1 } }, { id: 'b', playMode: 'xx' }] })
     expect(s.cues[0]).toMatchObject({ playMode: 'obs', obs: { scene: '离开画面', durationSec: 3 } })
     expect(s.cues[0]!.obs).not.toHaveProperty('mediaInput')

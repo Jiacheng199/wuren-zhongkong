@@ -4,6 +4,7 @@ import { act, createElement as h, type ReactElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WzkMediaApi } from '../../main/media/preloadApi'
+import { DEFAULT_OBS_URL } from '../../main/media/obs/url'
 import { defaultProductMediaSettings } from '../../main/media/product/types'
 import { cue, settingsWith } from '../../main/media/testkit'
 import type { MediaCueSettings, MediaStatus } from '../../main/media/types'
@@ -11,6 +12,8 @@ import { MediaCuePanel, type MediaPanelHandle } from './MediaCuePanel'
 import { MediaQuickBar } from './MediaQuickBar'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+const windowOutput = { obs: { enabled: false, url: DEFAULT_OBS_URL } }
 
 function fakeApi(settings: MediaCueSettings): WzkMediaApi {
   const status: MediaStatus = { paused: true, voiceTrigger: true, tts: { available: true }, playerOpen: true }
@@ -157,7 +160,7 @@ describe('提词屏倒计时关掉以后', () => {
 
 describe('素材列表', () => {
   it('素材排在最前面；收起时看得到名字、触发词、播放方式和问题，点开才有编辑框', async () => {
-    const api = fakeApi(settingsWith([cue({ id: 'a', name: '加急', triggers: ['备注加急', '加急'] }), cue({ id: 'b', name: '离开', enabled: false, playMode: 'obs' })]))
+    const api = fakeApi(settingsWith([cue({ id: 'a', name: '加急', triggers: ['备注加急', '加急'] }), cue({ id: 'b', name: '离开', enabled: false, playMode: 'obs' })], windowOutput))
     window.wzkMedia = api
     await render(h(MediaCuePanel, {}))
     expect([...host.querySelectorAll('h2')].map((x) => x.textContent)).toEqual(['素材', '触发和停止', '提词屏倒计时', '声音和画面'])
@@ -186,6 +189,7 @@ describe('素材列表', () => {
     expect(host.textContent).toMatch(/举个例子/)
     await click(buttonOf('用这个例子'))
     expect(host.querySelector<HTMLInputElement>('input.mc-name')!.value).toBe('已备注加急')
+    expect(host.querySelector<HTMLSelectElement>('select[title="播什么"]')!.value).toBe('tts')
     expect(host.querySelector<HTMLInputElement>('.mc-cue .ui-switch')!.checked).toBe(false)
   })
   it('删掉可以撤销，放回原来的位置', async () => {
@@ -338,7 +342,7 @@ describe('由外面的顶栏保存（onHandle）', () => {
 
 describe('面板：触发和停止、播放窗口', () => {
   it('停止口令默认“我回来了”；四种“没在播时的样子”收起来、标题上写现在的值，选了算没保存的改动', async () => {
-    window.wzkMedia = fakeApi(settingsWith([cue({ id: 'a', name: '离开视频' })]))
+    window.wzkMedia = fakeApi(settingsWith([cue({ id: 'a', name: '离开视频' })], windowOutput))
     const changes: boolean[] = []
     await render(h(MediaCuePanel, { onDirtyChange: (d: boolean) => void changes.push(d) }))
     expect(host.querySelector('.chip')!.textContent).toMatch(/我回来了/)
@@ -370,14 +374,34 @@ describe('面板：触发和停止、播放窗口', () => {
 })
 
 describe('面板：OBS', () => {
+  it('默认新增 OBS 素材须选场景，切回窗口后只影响后面新增的素材', async () => {
+    const api = fakeApi(settingsWith([]))
+    window.wzkMedia = api
+    await render(h(MediaCuePanel, {}))
+    const routes = host.querySelectorAll<HTMLInputElement>('input[name="mc-route"]')
+    expect(routes[1]!.checked).toBe(true)
+    expect(host.textContent).toContain('使用 OBS 时隐藏')
+    await click(buttonOf('+ 添加素材'))
+    expect(host.textContent).toContain('要填切到哪个场景')
+    await type(host.querySelector<HTMLInputElement>('input.mc-name')!, '细节视频')
+    await type(host.querySelector<HTMLInputElement>('input[list="mc-obs-scenes"]')!, '特写')
+    await click(buttonOf('保存素材'))
+    expect(vi.mocked(api.saveSettings).mock.calls[0]![0].cues[0]).toMatchObject({ playMode: 'obs', obs: { scene: '特写' } })
+    await click(routes[0])
+    await click(buttonOf('+ 添加素材'))
+    const modes = host.querySelectorAll<HTMLSelectElement>('select[title="播放方式"]')
+    expect([...modes].map((m) => m.value)).toEqual(['obs', 'window'])
+    expect(host.querySelector<HTMLSelectElement>('select[title="播什么"]')!.value).toBe('tts')
+    expect(host.textContent).toContain('没选 OBS')
+  })
   it('画面选“用 OBS”只改连接开关，不动每条素材；折叠标题写连没连上', async () => {
-    const api = fakeApi(settingsWith([cue({ id: 'a', name: '离开视频' })]))
+    const api = fakeApi(settingsWith([cue({ id: 'a', name: '离开视频' })], windowOutput))
     window.wzkMedia = api
     await render(h(MediaCuePanel, {}))
     expect(host.textContent).toMatch(/OBS 连接没打开/)
     await click(host.querySelectorAll<HTMLElement>('input[name="mc-route"]')[1])
     expect(host.textContent).toMatch(/OBS 连接保存后连接/)
-    expect(host.textContent).toMatch(/还没有素材用 OBS/)
+    expect(host.textContent).toContain('还没有普通素材用 OBS')
     await click(buttonOf('保存素材'))
     const sent = vi.mocked(api.saveSettings).mock.calls[0]![0]
     expect(sent.obs.enabled).toBe(true)

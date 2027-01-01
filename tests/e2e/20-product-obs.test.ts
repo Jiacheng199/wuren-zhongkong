@@ -8,6 +8,26 @@ import { FakeObs } from '../../src/main/media/obs/fakeObs'
 import { launchApp, until, type App } from './app'
 import { enabled, kit, mockConfig, requireBuild } from './kit'
 
+it.skipIf(!enabled)('首次使用默认开启 OBS，货号和新增素材都选 OBS，单条素材可切回播放窗口', async () => {
+  requireBuild()
+  const app = await launchApp({ config: mockConfig() })
+  try {
+    expect(await app.js('console', 'window.wzkMedia.getSettings()')).toMatchObject({ obs: { enabled: true, url: 'ws://127.0.0.1:4455' } })
+    expect(await app.js('console', 'window.wzkMedia.getStatus()')).toMatchObject({ obs: { message: expect.stringContaining('模拟模式') } })
+    expect(await app.js('console', 'window.wzkMedia.productGetSettings()')).toMatchObject({ enabled: false, playMode: 'obs' })
+    await app.js('console', "window.wzk.openWindow('config', 'media')")
+    await until('素材设置就绪', () => app.js<boolean>('config', "!!document.querySelector('.media-panel')"), 20000)
+    await app.js('config', "[...document.querySelectorAll('.media-panel button')].find(b => b.textContent.includes('添加素材')).click()")
+    const mode = "document.querySelector('.mc-cues select[title=播放方式]')"
+    expect(await app.js('config', `${mode}.value`)).toBe('obs')
+    await app.js('config', `const mode = ${mode}; mode.value = 'window'; mode.dispatchEvent(new Event('change', { bubbles: true }))`)
+    expect(await app.js('config', "!!document.querySelector('.mc-cues select[title=播什么]')")).toBe(true)
+    expect(await kit(app).problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
+  } finally {
+    await app.close()
+  }
+})
+
 it.skipIf(!enabled)('货号素材接入模拟 OBS，语音换源后提词屏有倒计时，接管会切回并还原文件', async () => {
   requireBuild()
   const obs = new FakeObs()

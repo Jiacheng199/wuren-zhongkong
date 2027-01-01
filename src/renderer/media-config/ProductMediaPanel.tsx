@@ -244,7 +244,7 @@ function Inner(props: ProductMediaPanelProps & { api: WzkMediaApi }) {
             value={draft.playMode}
             options={[
               { value: 'window', label: '播放窗口', desc: '用“素材播放”窗口播（直播伴侣采集这个窗口）。' },
-              { value: 'obs', label: 'OBS', desc: '换掉 OBS 里一个媒体源的文件，切到它所在的场景播，播完切回。' }
+              { value: 'obs', label: 'OBS', desc: '启用后要填场景和媒体源。播放时替换媒体源的文件，播完切回。' }
             ]}
             onChange={(playMode) => patch({ playMode })}
           />
@@ -252,7 +252,7 @@ function Inner(props: ProductMediaPanelProps & { api: WzkMediaApi }) {
         {draft.playMode === 'obs' ? (
           <>
             <Row label="切到场景" desc="OBS 里放货号素材的场景，比如“货号素材”。">
-              <input className={draft.obs.scene ? 'mc-wide' : 'mc-wide invalid'} list="pm-obs-scenes" maxLength={100} placeholder="场景名，和 OBS 里一字不差" value={draft.obs.scene} onChange={(e) => patch({ obs: { ...draft.obs, scene: e.target.value } })} />
+              <input className={draft.enabled && !draft.obs.scene.trim() ? 'mc-wide invalid' : 'mc-wide'} list="pm-obs-scenes" maxLength={100} placeholder="场景名，和 OBS 里一字不差" value={draft.obs.scene} onChange={(e) => patch({ obs: { ...draft.obs, scene: e.target.value } })} />
               <datalist id="pm-obs-scenes">
                 {(status?.obs?.scenes ?? []).map((n) => (
                   <option key={n} value={n} />
@@ -260,9 +260,8 @@ function Inner(props: ProductMediaPanelProps & { api: WzkMediaApi }) {
               </datalist>
             </Row>
             <Row label="媒体源" desc="这个场景里一个“媒体源”的名字（文件随便选一个占位）。软件只改它的“本地文件”和“循环”两项，切回后换回原来的。">
-              <input className={draft.obs.mediaInput ? 'mc-wide' : 'mc-wide invalid'} maxLength={100} placeholder="比如：货号视频" value={draft.obs.mediaInput} onChange={(e) => patch({ obs: { ...draft.obs, mediaInput: e.target.value.trim() } })} />
+              <input className={draft.enabled && !draft.obs.mediaInput ? 'mc-wide invalid' : 'mc-wide'} maxLength={100} placeholder="比如：货号视频" value={draft.obs.mediaInput} onChange={(e) => patch({ obs: { ...draft.obs, mediaInput: e.target.value.trim() } })} />
             </Row>
-            {!obsEnabled && <p className="warn">OBS 连接没打开（在“画面怎么进直播间”里选 OBS），触发时画面不会切。</p>}
           </>
         ) : (
           <Row label="音量" desc="只对播放窗口有用；OBS 的音量在 OBS 里调。">

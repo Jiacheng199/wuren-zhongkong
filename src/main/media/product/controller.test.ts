@@ -28,7 +28,7 @@ function setup(opts: { pm?: Partial<ProductMediaSettings>; settings?: Partial<Me
   const logs: Logged[] = []
   const alerts: string[] = []
   const pushed: Array<string | undefined> = []
-  const pm: ProductMediaSettings = { ...defaultProductMediaSettings(), enabled: true, folder: '/素材', ...opts.pm }
+  const pm: ProductMediaSettings = { ...defaultProductMediaSettings(), enabled: true, playMode: 'window', folder: '/素材', ...opts.pm }
   const settings: MediaCueSettings = { ...settingsWith([cue({ id: 'jiaji', name: '已备注加急', triggers: ['备注加急'] })]), ...opts.settings }
   const state = { paused: false, explain: { cartIndex: 3, title: '男款跑鞋' } as ExplainInfo | undefined }
   const catalog = fakeCatalog([catalogItem('ABC123', ['ABC123-BLK'], { title: '男款跑鞋' })])

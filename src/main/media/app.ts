@@ -24,6 +24,7 @@ import { createMediaController } from './controller'
 import { createMediaJudge } from './intentJudge'
 import { toLogInput } from './log'
 import { transparencyProblem } from './look'
+import { mockPageSocketFactory } from './obs/connection'
 import { createObsSecretStore } from './obs/secret'
 import { createObsService, type ObsService } from './obs/service'
 import { createMediaFiles, MEDIA_DIR_NAME } from './files'
@@ -53,7 +54,7 @@ export interface InstallMediaOptions {
   intentJudge?: { enabled: () => boolean; getModelApi: () => ModelApi | undefined }
   /** 产品信息表（L 路做）：商品 → 货号。没接上时是 undefined */
   catalog?: ProductCatalog & { importFile?(file: string): Promise<void> }
-  /** 启动时就打开播放窗口（直播伴侣要采集它），默认 true */
+  /** 启动时就创建播放窗口，使用 OBS 或隐藏模式时不显示。默认 true */
   openPlayerOnStart?: boolean
   /** 文字合成的用量 */
   onTtsUsage?: SynthesizeOptions['onUsage']
@@ -159,6 +160,7 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
   const obs = createObsService({
     getSettings: () => store.get().obs,
     secret: obsSecret,
+    ...(!app.isPackaged && env['WZK_MOCK'] === '1' ? { socketFactory: mockPageSocketFactory } : {}),
     onChange: () => {
       controller?.notify()
       options.onObsChanged?.()
@@ -177,7 +179,8 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
     onOpenChanged: () => controller?.notify(),
     openSettings: () => options.openSettings(),
     stop: () => controller.stop(),
-    getLook: () => store.get().idleLook
+    getLook: () => store.get().idleLook,
+    obsEnabled: () => store.get().obs.enabled
   })
 
   // 模型判断“是不是真要播”（CLAUDE.md 第 28 条）：开关和模型由集成会话传进来，默认关
@@ -236,8 +239,7 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
   }
   syncEngine(engine.getState())
   const unsubscribeEngine = engine.subscribe(syncEngine)
-  let lookNow = store.get().idleLook
-  let obsNow = JSON.stringify(store.get().obs)
+  let previous = store.get()
   // 货号素材的设置保存了：文件夹换了就重新扫描，并通知打开着的面板
   const unsubscribeProduct = productStore.subscribe((s) => {
     product.settingsChanged()
@@ -245,16 +247,10 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
     controller.notify()
   })
   const unsubscribeStore = store.subscribe((s) => {
-    // OBS 的开关、地址改了：重连
-    if (JSON.stringify(s.obs) !== obsNow) {
-      obsNow = JSON.stringify(s.obs)
-      obs.restart()
-    }
-    // “没在播时的样子”改了：马上换（透明和不透明之间会重建播放窗口），不用重开软件
-    if (s.idleLook !== lookNow) {
-      lookNow = s.idleLook
-      player.applyLook()
-    }
+    const switched = s.obs.enabled !== previous.obs.enabled
+    if (switched || s.obs.url !== previous.obs.url) obs.restart()
+    if (switched || s.idleLook !== previous.idleLook) player.applyLook()
+    previous = s
     push(MEDIA_IPC.settingsChanged, s)
     controller.notify()
   })
@@ -379,8 +375,7 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
   // 货号素材：选了文件夹就扫描一遍（异步，不卡启动）
   product.start()
 
-  // 隐藏模式下启动时窗口建好但不显示（播视频时才显示）
-  if (options.openPlayerOnStart !== false) player.open(store.get().idleLook !== 'hidden')
+  if (options.openPlayerOnStart !== false) player.open()
 
   return {
     obs,

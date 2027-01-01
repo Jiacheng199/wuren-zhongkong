@@ -125,13 +125,20 @@ describe('按商品找素材面板', () => {
     expect(host.textContent).toContain('扫到了文件，但没有匹配到商品')
     expect(button('重新扫描').disabled).toBe(false)
   })
-  it('没传 onHandle：自己有保存按钮', async () => {
+  it('默认选 OBS，启用才要求场景和媒体源，也能改用窗口保存', async () => {
     const { saved } = fakeApi()
     await render()
     const toggle = host.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    const routes = host.querySelectorAll<HTMLInputElement>('input[name="pm-play-mode"]')
+    expect(routes[1]!.checked).toBe(true)
+    expect(host.querySelector('input[list="pm-obs-scenes"]')?.classList.contains('invalid')).toBe(false)
+    expect(host.textContent).not.toContain('OBS 连接没打开')
     await act(async () => toggle.click())
+    expect(host.textContent).toContain('要填切到哪个场景')
+    expect(host.textContent).toContain('要填场景里媒体源的名字')
+    await act(async () => routes[0]!.click())
     await act(async () => button('保存').click())
-    expect(saved.at(-1)!.enabled).toBe(true)
+    expect(saved.at(-1)).toMatchObject({ enabled: true, playMode: 'window' })
   })
   it('产品信息表没接上时写明会提示“没有相关素材”；接上了显示款数', async () => {
     fakeApi()

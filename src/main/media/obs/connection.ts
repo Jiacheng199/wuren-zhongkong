@@ -14,7 +14,7 @@ import { randomUUID } from 'node:crypto'
 import type { Timers } from '../controller'
 import { realTimers } from '../controller'
 import { CLOSE, EVENT_SUBSCRIPTIONS, OBS_SUBPROTOCOL, OP, RPC_VERSION, obsAuthentication, parseObsMessage } from './protocol'
-import { obsUrlProblem } from './url'
+import { DEFAULT_OBS_URL, obsUrlProblem } from './url'
 
 /** ws 库的 WebSocket 刚好满足这个形状；测试里换成假的 */
 export interface ObsSocket {
@@ -30,6 +30,13 @@ export type ObsSocketFactory = (url: string, protocols: string[]) => ObsSocket |
 async function defaultSocketFactory(url: string, protocols: string[]): Promise<ObsSocket> {
   const { default: WebSocket } = await import('ws')
   return new WebSocket(url, protocols, { handshakeTimeout: 5000 }) as unknown as ObsSocket
+}
+
+class MockObsBlocked extends Error {}
+
+export const mockPageSocketFactory: ObsSocketFactory = (url, protocols) => {
+  if (new URL(url).origin === DEFAULT_OBS_URL) throw new MockObsBlocked('模拟模式下不连接本机默认的 OBS，请用其他端口测试')
+  return defaultSocketFactory(url, protocols)
 }
 
 export type ObsState = 'off' | 'connecting' | 'connected' | 'reconnecting' | 'authFailed'
@@ -273,6 +280,10 @@ export function createObsConnection(options: ObsConnectionOptions): ObsConnectio
       })
       .catch((e: unknown) => {
         if (!alive()) return
+        if (e instanceof MockObsBlocked) {
+          setStatus({ state: 'authFailed', url: settings.url, message: e.message })
+          return
+        }
         scheduleRetry(`连不上 OBS（${settings.url}）：${errText(e)}`)
       })
   }

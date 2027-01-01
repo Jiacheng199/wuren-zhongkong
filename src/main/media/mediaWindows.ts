@@ -48,6 +48,7 @@ export interface PlayerWindowOptions {
   stop(): void
   /** 没在播时的样子（读设置） */
   getLook(): IdleLook
+  obsEnabled(): boolean
 }
 
 export interface PlayerWindow {
@@ -79,8 +80,7 @@ export function createPlayerWindow(options: PlayerWindowOptions): PlayerWindow {
   let builtLook: IdleLook = options.getLook()
   /** 播放窗口里现在在放什么（hidden 模式决定显示 / 隐藏） */
   let phase: PlayerPhase = 'idle'
-  let currentPlayId: string | undefined
-  /** hidden 模式下运营点了“打开播放窗口”：显示到下一次播完 */
+  let current: PlayCommand | undefined
   let forcedVisible = false
   /** 调整模式（可以拖动、右键） */
   let adjusting = false
@@ -88,14 +88,18 @@ export function createPlayerWindow(options: PlayerWindowOptions): PlayerWindow {
   /** 最近一次设给窗口的鼠标穿透状态 */
   let through = false
 
+  // 切换 OBS 时保留原窗口材质，重建透明窗口会打断声音。
+  const visibilityLook = (): IdleLook => (options.obsEnabled() ? 'hidden' : options.getLook())
+
   /** 按样子和状态设鼠标穿透。窗口一建好（显示之前）就调一次，之后状态一变就调 */
   const applyMouse = (): void => {
     if (!win || win.isDestroyed()) return
-    through = mouseThrough(options.getLook(), { phase, forced: forcedVisible, adjusting })
+    through = mouseThrough(builtLook === 'transparent' ? builtLook : visibilityLook(), { phase, forced: forcedVisible, adjusting })
     if (through) win.setIgnoreMouseEvents(true, { forward: true })
     else win.setIgnoreMouseEvents(false)
   }
   const setAdjusting = (on: boolean): void => {
+    if (on) open(false)
     if (adjustTimer) clearTimeout(adjustTimer)
     adjustTimer = undefined
     adjusting = on
@@ -103,11 +107,9 @@ export function createPlayerWindow(options: PlayerWindowOptions): PlayerWindow {
     if (win && !win.isDestroyed()) {
       send({ type: 'adjust', on })
       // 隐藏模式下调整时要显示出来；锁回去时按播放状态藏起来
-      if (options.getLook() === 'hidden') forcedVisible = on
+      forcedVisible = on
       syncVisibility()
-      if (on && !win.isVisible() && windowMode !== 'hidden') win.showInactive()
     }
-    applyMouse()
     options.onOpenChanged()
   }
 
@@ -115,14 +117,14 @@ export function createPlayerWindow(options: PlayerWindowOptions): PlayerWindow {
   const syncVisibility = (): void => {
     applyMouse()
     if (!win || win.isDestroyed() || windowMode === 'hidden') return
-    const want = hiddenModeVisible(options.getLook(), phase, forcedVisible)
-    if (want === undefined) return
+    const want = hiddenModeVisible(visibilityLook(), phase, forcedVisible) ?? true
     if (want && !win.isVisible()) win.showInactive()
     else if (!want && win.isVisible()) win.hide()
   }
   const toIdle = (): void => {
     phase = 'idle'
-    currentPlayId = undefined
+    current = undefined
+    if (adjusting && visibilityLook() === 'hidden') return setAdjusting(false)
     forcedVisible = false
     syncVisibility()
   }
@@ -143,10 +145,12 @@ export function createPlayerWindow(options: PlayerWindowOptions): PlayerWindow {
   }
   const onReport = (e: IpcMainEvent, report: PlayerReport): void => {
     if (!fromWin(e) || !report || typeof report !== 'object') return
-    if (report.playId === currentPlayId) {
+    if (current && report.playId === current.playId) {
       // 视频真的开始放了（第一帧已经有了）才把藏着的窗口显示出来，免得先露出一下黑底
-      if (report.type === 'started') syncVisibility()
-      else if (report.type === 'ended' || report.type === 'error') toIdle()
+      if (report.type === 'started') {
+        phase = current.kind
+        syncVisibility()
+      } else if (report.type === 'ended' || report.type === 'error') toIdle()
     }
     options.onReport(report)
   }
@@ -189,10 +193,10 @@ export function createPlayerWindow(options: PlayerWindowOptions): PlayerWindow {
     ses.setPermissionCheckHandler((_wc, permission) => permission === 'media' || permission === 'speaker-selection')
   }
 
-  const open = (show = true): BrowserWindow => {
+  const open = (show = visibilityLook() !== 'hidden'): BrowserWindow => {
     if (win && !win.isDestroyed()) {
       if (show && windowMode !== 'hidden') {
-        if (options.getLook() === 'hidden') forcedVisible = true
+        if (visibilityLook() === 'hidden') forcedVisible = true
         applyMouse()
         win.showInactive()
       }
@@ -250,7 +254,7 @@ export function createPlayerWindow(options: PlayerWindowOptions): PlayerWindow {
         win = null
         ready = false
         phase = 'idle'
-        currentPlayId = undefined
+        current = undefined
         forcedVisible = false
         adjusting = false
         if (adjustTimer) clearTimeout(adjustTimer)
@@ -274,7 +278,7 @@ export function createPlayerWindow(options: PlayerWindowOptions): PlayerWindow {
     // 页面准备好后第一件事是告诉它样子（排在队首）
     queue.unshift({ type: 'look', look: builtLook })
     if (show && windowMode !== 'hidden') {
-      if (builtLook === 'hidden') forcedVisible = true
+      if (visibilityLook() === 'hidden') forcedVisible = true
       applyMouse()
       w.showInactive()
     }
@@ -287,19 +291,19 @@ export function createPlayerWindow(options: PlayerWindowOptions): PlayerWindow {
     isOpen: () => !!win && !win.isDestroyed(),
     play(command) {
       // hidden 模式下开窗口先不显示，等视频开始放了再显示
-      if (!win || win.isDestroyed()) open(options.getLook() !== 'hidden')
+      if (!win || win.isDestroyed()) open()
       // 开始播放就锁回去：调整时的虚线边框不能进直播画面
       if (adjusting) setAdjusting(false)
-      phase = command.kind === 'video' ? 'video' : 'audio'
-      currentPlayId = command.playId
+      phase = 'idle'
+      current = command
       // hidden 模式下运营点“打开播放窗口”显示出来的，开始播就交给播放状态管
       forcedVisible = false
-      applyMouse()
-      if (phase === 'audio') syncVisibility()
+      syncVisibility()
       send({ type: 'play', command })
     },
     stop(playId) {
-      if (!playId || playId === currentPlayId) toIdle()
+      if (playId && playId !== current?.playId) return
+      toIdle()
       // 停止不需要开窗口；窗口没准备好时把排着的播放指令一起扔掉
       if (!win || win.isDestroyed()) return
       if (!ready) {
@@ -322,13 +326,12 @@ export function createPlayerWindow(options: PlayerWindowOptions): PlayerWindow {
     applyLook() {
       const look = options.getLook()
       if (!win || win.isDestroyed()) {
-        builtLook = look
+        if (visibilityLook() !== 'hidden') open()
         return
       }
       if (needsRebuild(builtLook, look)) {
-        // 重建后除了“隐藏”都要显示出来（直播伴侣要采它），不管原来的窗口这会儿是不是藏着
         win.destroy()
-        open(look !== 'hidden')
+        open()
         return
       }
       builtLook = look
@@ -336,9 +339,8 @@ export function createPlayerWindow(options: PlayerWindowOptions): PlayerWindow {
       const bg = windowOptionsFor(look)
       if (!bg.transparent) win.setBackgroundColor(bg.backgroundColor)
       send({ type: 'look', look })
-      applyMouse()
-      if (look === 'hidden') syncVisibility()
-      else if (!win.isVisible() && windowMode !== 'hidden') win.showInactive()
+      forcedVisible = adjusting
+      syncVisibility()
     },
     setAdjusting,
     isAdjusting: () => adjusting,
