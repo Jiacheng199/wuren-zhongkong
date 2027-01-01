@@ -161,7 +161,7 @@ export function createProductMediaService(options: ProductMediaServiceOptions): 
 
   // 启动时先等配对缓存读完，避免离线重启短暂播出已被后台删除的旧素材。
   function refresh() {
-    if (!index?.cached && options.getSettings().folder !== scannedFolder && (scannedFolder || sync?.status().phase !== 'checking')) {
+    if (!index?.cached && options.getSettings().folder !== scannedFolder && (!sync || sync.canUseLocal())) {
       void scanLocal()
     } else changed()
   }
@@ -186,15 +186,18 @@ export function createProductMediaService(options: ProductMediaServiceOptions): 
     }
   })
 
-  function clearCache() {
-    if (!index?.cached) return
+  function clearIndex() {
+    scanTask?.abort()
+    scannedFolder = ''
+    scanning = false
+    scanError = undefined
     index = undefined
     realRoot = undefined
     withMedia = undefined
   }
 
   function setPeer(peer?: MediaPeer) {
-    if (peerId !== peer?.id) clearCache()
+    if (peerId !== peer?.id && options.getSettings().source !== 'local') clearIndex()
     peerId = peer?.id
     sync?.setPeer(peer)
     refresh()
@@ -236,11 +239,7 @@ export function createProductMediaService(options: ProductMediaServiceOptions): 
       if (previous?.cached && !index?.byToken.has(previous.token)) sync?.collect()
     },
     settingsChanged() {
-      const settings = options.getSettings()
-      if (settings.source === 'local') {
-        clearCache()
-        if (status().phase !== 'local' && settings.folder) scannedFolder = ''
-      }
+      if (options.getSettings().source === 'local' && status().phase !== 'local') clearIndex()
       sync?.settingsChanged()
       refresh()
     },

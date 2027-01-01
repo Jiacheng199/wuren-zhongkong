@@ -10,7 +10,7 @@ import { tokenFor } from './scan'
 
 vi.mock('node:fs/promises', async original => {
   const fs = await original<typeof import('node:fs/promises')>()
-  return { ...fs, statfs: vi.fn(fs.statfs), readFile: vi.fn(fs.readFile) }
+  return { ...fs, statfs: vi.fn(fs.statfs), readFile: vi.fn(fs.readFile), writeFile: vi.fn(fs.writeFile), rename: vi.fn(fs.rename) }
 })
 
 const peer = 'a'.repeat(32)
@@ -272,6 +272,48 @@ it('下载中目录调包不会写入替换目录', async () => {
     return Buffer.from('new')
   }, ignore, signal())).rejects.toThrow()
   await expect(lstat(join(outside, 'index.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
+it('首次写归属标记时磁盘满，释放空间后能直接重试', async () => {
+  const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+  vi.mocked(writeFile).mockImplementationOnce(async (file, _data, options) => {
+    await fs.writeFile(file, '', options)
+    throw Object.assign(new Error('disk full'), { code: 'ENOSPC' })
+  })
+  await expect(cache().load()).rejects.toMatchObject({ code: 'ENOSPC' })
+  expect(await readdir(join(dir, 'product-media'))).toEqual([])
+  await expect(cache().load()).resolves.toBeUndefined()
+  expect(await install()).toEqual(await cache().load())
+})
+
+it('新建目录失败也不清理途中被换入的标记', async () => {
+  const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+  let marker = ''
+  vi.mocked(rename).mockImplementationOnce(async from => {
+    marker = join(String(from), '.owner')
+    await fs.rename(marker, join(dir, '原标记'))
+    await writeFile(marker, '')
+    throw Object.assign(new Error('disk full'), { code: 'ENOSPC' })
+  })
+  await expect(cache().load()).rejects.toMatchObject({ code: 'ENOSPC' })
+  await expect(cache().load()).resolves.toBeUndefined()
+  expect(await readFile(marker, 'utf8')).toBe('')
+})
+
+it('不接管已有的同名空目录', async () => {
+  const folder = join(dir, 'product-media', peer)
+  await mkdir(folder, { recursive: true })
+  await expect(cache().load()).rejects.toMatchObject({ code: 'EACCES' })
+  expect(await readdir(folder)).toEqual([])
+})
+
+it('已有空标记不能当作本程序写入失败而删除或重建', async () => {
+  const folder = join(dir, 'product-media', peer)
+  await mkdir(folder, { recursive: true })
+  const marker = join(folder, '.owner')
+  await writeFile(marker, '')
+  await expect(cache().load()).rejects.toMatchObject({ code: 'EACCES' })
+  expect(await readFile(marker, 'utf8')).toBe('')
 })
 
 it('已有同名用户目录不接管，保留原索引和素材', async () => {

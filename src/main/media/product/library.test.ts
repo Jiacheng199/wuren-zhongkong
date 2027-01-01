@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -158,6 +158,28 @@ it('后台已清空时，离线重启遇到损坏的清单也不能重新播出�
   svc.setPeer(peer())
   await phase('ready')
   expect(chosen()).toBeUndefined()
+})
+
+it('离线启动时读不到清单也不能启用旧目录，恢复读取后沿用上次同步', async () => {
+  pm.source = 'admin'
+  svc.start(peer())
+  await phase('ready')
+  const path = join(svc.index()!.root, 'index.json')
+  await svc.stop()
+  renameSync(path, path + '.saved')
+  mkdirSync(path)
+  const scan = vi.fn(scanProductMedia)
+  svc = open(scan)
+  svc.start({ id })
+  await phase('error')
+  expect(scan).not.toHaveBeenCalled()
+  expect(chosen()).toBeUndefined()
+  rmSync(path, { recursive: true })
+  renameSync(path + '.saved', path)
+  await svc.rescan()
+  await phase('offline')
+  expect(chosen()).toBe('ABC-BLK/上脚.mp4')
+  expect(scan).not.toHaveBeenCalled()
 })
 
 it('无本地目录也按原名匹配两店共用的 SKU、分类和数字顺序，同内容只下载一次，离线仍能给 OBS 本机路径', async () => {

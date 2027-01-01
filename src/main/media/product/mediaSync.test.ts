@@ -1,12 +1,18 @@
 import { createHash } from 'node:crypto'
-import { mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { mkdtemp, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { MEDIA_CHUNK, MEDIA_PAGE, MEDIA_SYNC_ERRORS, type MediaHead, type MediaPeer, type MediaReply, type MediaRequest } from '@shared/mediaLibrary'
 import { defaultProductMediaSettings } from './types'
-import type { CachedMedia } from './mediaCache'
+import { createMediaCache, type CachedMedia } from './mediaCache'
 import { createMediaSync } from './mediaSync'
+
+vi.mock('node:fs/promises', async original => {
+  const fs = await original<typeof import('node:fs/promises')>()
+  return { ...fs, rename: vi.fn(fs.rename) }
+})
 
 const id = 'a'.repeat(32)
 const sha = (data: string | Buffer) => createHash('sha256').update(data).digest('hex')
@@ -15,12 +21,13 @@ let sync: ReturnType<typeof createMediaSync>
 let settings = defaultProductMediaSettings()
 let current: CachedMedia | undefined
 let live = false
+let playing: string | undefined
 let publications = 0
 let phases: string[]
 
 function start() {
   sync = createMediaSync({
-    dir, getSettings: () => settings, isLive: () => live, protected: () => false,
+    dir, getSettings: () => settings, isLive: () => live, protected: path => path === playing,
     publish: snapshot => { current = snapshot; publications++ },
     onChange: () => phases.push(sync.status().phase)
   })
@@ -33,6 +40,8 @@ beforeEach(async () => {
   publications = 0
   phases = []
   live = false
+  playing = undefined
+  vi.mocked(rename).mockReset()
   start()
 })
 
@@ -169,9 +178,60 @@ it('目录离线、空清单摘要不符、旧后台都保留旧版，只接受�
   sync.setPeer({ id, unsupported: true })
   await phase('unsupported')
   expect(current).toBe(old)
-  sync.setPeer(source({}))
+  const empty = source({})
+  sync.setPeer(empty)
   await phase('ready')
+  expect(empty.pages).toEqual([0])
   expect(current?.entries).toEqual([])
+})
+
+it.each(['offline', 'ready'])('清单刚落盘时断线，同一配对先发布已提交的清单再回收旧片 %s', async phaseAfter => {
+  const mac = source({ 'A.mp4': Buffer.from('old'), 'B.mp4': Buffer.from('playing') })
+  sync.setPeer(mac)
+  await phase('ready')
+  const old = current!.entries[0]!.path
+  playing = current!.entries[1]!.path
+  const cleared = source({})
+  const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+  vi.mocked(rename).mockClear().mockImplementationOnce(async (from, to) => {
+    await fs.rename(from, to)
+    sync.setPeer({ id })
+    sync.collect()
+    if (phaseAfter === 'ready') {
+      sync.setPeer(mac)
+      sync.setPeer({ id })
+      sync.setPeer(cleared)
+    }
+  })
+  sync.setPeer(cleared)
+  await phase(phaseAfter)
+  await vi.waitFor(() => expect(existsSync(old)).toBe(false))
+  expect(current).toEqual(await createMediaCache({ dir, peerId: id, protected: () => false }).load())
+  expect(sync.status()).toMatchObject({ phase: phaseAfter, files: 0, bytes: 0 })
+  expect(vi.mocked(rename)).toHaveBeenCalledTimes(1)
+  expect(await readFile(playing, 'utf8')).toBe('playing')
+  const retired = playing
+  playing = undefined
+  sync.collect()
+  await vi.waitFor(() => expect(existsSync(retired)).toBe(false))
+})
+
+it.each(['local', 'offline'])('清单刚落盘时切本地或换配对，旧缓存不会重新发布 %s', async phaseAfter => {
+  sync.setPeer(source({ 'A.mp4': Buffer.from('old') }))
+  await phase('ready')
+  const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+  vi.mocked(rename).mockImplementationOnce(async (from, to) => {
+    await fs.rename(from, to)
+    if (phaseAfter === 'local') {
+      settings.source = 'local'
+      sync.settingsChanged()
+    } else sync.setPeer({ id: 'b'.repeat(32) })
+  })
+  sync.setPeer(source({}))
+  await phase(phaseAfter)
+  await sync.stop()
+  expect(current).toBeUndefined()
+  expect(publications).toBe(2)
 })
 
 it('切换配对或本地来源同步撤掉旧索引，迟到的请求不能重新发布', async () => {

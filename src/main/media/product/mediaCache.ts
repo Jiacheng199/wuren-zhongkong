@@ -2,7 +2,7 @@
  * index.json 是唯一发布点。下载日志只用于恢复，不参与播放索引。 */
 import { createHash, randomBytes } from 'node:crypto'
 import { createReadStream, type Stats } from 'node:fs'
-import { appendFile, lstat, mkdir, open, readdir, readFile, realpath, rename, statfs, unlink, writeFile } from 'node:fs/promises'
+import { appendFile, lstat, mkdir, mkdtemp, open, readFile, realpath, rename, rmdir, statfs, unlink, writeFile } from 'node:fs/promises'
 import { dirname, extname, join, relative, resolve } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
 import { checkMediaEntries, MEDIA_CHUNK, type MediaEntry } from '@shared/mediaLibrary'
@@ -102,6 +102,35 @@ function snapshot(root: string, rev: string, entries: Manifest['entries']): Cach
   return { root, rev, entries: entries.map(({ rel, size, sha256, name, token }) => ({ rel, size, sha256, path: join(root, name), token })) }
 }
 
+// 写好归属标记后才启用目录。即使磁盘满或中途退出，下一次也不必猜测空标记属于谁。
+async function createRoot(root: string, peerId: string) {
+  const temp = await mkdtemp(root + '-')
+  const rootId = identity(await lstat(temp))
+  const marker = join(temp, '.owner')
+  const id = peerId + ':' + rootId
+  let markerId: string | undefined
+  try {
+    const file = await open(marker, 'wx')
+    try {
+      markerId = identity(await file.stat())
+      await writeFile(file, id)
+      await file.sync()
+    } finally {
+      await file.close()
+    }
+    if (await stat(root) || identity(await lstat(temp)) !== rootId) throw unsafe()
+    await rename(temp, root)
+  } catch (error) {
+    const dir = await stat(temp)
+    if (dir && identity(dir) === rootId) {
+      const st = await regular(marker).catch(() => undefined)
+      if (st && identity(st) === markerId && id.startsWith(await readText(marker))) await unlink(marker).catch(() => {})
+      await rmdir(temp).catch(() => {})
+    }
+    throw error
+  }
+}
+
 export function createMediaCache(options: { dir: string; peerId: string; protected: (path: string) => boolean }) {
   if (!/^[a-f0-9]{32}$/.test(options.peerId)) throw unsafe()
   const dir = resolve(options.dir)
@@ -124,16 +153,15 @@ export function createMediaCache(options: { dir: string; peerId: string; protect
       root = join(parent, options.peerId)
       for (const path of [parent, root]) {
         const existing = await stat(path)
-        if (!existing) await mkdir(path)
-        else if (ids && (path === root || ids.parent !== identity(existing))) throw unsafe()
+        if (!existing) {
+          if (path === root) await createRoot(root, options.peerId)
+          else await mkdir(path)
+        } else if (ids && (path === root || ids.parent !== identity(existing))) throw unsafe()
         if (!(await lstat(path)).isDirectory() || relative(path, await realpath(path))) throw unsafe()
       }
       const marker = join(root, '.owner')
       const rootId = identity(await lstat(root))
       const id = options.peerId + ':' + rootId
-      if (!(await regular(marker)) && !(await readdir(root)).length) {
-        await writeFile(marker, id, { flag: 'wx', flush: true })
-      }
       const token = await fileToken(marker)
       if (!token || await readText(marker) !== id) throw unsafe()
       ids = { base: baseId, parent: identity(await lstat(parent)), root: rootId, marker: token }

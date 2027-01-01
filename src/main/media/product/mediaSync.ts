@@ -46,6 +46,7 @@ function validate(head: Ready) {
   const { files, bytes, rev } = head
   if (!Number.isSafeInteger(files) || files < 0 || files > MEDIA_RULES.maxScanFiles ||
       !Number.isSafeInteger(bytes) || bytes < files || typeof rev !== 'string' || !/^[a-f0-9]{64}$/.test(rev)) throw invalid()
+  if (!files && (bytes || rev !== createHash('sha256').update('[]').digest('hex'))) throw invalid()
 }
 
 async function manifest(head: Ready, request: Request, signal: AbortSignal, options: Options) {
@@ -54,11 +55,12 @@ async function manifest(head: Ready, request: Request, signal: AbortSignal, opti
   let total = 0
   // 逐页计算完整 JSON 数组的摘要，避免在主进程一次拼接整份清单。
   const hash = createHash('sha256').update('[')
-  while (entries.length < files) {
+  // 清空缓存也要取第一页，让 Mac 在删除生效前重新核对目录。
+  do {
     signal.throwIfAborted()
     const page = await request({ op: 'page', rev, offset: entries.length }, signal)
     if (page?.op === 'stale') throw stale
-    if (page?.op !== 'page' || !Array.isArray(page.entries) || !page.entries.length ||
+    if (page?.op !== 'page' || !Array.isArray(page.entries) || (files > 0 && !page.entries.length) ||
         page.entries.length > Math.min(MEDIA_PAGE, files - entries.length)) throw invalid()
     try { total += checkMediaEntries(page.entries) } catch { throw invalid() }
     if (total > bytes) throw invalid()
@@ -69,7 +71,7 @@ async function manifest(head: Ready, request: Request, signal: AbortSignal, opti
     entries.push(...clean)
     if (options.isLive()) await pace(Buffer.byteLength(json) * 4 / 3, options, signal)
     else await setImmediate()
-  }
+  } while (entries.length < files)
   if (hash.update(']').digest('hex') !== rev || total !== bytes) throw invalid()
   return entries
 }
@@ -141,20 +143,24 @@ export function createMediaSync(options: Options) {
   async function run(owner: NonNullable<typeof cache>, request: Request | undefined, signal: AbortSignal) {
     let cursor = ''
     let backoff = 1000
-    function accept(next: CachedMedia | undefined) {
+    async function update(task: () => Promise<CachedMedia | undefined>) {
+      await exclusive(async () => {
+        signal.throwIfAborted()
+        const next = await task()
+        // 已提交的清单属于缓存。断线后也须先发布再回收，换配对或切本地则丢弃。
+        if (owner !== cache || stopped) return
+        needsRepair = !!next?.damaged || (!next && !!snapshot)
+        if (!needsRepair || !snapshot) publish(next)
+        checkAt = Date.now() + recheckMs
+        collect()
+      })
       signal.throwIfAborted()
-      needsRepair = !!next?.damaged
-      if (!needsRepair || !snapshot) publish(next)
-      checkAt = Date.now() + recheckMs
-      collect()
     }
-    const check = async () => accept(await exclusive(() => {
-      signal.throwIfAborted()
-      return owner.load()
-    }))
+    // 等上一次提交交接完毕，避免用旧快照判断新连接的版本和数量。
+    await disk
     while (!signal.aborted) {
       try {
-        if (!checkAt || (!request && Date.now() >= checkAt)) await check()
+        if (!checkAt || (!request && Date.now() >= checkAt)) await update(owner.load)
         if (!request) {
           if (needsRepair) report({ phase: 'error', error: MEDIA_SYNC_ERRORS.EINVAL, ...counts })
           else report({ phase: peer?.unsupported ? 'unsupported' : 'offline', ...counts })
@@ -171,18 +177,17 @@ export function createMediaSync(options: Options) {
           validate(head)
           // 跨断线保留上次成功的游标，补收离线期间的重试请求。
           const retry = checkedCursor && checkedCursor !== cursor
-          if (head.rev === snapshot?.rev && (retry || Date.now() >= checkAt)) await check()
+          if (head.rev === snapshot?.rev && (retry || Date.now() >= checkAt)) await update(owner.load)
           if (needsRepair || snapshot?.rev !== head.rev) {
             report({ phase: 'checking', ...counts })
             const entries = await manifest(head, request, signal, options)
             const fetch = downloader(head.rev, request, signal, options)
             let nextProgress = 0
-            const next = await exclusive(() => owner.apply(head.rev, entries, fetch, (done, total) => {
+            await update(() => owner.apply(head.rev, entries, fetch, (done, total) => {
               if (signal.aborted || Date.now() < nextProgress) return
               nextProgress = Date.now() + 500
               report({ phase: 'downloading', done, total, ...counts })
             }, signal))
-            accept(next)
           }
           if (head.files !== counts.files || head.bytes !== counts.bytes) throw invalid()
           checkedCursor = cursor
@@ -237,6 +242,7 @@ export function createMediaSync(options: Options) {
 
   return {
     status: () => state,
+    canUseLocal: () => !activeId || (checkAt > 0 && !snapshot),
     setPeer(next: MediaPeer | undefined) {
       if (peer?.id === next?.id && peer?.request === next?.request && peer?.unsupported === next?.unsupported && generation) return
       peer = next
