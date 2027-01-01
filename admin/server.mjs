@@ -229,7 +229,6 @@ export function createAdmin(dir, ip, sendImage = feedbackSender(dir), acceptance
     if (request.op === 'watch') {
       if (typeof request.cursor !== 'string' || request.cursor.length > 128) return
       if (request.cursor === d.mediaCursor) {
-        // 每台设备最多保留一个等待请求，断线、撤销配对或重试时立即释放。
         d.wakeMedia?.()
         await new Promise(resolve => {
           function wake() {

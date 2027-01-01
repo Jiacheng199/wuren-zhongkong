@@ -15,7 +15,6 @@ export function wav(bytes: number) {
   return data
 }
 
-// 只模拟 MP4 容器的层级与长度，供扫描、同步和模拟 OBS 测试使用，不含编码视频。
 export function mp4(payload: Buffer | string) {
   function box(type: string, data: Buffer) {
     const header = Buffer.alloc(8)

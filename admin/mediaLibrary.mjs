@@ -15,7 +15,6 @@ async function mediaDirectory(path) {
   return st
 }
 
-// 复制可能恰好停在完整的文件头之后。跳读容器头，确认必要的媒体块也已写入。
 async function checkMediaContent(file, size, rel) {
   const ext = extname(rel).toLowerCase()
   const incomplete = () => new Error(`「${rel}」内容不完整或格式不符，请确认文件可播放后重新扫描`)
@@ -84,7 +83,6 @@ async function checkMediaContent(file, size, rel) {
   if (!metadata || !payload) throw incomplete()
 }
 
-// 文件名只来自本机扫描。打开前后核对路径和句柄，改名、替换或写入中的内容都不下发。
 async function withMediaFile({ path, stamp }, read) {
   const checkPath = async () => {
     if (mediaStamp(await mediaStat(path)) !== stamp || await realpath(path) !== path) throw mediaChanged()
@@ -247,7 +245,6 @@ export function createMediaLibrary(dir) {
         const path = await realpath(folder)
         const id = mediaIdentity(await mediaDirectory(path))
         if (path !== root?.folder || id !== root.id) {
-          // 首次扫描可能失败，重启后也只能重试已确认的新目录。
           const next = { folder: path, id }
           await save(next)
           watcher?.close()
@@ -300,7 +297,6 @@ export function createMediaLibrary(dir) {
     if (!Number.isSafeInteger(offset) || offset < 0) return stale
     try {
       if (op === 'page' && offset === 0 && !current.entries.length) {
-        // 空清单会清掉整份缓存，不能单凭掉盘前的扫描结果下发。
         await rescan()
         return active() ? { op, entries: [] } : stale
       }

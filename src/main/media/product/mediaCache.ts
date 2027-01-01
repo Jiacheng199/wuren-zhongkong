@@ -1,5 +1,3 @@
-/** 货号素材缓存。配对方只提供逻辑名称和内容，OBS 使用的路径完全由本机生成。
- * index.json 是唯一发布点。下载日志只用于恢复，不参与播放索引。 */
 import { createHash, randomBytes } from 'node:crypto'
 import { createReadStream, type Stats } from 'node:fs'
 import { appendFile, lstat, mkdir, mkdtemp, open, readFile, realpath, rename, rmdir, statfs, unlink, writeFile } from 'node:fs/promises'
@@ -50,7 +48,6 @@ async function readText(path: string) {
 
 async function digest(path: string, signal: AbortSignal) {
   const hash = createHash('sha256')
-  // 实读落盘内容，防止续传前缀或写入期间的文件损坏。分小块，给直播事件让出执行时间。
   let bytes = 0
   for await (const chunk of createReadStream(path, { signal, highWaterMark: 64 * 1024 })) {
     hash.update(chunk)
@@ -88,7 +85,6 @@ async function readManifest(root: string) {
   }
 }
 
-// 临时文件长度随下载增长，只认本次创建的文件身份。成片还要核对大小和修改时间。
 async function owned(root: string, ref: ObjectRef) {
   if (!ref || typeof ref.name !== 'string' || !objectName.test(ref.name)) return
   const path = join(root, ref.name)
@@ -102,7 +98,6 @@ function snapshot(root: string, rev: string, entries: Manifest['entries']): Cach
   return { root, rev, entries: entries.map(({ rel, size, sha256, name, token }) => ({ rel, size, sha256, path: join(root, name), token })) }
 }
 
-// 写好归属标记后才启用目录。即使磁盘满或中途退出，下一次也不必猜测空标记属于谁。
 async function createRoot(root: string, peerId: string) {
   const temp = await mkdtemp(root + '-')
   const rootId = identity(await lstat(temp))
@@ -141,7 +136,6 @@ export function createMediaCache(options: { dir: string; peerId: string; protect
   let pending: { token: string; refs: Set<ObjectRef> } | undefined
 
   async function directory(action?: 'open' | 'reclaim') {
-    // 只有新一轮检查或同步可以重建已删除的目录，下载和回收中途不能换目录。
     if (!ids || (action === 'open' && !(await stat(root)))) {
       // Windows 的临时目录可能是 8.3 短路径。逐级拒绝链接，再采用磁盘返回的长路径。
       for (let p = base; p !== dirname(p); p = dirname(p)) {
@@ -186,7 +180,6 @@ export function createMediaCache(options: { dir: string; peerId: string; protect
   async function load(): Promise<CachedMedia | undefined> {
     await directory('open')
     const manifest = await readIndex()
-    // 索引存在但损坏时不能退回首次同步前的本地素材，也不能信任其中的回收清单。
     if (manifest === null) return { root, rev: '', entries: [], damaged: true }
     if (!manifest) return
     const entries: Manifest['entries'] = []
@@ -206,15 +199,7 @@ export function createMediaCache(options: { dir: string; peerId: string; protect
     return unlink(path).then(() => true, () => false)
   }
 
-  async function apply(
-    rev: string, entries: MediaEntry[], fetchChunk: (entry: MediaEntry, offset: number) => Promise<Buffer>,
-    progress: (done: number, total: number) => void, signal: AbortSignal
-  ): Promise<CachedMedia> {
-    signal.throwIfAborted()
-    if (!validRev(rev)) throw failure('EINVAL', '货号素材版本无效')
-    const total = checkMediaEntries(entries)
-    const files = entries.map(({ rel, size, sha256 }) => ({ rel, size, sha256 }))
-    await directory('open')
+  async function recoverDownloads(files: MediaEntry[], signal: AbortSignal) {
     const previous = await readIndex()
     const journal = join(root, 'downloads.jsonl')
     const staged = new Map<string, ObjectRef>()
@@ -223,7 +208,7 @@ export function createMediaCache(options: { dir: string; peerId: string; protect
       try {
         const ref: ObjectRef = JSON.parse(line)
         if (typeof ref?.name === 'string' && objectName.test(ref.name)) staged.set(ref.name.replace(/\.part$/, ''), ref)
-      } catch { /* 进程中断可能留下半行 */ }
+      } catch {}
     }
 
     const retired = new Map<string, ObjectRef>()
@@ -233,7 +218,6 @@ export function createMediaCache(options: { dir: string; peerId: string; protect
     for (let ref of [...previous?.retired ?? [], ...previous?.entries ?? [], ...staged.values()]) {
       signal.throwIfAborted()
       let st = await owned(root, ref)
-      // 成片刚改名就退出，日志里只有原临时文件的身份。核对身份和完整内容后才复用。
       if (!st && typeof ref?.name === 'string' && ref.name.endsWith('.part') && objectName.test(ref.name)) {
         const final = ref.name.slice(0, -5)
         const path = join(root, final)
@@ -253,14 +237,25 @@ export function createMediaCache(options: { dir: string; peerId: string; protect
       else if (st.size === size && !name.endsWith('.part')) ready.set(key, { name, token })
     }
 
+    return { previous, journal, retired, ready, parts, wanted }
+  }
+
+  async function apply(
+    rev: string, entries: MediaEntry[], fetchChunk: (entry: MediaEntry, offset: number) => Promise<Buffer>,
+    progress: (done: number, total: number) => void, signal: AbortSignal
+  ): Promise<CachedMedia> {
+    signal.throwIfAborted()
+    if (!validRev(rev)) throw failure('EINVAL', '货号素材版本无效')
+    const total = checkMediaEntries(entries)
+    const files = entries.map(({ rel, size, sha256 }) => ({ rel, size, sha256 }))
+    await directory('open')
+    const { previous, journal, retired, ready, parts, wanted } = await recoverDownloads(files, signal)
     const disk = await statfs(root)
-    // 临时索引、回收记录和下载日志也占空间，旧版要等发布后才能清理。
     let needed = disk.bsize + Buffer.byteLength(JSON.stringify(files)) + 512 * files.length
     for (const [key, size] of wanted) {
       if (!ready.has(key)) needed += Math.ceil((size - (parts.get(key)?.size ?? 0)) / disk.bsize) * disk.bsize
     }
     if (needed + 192 * retired.size > disk.bavail * disk.bsize) {
-      // 空间不足时先清理两版都不再需要的残留下载，旧版仍可离线播放。
       const keep = new Set(previous?.entries.map(objectKey))
       for (const ref of retired.values()) {
         signal.throwIfAborted()
@@ -398,7 +393,7 @@ export function createMediaCache(options: { dir: string; peerId: string; protect
       for (const ref of refs) {
         if (await reclaim(ref, token)) refs.delete(ref)
       }
-    } catch { /* 目录异常或文件还在占用，留给下次回收 */ }
+    } catch {}
   }
 
   return { load, apply, collect }

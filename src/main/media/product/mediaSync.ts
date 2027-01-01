@@ -18,6 +18,7 @@ type Options = {
 type Request = NonNullable<MediaPeer['request']>
 type Ready = Extract<MediaHead, { state: 'ready' }>
 const recheckMs = 5 * 60_000
+const base64Bytes = (bytes: number) => Math.ceil(bytes / 3) * 4
 const stale = Symbol('stale')
 const invalid = () => Object.assign(new Error(), { code: 'EINVAL' })
 
@@ -53,9 +54,7 @@ async function manifest(head: Ready, request: Request, signal: AbortSignal, opti
   const { files, bytes, rev } = head
   const entries: MediaEntry[] = []
   let total = 0
-  // 逐页计算完整 JSON 数组的摘要，避免在主进程一次拼接整份清单。
   const hash = createHash('sha256').update('[')
-  // 清空缓存也要取第一页，让 Mac 在删除生效前重新核对目录。
   do {
     signal.throwIfAborted()
     const page = await request({ op: 'page', rev, offset: entries.length }, signal)
@@ -69,7 +68,7 @@ async function manifest(head: Ready, request: Request, signal: AbortSignal, opti
     if (entries.length) hash.update(',')
     hash.update(json.slice(1, -1))
     entries.push(...clean)
-    if (options.isLive()) await pace(Buffer.byteLength(json) * 4 / 3, options, signal)
+    if (options.isLive()) await pace(base64Bytes(Buffer.byteLength(json)), options, signal)
     else await setImmediate()
   } while (entries.length < files)
   if (hash.update(']').digest('hex') !== rev || total !== bytes) throw invalid()
@@ -83,11 +82,11 @@ function pace(bytes: number, options: Options, signal: AbortSignal) {
 function downloader(rev: string, request: Request, signal: AbortSignal, options: Options) {
   return async (entry: MediaEntry, offset: number) => {
     const bytes = Math.min(MEDIA_CHUNK, entry.size - offset)
-    // 分块和加密信封各做一次 base64。每块单独等，不在系统忙过后补发流量。
-    if (options.isLive()) await pace(bytes * 16 / 9, options, signal)
+    const encoded = base64Bytes(bytes)
+    if (options.isLive()) await pace(base64Bytes(encoded), options, signal)
     const reply = await request({ op: 'chunk', rev, sha256: entry.sha256, offset }, signal)
     if (reply?.op === 'stale') throw stale
-    if (reply?.op !== 'chunk' || typeof reply.data !== 'string' || reply.data.length > Math.ceil(bytes / 3) * 4) throw invalid()
+    if (reply?.op !== 'chunk' || typeof reply.data !== 'string' || reply.data.length > encoded) throw invalid()
     const data = Buffer.from(reply.data, 'base64')
     if (!data.length || data.length > bytes || data.toString('base64') !== reply.data) throw invalid()
     return data
@@ -109,7 +108,6 @@ export function createMediaSync(options: Options) {
   let disk = Promise.resolve()
   let collecting = false
 
-  // 只串行化同一缓存上的读写和回收，播放结束不必等待后台长轮询。
   function exclusive<T>(task: () => Promise<T>) {
     const result = disk.then(task)
     disk = result.then(() => {}, () => {})
@@ -147,7 +145,6 @@ export function createMediaSync(options: Options) {
       await exclusive(async () => {
         signal.throwIfAborted()
         const next = await task()
-        // 已提交的清单属于缓存。断线后也须先发布再回收，换配对或切本地则丢弃。
         if (owner !== cache || stopped) return
         needsRepair = !!next?.damaged || (!next && !!snapshot)
         if (!needsRepair || !snapshot) publish(next)
@@ -156,7 +153,6 @@ export function createMediaSync(options: Options) {
       })
       signal.throwIfAborted()
     }
-    // 等上一次提交交接完毕，避免用旧快照判断新连接的版本和数量。
     await disk
     while (!signal.aborted) {
       try {
@@ -175,7 +171,6 @@ export function createMediaSync(options: Options) {
         cursor = notice.cursor
         if (head.state === 'ready') {
           validate(head)
-          // 跨断线保留上次成功的游标，补收离线期间的重试请求。
           const retry = checkedCursor && checkedCursor !== cursor
           if (head.rev === snapshot?.rev && (retry || Date.now() >= checkAt)) await update(owner.load)
           if (needsRepair || snapshot?.rev !== head.rev) {
@@ -198,7 +193,6 @@ export function createMediaSync(options: Options) {
           report({ phase: 'waiting', ...counts })
         } else throw invalid()
         backoff = 1000
-        // 后台正常会等待变更或超时，异常的即时应答也不能使请求空转。
         const rest = (previous === cursor ? 1000 : 250) - (Date.now() - start)
         if (previous && rest > 0) await pause(rest, signal)
       } catch (error) {

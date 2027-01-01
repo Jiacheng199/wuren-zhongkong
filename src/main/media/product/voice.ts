@@ -143,7 +143,6 @@ export function createProductVoice(options: ProductVoiceOptions): ProductVoice {
             const settings = options.getSettings()
             if (!settings.enabled || settings.playMode !== pm.playMode || settings.folder !== pm.folder || settings.source !== pm.source) return false
             const now = options.resolve(type)
-            // 同内容的多个素材名共用物理文件和令牌，只接受同一版索引里的原条目。
             return now.ok && now.cartIndex === res.cartIndex && now.productId === res.productId && now.title === res.title &&
               now.item.styleNo === res.item.styleNo && now.code === res.code && now.files.includes(file)
           }

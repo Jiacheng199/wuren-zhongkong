@@ -23,7 +23,6 @@ export function createMediaPins(dir: string, onRelease: () => void) {
       pins.set(key, { server, input, files })
     }
   } catch (e) {
-    // 记录损坏时宁可暂停缓存清理，不能把还在 OBS 的文件当作无主文件。
     unreadable = (e as NodeJS.ErrnoException).code !== 'ENOENT'
     if (unreadable) console.warn('[product-media] OBS 文件记录读不了，暂不清理缓存')
   }
@@ -33,13 +32,13 @@ export function createMediaPins(dir: string, onRelease: () => void) {
     const name = relative(root, path).split(sep).join('/').toLowerCase()
     return cacheName.test(name) ? [name] : []
   }
-  const update = (pin: Pin): void => {
+  const update = (pin: Pin, expected?: Pin): void => {
     const key = pin.server + '/' + pin.input
     const before = pins.get(key)
+    if (expected && before !== expected) return
     if (!before && !pin.files.length) return
     if (pin.files.length) pins.set(key, pin)
     else pins.delete(key)
-    // 文件相同也更新对象身份，避免重连时的旧回话释放新一轮播放。
     if (before && before.files.join() === pin.files.join()) return
     const temp = file + '.' + randomUUID()
     try {
@@ -50,10 +49,7 @@ export function createMediaPins(dir: string, onRelease: () => void) {
       else pins.delete(key)
       try {
         rmSync(temp, { force: true })
-      } catch {
-        // 下次另用临时文件
-      }
-      // 释放失败只会多保留旧文件。新增保护失败时不能把文件交给 OBS。
+      } catch {}
       if (pin.files.some((f) => !before?.files.includes(f))) throw new Error('保存 OBS 素材使用记录失败，请检查磁盘空间和目录权限')
       return
     }
@@ -86,15 +82,15 @@ export function createMediaPins(dir: string, onRelease: () => void) {
       const prior = { server: serverId(url), input, files: restore }
       const pin = { ...prior, files: [...new Set([...prior.files, ...files])] }
       update(pin)
-      if (pin.files.length) return () => update(prior)
+      if (pin.files.length) return () => update(prior, pin)
     },
     reconcile(url: string, read: (input: string) => Promise<string>) {
       if (unreadable || !pins.size) return
       const server = serverId(url)
-      for (const [key, pin] of pins) {
+      for (const pin of pins.values()) {
         if (pin.server !== server) continue
         read(pin.input).then((path) => {
-          if (pins.get(key) === pin) update({ ...pin, files: cached(path) })
+          update({ ...pin, files: cached(path) }, pin)
         }).catch(() => undefined)
       }
     }

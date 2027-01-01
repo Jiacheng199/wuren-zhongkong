@@ -292,7 +292,6 @@ export function createObsSwitcher(options: ObsSwitcherOptions): ObsSwitcher {
   const setFile = async (c: Current, localFile: string): Promise<void> => {
     const input = c.mediaInput
     if (!input) throw new Error('没填 OBS 里媒体源的名字，换不了文件，画面没切')
-    // 同一来源连续换片，等上一条换回后再读原值，免得播完又挂上上一条缓存。
     const pending = pendingFiles.get(input)
     if (pending) await pending
     if (current !== c) return

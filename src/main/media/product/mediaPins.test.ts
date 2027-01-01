@@ -49,6 +49,16 @@ async function setup(obs = new FakeObs(), address = url) {
 }
 
 describe('货号素材缓存和 OBS 媒体源', () => {
+  it('同一文件重新播放后，上一次迟到的释放不能撤销新保护', () => {
+    const pins = createMediaPins(dir, vi.fn())
+    const previous = pins.hold(url, input, '', first)!
+    const current = pins.hold(url, input, '', first)!
+    previous()
+    expect(pins.protected(first)).toBe(true)
+    current()
+    expect(pins.protected(first)).toBe(false)
+  })
+
   it('交给 OBS 前已经持久保留，停止、切回场景都不提前释放，换回原文件才释放', async () => {
     const t = await setup()
     t.obs.hold = true

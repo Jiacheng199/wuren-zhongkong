@@ -53,7 +53,6 @@ afterEach(async () => {
 
 const phase = (name: string) => vi.waitFor(() => expect(sync.status().phase).toBe(name), { interval: 5, timeout: 3000 })
 
-/** 模拟后台的长轮询和分块读取，不替换真实缓存。 */
 function source(files: Record<string, Buffer>) {
   const entries = Object.entries(files).map(([rel, data]) => ({ rel, size: data.length, sha256: sha(data) }))
   const rev = sha(JSON.stringify(entries))

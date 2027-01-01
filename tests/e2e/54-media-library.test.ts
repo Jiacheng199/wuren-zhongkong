@@ -1,4 +1,3 @@
-/** 真实配对、换片和本地缓存。管理后台与模拟 OBS 都只监听本机随机端口。 */
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -40,7 +39,6 @@ it.skipIf(!enabled)('两店共用 SKU，后台换片不打断 OBS，接管后离
       socket.on('message', (b) => peer.send(b.toString()))
       socket.on('close', () => peer.close())
     })
-    // 配对码只认局域网地址。在两端模拟地址，禁止其他请求离开测试环境。
     lan.prependListener('request', (req: IncomingMessage) => {
       Object.defineProperty(req.socket, 'remoteAddress', { value: '192.168.10.3', configurable: true })
     })

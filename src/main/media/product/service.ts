@@ -2,8 +2,6 @@
  * 货号素材的“家当”打包在一起给 app.ts 用：素材文件夹的索引、查素材、播放用的文件名、测试入口、概况。
  * 产品信息表不归这里：用 L 路的 ProductCatalog（src/shared/productCatalog.ts），没接上时一律“没有相关素材”。
  *
- * - 已配对的先读缓存。首次同步前可用本地目录，同步成功后即使清单为空也以后台为准。
- * - 只接受当前索引中的文件，正在播放的一条另存到结束，方便播放窗口继续按段读取。
  * - 查询全是同步的：catalog 查内存，索引在内存，不碰网络。
  */
 import { lstatSync, realpathSync } from 'node:fs'
@@ -159,7 +157,6 @@ export function createProductMediaService(options: ProductMediaServiceOptions): 
     return { token, path: file.path, exact, cached }
   }
 
-  // 启动时先等配对缓存读完，避免离线重启短暂播出已被后台删除的旧素材。
   function refresh() {
     if (!index?.cached && options.getSettings().folder !== scannedFolder && (!sync || sync.canUseLocal())) {
       void scanLocal()
@@ -173,7 +170,6 @@ export function createProductMediaService(options: ProductMediaServiceOptions): 
     protected: path => playing?.path === path || library.protected(path),
     onChange: refresh,
     publish(cache) {
-      // 同一配对的清单暂时读不了时保留上次可用的索引。换配对和改本地由下面的入口主动清除。
       if (!cache) return
       scanTask?.abort()
       scannedFolder = ''

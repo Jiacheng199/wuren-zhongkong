@@ -41,7 +41,6 @@ export interface ScanOptions {
   signal?: AbortSignal
 }
 
-/** 按原始相对路径归类。同一份缓存文件可有多个素材名，播放令牌只对应一个物理文件。 */
 function buildIndex(root: string, files: ProductMediaFile[], at: number, truncated = false): ProductMediaIndex {
   const groups = new Map<string, TopEntry>()
   const byToken = new Map<string, ProductMediaFile>()
