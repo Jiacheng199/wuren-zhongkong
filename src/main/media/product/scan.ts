@@ -19,12 +19,11 @@ import { createHash } from 'node:crypto'
 import type { Stats } from 'node:fs'
 import { lstat, readdir } from 'node:fs/promises'
 import { extname, join, relative, sep } from 'node:path'
+import { skipMediaName } from '@shared/mediaLibrary'
 import { headOf, mediaKindOf, normCode, type ProductMediaFile, type ProductMediaIndex, type TopEntry } from './mediaIndex'
 import { PRODUCT_LIMITS } from './types'
 
 export * from './mediaIndex'
-
-const skipName = (name: string): boolean => name.startsWith('.') || name.startsWith('~$') || /^(\$recycle\.bin|system volume information|thumbs\.db|desktop\.ini)$/i.test(name)
 
 /** 令牌包含扫描时的文件身份。原路径换了文件，需要重新扫描。 */
 export function tokenFor(path: string, st: Stats): string {
@@ -76,7 +75,7 @@ export async function scanProductMedia(root: string, options: ScanOptions = {}):
         truncated = true
         return
       }
-      if (skipName(d.name) || d.isSymbolicLink()) continue
+      if (skipMediaName(d.name) || d.isSymbolicLink()) continue
       const p = join(dir, d.name)
       if (d.isDirectory()) await walk(p, depth + 1, out)
       else if (d.isFile()) {
@@ -92,7 +91,7 @@ export async function scanProductMedia(root: string, options: ScanOptions = {}):
       truncated = true
       break
     }
-    if (skipName(d.name) || d.isSymbolicLink()) continue
+    if (skipMediaName(d.name) || d.isSymbolicLink()) continue
     const p = join(root, d.name)
     if (d.isDirectory()) {
       const files: ProductMediaFile[] = []

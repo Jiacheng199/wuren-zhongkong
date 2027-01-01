@@ -17,6 +17,19 @@ describe('货号素材设置的整理', () => {
     expect(s.types.map((t) => t.name)).toEqual(['上脚效果', '细节', '整体'])
     expect(s.actionWords).toEqual(['看一下', '给大家看', '展示一下', '播一下'])
   })
+  it('新设置和旧设置都让客户端自动选来源，保留原来的本地文件夹', () => {
+    for (const raw of [undefined, { folder: '/old' }, { source: 'other' }]) {
+      const settings = sanitizeProductMedia(raw)
+      expect(settings).not.toHaveProperty('source')
+      expect(settings.liveLimitMBps).toBe(2)
+    }
+    expect(sanitizeProductMedia({ folder: '/old' }).folder).toBe('/old')
+  })
+  it('直播限速保留小数，限定在 0.5 到 20 MB/s，非法值用默认值', () => {
+    for (const [liveLimitMBps, expected] of [[0, 0.5], [0.5, 0.5], [1.25, 1.25], [20, 20], [25, 20], [Infinity, 2], ['3', 2]]) {
+      expect(sanitizeProductMedia({ liveLimitMBps }).liveLimitMBps).toBe(expected)
+    }
+  })
   it('数字夹到范围内，认不出的值换成默认，类型 id 重复或缺了就新起', () => {
     const s = sanitizeProductMedia({ enabled: true, cooldownSec: 0, hintSec: 999, maxPlaySec: 1, volume: 150, playMode: 'xx', types: [{ id: 'a', name: '上脚', words: ['试穿', '试穿'] }, { id: 'a', name: '细节' }, {}] })
     expect(s).toMatchObject({ version: 1, enabled: true, cooldownSec: 3, hintSec: 30, maxPlaySec: 5, volume: 100, playMode: 'window' })
@@ -47,6 +60,11 @@ describe('货号素材设置的校验', () => {
     expect(r.warnings.map((e) => e.message).join()).toContain('还没选素材总文件夹')
     expect(r.warnings.map((e) => e.message).join()).toContain('和停止口令“我回来了”重叠')
   })
+  it('选后台同步时不要求本地文件夹，切回本地后仍提醒', () => {
+    const settings = pm({ enabled: true, source: 'admin', playMode: 'window' })
+    expect(checkProductMedia(settings).warnings).toEqual([])
+    expect(checkProductMedia({ ...settings, source: 'local' }).warnings[0]?.message).toContain('还没选素材总文件夹')
+  })
   it('默认设置没有错', () => {
     expect(checkProductMedia(defaultProductMediaSettings()).errors).toEqual([])
   })
@@ -64,7 +82,11 @@ describe('货号素材设置单独存一份', () => {
       expect(store.get().enabled).toBe(false)
       expect(store.save({ ...defaultProductMediaSettings(), enabled: true, playMode: 'window', folder: '/x' }).ok).toBe(true)
       expect(seen).toEqual([true])
-      expect(createProductSettingsStore({ dir, context: ctx }).get()).toMatchObject({ enabled: true, playMode: 'window', folder: '/x' })
+      for (const source of ['admin', 'local']) {
+        expect(store.save({ ...store.get(), source, liveLimitMBps: 0.5 }).ok).toBe(true)
+        const loaded = createProductSettingsStore({ dir, context: ctx }).get()
+        expect(loaded).toMatchObject({ enabled: true, playMode: 'window', folder: '/x', source, liveLimitMBps: 0.5 })
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

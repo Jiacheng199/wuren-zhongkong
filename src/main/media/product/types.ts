@@ -10,6 +10,8 @@
  * 这个文件不引用 node / electron，界面（src/renderer/media-config）也直接用它。
  */
 
+import { MEDIA_RULES, type MediaSyncStatus } from '@shared/mediaLibrary'
+
 /** 一类素材：名字和口令词。文件路径里包含名字或任何一个口令词就归到这一类 */
 export interface ProductMediaType {
   id: string
@@ -23,7 +25,11 @@ export interface ProductMediaSettings {
   version: 1
   /** 总开关，默认关 */
   enabled: boolean
-  /** 货号素材总文件夹（绝对路径）。软件只读，不改、不搬里面的文件 */
+  /** 未指定时，首次完成后台同步后自动切换，保留本地目录。 */
+  source?: 'local' | 'admin'
+  /** 直播时同步限速，单位 MB/s */
+  liveLimitMBps: number
+  /** 本地货号素材总文件夹（绝对路径）。软件只读，不改、不搬里面的文件 */
   folder: string
   /** 动作词：主播的话里有动作词，才看是哪一类 */
   actionWords: string[]
@@ -58,12 +64,9 @@ export const PRODUCT_LIMITS = {
   minPlaySec: 5,
   maxPlaySec: 600,
   defaultPlaySec: 60,
-  /** 扫描上限：总文件夹下的文件数（防止误选了整个磁盘） */
-  maxScanFiles: 20_000,
-  /** 货号子文件夹里往下最多找几层 */
-  maxScanDepth: 4,
-  /** 素材文件扩展名，和现有素材一样 */
-  exts: ['.mp4', '.webm', '.mp3', '.wav', '.m4a'] as readonly string[]
+  minLiveLimitMBps: 0.5,
+  maxLiveLimitMBps: 20,
+  ...MEDIA_RULES
 } as const
 
 export const DEFAULT_ACTION_WORDS: readonly string[] = ['看一下', '给大家看', '展示一下', '播一下']
@@ -79,6 +82,7 @@ export function defaultProductMediaSettings(): ProductMediaSettings {
     version: 1,
     enabled: false,
     folder: '',
+    liveLimitMBps: 2,
     actionWords: [...DEFAULT_ACTION_WORDS],
     types: DEFAULT_PRODUCT_TYPES.map((t) => ({ ...t, words: [...t.words] })),
     playWithoutType: true,
@@ -134,6 +138,7 @@ export interface ProductMediaView {
   enabled: boolean
   catalog: ProductCatalogView
   scan?: ProductScanView
+  sync?: MediaSyncStatus
 }
 
 /** 货号素材写进操作日志的信息 */
