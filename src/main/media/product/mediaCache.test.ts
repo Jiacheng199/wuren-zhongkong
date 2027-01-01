@@ -311,10 +311,15 @@ it('清单损坏即使保留原版本也不能当作最新版本，重新同步�
   const first = await install()
   const path = join(first.root, 'index.json')
   const index = JSON.parse(await readFile(path, 'utf8'))
+  index.retired = index.entries
   index.entries = []
   await writeFile(path, JSON.stringify(index))
-  expect((await cache().load())?.rev).not.toBe('old')
-  expect((await install()).entries).toHaveLength(1)
+  expect(await cache().load()).toMatchObject({ root: first.root, rev: '', entries: [], damaged: true })
+  await cache().collect()
+  expect(await readFile(first.entries[0]!.path, 'utf8')).toBe('old')
+  const repaired = await install()
+  expect(await cache().load()).toEqual(repaired)
+  expect(repaired.entries).toHaveLength(1)
 })
 
 it('提交时索引被占用，解除后重试只发布校验过的成片', async () => {

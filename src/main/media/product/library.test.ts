@@ -117,6 +117,49 @@ it('未配对或尚无缓存时用本地，首次同步后真正的空清单也�
   expect(pm.folder).toBe(folder)
 })
 
+it('首次同步前切回兜底的本地目录要重扫一次，同一来源保存其他设置不重扫', async () => {
+  const scan = vi.fn(scanProductMedia)
+  svc = open(scan)
+  svc.start({ id })
+  await phase('offline')
+  await vi.waitFor(() => expect(chosen()).toBe('ABC-上脚.mp4'))
+  writeFileSync(join(folder, 'ABC-上脚.mp4'), 'replacement')
+  writeFileSync(join(folder, 'ABC-细节.mp4'), 'detail')
+  pm.source = 'local'
+  svc.settingsChanged()
+  await vi.waitFor(() => expect(svc.view().scan?.files).toBe(2))
+  expect(svc.resolveToken(match().cue.source.file!)).toBe(join(folder, 'ABC-上脚.mp4'))
+  svc.settingsChanged()
+  expect(scan).toHaveBeenCalledTimes(2)
+})
+
+it('等待首次后台同步时，查询和语音提示使用同一来源', async () => {
+  pm.folder = ''
+  svc.start({ id })
+  await phase('offline')
+  expect(svc.test({ text }).message).toContain('同步')
+  expect(svc.resolve(undefined)).toMatchObject({ reason: 'noFolder', detail: expect.stringContaining('同步') })
+})
+
+it('后台已清空时，离线重启遇到损坏的清单也不能重新播出本地旧片', async () => {
+  files = {}
+  svc.start(peer())
+  await phase('ready')
+  const path = join(svc.index()!.root, 'index.json')
+  await svc.stop()
+  writeFileSync(path, '{')
+  const scan = vi.fn(scanProductMedia)
+  svc = open(scan)
+  svc.start({ id })
+  await vi.waitFor(() => expect(svc.status().phase).not.toBe('checking'))
+  expect(scan).not.toHaveBeenCalled()
+  expect(svc.view()).toMatchObject({ usingCache: true, sync: { phase: 'error', files: 0 } })
+  expect(chosen()).toBeUndefined()
+  svc.setPeer(peer())
+  await phase('ready')
+  expect(chosen()).toBeUndefined()
+})
+
 it('无本地目录也按原名匹配两店共用的 SKU、分类和数字顺序，同内容只下载一次，离线仍能给 OBS 本机路径', async () => {
   pm.folder = ''
   files = { 'ABC-BLK/上脚10.MP4': 'same', 'ABC-BLK/上脚2.mp4': 'same', 'ABC-细节.mp3': 'sound' }

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdtemp, readFile, rm, unlink } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -108,6 +108,50 @@ it('分页同步，重启离线可用，重连和重试不重建索引，损坏�
   await phase('ready')
   expect(await readFile(current!.entries.at(-1)!.path, 'utf8')).toBe('BB')
   expect(mac.chunks).toEqual([0, 0, 0])
+})
+
+it('运行中清单损坏保留可用索引和计数，重连同版本也要修复，校验失败不切换', async () => {
+  const mac = source({ '鞋.mp4': Buffer.from('old') })
+  sync.setPeer(mac)
+  await phase('ready')
+  const old = current!
+  sync.setPeer({ id })
+  await phase('offline')
+  await writeFile(join(old.root, 'index.json'), '{')
+  sync.retry()
+  await phase('error')
+  expect(current).toBe(old)
+  expect(sync.status()).toEqual({ phase: 'error', error: MEDIA_SYNC_ERRORS.EINVAL, files: 1, bytes: 3 })
+  sync.setPeer({ id, request: (req, signal) => req.op === 'chunk'
+    ? Promise.resolve({ op: 'chunk', data: Buffer.from('bad').toString('base64') })
+    : mac.request(req, signal) })
+  await phase('error')
+  expect(sync.status()).toMatchObject({ error: MEDIA_SYNC_ERRORS.EBADMSG, files: 1, bytes: 3 })
+  expect(current).toBe(old)
+  sync.setPeer(mac)
+  await phase('ready')
+  expect(current?.rev).toBe(mac.rev)
+  expect(JSON.parse(await readFile(join(old.root, 'index.json'), 'utf8')).rev).toBe(mac.rev)
+  expect(await readFile(current!.entries[0]!.path, 'utf8')).toBe('old')
+  expect(mac.chunks).toEqual([0, 0])
+})
+
+it('空清单截断后离线重启仍禁止回落本地，后台重连可恢复空清单', async () => {
+  const mac = source({})
+  sync.setPeer(mac)
+  await phase('ready')
+  const root = current!.root
+  await sync.stop()
+  await writeFile(join(root, 'index.json'), '')
+  current = undefined
+  start()
+  sync.setPeer({ id })
+  await phase('error')
+  expect(current).toMatchObject({ root, rev: '', entries: [] })
+  expect(sync.status()).toEqual({ phase: 'error', error: MEDIA_SYNC_ERRORS.EINVAL, files: 0, bytes: 0 })
+  sync.setPeer(mac)
+  await phase('ready')
+  expect(current).toEqual({ root, rev: mac.rev, entries: [] })
 })
 
 it('目录离线、空清单摘要不符、旧后台都保留旧版，只接受校验过的清空', async () => {

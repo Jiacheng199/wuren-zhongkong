@@ -8,7 +8,12 @@ import { setImmediate } from 'node:timers/promises'
 import { checkMediaEntries, MEDIA_CHUNK, type MediaEntry } from '@shared/mediaLibrary'
 import { tokenFor } from './scan'
 
-export type CachedMedia = { root: string; rev: string; entries: (MediaEntry & { path: string; token: string })[] }
+export type CachedMedia = {
+  root: string
+  rev: string
+  entries: (MediaEntry & { path: string; token: string })[]
+  damaged?: true
+}
 type ObjectRef = { name: string; token: string }
 type Manifest = { rev: string; entries: (MediaEntry & ObjectRef)[]; retired: ObjectRef[] }
 
@@ -68,19 +73,18 @@ async function readManifest(root: string) {
   const token = await fileToken(path)
   if (!token) return
   const text = await readText(path)
-  if (!text) return
   try {
     const { checksum, ...data }: Manifest & { checksum: string } = JSON.parse(text)
-    if (checksum !== checksumOf(data)) return
+    if (checksum !== checksumOf(data)) return null
     checkMediaEntries(data.entries)
-    if (!validRev(data.rev) || !Array.isArray(data.retired)) return
+    if (!validRev(data.rev) || !Array.isArray(data.retired)) return null
     for (const e of data.entries) {
       if (typeof e.name !== 'string' || !objectName.test(e.name) || !e.name.startsWith(e.sha256 + '-') ||
-        extname(e.name) !== extname(e.rel).toLowerCase()) return
+        extname(e.name) !== extname(e.rel).toLowerCase()) return null
     }
     return { ...data, token }
   } catch {
-    return undefined
+    return null
   }
 }
 
@@ -154,6 +158,8 @@ export function createMediaCache(options: { dir: string; peerId: string; protect
   async function load(): Promise<CachedMedia | undefined> {
     await directory('open')
     const manifest = await readIndex()
+    // 索引存在但损坏时不能退回首次同步前的本地素材，也不能信任其中的回收清单。
+    if (manifest === null) return { root, rev: '', entries: [], damaged: true }
     if (!manifest) return
     const entries: Manifest['entries'] = []
     for (const entry of manifest.entries) {

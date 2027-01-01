@@ -63,6 +63,9 @@ describe('货号素材设置的校验', () => {
   it('选后台同步时不要求本地文件夹，切回本地后仍提醒', () => {
     const settings = pm({ enabled: true, source: 'admin', playMode: 'window' })
     expect(checkProductMedia(settings).warnings).toEqual([])
+    const ctx = { stopWords: [], obsEnabled: true, usingCache: true }
+    expect(checkProductMedia(pm({ enabled: true, playMode: 'window' }), ctx).warnings).toEqual([])
+    expect(checkProductMedia({ ...settings, source: 'local' }, ctx).warnings[0]?.message).toContain('还没选素材总文件夹')
     expect(checkProductMedia({ ...settings, source: 'local' }).warnings[0]?.message).toContain('还没选素材总文件夹')
   })
   it('默认设置没有错', () => {

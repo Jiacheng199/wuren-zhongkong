@@ -126,7 +126,13 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
   let controller: ReturnType<typeof createMediaController>
 
   // 货号素材：设置单独一份；产品信息表用 L 路的 catalog；素材文件夹索引
-  const productStore = createProductSettingsStore({ dir: options.userDataDir, context: () => ({ stopWords: store.get().stopWords, obsEnabled: store.get().obs.enabled }) })
+  const productStore = createProductSettingsStore({
+    dir: options.userDataDir,
+    context: () => {
+      const { sync, usingCache } = product.view()
+      return { stopWords: store.get().stopWords, obsEnabled: store.get().obs.enabled, sync, usingCache }
+    }
+  })
   const mediaPins = createMediaPins(options.userDataDir, () => product.collect())
   const product = createProductMediaService({
     sync: { dir: options.userDataDir, isLive: () => engine.getState().liveStartedAt !== undefined, protected: mediaPins.protected },

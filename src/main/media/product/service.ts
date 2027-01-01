@@ -16,6 +16,7 @@ import { realTimers } from '../controller'
 import type { MediaCue } from '../types'
 import { intentLabel, matchProductIntent } from './intent'
 import { createMediaSync } from './mediaSync'
+import { defaultProductSource } from './settings'
 import { currentQuery, linkLabel, resolveProductMedia, styleNoOf, type ExplainInfo, type ProductResolution, type ResolveContext } from './resolver'
 import { filesForCode, indexCachedMedia, indexCatalogFiles, pickProductFiles, scanProductMedia, tokenFor, typesOfFile, type ProductMediaIndex } from './scan'
 import type { ProductCatalogView, ProductMediaSettings, ProductMediaType, ProductMediaView, ProductScanView, ProductTestRequest, ProductTestResult } from './types'
@@ -200,11 +201,13 @@ export function createProductMediaService(options: ProductMediaServiceOptions): 
   }
 
   const status = (): MediaSyncStatus => sync?.status() ?? { phase: 'local', files: 0, bytes: 0 }
+  const source = () => options.getSettings().source ?? defaultProductSource({ sync: status(), usingCache: index?.cached })
 
   const context = (): ResolveContext => {
     const c = options.getContext()
     const settings = options.getSettings()
-    return { ...c, catalog: options.getCatalog(), index, settings: index?.cached ? { folder: index.root, types: settings.types } : settings }
+    const unavailable = !index && source() === 'admin' ? '还没有可用的同步素材，请检查管理后台的同步状态' : undefined
+    return { ...c, catalog: options.getCatalog(), index, unavailable, settings: index?.cached ? { folder: index.root, types: settings.types } : settings }
   }
 
   const catalogView = (): ProductCatalogView => {
@@ -233,7 +236,11 @@ export function createProductMediaService(options: ProductMediaServiceOptions): 
       if (previous?.cached && !index?.byToken.has(previous.token)) sync?.collect()
     },
     settingsChanged() {
-      if (options.getSettings().source === 'local') clearCache()
+      const settings = options.getSettings()
+      if (settings.source === 'local') {
+        clearCache()
+        if (status().phase !== 'local' && settings.folder) scannedFolder = ''
+      }
       sync?.settingsChanged()
       refresh()
     },
@@ -242,9 +249,7 @@ export function createProductMediaService(options: ProductMediaServiceOptions): 
       changed()
     },
     async rescan() {
-      const source = options.getSettings().source
-      const { phase } = status()
-      if (!sync || source === 'local' || (!source && !index?.cached && (phase === 'unsupported' || phase === 'unpaired'))) return scanLocal()
+      if (!sync || source() === 'local') return scanLocal()
       sync.retry()
       return scanView() ?? { folder: '', scanning: false, codes: 0, files: 0 }
     },
@@ -282,7 +287,7 @@ export function createProductMediaService(options: ProductMediaServiceOptions): 
       const item = r.item
       const styleNo = styleNoOf(item)
       const base = { ...head, matchedBy: r.by, ...(styleNo ? { styleNo } : {}), skus: item.skuCodes }
-      if (!index) return { ok: false, ...base, message: settings.folder ? (scanError ?? '素材文件夹还没扫描好') : '还没选素材总文件夹' }
+      if (!index) return { ok: false, ...base, message: ctx.unavailable ?? (settings.folder ? (scanError ?? '素材文件夹还没扫描好') : '还没选素材总文件夹') }
       const groups = [...item.skuCodes.map((code) => ({ code, kind: 'sku' as const })), ...(styleNo ? [{ code: styleNo, kind: 'spu' as const }] : [])].map((g) => ({
         ...g,
         files: filesForCode(index!, g.code).map((f) => ({ name: f.rel, types: typesOfFile(f, settings.types).map((t) => t.name) }))

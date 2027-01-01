@@ -97,6 +97,7 @@ export function createMediaSync(options: Options) {
   let activeId: string | undefined
   let cache: ReturnType<typeof createMediaCache> | undefined
   let snapshot: CachedMedia | undefined
+  let needsRepair = false
   let state: MediaSyncStatus = { phase: 'unpaired', files: 0, bytes: 0 }
   let generation: AbortController | undefined
   let stopped = false
@@ -142,7 +143,8 @@ export function createMediaSync(options: Options) {
     let backoff = 1000
     function accept(next: CachedMedia | undefined) {
       signal.throwIfAborted()
-      publish(next)
+      needsRepair = !!next?.damaged
+      if (!needsRepair || !snapshot) publish(next)
       checkAt = Date.now() + recheckMs
       collect()
     }
@@ -154,7 +156,8 @@ export function createMediaSync(options: Options) {
       try {
         if (!checkAt || (!request && Date.now() >= checkAt)) await check()
         if (!request) {
-          report({ phase: peer?.unsupported ? 'unsupported' : 'offline', ...counts })
+          if (needsRepair) report({ phase: 'error', error: MEDIA_SYNC_ERRORS.EINVAL, ...counts })
+          else report({ phase: peer?.unsupported ? 'unsupported' : 'offline', ...counts })
           return
         }
         const start = Date.now()
@@ -169,7 +172,7 @@ export function createMediaSync(options: Options) {
           // 跨断线保留上次成功的游标，补收离线期间的重试请求。
           const retry = checkedCursor && checkedCursor !== cursor
           if (head.rev === snapshot?.rev && (retry || Date.now() >= checkAt)) await check()
-          if (snapshot?.rev !== head.rev) {
+          if (needsRepair || snapshot?.rev !== head.rev) {
             report({ phase: 'checking', ...counts })
             const entries = await manifest(head, request, signal, options)
             const fetch = downloader(head.rev, request, signal, options)
@@ -212,6 +215,7 @@ export function createMediaSync(options: Options) {
     if (activeId !== id) {
       activeId = id
       cache = undefined
+      needsRepair = false
       checkAt = 0
       checkedCursor = ''
       publish(undefined)
