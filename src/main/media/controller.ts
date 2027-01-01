@@ -103,6 +103,8 @@ export interface MediaControllerDeps {
   /** OBS 连接状态（给界面看） */
   obsStatus?(): MediaStatus['obs']
   onStatus?(status: MediaStatus): void
+  /** 交给播放器前保留本机文件令牌，结束后释放，供货号素材在换库期间继续读取。 */
+  onPlayingFile?(token: string | undefined): void
   timers?: Timers
   /** 发出播放指令后多久还没开始就算失败，默认 5000 */
   startTimeoutMs?: number
@@ -278,10 +280,16 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
     notify()
   }
 
-  const finish = (c: Current, status: MediaLogStatus, detail?: string): void => {
+  const release = (c: Current): void => {
     if (current !== c) return
     clearTimer(c)
     current = undefined
+    if (c.cue.playMode !== 'obs' || c.cue.obs?.localFile) safe('释放播放文件', () => deps.onPlayingFile?.(undefined))
+  }
+
+  const finish = (c: Current, status: MediaLogStatus, detail?: string): void => {
+    if (current !== c) return
+    release(c)
     lastEndedAt = timers.now()
     log({ at: timers.now(), cueId: c.cue.id, name: c.cue.name, kind: c.cue.source.type, origin: c.origin, status, ...(detail ? { detail } : {}) })
     last = { name: c.cue.name, ok: status === 'succeeded', ...(status === 'cancelled' ? { stopped: true } : {}), ...(detail ? { detail } : {}), at: timers.now() }
@@ -314,6 +322,7 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
     current = c
     lastPlayedAt.set(cue.id, c.since)
     try {
+      if (target.localFile) deps.onPlayingFile?.(cue.source.file)
       deps.player.play({
         playId: c.playId,
         cueId: cue.id,
@@ -326,7 +335,7 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
         obs: { ...target }
       })
     } catch (e) {
-      current = undefined
+      release(c)
       return fail(cue, origin, `OBS 切场景出错，画面没切：${errText(e)}`)
     }
     c.timer = timers.setTimeout(() => {
@@ -359,6 +368,7 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
     current = c
     lastPlayedAt.set(cue.id, c.since)
     try {
+      deps.onPlayingFile?.(file)
       deps.player.play({
         playId: c.playId,
         cueId: cue.id,
@@ -370,7 +380,7 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
         loop: cue.loop === true
       })
     } catch (e) {
-      current = undefined
+      release(c)
       return fail(cue, origin, `播放窗口打不开：${errText(e)}`)
     }
     c.timer = timers.setTimeout(() => {
@@ -655,9 +665,9 @@ export function createMediaController(deps: MediaControllerDeps): MediaControlle
       if (offlineTimer !== undefined) timers.clearTimeout(offlineTimer)
       offlineTimer = undefined
       if (current) {
-        safe('停止播放', () => deps.player.stop(current?.playId))
-        clearTimer(current)
-        current = undefined
+        const c = current
+        safe('停止播放', () => deps.player.stop(c.playId))
+        release(c)
       }
       trigger.reset()
     }
