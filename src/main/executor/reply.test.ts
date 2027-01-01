@@ -361,13 +361,106 @@ describe('回复评论：内容对不上就不按回车', () => {
     expect(bridge.state.reply.sent).toEqual([])
   })
 
-  it('一个字都没进去：不按回车', async () => {
+  it('50 字第一次全没进去：只补填一次原文，只按一次回车', async () => {
+    const { bridge, run } = setup()
+    const text = '亲，今天发'.repeat(10)
+    bridge.faults.insertTruncate = 0
+    bridge.hooks.afterInsert = () => { delete bridge.faults.insertTruncate }
+    expect(await run(reply(text))).toMatchObject({ ok: true, verified: true })
+    expect(bridge.inserts).toEqual([text, text])
+    expect(bridge.clicks).toHaveLength(1)
+    expect(bridge.keys).toEqual(['Enter'])
+    expect(bridge.state.reply.sent).toEqual([text])
+  })
+
+  it('两次都没进去：明确告知补填后仍为空，不按回车', async () => {
     const { bridge, run } = setup()
     bridge.faults.insertTruncate = 0
     const result = await run(reply())
     expect(result.ok).toBe(false)
-    expect(result.detail).toContain('框里是“”（0 个字），没有按回车。回复框是空的')
+    expect(result.detail).toContain('补填一次后回复框仍为空')
+    expect(bridge.inserts).toEqual([TEXT, TEXT])
     expect(bridge.keys).toEqual([])
+  })
+
+  it.each(['部分文字', '失焦', '只读'])('等待时短暂出现%s又恢复为空：不补填', async (fault) => {
+    const { bridge, run } = setup()
+    bridge.faults.insertTruncate = 0
+    const box = bridge.state.reply
+    bridge.hooks.afterInsert = () => {
+      if (fault === '部分文字') box.value = TEXT.slice(0, 2)
+      if (fault === '失焦') box.focus = 'host'
+      if (fault === '只读') bridge.faults.replyReadonly = true
+      setTimeout(() => { box.value = ''; box.focus = 'reply'; bridge.faults.replyReadonly = false }, 50)
+    }
+    expect(await run(reply())).toMatchObject({ ok: false })
+    expect(bridge.inserts).toEqual([TEXT])
+    expect(bridge.keys).toEqual([])
+  })
+
+  it.each(['主播消息框', '运营操作记录', '框内文字'])('无法核对%s：不补填', async (fault) => {
+    const { bridge, run } = setup()
+    bridge.faults.insertTruncate = 0
+    const read = bridge.readInput
+    bridge.readInput = async key => {
+      const box = await read(key)
+      if (bridge.inserts.length) {
+        if (fault === '主播消息框' && key === 'hostMessageInput') return { found: false, count: 0 }
+        if (fault === '运营操作记录') delete box.operatorInputCount
+        if (fault === '框内文字' && key === 'commentInput') delete box.value
+      }
+      return box
+    }
+    expect(await run(reply())).toMatchObject({ ok: false })
+    expect(bridge.inserts).toEqual([TEXT])
+    expect(bridge.keys).toEqual([])
+  })
+
+  it('补填后主播消息框只在一次核对时失踪：停手，不按回车', async () => {
+    const { bridge, run } = setup()
+    bridge.faults.insertTruncate = 0
+    bridge.hooks.afterInsert = () => { delete bridge.faults.insertTruncate }
+    const read = bridge.readInput
+    let missed = false
+    bridge.readInput = async key => {
+      if (!missed && bridge.inserts.length === 2 && key === 'hostMessageInput') {
+        missed = true
+        return { found: false, count: 0 }
+      }
+      return read(key)
+    }
+    expect(await run(reply())).toMatchObject({ ok: false })
+    expect(bridge.inserts).toEqual([TEXT, TEXT])
+    expect(bridge.keys).toEqual([])
+  })
+
+  it('等到第一段原文：核对一致直接发，不补填', async () => {
+    const { bridge, run } = setup()
+    bridge.faults.insertTruncate = 0
+    bridge.hooks.afterInsert = () => void setTimeout(() => { bridge.state.reply.value = TEXT }, 50)
+    expect(await run(reply())).toMatchObject({ ok: true, verified: true })
+    expect(bridge.inserts).toEqual([TEXT])
+    expect(bridge.keys).toEqual(['Enter'])
+    expect(bridge.state.reply.sent).toEqual([TEXT])
+  })
+
+  it('输入后先读到空框，后来出现与原文开头相同的草稿：不擅自清理', async () => {
+    const { bridge, run } = setup()
+    bridge.faults.insertTruncate = 0
+    bridge.hooks.afterInsert = () => void setTimeout(() => { bridge.state.reply.value = '亲，' }, 50)
+    expect(await run(reply())).toMatchObject({ ok: false })
+    expect(bridge.inserts).toEqual([TEXT])
+    expect(bridge.keys).toEqual([])
+    expect(bridge.state.reply.value).toBe('亲，')
+  })
+
+  it('输入后出现其他草稿：不补填、不回车、不删稿', async () => {
+    const { bridge, run } = setup()
+    bridge.hooks.afterInsert = () => { bridge.state.reply.value = '运营草稿' }
+    expect(await run(reply())).toMatchObject({ ok: false })
+    expect(bridge.inserts).toEqual([TEXT])
+    expect(bridge.keys).toEqual([])
+    expect(bridge.state.reply.value).toBe('运营草稿')
   })
 
   it('核对通过之后、按回车之前内容变了：不按回车', async () => {

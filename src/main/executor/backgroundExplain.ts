@@ -515,8 +515,17 @@ export function installBackgroundExplain(
                 hit.rect.width !== rect.width || hit.rect.height !== rect.height) throw new ButtonMovedError('评论回复框的位置有变化')
             markInput()
           }),
-          insertText: async (text, s) => { await verify(); typing = true; markInput(); return back.insertText(text, s) },
-          pressEnter: async s => { await back.pressEnter(s, async () => { await verify(); markInput() }); entered = true },
+          verifyReplyInput: verify,
+          insertText: (text, s) => { check(); typing = true; markInput(); return back.insertText(text, s) },
+          pressEnter: async (s, recheck) => {
+            await back.pressEnter(s, async () => {
+              await verify()
+              if (recheck) await recheck()
+              check()
+              markInput()
+            })
+            entered = true
+          },
           pressKey: (key, n, s) => { check(); markInput(); return back.pressKey(key, n, s, check) }
         }, signal)
         over = true

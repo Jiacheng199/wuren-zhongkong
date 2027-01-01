@@ -60,9 +60,10 @@ export interface ReplyBridge {
   readComments(): Promise<ReplyComment[]>
   /** 从现在起留意页面上弹出来的平台提示 ms 毫秒，只读。返回值用来读这一次留意到的文字，过后也能读；又开始留意下一条了就是 undefined */
   watchTips?(ms: number): Promise<(() => Promise<string[] | undefined>) | undefined>
+  verifyReplyInput?(): Promise<void>
   /** 把一段文字送进当前有输入焦点的元素 */
   insertText(text: string, signal?: AbortSignal): Promise<void>
-  pressEnter(signal?: AbortSignal): Promise<void>
+  pressEnter(signal?: AbortSignal, recheck?: () => Promise<void>): Promise<void>
   pressKey(key: string, times?: number, signal?: AbortSignal): Promise<void>
 }
 
@@ -193,6 +194,8 @@ async function sendReply(ctx: ReplyContext, record: ActionRecord, signal: AbortS
   let operatorCount: number | undefined
   /** 开始时“给主播发消息”的输入框里的内容（找不到这个框就是 undefined） */
   let hostBefore: string | undefined
+  let stableValue: string | undefined
+  let retried = false
   /** 发之前评论列表里有哪些 */
   let before: ReplyComment[] = []
   /** 按回车的时刻 */
@@ -281,10 +284,13 @@ async function sendReply(ctx: ReplyContext, record: ActionRecord, signal: AbortS
     if (!acceptable(box.placeholder)) throw new Bail(`找到的输入框提示语是“${box.placeholder ?? ''}”，不像评论回复框`, false)
     return box
   }
-  const checkHost = async (): Promise<void> => {
-    if (hostBefore === undefined) return
+  const checkHost = async (): Promise<boolean> => {
+    if (hostBefore === undefined) return false
     const host = await guarded(bridge.readInput(HOST_MESSAGE_INPUT))
     if (host.found && (host.value ?? '') !== hostBefore) throw new Bail('“给主播发消息”的输入框里的内容变了（文字可能进错了地方），请人工检查并删掉', false)
+    const unchanged = host.found && host.value === hostBefore
+    if (retried && !unchanged) throw new Bail('无法核对“给主播发消息”的输入框', false)
+    return unchanged
   }
   /** 反复读，直到 read 返回了东西或者超时 */
   const waitFor = async <T>(read: () => Promise<T | undefined>, timeoutMs: number): Promise<T | undefined> => {
@@ -302,11 +308,12 @@ async function sendReply(ctx: ReplyContext, record: ActionRecord, signal: AbortS
   /** 把软件自己输入的字删掉：只在运营没动过页面、焦点还在回复框上的时候做。返回给人看的一句话 */
   const tidyUp = async (): Promise<string> => {
     try {
+      await checkHost()
       const box = await readBox()
       const value = box.value ?? ''
       if (value === '') return '回复框是空的'
+      if (stableValue !== value || !text.startsWith(value)) return '回复框里有来源不明的文字，已保留，请运营自己处理'
       if (!box.focused) return `回复框里留着“${brief(value)}”，输入焦点已经不在它上面，没有再动，请手动删掉`
-      await checkHost()
       // 一个表情符号算两个编码单元，退格按得比字数多一点没关系：框空了再按不会有任何效果
       await sending(bridge.pressKey('Backspace', Math.min(250, value.length + 2), signal))
       check()
@@ -337,7 +344,7 @@ async function sendReply(ctx: ReplyContext, record: ActionRecord, signal: AbortS
     if ((first.value ?? '') !== '') return fail('回复框里有内容（可能是运营打了一半的字），没有动它，也没有发')
     operatorCount = first.operatorInputCount
     const host = await guarded(bridge.readInput(HOST_MESSAGE_INPUT))
-    hostBefore = host.found ? (host.value ?? '') : undefined
+    hostBefore = host.found ? host.value : undefined
     before = await guarded(readList())
 
     // 3. 点一下回复框
@@ -406,19 +413,44 @@ async function sendReply(ctx: ReplyContext, record: ActionRecord, signal: AbortS
     }
     if ((focused.value ?? '') !== '') throw new Bail('回复框里有内容（可能是运营刚打的字），没有动它', false)
     if (focused.editable === false) throw new Bail('评论回复框现在不能输入', false)
-    await checkHost()
+    const hostChecked = await checkHost()
 
     // 5. 输入
-    await sending(bridge.insertText(text, signal))
-    phase = 'typed'
-    check()
-    const typed = await waitFor(async () => {
+    const writable = (box: InputState): boolean =>
+      box.focused === true && box.editable === true && operatorCount !== undefined && box.operatorInputCount === operatorCount
+    const startedEmpty = first.value === '' && first.editable === true && focused.value === '' && writable(focused) && hostChecked
+    const recheck = async (expected: string): Promise<void> => {
+      await checkHost()
       const box = await readBox()
-      return box.value === text ? box : undefined
-    }, ctx.settleTimeoutMs)
-    await checkHost()
-    if (!typed) {
+      if (!writable(box) || box.value !== expected) throw new Bail('回复框状态或内容已变化，请运营检查', false)
+    }
+    for (;;) {
+      if (bridge.verifyReplyInput) await sending(bridge.verifyReplyInput())
+      if (bridge.verifyReplyInput || retried) await recheck('')
+      await sending(bridge.insertText(text, signal))
+      phase = 'typed'
+      check()
+      let firstRead = true
+      const typed = await waitFor(async () => {
+        const box = await readBox()
+        if (firstRead) stableValue = box.value
+        firstRead = false
+        if (retried && !writable(box)) throw new Bail('补填后回复框状态已变化，请运营检查', false)
+        if (stableValue !== box.value || !writable(box)) stableValue = undefined
+        return box.value === text ? box : undefined
+      }, ctx.settleTimeoutMs)
+      const hostOk = await checkHost()
+      if (typed) {
+        stableValue = text
+        break
+      }
       const now = await readBox()
+      if (now.value === '') {
+        if (retried) throw new Bail('补填一次后回复框仍为空', false)
+        if (!startedEmpty || stableValue !== '' || !hostOk || !writable(now)) throw new Bail('回复框为空，无法确认可以安全补填', false)
+        retried = true
+        continue
+      }
       throw new Bail(`回复框里的内容和要发的不一样：要发“${brief(text)}”（${[...text].length} 个字），框里是“${brief(now.value ?? '')}”（${[...(now.value ?? '')].length} 个字）`)
     }
     ctx.step('type', `回复框里已输入 ${[...text].length} 个字`)
@@ -434,7 +466,7 @@ async function sendReply(ctx: ReplyContext, record: ActionRecord, signal: AbortS
     await checkHost()
 
     // 7. 按回车
-    await sending(bridge.pressEnter(signal))
+    await sending(bridge.pressEnter(signal, () => recheck(text)))
     ctx.noteClick()
     sentAt = ctx.now()
     phase = 'sent'
