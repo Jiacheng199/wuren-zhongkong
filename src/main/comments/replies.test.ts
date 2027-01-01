@@ -365,14 +365,21 @@ describe('@ 对应的观众', () => {
     expect(submitted).toEqual([])
   })
 
-  it('整段超过 100 字不提', () => {
-    const answer = '好'.repeat(90)
-    const { say, submitted } = setup(on, [{ id: 'long', keywords: ['发货'], answer }])
-    say('一二三四五六七八九十', '什么时候发货？')
-    expect(submitted).toEqual([])
-    const off = setup({}, [{ id: 'long', keywords: ['发货'], answer }])
-    off.say('一二三四五六七八九十', '什么时候发货？')
-    expect(off.submitted).toHaveLength(1)
+  it.each([true, false])('标准答案恰好 50 字时发完整正文，mentionAuthor=%s', (mentionAuthor) => {
+    const answer = '好'.repeat(50)
+    const { say, submitted } = setup({ mentionAuthor }, [{ id: 'long', keywords: ['发货'], answer }])
+    say('测试用户', '什么时候发货？')
+    expect(submitted.map((r) => r.replyText)).toEqual([answer])
+  })
+
+  it.each([51, 90, 100])('标准答案正文 %i 字时，无论是否带 @ 都不提交，并记录原因', (length) => {
+    for (const mentionAuthor of [false, true]) {
+      const answer = '好'.repeat(length)
+      const { say, submitted, records } = setup({ mentionAuthor }, [{ id: 'long', keywords: ['发货'], answer }])
+      say('一二三四五六七八九十', '什么时候发货？')
+      expect(submitted).toHaveLength(0)
+      expect(records[0]?.skipReason).toBe('回复超过 50 字')
+    }
   })
 
   it('RD-0080：标准答案本身 <= 50 字但拼上 @昵称 超过 50 字时，去掉 @昵称 发送原文', () => {

@@ -1415,7 +1415,7 @@ describe('RD-0026：运营手动发的回复和运营点的讲解排队，互不
     const find = (id: string) => engine.getState().recent.find((r) => r.id === id)!
     const explained = (n: number) => engine.getState().recent.find((r) => r.kind === 'explain' && r.cartIndex === n)
     const show = (visible: boolean) => { view.setVisible(visible); front.emit('wzk-work-page-visibility', visible) }
-    return { engine, page, hooks, send, find, explained, show, stall: (on: boolean) => { stalled = on }, touch: () => { for (const fn of manual) fn({ kind: 'explain', text: '讲解', at: Date.now() }) }, dispose: () => { bg.dispose(); connection.dispose() } }
+    return { engine, source, page, hooks, send, find, explained, show, stall: (on: boolean) => { stalled = on }, touch: () => { for (const fn of manual) fn({ kind: 'explain', text: '讲解', at: Date.now() }) }, dispose: () => { bg.dispose(); connection.dispose() } }
   }
   const tick = (ms: number) => vi.advanceTimersByTimeAsync(ms)
   const typed = async (t: ReturnType<typeof setup>) => {
@@ -1424,6 +1424,33 @@ describe('RD-0026：运营手动发的回复和运营点的讲解排队，互不
   }
   beforeEach(() => { vi.useFakeTimers() })
   afterEach(() => { vi.useRealTimers() })
+
+  it.each([
+    ['首次输入', false, 0],
+    ['首次输入后的回车', false, 1],
+    ['补填', true, 1],
+    ['补填后的回车', true, 2]
+  ] as const)('后台在%s前核对直播场次时出现草稿：停手保留草稿', async (_, dropped, writes) => {
+    const t = setup()
+    const insert = vi.spyOn(t.source, 'insertText')
+    if (dropped) {
+      insert.mockResolvedValueOnce()
+      const read = t.source.readInput
+      t.source.readInput = async key => key === 'hostMessageInput'
+        ? { found: true, count: 1, value: '', operatorInputCount: 0 } : read(key)
+    }
+    const snapshot = t.source.getSnapshot
+    t.source.getSnapshot = async () => {
+      if (t.page.focused && insert.mock.calls.length === writes) t.page.box = '运营草稿'
+      return snapshot()
+    }
+    const id = t.send()
+    await tick(5000)
+    expect(insert).toHaveBeenCalledTimes(writes)
+    expect(t.page).toMatchObject({ box: '运营草稿', replies: [] })
+    expect(t.find(id)).toMatchObject({ status: 'failed' })
+    t.dispose()
+  })
 
   it.each([0, 100])('回复正在发（点“发送”后 %i 毫秒），运营又点了讲解：回复发完再讲，回复框是空的', async (ms) => {
     const t = setup()

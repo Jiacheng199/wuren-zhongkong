@@ -61,6 +61,47 @@ function verifyKit(app: App) {
 }
 
 describe.skipIf(!enabled)('联调：回复发没发出去说得准', { timeout: 180_000 }, () => {
+  it('后台自动回复 50 字，第一次输入未落入空框时完整填入，回车只按一次', async () => {
+    requireBuild()
+    const text = '这款鞋子可以正常保修'.repeat(5)
+    expect([...text]).toHaveLength(50)
+    const base = mockConfig()
+    const app = await launchWithScreen({
+      config: {
+        ...base,
+        levels: { F1: 'hint', F2: 'confirm', F3: 'hint' },
+        limits: { ...base.limits, autoCountdownSec: 0 },
+        commentReply: { enabled: true, level: 'auto', minIntervalSec: 10, maxPerSession: 60, mentionAuthor: false },
+        comments: { answers: [{ id: 'warranty', answer: text, keywords: ['保修'] }] }
+      },
+      replay: '01:59 欢迎大家'
+    })
+    try {
+      const m = verifyKit(app)
+      await app.run("h.need('console').setBackgroundThrottling(false)")
+      await m.k.switchPage('static=1')
+      await m.k.resume()
+      await until('已能自动回复', async () => (await m.k.uptime()) > 14, 30_000)
+      await app.js('page', `(() => {
+        const box = window.__mock.replyBox()
+        box.maxLength = 50
+        window.attempts = { writes: 0, enters: 0 }
+        box.addEventListener('beforeinput', e => {
+          if (e.inputType === 'insertText' && ++window.attempts.writes === 1) e.preventDefault()
+        })
+        box.addEventListener('keydown', e => { if (e.key === 'Enter') window.attempts.enters++ })
+      })()`)
+      await m.viewerSays('模拟观众', '这个有保修吗')
+      const result = await m.tried(text)
+      const attempts = await app.js('page', 'window.attempts')
+      expect({ attempts, status: result.status }, result.detail).toEqual({ attempts: { writes: 2, enters: 1 }, status: 'succeeded' })
+      expect(await m.replies()).toEqual([text])
+      expect(await m.k.problems()).toEqual({ blocked: [], mainErrors: [], uiErrors: [] })
+    } finally {
+      await app.close()
+    }
+  })
+
   it('自动发送：平台不让发写原话；晚 8 秒才出现改成已发出、停用的重新打开；一直没有写没发出去，不挡讲解', async () => {
     requireBuild()
     const base = mockConfig()
