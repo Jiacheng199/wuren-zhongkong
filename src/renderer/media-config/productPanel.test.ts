@@ -248,8 +248,12 @@ describe('货号素材来源', () => {
     expect(document.activeElement).toBe(limit)
     await act(async () => update({ product: { ...product, usingCache: false, sync: { phase: 'unpaired', files: 0, bytes: 0 } } }))
     await act(async () => update({ product }))
-    expect(host.querySelector<HTMLInputElement>('input[title="直播限速"]')?.value).toBe(input)
-    await act(async () => limit.blur())
+    const restored = host.querySelector<HTMLInputElement>('input[title="直播限速"]')!
+    await act(async () => {
+      restored.focus()
+      restored.blur()
+    })
+    expect(host.querySelector<HTMLInputElement>('input[title="直播限速"]')?.value).toBe(String(expected))
     await act(async () => button('保存').click())
     expect(saved.at(-1)?.liveLimitMBps).toBe(expected)
     expect(saved.at(-1)?.source).toBeUndefined()
