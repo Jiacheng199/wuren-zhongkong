@@ -24,6 +24,7 @@ import { createMediaController } from './controller'
 import { createMediaJudge } from './intentJudge'
 import { toLogInput } from './log'
 import { transparencyProblem } from './look'
+import { mockPageSocketFactory } from './obs/connection'
 import { createObsSecretStore } from './obs/secret'
 import { createObsService, type ObsService } from './obs/service'
 import { createMediaFiles, MEDIA_DIR_NAME } from './files'
@@ -159,6 +160,7 @@ export function installMediaCues(options: InstallMediaOptions): MediaCues {
   const obs = createObsService({
     getSettings: () => store.get().obs,
     secret: obsSecret,
+    ...(!app.isPackaged && env['WZK_MOCK'] === '1' ? { socketFactory: mockPageSocketFactory } : {}),
     onChange: () => {
       controller?.notify()
       options.onObsChanged?.()

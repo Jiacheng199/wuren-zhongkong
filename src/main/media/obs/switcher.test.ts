@@ -2,10 +2,11 @@
  * OBS 切场景，和调度接在一起测（假 OBS + 假时钟）：切过去、播完切回、到时长切回、循环、一键接管切回、
  * 运营手动切走后不切回、场景不存在、没连上、断线、停止口令。
  */
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { createMediaController, type MediaLogEntry } from '../controller'
 import { cue, fakePlayer, fakeTimers, settingsWith } from '../testkit'
 import type { MediaCue, MediaCueSettings } from '../types'
+import { mockPageSocketFactory } from './connection'
 import { FakeObs, flush } from './fakeObs'
 import { createObsSecretStore } from './secret'
 import { createObsService, sceneNames } from './service'
@@ -256,6 +257,30 @@ describe('OBS 切场景', () => {
 })
 
 describe('OBS 状态和场景列表', () => {
+  it('模拟页不会自动或手动连接本机默认 OBS，其他端口仍能连接假 OBS', async ({ onTestFinished }) => {
+    const obs = new FakeObs()
+    const ws = vi.fn(function (url: string, protocols: string[]) {
+      return obs.factory(url, protocols)
+    })
+    vi.doMock('ws', () => ({ default: ws }))
+    onTestFinished(() => vi.doUnmock('ws'))
+    const service = createObsService({
+      getSettings: () => ({ enabled: true, url: 'ws://127.0.0.1:4455' }),
+      secret: memSecret(),
+      socketFactory: mockPageSocketFactory,
+      timers: fakeTimers(),
+      onReport: vi.fn()
+    })
+    service.start()
+    const result = await service.test('ws://127.0.0.1:4455/')
+    await flush()
+    expect(ws).not.toHaveBeenCalled()
+    expect(service.view()).toMatchObject({ state: 'authFailed', message: expect.stringContaining('模拟') })
+    expect(result).toMatchObject({ ok: false, message: expect.stringContaining('模拟') })
+    expect(await service.test('ws://127.0.0.1:54321')).toMatchObject({ ok: true, currentScene: '直播' })
+    expect(ws.mock.calls[0]?.[0]).toBe('ws://127.0.0.1:54321')
+    service.stop()
+  })
   it('连上后读到场景列表（按 OBS 界面里的顺序）和当前场景；界面看得到连接状态和密码填没填', async () => {
     const t = await setup()
     expect(t.controller.getStatus().obs).toMatchObject({ enabled: true, state: 'connected', scenes: ['直播', '离开画面'], currentScene: '直播', hasPassword: false, obsVersion: '31.0.0' })
