@@ -72,7 +72,7 @@ export interface PageReader {
    * 购物车列表画出了哪些行、能往哪边滚。没有一行露在屏幕里时，会把中间那一行滚进屏幕再看一次；
    * passive = true 时只看不动（页面探查用）。
    */
-  cartView(passive?: boolean): CartView
+  cartView(passive?: boolean, onExplaining?: (snap: PageSnapshotEx) => void): CartView
   /** 后备：把商品列表所在的滚动区域往下滚 deltaY 像素（负数往上），返回实际滚了多少。读不到商品行时不动 */
   scrollCart(deltaY: number, trackScroll?: boolean): number
   /** 还原隐藏工作页滚动前记录的各容器横纵向位置，返回实际还原的容器数 */
@@ -536,14 +536,14 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
         .some(el => geometry.rendered(el) && /排序|筛选|待上架商品|销量|价格|商品序号/.test(el.getAttribute('aria-label') || el.textContent || ''))
   }
 
-  function snapshot(): PageSnapshotEx {
+  function snapshot(prior?: { scan: Scan; cart: ListRead }): PageSnapshotEx {
     const url = deps.href()
     const snap: PageSnapshotEx = { at: now(), url, page: 'other', loggedIn: true, live: false, cart: [], grants: [], missing: [] }
     if (!rules) {
       snap.missing.push('rules')
       return snap
     }
-    const s = scan()
+    const s = prior?.scan ?? scan()
     snap.page = pageKind(s, url)
     if (doc.defaultView?.navigator?.onLine === false) snap.offline = true
     snap.loggedIn = snap.page !== 'login'
@@ -564,9 +564,8 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     if (snap.live && account && shop && room && (url.startsWith('file:') ||
         [account, shop, room].every(id => /^[1-9]\d{0,21}$/.test(id)))) snap.liveIdentity = { account, shop, room }
 
-    const checkList = (key: string): ReadRow[] => {
+    const checkList = (key: string, read = readList(s, key)): ReadRow[] => {
       const rule = ruleSet[key]
-      const read = readList(s, key)
       if (!rule || rule.kind !== 'list' || !read) return []
       read.missingFields.forEach((f) => missing.add(`${key}.${f}`))
       read.missingButtons.forEach((b) => missing.add(`${key}.${b}`))
@@ -576,7 +575,7 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     }
 
     const cart: CartItem[] = []
-    const cartRows = checkList(RULE_KEYS.cart)
+    const cartRows = checkList(RULE_KEYS.cart, prior?.cart)
     for (const row of cartRows) {
       const cartIndex = cartIndexOf(row)
       if (cartIndex === undefined) {
@@ -770,7 +769,7 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
     return POPUP_WORDS.some((word) => text.includes(word))
   }
 
-  function cartView(passive = false): CartView {
+  function cartView(passive = false, onExplaining?: (snap: PageSnapshotEx) => void): CartView {
     const empty: CartView = { rows: [], visibleHeight: 0, rowHeight: 0 }
     if (!rules) return empty
     type Box = { x: number; y: number; width: number; height: number }
@@ -782,7 +781,13 @@ export function createPageReader(deps: PageReaderDeps): PageReader {
       return right > x && bottom > y ? { x, y, width: right - x, height: bottom - y } : undefined
     }
     const read = (): { rows: ReadRow[]; view: CartView; coveredOnly: boolean; near?: ReadRow } => {
-      const rows = (readList(scan(), RULE_KEYS.cart)?.rows ?? []).filter((r) => cartIndexOf(r) !== undefined)
+      const s = scan()
+      const cart = readList(s, RULE_KEYS.cart)
+      const rows = (cart?.rows ?? []).filter((r) => cartIndexOf(r) !== undefined)
+      // 虚拟列表的缓冲行可能在下次定时采集前就消失，复用这次读到的整屏商品。
+      if (onExplaining && cart && rows.filter(r => r.flags['explaining']).length === 1) {
+        onExplaining(snapshot({ scan: s, cart }))
+      }
       const viewport = geometry.viewport()
       const screen: Box = { x: 0, y: 0, width: viewport.width, height: viewport.height }
       const view: CartView = { rows: [], visibleHeight: 0, rowHeight: medianHeight(rows) }
