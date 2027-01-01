@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { MEDIA_CHUNK, type MediaRequest } from '@shared/mediaLibrary'
 import type { EngineState } from '@shared/types'
+import { mp4 } from '../../../tests/mediaFixtures'
 import { createFileConfigStore } from '../config/store'
 import { createModelApiStore } from '../config/modelApi'
 import type { CachedMedia } from '../media/product/mediaCache'
@@ -63,7 +64,7 @@ it('管理后台同时推送给两台电脑，改名免传，掉盘保留，在�
     }
   })
   try {
-    const original = randomBytes(MEDIA_CHUNK + 7)
+    const original = mp4(randomBytes(MEDIA_CHUNK + 7))
     const first = 'X1-上脚.mp4'
     writeFileSync(join(root, first), original)
     await mediaLibrary.select(root)
@@ -79,9 +80,10 @@ it('管理后台同时推送给两台电脑，改名免传，掉盘保留，在�
     expect(chunks()).toBe(4)
     expect(a.current()?.path).toBe(pathA)
     a.play(pathA)
-    writeFileSync(join(root, second), '替换')
+    const replacement = mp4('替换')
+    writeFileSync(join(root, second), replacement)
     await eventually(() => {
-      for (const pc of [a, b]) expect(readFileSync(pc.current()!.path, 'utf8')).toBe('替换')
+      for (const pc of [a, b]) expect(readFileSync(pc.current()!.path)).toEqual(replacement)
       expect(existsSync(pathB)).toBe(false)
     })
     expect(readFileSync(pathA).equals(original)).toBe(true)
@@ -96,7 +98,7 @@ it('管理后台同时推送给两台电脑，改名免传，掉盘保留，在�
     await eventually(() => {
       for (const pc of [a, b]) {
         expect(pc.sync.status().phase).toBe('error')
-        expect(readFileSync(pc.current()!.path, 'utf8')).toBe('替换')
+        expect(readFileSync(pc.current()!.path)).toEqual(replacement)
       }
     })
     rmSync(root, { recursive: true })

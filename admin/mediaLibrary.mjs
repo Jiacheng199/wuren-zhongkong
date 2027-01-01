@@ -15,45 +15,73 @@ async function mediaDirectory(path) {
   return st
 }
 
-// 复制暂停时文件时间和大小也会稳定。只跳读已识别的容器头，核对声明的长度。
+// 复制可能恰好停在完整的文件头之后。跳读容器头，确认必要的媒体块也已写入。
 async function checkMediaContent(file, size, rel) {
   const ext = extname(rel).toLowerCase()
-  if (!['.wav', '.mp4', '.m4a'].includes(ext)) return
-  const incomplete = () => new Error('素材文件不完整，请检查文件是否复制完成')
-  const header = Buffer.alloc(16)
+  const incomplete = () => new Error(`「${rel}」内容不完整或格式不符，请确认文件可播放后重新扫描`)
+  const header = Buffer.alloc(ext === '.webm' ? Math.min(4096, size) : 16)
   async function read(offset) {
     const length = Math.min(header.length, size - offset)
     if ((await file.read(header, 0, length, offset)).bytesRead !== length) throw mediaChanged()
   }
+  if (size < 8) throw incomplete()
   await read(0)
+  if (ext === '.webm') {
+    const segment = header.indexOf(Buffer.from('18538067', 'hex'), 4)
+    if (header.readUInt32BE() !== 0x1a45dfa3 || segment < 0 || segment + 5 >= size) throw incomplete()
+    return
+  }
+  if (ext === '.mp3') {
+    if (header.toString('latin1', 0, 3) === 'ID3') {
+      const tag = header.subarray(6, 10)
+      if (tag.some(n => n > 127)) throw incomplete()
+      const start = 10 + tag.reduce((n, b) => n * 128 + b, 0)
+      if (start + 4 >= size) throw incomplete()
+      await read(start)
+    }
+    if ((header.readUInt16BE() & 0xffe0) !== 0xffe0) throw incomplete()
+    return
+  }
+  let metadata = false, payload = false
   if (ext === '.wav') {
-    if (header.toString('latin1', 0, 4) !== 'RIFF') return
-    const end = 8 + header.readUInt32LE(4)
+    const format = header.toString('latin1', 0, 4)
+    if (header.toString('latin1', 8, 12) !== 'WAVE' || !['RIFF', 'RIFX', 'RF64', 'BW64'].includes(format)) throw incomplete()
+    const length32 = () => format === 'RIFX' ? header.readUInt32BE(4) : header.readUInt32LE(4)
+    let end = 8 + length32(), largeData = 0
+    if (format === 'RF64' || format === 'BW64') {
+      if (size < 48 || header.toString('latin1', 12, 16) !== 'ds64') throw incomplete()
+      await read(20)
+      end = 8 + Number(header.readBigUInt64LE())
+      largeData = Number(header.readBigUInt64LE(8))
+    }
     if (end < 12 || end > size) throw incomplete()
-    if (header.toString('latin1', 8, 12) !== 'WAVE') return
     for (let pos = 12; pos < end;) {
       if (end - pos < 8) throw incomplete()
       await read(pos)
-      const length = header.readUInt32LE(4)
+      const kind = header.toString('latin1', 0, 4)
+      const length = kind === 'data' && length32() === 0xffffffff ? largeData : length32()
       if (length > end - pos - 8) throw incomplete()
+      if (kind === 'fmt ' && length >= 16) metadata = true
+      if (kind === 'data' && length > 0) payload = true
       pos += 8 + length + length % 2
     }
+    if (!metadata || !payload) throw incomplete()
     return
   }
-  if (!['ftyp', 'moov', 'mdat', 'moof', 'free', 'wide', 'skip'].includes(header.toString('latin1', 4, 8))) return
   for (let pos = 0; pos < size;) {
     if (size - pos < 8) throw incomplete()
     if (pos) await read(pos)
-    let length = header.readUInt32BE(0)
-    if (!length) return // 长度为 0 的块延伸到文件末尾。
-    if (length === 1) {
-      if (size - pos < 16) throw incomplete()
-      length = Number(header.readBigUInt64BE(8))
-      if (length < 16) throw incomplete()
-    }
-    if (length < 8 || length > size - pos) throw incomplete()
+    const kind = header.toString('latin1', 4, 8)
+    const short = header.readUInt32BE(0)
+    const prefix = short === 1 ? 16 : 8
+    if (size - pos < prefix) throw incomplete()
+    const length = short === 1 ? Number(header.readBigUInt64BE(8)) : short || size - pos
+    if (length < prefix || length > size - pos) throw incomplete()
+    if (kind === 'moov' && length > prefix) metadata = true
+    if (kind === 'mdat' && length > prefix) payload = true
     pos += length
   }
+  if (!metadata || !payload) throw incomplete()
 }
 
 // 文件名只来自本机扫描。打开前后核对路径和句柄，改名、替换或写入中的内容都不下发。
@@ -271,6 +299,11 @@ export function createMediaLibrary(dir) {
     const { op, offset, sha256 } = req
     if (!Number.isSafeInteger(offset) || offset < 0) return stale
     try {
+      if (op === 'page' && offset === 0 && !current.entries.length) {
+        // 空清单会清掉整份缓存，不能单凭掉盘前的扫描结果下发。
+        await rescan()
+        return active() ? { op, entries: [] } : stale
+      }
       if (op === 'page' && offset < current.entries.length) {
         await checkRoot()
         if (!active()) return stale

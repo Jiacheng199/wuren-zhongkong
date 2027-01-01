@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { MEDIA_CHUNK, MEDIA_SYNC_ERRORS, type MediaPeer, type MediaSyncStatus } from '@shared/mediaLibrary'
 import type { EngineState } from '@shared/types'
+import { mp4 } from '../../../tests/mediaFixtures'
 import { createModelApiStore } from '../config/modelApi'
 import { createFileConfigStore } from '../config/store'
 import { createDevice } from './device'
@@ -78,7 +79,7 @@ function client(code: string, status: MediaSyncStatus = { phase: 'checking', fil
 it('本机授权后只能通过系统选择文件夹，取消不改目录；两台直播电脑同时接收通知、分页和分块，重试只唤醒指定设备', async () => {
   const folder = join(dir, '素材')
   mkdirSync(folder)
-  const content = Buffer.alloc(MEDIA_CHUNK + 4, 23)
+  const content = mp4(Buffer.alloc(MEDIA_CHUNK + 4, 23))
   writeFileSync(join(folder, 'T1-上脚.mp4'), content)
   expect(await ui('chooseMediaFolder', {}, 'wrong')).toEqual({ status: 403 })
   expect(chooser).not.toHaveBeenCalled()
@@ -121,7 +122,7 @@ it('本机授权后只能通过系统选择文件夹，取消不改目录；两�
   await vi.waitFor(() => expect(mediaPosts).toBe(before + 2))
   expect(await ui('retryMedia', { id: a.id })).toEqual({ ok: true, queued: false })
   expect(await watchA).toMatchObject({ op: 'notice', cursor: expect.not.stringMatching(na.cursor), head: na.head })
-  writeFileSync(join(folder, 'T2.mp4'), 'new media')
+  writeFileSync(join(folder, 'T2.mp4'), mp4('new media'))
   expect(await ui('rescanMedia')).toMatchObject({ mediaLibrary: { files: 2 } })
   expect(await watchB).toMatchObject({ op: 'notice', head: { files: 2 } })
   expect(await rb({ ...chunk, offset: 0 }, signal)).toEqual({ op: 'stale' })

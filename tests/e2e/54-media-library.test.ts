@@ -10,6 +10,7 @@ import { WebSocketServer } from 'ws'
 import { expect, it } from 'vitest'
 import type { MediaSyncStatus } from '@shared/mediaLibrary'
 import { FakeObs } from '../../src/main/media/obs/fakeObs'
+import { mp4 } from '../mediaFixtures'
 import { launchApp, until, type App } from './app'
 import { cycleScript, enabled, kit, mockConfig, requireBuild } from './kit'
 
@@ -52,15 +53,16 @@ globalThis.fetch = (url, init) => String(url).startsWith('http://${mac}:18641/')
     app = await launchApp({ config: mockConfig({ products: [] }), env, replay })
     const local = join(app.dataRoot, '原素材')
     mkdirSync(local)
-    writeFileSync(join(local, 'S001-本地细节.mp4'), 'local')
+    writeFileSync(join(local, 'S001-本地细节.mp4'), mp4('local'))
     const folder = join(dir, '素材')
     mkdirSync(join(folder, 'S001'), { recursive: true })
     const video = join(folder, 'S001', '细节.mp4')
-    writeFileSync(join(folder, 'A001-细节.mp4'), 'fallback')
-    writeFileSync(video, 'first')
-    const sync = (phase: 'ready' | 'offline', content: string) => until(`缓存 ${content}，同步状态为 ${phase}`, async () => {
+    const fallback = mp4('fallback'), initial = mp4('first'), replacement = mp4('replacement')
+    writeFileSync(join(folder, 'A001-细节.mp4'), fallback)
+    writeFileSync(video, initial)
+    const sync = (phase: 'ready' | 'offline', content: Buffer) => until(`缓存 ${content.length} 字节的视频，同步状态为 ${phase}`, async () => {
       const status = await app.js<MediaSyncStatus | undefined>('console', 'window.wzkMedia.getStatus().then(s => s.product.sync)')
-      expect(status).toMatchObject({ phase, files: 2, bytes: Buffer.byteLength('fallback' + content) })
+      expect(status).toMatchObject({ phase, files: 2, bytes: fallback.length + content.length })
       return true
     }, 20_000)
     const localReady = () => until('原目录可用', () => app.js<boolean>('console', `window.wzkMedia.productTest({ productId: '${a}', text: '展示一下细节视频' }).then(r => r.chosen === 'S001-本地细节.mp4')`))
@@ -87,14 +89,14 @@ globalThis.fetch = (url, init) => String(url).startsWith('http://${mac}:18641/')
     await app.js('console', `window.wzk.adminPair('${mac}/${secret}')`)
     await localReady()
     await mediaLibrary.select(folder)
-    await sync('ready', 'first')
+    await sync('ready', initial)
     const first = await play(1, a)
-    expect(readFileSync(first, 'utf8')).toBe('first')
-    writeFileSync(video, 'replacement')
-    await sync('ready', 'replacement')
+    expect(readFileSync(first)).toEqual(initial)
+    writeFileSync(video, replacement)
+    await sync('ready', replacement)
     expect(obs.program).toBe('离开画面')
     expect(input()).toBe(first)
-    expect(readFileSync(first, 'utf8')).toBe('first')
+    expect(readFileSync(first)).toEqual(initial)
     await takeover()
 
     lan.closeAllConnections()
@@ -102,10 +104,10 @@ globalThis.fetch = (url, init) => String(url).startsWith('http://${mac}:18641/')
     const { dataRoot } = app
     await app.close({ keepData: true })
     app = await launchApp({ dataRoot, env, replay })
-    await sync('offline', 'replacement')
+    await sync('offline', replacement)
     const next = await play(2, b)
     expect(next).not.toBe(first)
-    expect(readFileSync(next, 'utf8')).toBe('replacement')
+    expect(readFileSync(next)).toEqual(replacement)
     await takeover()
     expect(await app.js('console', "window.wzkMedia.productGetSettings().then(s => window.wzkMedia.productSaveSettings({...s, source: 'local'}))")).toMatchObject({ ok: true, settings: { folder: local } })
     await localReady()
