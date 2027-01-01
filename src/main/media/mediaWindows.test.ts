@@ -132,13 +132,15 @@ const emit = (ch: string, sender: unknown, ...args: unknown[]) => {
 }
 
 let look: IdleLook = 'black'
+let obsEnabled = false
 let player: ReturnType<typeof createPlayerWindow>
 const reports: PlayerReport[] = []
 const latest = () => h.windows.at(-1)
 const cmd = (kind: 'audio' | 'video', playId = `p${Math.random()}`): PlayCommand => ({ playId, cueId: 'c', name: 'n', kind, url: 'u', volume: 1, output: {}, loop: false })
 
-function setup(l: IdleLook, openShown = true) {
+function setup(l: IdleLook, obs = false) {
   look = l
+  obsEnabled = obs
   player = createPlayerWindow({
     statePath: '/nonexistent/media-player-window.json',
     onReport: (r) => reports.push(r),
@@ -146,9 +148,10 @@ function setup(l: IdleLook, openShown = true) {
     onOpenChanged: () => undefined,
     openSettings: () => undefined,
     stop: () => undefined,
-    getLook: () => look
+    getLook: () => look,
+    obsEnabled: () => obsEnabled
   })
-  player.open(openShown && l !== 'hidden')
+  player.open()
   emit(MEDIA_IPC.playerReady, latest().webContents)
 }
 const started = (playId: string) => emit(MEDIA_IPC.playerReport, latest().webContents, { type: 'started', playId, durationMs: 1000 })
@@ -211,6 +214,8 @@ describe('透明模式：鼠标穿透', () => {
     expect(player.isAdjusting()).toBe(false)
     expect(latest().ignore).toBe(true)
     player.setAdjusting(true)
+    player.stop()
+    expect(player.isAdjusting()).toBe(true)
     vi.advanceTimersByTime(3 * 60_000)
     expect(player.isAdjusting()).toBe(false)
     expect(latest().ignore).toBe(true)
@@ -275,6 +280,87 @@ describe('换样子', () => {
     player.applyLook()
     expect(latest().visible).toBe(true)
     expect(latest().ignore).toBe(false)
+  })
+})
+
+describe('OBS 下的本地素材', () => {
+  it('黑屏设置也不弹窗，关窗后列设备和播放声音都不显示，仍能打开、调整和锁定', async () => {
+    setup('black', true)
+    expect(latest().ignoreAtShow).toEqual([])
+    latest().destroy()
+    const outputs = player.listOutputs()
+    const w = latest()
+    emit(MEDIA_IPC.playerReady, w.webContents)
+    emit(MEDIA_IPC.playerOutputs, w.webContents, w.webContents.sent.at(-1).reqId, [])
+    await outputs
+    player.play(cmd('audio', 'a'))
+    started('a')
+    expect(w.ignoreAtShow).toEqual([])
+    player.open(true)
+    expect(w.visible).toBe(true)
+    player.setAdjusting(true)
+    player.setAdjusting(false)
+    expect(w.visible).toBe(false)
+    w.destroy()
+    player.setAdjusting(true)
+    expect(latest().visible).toBe(true)
+    player.setAdjusting(false)
+    expect(latest().visible).toBe(false)
+  })
+  it.each(['ended', 'error', 'stop'])('本地视频只从本次 started 显示到 %s，忽略迟到的报告', (end) => {
+    setup('black', true)
+    latest().destroy()
+    player.play(cmd('video', 'v'))
+    const w = latest()
+    emit(MEDIA_IPC.playerReady, w.webContents)
+    started('old')
+    player.applyLook()
+    expect(w.ignoreAtShow).toEqual([])
+    started('v')
+    expect(w.ignoreAtShow).toEqual([true])
+    player.setAdjusting(true)
+    ended('old')
+    player.stop('old')
+    expect(player.isAdjusting()).toBe(true)
+    expect(w.visible).toBe(true)
+    if (end === 'stop') player.stop('v')
+    else emit(MEDIA_IPC.playerReport, w.webContents, { type: end, playId: 'v', message: '播放失败' })
+    started('v')
+    expect(w.visible).toBe(false)
+    expect.soft(player.isAdjusting()).toBe(false)
+    player.applyLook()
+    expect.soft(w.visible).toBe(false)
+    player.open(true)
+    vi.advanceTimersByTime(3 * 60_000)
+    expect(w.visible).toBe(true)
+  })
+  it.each(['greenscreen', 'transparent'] as const)('开关 OBS 时沿用 %s 窗口，声音不停止', (style) => {
+    setup(style)
+    const w = latest()
+    player.play(cmd('audio', 'a'))
+    started('a')
+    obsEnabled = true
+    player.applyLook()
+    expect(w.visible).toBe(false)
+    obsEnabled = false
+    player.applyLook()
+    expect(w.visible).toBe(true)
+    expect(w.webContents.sent).not.toContainEqual(expect.objectContaining({ type: 'stop' }))
+    expect(w.destroyed).toBe(false)
+  })
+  it('本地视频还没出画面时切到 OBS 立刻隐藏，关窗后切回仍用原来的绿幕', () => {
+    setup('greenscreen')
+    player.play(cmd('video', 'v'))
+    obsEnabled = true
+    player.applyLook()
+    expect(latest().visible).toBe(false)
+    started('v')
+    expect(latest().visible).toBe(true)
+    latest().destroy()
+    obsEnabled = false
+    player.applyLook()
+    expect(latest().visible).toBe(true)
+    expect(latest().opts.backgroundColor).toBe('#00FF00')
   })
 })
 
