@@ -39,6 +39,8 @@
 .ca-count.tone-danger { color: var(--danger); font-weight: 700; }
 .ca-send:not(:disabled) { border-color: var(--info); background: var(--info); color: #001428; font-weight: 700; }
 .ca-problem { font-size: 12px; line-height: 1.4; color: var(--danger); }
+/* 滚到回复框时给输入框和发送留 84px，底下避开一行主播消息。够高时再留出商品信息和千川数据到达后多占的一行。 */
+.wzk-scroll:has(.ca-form) { min-height: 132px; scroll-padding-bottom: clamp(0px, 100% - 84px, 104px); }
 /* 窗口矮、上面又有回复评论的卡片时，滚动区只剩一条缝（见 console.css）：正在写回复就多留一点，输入框和“发送”放得下。让出来的是卡片下面的状态格 */
 @media (max-height: 820px) {
   .wzk-fixed:has(.pcard-reply:first-child) + .wzk-scroll:has(.ca-form) { min-height: 92px; }
