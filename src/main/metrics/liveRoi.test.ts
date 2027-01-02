@@ -22,6 +22,9 @@ describe('selectLiveRoi', () => {
 
   it('营销成交为空时只允许全域分场的支付成交，不取含自然成交的总额', () => {
     expect(select({ marketingRevenue: null })).toStrictEqual({ status: 'data', observedAt: now, spend: 12.5 })
+    expect(select({ performanceSource: 'uni_promotion_room', marketingRevenue: undefined })).toMatchObject({
+      status: 'data', basis: 'payment', amount: 500, roi: 40
+    })
     expect(select({ performanceSource: 'uni_promotion_room', marketingRevenue: null })).toStrictEqual({
       status: 'data', observedAt: now, spend: 12.5, basis: 'payment', amount: 500, roi: 40
     })
@@ -64,7 +67,9 @@ describe('selectLiveRoi', () => {
 
   it('拒绝格式错误或负数金额，不能因此改用支付成交', () => {
     const promotion = { performanceSource: 'uni_promotion_room' }
-    for (const bad of [-1, NaN, Infinity, '0', false, undefined]) {
+    expect(select({ spendToday: undefined })).toEqual({ status: 'missing' })
+    expect(select({ ...promotion, marketingRevenue: null, revenue: undefined })).toEqual({ status: 'missing' })
+    for (const bad of [-1, NaN, Infinity, '0', false]) {
       expect(select({ spendToday: bad })).toStrictEqual({ status: 'missing' })
       expect(select({ ...promotion, marketingRevenue: bad })).toStrictEqual({ status: 'missing' })
       expect(select({ ...promotion, marketingRevenue: null, revenue: bad })).toStrictEqual({ status: 'missing' })

@@ -45,10 +45,10 @@ export function selectLiveRoi(payload: unknown, roomId: string, now: number): Li
   const data = { status: 'data', observedAt: Math.min(now, ...times), spend } as const
 
   // live_room 的 revenue 含自然成交，只有全域分场的支付成交能作备选。
-  if (marketingRevenue === null && performanceSource === 'live_room') return data
-  const amount = marketingRevenue === null ? room.revenue : marketingRevenue
+  if (marketingRevenue == null && performanceSource === 'live_room') return data
+  const amount = marketingRevenue ?? room.revenue
   if (!isMoney(amount)) return { status: 'missing' }
-  const basis = marketingRevenue === null ? 'payment' : 'marketing'
-  const roi = amount / spend
-  return { ...data, basis, amount, ...(Number.isFinite(roi) && { roi }) }
+  const basis = marketingRevenue == null ? 'payment' : 'marketing'
+  const roi = spend > 0 ? amount / spend : undefined
+  return { ...data, basis, amount, ...(roi !== undefined && Number.isFinite(roi) && { roi }) }
 }
