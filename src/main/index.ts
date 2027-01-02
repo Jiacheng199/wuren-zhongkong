@@ -162,7 +162,6 @@ function start(): void {
   let catalog: ReturnType<typeof createProductCatalog> | undefined
   /** 飞书产品信息表：Mac 后台读好、筛好发过来，换进 catalog（RD-0092） */
   let feishuSync: FeishuSync | undefined
-  let adminPeer: (() => { address: string; online: boolean }) | undefined
   /** 本场商品：页面上读到的列表，挂上产品信息表里的公开资料（RD-0092）。只在内存里查，不等网络 */
   const sessionProducts = () => {
     const { cart, currentExplain: ex } = engine.getState()
@@ -505,7 +504,6 @@ function start(): void {
       media: () => media?.sync,
       diagnostics: buildLiveDiagnostics
     })
-    adminPeer = () => device.manage()
     ipcMain.handle(IPC.adminPair, (_e, code?: string) => device.manage(code))
     app.once('before-quit', () => {
       device.stop()
@@ -730,7 +728,10 @@ function start(): void {
       catalog?.use(origin)
       return productTable().view()
     })
-    ipcMain.handle(IPC.getSessionProducts, () => sessionProductsView(sessionProducts(), catalog?.getStatus() ?? { count: 0 }, catalog))
+    ipcMain.handle(IPC.getSessionProducts, () => ({
+      ...sessionProductsView(sessionProducts(), catalog?.getStatus() ?? { count: 0 }, catalog),
+      replyBook: device.replyBookStatus()
+    }))
     ipcMain.handle(IPC.productMetricsGetState, () => productMetrics.getState())
     ipcMain.handle(IPC.openLiveScreen, (_e, rawVariant?: unknown, rawOptions?: unknown) => {
       const variant = rawVariant === 'shop' || rawVariant === 'talent' ? rawVariant : undefined
@@ -748,10 +749,10 @@ function start(): void {
       autoScreen.manualOpened()
       return main?.openLiveScreen ? main.openLiveScreen(variant, force ? { ...options, force } : options) : { ok: false, message: '主窗口尚未就绪' }
     })
-    return { imageRelay: device.imageRelay, acceptanceRelay: device.acceptanceRelay, getAdminPeerIp: device.getPeerIp, getMediaPeer: device.getMediaPeer }
+    return device
   }
 
-  const installPage = (mainWindow: MainWindow): void => {
+  const installPage = (mainWindow: MainWindow, getReplyBook: ReturnType<typeof createDevice>['getReplyBook']): void => {
     const webContents = mainWindow.page.webContents
     const ensureSessionDiag = (ses: Electron.Session): void => {
       if (useMock || screenDiagCleanups.has(ses)) return
@@ -990,6 +991,7 @@ function start(): void {
     // 匹配到标准答案时向引擎提“建议回复”；发不发、什么档位由引擎按配置和运营确认决定
     const replier = createReplyProposer({
       engine,
+      getReplyBook,
       getConfig: () => config.get().commentReply,
       // 模型接口由运营在开播配置里填；没配好就一个请求都不发
       getModelApi: () => getModelApi?.('reply'),
@@ -1003,7 +1005,7 @@ function start(): void {
     })
     comments = createCommentAssistant({
       onComment: (listener) => pageBridge.onComment(listener),
-      getAnswers: () => config.get().comments?.answers,
+      getAnswers: () => getReplyBook() ? [] : config.get().comments?.answers,
       getRules: () => config.get().comments?.rules,
       recorder: rec,
       replier
@@ -1023,7 +1025,7 @@ function start(): void {
         app.userAgentFallback = sanitizeAppUserAgent(app.userAgentFallback, app.getName(), 'wuren-zhongkong')
       }
       if (app.isPackaged && await blockForImportantUpdate()) return
-      const { imageRelay, acceptanceRelay, getAdminPeerIp, getMediaPeer } = registerIpc()
+      const { imageRelay, acceptanceRelay, getPeerIp: getAdminPeerIp, getMediaPeer, getReplyBook, manage } = registerIpc()
       logStore.prune()
       // 软件一打开就是暂停：留一条，复盘时算得清哪段时间没在自动工作
       logStore.append({ feature: 'F5', kind: 'appStart', summary: boot.crashed ? '软件重新打开（上次异常退出），已暂停' : '软件打开，已暂停' })
@@ -1100,8 +1102,8 @@ function start(): void {
       const productCatalog = createProductCatalog(app.getPath('userData'), () => config.get().products)
       catalog = productCatalog
       productCatalog.subscribe(prompterScreen.refreshProduct)
-      feishuSync = createFeishuSync(productCatalog, () => adminPeer?.() ?? { address: '', online: false })
-      installPage(main)
+      feishuSync = createFeishuSync(productCatalog, () => manage())
+      installPage(main, getReplyBook)
       rulesWatch.start()
       if (probeEnabled && bridge) startProbe(bridge, main.page.webContents)
       timeline.start()

@@ -3,7 +3,7 @@
 import { act, createElement as h, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ProductInfoStatus, SessionProductRow } from '@shared/productCatalog'
+import type { ProductInfoStatus, SessionProductRow, SessionProductsView } from '@shared/productCatalog'
 import type { CartReadStatus, Product, SessionConfig } from '@shared/types'
 import { defaultConfig } from '../../main/config/sanitize'
 import { CommentsPanel } from './CommentsPanel'
@@ -27,7 +27,7 @@ const VIEW = {
 const READ: CartReadStatus = { known: 4, totalConfirmed: true, total: 4, missing: 0, complete: true, state: 'idle', manual: false }
 const PRODUCT: Product = { id: 'p1', cartIndex: 1, title: '手动小白鞋', aliases: ['小白'], knowledge: { material: '真皮' } }
 
-const getSessionProducts = vi.fn(async (): Promise<Omit<typeof VIEW, 'withId' | 'catalog'> & { catalog: { count: number; error?: string } }> => VIEW)
+const getSessionProducts = vi.fn(async (): Promise<Omit<SessionProductsView, 'withId'>> => VIEW)
 const getCartRead = vi.fn(async (): Promise<CartReadStatus | null> => READ)
 const pageState = (titles: string[], liveStartedAt?: number) => ({ cart: titles.map((title, i) => ({ cartIndex: i + 1, title, explaining: false })), liveStartedAt })
 const getState = vi.fn(async () => pageState(TITLES, 1))
@@ -227,10 +227,75 @@ describe('手动商品表', () => {
 describe('评论回复：模型没有依据的提醒', () => {
   const WARN = '模型没有依据，不会有回复'
   const reply = { ...defaultConfig().commentReply!, enabled: true, source: 'model' as const }
-  const comments = (patch: Partial<SessionConfig> = {}) =>
-    h(CommentsPanel, { config: config({ commentReply: reply, ...patch }), onAnswers: vi.fn(), onKnowledge: vi.fn(), onReply: vi.fn(), onLimits: vi.fn(), onGo: vi.fn() })
+  const onComments = vi.fn<(comments: NonNullable<SessionConfig['comments']>) => void>()
+  const comments = (patch: Partial<SessionConfig> = {}, savedSource: 'admin' | 'local' = 'admin') =>
+    h(CommentsPanel, { config: config({ commentReply: reply, ...patch }), savedSource, onComments, onReply: vi.fn(), onLimits: vi.fn(), onGo: vi.fn() })
   beforeEach(() => {
     Object.assign(window.wzk, { getModelApi: async () => null })
+  })
+
+  const cached = { source: 'admin' as const, count: 2, products: 1, hasText: true, updatedAt: 123, paired: true, online: true }
+
+  it('共享库状态跟随本场商品刷新，切来源先保留本机内容，保存后才换库', async () => {
+    const local = { answers: [{ id: 'a', answer: '原答案', keywords: ['尺码'] }], knowledge: { text: '本机规则' } }
+    getSessionProducts.mockResolvedValue({ ...VIEW, replyBook: cached })
+    await render(comments({ comments: local }))
+    expect(host.textContent).toContain('共享知识库已生效')
+    expect(host.textContent).toContain('2 条问答')
+    expect(host.textContent).toContain('1 款商品')
+    expect(host.textContent).toContain('本机标准答案库')
+    expect(host.querySelector<HTMLTextAreaElement>('[aria-label="知识库"]')!.value).toBe('本机规则')
+    const [admin, pc] = host.querySelectorAll<HTMLInputElement>('[name="knowledgeSource"]')
+    expect(admin!.checked).toBe(true)
+    await click(pc)
+    const next = onComments.mock.calls[0]![0]
+    expect(next).toEqual({ ...local, knowledgeSource: 'local' })
+    await render(comments({ comments: next }))
+    expect(host.textContent).toContain('保存后改用本机知识库')
+    expect(host.textContent).toContain('共享知识库已生效')
+    await render(comments({ comments: next }, 'local'))
+    expect(host.textContent).toContain('正在使用本机知识库')
+    expect(host.textContent).not.toContain('共享知识库已生效')
+    expect(getSessionProducts).toHaveBeenCalledTimes(1)
+    await click(admin)
+    expect(onComments).toHaveBeenLastCalledWith({ ...local, knowledgeSource: 'admin' })
+    await render(comments({ comments: local }))
+    getSessionProducts.mockResolvedValue({ ...VIEW, replyBook: { ...cached, online: false } })
+    await tick()
+    expect(host.textContent).toContain('使用离线缓存')
+    getSessionProducts.mockResolvedValue({ ...VIEW, replyBook: { ...cached, error: '保存失败' } })
+    await tick()
+    expect(host.textContent).toContain('同步失败')
+    expect(host.textContent).toContain('保存失败')
+    expect(getSessionProducts).toHaveBeenCalledTimes(3)
+  })
+
+  it('共享库有问答时不误报无资料。清空后本机旧回答和商品知识不能充当依据，未同步才回到本机', async () => {
+    const empty = { rows: [], linked: 0, catalog: { count: 0 } }
+    const patch = { commentReply: { ...reply, source: 'answers' as const } }
+    const local = { answers: [{ id: 'a', answer: '旧答案', keywords: ['鞋面'] }], knowledge: { text: '旧规则' } }
+    getSessionProducts.mockResolvedValue({ ...empty, replyBook: cached })
+    await render(comments(patch))
+    expect(host.textContent).not.toContain('没有能用的回答')
+    const pending = { ...patch, comments: { knowledgeSource: 'local' as const, answers: [] } }
+    await render(comments(pending))
+    expect(host.textContent).not.toContain('没有能用的回答')
+    await render(comments(pending, 'local'))
+    expect(host.textContent).toContain('本机标准答案库里还没有能用的回答')
+    await render(comments())
+    expect(host.textContent).not.toContain(WARN)
+    const noAnswers = { ...cached, count: 0, hasText: false }
+    getSessionProducts.mockResolvedValue({ ...empty, replyBook: noAnswers })
+    await tick()
+    await render(comments({ comments: local, products: [PRODUCT] }))
+    expect(host.textContent).toContain(WARN)
+    await render(comments({ ...patch, comments: local }))
+    expect(host.textContent).toContain('没有能用的回答')
+    getSessionProducts.mockResolvedValue({ ...empty, replyBook: { ...noAnswers, updatedAt: undefined } })
+    await tick()
+    expect(host.textContent).toContain('待同步')
+    expect(host.textContent).toContain('正在使用本机知识库')
+    expect(host.textContent).not.toContain('没有能用的回答')
   })
 
   it('都没有才提醒；还没读到页面时看信息表里有没有', async () => {

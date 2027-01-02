@@ -1,5 +1,6 @@
 /** “评论回复”一页：回复方式、标准答案库、知识库（CLAUDE.md 第 9、14 条）。模型接口在“AI 模型”页，这里只显示状态 */
 import type { ConfigSection } from '@shared/ipc'
+import type { ReplyBookStatus } from '@shared/productCatalog'
 import type { SessionConfig } from '@shared/types'
 import { hasKnowledge } from '../../main/config/knowledge'
 import { splitAliases } from '../../main/config/products'
@@ -13,6 +14,7 @@ import { ANSWER_CATEGORIES, ANSWER_EXAMPLES, AUTO_REPLY_CONFIRM, KNOWLEDGE_PLACE
 import { useSessionProducts } from './useSessionProducts'
 
 type Reply = NonNullable<SessionConfig['commentReply']>
+type Comments = NonNullable<SessionConfig['comments']>
 
 function AnswerRow(props: { a: StandardAnswer; config: SessionConfig; onChange: (a: StandardAnswer | null) => void }) {
   const { a } = props
@@ -74,24 +76,31 @@ function AnswerRow(props: { a: StandardAnswer; config: SessionConfig; onChange: 
   )
 }
 
-/** 知识库、标准答案、手动商品表里都没有资料时才用：本场商品有产品信息，模型就有依据，不提醒 */
-function NoMaterialNote() {
-  const { ref, data, problem } = useSessionProducts<HTMLDivElement>()
-  const none = data ? (data.rows.length ? !data.rows.some((r) => r.facts) : !data.catalog.count) : !!problem
-  return <div ref={ref}>{none && <p className="warn note">⚠ 知识库、标准答案库、商品表和产品信息里都没有能用的资料，模型没有依据，不会有回复。</p>}</div>
+function sourceStatus(book: ReplyBookStatus, savedSource: ReplyBookStatus['source']) {
+  if (savedSource === 'local') return '正在使用本机知识库'
+  if (!book.paired) return '正在使用本机知识库。到“这台电脑”页配对后可同步共享库。'
+  if (book.updatedAt === undefined) return '共享知识库待同步，正在使用本机知识库'
+  if (!book.online) return 'Mac 离线，使用离线缓存'
+  if (book.error) return '继续使用上次同步的共享知识库'
+  return '共享知识库已生效'
 }
 
 export function CommentsPanel(props: {
   config: SessionConfig
-  onAnswers: (answers: StandardAnswer[]) => void
-  onKnowledge: (text: string) => void
+  savedSource: ReplyBookStatus['source']
+  onComments: (comments: Comments) => void
   onReply: (r: Reply) => void
   onLimits: (l: SessionConfig['limits']) => void
   onKnowledgeImport?: (next: SessionConfig, message: string) => void
   onGo: (section: ConfigSection) => void
 }) {
   const { config } = props
+  const { ref, data, problem } = useSessionProducts<HTMLDivElement>()
+  const book = data?.replyBook
+  const source = config.comments?.knowledgeSource ?? 'admin'
+  const shared = props.savedSource === 'admin' && book?.updatedAt !== undefined
   const answers = config.comments?.answers ?? []
+  const setComments = (patch: Partial<Comments>) => props.onComments({ answers, ...config.comments, ...patch })
   const reply = config.commentReply ?? DEFAULT_COMMENT_REPLY
   const r = COMMENT_REPLY_RANGES
   const setReply = (patch: Partial<Reply>): void => props.onReply({ ...reply, ...patch })
@@ -103,8 +112,12 @@ export function CommentsPanel(props: {
   const knowledge = config.comments?.knowledge?.text ?? ''
   const knowledgeLen = Array.from(knowledge.trim()).length
   const knowledgeOver = knowledgeLen > KNOWLEDGE_MAX_CHARS
-  const usableAnswers = answers.some((a) => a.enabled !== false && a.answer.trim())
-  const productFacts = config.products.some((p) => hasKnowledge(p) || p.price !== undefined)
+  const usableAnswers = shared ? book.count > 0 : answers.some(
+    (a) => a.enabled !== false && a.answer.trim() && (useModel || a.keywords?.some((k) => k.trim()))
+  )
+  const hasText = shared ? book.hasText : knowledgeLen > 0
+  const productFacts = config.products.some((p) => p.price !== undefined || (!shared && hasKnowledge(p)))
+  const noFacts = data && (data.rows.length ? !data.rows.some((r) => r.facts?.length) : !data.catalog.count)
 
   const range = (key: 'minIntervalSec' | 'maxPerSession', label: string, desc: string, unit: string) => {
     const out = reply[key] < r[key].min || reply[key] > r[key].max || !Number.isInteger(reply[key])
@@ -127,7 +140,7 @@ export function CommentsPanel(props: {
         rows={12}
         value={knowledge}
         placeholder={KNOWLEDGE_PLACEHOLDER}
-        onChange={(e) => props.onKnowledge(e.target.value)}
+        onChange={(e) => setComments({ knowledge: { text: e.target.value } })}
       />
       <div className={knowledgeOver ? 'error small' : 'muted small'}>
         {knowledgeLen} / {KNOWLEDGE_MAX_CHARS} 字{knowledgeOver && '，保存时会截掉后面的部分'}
@@ -160,6 +173,31 @@ export function CommentsPanel(props: {
             </>
           )}
         </div>
+        <div className="ui-row" ref={ref}>
+          <b className="ui-title">知识库来源</b>
+          <Choice
+            name="knowledgeSource"
+            label="知识库来源"
+            value={source}
+            options={[
+              { value: 'admin', label: 'Mac 共享知识库', desc: '发布后自动更新。首次同步前用本机，断网用上次同步的内容。' },
+              { value: 'local', label: '本机知识库', desc: '用本机填写或导入的资料。共享库继续同步，随时可以切回。' }
+            ]}
+            onChange={(knowledgeSource) => setComments({ knowledgeSource })}
+          />
+          <div className="note" role="status">
+            {problem ? '暂时读不到知识库状态，稍后自动重试。' : book && (
+              <>
+                {sourceStatus(book, props.savedSource)}
+                {book.updatedAt !== undefined && (
+                  <div className="hint">共享库更新于 {new Date(book.updatedAt).toLocaleString('zh-CN', { hour12: false })} · {book.count} 条问答 · {book.products} 款商品</div>
+                )}
+                {book.error && <div className="warn">同步失败。{book.error}</div>}
+              </>
+            )}
+            {source !== props.savedSource && <div className="warn">{source === 'local' ? '保存后改用本机知识库。' : '保存后优先使用 Mac 共享知识库。'}</div>}
+          </div>
+        </div>
         <div className="ui-row">
           <b className="ui-title">回复内容从哪来</b>
           <Choice
@@ -172,7 +210,9 @@ export function CommentsPanel(props: {
             ]}
             onChange={(source) => setReply({ source })}
           />
-          {reply.enabled && useModel && !knowledge.trim() && !usableAnswers && !productFacts && <NoMaterialNote />}
+          {reply.enabled && useModel && !problem && !hasText && !usableAnswers && !productFacts && noFacts && (
+            <p className="warn note">⚠ 知识库、标准答案库、商品表和产品信息里都没有能用的资料，模型没有依据，不会有回复。</p>
+          )}
           {useModel && (
             <Row label="AI 模型" desc="每条评论的文字会发给模型，不带观众昵称。">
               {line && <span className={line.ready ? 'ok' : 'warn'}>{line.ready ? line.text : `⚠ ${line.text}，现在不会有回复`}</span>}
@@ -181,7 +221,9 @@ export function CommentsPanel(props: {
               </button>
             </Row>
           )}
-          {reply.enabled && !useModel && !usableAnswers && <p className="warn note">⚠ 标准答案库里还没有能用的回答，现在不会有回复。</p>}
+          {reply.enabled && !useModel && !problem && data && !usableAnswers && (
+            <p className="warn note">⚠ {shared ? '共享知识库' : '本机标准答案库'}里还没有能用的回答，现在不会有回复。</p>
+          )}
         </div>
         <Toggle label="回复前面加上 @昵称" desc="读不到昵称的评论就不回复。昵称里有一长串数字的不带 @，只发正文。" checked={reply.mentionAuthor === true} onChange={(mentionAuthor) => setReply({ mentionAuthor })} />
         <Fold title="间隔和上限" summary={`两条至少隔 ${reply.minIntervalSec} 秒 · 一场最多 ${reply.maxPerSession} 条`}>
@@ -191,12 +233,12 @@ export function CommentsPanel(props: {
       </Section>
 
       <Section
-        title="标准答案库"
-        hint={`${useModel ? '模型会参考这里的回答。' : '观众问到这些，就用对应的回答。'}不要写联系方式和站外链接，平台可能判违规。`}
+        title="本机标准答案库"
+        hint={shared ? '共享库生效时不使用这里的回答。切回本机后可以继续用。' : '不要写联系方式和站外链接，平台可能判违规。'}
         actions={
           <>
             {props.onKnowledgeImport && !useModel && <KnowledgeImportButton config={config} onApply={props.onKnowledgeImport} />}
-            <button onClick={() => props.onAnswers([...answers, newAnswer()])}>+ 添加回答</button>
+            <button onClick={() => setComments({ answers: [...answers, newAnswer()] })}>+ 添加回答</button>
           </>
         }
       >
@@ -205,7 +247,7 @@ export function CommentsPanel(props: {
             key={a.id}
             a={a}
             config={config}
-            onChange={(next) => props.onAnswers(next ? answers.map((x) => (x.id === a.id ? next : x)) : answers.filter((x) => x.id !== a.id))}
+            onChange={(next) => setComments({ answers: next ? answers.map((x) => (x.id === a.id ? next : x)) : answers.filter((x) => x.id !== a.id) })}
           />
         ))}
         {!answers.length && (
@@ -237,8 +279,8 @@ export function CommentsPanel(props: {
 
       {useModel ? (
         <Section
-          title="知识库"
-          hint="给模型看的资料：发货、退换、尺码、说话要求。支持直接粘贴文字，或点右侧导入 Excel 知识库表格（含全店规则、通用问答和商品知识）。表里有商品时会填进“商品”页的手动商品表，讲解就只认那张表。"
+          title="本机知识库"
+          hint="可以粘贴发货、退换、尺码等资料。使用共享库时仍保留本机的“不能说”。导入 Excel 会更新本机资料，表里有商品时也会填进手动商品表，讲解就只认那张表。"
           actions={props.onKnowledgeImport ? <KnowledgeImportButton primary config={config} onApply={props.onKnowledgeImport} /> : undefined}
         >
           {knowledgeEditor}
@@ -246,17 +288,17 @@ export function CommentsPanel(props: {
       ) : (
         <div className="section-fold">
           <Fold
-            title="知识库"
+            title="本机知识库"
             summary={
               <>
-                选了“让模型起草”才会用到，现在用不到。
+                标准答案模式不靠正文起草。共享库仍遵守本机的“不能说”。
                 {knowledgeLen > 0 ? <b className="ok"> 已写的 {knowledgeLen} 字都还在，点开能看。</b> : '还没写。'}
                 {knowledgeOver && <span className="error"> 超过 {KNOWLEDGE_MAX_CHARS} 字。</span>}
               </>
             }
           >
             {props.onKnowledgeImport && (
-              <Row label="导入知识库表格" desc="飞书导出的 .xlsx，一次导入全店规则、通用问答和商品知识，要点“保存”才生效。">
+              <Row label="导入知识库表格" desc="导入全店规则、通用问答和商品知识，点“保存”后只更新本机。">
                 <KnowledgeImportButton config={config} onApply={props.onKnowledgeImport} />
               </Row>
             )}

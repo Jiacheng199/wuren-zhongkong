@@ -126,14 +126,14 @@ export function KnowledgeImportButton(props: { config: SessionConfig; onApply: (
               </details>
             )}
             {nothing && <p className="warn">表里没有可以导入的内容（说明行和示例行都会跳过）。填好后再导出一次。</p>}
-            <p className="muted">确认后先放进这里的修改，商品和价格以表格为准（已有商品的价格上下限、秒杀设置保留）。还要点右上角的“保存”才生效。</p>
+            <p className="muted">导入只更新本机，不会切换知识库来源或修改 Mac 共享库。商品和价格以表格为准，保留已有的价格上下限和秒杀设置。点右上角“保存”才写入本机。</p>
             <div className="row-actions">
               <button
                 className="primary"
                 disabled={nothing}
                 onClick={() => {
                   const s = merged.summary
-                  props.onApply(merged.config, `已导入知识库表格：商品更新 ${s.productsUpdated}、新加 ${s.productsAdded}${s.productsRemoved ? `、删掉 ${s.productsRemoved}` : ''}，问答新加 ${s.answersAdded}，全店规则 ${imp.rulesCount} 条。点“保存”才生效`)
+                  props.onApply(merged.config, `已导入知识库表格：商品更新 ${s.productsUpdated}、新加 ${s.productsAdded}${s.productsRemoved ? `、删掉 ${s.productsRemoved}` : ''}，问答新加 ${s.answersAdded}，全店规则 ${imp.rulesCount} 条。点“保存”写入本机`)
                   setPreview(null)
                 }}
               >

@@ -229,8 +229,8 @@ export function App() {
         return (
           <CommentsPanel
             config={draft}
-            onAnswers={(answers) => patch({ comments: { ...(draft.comments ?? {}), answers } })}
-            onKnowledge={(text) => patch({ comments: { ...(draft.comments ?? {}), answers: draft.comments?.answers ?? [], knowledge: { text } } })}
+            savedSource={saved?.comments?.knowledgeSource ?? 'admin'}
+            onComments={(comments) => patch({ comments })}
             onReply={(commentReply) => patch({ commentReply })}
             onLimits={(limits) => patch({ limits })}
             onKnowledgeImport={applyKnowledgeImport}
@@ -313,7 +313,7 @@ export function App() {
                   ●
                 </span>
               )}
-              {counts[s] !== undefined && <span className="count">{counts[s]}</span>}
+              {counts[s] !== undefined && <span className="count" title={s === 'comments' ? '本机标准答案条数' : undefined}>{counts[s]}</span>}
               {!!problems[s] && (
                 <span className="badge" title={`有 ${problems[s]} 处要改`}>
                   {problems[s]}

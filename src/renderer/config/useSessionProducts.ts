@@ -1,16 +1,13 @@
 /** 本场商品（自动）：百应页面上读到的商品，和挂上的产品信息。只读，主进程全在内存里查 */
 import { useEffect, useRef, useState, type RefObject } from 'react'
-import type { CatalogStatus, SessionProductRow } from '@shared/productCatalog'
+import type { SessionProductsView } from '@shared/productCatalog'
 import type { CartReadStatus } from '@shared/types'
 import { loadCartRead } from '../console/cartRead'
 import { sameValue } from './logic'
 
 export const SESSION_POLL_MS = 5000
 
-export interface SessionProducts {
-  rows: SessionProductRow[]
-  linked: number
-  catalog: CatalogStatus
+export interface SessionProducts extends Omit<SessionProductsView, 'withId'> {
   /** 商品列表读到哪了；页面还没接上是 null */
   read: CartReadStatus | null
   live: boolean
@@ -24,7 +21,7 @@ async function load(): Promise<SessionProducts> {
     const title = titles.get(r.cartIndex)
     return title === undefined ? [] : [{ ...r, title }]
   })
-  return { rows, linked: rows.filter((r) => r.info === 'linked').length, catalog: view.catalog, read, live: state.liveStartedAt !== undefined }
+  return { rows, linked: rows.filter((r) => r.info === 'linked').length, catalog: view.catalog, replyBook: view.replyBook, read, live: state.liveStartedAt !== undefined }
 }
 
 /** 这一页打开时取一次，之后每 5 秒取一次；切到别的页就停。ref 挂在这一页里随便哪个元素上 */

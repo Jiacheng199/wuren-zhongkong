@@ -38,8 +38,8 @@ const renderComments = (
     root.render(
       h(CommentsPanel, {
         config,
-        onAnswers: vi.fn(),
-        onKnowledge: vi.fn(),
+        savedSource: config.comments?.knowledgeSource ?? 'admin',
+        onComments: vi.fn(),
         onReply: vi.fn(),
         onLimits: vi.fn(),
         onKnowledgeImport,
@@ -57,6 +57,7 @@ describe('RD-0070：评论回复页直接导入 Excel 知识库表格', () => {
   it('模型起草模式下「知识库」标题栏展示「导入知识库表格」按钮并能预览确认合并全店规则与通用问答', async () => {
     const cfg: SessionConfig = {
       ...defaultConfig(),
+      comments: { answers: [], knowledgeSource: 'admin' },
       commentReply: { ...defaultConfig().commentReply!, enabled: true, source: 'model' }
     }
     readXlsxMock.mockResolvedValueOnce([
@@ -84,6 +85,7 @@ describe('RD-0070：评论回复页直接导入 Excel 知识库表格', () => {
 
     const dialog = host.querySelector('[role="dialog"][aria-label="导入知识库表格"]')
     expect(dialog).toBeTruthy()
+    expect(dialog!.textContent).toContain('只更新本机')
     expect(dialog!.textContent).toContain('2 条')
     expect(dialog!.textContent).toContain('1 条（新加 1 条）')
 
@@ -93,6 +95,8 @@ describe('RD-0070：评论回复页直接导入 Excel 知识库表格', () => {
 
     expect(onKnowledgeImport).toHaveBeenCalledTimes(1)
     const [nextConfig, message] = onKnowledgeImport.mock.calls[0]!
+    expect(nextConfig.comments?.knowledgeSource).toBe('admin')
+    expect(nextConfig.commentReply).toEqual(cfg.commentReply)
     expect(nextConfig.comments?.knowledge?.text).toContain('发货：顺丰包邮，4点前拍当天发')
     expect(nextConfig.comments?.knowledge?.text).toContain('不能说：零下二十度、私信联系')
     expect(nextConfig.comments?.answers).toHaveLength(1)
