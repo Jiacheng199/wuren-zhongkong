@@ -427,6 +427,15 @@ describe('sanitizeConfig：回复评论和标准答案', () => {
       expect(r.problems).toEqual(['「回复内容从哪来」格式不对，已改成标准答案库'])
     }
   })
+  it('知识库来源只接受本机和共享，旧配置不新增字段', () => {
+    for (const knowledgeSource of ['admin', 'local']) {
+      const comments = { answers: [], knowledgeSource }
+      expect(sanitizeConfig({ comments })).toMatchObject({ config: { comments }, problems: [] })
+    }
+    const bad = sanitizeConfig({ comments: { knowledgeSource: true, knowledge: { text: '原来的资料' } } })
+    expect(bad.config.comments).toEqual({ answers: [], knowledge: { text: '原来的资料' } })
+    expect(bad.problems).toEqual([expect.stringContaining('知识库来源')])
+  })
   it('知识库：去首尾空白、空的不留、超过 20000 字截断并说明、格式不对丢掉', () => {
     expect(sanitizeConfig({ comments: { answers: [], knowledge: { text: '  七天无理由退换\n下单 48 小时内发货  ' } } }).config.comments).toEqual({
       answers: [],
