@@ -3,6 +3,7 @@ import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import { IPC, type ConfigSection, type PanelState, type WzkApi } from '@shared/ipc'
 import { CONSOLE_COMMENTS_IPC, type ConsoleComment } from '@shared/consoleComments'
 import type { ProductMetricsState } from '@shared/productMetrics'
+import type { LiveRoiView } from '@shared/liveRoi'
 import type { EngineState, SessionConfig } from '@shared/types'
 import type { CommentAssistantState } from '../main/comments/types'
 import type { SelfCheckReport } from '../main/selfcheck/types'
@@ -96,6 +97,9 @@ const api: WzkApi = {
   getConsoleComments: () => ipcRenderer.invoke(CONSOLE_COMMENTS_IPC.get),
   onConsoleComments: (listener) => on<ConsoleComment[]>(CONSOLE_COMMENTS_IPC.changed, listener),
   replyComment: (input) => ipcRenderer.invoke(CONSOLE_COMMENTS_IPC.reply, input),
+  getLiveRoi: () => ipcRenderer.invoke(IPC.liveRoiGet),
+  onLiveRoi: (listener) => on<LiveRoiView>(IPC.liveRoiChanged, listener),
+  connectLiveRoi: (origin) => ipcRenderer.invoke(IPC.liveRoiConnect, origin),
   getProductMetrics: () => ipcRenderer.invoke(IPC.productMetricsGetState),
   onProductMetrics: (listener) => on<ProductMetricsState>(IPC.productMetricsChanged, listener),
   openLiveScreen: (variant, options) => ipcRenderer.invoke(IPC.openLiveScreen, variant, options)

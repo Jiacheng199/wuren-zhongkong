@@ -20,6 +20,7 @@ import {
 } from './format'
 import { CommentActivity } from './CommentActivity'
 import { ExplainInfoTag } from './ExplainInfoTag'
+import { LiveRoi } from './LiveRoi'
 import { LiveClockNote } from './LiveClockNote'
 import { keepExplainView, keepResumeEntry, type KeepResumeEntry } from './keepExplain'
 import { showDismissAll, summarizeDismissAll, type DismissResult } from './alerts'
@@ -75,6 +76,7 @@ export function ConsoleApp({ source, selfCheck, demo }: { source: ConsoleSource;
         <PendingPanel pending={state.pending} actions={actions} now={now} mode={source.appSettings} page={source.pageWindow.state} />
         <AlertsPanel alerts={state.alerts} now={now} actions={actions} bgGuide={bgGuide} pageWindow={source.pageWindow} />
         <BackupNotice view={backupNotice(backup, state.alerts, now)} onClick={() => actions.openWindow('config', 'computer')} />
+        {!demo && <LiveRoi live={state.liveStartedAt !== undefined} />}
       </div>
       <div className="wzk-scroll">
         <OperatorPanel state={state} page={source.pageWindow.state} pageControl={source.pageWindow} actions={actions} readOnly={readOnly} now={now} cartRead={source.cartRead} />
