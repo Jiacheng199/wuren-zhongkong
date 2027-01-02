@@ -371,7 +371,8 @@ export function createAdmin(dir, ip, sendImage = feedbackSender(dir), acceptance
     const wantsProducts = typeof report.productRev === 'string'
     if (wantsProducts && report.productSync === true) products.requested()
     const wantsMedia = !!nextData.mediaSync
-    if (hasFeedbackIds || nextAcceptance || wantsProducts || wantsMedia || nextData.replyBook) {
+    const nextBook = nextData.replyBook && replyBook.forDevice(nextData.replyBook.rev)
+    if (hasFeedbackIds || nextAcceptance || wantsProducts || wantsMedia || nextBook) {
       const feedback = hasFeedbackIds ? await feedbackFor(dir, report.feedbackIds) : []
       if (!devices.has(d.id)) return
       const payload = { change: d.pending ?? null, feedback }
@@ -382,9 +383,7 @@ export function createAdmin(dir, ip, sendImage = feedbackSender(dir), acceptance
         payload.productStatus = products.status()
         if (table && !nextAcceptance && !d.pending && table.rev !== report.productRev) payload.products = table
       }
-      if (nextData.replyBook && !d.pending && !nextAcceptance && !payload.products) {
-        payload.replyBook = replyBook.forDevice(nextData.replyBook.rev)
-      }
+      if (nextBook && !d.pending && !nextAcceptance && !payload.products) payload.replyBook = nextBook
       const result = seal(d.key, 'change/' + report.nonce, payload)
       // 反馈进度中的转义字符可能撑破信封，等设备收下知识库后下一次再回进度。
       if (payload.replyBook && result.length > LIMIT) return seal(d.key, 'change/' + report.nonce, { ...payload, feedback: [] })

@@ -106,7 +106,7 @@ it('本地授权才能读写；同一版本并发保存只有一份生效，写�
 
 it('尚未发布与明确发布空库有不同版本；设备同步失败重试，管理页不回显错误原文', async () => {
   expect((await api('list')).replyBook).toEqual({ rev: '', updatedAt: null, count: 0 })
-  expect((await beat({ replyBook: status }))?.replyBook).toBeUndefined()
+  expect(await beat({ replyBook: status })).toBeNull()
   const saved = await api('saveReplyBook', { rev: '', book: empty })
   expect(saved.rev).toMatch(/^[a-f0-9]{64}$/)
   const first = readReplySnapshot((await beat({ replyBook: status })).replyBook)
@@ -116,7 +116,7 @@ it('尚未发布与明确发布空库有不同版本；设备同步失败重试�
   const reported = (await api('list')).devices[0].data.replyBook
   expect(reported.error).toMatch(/同步失败/)
   expect(reported.error).not.toContain('/private/')
-  expect((await beat({ replyBook: { ...status, rev: saved.rev } }))?.replyBook).toBeUndefined()
+  expect(await beat({ replyBook: { ...status, rev: saved.rev } })).toBeNull()
 })
 
 it('只补唯一互指的一对，尊重手填和其他款的绑定，拒绝反店，跨店冲突不认店', async () => {
