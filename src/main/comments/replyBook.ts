@@ -8,7 +8,6 @@ import { extractCartIndexes, normalizeText } from './rules'
 import { productsFor } from './sessionProducts'
 import type { StandardAnswer } from './types'
 
-/** 多款都叫“皮鞋”时，“2号的皮鞋”只问一款，“2号和皮鞋”仍有歧义。 */
 function qualifiedAlias(comment: string, index: number, item: Product, manual: readonly Product[]) {
   const text = normalizeText(comment)
   const names = (p: Product) => [p.shortName ?? '', ...p.aliases].map(normalizeText)
@@ -37,7 +36,6 @@ export function replyTarget(comment: string, snapshot: ReplySnapshot, ctx: Reply
     if (!item || !qualifiedAlias(comment, explicit, item, manual)) return
   }
   if (item) {
-    // 只有真实商品 ID 能跨号认款。手动表没填编号时，沿用本场商品已核对过的同一行。
     const { id, cartIndex } = item
     const matches = SHOP_PRODUCT_ID.test(id)
       ? products.filter(p => p.pageId === id)
