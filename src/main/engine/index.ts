@@ -356,6 +356,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
   const replyTextAt = new Map<string, number>()
   /** 运营在控制台手动发的回复 */
   const operatorReplies = new Set<string>()
+  const replyGuards = new Map<string, () => boolean>()
   // 持续讲解
   let keepCfg = { enabled: false, intervalMs: KEEP_EXPLAIN_DEFAULT_INTERVAL_SEC * 1000 }
   let keepTimer: unknown
@@ -492,6 +493,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     manualPops.delete(id)
     silentPops.delete(id)
     operatorReplies.delete(id)
+    replyGuards.delete(id)
     returning.delete(id)
     attempts.delete(id)
     queue = queue.filter((q) => q !== id)
@@ -527,7 +529,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
   }
 
   /** 提交时查一次、真正执行前再查一次的硬护栏：价格上下限、正在讲解的不重复点 */
-  function hardCheck(r: ActionRequest): Extract<Verdict, { block: string }> | undefined {
+  function hardCheck(r: ActionRecord): Extract<Verdict, { block: string }> | undefined {
     if (isFlash(r.kind)) {
       const product = findProduct(r)
       if (!product) return { block: '商品不在本场排品里，不能改价' }
@@ -551,7 +553,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
   }
 
   /** 回复评论的护栏：提交时查一次，真正发送前再查一次（等确认的这几秒里可能已经发过别的） */
-  function replyCheck(r: ActionRequest): string | undefined {
+  function replyCheck(r: ActionRecord): string | undefined {
     if (!replyCfg.enabled) return '回复评论没有打开'
     if (halted.has(REPLY_HALT_KEY)) return `回复评论连续 ${REPLY_MAX_FAILS} 次没发出去，已停用；接管处理后再恢复才会重新打开`
     const text = r.replyText ?? ''
@@ -563,6 +565,11 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     if (at - lastReplyAt < replyCfg.minIntervalMs) return `两次回复至少间隔 ${Math.round(replyCfg.minIntervalMs / 1000)} 秒`
     for (const [key, sentAt] of replyTextAt) if (at - sentAt >= REPLY_SAME_TEXT_MS) replyTextAt.delete(key)
     if (replyTextAt.has(text)) return `同一段文字 ${Math.round(REPLY_SAME_TEXT_MS / 1000)} 秒内不重复发`
+    try {
+      if (replyGuards.get(r.id)?.() === false) return '回复资料已变，已取消发送'
+    } catch {
+      return '回复资料核对失败，已取消发送'
+    }
     return undefined
   }
 
@@ -730,7 +737,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
   }
 
   // ───────── 提交 ─────────
-  function doSubmit(request: ActionRequest): ActionRecord {
+  function doSubmit(request: ActionRequest, stillValid?: () => boolean): ActionRecord {
     const at = now()
     const product = findProduct(request)
     const record: ActionRecord = { ...request, id: nextId('act'), createdAt: at, status: 'blocked', statusAt: at }
@@ -775,6 +782,7 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
     // 记录里的 level 是实际走的档位（请求的档位可能被功能档位、护栏压低；直接讲解记 auto）
     record.level = verdict.level === 'direct' ? 'auto' : verdict.level
     const id = record.id
+    if (record.kind === 'replyComment' && stillValid) replyGuards.set(id, stillValid)
     if (record.kind === 'explain' && record.reason.type === 'voice' && record.level !== 'hint' && !('uncertain' in record.reason)) {
       // 只给前台拦下的确认卡保留口令发出时的身份。没有可信的行标识和标题时，确认必须读到相同商品编号。
       const productId = pageRow?.productId || record.productId
@@ -1764,10 +1772,10 @@ export function createEngine(options: EngineOptions = {}): Engine & EngineExtras
       }
     },
 
-    submit(request) {
+    submit(request, stillValid) {
       let record: ActionRecord | undefined
       batch(() => {
-        record = doSubmit(request)
+        record = doSubmit(request, stillValid)
       })
       return record as ActionRecord
     },

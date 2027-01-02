@@ -56,8 +56,8 @@ export interface Engine {
   /** 状态一变就回调；返回取消订阅的函数 */
   subscribe(listener: (state: EngineState) => void): () => void
 
-  /** 提交一个动作请求。引擎按档位走：提示 / 等确认 / 倒数，并做全部护栏检查。 */
-  submit(request: ActionRequest): ActionRecord
+  /** 评论回复可以传 stillValid，排队结束、执行前核对资料。函数只留在主进程。 */
+  submit(request: ActionRequest, stillValid?: () => boolean): ActionRecord
   confirm(id: string): void
   /** why：不是运营点的取消要写明原因（主播改口时，语音把还在倒数的收回来）。不写就是运营取消 */
   cancel(id: string, why?: string): void
