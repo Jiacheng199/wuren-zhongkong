@@ -50,11 +50,31 @@ function afterLogin() {
   const win = mockLoginWindow()
   const api = createSentinelSession()
   api.login(origin, vi.fn())
+  const headers = ses.webRequest.onHeadersReceived.mock.calls[0]![1]
+  headers({ webContentsId: win.webContents.id, resourceType: 'mainFrame', url: origin + '/auth/feishu/callback?code=mock', statusCode: 303 }, vi.fn())
   win.destroy()
+  expect(api.ready).toBe(true)
   return api
 }
 
 describe('员工会话读取', () => {
+  it.each([
+    null,
+    { webContentsId: 1, url: origin + '/auth/feishu/start', statusCode: 303 },
+    { webContentsId: 1, url: origin + '/auth/feishu/callback', statusCode: 403 },
+    { webContentsId: 9, url: origin + '/auth/feishu/callback', statusCode: 303 },
+    { webContentsId: 1, url: 'https://other.example.test/auth/feishu/callback', statusCode: 303 }
+  ])('关闭窗口、回调失败或其他窗口的响应均不算登录成功 %o', async (response) => {
+    const win = mockLoginWindow()
+    const api = createSentinelSession()
+    api.login(origin, vi.fn())
+    if (response) ses.webRequest.onHeadersReceived.mock.calls[0]![1]({ ...response, resourceType: 'mainFrame' }, vi.fn())
+    win.destroy()
+    expect(api.ready).toBe(false)
+    expect(await api.read(origin, signal)).toEqual({ status: 'login' })
+    expect(ses.fetch).not.toHaveBeenCalled()
+  })
+
   it('只配置地址、仍在扫码或站点不一致时不联网', async () => {
     const api = createSentinelSession()
     expect(await api.read(origin, signal)).toEqual({ status: 'login' })
@@ -196,6 +216,9 @@ describe('人工登录', () => {
     wc.emit('will-frame-navigate', { url: origin + '/auth/feishu/callback?ok', isMainFrame: true, preventDefault })
     expect(preventDefault).not.toHaveBeenCalled()
     expect(done).not.toHaveBeenCalled()
+    ses.webRequest.onHeadersReceived.mock.calls[0]![1]({
+      statusCode: 303, url: origin + '/auth/feishu/callback?ok', resourceType: 'mainFrame', webContentsId: wc.id
+    }, vi.fn())
     wc.emit('will-redirect', { url: origin + '/', isMainFrame: true, preventDefault })
     expect(preventDefault).toHaveBeenCalledOnce()
     expect(win.isDestroyed()).toBe(true)

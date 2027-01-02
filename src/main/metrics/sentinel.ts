@@ -9,11 +9,11 @@ const FEISHU = 'https://accounts.feishu.cn'
 const MAX_BYTES = 4 * 1024 * 1024
 
 type Result = { status: 'ok'; payload: unknown } | { status: 'login' | 'forbidden' | 'offline' }
-type Staff = { origin: string; ses: Session; abort: AbortController; win?: BrowserWindow }
+type Staff = { origin: string; ses: Session; abort: AbortController; win?: BrowserWindow; authorized: boolean }
 
 function openSession(origin: string): Staff {
   const ses = session.fromPartition('sentinel-' + randomUUID(), { cache: false })
-  const staff: Staff = { origin, ses, abort: new AbortController() }
+  const staff: Staff = { origin, ses, abort: new AbortController(), authorized: false }
   ses.setPermissionCheckHandler(() => false)
   ses.setPermissionRequestHandler((_wc, _permission, allow) => allow(false))
   ses.on('will-download', event => event.preventDefault())
@@ -31,6 +31,10 @@ function openSession(origin: string): Staff {
     if (win && win.webContents.id === id) win.destroy()
   }
   ses.webRequest.onHeadersReceived(filter, (res, next) => {
+    if (res.resourceType === 'mainFrame' && res.statusCode === 303 && staff.win && staff.win.webContents.id === res.webContentsId) {
+      const url = URL.parse(res.url)
+      if (url?.origin === origin && url.pathname === CALLBACK) staff.authorized = true
+    }
     const cancel = res.resourceType === 'mainFrame' && ![301, 302, 303, 307, 308].includes(res.statusCode)
     if (cancel) closeFailedLogin(res.webContentsId)
     next({ cancel })
@@ -78,6 +82,7 @@ async function readOverview(staff: Staff, signal: AbortSignal): Promise<Result> 
 
 function openLogin(staff: Staff, onDone: () => void): void {
   if (staff.win) return staff.win.focus()
+  staff.authorized = false
   const win = new BrowserWindow({
     title: '员工登录', width: 600, height: 740, autoHideMenuBar: true, show: false,
     webPreferences: {
@@ -126,7 +131,7 @@ export function createSentinelSession() {
     active = undefined
   }
   return {
-    get ready() { return !!active && !active.win },
+    get ready() { return !!active?.authorized && !active.win },
     login(raw: string, onDone: () => void): void {
       const origin = sentinelOrigin(raw)
       if (!origin) return onDone()
@@ -144,7 +149,7 @@ export function createSentinelSession() {
     async read(raw: string, signal: AbortSignal): Promise<Result> {
       const origin = sentinelOrigin(raw)
       if (!origin || signal.aborted) return { status: 'offline' }
-      if (active?.origin !== origin || active.win) return { status: 'login' }
+      if (active?.origin !== origin || !active.authorized || active.win) return { status: 'login' }
       try {
         return await readOverview(active, AbortSignal.any([signal, active.abort.signal]))
       } catch {
