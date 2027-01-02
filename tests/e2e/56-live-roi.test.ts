@@ -16,10 +16,23 @@ async function fakeSentinel(app: App) {
     const open = BrowserWindow.prototype.loadURL
     BrowserWindow.prototype.loadURL = function(url, options) {
       if (url !== site + '/auth/feishu/start') return open.call(this, url, options)
-      setImmediate(() => { if (!this.isDestroyed()) this.destroy() })
+      setImmediate(() => {
+        if (this.isDestroyed()) return
+        if (h.completeLogin) h.headers({
+          url: site + '/auth/feishu/callback?code=fake', statusCode: 303,
+          webContentsId: this.webContents.id, resourceType: 'mainFrame'
+        }, () => {})
+        this.destroy()
+        h.closed = true
+      })
       return Promise.resolve()
     }
     app.on('session-created', ses => {
+      const headers = ses.webRequest.onHeadersReceived.bind(ses.webRequest)
+      ses.webRequest.onHeadersReceived = (filter, listener) => {
+        h.headers = listener
+        return headers(filter, listener)
+      }
       ses.fetch = async (url, options) => {
         h.reads.push([url, options.method])
         const now = new Date().toISOString()
@@ -56,6 +69,11 @@ describe.skipIf(!enabled)('控制台本场千川投产比', { timeout: 90_000 * 
       expect(await view()).toEqual({ status: 'off' })
       await app.run('h.approved = true')
       expect(await login()).toBe(true)
+      await until('关闭未完成的扫码窗口', () => app.run<boolean>('return h.closed'))
+      expect(await view()).toEqual({ status: 'login' })
+      expect(await app.run('return h.reads')).toEqual([])
+      await app.run('h.completeLogin = true')
+      expect(await app.js('console', 'window.wzk.connectLiveRoi()')).toBe(true)
       await until('等待当前场次', async () => (await view()).status === 'waiting')
       expect(await app.run('return h.reads')).toEqual([])
       await report(first)
@@ -63,17 +81,30 @@ describe.skipIf(!enabled)('控制台本场千川投产比', { timeout: 90_000 * 
         expect(await view()).toStrictEqual({ status: 'data', spend: 12, observedAt: expect.any(Number), amount: 30, basis: 'marketing', roi: 2.5 })
         return (await row()).includes('2.50') && (await row()).includes('营销 ROI')
       })
+      await app.js('page', `Object.assign(document.documentElement.dataset, { accountId: '11', shopId: '12', roomId: '${second}' }); true`)
+      await until('同页换场时立即撤掉旧数', async () => (await view()).status === 'waiting' && !(await row()).includes('2.50'))
+      await report(first)
+      expect(await view()).toStrictEqual({ status: 'waiting' })
       await report(second)
       await until('新场只有全域支付时标明支付 ROI', async () => {
         expect(await view()).toStrictEqual({ status: 'data', spend: 12, observedAt: expect.any(Number), amount: 48, basis: 'payment', roi: 4 })
         const text = await row()
         return text.includes('支付 ROI') && text.includes('4.00') && !text.includes('2.50')
       })
+      await app.js('page', `new Promise(resolve => {
+        const frame = document.createElement('iframe')
+        frame.onload = () => resolve(true)
+        frame.srcdoc = '<p>local</p>'
+        document.body.append(frame)
+      })`)
+      expect(await view()).toMatchObject({ status: 'data', basis: 'payment', roi: 4 })
       await report('0')
       expect(await view()).toStrictEqual({ status: 'waiting' })
       await until('场次清空即撤掉所有金额', async () => !(await row()).includes('¥'))
       await report(first)
-      await until('恢复到第一场', async () => (await view()).status === 'data')
+      expect(await view()).toStrictEqual({ status: 'waiting' })
+      await report(second)
+      await until('再次收到匹配的场次号恢复取数', async () => (await view()).status === 'data')
       await k.switchPage('variant=real', { waitRead: false })
       await until('下播不再展示', async () => (await view()).status === 'idle')
       const reads = await app.run<string[][]>('return h.reads')

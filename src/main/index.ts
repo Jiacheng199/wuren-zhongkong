@@ -864,7 +864,7 @@ function start(): void {
     const pageEvents: NodeJS.EventEmitter = webContents
     pageEvents.on('wzk-screen-page', onScreenPage)
     pageEvents.on('wzk-browse-page', (wc: Electron.WebContents | null) => (browseCopyId = wc?.id))
-    const roi = installConsoleRoi(mainWindow, app.getPath('userData'), () => engine.getState().liveStartedAt, since => liveRoom?.getRoomId(since))
+    const roi = installConsoleRoi(mainWindow, app.getPath('userData'), () => engine.getState().liveStartedAt, after => liveRoom?.getRoomId(after))
     liveRoom = attachLiveRoomWatch(webContents.session.webRequest,
       (id) => id === undefined || (!webContents.isDestroyed() && id === webContents.id),
       room => {
@@ -956,7 +956,7 @@ function start(): void {
     // 每场评论记成 CSV，本机用户数据目录的 comments 文件夹保留 90 天。
     const pageBridge = bridge
     pageBridge.onSnapshot((snap) => {
-      roi.setLivePage(snap.page === 'liveConsole' && snap.loggedIn && snap.live && !snap.offline)
+      roi.setLivePage(snap.page === 'liveConsole' && snap.loggedIn && snap.live && !snap.offline, snap.liveIdentity ?? snap.observedIdentity)
       const canReadSales = snap.page === 'liveConsole' && snap.loggedIn && snap.live && !snap.offline && !snap.cartRestricted
       prompterScreen.noteCart(canReadSales ? snap.cart : undefined, snap)
       transcript?.observeTalk(snap)
@@ -968,12 +968,14 @@ function start(): void {
         autoScreen.reset()
       }
     })
-    const pageInterrupted = () => {
+    webContents.on('did-start-loading', () => transcript?.observeTalk())
+    webContents.on('did-start-navigation', (event) => {
+      if (event.isMainFrame && !event.isSameDocument) roi.setLivePage(false)
+    })
+    webContents.on('render-process-gone', () => {
       roi.setLivePage(false)
       transcript?.observeTalk()
-    }
-    webContents.on('did-start-loading', pageInterrupted)
-    webContents.on('render-process-gone', pageInterrupted)
+    })
     // 帧心跳：藏着的原页不刷新了，先告警；一直不恢复才暂停并调到前面（见 executor/stallGuard）
     const watch = (renderWatch = createRenderWatch({
       webContents,

@@ -55,6 +55,7 @@ describe('attachLiveRoomWatch', () => {
   it('新场次只接受本次开播后重新读到的编号，重复读到也能续期', () => {
     const { watch, send, tick } = setup()
     send(promo(A), 1)
+    expect(watch.getRoomId(1000)).toBeUndefined()
     expect(watch.getRoomId(1001)).toBeUndefined()
     expect(watch.getRoomId()).toBe(A)
     tick(10)

@@ -4,6 +4,7 @@ import { dialog, type IpcMainInvokeEvent } from 'electron'
 import { IPC } from '@shared/ipc'
 import { sentinelOrigin } from '@shared/liveRoi'
 import type { MainWindow } from '../windows'
+import type { PageSnapshotEx } from '../../preload/page/protocol'
 import { createRoiMonitor } from './roiMonitor'
 import { createSentinelSession } from './sentinel'
 
@@ -19,7 +20,7 @@ export function installConsoleRoi(
   main: MainWindow,
   dir: string,
   liveStart: () => number | undefined,
-  currentRoom: (since: number) => string | undefined
+  currentRoom: (after: number) => string | undefined
 ) {
   const wc = main.console.webContents
   const file = join(dir, 'sentinel-origin.txt')
@@ -33,6 +34,7 @@ export function installConsoleRoi(
   let origin = savedOrigin(file)
   let confirming = false
   let onPage = false
+  let identity: PageSnapshotEx['observedIdentity']
   let live: number | undefined
   let enteredAt = 0
 
@@ -44,7 +46,8 @@ export function installConsoleRoi(
       enteredAt = now
     }
     const room = origin && live !== undefined ? currentRoom(Math.max(enteredAt, now - 60_000)) : undefined
-    monitor.step(origin, live, room, staff.ready)
+    const matched = !identity?.room || identity.room === room
+    monitor.step(origin, live, matched ? room : undefined, staff.ready)
   }
 
   const fromConsole = (e: IpcMainInvokeEvent) => !wc.isDestroyed() && e.senderFrame === wc.mainFrame
@@ -98,9 +101,12 @@ export function installConsoleRoi(
   })
   return {
     step,
-    setLivePage(value: boolean) {
-      if (onPage === value) return
+    setLivePage(value: boolean, current?: PageSnapshotEx['observedIdentity']) {
+      const next = value ? current : undefined
+      if (onPage === value && next?.account === identity?.account && next?.shop === identity?.shop && next?.room === identity?.room) return
+      identity = next
       onPage = value
+      enteredAt = Date.now()
       step()
     }
   }
