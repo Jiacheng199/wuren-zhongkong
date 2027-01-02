@@ -526,10 +526,18 @@ export function installBackgroundExplain(
             })
             entered = true
           },
-          pressKey: (key, n, s) => { check(); markInput(); return back.pressKey(key, n, s, check) }
+          pressKey: (key, n, s, recheck) => {
+            check()
+            return back.pressKey(key, n, s, async () => {
+              await recheck?.()
+              check()
+              markInput()
+            })
+          }
         }, signal)
         over = true
-        recordDiag(snap, inputSent, replyResult.ok && replyResult.verified ? 'verified' : replyResult.ok ? 'mismatch' : inputSent ? 'unchanged' : 'none', replyResult.ok ? undefined : 'replyFailed')
+        const reason = replyResult.ok ? undefined : replyResult.replyBlocked ? 'replyBlocked' : 'replyFailed'
+        recordDiag(snap, inputSent, replyResult.ok && replyResult.verified ? 'verified' : replyResult.ok ? 'mismatch' : inputSent ? 'unchanged' : 'none', reason)
         return replyResult
       }
       if (useWork && !canRead(snap)) {

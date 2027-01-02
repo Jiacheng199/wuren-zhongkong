@@ -32,7 +32,7 @@
  * - 字进了“给主播发消息”的输入框：不再动，写明请人工删掉。
  */
 import type { LocateResult, Rect } from '@shared/adapter'
-import type { ExecResult } from '@shared/engine'
+import type { ExecResult, ReplyGuard } from '@shared/engine'
 import type { ActionRecord } from '@shared/types'
 import type { InputState, LocateResultEx, LocateTargetEx, PageSnapshotEx } from '../../preload/page/protocol'
 import { formatReplyCoveredMessage } from './blockerMessage'
@@ -64,11 +64,12 @@ export interface ReplyBridge {
   /** 把一段文字送进当前有输入焦点的元素 */
   insertText(text: string, signal?: AbortSignal): Promise<void>
   pressEnter(signal?: AbortSignal, recheck?: () => Promise<void>): Promise<void>
-  pressKey(key: string, times?: number, signal?: AbortSignal): Promise<void>
+  pressKey(key: string, times?: number, signal?: AbortSignal, recheck?: () => Promise<void>): Promise<void>
 }
 
 export interface ReplyContext {
   bridge: ReplyBridge
+  replyGuard?: ReplyGuard
   now(): number
   verifyPollMs: number
   /** 点击、输入之后等页面反应最多多久，毫秒 */
@@ -160,6 +161,7 @@ const MENU_WAIT_MS = 1500
 const MOVED_RETRIES = 2
 
 class Aborted extends Error {}
+class StaleReply extends Error {}
 /** 运营动了页面：停手，而且不再碰回复框 */
 class Interrupted extends Error {}
 /** 对不上：停手。tidy = 可以试着把软件自己输入的字删掉 */
@@ -251,6 +253,10 @@ async function sendReply(ctx: ReplyContext, record: ActionRecord, signal: AbortS
   const check = (): void => {
     if (signal.aborted) throw new Aborted()
   }
+  const checkReply = (): void => {
+    const reason = ctx.replyGuard?.()
+    if (reason) throw new StaleReply(reason)
+  }
   /** 被谁叫停的：不是接管时，叫停的地方会给原因 */
   const stopped = (): string => `已中止（${typeof signal.reason === 'string' ? signal.reason : '一键接管'}）`
   const guarded = async <T>(promise: Promise<T>): Promise<T> => {
@@ -292,6 +298,13 @@ async function sendReply(ctx: ReplyContext, record: ActionRecord, signal: AbortS
     if (retried && !unchanged) throw new Bail('无法核对“给主播发消息”的输入框', false)
     return unchanged
   }
+  const writable = (box: InputState): boolean =>
+    box.focused === true && box.editable === true && operatorCount !== undefined && box.operatorInputCount === operatorCount
+  const recheck = async (expected: string): Promise<void> => {
+    await checkHost()
+    const box = await readBox()
+    if (!writable(box) || box.value !== expected) throw new Bail('回复框状态或内容已变化，请运营检查', false)
+  }
   /** 反复读，直到 read 返回了东西或者超时 */
   const waitFor = async <T>(read: () => Promise<T | undefined>, timeoutMs: number): Promise<T | undefined> => {
     const deadline = ctx.now() + timeoutMs
@@ -315,12 +328,12 @@ async function sendReply(ctx: ReplyContext, record: ActionRecord, signal: AbortS
       if (stableValue !== value || !text.startsWith(value)) return '回复框里有来源不明的文字，已保留，请运营自己处理'
       if (!box.focused) return `回复框里留着“${brief(value)}”，输入焦点已经不在它上面，没有再动，请手动删掉`
       // 一个表情符号算两个编码单元，退格按得比字数多一点没关系：框空了再按不会有任何效果
-      await sending(bridge.pressKey('Backspace', Math.min(250, value.length + 2), signal))
+      await sending(bridge.pressKey('Backspace', Math.min(250, value.length + 2), signal, () => recheck(value)))
       check()
       const cleared = await waitFor(async () => ((await readBox()).value === '' ? true : undefined), ctx.settleTimeoutMs)
       return cleared ? '已把没发出去的字从回复框里删掉' : '回复框里没发出去的字没能删干净，请手动删掉'
     } catch (error) {
-      if (error instanceof Aborted) throw error
+      if (error instanceof Aborted) return `${stopped()}，回复框里可能留着没发出去的字，请手动删掉`
       if (error instanceof Interrupted) return '运营动了页面，回复框里可能留着没发出去的字，没有再动，请运营自己处理'
       return `回复框里可能留着没发出去的字，请手动删掉（${error instanceof Error ? error.message : String(error)}）`
     }
@@ -416,17 +429,11 @@ async function sendReply(ctx: ReplyContext, record: ActionRecord, signal: AbortS
     const hostChecked = await checkHost()
 
     // 5. 输入
-    const writable = (box: InputState): boolean =>
-      box.focused === true && box.editable === true && operatorCount !== undefined && box.operatorInputCount === operatorCount
     const startedEmpty = first.value === '' && first.editable === true && focused.value === '' && writable(focused) && hostChecked
-    const recheck = async (expected: string): Promise<void> => {
-      await checkHost()
-      const box = await readBox()
-      if (!writable(box) || box.value !== expected) throw new Bail('回复框状态或内容已变化，请运营检查', false)
-    }
     for (;;) {
       if (bridge.verifyReplyInput) await sending(bridge.verifyReplyInput())
       if (bridge.verifyReplyInput || retried) await recheck('')
+      checkReply()
       await sending(bridge.insertText(text, signal))
       phase = 'typed'
       check()
@@ -458,6 +465,7 @@ async function sendReply(ctx: ReplyContext, record: ActionRecord, signal: AbortS
     // 6. 发之前最后核对一遍：和上一次点击至少隔够时间，这期间运营动了页面就不发
     await ctx.waitClickSlot(signal)
     check()
+    checkReply()
     // 平台不让发时弹的提示一两秒就没了，按回车之前就开始留意。多留 10 秒给按回车前的核对
     readTips = await bridge.watchTips?.(ctx.confirmTimeoutMs + 10_000).catch(() => undefined)
     const ready = await readBox()
@@ -466,7 +474,11 @@ async function sendReply(ctx: ReplyContext, record: ActionRecord, signal: AbortS
     await checkHost()
 
     // 7. 按回车
-    await sending(bridge.pressEnter(signal, () => recheck(text)))
+    checkReply()
+    await sending(bridge.pressEnter(signal, async () => {
+      await recheck(text)
+      checkReply()
+    }))
     ctx.noteClick()
     sentAt = ctx.now()
     phase = 'sent'
@@ -498,12 +510,7 @@ async function sendReply(ctx: ReplyContext, record: ActionRecord, signal: AbortS
     }
     ctx.step('verify', '回复框没有清空')
     // 按了回车但框里的字还在：多半没发出去，也可能只是页面反应慢。运营没动过页面的话把字删掉，免得留在框里
-    let how: string
-    try {
-      how = await tidyUp()
-    } catch {
-      how = `${stopped()}，回复框里可能留着没发出去的字，请手动删掉`
-    }
+    const how = await tidyUp()
     const stuck = `按了回车，但 ${seconds} 秒内回复框没有清空`
     const result: ExecResult = { ...fail(`${tips.refused ? `没发出去：${stuck}` : `${stuck}，评论可能没有发出去，请到百应评论区看一眼`}。${how}${tips.text}`), pressed: true }
     return { ...result, later: follow({ refused: tips.refused, result, left: how }) }
@@ -518,6 +525,10 @@ async function sendReply(ctx: ReplyContext, record: ActionRecord, signal: AbortS
       }
     }
     if (phase === 'sent') return { ok: true, verified: false, detail: `已经按了回车，但回读时出错（${error instanceof Error ? error.message : String(error)}），有没有发出去没有确认`, later: follow() }
+    if (error instanceof StaleReply) {
+      const cleanup = phase === 'typed' ? `。${await tidyUp()}` : ''
+      return { ...fail(error.message + cleanup), replyBlocked: true }
+    }
     if (error instanceof Interrupted) {
       if (phase === 'typed') return fail(`${error.message}，没有按回车。回复框里可能留着没发出去的“${brief(text)}”，没有再动它，请运营自己处理`)
       return fail(`${error.message}，没有输入，也没有发送`)
@@ -528,10 +539,6 @@ async function sendReply(ctx: ReplyContext, record: ActionRecord, signal: AbortS
     if (phase === 'before' && error instanceof PageNotReadyError) return { ...fail(`${message}，没有发送`), pageBusy: true }
     if (phase !== 'typed') return fail(`${prefix}，没有发送`)
     if (error instanceof Bail && !error.tidy) return fail(`${prefix}。没有按回车，也没有再动页面`)
-    try {
-      return fail(`${prefix}，没有按回车。${await tidyUp()}`)
-    } catch {
-      return fail(`${prefix}，没有按回车。${stopped()}，回复框里可能留着没发出去的字，请手动删掉`)
-    }
+    return fail(`${prefix}，没有按回车。${await tidyUp()}`)
   }
 }

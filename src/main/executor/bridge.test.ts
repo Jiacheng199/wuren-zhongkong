@@ -3,6 +3,8 @@ import { PAGE_CHANNELS, PAGE_EVENTS, type PageComment } from '@shared/adapter'
 import { MOCK_RULES } from '../../preload/page/defaultRules'
 import { PAGE_CHANNELS_EX, PAGE_REPLY_CHANNEL, type PageReply, type PageRequest } from '../../preload/page/protocol'
 import { ClickAbortedError, createPageBridge, type PageWebContents } from './bridge'
+import { createExecutor } from './executor'
+import { createFakeBridge } from './fakeBridge'
 
 type Listener = (event: unknown, ...args: any[]) => void
 
@@ -225,6 +227,24 @@ describe('页面桥：键盘输入和读表单', () => {
     expect(page.inputs[0]).toEqual({ type: 'keyDown', keyCode: 'Backspace' })
     expect(page.inputs[1]).toEqual({ type: 'keyUp', keyCode: 'Backspace' })
     expect(page.sent[0]!.request.payload).toEqual({ x: 0, y: 0, keys: 3 })
+  })
+
+  it('取消过期回复，登记退格键时运营已接手，不发退格', async () => {
+    const bridge = createFakeBridge()
+    const page = fakeWebContents(() => {
+      bridge.state.reply.value = '运营草稿'
+      bridge.state.reply.operatorInputCount++
+    })
+    bridge.pressKey = createPageBridge(page.wc).pressKey
+    const sending = createExecutor({ bridge }).execute({
+      id: 'reply', kind: 'replyComment', feature: 'F4', level: 'auto', status: 'executing',
+      reason: { type: 'comment', text: '何时发货', answerId: 'a1' }, replyText: '当天发',
+      summary: '回复评论', createdAt: Date.now(), statusAt: Date.now()
+    }, new AbortController().signal, () => bridge.inserts.length ? '回复资料已变，已取消发送' : undefined)
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(await sending).toMatchObject({ replyBlocked: true })
+    expect(bridge.state.reply.value).toBe('运营草稿')
+    expect(page.inputs).toEqual([])
   })
 
   it('输入文字：整段一次送进去，不发按键事件，也不用登记按键', async () => {

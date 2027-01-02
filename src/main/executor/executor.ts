@@ -15,7 +15,7 @@
  *   真实页面的改价入口还没有规则；没有规则时会返回“找不到改价按钮”，不会点任何东西。
  */
 import { matchesPageTarget, type CartItem, type GrantItem, type LocateResult, type LocateTarget, type PageBridge, type PageSnapshot, type Rect } from '@shared/adapter'
-import type { ActionExecutor, ExecResult } from '@shared/engine'
+import type { ActionExecutor, ExecResult, ReplyGuard } from '@shared/engine'
 import type { ActionRecord } from '@shared/types'
 import { runFlash, type FlashBridge } from './flash'
 import { runReply, type ReplyBridge } from './reply'
@@ -29,9 +29,9 @@ export type ExecutorBridge = Pick<PageBridge, 'locate'> & {
   /** 后台讲解的桥在点之前读到两行同时在讲会等一小会儿，signal 用来立刻打断 */
   getSnapshot(signal?: AbortSignal): Promise<PageSnapshot>
   clickAt(rect: Rect, signal?: AbortSignal): Promise<void>
-} & Partial<Pick<FlashBridge, 'readForm' | 'typeText' | 'pressKey'>> &
+} & Partial<Pick<FlashBridge, 'readForm' | 'typeText'>> &
   /** 有这几个方法才能回复评论 */
-  Partial<Pick<ReplyBridge, 'readInput' | 'readComments' | 'verifyReplyInput' | 'insertText' | 'pressEnter' | 'watchTips' | 'leaveMouse'>> &
+  Partial<Pick<ReplyBridge, 'readInput' | 'readComments' | 'verifyReplyInput' | 'insertText' | 'pressEnter' | 'pressKey' | 'watchTips' | 'leaveMouse'>> &
   /** 有这两个方法，目标商品没画出来（虚拟列表）时会滚动列表去找；没有就只看已经画出来的行 */
   Partial<SeekBridge>
 
@@ -306,7 +306,7 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
     }
   }
 
-  async function run(record: ActionRecord, signal: AbortSignal, bridge = options.bridge): Promise<ExecResult> {
+  async function run(record: ActionRecord, signal: AbortSignal, replyGuard?: ReplyGuard, bridge = options.bridge): Promise<ExecResult> {
     const step = (name: ExecStep['step'], detail: string): void => options.onStep?.({ recordId: record.id, step: name, detail })
     const aborted = (clicked: boolean): ExecResult => fail(clicked ? '已点击，但回读确认前被中止（一键接管），结果未确认' : '已中止（一键接管），没有点击')
 
@@ -315,6 +315,7 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
       if (!readInput || !readComments || !insertText || !pressEnter || !pressKey) return fail('页面桥不支持键盘输入，不能回复评论')
       return runReply(
         {
+          replyGuard,
           bridge: {
             getSnapshot: () => bridge.getSnapshot(),
             locate: (t) => bridge.locate(t as never),
@@ -325,7 +326,7 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
             verifyReplyInput: bridge.verifyReplyInput,
             insertText,
             pressEnter,
-            pressKey: (k, n, s) => pressKey(k, n, s),
+            pressKey,
             ...(bridge.leaveMouse ? { leaveMouse: () => bridge.leaveMouse!() } : {})
           },
           now,
@@ -723,13 +724,13 @@ export function createExecutor(options: ExecutorOptions): ActionExecutor {
   }
 
   return {
-    execute(record, signal) {
+    execute(record, signal, replyGuard) {
       const result = queue.then(async () => {
         try {
           const r = options.backgroundAction
-            ? await options.backgroundAction(record, signal, (page, stop) => run(record, stop, page))
-            : await run(record, signal)
-          options.onStep?.({ recordId: record.id, step: 'done', detail: `${r.ok ? '成功' : '失败'}：${r.detail ?? ''}` })
+            ? await options.backgroundAction(record, signal, (page, stop) => run(record, stop, replyGuard, page))
+            : await run(record, signal, replyGuard)
+          options.onStep?.({ recordId: record.id, step: 'done', detail: `${r.ok ? '成功' : r.replyBlocked ? '已拦截' : '失败'}：${r.detail ?? ''}` })
           return r
         } catch (error) {
           return fail(`页面操作出错：${error instanceof Error ? error.message : String(error)}`)
