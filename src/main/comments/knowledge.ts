@@ -30,14 +30,21 @@ export interface KnowledgeContext {
   productsComplete?: boolean
 }
 
-function toModelProduct(p: ContextProduct, withKnowledge: boolean): ReplyModelProduct {
+function modelTitle(title: string): string {
+  return title.replace(/(?:(?:商品\s*)?id\s*[：:]?\s*)?[0-9０-９]{15,}/gi, '').trim()
+}
+
+function toModelProduct(p: ContextProduct, keepFullKnowledge: boolean): ReplyModelProduct {
+  const knowledge = p.knowledge && !keepFullKnowledge
+    ? Object.fromEntries(Object.entries(p.knowledge).map(([key, value]) => [key, typeof value === 'string' ? value.trim().slice(0, 600) : value]))
+    : p.knowledge
   return {
     cartIndex: p.cartIndex,
-    title: p.title,
-    ...(p.shortName ? { shortName: p.shortName } : {}),
+    title: modelTitle(p.title),
+    ...(p.shortName ? { shortName: modelTitle(p.shortName) } : {}),
     ...(p.price !== undefined ? { price: p.price } : {}),
-    ...(withKnowledge && p.facts?.length ? { facts: p.facts } : {}),
-    ...(withKnowledge && p.knowledge ? { knowledge: p.knowledge } : {})
+    ...(p.facts?.length ? { facts: p.facts } : {}),
+    ...(knowledge ? { knowledge } : {})
   }
 }
 
@@ -62,7 +69,8 @@ export function productIndexText(products: readonly Product[], maxName = Infinit
   let total = 0
   for (const p of [...products].sort((a, b) => a.cartIndex - b.cartIndex)) {
     const price = typeof p.price === 'number' && Number.isFinite(p.price) ? `，价格 ${p.price} 元` : ''
-    const name = p.shortName || (p.title.length > maxName ? `${p.title.slice(0, maxName)}…` : p.title)
+    const title = modelTitle(p.shortName || p.title)
+    const name = title.length > maxName ? `${title.slice(0, maxName)}…` : title
     const line = `${p.cartIndex} 号：${name}${price}`
     if (total + line.length + 1 > MAX_INDEX_CHARS) {
       if (maxName === Infinity) return productIndexText(products, MAX_INDEX_NAME)
@@ -115,15 +123,8 @@ export interface BuiltModelInput {
   avoid: string[]
 }
 
-/** 按评论挑资料，拼成模型输入。只用评论文字，不碰昵称 */
-export function buildModelInput(
-  comment: string,
-  answers: readonly StandardAnswer[],
-  ctx: KnowledgeContext,
-  currentExplain?: { cartIndex: number; title?: string }
-): BuiltModelInput {
+function localProducts(comment: string, ctx: KnowledgeContext, currentExplain?: { cartIndex: number }) {
   const products = ctx.products ?? []
-  const shopRules = typeof ctx.knowledge === 'string' ? ctx.knowledge : ''
   let picked: ContextProduct[] = []
   let index: string | undefined
   const asked = extractCartIndexes(comment, new Set(products.map((p) => p.cartIndex)), ctx.productsComplete)
@@ -135,7 +136,21 @@ export function buildModelInput(
     if (picked.length === 0 && currentExplain) picked = products.filter((p) => p.cartIndex === currentExplain.cartIndex).slice(0, 1)
     if (picked.length === 0 && products.length > 0) index = productIndexText(products)
   }
-  const avoidTexts = [...shopAvoidText(shopRules), ...picked.map((p) => p.knowledge?.avoid).filter((a): a is string => typeof a === 'string' && a.trim() !== '')]
+  return { picked, index }
+}
+
+/** 共享库已经按整场商品判过一次，不能用过滤后的单款列表重新判断鞋码和链接号。 */
+export function buildModelInput(
+  comment: string,
+  answers: readonly StandardAnswer[],
+  ctx: KnowledgeContext | { knowledge: string; selected: ContextProduct[]; avoid: string[] },
+  currentExplain?: { cartIndex: number; title?: string }
+): BuiltModelInput {
+  const shopRules = typeof ctx.knowledge === 'string' ? ctx.knowledge : ''
+  const selected = 'selected' in ctx
+  const { picked, index } = selected ? { picked: ctx.selected, index: undefined } : localProducts(comment, ctx, currentExplain)
+  const avoidTexts = [...(selected ? ctx.avoid : []), ...shopAvoidText(shopRules)]
+  for (const p of picked) if (p.knowledge?.avoid?.trim()) avoidTexts.push(p.knowledge.avoid)
   const avoidList = avoidTexts.flatMap(splitAvoid)
   return {
     input: {
@@ -148,9 +163,12 @@ export function buildModelInput(
           ...(a.keywords ? { keywords: a.keywords.filter((k) => k.trim() !== '*') } : {}),
           ...(a.cartIndex !== undefined ? { cartIndex: a.cartIndex } : {})
         })),
-      products: picked.map((p) => toModelProduct(p, true)),
+      products: picked.map((p) => toModelProduct(p, selected)),
       ...(index ? { productIndex: index } : {}),
-      ...(currentExplain ? { currentExplain } : {}),
+      ...(currentExplain ? { currentExplain: {
+        cartIndex: currentExplain.cartIndex,
+        ...(currentExplain.title ? { title: modelTitle(currentExplain.title) } : {})
+      } } : {}),
       ...(avoidList.length > 0 ? { avoid: avoidList } : {})
     },
     avoid: avoidWords(avoidTexts)

@@ -136,7 +136,7 @@ function ManualProducts(props: Props) {
       </div>
     )}
     <Section title="导入">
-      <Row label="知识库表格" desc="飞书里填好再导出的 Excel，带商品、全店规则和问答。按序号合并，要点“保存”才生效。">
+      <Row label="知识库表格" desc="飞书导出的 Excel，带商品、全店规则和问答。按序号合并，点“保存”后只更新本机。">
         <KnowledgeImportButton config={props.config} onApply={props.onKnowledgeImport} />
       </Row>
       <Row label="商品表" desc="会整个换掉下面的商品表，选完文件马上保存。">
@@ -151,7 +151,7 @@ function ManualProducts(props: Props) {
             在飞书里把模版复制一份，填好「商品知识」「全店规则」「通用问答」三张表。<KnowledgeTemplateLink />
           </li>
           <li>点飞书右上角「…」，选“下载为 → Excel”，再到这里导入。</li>
-          <li>商品按序号合并进下面的表；全店规则放进“评论回复”页的知识库；通用问答放进标准答案库。</li>
+          <li>商品按序号合并进下面的表。全店规则和通用问答放进“评论回复”页的本机知识库和本机标准答案库。</li>
         </ul>
         <h3>商品表</h3>
         <ul className="tips">
@@ -270,7 +270,7 @@ function ManualProducts(props: Props) {
                       </Fragment>
                     ))}
                   </dl>
-                  <p className="muted small">商品知识以飞书表格为准，这里只能看；要改就在飞书里改了重新导入。</p>
+                  <p className="muted small">本机商品知识要在飞书表格里改好后重新导入。共享知识库生效时，仍保留本机的“不能说”。</p>
                 </td>
               </tr>
             )}

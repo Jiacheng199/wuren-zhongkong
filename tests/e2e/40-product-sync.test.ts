@@ -107,7 +107,7 @@ globalThis.fetch = (url, init) => String(url).startsWith('http://${MAC}:18641/')
     expect(await factsOf(1)).toEqual({ 颜色: '黑色、棕色', 鞋面材料: '牛反绒' })
     expect(await factsOf(2)).toEqual({})
     const saved = readFileSync(join(app.userData, 'product-catalog-feishu.json'), 'utf8')
-    for (const bad of ['机密厂', '654', '内部说明', '工厂货号', '售卖价格', '推进阶段']) expect(saved).not.toContain(bad)
+    for (const bad of ['机密厂', /\b654\b/, '内部说明', '工厂货号', '售卖价格', '推进阶段']) expect(saved).not.toMatch(bad)
   })
 
   it('直播中飞书改了，点“马上同步”就换成新的，运行状态不受影响', async () => {

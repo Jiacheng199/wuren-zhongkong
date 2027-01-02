@@ -8,6 +8,10 @@
 <section>
 <div id="acceptanceBar" class="card acceptance-bar"><div class="row"><div><b>飞书验收清单</b>　<span id="acceptanceMeta">尚未同步</span></div><button id="refreshAcceptance" type="button">刷新验收清单</button></div><small id="acceptanceError" class="err" hidden></small></div>
 <div id="productBar" class="card acceptance-bar"><div class="row"><div><b>飞书产品信息表</b>　<span id="productMeta">尚未同步</span></div><button id="refreshProducts" type="button">刷新产品信息表</button></div><small id="productError" class="err" hidden></small></div>
+<div id="replyBar" class="card acceptance-bar">
+<div class="row"><div><b>评论知识库</b>　<span id="replyMeta"></span></div><button id="openReplyBook">编辑知识库</button></div>
+<small>两店共用同款资料，每条问答可设分店回答。飞书商品配对变更后，请重新发布。</small>
+</div>
 <div id="mediaBar" class="card acceptance-bar" hidden>
 <div class="row"><div><b>素材管理</b>　<span id="mediaMeta"></span></div>
 <div class="media-actions"><button id="chooseMediaFolder" type="button">选择文件夹</button><button id="rescanMedia" type="button">重新扫描</button></div></div>
@@ -41,8 +45,8 @@
 <h2>评论回复</h2><p id="reply"></p>
 <label>回复内容来源<select id="source"><option value="answers">标准答案库</option><option value="model">让模型起草</option></select></label>
 <div class="two"><label>最小间隔（秒）<input id="interval" type="number" min="10" max="600" required></label><label>每场上限（条）<input id="maximum" type="number" min="1" max="500" required></label></div>
-<label>店铺知识库<textarea id="knowledge" rows="8" placeholder="填写全店适用的政策、话术和回复要求"></textarea></label>
-<p>最多 2 万字。下发会替换本机知识库正文，保留商品资料、标准答案、启用开关和发送方式。</p>
+<label>此设备的本机知识库<textarea id="knowledge" rows="8" placeholder="填写全店适用的政策、话术和回复要求"></textarea></label>
+<p>最多 2 万字。下发只替换此设备的本机正文，保留商品资料、标准答案、启用开关和发送方式。使用 Mac 知识库时，本机正文不生效。</p>
 <div class="row"><button type="button" id="copyKnowledge">复制正文</button><button class="primary">下发评论配置</button></div>
 </form></fieldset>
 </div></div>
@@ -51,4 +55,53 @@
 <form id="create"><label>设备名称<input id="label" required maxlength="40" placeholder="例如 1 号直播间"></label><button class="primary">生成配对码</button></form>
 <div id="created" hidden><p>在 Windows 的「开播配置 → 这台电脑 → Mac 管理后台」粘贴配对码。</p><input readonly id="code" aria-label="配对码"><p>只显示一次，请妥善保管。配对成功后关闭 Windows 开播配置窗口。</p><button id="copy" class="primary">复制配对码</button></div>
 <button id="close">关闭</button></dialog>
+<dialog id="replyDialog" aria-labelledby="replyTitle">
+<div class="row reply-toolbar">
+  <h2 id="replyTitle">评论知识库</h2>
+  <button id="reloadReplyBook">重新读取</button>
+  <button id="closeReplyBook">收起</button>
+</div>
+<fieldset id="replyEditor" disabled>
+  <div class="reply-nav">
+    <button id="replyCommon">全店规则与通用问答</button>
+    <div class="row"><b id="replyCount">商品</b><button id="addReplyEntry">手动添加</button></div>
+    <input id="replySearch" type="search" aria-label="搜索知识库和飞书商品" placeholder="搜货号、商品名或 ID">
+    <div class="reply-results">
+      <div id="replyEntries"></div>
+      <div id="replyCatalog"></div>
+    </div>
+  </div>
+  <div id="replyContent">
+    <label id="replyGeneral"><b>全店规则</b>　<small>最多 6000 字</small>
+      <textarea id="replyRules" rows="5" placeholder="填写两家店通用的发货政策、售后规则和回复要求"></textarea>
+    </label>
+    <div id="replyProduct" hidden>
+      <div class="row"><b id="replyProductName"></b><button id="removeReplyEntry">移除商品</button></div>
+      <div class="two">
+        <label>1 店商品 ID<input id="replyOne" inputmode="numeric"></label>
+        <label>2 店商品 ID<input id="replyTwo" inputmode="numeric"></label>
+      </div>
+      <small>至少填一家店的商品 ID，限 15 至 22 位。飞书中能唯一配对的同款，发布时会自动补齐另一店 ID。</small>
+      <small id="replyConflict" hidden>两店共用同一 ID 时，无法区分店铺。该 ID 只使用共用回答。</small>
+      <details id="replyKnowledge"><summary>商品资料　<small>每项最多 1000 字</small></summary><div id="replyFields"></div></details>
+    </div>
+    <div class="row"><b id="replyQuestions"></b><button id="addReplyAnswer">添加问答</button></div>
+    <small>每条至少填一个回答，最多 50 字。分店回答优先，店铺不明时只用共用回答。</small>
+    <div id="replyAnswers"></div>
+  </div>
+</fieldset>
+<div class="row reply-toolbar">
+  <div><div id="replyNotice" role="status"></div><small id="replyWarning" role="alert"></small></div>
+  <button id="publishReplyBook" class="primary" disabled>发布知识库</button>
+</div>
+</dialog>
+<dialog id="replyBindingReview" aria-labelledby="replyBindingTitle">
+<h2 id="replyBindingTitle"></h2>
+<p>保留草稿配对后，两个商品 ID 仍会共用商品资料和问答。请核对后再发布。</p>
+<ol id="replyBindingList" tabindex="0" aria-label="草稿和飞书商品配对"></ol>
+<div class="row">
+  <button id="cancelReplyBindings" autofocus>返回修改</button>
+  <button id="keepReplyBindings" class="primary">保留草稿配对并发布</button>
+</div>
+</dialog>
 </body></html>

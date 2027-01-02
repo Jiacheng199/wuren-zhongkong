@@ -41,21 +41,23 @@
  */
 import { composeReply, type ManualReplyResult } from '@shared/consoleComments'
 import type { Engine } from '@shared/engine'
-import type { ActionRecord, ActionRequest, ActionStatus, EngineState, SessionConfig } from '@shared/types'
+import type { ReplySnapshot } from '@shared/replyBook'
+import type { ActionRecord, ActionRequest, ActionStatus, EngineState, Product, SessionConfig } from '@shared/types'
 import { buildModelInput, type ContextProduct } from './knowledge'
 import { createClassifier, type ClassifyBatch } from './classification'
 import { createLimitedModel, createOpenAiCompatibleModel, MAX_PLATFORM_REPLY_CHARS, type LimitedModel, type LimitedModelOptions, type ModelApi, type ReplyModelInput } from './model'
 import { normalizeText } from './rules'
 import { noReplyStatus } from './model'
 import { productsFor } from './sessionProducts'
+import { bookReply, replyTarget } from './replyBook'
 import type { CommentCategory, StandardAnswer } from './types'
 
 export type CommentReplyConfig = NonNullable<SessionConfig['commentReply']>
 
 /** 评论助手用到的引擎接口 */
 export interface ReplyEnginePort {
-  getState(): Pick<EngineState, 'mode' | 'liveStartedAt' | 'pending' | 'recent'> & Partial<Pick<EngineState, 'currentExplain'>>
-  submit(request: ActionRequest): ActionRecord
+  getState(): Pick<EngineState, 'mode' | 'liveStartedAt' | 'pending' | 'recent' | 'currentExplain' | 'cart'>
+  submit: Engine['submit']
   subscribe?(listener: (state: EngineState) => void): () => void
   replyByOperator?: Engine['replyByOperator']
 }
@@ -133,9 +135,15 @@ export interface ReplyStatus {
   why?: string
 }
 
+export interface SharedSuggestion {
+  answer: StandardAnswer
+  stillValid: () => boolean
+}
+
 export interface ReplyProposer {
   /** 是不是软件自己发出去的回复 */
   isOwn(text: string, answers: readonly StandardAnswer[]): boolean
+  hotAnswer?(text: string): SharedSuggestion | undefined
   /** 现在能不能提回复：功能打开、正在直播、引擎在运行。评论第一次读到时不能提的，以后也不补提 */
   inactiveReason(): string | undefined
   /** 考虑要不要为这条评论提建议回复；提了返回提案 */
@@ -301,7 +309,9 @@ export interface ReplyContext {
   /** 知识库（SessionConfig.comments.knowledge.text） */
   knowledge?: string
   /** 本场商品：页面上读到的列表，挂好产品信息（sessionProducts.ts） */
-  products?: readonly (ContextProduct & { unverified?: true })[]
+  products?: readonly (ContextProduct & { unverified?: true; pageId?: string })[]
+  /** 共享库用原始手动表认别名和禁说词，商品换号后仍按页面商品 ID 核对 */
+  manualProducts?: readonly Product[]
   /** 本场的商品列表读全了（没读全时没见过的号也可能是真链接） */
   productsComplete?: boolean
 }
@@ -320,6 +330,8 @@ export function createReplyProposer(options: {
   modelLimits?: LimitedModelOptions
   /** 给模型的资料：知识库、本场商品表 */
   getContext?: () => ReplyContext | undefined
+  /** 只返回已启用的共享库。没有时沿用本机资料。 */
+  getReplyBook?: () => ReplySnapshot | undefined
   /** 百应页面这会儿为什么不能操作（在前面显示着、还在加载……）；能操作返回 undefined。手动回复发之前先问 */
   whyNotAct?: () => string | undefined
   now?: () => number
@@ -343,6 +355,7 @@ export function createReplyProposer(options: {
       else if (detail.includes('已停用')) label = '连续失败，回复已停用'
       else if (detail.includes('已暂停')) label = '已暂停'
       else if (detail.includes('没有打开')) label = '评论回复未开启'
+      else if (detail.startsWith('回复资料')) label = '回复资料已变或无法核对'
       else label = '被拦下，原因待查'
     } else if (status === 'failed' && detail.startsWith('没发出去：')) {
       label = detail.includes('平台提示：') ? '没发出去，平台弹了提示' : '没发出去，原因不知道'
@@ -407,6 +420,30 @@ export function createReplyProposer(options: {
     return statuses.get(actionId)
   }
 
+  function sourceFor(comment: string) {
+    const snapshot = options.getReplyBook?.()
+    if (!snapshot) return { stillValid: options.getReplyBook && (() => !options.getReplyBook?.()) }
+    const target = replyTarget(comment, snapshot, options.getContext?.() ?? {}, engine.getState())
+    if (!target) return null
+    const { key } = target
+    const stillValid = () => {
+      try {
+        const current = options.getReplyBook?.()
+        return !!current && replyTarget(comment, current, options.getContext?.() ?? {}, engine.getState())?.key === key
+      } catch {
+        return false
+      }
+    }
+    return { shared: bookReply(comment, snapshot, target), stillValid }
+  }
+
+  function sharedAnswer(candidate: ReplyCandidate, shared: ReturnType<typeof bookReply>, requireQuestion: boolean) {
+    const question = { ...candidate, cartIndex: shared.cartIndex, cartUnsure: false }
+    const answer = matchReplyAnswer(question, shared.answers, requireQuestion)
+    if (answer && !validateModelReply(answer.answer, shared.built.avoid)) return skip(candidate, '标准答案没通过检查')
+    return answer
+  }
+
   /**
    * 模型起草：先过本地的关（评论不带 @、没标红、不太长；@ 昵称能用；同一个昵称的冷却），再异步问模型。
    * 模型回来后重新检查一遍（还在运行、没有别的待确认回复、评论没超时、昵称冷却），回复过本地校验才提给引擎。
@@ -417,7 +454,8 @@ export function createReplyProposer(options: {
     answers: readonly StandardAnswer[],
     config: CommentReplyConfig,
     userCooldownMs: number,
-    tooOld: () => boolean
+    tooOld: () => boolean,
+    { shared, stillValid }: NonNullable<ReturnType<typeof sourceFor>>
   ): ReplyProposal | null {
     if (!model?.configured) return skip(candidate, '回复模型未配置')
     const started = generation
@@ -440,23 +478,26 @@ export function createReplyProposer(options: {
     if (userCooling()) return skip(candidate, '观众回复冷却中')
 
     let ctx: ReplyContext = {}
-    try {
-      ctx = options.getContext?.() ?? {}
-    } catch {
-      ctx = {}
+    if (!shared) {
+      try {
+        ctx = options.getContext?.() ?? {}
+      } catch {
+        ctx = {}
+      }
     }
     const current = engine.getState().currentExplain
     const explain = current?.unverifiedSince !== undefined && now() - current.unverifiedSince > STALE_EXPLAIN_MS ? undefined : current
     // 按评论挑资料：只用评论文字，不带昵称、账号、店铺 ID；只把纯数字字数预算传给模型
     if (ctx.products) ctx = { ...ctx, products: productsFor(comment, ctx.products, explain?.cartIndex, ctx.productsComplete) }
-    const built = buildModelInput(comment, answers, ctx, explain ? { cartIndex: explain.cartIndex, ...(explain.title ? { title: explain.title } : {}) } : undefined)
+    const built = shared?.built ?? buildModelInput(comment, answers, ctx, explain ? { cartIndex: explain.cartIndex, ...(explain.title ? { title: explain.title } : {}) } : undefined)
     const input: ReplyModelInput = bodyBudget < MAX_PLATFORM_REPLY_CHARS ? { ...built.input, maxChars: bodyBudget } : built.input
+    if (shared && /[0-9０-９]{15,}/.test(JSON.stringify(input))) return skip(candidate, '资料含有长编号，不送模型')
     // 只有评论或讲解位置、没有任何可供起草的资料时，不让模型自行补全事实。
     // 只有标题、只有“不能说”也不算资料：页面上读到的商品都有标题，没挂上产品信息的也有。简表里除了标题只有价格
     const hasMaterial = !!input.knowledge.trim() || input.answers.length > 0 ||
       input.products.some((p) => !!p.facts?.length || p.price !== undefined || Object.entries(p.knowledge ?? {}).some(([key, v]) => key !== 'avoid' && !!v)) ||
       (!!input.productIndex && !!ctx.products?.some((p) => p.price !== undefined))
-    if (config.level === 'auto' && !hasMaterial) return skip(candidate, '没有可用的回复资料')
+    if ((shared || config.level === 'auto') && !hasMaterial) return skip(candidate, '没有可用的回复资料')
 
     let text = ''
     let actionId = ''
@@ -490,6 +531,7 @@ export function createReplyProposer(options: {
         if (!out) return settle(failure)
         if (out.invalid || typeof out.reply !== 'boolean') return settle('模型返回格式异常')
         if (!out.reply) return settle(noReplyStatus(out.why))
+        if (stillValid && !stillValid()) return settle('回复资料已变，已取消')
         const body = validateModelReply(out.text, built.avoid)
         if (!body) return settle('模型起草的回复没通过检查')
         // 百应评论框硬上限 50 字：正文自身超限时拒发，不做截断以免丢失限制条件或尺码数字
@@ -522,7 +564,7 @@ export function createReplyProposer(options: {
         sentTexts.set(normalizeText(full), now())
         sentTexts.set(normalizeText(body), now())
         text = full
-        const record = engine.submit(request)
+        const record = engine.submit(request, stillValid)
         trackRecord(record)
         actionId = record.id
         if (OPEN_STATUSES.has(record.status)) openId = record.id
@@ -533,6 +575,14 @@ export function createReplyProposer(options: {
 
   return {
     classifier: () => process.env['WZK_MOCK'] === '1' ? undefined : createClassifier(options.getModelApi?.()),
+    hotAnswer(text) {
+      if (!options.getReplyBook || text.length > MAX_QUESTION_CHARS || /[@＠]/.test(text)) return
+      const source = sourceFor(text)
+      if (!source?.shared) return
+      const { shared, stillValid } = source
+      const answer = sharedAnswer({ text, category: 'other', flagged: false }, shared, false)
+      if (answer) return { answer, stillValid }
+    },
     isOwn(text, answers) {
       const norm = normalizeText(text)
       if (norm === '') return false
@@ -576,8 +626,12 @@ export function createReplyProposer(options: {
       const maxAge = throttle.maxCommentAgeMs ?? DEFAULT_MAX_COMMENT_AGE_SEC * 1000
       const tooOld = (): boolean => candidate.firstSeenAt !== undefined && now() - candidate.firstSeenAt > maxAge
       if (tooOld()) return skip(candidate, '评论已过时')
-      if (config.source === 'model') return considerByModel(candidate, answers, config, userCooldownMs, tooOld)
-      const answer = matchReplyAnswer(candidate, answers, throttle.requireQuestion !== false)
+      const source = sourceFor(candidate.text.trim())
+      if (!source) return skip(candidate, '无法核对评论所问的商品')
+      if (config.source === 'model') return considerByModel(candidate, answers, config, userCooldownMs, tooOld, source)
+      const { shared, stillValid } = source
+      const requireQuestion = throttle.requireQuestion !== false
+      const answer = shared ? sharedAnswer(candidate, shared, requireQuestion) : matchReplyAnswer(candidate, answers, requireQuestion)
       if (!answer) return null
       const name = mentionName(candidate.user)
       // 打开 @ 时读不到能用的昵称就不提；同一个昵称的节流在 @ 开不开时都算
@@ -608,7 +662,8 @@ export function createReplyProposer(options: {
       lastByAnswer.set(answerKey, t)
       if (name !== undefined) lastByUser.set(name, t)
       sentTexts.set(normalizeText(replyText), t)
-      const record = engine.submit(request)
+      if (shared) sentTexts.set(normalizeText(answerText), t)
+      const record = engine.submit(request, stillValid)
       trackRecord(record)
       if (OPEN_STATUSES.has(record.status)) openId = record.id
       const actionId = record.id

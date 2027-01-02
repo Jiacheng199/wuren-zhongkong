@@ -501,6 +501,9 @@ export function sanitizeConfig(raw: unknown, options: SanitizeOptions = {}): San
       answers.push(item)
     })
     config.comments = { answers, ...(isObj(raw.comments.rules) ? { rules: raw.comments.rules } : {}) }
+    const source = raw.comments.knowledgeSource
+    if (source === 'admin' || source === 'local') config.comments.knowledgeSource = source
+    else if (source !== undefined) problems.push('「知识库来源」格式不对，已恢复为优先使用 Mac 共享知识库')
     const knowledge = raw.comments.knowledge
     if (knowledge !== undefined) {
       if (!isObj(knowledge) || typeof knowledge.text !== 'string') problems.push('知识库格式不对，已丢掉')

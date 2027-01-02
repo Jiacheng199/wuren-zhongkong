@@ -12,7 +12,7 @@ import { CONSOLE_COMMENTS_KEEP, type ConsoleComment, type ManualReplyResult } fr
 import { cleanText } from '@shared/cleanText'
 import { findStandardAnswer, matchAnswerByKeyword, notConfiguredSuggester } from './answers'
 import type { CommentRecorder, RecordEntry } from './recorder'
-import { CANCELLED_LABEL, DEFAULT_MAX_COMMENT_AGE_SEC, DEFAULT_REPLY_COOLDOWN_SEC, mentionName, riskyMention, type ReplyProposal, type ReplyProposer } from './replies'
+import { CANCELLED_LABEL, DEFAULT_MAX_COMMENT_AGE_SEC, DEFAULT_REPLY_COOLDOWN_SEC, mentionName, riskyMention, type ReplyProposal, type ReplyProposer, type SharedSuggestion } from './replies'
 import { classifyComment, compileFlags, extractCartIndexes, mergeRules, normalizeText, type FlagMatcher } from './rules'
 import {
   CATEGORY_LABELS,
@@ -104,6 +104,7 @@ interface StoredComment {
   /** 分组键；归不了类的评论没有 */
   key?: string
   reasons: string[]
+  shared?: SharedSuggestion
 }
 
 interface HotEntry {
@@ -324,8 +325,9 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
       .catch(report)
   }
 
-  const buildReply = (q: Omit<HotQuestion, 'reply'>, texts: string[], all: readonly StandardAnswer[]): SuggestedReply | undefined => {
-    const std = findStandardAnswer({ category: q.category, cartIndex: q.cartIndex, texts }, all)
+  const buildReply = (q: Omit<HotQuestion, 'reply'>, texts: string[], all: readonly StandardAnswer[], shared?: SharedSuggestion): SuggestedReply | undefined => {
+    if (shared && !shared.stillValid()) return
+    const std = shared?.answer ?? findStandardAnswer({ category: q.category, cartIndex: q.cartIndex, texts }, all)
     // 命中标准答案就只用标准答案，绝不再拿大模型的
     if (std) return { text: std.answer.trim(), source: 'standard', answerId: std.id, needsReview: false }
     const entry = llm.get(q.key)
@@ -378,7 +380,7 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
         .slice(-5)
         .reverse()
         .map((c) => c.text)
-      const reply = buildReply(base, texts, all)
+      const reply = buildReply(base, texts, all, last.shared)
       hotList.push(reply ? { ...base, reply } : base)
     }
 
@@ -451,7 +453,16 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
       }
     }
     const asked = own ? undefined : extractCartIndexes(text)
-    const cartIndex = asked?.indexes[0]
+    const reasons = own ? [] : flagMatcher(text)
+    let shared: SharedSuggestion | undefined
+    if (!own && !comment.history && !reasons.length) {
+      try {
+        shared = options.replier?.hotAnswer?.(text)
+      } catch (error) {
+        report(error)
+      }
+    }
+    const cartIndex = shared?.answer.cartIndex ?? asked?.indexes[0]
     let category: CommentCategory = own ? 'other' : classifyComment(text, rules)
     let key: string | undefined
     if (own) {
@@ -460,7 +471,7 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
       key = groupKey(category, cartIndex)
     } else {
       // 归不了类，但命中了运营写的标准答案关键词：按那条答案分组
-      const hit = matchAnswerByKeyword(text, all, cartIndex)
+      const hit = shared?.answer ?? matchAnswerByKeyword(text, all, cartIndex)
       if (hit) {
         category = hit.category ?? 'other'
         key = category === 'other' ? groupKey('other', cartIndex, hit.id) : groupKey(category, cartIndex)
@@ -476,7 +487,7 @@ export function createCommentAssistant(options: CommentAssistantOptions): Commen
       category,
       ...(cartIndex !== undefined ? { cartIndex } : {}),
       ...(key ? { key } : {}),
-      reasons: own ? [] : flagMatcher(text)
+      reasons, shared
     }
     const countComment = (): void => {
       // 运营翻出来的旧评论不是刚刚说的：不进高频问题、标红和近期条数

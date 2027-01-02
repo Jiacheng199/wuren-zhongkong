@@ -153,6 +153,7 @@ async function api(action, fields = {}) {
   })
   if (!res.ok) throw Error('请从 Mac 的启动文件重新打开后台')
   const data = await res.json()
+  if (action === 'saveReplyBook' && data.bindingReview) return data
   if (data.error) throw Error(data.error)
   return data
 }
@@ -325,12 +326,13 @@ async function refresh() {
   const n = ++sequence
   const revisionAtStart = mediaRevision
   try {
-    const { devices, ip, acceptance, products, mediaLibrary } = await api('list')
+    const { devices, ip, acceptance, products, mediaLibrary, replyBook } = await api('list')
     if (n !== sequence) return
     renderAcceptance(acceptance)
     renderProducts(products)
     if (revisionAtStart === mediaRevision) renderMediaLibrary(mediaLibrary)
     renderMediaDevices(devices)
+    updateReplyBook(replyBook)
     text('network', '局域网　' + ip + '　·　' + devices.filter(d => d.online).length + ' 台在线')
     device = devices.find(d => d.id === selected) ?? devices[0]
     if (selected !== device?.id) reset(device?.id)
@@ -340,6 +342,7 @@ async function refresh() {
       const state = el('small', (d.online ? '● 在线' : d.seen ? '○ 离线' : '○ 等待连接') + (d.data ? '　v' + d.data.version : ''))
       if (d.online) state.className = 'ok'
       button.append(state)
+      if (replyBook) button.append(el('small', '评论知识库 · ' + replyDeviceStatus(d, replyBook)))
       button.onclick = () => {
         if (selected !== d.id && (!dirty || confirm('放弃本页尚未下发的修改？'))) { reset(d.id); refresh() }
       }
@@ -421,7 +424,7 @@ $('clear').onclick = () => send('clearKey', '确认清除此设备上的 DeepSee
 $('comments').onsubmit = e => {
   e.preventDefault()
   if (Array.from($('knowledge').value).length > 20000) return alert('知识库超过 2 万字')
-  send('comments', '将替换评论配置和知识库正文，并重新读取本页其他字段。确认下发？', {
+  send('comments', '将替换评论配置和本机知识库正文，并重新读取本页其他字段。确认下发？', {
     source: $('source').value, knowledge: $('knowledge').value, minIntervalSec: Number($('interval').value), maxPerSession: Number($('maximum').value)
   })
 }
@@ -451,5 +454,298 @@ $('refreshProducts').onclick = async () => {
   if (next) renderProducts(next)
   else $('refreshProducts').disabled = false
 }
+
+function replyDeviceStatus(d, meta) {
+  const info = d.data?.replyBook
+  if (!info) return d.online ? '请升级 Windows 客户端' : '等待连接'
+  if (info.error) return info.error
+  if (info.source === 'local') return '使用本机'
+  if (!meta.rev) return info.rev ? '使用上次同步的缓存版本' : '等待发布，暂用本机'
+  return meta.rev === info.rev ? '已同步' : '待同步'
+}
+
+function setupReplyBook() {
+  const fields = {
+    material: '材质', sizing: '尺码建议', colors: '颜色款式', season: '季节场景',
+    sellingPoints: '卖点', faq: '常见问答', avoid: '不能说'
+  }
+  const shops = { one: '1 店', two: '2 店' }
+  let draft, scope, catalog, rev, latest, changed = false
+  const editor = $('replyEditor')
+  const dialog = $('replyDialog')
+
+  function status(message) {
+    const stale = draft && latest && latest.rev !== rev
+    text('replyWarning', latest?.error || (stale ? '已发布的内容有更新。请先复制要保留的修改，再重新读取。' : ''))
+    if (message) text('replyNotice', message)
+    $('publishReplyBook').disabled = editor.disabled || (!changed && !rev) || stale || !!latest?.error
+    text('publishReplyBook', rev && !changed ? '重新发布' : '发布知识库')
+    text('replyMeta', changed ? '草稿未发布' : latest?.error || (latest?.updatedAt
+      ? latest.count + ' 款商品 · 发布于 ' + clock(latest.updatedAt) : '尚未发布'))
+  }
+  function markChanged() {
+    changed = true
+    status('修改仅保留在本页，收起后可继续编辑。')
+  }
+  window.addEventListener('beforeunload', event => {
+    if (changed) { event.preventDefault(); event.returnValue = true }
+  })
+
+  function productName(entry) {
+    const items = [catalog.get(entry.one), catalog.get(entry.two)].filter(Boolean)
+    const names = new Set(items.flatMap(item => [...item.skus, item.title]).filter(Boolean))
+    return [...names].join(' · ')
+  }
+  function addProduct(ids) {
+    const entry = { ...ids, knowledge: {}, answers: [] }
+    draft.entries.push(entry)
+    $('replySearch').value = ''
+    markChanged()
+    select(entry)
+    $('replyEntries').lastElementChild.scrollIntoView?.({ block: 'nearest' })
+  }
+  function showProducts() {
+    const query = $('replySearch').value.trim().toLowerCase()
+    const used = new Set()
+    text('replyCount', '商品 · ' + draft.entries.length)
+    $('replyEntries').replaceChildren()
+    for (const entry of draft.entries) {
+      const ids = [entry.one, entry.two].filter(Boolean)
+      ids.forEach(id => used.add(id))
+      const name = productName(entry)
+      if (![name, ...ids].some(s => s.toLowerCase().includes(query))) continue
+      const button = el('button', name || '手动添加的商品')
+      for (const key of Object.keys(shops)) {
+        if (entry[key]) button.append(el('small', shops[key] + ' ' + entry[key]))
+      }
+      if (!ids.length) button.append(el('small', '待填商品 ID'))
+      button.setAttribute('aria-current', entry === scope)
+      button.onclick = () => select(entry)
+      $('replyEntries').append(button)
+    }
+    const results = $('replyCatalog')
+    results.replaceChildren()
+    if (!query) return
+    results.append(el('small', '从飞书添加'))
+    for (const item of catalog.values()) {
+      if (used.has(item.id) || ![item.id, item.title, ...item.skus].some(s => s.toLowerCase().includes(query))) continue
+      const name = [...item.skus, item.title].filter(Boolean).join(' · ')
+      if (!item.shop || item.conflict) {
+        results.append(el('small', name + ' ' + item.id + (item.conflict ? ' 店铺冲突' : ' 店铺未知') + '，请核实后手动添加'))
+        continue
+      }
+      const button = el('button', name)
+      const ids = { [item.shop]: item.id }
+      const peer = catalog.get(item.peer)
+      if (peer?.peer === item.id && peer.shop && peer.shop !== item.shop && !peer.conflict && !used.has(peer.id)) {
+        ids[peer.shop] = peer.id
+        used.add(peer.id)
+      }
+      button.append(el('small', Object.entries(ids).map(([key, id]) => shops[key] + ' ' + id).join(' / ')))
+      button.onclick = () => addProduct(ids)
+      results.append(button)
+    }
+    if (results.childElementCount === 1) results.append(el('small', '没有可添加的匹配商品'))
+  }
+  function showBinding() {
+    text('replyProductName', productName(scope) || '商品知识')
+    $('replyConflict').hidden = ![scope.one, scope.two].some(id => {
+      const item = catalog.get(id)
+      return item?.conflict && !item.shop
+    })
+    showProducts()
+  }
+  function field(label, key, object, multiline = false) {
+    const node = el('label', label)
+    const input = document.createElement(multiline ? 'textarea' : 'input')
+    input.name = key
+    input.value = key === 'keywords' ? object.keywords.join('、') : object[key] || ''
+    input.oninput = () => {
+      if (key === 'keywords') object.keywords = input.value.split(/[、,，;；\n]+/).map(s => s.trim()).filter(Boolean)
+      else if (input.value.trim() || key === 'answer') object[key] = input.value
+      else delete object[key]
+      markChanged()
+    }
+    node.append(input)
+    return node
+  }
+  function showAnswers() {
+    const { answers } = scope
+    text('replyQuestions', (scope === draft ? '通用问答' : '商品问答') + ' · ' + answers.length + ' / 60')
+    $('addReplyAnswer').disabled = answers.length >= 60
+    $('replyAnswers').replaceChildren(...answers.map((qa, index) => {
+      const row = el('div', '')
+      row.className = 'reply-question'
+      const head = el('div', '')
+      head.className = 'row'
+      const remove = el('button', '移除问答')
+      remove.onclick = () => {
+        if (!confirm('从草稿移除这条问答？')) return
+        answers.splice(index, 1)
+        markChanged()
+        showAnswers()
+      }
+      head.append(el('b', '问题 ' + (index + 1)), remove)
+      const main = el('div', '')
+      main.className = 'two'
+      main.append(field('关键词（用顿号或逗号分隔）', 'keywords', qa), field('共用回答', 'answer', qa))
+      const overrides = el('details', '')
+      overrides.open = !!(qa.one || qa.two)
+      const pair = el('div', '')
+      pair.className = 'two'
+      pair.append(field('1 店回答', 'one', qa), field('2 店回答', 'two', qa))
+      overrides.append(el('summary', '分店回答'), pair)
+      row.append(head, main, overrides)
+      return row
+    }))
+  }
+  function select(next) {
+    scope = next
+    const common = scope === draft
+    $('replyGeneral').hidden = !common
+    $('replyProduct').hidden = common
+    $('replyCommon').setAttribute('aria-current', common)
+    if (common) {
+      $('replyRules').value = draft.text
+      showProducts()
+    } else {
+      $('replyOne').value = scope.one || ''
+      $('replyTwo').value = scope.two || ''
+      $('replyFields').replaceChildren(...Object.entries(fields).map(([key, label]) => field(label, key, scope.knowledge, true)))
+      showBinding()
+    }
+    showAnswers()
+    $('replyContent').scrollTop = 0
+  }
+  $('replySearch').oninput = showProducts
+  $('replyCommon').onclick = () => select(draft)
+  $('replyRules').oninput = () => { draft.text = $('replyRules').value; markChanged() }
+  $('addReplyEntry').onclick = () => { addProduct({}); $('replyOne').focus() }
+  for (const [key, id] of [['one', 'replyOne'], ['two', 'replyTwo']]) {
+    $(id).oninput = () => {
+      if ($(id).value.trim()) scope[key] = $(id).value.trim()
+      else delete scope[key]
+      markChanged()
+      showBinding()
+    }
+  }
+  $('removeReplyEntry').onclick = () => {
+    if (!confirm('从草稿移除这款商品及其问答？飞书产品信息表不会变。')) return
+    draft.entries.splice(draft.entries.indexOf(scope), 1)
+    markChanged()
+    select(draft)
+  }
+  $('addReplyAnswer').onclick = () => {
+    scope.answers.push({ keywords: [], answer: '' })
+    markChanged()
+    showAnswers()
+    $('replyAnswers').lastElementChild.querySelector('input').focus()
+  }
+
+  function validate() {
+    const used = new Set()
+    if (Array.from(draft.text).length > 6000) { select(draft); return '全店规则超过 6000 字' }
+    for (const entry of [draft, ...draft.entries]) {
+      if (entry !== draft) {
+        if (!entry.one && !entry.two) { select(entry); return '请至少填写一家店的商品 ID' }
+        for (const key of Object.keys(shops)) {
+          const id = entry[key]
+          if (!id) continue
+          const shop = catalog.get(id)?.shop
+          if (shop && shop !== key) { select(entry); return shops[key] + '商品 ID 在飞书中属于' + shops[shop] + '，请核对' }
+          if (!/^[1-9]\d{14,21}$/.test(id)) { select(entry); return '商品 ID 应为 15 至 22 位数字，首位不能为 0' }
+          if (used.has(id)) { select(entry); return '商品 ID 重复，请核对两个店铺及其他商品' }
+          used.add(id)
+        }
+        for (const [key, value] of Object.entries(entry.knowledge)) {
+          if (Array.from(value).length > 1000) {
+            select(entry)
+            $('replyKnowledge').open = true
+            $('replyFields').querySelector('[name=' + key + ']').focus()
+            return fields[key] + '超过 1000 字'
+          }
+        }
+      }
+      for (const [index, qa] of entry.answers.entries()) {
+        const answers = [qa.answer, qa.one, qa.two].filter(s => s?.trim())
+        let error
+        if (!qa.keywords.length || qa.keywords.some(k => /[*＊]/.test(k))) error = '请填关键词，不能使用星号'
+        else if (!answers.length) error = '请至少填一个回答'
+        else if (answers.some(s => Array.from(s.trim()).length > 50 || /^[*＊]$/.test(s.trim()))) error = '回答限 50 字，不能只填星号'
+        if (error) {
+          select(entry)
+          const row = $('replyAnswers').children[index]
+          row.querySelector('details').open = true
+          row.querySelector('input').focus()
+          return '问题 ' + (index + 1) + ' · ' + error
+        }
+      }
+    }
+  }
+
+  const review = $('replyBindingReview')
+  $('cancelReplyBindings').onclick = () => review.close()
+  $('keepReplyBindings').onclick = () => review.close('keep')
+  function confirmBindings(conflicts) {
+    text('replyBindingTitle', conflicts.length + ' 款商品的配对与飞书不同')
+    $('replyBindingList').replaceChildren(...conflicts.map(({ one, two, expected }) => {
+      const lines = [`草稿　1 店 ${one} ↔ 2 店 ${two}`]
+      if (expected.two) lines.push(`飞书　1 店 ${one} ↔ 2 店 ${expected.two}`)
+      if (expected.one) lines.push(`飞书　1 店 ${expected.one} ↔ 2 店 ${two}`)
+      return el('li', lines.join('\n'))
+    }))
+    $('replyBindingList').scrollTop = 0
+    review.returnValue = ''
+    review.showModal()
+    return new Promise(resolve => { review.onclose = () => resolve(review.returnValue === 'keep') })
+  }
+
+  async function request(publish) {
+    editor.disabled = true
+    $('reloadReplyBook').disabled = true
+    status(publish ? '正在发布…' : '正在读取…')
+    const index = publish ? draft.entries.indexOf(scope) : -1
+    try {
+      let data = publish ? await api('saveReplyBook', { rev, book: draft }) : await api('getReplyBook')
+      while (publish && data.bindingReview) {
+        const { conflicts, digest } = data.bindingReview
+        if (!dialog.open || !(await confirmBindings(conflicts))) return status('已取消发布，请核对草稿中的商品 ID。')
+        data = await api('saveReplyBook', { rev, book: draft, confirmBindings: digest })
+      }
+      catalog = new Map(data.catalog.map(item => [item.id, item]))
+      rev = data.rev
+      draft = data.book
+      latest = { rev, updatedAt: data.updatedAt, count: draft.entries.length }
+      changed = false
+      $('replySearch').value = ''
+      select(draft.entries[index] || draft)
+      status(rev ? '已发布 · ' + clock(data.updatedAt) : '尚未发布。使用 Mac 知识库的电脑沿用缓存，首次同步前使用本机知识库。')
+      if (publish) refresh()
+    } catch (err) {
+      status(err.message + (changed ? '。草稿已保留。' : ''))
+    } finally {
+      editor.disabled = !draft
+      $('reloadReplyBook').disabled = false
+      status()
+    }
+  }
+  $('publishReplyBook').onclick = () => {
+    const error = validate()
+    if (error) return status(error)
+    const empty = !draft.text.trim() && !draft.answers.length && !draft.entries.length
+    if (confirm((empty ? '确认清空并发布知识库？' : '确认发布整份知识库？') + '使用 Mac 知识库的直播电脑同步后生效。')) request(true)
+  }
+  $('reloadReplyBook').onclick = () => {
+    if (!changed || confirm('放弃本页未发布的修改，读取最新版？')) request(false)
+  }
+  $('openReplyBook').onclick = () => {
+    dialog.showModal()
+    if (!changed && !$('reloadReplyBook').disabled) request(false)
+  }
+  $('closeReplyBook').onclick = () => dialog.close()
+  return meta => { latest = meta; status() }
+}
+
+const updateReplyBook = setupReplyBook()
 refresh()
 setInterval(refresh, 5000)

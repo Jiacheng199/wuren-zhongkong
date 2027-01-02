@@ -10,6 +10,7 @@ import { pair, PORT, LIMIT, IMAGE_LIMIT, PROBE_LIMIT, privateIP, seal, unseal } 
 import { feedbackSender } from './feedback.mjs'
 import { createAcceptanceBridge } from './acceptance.mjs'
 import { createProductBridge } from './products.mjs'
+import { createReplyBookStore } from './replyBook.mjs'
 import { createMediaLibrary } from './mediaLibrary.mjs'
 import { cleanMediaSyncStatus } from '../src/shared/mediaLibrary.ts'
 
@@ -36,6 +37,13 @@ const PROBE_FILENAME_RE = /^(?:(?:页面清单|探针|page-probe|probe)[-_])?(\d
 
 function isPlainObject(v) {
   return !!v && typeof v === 'object' && !Array.isArray(v)
+}
+
+function cleanReplyBookStatus(value) {
+  if (!isPlainObject(value) || typeof value.rev !== 'string' || (value.rev && !/^[a-f0-9]{64}$/.test(value.rev))) return
+  if (value.source !== 'admin' && value.source !== 'local') return
+  const { rev, source } = value
+  return { rev, source, ...(value.error ? { error: '知识库同步失败，请在直播电脑查看详情' } : {}) }
 }
 
 function sanitizeMicText(value) {
@@ -200,6 +208,7 @@ function chooseMediaFolder() {
 
 export function createAdmin(dir, ip, sendImage = feedbackSender(dir), acceptance = createAcceptanceBridge(dir), products = createProductBridge(dir), mediaLibrary = createMediaLibrary(dir)) {
   mkdirSync(dir, { mode: 0o700, recursive: true })
+  const replyBook = createReplyBookStore(dir, products)
   const db = join(dir, 'devices.json')
   const devices = new Map()
   const token = secret()
@@ -341,6 +350,7 @@ export function createAdmin(dir, ip, sendImage = feedbackSender(dir), acceptance
     const report = unseal(d.key, 'report/' + c, await body(req))
     if (!devices.has(d.id) || typeof report.nonce !== 'string' || typeof report.data?.revision !== 'string') return
     const nextData = { ...report.data }
+    if ('replyBook' in nextData) nextData.replyBook = cleanReplyBookStatus(nextData.replyBook)
     if ('mediaSync' in nextData) nextData.mediaSync = cleanMediaSyncStatus(nextData.mediaSync)
     if ('diagnostics' in nextData) {
       const diag = sanitizeDiagnostics(nextData.diagnostics)
@@ -361,7 +371,8 @@ export function createAdmin(dir, ip, sendImage = feedbackSender(dir), acceptance
     const wantsProducts = typeof report.productRev === 'string'
     if (wantsProducts && report.productSync === true) products.requested()
     const wantsMedia = !!nextData.mediaSync
-    if (hasFeedbackIds || nextAcceptance || wantsProducts || wantsMedia) {
+    const nextBook = nextData.replyBook && replyBook.forDevice(nextData.replyBook.rev)
+    if (hasFeedbackIds || nextAcceptance || wantsProducts || wantsMedia || nextBook) {
       const feedback = hasFeedbackIds ? await feedbackFor(dir, report.feedbackIds) : []
       if (!devices.has(d.id)) return
       const payload = { change: d.pending ?? null, feedback }
@@ -372,7 +383,10 @@ export function createAdmin(dir, ip, sendImage = feedbackSender(dir), acceptance
         payload.productStatus = products.status()
         if (table && !nextAcceptance && !d.pending && table.rev !== report.productRev) payload.products = table
       }
-      return seal(d.key, 'change/' + report.nonce, payload)
+      if (nextBook && !d.pending && !nextAcceptance && !payload.products) payload.replyBook = nextBook
+      const result = seal(d.key, 'change/' + report.nonce, payload)
+      if (payload.replyBook && result.length > LIMIT) return seal(d.key, 'change/' + report.nonce, { ...payload, feedback: [] })
+      return result
     }
     return seal(d.key, 'change/' + report.nonce, d.pending ?? null)
   })
@@ -382,7 +396,7 @@ export function createAdmin(dir, ip, sendImage = feedbackSender(dir), acceptance
   })
   let choosingMedia = false
   const ui = serve(async (req, res) => {
-    if (req.headers.host !== new URL(local).host) return
+    if (req.socket.remoteAddress !== '127.0.0.1' || req.headers.host !== new URL(local).host) return
     if (req.method === 'GET' && ['/', '/admin.js', '/style.css'].includes(req.url)) {
       const file = req.url === '/' ? '/index.html' : req.url
       const mime = { '/index.html': 'text/html', '/admin.js': 'text/javascript', '/style.css': 'text/css' }
@@ -391,9 +405,12 @@ export function createAdmin(dir, ip, sendImage = feedbackSender(dir), acceptance
     }
     if (req.method !== 'POST' || req.url !== '/api' || req.headers.origin !== local || req.headers.authorization !== 'Bearer ' + token) return
     const x = JSON.parse(await body(req))
+    if (x.action === 'getReplyBook') return replyBook.get()
+    if (x.action === 'saveReplyBook') return replyBook.save(x.rev, x.book, x.confirmBindings)
     if (x.action === 'list') {
       return {
         ip,
+        replyBook: replyBook.summary(),
         products: products.status(),
         mediaLibrary: mediaLibrary.status(),
         acceptance: acceptance?.summary?.() ?? { total: 0, pendingCount: 0, syncedAt: null, syncing: false, error: '' },

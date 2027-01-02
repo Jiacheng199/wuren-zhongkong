@@ -193,6 +193,22 @@ describe('回复评论：档位看 config.commentReply', () => {
 })
 
 describe('回复评论：护栏', () => {
+  it('确认前资料已变或核对出错就拦下，核对函数不随动作发给界面', async () => {
+    const t = setup()
+    let valid = true
+    const r = t.engine.submit(reply(), () => valid)
+    expect(r.status).toBe('pendingConfirm')
+    expect(() => structuredClone(t.engine.getState())).not.toThrow()
+    valid = false
+    t.engine.confirm(r.id)
+    expect(t.find(r.id)).toMatchObject({ status: 'blocked', detail: expect.stringContaining('资料') })
+    const failed = t.engine.submit(reply(), () => { throw new Error('读取失败') })
+    t.engine.confirm(failed.id)
+    expect(t.find(failed.id)?.status).toBe('blocked')
+    expect(t.calls).toHaveLength(0)
+    expect((await send(t, '这条可以发')).status).toBe('succeeded')
+  })
+
   it('文字去掉首尾空白后必须 1–100 字', () => {
     const t = setup()
     expect(t.engine.submit(reply('   \n '))).toMatchObject({ status: 'blocked', detail: expect.stringContaining('空的') })

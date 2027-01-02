@@ -18,6 +18,8 @@ export interface ExecResult {
    * 算失败、要告警，但页面没有被动过，不计入“连续几次没成功”，也不停掉这个商品的自动执行
    */
   pageBusy?: boolean
+  /** 回复资料失效，未按回车，不计入连续失败或本场回复条数 */
+  replyBlocked?: true
   /** 已经按过回车，但说不准发没发出去：同一句话不能马上再发 */
   pressed?: boolean
   /** 按过回车、正在回读时给运营点的讲解让路了：没确认，但不算没发出去，不计入连续失败 */
@@ -43,10 +45,13 @@ export interface OperatorReply {
   replaces?: string
 }
 
+/** 输入和回车前重新核对回复资料，不能发时返回原因。只在主进程传递。 */
+export type ReplyGuard = () => string | undefined
+
 /** 真正去页面上操作的一方。引擎保证：暂停时不调用、调用间隔 ≥ minClickIntervalMs。 */
 export interface ActionExecutor {
   /** signal 被中止时（一键接管）必须立刻停手，不再发任何点击 */
-  execute(record: ActionRecord, signal: AbortSignal): Promise<ExecResult>
+  execute(record: ActionRecord, signal: AbortSignal, replyGuard?: ReplyGuard): Promise<ExecResult>
 }
 
 export interface Engine {
@@ -56,8 +61,8 @@ export interface Engine {
   /** 状态一变就回调；返回取消订阅的函数 */
   subscribe(listener: (state: EngineState) => void): () => void
 
-  /** 提交一个动作请求。引擎按档位走：提示 / 等确认 / 倒数，并做全部护栏检查。 */
-  submit(request: ActionRequest): ActionRecord
+  /** 评论回复可以传 stillValid，排队结束、输入和回车前核对资料。函数只留在主进程。 */
+  submit(request: ActionRequest, stillValid?: () => boolean): ActionRecord
   confirm(id: string): void
   /** why：不是运营点的取消要写明原因（主播改口时，语音把还在倒数的收回来）。不写就是运营取消 */
   cancel(id: string, why?: string): void

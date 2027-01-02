@@ -689,11 +689,11 @@ export function installPageAdapter(options: InstallOptions): PageAdapter {
   const sweeper = background ? automaticCart(bridge, background, connection, manual, () => busy > 0) : manual
   // 执行器干活前先叫停空闲滚动，等它停稳；干完以后一阵子不滚（免得刚滚到的商品又被滚走）
   const executor: ActionExecutor = {
-    async execute(record, signal) {
+    async execute(...args) {
       busy++
       try {
         await sweeper.pause()
-        return await inner.execute(record, signal)
+        return await inner.execute(...args)
       } finally {
         busy--
         sweeper.noteAction()

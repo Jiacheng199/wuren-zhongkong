@@ -37,7 +37,7 @@ export interface FakePage {
   }
 }
 
-export interface FakeBridge extends FlashBridge, ReplyBridge {
+export interface FakeBridge extends Omit<FlashBridge, 'pressKey'>, ReplyBridge {
   /** 每次 insertText 送进去的文字，按顺序 */
   inserts: string[]
   getSnapshot(): Promise<PageSnapshotEx>
@@ -476,7 +476,8 @@ export function createFakeBridge(now: () => number = Date.now): FakeBridge {
         key(ch)
       }
     },
-    async pressKey(name, times = 1, signal) {
+    async pressKey(name, times = 1, signal, recheck) {
+      if (!signal?.aborted) await recheck?.()
       for (let i = 0; i < times; i++) {
         if (signal?.aborted) throw new Error('已中止，没有再发出点击或按键')
         key(name)

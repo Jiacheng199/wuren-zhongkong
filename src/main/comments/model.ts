@@ -66,7 +66,7 @@ export const notConfiguredModel: ReplyModel = {
 
 const MAX_KNOWLEDGE_CHARS = 6000
 const MAX_PRODUCTS = 80
-const MAX_ANSWERS = 60
+export const MAX_ANSWERS = 60
 /** 抖音/百应直播中控台评论回复输入框硬上限（超过会被受控输入框整段拒收） */
 export const MAX_PLATFORM_REPLY_CHARS = PLATFORM_REPLY_MAX
 
@@ -149,7 +149,7 @@ function productBlock(p: ReplyModelProduct): string {
   }
   for (const [key, label] of KNOWLEDGE_LABELS) {
     const v = p.knowledge?.[key]
-    if (typeof v === 'string' && v.trim()) lines.push(`  ${label}：${v.trim().slice(0, 600)}`)
+    if (typeof v === 'string' && v.trim()) lines.push(`  ${label}：${[...v.trim()].slice(0, 1000).join('')}`)
   }
   return lines.join('\n')
 }

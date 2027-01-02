@@ -402,6 +402,8 @@ export interface SessionConfig {
   }
   /** 评论助手（F4）：标准答案库和归类规则。结构见 src/main/comments/types.ts 的 StandardAnswer / CommentRules */
   comments?: {
+    /** 默认优先使用配对后台发布的知识库。没有缓存时仍用本机内容 */
+    knowledgeSource?: 'admin' | 'local'
     answers: Array<{ id: string; answer: string; category?: 'size' | 'shipping' | 'price' | 'discount' | 'afterSale' | 'other'; keywords?: string[]; cartIndex?: number; enabled?: boolean }>
     rules?: Record<string, unknown>
     /** 知识库：给回复模型看的资料（店铺政策、尺码、发货、售后、话术要求等），运营自己写。标准答案库和本场商品表也会一起给模型 */

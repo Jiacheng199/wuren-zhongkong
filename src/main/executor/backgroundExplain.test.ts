@@ -1399,7 +1399,7 @@ describe('RD-0026：运营手动发的回复和运营点的讲解排队，互不
       watchTips: async () => async () => page.tips,
       insertText: async (text: string, signal?: AbortSignal) => { await alive(signal); page.box += text },
       pressEnter: async (signal?: AbortSignal, recheck?: () => Promise<void>) => { await alive(signal, recheck); page.replies.push(page.box); page.box = '' },
-      pressKey: async (_k: string, _n: number, signal?: AbortSignal) => { await alive(signal); page.box = '' }
+      pressKey: async (_k: string, _n: number, signal?: AbortSignal, recheck?: () => Promise<void>) => { await alive(signal, recheck); page.box = '' }
     } as unknown as PageBridgeEx
     const connection = connectPageToEngine(source, engine)
     const bg = installBackgroundExplain(front as never, source, RULES, engine, connection.catalog, false, undefined, () => overrideManual, () => stalled)!
@@ -1490,8 +1490,32 @@ describe('RD-0026：运营手动发的回复和运营点的讲解排队，互不
       products: [], voice: DEFAULT_VOICE, timeline: [], levels: { F1: 'hint', F2: 'confirm', F3: 'hint' }, limits: DEFAULT_LIMITS,
       commentReply: { enabled: true, level: 'confirm', minIntervalSec: 5, maxPerSession: 50 }
     })
-  const drafted = (t: ReturnType<typeof setup>, text = TEXT): string =>
-    t.engine.submit({ kind: 'replyComment', feature: 'F4', level: 'confirm', reason: { type: 'comment', text: '偏大吗', byModel: true }, replyText: text, summary: `回复“偏大吗”：${text}` }).id
+  const drafted = (t: ReturnType<typeof setup>, text = TEXT, stillValid?: () => boolean): string =>
+    t.engine.submit({ kind: 'replyComment', feature: 'F4', level: 'confirm', reason: { type: 'comment', text: '偏大吗', byModel: true }, replyText: text, summary: `回复“偏大吗”：${text}` }, stillValid).id
+
+  it('确认后后台复核直播场次期间资料无法读取，拦下回复，不影响手动发送', async () => {
+    const t = setup()
+    withReplies(t)
+    let unavailable = false
+    const snapshot = t.source.getSnapshot
+    t.source.getSnapshot = async () => {
+      if (t.page.box) unavailable = true
+      return snapshot()
+    }
+    const id = drafted(t, TEXT, () => {
+      if (unavailable) throw Error('无法读取资料')
+      return true
+    })
+    t.engine.confirm(id)
+    await tick(5000)
+    expect(t.find(id)).toMatchObject({ status: 'blocked', detail: expect.stringContaining('回复资料核对失败') })
+    expect(t.page).toMatchObject({ replies: [], box: '' })
+    expect(t.engine.getState().alerts).toEqual([])
+    t.send()
+    await tick(5000)
+    expect(t.page.replies).toEqual([TEXT])
+    t.dispose()
+  })
 
   it('回复已经发走、评论列表里迟迟不出现：运营点讲解不用等回读超时；不算没发出去，不会把自动回复停掉', async () => {
     const t = setup()

@@ -61,7 +61,7 @@ export interface PageBridgeEx extends PageBridge {
    */
   typeText(text: string, signal?: AbortSignal): Promise<void>
   /** 按几下功能键（Backspace、Delete……）。signal 中止后不再发 */
-  pressKey(key: string, times?: number, signal?: AbortSignal, check?: () => void): Promise<void>
+  pressKey(key: string, times?: number, signal?: AbortSignal, check?: () => void | Promise<void>): Promise<void>
   /** 读一个单独的输入框（评论回复框是 'commentInput'）的状态 */
   readInput(key: string): Promise<InputState>
   /** 读评论列表，旧的在前、新的在后（回复评论后回读用；平时的新评论走 onComment） */
@@ -259,7 +259,7 @@ export function createPageBridge(webContents: PageWebContents, options: PageBrid
     async pressKey(key, times = 1, signal, check) {
       if (signal?.aborted) throw new ClickAbortedError()
       await expectKeys(times)
-      check?.()
+      if (!signal?.aborted) await check?.()
       for (let i = 0; i < times; i++) {
         if (signal?.aborted) throw new ClickAbortedError()
         if (disposed || webContents.isDestroyed()) throw new Error('页面已经关闭')

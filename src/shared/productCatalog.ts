@@ -113,7 +113,21 @@ export interface SessionProductRow {
   manualUnused?: true
 }
 
+export interface ReplyBookStatus {
+  source: 'admin' | 'local'
+  paired: boolean
+  online: boolean
+  /** 仅本次配对已有可用缓存时才有，发布空库也算 */
+  updatedAt?: number
+  count: number
+  products: number
+  /** 全店规则或商品资料，不含“不能说” */
+  hasText: boolean
+  error?: string
+}
+
 export interface SessionProductsView {
+  replyBook?: ReplyBookStatus
   rows: SessionProductRow[]
   /** 挂上了几个 */
   linked: number

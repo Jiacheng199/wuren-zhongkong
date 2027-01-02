@@ -5,12 +5,13 @@ import { join } from 'node:path'
 import type { EngineState } from '@shared/types'
 import { isDeepSeek } from '@shared/deepseek'
 import { cleanMediaSyncStatus, type MediaPeer, type MediaReceiver } from '@shared/mediaLibrary'
-import { cleanProductTable, type ProductTableStatus, type ProductTableWire } from '@shared/productCatalog'
+import { cleanProductTable, type ProductTableStatus, type ProductTableWire, type ReplyBookStatus } from '@shared/productCatalog'
 import { scrubText } from '../backup/scrub'
 import type { ModelApiStore, SafeStorageLike } from '../config/modelApi'
 import { DEFAULT_COMMENT_REPLY, KNOWLEDGE_MAX_CHARS, COMMENT_REPLY_RANGES } from '../config/sanitize'
 import type { ConfigStore } from '../config/store'
 import type { FeedbackService } from '../feedback/service'
+import { createReplyBookCache } from './replyBookCache'
 import {
   LIMIT, PORT, PROBE_LIMIT, pair, seal, unseal,
   type AcceptanceCatalogWire, type AcceptanceReceipt, type AcceptanceResultReport,
@@ -214,7 +215,7 @@ type Change = {
 }
 export function createDevice(o: DeviceOptions) {
   const file = join(o.dir, 'admin-pair.bin')
-  let peer: ReturnType<typeof pair> | undefined
+  let peer: (ReturnType<typeof pair> & { replies: ReturnType<typeof createReplyBookCache> }) | undefined
   let online = false
   let mediaSession: AbortController | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -223,6 +224,21 @@ export function createDevice(o: DeviceOptions) {
   let generation = 0
   o.modelApi.subscribe(() => generation++)
   o.config.subscribe(() => generation++)
+
+  const knowledgeSource = () => o.config.get().comments?.knowledgeSource ?? 'admin'
+  const getReplyBook = () => knowledgeSource() === 'admin' ? peer?.replies.current : undefined
+
+  function replyBookStatus(): ReplyBookStatus {
+    const current = peer?.replies.current
+    const book = current?.book
+    const entries = book?.entries ?? []
+    return {
+      source: knowledgeSource(), paired: !!peer, online, updatedAt: current?.updatedAt, error: peer?.replies.error,
+      count: entries.reduce((sum, entry) => sum + entry.answers.length, book?.answers.length ?? 0),
+      products: entries.length,
+      hasText: !!book?.text || entries.some(entry => Object.keys(entry.knowledge).some(key => key !== 'avoid'))
+    }
+  }
 
   function snapshot() {
     const config = o.config.get()
@@ -249,6 +265,7 @@ export function createDevice(o: DeviceOptions) {
       alerts: state.alerts.slice(0, 8).map(a => ({ at: a.at, code: a.code, message: scrubText(a.message, secrets).slice(0, 200) })),
       usage: o.usage(), ack,
       mediaSync: cleanMediaSyncStatus(o.media?.()?.status()),
+      replyBook: { rev: peer?.replies.current?.rev ?? '', source: knowledgeSource(), error: peer?.replies.error },
       ...(diagnostics ? { diagnostics } : {})
     }
   }
@@ -452,7 +469,9 @@ export function createDevice(o: DeviceOptions) {
       if (peer !== p) return
       const response = unseal(p.key, 'change/' + nonce, result)
       // 兼容老版后台直接返回配置或 null，以及新版返回 { change, feedback?, acceptance? }。
-      const isEnvelope = response !== null && typeof response === 'object' && ('change' in response || Array.isArray(response.feedback) || response.acceptance !== undefined)
+      const isEnvelope = response !== null && typeof response === 'object' && (
+        'change' in response || Array.isArray(response.feedback) || response.acceptance !== undefined || response.replyBook !== undefined
+      )
       const change: Change | null = isEnvelope ? (response.change ?? null) : response
       const wasOnline = online
       online = true
@@ -462,6 +481,7 @@ export function createDevice(o: DeviceOptions) {
         try { ack = { id: change.id, result: apply(change) } }
         catch { ack = { id: change.id, result: '保存失败，请检查本机配置' } }
       }
+      if (response?.replyBook !== undefined) p.replies.apply(response.replyBook)
       if (Array.isArray(response?.feedback) && feedbackIds?.length) feedback?.updateTracking(response.feedback)
       if (isValidAcceptanceCatalog(response?.acceptance)) acceptance?.updateCatalog(response.acceptance)
       if (products) {
@@ -489,7 +509,8 @@ export function createDevice(o: DeviceOptions) {
   }
   try {
     if (existsSync(file)) {
-      peer = pair(o.storage.decryptString(readFileSync(file)))
+      const p = pair(o.storage.decryptString(readFileSync(file)))
+      peer = { ...p, replies: createReplyBookCache(o.dir, p, 'restart') }
       notifyPeerState()
       void poll(peer)
     }
@@ -502,13 +523,14 @@ export function createDevice(o: DeviceOptions) {
       if (typeof code !== 'string' || code.length > 100 || peer) throw new Error('请先解除原配对或检查配对码')
       const p = pair(code)
       if (!o.storage.isEncryptionAvailable()) throw new Error('不能加密保存配对信息')
+      const replies = createReplyBookCache(o.dir, p, 'pair')
       writeFileSync(file + '.tmp', o.storage.encryptString(code), { mode: 0o600 })
       renameSync(file + '.tmp', file)
-      peer = p
+      peer = { ...p, replies }
       notifyPeerState()
-      void poll(p)
+      void poll(peer)
     }
     return { address: peer?.ip ?? '', online }
   }
-  return { manage, stop, snapshot, apply, imageRelay, acceptanceRelay, probeRelay, getMediaPeer, getPeerIp: () => peer?.ip }
+  return { manage, stop, snapshot, apply, getReplyBook, replyBookStatus, imageRelay, acceptanceRelay, probeRelay, getMediaPeer, getPeerIp: () => peer?.ip }
 }

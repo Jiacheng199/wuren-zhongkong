@@ -69,7 +69,8 @@ writeFileSync(out, [
   "import { execFile } from 'node:child_process'",
   '',
   'const assets = ' + JSON.stringify(assets),
-  ...['src/shared/productCatalog.ts', 'src/shared/mediaLibrary.ts', 'src/main/admin/wire.ts', 'admin/feedback.mjs', 'admin/acceptance.mjs', 'admin/products.mjs', 'admin/mediaLibrary.mjs'].map(part),
+  ...['src/shared/productCatalog.ts', 'src/shared/replyBook.ts', 'src/shared/mediaLibrary.ts', 'src/main/admin/wire.ts',
+    'admin/feedback.mjs', 'admin/acceptance.mjs', 'admin/products.mjs', 'admin/replyBook.mjs', 'admin/mediaLibrary.mjs'].map(part),
   server,
   'if (!process.env.WZK_ADMIN_IMPORT_ONLY)' + start
 ].join('\n'), { mode: 0o600 })
