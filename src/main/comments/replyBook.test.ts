@@ -55,6 +55,7 @@ function setup(source: 'answers' | 'model' = 'answers', level: 'confirm' | 'auto
       const products = buildSessionProducts({ cart, explain: currentExplain, products: config.products })
       return {
         knowledge: '旧店铺规则\n禁用词：免运费',
+        manualProducts: config.products,
         productsComplete: state.complete,
         products: products.map(p => ({ ...p, facts: [{ label: '内里', value: p.cartIndex === 1 ? '加绒' : '其他商品内里' }] }))
       }
@@ -84,6 +85,79 @@ describe('共享回复库', () => {
     const { ask, engine } = setup()
     engine.reportPage({ cart: [row(1, B), row(2, A)] })
     expect(ask('1号是什么材质')?.replyText).toBe('细棉布')
+  })
+
+  it.each(['answers', 'model'] as const)('%s 换号后按商品 ID 找到别名对应的商品，不答讲解款', async source => {
+    const { ask, engine, inputs } = setup(source)
+    engine.reportPage({ cart: [row(1, B), row(2, A), row(3, C)] })
+    ask('白鞋什么材质')
+    await vi.advanceTimersByTimeAsync(0)
+    if (source === 'model') {
+      expect(inputs).toMatchObject([{ products: [{ cartIndex: 2, knowledge: { material: '织物' } }] }])
+      expect(inputs[0]?.avoid).toContain('防水')
+      expect(inputs[0]?.products[0]).not.toHaveProperty('price')
+    } else {
+      expect(engine.getState().pending.map(r => r.replyBody)).toEqual(['棉布'])
+    }
+  })
+
+  it.each(['answers', 'model'] as const)('%s 换号后按新链接号提问仍拦截本机禁说词', async source => {
+    const { ask, engine, state } = setup(source)
+    state.snapshot = makeReplySnapshot({ ...book, entries: [
+      { one: A, knowledge: {}, answers: [{ keywords: ['材质'], answer: '防水' }] }
+    ] }, shops, 5)
+    state.draft = '防水'
+    engine.reportPage({ cart: [row(1, B), row(2, A), row(3, C)] })
+    ask('2号什么材质')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(engine.getState().pending).toHaveLength(0)
+  })
+
+  it.each(['answers', 'model'] as const)('%s 链接号和别名指向不同商品时不选任一店铺', source => {
+    const { ask, inputs } = setup(source)
+    expect(ask('1号和皮鞋发货时间一样吗')).toBeNull()
+    expect(inputs).toHaveLength(0)
+  })
+
+  it('两款共用别名时允许用新链接号限定这个别名，分开问或另提一款仍不答', () => {
+    const { ask, config, engine } = setup()
+    config.products[0]!.aliases.push('皮鞋')
+    config.products[1]!.aliases.push('马丁靴', '皮鞋垫')
+    engine.reportPage({ cart: [row(1, A), row(2, A), row(3, C)] })
+    expect(ask('2号的皮鞋什么时候发货')).toBeNull()
+    engine.reportPage({ cart: [row(1, B), row(2, A), row(3, C)] })
+    expect(ask('2号和皮鞋发货时间一样吗')).toBeNull()
+    expect(ask('2号的皮鞋和马丁靴发货时间一样吗')).toBeNull()
+    expect(ask('2号的皮鞋垫什么时候发货')).toBeNull()
+    expect(ask('2号的皮鞋什么时候发货')?.replyText).toBe('当天发')
+  })
+
+  it('手动表没填商品 ID 只认核对过的同号商品，旧号换款不拿讲解款代答', () => {
+    const { ask, config, engine } = setup()
+    config.products[0]!.id = 'kb-1'
+    engine.reportPage({ cart: [{ ...row(1, B), title: '另一款' }, row(2, A), row(3, C)] })
+    expect(ask('白鞋什么材质')).toBeNull()
+    engine.reportPage({ cart: [row(1, A), row(2, B), row(3, C)] })
+    expect(ask('1号白鞋什么材质')?.replyText).toBe('棉布')
+  })
+
+  it('切回本机后模型沿用原来的同号核对，保留该号禁说词', async () => {
+    const { ask, engine, inputs, state } = setup('model')
+    state.snapshot = undefined
+    engine.reportPage({ cart: [row(1, B), row(2, A), row(3, C)] })
+    ask('1号和皮鞋什么材质')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(inputs).toMatchObject([{ products: [{ cartIndex: 1 }], avoid: expect.arrayContaining(['防水']) }])
+    expect(inputs[0]?.products[0]).not.toHaveProperty('price')
+  })
+
+  it.each(['answers', 'model'] as const)('%s 点名商品下架、缺编号、编号或序号重复时不答讲解款', source => {
+    for (const rows of [[], [row(2)], [row(2, A), row(4, A)], [row(2, A), row(2, B)]]) {
+      const { ask, inputs, engine } = setup(source)
+      engine.reportPage({ cart: [row(1, B), ...rows, row(3, C)] })
+      expect(ask('布鞋什么材质')).toBeNull()
+      expect(inputs).toHaveLength(0)
+    }
   })
 
   it('分不清店别只用共用回答，不能从商品绑定槽推测店别', () => {

@@ -42,7 +42,7 @@
 import { composeReply, type ManualReplyResult } from '@shared/consoleComments'
 import type { Engine } from '@shared/engine'
 import type { ReplySnapshot } from '@shared/replyBook'
-import type { ActionRecord, ActionRequest, ActionStatus, EngineState, SessionConfig } from '@shared/types'
+import type { ActionRecord, ActionRequest, ActionStatus, EngineState, Product, SessionConfig } from '@shared/types'
 import { buildModelInput, type ContextProduct } from './knowledge'
 import { createClassifier, type ClassifyBatch } from './classification'
 import { createLimitedModel, createOpenAiCompatibleModel, MAX_PLATFORM_REPLY_CHARS, type LimitedModel, type LimitedModelOptions, type ModelApi, type ReplyModelInput } from './model'
@@ -310,6 +310,8 @@ export interface ReplyContext {
   knowledge?: string
   /** 本场商品：页面上读到的列表，挂好产品信息（sessionProducts.ts） */
   products?: readonly (ContextProduct & { unverified?: true; pageId?: string })[]
+  /** 共享库用原始手动表认别名和禁说词，商品换号后仍按页面商品 ID 核对 */
+  manualProducts?: readonly Product[]
   /** 本场的商品列表读全了（没读全时没见过的号也可能是真链接） */
   productsComplete?: boolean
 }

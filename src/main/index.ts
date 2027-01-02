@@ -1000,7 +1000,12 @@ function start(): void {
         onRecovered: () => engine.clearAlert('other', 'replyModel')
       },
       // 给模型的只有知识库、商品表和产品信息表里能公开的几列（连同评论文字），不带昵称、账号、店铺 ID
-      getContext: () => ({ knowledge: config.get().comments?.knowledge?.text, products: sessionProducts(), productsComplete: cartSweeper?.getStatus().complete === true }),
+      getContext: () => ({
+        knowledge: config.get().comments?.knowledge?.text,
+        manualProducts: config.get().products,
+        products: sessionProducts(),
+        productsComplete: cartSweeper?.getStatus().complete === true
+      }),
       whyNotAct: () => backgroundInfo?.whyNotAct()
     })
     comments = createCommentAssistant({
