@@ -237,7 +237,7 @@ export function originalExplain(
     leaveMouse: () => { check(); source.leaveMouse?.() },
     cartView: async () => {
       check()
-      const view = await source.cartView({ passive: true })
+      const view = await source.cartView({ passive: true, observeExplain: pop && record.reason.type === 'manual' })
       if (!overrideManual()) return view
       const { operatorInputAgoMs: _ignored, ...rest } = view
       return rest

@@ -12,6 +12,7 @@ import {
   PAGE_EVENTS_EX,
   PAGE_REPLY_CHANNEL,
   type CartView,
+  type CartViewRequest,
   type ExpectClick,
   type FormState,
   type FrameBeat,
@@ -87,7 +88,7 @@ export interface PageBridgeEx extends PageBridge {
    */
   leaveMouse?(): void
   /** 购物车列表现在画出了哪些行、能往哪边滚（虚拟列表：没画出来的行不存在） */
-  cartView(options?: { passive?: boolean }): Promise<CartView>
+  cartView(options?: CartViewRequest): Promise<CartView>
   /**
    * 在 point（视口内的 CSS 像素）上发一次真实的滚轮事件。deltaY > 0 是往下滚（看后面的内容），单位是 CSS 像素。
    * 和点击一样由主进程用 sendInputEvent 发，页面收到的是普通的滚轮输入，页面自己的虚拟列表照常工作；
@@ -295,7 +296,10 @@ export function createPageBridge(webContents: PageWebContents, options: PageBrid
       webContents.sendInputEvent({ type: 'mouseLeave', x: -1, y: -1 })
     },
 
-    cartView: (options) => request<CartView>(PAGE_CHANNELS_EX.cartView, { passive: options?.passive === true }),
+    cartView: (options) => request<CartView>(PAGE_CHANNELS_EX.cartView, {
+      passive: options?.passive === true,
+      ...(options?.observeExplain === true ? { observeExplain: true } : {})
+    }),
 
     async scrollAt(point, deltaY, signal, allowed) {
       if (signal?.aborted) throw new ClickAbortedError()

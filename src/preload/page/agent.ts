@@ -7,7 +7,7 @@ import { PAGE_CHANNELS, PAGE_EVENTS, type PageRules } from '@shared/adapter'
 import { createCommentTrail } from './commentTrail'
 import type { Geometry } from './geometry'
 import { probePage } from './probe'
-import { PAGE_CHANNELS_EX, PAGE_EVENTS_EX, type ExpectClick, type FrameBeat, type InputState, type LocateTargetEx, type ManualActionPayload, type PageCommentEx, type PageReadyPayload } from './protocol'
+import { PAGE_CHANNELS_EX, PAGE_EVENTS_EX, type CartViewRequest, type ExpectClick, type FrameBeat, type InputState, type LocateTargetEx, type ManualActionPayload, type PageCommentEx, type PageReadyPayload, type PageSnapshotEx } from './protocol'
 import { RULE_KEYS } from './rules'
 import { createPageReader, type PageReader, type RawComment } from './reader'
 import { createTipWatch } from './tips'
@@ -291,8 +291,7 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
     disconnected = event.type === 'offline'
     flush()
   }
-  function snapshot() {
-    const s = reader.snapshot()
+  function snapshot(s = reader.snapshot()) {
     if (disconnected) s.offline = true
     if (!deps.browseOnly) return s
     // 浏览副本只回报身份和状态，不把它的商品目录或评论交给业务层。
@@ -303,6 +302,17 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
       cart: [], grants: [], missing, browsing: true, currentProduct: current }
   }
 
+  function reportSnapshot(observed?: PageSnapshotEx) {
+    const snap = snapshot(observed)
+    // “已开播时长”每秒都变，不算页面变化，否则每秒都要上报一次
+    const key = JSON.stringify({ ...snap, at: 0, liveElapsedSec: undefined })
+    if (key !== lastSnapshotKey) {
+      lastSnapshotKey = key
+      send(PAGE_EVENTS.snapshotChanged, snap)
+    }
+    return snap
+  }
+
   function flush(): void {
     if (timer !== undefined) {
       timers.clearTimeout(timer)
@@ -311,14 +321,7 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
     lastFlushAt = timers.now()
     if (!reader.hasRules()) return
 
-    const snap = snapshot()
-    // “已开播时长”每秒都变，不算页面变化，否则每秒都要上报一次
-    const key = JSON.stringify({ ...snap, at: 0, liveElapsedSec: undefined })
-    if (key !== lastSnapshotKey) {
-      lastSnapshotKey = key
-      send(PAGE_EVENTS.snapshotChanged, snap)
-    }
-
+    const snap = reportSnapshot()
     if (snap.page !== 'liveConsole' || !snap.live) {
       resetComments()
       return
@@ -480,8 +483,12 @@ export function createPageAgent(deps: PageAgentDeps): PageAgent {
           if (before !== undefined && Date.now() >= before) return 0
           return reader.restoreScroll()
         }
-        case PAGE_CHANNELS_EX.cartView:
-          return { ...reader.cartView((payload as { passive?: boolean } | null)?.passive === true), ...(lastOperatorInputAt !== undefined ? { operatorInputAgoMs: Math.max(0, timers.now() - lastOperatorInputAt) } : {}) }
+        case PAGE_CHANNELS_EX.cartView: {
+          const req = payload as CartViewRequest | null
+          const passive = req?.passive === true
+          const view = reader.cartView(passive, passive && req?.observeExplain === true ? reportSnapshot : undefined)
+          return { ...view, ...(lastOperatorInputAt !== undefined ? { operatorInputAgoMs: Math.max(0, timers.now() - lastOperatorInputAt) } : {}) }
+        }
         case PAGE_CHANNELS_EX.tryRules:
           // 各用一个临时的读取器读同一刻的页面，正在用的规则不动
           return (payload as PageRules[]).map((rules) => {

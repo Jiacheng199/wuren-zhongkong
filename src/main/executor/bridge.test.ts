@@ -1,10 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PAGE_CHANNELS, PAGE_EVENTS, type PageComment } from '@shared/adapter'
-import { MOCK_RULES } from '../../preload/page/defaultRules'
-import { PAGE_CHANNELS_EX, PAGE_REPLY_CHANNEL, type PageReply, type PageRequest } from '../../preload/page/protocol'
+import type { ActionRecord } from '@shared/types'
+import { createPageAgent } from '../../preload/page/agent'
+import { BAIYING_RULES, MOCK_RULES } from '../../preload/page/defaultRules'
+import { PAGE_CHANNELS_EX, PAGE_REPLY_CHANNEL, type PageReply, type PageRequest, type PageSnapshotEx } from '../../preload/page/protocol'
+import { loadMock } from '../../preload/page/testkit'
 import { ClickAbortedError, createPageBridge, type PageWebContents } from './bridge'
 import { createExecutor } from './executor'
 import { createFakeBridge } from './fakeBridge'
+import { originalExplain } from './hiddenWorkPage'
 
 type Listener = (event: unknown, ...args: any[]) => void
 
@@ -62,6 +66,58 @@ function fakeWebContents(answer: (channel: string, payload: unknown) => unknown 
 
 beforeEach(() => vi.useFakeTimers())
 afterEach(() => vi.useRealTimers())
+
+it.each([0, 32 * 208])('RD-0105：“现在接上”找 1 号时，缓冲行里的在讲 17 号只上报一次，滚回 %i 后仍按时上报离屏', async (end) => {
+  const page = loadMock('variant=real&live=1&rowKeys=1&listHeight=420&rowHeight=208&count=60')
+  const ipc = fakeWebContents((channel, payload) => agent.handle(channel, payload))
+  const agent = createPageAgent({ ...page, send: ipc.emit, animationFrame: null })
+  const bridge = createPageBridge(ipc.wc)
+  const seen: PageSnapshotEx[] = []
+  bridge.onSnapshot(s => seen.push(s))
+  try {
+    agent.start()
+    await bridge.setRules({ ...BAIYING_RULES, urlPatterns: MOCK_RULES.urlPatterns })
+    const row = { ...(await bridge.getSnapshot()).cart[0]!, seenAt: Date.now() }
+    page.mock.scrollListTo(32 * 208)
+    agent.flush()
+    const start = seen[0]!
+    const record: ActionRecord = {
+      id: 'join', kind: 'explainPop', feature: 'F2', level: 'confirm', cartIndex: 1,
+      reason: { type: 'manual', by: 'operator' }, summary: '现在接上', createdAt: 1, status: 'executing', statusAt: 1
+    }
+    const workPage = (action: ActionRecord) => originalExplain(bridge, start, action, row, () => {}, async () => {})
+    const manual = workPage(record)
+    const readComments = vi.spyOn(agent.reader, 'readComments')
+    page.mock.state.explaining = 17
+    await vi.advanceTimersByTimeAsync(100)
+    page.mock.scrollListTo(3656)
+    await vi.advanceTimersByTimeAsync(100)
+    await workPage({ ...record, kind: 'explain' }).cartView!()
+    await workPage({ ...record, reason: { type: 'keepExplain', cartIndex: 1, round: 1 } }).cartView!()
+    expect(seen).toHaveLength(1)
+    const first = await manual.cartView!()
+    expect(first.rows[0]).toMatchObject({ cartIndex: 17, visible: 'none' })
+    expect(seen.map(s => s.currentExplainCartIndex)).toEqual([undefined, 17])
+    await vi.advanceTimersByTimeAsync(100)
+    await manual.cartView!()
+    expect(seen).toHaveLength(2)
+    expect(readComments).not.toHaveBeenCalled()
+    expect(seen[1]!.cart[0]).toMatchObject({ cartIndex: 17, explaining: true, pageRowId: '1800000000000010017', title: page.mock.state.cart[16]!.title })
+    page.mock.scrollListTo(656)
+    await vi.advanceTimersByTimeAsync(50)
+    page.mock.scrollListTo(end)
+    await vi.advanceTimersByTimeAsync(50)
+    expect(seen.map(s => s.currentExplainCartIndex)).toEqual([undefined, 17, undefined])
+    expect(readComments).toHaveBeenCalledOnce()
+    expect(seen[2]!.cartPartial).toBe(true)
+    if (end === 0) expect(seen[2]!.cart[0]).toMatchObject({ cartIndex: 1, explaining: false })
+    else expect(seen[2]!.cart).toEqual(start.cart)
+  } finally {
+    agent.stop()
+    bridge.dispose()
+    page.close()
+  }
+})
 
 describe('RD-0104：告诉页面鼠标已经离开', () => {
   it('只发一个“鼠标离开”，坐标在页面外面；不点、不移动、不问页面；页面关了就不发', () => {

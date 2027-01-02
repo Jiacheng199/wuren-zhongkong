@@ -13,7 +13,7 @@ export const PAGE_CHANNELS_EX = {
   probe: 'page:probe',
   /** 读一个表单 / 弹窗的状态（改价窗口）。payload: 规则的 key；回答 FormState */
   readForm: 'page:readForm',
-  /** 购物车列表现在画出了哪些行、能往哪边滚（虚拟列表用）。payload: { passive?: boolean }（true = 只看不动）；回答 CartView */
+  /** 购物车列表现在画出了哪些行、能往哪边滚（虚拟列表用）。payload: CartViewRequest；回答 CartView */
   cartView: 'page:cartView',
   /**
    * 后备：在页面里把商品列表往下滚 deltaY 像素（负数往上）。payload: 数字；回答实际滚了多少。
@@ -147,6 +147,13 @@ export interface PageSnapshotEx extends PageSnapshot {
   cartTotalEstimate?: number
   /** 百应页面当前是否弹出“检测到您长时间未操作”全屏保护遮罩（预加载侧纯只读识别，是否自动点击由主进程受控决定） */
   idleProtectionModal?: boolean
+}
+
+export interface CartViewRequest {
+  /** 只读取当前列表，不滚动页面。 */
+  passive?: boolean
+  /** 手动续弹找行时，及时上报途经的在讲商品。仅在 passive 为 true 时生效。 */
+  observeExplain?: boolean
 }
 
 /** 购物车列表当前的“视野”：画出了哪些行、还能往哪边滚 */
