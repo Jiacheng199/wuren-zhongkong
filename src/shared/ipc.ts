@@ -8,6 +8,7 @@ import type { SelfCheckReport } from '../main/selfcheck/types'
 import type { ConsoleComment, ManualReplyInput, ManualReplyResult } from './consoleComments'
 import type { HotfixActionResult, HotfixStatus, HotfixTarget } from './hotfix'
 import type { LiveScreenVariant, OpenLiveScreenOptions, ProductMetricsState } from './productMetrics'
+import type { LiveRoiView } from './liveRoi'
 import type { ProductTableView, SessionProductsView } from './productCatalog'
 import type { CommentHistory, ImportApi, RecapReport, RecapSession } from './recap'
 import type { AppSettingsInput, AppSettingsStatus, CartReadStatus, EngineState, LogEntry, ModelApiInput, ModelApiStatus, ModelApiTestResult, ModelHealth, ModelListResult, ModelPurpose, PageProbeExportResult, PageWindowState, SessionConfig, UpdateInfo } from './types'
@@ -96,6 +97,9 @@ export const IPC = {
   // 评论助手（和 src/main/comments/ipc.ts 的 COMMENT_IPC 是同一组通道）
   commentsGetState: 'comments:getState',
   commentsChanged: 'comments:stateChanged',
+  liveRoiGet: 'liveRoi:get',
+  liveRoiChanged: 'liveRoi:changed',
+  liveRoiConnect: 'liveRoi:connect',
   // 直播大屏近 5 分钟商品排行（和 src/shared/productMetrics.ts 的 PRODUCT_METRICS_IPC 保持一致，RD-0068）
   productMetricsGetState: 'productMetrics:getState',
   productMetricsChanged: 'productMetrics:stateChanged',
@@ -238,6 +242,10 @@ export interface WzkApi extends ImportApi {
   onConsoleComments?(listener: (rows: ConsoleComment[]) => void): () => void
   /** 运营在控制台手动回复一条，由软件代发（不出卡片）。等发完、回读完才返回；没发成时 message 是原因 */
   replyComment?(input: ManualReplyInput): Promise<ManualReplyResult>
+
+  getLiveRoi?(): Promise<LiveRoiView>
+  onLiveRoi?(listener: (view: LiveRoiView) => void): () => void
+  connectLiveRoi?(origin?: string | null): Promise<boolean>
 
   /** 直播大屏近 5 分钟商品排行、点击率、转化率（纯只读采集，供提词屏与控制台展示，RD-0068） */
   getProductMetrics?(): Promise<ProductMetricsState>

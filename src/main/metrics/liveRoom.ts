@@ -41,7 +41,7 @@ export interface LiveRoomDiag {
 }
 
 export interface LiveRoomWatch {
-  getRoomId(): string | undefined
+  getRoomId(after?: number): string | undefined
   getDiag(): LiveRoomDiag
   dispose(): void
 }
@@ -99,7 +99,7 @@ export function attachLiveRoomWatch(
   }
 
   return {
-    getRoomId: () => roomId,
+    getRoomId: (after) => after === undefined || (roomAt !== undefined && roomAt > after) ? roomId : undefined,
     getDiag: () => ({
       seen: [...seen].map(([name, entry]) => ({ name, ...entry })),
       ...(roomAt !== undefined ? { roomAt } : {})

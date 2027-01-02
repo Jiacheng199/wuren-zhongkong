@@ -30,6 +30,15 @@ if (pipePath) {
     const devWs = devOrigin ? devOrigin.replace(/^http/, 'ws') : undefined
     /** 被拦下的外部请求 */
     const blocked = []
+    const headerListeners = new WeakMap()
+    if (process.env.WZK_E2E_ROOM === '1') app.on('session-created', (ses) => {
+      const request = ses.webRequest
+      const observe = request.onSendHeaders.bind(request)
+      request.onSendHeaders = (filter, listener) => {
+        headerListeners.set(ses, listener)
+        return observe(filter, listener)
+      }
+    })
     const allowed = (url) =>
       url.startsWith('file:') || url.startsWith('devtools:') || url.startsWith('data:') || url.startsWith('blob:') || url.startsWith('chrome-extension:') || (devOrigin !== undefined && (url.startsWith(devOrigin) || url.startsWith(devWs)))
     // 仅货号联调在播放窗口里取静音 WAV，限定本机随机端口、服务口令和扫描令牌。
@@ -80,6 +89,13 @@ if (pipePath) {
     const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
     const helpers = {
       electron,
+      reportRoom(id) {
+        const page = need('page')
+        headerListeners.get(page.session)({
+          webContentsId: page.id,
+          url: 'https://buyin.jinritemai.com/api/anchor/livepc/promotions_v2?room_id=' + id
+        })
+      },
       find,
       need,
       wait,

@@ -52,6 +52,20 @@ describe('attachLiveRoomWatch', () => {
     expect(onChange.mock.calls).toEqual([[A], [B], [undefined]])
   })
 
+  it('新场次只接受本次开播后重新读到的编号，重复读到也能续期', () => {
+    const { watch, send, tick } = setup()
+    send(promo(A), 1)
+    expect(watch.getRoomId(1000)).toBeUndefined()
+    expect(watch.getRoomId(1001)).toBeUndefined()
+    expect(watch.getRoomId()).toBe(A)
+    tick(10)
+    send(promo(A), 1)
+    expect(watch.getRoomId(1001)).toBe(A)
+    expect(watch.getRoomId(1011)).toBeUndefined()
+    send(promo('0'), 1)
+    expect(watch.getRoomId(1001)).toBeUndefined()
+  })
+
   it('没有 id 的请求算百应原页的，别的标签发的不算', () => {
     const { watch, send } = setup()
     send(promo(B), 2)

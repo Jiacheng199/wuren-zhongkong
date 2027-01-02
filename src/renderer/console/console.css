@@ -56,6 +56,21 @@ button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 /* 有等你处理的动作时，滚动区先让出一点地方 */
 .wzk-fixed:has(> .pending) + .wzk-scroll { min-height: 76px; }
 
+.live-roi { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; padding: 4px 8px; background: var(--panel); color: var(--sub); border: 1px solid var(--line); border-radius: 6px; text-align: left; font-size: 12px; line-height: 17px; font-variant-numeric: tabular-nums; }
+.live-roi:hover { background: var(--panel-2); }
+.live-roi span:first-child { flex: none; color: var(--text); }
+.live-roi b, .live-roi small { display: block; color: var(--text); font: 600 15px/21px var(--font-num); overflow-wrap: anywhere; }
+.live-roi small { color: var(--sub); font-size: 12px; font-weight: 400; }
+.live-roi .roi-link, .live-roi .roi-value { color: #9ccaff; }
+.live-roi .roi-value { font-size: 18px; }
+.roi-dialog { width: min(360px, 94vw); padding: 16px; color: var(--text); background: var(--panel); border: 1px solid #50565f; border-radius: 10px; }
+.roi-dialog::backdrop { background: #0008; }
+.roi-dialog h2 { margin: 0; font-size: 17px; }
+.roi-dialog p { line-height: 1.6; }
+.roi-dialog input { display: block; width: 100%; margin-top: 6px; padding: 8px; background: var(--bg); border: 1px solid #50565f; border-radius: 6px; color: var(--text); font: inherit; }
+.roi-dialog footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.roi-dialog .btn { font-size: 13px; padding-inline: 8px; }
+
 /* 色调 */
 .tone-ok { color: var(--ok); }
 .tone-warn { color: var(--warn); }
@@ -467,7 +482,7 @@ button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
   .takeover, .resume { order: -6; padding-block: 8px; }
   .keep, .keep-resume, .keep-resume-msg { order: -5; padding-block: 4px; }
   .pending { order: -4; }
-  .status-head, .status-detail { order: -3; }
+  .status-head, .status-detail, .live-roi { order: -3; }
   .pending-empty { order: -2; }
   .alerts, .bk-notice { order: -1; }
   .pcard { padding-block: 8px; }
