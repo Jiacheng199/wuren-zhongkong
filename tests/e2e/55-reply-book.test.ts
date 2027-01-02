@@ -21,7 +21,6 @@ async function listen(server: Server) {
 it.skipIf(!enabled)('后台同款共用资料，点号和当前讲解按商品 ID 取分店回答，切回本机恢复原知识库', async () => {
   requireBuild()
   const { createAdmin } = await import('../../admin/server.mjs' as string)
-  // 模拟直播页 3、5、6 号的行标识，页面上没有显示商品 ID。
   const one = '1800000000000010003', two = '1800000000000010005', other = '1800000000000010006'
   const book: ReplyBook = {
     text: '到货时间以物流为准',
@@ -83,7 +82,7 @@ globalThis.fetch = async (url, init) => {
       }
     })
     const k = kit(app)
-    const startedAt = await k.uptime()
+    const firstBatchEndsAt = (await k.uptime()) + 9
     await app.run(`
       const wc = h.need('page')
       const send = wc.send.bind(wc)
@@ -93,8 +92,7 @@ globalThis.fetch = async (url, init) => {
     await app.js('page', '__mock.explain(5)')
     await app.js('console', `window.wzk.adminPair(${JSON.stringify(code)})`)
     await k.resume()
-    type View = SessionProductsView & { replyBook?: { source: 'admin' | 'local'; updatedAt?: number } }
-    const view = () => app.js<View>('console', 'window.wzk.getSessionProducts()')
+    const view = () => app.js<SessionProductsView>('console', 'window.wzk.getSessionProducts()')
     const synced = await until('读到两店商品和已发布的知识库', async () => {
       const v = await view()
       expect(v.rows.filter(r => [3, 5, 6].includes(r.cartIndex)).map(r => r.productId)).toEqual([one, two, other])
@@ -104,8 +102,7 @@ globalThis.fetch = async (url, init) => {
     }, 20_000)
     expect(JSON.stringify(synced)).not.toMatch(/云纹棉布|东仓|西仓|山茶绒/)
 
-    // 启动时读到的首批评论只记录，不问模型。
-    await k.untilUptime(startedAt + 9)
+    await k.untilUptime(firstBatchEndsAt)
     const ask = async (user: string, comment: string) => {
       const index = await app.run<number>('return globalThis.asked.length')
       await app.js('page', `__mock.addComment(${JSON.stringify(user)}, ${JSON.stringify(comment)})`)

@@ -63,7 +63,6 @@ export function productRows(names, records) {
       if (firstSelect(f[PRODUCT_LISTED]) === '已上架') listedWithoutId++
       continue
     }
-    // 商品表兼容带说明的编号，知识库只用整格的纯文本 ID 认店。
     const [one, two] = cells.map(id => SHOP_PRODUCT_ID.test(id) ? id : '')
     const off = productCell(f[PRODUCT_STAGE]).includes('已放弃') || firstSelect(f[PRODUCT_LISTED]) === '已下架'
     for (const id of ids) {

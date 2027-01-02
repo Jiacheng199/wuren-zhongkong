@@ -13,7 +13,6 @@ function prepareReplyBook(raw, catalog, updatedAt) {
       const id = entry[shop]
       if (!id) continue
       const item = items.get(id)
-      // 同一 ID 出现在两个店时，只能用共用答案。已知店别留给快照校验，不能被手填覆盖。
       if (item?.conflict) continue
       shops[id] ??= shop
       const other = shop === 'one' ? 'two' : 'one'
@@ -54,7 +53,6 @@ export function createReplyBookStore(dir, products) {
     } catch { return { error: '无法读取商品目录，请检查产品信息表' } }
   }
 
-  // 校验版本到替换文件之间不让出事件循环，两个编辑页从同一版本发布只能成功一次。
   function save(rev, book) {
     const current = get()
     if (current.error) return current
@@ -68,7 +66,7 @@ export function createReplyBookStore(dir, products) {
       writeFileSync(tmp, JSON.stringify(next), { flag: 'wx', mode: 0o600, flush: true })
       renameSync(tmp, file)
     } catch {
-      try { unlinkSync(tmp) } catch { /* 临时文件可能没有创建 */ }
+      try { unlinkSync(tmp) } catch {}
       return { error: '评论知识库未保存，请检查磁盘空间和文件夹权限' }
     }
     published = next

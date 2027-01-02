@@ -510,7 +510,7 @@ export function createDevice(o: DeviceOptions) {
   try {
     if (existsSync(file)) {
       const p = pair(o.storage.decryptString(readFileSync(file)))
-      peer = { ...p, replies: createReplyBookCache(o.dir, p, true) }
+      peer = { ...p, replies: createReplyBookCache(o.dir, p, 'restart') }
       notifyPeerState()
       void poll(peer)
     }
@@ -523,7 +523,7 @@ export function createDevice(o: DeviceOptions) {
       if (typeof code !== 'string' || code.length > 100 || peer) throw new Error('请先解除原配对或检查配对码')
       const p = pair(code)
       if (!o.storage.isEncryptionAvailable()) throw new Error('不能加密保存配对信息')
-      const replies = createReplyBookCache(o.dir, p, false)
+      const replies = createReplyBookCache(o.dir, p, 'pair')
       writeFileSync(file + '.tmp', o.storage.encryptString(code), { mode: 0o600 })
       renameSync(file + '.tmp', file)
       peer = { ...p, replies }

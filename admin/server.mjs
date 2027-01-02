@@ -385,7 +385,6 @@ export function createAdmin(dir, ip, sendImage = feedbackSender(dir), acceptance
       }
       if (nextBook && !d.pending && !nextAcceptance && !payload.products) payload.replyBook = nextBook
       const result = seal(d.key, 'change/' + report.nonce, payload)
-      // 反馈进度中的转义字符可能撑破信封，等设备收下知识库后下一次再回进度。
       if (payload.replyBook && result.length > LIMIT) return seal(d.key, 'change/' + report.nonce, { ...payload, feedback: [] })
       return result
     }

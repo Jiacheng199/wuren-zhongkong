@@ -3,14 +3,13 @@ import { join } from 'node:path'
 import { readReplySnapshot, type ReplySnapshot } from '@shared/replyBook'
 import { LIMIT, seal, unseal, type pair } from './wire'
 
-export function createReplyBookCache(dir: string, peer: ReturnType<typeof pair>, restore: boolean) {
+export function createReplyBookCache(dir: string, peer: ReturnType<typeof pair>, mode: 'restart' | 'pair') {
   const file = join(dir, 'admin-reply-book.bin')
   const context = 'reply-book/' + peer.ip
   let current: ReplySnapshot | undefined
   let error: string | undefined
 
-  // 只有重启才读缓存。重新配对时即使粘贴了同一个码，也要等后台重新下发。
-  if (!restore) rmSync(file, { force: true })
+  if (mode === 'pair') rmSync(file, { force: true })
   else if (existsSync(file)) {
     try {
       if (statSync(file).size > LIMIT) throw new Error('缓存过大')
