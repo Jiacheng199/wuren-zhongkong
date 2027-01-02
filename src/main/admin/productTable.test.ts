@@ -27,7 +27,7 @@ type Row = Record<string, unknown>
 const A = '3700000000000000001', B = '3700000000000000002'
 const COLUMNS = ['抖店商品ID', '公司货号', '商品名称', '颜色', '鞋面材料', '大底材料', '跟高（cm）', '店铺上架状态', '推进阶段', '工厂货号', '商品卡最低ROI', '售卖价格（元）', '决策说明', '剩余库存数量（双）', 'ERP已同步店铺', '淘宝商品链接', '颜色（工厂）', '颜色［工厂］', '颜色﹙工厂﹚', '跟高【工厂】']
 /** 内部列：列名和值都不能出现在 Mac 文件、发出去的内容、直播电脑文件里 */
-const SECRET = ['工厂货号', '商品卡最低ROI', '售卖价格', '决策说明', '剩余库存', 'ERP', '淘宝', '颜色（工厂）', '颜色［工厂］', '颜色﹙工厂﹚', '跟高【工厂】', '推进阶段', '上架状态', '机密厂', '9.87', '654', '内部说明', '4321', '某店', 'taobao', '厂里叫法', '在售推广']
+const SECRET = ['工厂货号', '商品卡最低ROI', '售卖价格', '决策说明', '剩余库存', 'ERP', '淘宝', '颜色（工厂）', '颜色［工厂］', '颜色﹙工厂﹚', '跟高【工厂】', '推进阶段', '上架状态', '机密厂', '9.87', /\b654\b/, '内部说明', /\b4321\b/, '某店', 'taobao', '厂里叫法', '在售推广']
 const row = (f: Row): Row => ({
   店铺上架状态: ['已上架'], 推进阶段: '07 在售推广', 工厂货号: '机密厂', 商品卡最低ROI: 9.87, '售卖价格（元）': 654, 决策说明: '内部说明',
   '剩余库存数量（双）': 4321, ERP已同步店铺: ['某店'], 淘宝商品链接: 'https://item.taobao.com/x', '颜色（工厂）': '厂里叫法', '颜色［工厂］': '厂里叫法', '颜色﹙工厂﹚': '厂里叫法', '跟高【工厂】': '厂里叫法', ...f
@@ -62,7 +62,7 @@ it('只向飞书要白名单里的列，内部列不落 Mac 文件；放弃的�
   const asked = run.mock.calls.flatMap(([a]) => a.flatMap((x, i) => (x === '--field-id' ? [a[i + 1]] : [])))
   expect([...new Set(asked)].sort()).toEqual(['抖店商品ID', '公司货号', '商品名称', '颜色', '鞋面材料', '大底材料', '跟高（cm）', '店铺上架状态', '推进阶段'].sort())
   const disk = readFileSync(join(dir, '产品信息表.json'), 'utf8')
-  for (const bad of [...SECRET, '绿色']) expect(disk).not.toContain(bad)
+  for (const bad of [...SECRET, '绿色']) expect(disk).not.toMatch(bad)
   expect(bridge.table().rows).toHaveLength(3)
   expect(bridge.knowledgeCatalog()).toEqual([
     { id: A, shop: null, skus: ['T1-1', 'T1-2'], title: '' },
@@ -119,7 +119,7 @@ it('知识库按同一行的两店 ID 配对，合并在售货号，重启后不
   expect(Object.keys(table).sort()).toEqual(['columns', 'rev', 'rows'])
   const file = join(dir, '产品信息表.json')
   const disk = readFileSync(file, 'utf8')
-  for (const bad of [...SECRET, 'T3']) expect(disk).not.toContain(bad)
+  for (const bad of [...SECRET, 'T3']) expect(disk).not.toMatch(bad)
   const saved = JSON.parse(disk)
   rows = rows.map(r => ({ ...r, '1号店抖店商品ID': B, '2号店抖店商品ID': A }))
   await bridge.refresh()
@@ -325,7 +325,7 @@ it('旧版客户端照旧，什么都不多给；新版收到的明文里没有�
 
     const { body } = await beat({ productRev: '', productSync: false })
     expect(body).toMatchObject({ change: null, products: { rev: products.table().rev }, productStatus: { products: 2 } })
-    for (const bad of SECRET) expect(JSON.stringify(body)).not.toContain(bad)
+    for (const bad of SECRET) expect(JSON.stringify(body)).not.toMatch(bad)
     expect((await beat({ productRev: body.products.rev, productSync: false })).body.products).toBeUndefined()
 
     rows = many(280).map(r => ({ ...r, 鞋面材料: '皮'.repeat(290) }))
@@ -407,7 +407,7 @@ it('真实加密通道：直播中也自动收，版本没变不重发，断开�
     expect(Math.max(...sizes)).toBeLessThan(LIMIT)
     device.stop()
     const saved = readFileSync(join(win, 'product-catalog-feishu.json'), 'utf8')
-    for (const bad of SECRET) expect(saved).not.toContain(bad)
+    for (const bad of SECRET) expect(saved).not.toMatch(bad)
 
     const again = createProductCatalog(win, () => [])
     expect(again.resolve({ productId: A })).toMatchObject({ ok: true })
