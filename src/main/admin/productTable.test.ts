@@ -64,6 +64,10 @@ it('只向飞书要白名单里的列，内部列不落 Mac 文件；放弃的�
   const disk = readFileSync(join(dir, '产品信息表.json'), 'utf8')
   for (const bad of [...SECRET, '绿色']) expect(disk).not.toContain(bad)
   expect(bridge.table().rows).toHaveLength(3)
+  expect(bridge.knowledgeCatalog()).toEqual([
+    { id: A, shop: null, skus: ['T1-1', 'T1-2'], title: '' },
+    { id: B, shop: null, skus: ['T1-1'], title: '' }
+  ])
 })
 
 it('一行两个店的链接都能查同一货号，各店只带自己填了 ID 的颜色，仍下发单列商品 ID', async () => {
@@ -90,6 +94,95 @@ it('一行两个店的链接都能查同一货号，各店只带自己填了 ID 
   expect(catalog.resolve({ productId: B })).toMatchObject({ ok: true, item: { styleNo: 'T1-3', skuCodes: ['T1-5', 'T1-1'], facts: [{ label: '颜色', value: '黑色、棕色' }] } })
 })
 
+const shopColumns = () => ['1号店抖店商品ID', '2号店抖店商品ID', ...COLUMNS.slice(1)]
+const linked = (one: unknown, two: unknown, fields: Row = {}) =>
+  row({ '1号店抖店商品ID': one, '2号店抖店商品ID': two, ...fields })
+
+it('知识库按同一行的两店 ID 配对，合并在售货号，重启后不重读飞书，换店不改下发的表', async () => {
+  let rows = [
+    linked(' ' + A, B, { 公司货号: 'T1', 商品名称: '短靴' }),
+    linked(A, B, { 公司货号: 'T1、T2' }),
+    linked(A, B, { 公司货号: 'T3', 店铺上架状态: ['已下架'] })
+  ]
+  const run = lark({ rows: () => rows, columns: shopColumns })
+  const bridge = createProductBridge(dir, { run })
+  expect(bridge.knowledgeCatalog()).toEqual([])
+  await bridge.refresh()
+  const table = bridge.table()
+  const expected = [
+    { id: A, shop: 'one', peer: B, skus: ['T1', 'T2'], title: '短靴' },
+    { id: B, shop: 'two', peer: A, skus: ['T1', 'T2'], title: '短靴' }
+  ]
+  expect(bridge.knowledgeCatalog()).toEqual(expected)
+  expect(createProductBridge(dir, { run }).knowledgeCatalog()).toEqual(expected)
+  expect(run).toHaveBeenCalledTimes(2)
+  expect(Object.keys(table).sort()).toEqual(['columns', 'rev', 'rows'])
+  const file = join(dir, '产品信息表.json')
+  const disk = readFileSync(file, 'utf8')
+  for (const bad of [...SECRET, 'T3']) expect(disk).not.toContain(bad)
+  const saved = JSON.parse(disk)
+  rows = rows.map(r => ({ ...r, '1号店抖店商品ID': B, '2号店抖店商品ID': A }))
+  await bridge.refresh()
+  expect(bridge.table()).toEqual(table)
+  expect(bridge.knowledgeCatalog()).toEqual([{ ...expected[0], shop: 'two' }, { ...expected[1], shop: 'one' }])
+  for (const cache of [{ table, syncedAt: 1 }, { ...saved, links: { [A]: saved.links[A] } }]) {
+    writeFileSync(file, JSON.stringify(cache))
+    const restored = createProductBridge(dir, { run })
+    expect(restored.table()).toEqual(table)
+    expect(restored.knowledgeCatalog()).toEqual(expected.map(({ id, skus, title }) => ({ id, skus, title, shop: null })))
+  }
+})
+
+it('只有下架颜色的两店 ID 在同一行时，不替在售商品配对；全部下架时仍可查原来的同款', async () => {
+  const off = linked(A, B, { 店铺上架状态: ['已下架'] })
+  let rows = [off, linked(A, null), linked(null, B)]
+  const bridge = createProductBridge(dir, { run: lark({ rows: () => rows, columns: shopColumns }) })
+  await bridge.refresh()
+  const one = { id: A, shop: 'one', skus: [], title: '' }, two = { id: B, shop: 'two', skus: [], title: '' }
+  expect(bridge.knowledgeCatalog()).toEqual([one, two])
+  rows = [off]
+  await bridge.refresh()
+  expect(bridge.knowledgeCatalog()).toEqual([{ ...one, peer: B }, { ...two, peer: A }])
+})
+
+it('一对多时两边都提示冲突，同一个 ID 跨店时连店别也不猜', async () => {
+  const C = '3700000000000000003'
+  let rows = [linked(A, B), linked(A, C)]
+  const bridge = createProductBridge(dir, { run: lark({ rows: () => rows, columns: shopColumns }) })
+  await bridge.refresh()
+  const conflict = { conflict: true, skus: [], title: '' }
+  expect(bridge.knowledgeCatalog()).toEqual([
+    { id: A, shop: 'one', ...conflict }, { id: B, shop: 'two', ...conflict }, { id: C, shop: 'two', ...conflict }
+  ])
+  rows = [linked(B, A), linked(C, A)]
+  await bridge.refresh()
+  expect(bridge.knowledgeCatalog()).toEqual([
+    { id: A, shop: 'two', ...conflict }, { id: B, shop: 'one', ...conflict }, { id: C, shop: 'one', ...conflict }
+  ])
+  rows = [linked(A, null), linked(null, A), linked(B, B)]
+  await bridge.refresh()
+  expect(bridge.knowledgeCatalog()).toEqual([{ id: A, shop: null, ...conflict }, { id: B, shop: null, ...conflict }])
+  rows = [linked(A, B), linked(C, A), linked(B, B)]
+  await bridge.refresh()
+  expect(bridge.knowledgeCatalog()).toEqual([
+    { id: A, shop: null, ...conflict }, { id: B, shop: null, ...conflict }, { id: C, shop: 'one', ...conflict }
+  ])
+})
+
+it('知识库忽略失真、混写和多 ID 的格子，不按相同货号或名称配对', async () => {
+  const fields = { 公司货号: 'T1', 商品名称: '短靴' }
+  const rows = [
+    linked(A, Number(B), fields), linked(A + '、' + B, B, fields),
+    linked('0' + B, '编号3700000000000000003'), linked([A], B + '00000')
+  ]
+  const bridge = createProductBridge(dir, { run: lark({ rows: () => rows, columns: shopColumns }) })
+  await bridge.refresh()
+  expect(bridge.knowledgeCatalog()).toEqual([
+    { id: A, shop: 'one', skus: ['T1'], title: '短靴' },
+    { id: B, shop: 'two', skus: ['T1'], title: '短靴' }
+  ])
+})
+
 it('分店表缺了任何一家店的 ID 列，保留上一次同步结果', async () => {
   const ids = ['1号店抖店商品ID', '2号店抖店商品ID']
   const columns = [...ids, ...COLUMNS.slice(1)]
@@ -97,9 +190,11 @@ it('分店表缺了任何一家店的 ID 列，保留上一次同步结果', asy
   let missing = ''
   const bridge = createProductBridge(dir, { run: lark({ rows: () => rows, columns: () => columns.filter(c => c !== missing) }) })
   const { rev } = await bridge.refresh()
+  const before = bridge.knowledgeCatalog()
   for (const id of ids) {
     missing = id
     expect(await bridge.refresh(true)).toMatchObject({ rev, products: 2, error: expect.stringContaining(id) })
+    expect(bridge.knowledgeCatalog()).toEqual(before)
   }
 })
 

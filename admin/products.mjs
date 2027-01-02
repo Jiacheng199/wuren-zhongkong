@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { cleanProductTable, isPublicProductColumn, PRODUCT_FACT_COLUMNS, PRODUCT_KEY_COLUMNS, PRODUCT_TABLE_MAX_BYTES, PRODUCT_TABLE_MAX_ROWS, productHeaderKey } from '../src/shared/productCatalog.ts'
+import { cleanProductTable, isPublicProductColumn, PRODUCT_FACT_COLUMNS, PRODUCT_KEY_COLUMNS, PRODUCT_TABLE_MAX_BYTES, PRODUCT_TABLE_MAX_ROWS, SHOP_PRODUCT_ID, productHeaderKey } from '../src/shared/productCatalog.ts'
 import { firstSelect, parseRecords, runLark, sanitizePublicText, sha256 } from './acceptance.mjs'
 
 // 是哪张表只写在 Mac 部署的那份里（仓库是公开的）：WZK_PRODUCT_TABLE=多维表格编号/数据表编号
@@ -53,27 +53,81 @@ export function productRows(names, records) {
   let listedWithoutId = 0
   for (const { fields: f } of records) {
     // 编号必须是文本：数字型的 19 位编号末尾已经失真
+    const cells = idColumns.map(name => typeof f[name] === 'string' ? f[name].trim() : '')
     const ids = new Set()
-    for (const name of idColumns) {
-      const matches = typeof f[name] === 'string' ? f[name].match(/\d{15,}/g) : null
+    for (const cell of cells) {
+      const matches = cell.match(/\d{15,}/g)
       if (matches?.length === 1 && matches[0].length <= 22) ids.add(matches[0])
     }
     if (!ids.size) {
       if (firstSelect(f[PRODUCT_LISTED]) === '已上架') listedWithoutId++
       continue
     }
+    // 商品表兼容带说明的编号，知识库只用整格的纯文本 ID 认店。
+    const [one, two] = cells.map(id => SHOP_PRODUCT_ID.test(id) ? id : '')
     const off = productCell(f[PRODUCT_STAGE]).includes('已放弃') || firstSelect(f[PRODUCT_LISTED]) === '已下架'
     for (const id of ids) {
       const row = columns.map(c => c === PRODUCT_ID ? id : productCell(f[c]))
       if (!groups.has(id)) groups.set(id, [])
-      groups.get(id).push({ off, row })
+      groups.get(id).push({ off, row, one, two })
     }
   }
-  const rows = [...groups].sort(([a], [b]) => a < b ? -1 : 1).flatMap(([, all]) => {
+  const links = {}
+  const rows = [...groups].sort(([a], [b]) => a < b ? -1 : 1).flatMap(([id, all]) => {
     const selling = all.filter(x => !x.off)
-    return (selling.length ? selling : all).map(x => x.row).sort((a, b) => JSON.stringify(a) < JSON.stringify(b) ? -1 : 1)
+    const colors = selling.length ? selling : all
+    const link = productLink(id, colors, idColumns.length === 1)
+    if (link) links[id] = link
+    return colors.map(x => x.row).sort((a, b) => JSON.stringify(a) < JSON.stringify(b) ? -1 : 1)
   })
-  return { columns, rows, products: groups.size, listedWithoutId }
+  return { columns, rows, products: groups.size, listedWithoutId, links }
+}
+
+function productLink(id, colors, legacy) {
+  const one = colors.some(c => c.one === id)
+  const two = colors.some(c => c.two === id)
+  if (!one && !two) return
+  if (legacy) return { shop: null }
+  if (one && two) return { shop: null, conflict: true }
+  const shop = one ? 'one' : 'two'
+  const other = one ? 'two' : 'one'
+  const peers = new Set(colors.filter(c => c[shop] === id && c[other]).map(c => c[other]))
+  const [peer] = peers
+  return peers.size > 1 ? { shop, conflict: true } : { shop, peer }
+}
+
+const productLinksRev = (table, links) => sha256(JSON.stringify([table, links]))
+
+function knowledgeCatalog(saved) {
+  if (!saved) return []
+  const { table, links } = saved
+  const [idColumn, skuColumn, titleColumn] = PRODUCT_KEY_COLUMNS.map(name => table.columns.indexOf(name))
+  const items = new Map()
+  for (const row of table.rows) {
+    const id = row[idColumn]
+    if (!SHOP_PRODUCT_ID.test(id) || (links && !links[id])) continue
+    if (!items.has(id)) items.set(id, { id, shop: null, skus: new Set(), title: '' })
+    const item = items.get(id)
+    item.title ||= row[titleColumn] || ''
+    for (const part of (row[skuColumn] || '').split(/[、,，;；]+/)) {
+      const code = part.trim()
+      if (code) item.skus.add(code)
+    }
+  }
+  for (const item of items.values()) {
+    item.skus = [...item.skus]
+    const link = links?.[item.id]
+    if (!link) continue
+    if (link.shop === 'one' || link.shop === 'two') item.shop = link.shop
+    if (link.conflict) item.conflict = true
+    else if (link.peer) {
+      const other = links[link.peer]
+      const opposite = item.shop === 'one' ? 'two' : 'one'
+      if (item.shop && items.has(link.peer) && other?.peer === item.id && other.shop === opposite && !other.conflict) item.peer = link.peer
+      else item.conflict = true
+    }
+  }
+  return [...items.values()]
 }
 
 async function readProductTable(run) {
@@ -118,7 +172,10 @@ export function createProductBridge(dir, deps = {}) {
   try {
     const raw = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null
     const table = cleanProductTable(raw?.table)
-    if (table && Number.isFinite(raw.syncedAt)) saved = { ...raw, table }
+    if (table && Number.isFinite(raw.syncedAt)) {
+      const links = raw.linksRev === productLinksRev(table, raw.links) ? raw.links : undefined
+      saved = { ...raw, table, links }
+    }
   } catch { /* 坏了就等下一次从飞书重读 */ }
   let error = ''
   let running = null
@@ -136,14 +193,15 @@ export function createProductBridge(dir, deps = {}) {
     triedAt = now()
     wanted = false
     const { names, records, missingColumns } = await readProductTable(run)
-    const { columns, rows, products, listedWithoutId } = productRows(names, records)
+    const { columns, rows, products, listedWithoutId, links } = productRows(names, records)
     if (rows.length > PRODUCT_TABLE_MAX_ROWS) throw new Error('飞书产品信息表太大，没有更新')
     const table = cleanProductTable({ rev: sha256(JSON.stringify([columns, rows])).slice(0, 16), columns, rows })
     if (!table) throw new Error('飞书产品信息表里没有填了抖店商品 ID 的商品')
     if (Buffer.byteLength(JSON.stringify(table)) > PRODUCT_TABLE_MAX_BYTES) throw new Error('飞书产品信息表太大，没有更新')
     const before = saved?.products ?? 0
     if (!force && before >= 10 && products < before / 2) throw new Error(`飞书里的商品从 ${before} 个变成 ${products} 个，少了一半以上，先没更新。确实删了的话，到 Mac 的管理页点“刷新产品信息表”确认`)
-    const next = { syncedAt: now(), products, listedWithoutId, missingColumns, table }
+    const linksRev = productLinksRev(table, links)
+    const next = { syncedAt: now(), products, listedWithoutId, missingColumns, table, links, linksRev }
     try {
       await mkdir(dir, { recursive: true, mode: 0o700 })
       const tmp = `${file}.${randomBytes(4).toString('hex')}.tmp`
@@ -167,6 +225,7 @@ export function createProductBridge(dir, deps = {}) {
   }
   return {
     table: () => saved?.table ?? null,
+    knowledgeCatalog: () => knowledgeCatalog(saved),
     status,
     refresh,
     /** 定时器每分钟叫一次：成功的隔 5 分钟读一次，失败的 1 分钟后就重试 */
