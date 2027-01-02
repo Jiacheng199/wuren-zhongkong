@@ -128,6 +128,7 @@ export function createSentinelSession() {
     active = undefined
   }
   return {
+    get ready() { return !!active && !active.win },
     login(raw: string, onDone: () => void): void {
       const origin = sentinelOrigin(raw)
       if (!origin) return onDone()

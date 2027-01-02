@@ -33,6 +33,16 @@ beforeEach(() => void vi.useFakeTimers({ now }))
 afterEach(() => void vi.useRealTimers())
 
 describe('当前场次 ROI 轮询', () => {
+  it('还未登录时开播前就给提示，开播后也不自动联网', () => {
+    const t = setup()
+    t.step(origin, undefined, undefined, false)
+    expect(t.get()).toEqual({ status: 'login' })
+    t.step(...live, false)
+    expect(t.get()).toEqual({ status: 'login' })
+    expect(t.onChange).toHaveBeenCalledTimes(1)
+    expect(t.read).not.toHaveBeenCalled()
+  })
+
   it('未配置、未开播、没有完整场次号时不读取，也不重复推送', () => {
     const t = setup()
     t.step(undefined, now, roomId)

@@ -70,8 +70,9 @@ export function createRoiMonitor({ read, onChange }: Options) {
     void publish(next)
   }
 
-  function step(origin: string | undefined, liveStartedAt: number | undefined, roomId: string | undefined) {
+  function step(origin: string | undefined, liveStartedAt: number | undefined, roomId: string | undefined, ready = true) {
     if (!origin) return stop('off')
+    if (!ready) return stop('login')
     if (liveStartedAt === undefined || !Number.isFinite(liveStartedAt)) return stop('idle')
     if (typeof roomId !== 'string' || !/^\d{15,20}$/.test(roomId)) return stop('waiting')
     if (denied?.origin === origin) return stop(denied.status)

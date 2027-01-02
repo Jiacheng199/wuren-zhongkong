@@ -56,6 +56,7 @@ import { createProductMetricsTracker, createScreenSampleArbiter, sanitizeScreenS
 import { attachSessionScreenNetworkDiag, createScreenNetworkDiagTracker } from './metrics/screenNetworkDiag'
 import { createAutoScreen, currentScreenVariant, type AutoScreenInput } from './metrics/autoScreen'
 import { attachLiveRoomWatch, type LiveRoomWatch } from './metrics/liveRoom'
+import { installConsoleRoi } from './metrics/consoleRoi'
 import { screenAutoLine, screenDiagLines } from './metrics/screenDiagLines'
 import { createScreenOnline } from './metrics/screenOnline'
 import { createScreenSections } from './metrics/screenSections'
@@ -863,11 +864,21 @@ function start(): void {
     const pageEvents: NodeJS.EventEmitter = webContents
     pageEvents.on('wzk-screen-page', onScreenPage)
     pageEvents.on('wzk-browse-page', (wc: Electron.WebContents | null) => (browseCopyId = wc?.id))
-    if (!useMock) liveRoom = attachLiveRoomWatch(webContents.session.webRequest, (id) => id === undefined || (!webContents.isDestroyed() && id === webContents.id), (room) => main?.setLiveRoom?.(room))
-    const screenTimer = setInterval(stepScreen, 1_000)
+    const roi = installConsoleRoi(mainWindow, app.getPath('userData'), () => engine.getState().liveStartedAt, since => liveRoom?.getRoomId(since))
+    liveRoom = attachLiveRoomWatch(webContents.session.webRequest,
+      (id) => id === undefined || (!webContents.isDestroyed() && id === webContents.id),
+      room => {
+        if (!useMock) main?.setLiveRoom?.(room)
+        roi.step()
+      })
+    const screenTimer = setInterval(() => {
+      stepScreen()
+      roi.step()
+    }, 1_000)
     webContents.once('destroyed', () => {
       pageEvents.off('wzk-screen-page', onScreenPage)
       clearInterval(screenTimer)
+      roi.setLivePage(false)
       liveRoom?.dispose()
       liveRoom = undefined
       for (const wc of activeScreenTabs) {
@@ -945,6 +956,7 @@ function start(): void {
     // 每场评论记成 CSV，本机用户数据目录的 comments 文件夹保留 90 天。
     const pageBridge = bridge
     pageBridge.onSnapshot((snap) => {
+      roi.setLivePage(snap.page === 'liveConsole' && snap.loggedIn && snap.live && !snap.offline)
       const canReadSales = snap.page === 'liveConsole' && snap.loggedIn && snap.live && !snap.offline && !snap.cartRestricted
       prompterScreen.noteCart(canReadSales ? snap.cart : undefined, snap)
       transcript?.observeTalk(snap)
@@ -956,8 +968,12 @@ function start(): void {
         autoScreen.reset()
       }
     })
-    webContents.on('did-start-loading', () => transcript?.observeTalk())
-    webContents.on('render-process-gone', () => transcript?.observeTalk())
+    const pageInterrupted = () => {
+      roi.setLivePage(false)
+      transcript?.observeTalk()
+    }
+    webContents.on('did-start-loading', pageInterrupted)
+    webContents.on('render-process-gone', pageInterrupted)
     // 帧心跳：藏着的原页不刷新了，先告警；一直不恢复才暂停并调到前面（见 executor/stallGuard）
     const watch = (renderWatch = createRenderWatch({
       webContents,
