@@ -30,15 +30,18 @@ export interface KnowledgeContext {
   productsComplete?: boolean
 }
 
-function toModelProduct(p: ContextProduct, selected: boolean): ReplyModelProduct {
-  // 本机导入的资料沿用原来的 600 字预算，只有已选定的单款共享资料读全。
-  const knowledge = p.knowledge && !selected
+function modelTitle(title: string): string {
+  return title.replace(/(?:(?:商品\s*)?id\s*[：:]?\s*)?[0-9０-９]{15,}/gi, '').trim()
+}
+
+function toModelProduct(p: ContextProduct, keepFullKnowledge: boolean): ReplyModelProduct {
+  const knowledge = p.knowledge && !keepFullKnowledge
     ? Object.fromEntries(Object.entries(p.knowledge).map(([key, value]) => [key, typeof value === 'string' ? value.trim().slice(0, 600) : value]))
     : p.knowledge
   return {
     cartIndex: p.cartIndex,
-    title: p.title,
-    ...(p.shortName ? { shortName: p.shortName } : {}),
+    title: modelTitle(p.title),
+    ...(p.shortName ? { shortName: modelTitle(p.shortName) } : {}),
     ...(p.price !== undefined ? { price: p.price } : {}),
     ...(p.facts?.length ? { facts: p.facts } : {}),
     ...(knowledge ? { knowledge } : {})
@@ -66,7 +69,8 @@ export function productIndexText(products: readonly Product[], maxName = Infinit
   let total = 0
   for (const p of [...products].sort((a, b) => a.cartIndex - b.cartIndex)) {
     const price = typeof p.price === 'number' && Number.isFinite(p.price) ? `，价格 ${p.price} 元` : ''
-    const name = p.shortName || (p.title.length > maxName ? `${p.title.slice(0, maxName)}…` : p.title)
+    const title = modelTitle(p.shortName || p.title)
+    const name = title.length > maxName ? `${title.slice(0, maxName)}…` : title
     const line = `${p.cartIndex} 号：${name}${price}`
     if (total + line.length + 1 > MAX_INDEX_CHARS) {
       if (maxName === Infinity) return productIndexText(products, MAX_INDEX_NAME)
@@ -161,7 +165,10 @@ export function buildModelInput(
         })),
       products: picked.map((p) => toModelProduct(p, selected)),
       ...(index ? { productIndex: index } : {}),
-      ...(currentExplain ? { currentExplain } : {}),
+      ...(currentExplain ? { currentExplain: {
+        cartIndex: currentExplain.cartIndex,
+        ...(currentExplain.title ? { title: modelTitle(currentExplain.title) } : {})
+      } } : {}),
       ...(avoidList.length > 0 ? { avoid: avoidList } : {})
     },
     avoid: avoidWords(avoidTexts)

@@ -15,6 +15,20 @@ const PRODUCTS: Product[] = [
 const SHOP = '发货：下单后 48 小时内发货\n不能说的话：最低价、全网第一\n售后：七天无理由'
 
 describe('按需挑商品资料', () => {
+  it('页面把商品 ID 识别成标题时，商品、讲解和简表都不把编号发给模型', () => {
+    const id = '1800000000000000123'
+    const title = '白鞋 ID：' + id
+    const products = [P(3, title), P(4, id)]
+    const explain = { cartIndex: 3, title }
+    for (const ctx of [{ products }, { knowledge: '', selected: products, avoid: [] }]) {
+      const { input } = buildModelInput('3号鞋面是什么', [], ctx, explain)
+      expect(input.products[0]?.title).toBe('白鞋')
+      expect(input.currentExplain?.title).toBe('白鞋')
+      expect(JSON.stringify(input)).not.toContain(id)
+    }
+    expect(productIndexText(products)).not.toContain(id)
+  })
+
   it('评论点了序号：只给那个序号的商品（带商品知识）', () => {
     const { input } = buildModelInput('3号什么皮的', [], { knowledge: SHOP, products: PRODUCTS })
     expect(input.products.map((p) => p.cartIndex)).toEqual([3])
