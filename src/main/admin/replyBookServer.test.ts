@@ -125,7 +125,10 @@ it('只补唯一互指的一对，尊重手填和其他款的绑定，拒绝反�
   const wrong = { ...book, entries: [{ ...entry, one: two }] }
   expect((await api('saveReplyBook', { rev: saved.rev, book: wrong })).error).toMatch(/归属/)
   const entries = [{ ...entry, two: manual }, second, { ...entry, one: ambiguous }]
-  const current = await api('saveReplyBook', { rev: saved.rev, book: { ...book, entries } })
+  const draft = { rev: saved.rev, book: { ...book, entries } }
+  const review = await api('saveReplyBook', draft)
+  expect(review.bindingReview?.conflicts).toEqual([{ one, two: manual, expected: { two } }])
+  const current = await api('saveReplyBook', { ...draft, confirmBindings: review.bindingReview.digest })
   expect(current.book.entries).toEqual(entries)
   catalog = []
   const snap = readReplySnapshot((await beat({ replyBook: status })).replyBook)
@@ -136,6 +139,35 @@ it('只补唯一互指的一对，尊重手填和其他款的绑定，拒绝反�
   expect((await api('getReplyBook')).catalog).toEqual([])
   catalog = items.slice(0, 1)
   expect((await api('saveReplyBook', { rev: current.rev, book })).book).toEqual(book)
+})
+
+it('仅修改全店规则也核对两店配对，确认只对当时的配对和知识库版本有效', async () => {
+  const linked = (a: string, b: string) => [
+    { id: a, shop: 'one', peer: b, title: '', skus: [] },
+    { id: b, shop: 'two', peer: a, title: '', skus: [] }
+  ]
+  catalog = [...linked(one, two), ...linked(manual, extra)]
+  const saved = await api('saveReplyBook', { rev: '', book })
+  const draft = { rev: saved.rev, book: { ...saved.book, text: '只改全店规则' } }
+  catalog = [...linked(one, extra), ...linked(manual, two)]
+  const review = await api('saveReplyBook', draft)
+  expect((await api('getReplyBook')).book.text).toBe('只答已知信息')
+  expect(review.bindingReview?.conflicts).toEqual([{ one, two, expected: { one: manual, two: extra } }])
+  expect((await api('saveReplyBook', { ...draft, confirmBindings: true })).error).toBeTruthy()
+  const approved = { ...draft, confirmBindings: review.bindingReview.digest }
+  catalog = linked(one, two)
+  expect((await api('saveReplyBook', approved)).error).toBeTruthy()
+  catalog = linked(manual, two)
+  const changed = await api('saveReplyBook', approved)
+  expect(changed.bindingReview.conflicts).toEqual([{ one, two, expected: { one: manual } }])
+  expect(await beat({ replyBook: { ...status, rev: saved.rev } })).toBeNull()
+  expect((await api('getReplyBook')).book).toEqual(saved.book)
+  const keep = { ...draft, confirmBindings: changed.bindingReview.digest }
+  const current = await api('saveReplyBook', keep)
+  expect(current.book).toEqual(draft.book)
+  expect((await api('saveReplyBook', keep)).error).toMatch(/已更新/)
+  expect((await api('saveReplyBook', { ...keep, rev: current.rev })).bindingReview).toBeTruthy()
+  expect((await beat({ replyBook: status })).replyBook.book).toEqual(draft.book)
 })
 
 it('旧设备不发，新设备按配置、验收、产品表、知识库分次下发，同版不重发，移除后作废', async () => {

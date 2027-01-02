@@ -44,10 +44,13 @@ async function openAdmin(devices: unknown[] = []) {
     }
     return Response.json(replies[payload.action])
   }
-  const dialog = document.querySelector('dialog#replyDialog')!
-  Object.assign(dialog, {
+  for (const dialog of document.querySelectorAll('dialog')) Object.assign(dialog, {
     showModal() { dialog.setAttribute('open', '') },
-    close() { dialog.removeAttribute('open') }
+    close(value = '') {
+      dialog.returnValue = value
+      dialog.removeAttribute('open')
+      dialog.dispatchEvent(new window.Event('close'))
+    }
   })
   const confirm = vi.fn(() => true)
   window.confirm = confirm
@@ -102,6 +105,58 @@ it('未配对也能编辑两店规则、商品和分店问答，只有确认发�
       entries: [{ one, two, knowledge, answers: [{ keywords: ['尺码'], answer: '', one: '请看尺码表' }] }]
     }
   }])
+})
+
+it('配对变化时展示两店草稿与飞书对应关系，取消保留草稿，明确保留配对才重试发布', async () => {
+  const { button, field, fill, replies, saves, document } = await openAdmin()
+  fill('#replySearch', 'AA01')
+  button('#replyCatalog button').click()
+  button('#replyCommon').click()
+  fill('#replyRules', '新的全店规则')
+  const conflict = { one, two, expected: { one: other, two: '90000000000000000004' } }
+  replies.saveReplyBook = { error: '请核对', bindingReview: { digest: 'review', conflicts: [conflict] } }
+  button('#publishReplyBook').click()
+  const review = () => document.querySelector('dialog#replyBindingReview[open]')
+  await vi.waitFor(() => expect(review()).toBeTruthy())
+  for (const id of [one, two, ...Object.values(conflict.expected)]) expect(review()?.textContent).toContain(id)
+  button('#cancelReplyBindings').click()
+  await vi.waitFor(() => expect(button('#publishReplyBook').disabled).toBe(false))
+  expect(saves).toHaveLength(1)
+  expect(field('#replyRules').value).toBe('新的全店规则')
+  button('#publishReplyBook').click()
+  await vi.waitFor(() => expect(review()).toBeTruthy())
+  replies.saveReplyBook = { error: '知识库已更新' }
+  button('#keepReplyBindings').click()
+  await vi.waitFor(() => expect(button('#replyNotice').textContent).toContain('知识库已更新'))
+  const draft = { text: '新的全店规则', entries: [{ one, two, knowledge: {}, answers: [] }], answers: [] }
+  const save = { action: 'saveReplyBook', rev: 'a', book: draft }
+  expect(saves).toEqual([save, save, { ...save, confirmBindings: 'review' }])
+  expect(field('#replyRules').value).toBe('新的全店规则')
+})
+
+it('Mac 没有发布版时区分已缓存、首次等待、本机、旧客户端与离线设备', async () => {
+  const devices = [
+    { source: 'admin', rev: 'cached' }, { source: 'admin', rev: '' }, { source: 'local', rev: 'cached' },
+    undefined, undefined, { source: 'admin', rev: 'cached', error: '同步失败' }
+  ].map((replyBook, i) => ({
+    id: String(i), name: String(i), online: i !== 4, seen: 1,
+    data: { revision: '1', alerts: [], usage: [], replyBook }
+  }))
+  const { replies, button, refresh, document } = await openAdmin(devices)
+  const meta = { rev: '', updatedAt: null, count: 0 }
+  replies.list = { devices, replyBook: meta }
+  await refresh()
+  const states = () => [...document.querySelectorAll('#devices small:last-child')].map(el => el.textContent)
+  expect(states()).toEqual(['使用上次同步的缓存版本', '等待发布，暂用本机', '使用本机', '请升级 Windows 客户端', '等待连接', '同步失败']
+    .map(state => '评论知识库 · ' + state))
+  replies.getReplyBook = { ...meta, book, catalog }
+  button('#reloadReplyBook').click()
+  await vi.waitFor(() => expect(button('#replyNotice').textContent).toContain('尚未发布'))
+  expect(button('#replyNotice').textContent).not.toContain('继续使用本机')
+  replies.list = { devices, replyBook: { ...meta, error: '无法读取' } }
+  await refresh()
+  expect(states()[0]).toContain('缓存')
+  expect(button('#replyWarning').textContent).toContain('无法读取')
 })
 
 it('收起、切设备、轮询和发布失败保留草稿，版本冲突只能确认放弃后重读', async () => {
