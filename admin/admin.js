@@ -153,6 +153,7 @@ async function api(action, fields = {}) {
   })
   if (!res.ok) throw Error('请从 Mac 的启动文件重新打开后台')
   const data = await res.json()
+  if (action === 'saveReplyBook' && data.bindingReview) return data
   if (data.error) throw Error(data.error)
   return data
 }
@@ -459,7 +460,7 @@ function replyDeviceStatus(d, meta) {
   if (!info) return d.online ? '请升级 Windows 客户端' : '等待连接'
   if (info.error) return info.error
   if (info.source === 'local') return '使用本机'
-  if (!meta.rev) return '等待发布，暂用本机'
+  if (!meta.rev) return info.rev ? '使用上次同步的缓存版本' : '等待发布，暂用本机'
   return meta.rev === info.rev ? '已同步' : '待同步'
 }
 
@@ -682,13 +683,35 @@ function setupReplyBook() {
     }
   }
 
+  const review = $('replyBindingReview')
+  $('cancelReplyBindings').onclick = () => review.close()
+  $('keepReplyBindings').onclick = () => review.close('keep')
+  function confirmBindings(conflicts) {
+    text('replyBindingTitle', conflicts.length + ' 款商品的配对与飞书不同')
+    $('replyBindingList').replaceChildren(...conflicts.map(({ one, two, expected }) => {
+      const lines = [`草稿　1 店 ${one} ↔ 2 店 ${two}`]
+      if (expected.two) lines.push(`飞书　1 店 ${one} ↔ 2 店 ${expected.two}`)
+      if (expected.one) lines.push(`飞书　1 店 ${expected.one} ↔ 2 店 ${two}`)
+      return el('li', lines.join('\n'))
+    }))
+    $('replyBindingList').scrollTop = 0
+    review.returnValue = ''
+    review.showModal()
+    return new Promise(resolve => { review.onclose = () => resolve(review.returnValue === 'keep') })
+  }
+
   async function request(publish) {
     editor.disabled = true
     $('reloadReplyBook').disabled = true
     status(publish ? '正在发布…' : '正在读取…')
     const index = publish ? draft.entries.indexOf(scope) : -1
     try {
-      const data = publish ? await api('saveReplyBook', { rev, book: draft }) : await api('getReplyBook')
+      let data = publish ? await api('saveReplyBook', { rev, book: draft }) : await api('getReplyBook')
+      while (publish && data.bindingReview) {
+        const { conflicts, digest } = data.bindingReview
+        if (!dialog.open || !(await confirmBindings(conflicts))) return status('已取消发布，请核对草稿中的商品 ID。')
+        data = await api('saveReplyBook', { rev, book: draft, confirmBindings: digest })
+      }
       catalog = new Map(data.catalog.map(item => [item.id, item]))
       rev = data.rev
       draft = data.book
@@ -696,7 +719,7 @@ function setupReplyBook() {
       changed = false
       $('replySearch').value = ''
       select(draft.entries[index] || draft)
-      status(rev ? '已发布 · ' + clock(data.updatedAt) : '尚未发布，直播电脑继续使用本机知识库。')
+      status(rev ? '已发布 · ' + clock(data.updatedAt) : '尚未发布。使用 Mac 知识库的电脑沿用缓存，首次同步前使用本机知识库。')
       if (publish) refresh()
     } catch (err) {
       status(err.message + (changed ? '。草稿已保留。' : ''))

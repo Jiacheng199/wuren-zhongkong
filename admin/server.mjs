@@ -406,7 +406,7 @@ export function createAdmin(dir, ip, sendImage = feedbackSender(dir), acceptance
     if (req.method !== 'POST' || req.url !== '/api' || req.headers.origin !== local || req.headers.authorization !== 'Bearer ' + token) return
     const x = JSON.parse(await body(req))
     if (x.action === 'getReplyBook') return replyBook.get()
-    if (x.action === 'saveReplyBook') return replyBook.save(x.rev, x.book)
+    if (x.action === 'saveReplyBook') return replyBook.save(x.rev, x.book, x.confirmBindings)
     if (x.action === 'list') {
       return {
         ip,

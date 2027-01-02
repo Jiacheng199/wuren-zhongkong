@@ -41,6 +41,9 @@
 #replyAnswers details { margin: 10px 0 0; }
 #replyWarning, #replyConflict, #removeReplyEntry, .reply-question button { color: #b42318; }
 #replyAnswers button { border: 0; background: transparent; padding: 0; }
+#replyBindingReview { width: min(620px, 96vw); max-width: none; }
+#replyBindingReview .row { flex-wrap: wrap; }
+#replyBindingList { max-height: 45dvh; overflow: auto; white-space: pre-line; font-variant-numeric: tabular-nums; font-size: 14px; }
 @media (max-width: 780px) {
   #replyEditor { grid-template-columns: 1fr; grid-template-rows: auto 1fr; height: 76dvh; }
   .reply-nav { display: grid; grid-template-columns: 1fr auto; gap: 6px; }
