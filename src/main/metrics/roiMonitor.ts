@@ -26,7 +26,6 @@ export function createRoiMonitor({ read, onChange }: Options) {
     try {
       await onChange(next)
     } catch {
-      // 控制台可能已关闭，推送失败不能打断直播。
     }
   }
 
@@ -62,7 +61,6 @@ export function createRoiMonitor({ read, onChange }: Options) {
     } catch {
       next = { status: 'offline' }
     }
-    // 换场再切回时，场次号相同也不能接收上次请求的结果。
     if (request.signal.aborted) return
     clearTimeout(timeout)
     pending = undefined

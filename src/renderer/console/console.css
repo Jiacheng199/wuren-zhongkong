@@ -56,7 +56,6 @@ button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 /* 有等你处理的动作时，滚动区先让出一点地方 */
 .wzk-fixed:has(> .pending) + .wzk-scroll { min-height: 76px; }
 
-/* 本场千川，矮窗口优先露出接管、停止和待确认 */
 .live-roi { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; padding: 4px 8px; background: var(--panel); color: var(--sub); border: 1px solid var(--line); border-radius: 6px; text-align: left; font-size: 12px; line-height: 17px; font-variant-numeric: tabular-nums; }
 .live-roi:hover { background: var(--panel-2); }
 .live-roi span:first-child { flex: none; color: var(--text); }

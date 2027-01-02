@@ -18,7 +18,6 @@ function openSession(origin: string): Staff {
   ses.setPermissionRequestHandler((_wc, _permission, allow) => allow(false))
   ses.on('will-download', event => event.preventDefault())
 
-  // 员工站仅允许两次登录跳转和主进程读总览。即使返回了 HTML，窗口也不展示。
   const filter = { urls: [origin + '/*'] }
   ses.webRequest.onBeforeRequest(filter, (req, next) => {
     const allowed = req.resourceType === 'mainFrame'
@@ -102,7 +101,6 @@ function openLogin(staff: Staff, onDone: () => void): void {
       if (url.origin === FEISHU && (url.pathname === '/open-apis/authen/v1/authorize' || url.pathname.startsWith('/accounts/'))) return
     }
     event.preventDefault()
-    // 回调响应已由 Chromium 接收。拦住后续跳转，既不读取 Cookie 也不加载后台。
     if (event.isMainFrame) close()
   }
   wc.on('will-frame-navigate', restrict)

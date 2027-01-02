@@ -28,10 +28,10 @@ export function LiveRoi({ live }: { live: boolean }) {
     const api = window.wzk
     if (!api?.getLiveRoi || !api.onLiveRoi || !api.connectLiveRoi) return
     if (!live) setView((previous) => previous && visibleView(previous, live))
-    let pending = true
+    let acceptInitialSnapshot = true
     let timer: number | undefined
     function receive(snapshot: LiveRoiView) {
-      pending = false
+      acceptInitialSnapshot = false
       window.clearTimeout(timer)
       const next = visibleView(snapshot, live)
       if (next.status === 'data') {
@@ -40,13 +40,12 @@ export function LiveRoi({ live }: { live: boolean }) {
       setView(next)
     }
     const unsubscribe = api.onLiveRoi(receive)
-    // 订阅可能先收到新场次，不能再用旧快照覆盖。
     void api.getLiveRoi().then(
-      (snapshot) => pending && receive(snapshot),
-      () => pending && receive({ status: 'offline' })
+      (snapshot) => acceptInitialSnapshot && receive(snapshot),
+      () => acceptInitialSnapshot && receive({ status: 'offline' })
     )
     return () => {
-      pending = false
+      acceptInitialSnapshot = false
       window.clearTimeout(timer)
       unsubscribe()
     }

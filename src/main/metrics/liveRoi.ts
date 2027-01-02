@@ -33,7 +33,6 @@ export function selectLiveRoi(payload: unknown, roomId: string, now: number): Li
   if (performanceSource !== 'live_room' && performanceSource !== 'uni_promotion_room') return { status: 'missing' }
   if (room.metricsAvailable !== true || !isMoney(spend)) return { status: 'missing' }
 
-  // 按最早的时间失效，避免新快照延长旧场次状态或旧消耗的有效期。
   const observedAt = timestamp(room.observedAt)
   const times = [
     timestamp(payload.generatedAt),
